@@ -514,12 +514,16 @@ jobs:
       - name: academic-reader
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-academic-reader.mjs
+      - name: browser-workflows
+        if: ${{ !cancelled() }}
+        run: node --import tsx scripts/check-browser-workflows.mjs
       - name: Keep paper workflow screenshots
         if: ${{ steps.build.outcome == 'success' && !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: paper-workflows-${{ matrix.shard }}
           path: |
+            test-results/browser-workflows-*.png
             test-results/create-paper-*.png
             test-results/import-*.png
             test-results/overleaf-*.png

@@ -2,6 +2,13 @@ import './browser-panel.css';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
+import {
+  buildElementResource,
+  buildPaperResource,
+  buildRebuttalResource,
+  classifyBrowserUrl,
+  type BrowserResourceCapture,
+} from './browser-workflows.ts';
 import type { BrowserDownloadRecord, BrowserTabAction, BrowserTabState } from '../../desktop/browser/types.ts';
 import type { BrowserActivityKey, BrowserControlTabState, BrowserPendingDialog } from '../../desktop/browser/protocol.ts';
 
@@ -57,9 +64,19 @@ function activityLabel(activity: BrowserActivityKey | undefined): string {
   }
 }
 
+type ToolbarControlId = 'back' | 'forward' | 'reload' | 'pick' | 'send' | 'new';
+
 function cleanIpcError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
   return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim() || raw;
+}
+
+function userFacingSnapshotError(error: unknown): string {
+  const cleaned = cleanIpcError(error);
+  if (/blocking dialog|dialog_get|DIALOG_BLOCKING/i.test(cleaned)) {
+    return t('Respond to the open page dialog first.');
+  }
+  return t('Could not read this page.');
 }
 
 export function BrowserTabView({
@@ -77,6 +94,8 @@ export function BrowserTabView({
   onShowDownload,
   onDismissDownload,
   onOpenLibrary,
+  onAttachResource,
+  pickerTrigger = 0,
 }: {
   projectId: string;
   tab: BrowserTabState;
@@ -92,6 +111,8 @@ export function BrowserTabView({
   onShowDownload?: (download: BrowserDownloadRecord) => void;
   onDismissDownload?: (downloadId: string) => void;
   onOpenLibrary?: () => void;
+  onAttachResource?: (capture: BrowserResourceCapture) => void;
+  pickerTrigger?: number;
 }) {
   const api = window.papilotDesktop?.browser;
   const addressId = useId();
@@ -99,19 +120,38 @@ export function BrowserTabView({
   const [address, setAddress] = useState(tab.url);
   const [editingAddress, setEditingAddress] = useState(false);
   const [navError, setNavError] = useState('');
-  const [toolbarIndex, setToolbarIndex] = useState(0);
+  const [clipping, setClipping] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [clipNotice, setClipNotice] = useState<{ kind: 'info' | 'error'; message: string } | null>(null);
+  const [focusedControl, setFocusedControl] = useState<ToolbarControlId>('back');
   const [poppedOut, setPoppedOut] = useState(false);
   const activeDialog = dialogs[0];
   const [promptValue, setPromptValue] = useState(activeDialog?.defaultValue ?? '');
 
   const viewportRef = useRef<HTMLDivElement>(null);
-  const navRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const navRefs = useRef<Partial<Record<ToolbarControlId, HTMLButtonElement | null>>>({});
   const lastLayoutKey = useRef('');
   const syncRaf = useRef<number | null>(null);
+  const clipSeqRef = useRef(0);
+  const pickSeqRef = useRef(0);
+  const handledPickerTriggerRef = useRef(pickerTrigger);
 
   useEffect(() => {
     if (!editingAddress) setAddress(tab.url);
   }, [tab.tabId, tab.url, editingAddress]);
+
+  useEffect(() => {
+    clipSeqRef.current += 1;
+    pickSeqRef.current += 1;
+    setClipping(false);
+    setPicking(false);
+    setClipNotice(null);
+    return () => {
+      clipSeqRef.current += 1;
+      pickSeqRef.current += 1;
+      void api?.cancelPicker?.(projectId, tab.tabId);
+    };
+  }, [api, projectId, tab.tabId, tab.url]);
 
   useEffect(() => {
     setPromptValue(activeDialog?.defaultValue ?? '');
@@ -214,70 +254,192 @@ export function BrowserTabView({
     void api.action(projectId, tab.tabId, action);
   };
 
-  const handleToolbarKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const items = navRefs.current.filter((el): el is HTMLButtonElement => Boolean(el));
-    if (!items.length) return;
-    const current = items.indexOf(event.target as HTMLButtonElement);
-    if (current < 0) return;
-    const next = event.key === 'ArrowRight' ? (current + 1) % items.length
-      : event.key === 'ArrowLeft' ? (current - 1 + items.length) % items.length
-      : event.key === 'Home' ? 0
-      : event.key === 'End' ? items.length - 1
-      : -1;
-    if (next < 0) return;
-    event.preventDefault();
-    setToolbarIndex(next);
-    items[next]?.focus();
-  };
-
-  if (!api) return null;
-
   const canGoBack = Boolean(tab.canGoBack);
   const canGoForward = Boolean(tab.canGoForward);
   const loading = Boolean(tab.loading);
   const errorText = navError || tab.error || '';
   const importStatus = pdfImportState ?? { status: 'idle' as const };
   const controlDetail = activityLabel(control?.activity);
+  const pageCategory = classifyBrowserUrl(tab.url);
+  const isReviewPage = pageCategory === 'review';
+  const showPickAction = Boolean(onAttachResource && pageCategory && api?.pickElement);
+  const showSendAction = Boolean(onAttachResource && pageCategory && api?.academicSnapshot);
+  const actionDisabled = loading || clipping;
+  const controlOrder: ToolbarControlId[] = [
+    'back',
+    'forward',
+    'reload',
+    ...(showPickAction ? ['pick' as const] : []),
+    ...(showSendAction ? ['send' as const] : []),
+    'new',
+  ];
+  const activeControl: ToolbarControlId = controlOrder.includes(focusedControl) ? focusedControl : 'back';
+
+  const cancelPicker = useCallback(() => {
+    pickSeqRef.current += 1;
+    setPicking(false);
+    void api?.cancelPicker?.(projectId, tab.tabId);
+  }, [api, projectId, tab.tabId]);
+
+  const startPicker = useCallback(async (options?: { allowWhileLoading?: boolean }) => {
+    if (picking) {
+      cancelPicker();
+      return;
+    }
+    if (!api?.pickElement || !onAttachResource || !pageCategory || clipping) return;
+    if (loading && !options?.allowWhileLoading) return;
+    const seq = ++pickSeqRef.current;
+    setPicking(true);
+    setClipNotice(null);
+    try {
+      const result = await api.pickElement(projectId, tab.tabId);
+      if (pickSeqRef.current !== seq) return;
+      if (result?.status === 'picked' && result.capture) {
+        onAttachResource(buildElementResource(result.capture));
+      }
+    } catch (error) {
+      if (pickSeqRef.current !== seq) return;
+      setClipNotice({ kind: 'error', message: userFacingSnapshotError(error) });
+    } finally {
+      if (pickSeqRef.current === seq) setPicking(false);
+    }
+  }, [api, cancelPicker, clipping, loading, onAttachResource, pageCategory, picking, projectId, tab.tabId]);
+
+  // Cancel any active picker if this tab becomes hidden or popped out.
+  useEffect(() => {
+    if (picking && (!visible || poppedOut)) {
+      cancelPicker();
+    }
+  }, [cancelPicker, picking, poppedOut, visible]);
+
+  // Allow Esc to cancel picker even when focus stayed on the Papilot toolbar.
+  useEffect(() => {
+    if (!picking) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        cancelPicker();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [cancelPicker, picking]);
+
+  useEffect(() => {
+    if (pickerTrigger > handledPickerTriggerRef.current) {
+      handledPickerTriggerRef.current = pickerTrigger;
+      if (!picking) void startPicker({ allowWhileLoading: true });
+    }
+  }, [pickerTrigger, picking, startPicker]);
+
+  if (!api) return null;
+
+  const handleToolbarKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const entries = controlOrder
+      .map(id => ({ id, el: navRefs.current[id] ?? null }))
+      .filter((entry): entry is { id: ToolbarControlId; el: HTMLButtonElement } => Boolean(entry.el));
+    if (!entries.length) return;
+    const current = entries.findIndex(entry => entry.el === event.target);
+    if (current < 0) return;
+    const next = event.key === 'ArrowRight' ? (current + 1) % entries.length
+      : event.key === 'ArrowLeft' ? (current - 1 + entries.length) % entries.length
+      : event.key === 'Home' ? 0
+      : event.key === 'End' ? entries.length - 1
+      : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    const target = entries[next]!;
+    setFocusedControl(target.id);
+    target.el.focus();
+  };
+
+  const handleSendToPaper = async () => {
+    if (!api?.academicSnapshot || !onAttachResource || !pageCategory || actionDisabled) return;
+    if (picking) {
+      pickSeqRef.current += 1;
+      setPicking(false);
+      void api.cancelPicker?.(projectId, tab.tabId);
+    }
+    const seq = ++clipSeqRef.current;
+    setClipping(true);
+    setClipNotice(null);
+    try {
+      const snapshot = await api.academicSnapshot(projectId, tab.tabId, {
+        includeReviews: true,
+        maxChars: isReviewPage ? 24_000 : 12_000,
+      });
+      if (clipSeqRef.current !== seq) return;
+      if (!snapshot) {
+        setClipNotice({ kind: 'error', message: t('Could not read this page.') });
+        return;
+      }
+      if (snapshot.kind === 'blocked') {
+        setClipNotice({
+          kind: 'error',
+          message: t('Complete verification or sign-in on this page first.'),
+        });
+        return;
+      }
+      const hasReviews = Boolean(snapshot.reviews && snapshot.reviews.length > 0);
+      const ctx = { tabId: tab.tabId, favicon: tab.favicon, url: tab.url };
+      if (hasReviews && (isReviewPage || snapshot.site === 'hotcrp')) {
+        onAttachResource(buildRebuttalResource(snapshot, ctx));
+        return;
+      }
+      onAttachResource(buildPaperResource(snapshot, ctx));
+      if (isReviewPage) {
+        setClipNotice({
+          kind: 'info',
+          message: t('No reviews found on this page — sent paper details as a browser resource.'),
+        });
+      }
+    } catch (error) {
+      if (clipSeqRef.current !== seq) return;
+      setClipNotice({ kind: 'error', message: userFacingSnapshotError(error) });
+    } finally {
+      if (clipSeqRef.current === seq) setClipping(false);
+    }
+  };
 
   return (
     <div className="browser-panel">
       <div className="browser-toolbar" role="toolbar" aria-label={t('Browser navigation')} onKeyDown={handleToolbarKeyDown}>
         <div className="browser-nav-group" role="group" aria-label={t('Page navigation')}>
           <button
-            ref={el => { navRefs.current[0] = el; }}
+            ref={el => { navRefs.current.back = el; }}
             type="button"
             className="browser-nav-btn"
             aria-label={t('Go back')}
             title={t('Go back')}
             aria-disabled={!canGoBack || undefined}
-            tabIndex={toolbarIndex === 0 ? 0 : -1}
-            onFocus={() => setToolbarIndex(0)}
+            tabIndex={activeControl === 'back' ? 0 : -1}
+            onFocus={() => setFocusedControl('back')}
             onClick={() => handleAction('back', !canGoBack)}
           >
             <Icon name="arrowLeft" size={15}/>
           </button>
           <button
-            ref={el => { navRefs.current[1] = el; }}
+            ref={el => { navRefs.current.forward = el; }}
             type="button"
             className="browser-nav-btn"
             aria-label={t('Go forward')}
             title={t('Go forward')}
             aria-disabled={!canGoForward || undefined}
-            tabIndex={toolbarIndex === 1 ? 0 : -1}
-            onFocus={() => setToolbarIndex(1)}
+            tabIndex={activeControl === 'forward' ? 0 : -1}
+            onFocus={() => setFocusedControl('forward')}
             onClick={() => handleAction('forward', !canGoForward)}
           >
             <Icon name="arrowRight" size={15}/>
           </button>
           <button
-            ref={el => { navRefs.current[2] = el; }}
+            ref={el => { navRefs.current.reload = el; }}
             type="button"
             className="browser-nav-btn"
             aria-label={loading ? t('Stop loading') : t('Reload page')}
             title={loading ? t('Stop loading') : t('Reload page')}
             aria-disabled={!tab.url || undefined}
-            tabIndex={toolbarIndex === 2 ? 0 : -1}
-            onFocus={() => setToolbarIndex(2)}
+            tabIndex={activeControl === 'reload' ? 0 : -1}
+            onFocus={() => setFocusedControl('reload')}
             onClick={() => handleAction(loading ? 'stop' : 'reload', !tab.url)}
           >
             <Icon name={loading ? 'stop' : 'refresh'} size={14}/>
@@ -310,19 +472,95 @@ export function BrowserTabView({
           />
         </form>
 
+        {showPickAction && (
+          <button
+            ref={el => { navRefs.current.pick = el; }}
+            type="button"
+            className={'browser-action-btn' + (picking ? ' is-active' : '')}
+            aria-label={picking ? t('Cancel element picker') : t('Pick element or region')}
+            title={picking ? t('Cancel element picker (Esc)') : t('Pick a figure, card, or region on the page')}
+            aria-pressed={picking}
+            aria-disabled={(!picking && actionDisabled) || undefined}
+            tabIndex={activeControl === 'pick' ? 0 : -1}
+            onFocus={() => setFocusedControl('pick')}
+            onClick={() => void startPicker()}
+          >
+            <Icon name="region" size={14}/>
+            <span className="browser-action-label">
+              {picking ? t('Picking…') : t('Pick element')}
+            </span>
+          </button>
+        )}
+
+        {showSendAction && (
+          <button
+            ref={el => { navRefs.current.send = el; }}
+            type="button"
+            className="browser-action-btn"
+            aria-label={isReviewPage ? t('Import reviews') : t('Send to paper')}
+            title={isReviewPage ? t('Import reviews as a browser resource') : t('Add this page as a browser resource')}
+            aria-disabled={actionDisabled || undefined}
+            aria-busy={clipping || undefined}
+            tabIndex={activeControl === 'send' ? 0 : -1}
+            onFocus={() => setFocusedControl('send')}
+            onClick={() => void handleSendToPaper()}
+          >
+            <Icon name={isReviewPage ? 'checklist' : 'compose'} size={14}/>
+            <span className="browser-action-label">
+              {clipping ? t('Reading page…') : isReviewPage ? t('Import reviews') : t('Send to paper')}
+            </span>
+          </button>
+        )}
+
         <button
-          ref={el => { navRefs.current[3] = el; }}
+          ref={el => { navRefs.current.new = el; }}
           type="button"
           className="browser-nav-btn"
           aria-label={t('New browser tab')}
           title={t('New browser tab')}
-          tabIndex={toolbarIndex === 3 ? 0 : -1}
-          onFocus={() => setToolbarIndex(3)}
+          tabIndex={activeControl === 'new' ? 0 : -1}
+          onFocus={() => setFocusedControl('new')}
           onClick={onNewTab}
         >
           <Icon name="plus" size={15}/>
         </button>
       </div>
+
+      {picking && (
+        <div className="browser-banner browser-banner-picker" role="status">
+          <Icon name="region" size={14}/>
+          <span className="browser-banner-text">
+            <strong>{t('Select a figure, element, or drag a region')}</strong>
+            <span className="browser-banner-detail">{t('↑ parent · Esc cancel')}</span>
+          </span>
+          <button
+            type="button"
+            className="button ghost compact browser-banner-btn"
+            onClick={() => cancelPicker()}
+          >
+            {t('Cancel')}
+          </button>
+        </div>
+      )}
+
+      {clipNotice && (
+        <div
+          className={clipNotice.kind === 'error' ? 'browser-error' : 'browser-banner'}
+          role={clipNotice.kind === 'error' ? 'alert' : 'status'}
+        >
+          <Icon name={clipNotice.kind === 'error' ? 'alert' : 'info'} size={14}/>
+          <span className="browser-banner-text">{clipNotice.message}</span>
+          <button
+            type="button"
+            className="browser-nav-btn browser-banner-close"
+            aria-label={t('Dismiss')}
+            title={t('Dismiss')}
+            onClick={() => setClipNotice(null)}
+          >
+            <Icon name="close" size={13}/>
+          </button>
+        </div>
+      )}
 
       {control && (
         <div className="browser-banner browser-banner-control" role="status">

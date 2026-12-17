@@ -17,6 +17,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { Store } from './store.ts';
 import { Attachments } from './attachments.ts';
+import { formatBrowserResourcesPrompt, parseBrowserResources } from './browser-resources.ts';
 import { Codex, RpcResponseError } from './codex.ts';
 import { taskAccessInstructions } from './task-permissions.ts';
 import { latexRepairInstructions } from './latex-repair.ts';
@@ -56,7 +57,7 @@ import { commitChanges, gitCommit, gitRemote, gitStatus, mergeConflicts, mergeIn
 import { Memory, memoryDigest, memoryUpdate } from './memory.ts';
 import { MEMORY_EVIDENCE, MEMORY_LANGUAGE, MEMORY_LEARNING, MEMORY_SINCE, acceptedSuggestions, dismissedKey, evidenceHash, hasEvidence, learningPrompt, memoryLearningInstructions, taskEvidence, type EvidenceRecord, type MemoryEvidence } from './memory-learning.ts';
 import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, MAX_FAVORITE_MODELS, defaultTaskPermissions, isAgentId, isCollaborationStrategy, isManualAgent, normalizeFavoriteModels, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type FavoriteModel, type PreparedNoteOptions } from '../shared.ts';
-import type { Project, HelperChoice, Task, TaskPermissions, Run, TimelineItem, PendingRequest, RuntimeStatus, Snapshot, PendingReview, PendingBuild, AgentModel, Usage, AgentId, MessageMeta, FeedbackSummary, BuildFailure, Annotation, NoteSummary, TaskReconciliation, TaskCommitReview, PageView, ToolPlace, FollowUpBehavior, QueuedRunSummary } from '../shared.ts';
+import type { Project, HelperChoice, Task, TaskPermissions, Run, TimelineItem, PendingRequest, RuntimeStatus, Snapshot, PendingReview, PendingBuild, AgentModel, Usage, AgentId, MessageMeta, FeedbackSummary, BuildFailure, Annotation, NoteSummary, TaskReconciliation, TaskCommitReview, PageView, ToolPlace, Attachment, BrowserResource, BrowserResourceInput, FollowUpBehavior, QueuedRunSummary } from '../shared.ts';
 
 const execute = promisify(execFile);
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -116,7 +117,7 @@ function isQueuedRunEditable(run: Run): boolean {
   if (run.status !== 'queued' || !run.queuedOnly) return false;
   if (run.requestKey.startsWith(BUILD_FIX) || run.requestKey.startsWith('merge-review-')) return false;
   const meta = run.meta;
-  if (meta?.sendsFeedback || meta?.build || meta?.feedback || meta?.notes?.length) return false;
+  if (meta?.sendsFeedback || meta?.build || meta?.feedback || meta?.notes?.length || meta?.browserResources?.length) return false;
   return true;
 }
 function queuedRunSummary(run: Run): QueuedRunSummary {
@@ -1187,7 +1188,37 @@ export class Workspace extends EventEmitter {
     this.runCitationCheck?.(this.store.task(task.id));
     return this.store.task(task.id);
   }
-  async createTask(input: { permissions?: TaskPermissions; prepareReview?: (worktree: string, document?: string) => Promise<ReviewSnapshot>; projectId: string; document?: string; title: string; instructions: string; skill?: string; annotations?: string[]; noteContexts?: Record<string, TaskNoteContext>; groupInstructions?: GroupInstructions; attachments?: string[]; agent?: AgentId; model?: string; effort?: string; serviceTier?: string; id: string }) {
+  private resolveBrowserResources(
+    projectId: string,
+    rawInputs: BrowserResourceInput[] | undefined,
+    taskId: string,
+    plainAttachmentIds: Set<string>,
+  ): { resources: BrowserResource[]; images: Attachment[] } {
+    const inputs = parseBrowserResources(rawInputs);
+    if (!inputs.length) return { resources: [], images: [] };
+    const imageIds: string[] = [];
+    for (const item of inputs) {
+      if (!item.imageAttachmentId) continue;
+      if (plainAttachmentIds.has(item.imageAttachmentId)) {
+        throw new Error('Browser resource images cannot duplicate plain file attachments.');
+      }
+      imageIds.push(item.imageAttachmentId);
+    }
+    const resolvedImages = this.attachments.resolve(projectId, imageIds, taskId);
+    const byId = new Map<string, Attachment>();
+    for (const image of resolvedImages) {
+      if (!image.mime.startsWith('image/')) {
+        throw new Error('Browser resource previews must be valid image files.');
+      }
+      byId.set(image.id, image);
+    }
+    const resources: BrowserResource[] = inputs.map(({ imageAttachmentId, ...rest }) => ({
+      ...rest,
+      ...(imageAttachmentId ? { image: byId.get(imageAttachmentId)! } : {}),
+    }));
+    return { resources, images: resolvedImages };
+  }
+  async createTask(input: { permissions?: TaskPermissions; prepareReview?: (worktree: string, document?: string) => Promise<ReviewSnapshot>; projectId: string; document?: string; title: string; instructions: string; skill?: string; annotations?: string[]; noteContexts?: Record<string, TaskNoteContext>; groupInstructions?: GroupInstructions; attachments?: string[]; browserResources?: BrowserResourceInput[]; agent?: AgentId; model?: string; effort?: string; serviceTier?: string; id: string }) {
     if (!/^[\w-]{16,64}$/.test(input.id)) throw new Error('Invalid task ID.');
     if (this.store.taskDeleted(input.id)) throw new Error('This task was deleted. Create a new task instead.');
     // A retried request returns its task, preparing it again if that failed;
@@ -1208,7 +1239,7 @@ export class Workspace extends EventEmitter {
     if (input.prepareReview) this.requireReviewAgent(taskAgent);
     const taskPermissions = input.prepareReview ? (input.permissions ?? 'workspace') : (input.permissions ?? this.defaultPermissionsFor(taskAgent));
     this.validateTaskPermissions(taskPermissions, taskAgent, Boolean(input.prepareReview));
-    if (input.prepareReview && (input.annotations?.length || input.attachments?.length)) throw new Error('AI review uses the manuscript PDF. Start a separate editing task to send notes or attachments.');
+    if (input.prepareReview && (input.annotations?.length || input.attachments?.length || input.browserResources?.length)) throw new Error('AI review uses the manuscript PDF. Start a separate editing task to send notes, attachments, or browser resources.');
     // Pin the model shown to the author, including for clients using the default.
     const agentModels = this.runtimes[taskAgent].models, hidden = this.hiddenModels[taskAgent] || [];
     const defaultModel = agentModels.find(model => model.isDefault);
@@ -1223,6 +1254,8 @@ export class Workspace extends EventEmitter {
       const project = this.store.project(input.projectId), skill = input.skill ? findSkill(project.path, input.skill) : undefined;
       if (skill?.output === 'annotations' && !input.prepareReview) throw new Error('Start a new task to run the AI review skill on the current PDF.');
       const files = this.attachments.resolve(project.id, input.attachments || [], input.id);
+      const browserResources = parseBrowserResources(input.browserResources);
+      const resolvedBrowser = this.resolveBrowserResources(project.id, browserResources, input.id, new Set(files.map(file => file.id)));
       const available = new Map(this.store.annotations(project.id).filter(note => !note.taskId && !isTaskReviewNote(note)).map(note => [note.id, note]));
     const notes = [...new Set(input.annotations || [])].map(id => {
         const note = available.get(id);
@@ -1240,7 +1273,7 @@ export class Workspace extends EventEmitter {
       const selectedGroups = new Set(notes.flatMap(note => note.group ? [canonicalGroup(note.group)] : []));
       if (Object.keys(groupInstructions).some(group => !selectedGroups.has(group as keyof GroupInstructions))) throw new Error('Group instructions must refer to selected PDF notes.');
       if (groupsWithoutInstructions(notes, groupInstructions).length && !input.instructions.trim() && !skill) throw new Error('Describe what to do with each selected color group.');
-      if (!input.prepareReview && !skill && !notes.length && !files.length && !input.instructions.trim()) throw new Error('Describe the revision, choose a skill, or add a PDF note.');
+      if (!input.prepareReview && !skill && !notes.length && !files.length && !resolvedBrowser.resources.length && !input.instructions.trim()) throw new Error('Describe the revision, choose a skill, or add a PDF note.');
       const instructions = notes.length ? notesInstructions(notes, input.instructions, groupInstructions) : input.instructions;
       const name = 'p-' + input.id.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 48);
     const task: Task = { ...(input.prepareReview ? { mode: 'review' as const } : {}), id: input.id, projectId: project.id, ...(input.document ? { document: input.document } : {}), name, title: input.title, titleSource: 'prompt', instructions: skill ? skillPrompt(skill, instructions) : instructions,
@@ -1248,7 +1281,7 @@ export class Workspace extends EventEmitter {
         createdAt: Date.now(), updatedAt: Date.now(), feedbackCursor: 0, error: null, review: null };
     // One transaction saves the task, its first message and the claims on
     // its notes and attachments, so none can be sent by another task.
-    await this.enqueue(task.id, input.instructions || (input.prepareReview && !skill ? 'Review this manuscript and suggest improvements.' : ''), 'initial-' + task.id, false, { skill, notes, groupInstructions, attachments: files.map(file => file.id), admit: task });
+    await this.enqueue(task.id, input.instructions || (input.prepareReview && !skill ? 'Review this manuscript and suggest improvements.' : ''), 'initial-' + task.id, false, { skill, notes, groupInstructions, attachments: files.map(file => file.id), browserResources, admit: task });
     if (input.prepareReview) this.reviewCopies.set(task.id, input.prepareReview);
       // Naming is independent of the editing turn. An unavailable helper must
       // not fail creation or prevent the queued task from running.
@@ -1518,7 +1551,7 @@ export class Workspace extends EventEmitter {
   // feedback alone, or a build the agent broke. The chat keeps what happened;
   // the agent gets the prompt.
   // admit is a new task, saved with its first message (see createTask).
-  async enqueue(taskId: string, text: string, requestKey: string, includeFeedback = true, options: { attachments?: string[]; skill?: SkillFile; notes?: Annotation[]; groupInstructions?: GroupInstructions; reviewNotes?: NoteSummary[]; returnedNotes?: Map<string, number>; feedback?: boolean; build?: BuildFailure; merge?: TaskReconciliation; admit?: Task; dispatch?: FollowUpBehavior; origin?: { activeAttempt: string | null; pauseVersion: number; behindWork?: boolean; originHold?: { status: 'failed' | 'interrupted'; holdVersion: number; failedRunId: string | null; lastAttempt: string | null; lastFinishedAt: number | null } | null } } = {}) {
+  async enqueue(taskId: string, text: string, requestKey: string, includeFeedback = true, options: { attachments?: string[]; browserResources?: BrowserResourceInput[]; skill?: SkillFile; notes?: Annotation[]; groupInstructions?: GroupInstructions; reviewNotes?: NoteSummary[]; returnedNotes?: Map<string, number>; feedback?: boolean; build?: BuildFailure; merge?: TaskReconciliation; admit?: Task; dispatch?: FollowUpBehavior; origin?: { activeAttempt: string | null; pauseVersion: number; behindWork?: boolean; originHold?: { status: 'failed' | 'interrupted'; holdVersion: number; failedRunId: string | null; lastAttempt: string | null; lastFinishedAt: number | null } | null } } = {}) {
     const origin = options.origin ?? this.enqueueContext(taskId);
     const initialActiveAttempt = origin.activeAttempt;
     const originatedBehindWork = origin.behindWork ?? Boolean(initialActiveAttempt);
@@ -1530,7 +1563,7 @@ export class Workspace extends EventEmitter {
     const task = options.admit ?? this.store.task(taskId);
     this.assertAgentAllowed(this.agentOf(task));
     if (task.status === 'deleting') throw new Error('This task is being deleted.');
-    if (task.mode === 'review' && ((options.skill && options.skill.output !== 'annotations') || options.notes?.length || options.reviewNotes?.length || options.attachments?.length || options.feedback || options.build)) throw new Error('AI review accepts review instructions only. Start an editing task to send notes, skills or attachments.');
+    if (task.mode === 'review' && ((options.skill && options.skill.output !== 'annotations') || options.notes?.length || options.reviewNotes?.length || options.attachments?.length || options.browserResources?.length || options.feedback || options.build)) throw new Error('AI review accepts review instructions only. Start an editing task to send notes, skills, attachments, or browser resources.');
     if (task.mode !== 'review' && options.skill?.output === 'annotations') throw new Error('Start a new task to run the AI review skill on the current PDF.');
     const existing = this.store.runByKey(requestKey);
     if (existing) { if (existing.taskId !== taskId) throw new Error('This request ID is already in use by another task.'); return existing; }
@@ -1541,6 +1574,8 @@ export class Workspace extends EventEmitter {
     if (task.delivery?.pending) throw new Error('Retry the pending delivery before sending more instructions.');
     if (this.committing.has(task.projectId)) throw new Error('Wait for the current Git operation before sending more instructions.');
     const files = this.attachments.resolve(task.projectId, options.attachments || [], taskId);
+    const resolvedBrowser = this.resolveBrowserResources(task.projectId, options.browserResources, taskId, new Set(files.map(file => file.id)));
+    const runAttachments = [...files, ...resolvedBrowser.images];
     const instructions = options.notes?.length ? notesInstructions(options.notes, text, options.groupInstructions) : options.reviewNotes?.length ? reviewNotesInstructions(options.reviewNotes, text) : text.trim();
     let prompt = options.merge ? reconciliationPrompt(options.merge) : options.build ? buildFixPrompt(options.build) : options.feedback ? reviewInstructions : options.skill ? skillPrompt(options.skill, instructions) : instructions;
     const feedbackAfterCursor = Math.max(
@@ -1564,6 +1599,7 @@ export class Workspace extends EventEmitter {
       if (task.error) prompt += '\n\nLatest task/review error:\n' + task.error + '\nThe latest accepted manuscript is at ' + this.store.project(task.projectId).path + '. You may read it to understand accepted changes, but must only edit your isolated task worktree. Prepare a revised proposal for another review; never write to or accept changes in the manuscript checkout.';
     }
     if (files.length) prompt = (prompt || 'The user attached reference material without an instruction. Briefly identify the material and ask what they would like to do with it. Do not change the manuscript yet.') + this.attachments.prompt(files);
+    if (resolvedBrowser.resources.length) prompt = (prompt || 'The user shared browser resources without an instruction. Briefly identify what was captured and ask how they would like to use it in the manuscript. Do not change the manuscript yet.') + formatBrowserResourcesPrompt(resolvedBrowser.resources, file => this.attachments.path(file));
     // Ensure a review started by an older Papilot has its line text.
     if (task.mode === 'review' && !options.admit) {
       await saveReviewText(task.worktree, this.store.reviewInput(taskId));
@@ -1574,7 +1610,7 @@ export class Workspace extends EventEmitter {
     if (noteOptionsRequested) prompt += '\n\n' + preparedNoteOptionsInstructions(this.store.preference('note-alternative-range'));
     const feedbackBasePrompt = capturedFeedbackCursor !== undefined ? prompt : undefined;
     if (feedbackBlock) prompt += feedbackBlock;
-    const run: Run = { id: randomUUID(), taskId, requestKey, prompt, ...(task.mode === 'review' ? { reviewRequestOnly: true } : {}), ...(noteLinksRequested ? { noteLinksRequested } : {}), ...(noteOptionsRequested ? { noteOptionsRequested } : {}), ...(files.length ? { attachments: files } : {}), ...(capturedFeedbackCursor !== undefined ? { feedbackCursor: capturedFeedbackCursor, feedbackAfter: feedbackAfterCursor, feedbackBasePrompt } : {}), status: 'queued', createdAt: Date.now(), finishedAt: null, reviewRound: 0 };
+    const run: Run = { id: randomUUID(), taskId, requestKey, prompt, ...(task.mode === 'review' ? { reviewRequestOnly: true } : {}), ...(noteLinksRequested ? { noteLinksRequested } : {}), ...(noteOptionsRequested ? { noteOptionsRequested } : {}), ...(runAttachments.length ? { attachments: runAttachments } : {}), ...(capturedFeedbackCursor !== undefined ? { feedbackCursor: capturedFeedbackCursor, feedbackAfter: feedbackAfterCursor, feedbackBasePrompt } : {}), status: 'queued', createdAt: Date.now(), finishedAt: null, reviewRound: 0 };
     const meta: MessageMeta = { ...(options.skill ? { skill: { id: options.skill.id, name: options.skill.name, ...(options.skill.icon ? { icon: options.skill.icon } : {}) } } : {}), ...(options.notes?.length ? { notes: summarizeNotes(options.notes) } : options.reviewNotes?.length ? { notes: options.reviewNotes } : {}), ...(summary ? { feedback: summary } : {}), ...(options.feedback ? { sendsFeedback: true } : {}), ...(options.build ? { build: options.build } : {}) };
     if (options.groupInstructions && Object.keys(options.groupInstructions).length) meta.groupInstructions = options.groupInstructions;
     if (meta.notes && text.trim()) meta.request = text.trim();
@@ -1594,9 +1630,14 @@ export class Workspace extends EventEmitter {
       if ((current.pauseVersion || 0) !== pauseVersion) throw new Error('The task was paused before these instructions were queued. Your draft has been kept.');
       if (current.status === 'uncertain') throw new Error('Check the task status before sending more instructions.');
       if (current.manualTurn?.status === 'awaiting_reply') throw new Error('Paste ChatGPT Pro’s reply or pause the task before sending new instructions.');
+      if (runAttachments.length) {
+        this.attachments.claim(task.projectId, runAttachments.map(file => file.id), taskId);
+      }
       if (files.length) {
-        this.attachments.claim(task.projectId, files.map(file => file.id), taskId);
         meta.attachments = files;
+      }
+      if (resolvedBrowser.resources.length) {
+        meta.browserResources = resolvedBrowser.resources;
       }
       for (const note of options.reviewNotes || []) {
         const generation = note.id && options.returnedNotes?.get(note.id);
@@ -2919,6 +2960,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     for (const item of this.store.items(task.id)) {
       if (excludeRunIds.has(item.id)) continue;
       for (const file of item.meta?.attachments || []) otherAttachmentIds.add(file.id);
+      for (const resource of item.meta?.browserResources || []) if (resource.image?.id) otherAttachmentIds.add(resource.image.id);
     }
     return run.attachments.filter(file => !otherAttachmentIds.has(file.id)).map(file => file.id);
   }

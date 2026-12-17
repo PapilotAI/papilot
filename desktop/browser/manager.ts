@@ -4,12 +4,17 @@ import {
   app,
   BaseWindow,
   BrowserWindow,
+  clipboard,
+  Menu,
   session,
+  shell,
   WebContentsView,
+  type MenuItemConstructorOptions,
   type Rectangle,
   type Session,
   type WebContents,
 } from 'electron';
+import { buildBrowserContextMenuTemplate } from './context-menu.js';
 import { attachDownloadHandler } from './downloads.js';
 import { BrowserProtocolError } from './protocol.js';
 import { BrowserDownloadStore, BrowserSessionStore } from './store.js';
@@ -62,11 +67,16 @@ interface TabEntry {
   waiters: Set<LoadWaiter>;
 }
 
+export type BrowserContextCaptureRequest =
+  | { projectId: string; tabId: string; kind: 'point'; x: number; y: number; preferMedia: boolean }
+  | { projectId: string; tabId: string; kind: 'picker' };
+
 export interface BrowserManagerOptions {
   userDataDir: string;
   downloadsDir: () => string;
   onProjectStateChange?: (snapshot: ProjectBrowserSnapshot) => void;
   onDownloadChange?: (record: BrowserDownloadRecord) => void;
+  onContextCapture?: (request: BrowserContextCaptureRequest) => void;
 }
 
 export interface BrowserTabLiveInfo {
@@ -469,10 +479,13 @@ export class BrowserManager {
       popupContents.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
         if (isMainFrame && !isAllowedBrowserUrl(url)) event.preventDefault();
       });
+      this.attachContextMenu(popupContents, entry.projectId, null, () => (child.isDestroyed() ? null : child));
       child.once('closed', () => {
         this.popups.delete(child);
       });
     });
+
+    this.attachContextMenu(contents, entry.projectId, entry.tabId, () => this.liveHost());
 
     const syncHistoryFlags = () => {
       if (contents.isDestroyed()) return;
@@ -589,6 +602,122 @@ export class BrowserManager {
         this.persistTabPage(entry);
         this.emitProjectState(entry.projectId);
       }
+    });
+  }
+
+  private attachContextMenu(
+    contents: WebContents,
+    projectId: string,
+    tabId: string | null,
+    getWindow: () => BrowserWindow | null,
+  ): void {
+    contents.on('context-menu', (_event, params) => {
+      if (contents.isDestroyed()) return;
+      const win = getWindow();
+      const descriptors = buildBrowserContextMenuTemplate(
+        {
+          x: params.x,
+          y: params.y,
+          pageURL: params.pageURL || contents.getURL(),
+          linkURL: params.linkURL,
+          srcURL: params.srcURL,
+          mediaType: params.mediaType,
+          selectionText: params.selectionText,
+          isEditable: params.isEditable,
+          misspelledWord: params.misspelledWord,
+          dictionarySuggestions: params.dictionarySuggestions,
+          editFlags: params.editFlags,
+        },
+        {
+          canGoBack: contents.navigationHistory.canGoBack(),
+          canGoForward: contents.navigationHistory.canGoForward(),
+          isPackaged: app.isPackaged,
+          canCaptureToPaper: Boolean(tabId && this.options.onContextCapture),
+        },
+      );
+      const template: MenuItemConstructorOptions[] = descriptors.map(item => {
+        if ('type' in item) return { type: 'separator' };
+        const action = item.action;
+        return {
+          label: item.label,
+          ...(item.enabled !== undefined ? { enabled: item.enabled } : {}),
+          click: () => {
+            if (contents.isDestroyed()) return;
+            switch (action.kind) {
+              case 'replace-misspelling':
+                contents.replaceMisspelling(action.suggestion);
+                break;
+              case 'open-tab':
+                void this.createTab(projectId, { url: action.url, background: action.background }).catch(() => {});
+                break;
+              case 'copy-text':
+                clipboard.writeText(action.text);
+                break;
+              case 'copy-image':
+                contents.copyImageAt(action.x, action.y);
+                break;
+              case 'capture-element':
+                if (tabId) {
+                  this.options.onContextCapture?.({
+                    projectId,
+                    tabId,
+                    kind: 'point',
+                    x: action.x,
+                    y: action.y,
+                    preferMedia: action.preferMedia,
+                  });
+                }
+                break;
+              case 'start-picker':
+                if (tabId) {
+                  this.options.onContextCapture?.({
+                    projectId,
+                    tabId,
+                    kind: 'picker',
+                  });
+                }
+                break;
+              case 'undo':
+                contents.undo();
+                break;
+              case 'redo':
+                contents.redo();
+                break;
+              case 'cut':
+                contents.cut();
+                break;
+              case 'copy':
+                contents.copy();
+                break;
+              case 'paste':
+                contents.paste();
+                break;
+              case 'paste-plain':
+                contents.pasteAndMatchStyle();
+                break;
+              case 'select-all':
+                contents.selectAll();
+                break;
+              case 'back':
+                if (contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
+                break;
+              case 'forward':
+                if (contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
+                break;
+              case 'reload':
+                contents.reload();
+                break;
+              case 'open-external':
+                void shell.openExternal(action.url).catch(() => {});
+                break;
+              case 'inspect':
+                contents.inspectElement(action.x, action.y);
+                break;
+            }
+          },
+        };
+      });
+      Menu.buildFromTemplate(template).popup({ ...(win && !win.isDestroyed() ? { window: win } : {}) });
     });
   }
 

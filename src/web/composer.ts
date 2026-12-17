@@ -1,4 +1,4 @@
-import type { FollowUpBehavior, NoteSummary, ReviewSummary } from '../shared.ts';
+import type { BrowserResourceInput, FollowUpBehavior, NoteSummary, ReviewSummary } from '../shared.ts';
 import { requestId } from './request-id.ts';
 import { sendsMessage as baseSendsMessage } from '../../engine/src/web/send-key.ts';
 import { loadSendKeyPreference, type SendKeyPreference } from './send-key-preferences.ts';
@@ -135,7 +135,7 @@ const INTERACTIVE_COMPOSER_SELECTOR = [
   '[role="menuitemradio"]', '[role="menuitemcheckbox"]', '[role="option"]', '[role="listbox"]',
   '[role="tablist"]', '[role="tab"]', '[role="radiogroup"]', '[role="radio"]',
   '[contenteditable="true"]',
-  '.review-draft', '.composer-attachments', '.message-attachments', '.skill-chip',
+  '.review-draft', '.composer-attachments', '.message-attachments', '.browser-resources', '.browser-resource-card', '.skill-chip',
   '.attachment-error', '.attachment-agent-hint',
   '.agent-picker-panel', '.task-permissions-menu', '.context-panel', '.action-menu',
 ].join(', ');
@@ -153,7 +153,7 @@ export function isInteractiveComposerTarget(target: EventTarget | null): boolean
 
 type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 // Feedback sends the unsent review updates on their own; a skill runs with or without text.
-export type Message = { text: string; requestKey: string; feedback?: true; skill?: string; attachments?: string[]; notes?: NoteSummary[]; dispatch?: FollowUpBehavior };
+export type Message = { text: string; requestKey: string; feedback?: true; skill?: string; attachments?: string[]; browserResources?: BrowserResourceInput[]; notes?: NoteSummary[]; dispatch?: FollowUpBehavior };
 
 // The server counts undelivered feedback events, excluding those already queued.
 // Older summaries only report decision totals; a confirmed zero takes precedence.
@@ -194,18 +194,19 @@ export class ComposerDraft {
     this.changed();
   }
 
-  async submit(source: 'draft' | 'feedback', send: (message: Message) => Promise<unknown>, skill?: string, attachments: string[] = [], notes: NoteSummary[] = [], instructions = '', dispatch?: FollowUpBehavior): Promise<boolean> {
+  async submit(source: 'draft' | 'feedback', send: (message: Message) => Promise<unknown>, skill?: string, attachments: string[] = [], notes: NoteSummary[] = [], instructions = '', browserResources: BrowserResourceInput[] = [], dispatch?: FollowUpBehavior): Promise<boolean> {
     const draftText = this.text;
     const text = source === 'draft' ? [draftText.trim(), instructions.trim()].filter(Boolean).join('\n\n') : '';
-    if (this.sending || (source === 'draft' && !text.trim() && !skill && !attachments.length && !notes.length)) return false;
+    if (this.sending || (source === 'draft' && !text.trim() && !skill && !attachments.length && !browserResources.length && !notes.length)) return false;
     const requestStorage = this.key + (source === 'draft' ? ':request' : ':feedback-request');
-    this.requestKeys[source] = requestId(this.storage, requestStorage, JSON.stringify(dispatch ? [text.trim(), skill || '', attachments, notes, dispatch] : [text.trim(), skill || '', attachments, notes]), this.newId);
+    const requestKeyParts = [text.trim(), skill || '', attachments, notes, ...(browserResources.length ? [browserResources.map(r => r.id)] : []), ...(dispatch ? [dispatch] : [])];
+    this.requestKeys[source] = requestId(this.storage, requestStorage, JSON.stringify(requestKeyParts), this.newId);
     this.sending = true; this.sendingSource = source;
     this.changed();
     const revision = this.revision;
     const requestKey = this.requestKeys[source], savedRequest = this.storage.getItem(requestStorage);
     try {
-      await send({ text: text.trim(), requestKey, ...(source === 'feedback' ? { feedback: true as const } : {}), ...(notes.length ? { notes } : {}), ...(skill ? { skill } : {}), ...(source === 'draft' && attachments.length ? { attachments } : {}), ...(dispatch ? { dispatch } : {}) });
+      await send({ text: text.trim(), requestKey, ...(source === 'feedback' ? { feedback: true as const } : {}), ...(notes.length ? { notes } : {}), ...(skill ? { skill } : {}), ...(source === 'draft' && attachments.length ? { attachments } : {}), ...(source === 'draft' && browserResources.length ? { browserResources } : {}), ...(dispatch ? { dispatch } : {}) });
       if (this.storage.getItem(requestStorage) === savedRequest) this.storage.removeItem(requestStorage);
       if (source === 'draft' && this.revision === revision) {
         // A task can be reopened while its previous request is still pending.

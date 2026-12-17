@@ -2,6 +2,8 @@ export * from './types.js';
 export * from './academic-id.js';
 export * from './academic-reader.js';
 export * from './url.js';
+export * from './context-menu.js';
+export * from './picker.js';
 export * from './user-agent.js';
 export * from './store.js';
 export * from './downloads.js';

@@ -16,6 +16,14 @@ import type {
   BrowserControlSnapshot,
   BrowserPendingDialog,
 } from '../../desktop/browser/protocol.ts';
+import type {
+  AcademicSnapshot,
+  AcademicSnapshotOptions,
+} from '../../desktop/browser/academic-reader.ts';
+import type {
+  BrowserCapturedElement,
+  BrowserPickResult,
+} from '../../desktop/browser/picker.ts';
 
 declare global {
   interface Window {
@@ -51,11 +59,16 @@ declare global {
         respondDialog(projectId: string, dialogId: string, accept: boolean, text?: string): Promise<boolean>;
         showDownload(projectId: string, downloadId: string): Promise<boolean>;
         readDownload(projectId: string, downloadId: string): Promise<{ filename: string; data: Uint8Array } | null>;
+        academicSnapshot(projectId: string, tabId: string, options?: AcademicSnapshotOptions): Promise<AcademicSnapshot | null>;
+        pickElement?(projectId: string, tabId: string): Promise<BrowserPickResult>;
+        cancelPicker?(projectId: string, tabId: string): Promise<void>;
         onState(listener: (snapshot: ProjectBrowserSnapshot) => void): () => void;
         onDownload(listener: (record: BrowserDownloadRecord) => void): () => void;
         onControl(listener: (snapshot: BrowserControlSnapshot) => void): () => void;
         onDialogs(listener: (payload: { projectId: string; dialogs: BrowserPendingDialog[] }) => void): () => void;
         onRevealTab(listener: (payload: { projectId: string; tabId: string }) => void): () => void;
+        onCapturedResource?(listener: (payload: { projectId: string; tabId: string; capture: BrowserCapturedElement }) => void): () => void;
+        onStartPicker?(listener: (payload: { projectId: string; tabId: string }) => void): () => void;
       };
     };
   }

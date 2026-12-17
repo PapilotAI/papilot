@@ -1070,10 +1070,72 @@ export class Library {
     const got = await this.download(url);
     if (got === 'unavailable') throw refuse('Could not reach that address. Try again later or find another copy.');
     if (!got) throw refuse('That address gave no PDF: it may need a browser or a sign-in, or not be a public web address. Find a direct link to an openly available PDF.');
-    const { hash } = got;
+    return this.verifyAndClaimAgentPdf(got.hash, got.url, input, known, refuse);
+  }
+
+  /** Add PDF bytes obtained for an entry (such as a completed PDF downloaded
+   * through Papilot Desktop's built-in browser), enforcing the same first-page
+   * title/DOI check and rejection tracking as addFrom. */
+  async addFromBytes(bytes: Uint8Array, input: LibraryInput, sourceUrl = '') {
+    const known = identify(input), refuse = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
+    if (!known.ids.length) throw refuse('This entry has no DOI, arXiv identifier, author or year to keep a PDF for. Tell the author.');
+    if (this.linked(known)) throw refuse(`${input.key} already has a PDF in the library.`);
+    if (!isPdf(bytes)) throw refuse('This file is not a PDF.');
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    if (this.rejected(known.ids, hash)) throw refuse('The author took this PDF away from this work as not being it.');
+    this.writeOwnFile(hash, bytes);
+    let safeUrl = '';
+    if (sourceUrl && sourceUrl.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(sourceUrl)) {
+      try {
+        const parsed = new URL(sourceUrl.trim());
+        if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password && parsed.href.length <= 4096) {
+          safeUrl = parsed.href;
+        }
+      } catch { /* drop malformed source URL */ }
+    }
+    return this.verifyAndClaimAgentPdf(hash, safeUrl, input, known, refuse, bytes);
+  }
+
+  private writeOwnFile(hash: string, bytes: Uint8Array) {
+    const file = this.own(hash);
+    if (fs.existsSync(file)) return;
+    const temporary = path.join(this.dir, 'files', `.${randomUUID()}.tmp`);
+    try {
+      fs.writeFileSync(temporary, bytes);
+      fs.renameSync(temporary, file);
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
+  }
+
+  private async verifyAndClaimAgentPdf(
+    hash: string,
+    sourceUrl: string,
+    input: LibraryInput,
+    known: Known,
+    refuse: (message: string) => Error,
+    bytes?: Uint8Array,
+  ) {
     if (this.rejected(known.ids, hash)) { this.dropIfUnlinked(hash); throw refuse('The author took this PDF away from this work as not being it.'); }
-    const { snapshot, kept } = await this.adopt(hash, 'agent', got.url, snapshot => Boolean(snapshot && looksLike({ ...snapshot, lines: snapshot.lines.filter(line => line.page === 0) }, input.fields.title ?? '', known.doi)));
+    const preStored = this.stored(hash);
+    let result: { snapshot: ReviewSnapshot | null; kept: boolean };
+    try {
+      result = await this.adopt(hash, 'agent', sourceUrl, snapshot => Boolean(snapshot && looksLike({ ...snapshot, lines: snapshot.lines.filter(line => line.page === 0) }, input.fields.title ?? '', known.doi)));
+    } catch (error) {
+      if (preStored?.file) fs.rmSync(this.own(hash), { force: true }); else this.dropIfUnlinked(hash);
+      throw error;
+    }
+    const { snapshot, kept } = result;
     if (!kept) throw refuse(snapshot ? 'The first page of this PDF shows neither the work\'s full title nor its DOI, so it was not kept. Find a copy of this work itself.' : 'This PDF has no selectable text, so Papilot cannot check that it is the work. Tell the author, who can add it in Library.');
+    // If a concurrent unlinked cleanup removed the file while adopting, restore from bytes if available.
+    if (!this.file(hash)) {
+      if (bytes) {
+        this.writeOwnFile(hash, bytes);
+        if (!this.stored(hash)) this.save(hash, { source: 'agent', url: sourceUrl, pages: snapshot?.lines.reduce((m, l) => Math.max(m, l.page + 1), 0) ?? null, text: 'ready', added: this.now });
+      } else {
+        throw refuse('Could not reach that address. Try again later or find another copy.');
+      }
+    }
     // Another PDF linked meanwhile stays the entry's.
     if (!this.claim(known, hash)) throw refuse(`${input.key} already has a PDF in the library.`);
     return { hash, pages: this.stored(hash)?.pages ?? null };
