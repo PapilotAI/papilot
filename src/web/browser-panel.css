@@ -64,15 +64,15 @@
   justify-content: center;
   gap: 5px;
   flex: none;
-  min-inline-size: 28px;
-  min-block-size: 28px;
+  min-inline-size: var(--control-height);
+  min-block-size: var(--control-height);
   padding-inline: 8px;
   border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg-subtle);
+  border-radius: var(--r);
+  background: var(--raised);
   color: var(--text);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -85,8 +85,8 @@
 
 .browser-action-btn.is-active,
 .browser-action-btn[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--accent-soft, color-mix(in srgb, var(--accent) 14%, var(--bg)));
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
   color: var(--accent);
 }
 
@@ -106,7 +106,7 @@
     color: var(--text);
   }
   .browser-action-btn:not([aria-disabled="true"]):hover {
-    border-color: var(--line-hover);
+    border-color: var(--line-strong);
     background: var(--bg-hover);
   }
   .browser-shortcut:hover {

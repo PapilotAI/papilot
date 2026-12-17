@@ -4,7 +4,7 @@
   gap: 7px;
   list-style: none;
   margin: 0;
-  padding: 8px 8px 0;
+  padding: 10px 12px 0;
   min-width: 0;
   white-space: normal;
   max-height: min(260px, 32svh);
@@ -38,22 +38,24 @@
   align-items: stretch;
   min-width: 0;
   width: 100%;
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--accent-soft) 34%, var(--bg));
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--raised);
   color: var(--text);
   overflow: hidden;
-  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+  transition: border-color 0.14s ease, background 0.14s ease;
 }
 
-.browser-resource-card:hover {
-  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
-  background: color-mix(in srgb, var(--accent-soft) 52%, var(--bg));
+@media (hover: hover) {
+  .browser-resource-card:not(.is-failed):hover {
+    border-color: var(--line-strong);
+    background: var(--bg-hover);
+  }
 }
 
 .browser-resource-card.is-failed {
-  border-color: color-mix(in srgb, var(--red) 45%, var(--line));
-  background: color-mix(in srgb, var(--red) 6%, var(--bg));
+  border-color: var(--red-line);
+  background: var(--red-soft);
 }
 
 .browser-resource-main {
@@ -72,9 +74,9 @@
 }
 
 .browser-resource-main:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-  border-radius: 9px;
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+  border-radius: calc(var(--r-md) - 1px);
 }
 
 .browser-resource-thumb {
@@ -85,10 +87,10 @@
   flex-shrink: 0;
   width: 40px;
   height: 40px;
-  border-radius: 7px;
+  border-radius: var(--r);
   border: 1px solid var(--line);
-  background: var(--bg);
-  color: var(--accent);
+  background: var(--bg-subtle);
+  color: var(--text-2);
   overflow: hidden;
 }
 
@@ -143,8 +145,8 @@
   flex-shrink: 0;
   max-width: 140px;
   padding: 1px 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
   color: var(--accent);
   font: 600 10px/1.45 var(--sans);
   letter-spacing: 0.01em;
@@ -154,12 +156,12 @@
 }
 
 .browser-resource-badge[data-kind='reviews'] {
-  background: color-mix(in srgb, var(--amber, #d97706) 16%, transparent);
-  color: var(--amber, #b45309);
+  background: var(--amber-soft);
+  color: var(--amber-text);
 }
 
 .browser-resource-host {
-  font: 400 10.5px/1.3 var(--sans);
+  font: 400 var(--text-xs)/1.3 var(--sans);
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -167,7 +169,7 @@
 }
 
 .browser-resource-title {
-  font: 550 12px/1.3 var(--sans);
+  font: 500 var(--text-sm)/1.3 var(--sans);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -175,7 +177,7 @@
 }
 
 .browser-resource-meta {
-  font: 400 11px/1.3 var(--sans);
+  font: 400 var(--text-xs)/1.3 var(--sans);
   color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -195,8 +197,8 @@
 }
 
 .browser-resource-controls .icon-button {
-  width: 24px;
-  height: 24px;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
   color: var(--text-2);
 }
 
@@ -206,10 +208,10 @@ dialog.browser-resource-dialog {
   max-height: min(84svh, 760px);
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--bg);
+  border-radius: var(--r-xl);
+  background: var(--raised);
   color: var(--text);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--float);
   overflow: hidden;
 }
 
@@ -223,7 +225,7 @@ dialog.browser-resource-dialog:modal {
 }
 
 dialog.browser-resource-dialog::backdrop {
-  background: rgba(15, 23, 42, 0.46);
+  background: var(--scrim);
   backdrop-filter: blur(2px);
   overflow: hidden;
   overscroll-behavior: contain;
@@ -237,7 +239,7 @@ dialog.browser-resource-dialog::backdrop {
   gap: 12px;
   padding: 14px 16px 12px;
   border-bottom: 1px solid var(--line);
-  background: var(--bg-subtle, var(--bg));
+  background: var(--raised);
 }
 
 .browser-resource-dialog-title-wrap {
@@ -253,26 +255,26 @@ dialog.browser-resource-dialog::backdrop {
   gap: 5px;
   width: fit-content;
   padding: 2px 8px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
   color: var(--accent);
-  font: 600 11px/1.4 var(--sans);
+  font: 600 var(--text-xs)/1.4 var(--sans);
 }
 
 .browser-resource-pill[data-kind='reviews'] {
-  background: color-mix(in srgb, var(--amber, #d97706) 16%, transparent);
-  color: var(--amber, #b45309);
+  background: var(--amber-soft);
+  color: var(--amber-text);
 }
 
 .browser-resource-dialog-title {
   margin: 0;
-  font: 600 15px/1.35 var(--sans);
+  font: 600 var(--text-md)/1.35 var(--sans);
   color: var(--text);
   word-break: break-word;
 }
 
 .browser-resource-dialog-url {
-  font: 400 12px/1.3 var(--sans);
+  font: 400 var(--text-sm)/1.3 var(--sans);
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -302,7 +304,7 @@ dialog.browser-resource-dialog::backdrop {
   gap: 8px;
   padding: 10px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   background: var(--bg-muted);
 }
 
@@ -313,18 +315,18 @@ dialog.browser-resource-dialog::backdrop {
   width: auto;
   height: auto;
   margin: 0 auto;
-  border-radius: 6px;
+  border-radius: var(--r);
   object-fit: contain;
 }
 
 .browser-resource-dialog-figure figcaption {
-  font: 400 12px/1.45 var(--sans);
+  font: 400 var(--text-sm)/1.45 var(--sans);
   color: var(--text-2);
 }
 
 .browser-resource-dialog-authors {
   margin: 0;
-  font: 400 12.5px/1.45 var(--sans);
+  font: 400 var(--text-sm)/1.45 var(--sans);
   color: var(--text-2);
 }
 
@@ -340,9 +342,9 @@ dialog.browser-resource-dialog::backdrop {
 .browser-resource-dialog-meta li {
   padding: 2px 8px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--r);
   background: var(--bg-muted);
-  font: 500 11px/1.4 var(--sans);
+  font: 500 var(--text-xs)/1.4 var(--sans);
   color: var(--text-2);
 }
 
@@ -350,10 +352,10 @@ dialog.browser-resource-dialog::backdrop {
   margin: 0;
   padding: 10px 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--bg-muted);
   color: var(--text);
-  font: 400 12px/1.5 var(--sans);
+  font: 400 var(--text-sm)/1.5 var(--sans);
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 280px;
@@ -362,7 +364,7 @@ dialog.browser-resource-dialog::backdrop {
 
 .browser-resource-dialog-excerpt {
   margin: 0;
-  font: 400 13px/1.55 var(--sans);
+  font: 400 var(--text-base)/1.55 var(--sans);
   color: var(--text-2);
 }
 

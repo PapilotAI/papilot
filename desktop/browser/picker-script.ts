@@ -291,17 +291,17 @@ export function buildInteractivePickerScript(): string {
       .box {
         position: fixed;
         box-sizing: border-box;
-        border: 2px solid #2563eb;
-        background: rgba(37, 99, 235, 0.13);
-        border-radius: 5px;
-        box-shadow: 0 0 0 1px rgba(255,255,255,0.75), 0 8px 24px rgba(15, 23, 42, 0.18);
+        border: 2px solid #1b4ed8;
+        background: rgba(27, 78, 216, 0.13);
+        border-radius: 6px;
+        box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72), 0 8px 24px rgba(0, 0, 0, 0.18);
         pointer-events: none;
         display: none;
         transition: none;
       }
       .box.dragging {
         border-style: dashed;
-        background: rgba(37, 99, 235, 0.16);
+        background: rgba(27, 78, 216, 0.16);
       }
       .tag {
         position: fixed;
@@ -311,14 +311,14 @@ export function buildInteractivePickerScript(): string {
         max-width: min(440px, calc(100vw - 16px));
         padding: 4px 9px;
         border-radius: 999px;
-        background: rgba(15, 23, 42, 0.92);
-        color: #f8fafc;
+        background: rgba(17, 17, 17, 0.92);
+        color: #f5f5f5;
         font: 500 12px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         letter-spacing: 0.01em;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
         pointer-events: none;
       }
       .tag-kind {
@@ -326,11 +326,11 @@ export function buildInteractivePickerScript(): string {
         font-weight: 600;
       }
       .tag-dim {
-        color: #cbd5e1;
+        color: #d4d4d8;
         font-variant-numeric: tabular-nums;
       }
       .tag-hint {
-        color: #94a3b8;
+        color: #a3a3a3;
       }
     \`;
     const box = document.createElement('div');
