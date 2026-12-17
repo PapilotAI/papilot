@@ -12,13 +12,18 @@ import latex from './brand-icons/latex.svg';
 import mistral from './brand-icons/mistral.svg';
 import minimax from './brand-icons/minimax.svg';
 import arxiv from './brand-icons/arxiv.svg';
+import googlescholar from './brand-icons/googlescholar.svg';
+import openreview from './brand-icons/openreview.svg';
+import semanticscholar from './brand-icons/semanticscholar.svg';
+import ieee from './brand-icons/ieee.svg';
+import acm from './brand-icons/acm.svg';
 import overleaf from './brand-icons/overleaf.svg';
 import zotero from './brand-icons/zotero.svg';
 import { PapilotMark } from './papilot-mark.tsx';
 import { Icon } from './icons.tsx';
 import './brand-icon.css';
 
-const maskMarks = { grok, kimi, glm, zcode, deepseek, qwen, qoder, codebuddy, workbuddy, latex, mistral, minimax, arxiv, overleaf, zotero };
+const maskMarks = { grok, kimi, glm, zcode, deepseek, qwen, qoder, codebuddy, workbuddy, latex, mistral, minimax, arxiv, googlescholar, openreview, semanticscholar, ieee, acm, overleaf, zotero };
 type InlineBrand = 'papilot' | 'collaboration' | 'antigravity' | 'gemini' | 'codex' | 'openai' | 'chatgpt' | 'claude' | 'opencode' | 'cursor' | 'pi' | 'copilot' | 'openrouter' | 'github' | 'git';
 export type Brand = InlineBrand | keyof typeof maskMarks;
 

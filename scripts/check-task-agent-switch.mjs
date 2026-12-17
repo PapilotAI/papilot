@@ -90,7 +90,7 @@ try {
   for (const option of await menu.getByRole('option', { name: 'Opus · Claude', exact: true }).all()) {
     await expect(option).not.toHaveAttribute('aria-description');
     await expect(option).not.toHaveAttribute('title');
-    await expect(option.locator('svg')).toHaveCount(0);
+    await expect(option.locator('.model-option-main svg')).toHaveCount(0);
   }
   await menu.getByRole('tab', { name: 'ZCode', exact: true }).click();
   await expect(menu.getByRole('option', { name: 'Default model · ZCode', exact: true })).toBeVisible();

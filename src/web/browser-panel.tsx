@@ -1,7 +1,9 @@
 import './browser-panel.css';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { BrandIcon, type Brand } from './brand-icon.tsx';
 import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
+import { PapilotMark } from './papilot-mark.tsx';
 import {
   buildElementResource,
   buildPaperResource,
@@ -12,13 +14,13 @@ import {
 import type { BrowserDownloadRecord, BrowserTabAction, BrowserTabState } from '../../desktop/browser/types.ts';
 import type { BrowserActivityKey, BrowserControlTabState, BrowserPendingDialog } from '../../desktop/browser/protocol.ts';
 
-const ACADEMIC_SHORTCUTS = [
-  { name: 'Google Scholar', host: 'scholar.google.com', url: 'https://scholar.google.com/' },
-  { name: 'arXiv', host: 'arxiv.org', url: 'https://arxiv.org/' },
-  { name: 'OpenReview', host: 'openreview.net', url: 'https://openreview.net/' },
-  { name: 'Semantic Scholar', host: 'semanticscholar.org', url: 'https://www.semanticscholar.org/' },
-  { name: 'IEEE Xplore', host: 'ieeexplore.ieee.org', url: 'https://ieeexplore.ieee.org/' },
-  { name: 'ACM Digital Library', host: 'dl.acm.org', url: 'https://dl.acm.org/' },
+const ACADEMIC_SHORTCUTS: readonly { name: string; host: string; url: string; brand: Brand }[] = [
+  { name: 'Google Scholar', host: 'scholar.google.com', url: 'https://scholar.google.com/', brand: 'googlescholar' },
+  { name: 'arXiv', host: 'arxiv.org', url: 'https://arxiv.org/', brand: 'arxiv' },
+  { name: 'OpenReview', host: 'openreview.net', url: 'https://openreview.net/', brand: 'openreview' },
+  { name: 'Semantic Scholar', host: 'semanticscholar.org', url: 'https://www.semanticscholar.org/', brand: 'semanticscholar' },
+  { name: 'IEEE Xplore', host: 'ieeexplore.ieee.org', url: 'https://ieeexplore.ieee.org/', brand: 'ieee' },
+  { name: 'ACM Digital Library', host: 'dl.acm.org', url: 'https://dl.acm.org/', brand: 'acm' },
 ];
 
 function isDocumentOccluded(viewport: HTMLElement | null): boolean {
@@ -682,19 +684,27 @@ export function BrowserTabView({
       <div ref={viewportRef} className="browser-viewport">
         {poppedOut ? (
           <div className="browser-start">
-            <h2>{t('Browser stays in the main window')}</h2>
+            <div className="browser-start-head">
+              <PapilotMark size={28} className="browser-start-mark"/>
+              <h2>{t('Browser stays in the main window')}</h2>
+            </div>
             <p>{t('Move this panel back into the main window to display the live webpage.')}</p>
           </div>
         ) : !tab.url ? (
           <div className="browser-start">
-            <h2>{t('Built-in Browser')}</h2>
-            <p>{t('Sign in to university portals and academic publishers once across all documents. Tabs belong to this document and stay active in the background when hidden.')}</p>
+            <div className="browser-start-head">
+              <PapilotMark size={28} className="browser-start-mark"/>
+              <h2>{t('Built-in Browser')}</h2>
+            </div>
             <ul className="browser-shortcuts" aria-label={t('Academic shortcuts')}>
               {ACADEMIC_SHORTCUTS.map(site => (
                 <li key={site.url}>
                   <button type="button" className="browser-shortcut" onClick={() => void navigateTo(site.url)}>
-                    <span className="browser-shortcut-name">{site.name}</span>
-                    <span className="browser-shortcut-host">{site.host}</span>
+                    <span className="browser-shortcut-icon" aria-hidden="true"><BrandIcon name={site.brand} size={16}/></span>
+                    <span className="browser-shortcut-meta">
+                      <span className="browser-shortcut-name">{site.name}</span>
+                      <span className="browser-shortcut-host">{site.host}</span>
+                    </span>
                   </button>
                 </li>
               ))}
