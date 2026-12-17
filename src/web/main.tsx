@@ -1772,6 +1772,36 @@ function App() {
     paletteOpen: commandPaletteOpen,
     connectGated: Boolean(connectGate && !connectGate.authenticated),
   };
+  const paletteOpenerRef = useRef<HTMLElement | null>(null);
+  const resolveComposerPickerTarget = useCallback((preferredFocus?: HTMLElement | null): HTMLButtonElement | null => {
+    const visibleButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-agent-picker-composer="true"]')]
+      .filter(btn => btn.isConnected && btn.offsetParent !== null);
+    if (!visibleButtons.length) return null;
+    const openBtn = visibleButtons.find(btn => {
+      if (btn.disabled) return false;
+      const controls = btn.getAttribute('aria-controls');
+      const popover = controls ? document.getElementById(controls) : null;
+      return Boolean(popover?.matches(':popover-open'));
+    });
+    if (openBtn) return openBtn;
+    const focused = preferredFocus && preferredFocus.isConnected
+      ? preferredFocus
+      : (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    if (focused) {
+      const container = focused.closest('.composer, .activity-panel, .new-task-panel');
+      if (container) {
+        const inFocused = visibleButtons.find(btn => container.contains(btn));
+        // Never fall through to another pane when the focused composer's picker is disabled.
+        if (inFocused) return inFocused.disabled ? null : inFocused;
+      }
+    }
+    const candidates = visibleButtons.filter(btn => !btn.disabled);
+    if (!candidates.length) return null;
+    if (candidates.length === 1) return candidates[0];
+    return candidates.find(btn => Boolean(btn.closest('#conversation-panel')))
+      || candidates.find(btn => Boolean(btn.closest('.new-task-panel')))
+      || candidates[0];
+  }, []);
   useEffect(() => {
     const closeOpenPopovers = () => {
       for (const popover of document.querySelectorAll<HTMLElement>('[popover]:popover-open')) {
@@ -1793,6 +1823,7 @@ function App() {
       if (openDialog || document.querySelector('.modal-backdrop')) return;
       event.preventDefault();
       event.stopPropagation();
+      paletteOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       closeOpenPopovers();
       setCommandPaletteOpen(true);
     };
@@ -1808,33 +1839,6 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    const resolveComposerPickerTarget = (): HTMLButtonElement | null => {
-      const visibleButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-agent-picker-composer="true"]')]
-        .filter(btn => btn.isConnected && btn.offsetParent !== null);
-      if (!visibleButtons.length) return null;
-      const openBtn = visibleButtons.find(btn => {
-        if (btn.disabled) return false;
-        const controls = btn.getAttribute('aria-controls');
-        const popover = controls ? document.getElementById(controls) : null;
-        return Boolean(popover?.matches(':popover-open'));
-      });
-      if (openBtn) return openBtn;
-      const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      if (focused) {
-        const container = focused.closest('.composer, .activity-panel, .new-task-panel');
-        if (container) {
-          const inFocused = visibleButtons.find(btn => container.contains(btn));
-          // Never fall through to another pane when the focused composer's picker is disabled.
-          if (inFocused) return inFocused.disabled ? null : inFocused;
-        }
-      }
-      const candidates = visibleButtons.filter(btn => !btn.disabled);
-      if (!candidates.length) return null;
-      if (candidates.length === 1) return candidates[0];
-      return candidates.find(btn => Boolean(btn.closest('#conversation-panel')))
-        || candidates.find(btn => Boolean(btn.closest('.new-task-panel')))
-        || candidates[0];
-    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return;
       const cur = shortcutState.current;
@@ -2801,6 +2805,10 @@ function App() {
   // Overleaf hosts LaTeX projects; hide its sync entry for Typst and Markdown documents.
   const canSyncOverleaf = !isPlayground && gitAvailable && !isMarkdownDoc && !isTypstDoc;
   useEffect(() => { if (!canSyncOverleaf && !overleafSync) setOverleafOpen(false); }, [canSyncOverleaf, Boolean(overleafSync)]);
+  const canRegenerateComparison = Boolean(
+    task && !project?.origin && !(task.document ? isMarkdown(task.document) : markdownBuild)
+    && (fullPdfUrl || firstComparison) && !comparisonRetryBusy && online,
+  );
   // A Markdown document's review is its page; there is no PDF comparison.
   const reviewTools = task && !project?.origin && !(task.document ? isMarkdown(task.document) : markdownBuild) && (fullPdfUrl || firstComparison) ? <>
     {fullPdfUrl && <a className="icon-button full-pdf-link" href={fullPdfUrl} target="_blank" rel="noreferrer" aria-label={t('Full PDF')} title={t('Open the full PDF')}><Icon name="pdf" size={16}/></a>}
@@ -3064,6 +3072,7 @@ function App() {
     activeTask: task,
     activeTaskRunning: Boolean(task && ACTIVE.includes(task.status)),
     activeTaskHasSource: Boolean(task && taskSource.tab),
+    canRegenerateComparison,
     page,
     manuscriptOpen,
     isMarkdownDoc,
@@ -3201,30 +3210,31 @@ function App() {
       window.print();
     },
     onOpenModelPicker: (command: 'toggle' | 'permissions' = 'toggle') => {
+      const opener = paletteOpenerRef.current;
       requestAnimationFrame(() => {
-        const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-agent-picker-composer="true"]')]
-          .filter(btn => btn.isConnected && btn.offsetParent !== null && !btn.disabled);
-        const targetBtn =
-          buttons.find(btn => Boolean(btn.closest('#conversation-panel')))
-          || buttons.find(btn => Boolean(btn.closest('.new-task-panel')))
-          || buttons[0];
+        const targetBtn = resolveComposerPickerTarget(opener);
         if (targetBtn) {
           targetBtn.dispatchEvent(new CustomEvent(AGENT_PICKER_SHORTCUT_EVENT, { detail: { command }, cancelable: true }));
-        } else {
-          setSelected('');
-          setPage('manuscript');
-          showManuscriptPanel('task');
-          requestAnimationFrame(() => {
-            const btn = document.querySelector<HTMLButtonElement>('.new-task-panel [data-agent-picker-composer="true"]:not(:disabled)');
-            btn?.dispatchEvent(new CustomEvent(AGENT_PICKER_SHORTCUT_EVENT, { detail: { command }, cancelable: true }));
-          });
+          return;
         }
+        const anyVisible = [...document.querySelectorAll<HTMLButtonElement>('[data-agent-picker-composer="true"]')]
+          .some(btn => btn.isConnected && btn.offsetParent !== null);
+        if (anyVisible) return;
+        setSelected('');
+        setPage('manuscript');
+        showManuscriptPanel('task');
+        requestAnimationFrame(() => {
+          const btn = document.querySelector<HTMLButtonElement>('.new-task-panel [data-agent-picker-composer="true"]:not(:disabled)');
+          btn?.dispatchEvent(new CustomEvent(AGENT_PICKER_SHORTCUT_EVENT, { detail: { command }, cancelable: true }));
+        });
       });
     },
     onShowTaskChat: () => { showChat(); },
     onShowTaskReview: () => { showReview(); },
     onTogglePinTask: row => { void pinTask(row); },
     onRenameTask: row => {
+      setTaskSearch('');
+      setShowArchived(Boolean(row.archivedAt));
       setSidebarVisible(true);
       if (narrow) setSidebar(true);
       requestAnimationFrame(() => setRenaming(row.id));

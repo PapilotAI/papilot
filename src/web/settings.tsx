@@ -66,7 +66,10 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
   useEffect(loadNoteAlternatives, []);
   const [page, setPage] = useState<SettingsPage>(initialPage === 'git-conflicts' ? 'git' : initialPage === 'updates' ? 'general' : initialPage);
   const [showCategories, setShowCategories] = useState(() => initialPage === 'general' && window.matchMedia('(max-width: 760px)').matches);
+  const lastNav = useRef({ initialPage, initialPageSeq });
   useEffect(() => {
+    if (lastNav.current.initialPage === initialPage && lastNav.current.initialPageSeq === initialPageSeq) return;
+    lastNav.current = { initialPage, initialPageSeq };
     if (initialPage === 'updates') {
       focusUpdates.current = true;
       setPage('general');

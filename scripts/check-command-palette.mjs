@@ -195,6 +195,29 @@ try {
 
   await page.screenshot({ path: 'test-results/command-palette-light.png' });
 
+  // 1b. Scrolling to bottom then typing a broad query must reset scrollTop to 0 so the active first item stays visible
+  const scrolledThenTyped = await palette.evaluate(el => {
+    const list = el.querySelector('.command-palette-list');
+    if (!list) return { scrolled: 0 };
+    list.scrollTop = list.scrollHeight;
+    return { scrolled: list.scrollTop };
+  });
+  assert.ok(scrolledThenTyped.scrolled > 0, `Expected palette list to be scrollable, got scrollTop=${scrolledThenTyped.scrolled}`);
+  await input.fill('a');
+  const afterQueryScroll = await palette.evaluate(el => {
+    const list = el.querySelector('.command-palette-list');
+    const active = el.querySelector('.command-palette-item[data-active="true"]');
+    const listRect = list?.getBoundingClientRect();
+    const activeRect = active?.getBoundingClientRect();
+    return {
+      scrollTop: list?.scrollTop ?? -1,
+      activeVisible: Boolean(listRect && activeRect && activeRect.top >= listRect.top - 1 && activeRect.bottom <= listRect.bottom + 1),
+    };
+  });
+  assert.equal(afterQueryScroll.scrollTop, 0, `Expected scrollTop=0 after typing query, got ${afterQueryScroll.scrollTop}`);
+  assert.equal(afterQueryScroll.activeVisible, true, 'Expected first matching item to be visible after query change');
+  await input.fill('');
+
   // 2. Test keyboard navigation + Theme submenu + swatches + Backspace back
   await input.fill('Change theme');
   await expect(palette.locator('[data-command-value="action:change-theme"]')).toHaveAttribute('data-active', 'true');
@@ -215,6 +238,24 @@ try {
   await page.keyboard.press('Backspace');
   await expect(palette.locator('.command-palette-back')).toHaveCount(0);
   await expect(input).toHaveValue('Change theme');
+
+  // 2b. Popping a submenu entered from a scrolled-down root item scrolls the restored item into view
+  await input.fill('');
+  const themeRow = palette.locator('[data-command-value="action:change-theme"]');
+  await themeRow.scrollIntoViewIfNeeded();
+  await themeRow.click();
+  await expect(palette.locator('.command-palette-back')).toBeVisible();
+  await page.keyboard.press('Backspace');
+  await expect(palette.locator('.command-palette-back')).toHaveCount(0);
+  await expect(themeRow).toHaveAttribute('data-active', 'true');
+  const restoredVisible = await palette.evaluate(el => {
+    const list = el.querySelector('.command-palette-list');
+    const active = el.querySelector('[data-command-value="action:change-theme"]');
+    const listRect = list?.getBoundingClientRect();
+    const activeRect = active?.getBoundingClientRect();
+    return Boolean(listRect && activeRect && activeRect.top >= listRect.top - 1 && activeRect.bottom <= listRect.bottom + 1);
+  });
+  assert.equal(restoredVisible, true, 'Expected restored submenu trigger to be scrolled into view on Backspace');
 
   // 3. Test ">" actions-only mode (including nested submenu items) & search results screenshot
   await input.fill('>');

@@ -243,15 +243,13 @@ export function CommandPalette({
   }, [open, resolvedActiveValue, selectableItems, updateScrollFade]);
 
   const popSubmenu = useCallback(() => {
-    setViewStack(stack => {
-      if (stack.length === 0) return stack;
-      const popped = stack[stack.length - 1]!;
-      setQuery(popped.previousQuery);
-      setActiveValue(popped.previousActiveValue);
-      return stack.slice(0, -1);
-    });
+    if (!currentStackEntry) return;
+    keyboardNavRef.current = true;
+    setViewStack(stack => stack.slice(0, -1));
+    setQuery(currentStackEntry.previousQuery);
+    setActiveValue(currentStackEntry.previousActiveValue);
     requestAnimationFrame(() => inputRef.current?.focus());
-  }, []);
+  }, [currentStackEntry]);
 
   const executeItem = useCallback(
     (item: CommandPaletteEntry) => {
@@ -410,6 +408,7 @@ export function CommandPalette({
               onChange={event => {
                 setQuery(event.target.value);
                 setActiveValue(null);
+                if (listRef.current) listRef.current.scrollTop = 0;
               }}
               onKeyDown={handleKeyDown}
             />

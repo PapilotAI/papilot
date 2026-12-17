@@ -37,6 +37,7 @@ export interface WorkspaceCommandsInput {
   readonly activeTask: Task | undefined;
   readonly activeTaskRunning: boolean;
   readonly activeTaskHasSource: boolean;
+  readonly canRegenerateComparison: boolean;
   readonly page: 'manuscript' | 'library' | 'git';
   readonly manuscriptOpen: boolean;
   readonly isMarkdownDoc: boolean;
@@ -138,6 +139,7 @@ export function useWorkspaceCommands(input: WorkspaceCommandsInput): {
       activeTask,
       activeTaskRunning,
       activeTaskHasSource,
+      canRegenerateComparison,
       page,
       manuscriptOpen,
       isMarkdownDoc,
@@ -210,7 +212,7 @@ export function useWorkspaceCommands(input: WorkspaceCommandsInput): {
           );
         }
 
-        if (!isMarkdownDoc && !activeTask.preparation && activeTask.mode !== 'review' && !isCitationsTask) {
+        if (canRegenerateComparison) {
           taskActions.push({
             kind: 'action',
             value: 'task-action:regenerate-review',
@@ -1007,6 +1009,7 @@ export function useWorkspaceCommands(input: WorkspaceCommandsInput): {
     input.activeTask,
     input.activeTaskRunning,
     input.activeTaskHasSource,
+    input.canRegenerateComparison,
     input.page,
     input.manuscriptOpen,
     input.isMarkdownDoc,
