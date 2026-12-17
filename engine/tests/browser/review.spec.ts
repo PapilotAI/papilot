@@ -1277,23 +1277,56 @@ test("pending comparison list groups waiting changes with inline previews and a 
   const desktopOverflow = await page.locator("#paper").evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(desktopOverflow).toBeLessThanOrEqual(1);
 
-  // Standalone mobile viewport check (controls remain within card bounds without overflow).
+  // Standalone mobile viewport check (controls remain within card bounds, and long replacements show both sides).
   await page.setViewportSize({ width: 390, height: 844 });
   await assertCardControlsInBounds(2);
+  const mobileCjkVisible = await page.evaluate(() => {
+    const preview = document.querySelector<HTMLElement>('.change[data-stop="8"] .comparison-waiting-preview');
+    const del = preview?.querySelector<HTMLElement>("del");
+    const ins = preview?.querySelector<HTMLElement>("ins");
+    if (!preview || !del || !ins) return null;
+    const p = preview.getBoundingClientRect(), d = del.getBoundingClientRect(), i = ins.getBoundingClientRect();
+    return {
+      delVisible: d.width > 0 && d.left >= p.left - 1 && d.right <= p.right + 1,
+      insVisible: i.width > 0 && i.left >= p.left - 1 && i.right <= p.right + 1,
+    };
+  });
+  expect(mobileCjkVisible).toEqual({ delVisible: true, insVisible: true });
   const mobileOverflow = await page.locator("#paper").evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(mobileOverflow).toBeLessThanOrEqual(1);
 
-  // Embedded phone mode (data-papilot-phone): detached dock keeps visible status and stays inside viewport.
-  await page.evaluate(() => { document.documentElement.toggleAttribute("data-papilot-phone", true); });
+  // Embedded phone mode (real host stylesheet + data-papilot-phone): detached fixed dock stays inside viewport.
+  const reviewFrameSource = readFileSync(new URL("../../../src/web/review-frame.tsx", import.meta.url), "utf8");
+  const embedCssMatch = reviewFrameSource.match(/style\.textContent\s*=\s*themeStyles\s*\+\s*`([\s\S]*?)`;/);
+  expect(embedCssMatch).toBeTruthy();
+  const themeCss = readFileSync(new URL("../../../src/web/theme.css", import.meta.url), "utf8");
+  await page.evaluate(({ css }) => {
+    const style = document.createElement("style");
+    style.id = "papilot-embed-style";
+    style.textContent = css;
+    document.head.append(style);
+    document.documentElement.toggleAttribute("data-papilot-phone", true);
+  }, { css: `${themeCss}\n${embedCssMatch![1]}` });
   const dock = page.locator('.change[data-stop="2"] .dock');
   await expect(dock.locator(".comparison-pending")).toBeVisible();
   await expect(dock.locator(".position")).toHaveText("3 / 10");
   await expect(dock.locator("button.comment")).toBeVisible();
-  const dockOverflow = await dock.evaluate((el) => {
+  const dockMetrics = await dock.evaluate((el) => {
     const box = el.getBoundingClientRect();
-    return box.left < 0 || box.right > window.innerWidth + 1;
+    const pos = getComputedStyle(el).position;
+    const issues: string[] = [];
+    if (box.left < -1 || box.right > window.innerWidth + 1 || box.bottom > window.innerHeight + 1 || box.top < 0) {
+      issues.push(`dock:${Math.round(box.left)},${Math.round(box.top)}-${Math.round(box.right)},${Math.round(box.bottom)}`);
+    }
+    for (const child of el.querySelectorAll<HTMLElement>("button, .position, .comparison-pending")) {
+      const c = child.getBoundingClientRect();
+      if (c.width <= 0 || c.height <= 0 || c.left < box.left - 1 || c.right > box.right + 1) {
+        issues.push(`${child.className}:${Math.round(c.left)}-${Math.round(c.right)} vs ${Math.round(box.left)}-${Math.round(box.right)}`);
+      }
+    }
+    return { pos, issues };
   });
-  expect(dockOverflow).toBe(false);
+  expect(dockMetrics).toEqual({ pos: "fixed", issues: [] });
   await assertCardControlsInBounds(2);
   const phoneOverflow = await page.locator("#paper").evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(phoneOverflow).toBeLessThanOrEqual(1);

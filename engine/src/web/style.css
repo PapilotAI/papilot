@@ -1349,7 +1349,21 @@ kbd {
   text-decoration: line-through;
   text-decoration-color: color-mix(in srgb, var(--red) 55%, transparent);
 }
+.comparison-waiting-preview .waiting-del:has(+ .waiting-ins) {
+  display: inline-block;
+  vertical-align: bottom;
+  max-inline-size: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .comparison-waiting-preview .waiting-del + .waiting-ins {
+  display: inline-block;
+  vertical-align: bottom;
+  max-inline-size: 54%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   margin-inline-start: 3px;
 }
 .comparison-waiting-preview .waiting-ins {
@@ -1538,8 +1552,10 @@ progress.comparison-progress-bar::-moz-progress-bar {
   padding-inline: 12px;
 }
 :root[data-papilot-phone] .change-head .comparison-pending {
+  display: block;
   flex: 0 1 auto;
   min-width: 0;
+  line-height: 20px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

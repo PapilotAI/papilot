@@ -187,4 +187,18 @@ it("builds bounded, Unicode-safe waiting diff previews that keep both sides of l
 
   // Binary units produce no text preview so the card keeps its visible waiting label.
   expect(waitingDiffPreview([{ kind: "binary", old_text: "x", new_text: "y" }])).toEqual([]);
+
+  // Preview output must strictly respect the 180-code-point budget, even when 1 code point remains.
+  const tightBudget = waitingDiffPreview([
+    {
+      kind: "text",
+      old_text: `${"x".repeat(70)} ${"b".repeat(60)}`,
+      new_text: `${"y".repeat(90)} ${"b".repeat(60)} now`,
+    },
+  ]);
+  const codePointLength = (parts: { text: string }[]) =>
+    parts.reduce((sum, part) => sum + Array.from(part.text).length, 0);
+  expect(codePointLength(tightBudget)).toBeLessThanOrEqual(180);
+  expect(codePointLength(cjk)).toBeLessThanOrEqual(180);
+  expect(codePointLength(longProse)).toBeLessThanOrEqual(180);
 });

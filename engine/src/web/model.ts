@@ -310,12 +310,14 @@ export function copyReference(
 
 export type WaitingDiffPart = { type: "equal" | "del" | "ins"; text: string };
 
-const capChars = (chars: readonly string[], limit: number, clipped = false) =>
-  chars.length > limit
-    ? `${chars.slice(0, Math.max(1, limit - 1)).join("")}…`
-    : clipped
-      ? `${chars.join("")}…`
-      : chars.join("");
+const capChars = (chars: readonly string[], limit: number, clipped = false) => {
+  if (limit <= 0) return "";
+  if (chars.length > limit || (clipped && chars.length >= limit)) {
+    if (limit === 1) return "…";
+    return `${chars.slice(0, limit - 1).join("")}…`;
+  }
+  return clipped ? `${chars.join("")}…` : chars.join("");
+};
 
 const trimLeadingEqual = (chars: readonly string[], max: number, hadPrefix: boolean) => {
   if (chars.length <= max) return `${hadPrefix ? "…" : ""}${chars.join("")}`;
@@ -371,14 +373,16 @@ export function waitingDiffPreview(
     if (part.type === "del" && next?.type === "ins") {
       const remaining = LIMIT - total;
       if (out.some((entry) => entry.type !== "equal") && remaining < 24) break;
+      if (remaining < 2) break;
       const delChars = Array.from(part.text);
       const insChars = Array.from(next.text);
       const pairAtEnd = i + 1 === parts.length - 1;
-      const minIns = Math.min(insChars.length, Math.max(12, Math.floor(remaining * 0.45)));
-      const delBudget = Math.max(12, Math.min(56, remaining - minIns));
+      const minIns = Math.min(insChars.length, Math.max(1, Math.floor(remaining * 0.45)));
+      const delBudget = Math.max(1, Math.min(56, remaining - minIns));
       const delText = capChars(delChars, delBudget, pairAtEnd && oldClipped);
       const delLen = Array.from(delText).length;
-      const insBudget = Math.max(12, Math.min(84, remaining - delLen));
+      const insBudget = Math.max(0, Math.min(84, remaining - delLen));
+      if (insBudget <= 0) break;
       const insText = capChars(insChars, insBudget, pairAtEnd && newClipped);
       out.push({ type: "del", text: delText }, { type: "ins", text: insText });
       total += delLen + Array.from(insText).length;
@@ -401,6 +405,7 @@ export function waitingDiffPreview(
           : oldClipped || newClipped
     );
     const text = capChars(chars, cap, clipped);
+    if (!text) break;
     out.push({ type: part.type, text });
     total += Array.from(text).length;
   }
