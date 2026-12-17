@@ -5,7 +5,7 @@ module.exports = {
   protocols: [{ name: 'Papilot', schemes: ['papilot'] }],
   directories: { app: '.desktop/app', output: 'release/desktop', buildResources: 'desktop/assets' },
   files: [
-    '*.js', '*.mjs', '*.cjs', '*.html', '*.css', 'git-distribution.json', 'git-defaults.config', 'git-licenses/**', 'typeless-keyboard', 'package.json',
+    '*.js', '*.mjs', '*.cjs', 'browser/*.js', '*.html', '*.css', 'git-distribution.json', 'git-defaults.config', 'git-licenses/**', 'typeless-keyboard', 'package.json',
     ...(process.platform === 'win32' ? ['windows-update.ps1'] : []),
     ...(process.platform === 'darwin' ? ['macos-update.sh'] : []),
     ...(process.platform === 'linux' ? ['linux-appimage-update.sh'] : []),

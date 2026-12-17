@@ -31,7 +31,7 @@ export interface PanelTab {
   label: string;
   /** The tab's tooltip, such as a file's path. */
   title?: string;
-  icon: string;
+  icon: string | ReactNode;
   /** Beside the label, such as a count or a task's attention dot. */
   badge?: ReactNode;
   /** Unsaved: the close button shows a dot until hovered. */
@@ -847,7 +847,7 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
             setTabMenu({ x: rect ? rect.left : event.clientX, y: rect ? rect.bottom + 4 : event.clientY, label: t('Tab actions for {label}', { label: tab.label }), actions, opener: event.currentTarget });
           }}
           onAuxClick={tab.onClose ? event => { if (event.button === 1) { event.preventDefault(); tab.onClose!(); } } : undefined}>
-          <Icon name={tab.icon} size={14}/><span className="tab-label">{tab.label}</span>{tab.badge}
+          {typeof tab.icon === 'string' ? <Icon name={tab.icon} size={14}/> : tab.icon}<span className="tab-label">{tab.label}</span>{tab.badge}
         </button>
         {tab.popOut && on && !away && <button type="button" className="panel-tab-action" aria-label={t('Open in a new window')} title={t('Open in a new window')} onClick={tab.popOut}><Icon name="external" size={12}/></button>}
         {tab.onClose && <button type="button" className="panel-tab-close" data-dirty={tab.dirty || undefined} aria-label={tab.dirty ? unsaved : tab.closeLabel || t('Close')} title={tab.dirty ? unsaved : tab.closeLabel || t('Close')} onClick={tab.onClose}><Icon name="close" size={12}/></button>}
