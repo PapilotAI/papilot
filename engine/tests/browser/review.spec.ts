@@ -1182,6 +1182,165 @@ test("baseline-failed sourceOnly and failed-comparison states show recovery acti
   await expect(page.locator(".change .source")).toHaveCount(0);
 });
 
+test("pending comparison list groups waiting changes with inline previews and a single progress strip", async ({ page }) => {
+  const sampleUnits = [
+    { id: "w01", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 35, old_end: 36, new_start: 35, new_end: 36, old_text: "We evaluate our framework on three standard benchmarks.", new_text: "We evaluate our framework on five challenging benchmarks.", truncated: false, waiting: true },
+    { id: "w02", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 39, old_end: 40, new_start: 39, new_end: 40, old_text: "Existing approaches rely on hand-crafted heuristics for alignment.", new_text: "Prior methods depend on brittle heuristics for cross-modal alignment.", truncated: false, waiting: true },
+    { id: "w03", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 40, old_end: 40, new_start: 40, new_end: 40, old_text: "Our model achieves 94.2% accuracy under zero-shot transfer.", new_text: "Our model reaches 95.1% accuracy under zero-shot transfer.", truncated: false, waiting: true },
+    { id: "w04", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 43, old_end: 49, new_start: 43, new_end: 49, old_text: "", new_text: "Furthermore, ablations confirm that each stage contributes measurably to calibration.", truncated: false, waiting: true },
+    { id: "w05", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 49, old_end: 49, new_start: 49, new_end: 49, old_text: "We omit preliminary synthetic runs from the main table.", new_text: "", truncated: false, waiting: true },
+    { id: "w06", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 50, old_end: 50, new_start: 50, new_end: 50, old_text: "Training converges within twelve hours on a single GPU.", new_text: "Training converges within eight hours on a single A100 GPU.", truncated: false, waiting: true },
+    { id: "w07", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 50, old_end: 52, new_start: 50, new_end: 52, old_text: "Memory overhead stays below 4 GB across all batch sizes.", new_text: "Peak memory remains under 3.2 GB across all tested batch sizes.", truncated: false, waiting: true },
+    { id: "w08", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 55, old_end: 56, new_start: 55, new_end: 56, old_text: `${"前".repeat(21)}，${"甲".repeat(180)}`, new_text: `${"前".repeat(21)}，乙`, truncated: false, waiting: true },
+    { id: "w09", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 56, old_end: 56, new_start: 56, new_end: 56, old_text: "甲".repeat(180), new_text: "乙", truncated: false, waiting: true },
+    { id: "w10", file: "figures/overview.png", status: "modified", kind: "binary", whole_file: true, ops: [], old_start: 1, old_end: 1, new_start: 1, new_end: 1, old_text: "", new_text: "", truncated: false, waiting: true },
+  ];
+  const decisions = Object.fromEntries(sampleUnits.map((unit) => [unit.id, "pending"]));
+
+  await page.route("**/api/tasks/tighten-design/state*", async route => {
+    const response = await route.fetch({ url: route.request().url().replace(/([?&]round=)\d+/, "$11") });
+    const state = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...state,
+        round: 1,
+        latest: 1,
+        state: "building",
+        rendering: "pending",
+        job: { id: "job-1", task: "tighten-design", status: "running", phase: "build", result: {}, created: Math.floor(Date.now() / 1000) },
+        decisions,
+        waiting: sampleUnits.map((unit) => unit.id),
+      },
+    });
+  });
+  await page.route("**/api/tasks/tighten-design/rounds/*", async route => {
+    const response = await route.fetch({ url: route.request().url().replace(/\/rounds\/\d+$/, "/rounds/1") });
+    const detail = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...detail,
+        round: 1,
+        rendering: "pending",
+        units: sampleUnits,
+        sections: [],
+        loose: sampleUnits.map((unit) => ({ kind: "change", units: [unit.id], identical: false, before: [], after: [], waiting: true })),
+        pdf: undefined,
+      },
+    });
+  });
+
+  const assertCardControlsInBounds = async (stopIndex: number) => {
+    const outOfBounds = await page.evaluate((idx) => {
+      const card = document.querySelector<HTMLElement>(`.change[data-stop="${idx}"]`);
+      if (!card) return ["missing card"];
+      const cardBox = card.getBoundingClientRect();
+      const head = card.querySelector<HTMLElement>(".change-head");
+      if (!head) return ["missing header"];
+      const issues: string[] = [];
+      for (const el of head.querySelectorAll<HTMLElement>("button")) {
+        if (el.closest(".dock") && getComputedStyle(el.closest(".dock")!).position === "fixed") continue;
+        const box = el.getBoundingClientRect();
+        if (!box.width || !box.height) continue;
+        if (box.left < cardBox.left - 1 || box.right > cardBox.right + 1 || box.bottom > cardBox.bottom + 1) {
+          issues.push(`${el.className}:${Math.round(box.left)}-${Math.round(box.right)} vs ${Math.round(cardBox.left)}-${Math.round(cardBox.right)}`);
+        }
+      }
+      return issues;
+    }, stopIndex);
+    expect(outOfBounds).toEqual([]);
+  };
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`${page.url().split("?")[0]}?task=tighten-design&lang=zh-CN`);
+  await page.evaluate(() => { document.documentElement.dataset.papilotSource = "1"; });
+  await expect(page.locator(".comparison-progress-banner")).toBeVisible();
+  await expect(page.locator("progress.comparison-progress-bar")).toBeVisible();
+  await expect(page.locator('.change[data-stop="2"]')).toBeVisible();
+  await page.locator('.change[data-stop="2"]').click();
+  await expect(page.locator('.change[data-stop="2"]')).toHaveClass(/\bcurrent\b/);
+  // No duplicate "PDF comparison in progress" pill in the selected waiting card's header.
+  await expect(page.locator('.change[data-stop="2"] .change-head .comparison-pending')).toHaveCount(0);
+  // Text edits show inline diff preview (including long CJK replacements keeping both sides); binary edit keeps visible waiting message.
+  await expect(page.locator('.change[data-stop="2"] .comparison-waiting-preview')).toContainText("95.1%");
+  await expect(page.locator('.change[data-stop="8"] .comparison-waiting-preview ins')).toHaveText("乙");
+  await expect(page.locator('.change[data-stop="9"] .comparison-waiting-message')).not.toHaveClass(/comparison-waiting-sr/);
+  // Contiguous waiting cards share hairline borders with zero gap between them.
+  const gap = await page.evaluate(() => {
+    const a = document.querySelector('.change[data-stop="1"]')?.getBoundingClientRect();
+    const b = document.querySelector('.change[data-stop="2"]')?.getBoundingClientRect();
+    return a && b ? Math.round(b.top - a.bottom) : 99;
+  });
+  expect(gap).toBeLessThanOrEqual(0);
+  await assertCardControlsInBounds(2);
+  const desktopOverflow = await page.locator("#paper").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(desktopOverflow).toBeLessThanOrEqual(1);
+
+  // Standalone mobile viewport check (controls remain within card bounds, and long replacements—with or without leading context—show both sides).
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertCardControlsInBounds(2);
+  for (const stopIndex of [7, 8]) {
+    const replacementVisible = await page.evaluate((idx) => {
+      const preview = document.querySelector<HTMLElement>(`.change[data-stop="${idx}"] .comparison-waiting-preview`);
+      const del = preview?.querySelector<HTMLElement>("del");
+      const ins = preview?.querySelector<HTMLElement>("ins");
+      if (!preview || !del || !ins) return null;
+      const p = preview.getBoundingClientRect(), d = del.getBoundingClientRect(), i = ins.getBoundingClientRect();
+      return {
+        delVisible: d.width > 0 && d.left >= p.left - 1 && d.right <= p.right + 1,
+        insVisible: i.width > 0 && i.left >= p.left - 1 && i.right <= p.right + 1,
+      };
+    }, stopIndex);
+    expect(replacementVisible).toEqual({ delVisible: true, insVisible: true });
+  }
+  const mobileOverflow = await page.locator("#paper").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(mobileOverflow).toBeLessThanOrEqual(1);
+
+  // Embedded phone mode (real host stylesheet + data-papilot-phone): detached fixed dock stays inside viewport.
+  const reviewFrameSource = readFileSync(new URL("../../../src/web/review-frame.tsx", import.meta.url), "utf8");
+  const embedCssMatch = reviewFrameSource.match(/style\.textContent\s*=\s*themeStyles\s*\+\s*`([\s\S]*?)`;/);
+  expect(embedCssMatch).toBeTruthy();
+  const themeCss = readFileSync(new URL("../../../src/web/theme.css", import.meta.url), "utf8");
+  await page.evaluate(({ css }) => {
+    const style = document.createElement("style");
+    style.id = "papilot-embed-style";
+    style.textContent = css;
+    document.head.append(style);
+    document.documentElement.toggleAttribute("data-papilot-phone", true);
+  }, { css: `${themeCss}\n${embedCssMatch![1]}` });
+  const dock = page.locator('.change[data-stop="2"] .dock');
+  await expect(dock.locator(".comparison-pending")).toBeVisible();
+  await expect(dock.locator(".position")).toHaveText("3 / 10");
+  await expect(dock.locator("button.comment")).toBeVisible();
+  const dockMetrics = await dock.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const pos = getComputedStyle(el).position;
+    const issues: string[] = [];
+    if (box.left < -1 || box.right > window.innerWidth + 1 || box.bottom > window.innerHeight + 1 || box.top < 0) {
+      issues.push(`dock:${Math.round(box.left)},${Math.round(box.top)}-${Math.round(box.right)},${Math.round(box.bottom)}`);
+    }
+    for (const child of el.querySelectorAll<HTMLElement>("button, .position, .comparison-pending")) {
+      const c = child.getBoundingClientRect();
+      if (
+        c.width <= 0 ||
+        c.height <= 0 ||
+        c.left < box.left - 1 ||
+        c.right > box.right + 1 ||
+        c.top < box.top - 1 ||
+        c.bottom > box.bottom + 1
+      ) {
+        issues.push(`${child.className}:${Math.round(c.left)},${Math.round(c.top)}-${Math.round(c.right)},${Math.round(c.bottom)} vs ${Math.round(box.left)},${Math.round(box.top)}-${Math.round(box.right)},${Math.round(box.bottom)}`);
+      }
+    }
+    return { pos, issues };
+  });
+  expect(dockMetrics).toEqual({ pos: "fixed", issues: [] });
+  await assertCardControlsInBounds(2);
+  const phoneOverflow = await page.locator("#paper").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(phoneOverflow).toBeLessThanOrEqual(1);
+});
+
 test("top-bar change navigator steps between changes and re-centers the current one", async ({ page }) => {
   const nav = page.locator(".bar .change-nav");
   await expect(nav).toBeVisible();
