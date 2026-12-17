@@ -52,6 +52,7 @@ export interface WorkspaceCommandsInput {
   readonly libraryProblemCount: number;
   readonly buildProblemCount: number;
   readonly noteCount: number;
+  readonly hasPdfNotes: boolean;
   readonly canSyncOverleaf: boolean;
   readonly overleafLinked: boolean;
   readonly pdfKey: string | undefined;
@@ -154,6 +155,7 @@ export function useWorkspaceCommands(input: WorkspaceCommandsInput): {
       libraryProblemCount,
       buildProblemCount,
       noteCount,
+      hasPdfNotes,
       canSyncOverleaf,
       overleafLinked,
       pdfKey,
@@ -172,7 +174,6 @@ export function useWorkspaceCommands(input: WorkspaceCommandsInput): {
 
     const pinOrder = new Map(pinnedTaskIds.map((id, index) => [id, index]));
     const activeTaskPinned = Boolean(activeTask && pinOrder.has(activeTask.id));
-    const hasNotes = noteCount > 0;
     const actions: CommandPaletteEntry[] = [];
 
     // 1. Highest-frequency daily academic writing & review loop
@@ -372,7 +373,7 @@ export function useWorkspaceCommands(input: WorkspaceCommandsInput): {
         run: () => latestRef.current.onOpenModelPicker('toggle'),
       });
 
-      if (hasNotes) {
+      if (noteCount > 0) {
         actions.push({
           kind: 'action',
           value: 'action:my-notes',
@@ -455,9 +456,9 @@ export function useWorkspaceCommands(input: WorkspaceCommandsInput): {
             title: t('Export PDF with notes'),
             searchTerms: ['export', 'pdf', 'notes', 'annotations', 'download', 'share', t('Export PDF with notes')],
             icon: <Icon name="notes" size={16} />,
-            disabled: !hasNotes,
-            description: !hasNotes ? t('No notes on this PDF yet') : undefined,
-            descriptionBelow: !hasNotes,
+            disabled: !hasPdfNotes,
+            description: !hasPdfNotes ? t('No notes on this PDF yet') : undefined,
+            descriptionBelow: !hasPdfNotes,
             run: () => latestRef.current.onExportPdf(true),
           },
           {
@@ -1024,6 +1025,7 @@ export function useWorkspaceCommands(input: WorkspaceCommandsInput): {
     input.libraryProblemCount,
     input.buildProblemCount,
     input.noteCount,
+    input.hasPdfNotes,
     input.canSyncOverleaf,
     input.overleafLinked,
     input.pdfKey,

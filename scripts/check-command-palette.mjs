@@ -327,6 +327,24 @@ try {
   await page.keyboard.press('Escape');
   await expect(palette).toBeHidden();
 
+  // 8b. Narrow tablet viewport (800x844): sidebar toggle uses narrow drawer state (`sidebarShown`)
+  await page.setViewportSize({ width: 800, height: 844 });
+  await page.keyboard.press(toggleShortcut);
+  await waitSettled();
+  await input.fill('task list');
+  const toggleSidebarItem = palette.locator('[data-command-value="nested:action:view-layout:view:toggle-sidebar"]');
+  await expect(toggleSidebarItem).toContainText('Show task list');
+  await toggleSidebarItem.click();
+  await expect(palette).toBeHidden();
+  await expect(page.locator('.sidebar-toggle').first()).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press(toggleShortcut);
+  await waitSettled();
+  await input.fill('task list');
+  await expect(toggleSidebarItem).toContainText('Hide task list');
+  await toggleSidebarItem.click();
+  await expect(palette).toBeHidden();
+  await expect(page.locator('.sidebar-toggle').first()).toHaveAttribute('aria-expanded', 'false');
+
   // 9. Mobile viewport check (390x844)
   await page.setViewportSize({ width: 390, height: 844 });
   await page.keyboard.press(toggleShortcut);

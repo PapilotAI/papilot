@@ -3087,11 +3087,12 @@ function App() {
     libraryProblemCount: problems,
     buildProblemCount,
     noteCount: notes.length,
+    hasPdfNotes: hasNotes,
     canSyncOverleaf,
     overleafLinked: Boolean(overleafSync),
     pdfKey,
     skills: projectSkills,
-    sidebarVisible,
+    sidebarVisible: sidebarShown,
     panelsShown,
     panelsHidden: panels.hidden,
     mobile,
@@ -3253,7 +3254,8 @@ function App() {
     onBrowseTemplates: browseTemplates,
     onImportDocument: importProject,
     onToggleSidebar: () => {
-      if (sidebarVisible) hideSidebar();
+      if (sidebarShown) hideSidebar();
+      else if (narrow) setSidebar(true);
       else setSidebarVisible(true);
     },
     onTogglePanels: () => { panels.setHidden(!panels.hidden); },
