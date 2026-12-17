@@ -41,8 +41,8 @@ import { useConnectAuth } from './connect/provider.tsx';
 import { initialsFor } from './host-account-menu.tsx';
 import type { ConnectState, HostChrome, OverleafState } from '../shared.ts';
 
-type SettingsPage = 'general' | 'connect' | 'connect-account' | 'appearance' | 'review' | 'quickNotes' | 'shortcuts' | 'statistics' | 'about' | 'licenses' | 'agents' | 'git' | 'latex' | 'skills' | 'memory' | 'overleaf' | 'library' | 'experiments';
-export type SettingsInitialPage = 'general' | 'connect' | 'shortcuts' | 'quickNotes' | 'statistics' | 'git' | 'git-conflicts' | 'latex' | 'agents' | 'memory' | 'updates';
+export type SettingsPage = 'general' | 'connect' | 'connect-account' | 'appearance' | 'review' | 'quickNotes' | 'shortcuts' | 'statistics' | 'about' | 'licenses' | 'agents' | 'git' | 'latex' | 'skills' | 'memory' | 'overleaf' | 'library' | 'experiments';
+export type SettingsInitialPage = SettingsPage | 'git-conflicts' | 'updates';
 type SettingsEntry = { page: SettingsPage; label: string; icon: string; keywords?: string };
 
 // Shared with the review page's bibliography checks.
@@ -70,6 +70,13 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
     if (initialPage === 'updates') {
       focusUpdates.current = true;
       setPage('general');
+      setShowCategories(false);
+    } else if (initialPage === 'git-conflicts') {
+      focusConflictAgent.current = true;
+      setPage('git');
+      setShowCategories(false);
+    } else {
+      setPage(initialPage);
       setShowCategories(false);
     }
   }, [initialPage, initialPageSeq]);

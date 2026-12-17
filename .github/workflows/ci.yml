@@ -463,6 +463,9 @@ jobs:
       - name: composer
         if: ${{ !cancelled() }}
         run: node scripts/check-composer.mjs
+      - name: command-palette
+        if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 3 }}
+        run: node scripts/check-command-palette.mjs
       - name: sidebar-cards
         if: ${{ !cancelled() }}
         run: node scripts/check-sidebar-cards.mjs

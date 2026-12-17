@@ -6,6 +6,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Open the global **Command Palette** with `⌘K` (macOS) or `Ctrl+K` (Windows/Linux) from anywhere in the workspace (including the embedded PDF review viewer) to search and launch high-frequency writing actions, skills, recent and archived tasks, documents, theme/appearance submenus, and any Settings page, or prefix with `>` to filter actions only.
 - Queue or steer follow-up prompts while an agent turn is running: manage queued messages directly above the composer (edit, reorder, send now, or delete) and choose **Queue** or **Steer** follow-up behavior in **Settings → General**.
 - Create custom color themes and import VS Code / Open VSX themes in **Settings → Appearance**, with live preview and sync across the workspace and PDF review viewer.
 - Jump quickly between user turns in long conversations with a right-edge timeline minimap rail and hover preview popover.
