@@ -1934,3 +1934,67 @@ test("cross-page deletion with removed continuation page stays visible under lef
     fs.rmSync(folder, { recursive: true, force: true });
   }
 });
+
+test("full-paper review keeps text layers and selections intact across unchanged state polls", async ({
+  page,
+}) => {
+  const bytes = pdfBytes([
+    "BT /F1 12 Tf 60 520 Td (Unchanged passage before any edits on this page.) Tj ET\n",
+  ]);
+  let stateRequests = 0;
+  await page.route("**/poll-fixture/paper.pdf", async (route) => {
+    await route.fulfill({ body: bytes, contentType: "application/pdf" });
+  });
+  await page.route(/\/api\/tasks\/tighten-design\/rounds\/\d+$/, async (route) => {
+    const detail = (await (await route.fetch()).json()) as RoundDetail;
+    await route.fulfill({
+      json: {
+        ...detail,
+        pdf: "/poll-fixture/paper.pdf",
+        passes: undefined,
+      },
+    });
+  });
+  await page.route(/\/api\/tasks\/tighten-design\/state(\?.*)?$/, async (route) => {
+    stateRequests++;
+    const response = await route.fetch();
+    await route.fulfill({ response });
+  });
+  await page.goto("/?task=tighten-design");
+  const firstSpan = page
+    .locator(".paper-slice .textLayer span")
+    .filter({ hasText: /Unchanged/ })
+    .first();
+  await expect(firstSpan).toBeVisible();
+  await firstSpan.scrollIntoViewIfNeeded();
+  await firstSpan.dblclick();
+  const initialSelection = await page.evaluate(() => getSelection()?.toString() ?? "");
+  expect(initialSelection).toMatch(/\w{3,}/);
+
+  // Track whether any existing .paper-slice .textLayer is removed while polling.
+  await page.evaluate(() => {
+    (window as unknown as { __removedTextLayers: number }).__removedTextLayers = 0;
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.removedNodes) {
+          if (node instanceof HTMLElement && node.classList.contains("textLayer")) {
+            (window as unknown as { __removedTextLayers: number }).__removedTextLayers++;
+          }
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+
+  const beforePolls = stateRequests;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => stateRequests, { timeout: 6000 }).toBeGreaterThanOrEqual(beforePolls + 2);
+  await page.waitForTimeout(200);
+
+  const removed = await page.evaluate(
+    () => (window as unknown as { __removedTextLayers: number }).__removedTextLayers,
+  );
+  const currentSelection = await page.evaluate(() => getSelection()?.toString() ?? "");
+  expect(removed).toBe(0);
+  expect(currentSelection).toBe(initialSelection);
+});

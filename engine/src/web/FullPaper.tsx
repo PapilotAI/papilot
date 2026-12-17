@@ -502,11 +502,19 @@ function Pages({
     }
     return [...hidden].sort((a, b) => a - b);
   }, [paper, cropped, visLeft, visRight, rejectedStops]);
-  const hiddenStopSet = useMemo(() => new Set(hiddenStops), [hiddenStops]);
+  const hiddenStopsKey = hiddenStops.join(",");
+  const stableHiddenStops = useMemo(() => hiddenStops, [hiddenStopsKey]);
+  const hiddenStopSet = useMemo(() => new Set(stableHiddenStops), [stableHiddenStops]);
+  const paintHiddenKey = hiddenStops
+    .map((stop) => `${stop}:${rejectedStops?.has(stop) ? "r" : "v"}`)
+    .join(",");
   useEffect(() => {
-    onHiddenStopsRef.current?.(hiddenStops);
-  }, [hiddenStops]);
-  useEffect(() => paint(box.current!, paper, scrollRoot.current, cropSpan), [paper, scrollRoot, visLeft, visRight, cropSpan, hiddenStops]);
+    onHiddenStopsRef.current?.(stableHiddenStops);
+  }, [stableHiddenStops]);
+  useEffect(
+    () => paint(box.current!, paper, scrollRoot.current, cropSpan),
+    [paper, scrollRoot, visLeft, visRight, cropSpan, paintHiddenKey],
+  );
   // Size and position every change strip at true 1:1 PDF page scale inside its
   // full-width or single-column container, matching the surrounding PDF slices
   // whether margins are cropped or not.
