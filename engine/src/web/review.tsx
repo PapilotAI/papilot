@@ -72,6 +72,7 @@ import {
   stopState,
   STATUS,
   visibleStop,
+  wordDiff,
 } from "./model.ts";
 const KIND = {
   text: "Text",
@@ -186,6 +187,50 @@ function unitSnippet(unit: Unit | undefined) {
   if (newText) return `+ ${clip(newText, 40)}`;
   if (oldText) return `− ${clip(oldText, 40)}`;
   return "";
+}
+
+type WaitingDiffPart = { type: "equal" | "del" | "ins"; text: string };
+
+function waitingDiffPreview(units: Unit[]): WaitingDiffPart[] {
+  const clean = (text: string) => text.replace(/\s+/g, " ").trim();
+  const textUnits = units.filter((unit) => unit.kind !== "binary");
+  const rawOld = clean(textUnits.map((unit) => unit.old_text).filter(Boolean).join(" "));
+  const rawNew = clean(textUnits.map((unit) => unit.new_text).filter(Boolean).join(" "));
+  if (!rawOld && !rawNew) return [];
+  const cap = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit - 1)}…` : text);
+  if (!rawOld) return [{ type: "ins", text: cap(rawNew, 140) }];
+  if (!rawNew) return [{ type: "del", text: cap(rawOld, 140) }];
+  let prefix = 0;
+  const maxPrefix = Math.min(rawOld.length, rawNew.length);
+  while (prefix < maxPrefix && rawOld[prefix] === rawNew[prefix]) prefix++;
+  let leadStart = 0;
+  if (prefix > 24) {
+    const target = prefix - 16;
+    const space = rawOld.lastIndexOf(" ", target);
+    leadStart = space >= target - 12 ? space + 1 : target;
+  }
+  const slicedOld = (leadStart > 0 ? "…" : "") + rawOld.slice(leadStart, leadStart + 260);
+  const slicedNew = (leadStart > 0 ? "…" : "") + rawNew.slice(leadStart, leadStart + 260);
+  const parts = wordDiff(slicedOld, slicedNew);
+  const out: WaitingDiffPart[] = [];
+  let total = 0;
+  const LIMIT = 180;
+  for (let i = 0; i < parts.length && total < LIMIT; i++) {
+    let text = parts[i].text;
+    if (parts[i].type === "equal") {
+      if (i === 0 && text.length > 26 && parts.length > 1) {
+        const space = text.indexOf(" ", text.length - 22);
+        text = `…${space >= 0 && space < text.length - 4 ? text.slice(space + 1) : text.slice(-22)}`;
+      } else if (text.length > 48 && i > 0 && i < parts.length - 1) {
+        text = `${text.slice(0, 18)} … ${text.slice(-18)}`;
+      }
+    }
+    const remaining = LIMIT - total;
+    if (text.length > remaining) text = `${text.slice(0, Math.max(1, remaining - 1))}…`;
+    out.push({ type: parts[i].type, text });
+    total += text.length;
+  }
+  return out;
 }
 
 function ReviewProgress({ value, total, label }: { value: number; total: number; label: string }) {
@@ -1388,7 +1433,14 @@ export function ReviewApp({
   const fullPaper = Boolean(detail?.pdf) && !detail?.sourceOnly && !detail?.rendering && placeable(placed),
     paperView = fullPaper && !paperUnavailable,
     canCompare = paperView && Boolean(detail?.pdfBefore) && !compareUnavailable && !phoneDock && !narrow,
-    compare = canCompare && chosenLayout === "side-by-side";
+    compare = canCompare && chosenLayout === "side-by-side",
+    showWaitingBanner = Boolean(
+      !paperView &&
+      detail &&
+      detail.rendering === "pending" &&
+      detail.round === state?.latest &&
+      stops.some((stop) => stop.waiting),
+    );
   // Clear stale selectedUnit if its unit disappeared, its block resolved, or
   // side-by-side mode is shown (which has no per-unit chip selector).
   const multiUnitAt = (index: number) => {
@@ -1961,6 +2013,7 @@ export function ReviewApp({
       available = kinds(units),
       remaining = nextPending(stops, decisions, current, focused, hiddenStopSet),
       waits = !changes && units.some((id) => waiting.has(id) && decisions[id] === "pending"),
+      showHeaderWaiting = waits && (phoneDock || !stops[index]?.waiting),
       unitStatus = focusedUnit ? stopState(units, decisions) : "pending",
       optionActive = Boolean(
         previewing &&
@@ -2090,7 +2143,7 @@ export function ReviewApp({
                 )}
                 {renderDecisionButtons(available)}
               </div>
-              {waits && (
+              {showHeaderWaiting && (
                 <span className="comparison-pending" data-state={detail?.rendering ?? "pending"} role="status">
                   {waitingLabel()}
                 </span>
@@ -2099,7 +2152,7 @@ export function ReviewApp({
           ) : available.length ? (
             <>
               {renderDecisionButtons(available)}
-              {waits && (
+              {showHeaderWaiting && (
                 <span className="comparison-pending" data-state={detail?.rendering ?? "pending"} role="status">
                   {waitingLabel()}
                 </span>
@@ -2347,6 +2400,14 @@ export function ReviewApp({
       hasEffects = blockEffects.length > 0,
       binaryOnly = known.length > 0 && known.every((u) => u.kind === "binary"),
       canOpenSource = hostSourceAvailable && sourceUnitsAt(index).length > 0,
+      waitingState = block.waiting
+        ? detail?.rendering === "failed"
+          ? "failed"
+          : detail?.round !== state?.latest
+            ? "unavailable"
+            : detail?.rendering ?? "pending"
+        : undefined,
+      waitingPreview = waitingState === "pending" ? waitingDiffPreview(known) : [],
       // Changes to the Markdown document show rendered; edits to other files,
       // like a bibliography, show as source.
       markdown = detail?.markdown && known.some((u) => u.kind === "text" && u.file === detail.markdown!.file) ? detail.markdown : undefined,
@@ -2426,6 +2487,7 @@ export function ReviewApp({
         data-units={block.units.join(" ")}
         data-active-unit={activeUnit || undefined}
         data-option-preview={previewing ? "true" : undefined}
+        data-waiting={waitingState}
         data-state={status}
         data-resolved={resolved}
         tabIndex={-1}
@@ -2698,21 +2760,36 @@ export function ReviewApp({
         {block.waiting && (
           <div
             className="comparison-waiting"
-            data-state={
-              detail?.rendering === "failed"
-                ? "failed"
-                : detail?.round !== state?.latest
-                  ? "unavailable"
-                  : detail?.rendering ?? "pending"
-            }
+            data-state={waitingState}
           >
-            <span className="comparison-waiting-message">
-              {detail?.rendering !== "failed" && detail?.round === state?.latest && <span className="pulse" aria-hidden="true" />}
+            {waitingState === "pending" && waitingPreview.length > 0 && (
+              <span className="comparison-waiting-preview">
+                {waitingPreview.map((part, i) =>
+                  part.type === "del" ? (
+                    <del key={i} className="waiting-del">{part.text}</del>
+                  ) : part.type === "ins" ? (
+                    <ins key={i} className="waiting-ins">{part.text}</ins>
+                  ) : (
+                    <span key={i}>{part.text}</span>
+                  ),
+                )}
+              </span>
+            )}
+            <span
+              className={`comparison-waiting-message${
+                waitingState === "pending" && showWaitingBanner && waitingPreview.length > 0
+                  ? " comparison-waiting-sr"
+                  : ""
+              }`}
+            >
+              {waitingState === "pending" && !showWaitingBanner && (
+                <span className="pulse" aria-hidden="true" />
+              )}
               {waitingLabel()}
             </span>
-            {(detail?.rendering === "failed" || detail?.round !== state?.latest) && (
+            {(waitingState === "failed" || waitingState === "unavailable") && (
               <span className="comparison-notice-actions">
-                {detail?.rendering === "failed" && canRetryComparison && (
+                {waitingState === "failed" && canRetryComparison && (
                   <button
                     type="button"
                     className="comparison-action"
@@ -3298,7 +3375,7 @@ export function ReviewApp({
               )}
             </div>
           )}
-          {state?.state === "building" && detail && !state.decisionLock && (
+          {state?.state === "building" && detail && !state.decisionLock && (changes || !showWaitingBanner) && (
             <div className="banner">
               {changes
                 ? t(
@@ -3443,6 +3520,23 @@ export function ReviewApp({
               </>
             ) : detail ? (
               <>
+                {showWaitingBanner && (
+                  <div className="comparison-progress-banner">
+                    <div className="comparison-progress-head">
+                      <span className="comparison-progress-title">
+                        <span className="pulse" aria-hidden="true" />
+                        {waitingLabel()}
+                      </span>
+                      {state?.state === "building" && state.job && (
+                        <span className="comparison-progress-phase">{jobText(state.job)}</span>
+                      )}
+                    </div>
+                    <progress
+                      className="comparison-progress-bar"
+                      aria-label={waitingLabel()}
+                    />
+                  </div>
+                )}
                 {detail.sections.map((section) => (
                   <section className="part" key={section.node}>
                     <h2 className="part-title">
