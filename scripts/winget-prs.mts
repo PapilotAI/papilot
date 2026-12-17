@@ -6,6 +6,15 @@ import { compareSemver } from './stable-release.mts';
 
 export const WINGET_PKGS_REPO = 'microsoft/winget-pkgs';
 const SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+const MAX_SEARCH_PAGES = 10;
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_RETRY_DELAY_MS = 1_000;
+
+export interface WingetPullRequestFile {
+  filename: string;
+  status?: string;
+  previous_filename?: string;
+}
 
 export interface WingetOpenPr {
   number: number;
@@ -15,7 +24,9 @@ export interface WingetOpenPr {
 
 export type WingetSubmissionPlan =
   | { action: 'skip'; reason: 'already-open' | 'newer-open'; existingPr: WingetOpenPr }
-  | { action: 'submit'; supersededPrs: WingetOpenPr[] };
+  | { action: 'submit' };
+
+export type WingetCloseOutcome = 'closed' | 'already-merged';
 
 export interface WingetFailedClosure {
   pr: WingetOpenPr;
@@ -39,29 +50,54 @@ export type WingetSubmissionResult =
 
 export interface WingetGitHubClient {
   listOpenPackagePrs(packageId?: string): Promise<WingetOpenPr[]>;
-  closeSupersededPr(prNumber: number, replacementPrNumber: number, replacementVersion: string): Promise<void>;
+  closeSupersededPr(
+    prNumber: number,
+    replacementPrNumber: number,
+    replacementVersion: string,
+  ): Promise<WingetCloseOutcome>;
+}
+
+export interface WingetGitHubClientOptions {
+  fetchImpl?: typeof fetch;
+  requestTimeoutMs?: number;
+  retryDelayMs?: number;
+  warn?: (message: string) => void;
 }
 
 export function packageManifestPrefix(packageId = WINGET_PACKAGE_ID) {
   const segments = packageId.split('.');
-  if (segments.length < 2 || segments.some((segment) => !segment || /[/\\]/.test(segment))) {
+  if (segments.length < 2 || segments.some((segment) => !segment || /[\\/\s"']/.test(segment))) {
     throw new Error(`Invalid WinGet package identifier: ${packageId}`);
   }
   return `manifests/${segments[0][0].toLowerCase()}/${segments.join('/')}/`;
 }
 
-export function extractWingetPrVersion(files: readonly string[], packageId = WINGET_PACKAGE_ID): string | null {
+export function extractWingetPrVersion(
+  files: readonly (string | WingetPullRequestFile)[],
+  packageId = WINGET_PACKAGE_ID,
+): string | null {
   if (!files.length) return null;
   const prefix = packageManifestPrefix(packageId);
-  let version: string | null = null;
-  for (const file of files) {
-    if (!file.startsWith(prefix)) return null;
-    const remainder = file.slice(prefix.length);
+  const versionFromPath = (filePath: string) => {
+    if (!filePath.startsWith(prefix)) return null;
+    const remainder = filePath.slice(prefix.length);
     const parts = remainder.split('/');
     if (parts.length !== 2 || !parts[1] || !SEMVER_RE.test(parts[0])) return null;
+    return parts[0];
+  };
+
+  let version: string | null = null;
+  for (const entry of files) {
+    const filePath = typeof entry === 'string' ? entry : entry.filename;
+    if (typeof entry !== 'string' && entry.status === 'removed') return null;
+    const current = versionFromPath(filePath);
+    if (!current) return null;
+    if (typeof entry !== 'string' && entry.previous_filename) {
+      if (versionFromPath(entry.previous_filename) !== current) return null;
+    }
     if (version === null) {
-      version = parts[0];
-    } else if (version !== parts[0]) {
+      version = current;
+    } else if (version !== current) {
       return null;
     }
   }
@@ -92,10 +128,7 @@ export function planWingetSubmission(targetVersion: string, openPrs: readonly Wi
   if (newerVersion) {
     return { action: 'skip', reason: 'newer-open', existingPr: newerVersion };
   }
-  return {
-    action: 'submit',
-    supersededPrs: [...openPrs].sort((a, b) => a.number - b.number),
-  };
+  return { action: 'submit' };
 }
 
 export function selectSupersededWingetPrs(
@@ -111,13 +144,22 @@ export function selectSupersededWingetPrs(
     .sort((a, b) => a.number - b.number);
 }
 
-export function createGitHubClient(token: string, fetchImpl: typeof fetch = fetch): WingetGitHubClient {
+export function createGitHubClient(
+  token: string,
+  options: WingetGitHubClientOptions = {},
+): WingetGitHubClient {
   if (!token) {
     throw new Error('WINGET_CREATE_GITHUB_TOKEN is required.');
   }
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const warn = options.warn ?? ((message: string) => console.warn(`::warning::${message}`));
+
   async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
     const response = await fetchImpl(url, {
       ...init,
+      signal: init.signal ?? AbortSignal.timeout(requestTimeoutMs),
       headers: {
         Accept: 'application/vnd.github+json',
         Authorization: `Bearer ${token}`,
@@ -136,38 +178,67 @@ export function createGitHubClient(token: string, fetchImpl: typeof fetch = fetc
 
   return {
     async listOpenPackagePrs(packageId = WINGET_PACKAGE_ID) {
+      packageManifestPrefix(packageId);
       const viewer = await requestJson<{ login: string }>('https://api.github.com/user');
       if (!viewer.login) {
         throw new Error('Could not resolve GitHub login for WinGet token.');
       }
+
+      type SearchItem = {
+        number: number;
+        html_url: string;
+        state: string;
+        pull_request?: unknown;
+        user?: { login?: string };
+      };
+      type SearchResponse = {
+        total_count?: number;
+        incomplete_results?: boolean;
+        items?: SearchItem[];
+      };
+
       const query = `repo:${WINGET_PKGS_REPO} is:pr is:open author:${viewer.login} "${packageId}"`;
-      const search = await requestJson<{
-        items?: Array<{
-          number: number;
-          html_url: string;
-          state: string;
-          pull_request?: unknown;
-          user?: { login?: string };
-        }>;
-      }>(`https://api.github.com/search/issues?q=${encodeURIComponent(query)}&per_page=100`);
+      const allItems: SearchItem[] = [];
+      for (let page = 1; page <= MAX_SEARCH_PAGES; page++) {
+        const searchUrl = `https://api.github.com/search/issues?q=${encodeURIComponent(query)}&per_page=100&page=${page}`;
+        let search = await requestJson<SearchResponse>(searchUrl);
+        if (search.incomplete_results) {
+          if (retryDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+          }
+          search = await requestJson<SearchResponse>(searchUrl);
+          if (search.incomplete_results) {
+            throw new Error('GitHub search returned incomplete results for open WinGet PRs.');
+          }
+        }
+        const pageItems = search.items ?? [];
+        allItems.push(...pageItems);
+        const totalCount = search.total_count ?? allItems.length;
+        if (pageItems.length < 100 || allItems.length >= totalCount) {
+          break;
+        }
+        if (page === MAX_SEARCH_PAGES) {
+          throw new Error(`GitHub search results for open WinGet PRs exceeded ${MAX_SEARCH_PAGES * 100} items.`);
+        }
+      }
 
       const openPrs: WingetOpenPr[] = [];
-      for (const item of search.items ?? []) {
+      const seenPrNumbers = new Set<number>();
+      for (const item of allItems) {
         if (
+          seenPrNumbers.has(item.number) ||
           item.state !== 'open' ||
           !item.pull_request ||
           item.user?.login?.toLowerCase() !== viewer.login.toLowerCase()
         ) {
           continue;
         }
-        const files = await requestJson<Array<{ filename: string }>>(
+        seenPrNumbers.add(item.number);
+        const files = await requestJson<WingetPullRequestFile[]>(
           `https://api.github.com/repos/${WINGET_PKGS_REPO}/pulls/${item.number}/files?per_page=100`,
         );
         if (files.length >= 100) continue;
-        const version = extractWingetPrVersion(
-          files.map((file) => file.filename),
-          packageId,
-        );
+        const version = extractWingetPrVersion(files, packageId);
         if (!version) continue;
         openPrs.push({ number: item.number, url: item.html_url, version });
       }
@@ -175,14 +246,26 @@ export function createGitHubClient(token: string, fetchImpl: typeof fetch = fetc
     },
 
     async closeSupersededPr(prNumber: number, replacementPrNumber: number, replacementVersion: string) {
-      await requestJson(`https://api.github.com/repos/${WINGET_PKGS_REPO}/pulls/${prNumber}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ state: 'closed' }),
-      });
-      await requestJson(`https://api.github.com/repos/${WINGET_PKGS_REPO}/issues/${prNumber}/comments`, {
-        method: 'POST',
-        body: JSON.stringify({ body: `Superseded by #${replacementPrNumber} (${replacementVersion}).` }),
-      });
+      const patched = await requestJson<{ merged?: boolean; merged_at?: string | null }>(
+        `https://api.github.com/repos/${WINGET_PKGS_REPO}/pulls/${prNumber}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ state: 'closed' }),
+        },
+      );
+      if (patched.merged === true || Boolean(patched.merged_at)) {
+        return 'already-merged';
+      }
+      try {
+        await requestJson(`https://api.github.com/repos/${WINGET_PKGS_REPO}/issues/${prNumber}/comments`, {
+          method: 'POST',
+          body: JSON.stringify({ body: `Superseded by #${replacementPrNumber} (${replacementVersion}).` }),
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        warn(`Closed superseded WinGet PR #${prNumber}, but failed to post superseding comment: ${message}`);
+      }
+      return 'closed';
     },
   };
 }
@@ -198,13 +281,37 @@ export async function submitWingetPackage(options: {
   const warn = options.warn ?? ((message: string) => console.warn(`::warning::${message}`));
   const openPrs = await options.client.listOpenPackagePrs(packageId);
   const plan = planWingetSubmission(options.version, openPrs);
+
+  const closeOlderPrs = async (replacementPrNumber: number) => {
+    const superseded = selectSupersededWingetPrs(options.version, replacementPrNumber, openPrs);
+    const closedPrs: WingetOpenPr[] = [];
+    const failedClosures: WingetFailedClosure[] = [];
+    for (const pr of superseded) {
+      try {
+        const outcome = await options.client.closeSupersededPr(pr.number, replacementPrNumber, options.version);
+        if (outcome === 'closed') {
+          closedPrs.push(pr);
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        warn(`Failed to close superseded WinGet PR #${pr.number}: ${message}`);
+        failedClosures.push({ pr, error: message });
+      }
+    }
+    return { closedPrs, failedClosures };
+  };
+
   if (plan.action === 'skip') {
+    const { closedPrs, failedClosures } =
+      plan.reason === 'already-open'
+        ? await closeOlderPrs(plan.existingPr.number)
+        : { closedPrs: [], failedClosures: [] };
     return {
       status: 'skipped',
       reason: plan.reason,
       existingPr: plan.existingPr,
-      closedPrs: [],
-      failedClosures: [],
+      closedPrs,
+      failedClosures,
     };
   }
 
@@ -215,20 +322,7 @@ export async function submitWingetPackage(options: {
     return { status: 'submitted', submittedPr: null, closedPrs: [], failedClosures: [] };
   }
 
-  const superseded = selectSupersededWingetPrs(options.version, submittedPr.number, openPrs);
-  const closedPrs: WingetOpenPr[] = [];
-  const failedClosures: WingetFailedClosure[] = [];
-  for (const pr of superseded) {
-    try {
-      await options.client.closeSupersededPr(pr.number, submittedPr.number, options.version);
-      closedPrs.push(pr);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      warn(`Failed to close superseded WinGet PR #${pr.number}: ${message}`);
-      failedClosures.push({ pr, error: message });
-    }
-  }
-
+  const { closedPrs, failedClosures } = await closeOlderPrs(submittedPr.number);
   return { status: 'submitted', submittedPr, closedPrs, failedClosures };
 }
 
@@ -237,16 +331,20 @@ export function formatWingetSummary(
   result: WingetSubmissionResult,
   packageId = WINGET_PACKAGE_ID,
 ) {
+  const parts: string[] = [];
   if (result.status === 'skipped') {
     if (result.reason === 'already-open') {
-      return `Skipped WinGet submission for ${packageId} ${version}: open PR already exists (${result.existingPr.url}).`;
+      parts.push(`Skipped WinGet submission for ${packageId} ${version}: open PR already exists (${result.existingPr.url}).`);
+    } else {
+      parts.push(
+        `Skipped WinGet submission for ${packageId} ${version}: newer version ${result.existingPr.version} already has an open PR (${result.existingPr.url}).`,
+      );
     }
-    return `Skipped WinGet submission for ${packageId} ${version}: newer version ${result.existingPr.version} already has an open PR (${result.existingPr.url}).`;
-  }
-  if (!result.submittedPr) {
+  } else if (!result.submittedPr) {
     return `Submitted ${packageId} ${version} to ${WINGET_PKGS_REPO} (PR URL not detected in wingetcreate output; skipped superseded PR cleanup).`;
+  } else {
+    parts.push(`Submitted ${packageId} ${version} to ${WINGET_PKGS_REPO} (${result.submittedPr.url}).`);
   }
-  const parts = [`Submitted ${packageId} ${version} to ${WINGET_PKGS_REPO} (${result.submittedPr.url}).`];
   if (result.closedPrs.length) {
     const numbers = result.closedPrs.map((pr) => `#${pr.number}`).join(', ');
     parts.push(`Closed superseded PR(s): ${numbers}.`);
@@ -264,23 +362,23 @@ function runWingetCreate(exePath: string, manifestsDir: string): Promise<string>
       env: process.env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     let output = '';
-    child.stdout.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8');
+    child.stdout.on('data', (text: string) => {
       output += text;
       process.stdout.write(text);
     });
-    child.stderr.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8');
+    child.stderr.on('data', (text: string) => {
       output += text;
       process.stderr.write(text);
     });
     child.on('error', reject);
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       if (code === 0) {
         resolve(output);
       } else {
-        reject(new Error(`wingetcreate submit exited with code ${code ?? 'null'}`));
+        reject(new Error(`wingetcreate submit exited with ${code !== null ? `code ${code}` : `signal ${signal ?? 'null'}`}`));
       }
     });
   });
