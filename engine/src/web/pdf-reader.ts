@@ -7,8 +7,16 @@ export const DEFAULT_COMPARE_ZOOM = 'page-fit';
 export const PDF_ZOOM_STORAGE = 'papilot:pdf-zoom';
 export const PDF_COMPARE_ZOOM_STORAGE = 'papilot:pdf-compare-zoom';
 export const PDF_ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
-export function pdfZoom(value?: string | null, fallback = DEFAULT_PDF_ZOOM) {
-  return value === 'page-width' || value === 'page-fit' || (value && Number(value) >= 0.1 && Number(value) <= 10) ? value! : fallback;
+export function pdfZoom(value?: string | null, fallback = DEFAULT_PDF_ZOOM, containerWidth?: number) {
+  if (value === 'page-width' || value === 'page-fit') return value;
+  // A numeric zoom is a pinch or desktop percentage. On a phone-width
+  // container the zoom controls are hidden, so restoring one (100% is
+  // already twice the screen) traps the reader on a cropped page with no
+  // way back to fit-width. Reopen at the fallback there; in-session pinch
+  // zoom still works and is not restored across sessions.
+  if (value && Number(value) >= 0.1 && Number(value) <= 10 && !(containerWidth && containerWidth <= 760)) return value;
+  return fallback;
+}
 }
 
 export async function readOutline(document: PDFDocumentProxy) {
