@@ -35,11 +35,11 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  min-inline-size: 28px;
-  min-block-size: 28px;
+  min-inline-size: var(--control-height);
+  min-block-size: var(--control-height);
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r);
   background: transparent;
   color: var(--text-2);
   cursor: pointer;
@@ -51,10 +51,9 @@
 }
 
 .browser-nav-btn:focus-visible,
-.browser-address:focus-visible,
 .browser-shortcut:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 @media (hover: hover) {
@@ -63,7 +62,7 @@
     color: var(--text);
   }
   .browser-shortcut:hover {
-    border-color: var(--line-hover);
+    border-color: var(--line-strong);
     background: var(--bg-hover);
   }
 }
@@ -77,19 +76,22 @@
 .browser-address {
   flex: 1 1 auto;
   min-inline-size: 0;
-  min-block-size: 28px;
+  min-block-size: var(--control-height);
   padding: 3px 10px;
   border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg-subtle);
+  border-radius: var(--r);
+  background: var(--field-bg);
   color: var(--text);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
 }
 
-.browser-address:focus {
-  background: var(--bg);
+.browser-address:focus,
+.browser-address:focus-visible {
+  background: var(--raised);
   border-color: var(--accent);
+  box-shadow: var(--ring);
+  outline: none;
 }
 
 .browser-banner {
@@ -99,14 +101,14 @@
   gap: 8px;
   padding: 6px 10px;
   border-block-end: 1px solid var(--line);
-  font-size: 12px;
+  font-size: var(--text-sm);
   background: var(--bg-subtle);
   color: var(--text);
 }
 
 .browser-banner-control {
-  background: var(--accent-soft, color-mix(in srgb, var(--accent) 10%, var(--bg)));
-  border-block-end-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: var(--accent-soft);
+  border-block-end-color: var(--accent-line);
 }
 
 .browser-control-dot {
@@ -143,7 +145,7 @@
 }
 
 .browser-banner-ok {
-  color: var(--ok, var(--green, #16a34a));
+  color: var(--green);
   font-weight: 500;
 }
 
@@ -167,14 +169,14 @@
 }
 
 .browser-banner-btn {
-  min-block-size: 24px;
+  min-block-size: var(--control-height-sm);
   padding-inline: 8px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .browser-banner-close {
-  min-inline-size: 24px;
-  min-block-size: 24px;
+  min-inline-size: var(--control-height-sm);
+  min-block-size: var(--control-height-sm);
 }
 
 .browser-banner-dialog {
@@ -200,19 +202,22 @@
 
 .browser-dialog-input {
   inline-size: 100%;
-  min-block-size: 26px;
+  min-block-size: var(--control-height);
   padding: 3px 8px;
   border: 1px solid var(--line);
-  border-radius: 5px;
-  background: var(--bg);
+  border-radius: var(--r);
+  background: var(--field-bg);
   color: var(--text);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
+.browser-dialog-input:focus,
 .browser-dialog-input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
+  background: var(--raised);
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+  outline: none;
 }
 
 .browser-error {
@@ -275,8 +280,8 @@
   min-block-size: 48px;
   padding: 8px 10px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg);
+  border-radius: var(--r-md);
+  background: var(--raised);
   color: var(--text);
   font: inherit;
   text-align: start;
