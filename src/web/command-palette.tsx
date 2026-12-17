@@ -228,7 +228,7 @@ export function CommandPalette({
     return () => observer.disconnect();
   }, [open, displayedGroups.length, updateScrollFade]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open || !resolvedActiveValue || !keyboardNavRef.current) return;
     keyboardNavRef.current = false;
     const node = itemRefs.current.get(resolvedActiveValue);
@@ -268,12 +268,10 @@ export function CommandPalette({
             previousActiveValue: item.value,
           },
         ]);
+        keyboardNavRef.current = true;
         setQuery('');
         setActiveValue(null);
-        requestAnimationFrame(() => {
-          if (listRef.current) listRef.current.scrollTop = 0;
-          inputRef.current?.focus();
-        });
+        requestAnimationFrame(() => inputRef.current?.focus());
         return;
       }
 
