@@ -1192,7 +1192,7 @@ test("pending comparison list groups waiting changes with inline previews and a 
     { id: "w06", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 50, old_end: 50, new_start: 50, new_end: 50, old_text: "Training converges within twelve hours on a single GPU.", new_text: "Training converges within eight hours on a single A100 GPU.", truncated: false, waiting: true },
     { id: "w07", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 50, old_end: 52, new_start: 50, new_end: 52, old_text: "Memory overhead stays below 4 GB across all batch sizes.", new_text: "Peak memory remains under 3.2 GB across all tested batch sizes.", truncated: false, waiting: true },
     { id: "w08", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 55, old_end: 56, new_start: 55, new_end: 56, old_text: "Code will be released upon acceptance.", new_text: "Code, checkpoints, and evaluation scripts are publicly released.", truncated: false, waiting: true },
-    { id: "w09", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 56, old_end: 56, new_start: 56, new_end: 56, old_text: "These findings generalize to multilingual corpora.", new_text: "These findings transfer cleanly across twelve languages.", truncated: false, waiting: true },
+    { id: "w09", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 56, old_end: 56, new_start: 56, new_end: 56, old_text: "甲".repeat(180), new_text: "乙", truncated: false, waiting: true },
     { id: "w10", file: "figures/overview.png", status: "modified", kind: "binary", whole_file: true, ops: [], old_start: 1, old_end: 1, new_start: 1, new_end: 1, old_text: "", new_text: "", truncated: false, waiting: true },
   ];
   const decisions = Object.fromEntries(sampleUnits.map((unit) => [unit.id, "pending"]));
@@ -1231,6 +1231,27 @@ test("pending comparison list groups waiting changes with inline previews and a 
     });
   });
 
+  const assertCardControlsInBounds = async (stopIndex: number) => {
+    const outOfBounds = await page.evaluate((idx) => {
+      const card = document.querySelector<HTMLElement>(`.change[data-stop="${idx}"]`);
+      if (!card) return ["missing card"];
+      const cardBox = card.getBoundingClientRect();
+      const head = card.querySelector<HTMLElement>(".change-head");
+      if (!head) return ["missing header"];
+      const issues: string[] = [];
+      for (const el of head.querySelectorAll<HTMLElement>("button")) {
+        if (el.closest(".dock") && getComputedStyle(el.closest(".dock")!).position === "fixed") continue;
+        const box = el.getBoundingClientRect();
+        if (!box.width || !box.height) continue;
+        if (box.left < cardBox.left - 1 || box.right > cardBox.right + 1 || box.bottom > cardBox.bottom + 1) {
+          issues.push(`${el.className}:${Math.round(box.left)}-${Math.round(box.right)} vs ${Math.round(cardBox.left)}-${Math.round(cardBox.right)}`);
+        }
+      }
+      return issues;
+    }, stopIndex);
+    expect(outOfBounds).toEqual([]);
+  };
+
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(`${page.url().split("?")[0]}?task=tighten-design&lang=zh-CN`);
   await page.evaluate(() => { document.documentElement.dataset.papilotSource = "1"; });
@@ -1241,8 +1262,9 @@ test("pending comparison list groups waiting changes with inline previews and a 
   await expect(page.locator('.change[data-stop="2"]')).toHaveClass(/\bcurrent\b/);
   // No duplicate "PDF comparison in progress" pill in the selected waiting card's header.
   await expect(page.locator('.change[data-stop="2"] .change-head .comparison-pending')).toHaveCount(0);
-  // Text edits show inline diff preview; binary edit keeps visible waiting message.
+  // Text edits show inline diff preview (including long CJK replacements keeping both sides); binary edit keeps visible waiting message.
   await expect(page.locator('.change[data-stop="2"] .comparison-waiting-preview')).toContainText("95.1%");
+  await expect(page.locator('.change[data-stop="8"] .comparison-waiting-preview ins')).toHaveText("乙");
   await expect(page.locator('.change[data-stop="9"] .comparison-waiting-message')).not.toHaveClass(/comparison-waiting-sr/);
   // Contiguous waiting cards share hairline borders with zero gap between them.
   const gap = await page.evaluate(() => {
@@ -1251,13 +1273,30 @@ test("pending comparison list groups waiting changes with inline previews and a 
     return a && b ? Math.round(b.top - a.bottom) : 99;
   });
   expect(gap).toBeLessThanOrEqual(0);
+  await assertCardControlsInBounds(2);
   const desktopOverflow = await page.locator("#paper").evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(desktopOverflow).toBeLessThanOrEqual(1);
 
-  // Mobile viewport check.
+  // Standalone mobile viewport check (controls remain within card bounds without overflow).
   await page.setViewportSize({ width: 390, height: 844 });
+  await assertCardControlsInBounds(2);
   const mobileOverflow = await page.locator("#paper").evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(mobileOverflow).toBeLessThanOrEqual(1);
+
+  // Embedded phone mode (data-papilot-phone): detached dock keeps visible status and stays inside viewport.
+  await page.evaluate(() => { document.documentElement.toggleAttribute("data-papilot-phone", true); });
+  const dock = page.locator('.change[data-stop="2"] .dock');
+  await expect(dock.locator(".comparison-pending")).toBeVisible();
+  await expect(dock.locator(".position")).toHaveText("3 / 10");
+  await expect(dock.locator("button.comment")).toBeVisible();
+  const dockOverflow = await dock.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return box.left < 0 || box.right > window.innerWidth + 1;
+  });
+  expect(dockOverflow).toBe(false);
+  await assertCardControlsInBounds(2);
+  const phoneOverflow = await page.locator("#paper").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(phoneOverflow).toBeLessThanOrEqual(1);
 });
 
 test("top-bar change navigator steps between changes and re-centers the current one", async ({ page }) => {

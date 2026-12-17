@@ -72,7 +72,8 @@ import {
   stopState,
   STATUS,
   visibleStop,
-  wordDiff,
+  waitingDiffPreview,
+  type WaitingDiffPart,
 } from "./model.ts";
 const KIND = {
   text: "Text",
@@ -187,50 +188,6 @@ function unitSnippet(unit: Unit | undefined) {
   if (newText) return `+ ${clip(newText, 40)}`;
   if (oldText) return `− ${clip(oldText, 40)}`;
   return "";
-}
-
-type WaitingDiffPart = { type: "equal" | "del" | "ins"; text: string };
-
-function waitingDiffPreview(units: Unit[]): WaitingDiffPart[] {
-  const clean = (text: string) => text.replace(/\s+/g, " ").trim();
-  const textUnits = units.filter((unit) => unit.kind !== "binary");
-  const rawOld = clean(textUnits.map((unit) => unit.old_text).filter(Boolean).join(" "));
-  const rawNew = clean(textUnits.map((unit) => unit.new_text).filter(Boolean).join(" "));
-  if (!rawOld && !rawNew) return [];
-  const cap = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit - 1)}…` : text);
-  if (!rawOld) return [{ type: "ins", text: cap(rawNew, 140) }];
-  if (!rawNew) return [{ type: "del", text: cap(rawOld, 140) }];
-  let prefix = 0;
-  const maxPrefix = Math.min(rawOld.length, rawNew.length);
-  while (prefix < maxPrefix && rawOld[prefix] === rawNew[prefix]) prefix++;
-  let leadStart = 0;
-  if (prefix > 24) {
-    const target = prefix - 16;
-    const space = rawOld.lastIndexOf(" ", target);
-    leadStart = space >= target - 12 ? space + 1 : target;
-  }
-  const slicedOld = (leadStart > 0 ? "…" : "") + rawOld.slice(leadStart, leadStart + 260);
-  const slicedNew = (leadStart > 0 ? "…" : "") + rawNew.slice(leadStart, leadStart + 260);
-  const parts = wordDiff(slicedOld, slicedNew);
-  const out: WaitingDiffPart[] = [];
-  let total = 0;
-  const LIMIT = 180;
-  for (let i = 0; i < parts.length && total < LIMIT; i++) {
-    let text = parts[i].text;
-    if (parts[i].type === "equal") {
-      if (i === 0 && text.length > 26 && parts.length > 1) {
-        const space = text.indexOf(" ", text.length - 22);
-        text = `…${space >= 0 && space < text.length - 4 ? text.slice(space + 1) : text.slice(-22)}`;
-      } else if (text.length > 48 && i > 0 && i < parts.length - 1) {
-        text = `${text.slice(0, 18)} … ${text.slice(-18)}`;
-      }
-    }
-    const remaining = LIMIT - total;
-    if (text.length > remaining) text = `${text.slice(0, Math.max(1, remaining - 1))}…`;
-    out.push({ type: parts[i].type, text });
-    total += text.length;
-  }
-  return out;
 }
 
 function ReviewProgress({ value, total, label }: { value: number; total: number; label: string }) {
@@ -1441,6 +1398,18 @@ export function ReviewApp({
       detail.round === state?.latest &&
       stops.some((stop) => stop.waiting),
     );
+  const waitingPreviews = useMemo(() => {
+    const previews = new Map<number, WaitingDiffPart[]>();
+    if (!detail || detail.rendering !== "pending") return previews;
+    stops.forEach((stop, index) => {
+      if (!stop.waiting) return;
+      const known = stop.units
+        .map((id) => units.get(id))
+        .filter((unit): unit is NonNullable<typeof unit> => Boolean(unit));
+      previews.set(index, waitingDiffPreview(known));
+    });
+    return previews;
+  }, [detail, stops, units]);
   // Clear stale selectedUnit if its unit disappeared, its block resolved, or
   // side-by-side mode is shown (which has no per-unit chip selector).
   const multiUnitAt = (index: number) => {
@@ -2407,7 +2376,7 @@ export function ReviewApp({
             ? "unavailable"
             : detail?.rendering ?? "pending"
         : undefined,
-      waitingPreview = waitingState === "pending" ? waitingDiffPreview(known) : [],
+      waitingPreview = waitingState === "pending" ? (waitingPreviews.get(index) ?? []) : [],
       // Changes to the Markdown document show rendered; edits to other files,
       // like a bibliography, show as source.
       markdown = detail?.markdown && known.some((u) => u.kind === "text" && u.file === detail.markdown!.file) ? detail.markdown : undefined,

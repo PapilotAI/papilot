@@ -1345,7 +1345,7 @@ kbd {
   padding: 0 2px;
   border-radius: 3px;
   background: var(--red-soft);
-  color: var(--text-3);
+  color: var(--text-2);
   text-decoration: line-through;
   text-decoration-color: color-mix(in srgb, var(--red) 55%, transparent);
 }
@@ -1536,6 +1536,13 @@ progress.comparison-progress-bar::-moz-progress-bar {
 }
 :root[data-papilot-phone] .change.standalone[data-waiting]:not(.reviewed-change) > .comparison-waiting {
   padding-inline: 12px;
+}
+:root[data-papilot-phone] .change-head .comparison-pending {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .pulse {
   width: 8px;
