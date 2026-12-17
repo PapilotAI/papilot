@@ -1349,6 +1349,14 @@ kbd {
   text-decoration: line-through;
   text-decoration-color: color-mix(in srgb, var(--red) 55%, transparent);
 }
+.comparison-waiting-preview > .waiting-equal:first-child:has(+ .waiting-del + .waiting-ins) {
+  display: inline-block;
+  vertical-align: bottom;
+  max-inline-size: 22%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
 .comparison-waiting-preview .waiting-del:has(+ .waiting-ins) {
   display: inline-block;
   vertical-align: bottom;
@@ -1365,6 +1373,12 @@ kbd {
   text-overflow: ellipsis;
   white-space: nowrap;
   margin-inline-start: 3px;
+}
+.comparison-waiting-preview > .waiting-equal:first-child + .waiting-del:has(+ .waiting-ins) {
+  max-inline-size: 36%;
+}
+.comparison-waiting-preview > .waiting-equal:first-child + .waiting-del + .waiting-ins {
+  max-inline-size: 38%;
 }
 .comparison-waiting-preview .waiting-ins {
   padding: 0 2px;

@@ -1191,7 +1191,7 @@ test("pending comparison list groups waiting changes with inline previews and a 
     { id: "w05", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 49, old_end: 49, new_start: 49, new_end: 49, old_text: "We omit preliminary synthetic runs from the main table.", new_text: "", truncated: false, waiting: true },
     { id: "w06", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 50, old_end: 50, new_start: 50, new_end: 50, old_text: "Training converges within twelve hours on a single GPU.", new_text: "Training converges within eight hours on a single A100 GPU.", truncated: false, waiting: true },
     { id: "w07", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 50, old_end: 52, new_start: 50, new_end: 52, old_text: "Memory overhead stays below 4 GB across all batch sizes.", new_text: "Peak memory remains under 3.2 GB across all tested batch sizes.", truncated: false, waiting: true },
-    { id: "w08", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 55, old_end: 56, new_start: 55, new_end: 56, old_text: "Code will be released upon acceptance.", new_text: "Code, checkpoints, and evaluation scripts are publicly released.", truncated: false, waiting: true },
+    { id: "w08", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 55, old_end: 56, new_start: 55, new_end: 56, old_text: `${"前".repeat(21)}，${"甲".repeat(180)}`, new_text: `${"前".repeat(21)}，乙`, truncated: false, waiting: true },
     { id: "w09", file: "abstract.tex", status: "modified", kind: "text", whole_file: false, ops: [], old_start: 56, old_end: 56, new_start: 56, new_end: 56, old_text: "甲".repeat(180), new_text: "乙", truncated: false, waiting: true },
     { id: "w10", file: "figures/overview.png", status: "modified", kind: "binary", whole_file: true, ops: [], old_start: 1, old_end: 1, new_start: 1, new_end: 1, old_text: "", new_text: "", truncated: false, waiting: true },
   ];
@@ -1277,21 +1277,23 @@ test("pending comparison list groups waiting changes with inline previews and a 
   const desktopOverflow = await page.locator("#paper").evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(desktopOverflow).toBeLessThanOrEqual(1);
 
-  // Standalone mobile viewport check (controls remain within card bounds, and long replacements show both sides).
+  // Standalone mobile viewport check (controls remain within card bounds, and long replacements—with or without leading context—show both sides).
   await page.setViewportSize({ width: 390, height: 844 });
   await assertCardControlsInBounds(2);
-  const mobileCjkVisible = await page.evaluate(() => {
-    const preview = document.querySelector<HTMLElement>('.change[data-stop="8"] .comparison-waiting-preview');
-    const del = preview?.querySelector<HTMLElement>("del");
-    const ins = preview?.querySelector<HTMLElement>("ins");
-    if (!preview || !del || !ins) return null;
-    const p = preview.getBoundingClientRect(), d = del.getBoundingClientRect(), i = ins.getBoundingClientRect();
-    return {
-      delVisible: d.width > 0 && d.left >= p.left - 1 && d.right <= p.right + 1,
-      insVisible: i.width > 0 && i.left >= p.left - 1 && i.right <= p.right + 1,
-    };
-  });
-  expect(mobileCjkVisible).toEqual({ delVisible: true, insVisible: true });
+  for (const stopIndex of [7, 8]) {
+    const replacementVisible = await page.evaluate((idx) => {
+      const preview = document.querySelector<HTMLElement>(`.change[data-stop="${idx}"] .comparison-waiting-preview`);
+      const del = preview?.querySelector<HTMLElement>("del");
+      const ins = preview?.querySelector<HTMLElement>("ins");
+      if (!preview || !del || !ins) return null;
+      const p = preview.getBoundingClientRect(), d = del.getBoundingClientRect(), i = ins.getBoundingClientRect();
+      return {
+        delVisible: d.width > 0 && d.left >= p.left - 1 && d.right <= p.right + 1,
+        insVisible: i.width > 0 && i.left >= p.left - 1 && i.right <= p.right + 1,
+      };
+    }, stopIndex);
+    expect(replacementVisible).toEqual({ delVisible: true, insVisible: true });
+  }
   const mobileOverflow = await page.locator("#paper").evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(mobileOverflow).toBeLessThanOrEqual(1);
 
@@ -1320,8 +1322,15 @@ test("pending comparison list groups waiting changes with inline previews and a 
     }
     for (const child of el.querySelectorAll<HTMLElement>("button, .position, .comparison-pending")) {
       const c = child.getBoundingClientRect();
-      if (c.width <= 0 || c.height <= 0 || c.left < box.left - 1 || c.right > box.right + 1) {
-        issues.push(`${child.className}:${Math.round(c.left)}-${Math.round(c.right)} vs ${Math.round(box.left)}-${Math.round(box.right)}`);
+      if (
+        c.width <= 0 ||
+        c.height <= 0 ||
+        c.left < box.left - 1 ||
+        c.right > box.right + 1 ||
+        c.top < box.top - 1 ||
+        c.bottom > box.bottom + 1
+      ) {
+        issues.push(`${child.className}:${Math.round(c.left)},${Math.round(c.top)}-${Math.round(c.right)},${Math.round(c.bottom)} vs ${Math.round(box.left)},${Math.round(box.top)}-${Math.round(box.right)},${Math.round(box.bottom)}`);
       }
     }
     return { pos, issues };

@@ -2739,7 +2739,7 @@ export function ReviewApp({
                   ) : part.type === "ins" ? (
                     <ins key={i} className="waiting-ins">{part.text}</ins>
                   ) : (
-                    <span key={i}>{part.text}</span>
+                    <span key={i} className="waiting-equal">{part.text}</span>
                   ),
                 )}
               </span>
