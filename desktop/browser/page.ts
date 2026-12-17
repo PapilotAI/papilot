@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { nativeImage, type WebContents } from 'electron';
+import { buildAcademicReaderScript, type AcademicSnapshot, type AcademicSnapshotOptions } from './academic-reader.js';
 import { dispatchBrowserKeys, runSerializedInput, withBrowserDebugger } from './debugger.js';
 import {
   BrowserProtocolError,
@@ -285,6 +286,24 @@ function collectTextScript(scope: { kind: 'viewport' | 'document' | 'element'; s
     }
     return { blocks, scanTruncated };
   })()`;
+}
+
+export async function readAcademicSnapshot(
+  target: PageTarget,
+  options: AcademicSnapshotOptions = {},
+  signal?: AbortSignal,
+): Promise<AcademicSnapshot> {
+  assertNotBlockedByDialog(target);
+  const raw = await runIsolated<AcademicSnapshot>(
+    target.webContents,
+    buildAcademicReaderScript(options),
+    SCRIPT_TIMEOUT_MS,
+    signal,
+  );
+  if (!raw || typeof raw !== 'object' || typeof raw.site !== 'string' || typeof raw.kind !== 'string') {
+    throw new BrowserProtocolError('PAGE_NOT_READY', 'Academic reader could not parse the current page; try text_snapshot.');
+  }
+  return raw;
 }
 
 export async function readTextSnapshot(

@@ -2393,7 +2393,6 @@
   "Clicking…": "クリック中…",
   "Downloaded file is no longer available.": "ダウンロードしたファイルは利用できなくなりました。",
   "Downloaded {name}": "{name} をダウンロードしました",
-  "Enter URL or search academic sites…": "URLを入力または学術サイトを検索…",
   "Go back": "戻る",
   "Go forward": "進む",
   "Handling dialog…": "ダイアログを処理中…",
@@ -2420,5 +2419,6 @@
   "Take over": "操作を引き継ぐ",
   "Typing…": "入力中…",
   "Updating form…": "フォームを更新中…",
-  "Waiting for page…": "ページを待機中…"
+  "Waiting for page…": "ページを待機中…",
+  "Enter URL, DOI, arXiv ID, or search…": "URL、DOI、arXiv ID、または検索語を入力…"
 }

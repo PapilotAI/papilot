@@ -979,7 +979,6 @@
   "Clicking…": "正在点击…",
   "Downloaded file is no longer available.": "下载的文件已不可用。",
   "Downloaded {name}": "已下载 {name}",
-  "Enter URL or search academic sites…": "输入网址或搜索学术网站…",
   "Go back": "后退",
   "Go forward": "前进",
   "Handling dialog…": "正在处理弹窗…",
@@ -1006,5 +1005,6 @@
   "Take over": "接管",
   "Typing…": "正在输入…",
   "Updating form…": "正在填写表单…",
-  "Waiting for page…": "正在等待页面…"
+  "Waiting for page…": "正在等待页面…",
+  "Enter URL, DOI, arXiv ID, or search…": "输入网址、DOI、arXiv ID 或搜索…"
 }

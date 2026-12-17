@@ -2393,7 +2393,6 @@
   "Clicking…": "正在點擊…",
   "Downloaded file is no longer available.": "下載的檔案已無法使用。",
   "Downloaded {name}": "已下載 {name}",
-  "Enter URL or search academic sites…": "輸入網址或搜尋學術網站…",
   "Go back": "上一頁",
   "Go forward": "下一頁",
   "Handling dialog…": "正在處理對話方塊…",
@@ -2420,5 +2419,6 @@
   "Take over": "接管",
   "Typing…": "正在輸入…",
   "Updating form…": "正在更新表單…",
-  "Waiting for page…": "正在等待頁面…"
+  "Waiting for page…": "正在等待頁面…",
+  "Enter URL, DOI, arXiv ID, or search…": "輸入網址、DOI、arXiv ID 或搜尋…"
 }

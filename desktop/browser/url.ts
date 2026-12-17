@@ -1,3 +1,4 @@
+import { resolveAcademicIdentifier } from './academic-id.js';
 import { BROWSER_URL_MAX } from './types.js';
 
 const HTTP_SCHEME = /^https?:\/\//i;
@@ -50,6 +51,14 @@ export function normalizeBrowserAddress(raw: string): string {
   if (ANY_HIERARCHICAL_SCHEME.test(trimmed) || BLOCKED_OPAQUE_SCHEME.test(trimmed)) {
     const scheme = trimmed.slice(0, trimmed.indexOf(':') + 1);
     throw new Error(`Unsupported URL scheme: ${scheme}`);
+  }
+
+  // Resolve academic identifiers (DOI, arXiv incl. legacy math.GT/0309136,
+  // OpenReview, IEEE, ACM, ACL, PMID, PMC, S2, DBLP, etc.) BEFORE HOST_LIKE so
+  // subcategory suffixes like .GT/.CL/.ML are not misparsed as hostnames.
+  const academic = resolveAcademicIdentifier(trimmed);
+  if (academic && isAllowedBrowserUrl(academic.url)) {
+    return new URL(academic.url).href;
   }
 
   if (!/\s/.test(trimmed) && HOST_LIKE.test(trimmed)) {

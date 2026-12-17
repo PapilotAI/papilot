@@ -2393,7 +2393,6 @@
   "Clicking…": "Clic…",
   "Downloaded file is no longer available.": "Le fichier téléchargé n’est plus disponible.",
   "Downloaded {name}": "{name} téléchargé",
-  "Enter URL or search academic sites…": "Saisir une URL ou rechercher…",
   "Go back": "Reculer",
   "Go forward": "Avancer",
   "Handling dialog…": "Traitement du dialogue…",
@@ -2420,5 +2419,6 @@
   "Take over": "Prendre la main",
   "Typing…": "Saisie…",
   "Updating form…": "Mise à jour du formulaire…",
-  "Waiting for page…": "Attente de la page…"
+  "Waiting for page…": "Attente de la page…",
+  "Enter URL, DOI, arXiv ID, or search…": "Saisir une URL, un DOI, un ID arXiv ou rechercher…"
 }

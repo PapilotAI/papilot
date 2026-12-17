@@ -2393,7 +2393,6 @@
   "Clicking…": "Klickar…",
   "Downloaded file is no longer available.": "Den nedladdade filen är inte längre tillgänglig.",
   "Downloaded {name}": "{name} nedladdad",
-  "Enter URL or search academic sites…": "Ange URL eller sök akademiska sidor…",
   "Go back": "Bakåt",
   "Go forward": "Framåt",
   "Handling dialog…": "Hanterar dialog…",
@@ -2420,5 +2419,6 @@
   "Take over": "Ta över",
   "Typing…": "Skriver…",
   "Updating form…": "Uppdaterar formulär…",
-  "Waiting for page…": "Väntar på sida…"
+  "Waiting for page…": "Väntar på sida…",
+  "Enter URL, DOI, arXiv ID, or search…": "Ange URL, DOI, arXiv-ID eller sök…"
 }
