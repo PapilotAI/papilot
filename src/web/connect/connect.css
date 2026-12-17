@@ -45,7 +45,7 @@
 }
 
 .connect-account-identity strong {
-  font-size: 15px;
+  font-size: var(--text-md);
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--text);
@@ -54,7 +54,7 @@
 
 .connect-account-identity p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   color: var(--text-3);
   overflow-wrap: anywhere;
 }
@@ -65,33 +65,36 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 28px;
+  height: var(--control-height);
   padding: 0 11px;
-  border-radius: 7px;
-  border: 0;
+  border-radius: var(--r);
+  border: 1px solid var(--line);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .connect-subtle-btn {
-  background: color-mix(in srgb, var(--text) 6%, transparent);
+  background: var(--bg);
   color: var(--text);
 }
 
 .connect-subtle-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text) 11%, transparent);
+  background: var(--bg-muted);
+  border-color: var(--line-hover);
 }
 
 .connect-ghost-danger-btn {
+  border-color: transparent;
   background: transparent;
   color: var(--text-2);
 }
 
 .connect-ghost-danger-btn:hover:not(:disabled),
 .connect-ghost-danger-btn.is-confirming {
+  border-color: transparent;
   background: color-mix(in srgb, var(--red) 11%, transparent);
   color: var(--red);
 }
@@ -103,9 +106,9 @@
 }
 
 .connect-group {
-  border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
-  background: color-mix(in srgb, var(--text) 2.2%, transparent);
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
   overflow: hidden;
 }
 
@@ -140,7 +143,7 @@
 }
 
 .connect-row-title {
-  font-size: 13.5px;
+  font-size: var(--text-base);
   font-weight: 500;
   color: var(--text);
   letter-spacing: -0.008em;
@@ -411,7 +414,7 @@
 }
 
 .connect-tunnel-usage-label.is-full {
-  color: var(--amber-text);
+  color: var(--text-2);
   font-weight: 500;
 }
 
@@ -428,12 +431,9 @@
   transition: background-color 0.16s ease;
 }
 
-.connect-tunnel-segment.is-filled {
-  background: color-mix(in srgb, var(--text) 76%, transparent);
-}
-
+.connect-tunnel-segment.is-filled,
 .connect-tunnel-segment.is-full {
-  background: var(--amber-text);
+  background: color-mix(in srgb, var(--text) 76%, transparent);
 }
 
 .connect-tunnel-track {
@@ -452,7 +452,7 @@
 }
 
 .connect-tunnel-fill.is-full {
-  background: var(--amber-text);
+  background: color-mix(in srgb, var(--text) 76%, transparent);
 }
 
 .connect-tunnel-skeleton-label {

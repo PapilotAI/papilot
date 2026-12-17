@@ -179,12 +179,13 @@ export function ToolRequirement({ tool, state, online, showRecheck = true, insta
   }
 
   if (tool === 'latex') {
+    if (status === 'ready' && !showRecheck) return null;
     return <div className="tool-requirement">
       <section className="requirement-row" aria-label="LaTeX">
         <div className="requirement-copy">
           <div className="requirement-heading">
             <h3>{t('PDF compilation')}</h3>
-            <span className={'requirement-status ' + status} role="status" aria-live="polite">{status === 'checking' ? <span className="spinner" aria-hidden="true"/> : <Icon name={status === 'ready' ? 'check' : 'alert'} size={12}/>} {label}</span>
+            {status !== 'ready' && <span className={'requirement-status ' + status} role="status" aria-live="polite">{status === 'checking' ? <span className="spinner" aria-hidden="true"/> : <Icon name="alert" size={12}/>} {label}</span>}
           </div>
         </div>
         {ok === false && !checkFailed && !busy && online && <div className="requirement-actions">
@@ -214,7 +215,7 @@ export function ToolRequirement({ tool, state, online, showRecheck = true, insta
       <div className="requirement-copy">
         <div className="requirement-heading">
           <h3>{t('Git installation')}</h3>
-          <span className={'requirement-status ' + status} role="status" aria-live="polite">{status === 'checking' ? <span className="spinner" aria-hidden="true"/> : <Icon name={status === 'ready' ? 'check' : 'alert'} size={12}/>} {label}</span>
+          {status !== 'ready' && <span className={'requirement-status ' + status} role="status" aria-live="polite">{status === 'checking' ? <span className="spinner" aria-hidden="true"/> : <Icon name="alert" size={12}/>} {label}</span>}
         </div>
         {singleRowDetail && <p className="git-single-meta" title={singleRowTitle}>{singleRowDetail}</p>}
       </div>

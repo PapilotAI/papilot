@@ -177,12 +177,13 @@ try {
     await page.mouse.move(1000, 600);
     await page.keyboard.press('Home');
     await page.screenshot({ path: `test-results/overleaf-menu-${theme}.png`, animations: 'disabled' });
+    const hoverIconColor = theme === 'light' ? 'rgb(24, 24, 27)' : 'rgb(245, 245, 245)';
     await syncMenu.hover();
-    await expect(syncIcon).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await expect(syncIcon).toHaveCSS('color', hoverIconColor);
     await page.mouse.move(1000, 600);
     await page.keyboard.press('End');
     await expect(syncMenu).toBeFocused();
-    await expect(syncIcon).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await expect(syncIcon).toHaveCSS('color', hoverIconColor);
   }
   await page.emulateMedia({ colorScheme: 'light' });
   await syncMenu.click();
@@ -304,8 +305,8 @@ try {
   await page.getByPlaceholder('Paste a link…').fill(`${OVERLEAF}/project/${projectId}`);
   const keep = page.getByRole('switch', { name: 'Keep in sync with Overleaf' });
   await expect(keep).toBeChecked();
-  await expect(keep).toHaveCSS('width', '28px');
-  await expect(keep).toHaveCSS('height', '16px');
+  await expect(keep).toHaveCSS('width', '30px');
+  await expect(keep).toHaveCSS('height', '18px');
   await expect(page.locator('.import-sync')).toHaveCSS('font-size', '12px');
   await expect(page.locator('.import-sync')).toHaveCSS('font-weight', '400');
   await expect(page.locator('.import-sync')).toHaveCSS('gap', '8px');

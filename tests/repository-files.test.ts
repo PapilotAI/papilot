@@ -20,6 +20,7 @@ import {
   noteDocumentFilter,
   readRepositoryRawFile,
   renameRepositoryEntry,
+  renameWithRetry,
   repositoryFiles,
   rootDocument,
   safeProjectPath,
@@ -623,5 +624,117 @@ test('repositoryFiles detects wrapper/split TeX roots, marks other TeX files com
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('renameWithRetry retries transient Windows sharing violations, preserves no-overwrite, and honors abort signals', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-rename-retry-'));
+  const original = fs.promises.rename;
+  try {
+    let calls = 0;
+    fs.promises.rename = (async () => {
+      calls++;
+      if (calls < 3) throw Object.assign(new Error('busy'), { code: calls === 1 ? 'EPERM' : 'EBUSY' });
+    }) as typeof fs.promises.rename;
+    await renameWithRetry('from.tmp', 'to.png', { platform: 'win32' });
+    assert.equal(calls, 3);
+    calls = 0;
+    await assert.rejects(() => renameWithRetry('from.tmp', 'to.png', { platform: 'linux' }), { code: 'EPERM' });
+    assert.equal(calls, 1);
+
+    // Non-overwriting moves must re-check destination absence before retrying so
+    // an external file created during backoff is never replaced.
+    const src = path.join(dir, 'source.tex');
+    const dst = path.join(dir, 'dest.tex');
+    fs.writeFileSync(src, 'source');
+    calls = 0;
+    fs.promises.rename = (async (from, to) => {
+      calls++;
+      if (calls === 1) {
+        fs.writeFileSync(dst, 'created concurrently');
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      }
+      return original(from, to);
+    }) as typeof fs.promises.rename;
+    await assert.rejects(() => renameWithRetry(src, dst, { platform: 'win32', overwrite: false }), /already exists/);
+    assert.equal(calls, 1);
+    assert.equal(fs.readFileSync(dst, 'utf8'), 'created concurrently');
+    assert.equal(fs.readFileSync(src, 'utf8'), 'source');
+
+    // Unexpected destination lstat errors must not be treated as absence (fail closed).
+    const originalLstat = fs.promises.lstat;
+    calls = 0;
+    fs.promises.lstat = (async () => {
+      throw Object.assign(new Error('i/o failure'), { code: 'EIO' });
+    }) as typeof fs.promises.lstat;
+    fs.promises.rename = (async () => {
+      calls++;
+    }) as typeof fs.promises.rename;
+    try {
+      await assert.rejects(() => renameWithRetry(src, dst, { platform: 'win32', overwrite: false }), { code: 'EIO' });
+      assert.equal(calls, 0);
+    } finally {
+      fs.promises.lstat = originalLstat;
+    }
+
+    // Aborting during retry backoff stops immediately without issuing another rename.
+    const controller = new AbortController();
+    calls = 0;
+    fs.promises.rename = (async () => {
+      calls++;
+      if (calls === 1) {
+        setTimeout(() => controller.abort(new Error('client disconnected')), 5);
+        throw Object.assign(new Error('busy'), { code: 'EPERM' });
+      }
+    }) as typeof fs.promises.rename;
+    await assert.rejects(
+      () => renameWithRetry(src, dst, { platform: 'win32', signal: controller.signal }),
+      /client disconnected/,
+    );
+    assert.equal(calls, 1);
+  } finally {
+    fs.promises.rename = original;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('renameRepositoryEntry preserves both files and reports the recovery path if a case-only rename collides after the hop', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-case-rename-'));
+  const repo = path.join(dir, 'paper');
+  fs.mkdirSync(path.join(repo, 'figures'), { recursive: true });
+  gitRepo(repo);
+  const src = path.join(repo, 'figures/fig1.png');
+  const dst = path.join(repo, 'figures/FIG1.png');
+  fs.writeFileSync(src, 'original');
+  const caseSensitive = !fs.existsSync(dst);
+  if (caseSensitive) fs.linkSync(src, dst);
+  const originalRename = fs.promises.rename;
+  let hopped = false;
+  fs.promises.rename = (async (from, to) => {
+    await originalRename(from, to);
+    if (!hopped) {
+      hopped = true;
+      if (caseSensitive && fs.existsSync(dst)) fs.unlinkSync(dst);
+      fs.writeFileSync(dst, 'concurrent');
+      if (!fs.existsSync(src)) fs.writeFileSync(src, 'concurrent');
+    }
+  }) as typeof fs.promises.rename;
+  try {
+    let caught: unknown;
+    try {
+      await renameRepositoryEntry(repo, 'figures/fig1.png', 'figures/FIG1.png');
+    } catch (error) {
+      caught = error;
+    }
+    assert.ok(caught instanceof Error, 'expected case-only rename conflict to throw');
+    assert.match(caught.message, /already exists/);
+    const match = caught.message.match(/preserved at “([^”]+)”/);
+    assert.ok(match, `expected recovery path in error message, got: ${caught.message}`);
+    assert.match(match[1], /^figures\/\.papilot-rename-/);
+    assert.equal(fs.readFileSync(path.join(repo, match[1]), 'utf8'), 'original');
+    assert.equal(fs.readFileSync(dst, 'utf8'), 'concurrent');
+  } finally {
+    fs.promises.rename = originalRename;
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

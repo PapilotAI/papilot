@@ -13,8 +13,8 @@
 .rail-tool{position:relative;display:flex;align-items:center;justify-content:center;width:var(--rail-tool-size);height:var(--rail-tool-size);flex:none;border-radius:8px;color:var(--text);transition:background .12s,color .12s}
 .rail-tool>svg{width:18px;height:18px}
 .rail-tool:hover:not(:disabled){background:var(--bg-muted);color:var(--text)}
-.rail-tool[aria-pressed=true],.rail-tool.pdf-crop-toggle.active{background:var(--primary);color:#fff}
-.rail-tool[aria-pressed=true]:hover:not(:disabled),.rail-tool.pdf-crop-toggle.active:hover:not(:disabled){background:var(--primary-hover);color:#fff}
+.rail-tool[aria-pressed=true],.rail-tool.pdf-crop-toggle.active{background:var(--primary);color:var(--primary-fg)}
+.rail-tool[aria-pressed=true]:hover:not(:disabled),.rail-tool.pdf-crop-toggle.active:hover:not(:disabled){background:var(--primary-hover);color:var(--primary-fg)}
 .rail-tool:disabled{opacity:.35;cursor:default}
 .rail-tool:focus-visible{outline:1px solid var(--accent);outline-offset:1px}
 /* On desktop the rail is itself a white floating bar, 46px wide with 5px of

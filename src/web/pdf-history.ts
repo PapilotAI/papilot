@@ -5,9 +5,13 @@ export const PDF_HISTORY_LIMIT = 50;
 export const DEFAULT_JUMP_THRESHOLD = 150;
 const PDF_TO_CSS_UNITS = 96 / 72;
 
+// Preserve both ends of a deliberate same-page jump. The viewport-sized
+// tolerance for automatic moves would otherwise merge nearby rule links.
+type Stop = PdfPosition & { exact?: true };
+
 export interface PdfJumpHistory {
-  back: PdfPosition[];
-  forward: PdfPosition[];
+  back: Stop[];
+  forward: Stop[];
 }
 
 export function emptyPdfHistory(): PdfJumpHistory {
@@ -38,8 +42,10 @@ export function isValidPdfPosition(position: PdfPosition | null | undefined): po
   );
 }
 
-export function samePdfPosition(a: PdfPosition, b: PdfPosition, threshold = DEFAULT_JUMP_THRESHOLD): boolean {
-  const limit = Number.isFinite(threshold) && threshold >= 0 ? threshold : DEFAULT_JUMP_THRESHOLD;
+export function samePdfPosition(a: Stop, b: Stop, threshold = DEFAULT_JUMP_THRESHOLD): boolean {
+  // PDF.js rounds the viewport position to PDF points.
+  const tolerance = Number.isFinite(threshold) && threshold >= 0 ? threshold : DEFAULT_JUMP_THRESHOLD;
+  const limit = a.exact || b.exact ? 1 : tolerance;
   return a.page === b.page && Math.abs(a.top - b.top) <= limit && Math.abs(a.left - b.left) <= limit;
 }
 
@@ -48,17 +54,17 @@ function clampPage(page: number, pageCount?: number): number {
   return Math.min(pageCount, Math.max(1, page));
 }
 
-function clampPosition(position: PdfPosition, pageCount?: number): PdfPosition {
+function clampPosition(position: Stop, pageCount?: number): Stop {
   const page = clampPage(position.page, pageCount);
-  return page === position.page ? position : { ...position, page };
+  return page === position.page ? position : { page, left: position.left, top: position.top };
 }
 
-function trimStack(stack: PdfPosition[], limit: number): PdfPosition[] {
+function trimStack(stack: Stop[], limit: number): Stop[] {
   return stack.length > limit ? stack.slice(-limit) : stack;
 }
 
-function coalescePositions(items: PdfPosition[], threshold: number): PdfPosition[] {
-  const result: PdfPosition[] = [];
+function coalescePositions(items: Stop[], threshold: number): Stop[] {
+  const result: Stop[] = [];
   for (const item of items) {
     const previous = result.at(-1);
     if (previous && samePdfPosition(previous, item, threshold)) result[result.length - 1] = item;
@@ -67,7 +73,7 @@ function coalescePositions(items: PdfPosition[], threshold: number): PdfPosition
   return result;
 }
 
-function pushCoalesced(stack: PdfPosition[], entry: PdfPosition, threshold: number, limit: number): PdfPosition[] {
+function pushCoalesced(stack: Stop[], entry: Stop, threshold: number, limit: number): Stop[] {
   const previous = stack.at(-1);
   const next = previous && samePdfPosition(previous, entry, threshold)
     ? [...stack.slice(0, -1), entry]
@@ -77,20 +83,21 @@ function pushCoalesced(stack: PdfPosition[], entry: PdfPosition, threshold: numb
 
 /**
  * Records a deliberate jump from `from` to `to`.
- * Ignores trivial jumps within `threshold` on the same page, deduplicates
+ * Filters small automatic movements, preserves explicit link jumps, deduplicates
  * adjacent identical Back entries, bounds the stack, and clears Forward.
  */
 export function recordPdfJump(
   history: PdfJumpHistory,
   from: PdfPosition | null | undefined,
   to: PdfPosition | null | undefined,
-  options: { threshold?: number; limit?: number } = {},
+  options: { threshold?: number; limit?: number; explicit?: boolean } = {},
 ): PdfJumpHistory {
   if (!isValidPdfPosition(from) || !isValidPdfPosition(to)) return history;
   const threshold = options.threshold ?? DEFAULT_JUMP_THRESHOLD;
   const limit = options.limit ?? PDF_HISTORY_LIMIT;
-  if (samePdfPosition(from, to, threshold)) return history;
-  const entry: PdfPosition = { page: from.page, left: from.left, top: from.top };
+  const entry: Stop = { page: from.page, left: from.left, top: from.top };
+  if (options.explicit && from.page === to.page) entry.exact = true;
+  if (samePdfPosition(entry, to, threshold)) return history;
   return { back: pushCoalesced(history.back, entry, threshold, limit), forward: [] };
 }
 
@@ -114,7 +121,7 @@ export function stepPdfHistory(
     : null;
 
   let index = source.length - 1;
-  let target: PdfPosition | null = null;
+  let target: Stop | null = null;
   while (index >= 0) {
     const candidate = clampPosition(source[index], options.pageCount);
     index--;
@@ -136,6 +143,7 @@ export function stepPdfHistory(
     (direction === 'back' ? history.forward : history.back).map(item => clampPosition(item, options.pageCount)),
     threshold,
   );
+  if (target.exact && clampedCurrent && target.page === clampedCurrent.page) clampedCurrent.exact = true;
   const opposite = clampedCurrent
     ? pushCoalesced(oppositeBase, clampedCurrent, threshold, limit)
     : trimStack(oppositeBase, limit);
@@ -156,7 +164,7 @@ export function clampPdfHistory(
   if (!Number.isInteger(pageCount) || pageCount < 1) return emptyPdfHistory();
   const threshold = options.threshold ?? DEFAULT_JUMP_THRESHOLD;
   let changed = false;
-  const clampList = (items: PdfPosition[]) => {
+  const clampList = (items: Stop[]) => {
     const clamped = items.map(item => {
       const next = clampPosition(item, pageCount);
       if (next !== item) changed = true;

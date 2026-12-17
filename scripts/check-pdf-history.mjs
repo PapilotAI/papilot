@@ -22,8 +22,8 @@ try {
 \usepackage{amsmath}
 \usepackage[colorlinks]{hyperref}
 \begin{document}
-\section{Introduction}
-Opening text on page one. See Equation~\eqref{eq:energy} and citation~\cite{reader}.
+\hypertarget{rule}{}\section{Introduction}
+Opening text on page one. See Equation~\eqref{eq:energy} and citation~\cite{reader}. See \hyperlink{rule}{Rule}.
 
 \vspace*{0.55\textheight}
 \noindent SamePageBottomToken appears lower on page one.
@@ -212,14 +212,34 @@ Final page after recompilation.
     };
   }
 
+  // A link to a nearby rule is deliberate even inside the usual threshold
+  // for automatic movement. Both directions must retain the exact location.
+  const nearby = await open({});
+  try {
+    const { container, links, back, forward, pageNumber } = nearby;
+    const scroll = () => container.evaluate(el => el.scrollTop);
+    const start = await scroll();
+    await links.nth(2).click();
+    await expect(back).toBeEnabled();
+    const end = await scroll();
+    assert.ok(end - start > 5 && end - start < await container.evaluate(el => el.clientHeight / 4), 'short same-page link jump');
+    await expect(pageNumber).toHaveValue('1');
+    await expect(forward).toHaveCount(0);
+    await back.click();
+    await expect.poll(async () => Math.abs(await scroll() - start)).toBeLessThan(2);
+    await forward.click();
+    await expect.poll(async () => Math.abs(await scroll() - end)).toBeLessThan(2);
+    await expect(forward).toHaveCount(0);
+  } finally { await nearby.page.close(); }
+
   // 1. Desktop light: empty-stack Mouse4/5 preventDefault, nearby notes/showPlace,
   // same-page Find, slow async link race, links, Contents, page input focus restore,
   // cross-page Find, Electron dedup (both orders), recompilation coalescing, hovered comparison pane.
   const desktop = await open({ theme: 'light', platform: 'MacIntel', desktopBridge: true, withNotesAndProblems: true });
   try {
     const { page, toolbar, back, forward, pageNumber, container, links } = desktop;
-    await expect(back).toBeDisabled();
-    await expect(forward).toBeDisabled();
+    await expect(back).toHaveCount(0);
+    await expect(forward).toHaveCount(0);
     assert.ok(await toolbar.evaluate(el => el.clientHeight < 55), 'Desktop PDF toolbar stays on one row');
 
     const dispatchMouseSide = (target, button) => target.evaluate((el, button) => {
@@ -245,13 +265,13 @@ Final page after recompilation.
     await toolbar.getByRole('button', { name: /^My notes/ }).click();
     await page.getByRole('complementary', { name: 'PDF note library' }).getByRole('button', { name: 'Show note 1 on the page', exact: true }).click();
     await page.waitForTimeout(150);
-    await expect(back).toBeDisabled();
+    await expect(back).toHaveCount(0);
 
     // Smooth showPlace from a nearby warning on page 1 must not push Back either.
     await toolbar.locator('.problems-button').click();
     await page.getByRole('dialog', { name: 'Compilation problems' }).getByText('Nearby right-side warning').click();
     await page.waitForTimeout(150);
-    await expect(back).toBeDisabled();
+    await expect(back).toHaveCount(0);
 
     // R2-2 / R3-2: Pressing toolbar Back OR Mouse4 Back immediately during a smooth
     // showPlace jump to a page-2 warning cancels the smooth scroll, returns to page 1,
@@ -274,12 +294,12 @@ Final page after recompilation.
     await toolbar.locator('.problems-button').click();
     await page.getByRole('dialog', { name: 'Compilation problems' }).getByText('Page two smooth warning').click();
     await expect(back).toBeEnabled();
-    await expect(forward).toBeDisabled();
+    await expect(forward).toHaveCount(0);
     const emptyForwardDuringSmooth = await dispatchMouseSide(container, 4);
     assert.deepEqual(emptyForwardDuringSmooth, { downPrevented: true, upPrevented: true, auxPrevented: true });
     await expect(pageNumber).toHaveValue('2');
     await expect(back).toBeEnabled();
-    await expect(forward).toBeDisabled();
+    await expect(forward).toHaveCount(0);
     await back.click();
     await expect(pageNumber).toHaveValue('1');
     await expect(back).toBeDisabled();
@@ -382,10 +402,15 @@ Final page after recompilation.
     await page.waitForTimeout(100);
 
     // Internal link jump: page 1 -> page 2.
+    const forwardBeforeJump = await forward.boundingBox();
     await links.nth(0).click();
     await expect(pageNumber).toHaveValue('2');
     await expect(back).toBeEnabled();
-    await expect(forward).toBeDisabled();
+    await expect(forward).toHaveCount(0);
+
+    await expect(back).toHaveText('');
+    assert.ok(await toolbar.evaluate(el => el.clientHeight < 55), 'Back arrow fits on the desktop toolbar');
+    await toolbar.screenshot({ path: 'test-results/pdf-history-after-link.png' });
 
     // Finding 4: Slow async destination link followed by immediate Back must NOT
     // override Back or mutate history when the stale destination resolves later.
@@ -398,16 +423,19 @@ Final page after recompilation.
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();
     await page.waitForTimeout(550);
+    assert.deepEqual(await forward.boundingBox(), forwardBeforeJump, 'Forward stays in place after Back');
     await page.evaluate(() => { window.__delayPdfDestMs = 0; });
     await expect(pageNumber).toHaveValue('1');
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();
 
     // Toolbar Forward -> page 2.
+    const backBeforeForward = await back.boundingBox();
     await forward.click();
     await expect(pageNumber).toHaveValue('2');
     await expect(back).toBeEnabled();
-    await expect(forward).toBeDisabled();
+    await expect(forward).toHaveCount(0);
+    assert.deepEqual(await back.boundingBox(), backBeforeForward, 'Back stays in place after Forward');
 
     // Contents jump: page 2 -> page 4.
     await toolbar.getByRole('button', { name: 'Contents', exact: true }).click();
@@ -444,7 +472,7 @@ Final page after recompilation.
     await pageNumber.press('Enter');
     await expect(pageNumber).toHaveValue('5');
     await expect(back).toBeEnabled();
-    await expect(forward).toBeDisabled();
+    await expect(forward).toHaveCount(0);
     await expect(container).toBeFocused();
     // Immediately press Cmd+[ without re-focusing container.
     await page.keyboard.press('Meta+[');
@@ -552,9 +580,8 @@ Final page after recompilation.
   const dark = await open({ theme: 'dark', platform: 'Linux x86_64' });
   try {
     const { page, back, forward, pageNumber, container, links } = dark;
-    await expect(back).toHaveAttribute('title', 'Back in PDF (Alt+←)');
-    await expect(forward).toHaveAttribute('title', 'Forward in PDF (Alt+→)');
     await links.nth(1).click();
+    await expect(back).toHaveAttribute('title', 'Back in PDF (Alt+←)');
     await expect(pageNumber).toHaveValue('5');
     await container.focus();
     // Cmd+[ is macOS-only and must not trigger on Linux/Windows.
@@ -563,12 +590,13 @@ Final page after recompilation.
     await page.keyboard.press('Alt+ArrowLeft');
     await expect(pageNumber).toHaveValue('1');
     await expect(forward).toBeEnabled();
+    await expect(forward).toHaveAttribute('title', 'Forward in PDF (Alt+→)');
     await page.screenshot({ path: 'test-results/pdf-history-desktop-dark.png' });
     await page.keyboard.press('Alt+ArrowRight');
     await expect(pageNumber).toHaveValue('5');
   } finally { await dark.page.close(); }
 
-  // 3. Mobile viewport (390x844): uncluttered before jumping, Back/Forward appear after jump.
+  // 3. Mobile viewport (390x844): Back appears after a jump, Forward after Back.
   const mobile = await open({ theme: 'light', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   try {
     const { page, toolbar, back, forward, pageNumber, links } = mobile;
@@ -578,6 +606,7 @@ Final page after recompilation.
     await expect(pageNumber).toHaveValue('2');
     await expect(toolbar.locator('.pdf-history')).toBeVisible();
     await expect(back).toBeEnabled();
+    await expect(back).toHaveText('');
     const toolbarBox = await toolbar.boundingBox(), backBox = await back.boundingBox();
     assert.ok(toolbarBox && toolbarBox.height <= 50, `Mobile toolbar stays compact (height=${toolbarBox?.height})`);
     assert.ok(backBox && backBox.width >= 34 && backBox.height >= 34, 'Mobile Back button keeps comfortable touch target');

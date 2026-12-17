@@ -502,6 +502,9 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
     async execute({ command: line, timeout_seconds = 300 }, signal) {
       if (host.mode() === 'read-only') throw toolError('This task is read-only.');
       if (host.mode() !== 'full' && !host.chore()) throw toolError('Shell commands run only in chore mode. Call enter_chore_mode first.');
+      if (host.mode() === 'supervised') {
+        await permit(host, 'command', '', { kind: 'command', title: 'Run shell command', command: line }, signal);
+      }
       signal?.throwIfAborted();
       const result = await new Promise<{ code: number | null; output: string }>((resolve, reject) => {
         // Node quotes cmd.exe's /c argument so quoted executable paths work too.

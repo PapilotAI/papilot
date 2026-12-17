@@ -26,7 +26,7 @@ import { AGENT_TURN, reviewClient, retryReviewRead, allowedReviewRoute, rewriteR
 import { cancelProjectSpeculations, cancelSpeculativePapers, cancelTaskSpeculations, fullPaperPdf, fullPaperSource, invalidateRoundInfo, nextPaperPass, paperBuildPdf, paperPassPdf, releaseRoundSpeculation, rememberRoundInfo, reserveRoundSpeculation, retainedPaperBuild, retainedPaperPdf, speculateRound, speculateRoundPapers } from './pdf.ts';
 import { withNotePages } from './note-pages.ts';
 import { type ChangeAction, Changes } from './changes.ts';
-import { citationChecks, citationSuggestions, citations, currentSuggestions, confirmEntry, forgetFinding, library, libraryInputs, libraryReport, recordFinding, stopLibrary } from './references.ts';
+import { citationChecks, citationSuggestions, citations, currentSuggestions, confirmEntry, forgetFinding, library, libraryInputs, libraryReport, recordFinding, stopLibrary, type ReferenceCheckerLike } from './references.ts';
 import { QuickCitationChecks } from './citation-check.ts';
 import { evidenceMarks, pdfText, suggestionMarks } from './evidence-marks.ts';
 import type { ReviewSnapshot } from './ai-review.ts';
@@ -45,8 +45,9 @@ import { documentFormat } from './paper-format.ts';
 import { registerSkillRoutes } from './skill-routes.ts';
 import { SkillLibrary } from './skill-library.ts';
 import { registerMemoryRoutes } from './memory-routes.ts';
+import { registerThemeRoutes } from './themes.ts';
 import { type Listener, equals, getTunnelSession, guard } from './access.ts';
-import { isTaskReviewNote, isAgentId, isMarkKind, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, validateQuickNotes, type AgentId, type Annotation, type EvidenceMark, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type PdfAnnotationImportResult, type QuickNote, type SourceFile, type Task } from '../shared.ts';
+import { isTaskReviewNote, isAgentId, isMarkKind, normalizeFavoriteModels, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, validateQuickNotes, type AgentId, type Annotation, type EvidenceMark, type FollowUpBehavior, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type PdfAnnotationImportResult, type QuickNote, type SourceFile, type Task } from '../shared.ts';
 import type { SourceFileRead } from '../../engine/src/types.ts';
 import { parseGroupInstructions } from '../note-groups.ts';
 import { noteOptionContext, noteOptionsKey, replacesProposal } from './note-options.ts';
@@ -234,6 +235,7 @@ export interface AppOptions {
   gitInstaller?: Pick<ManagedGitInstaller, 'supported' | 'installing' | 'install'> & Partial<Pick<ManagedGitInstaller, 'status' | 'progress' | 'inspect' | 'switchSource' | 'remove' | 'cancel'>>;
   overleaf?: OverleafService;
   library?: Library;
+  referenceChecker?: ReferenceCheckerLike;
   singlePaper?: boolean;
   hostChrome?: HostChromeConfig | null;
   connect?: ConnectService;
@@ -366,13 +368,14 @@ export async function buildApp(options: AppOptions) {
   app.addHook('onError', async request => { projectRequests.get(request)?.(); });
   await app.register(compress);
   app.setErrorHandler((error, _request, reply) => {
-    const { message, statusCode, errorValues } = error as Error & { statusCode?: number; errorValues?: Record<string, string | number> };
-    reply.code(statusCode || 400).send({ error: message, ...(errorValues && { errorValues }) });
+    const { message, statusCode, code, errorValues } = error as Error & { statusCode?: number; code?: string; errorValues?: Record<string, string | number> };
+    reply.code(statusCode || 400).send({ error: message, ...(typeof code === 'string' && code ? { code } : {}), ...(errorValues && { errorValues }) });
   });
   const skillLibrary = new SkillLibrary();
   registerSkillRoutes(app, store, skillLibrary);
   registerMemoryRoutes(app, store, () => workspace.memory, refreshManuscript);
   registerAiReviewRoutes(app, store, manuscripts);
+  registerThemeRoutes(app);
   const project = (param = 'id') => ({ config: { resource: { project: param } } }), task = { config: { resource: { task: 'id' } } };
   registerOverleafRoutes(app, overleaf, () => project(), request => isLocalRequest(request.headers, listener.port));
   if (options.connect) {
@@ -715,8 +718,25 @@ export async function buildApp(options: AppOptions) {
     return quickModelState();
   });
   app.post('/api/agent-settings', (request, reply) => {
-    const { agent, enabled, hiddenModels, reset } = (request.body as any) || {};
-    if (reset === true) { workspace.resetAgentSettings(); return { ok: true }; }
+    const { agent, enabled, hiddenModels, favoriteModels, reset } = (request.body as any) || {};
+    if (reset !== undefined) {
+      if (reset !== true || agent !== undefined || enabled !== undefined || hiddenModels !== undefined || favoriteModels !== undefined) {
+        return reply.code(400).send({ error: 'Unknown agent.' });
+      }
+      workspace.resetAgentSettings();
+      return { ok: true };
+    }
+    if (favoriteModels !== undefined) {
+      if (agent !== undefined || enabled !== undefined || hiddenModels !== undefined
+        || !Array.isArray(favoriteModels) || !favoriteModels.every(item => item && typeof item === 'object'
+        && isAgentId((item as any).agent)
+        && typeof (item as any).model === 'string' && Boolean((item as any).model.trim()) && !(item as any).model.includes('\0') && (item as any).model.length <= 300
+        && ((item as any).providerId === undefined || (typeof (item as any).providerId === 'string' && !(item as any).providerId.includes('\0') && (item as any).providerId.length <= 120)))) {
+        return reply.code(400).send({ error: 'Send favoriteModels as a list of model entries.' });
+      }
+      workspace.setFavoriteModels(normalizeFavoriteModels(favoriteModels, null));
+      return { ok: true };
+    }
     if (!isAgentId(agent) || agent === 'collaboration' || agent === 'chatgpt') return reply.code(400).send({ error: 'Unknown agent.' });
     if (enabled === undefined && hiddenModels === undefined) return reply.code(400).send({ error: 'Send enabled or hiddenModels.' });
     if (enabled !== undefined && typeof enabled !== 'boolean') return reply.code(400).send({ error: 'Send enabled as true or false.' });
@@ -1232,11 +1252,15 @@ export async function buildApp(options: AppOptions) {
   // it from the task's worktree and reviews a save in a new round; a save
   // waits like any review action that writes the task's files. The editor
   // works on \n line breaks, so a CRLF file shows no changes in its text.
-  const taskSource = (read: SourceFileRead): SourceFile => ({ file: read.file, revision: read.revision, text: read.text, base: read.base, round: read.round, before: read.before, reviewed: read.reviewed && !read.text.includes('\r'), reverted: read.reverted, ...(read.worded ? { worded: read.worded } : {}), passage: [0, 0], focus: [0, 0], drifted: false });
-  app.get<{ Params: { id: string }; Querystring: { file?: string } }>('/api/tasks/:id/source', task, async request => {
+  const taskSource = (read: SourceFileRead): SourceFile => ({ file: read.file, revision: read.revision, text: read.text, base: read.base, round: read.round, before: read.before, reviewed: read.reviewed && !read.text.includes('\r'), reverted: read.reverted, ...(read.worded ? { worded: read.worded } : {}), ...(read.readOnly ? { readOnly: true } : {}), passage: [0, 0], focus: [0, 0], drifted: false });
+  app.get<{ Params: { id: string }; Querystring: { file?: string; round?: number } }>('/api/tasks/:id/source', {
+    ...task,
+    schema: { querystring: { type: 'object', properties: { file: { type: 'string' }, round: { type: 'integer', minimum: 1 } } } },
+  }, async request => {
     const current = store.task(request.params.id), file = string(request.query.file, 'Source file', 1024);
+    const round = request.query.round;
     return retryReviewRead(connectReview, store.project(current.projectId).path, async client =>
-      taskSource(await client.get<SourceFileRead>(`${taskRoute(current.name)}/source/file?file=${encodeURIComponent(file)}`)));
+      taskSource(await client.get<SourceFileRead>(`${taskRoute(current.name)}/source/file?file=${encodeURIComponent(file)}${round !== undefined ? `&round=${round}` : ''}`)));
   });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/source', { ...task, bodyLimit: 64 * 1024 * 1024 }, async request => {
     const current = store.task(request.params.id), project = store.project(current.projectId), b = (request.body || {}) as any;
@@ -1459,6 +1483,7 @@ export async function buildApp(options: AppOptions) {
         return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote: optional(note.quote, 'PDF text'), comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
       });
     }
+    const enqueueOrigin = workspace.enqueueContext(task.id);
     const text = feedback || skill || reviewNotes || attachments.length ? optional(b.text, 'Revision instructions') : string(b.text, 'Revision instructions');
     // A comment on the task's PDF brings its page as an image, and its source lines.
     if (reviewNotes?.some(note => note.paper)) {
@@ -1483,11 +1508,47 @@ export async function buildApp(options: AppOptions) {
       }, Infinity);
       reviewNotes = pages.notes; attachments.push(...pages.attachments);
     }
+    let dispatch: FollowUpBehavior | undefined;
+    if (b.dispatch !== undefined) {
+      if (b.dispatch !== 'queue' && b.dispatch !== 'steer') throw new Error('Invalid dispatch mode.');
+      dispatch = b.dispatch;
+    }
     const requestKey = string(b.requestKey, 'Request ID', 100);
     const existingRun = Boolean(store.runByKey(requestKey));
-    const result = await workspace.enqueue(task.id, text, requestKey, true, { skill, feedback, reviewNotes, attachments, returnedNotes });
+    const result = await workspace.enqueue(task.id, text, requestKey, true, { skill, feedback, reviewNotes, attachments, returnedNotes, dispatch, origin: enqueueOrigin });
     if (!existingRun && !feedback && text.trim()) inputHistory.record(text);
     return result;
+  });
+  app.patch<{ Params: { id: string; runId: string } }>('/api/tasks/:id/queue/:runId', task, request => {
+    if (!request.body || typeof request.body !== 'object' || Array.isArray(request.body)) {
+      throw new Error('Enter revision instructions.');
+    }
+    const b = request.body as Record<string, unknown>;
+    if (typeof b.text !== 'string' || b.text.length > 200_000 || b.text.includes('\0')) {
+      throw new Error('Enter revision instructions.');
+    }
+    const run = workspace.editQueuedRun(request.params.id, request.params.runId, b.text);
+    return { ok: true, run };
+  });
+  app.post<{ Params: { id: string; runId: string } }>('/api/tasks/:id/queue/:runId/reorder', task, request => {
+    const b = request.body && typeof request.body === 'object' && !Array.isArray(request.body)
+      ? (request.body as Record<string, unknown>)
+      : {};
+    if (b.direction !== undefined) {
+      if (b.direction !== 'up' && b.direction !== 'down') throw new Error('Choose a valid reorder direction.');
+      return { ok: true, queuedRuns: workspace.reorderQueuedRun(request.params.id, request.params.runId, { direction: b.direction }) };
+    }
+    if ('beforeRunId' in b) {
+      if (b.beforeRunId !== null && typeof b.beforeRunId !== 'string') throw new Error('Choose a valid target queued message.');
+      return { ok: true, queuedRuns: workspace.reorderQueuedRun(request.params.id, request.params.runId, { beforeRunId: b.beforeRunId }) };
+    }
+    throw new Error('Specify how to reorder this queued message.');
+  });
+  app.post<{ Params: { id: string; runId: string } }>('/api/tasks/:id/queue/:runId/promote', task, request => {
+    return workspace.promoteQueuedRun(request.params.id, request.params.runId);
+  });
+  app.delete<{ Params: { id: string; runId: string } }>('/api/tasks/:id/queue/:runId', task, request => {
+    return workspace.deleteQueuedRun(request.params.id, request.params.runId);
   });
   app.get<{ Params: { id: string } }>('/api/tasks/:id/manual-prompt', task, request => workspace.manualPrompt(request.params.id));
   app.post<{ Params: { id: string } }>('/api/tasks/:id/manual-github-sync', task, request => {
@@ -1638,7 +1699,7 @@ export async function buildApp(options: AppOptions) {
   // check and its PDF. Online, missing PDFs are looked for; Zotero's are
   // used unless the author turned that off in Settings.
   type LibraryQuery = { online?: string; retry?: string; poll?: string };
-  const libraryOptions = (query: LibraryQuery) => ({ online: query.online === '1', zotero: papers().useZotero(), retry: query.retry === '1', poll: query.poll === '1' });
+  const libraryOptions = (query: LibraryQuery) => ({ online: query.online === '1', zotero: papers().useZotero(), start: false, retry: query.retry === '1', poll: query.poll === '1', checker: options.referenceChecker });
   // The Zotero libraries PDFs come from, for every paper: the one on this
   // host and the author's account, whose API key never leaves the server.
   app.get<{ Querystring: { sync?: string } }>('/api/library/zotero', request => papers().zoteroStatus(request.query.sync === '1'));
@@ -1661,6 +1722,15 @@ export async function buildApp(options: AppOptions) {
     papers().setUseZotero(use);
     return papers().zoteroStatus();
   });
+  // OpenAlex API key and daily budget, kept on the server for higher lookup
+  // limits and OpenAlex Content API cached open-access PDFs.
+  app.get<{ Querystring: { refresh?: string } }>('/api/library/openalex', request => papers().openalexStatus(request.query.refresh === '1'));
+  app.post('/api/library/openalex/key', async request => {
+    const key = (request.body as { key?: unknown } | null)?.key;
+    if (typeof key !== 'string') throw Object.assign(new Error('OpenAlex does not accept this key. Check it and try again.'), { statusCode: 400 });
+    return papers().connectOpenAlex(key);
+  });
+  app.post('/api/library/openalex/key/remove', () => papers().disconnectOpenAlex());
   // Citation checks are tasks of their own (Workspace.createCitationCheck):
   // each runs the model the author chose over the paper's citations, or its
   // uncited sentences, records what it finds as its own, and shows it in the
@@ -1705,6 +1775,30 @@ export async function buildApp(options: AppOptions) {
   app.get<{ Params: { id: string }; Querystring: LibraryQuery }>('/api/projects/:id/library', project(), async request => {
     const root = store.project(request.params.id).path;
     return libraryReport(root, libraryOptions(request.query), papers());
+  });
+  app.post<{ Params: { id: string } }>('/api/projects/:id/library/find', project(), async request => {
+    const raw = request.body;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw Object.assign(new Error('Invalid library lookup request.'), { statusCode: 400 });
+    }
+    const body = raw as { entry?: unknown; retry?: unknown; online?: unknown };
+    let entry: string | undefined;
+    if (body.entry !== undefined) {
+      if (typeof body.entry !== 'string' || !body.entry.trim()) {
+        throw Object.assign(new Error('Invalid library lookup request.'), { statusCode: 400 });
+      }
+      entry = body.entry.trim();
+    }
+    if (body.retry !== undefined && typeof body.retry !== 'boolean') {
+      throw Object.assign(new Error('Invalid library lookup request.'), { statusCode: 400 });
+    }
+    if (body.online !== undefined && typeof body.online !== 'boolean') {
+      throw Object.assign(new Error('Invalid library lookup request.'), { statusCode: 400 });
+    }
+    const retry = body.retry === true;
+    const online = body.online ?? true;
+    const root = store.project(request.params.id).path;
+    return libraryReport(root, { online, zotero: papers().useZotero(), start: true, entry, retry, checker: options.referenceChecker }, papers());
   });
   // The checked citations of the paper's PDF named by key, as marks beside
   // their sentences. The PDF's lines are read once per build and kept; the
