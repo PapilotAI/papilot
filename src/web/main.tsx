@@ -63,7 +63,11 @@ import type { QuickModel, QuickModelApi } from './model-default-settings.tsx';
 import { EVIDENCE_CHANGED, PaperEvidence, useEvidenceMarks, type EvidenceActions } from './evidence-marks.tsx';
 import { CitationCheckView, type ModelChoice } from './citation-check.tsx';
 import { WorkspaceSwitcher } from './workspace-switcher.tsx';
-import { workspaceModifier, workspaceShortcutLabel } from './workspace-switch.ts';
+import { WORKSPACE_KEY_EVENT, workspaceModifier, workspaceShortcutLabel } from './workspace-switch.ts';
+import { CommandPalette } from './command-palette.tsx';
+import { isCommandPaletteToggleKey } from './command-palette-search.ts';
+import { useWorkspaceCommands } from './workspace-commands.tsx';
+import { useCustomThemes } from './custom-themes.ts';
 import { useSystemRequirements, missingTools, RequirementsBanner } from './system-requirements.tsx';
 import { connectStamps } from './stamps.ts';
 import { connectIndirectChanges } from './effect-preferences.ts';
@@ -99,7 +103,7 @@ import { UsageSummary, type RefreshUsage } from './usage.tsx';
 import { dispatchRegisteredChangesUndo, dispatchRegisteredReviewUndo, useUndoRouter, type UndoDirection, type UndoResult } from './undo-router.ts';
 import { NOTE_RETURN_HISTORY, NoteResultsProvider } from './note-results.tsx';
 import { PanelGroups, usePanelLayout, type PanelTab } from './panel-groups.tsx';
-import { browserTab, browserTabId, chatTab, chatTask, frontTab, groupOf, NEW_TASK, openTab, SOURCE, TASK_SOURCE } from './panel-layout.ts';
+import { browserTab, browserTabId, chatTab, chatTask, frontTab, groupOf, NEW_TASK, normalize, openTab, SOURCE, TASK_SOURCE } from './panel-layout.ts';
 import { BrowserTabView, browserTabLabel, type BrowserPdfImportState } from './browser-panel.tsx';
 import { buildElementResource, safeHttpUrl, type BrowserResourceCapture } from './browser-workflows.ts';
 import type { BrowserDownloadRecord, ProjectBrowserSnapshot } from '../../desktop/browser/types.ts';
@@ -1292,6 +1296,8 @@ function App() {
   const [git, setGit] = useState<{ projectId: string; status: GitStatus | null }>({ projectId: '', status: null });
   // Appearance, language and notifications live in Settings; a new language re-renders everything.
   const theme = useTheme(); const { language: uiLanguage } = useLanguage();
+  const customThemes = useCustomThemes();
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [settings, setSettings] = useState<false | SettingsInitialPage>(() => {
     if (isPlayground) return false;
     try {
@@ -1312,13 +1318,13 @@ function App() {
   const [settingsNavSeq, setSettingsNavSeq] = useState(0);
   // These dialogs show in this window; opened from a panel in a window of its
   // own, this one comes forward with them (as the desktop app allows).
-  useEffect(() => { if ((settings || deleteTarget || modal) && popoutFocused()) window.focus(); }, [settings, deleteTarget, modal]);
+  useEffect(() => { if ((commandPaletteOpen || settings || deleteTarget || modal) && popoutFocused()) window.focus(); }, [commandPaletteOpen, settings, deleteTarget, modal]);
   const [gitResolutions, setGitResolutions] = useState<Record<string, GitResolution>>({});
   const openSettingsPage = useCallback((page?: string) => {
     const dialog = document.querySelector('.settings-dialog')?.closest('dialog');
     if (dialog?.open && !dialog.contains(document.activeElement)) dialog.focus({ preventScroll: true });
-    if (page === 'updates') {
-      setSettings('updates');
+    if (page) {
+      setSettings(page as SettingsInitialPage);
       setSettingsNavSeq(value => value + 1);
     } else setSettings(current => current || 'general');
   }, []);
@@ -1780,38 +1786,79 @@ function App() {
   // - Mod+Shift+A opens the focused/active composer's permissions menu
   // - Mod+1..9 switches favorites directly in Electron desktop (browsers reserve those for tabs),
   //   routed through the focused/active composer's picker so task saves stay serialized
-  const shortcutState = useRef({ modalOpen: false });
+  const shortcutState = useRef({ modalOpen: false, paletteOpen: false, connectGated: false });
   shortcutState.current = {
-    modalOpen: Boolean(settings || modal || deleteTarget || bulkTarget || editingPaper || overleafOpen || mainChoice),
+    modalOpen: Boolean(commandPaletteOpen || settings || modal || deleteTarget || bulkTarget || editingPaper || overleafOpen || mainChoice),
+    paletteOpen: commandPaletteOpen,
+    connectGated: Boolean(connectGate && !connectGate.authenticated),
   };
-  useEffect(() => {
-    const resolveComposerPickerTarget = (): HTMLButtonElement | null => {
-      const visibleButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-agent-picker-composer="true"]')]
-        .filter(btn => btn.isConnected && btn.offsetParent !== null);
-      if (!visibleButtons.length) return null;
-      const openBtn = visibleButtons.find(btn => {
-        if (btn.disabled) return false;
-        const controls = btn.getAttribute('aria-controls');
-        const popover = controls ? document.getElementById(controls) : null;
-        return Boolean(popover?.matches(':popover-open'));
-      });
-      if (openBtn) return openBtn;
-      const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      if (focused) {
-        const container = focused.closest('.composer, .activity-panel, .new-task-panel');
-        if (container) {
-          const inFocused = visibleButtons.find(btn => container.contains(btn));
-          // Never fall through to another pane when the focused composer's picker is disabled.
-          if (inFocused) return inFocused.disabled ? null : inFocused;
-        }
+  const paletteOpenerRef = useRef<HTMLElement | null>(null);
+  const resolveComposerPickerTarget = useCallback((preferredFocus?: HTMLElement | null): HTMLButtonElement | null => {
+    const visibleButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-agent-picker-composer="true"]')]
+      .filter(btn => btn.isConnected && btn.offsetParent !== null);
+    if (!visibleButtons.length) return null;
+    const openBtn = visibleButtons.find(btn => {
+      if (btn.disabled) return false;
+      const controls = btn.getAttribute('aria-controls');
+      const popover = controls ? document.getElementById(controls) : null;
+      return Boolean(popover?.matches(':popover-open'));
+    });
+    if (openBtn) return openBtn;
+    const focused = preferredFocus && preferredFocus.isConnected
+      ? preferredFocus
+      : (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    if (focused) {
+      const container = focused.closest('.composer, .activity-panel, .new-task-panel');
+      if (container) {
+        const inFocused = visibleButtons.find(btn => container.contains(btn));
+        // Never fall through to another pane when the focused composer's picker is disabled.
+        if (inFocused) return inFocused.disabled ? null : inFocused;
       }
-      const candidates = visibleButtons.filter(btn => !btn.disabled);
-      if (!candidates.length) return null;
-      if (candidates.length === 1) return candidates[0];
-      return candidates.find(btn => Boolean(btn.closest('#conversation-panel')))
-        || candidates.find(btn => Boolean(btn.closest('.new-task-panel')))
-        || candidates[0];
+    }
+    const candidates = visibleButtons.filter(btn => !btn.disabled);
+    if (!candidates.length) return null;
+    if (candidates.length === 1) return candidates[0];
+    return candidates.find(btn => Boolean(btn.closest('#conversation-panel')))
+      || candidates.find(btn => Boolean(btn.closest('.new-task-panel')))
+      || candidates[0];
+  }, []);
+  useEffect(() => {
+    const closeOpenPopovers = () => {
+      for (const popover of document.querySelectorAll<HTMLElement>('[popover]:popover-open')) {
+        try { popover.hidePopover(); } catch { /* ignore */ }
+      }
     };
+    const handlePaletteKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || !isCommandPaletteToggleKey(event)) return;
+      const cur = shortcutState.current;
+      if (cur.connectGated) return;
+      if (cur.paletteOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        setCommandPaletteOpen(false);
+        return;
+      }
+      if (cur.modalOpen) return;
+      const openDialog = document.querySelector('dialog[open]:not([data-command-palette="true"])');
+      if (openDialog || document.querySelector('.modal-backdrop')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      paletteOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      closeOpenPopovers();
+      setCommandPaletteOpen(true);
+    };
+    const handleForwardedKey = (event: Event) => {
+      const forwarded = (event as CustomEvent<KeyboardEvent>).detail;
+      if (forwarded) handlePaletteKey(forwarded);
+    };
+    window.addEventListener('keydown', handlePaletteKey, true);
+    window.addEventListener(WORKSPACE_KEY_EVENT, handleForwardedKey);
+    return () => {
+      window.removeEventListener('keydown', handlePaletteKey, true);
+      window.removeEventListener(WORKSPACE_KEY_EVENT, handleForwardedKey);
+    };
+  }, []);
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return;
       const cur = shortcutState.current;
@@ -2044,7 +2091,7 @@ function App() {
     switchContext.current = { project: project?.id, path: project?.path, task: task?.id, page };
   }
   const switchRequest = useRef(0);
-  async function switchWorkspace(id: string, openReview = false) {
+  async function switchWorkspace(id: string, openReview = false, allowArchived = false) {
     try {
       const request = ++switchRequest.current, context = switchContext.current;
       const returned = !id && project && lastReturned.current.get(project.id);
@@ -2053,7 +2100,7 @@ function App() {
       // A later shortcut or mouse navigation supersedes a slow note save.
       if (request !== switchRequest.current || context !== switchContext.current) return;
       // Saving a note can take time; recheck the destination before navigating.
-      if (id && !snapshotRef.current?.tasks.some(next => next.id === id && next.projectId === project?.id && next.status !== 'deleting' && (openReview || !next.archivedAt))) return;
+      if (id && !snapshotRef.current?.tasks.some(next => next.id === id && next.projectId === project?.id && next.status !== 'deleting' && (openReview || allowArchived || !next.archivedAt))) return;
       if (returned && project) {
         if (returned.document && returned.document !== manuscriptDocument(manuscriptData.data)) {
           await api(`/projects/${project.id}/document`, { annotation: returned.id });
@@ -2887,6 +2934,10 @@ function App() {
   // Overleaf hosts LaTeX projects; hide its sync entry for Typst and Markdown documents.
   const canSyncOverleaf = !isPlayground && gitAvailable && !isMarkdownDoc && !isTypstDoc;
   useEffect(() => { if (!canSyncOverleaf && !overleafSync) setOverleafOpen(false); }, [canSyncOverleaf, Boolean(overleafSync)]);
+  const canRegenerateComparison = Boolean(
+    task && !project?.origin && !(task.document ? isMarkdown(task.document) : markdownBuild)
+    && (fullPdfUrl || firstComparison) && !comparisonRetryBusy && online,
+  );
   // A Markdown document's review is its page; there is no PDF comparison.
   const reviewTools = task && !project?.origin && !(task.document ? isMarkdown(task.document) : markdownBuild) && (fullPdfUrl || firstComparison) ? <>
     {fullPdfUrl && <a className="icon-button full-pdf-link" href={fullPdfUrl} target="_blank" rel="noreferrer" aria-label={t('Full PDF')} title={t('Open the full PDF')}><Icon name="pdf" size={16}/></a>}
@@ -3310,6 +3361,227 @@ function App() {
   const repositoryFiles = project && gitAvailable && !project.origin
     ? <RepositoryFilesMenu key={project.id} api={api} projectId={project.id} version={`${manuscriptData.data?.build?.tree}:${manuscriptData.data?.build?.document}`} shownDocument={manuscriptData.data?.build?.document ?? manuscriptData.data?.document} editing={manuscriptOpen ? editingFile : null} canReveal={!isPlayground && (nativeFolders || ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname))} onOpen={openRepositoryFile} onCompile={compileDocument} onChanged={() => window.dispatchEvent(new Event('papilot:manuscript'))}/>
     : null;
+  const buildProblemCount = shownManuscript?.build?.problems
+    ? shownManuscript.build.problems.errors + shownManuscript.build.problems.warnings
+    : 0;
+  const { rootGroups: paletteRootGroups, searchOnlyGroups: paletteSearchGroups } = useWorkspaceCommands({
+    project,
+    projects: state?.projects || [],
+    singlePaper: Boolean(state?.singlePaper),
+    singleAgent: Boolean(state?.allowedAgents?.length === 1),
+    tasks,
+    pinnedTaskIds: pinnedTaskIds || [],
+    activeTask: task,
+    activeTaskRunning: Boolean(task && ACTIVE.includes(task.status)),
+    activeTaskHasSource: Boolean(task && taskSource.tab),
+    canRegenerateComparison,
+    page,
+    manuscriptOpen,
+    isMarkdownDoc,
+    isPlayground,
+    hosted: Boolean(state?.host),
+    showConnectSettings: Boolean(!isPlayground && !state?.host && state?.connect),
+    showStatisticsSettings: Boolean(!(state?.host && state.host.billingUrl)),
+    showExperimentsSettings: Boolean(!state?.host && !isPlayground),
+    online,
+    gitAvailable,
+    gitChangedCount: projectGit?.files?.length || 0,
+    libraryProblemCount: problems,
+    buildProblemCount,
+    noteCount: notes.length,
+    hasPdfNotes: hasNotes,
+    canSyncOverleaf,
+    overleafLinked: Boolean(overleafSync),
+    pdfKey,
+    skills: projectSkills,
+    sidebarVisible: sidebarShown,
+    panelsShown,
+    panelsHidden: panels.hidden,
+    mobile,
+    theme: theme.theme,
+    resolvedTheme: theme.resolved,
+    appearance: theme.appearance,
+    customThemes,
+    shortPath,
+    formatAgo: ago,
+    onNewTask: () => {
+      setSelected('');
+      setPage('manuscript');
+      showManuscriptPanel('task');
+      setRegion(false);
+      setSidebar(false);
+      requestAnimationFrame(() => newTaskInput.current?.focus());
+    },
+    onSelectSkill: skill => {
+      setNewSkill(skill);
+      setSelected('');
+      setPage('manuscript');
+      showManuscriptPanel('task');
+      setRegion(false);
+      setSidebar(false);
+      requestAnimationFrame(() => newTaskInput.current?.focus());
+    },
+    onSwitchWorkspace: (id, openReview = false, allowArchived = false) => {
+      void switchWorkspace(id, openReview, allowArchived);
+    },
+    onOpenSource: () => {
+      if (task && taskSource.tab) {
+        if (!mobile) panels.reveal(TASK_SOURCE);
+        else setMobileTab('source');
+        return;
+      }
+      if (manuscriptSource.tab) {
+        setSelected('');
+        setPage('manuscript');
+        showManuscriptPanel('source', true);
+        return;
+      }
+      const docFile = shownManuscript?.build.document ?? shownManuscript?.document;
+      if (docFile) openRepositoryFile(docFile);
+    },
+    onCompileManuscript: () => {
+      if (!project) return;
+      if (page !== 'manuscript') {
+        setSelected('');
+        setPage('manuscript');
+        setSidebar(false);
+      }
+      void loadManuscript(project.id, true);
+    },
+    onShowBuildProblems: () => {
+      if (manuscriptProblems.current) {
+        manuscriptProblems.current.open();
+        return;
+      }
+      void switchWorkspace('').then(() => {
+        let tries = 0;
+        const open = () => {
+          if (manuscriptProblems.current) manuscriptProblems.current.open();
+          else if (++tries < 60) requestAnimationFrame(open);
+        };
+        requestAnimationFrame(open);
+      });
+    },
+    onOpenMyNotes: () => {
+      if (!manuscriptOpen) {
+        void switchWorkspace('').then(() => setLibraryRequest(value => value + 1));
+      } else {
+        setLibraryRequest(value => value + 1);
+      }
+    },
+    onCheckCitations: () => {
+      if (isPlayground) { requestPlaygroundDownload(); return; }
+      void startCheck();
+    },
+    onRegenerateReview: () => {
+      if (task) void action('/tasks/' + task.id + '/publish');
+    },
+    onOpenLibrary: () => {
+      if (isPlayground) { requestPlaygroundDownload(); return; }
+      setSelected('');
+      setPage('library');
+      setSidebar(false);
+    },
+    onOpenGit: () => {
+      void openGit();
+    },
+    onOpenOverleaf: () => {
+      syncOverleaf();
+      setSidebar(false);
+    },
+    onOpenPdfTab: () => {
+      if (!project || !pdfKey) return;
+      window.open(pdfAsset(`/api/projects/${project.id}/manuscript.pdf?key=${pdfKey}`), '_blank', 'noopener,noreferrer');
+    },
+    onExportPdf: withNotes => {
+      if (!project || !pdfKey) return;
+      if (withNotes && isPlayground) { requestPlaygroundDownload(); return; }
+      const url = withNotes
+        ? `/api/projects/${project.id}/manuscript/annotated.pdf?key=${pdfKey}`
+        : pdfAsset(`/api/projects/${project.id}/manuscript.pdf?key=${pdfKey}&download=1`);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = '';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    },
+    onImportPdfNotes: () => {
+      importNotesInput.current?.click();
+    },
+    onPrintDocument: () => {
+      window.print();
+    },
+    onOpenModelPicker: (command: 'toggle' | 'permissions' = 'toggle') => {
+      const opener = paletteOpenerRef.current;
+      requestAnimationFrame(() => {
+        const targetBtn = resolveComposerPickerTarget(opener);
+        if (targetBtn) {
+          targetBtn.dispatchEvent(new CustomEvent(AGENT_PICKER_SHORTCUT_EVENT, { detail: { command }, cancelable: true }));
+          return;
+        }
+        const anyVisible = [...document.querySelectorAll<HTMLButtonElement>('[data-agent-picker-composer="true"]')]
+          .some(btn => btn.isConnected && btn.offsetParent !== null);
+        if (anyVisible) return;
+        setSelected('');
+        setPage('manuscript');
+        showManuscriptPanel('task');
+        requestAnimationFrame(() => {
+          const btn = document.querySelector<HTMLButtonElement>('.new-task-panel [data-agent-picker-composer="true"]:not(:disabled)');
+          btn?.dispatchEvent(new CustomEvent(AGENT_PICKER_SHORTCUT_EVENT, { detail: { command }, cancelable: true }));
+        });
+      });
+    },
+    onShowTaskChat: () => { showChat(); },
+    onShowTaskReview: () => { showReview(); },
+    onTogglePinTask: row => { void pinTask(row); },
+    onRenameTask: row => {
+      setTaskSearch('');
+      setShowArchived(Boolean(row.archivedAt));
+      setSidebarVisible(true);
+      if (narrow) setSidebar(true);
+      requestAnimationFrame(() => setRenaming(row.id));
+    },
+    onToggleArchiveTask: row => { void archiveTask(row); },
+    onDeleteTask: row => { setDeleteTarget(row); },
+    onPauseTask: row => { void action('/tasks/' + row.id + '/interrupt'); },
+    onSelectProject: id => {
+      if (id !== project?.id) {
+        setProjectId(id);
+        setSelected('');
+      }
+      setSidebar(false);
+    },
+    onCreateDocument: createProject,
+    onBrowseTemplates: browseTemplates,
+    onImportDocument: importProject,
+    onToggleSidebar: () => {
+      if (sidebarShown) hideSidebar();
+      else if (narrow) setSidebar(true);
+      else setSidebarVisible(true);
+    },
+    onTogglePanels: () => { panels.setHidden(!panels.hidden); },
+    onResetPanels: () => {
+      panels.setFilled(null);
+      panels.setActive(NEW_TASK);
+      panels.update(current => {
+        const preview = current.groups.find(group => group.preview)?.preview;
+        return normalize({
+          groups: [{
+            id: 'g1',
+            dock: 'right',
+            tabs: [NEW_TASK, ...current.groups.flatMap(group => group.tabs).filter(tab => tab !== NEW_TASK)],
+            selected: NEW_TASK,
+            ...(preview ? { preview } : {}),
+          }],
+          sizes: {},
+        });
+      });
+    },
+    onSetTheme: theme.setTheme,
+    onSetAppearance: theme.setAppearance,
+    onOpenSettings: nextPage => openSettingsPage(nextPage),
+  });
   const clerkPublishableKey = isPlayground || state?.host ? '' : (state?.connect?.clerkPublishableKey || connectGate?.clerkPublishableKey || '');
   const connectRemoteSession = Boolean(connectGate?.remote || state?.connect?.remote);
   return <ConnectAuthProvider publishableKey={clerkPublishableKey} clerkJwtTemplate={state?.connect?.clerkJwtTemplate || connectGate?.clerkJwtTemplate || 'papilot-relay'} dark={theme.resolved === 'dark'} remote={connectRemoteSession} api={isPlayground || state?.host ? undefined : api}>{!isPlayground && !state?.host && !connectGated && <SettingsSyncAgent connect={state?.connect} api={api} onChanged={async () => { await refresh(true); }} />}{connectGate && !connectGate.authenticated ? <ConnectSignInGate bootstrap={connectGate} onAuthenticated={() => { const nextGate = connectGateRef.current ? { ...connectGateRef.current, authenticated: true } : null; connectGateRef.current = nextGate; setConnectGate(nextGate); }}/> : <FavoriteModelsContext.Provider value={favoriteContext}><BrowserResourceActionsProvider onOpenSource={openBrowserResourceSource}><NoteResultsProvider onDecisionReturns={receipts => {
@@ -3505,6 +3777,14 @@ function App() {
       setProjectId(paper.id); setSelected(''); setPage('manuscript'); setManuscriptView('pdf'); setModal(null); setSidebar(false);
     }}/>}
 
+    <CommandPalette
+      open={commandPaletteOpen}
+      onClose={() => setCommandPaletteOpen(false)}
+      rootGroups={paletteRootGroups}
+      searchOnlyGroups={paletteSearchGroups}
+      compactViewport={mobile}
+      onError={message => setError(message)}
+    />
     {manuscriptSource.portal}
     {taskSource.portal}
   </div></NoteResultsProvider></BrowserResourceActionsProvider></FavoriteModelsContext.Provider>}</ConnectAuthProvider>;

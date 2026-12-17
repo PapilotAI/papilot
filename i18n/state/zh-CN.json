@@ -194,7 +194,7 @@
     "model": "manual"
   },
   "Back": {
-    "revision": "6f96aae1a4accc0b82e7e94b0009518814965f7072bcc8b68118bee4b6f28cc0",
+    "revision": "7c3ce50fd85f48ab667ec88178a0358a6dcdeaa9bc99713f25774d301cc3091e",
     "textHash": "572cf45ba43634b3448aadbc48d5398a1b32ad8a97bf42b689c394de222c30a1",
     "model": "gemini-4-argon-medium"
   },
@@ -981,12 +981,12 @@
     "model": "codex"
   },
   "Import notes from PDF…": {
-    "revision": "9f84ff4d4118fbb2ed0ecc300745da939a0debd45a4ba7c282b56a2cda718dff",
+    "revision": "cefa359f7659a08e22212f6395897812c7998cf0cf75f3884580232838a12f88",
     "textHash": "4eb9acda14c404a4f0974fcf7beb00948bc269eaf1351f502a1bea8ec457dc9f",
     "model": "manual"
   },
   "Import or open": {
-    "revision": "afec91baf5ed6ad802629886f6c6c49bb7914322b722788af0860df689505432",
+    "revision": "18cb9f338e3fef42da7cf1f44a2aa0365c446e95504911c78f38f5c46bac1a15",
     "textHash": "b9743b4b4fcac4e86222de548769608b738f06d543d066c9c7240c43d893dc96",
     "model": "manual"
   },
@@ -1466,7 +1466,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Overleaf sync…": {
-    "revision": "659409650c911034814e53a246a47da78ff942022d0b983ca34f8d15818a9e4b",
+    "revision": "c7003818b23172844243f08434c93bd294dee3928be1e57d1b10f77498ea8e24",
     "textHash": "b7dd61955e2f92896103bf57eb12424a0e2e34aa08dad096196c242db7af6c87",
     "model": "gemini-4-argon-medium"
   },
@@ -2154,7 +2154,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Sync with Overleaf…": {
-    "revision": "f57aa9e0270522945a14e80de503e4ec1e1a5ccb7b8fde7cd1aa8c07377765a0",
+    "revision": "5af6a9710d4374475fe46949d3f27464bcb5ecd9ba72a979c8d273fd2d923ff8",
     "textHash": "492274ed03f1a7f896ab6c4e99186c7de5c2595ef33f4c8cf820c094c1b89586",
     "model": "gemini-4-argon-medium"
   },
