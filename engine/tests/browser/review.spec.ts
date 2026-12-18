@@ -2672,6 +2672,8 @@ test("accepted option preview retains matching blocks for all linked changes sha
     history: [{ number: 1, created: 1700000000 }],
   });
 
+  const pageErrors: Error[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err));
   await page.route("**/orig/*", (route) => route.fulfill({ contentType: "image/svg+xml", body: svgBody }));
   await page.route("**/opt/*", (route) => route.fulfill({ contentType: "image/svg+xml", body: svgBody }));
   await page.route("**/opt-ac/*", (route) => route.fulfill({ contentType: "image/svg+xml", body: svgBody }));
@@ -2679,7 +2681,7 @@ test("accepted option preview retains matching blocks for all linked changes sha
   await page.route("**/api/tasks/linked-opt/undo", (route) => {
     cAccepted = false;
     stateRevision = "rev-2";
-    return route.fulfill({ json: statePayload() });
+    return route.fulfill({ json: { ...statePayload(), restored: ["uC"] } });
   });
   await page.route("**/api/tasks/linked-opt/rounds/1", (route) => route.fulfill({ json: roundDetail }));
   await page.route("**/api/tasks/linked-opt/rounds/1/references*", (route) => route.fulfill({ json: { pending: 0, checks: {} } }));
@@ -2705,4 +2707,5 @@ test("accepted option preview retains matching blocks for all linked changes sha
   await expect(page.locator('.change[data-stop="0"] .side.after .pdf-strip')).toHaveAttribute("data-strip-src", "/opt/B.svg");
   await expect(page.locator('.change[data-stop="1"] .side.after .pdf-strip')).toHaveAttribute("data-strip-src", "/opt/C.svg");
   expect(previewRequestsForA).toBe(1);
+  expect(pageErrors).toEqual([]);
 });
