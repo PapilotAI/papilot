@@ -295,6 +295,56 @@ test("long reviews keep searchable text and preserve selections while limiting g
   })).toBe(true);
   expect(await allText()).toEqual(original);
 });
+test("long reviews with unique strip URLs keep mounted images bounded to viewport overscan", async ({ page }) => {
+  await page.route("**/rounds/1", async route => {
+    const response = await route.fetch(), detail = await response.json();
+    const blocks = Array.from({ length: 100 }, (_, i) => ({
+      kind: "context",
+      image: {
+        src: `unique-strip-${i}.svg`,
+        clean: `unique-strip-${i}.svg`,
+        width: 600,
+        height: 240,
+        page: i + 1,
+        label: `unique-${i}`,
+        text: [{ text: `UniqueStripText${i}`, rect: [20, 20, 180, 34], delta: Array.from(`UniqueStripText${i}`, (_, c) => c === 0 ? [20480, 20480, 26624, 34816] : [6144, 0, 6144, 0]).flat() }],
+      },
+    }));
+    detail.sections.unshift({ node: "unique-fixture", title: "Unique fixture", number: "", blocks });
+    await route.fulfill({ json: detail });
+  });
+  await page.route("**/unique-strip-*.svg", route =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 240" width="600" height="240"><rect x="10" y="10" width="580" height="220" fill="#fff"/></svg>`,
+    }),
+  );
+  await page.reload();
+  const first = page.locator('.pdf-strip[data-page="unique-0"]');
+  const last = page.locator('.pdf-strip[data-page="unique-99"]');
+  await first.waitFor();
+  await page.locator("#paper").evaluate(paper => { paper.scrollTop = 0; });
+  await expect(first.locator("img")).toHaveCount(1);
+  await expect(last.locator("img")).toHaveCount(0);
+  const topMounted = await page.locator('.pdf-strip[data-page^="unique-"] img').count();
+  expect(topMounted).toBeGreaterThan(0);
+  expect(topMounted).toBeLessThan(25);
+  // Offscreen strips keep their searchable text even when their <img> is detached.
+  await expect(last.locator(".pdf-text")).toContainText("UniqueStripText99");
+
+  // Scroll to bottom: last strip mounts its image, first strip detaches its image.
+  await last.evaluate(el => el.scrollIntoView({ block: "center" }));
+  await expect(last.locator("img")).toHaveCount(1);
+  await expect(first.locator("img")).toHaveCount(0);
+  const bottomMounted = await page.locator('.pdf-strip[data-page^="unique-"] img').count();
+  expect(bottomMounted).toBeGreaterThan(0);
+  expect(bottomMounted).toBeLessThan(25);
+
+  // Scroll back to top: first strip re-mounts its image, last detaches.
+  await first.evaluate(el => el.scrollIntoView({ block: "center" }));
+  await expect(first.locator("img")).toHaveCount(1);
+  await expect(last.locator("img")).toHaveCount(0);
+});
 test("expanding a selected compact line preserves its boundaries and copy text", async ({ page }) => {
   const equation = "w(v) = |left(v)|.";
   await page.route("**/rounds/1", async route => {
@@ -2474,4 +2524,188 @@ test("same-line grouped edits show distinct snippets and accessible names, optio
   await expect(dialog).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
+});
+
+test("accepted option preview retains matching blocks for all linked changes sharing the option key", async ({ page }) => {
+  const svgBody = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60" width="200" height="60"><rect width="200" height="60" fill="#fff"/></svg>`;
+  const makeStrip = (src: string, pageNum: number, top: number) => ({
+    src,
+    clean: src,
+    width: 200,
+    height: 60,
+    page: pageNum,
+    label: String(pageNum),
+    top,
+    marks: [],
+    text: [],
+  });
+  const makeUnit = (id: string, line: number, oldText: string, newText: string) => ({
+    id,
+    file: "main.tex",
+    status: "modified",
+    kind: "text",
+    whole_file: false,
+    ops: [["replace", line - 1, line, line - 1, line]],
+    old_start: line,
+    old_end: line,
+    new_start: line,
+    new_end: line,
+    old_text: oldText,
+    new_text: newText,
+    truncated: false,
+  });
+  const unitA = makeUnit("uA", 1, "original-A", "revised-A");
+  const unitB = makeUnit("uB", 2, "old-B", "new-B");
+  const unitC = makeUnit("uC", 3, "old-C", "new-C");
+  const roundDetail = {
+    task: "linked-opt",
+    round: 1,
+    before: "aaa",
+    after: "bbb",
+    warnings: [],
+    files: "/orig/",
+    sections: [
+      {
+        node: "intro",
+        title: "Intro",
+        number: "1",
+        blocks: [
+          {
+            kind: "change",
+            units: ["uA", "uB"],
+            identical: false,
+            before: [makeStrip("before-AB.svg", 1, 20)],
+            after: [makeStrip("AB.svg", 1, 20)],
+          },
+          {
+            kind: "change",
+            units: ["uA", "uC"],
+            identical: false,
+            before: [makeStrip("before-AC.svg", 2, 20)],
+            after: [makeStrip("AC.svg", 2, 20)],
+          },
+        ],
+      },
+    ],
+    loose: [],
+    units: [unitA, unitB, unitC],
+  };
+  const optionDetail = {
+    task: "linked-opt",
+    round: 1,
+    before: "aaa",
+    after: "ccc",
+    warnings: [],
+    files: "/opt/",
+    sections: [
+      {
+        node: "intro",
+        title: "Intro",
+        number: "1",
+        blocks: [
+          {
+            kind: "change",
+            units: ["uB"],
+            identical: false,
+            before: [makeStrip("before-B.svg", 1, 20)],
+            after: [makeStrip("B.svg", 1, 20)],
+          },
+          {
+            kind: "change",
+            units: ["uC"],
+            identical: false,
+            before: [makeStrip("before-C.svg", 2, 20)],
+            after: [makeStrip("C.svg", 2, 20)],
+          },
+        ],
+      },
+    ],
+    loose: [],
+    units: [unitB, unitC],
+  };
+
+  const optionDetailAC = {
+    task: "linked-opt",
+    round: 1,
+    before: "aaa",
+    after: "ddd",
+    warnings: [],
+    files: "/opt-ac/",
+    sections: [
+      {
+        node: "intro",
+        title: "Intro",
+        number: "1",
+        blocks: [
+          {
+            kind: "change",
+            units: ["uC"],
+            identical: false,
+            before: [makeStrip("before-C.svg", 2, 20)],
+            after: [makeStrip("C-alt.svg", 2, 20)],
+          },
+        ],
+      },
+    ],
+    loose: [],
+    units: [unitC],
+  };
+
+  let cAccepted = true;
+  let stateRevision = "rev-1";
+  let previewRequestsForA = 0;
+
+  const statePayload = () => ({
+    csrf: "tok",
+    task: "linked-opt",
+    title: "Linked option preview",
+    closed: false,
+    state: "reviewing",
+    latest: 1,
+    round: 1,
+    revision: stateRevision,
+    decisions: { uA: "accepted", uB: "pending", uC: cAccepted ? "accepted" : "pending" },
+    variants: cAccepted ? { uA: "original-A", uC: "alt-C" } : { uA: "original-A" },
+    variantSpans: {},
+    comments: {},
+    undo: cAccepted ? { id: "d-1", kind: "accept", changes: ["uC"] } : null,
+    history: [{ number: 1, created: 1700000000 }],
+  });
+
+  const pageErrors: Error[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err));
+  await page.route("**/orig/*", (route) => route.fulfill({ contentType: "image/svg+xml", body: svgBody }));
+  await page.route("**/opt/*", (route) => route.fulfill({ contentType: "image/svg+xml", body: svgBody }));
+  await page.route("**/opt-ac/*", (route) => route.fulfill({ contentType: "image/svg+xml", body: svgBody }));
+  await page.route("**/api/tasks/linked-opt/state*", (route) => route.fulfill({ json: statePayload() }));
+  await page.route("**/api/tasks/linked-opt/undo", (route) => {
+    cAccepted = false;
+    stateRevision = "rev-2";
+    return route.fulfill({ json: { ...statePayload(), restored: ["uC"] } });
+  });
+  await page.route("**/api/tasks/linked-opt/rounds/1", (route) => route.fulfill({ json: roundDetail }));
+  await page.route("**/api/tasks/linked-opt/rounds/1/references*", (route) => route.fulfill({ json: { pending: 0, checks: {} } }));
+  await page.route("**/api/tasks/linked-opt/source/options/preview", (route) => {
+    const body = route.request().postDataJSON() as { edits: { unit: string }[] };
+    const units = body.edits.map((e) => e.unit).sort().join(",");
+    if (units === "uA") {
+      previewRequestsForA++;
+      return route.fulfill({ json: optionDetail });
+    }
+    return route.fulfill({ json: optionDetailAC });
+  });
+
+  await page.goto("/?task=linked-opt");
+  // Initially uA and uC are both accepted: stop 0 uses key [uA], stop 1 uses key [uA, uC].
+  await expect(page.locator('.change[data-stop="0"] .side.after .pdf-strip')).toHaveAttribute("data-strip-src", "/opt/B.svg");
+  await expect(page.locator('.change[data-stop="1"] .side.after .pdf-strip')).toHaveAttribute("data-strip-src", "/opt-ac/C-alt.svg");
+  expect(previewRequestsForA).toBe(1);
+
+  // Undoing uC moves stop 1 onto key [uA]; stop 1 must immediately show /opt/C.svg
+  // from the already-cached [uA] preview rather than reverting to /orig/AC.svg.
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
+  await expect(page.locator('.change[data-stop="0"] .side.after .pdf-strip')).toHaveAttribute("data-strip-src", "/opt/B.svg");
+  await expect(page.locator('.change[data-stop="1"] .side.after .pdf-strip')).toHaveAttribute("data-strip-src", "/opt/C.svg");
+  expect(previewRequestsForA).toBe(1);
+  expect(pageErrors).toEqual([]);
 });

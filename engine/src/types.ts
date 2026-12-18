@@ -273,7 +273,14 @@ export interface TextGlyph {
 }
 export interface TextLine {
   text: string;
-  chars: TextGlyph[];
+  /** Legacy per-character objects; omitted when compact `delta` encoding is used. */
+  chars?: TextGlyph[];
+  /** Union bounding box of the line's glyphs in strip coordinates. */
+  rect?: Rect;
+  /** Flat fixed-point (1/1024 pt) delta-encoded [dx0, dy0, dx1, dy1, ...] per glyph. */
+  delta?: number[];
+  /** UTF-16 code unit length per glyph when any glyph spans != 1 code unit. */
+  lengths?: number[];
 }
 export interface Strip {
   src: string;

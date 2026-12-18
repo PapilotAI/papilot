@@ -1,5 +1,6 @@
 import type { ChangeBlock, PageColumnLayout, Rect, Span, Strip } from "../types.ts";
 import { partition } from "../core/rectangles.ts";
+import { lineRect } from "../text-lines.ts";
 
 // A change block in the numbering of the changes view, for the full paper.
 export interface PlacedChange {
@@ -923,7 +924,9 @@ export function paperPlan({
 // whole crop when it has no words, such as a figure.
 export function scope(strip: Strip): [number, number, number, number] {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const line of strip.text ?? []) for (const { rect } of line.chars) {
+  for (const line of strip.text ?? []) {
+    const rect = lineRect(line);
+    if (!rect) continue;
     x0 = Math.min(x0, rect[0]); y0 = Math.min(y0, rect[1]); x1 = Math.max(x1, rect[2]); y1 = Math.max(y1, rect[3]);
   }
   if (!(x1 > x0 && y1 > y0)) return [0, 0, strip.width, strip.height];

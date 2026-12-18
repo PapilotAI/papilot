@@ -40,6 +40,7 @@ import {
 } from "./pdf.ts";
 import { mergeMarks, textChanges } from "./pdfdiff.ts";
 import { partition, regions } from "./plan.ts";
+import { encodeTextLine } from "../text-lines.ts";
 const RUN_GAP = 3,
   MARGIN = 900;
 // Changed regions closer than this share one crop.
@@ -571,9 +572,9 @@ export class Strips {
               char.rect[3] - top,
             ] as Rect,
           }));
-        return { text: chars.map((c) => c.text).join(""), chars };
+        return chars.length ? encodeTextLine(chars) : null;
       })
-      .filter((line) => line.text.trim());
+      .filter((line): line is NonNullable<typeof line> => Boolean(line?.text.trim()));
     const stripWidth = Math.round((right - left) * 100) / 100,
       fullWidth = Math.round(page.width * 100) / 100;
     return {

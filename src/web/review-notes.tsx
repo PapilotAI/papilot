@@ -260,7 +260,7 @@ export function ReviewNotes({ doc, task, onComment, railSlot, railController, re
       const docRound = Number(doc.documentElement.dataset.papilotRound || task.review?.round || 0);
       const targets: { strip: HTMLElement; key: string; round: number; kind: Layer['kind']; page?: number; partial?: boolean; slicePage?: number; pageLabel?: string; side?: 'before' | 'after'; sliceBox?: SliceBox }[] = [];
       Array.from(doc.querySelectorAll<HTMLElement>('.pdf-strip')).forEach((strip, index) => {
-        const src = strip.querySelector('img')?.getAttribute('src') || '';
+        const src = strip.dataset.stripSrc || strip.querySelector('img')?.getAttribute('src') || '';
         const round = Number(src.match(/\/files\/[^/]+\/(\d+)\//)?.[1] || docRound);
         // The strip's image names it consistently in both full-paper and fallback views.
         const key = `${round}:${(src.split('/').pop() || String(index)).replace(/-clean(?=\.)/, '')}`;
@@ -297,7 +297,7 @@ export function ReviewNotes({ doc, task, onComment, railSlot, railController, re
     };
     scan();
     const observer = new MutationObserver(scan);
-    observer.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'data-papilot-round', 'data-partial'] });
+    observer.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'data-strip-src', 'data-papilot-round', 'data-partial'] });
     let timer: ReturnType<typeof setTimeout>;
     const textLayerOf = (node: Node | null) => {
       const el = elementAt(node);

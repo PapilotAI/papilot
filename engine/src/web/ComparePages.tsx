@@ -144,6 +144,7 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
   onUnavailable: () => void;
 }) {
   const [docs, setDocs] = useState<{ before: Doc; after: Doc } | null>(null), [error, setError] = useState(""),
+    [visiblePages, setVisiblePages] = useState<ReadonlySet<string>>(() => new Set()),
     ready = useRef(onReady), unavailable = useRef(onUnavailable), box = useRef<HTMLDivElement>(null);
   ready.current = onReady; unavailable.current = onUnavailable;
   // The change whose decisions are open. A click on its bar again, a click
@@ -202,7 +203,49 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
   const cropRef = useRef(crop); cropRef.current = crop;
   const onCropRef = useRef(onCrop); onCropRef.current = onCrop;
   const cropKey = crop ? crop.join(",") : "";
-  useEffect(() => { if (docs && active) return paint(box.current!, docs, scrollRoot.current, { before: beforeSvg, after: afterSvg }); }, [docs, scrollRoot, active, beforeSvg, afterSvg]);
+  useEffect(() => {
+    if (!docs || !active || !box.current) {
+      setVisiblePages(new Set());
+      return;
+    }
+    const container = box.current;
+    const stopPaint = paint(container, docs, scrollRoot.current, { before: beforeSvg, after: afterSvg });
+    if (typeof IntersectionObserver !== "function") {
+      const all = new Set<string>();
+      container.querySelectorAll<HTMLElement>(".compare-page[data-page]").forEach((el) => {
+        if (el.dataset.side && el.dataset.page) all.add(`${el.dataset.side}:${el.dataset.page}`);
+      });
+      setVisiblePages(all);
+      return stopPaint;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setVisiblePages((prev) => {
+          let next: Set<string> | null = null;
+          for (const entry of entries) {
+            const el = entry.target as HTMLElement;
+            const key = `${el.dataset.side}:${el.dataset.page}`;
+            if (entry.isIntersecting) {
+              if (!prev.has(key)) {
+                next ??= new Set(prev);
+                next.add(key);
+              }
+            } else if (prev.has(key)) {
+              next ??= new Set(prev);
+              next.delete(key);
+            }
+          }
+          return next ?? prev;
+        });
+      },
+      { root: scrollRoot.current, rootMargin: "100% 0px" },
+    );
+    container.querySelectorAll<HTMLElement>(".compare-page[data-page]").forEach((el) => observer.observe(el));
+    return () => {
+      observer.disconnect();
+      stopPaint();
+    };
+  }, [docs, scrollRoot, active, beforeSvg, afterSvg]);
   // The workspace's page, outline, zoom and find controls read the new
   // version's pages, as in the full paper; fit to width fits both versions.
   useLayoutEffect(() => {
@@ -263,7 +306,7 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
               left: `${((strip.left ?? 0) / width) * 100}%`, top: `${(strip.top! / height) * 100}%`,
               width: `${(strip.width / width) * 100}%`, height: `${(strip.height / height) * 100}%`,
             }}>
-            {strip.src && <img src={files + strip.src} alt="" draggable={false} />}
+            {strip.src && visiblePages.has(`${side}:${number}`) && <img src={files + strip.src} alt="" decoding="async" draggable={false} />}
             <StripMarks image={strip} />
             {(() => {
               // A light shade over exactly the change's lines.

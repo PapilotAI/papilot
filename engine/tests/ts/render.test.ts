@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, it, expect } from "vitest";
+import { decodeLineChars } from "../../src/text-lines.ts";
 import { PdfDocument, containsCenter } from "../../src/render/pdf.ts";
 import { textChanges, pixelDifference } from "../../src/render/pdfdiff.ts";
 import {
@@ -183,7 +184,7 @@ it("shares full PDF context while attributing each word highlight to its source 
   expect(changes.map(c => c.units)).toEqual([["c0", "c1"]]);
   expect(changes[0].before[0].text?.map(line => line.text.trim()).join(" ")).toBe(a);
   const words = (unit: string, side: "before" | "after") => changes[0][side].flatMap(strip =>
-    strip.text?.flatMap(line => line.chars.filter(char => strip.marks?.some(mark => mark.unit === unit && containsCenter(mark.rect, char.rect))).map(char => char.text)) || []).join("").trim();
+    strip.text?.flatMap(line => decodeLineChars(line).filter(char => strip.marks?.some(mark => mark.unit === unit && containsCenter(mark.rect, char.rect))).map(char => char.text)) || []).join("").trim();
   expect(words("c0", "before")).toBe("fast");
   expect(words("c1", "before")).toBe("useful");
   expect(words("c0", "after")).toBe("efficient");
