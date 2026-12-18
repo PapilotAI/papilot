@@ -11,6 +11,10 @@ import type {
 import {
   bigint,
   bigserial,
+  char,
+  foreignKey,
+  timestamp,
+  uuid,
   boolean,
   index,
   integer,
@@ -293,3 +297,126 @@ export const relayUserActivityEvents = pgTable(
     index("idx_relay_user_activity_events_seq").on(table.userId, table.seq),
   ],
 );
+
+const instant = (name: string) => timestamp(name, { withTimezone: true, precision: 3 });
+const sequence = (name: string) => bigint(name, { mode: "number" }).notNull();
+const digest = (name: string) => char(name, { length: 64 }).notNull();
+
+export const relayShares = pgTable(
+  "relay_shares",
+  {
+    id: text("id").primaryKey(),
+    ownerUserId: varchar("owner_user_id", { length: 191 }).notNull(),
+    title: varchar("title", { length: 200 }).notNull(),
+    authorName: varchar("author_name", { length: 120 }),
+    status: text("status", { enum: ["active", "revoked"] })
+      .notNull()
+      .default("active"),
+    acceptingComments: boolean("accepting_comments").notNull().default(true),
+    linkTokenHash: digest("link_token_hash").unique(),
+    authorKeyHash: digest("author_key_hash"),
+    nextSeq: sequence("next_seq").default(0),
+    createdAt: instant("created_at").notNull().defaultNow(),
+    updatedAt: instant("updated_at").notNull().defaultNow(),
+    expiresAt: instant("expires_at").notNull(),
+    revokedAt: instant("revoked_at"),
+    purgeAfter: instant("purge_after").notNull(),
+  },
+  (t) => [
+    index("idx_relay_shares_owner").on(t.ownerUserId),
+    index("idx_relay_shares_purge").on(t.purgeAfter),
+  ],
+);
+
+const shareId = () =>
+  text("share_id")
+    .notNull()
+    .references(() => relayShares.id, { onDelete: "cascade" });
+
+export const relayShareSnapshots = pgTable(
+  "relay_share_snapshots",
+  {
+    id: text("id").primaryKey(),
+    shareId: shareId(),
+    uploadId: uuid("upload_id").notNull(),
+    version: integer("version").notNull(),
+    status: text("status", { enum: ["pending", "ready", "failed"] })
+      .notNull()
+      .default("pending"),
+    objectKey: text("object_key").notNull().unique(),
+    byteSize: sequence("byte_size"),
+    sha256: digest("sha256"),
+    pageCount: integer("page_count").notNull(),
+    createdAt: instant("created_at").notNull().defaultNow(),
+    readyAt: instant("ready_at"),
+  },
+  (t) => [
+    uniqueIndex("idx_share_snapshot_id").on(t.shareId, t.id),
+    uniqueIndex("idx_share_snapshot_version").on(t.shareId, t.version),
+    uniqueIndex("idx_share_snapshot_upload").on(t.shareId, t.uploadId),
+    index("idx_share_snapshot_pending")
+      .on(t.createdAt)
+      .where(sql`${t.status} = 'pending'`),
+  ],
+);
+
+export const relayShareParticipants = pgTable(
+  "relay_share_participants",
+  {
+    id: text("id").primaryKey(),
+    shareId: shareId(),
+    tokenHash: digest("token_hash").unique(),
+    displayName: varchar("display_name", { length: 80 }).notNull(),
+    seq: sequence("seq"),
+    createdAt: instant("created_at").notNull().defaultNow(),
+    lastSeenAt: instant("last_seen_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("idx_share_participant_id").on(t.shareId, t.id),
+    index("idx_share_participant_seq").on(t.shareId, t.seq),
+  ],
+);
+
+type ShareRect = readonly [number, number, number, number];
+export const relayShareComments = pgTable(
+  "relay_share_comments",
+  {
+    id: text("id").primaryKey(),
+    shareId: shareId(),
+    snapshotId: text("snapshot_id").notNull(),
+    participantId: text("participant_id").notNull(),
+    clientId: uuid("client_id").notNull(),
+    kind: text("kind", { enum: ["delete", "point"] }),
+    page: integer("page").notNull(),
+    rect: jsonb("rect").notNull().$type<ShareRect>(),
+    rects: jsonb("rects").notNull().$type<readonly ShareRect[]>(),
+    quote: varchar("quote", { length: 4000 }).notNull(),
+    body: varchar("body", { length: 10000 }).notNull(),
+    revision: integer("revision").notNull().default(1),
+    seq: sequence("seq"),
+    createdAt: instant("created_at").notNull().defaultNow(),
+    updatedAt: instant("updated_at").notNull().defaultNow(),
+    deletedAt: instant("deleted_at"),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.shareId, t.snapshotId],
+      foreignColumns: [relayShareSnapshots.shareId, relayShareSnapshots.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.shareId, t.participantId],
+      foreignColumns: [relayShareParticipants.shareId, relayShareParticipants.id],
+    }).onDelete("cascade"),
+    uniqueIndex("idx_share_comment_client").on(t.participantId, t.clientId),
+    index("idx_share_comment_seq").on(t.shareId, t.seq),
+    index("idx_share_comment_page").on(t.shareId, t.participantId, t.createdAt, t.id),
+  ],
+);
+
+export const relayShareGc = pgTable("relay_share_gc", {
+  objectKey: text("object_key").primaryKey(),
+  reason: text("reason").notNull(),
+  enqueuedAt: instant("enqueued_at").notNull().defaultNow(),
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("last_error"),
+});

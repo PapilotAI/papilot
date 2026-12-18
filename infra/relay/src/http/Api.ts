@@ -65,6 +65,9 @@ import {
   RelayAccountActionError,
   type RelayAccountProfile,
   type RelayAccountProfileUpdateRequest,
+  RelayShareQuotaError,
+  RelayShareSizeError,
+  RelayShareInputError,
   RelaySettingsSyncConflictError,
   RelaySettingsSyncTooLargeError,
   RelayActivitySyncConflictError,
@@ -98,6 +101,8 @@ import * as EnvironmentPublishSignatures from "../environments/EnvironmentPublis
 import * as MobileRegistrations from "../agentActivity/MobileRegistrations.ts";
 import * as ActivitySync from "../accounts/ActivitySync.ts";
 import * as AccountDeletion from "../accounts/AccountDeletion.ts";
+import { ShareAccounts } from "../shares/accounts.ts";
+import { Failure } from "../shares/core.ts";
 import * as SettingsSync from "../accounts/SettingsSync.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 import { withSpanAttributes } from "../observability.ts";
@@ -1114,6 +1119,7 @@ export const layerClientApi = HttpApiBuilder.group(
     const t3Chat = yield* T3ChatAccounts.T3ChatAccounts;
     const tunnelLimits = yield* ManagedTunnelLimits.ManagedTunnelLimits;
     const hostRequests = yield* HostRequests.HostRequests;
+    const shares = yield* ShareAccounts;
     const settingsSync = yield* SettingsSync.SettingsSync;
     const activitySync = yield* ActivitySync.ActivitySync;
     const accountDeletion = yield* AccountDeletion.AccountDeletion;
@@ -1309,6 +1315,55 @@ export const layerClientApi = HttpApiBuilder.group(
             .unlink({ userId })
             .pipe(Effect.catch(() => relayInternalErrorResponse("upstream_unavailable")));
           return { ok: true };
+        }, mapRelayCommonApiErrors("not_authorized")),
+      )
+      .handleRaw(
+        "createShare",
+        Effect.fn("relay.api.client.createShare")(function* ({ request }) {
+          yield* appendRelayCredentialResponseHeaders;
+          const { userId } = yield* RelayClientPrincipal;
+          const web = yield* HttpServerRequest.toWeb(request).pipe(Effect.orDie);
+          return yield* shares.create(userId, web).pipe(
+            Effect.catch(
+              Effect.fnUntraced(function* (error) {
+                if (!(error instanceof Failure))
+                  return yield* relayInternalErrorResponse("persistence_failed");
+                const traceId = yield* currentTraceId;
+                const { code } = error;
+                if (code === "quota_exceeded")
+                  return yield* new RelayShareQuotaError({ code, traceId });
+                if (code === "too_large") return yield* new RelayShareSizeError({ code, traceId });
+                if (code === "invalid_request")
+                  return yield* new RelayShareInputError({ code, traceId });
+                return yield* relayAuthInvalidError("not_authorized");
+              }),
+            ),
+          );
+        }, mapRelayCommonApiErrors("not_authorized")),
+      )
+      .handle(
+        "listShares",
+        Effect.fn("relay.api.client.listShares")(function* () {
+          yield* appendRelayCredentialResponseHeaders;
+          const { userId } = yield* RelayClientPrincipal;
+          return yield* shares
+            .list(userId)
+            .pipe(Effect.catch(() => relayInternalErrorResponse("persistence_failed")));
+        }, mapRelayCommonApiErrors("not_authorized")),
+      )
+      .handle(
+        "deleteShare",
+        Effect.fn("relay.api.client.deleteShare")(function* ({ params }) {
+          yield* appendRelayCredentialResponseHeaders;
+          const { userId } = yield* RelayClientPrincipal;
+          yield* shares.remove(userId, params.shareId).pipe(
+            Effect.catch(
+              Effect.fnUntraced(function* (error) {
+                if (error instanceof Failure) return yield* relayAuthInvalidError("not_authorized");
+                return yield* relayInternalErrorResponse("persistence_failed");
+              }),
+            ),
+          );
         }, mapRelayCommonApiErrors("not_authorized")),
       )
       .handle(

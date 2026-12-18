@@ -108,6 +108,9 @@ jobs:
         working-directory: infra/relay
         run: pnpm install --frozen-lockfile
 
+      - name: Build share viewer
+        run: npm ci && npm run build:share
+
       - name: Validate, guard single plan, and run Papilot relay
         run: node infra/relay/scripts/relay-deploy.ts "$PAPILOT_RELAY_OPERATION" --stage "$PAPILOT_RELAY_STAGE"
         env:

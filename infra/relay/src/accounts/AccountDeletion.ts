@@ -1,5 +1,6 @@
 import { RelayApi } from "@t3tools/contracts/relay";
 import { and, asc, eq, gt, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import { deleteAccountShares } from "../shares/accounts.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -245,6 +246,7 @@ const make = Effect.gen(function* () {
           yield* db
             .delete(relayManagedTunnelLimits)
             .where(eq(relayManagedTunnelLimits.userId, userId));
+          yield* deleteAccountShares(db, userId);
           yield* db.delete(relayUserSettingsSync).where(eq(relayUserSettingsSync.userId, userId));
           yield* db
             .delete(relayUserActivityEvents)

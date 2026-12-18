@@ -25,6 +25,46 @@ pnpm run typecheck
 pnpm test
 ```
 
+### Share links
+
+The [Share Worker](./src/shares/worker.ts) serves the reviewer app and API at
+`share.papilot.ai` in production and `share-<stage>.papilot.ai` elsewhere.
+It uses Relay's Hyperdrive connection, a private R2 bucket per stage and a
+15-minute cleanup schedule. Relay authenticates account operations. See the
+[share API and lifecycle](../../docs/share-links.md) for the token scopes.
+
+To run the local service, start at the repository root with Node 22.22+.
+The first two commands build the viewer and can be skipped for API-only tests.
+
+```bash
+npm ci
+npm run build:share
+cd infra/relay
+pnpm install --frozen-lockfile
+node scripts/share-dev.ts
+```
+
+The server listens on `http://127.0.0.1:8791`. Use `PAPILOT_SHARE_PORT` to change
+the port and `PAPILOT_SHARE_DATA` to choose a data directory (default
+`~/.papilot-share-dev`). PGlite migrations run on startup. The database and
+PDF files persist across restarts, and rate limits reset. The server refuses
+`NODE_ENV=production`. Use disposable papers and keep this port local.
+
+Start the local Papilot server with `PAPILOT_SHARE_DEV_URL=http://127.0.0.1:8791`
+or create a share directly with the fixed development bearer. Never send
+Connect credentials to the development service.
+
+```bash
+curl -sS http://127.0.0.1:8791/v1/client/shares \
+  -H 'Authorization: Bearer papilot-share-dev' --json '{"title":"Draft"}'
+```
+
+The response includes an author key and a reviewer link. Treat both as secrets.
+Open the link to see the waiting state, then publish a PDF using the author API.
+Rebuild the viewer after source changes. For in-process tests, import
+`createShareDev(dataDirectory, origin)` from [share-dev.ts](./scripts/share-dev.ts)
+and call `fetch(request)`, then `close()` when done.
+
 ## Deployment
 
 Deployments are CI-only from `PapilotAI/papilot` `refs/heads/main` via [`.github/workflows/papilot-relay-deploy.yml`](../../.github/workflows/papilot-relay-deploy.yml):
