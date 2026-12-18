@@ -105,6 +105,7 @@ export async function createShareDev(data: string, origin: string) {
     },
   };
   const account = accounts(svc.transaction, svc);
+  const owner = "development-" + randomUUID();
   return {
     close: () => pg.close(),
     gc: () => Effect.runPromise(collect(svc.transaction, svc.objects)),
@@ -114,7 +115,7 @@ export async function createShareDev(data: string, origin: string) {
           return secure(new Response(null, { status: 401 }));
         }
         return Effect.runPromise(
-          account.create("development", request).pipe(
+          account.create(owner, request).pipe(
             Effect.map((result) => secure(json(result, 201))),
             Effect.catch((error) =>
               error instanceof Failure
