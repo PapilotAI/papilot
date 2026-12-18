@@ -1588,7 +1588,7 @@ function App() {
       singlePaper: Boolean(state.singlePaper),
       seen: readOnboardingSeen(),
       hasSavedProject: hasInitialSavedProject.current,
-      projectCount: state.projects.length,
+      projectCount: state.projects.filter(item => !item.demo).length,
     });
     if (decision.persistSeen) markOnboardingSeen();
     if (decision.showWizard) setOnboardingState('first-run');

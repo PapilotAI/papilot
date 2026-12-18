@@ -97,6 +97,7 @@ test('groupOnboardingAgents pins first-class agents, promotes detected agents, a
     antigravity: makeRuntime({ installed: false }),
     claude: makeRuntime({ installed: true, connected: true, authenticated: true }),
     opencode: makeRuntime({ installed: true, connected: true, authenticated: true }),
+    zcode: makeRuntime({ installed: true, connected: true, authenticated: true, authenticationUnchecked: true }),
     kimi: makeRuntime({ installed: true, connected: true, authenticated: false }),
     deepseek: makeRuntime({ installed: false }),
     pi: makeRuntime({ installed: true, connected: true, authenticated: true, hidden: true }),
@@ -105,21 +106,32 @@ test('groupOnboardingAgents pins first-class agents, promotes detected agents, a
   const grouped = groupOnboardingAgents(
     true,
     runtimes,
-    ['papilot', 'codex', 'antigravity', 'claude', 'opencode', 'kimi', 'deepseek', 'pi', 'chatgpt'],
+    ['papilot', 'codex', 'antigravity', 'claude', 'opencode', 'zcode', 'kimi', 'deepseek', 'pi', 'chatgpt'],
   );
 
   assert.deepEqual(grouped.firstClass, [...FIRST_CLASS_ONBOARDING_AGENTS]);
   assert.deepEqual(grouped.firstClass, ['papilot', 'codex', 'antigravity', 'claude']);
-  assert.deepEqual(grouped.found, ['opencode', 'kimi']);
+  assert.deepEqual(grouped.found, ['opencode', 'kimi', 'zcode']);
   assert.deepEqual(grouped.available, ['deepseek', 'pi']);
   assert.equal(grouped.readyCount, 2);
   assert.equal(grouped.agentReady, true);
 
+  assert.equal(onboardingAgentState(true, runtimes.zcode), 'unchecked');
+  assert.equal(isOnboardingAgentReady(onboardingAgentState(true, runtimes.zcode)), false);
   assert.equal(onboardingAgentState(true, runtimes.pi), 'off');
   assert.equal(isOnboardingAgentReady(onboardingAgentState(true, runtimes.pi)), false);
   assert.equal(onboardingAgentState(true, runtimes.papilot), 'signin');
   assert.equal(onboardingAgentState(true, runtimes.codex), 'missing');
   assert.equal(onboardingAgentState(false, runtimes.claude), 'unknown');
+
+  // An unchecked agent alone must not mark the onboarding wizard as ready.
+  const uncheckedOnly = groupOnboardingAgents(
+    true,
+    { zcode: runtimes.zcode },
+    ['papilot', 'codex', 'antigravity', 'claude', 'zcode'],
+  );
+  assert.equal(uncheckedOnly.readyCount, 0);
+  assert.equal(uncheckedOnly.agentReady, false);
 });
 
 test('isEnvironmentReady requires all requirement checks to pass', () => {

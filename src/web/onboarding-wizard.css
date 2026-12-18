@@ -291,14 +291,11 @@
   color: var(--text-2);
 }
 
-/* Quiet plain-text ready mark matching T3 ReadyMark */
-.onboarding-ready-mark {
+/* Quiet muted check mark used only when no toggle switch is shown */
+.onboarding-quiet-ready {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: var(--text-sm);
-  font-weight: 500;
-  color: var(--green);
+  color: var(--text-3);
 }
 
 /* Agent setup modal content (inside WizardPopup) */

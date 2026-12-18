@@ -19,8 +19,11 @@ const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHA
 
 const errors = [];
 let gitInstalled = false;
+let gitServerInstalling = false;
+let failRequirementsCount = 0;
 let writerAuthenticated = false;
 let claudeAuthenticated = false;
+let rejectNextAgentToggle = false;
 const hiddenAgents = new Set();
 let typstInstalled = true;
 let connectSignedIn = false;
@@ -36,8 +39,8 @@ function requirementsPayload() {
     ],
     gitInstall: {
       supported: true,
-      installing: false,
-      progress: null,
+      installing: gitServerInstalling,
+      progress: gitServerInstalling ? { phase: 'downloading', downloaded: 5_000_000, total: 10_000_000 } : null,
       version: 'v2.56.1',
       ...(gitInstalled ? {
         source: 'managed',
@@ -82,6 +85,8 @@ function statePayload() {
       claude: claudeAuthenticated
         ? { connected: true, authenticated: true, account: 'author@example.com', error: null, models: [{ id: 'claude-opus-4-6', name: 'Claude Opus 4.6', isDefault: true, efforts: ['medium', 'high'], defaultEffort: 'high' }], installed: true, hidden: hiddenAgents.has('claude') }
         : { connected: true, authenticated: false, account: null, error: null, models: [], installed: true, hidden: hiddenAgents.has('claude') },
+      zcode: { connected: true, authenticated: true, authenticationUnchecked: true, account: null, error: null, models: [], installed: true, hidden: hiddenAgents.has('zcode') },
+      cursor: unready,
       opencode: unready,
       kimi: unready,
       deepseek: unready,
@@ -116,10 +121,16 @@ try {
   await context.route('**/api/**', route => {
     const url = new URL(route.request().url());
     if (url.pathname === '/api/state') return route.fulfill({ json: statePayload() });
-    if (url.pathname === '/api/runtime/requirements') return route.fulfill({ json: requirementsPayload() });
+    if (url.pathname === '/api/runtime/requirements') {
+      if (failRequirementsCount > 0) {
+        failRequirementsCount -= 1;
+        return route.fulfill({ status: 500, json: { error: 'Temporary check failure' } });
+      }
+      return route.fulfill({ json: requirementsPayload() });
+    }
     if (url.pathname === '/api/runtime/latex') return route.fulfill({ json: { distribution: 'TeX Live', version: '2026', path: '/Library/TeX/texbin' } });
     if (url.pathname === '/api/runtime/typst') return route.fulfill({ json: typstInstalled ? { version: '0.13.1', path: '/opt/homebrew/bin/typst' } : null });
-    if (url.pathname === '/api/runtime/git/status') return route.fulfill({ json: { supported: true, installing: false, progress: null } });
+    if (url.pathname === '/api/runtime/git/status') return route.fulfill({ json: { supported: true, installing: gitServerInstalling, progress: null } });
     if (url.pathname === '/api/runtime/git/install') {
       gitInstalled = true;
       return route.fulfill({ json: { ok: true, source: 'managed', version: 'v2.56.1', requirements: requirementsPayload() } });
@@ -130,6 +141,10 @@ try {
       return route.fulfill({ json: writerAuthPayload() });
     }
     if (url.pathname === '/api/agent-settings') {
+      if (rejectNextAgentToggle) {
+        rejectNextAgentToggle = false;
+        return route.fulfill({ status: 500, json: { error: 'Could not save agent setting.' } });
+      }
       const body = route.request().postDataJSON();
       if (body?.agent) {
         if (body.enabled === false) hiddenAgents.add(body.agent);
@@ -186,12 +201,34 @@ try {
   await expect(page.locator('.onboarding-pill.is-warn', { hasText: 'Missing' })).toHaveCount(0);
   await expect(page.getByText(/Lightweight Git \/ v2\.56\.1/)).toBeVisible();
 
-  // Advance to Step 2 (Agents).
+  // Advance to Step 2 (Agents). Unchecked ZCode must NOT unlock Next, and first-class order stays intact.
   await page.getByRole('button', { name: 'Next', exact: true }).click();
   const agentTitles = await page.locator('.onboarding-agent-entry .onboarding-row-title').allTextContents();
-  assert.deepEqual(agentTitles, ['Papilot Writer', 'Codex', 'Antigravity', 'Claude']);
+  assert.deepEqual(agentTitles, ['Papilot Writer', 'Codex', 'Antigravity', 'Claude', 'ZCode']);
+  await expect(page.locator('.onboarding-agent-entry[data-agent="zcode"]')).toHaveAttribute('data-state', 'unchecked');
   await expect(page.getByRole('button', { name: 'Continue without an agent', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeDisabled();
+
+  // Installed signed-out Claude receives sign-in instructions (NOT missing-CLI instructions),
+  // and WizardPopup supports drag-out non-dismissal + native backdrop click dismissal + focus restoration.
+  const claudeSignInBtn = page.getByRole('button', { name: 'Sign in: Claude', exact: true });
+  await claudeSignInBtn.click();
+  const claudeDialog = page.getByRole('dialog', { name: 'Claude', exact: true });
+  await expect(claudeDialog).toBeVisible();
+  await expect(claudeDialog).toContainText('Installed locally. Sign in to connect.');
+  await expect(claudeDialog).not.toContainText('was not found');
+  await expect(claudeDialog.locator('.onboarding-command code')).toHaveText('claude auth login');
+  const box = await claudeDialog.boundingBox();
+  // Dragging from inside the card to outside must NOT dismiss the dialog.
+  await page.mouse.move(box.x + 24, box.y + 24);
+  await page.mouse.down();
+  await page.mouse.move(8, 8);
+  await page.mouse.up();
+  await expect(claudeDialog).toBeVisible();
+  // Clicking directly on the backdrop outside the card dismisses it and restores focus to the opener.
+  await page.mouse.click(8, 8);
+  await expect(claudeDialog).toHaveCount(0);
+  await expect(claudeSignInBtn).toBeFocused();
 
   // 2. Papilot Writer setup opens in a crisp WizardPopup modal, saves key, and auto-closes to enable "Next".
   await page.getByRole('button', { name: 'Set up: Papilot Writer', exact: true }).click();
@@ -203,9 +240,10 @@ try {
   await writerDialog.locator('#writer-api-key').fill('sk-ant-fixture-key');
   await writerDialog.getByRole('button', { name: 'Save', exact: true }).click();
 
-  // Instant real-time update: setup modal auto-closes, Papilot Writer shows Ready, and "Next" enables!
+  // Instant real-time update: setup modal auto-closes, Papilot Writer becomes ready with quiet metadata (no green Ready pill), and "Next" enables!
   await expect(writerDialog).toHaveCount(0);
-  await expect(page.locator('.onboarding-ready-mark')).toBeVisible();
+  await expect(page.locator('.onboarding-agent-entry[data-agent="papilot"]')).toHaveAttribute('data-state', 'ready');
+  await expect(page.locator('.onboarding-agent-entry[data-agent="papilot"]')).toContainText('Claude Sonnet 4.5 / 1 model');
   await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeEnabled();
 
   // Reloading stays on the wizard until finished; jump straight to Step 2 via step bar with Claude auto-detected Ready.
@@ -213,32 +251,39 @@ try {
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Welcome to Papilot', exact: true })).toBeVisible();
   await page.getByRole('button', { name: /Agents, step 2/ }).click();
-  await expect(page.locator('.onboarding-ready-mark')).toHaveCount(2);
+  await expect(page.locator('.onboarding-agent-entry[data-state="ready"]')).toHaveCount(2);
   await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeEnabled();
 
-  // 3. Detected agents can be turned off and back on directly via switch.
+  // 3. Rejected agent toggle surfaces an accessible inline alert beside the row and reverts cleanly; retry succeeds.
   const claudeSwitch = page.getByRole('switch', { name: 'Claude', exact: true });
   await expect(claudeSwitch).toBeChecked();
+  rejectNextAgentToggle = true;
   await claudeSwitch.click();
+  await expect(page.locator('.onboarding-agent-entry[data-agent="claude"]').getByRole('alert')).toContainText('Could not save agent setting.');
+  await expect(claudeSwitch).toBeChecked();
+  await claudeSwitch.click();
+  await expect(page.locator('.onboarding-agent-entry[data-agent="claude"]').getByRole('alert')).toHaveCount(0);
   await expect(claudeSwitch).not.toBeChecked();
   await expect(page.locator('.onboarding-agent-entry[data-agent="claude"] .onboarding-row')).toHaveClass(/is-off/);
-  await expect(page.locator('.onboarding-ready-mark')).toHaveCount(1);
+  await expect(page.locator('.onboarding-agent-entry[data-state="ready"]')).toHaveCount(1);
   await claudeSwitch.click();
   await expect(claudeSwitch).toBeChecked();
-  await expect(page.locator('.onboarding-ready-mark')).toHaveCount(2);
+  await expect(page.locator('.onboarding-agent-entry[data-state="ready"]')).toHaveCount(2);
 
-  // 4. More agents collapsible toggles cleanly and opens a clean CLI setup modal without breaking the 2-col grid.
+  // 4. More agents collapsible toggles cleanly; env-var agent (Cursor) shows no fake shell Copy bar, and Escape closes modal + restores focus.
   const moreBtn = page.getByRole('button', { name: /More agents/ });
   await expect(moreBtn).toHaveAttribute('aria-expanded', 'false');
   await moreBtn.click();
   await expect(moreBtn).toHaveAttribute('aria-expanded', 'true');
   await expect(page.locator('.onboarding-more-grid')).toBeVisible();
-  await page.locator('.onboarding-more-grid .button').first().click();
-  const cliDialog = page.getByRole('dialog');
-  await expect(cliDialog).toBeVisible();
-  await expect(cliDialog.locator('.onboarding-command')).toBeVisible();
-  await cliDialog.getByRole('button', { name: 'Close', exact: true }).first().click();
-  await expect(cliDialog).toHaveCount(0);
+  const cursorSetupBtn = page.getByRole('button', { name: 'Set up: Cursor', exact: true });
+  await cursorSetupBtn.click();
+  const cursorDialog = page.getByRole('dialog', { name: 'Cursor', exact: true });
+  await expect(cursorDialog).toBeVisible();
+  await expect(cursorDialog.locator('.onboarding-command')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(cursorDialog).toHaveCount(0);
+  await expect(cursorSetupBtn).toBeFocused();
   await moreBtn.click();
 
   // Capture Step 2 (Agents) across light/dark and mobile.
@@ -303,6 +348,51 @@ try {
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(page.locator('#task-sidebar')).toBeVisible();
   await expect(page.locator('.home-welcome')).toBeVisible();
+
+  // 8. External Git installation finishing while final requirements refresh fails stops polling and allows manual retry recovery.
+  gitInstalled = false;
+  gitServerInstalling = true;
+  const recoveryContext = await browser.newContext({ locale: 'en-US', colorScheme: 'light', viewport: { width: 1280, height: 800 } });
+  await recoveryContext.addInitScript(() => { localStorage.setItem('papilot:language', 'en'); });
+  let statusPolls = 0;
+  await recoveryContext.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/state') return route.fulfill({ json: statePayload() });
+    if (url.pathname === '/api/runtime/requirements') {
+      if (failRequirementsCount > 0) {
+        failRequirementsCount -= 1;
+        return route.fulfill({ status: 500, json: { error: 'Temporary failure' } });
+      }
+      return route.fulfill({ json: requirementsPayload() });
+    }
+    if (url.pathname === '/api/runtime/git/status') {
+      statusPolls += 1;
+      if (statusPolls >= 2) {
+        gitServerInstalling = false;
+        failRequirementsCount = 1;
+      }
+      return route.fulfill({ json: { supported: true, installing: gitServerInstalling, progress: null } });
+    }
+    if (url.pathname === '/api/runtime/latex') return route.fulfill({ json: { distribution: 'TeX Live', version: '2026', path: '/Library/TeX/texbin' } });
+    if (url.pathname === '/api/runtime/typst') return route.fulfill({ json: null });
+    if (url.pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
+    if (url.pathname.startsWith('/api/updates')) return route.fulfill({ json: { currentVersion: '0.18.0', phase: 'idle', canUpdate: false } });
+    return route.fulfill({ json: {} });
+  });
+  const recoveryPage = await recoveryContext.newPage();
+  recoveryPage.on('pageerror', error => errors.push(error.message));
+  await recoveryPage.goto(origin);
+  await expect(recoveryPage.locator('.onboarding-progress-panel')).toBeVisible();
+  // Once external install ends and recheck fails, progress clears and Check failed + retry button appear.
+  await expect(recoveryPage.locator('.onboarding-progress-panel')).toHaveCount(0);
+  await expect(recoveryPage.locator('.onboarding-pill.is-warn', { hasText: 'Check failed' }).first()).toBeVisible();
+  const pollsAfterStop = statusPolls;
+  await recoveryPage.waitForTimeout(600);
+  assert.equal(statusPolls, pollsAfterStop, 'Polling stops cleanly after external install ends even if recheck fails');
+  gitInstalled = true;
+  await recoveryPage.getByRole('button', { name: 'Check again', exact: true }).first().click();
+  await expect(recoveryPage.getByText(/Lightweight Git \/ v2\.56\.1/)).toBeVisible();
+  await recoveryContext.close();
 
   assert.deepEqual(errors, [], `page errors: ${errors.join('; ')}`);
   console.log('Onboarding wizard checks passed.');

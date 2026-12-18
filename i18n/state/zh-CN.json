@@ -1900,6 +1900,16 @@
     "textHash": "994450ecaf84e7e4213367e8a11f82a1f09461fe8a805b3b37987d4f22fa3f00",
     "model": "codex"
   },
+  "Run pi in your terminal, then enter /login.": {
+    "revision": "5cbb1a933c26d28cc67e970c400b69dc801db8bbbf1a6ed384ba0c17c7a7090c",
+    "textHash": "77445ca5203aa7021110739b1c9f0db3c29ab0cb98f1f0aed7b251be3fdacaf1",
+    "model": "curated"
+  },
+  "Run the command below on the host running Papilot to sign in.": {
+    "revision": "ff2c8fadb63e3f2e0a3dda91411642642216af90042c27919ff13c62671f97ff",
+    "textHash": "f306ea16cafb631752046db2d0b1d7849e88c7a10d488ddd07ba07c99a7fe70f",
+    "model": "curated"
+  },
   "Runs manually through your ChatGPT Pro conversation, with a local agent applying edits.": {
     "revision": "632af4665f470488da295ca94b096da6cab35b168656c6ed9a87276648be9fb0",
     "textHash": "634ccc783f68abc6e502faf43b5250c16a1f185727c2a2597ae0aad3bb09780d",
@@ -1963,6 +1973,11 @@
   "Security": {
     "revision": "c95b07185e9f6085a5df793a1c6be7b88393bc3a3d3c593e2a60fbe04d626a14",
     "textHash": "afb63a620bdcff15d8cd88695b46731cc2206e8c25b5b53793c6f2c0080d6ed5",
+    "model": "curated"
+  },
+  "Select Check again after signing in.": {
+    "revision": "199d968479609724d605471d467c7a471879945a11599d55f819c7cf0e9b2af3",
+    "textHash": "35b368a2db3eaea84043f45326267fc9fd0fdfe63c08263d26b16db859b456d1",
     "model": "curated"
   },
   "Select a passage in the refreshed PDF to place this annotation.": {
@@ -2131,7 +2146,7 @@
     "model": "manual"
   },
   "Sign-in not checked": {
-    "revision": "2f7fadf1e1fac72d19fe6efaebfb580c33ecd422e81395e4be6600dc8d84fff7",
+    "revision": "ebb041a7b28d481b452a46218213c90bd672cc154048c7d3284b8690211ef170",
     "textHash": "7d5a290e608f774a329cb485eca6a0e677b76bc34682df12d27370db5f2dc757",
     "model": "manual"
   },

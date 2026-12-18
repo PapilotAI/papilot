@@ -1,39 +1,14 @@
 /* Reusable modal wizard primitives modeled on T3 Code ui/wizard.tsx,
    built on Papilot's design language tokens and native <dialog>. */
 
-dialog.wizard-backdrop {
-  padding: 20px;
-  border: 0;
-  margin: 0;
-  width: 100%;
-  height: 100%;
-  max-width: none;
-  max-height: none;
-  background: transparent;
-  color: inherit;
-  overflow: auto;
-}
-
-dialog.wizard-backdrop[open] {
-  display: grid;
-  place-items: center;
-}
-
-dialog.wizard-backdrop:modal {
-  overscroll-behavior: contain;
-}
-
-dialog.wizard-backdrop::backdrop {
-  background: var(--scrim);
-  overflow: hidden;
-  overscroll-behavior: contain;
-}
-
-.wizard-popup {
+/* Native `<dialog>` sized directly to the visible card so backdrop clicks
+   genuinely land outside the dialog box and trigger native `closedby="any"`. */
+dialog.wizard-popup {
+  margin: auto;
+  padding: 0;
   width: min(576px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
   max-height: calc(100dvh - 40px);
-  display: flex;
-  flex-direction: column;
   border-radius: var(--r-lg);
   border: 1px solid var(--line);
   background: var(--raised);
@@ -42,7 +17,22 @@ dialog.wizard-backdrop::backdrop {
   overflow: hidden;
 }
 
-.wizard-popup.is-wide {
+dialog.wizard-popup[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.wizard-popup:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.wizard-popup::backdrop {
+  background: var(--scrim);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog.wizard-popup.is-wide {
   width: min(768px, calc(100vw - 32px));
 }
 
@@ -238,13 +228,10 @@ dialog.wizard-backdrop::backdrop {
 }
 
 @media (max-width: 540px) {
-  dialog.wizard-backdrop {
-    padding: 12px;
-  }
-
-  .wizard-popup,
-  .wizard-popup.is-wide {
+  dialog.wizard-popup,
+  dialog.wizard-popup.is-wide {
     width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
     max-height: calc(100dvh - 24px);
   }
 

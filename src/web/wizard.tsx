@@ -37,7 +37,6 @@ export function WizardPopup({
   children: ReactNode;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const surfaceRef = useRef<HTMLElement>(null);
   const backdropPointer = useRef<number | null>(null);
   const dismissOnClick = useRef(false);
   const canDismiss = dismissable && !busy;
@@ -61,8 +60,8 @@ export function WizardPopup({
     onClose();
   }
 
-  function isOutsideSurface(clientX: number, clientY: number): boolean {
-    const bounds = surfaceRef.current?.getBoundingClientRect();
+  function isOutsideDialog(clientX: number, clientY: number): boolean {
+    const bounds = dialogRef.current?.getBoundingClientRect();
     if (!bounds) return false;
     return clientX < bounds.left || clientX > bounds.right || clientY < bounds.top || clientY > bounds.bottom;
   }
@@ -72,7 +71,7 @@ export function WizardPopup({
   return (
     <dialog
       ref={dialogRef}
-      className="wizard-backdrop"
+      className={`wizard-popup${size === 'wide' ? ' is-wide' : ''}`}
       aria-labelledby={ariaLabelledBy}
       aria-label={ariaLabelledBy ? undefined : ariaLabel}
       {...({ closedby: closedByValue } as Record<string, string>)}
@@ -89,7 +88,7 @@ export function WizardPopup({
       onPointerDown={event => {
         if (!canDismiss || supportsNativeClosedBy() || !event.isPrimary) return;
         dismissOnClick.current = false;
-        backdropPointer.current = event.button === 0 && event.target === event.currentTarget && isOutsideSurface(event.clientX, event.clientY)
+        backdropPointer.current = event.button === 0 && event.target === event.currentTarget && isOutsideDialog(event.clientX, event.clientY)
           ? event.pointerId
           : null;
       }}
@@ -102,7 +101,7 @@ export function WizardPopup({
         if (backdropPointer.current !== event.pointerId) return;
         backdropPointer.current = null;
         if (event.target !== event.currentTarget) return;
-        dismissOnClick.current = isOutsideSurface(event.clientX, event.clientY);
+        dismissOnClick.current = isOutsideDialog(event.clientX, event.clientY);
       }}
       onClick={event => {
         const shouldDismiss = dismissOnClick.current;
@@ -110,9 +109,7 @@ export function WizardPopup({
         if (shouldDismiss && event.target === event.currentTarget) requestClose();
       }}
     >
-      <section ref={surfaceRef} className={`wizard-popup${size === 'wide' ? ' is-wide' : ''}`}>
-        <div className="wizard-popup-inner">{children}</div>
-      </section>
+      <div className="wizard-popup-inner">{children}</div>
     </dialog>
   );
 }

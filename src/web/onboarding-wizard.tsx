@@ -65,25 +65,21 @@ function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function agentSignInCommand(id: AgentId): string {
+function agentShellCommand(id: AgentId): string {
   const isDesktop = typeof window !== 'undefined' && Boolean(window.papilotDesktop);
   const commands: Partial<Record<AgentId, string>> = {
-    pi: 'pi -> /login',
     codex: isDesktop ? 'codex login' : 'papilot codex login',
     claude: 'claude auth login',
-    cursor: 'CURSOR_API_KEY',
     copilot: 'copilot login',
     grok: 'grok login',
     antigravity: 'agy',
     kimi: 'kimi login',
-    glm: 'ZHIPU_API_KEY / ZAI_API_KEY',
     zcode: 'zcode login',
     deepseek: 'dsh web',
     qwen: 'qwen',
     opencode: 'opencode auth login',
     qoder: 'qoder login',
     codebuddy: 'codebuddy',
-    workbuddy: 'PAPILOT_WORKBUDDY_BIN',
   };
   return commands[id] || '';
 }
@@ -93,9 +89,10 @@ function agentRowDetail(id: AgentId, state: OnboardingAgentState, runtime?: Runt
     const models = runtime?.models || [];
     const defaultModel = models.find(model => model.isDefault)?.name || models[0]?.name;
     const countLabel = models.length ? tn(models.length, '{n} model', '{n} models') : '';
-    return [defaultModel, countLabel].filter(Boolean).join(' / ');
+    return [defaultModel, countLabel].filter(Boolean).join(' / ') || t('Connected');
   }
   if (state === 'off') return '';
+  if (state === 'unchecked') return t('Sign-in not checked');
   if (id === 'papilot') {
     return t('Built into Papilot. Sign in with ChatGPT or GitHub Copilot, or paste an API key.');
   }
@@ -194,12 +191,15 @@ export function OnboardingWizard({
   const [moreOpen, setMoreOpen] = useState(false);
   const [busyAgent, setBusyAgent] = useState<AgentId | null>(null);
   const [agentError, setAgentError] = useState<string>('');
+  const [toggleError, setToggleError] = useState<{ agent: AgentId; message: string } | null>(null);
   const [pendingOff, setPendingOff] = useState<Partial<Record<AgentId, { token: number; hidden: boolean }>>>({});
   const [pinnedDetected, setPinnedDetected] = useState<AgentId[]>([]);
   const toggleTokens = useRef(0);
 
   // Lightweight Git inline installation state.
+  const { report, busy: reqBusy, failed: reqFailed, recheck } = requirements;
   const [installingGit, setInstallingGit] = useState(false);
+  const [serverGitInstalling, setServerGitInstalling] = useState(false);
   const [cancelingGit, setCancelingGit] = useState(false);
   const [gitError, setGitError] = useState('');
   const [gitProgress, setGitProgress] = useState<GitInstallProgress | null>(null);
@@ -217,7 +217,7 @@ export function OnboardingWizard({
       () => { if (!controller.signal.aborted) setLatexInstall(null); },
     );
     return () => controller.abort();
-  }, [online, loadLatex, latexAttempt, requirements.report]);
+  }, [online, loadLatex, latexAttempt, report]);
 
   useEffect(() => {
     if (!online || !loadTypst) return;
@@ -238,16 +238,18 @@ export function OnboardingWizard({
     return () => controller.abort();
   }, [online, loadTypst, typstAttempt]);
 
-  const report = requirements.report;
   const gitChecks = report?.checks.filter(check => check.id === 'git');
   const latexChecks = report?.checks.filter(check => check.id !== 'git');
   const gitOk = gitChecks?.every(check => check.ok);
   const latexOk = latexChecks?.every(check => check.ok);
   const latexPartial = Boolean(latexChecks?.some(check => check.ok) && !latexOk);
-  const gitFailed = requirements.failed || Boolean(gitChecks?.some(check => check.failureReason));
-  const latexFailed = requirements.failed || Boolean(latexChecks?.some(check => check.failureReason));
+  const gitFailed = reqFailed || Boolean(gitChecks?.some(check => check.failureReason));
+  const latexFailed = reqFailed || Boolean(latexChecks?.some(check => check.failureReason));
   const gitInfo = report?.gitInstall;
-  const gitDownloading = installingGit || Boolean(gitInfo?.installing);
+  useEffect(() => {
+    setServerGitInstalling(Boolean(gitInfo?.installing));
+  }, [report, gitInfo?.installing]);
+  const gitDownloading = installingGit || serverGitInstalling;
 
   const effectiveRuntimes = (() => {
     const entries = Object.entries(pendingOff);
@@ -314,7 +316,8 @@ export function OnboardingWizard({
         if (stopped) return;
         setGitProgress(next.progress ?? null);
         if (!next.installing && !installingGit) {
-          requirements.recheck();
+          setServerGitInstalling(false);
+          recheck();
           return;
         }
       } catch { /* retry on next tick */ }
@@ -326,7 +329,7 @@ export function OnboardingWizard({
       clearTimeout(timer);
       controller?.abort();
     };
-  }, [gitDownloading, gitInstallStatus, installingGit, requirements]);
+  }, [gitDownloading, gitInstallStatus, installingGit, recheck]);
 
   // Escape returns when reopened manually and no dialog is open above the page.
   useEffect(() => {
@@ -369,7 +372,7 @@ export function OnboardingWizard({
   async function handleToggleAgent(id: AgentId, enabled: boolean) {
     if (!agentSettings) return;
     const token = ++toggleTokens.current;
-    setAgentError('');
+    setToggleError(current => (current?.agent === id ? null : current));
     if (!enabled && setupAgent === id) setSetupAgent(null);
     if (!enabled && !firstClass.includes(id)) {
       setPinnedDetected(current => (current.includes(id) ? current : [...current, id]));
@@ -382,7 +385,7 @@ export function OnboardingWizard({
     try {
       await agentSettings(allHidden ? { agent: id, enabled: true, hiddenModels: [] } : { agent: id, enabled });
     } catch (error) {
-      setAgentError(error instanceof Error ? error.message : String(error));
+      setToggleError({ agent: id, message: error instanceof Error ? error.message : String(error) });
     } finally {
       setPendingOff(current => {
         if (current[id]?.token !== token) return current;
@@ -472,11 +475,29 @@ export function OnboardingWizard({
     const label = agentLabel(id);
     const titleId = `${idPrefix}-setup-title`;
     const isWriter = id === 'papilot' && Boolean(writer);
+    const runtime = effectiveRuntimes[id];
+    const state = onboardingAgentState(online, runtime);
     const guide = isWriter ? null : agentSetup(id);
-    const command = isWriter ? '' : agentSignInCommand(id);
+    const command = isWriter ? '' : agentShellCommand(id);
+    const isInstalledFlow = !isWriter && (state === 'signin' || state === 'unchecked' || state === 'attention');
     const description = isWriter
       ? t('Built into Papilot. Sign in with ChatGPT or GitHub Copilot, or paste an API key.')
-      : guide?.summary;
+      : state === 'attention'
+        ? (runtime?.error ? errorText(runtime.error) : t('Needs attention in Settings.'))
+        : state === 'unchecked'
+          ? t('Sign-in not checked')
+          : state === 'signin'
+            ? t('Installed locally. Sign in to connect.')
+            : guide?.summary;
+    const steps: string[] = isWriter
+      ? []
+      : isInstalledFlow
+        ? id === 'pi'
+          ? [t('Run pi in your terminal, then enter /login.'), t('Select Check again after signing in.')]
+          : command
+            ? [t('Run the command below on the host running Papilot to sign in.'), t('Select Check again after signing in.')]
+            : (guide?.steps || [])
+        : (guide?.steps || []);
 
     return (
       <WizardPopup
@@ -503,12 +524,12 @@ export function OnboardingWizard({
             <WriterSetup writer={writer} online={online} runtime={effectiveRuntimes.papilot} />
           ) : (
             <div className="onboarding-cli-setup">
-              {guide && (
+              {steps.length > 0 && (
                 <ol className="onboarding-step-list">
-                  {guide.steps.map((step, index) => (
-                    <li key={step} className="onboarding-step-item">
+                  {steps.map((stepText, index) => (
+                    <li key={stepText} className="onboarding-step-item">
                       <span className="onboarding-step-num" aria-hidden="true">{index + 1}</span>
-                      <span>{step}</span>
+                      <span>{stepText}</span>
                     </li>
                   ))}
                 </ol>
@@ -572,18 +593,23 @@ export function OnboardingWizard({
 
     let statusOrAction: React.ReactNode = null;
     if (state === 'ready') {
-      statusOrAction = (
-        <span className="onboarding-ready-mark">
-          <Icon name="check" size={13} />
-          <span>{t('Ready')}</span>
-        </span>
-      );
+      if (!canToggle) {
+        statusOrAction = (
+          <span className="onboarding-quiet-ready" aria-label={t('Connected')}>
+            <Icon name="check" size={13} />
+          </span>
+        );
+      }
     } else if (state === 'limited') {
       statusOrAction = <span className="onboarding-pill is-warn">{t('Limit reached')}</span>;
     } else if (state === 'connecting' || state === 'unknown') {
       statusOrAction = <span className="onboarding-quiet-meta">{t('Checking…')}</span>;
     } else if (state !== 'off') {
-      const actionText = id === 'papilot' ? t('Set up') : state === 'signin' ? t('Sign in') : t('Set up');
+      const actionText = id === 'papilot'
+        ? t('Set up')
+        : state === 'signin' || state === 'unchecked'
+          ? t('Sign in')
+          : t('Set up');
       statusOrAction = (
         <button
           type="button"
@@ -601,7 +627,7 @@ export function OnboardingWizard({
     }
 
     return (
-      <div key={id} className="onboarding-agent-entry" data-agent={id}>
+      <div key={id} className="onboarding-agent-entry" data-agent={id} data-state={state}>
         <div className={'onboarding-row' + (compact ? ' is-compact' : '') + (isOff ? ' is-off' : '')}>
           <span className="onboarding-row-icon" aria-hidden="true">
             <BrandIcon name={id} size={compact ? 15 : 17} />
@@ -629,6 +655,11 @@ export function OnboardingWizard({
             )}
           </div>
         </div>
+        {toggleError?.agent === id && (
+          <p className="onboarding-inline-error onboarding-row-indent" role="alert">
+            {errorText(toggleError.message)}
+          </p>
+        )}
       </div>
     );
   }
@@ -685,9 +716,9 @@ export function OnboardingWizard({
                 <div className="onboarding-row-copy">
                   <div className="onboarding-row-head">
                     <span className="onboarding-row-title">Git</span>
-                    {requirements.busy && !report && <span className="onboarding-pill is-neutral">{t('Checking…')}</span>}
-                    {!requirements.busy && gitFailed && <span className="onboarding-pill is-warn">{t('Check failed')}</span>}
-                    {!requirements.busy && !gitFailed && gitOk === false && <span className="onboarding-pill is-warn">{t('Missing')}</span>}
+                    {reqBusy && !report && <span className="onboarding-pill is-neutral">{t('Checking…')}</span>}
+                    {!reqBusy && gitFailed && <span className="onboarding-pill is-warn">{t('Check failed')}</span>}
+                    {!reqBusy && !gitFailed && gitOk === false && <span className="onboarding-pill is-warn">{t('Missing')}</span>}
                   </div>
                   <span className={gitOk === true ? 'onboarding-row-meta' : 'onboarding-row-desc'}>
                     {gitOk === true
@@ -705,7 +736,7 @@ export function OnboardingWizard({
                     <button
                       type="button"
                       className="button secondary compact"
-                      disabled={!online || requirements.busy}
+                      disabled={!online || reqBusy}
                       onClick={() => void handleInstallGit()}
                     >
                       {t('Install lightweight Git')}
@@ -728,10 +759,10 @@ export function OnboardingWizard({
                       className="icon-button"
                       aria-label={t('Check again')}
                       title={t('Check again')}
-                      disabled={requirements.busy || !online}
-                      onClick={requirements.recheck}
+                      disabled={reqBusy || !online}
+                      onClick={recheck}
                     >
-                      {requirements.busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="refresh" size={14} />}
+                      {reqBusy ? <span className="spinner" aria-hidden="true" /> : <Icon name="refresh" size={14} />}
                     </button>
                   )}
                 </div>
@@ -779,8 +810,8 @@ export function OnboardingWizard({
                 <div className="onboarding-row-copy">
                   <div className="onboarding-row-head">
                     <span className="onboarding-row-title">LaTeX</span>
-                    {!requirements.busy && latexFailed && <span className="onboarding-pill is-warn">{t('Check failed')}</span>}
-                    {!requirements.busy && !latexFailed && latexOk === false && (
+                    {!reqBusy && latexFailed && <span className="onboarding-pill is-warn">{t('Check failed')}</span>}
+                    {!reqBusy && !latexFailed && latexOk === false && (
                       <span className="onboarding-pill is-warn">
                         {latexPartial ? t('Incomplete installation') : t('Not installed')}
                       </span>
@@ -798,7 +829,7 @@ export function OnboardingWizard({
                       {latexInstall.path}
                     </span>
                   )}
-                  {latexOk === false && !latexFailed && !requirements.busy && online && (
+                  {latexOk === false && !latexFailed && !reqBusy && online && (
                     <a
                       className="button secondary compact"
                       href={latexInstallUrl}
@@ -815,10 +846,10 @@ export function OnboardingWizard({
                       className="icon-button"
                       aria-label={t('Check again')}
                       title={t('Check again')}
-                      disabled={requirements.busy || !online}
-                      onClick={() => { requirements.recheck(); setLatexAttempt(value => value + 1); }}
+                      disabled={reqBusy || !online}
+                      onClick={() => { recheck(); setLatexAttempt(value => value + 1); }}
                     >
-                      {requirements.busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="refresh" size={14} />}
+                      {reqBusy ? <span className="spinner" aria-hidden="true" /> : <Icon name="refresh" size={14} />}
                     </button>
                   )}
                 </div>

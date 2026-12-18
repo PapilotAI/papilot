@@ -1703,7 +1703,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Connected": {
-    "revision": "c4624089fc22c77fcd45a7727cd76d452447ccbd4d01c8a850b90423644aa306",
+    "revision": "a4ff11b14cf10fbe82e0c14f9a81d7d221ff9839509d3c2ea432170b5256300f",
     "textHash": "075d9e8cef437209b63fbca20e330dcc100e5fba73f797ac74f8676979a9ad98",
     "model": "manual"
   },
@@ -5413,7 +5413,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Ready": {
-    "revision": "65efccc743aeb1cf3f98d55c073e013fba4cddb34d9e1de7e7e3390e938b3142",
+    "revision": "42df994ab34588f33680798efc6b7f75cf56245733cdfa24fddd7ed43149da4c",
     "textHash": "039eb59231cce07c6b4186d764924f47fbf3415c2312b90453db477d121e6a57",
     "model": "gemini-4-argon-medium"
   },
@@ -6046,6 +6046,16 @@
     "textHash": "469d34183788cd8bfe6c7438f46751cef3a16fe7f6dd43668b87f7ae705fa7bf",
     "model": "gemini-4-argon-medium"
   },
+  "Run pi in your terminal, then enter /login.": {
+    "revision": "87df0e1897ae8da7eb9a3aa6c32167852b3226c2f0b1a2f008588a7bb1e20548",
+    "textHash": "aee444a8e3c57a894af107d3b130f6d340a8006169db83eac3b7a7fe64fd02d4",
+    "model": "curated"
+  },
+  "Run the command below on the host running Papilot to sign in.": {
+    "revision": "8bd809aeef23d0f4c5bd68965a889f68c8356491855ab6076036e09585aa828d",
+    "textHash": "89f6251a8f7cb47ac203a9001a1ec144323aac94fd27d79de8b9efd8d5547516",
+    "model": "curated"
+  },
   "Run tool": {
     "revision": "8a2ad5b55c905ab82bf076c14f2bc8deb308759c2817c2d126e3b5e347363957",
     "textHash": "f56371c38c8285548b8ce967cb5c33d04d8de668a8426303ef12a16c06fb24f4",
@@ -6250,6 +6260,11 @@
     "revision": "5c82ee03b671ca56f7648a6b41c43e34cb772b65969942796987734e570d0a4f",
     "textHash": "5b62ee34518be4e828964d7007e534850aacbe60d68a337d68c007da0eb6dc69",
     "model": "manual-review"
+  },
+  "Select Check again after signing in.": {
+    "revision": "99d453c67e9e10ea5ddf4a8b660b74247c578cb4fb6150da68c01eaf8508519a",
+    "textHash": "962d8d461768bfaad9ef3a286a8d3bfd4f60122070128877bdeebdb3eaa27448",
+    "model": "curated"
   },
   "Select a passage in the refreshed PDF to place this annotation.": {
     "revision": "64eed5ff12c500ef0ad621e98beae6c41a6b6a5b8f8b94286046b7f72a9f0929",
@@ -6652,7 +6667,7 @@
     "model": "manual"
   },
   "Sign-in not checked": {
-    "revision": "3e2032befb5f2331805965698ce179582d28adc3e3ae1217ec67990b92c5bbd9",
+    "revision": "3e98c66a61fc71a3ba5026a982cf8b953e0b1506fa42df4903506d9691ce519f",
     "textHash": "384c87046fc381dfcf4b4cda0429e9d728d93c855292aaf290d4004f6e50c681",
     "model": "manual"
   },

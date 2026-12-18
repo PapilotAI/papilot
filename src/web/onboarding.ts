@@ -12,6 +12,7 @@ export const FIRST_CLASS_ONBOARDING_AGENTS = ['papilot', 'codex', 'antigravity',
 export type OnboardingAgentState =
   | 'ready'
   | 'limited'
+  | 'unchecked'
   | 'signin'
   | 'missing'
   | 'connecting'
@@ -56,6 +57,7 @@ export function onboardingAgentState(
   if (runtime.installed === false) return 'missing';
   if (runtime.connected) {
     if (!runtime.authenticated) return 'signin';
+    if (runtime.authenticationUnchecked) return 'unchecked';
     if (runtime.usage?.reached) return 'limited';
     return 'ready';
   }
@@ -69,6 +71,7 @@ export function isOnboardingAgentReady(state: OnboardingAgentState): boolean {
 const FOUND_PRIORITY: Partial<Record<OnboardingAgentState, number>> = {
   ready: 0,
   limited: 0,
+  unchecked: 1,
   signin: 1,
   attention: 2,
 };
