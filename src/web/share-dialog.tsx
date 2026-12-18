@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import type { ConnectState, PaperShare, PaperShares } from '../shared.ts';
+import type { ConnectState, PaperShare, PaperShares, ShareDeferredNote } from '../shared.ts';
 import { SHARE_LIMITS } from '../share-contract.ts';
 import type { ApiMethod } from './api.ts';
 import { useConnectAuth } from './connect/provider.tsx';
@@ -38,9 +38,13 @@ export function ShareDialog({ projectId, document, buildKey, buildReady, default
   const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  // A decision's error shows beside the reviewer changes, not on the link.
+  const [decisionError, setDecisionError] = useState('');
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [title, setTitle] = useState(defaultTitle);
   const [days, setDays] = useState<number>(SHARE_LIMITS.expiresInDays.default);
+  // The desktop signs in with a code shown here (auth.renderSignIn); a browser opens Connect's own page.
+  const [signingIn, setSigningIn] = useState(false);
   const base = `/projects/${encodeURIComponent(projectId)}/shares`;
 
   useLayoutEffect(() => {
@@ -77,15 +81,24 @@ export function ShareDialog({ projectId, document, buildKey, buildReady, default
     if (busy) return;
     setBusy(label);
     setError('');
+    setDecisionError('');
     try {
       await work();
       setConfirm(null);
     } catch (error) {
-      setError(message(error));
+      (label === 'deferred' ? setDecisionError : setError)(message(error));
     } finally {
       await load();
       setBusy('');
     }
+  }
+
+  // A decision names the change and the note as shown; the server refuses it if either moved on.
+  function decide(change: ShareDeferredNote, action: 'apply' | 'keep') {
+    void run('deferred', async () => {
+      await api(`${base}/deferred/${change.annotationId}`, { action, revision: change.revision, operation: change.operation, noteRevision: change.noteRevision });
+      if (action === 'apply') onNotesChanged();
+    });
   }
 
   async function credentials() {
@@ -102,10 +115,12 @@ export function ShareDialog({ projectId, document, buildKey, buildReady, default
     });
   }
 
-  const shares = data?.shares ?? [];
+  // Links share one document of the paper: this dialog manages the shown document's.
+  const shares = (data?.shares ?? []).filter(share => share.document === document);
   const active = shares.filter(share => share.status === 'active');
   const ended = shares.filter(share => share.status !== 'active');
-  const signedOut = Boolean(data && !data.development && !auth.signedIn);
+  const elsewhere = (data?.shares ?? []).filter(share => share.document !== document && share.status === 'active');
+  const account = Boolean(data && !data.development);
   const closing = busy !== '' && busy !== 'sync';
 
   return <dialog ref={dialog} className="modal-backdrop share-dialog-backdrop" aria-labelledby={id + '-title'} aria-describedby={active.length ? undefined : id + '-about'}
@@ -124,10 +139,19 @@ export function ShareDialog({ projectId, document, buildKey, buildReady, default
 
       {data && !data.available && <p className="share-note">{t('Sharing for review needs Papilot Connect, which is not set up on this computer.')}</p>}
 
-      {data && data.available && !active.length && (signedOut
+      {data && data.available && !active.length && (account && !auth.loaded
+        ? <progress className="share-loading" aria-label={t('Checking account status…')}/>
+        : account && !auth.signedIn && signingIn && auth.renderSignIn
+        ? <div className="share-sign-in">
+          {auth.renderSignIn()}
+          <div className="button-row"><button type="button" className="button secondary" onClick={() => setSigningIn(false)}>{t('Cancel')}</button></div>
+        </div>
+        : account && !auth.signedIn
         ? <div className="share-sign-in">
           <p>{t('Sign in to Papilot Connect to create a review link.')}</p>
-          <div className="button-row"><button type="button" className="button primary" autoFocus onClick={() => auth.openSignIn()}>{t('Sign in')}</button></div>
+          {auth.loadError && <p className="inline-error" role="alert">{errorText(auth.loadError)}</p>}
+          <div className="button-row"><button type="button" className="button primary" autoFocus disabled={Boolean(auth.loadError)}
+            onClick={() => { if (auth.renderSignIn) setSigningIn(true); else auth.openSignIn(); }}>{t('Sign in')}</button></div>
         </div>
         : <form className="share-create" onSubmit={create}>
           <label>{t('Title reviewers see')}
@@ -159,13 +183,27 @@ export function ShareDialog({ projectId, document, buildKey, buildReady, default
         <h3 id={id + '-changes'}>{t('Reviewer changes to notes you edited')}</h3>
         <ul className="share-deferred">
           {data.deferred.map(change => <li key={change.annotationId}>
-            {change.body === null
+            {change.operation === 'delete'
               ? <p>{t('The reviewer deleted a comment you changed.')}</p>
               : <><p>{t('The reviewer edited a comment you changed. Their new text:')}</p><blockquote>{change.body}</blockquote></>}
+            {change.sent && <p id={`${id}-sent-${change.annotationId}`}>{t('This note was sent to a task, so it stays as it is.')}</p>}
             <div className="button-row">
-              <button type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => void run('deferred', () => api(`${base}/deferred/${change.annotationId}`, { action: 'keep' }))}>{t('Keep my note')}</button>
-              <button type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => void run('deferred', async () => { await api(`${base}/deferred/${change.annotationId}`, { action: 'apply' }); onNotesChanged(); })}>{change.body === null ? t('Delete my note') : t('Use their text')}</button>
+              <button type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => decide(change, 'keep')}>{t('Keep my note')}</button>
+              {/* Unavailable for a sent note, yet focusable so its reason is read with it. */}
+              <button type="button" className="button secondary" disabled={Boolean(busy)} aria-disabled={change.sent || undefined} aria-describedby={change.sent ? `${id}-sent-${change.annotationId}` : undefined}
+                onClick={() => { if (!change.sent) decide(change, 'apply'); }}>{change.operation === 'delete' ? t('Delete my note') : t('Use their text')}</button>
             </div>
+          </li>)}
+        </ul>
+        {decisionError && <p className="inline-error" role="alert">{decisionError}</p>}
+      </section>}
+
+      {!!elsewhere.length && <section className="share-section" aria-labelledby={id + '-elsewhere'}>
+        <h3 id={id + '-elsewhere'}>{t('Links for other documents')}</h3>
+        <ul className="share-ended">
+          {elsewhere.map(share => <li key={share.shareId}>
+            <span className="share-ended-title">{share.title}</span>
+            <span className="share-meta">{share.document} · {t('Link works until {date}', { date: dateText(share.expiresAt) })}</span>
           </li>)}
         </ul>
       </section>}
@@ -216,25 +254,33 @@ function ActiveShare({ share, buildKey, buildReady, busy, error, confirm, onConf
       </div>
     </div>;
   }
+  // Reviewers can open the link once a version is uploaded; until then it is not offered for copying.
+  const readable = Boolean(share.latest), retry = share.pendingUpload || Boolean(share.publishError);
+  const offer = !share.publishing && (newer || retry || !readable);
   return <div className="share-active">
-    <CopyField label={t('Link')} value={share.linkUrl} copyLabel={t('Copy link')} autoFocus/>
-    <details className="share-direct">
-      <summary>{t('Direct link')}</summary>
-      <p className="share-note">{t('For email or chat apps that drop the part after #. It opens the same review.')}</p>
-      <CopyField label={t('Direct link')} hideLabel value={share.directLinkUrl} copyLabel={t('Copy direct link')}/>
-    </details>
+    {readable
+      ? <>
+        <CopyField label={t('Link')} value={share.linkUrl} copyLabel={t('Copy link')} autoFocus/>
+        <details className="share-direct">
+          <summary>{t('Direct link')}</summary>
+          <p className="share-note">{t('For email or chat apps that drop the part after #. It opens the same review.')}</p>
+          <CopyField label={t('Direct link')} hideLabel value={share.directLinkUrl} copyLabel={t('Copy direct link')}/>
+        </details>
+      </>
+      : <p className="share-note">{t('Send the link once the PDF is uploaded.')}</p>}
 
     <p className="share-meta">
-      {share.latest ? t('Version {n} shared {date}', { n: share.latest.version, date: dateText(share.latest.publishedAt) }) : share.publishing ? t('Uploading the PDF…') : t('No version shared yet')}
+      {share.latest ? t('Version {n} shared {date}', { n: share.latest.version, date: dateText(share.latest.publishedAt) }) : t('No version shared yet')}
       {' · '}{t('Link works until {date}', { date: dateText(share.expiresAt) })}
       {!share.acceptingComments && <>{' · '}{t('Not accepting comments')}</>}
     </p>
 
-    {(newer || share.publishing) && <div className="share-publish">
-      <span>{share.publishing && !newer ? t('The PDF has not finished uploading.') : t('The PDF here is newer than the shared version.')}</span>
-      <button type="button" className="button secondary" disabled={Boolean(busy) || !buildReady} onClick={onPublish}>
-        {busy === 'publish' ? t('Publishing…') : share.publishing && !newer ? t('Retry upload') : t('Publish current PDF')}
-      </button>
+    {(share.publishing || offer) && <div className="share-publish">
+      <span>{share.publishing || busy === 'publish' ? t('Uploading the PDF…') : retry || !readable ? t('The PDF has not finished uploading.') : t('The PDF here is newer than the shared version.')}</span>
+      {offer && <button type="button" className="button secondary" disabled={Boolean(busy) || !buildReady} onClick={onPublish}>
+        {busy === 'publish' ? t('Publishing…') : retry ? t('Retry upload') : t('Publish current PDF')}
+      </button>}
+      {share.publishError && !share.publishing && <p className="inline-error" role="alert">{errorText(share.publishError)}</p>}
     </div>}
 
     {!!share.reviewers.length && <ul className="share-reviewers" aria-label={t('Reviewers')}>

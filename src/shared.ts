@@ -856,13 +856,29 @@ export interface PaperShare {
   shareId: string; document: string; title: string; status: 'active' | 'revoked' | 'expired';
   acceptingComments: boolean; linkUrl: string; directLinkUrl: string; expiresAt: string; createdAt: string;
   /** Still pulls comments: active, or ended and not yet pulled one last time. */
-  pullable: boolean; lastSyncedAt: number | null; lastError: string | null;
-  /** The latest published version, and whether a newer one is still uploading. */
-  latest: { version: number; buildKey: string; publishedAt: number } | null; publishing: boolean;
+  pullable: boolean; lastSyncedAt: number | null;
+  /** Why the last pull failed, until one succeeds. */
+  lastError: string | null;
+  /** The latest published version; reviewers can open the link once there is one. */
+  latest: { version: number; buildKey: string; publishedAt: number } | null;
+  /** A version is uploading right now. */
+  publishing: boolean;
+  /** A version is not uploaded yet: uploading, or waiting for a retry after `publishError`. */
+  pendingUpload: boolean;
+  /** Why the last publication failed, until a version is published. */
+  publishError: string | null;
   reviewers: PaperShareReviewer[]; commentCount: number;
 }
-/** A reviewer's edit or deletion not applied because the note changed locally or was sent. */
-export interface ShareDeferredNote { annotationId: string; shareId: string; body: string | null }
+/**
+ * A reviewer's edit or deletion not applied because the note changed locally
+ * or was sent. A decision names the reviewer revision, the operation and the
+ * note's `noteRevision` it was shown, so a later change is never applied blindly.
+ */
+export interface ShareDeferredNote {
+  annotationId: string; shareId: string; operation: 'edit' | 'delete'; body: string | null; revision: number; noteRevision: string;
+  /** Sent to a task: the reviewer's change can only be acknowledged. */
+  sent: boolean;
+}
 export interface PaperShares { shares: PaperShare[]; available: boolean; development: boolean; deferred: ShareDeferredNote[] }
 // Review findings stay with their task; only explicit copies belong to the manuscript.
 export const isTaskReviewNote = (note: Annotation) => Boolean(note.aiReview && !note.aiReview.sourceId);

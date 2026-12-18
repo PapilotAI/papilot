@@ -75,7 +75,14 @@ export function registerShareRoutes(app: FastifyInstance, { service, store, conn
   });
   app.post<{ Params: Params; Body: Body }>('/api/projects/:id/shares/deferred/:annotationId', config, async (request, reply) => {
     local(request, reply);
-    service.resolveDeferred(request.params.id, request.params.annotationId, request.body?.action);
+    try {
+      service.resolveDeferred(request.params.id, request.params.annotationId, request.body || {});
+    } catch (error) {
+      // A decision about a change that moved on comes back with the changes as they are now.
+      const { message, code } = error as Error & { code?: string };
+      if (code === 'share_decision_stale') return reply.code(409).send({ error: message, code, deferred: service.deferred(request.params.id) });
+      throw error;
+    }
     return { ok: true };
   });
   app.post<{ Params: Params; Body: Body }>('/api/projects/:id/shares/:shareId/publish', config, async (request, reply) => {

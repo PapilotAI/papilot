@@ -902,7 +902,8 @@ export class Manuscripts extends EventEmitter {
   private shownBuild(projectId: string, key: string): { pdf: string; root?: string; cwd?: string; sourceDir?: string; document?: string; working?: string } | null {
     for (const id of [projectId, ...this.projectSessions(projectId)]) {
       const build = this.builds.get(id);
-      if (build?.pdf && build.key === key) {
+      // Pruning may delete the build shown now; its pin, if any, still holds it.
+      if (build?.pdf && build.key === key && fs.existsSync(build.pdf)) {
         const document = this.documents.get(id);
         this.remember(id, key, build.pdf, build.root, build.sourceDir, document, build.cwd);
         return { pdf: build.pdf, root: build.root, cwd: build.cwd, sourceDir: build.sourceDir, document };

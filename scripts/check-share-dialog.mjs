@@ -1,8 +1,10 @@
 // Share for review in the real workspace: a real LaTeX build, the app's own
 // share routes and the fake share service in development mode. Drives the
-// dialog through signing in, creating a link, reviewers commenting, a newer
-// PDF, a sync error, a reviewer edit to a note the author changed, and
-// stopping, at desktop and phone sizes in light and dark themes.
+// dialog through the desktop's Connect sign-in, creating a link whose first
+// upload fails and is retried, reviewers commenting, another document's link,
+// reviewer edits to notes the author changed (applied, stale and sent), a
+// newer PDF, a sync error and stopping, at desktop and phone sizes in light
+// and dark themes.
 //   node --import tsx scripts/check-share-dialog.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -57,6 +59,14 @@ async function startPaper() {
   };
 }
 
+// A desktop install: Connect configured with a production key on a loopback origin.
+const CONNECT = {
+  enabled: true, environmentId: 'env_share_check', label: 'Share check', clerkPublishableKey: 'pk_live_Y2xlcmsucGFwaWxvdC5haSQ', clerkJwtTemplate: 'papilot-relay',
+  relayUrl: 'https://relay.papilot.ai', hostedAppUrl: '', linked: false, linkRevoked: false, cloudUserId: null, linkedAt: null, tunnelUrl: null, tunnelHostname: null,
+  activeSessions: 0, tunnel: { state: 'stopped', pid: null, protocol: null, readyConnections: 0, tunnelId: null, tunnelName: null, error: null, cloudflared: { available: false, executablePath: null, source: null, version: null } },
+};
+const USER = { id: 'user_share', name: 'Ada Author', email: 'author@example.edu', imageUrl: '' };
+
 const profiles = [
   { name: 'desktop-light', theme: 'light', viewport: { width: 1280, height: 860 }, mobile: false },
   { name: 'desktop-dark', theme: 'dark', viewport: { width: 1280, height: 860 }, mobile: false },
@@ -77,6 +87,8 @@ try {
       localStorage.setItem('papilot:theme', theme);
       localStorage.setItem('papilot:project', 'paper');
       localStorage.setItem('papilot:task', '');
+      // The sign-in page opens in the author's browser, not in this check.
+      window.open = () => null;
     }, profile.theme);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -93,17 +105,46 @@ try {
       await expect(dialog).toBeVisible();
     };
     try {
-      // Signed out: Connect is available but no account is signed in.
+      // Signed out on the desktop: Connect signs in with Clerk's device flow,
+      // whose code the dialog shows itself (the Connect settings seam).
+      let signedIn = false, polls = 0;
+      await page.route('**/api/state', async route => {
+        const response = await route.fetch(), text = await response.text();
+        // A long poll that found nothing new answers without a body.
+        if (!response.ok() || !text) return route.fulfill({ response });
+        await route.fulfill({ response, json: { ...JSON.parse(text), connect: CONNECT } });
+      });
+      await page.route('https://relay.papilot.ai/**', route => route.fulfill({ json: { environments: [] } }));
+      await page.route('**/api/connect/**', route => {
+        const pathname = new URL(route.request().url()).pathname;
+        if (pathname === '/api/connect/oauth/session') return route.fulfill({ json: { available: true, signedIn, user: signedIn ? USER : null } });
+        if (pathname === '/api/connect/oauth/device/start') return route.fulfill({ json: { flowId: 'flow_1', userCode: 'WXYZ-2468', verificationUri: 'https://accounts.papilot.ai/device', verificationUriComplete: 'https://accounts.papilot.ai/device?user_code=WXYZ-2468', expiresAt: new Date(Date.now() + 300_000).toISOString(), intervalSeconds: 2 } });
+        if (pathname === '/api/connect/oauth/device/poll') {
+          polls += 1;
+          // The first poll waits for the author to approve in the browser.
+          if (polls === 1) return route.fulfill({ json: { status: 'pending', intervalSeconds: 2 } });
+          signedIn = true;
+          return route.fulfill({ json: { status: 'authorized', user: USER } });
+        }
+        if (pathname === '/api/connect/oauth/token') return route.fulfill({ json: { token: 'oat_demo_token' } });
+        return route.fulfill({ json: {} });
+      });
       await page.route('**/api/projects/paper/shares', route => route.request().method() === 'GET'
         ? route.fulfill({ json: { shares: [], available: true, development: false, deferred: [] } }) : route.fallback());
       await page.goto(paper.origin);
       await open();
       await expect(dialog.getByText('Sign in to Papilot Connect to create a review link.')).toBeVisible();
-      await expect(dialog.getByRole('button', { name: 'Sign in' })).toBeVisible();
       await shot('signed-out');
+      await dialog.getByRole('button', { name: 'Sign in' }).click();
+      await expect(dialog.getByText('WXYZ-2468')).toBeVisible();
+      await shot('signing-in');
+      // Approved: the dialog moves on to creating the link.
+      await expect(dialog.getByLabel('Title reviewers see')).toBeVisible({ timeout: 15_000 });
+      assert.ok(polls >= 2, 'the dialog waited for the sign-in to be approved');
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
-      await page.unroute('**/api/projects/paper/shares');
+      await page.unrouteAll({ behavior: 'wait' });
+      await page.reload();
 
       // Creating a link: the form, then the request while it is on its way.
       await open();
@@ -117,16 +158,24 @@ try {
         if (route.request().method() === 'POST') await held;
         await route.fallback();
       });
+      // The first upload fails: the link exists but has nothing to show yet.
+      paper.shares.fault('PUT', /\/pdf$/, 'fail', { status: 503 });
       await dialog.getByRole('button', { name: 'Create link' }).click();
       await expect(dialog.getByRole('button', { name: 'Creating link…' })).toBeDisabled();
       await shot('creating');
       release();
       await page.unroute('**/api/projects/paper/shares');
+      await expect(dialog.getByText('Send the link once the PDF is uploaded.')).toBeVisible();
+      await expect(dialog.getByRole('button', { name: 'Copy link' })).toHaveCount(0);
+      await expect(dialog.getByRole('alert')).toContainText('busy');
+      await shot('upload-failed');
+      await dialog.getByRole('button', { name: 'Retry upload' }).click();
       const link = dialog.getByLabel('Link', { exact: true });
       await expect(link).toHaveValue(/^https:\/\/papilot\.ai\/s\/#/);
+      await expect(dialog.getByRole('alert')).toHaveCount(0);
       const linkUrl = await link.inputValue();
       const [share] = paper.shares.shares.values();
-      assert.equal(share.snapshots.length, 1, 'creating a link publishes the PDF shown');
+      assert.equal(share.snapshots.filter(snapshot => snapshot.status === 'ready').length, 1, 'creating a link publishes the PDF shown');
       assert.ok(Date.parse(share.expiresAt) - Date.now() < 8 * 86_400_000, 'the chosen expiry reaches the service');
       await dialog.getByRole('button', { name: 'Copy link' }).click();
       await expect(dialog.getByRole('status')).toHaveText('Link copied');
@@ -138,8 +187,8 @@ try {
       const ada = await new FakeReviewer(paper.shares, token).join('Ada Lovelace');
       const grace = await new FakeReviewer(paper.shares, token).join('Grace Hopper');
       const first = await ada.comment({ page: 0, rect: [0.2, 0.2, 0.5, 0.23], body: 'Say which reviewers you mean.' });
-      await ada.comment({ page: 0, rect: [0.2, 0.3, 0.5, 0.33], body: 'This paragraph could be shorter.' });
-      await grace.comment({ page: 0, rect: [0.2, 0.4, 0.4, 0.42], body: 'Typo here.' });
+      const second = await ada.comment({ page: 0, rect: [0.2, 0.3, 0.5, 0.33], body: 'This paragraph could be shorter.' });
+      const graceComment = await grace.comment({ page: 0, rect: [0.2, 0.4, 0.4, 0.42], body: 'Typo here.' });
       await dialog.getByRole('button', { name: 'Check now' }).click();
       const reviewers = dialog.getByRole('list', { name: 'Reviewers' });
       await expect(reviewers.getByRole('listitem')).toHaveCount(2);
@@ -153,7 +202,24 @@ try {
       await expect(dialog.getByLabel('Direct link', { exact: true })).toHaveValue(new RegExp(`^${paper.shares.origin}/s/#`));
       await dialog.locator('summary').click();
 
+      // Another document of the paper has its own link: named, never offered for copying here.
+      await page.route('**/api/projects/paper/shares', async route => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        const response = await route.fetch(), body = await response.json();
+        const other = { ...body.shares[0], shareId: 'shr_other', document: 'appendix/main.tex', title: 'Appendix draft', linkUrl: 'https://papilot.ai/s/#other', directLinkUrl: 'https://share.papilot.ai/s/#other' };
+        await route.fulfill({ response, json: { ...body, shares: [...body.shares, other] } });
+      });
+      await page.keyboard.press('Escape');
+      await open();
+      const others = dialog.getByRole('region', { name: 'Links for other documents' });
+      await expect(others).toContainText('Appendix draft');
+      await expect(others).toContainText('appendix/main.tex');
+      await expect(dialog.getByLabel('Link', { exact: true })).toHaveValue(linkUrl);
+      await shot('other-documents');
+      await page.unroute('**/api/projects/paper/shares');
+
       // The author edits a reviewer's note; the reviewer's later edit waits for a decision.
+      const sync = () => page.evaluate(() => fetch('/api/projects/paper/shares/sync', { method: 'POST', headers: { 'content-type': 'application/json', 'x-papilot-token': 'share-ui-csrf' }, body: '{}' }).then(response => response.status));
       const note = imported().find(item => item.share.commentId === first.body.commentId);
       paper.runtime.store.saveAnnotation({ ...note, comment: 'Say which reviewers you mean (done).' });
       await ada.edit(first.clientId, 'Say which reviewers, and how many.', first.body.revision);
@@ -161,9 +227,44 @@ try {
       const changes = dialog.getByRole('region', { name: 'Reviewer changes to notes you edited' });
       await expect(changes).toContainText('Say which reviewers, and how many.');
       await shot('reviewer-change');
+      // Meanwhile the reviewer deletes that comment and a background pull brings the deletion.
+      await ada.remove(first.clientId, first.body.revision + 1);
+      assert.equal(await sync(), 200);
+      await changes.getByRole('button', { name: 'Use their text' }).click();
+      await expect(dialog.getByRole('alert').first()).toContainText('changed this note meanwhile');
+      await expect(changes).toContainText('The reviewer deleted a comment you changed.');
+      assert.equal(paper.runtime.store.findAnnotation('paper', note.id)?.comment, 'Say which reviewers you mean (done).', 'the stale decision changed nothing');
+      assert.equal(paper.runtime.store.findAnnotation('paper', note.id)?.deletedAt, undefined);
+      await shot('decision-stale');
+      await changes.getByRole('button', { name: 'Keep my note' }).click();
+      await expect(changes).toBeHidden();
+
+      // A note already sent to a task can only be kept.
+      const typo = imported().find(item => item.comment === 'Typo here.');
+      paper.runtime.store.saveAnnotation({ ...typo, taskId: 'task-sent' });
+      await grace.edit(graceComment.clientId, 'Typo: "teh".', graceComment.body.revision);
+      await dialog.getByRole('button', { name: 'Check now' }).click();
+      await expect(changes).toContainText('This note was sent to a task, so it stays as it is.');
+      const use = changes.getByRole('button', { name: 'Use their text' });
+      await expect(use).toHaveAttribute('aria-disabled', 'true');
+      // It stays focusable, with its reason as its description, and does nothing.
+      await use.focus();
+      await expect(use).toHaveAccessibleDescription('This note was sent to a task, so it stays as it is.');
+      await page.keyboard.press('Enter');
+      assert.equal(paper.runtime.store.findAnnotation('paper', typo.id)?.comment, 'Typo here.');
+      await shot('decision-sent');
+      await changes.getByRole('button', { name: 'Keep my note' }).click();
+      await expect(changes).toBeHidden();
+
+      // Applying a current change takes the reviewer's text.
+      const shorter = imported().find(item => item.share.commentId === second.body.commentId);
+      paper.runtime.store.saveAnnotation({ ...shorter, comment: 'This paragraph could be shorter. (agreed)' });
+      await ada.edit(second.clientId, 'Cut this paragraph by half.', second.body.revision);
+      await dialog.getByRole('button', { name: 'Check now' }).click();
+      await expect(changes).toContainText('Cut this paragraph by half.');
       await changes.getByRole('button', { name: 'Use their text' }).click();
       await expect(changes).toBeHidden();
-      assert.equal(paper.runtime.store.findAnnotation('paper', note.id)?.comment, 'Say which reviewers, and how many.');
+      assert.equal(paper.runtime.store.findAnnotation('paper', shorter.id)?.comment, 'Cut this paragraph by half.');
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
 
@@ -198,7 +299,7 @@ try {
       await shot('confirm-stop');
       await dialog.getByRole('button', { name: 'Stop sharing' }).click();
       const earlier = dialog.getByRole('region', { name: 'Earlier links' });
-      await expect(earlier).toContainText('Stopped · 3 comments');
+      await expect(earlier).toContainText('Stopped · 2 comments');
       await expect(dialog.getByRole('button', { name: 'Create link' })).toBeVisible();
       assert.equal(share.status, 'revoked');
       await shot('ended');

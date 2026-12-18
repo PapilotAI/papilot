@@ -129,3 +129,154 @@ test('a pinned build survives deleting the build cache and a restart: comments s
     assert.deepEqual(moved.source?.lines, [6, 6]);
   } finally { await paper.close(); }
 });
+
+test('a link created while the PDF recompiles shares the build it was asked for, and a crash before uploading resumes it', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const first = await paper.build();
+    // The author keeps writing: the paper recompiles while the service creates the link.
+    let next = '';
+    paper.server.afterRoute = async (method, route) => {
+      if (method !== 'POST' || route !== '/v1/client/shares' || next) return;
+      fs.appendFileSync(path.join(paper.root, 'paper/sections/intro.tex'), '\nWritten while sharing.\n');
+      next = (await paper.build()).buildKey;
+    };
+    const created = await paper.request('POST', '/api/projects/paper/shares', { ...first, title: 'Draft' });
+    paper.server.afterRoute = undefined;
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    assert.ok(next && next !== first.buildKey);
+    const share = created.body as PaperShare;
+    assert.equal(share.latest?.buildKey, first.buildKey, 'the link carries the PDF the author chose');
+    assert.equal(share.publishError, null);
+
+    // The share is stored with its upload, so a crash before reserving loses nothing.
+    paper.server.fault('POST', /\/snapshots$/, 'drop');
+    const second = await paper.request('POST', '/api/projects/paper/shares', { document: first.document, buildKey: next, title: 'Second' });
+    assert.equal(second.status, 200, JSON.stringify(second.body));
+    const pending = second.body as PaperShare;
+    assert.equal(pending.latest, null);
+    assert.deepEqual(rows(paper, pending.shareId).map(row => [row.state, row.build_key]), [['staged', next]]);
+    await paper.restart();
+    await until(() => rows(paper, pending.shareId)[0]?.state === 'ready');
+    assert.equal(paper.server.shares.get(pending.shareId)!.snapshots.length, 1);
+  } finally { await paper.close(); }
+});
+
+test('an upload the service discarded after a day is published again with a fresh upload id', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const first = await paper.build();
+    const share = (await paper.request('POST', '/api/projects/paper/shares', { ...first, title: 'Draft' })).body as PaperShare;
+    fs.appendFileSync(path.join(paper.root, 'paper/sections/intro.tex'), '\nA second version.\n');
+    const second = await paper.build();
+    // Reserved, then the upload fails and Papilot is closed for two days.
+    paper.server.fault('PUT', /\/pdf$/, 'fail');
+    assert.notEqual((await paper.request('POST', `/api/projects/paper/shares/${share.shareId}/publish`, second)).status, 200);
+    const reserved = rows(paper, share.shareId).at(-1)!;
+    assert.equal(reserved.state, 'reserved');
+    const remote = paper.server.shares.get(share.shareId)!;
+    const later = Date.now() + 2 * 86_400_000;
+    paper.server.now = () => later;
+    paper.server.collect();
+    assert.equal(remote.snapshots.at(-1)!.status, 'failed');
+
+    await paper.restart();
+    await until(() => rows(paper, share.shareId).every(row => row.state === 'ready'));
+    const done = rows(paper, share.shareId);
+    assert.equal(done.length, 2);
+    assert.notEqual(done[1].upload_id, reserved.upload_id, 'the discarded reservation is retired');
+    assert.equal(done[1].build_key, second.buildKey);
+    assert.deepEqual(remote.snapshots.map(s => [s.version, s.status]), [[1, 'ready'], [2, 'failed'], [3, 'ready']]);
+    const listed = (await paper.request('GET', '/api/projects/paper/shares')).body.shares[0] as PaperShare;
+    assert.equal(listed.latest?.version, 3);
+    assert.equal(listed.publishError, null);
+  } finally { await paper.close(); }
+});
+
+test('a build whose cache is deleted while Papilot runs is read from its pin', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const built = await paper.build();
+    const rect = await paper.wordRect(built.buildKey, 'zebra');
+    const share = (await paper.request('POST', '/api/projects/paper/shares', { ...built, title: 'Draft' })).body as PaperShare;
+    const reviewer = await new FakeReviewer(paper.server, FakeShareServer.token(share.directLinkUrl)).join('Ada');
+    assert.equal((await reviewer.comment({ page: 0, rect, body: 'Is the zebra needed?' })).status, 201);
+    // Pruning removes the build the workspace still shows, without a restart.
+    fs.rmSync(paper.buildCache(), { recursive: true, force: true });
+    assert.ok(paper.manuscripts.pdf('paper', built.buildKey).startsWith(path.join(paper.data, 'shares', 'pins')));
+    const synced = await paper.request('POST', `/api/projects/paper/shares/${share.shareId}/sync`);
+    assert.equal(synced.status, 200, JSON.stringify(synced.body));
+    const [note] = paper.store.annotations('paper').filter(item => item.share);
+    assert.match(note.quote, /zebra/);
+    assert.deepEqual(note.source?.lines, [3, 3]);
+  } finally { await paper.close(); }
+});
+
+test('removing a paper stops its links and forgets their secrets, uploads and pins', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const first = await paper.build();
+    const share = (await paper.request('POST', '/api/projects/paper/shares', { ...first, title: 'Draft' })).body as PaperShare;
+    fs.appendFileSync(path.join(paper.root, 'paper/sections/intro.tex'), '\nA second version.\n');
+    const second = await paper.build();
+    paper.server.fault('PUT', /\/pdf$/, 'fail');
+    await paper.request('POST', `/api/projects/paper/shares/${share.shareId}/publish`, second);
+    assert.equal(rows(paper, share.shareId).at(-1)!.state, 'reserved');
+    const pins = path.join(paper.data, 'shares', 'pins');
+    assert.ok(fs.readdirSync(pins).length);
+
+    const removed = await paper.request('POST', '/api/projects/paper/remove');
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    const remote = paper.server.shares.get(share.shareId)!;
+    await until(() => remote.status === 'revoked');
+    for (const table of ['shares', 'share_snapshots', 'share_comment_notes'])
+      assert.equal((paper.store.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n, 0, table);
+    await until(() => fs.readdirSync(pins).every(folder => !fs.readdirSync(path.join(pins, folder)).length));
+    // Starting again never finishes an upload for a paper that is gone.
+    const before = paper.server.requests.length;
+    await paper.restart(false);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(paper.server.requests.length, before);
+    assert.equal(remote.snapshots.at(-1)!.status, 'pending');
+  } finally { await paper.close(); }
+});
+
+test('startup forgets shares of a paper removed before cleanup existed', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const first = await paper.build();
+    const share = (await paper.request('POST', '/api/projects/paper/shares', { ...first, title: 'Draft' })).body as PaperShare;
+    fs.appendFileSync(path.join(paper.root, 'paper/sections/intro.tex'), '\nA second version.\n');
+    const second = await paper.build();
+    paper.server.fault('PUT', /\/pdf$/, 'fail');
+    await paper.request('POST', `/api/projects/paper/shares/${share.shareId}/publish`, second);
+    // The paper's rows went, but its shares stayed behind.
+    paper.store.db.prepare('DELETE FROM projects WHERE id=?').run('paper');
+    const remote = paper.server.shares.get(share.shareId)!;
+    await paper.restart(false);
+    await until(() => !(paper.store.db.prepare('SELECT 1 FROM shares').get()));
+    assert.equal(remote.snapshots.at(-1)!.status, 'pending', 'no upload is finished for a removed paper');
+    await until(() => remote.status === 'revoked');
+  } finally { await paper.close(); }
+});
+
+test('pins are released when creating a link fails, and kept while an upload is being staged', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const built = await paper.build();
+    const pins = path.join(paper.data, 'shares', 'pins');
+    const pinned = () => fs.existsSync(pins) ? fs.readdirSync(pins).flatMap(folder => fs.readdirSync(path.join(pins, folder))) : [];
+    paper.server.fault('POST', /^\/v1\/client\/shares$/, 'fail', { status: 503 });
+    assert.equal((await paper.request('POST', '/api/projects/paper/shares', { ...built, title: 'Draft' })).status, 503);
+    await until(() => !pinned().length);
+
+    // A pin being staged survives a cleanup that runs meanwhile.
+    const release = paper.service['options'].pins.hold('paper', built.buildKey);
+    const pin = await paper.service['options'].pins.pin('paper', paper.manuscripts.pinSource('paper', built.buildKey)!);
+    await paper.service.releasePins('paper');
+    assert.ok(fs.existsSync(pin.pdf));
+    release();
+    await paper.service.releasePins('paper');
+    assert.ok(!fs.existsSync(pin.pdf));
+  } finally { await paper.close(); }
+});

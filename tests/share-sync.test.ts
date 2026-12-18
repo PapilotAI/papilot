@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FakeReviewer, FakeShareServer } from './fixtures/share-server.ts';
 import { latexAvailable, sharePaper } from './fixtures/share-paper.ts';
-import type { PaperShare, PaperShares } from '../src/shared.ts';
+import type { PaperShare, PaperShares, ShareDeferredNote } from '../src/shared.ts';
 
 const skip = !latexAvailable && 'needs latexmk and pdflatex';
 type Paper = Awaited<ReturnType<typeof sharePaper>>;
@@ -28,7 +28,11 @@ async function shared(paper: Paper) {
   const note = (commentId: string) => notes().find(item => item.share?.commentId === commentId);
   const commentId = (clientId: string) => [...paper.server.shares.get(share.shareId)!.comments].find(c => c.clientId === clientId)!.commentId;
   const row = (id: string) => paper.store.db.prepare('SELECT * FROM share_comment_notes WHERE share_id=? AND comment_id=?').get(share.shareId, id) as { state: string; seen_revision: number; applied_revision: number; pending_body: string | null } | undefined;
-  return { built, share, rects, reviewer, sync, notes, note, commentId, row };
+  const listed = async () => (await paper.request('GET', '/api/projects/paper/shares')).body as PaperShares;
+  // The author's decision names the change it was shown, as the dialog sends it.
+  const decide = (change: ShareDeferredNote, action: 'apply' | 'keep') => paper.request('POST', `/api/projects/paper/shares/deferred/${change.annotationId}`,
+    { action, revision: change.revision, operation: change.operation, noteRevision: change.noteRevision });
+  return { built, share, rects, reviewer, sync, notes, note, commentId, row, listed, decide };
 }
 
 test('pulling reviewer comments imports each once, and edits, deletions and renames follow the untouched-note rules', { skip, timeout: 240_000 }, async () => {
@@ -82,12 +86,12 @@ test('pulling reviewer comments imports each once, and edits, deletions and rena
     assert.deepEqual((await paper.request('POST', '/api/projects/paper/shares/sync')).body, { synced: 1, failed: 0, changes: 0, deferred: 1 });
     assert.equal(paper.store.annotation('paper', n2.id).comment, 'Shorten this. (I agree)');
     assert.equal(s.row(s.commentId(c2.clientId))?.state, 'deferred');
-    let listed = (await paper.request('GET', '/api/projects/paper/shares')).body as PaperShares;
-    assert.deepEqual(listed.deferred, [{ annotationId: n2.id, shareId: s.share.shareId, body: 'Shorten this paragraph.' }]);
+    let listed = await s.listed();
+    assert.deepEqual(listed.deferred.map(({ noteRevision: _revision, ...change }) => change), [{ annotationId: n2.id, shareId: s.share.shareId, operation: 'edit', body: 'Shorten this paragraph.', revision: 2, sent: false }]);
     // The author takes the reviewer's text.
-    assert.equal((await paper.request('POST', `/api/projects/paper/shares/deferred/${n2.id}`, { action: 'apply' })).status, 200);
+    assert.equal((await s.decide(listed.deferred[0], 'apply')).status, 200);
     assert.equal(paper.store.annotation('paper', n2.id).comment, 'Shorten this paragraph.');
-    listed = (await paper.request('GET', '/api/projects/paper/shares')).body as PaperShares;
+    listed = await s.listed();
     assert.deepEqual(listed.deferred, []);
     // Applied, the note is untouched again and takes the next edit itself.
     assert.equal((await ada.edit(c2.clientId, 'Cut this paragraph.', 2)).status, 200);
@@ -181,5 +185,172 @@ test('stopping sharing pulls once more, then the share no longer syncs', { skip,
     assert.equal((await paper.request('POST', `/api/projects/paper/shares/${s.share.shareId}/publish`, s.built)).status, 410);
     // The author key and links never appear in server logs or errors.
     assert.ok(!JSON.stringify(ended).includes('authorKey'));
+  } finally { await paper.close(); }
+});
+
+test('a decision about a reviewer change applies only to the change and the note the author saw', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const s = await shared(paper);
+    const ada = await s.reviewer('Ada');
+    const c1 = await ada.comment({ page: 0, rect: s.rects.zebra, body: 'Drop the zebra.' });
+    const c2 = await ada.comment({ page: 0, rect: s.rects.final, body: 'Shorten this.' });
+    await s.sync();
+    const n1 = s.note(s.commentId(c1.clientId))!, n2 = s.note(s.commentId(c2.clientId))!;
+    paper.store.saveAnnotation({ ...n1, comment: 'Drop the zebra. (mine)' });
+    assert.equal((await ada.edit(c1.clientId, 'Drop the zebra now.', 1)).status, 200);
+    await s.sync();
+    const shown = (await s.listed()).deferred.find(change => change.annotationId === n1.id)!;
+    assert.equal(shown.operation, 'edit');
+    // The reviewer then deletes the comment; the dialog still shows the edit.
+    assert.equal((await ada.remove(c1.clientId, 2)).status, 204);
+    await s.sync();
+    const stale = await s.decide(shown, 'apply');
+    assert.equal(stale.status, 409, JSON.stringify(stale.body));
+    assert.equal(stale.body.code, 'share_decision_stale');
+    assert.deepEqual(stale.body.deferred.map((change: ShareDeferredNote) => [change.annotationId, change.operation, change.body]), [[n1.id, 'delete', null]]);
+    assert.equal(paper.store.annotation('paper', n1.id).deletedAt, undefined, 'the author\'s note stays');
+    assert.equal(paper.store.annotation('paper', n1.id).comment, 'Drop the zebra. (mine)');
+
+    // The author edits the note again after the dialog listed the change.
+    paper.store.saveAnnotation({ ...n2, comment: 'Shorten this. (mine)' });
+    assert.equal((await ada.edit(c2.clientId, 'Shorten this paragraph.', 1)).status, 200);
+    await s.sync();
+    const listed = (await s.listed()).deferred.find(change => change.annotationId === n2.id)!;
+    paper.store.saveAnnotation({ ...paper.store.annotation('paper', n2.id), comment: 'Shorten this. (mine, again)' });
+    assert.equal((await s.decide(listed, 'apply')).status, 409);
+    assert.equal(paper.store.annotation('paper', n2.id).comment, 'Shorten this. (mine, again)');
+    // The refreshed change applies.
+    const fresh = (await s.listed()).deferred.find(change => change.annotationId === n2.id)!;
+    assert.equal((await s.decide(fresh, 'apply')).status, 200);
+    assert.equal(paper.store.annotation('paper', n2.id).comment, 'Shorten this paragraph.');
+    // A decision already handled is refused, never applied twice.
+    assert.equal((await s.decide(fresh, 'apply')).status, 409);
+  } finally { await paper.close(); }
+});
+
+test('a reviewer edit or deletion never undoes the author\'s resolution, grouping or other changes to a note', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const s = await shared(paper);
+    const ada = await s.reviewer('Ada');
+    const c1 = await ada.comment({ page: 0, rect: s.rects.zebra, body: 'Drop the zebra.' });
+    const c2 = await ada.comment({ page: 0, rect: s.rects.final, body: 'Shorten this.' });
+    const c3 = await ada.comment({ page: 0, rect: s.rects.closes, body: 'Typo.' });
+    await s.sync();
+    const n1 = s.note(s.commentId(c1.clientId))!, n2 = s.note(s.commentId(c2.clientId))!, n3 = s.note(s.commentId(c3.clientId))!;
+    const resolution = { actor: 'author', at: 1, buildKey: null, note: 'Done in section 2.' };
+    paper.store.saveAnnotation({ ...n1, resolution });
+    paper.store.saveAnnotation({ ...n2, group: 'yellow', groupInstruction: 'Tighten these.' });
+    // Re-anchoring alone moves a note; it is still the reviewer's to edit.
+    paper.store.saveAnnotation({ ...n3, rect: [0.1, 0.1, 0.2, 0.2], page: 0 });
+    assert.equal((await ada.edit(c1.clientId, 'Drop the zebra now.', 1)).status, 200);
+    assert.equal((await ada.remove(c2.clientId, 1)).status, 204);
+    assert.equal((await ada.edit(c3.clientId, 'Typo: "teh".', 1)).status, 200);
+    await s.sync();
+    const resolved = paper.store.annotation('paper', n1.id);
+    assert.equal(resolved.comment, 'Drop the zebra.');
+    assert.deepEqual(resolved.resolution, resolution);
+    const grouped = paper.store.annotation('paper', n2.id);
+    assert.equal(grouped.deletedAt, undefined);
+    assert.equal(grouped.group, 'yellow');
+    assert.equal(paper.store.annotation('paper', n3.id).comment, 'Typo: "teh".');
+    assert.deepEqual((await s.listed()).deferred.map(change => [change.annotationId, change.operation]).sort(), [[n1.id, 'edit'], [n2.id, 'delete']].sort());
+  } finally { await paper.close(); }
+});
+
+test('a reviewer change to a note already sent to a task can be acknowledged but not applied', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const s = await shared(paper);
+    const ada = await s.reviewer('Ada');
+    const c1 = await ada.comment({ page: 0, rect: s.rects.zebra, body: 'Drop the zebra.' });
+    await s.sync();
+    const n1 = s.note(s.commentId(c1.clientId))!;
+    paper.store.saveAnnotation({ ...n1, taskId: 'task-1' });
+    assert.equal((await ada.edit(c1.clientId, 'Drop the zebra now.', 1)).status, 200);
+    await s.sync();
+    const [change] = (await s.listed()).deferred;
+    assert.equal(change.sent, true);
+    assert.equal((await s.decide(change, 'apply')).status, 409);
+    const kept = await s.decide(change, 'keep');
+    assert.equal(kept.status, 200, JSON.stringify(kept.body));
+    assert.deepEqual((await s.listed()).deferred, []);
+    assert.equal(paper.store.annotation('paper', n1.id).comment, 'Drop the zebra.');
+    assert.equal(paper.store.annotation('paper', n1.id).taskId, 'task-1');
+    assert.deepEqual((await paper.request('POST', '/api/projects/paper/shares/sync')).body, { synced: 1, failed: 0, changes: 0, deferred: 0 });
+  } finally { await paper.close(); }
+});
+
+test('the last pull after a share ends still brings a comment accepted just before the end', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const s = await shared(paper);
+    const ada = await s.reviewer('Ada');
+    await ada.comment({ page: 0, rect: s.rects.zebra, body: 'First.' });
+    const remote = paper.server.shares.get(s.share.shareId)!;
+    // Right after the service answers a pull, Ada comments and then the link expires.
+    let raced = false;
+    paper.server.afterRoute = async (method, path) => {
+      if (raced || method !== 'GET' || !path.endsWith('/changes')) return;
+      raced = true;
+      assert.equal((await ada.comment({ page: 0, rect: s.rects.final, body: 'Just in time.' })).status, 201);
+      remote.expiresAt = new Date(Date.now() - 1000).toISOString();
+    };
+    await paper.request('POST', `/api/projects/paper/shares/${s.share.shareId}/sync`);
+    paper.server.afterRoute = undefined;
+    await paper.request('POST', '/api/projects/paper/shares/sync');
+    assert.deepEqual(s.notes().map(note => note.comment).sort(), ['First.', 'Just in time.']);
+    const [listed] = (await s.listed()).shares;
+    assert.equal(listed.status, 'expired');
+    assert.equal(listed.pullable, false);
+  } finally { await paper.close(); }
+});
+
+test('a pull that fails after some pages still reports the changes it brought in', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper({ pageSize: 2 });
+  try {
+    const s = await shared(paper);
+    const ada = await s.reviewer('Ada');
+    for (const rect of [s.rects.zebra, s.rects.final, s.rects.closes]) await ada.comment({ page: 0, rect, body: 'Comment' });
+    paper.server.fault('GET', /\/changes$/, 'fail', { skip: 1 });
+    const result = await paper.request('POST', '/api/projects/paper/shares/sync');
+    assert.deepEqual(result.body, { synced: 0, failed: 1, changes: 2, deferred: 0 });
+    assert.equal(s.notes().length, 1);
+  } finally { await paper.close(); }
+});
+
+test('an upload error stays until a version is published, and a sync error is reported on its own', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    // The first version cannot be reserved: the link exists, but there is no PDF to read yet.
+    const built = await paper.build();
+    paper.server.fault('POST', /\/snapshots$/, 'fail', { status: 503 });
+    const created = await paper.request('POST', '/api/projects/paper/shares', { ...built, title: 'Draft' });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    let share = created.body as PaperShare;
+    assert.equal(share.latest, null);
+    assert.equal(share.publishing, false, 'nothing is uploading');
+    assert.equal(share.pendingUpload, true);
+    assert.match(share.publishError || '', /busy/);
+    // A successful pull does not clear the upload's error.
+    await paper.request('POST', `/api/projects/paper/shares/${share.shareId}/sync`);
+    share = (await paper.request('GET', '/api/projects/paper/shares')).body.shares[0];
+    assert.equal(share.lastError, null);
+    assert.match(share.publishError || '', /busy/);
+    // A failed pull leaves the upload's error alone too.
+    paper.server.fault('GET', /\/changes$/, 'fail', { status: 503 });
+    await paper.request('POST', `/api/projects/paper/shares/${share.shareId}/sync`);
+    share = (await paper.request('GET', '/api/projects/paper/shares')).body.shares[0];
+    assert.match(share.lastError || '', /busy/);
+    assert.match(share.publishError || '', /busy/);
+    // Retrying publishes the first version and clears only the upload's error.
+    const retried = await paper.request('POST', `/api/projects/paper/shares/${share.shareId}/publish`, built);
+    assert.equal(retried.status, 200, JSON.stringify(retried.body));
+    share = retried.body as PaperShare;
+    assert.equal(share.latest?.version, 1);
+    assert.equal(share.publishError, null);
+    assert.equal(share.pendingUpload, false);
+    assert.match(share.lastError || '', /busy/);
   } finally { await paper.close(); }
 });

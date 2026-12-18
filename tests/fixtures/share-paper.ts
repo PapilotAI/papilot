@@ -41,9 +41,10 @@ export async function sharePaper(options: { pageSize?: number; development?: str
   const server = options.development ? null : await new FakeShareServer().start();
   const development = options.development ?? server!.origin;
 
-  const open = async () => {
+  // `restore` adds the paper again when a test removed it, as a fresh install would not.
+  const open = async (restore = true) => {
     const runtime = await createRuntime(data);
-    if (!runtime.store.findProject('paper')) runtime.store.saveProject({ id: 'paper', name: 'Paper', path: root, createdAt: 1 });
+    if (restore && !runtime.store.findProject('paper')) runtime.store.saveProject({ id: 'paper', name: 'Paper', path: root, createdAt: 1 });
     const listener = { kind: 'local' as const, port: 7274, publicOrigin: '', owner: '' };
     const app = await buildApp({ ...runtime, listener, csrf: 'local-csrf', serialGit: gitQueue(), dist: null, version: 'test',
       shares: { development, ...(options.pageSize ? { pageSize: options.pageSize } : {}) } });
@@ -79,7 +80,7 @@ export async function sharePaper(options: { pageSize?: number; development?: str
       return [left / width, (baseline - size) / height, (left + wide) / width, (baseline + size * 0.25) / height];
     },
     /** Stops the app and starts it again on the same data, as after a quit. */
-    async restart() { await current.close(); current = await open(); },
+    async restart(restore = true) { await current.close(); current = await open(restore); },
     buildCache() { return path.join(root, '.git/papilot/cache/builds'); },
     async close() { await current.close(); await server?.close(); fs.rmSync(base, { recursive: true, force: true }); },
   };
