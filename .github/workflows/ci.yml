@@ -330,6 +330,9 @@ jobs:
       - name: note-sort
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
         run: node scripts/check-note-sort.mjs
+      - name: note-authors
+        if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
+        run: node scripts/check-note-authors.mjs
       - name: in-flight-marks
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
         run: node scripts/check-in-flight-marks.mjs

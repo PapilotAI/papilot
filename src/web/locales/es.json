@@ -2478,10 +2478,10 @@
   "{n} models hidden": "{n} modelos ocultos",
   "{n} new commit on {upstream}.": "{n} nueva confirmación en {upstream}.",
   "{n} new commits on {upstream}.": "{n} nuevas confirmaciones en {upstream}.",
-  "{n} note": "{n} nota",
+  "{n} note": "{n} anotación",
   "{n} note already present": "{n} anotación ya presente",
   "{n} note skipped (page out of range)": "{n} anotación omitida (página fuera de rango)",
-  "{n} notes": "{n} notas",
+  "{n} notes": "{n} anotaciones",
   "{n} notes already present": "{n} anotaciones ya presentes",
   "{n} notes on the PDF": "{n} anotaciones en el PDF",
   "{n} notes on the document": "{n} anotaciones en el documento",
@@ -2553,5 +2553,7 @@
   "§{number} {title}": "§{number} {title}",
   "↑ parent · Esc cancel": "↑ elemento padre · Esc cancelar",
   "−{n} line": "−{n} línea",
-  "−{n} lines": "−{n} líneas"
+  "−{n} lines": "−{n} líneas",
+  "All authors": "Todos los autores",
+  "Show notes by": "Mostrar anotaciones de"
 }

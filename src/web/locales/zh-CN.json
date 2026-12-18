@@ -1139,5 +1139,7 @@
   "{title} · Review": "{title} · 审阅",
   "{tokens} of {window} tokens": "{tokens} / {window} 个 token",
   "§{number} {title}": "§{number} {title}",
-  "↑ parent · Esc cancel": "↑ 扩大到父元素 · Esc 取消"
+  "↑ parent · Esc cancel": "↑ 扩大到父元素 · Esc 取消",
+  "All authors": "全部作者",
+  "Show notes by": "按作者显示批注"
 }

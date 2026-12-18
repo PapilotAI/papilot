@@ -2893,7 +2893,7 @@ export async function buildApp(options: AppOptions) {
                 ...(item.group ? { group: item.group } : {}),
                 ...(item.kind ? { kind: item.kind } : {}),
                 ...(item.stamp ? { stamp: item.stamp } : {}),
-                ...(item.author ? { author: { id: 'pdf-import', name: item.author } } : {}),
+                ...(item.author ? { author: { id: 'pdf-import', name: item.author, kind: 'pdf-import' as const } } : {}),
                 pdfImport: { ...(pdfImportId ? { id: pdfImportId } : {}), subtype: item.subtype },
                 comment: item.comment,
                 quote,

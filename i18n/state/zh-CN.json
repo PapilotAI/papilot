@@ -2776,9 +2776,9 @@
     "model": "gemini-4-argon-medium"
   },
   "You": {
-    "revision": "bad2d3bc521640d761fdbcc2264f730e65b9f5718b160750f7a6ed606d54248e",
+    "revision": "de2eefdd26810d1540317d086c56798579c483e09f28467588f9ad5074b6f339",
     "textHash": "a0c7716669b5ded0d8051abfc232b828d489f7d889b2928eefcf43f0b8f495d6",
-    "model": "gemini-4-argon-medium"
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Your other devices can access this computer through Papilot Connect.": {
     "revision": "08de7ece9e731478d7a733edf037d2c6f1270716b0e749015aa6273406188d1c",
@@ -2971,9 +2971,9 @@
     "model": "gemini-4-argon-medium"
   },
   "{n} note": {
-    "revision": "411c6a547b4a00688d649d6e66893418e272765499671e84171d23ae1ffcff29",
+    "revision": "9ded840699cd2d010df211c1f46728743024eef0858c10815c24ba9a835f5068",
     "textHash": "6e404547aa8dcd98e246ebba89b0b751f4ce766d861b24cb15d489da4a254b39",
-    "model": "manual"
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "{n} note already present": {
     "revision": "f1dadc303ec8e029ccc99aa6a620295cb9f220732a09735ff519ed1e2790c43b",
@@ -2986,9 +2986,9 @@
     "model": "manual"
   },
   "{n} notes": {
-    "revision": "1ae94cd7ef3082c92b141a623529672cc5af8c7e34f9a012c9ba65e167f5658b",
+    "revision": "c2603b1a9d7025a091c065e5abbaeac8a0521613cb404e1316715001f6105fba",
     "textHash": "6e404547aa8dcd98e246ebba89b0b751f4ce766d861b24cb15d489da4a254b39",
-    "model": "manual"
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "{n} notes already present": {
     "revision": "50ba7c2ce5a359039a8596fa5da43e73965baf625362918b0a74a855b33b96fb",
@@ -3124,5 +3124,15 @@
     "revision": "8f225cd7fb5321a8fdcd091a43c6ffb24172a3479cbbaab13e2f11bbdda51862",
     "textHash": "84fc6fd53738322f2acc40079fd6bae5d6f4d5f5c683ca6958e7cfdf9a05ffa8",
     "model": "codex"
+  },
+  "All authors": {
+    "revision": "327d5dea0bdf7569e30dea594f98a21f44de0cac9abaa0e85b496254570cf69b",
+    "textHash": "89050dd0fbda32a31a2b7bd0561defeffff8e091f782cd25c92c33a5a675f323",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Show notes by": {
+    "revision": "85fbb65c89dad5e424f31b0a499a5a4b89be513222a7326c333e6286f60712be",
+    "textHash": "c2b3d856036711f44190d15562169e720c2f4c3aa36e7bf78b5d86fae37fee0b",
+    "model": "Gemini 4 Carbon (Medium)"
   }
 }

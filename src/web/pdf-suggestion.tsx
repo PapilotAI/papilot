@@ -2,6 +2,8 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useRef, type ReactNode
 import { createPortal } from 'react-dom';
 import { AGENT_NAMES, type Annotation } from '../shared.ts';
 import { Icon } from './icons.tsx';
+import { noteReviewer } from '../note-authors.ts';
+import { NoteAuthorChip } from './note-author.tsx';
 import { t } from './i18n.ts';
 import './pdf-suggestion.css';
 import './pdf-tools.css';
@@ -127,7 +129,7 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
   /** Pointer release, normalized to the original page. Keyboard/touch use the regular card. */
   actionPoint?: { x: number; y: number };
   destination?: 'manuscript'; inline?: boolean; inTask?: boolean; header?: ReactNode; children?: ReactNode;
-  note: Pick<Annotation, 'rect' | 'comment' | 'group' | 'aiReview' | 'kind' | 'stamp'> & { id?: string }; number: number; index: number; total: number; selected: boolean; busy: boolean; error: string;
+  note: Pick<Annotation, 'rect' | 'comment' | 'group' | 'aiReview' | 'kind' | 'stamp'> & Partial<Pick<Annotation, 'author'>> & { id?: string }; number: number; index: number; total: number; selected: boolean; busy: boolean; error: string;
   draft: string | null; onDraftChange: (draft: string | null) => void;
   onToggle?: () => void; onDismiss: () => void; onClose?: (restoreFocus?: boolean) => void; onPrevious?: () => void; onNext?: () => void;
   onSave: (comment: string, action: 'keep' | 'close' | 'quote') => Promise<boolean>; onEditing?: (editing: boolean) => void;
@@ -228,6 +230,8 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
   const sendButton = send && <NoteSendButton number={number} ai={ai} selected={selected} busy={busy} disabled={busy || typeless.sending || (editing && !draft.trim() && !commentOptional)} onClick={() => void save('quote')}/>;
   const shown = deleting ? markText(note) : note.comment || (note.group ? t('Highlighted in {group}', { group: groupName(note.group) }) : '');
 
+  // Inline cards name a reviewer in their own header.
+  const reviewer = noteReviewer(note);
   const content = <section ref={card} className={'pdf-note-card ' + (ai ? 'pdf-suggestion' : 'pdf-personal-note') + (inline ? ' pdf-note-inline' : '') + (compose ? ' pdf-note-compose' : '') + (pointerAction ? ' pdf-note-pointer' : '')} role={inline ? 'group' : 'dialog'} aria-modal={inline ? undefined : false} aria-label={ai ? t('AI suggestion {n}', { n: number }) : t('PDF note {n}', { n: number })} tabIndex={inline ? undefined : -1}>
     {header}
     <div className="pdf-note-content"><div className="pdf-suggestion-body">{note.stamp && <span className="pdf-note-stamp"><Icon name="spark" size={12}/>{note.stamp}</span>}{editing ?
@@ -244,6 +248,7 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
     {error && <p className="inline-error" role="alert">{error}</p>}
     {!compose && <div className="pdf-note-tools">
       {note.aiReview && !destination && <span className="pdf-note-origin" title={t('AI suggestion')}>{AGENT_NAMES[note.aiReview.agent]}</span>}
+      {!inline && reviewer && <NoteAuthorChip author={reviewer}/>}
       <span className="pdf-note-tools-space"/>
       {onGroupChange && <GroupPicker forNote value={note.group ?? null} onChange={onGroupChange} disabled={busy || editing}/>}
       {ai && total > 1 && <div className="pdf-suggestion-navigation"><button type="button" className="icon-button" aria-label={t('Previous suggestion')} title={t('Previous suggestion (←)')} aria-keyshortcuts="ArrowLeft" disabled={busy || index <= 0} onClick={onPrevious}><Icon name="chevronLeft" size={14}/></button><span aria-label={t('{current} of {total}', { current: index + 1, total })}>{index + 1}/{total}</span><button type="button" className="icon-button" aria-label={t('Next suggestion')} title={t('Next suggestion (→)')} aria-keyshortcuts="ArrowRight" disabled={busy || index >= total - 1} onClick={onNext}><Icon name="chevronRight" size={14}/></button></div>}

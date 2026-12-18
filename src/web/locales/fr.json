@@ -132,7 +132,7 @@
   "Annotate PDFs, delegate revisions to AI, and review typeset diffs.": "Annotez des PDF, confiez les révisions à l’IA et examinez les différences composées.",
   "Annotated excerpts": "Extraits annotés",
   "Annotation group color": "Couleur du groupe d’annotations",
-  "Annotation groups": "Groupes d’annotations",
+  "Annotation groups": "Groupes d'annotations",
   "Annotations": "Annotations",
   "Anonymous": "Anonyme",
   "Another Papilot installer update is in progress.": "Une autre mise à jour de l’installeur Papilot est déjà en cours.",
@@ -2478,10 +2478,10 @@
   "{n} models hidden": "{n} modèles masqués",
   "{n} new commit on {upstream}.": "{n} nouveau commit sur {upstream}.",
   "{n} new commits on {upstream}.": "{n} nouveaux commits sur {upstream}.",
-  "{n} note": "{n} note",
+  "{n} note": "{n} annotation",
   "{n} note already present": "{n} annotation déjà présente",
   "{n} note skipped (page out of range)": "{n} annotation ignorée (page hors limites)",
-  "{n} notes": "{n} notes",
+  "{n} notes": "{n} annotations",
   "{n} notes already present": "{n} annotations déjà présentes",
   "{n} notes on the PDF": "{n} annotations sur le PDF",
   "{n} notes on the document": "{n} annotations sur le document",
@@ -2553,5 +2553,7 @@
   "§{number} {title}": "§{number} {title}",
   "↑ parent · Esc cancel": "↑ parent · Esc annuler",
   "−{n} line": "−{n} ligne",
-  "−{n} lines": "−{n} lignes"
+  "−{n} lines": "−{n} lignes",
+  "All authors": "Tous les auteurs",
+  "Show notes by": "Afficher les annotations de"
 }

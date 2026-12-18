@@ -2553,5 +2553,7 @@
   "§{number} {title}": "§{number} {title}",
   "↑ parent · Esc cancel": "↑ 擴大至父元素 · Esc 取消",
   "−{n} line": "−{n} 行",
-  "−{n} lines": "−{n} 行"
+  "−{n} lines": "−{n} 行",
+  "All authors": "所有作者",
+  "Show notes by": "依作者顯示註解"
 }

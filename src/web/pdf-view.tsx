@@ -1,6 +1,8 @@
 import type { NoteGroup } from '../note-groups.ts';
 import { GroupPicker, GroupAction, groupName, groupStyle } from './note-groups.tsx';
-import { flightStatus, tagLabel, tagSpots } from './note-marks.ts';
+import { flightStatus, tagLabel, tagSpots, tagTitle } from './note-marks.ts';
+import { noteReviewer } from '../note-authors.ts';
+import { NoteAuthorAvatar } from './note-author.tsx';
 import { forwardRef, Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import * as pdfjs from 'pdfjs-dist';
@@ -1448,9 +1450,10 @@ export const PdfView = forwardRef<PdfHandle, {
         const width = crop[2] - crop[0], height = crop[3] - crop[1], compact = layer.clientWidth * width <= 680;
         const entries: { note: Annotation; number: number; flight?: InFlightMark }[] = [...notesRef.current, ...inFlightRef.current.map(flight => ({ note: flight.note, number: 0, flight }))];
         const notes = entries.filter(({ note }) => note.page === number - 1 && note.rect[2] >= crop[0] && note.rect[0] <= crop[2] && note.rect[3] >= crop[1] && note.rect[1] <= crop[3]);
-        const spots = tagSpots(notes.map(({ note }) => {
+        const reviewers = notes.map(({ note, flight }) => flight ? null : noteReviewer(note));
+        const spots = tagSpots(notes.map(({ note }, index) => {
           const rect = (note.rects?.length ? note.rects : [note.rect])[0];
-          return { rect: [(rect[0] - crop[0]) / width, (rect[1] - crop[1]) / height, (rect[2] - crop[0]) / width, (rect[3] - crop[1]) / height] as Rect, name: note.stamp };
+          return { rect: [(rect[0] - crop[0]) / width, (rect[1] - crop[1]) / height, (rect[2] - crop[0]) / width, (rect[3] - crop[1]) / height] as Rect, name: note.stamp, avatar: Boolean(reviewers[index]) };
         }), compact ? layer.clientHeight * height : undefined).map(spot => ({ ...spot,
           left: spot.left === undefined ? undefined : `calc(${crop[0] * 100}% + ${spot.left}px)`,
           right: spot.right === undefined ? undefined : `calc(${(1 - crop[2]) * 100}% + ${spot.right}px)`,
@@ -1466,7 +1469,7 @@ export const PdfView = forwardRef<PdfHandle, {
         </Fragment> : <Fragment key={note.id}>
           {note.kind === 'point' ? <div className={'note-point' + (props.active === note.id ? ' active' : '')} data-note={note.id} data-group={note.group} data-stamp={note.stamp ? true : undefined} style={{ ...center(note.rect), ...groupStyle(note.group) }}/>
             : (note.rects?.length ? note.rects : [note.rect]).map((rect, part) => <div key={part} className={(note.rects?.length ? 'note-mark' : 'note-box') + (props.active === note.id ? ' active' : '')} data-note={note.id} data-group={note.group} data-kind={note.kind} data-stamp={note.stamp ? true : undefined} data-review={note.aiReview ? true : undefined} style={{ ...percent(rect), ...groupStyle(note.group) }}/>) }
-          <button type="button" className={'note-tag' + (props.active === note.id ? ' active' : '')} data-note={note.id} data-group={note.group} data-kind={note.kind} data-stamp={note.stamp ? true : undefined} data-review={note.aiReview ? true : undefined} style={{ ...spots[index], ...groupStyle(note.group) }} aria-label={tagLabel(note, label)} aria-expanded={props.noteActions ? props.active === note.id : undefined} title={note.group ? t('Annotation groups') : note.comment} onClick={() => props.onSelect(note)}>{label}{note.stamp && <span className="note-tag-stamp" hidden={compact}>{note.stamp}</span>}</button>
+          <button type="button" className={'note-tag' + (props.active === note.id ? ' active' : '')} data-note={note.id} data-group={note.group} data-kind={note.kind} data-stamp={note.stamp ? true : undefined} data-review={note.aiReview ? true : undefined} data-author={reviewers[index] ? true : undefined} style={{ ...spots[index], ...groupStyle(note.group) }} aria-label={tagLabel(note, label)} aria-expanded={props.noteActions ? props.active === note.id : undefined} title={tagTitle(note)} onClick={() => props.onSelect(note)}>{reviewers[index] && <NoteAuthorAvatar author={reviewers[index]} size="xs"/>}{label}{note.stamp && <span className="note-tag-stamp" hidden={compact}>{note.stamp}</span>}</button>
         </Fragment>);
       })()}
       {activeNote?.note.page === number - 1 && props.noteActions && !editing && !wheel && !props.region && <PdfNoteCard anchorLayer={isCropped(crop) ? layer : undefined} controller={noteCard} key={activeNote.note.id} note={activeNote.note} number={activeNote.number} index={noteIndex} total={peers.length} selected={props.noteActions.has(activeNote.note.id)} busy={noteLocked} error={noteError}

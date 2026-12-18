@@ -24,6 +24,7 @@ The **Marking tools** rail sits beside the PDF on desktop and floats along the b
 - **Quote single notes or whole sections**: click the right arrow on any note to quote it into **New task**, or use **Add to task** in the **My notes** header to select all notes in a specific paper section (and its subsections) at once.
 - **Export PDF with notes** writes your highlights, strikeouts, regions, sticky notes and comments as standard PDF annotations without changing page dimensions, so coauthors can read and reply in macOS Preview, Adobe Acrobat, Zotero, GoodNotes, PDF Expert and other PDF viewers that support standard annotations (including Unicode, CJK and emoji).
 - **Import notes from PDF…** (in **My notes**) imports standard PDF annotations (highlights, underlines, strikeouts, regions, sticky notes, free text and threaded replies) from annotated PDFs — including round-tripped Papilot exports — back onto your manuscript with automatic quote extraction, SyncTeX source anchoring, reply updates and duplicate detection.
+- **Notes from other people**: notes imported from a PDF show their reviewer's initials and name on the PDF mark, in its note card and in **My notes**; your own notes look as before. When a paper's notes have more than one author, **All authors** under the **My notes** header shows one person's notes at a time.
 - **Clear safely**: **Clear all annotations…** (trash icon) clears unsent annotations on the active document with confirmation and one-click **Undo**.
 
 ## Reading helpers

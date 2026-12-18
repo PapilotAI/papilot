@@ -12,7 +12,9 @@ import { ActionMenu } from './action-menu.tsx';
 import { t } from './i18n.ts';
 import { Icon } from './icons.tsx';
 import { GroupAction, groupName, groupStyle } from './note-groups.tsx';
-import { flightStatus, tagLabel, tagSpots, type Rect } from './note-marks.ts';
+import { flightStatus, tagLabel, tagSpots, tagTitle, type Rect } from './note-marks.ts';
+import { noteReviewer } from '../note-authors.ts';
+import { NoteAuthorAvatar } from './note-author.tsx';
 import { PdfNoteCard, type PdfNoteActions, type PdfNoteHandle } from './pdf-suggestion.tsx';
 import { PdfToolRail, TOOL_KEYS, type PdfTool } from './pdf-tool-rail.tsx';
 import { loadStamps, useStamps, type Stamp } from './stamps.ts';
@@ -286,7 +288,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
 
   const activePlaced = useMemo(() => placed.find(item => !item.inFlight && item.note.id === active) ?? null, [placed, active]);
   const spots = useMemo(
-    () => tagSpots(placed.map(({ note, rect }) => ({ rect, name: note.stamp })), pageSize.height || undefined),
+    () => tagSpots(placed.map(({ note, rect, inFlight }) => ({ rect, name: note.stamp, avatar: !inFlight && Boolean(noteReviewer(note)) })), pageSize.height || undefined),
     [placed, pageSize.height],
   );
 
@@ -616,7 +618,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
                 </button>
               </Fragment> : <Fragment key={note.id}>
                 {rects.map((rect, part) => <div key={part} className={'note-mark' + (active === note.id ? ' active' : '') + (flashId === note.id ? ' flashing' : '')} data-note={note.id} data-group={note.group ? canonicalGroup(note.group) : undefined} data-kind={note.kind} data-stamp={note.stamp ? true : undefined} style={{ ...percent(rect), ...groupStyle(note.group) }}/>)}
-                <button type="button" className={'note-tag' + (active === note.id ? ' active' : '')} data-note={note.id} data-group={note.group ? canonicalGroup(note.group) : undefined} data-kind={note.kind} data-stamp={note.stamp ? true : undefined} style={{ ...spots[index], ...groupStyle(note.group) }} aria-label={tagLabel(note, number)} aria-expanded={noteActions ? active === note.id : undefined} title={note.group ? t('Annotation groups') : note.comment} onClick={event => { event.stopPropagation(); clearSelection(); setEditing(null); if (active === note.id) onDeselect?.(); else onSelect?.(note); }}>{number}{note.stamp && <span className="note-tag-stamp" hidden={compact}>{note.stamp}</span>}</button>
+                <button type="button" className={'note-tag' + (active === note.id ? ' active' : '')} data-note={note.id} data-group={note.group ? canonicalGroup(note.group) : undefined} data-kind={note.kind} data-stamp={note.stamp ? true : undefined} data-author={noteReviewer(note) ? true : undefined} style={{ ...spots[index], ...groupStyle(note.group) }} aria-label={tagLabel(note, number)} aria-expanded={noteActions ? active === note.id : undefined} title={tagTitle(note)} onClick={event => { event.stopPropagation(); clearSelection(); setEditing(null); if (active === note.id) onDeselect?.(); else onSelect?.(note); }}>{noteReviewer(note) && <NoteAuthorAvatar author={noteReviewer(note)!} size="xs"/>}{number}{note.stamp && <span className="note-tag-stamp" hidden={compact}>{note.stamp}</span>}</button>
               </Fragment>)}
 
               {wheel && wheel.target.rects.map((rect, index) => <div key={`wheel:${index}`} className="note-mark draft" style={percent(rect)}/>)}

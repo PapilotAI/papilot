@@ -136,7 +136,7 @@ test('imports standard PDF annotations, extracts quotes, deduplicates on re-impo
     const hl = body1.imported.find(n => n.comment === 'Clarify the three commitments.');
     assert.ok(hl);
     assert.equal(hl.page, 3);
-    assert.equal(hl.author?.name, 'Ada');
+    assert.deepEqual(hl.author, { id: 'pdf-import', name: 'Ada', kind: 'pdf-import' });
     assert.match(hl.quote, /Three commitments/i, 'extracted quote from manuscript PDF');
 
     const del = body1.imported.find(n => n.kind === 'delete');

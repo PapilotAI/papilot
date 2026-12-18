@@ -2314,7 +2314,7 @@
   "e.g. figures": "예: figures",
   "edited {file}": "{file} 편집함",
   "edited {n} files": "파일 {n}개 편집함",
-  "from {name}": "{name}로부터",
+  "from {name}": "{name} 작성",
   "it is not cited.": "인용되지 않았습니다.",
   "judged {n} race": "경합 {n}건 판정 완료",
   "judged {n} races": "경합 {n}건 판정 완료",
@@ -2553,5 +2553,7 @@
   "§{number} {title}": "§{number} {title}",
   "↑ parent · Esc cancel": "↑ 상위 요소 · Esc 취소",
   "−{n} line": "−{n}줄",
-  "−{n} lines": "−{n}줄"
+  "−{n} lines": "−{n}줄",
+  "All authors": "모든 작성자",
+  "Show notes by": "작성자별 주석 표시"
 }
