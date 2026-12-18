@@ -1397,6 +1397,16 @@ const RelayMobileGroup = HttpApiGroup.make("mobile")
   .annotate(OpenApi.Description, "Mobile push-notification and Live Activity registration.")
   .middleware(RelayDpopClientAuth);
 
+export class RelayAccountPendingDeletionError extends Schema.TaggedError<RelayAccountPendingDeletionError>()(
+  "RelayAccountPendingDeletionError",
+  { code: Schema.Literal("account_pending_deletion"), traceId: TrimmedNonEmptyString },
+  { httpApiStatus: 409 },
+) {}
+export class RelayShareNotFoundError extends Schema.TaggedError<RelayShareNotFoundError>()(
+  "RelayShareNotFoundError",
+  { code: Schema.Literal("not_found"), traceId: TrimmedNonEmptyString },
+  { httpApiStatus: 404 },
+) {}
 export class RelayShareQuotaError extends Schema.TaggedError<RelayShareQuotaError>()(
   "RelayShareQuotaError",
   { code: Schema.Literal("quota_exceeded"), traceId: TrimmedNonEmptyString },
@@ -1509,6 +1519,7 @@ const RelayClientGroup = HttpApiGroup.make("client")
       success: Shares.ShareCreateResponse.pipe(HttpApiSchema.status(201)),
       error: [
         ...RelayAuthAndInternalErrors,
+        RelayAccountPendingDeletionError,
         RelayShareQuotaError,
         RelayShareSizeError,
         RelayShareInputError,
@@ -1523,7 +1534,7 @@ const RelayClientGroup = HttpApiGroup.make("client")
       headers: RelayBearerRequestHeaders,
       params: { shareId: TrimmedNonEmptyString },
       success: HttpApiSchema.NoContent,
-      error: RelayAuthAndInternalErrors,
+      error: [...RelayAuthAndInternalErrors, RelayShareNotFoundError],
     }),
     HttpApiEndpoint.get("getSettingsSync", "/v1/client/settings-sync", {
       headers: RelayBearerRequestHeaders,

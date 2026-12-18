@@ -46,6 +46,7 @@ const MESSAGES: Partial<Record<string, string>> = {
   quota_exceeded: 'You have reached the limit for shares or versions. Stop sharing an older link and try again.',
   rate_limited: 'The share service is busy. Try again in a minute.',
   upload_conflict: 'This version was already published with different content. Try again.',
+  account_pending_deletion: 'You cannot create a share while your Papilot Connect account is pending deletion.',
   auth_invalid: 'Sign in to Papilot Connect again to share.',
 };
 

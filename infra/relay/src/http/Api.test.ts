@@ -178,7 +178,7 @@ describe("client compatibility", () => {
         yield* send("DELETE", 204, "/" + created.shareId);
         yield* send("DELETE", 204, "/" + created.shareId);
         expect((yield* send("GET", 200)).shares[0].status).toBe("revoked");
-        yield* send("DELETE", 401, "/unknown");
+        expect((yield* send("DELETE", 404, "/unknown")).code).toBe("not_found");
         yield* send("POST", 413, "", " ".repeat(65537));
         yield* send("POST", 413, "", JSON.stringify({ title: "a".repeat(201) }));
         yield* send("POST", 413, "", JSON.stringify({ title: "a", authorName: "a".repeat(121) }));
@@ -195,7 +195,7 @@ describe("client compatibility", () => {
             .insert(relayAccountDeletions)
             .values({ userId: "user-1", requestedAt: new Date().toISOString() }),
         );
-        expect((yield* send("POST", 401)).reason).toBe("not_authorized");
+        expect((yield* send("POST", 409)).code).toBe("account_pending_deletion");
       }).pipe(Effect.scoped),
     20000,
   );

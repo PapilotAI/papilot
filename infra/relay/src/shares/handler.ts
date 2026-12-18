@@ -1,5 +1,8 @@
 import { and, eq, sql } from "drizzle-orm";
+import { EffectDrizzleQueryError } from "drizzle-orm/effect-core";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import { isSqlError } from "effect/sql/SqlError";
 import {
   SHARE_LIMITS as limits,
   SHARE_HEADER_LINK,
@@ -34,7 +37,15 @@ import {
   type Share,
   type Transaction,
 } from "./core.ts";
-import { findSnapshot, pdf, reservation, reserve, upload, type Objects } from "./objects.ts";
+import {
+  findSnapshot,
+  ObjectStoreError,
+  pdf,
+  reservation,
+  reserve,
+  upload,
+  type Objects,
+} from "./objects.ts";
 
 export interface Service extends Origins {
   transaction: Transaction;
@@ -265,21 +276,50 @@ const dispatch = Effect.fnUntraced(function* (svc: Service, request: Request) {
   if (url.pathname.startsWith("/api/s/")) return yield* guest(svc, request, url);
   const match = /^\/api\/author\/shares\/([^/]+)(\/.*)?$/.exec(url.pathname);
   if (match) return yield* author(svc, request, url, match[1]!, match[2] ?? "");
-  if (request.method === "GET" && url.pathname.startsWith("/s/")) {
-    return yield* Effect.promise(async () => {
-      const path = url.pathname.slice(3);
-      const response = path ? await svc.asset(path) : null;
-      return !response || response.status === 404 ? svc.asset("index.html") : response;
-    });
+  if (request.method === "GET" || request.method === "HEAD") {
+    if (url.pathname === "/" || url.pathname === "/s")
+      return new Response(null, { status: 302, headers: { location: "/s/" } });
+    if (url.pathname.startsWith("/s/")) {
+      return yield* Effect.promise(async () => {
+        const path = url.pathname.slice(3) || "index.html";
+        let response = await svc.asset(path);
+        if (response.status === 404 && !/(?:\.|%2e)[^/]+$/i.test(path))
+          response = await svc.asset("index.html");
+        return request.method === "HEAD" ? new Response(null, response) : response;
+      });
+    }
   }
   return yield* fail("not_found");
 });
+
+// Driver messages, query parameters and exception stacks can contain private data.
+// Report only known failure categories, never the raw cause or request URL.
+function errorType(error: unknown) {
+  if (error instanceof ObjectStoreError) return "ObjectStore." + error.operation;
+  const sqlError = error instanceof EffectDrizzleQueryError ? error.cause : error;
+  if (isSqlError(sqlError)) return "SqlError." + sqlError.reason._tag;
+  if (error instanceof EffectDrizzleQueryError) return "EffectDrizzleQueryError";
+  if (error instanceof TypeError) return "TypeError";
+  return "UnexpectedError";
+}
 
 export const handle = (svc: Service, request: Request) =>
   dispatch(svc, request).pipe(
     Effect.catch((error) =>
       error instanceof Failure ? Effect.succeed(error.response()) : Effect.die(error),
     ),
-    Effect.catchCause(() => Effect.succeed(new Response(null, { status: 500 }))),
+    Effect.catchCause((cause) =>
+      Effect.gen(function* () {
+        const attributes = {
+          "http.method": request.method,
+          "error.type": cause.reasons
+            .map((reason) => (Cause.isDieReason(reason) ? errorType(reason.defect) : reason._tag))
+            .join(","),
+        };
+        yield* Effect.logError("share request failed", attributes);
+        yield* Effect.annotateCurrentSpan(attributes);
+        return new Response(null, { status: 500 });
+      }),
+    ),
     Effect.map((response) => secure(response, !new URL(request.url).pathname.startsWith("/s/"))),
   );

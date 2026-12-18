@@ -5,6 +5,8 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { eq, sql } from "drizzle-orm";
 import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
+import { ConnectionError, SqlError } from "effect/sql/SqlError";
 import { SHARE_LIMITS as limits } from "../../../../src/share-contract.ts";
 import { pgliteTransaction } from "../persistence/pglite.ts";
 import { relayShares, relayShareGc, relayShareSnapshots } from "../persistence/schema.ts";
@@ -153,13 +155,83 @@ const participants = "/api/s/participants";
 const view = "/api/s/share";
 const runGc = (now?: Date) => Effect.runPromise(collect(transaction, service.objects, now));
 
-it("protects viewer assets, scopes bearer, link, participant and snapshot credentials, and rotates links", async () => {
+it("logs safe SQL and object store failure categories without request or driver secrets", async () => {
+  const share = await create();
+  const reserved = await share.reserve();
+  const messages: unknown[] = [];
+  const logger = Logger.make(({ logLevel, message }) => {
+    if (logLevel === "Error") messages.push(message);
+  });
+  const sensitive = [share.linkToken, share.authorKey, "private-driver-message", pdf];
+  const cause = new Error(sensitive.join(" "));
+  const request = () =>
+    new Request(
+      origin + share.path + "/snapshots/" + reserved.snapshotId + "/pdf?token=" + share.linkToken,
+      {
+        method: "PUT",
+        headers: { ...share.author, "content-length": String(pdf.length) },
+        body: pdf,
+      },
+    );
+  const run = async (svc: Service) => {
+    const response = await Effect.runPromise(
+      handle(svc, request()).pipe(Effect.provide(Logger.layer([logger]))),
+    );
+    expect(response.status).toBe(500);
+    expect(response.body).toBeNull();
+  };
+  await run({
+    ...service,
+    transaction: () => Effect.fail(new SqlError({ reason: new ConnectionError({ cause }) })),
+  });
+  await run({
+    ...service,
+    objects: {
+      ...service.objects,
+      put: async () => {
+        throw cause;
+      },
+    },
+  });
+  expect(messages).toHaveLength(2);
+  const logs = JSON.stringify(messages);
+  expect(logs).toContain("SqlError.ConnectionError");
+  expect(logs).toContain("ObjectStore.put");
+  for (const value of sensitive) expect(logs).not.toContain(value);
+});
+
+it("redirects viewer entry points and limits SPA fallback to extensionless GET and HEAD paths", async () => {
+  for (const method of ["GET", "HEAD"]) {
+    for (const path of ["/", "/s"]) {
+      const response = await Effect.runPromise(
+        handle(service, new Request(origin + path + "?old=1#secret", { method })),
+      );
+      expect(response.status).toBe(302);
+      expect(response.headers.get("location")).toBe("/s/");
+      expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(response.body).toBeNull();
+    }
+    for (const path of ["/s/", "/s/deep/link"]) {
+      const response = await Effect.runPromise(
+        handle(service, new Request(origin + path, { method })),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+      if (method === "HEAD") expect(response.body).toBeNull();
+      else expect(await response.text()).toBe("Viewer");
+    }
+    await send(404, method, "/s/assets/viewer-missing.js?v=1");
+    await send(404, method, "/s/assets/missing%2Ecss");
+    await send(404, method, "/api/unknown");
+  }
+  await send(404, "POST", "/s");
+  await send(404, "POST", "/s/deep/link");
+});
+
+it("scopes bearer, link, participant and snapshot credentials, and rotates links", async () => {
   expect(matches("a".repeat(64), "a".repeat(64))).toBe(true);
   expect(matches("a".repeat(64), "a".repeat(63) + "b")).toBe(false);
   expect(matches("", "")).toBe(false);
-  expect(await send(200, "GET", "/s/deep/link")).toBe("Viewer");
-  await send(404, "GET", "/api/unknown");
-  await send(404, "GET", "/");
   const a = await create();
   const b = await create("other");
   const user = await a.join();
