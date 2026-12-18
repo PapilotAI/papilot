@@ -63,7 +63,7 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
       color-scheme:light;--bg:#fcfcfc;--bg-subtle:#fafafa;--bg-muted:#f4f4f5;--bg-hover:#ececef;--bg-active:#e4e4e7;--canvas:#fcfcfc;--raised:#ffffff;--thumb:#ffffff;
       --text:#18181b;--text-2:#52525b;--text-3:#71717b;
       --line:#e4e4e7;--line-strong:#d4d4d8;--line-hover:#a1a1aa;
-      --accent:#1b4ed8;--accent-hover:#1742b8;--accent-soft:rgb(27 78 216/.1);--accent-line:rgb(27 78 216/.3);--primary:#1b4ed8;--primary-hover:#1742b8;
+      --accent:#1b4ed8;--accent-hover:#1742b8;--accent-soft:rgb(27 78 216/.1);--accent-line:rgb(27 78 216/.3);--accent-fg:#ffffff;--primary:#1b4ed8;--primary-hover:#1742b8;--primary-fg:#ffffff;--switch-on:#1b4ed8;--switch-knob:#ffffff;
       --green:#15803d;--green-soft:#e6f6ec;--red:#cf222e;--red-soft:#fcebec;--red-line:#f8c4b8;
       --amber-text:#bb4d00;--amber-soft:#fcf4e8;--amber-line:#fcd99a;
       --scroll-thumb:rgb(24 24 27/.12);--scroll-hover:rgb(24 24 27/.22);--scroll-active:rgb(24 24 27/.34);

@@ -49,20 +49,39 @@ for (const [id, spec] of Object.entries(PRESETS)) {
   }
 }
 
-// 4. Guard against hardcoded white text on var(--primary), which breaks dark monochrome buttons.
-const cssDirs = ['src/web', 'engine/src/web'];
-const violations = [];
-for (const dir of cssDirs) {
+// 4. Guard against hardcoded white text on var(--primary) or var(--accent), which breaks luminous dark themes,
+//    and against invalid outline syntax referencing box-shadow token var(--ring).
+function walkCss(dir) {
+  const out = [];
   for (const entry of fs.readdirSync(path.resolve(dir), { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith('.css')) continue;
-    const file = path.join(dir, entry.name);
-    const content = read(file);
-    for (const match of content.matchAll(/\{[^{}]*background\s*:\s*var\(--primary(?:-hover)?\)[^{}]*color\s*:\s*#fff(?:fff)?\b[^{}]*\}/gi)) {
-      violations.push(`${file}: ${match[0].slice(0, 120)}`);
-    }
+    const rel = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkCss(rel));
+    else if (entry.isFile() && entry.name.endsWith('.css')) out.push(rel);
+  }
+  return out;
+}
+const cssFiles = [...walkCss('src/web'), ...walkCss('engine/src/web')];
+const violations = [];
+const invalidOutlines = [];
+for (const file of cssFiles) {
+  const content = read(file);
+  for (const match of content.matchAll(/\{[^{}]*background(?:-color)?\s*:\s*var\(--(?:primary|accent)(?:-hover)?\)[^{}]*color\s*:\s*(?:#fff(?:fff)?|white)\b[^{}]*\}/gi)) {
+    violations.push(`${file}: ${match[0].slice(0, 120)}`);
+  }
+  for (const match of content.matchAll(/outline\s*:[^;{}]*var\(--ring\)/gi)) {
+    invalidOutlines.push(`${file}: ${match[0]}`);
   }
 }
-assert.deepEqual(violations, [], `Hardcoded white text on var(--primary) found:\n${violations.join('\n')}`);
+assert.deepEqual(violations, [], `Hardcoded white text on var(--primary)/var(--accent) found:\n${violations.join('\n')}`);
+assert.deepEqual(invalidOutlines, [], `Invalid outline referencing box-shadow token var(--ring) found:\n${invalidOutlines.join('\n')}`);
+
+// 4b. Dark theme + Light review override must reset foreground tokens alongside light cobalt primary/accent.
+const reviewFrameTsx = read('src/web/review-frame.tsx');
+const lightReviewBlock = reviewFrameTsx.match(/:root\[data-theme="dark"\]\[data-review-theme="light"\][^{]*\{([\s\S]*?)\}/);
+assert.ok(lightReviewBlock, 'Missing dark+light review override block in src/web/review-frame.tsx');
+for (const token of ['--primary-fg', '--accent-fg', '--switch-knob']) {
+  assert.ok(lightReviewBlock[1].includes(`${token}:`), `src/web/review-frame.tsx light review override must reset ${token}`);
+}
 
 // 5. Enforce WCAG AA (>= 4.5:1) contrast for semantic text tokens against base and raised surfaces.
 function hexLuminance(hex) {

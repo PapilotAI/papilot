@@ -61,7 +61,7 @@
 .repo-preview-actions{display:flex;align-items:center;gap:4px;flex-shrink:0}
 .repo-preview-body{flex:1;min-height:0;display:grid;place-items:center;padding:12px;overflow:auto;background:var(--bg)}
 .repo-preview-image{max-width:100%;max-height:100%;object-fit:contain;border-radius:var(--r)}
-.repo-preview-pdf{width:100%;height:100%;border:0;border-radius:var(--r);background:#fff}
+.repo-preview-pdf{width:100%;height:100%;border:0;border-radius:var(--r);background:var(--pdf-page,#fff)}
 
 .repo-confirm-dialog[open]{display:flex;flex-direction:column;gap:8px;width:min(380px,calc(100vw - 32px));padding:18px}
 .repo-confirm-dialog>h2{margin:0;font-size:15px;font-weight:600}

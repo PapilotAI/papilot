@@ -540,6 +540,7 @@
 .library-source-badge{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:var(--r);background:var(--bg-muted);color:var(--text-2)}
 .library-source-badge.is-openalex{background:var(--accent-soft);color:var(--accent)}
 .library-source-badge.is-zotero{background:color-mix(in srgb,#cc2936 12%,var(--bg-muted));--brand-color:#cc2936;color:#cc2936}
+:root[data-theme="dark"] .library-source-badge.is-zotero{background:color-mix(in srgb,#fb7185 16%,var(--bg-muted));--brand-color:#fb7185;color:#fb7185}
 .library-source-title-block{flex:1 1 0;min-width:0;display:grid;gap:2px}
 .library-source-title-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;min-width:0}
 .library-source-title-row h3{margin:0;font-size:var(--text-base);font-weight:600;line-height:1.35;color:var(--text)}
