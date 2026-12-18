@@ -1,5 +1,8 @@
 import { and, eq, sql } from "drizzle-orm";
+import { EffectDrizzleQueryError } from "drizzle-orm/effect-core";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import { isSqlError } from "effect/sql/SqlError";
 import {
   SHARE_LIMITS as limits,
   SHARE_HEADER_LINK,
@@ -34,7 +37,15 @@ import {
   type Share,
   type Transaction,
 } from "./core.ts";
-import { findSnapshot, pdf, reservation, reserve, upload, type Objects } from "./objects.ts";
+import {
+  findSnapshot,
+  ObjectStoreError,
+  pdf,
+  reservation,
+  reserve,
+  upload,
+  type Objects,
+} from "./objects.ts";
 
 export interface Service extends Origins {
   transaction: Transaction;
@@ -281,11 +292,34 @@ const dispatch = Effect.fnUntraced(function* (svc: Service, request: Request) {
   return yield* fail("not_found");
 });
 
+// Driver messages, query parameters and exception stacks can contain private data.
+// Report only known failure categories, never the raw cause or request URL.
+function errorType(error: unknown) {
+  if (error instanceof ObjectStoreError) return "ObjectStore." + error.operation;
+  const sqlError = error instanceof EffectDrizzleQueryError ? error.cause : error;
+  if (isSqlError(sqlError)) return "SqlError." + sqlError.reason._tag;
+  if (error instanceof EffectDrizzleQueryError) return "EffectDrizzleQueryError";
+  if (error instanceof TypeError) return "TypeError";
+  return "UnexpectedError";
+}
+
 export const handle = (svc: Service, request: Request) =>
   dispatch(svc, request).pipe(
     Effect.catch((error) =>
       error instanceof Failure ? Effect.succeed(error.response()) : Effect.die(error),
     ),
-    Effect.catchCause(() => Effect.succeed(new Response(null, { status: 500 }))),
+    Effect.catchCause((cause) =>
+      Effect.gen(function* () {
+        const attributes = {
+          "http.method": request.method,
+          "error.type": cause.reasons
+            .map((reason) => (Cause.isDieReason(reason) ? errorType(reason.defect) : reason._tag))
+            .join(","),
+        };
+        yield* Effect.logError("share request failed", attributes);
+        yield* Effect.annotateCurrentSpan(attributes);
+        return new Response(null, { status: 500 });
+      }),
+    ),
     Effect.map((response) => secure(response, !new URL(request.url).pathname.startsWith("/s/"))),
   );

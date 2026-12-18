@@ -1,4 +1,5 @@
 import { and, count, eq, inArray, lte, max, ne, sql } from "drizzle-orm";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import { SHARE_LIMITS as limits } from "../../../../src/share-contract.ts";
 import * as C from "../../packages/contracts/src/shares.ts";
@@ -27,6 +28,16 @@ export interface Objects {
   get(key: string, prefixBytes?: number): Promise<ReadableStream<Uint8Array> | null>;
   delete(key: string): Promise<void>;
 }
+export class ObjectStoreError extends Data.TaggedError("ObjectStoreError")<{
+  operation: "get" | "put";
+}> {}
+
+const objectRequest = <A>(operation: "get" | "put", run: () => Promise<A>) =>
+  Effect.tryPromise({
+    try: run,
+    catch: (error) => (error instanceof Failure ? error : new ObjectStoreError({ operation })),
+  });
+
 export const reservation = (row: Snapshot) => ({
   snapshotId: row.id,
   uploadId: row.uploadId,
@@ -105,7 +116,7 @@ export const findSnapshot = Effect.fnUntraced(function* (
 });
 export const pdf = Effect.fnUntraced(function* (objects: Objects, row: Snapshot) {
   if (row.status !== "ready") return yield* fail("not_found");
-  const stream = yield* Effect.promise(() => objects.get(row.objectKey));
+  const stream = yield* objectRequest("get", () => objects.get(row.objectKey));
   if (!stream) return yield* fail("not_found");
   return new Response(stream, {
     headers: {
@@ -129,13 +140,8 @@ export const upload = Effect.fnUntraced(function* (
   if (length > limits.pdfBytes) return yield* fail("too_large");
   const stream = request.body;
   if (!stream || length !== row.byteSize) return yield* fail("invalid_request");
-  const size = yield* Effect.tryPromise({
-    try: () => objects.put(row.objectKey, stream, row.sha256),
-    catch: (error) => error,
-  }).pipe(
-    Effect.catch((error) => (error instanceof Failure ? Effect.fail(error) : Effect.die(error))),
-  );
-  const magic = yield* Effect.promise(async () => {
+  const size = yield* objectRequest("put", () => objects.put(row.objectKey, stream, row.sha256));
+  const magic = yield* objectRequest("get", async () => {
     const prefix = await objects.get(row.objectKey, 5);
     return prefix && new Response(prefix).text();
   });
