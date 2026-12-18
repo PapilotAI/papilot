@@ -37,7 +37,7 @@ async function startPaper() {
   assert.equal(build?.status, 'ready', build?.error);
   const listener = { kind: 'local', port: 0, publicOrigin: '', owner: '' };
   const app = await buildApp({ ...runtime, listener, csrf: 'share-ui-csrf', serialGit: gitQueue(), dist: path.resolve('dist'), version: 'test',
-    systemRequirements: async () => readyRequirements, shares: { dataDir: data, development: shares.origin } });
+    systemRequirements: async () => readyRequirements, shares: { development: shares.origin } });
   await app.listen({ host: '127.0.0.1', port: 0 });
   listener.port = app.server.address().port;
   return {

@@ -44,7 +44,7 @@ export async function sharePaper(options: { pageSize?: number } = {}) {
     if (!runtime.store.findProject('paper')) runtime.store.saveProject({ id: 'paper', name: 'Paper', path: root, createdAt: 1 });
     const listener = { kind: 'local' as const, port: 7274, publicOrigin: '', owner: '' };
     const app = await buildApp({ ...runtime, listener, csrf: 'local-csrf', serialGit: gitQueue(), dist: null, version: 'test',
-      shares: { dataDir: data, development: server.origin, ...(options.pageSize ? { pageSize: options.pageSize } : {}) } });
+      shares: { development: server.origin, ...(options.pageSize ? { pageSize: options.pageSize } : {}) } });
     await app.ready();
     return { ...runtime, app, service: shareServiceOf(app)!,
       // Manuscripts.stop() would stop compiling for the whole process, which a restart outlives.

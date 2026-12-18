@@ -21,7 +21,7 @@ async function app(t: test.TestContext) {
   const connect = new ConnectService({ dataDir, version: 'test', getLocalOrigin: () => 'http://127.0.0.1:7274' });
   const forwarded: string[] = [];
   connect.remoteProxy.forward = (async (request: { url: string }, reply: { code(status: number): { send(): void } }) => { forwarded.push(request.url); reply.code(204).send(); }) as never;
-  const server = await buildApp({ ...runtime, listener, connect, csrf: 'test', serialGit: gitQueue(), dist: null, version: 'test', shares: { dataDir, development: null } });
+  const server = await buildApp({ ...runtime, listener, connect, csrf: 'test', serialGit: gitQueue(), dist: null, version: 'test', shares: { development: null } });
   t.after(async () => {
     await connect.close(); await server.close(); runtime.workspace.close(); runtime.store.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

@@ -249,7 +249,7 @@ export interface AppOptions {
   /** Base retry backoff for transient review warm-up failures (default 15 s). */
   warmRetryMs?: number;
   /** Share links: where pins live, the HTTP client and the development share server (tests). */
-  shares?: { dataDir?: string; client?: ShareClient; development?: string | null; pageSize?: number };
+  shares?: { client?: ShareClient; development?: string | null; pageSize?: number };
   /** Exposes wired server capabilities to the dedicated local CLI RPC server. */
   onCliReady?: (cli: { paperTools: PaperTools; library: LibraryAccess; syncDocument: (projectId: string) => void }) => void;
 }
@@ -414,8 +414,11 @@ export async function buildApp(options: AppOptions) {
     });
     await registerConnectRoutes(app, options.connect, options.csrf, () => listener.port);
   }
-  const sharePins = new BuildPins(options.shares?.dataDir ?? DATA);
-  manuscripts.usePins(sharePins);
+  // Pins live beside the database whose shares hold them (never another
+  // install's data); an in-memory store's pins are as temporary as it is.
+  const sharePins = new BuildPins(store.file && store.file !== ':memory:' ? path.dirname(store.file) : path.join(os.tmpdir(), `papilot-share-pins-${randomUUID()}`));
+  // Partial Manuscripts doubles in tests have no pins to consult.
+  manuscripts.usePins?.(sharePins);
   const shares = new ShareService({ store, manuscripts, pins: sharePins, ...(options.shares?.client ? { client: options.shares.client } : {}), ...(options.shares?.pageSize ? { pageSize: options.shares.pageSize } : {}), sending: id => workspace.annotationSending(id) });
   shareServices.set(app, shares);
   registerShareRoutes(app, {
