@@ -2191,6 +2191,7 @@ describe("end-to-end workflow, stack, provider, and worker wiring invariants", (
           string,
           {
             readonly if?: string;
+            readonly needs?: string;
             readonly "continue-on-error"?: unknown;
             readonly concurrency?: Readonly<Record<string, unknown>>;
             readonly environment?: unknown;
@@ -2199,6 +2200,7 @@ describe("end-to-end workflow, stack, provider, and worker wiring invariants", (
             readonly secrets?: unknown;
             readonly steps?: ReadonlyArray<{
               readonly if?: unknown;
+              readonly uses?: string;
               readonly "continue-on-error"?: unknown;
               readonly env?: unknown;
               readonly with?: unknown;
@@ -2273,7 +2275,19 @@ describe("end-to-end workflow, stack, provider, and worker wiring invariants", (
       "github.repository == 'PapilotAI/papilot' && github.ref != 'refs/heads/main'";
 
     const jobs = doc.jobs ?? {};
-    expect(Object.keys(jobs).sort()).toEqual(["deploy_relay", "refuse_non_main_ref"]);
+    expect(Object.keys(jobs).sort()).toEqual(["build_share", "deploy_relay", "refuse_non_main_ref"]);
+    const build = jobs.build_share!;
+    expect(normalizeExpr(build.if)).toBe(EXPECTED_MAIN_ONLY_IF);
+    expect(build.environment).toBeUndefined();
+    expect(collectSecretRefs(build, "build_share")).toEqual([]);
+    expect(build.steps?.map((step) => step.run).filter(Boolean)).toEqual([
+      "npm ci --ignore-scripts",
+      "npm --prefix engine ci --ignore-scripts",
+      "npm run build:share",
+    ]);
+    const artifact = { name: "share-viewer", path: "dist-share/" };
+    expect(build.steps?.find((step) => step.uses?.startsWith("actions/upload-artifact@"))?.with)
+      .toMatchObject({ ...artifact, "if-no-files-found": "error" });
     expect(normalizeExpr(jobs.deploy_relay?.if)).toBe(EXPECTED_MAIN_ONLY_IF);
     expect(normalizeExpr(jobs.refuse_non_main_ref?.if)).toBe(EXPECTED_NON_MAIN_REFUSE_IF);
 
@@ -2352,6 +2366,27 @@ describe("end-to-end workflow, stack, provider, and worker wiring invariants", (
     // 4. deploy_relay binds the exact stage environment expression, holds job-level concurrency,
     //    and passes dispatch inputs to relay-deploy.ts via intermediate step env vars.
     const deployJob = jobs.deploy_relay!;
+    expect(deployJob.needs).toBe("build_share");
+    const steps = deployJob.steps!;
+    expect(steps.some((step) => step.run?.includes("npm ci"))).toBe(false);
+    const download = steps.findIndex((step) => step.uses?.startsWith("actions/download-artifact@"));
+    expect(steps[download]?.with).toMatchObject(artifact);
+    const verify = steps.findIndex((step) => step.run?.includes("dist-share/index.html"));
+    expect(verify).toBeGreaterThan(download);
+    expect(verify).toBeLessThan(steps.findIndex((step) => step.run?.includes("relay-deploy.ts")));
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "papilot-viewer-"));
+    try {
+      const check = () => NodeChildProcess.spawnSync("bash", ["-ec", steps[verify]!.run!], { cwd: dir });
+      NodeFS.mkdirSync(NodePath.join(dir, "dist-share"));
+      const index = NodePath.join(dir, "dist-share/index.html");
+      expect(check().status).toBe(1);
+      NodeFS.writeFileSync(index, "");
+      expect(check().status).toBe(1);
+      NodeFS.writeFileSync(index, "<html></html>");
+      expect(check().status).toBe(0);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
     expect(deployJob.environment).toEqual({ name: "relay-${{ inputs.stage }}" });
     expect(deployJob.concurrency).toEqual({
       group: "papilot-relay",
