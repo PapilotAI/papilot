@@ -5,11 +5,17 @@ on:
     branches: [main]
     paths:
       - "infra/relay/**"
+      - "src/share-contract.ts"
+      - "tests/fixtures/share-contract/**"
+      - "src/web/share/**"
       - ".github/workflows/relay-ci.yml"
       - ".github/workflows/papilot-relay-deploy.yml"
   pull_request:
     paths:
       - "infra/relay/**"
+      - "src/share-contract.ts"
+      - "tests/fixtures/share-contract/**"
+      - "src/web/share/**"
       - ".github/workflows/relay-ci.yml"
       - ".github/workflows/papilot-relay-deploy.yml"
   workflow_dispatch:
