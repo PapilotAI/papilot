@@ -2624,32 +2624,85 @@ test("accepted option preview retains matching blocks for all linked changes sha
     units: [unitB, unitC],
   };
 
+  const optionDetailAC = {
+    task: "linked-opt",
+    round: 1,
+    before: "aaa",
+    after: "ddd",
+    warnings: [],
+    files: "/opt-ac/",
+    sections: [
+      {
+        node: "intro",
+        title: "Intro",
+        number: "1",
+        blocks: [
+          {
+            kind: "change",
+            units: ["uC"],
+            identical: false,
+            before: [makeStrip("before-C.svg", 2, 20)],
+            after: [makeStrip("C-alt.svg", 2, 20)],
+          },
+        ],
+      },
+    ],
+    loose: [],
+    units: [unitC],
+  };
+
+  let cAccepted = true;
+  let stateRevision = "rev-1";
+  let previewRequestsForA = 0;
+
+  const statePayload = () => ({
+    csrf: "tok",
+    task: "linked-opt",
+    title: "Linked option preview",
+    closed: false,
+    state: "reviewing",
+    latest: 1,
+    round: 1,
+    revision: stateRevision,
+    decisions: { uA: "accepted", uB: "pending", uC: cAccepted ? "accepted" : "pending" },
+    variants: cAccepted ? { uA: "original-A", uC: "alt-C" } : { uA: "original-A" },
+    variantSpans: {},
+    comments: {},
+    undo: cAccepted ? { id: "d-1", kind: "accept", changes: ["uC"] } : null,
+    history: [{ number: 1, created: 1700000000 }],
+  });
+
   await page.route("**/orig/*", (route) => route.fulfill({ contentType: "image/svg+xml", body: svgBody }));
   await page.route("**/opt/*", (route) => route.fulfill({ contentType: "image/svg+xml", body: svgBody }));
-  await page.route("**/api/tasks/linked-opt/state*", (route) =>
-    route.fulfill({
-      json: {
-        csrf: "tok",
-        task: "linked-opt",
-        title: "Linked option preview",
-        closed: false,
-        state: "reviewing",
-        latest: 1,
-        round: 1,
-        revision: "rev-1",
-        decisions: { uA: "accepted", uB: "pending", uC: "pending" },
-        variants: { uA: "original-A" },
-        variantSpans: {},
-        comments: {},
-        undo: null,
-      },
-    }),
-  );
+  await page.route("**/opt-ac/*", (route) => route.fulfill({ contentType: "image/svg+xml", body: svgBody }));
+  await page.route("**/api/tasks/linked-opt/state*", (route) => route.fulfill({ json: statePayload() }));
+  await page.route("**/api/tasks/linked-opt/undo", (route) => {
+    cAccepted = false;
+    stateRevision = "rev-2";
+    return route.fulfill({ json: statePayload() });
+  });
   await page.route("**/api/tasks/linked-opt/rounds/1", (route) => route.fulfill({ json: roundDetail }));
   await page.route("**/api/tasks/linked-opt/rounds/1/references*", (route) => route.fulfill({ json: { pending: 0, checks: {} } }));
-  await page.route("**/api/tasks/linked-opt/source/options/preview", (route) => route.fulfill({ json: optionDetail }));
+  await page.route("**/api/tasks/linked-opt/source/options/preview", (route) => {
+    const body = route.request().postDataJSON() as { edits: { unit: string }[] };
+    const units = body.edits.map((e) => e.unit).sort().join(",");
+    if (units === "uA") {
+      previewRequestsForA++;
+      return route.fulfill({ json: optionDetail });
+    }
+    return route.fulfill({ json: optionDetailAC });
+  });
 
   await page.goto("/?task=linked-opt");
+  // Initially uA and uC are both accepted: stop 0 uses key [uA], stop 1 uses key [uA, uC].
+  await expect(page.locator('.change[data-stop="0"] .side.after .pdf-strip')).toHaveAttribute("data-strip-src", "/opt/B.svg");
+  await expect(page.locator('.change[data-stop="1"] .side.after .pdf-strip')).toHaveAttribute("data-strip-src", "/opt-ac/C-alt.svg");
+  expect(previewRequestsForA).toBe(1);
+
+  // Undoing uC moves stop 1 onto key [uA]; stop 1 must immediately show /opt/C.svg
+  // from the already-cached [uA] preview rather than reverting to /orig/AC.svg.
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
   await expect(page.locator('.change[data-stop="0"] .side.after .pdf-strip')).toHaveAttribute("data-strip-src", "/opt/B.svg");
   await expect(page.locator('.change[data-stop="1"] .side.after .pdf-strip')).toHaveAttribute("data-strip-src", "/opt/C.svg");
+  expect(previewRequestsForA).toBe(1);
 });

@@ -1414,17 +1414,9 @@ export function ReviewApp({
     if (!detail || changes || !live || previewing || detail.sourceOnly || building) return;
     const gen = optionGen.current;
     const activeKeys = new Set<string>();
-    const keyUnits = new Map<string, Set<string>>();
     for (const { block } of placed) {
       const key = optionKey(block.units);
-      if (!key) continue;
-      activeKeys.add(key);
-      let unitSet = keyUnits.get(key);
-      if (!unitSet) {
-        unitSet = new Set();
-        keyUnits.set(key, unitSet);
-      }
-      for (const id of block.units) unitSet.add(id);
+      if (key) activeKeys.add(key);
     }
     for (const key of [...optionRequested.current]) {
       if (!activeKeys.has(key)) optionRequested.current.delete(key);
@@ -1433,25 +1425,30 @@ export function ReviewApp({
       const entries = Object.entries(prev).filter(([key]) => activeKeys.has(key));
       return entries.length === Object.keys(prev).length ? prev : Object.fromEntries(entries);
     });
-    for (const [key, relevantUnits] of keyUnits) {
+    for (const key of activeKeys) {
       if (optionRequested.current.has(key)) continue;
       optionRequested.current.add(key);
       const [round, edits] = JSON.parse(key) as [number, { unit: string; text: string }[]];
+      // Collect units across every block in the round that contains these edits
+      // (invariant to other accepted/undone variants on linked blocks).
+      const candidateUnits = new Set<string>();
+      for (const { block } of placed) {
+        if (edits.every((e) => block.units.includes(e.unit))) {
+          for (const id of block.units) candidateUnits.add(id);
+        }
+      }
       void api<RoundDetail>(`/source/options/preview`, { id: "accepted", round, edits, background: true })
         .then((value) => {
           if (optionGen.current !== gen || !optionRequested.current.has(key)) return;
-          // Retain matching change blocks and units for every active block
-          // sharing this option key (e.g. linked edits split into separate
-          // blocks after restoring one edit's original wording).
           const matched = [
             ...value.sections.flatMap((s) => s.blocks.filter((b): b is ChangeBlock => b.kind === "change")),
             ...value.loose,
-          ].filter((b) => b.units.some((id) => relevantUnits.has(id)));
+          ].filter((b) => b.units.some((id) => candidateUnits.has(id)));
           const slim: Pick<RoundDetail, "files" | "sections" | "loose" | "units"> = {
             files: value.files,
             sections: [],
             loose: matched,
-            units: value.units.filter((u) => relevantUnits.has(u.id)),
+            units: value.units.filter((u) => candidateUnits.has(u.id)),
           };
           setOptionBlocks((prev) => ({ ...prev, [key]: slim }));
         }, () => {});
