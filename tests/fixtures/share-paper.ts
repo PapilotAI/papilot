@@ -25,7 +25,8 @@ export const INTRO = [
   'A final paragraph closes the introduction.',
 ].join('\n') + '\n';
 
-export async function sharePaper(options: { pageSize?: number } = {}) {
+/** `development` points the app at a running share server instead of the fake one. */
+export async function sharePaper(options: { pageSize?: number; development?: string } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-share-'));
   const root = path.join(base, 'repo'), data = path.join(base, 'data');
   fs.mkdirSync(path.join(root, 'paper/sections'), { recursive: true });
@@ -37,14 +38,15 @@ export async function sharePaper(options: { pageSize?: number } = {}) {
   fs.writeFileSync(path.join(root, 'paper/main.tex'), '\\documentclass{article}\n\\begin{document}\n\\section{Introduction}\n\\input{sections/intro}\n\\end{document}\n');
   fs.writeFileSync(path.join(root, 'paper/sections/intro.tex'), INTRO);
   git('add', '-A'); git('commit', '-qm', 'Paper');
-  const server = await new FakeShareServer().start();
+  const server = options.development ? null : await new FakeShareServer().start();
+  const development = options.development ?? server!.origin;
 
   const open = async () => {
     const runtime = await createRuntime(data);
     if (!runtime.store.findProject('paper')) runtime.store.saveProject({ id: 'paper', name: 'Paper', path: root, createdAt: 1 });
     const listener = { kind: 'local' as const, port: 7274, publicOrigin: '', owner: '' };
     const app = await buildApp({ ...runtime, listener, csrf: 'local-csrf', serialGit: gitQueue(), dist: null, version: 'test',
-      shares: { development: server.origin, ...(options.pageSize ? { pageSize: options.pageSize } : {}) } });
+      shares: { development, ...(options.pageSize ? { pageSize: options.pageSize } : {}) } });
     await app.ready();
     return { ...runtime, app, service: shareServiceOf(app)!,
       // Manuscripts.stop() would stop compiling for the whole process, which a restart outlives.
@@ -53,7 +55,7 @@ export async function sharePaper(options: { pageSize?: number } = {}) {
   let current = await open();
 
   const paper = {
-    root, data, server, git,
+    root, data, server: server!, development, git,
     get app() { return current.app; },
     get store() { return current.store; },
     get manuscripts() { return current.manuscripts; },
@@ -79,7 +81,7 @@ export async function sharePaper(options: { pageSize?: number } = {}) {
     /** Stops the app and starts it again on the same data, as after a quit. */
     async restart() { await current.close(); current = await open(); },
     buildCache() { return path.join(root, '.git/papilot/cache/builds'); },
-    async close() { await current.close(); await server.close(); fs.rmSync(base, { recursive: true, force: true }); },
+    async close() { await current.close(); await server?.close(); fs.rmSync(base, { recursive: true, force: true }); },
   };
   return paper;
 }
