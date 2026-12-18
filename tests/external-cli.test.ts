@@ -23,6 +23,7 @@ import { Changes } from '../src/server/changes.ts';
 import { Manuscripts } from '../src/server/manuscript.ts';
 import { Memory } from '../src/server/memory.ts';
 import { PAPER_TOOLS, PaperTools, annotationContentRevision } from '../src/server/paper-tools.ts';
+import { realPath } from '../src/server/real-path.ts';
 import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import type { Annotation, CitingSentence, CitationFinding } from '../src/shared.ts';
@@ -116,7 +117,8 @@ async function createTestInstance(opts: {
       getUiOrigin: () => 'http://127.0.0.1:7274',
     }),
   });
-  await rpc.start();
+  const started = await rpc.start();
+  assert.equal(started, true, 'CLI RPC server should start cleanly');
   return {
     dataDir,
     store,
@@ -279,7 +281,13 @@ test('Multi-instance discovery handles SERVER_NOT_RUNNING, AMBIGUOUS_SERVER, sta
     const instB = await createTestInstance({ dataDir: homeDotPapilot, runtimeKind: 'server' });
 
     try {
-      const env = { ...process.env, HOME: fakeHome, PAPILOT_DESKTOP_DATA: desktopDir };
+      const env = {
+        ...process.env,
+        HOME: fakeHome,
+        USERPROFILE: fakeHome,
+        APPDATA: path.join(fakeHome, 'AppData', 'Roaming'),
+        PAPILOT_DESKTOP_DATA: desktopDir,
+      };
       delete (env as Record<string, string | undefined>).PAPILOT_DATA;
 
       // Neither server has the paper registered -> `paper add` must return AMBIGUOUS_SERVER (exit 3)
@@ -296,7 +304,7 @@ test('Multi-instance discovery handles SERVER_NOT_RUNNING, AMBIGUOUS_SERVER, sta
       // Register paper ONLY in instA via explicit --instance
       const added = await runClientCapture(['--instance', instA.rpc.instanceId, 'paper', 'add', paper.dir], { cwd: paper.dir, env });
       assert.equal(added.exitCode, CLI_EXIT.OK);
-      assert.equal(added.json.data.paper.path, fs.realpathSync(paper.dir));
+      assert.equal(added.json.data.paper.path, realPath(paper.dir));
 
       // Now `status` from inside paper.dir uniquely disambiguates to instA!
       const disambiguated = await runClientCapture(['status'], { cwd: paper.dir, env });
@@ -372,7 +380,7 @@ test('Worktree strict match blocks writes/builds and keeps --paper read-only esc
     const blocked = await runClientCapture(['notes', 'list'], { cwd: worktreeDir, env });
     assert.equal(blocked.exitCode, CLI_EXIT.CONFLICT);
     assert.equal(blocked.json.error.code, 'WORKTREE_NOT_REGISTERED');
-    assert.equal(blocked.json.error.details.registeredPath, fs.realpathSync(paper.dir));
+    assert.equal(blocked.json.error.details.registeredPath, realPath(paper.dir));
 
     // 2. Explicit --paper on read-only notes list succeeds with checkout.mismatch=true and ZERO side effects
     const readEscape = await runClientCapture(['--paper', project.id, 'notes', 'list'], { cwd: worktreeDir, env });

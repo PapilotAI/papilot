@@ -124,10 +124,13 @@ export function verifyCliResponse({ secret, instanceId, statusCode, headers, bod
 
 function runPowerShell(script, targetPath) {
   const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  return execFileSync(ps, ['-NoProfile', '-NonInteractive', '-Command', script, targetPath], {
+  // Pass targetPath via environment variable instead of trailing -Command arguments:
+  // Windows PowerShell 5.1 concatenates trailing -Command args into the script text rather than $args.
+  return execFileSync(ps, ['-NoProfile', '-NonInteractive', '-Command', script], {
     encoding: 'utf8',
     windowsHide: true,
-    timeout: 8000,
+    timeout: 15000,
+    env: { ...process.env, PAPILOT_ACL_PATH: targetPath },
   }).trim();
 }
 
@@ -135,28 +138,30 @@ function tightenWindowsAcl(targetPath) {
   // Locale-independent SID-based ACL: disable inheritance, drop all foreign explicit ACEs,
   // and grant FullControl exclusively to the current user's SecurityIdentifier.
   const script = [
-    '$p = $args[0]',
+    '$ErrorActionPreference = "Stop"',
+    '$p = $env:PAPILOT_ACL_PATH',
     '$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User',
     '$acl = New-Object System.Security.AccessControl.DirectorySecurity',
     '$acl.SetOwner($sid)',
     '$acl.SetAccessRuleProtection($true, $false)',
     '$rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")',
     '$acl.SetAccessRule($rule)',
-    'Set-Acl -LiteralPath $p -AclObject $acl',
+    '[System.IO.Directory]::SetAccessControl($p, $acl)',
   ].join('; ');
   runPowerShell(script, targetPath);
 }
 
 function tightenWindowsFileAcl(filePath) {
   const script = [
-    '$p = $args[0]',
+    '$ErrorActionPreference = "Stop"',
+    '$p = $env:PAPILOT_ACL_PATH',
     '$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User',
     '$acl = New-Object System.Security.AccessControl.FileSecurity',
     '$acl.SetOwner($sid)',
     '$acl.SetAccessRuleProtection($true, $false)',
     '$rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, "FullControl", "None", "None", "Allow")',
     '$acl.SetAccessRule($rule)',
-    'Set-Acl -LiteralPath $p -AclObject $acl',
+    '[System.IO.File]::SetAccessControl($p, $acl)',
   ].join('; ');
   runPowerShell(script, filePath);
 }
@@ -165,9 +170,10 @@ function verifyWindowsFileOwner(filePath) {
   // Locale-independent SID check: verifies owner SID == current user SID, inheritance disabled,
   // and every ACE belongs exclusively to the current user SID (no domain/short-name ambiguity).
   const script = [
-    '$p = $args[0]',
+    '$ErrorActionPreference = "Stop"',
+    '$p = $env:PAPILOT_ACL_PATH',
     '$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
-    '$acl = Get-Acl -LiteralPath $p',
+    '$acl = [System.IO.File]::GetAccessControl($p)',
     '$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value',
     'if ($owner -ne $me) { Write-Output "FAIL"; exit 0 }',
     'if (-not $acl.AreAccessRulesProtected) { Write-Output "FAIL"; exit 0 }',

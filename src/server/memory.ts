@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import type { MemoryCatalog, MemoryFile, MemoryScope } from '../shared.ts';
+import { realPath } from './real-path.ts';
 
 // Writing memory is plain Markdown the author can read and edit: every "- "
 // line is one preference, and any other text is kept and sent along. The
@@ -125,7 +126,7 @@ export class Memory {
     let personalReal: string | null = null;
     let personalStat: fs.Stats | null = null;
     if (!scopes.includes('personal')) {
-      try { personalReal = fs.realpathSync(personalPath); } catch { personalReal = path.resolve(personalPath); }
+      try { personalReal = realPath(personalPath); } catch { personalReal = path.resolve(personalPath); }
       try { personalStat = fs.statSync(personalPath); } catch { personalStat = null; }
     }
 
@@ -139,8 +140,13 @@ export class Memory {
         this.safe(place.file, place.paper);
         if (!scopes.includes('personal') && scope !== 'personal') {
           let targetReal: string;
-          try { targetReal = fs.realpathSync(place.file); } catch { targetReal = path.resolve(place.file); }
-          if (personalReal && targetReal === personalReal) continue;
+          try { targetReal = realPath(place.file); } catch { targetReal = path.resolve(place.file); }
+          if (personalReal) {
+            const same = process.platform === 'win32'
+              ? targetReal.toLowerCase() === personalReal.toLowerCase()
+              : targetReal === personalReal;
+            if (same) continue;
+          }
         }
         let text = '';
         try {

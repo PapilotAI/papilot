@@ -90,19 +90,19 @@ export function encodeAnchor(anchor: { document: string | null; key: string; sta
 }
 
 export function decodeAnchor(token: string): { document: string | null; key: string; start: string; end: string } {
+  let parsed: Partial<AnchorPayload> | null = null;
   try {
-    const parsed = JSON.parse(Buffer.from(token, 'base64url').toString('utf8')) as Partial<AnchorPayload>;
-    if (
-      !parsed || typeof parsed !== 'object'
-      || (parsed.d !== null && typeof parsed.d !== 'string')
-      || typeof parsed.k !== 'string' || !parsed.k
-      || typeof parsed.s !== 'string' || !parsed.s
-      || typeof parsed.e !== 'string' || !parsed.e
-    ) {
-      throw new Error('Invalid anchor fields.');
-    }
-    return { document: parsed.d, key: parsed.k, start: parsed.s, end: parsed.e };
+    parsed = JSON.parse(Buffer.from(token, 'base64url').toString('utf8')) as Partial<AnchorPayload>;
   } catch {
+    parsed = null;
+  }
+  if (
+    !parsed || typeof parsed !== 'object'
+    || (parsed.d !== null && typeof parsed.d !== 'string')
+    || typeof parsed.k !== 'string' || !parsed.k
+    || typeof parsed.s !== 'string' || !parsed.s
+    || typeof parsed.e !== 'string' || !parsed.e
+  ) {
     throw new CliRpcError({
       code: 'INVALID_ARGS',
       message: 'Invalid opaque --anchor token.',
@@ -110,6 +110,7 @@ export function decodeAnchor(token: string): { document: string | null; key: str
       exitCode: CLI_EXIT.USAGE,
     });
   }
+  return { document: parsed.d, key: parsed.k, start: parsed.s, end: parsed.e };
 }
 
 function encodeCursor(payload: Record<string, unknown>): string {
@@ -117,11 +118,13 @@ function encodeCursor(payload: Record<string, unknown>): string {
 }
 
 function decodeCursor<T extends Record<string, unknown>>(token: string): T {
+  let parsed: Record<string, unknown> | null = null;
   try {
-    const parsed = JSON.parse(Buffer.from(token, 'base64url').toString('utf8')) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object' || parsed.v !== 1) throw new Error('bad cursor');
-    return parsed as T;
+    parsed = JSON.parse(Buffer.from(token, 'base64url').toString('utf8')) as Record<string, unknown>;
   } catch {
+    parsed = null;
+  }
+  if (!parsed || typeof parsed !== 'object' || parsed.v !== 1) {
     throw new CliRpcError({
       code: 'INVALID_ARGS',
       message: 'Invalid pagination --cursor token.',
@@ -129,6 +132,7 @@ function decodeCursor<T extends Record<string, unknown>>(token: string): T {
       exitCode: CLI_EXIT.USAGE,
     });
   }
+  return parsed as T;
 }
 
 async function probeGitTopLevel(dir: string): Promise<{ kind: 'git'; top: string } | { kind: 'not_git' } | { kind: 'error'; message: string }> {
