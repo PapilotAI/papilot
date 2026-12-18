@@ -65,6 +65,8 @@ import {
   RelayAccountActionError,
   type RelayAccountProfile,
   type RelayAccountProfileUpdateRequest,
+  RelayAccountPendingDeletionError,
+  RelayShareNotFoundError,
   RelayShareQuotaError,
   RelayShareSizeError,
   RelayShareInputError,
@@ -1335,7 +1337,12 @@ export const layerClientApi = HttpApiBuilder.group(
                 if (code === "too_large") return yield* new RelayShareSizeError({ code, traceId });
                 if (code === "invalid_request")
                   return yield* new RelayShareInputError({ code, traceId });
-                return yield* relayAuthInvalidError("not_authorized");
+                if (code === "closed")
+                  return yield* new RelayAccountPendingDeletionError({
+                    code: "account_pending_deletion",
+                    traceId,
+                  });
+                return yield* relayInternalErrorResponse("persistence_failed");
               }),
             ),
           );
@@ -1359,7 +1366,11 @@ export const layerClientApi = HttpApiBuilder.group(
           yield* shares.remove(userId, params.shareId).pipe(
             Effect.catch(
               Effect.fnUntraced(function* (error) {
-                if (error instanceof Failure) return yield* relayAuthInvalidError("not_authorized");
+                if (error instanceof Failure && error.code === "not_found")
+                  return yield* new RelayShareNotFoundError({
+                    code: error.code,
+                    traceId: yield* currentTraceId,
+                  });
                 return yield* relayInternalErrorResponse("persistence_failed");
               }),
             ),
