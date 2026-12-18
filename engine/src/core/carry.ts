@@ -373,7 +373,8 @@ async function changedPassages(
       const a = old[file] ? textOf(old[file]) : "",
         b = textOf(fresh[file]);
       if (a === null || b === null) return null;
-      if (file === project.main && preamble(a) !== preamble(b)) return null;
+      const hasOpening = (text: string) => /\\begin\s*\{document\}/.test(structuralSource(text));
+      if ((file === project.main || hasOpening(a) || hasOpening(b)) && preamble(a) !== preamble(b)) return null;
       // An import's directory or file may change on a line below its command.
       if ((a.includes("\\import") || b.includes("\\import")) && imports(a) !== imports(b)) return null;
       const before = splitLines(a),
