@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   CLI_EXIT,
   CLI_RPC_PATH,
@@ -658,26 +658,36 @@ test('citations record detects drifted sentence IDs (STALE_SENTENCE), diff statu
 
     // 4. Real two-process DATA ownership lock exclusion (P0 lock check across OS processes)
     const lockDir = makeTempDir('papilot-cli-lock-');
+    const lockModuleUrl = pathToFileURL(path.join(REPO_ROOT, 'src/server/connect/lock.ts')).href;
     const holderScript = `
-      import { acquireConnectOwnershipLock } from ${JSON.stringify(path.join(REPO_ROOT, 'src/server/connect/lock.ts'))};
+      import { acquireConnectOwnershipLock } from ${JSON.stringify(lockModuleUrl)};
       const attempt = acquireConnectOwnershipLock(${JSON.stringify(lockDir)}, { kind: 'server', port: 7274 });
       if (!attempt.ok) process.exit(2);
       process.stdout.write('LOCKED\\n');
       process.stdin.resume();
-      process.on('SIGTERM', () => { attempt.lock.release(); process.exit(0); });
+      const stop = () => { attempt.lock.release(); process.exit(0); };
+      process.stdin.on('end', stop);
+      process.on('SIGTERM', stop);
     `;
-    const child = spawn(process.execPath, ['--import', 'tsx', '-e', holderScript], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', holderScript], { stdio: ['pipe', 'pipe', 'pipe'] });
     try {
       await new Promise<void>((resolve, reject) => {
         let buf = '';
+        let errBuf = '';
         child.stdout.on('data', d => { buf += d.toString(); if (buf.includes('LOCKED')) resolve(); });
-        child.once('exit', code => reject(new Error(`Holder exited early with ${code}`)));
+        child.stderr.on('data', d => { errBuf += d.toString(); });
+        child.once('exit', code => reject(new Error(`Holder exited early with ${code}: ${errBuf}`)));
       });
       const lock2 = acquireConnectOwnershipLock(lockDir, { kind: 'cli', command: 'demo' });
       assert.equal(lock2.ok, false, 'Cross-process DATA lock must block second writer');
     } finally {
-      child.kill('SIGTERM');
-      await new Promise<void>(resolve => child.once('exit', () => resolve()));
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+        child.stdin.end();
+        const killTimer = setTimeout(() => { try { child.kill('SIGTERM'); } catch { /* ignore */ } }, 2000);
+        await exited;
+        clearTimeout(killTimer);
+      }
       fs.rmSync(lockDir, { recursive: true, force: true });
     }
   } finally {
