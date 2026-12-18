@@ -34,7 +34,29 @@ import { resolvePdfDestination } from './pdf-destination.ts';
 import { isFindShortcut, pdfOwnsFind, trackFindScope } from './find-scope.ts';
 
 pdfjs.GlobalWorkerOptions.workerSrc = worker;
-const CMapData = cMapData(import.meta.glob<string>('../../node_modules/pdfjs-dist/cmaps/*.bcmap', { eager: true, import: 'default', query: '?url&no-inline' }));
+const cMapFiles = import.meta.glob<string>('../../node_modules/pdfjs-dist/cmaps/*.bcmap', { eager: true, import: 'default', query: '?url&no-inline' });
+const standardFontFiles = import.meta.glob<string>('../../node_modules/pdfjs-dist/standard_fonts/*.{pfb,ttf}', { eager: true, import: 'default', query: '?url&no-inline' });
+const CMapData = cMapData(cMapFiles);
+const standardFontMap = new Map(Object.entries(standardFontFiles).map(([assetPath, assetUrl]) => [assetPath.slice(assetPath.lastIndexOf('/') + 1), assetUrl]));
+// Serve both CMaps (CJK fonts without ToUnicode) and PDF standard fonts from
+// same-origin bundled assets so PDF.js works under strict CSP without network CDNs.
+class PdfBinaryData extends CMapData {
+  override async fetch({ kind, filename }: { kind: string; filename: string }) {
+    if (kind === 'standardFontDataUrl') {
+      const assetUrl = standardFontMap.get(filename);
+      if (!assetUrl) throw new Error(`Unknown standard font: ${filename}`);
+      const response = await fetch(assetUrl);
+      if (!response.ok) throw new Error(`Unable to load font data at: ${assetUrl}`);
+      return new Uint8Array(await response.arrayBuffer());
+    }
+    return super.fetch({ kind, filename });
+  }
+}
+
+function clonePdfBytes(data: ArrayBuffer | Uint8Array): Uint8Array {
+  if (data instanceof ArrayBuffer) return new Uint8Array(data).slice();
+  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+}
 
 // The pdf.js stylesheet also styles pdf.js's own app (.sidebar, .dialog) and
 // sets a dark color scheme on :root; keep all of it inside the viewer.
@@ -236,7 +258,7 @@ export function PdfThumbnail({ url, width, page: number = 1, marks, lazy }: { ur
   useEffect(() => {
     if (!visible) return;
     let cancelled = false, render: { cancel(): void } | undefined;
-    const task = pdfjs.getDocument({ url, enableXfa: false, BinaryDataFactory: CMapData });
+    const task = pdfjs.getDocument({ url, enableXfa: false, useWasm: false, BinaryDataFactory: PdfBinaryData });
     void (async () => {
       const page = await (await task.promise).getPage(number), element = canvas.current;
       if (cancelled || !element) return;
@@ -258,7 +280,16 @@ export const PdfView = forwardRef<PdfHandle, {
   readOnly?: boolean;
   inFlightMarks?: InFlightMark[]; onOpenTask?: (id: string) => void;
   group?: NoteGroup | null; onGroupChange?: (group: NoteGroup | null) => void; markingDisabled?: boolean;
-  url: string; words?: string; notes: { note: Annotation; number: number }[]; active: string; region: boolean; setRegion: (on: boolean) => void;
+  url: string;
+  /** Optional PDF bytes (keyed by `url`/`pdfKey`) for authenticated viewers that fetch with headers. */
+  data?: ArrayBuffer | Uint8Array;
+  /** Whether PDF.js may instantiate WebAssembly image decoders (defaults to false for strict CSP). */
+  useWasm?: boolean;
+  /** Optional trailing-slash same-origin URL hosting PDF.js image decoder fallbacks. */
+  wasmUrl?: string;
+  /** Optional subset of marking tools shown on the rail and enabled via keyboard shortcuts. */
+  railTools?: readonly PdfTool[];
+  words?: string; notes: { note: Annotation; number: number }[]; active: string; region: boolean; setRegion: (on: boolean) => void;
   /** Describes an immutable PDF URL and the compilation problems belonging to it. */
   sourceInfo?: string;
   /** The build `url` shows; new marks name the build whose pages they were made on. */
@@ -337,7 +368,7 @@ export const PdfView = forwardRef<PdfHandle, {
   // A recompiled manuscript waits while a note is being written: replacing the
   // pages would close the card and lose its place. The pages on screen, their
   // notes and their key stay together until the card closes.
-  const [shown, setShown] = useState<{ url: string; words?: string; key?: string; errors?: string[] }>({ url: props.url, words: props.words, key: props.pdfKey }), shownRef = useRef(shown); shownRef.current = shown;
+  const [shown, setShown] = useState<{ url: string; data?: ArrayBuffer | Uint8Array; words?: string; key?: string; errors?: string[] }>({ url: props.url, data: props.data, words: props.words, key: props.pdfKey }), shownRef = useRef(shown); shownRef.current = shown;
   const heldNotes = useRef(props.notes), held = shown.url !== props.url;
   if (!held) heldNotes.current = props.notes;
   const shownNotes = useMemo(() => props.keyedNotes ? props.notes.flatMap(entry => {
@@ -1056,8 +1087,8 @@ export const PdfView = forwardRef<PdfHandle, {
   // A recompiled manuscript opens at the same place and zoom. A card opened
   // during its download cancels that replacement until the card closes.
   useEffect(() => {
-    if (editing || cropping || (loaded.current && shownRef.current.url === props.url)) return;
-    const next: typeof shown = { url: props.url, words: props.words, key: props.pdfKey };
+    if (editing || cropping || (loaded.current && shownRef.current.url === props.url && shownRef.current.data === props.data)) return;
+    const next: typeof shown = { url: props.url, data: props.data, words: props.words, key: props.pdfKey };
     const current = tools.current!, box = container.current!;
     const controller = new AbortController();
     let task: PDFDocumentLoadingTask | undefined;
@@ -1066,14 +1097,21 @@ export const PdfView = forwardRef<PdfHandle, {
     setLoading(!loaded.current); setError('');
     void (async () => {
       let url = next.url;
-      if (props.sourceInfo) {
+      if (!next.data && props.sourceInfo) {
         const response = await fetch(props.sourceInfo, { signal: controller.signal, cache: 'no-store' });
         const source = await response.json() as { url: string; errors?: string[]; error?: string };
         if (!response.ok) throw new Error(source.error || t('Request failed. Please try again.'));
         url = source.url; next.errors = source.errors;
       }
       if (cancelled) return;
-      task = pdfjs.getDocument({ url, enableXfa: false, BinaryDataFactory: CMapData });
+      const source = next.data ? { data: clonePdfBytes(next.data) } : { url };
+      task = pdfjs.getDocument({
+        ...source,
+        enableXfa: false,
+        useWasm: props.useWasm ?? false,
+        ...(props.wasmUrl ? { wasmUrl: props.wasmUrl } : {}),
+        BinaryDataFactory: PdfBinaryData,
+      });
       const document = await task.promise;
       if (cancelled) return;
       // PDFViewer's first-page rejection handler can outlive setDocument(null)
@@ -1111,7 +1149,7 @@ export const PdfView = forwardRef<PdfHandle, {
       setLoading(false);
     });
     return () => { cancelled = true; controller.abort(); if (!attached) { restore.current = null; closeDocument(task); } };
-  }, [props.url, props.sourceInfo, props.words, props.pdfKey, editing, cropping]);
+  }, [props.url, props.data, props.useWasm, props.wasmUrl, props.sourceInfo, props.words, props.pdfKey, editing, cropping]);
 
   // Opening a suggestion from the task or navigation reveals its passage.
   // Page views exist after pagesinit even when their canvases have not rendered.
@@ -1168,8 +1206,9 @@ export const PdfView = forwardRef<PdfHandle, {
       }
       if (event.shiftKey) return;
       const tool = TOOL_KEYS[event.key.toLowerCase()];
-      if (tool) { event.preventDefault(); keys.current.pickTool(tool); }
-      else if (/^[0-9]$/.test(event.key)) { event.preventDefault(); const slot = (Number(event.key) + 9) % 10; keys.current.lock(lockedRef.current === slot ? null : slot); }
+      const allowed = latest.current.railTools;
+      if (tool && (!allowed || allowed.includes(tool))) { event.preventDefault(); keys.current.pickTool(tool); }
+      else if (/^[0-9]$/.test(event.key) && (!allowed || allowed.includes('magic'))) { event.preventDefault(); const slot = (Number(event.key) + 9) % 10; keys.current.lock(lockedRef.current === slot ? null : slot); }
     };
     const keyUp = (event: KeyboardEvent) => {
       if (event.key !== ' ' || !spaceRef.current.held) return;
@@ -1422,7 +1461,7 @@ export const PdfView = forwardRef<PdfHandle, {
       <pre tabIndex={0} role="region" aria-label={t('Compilation problems')}>{shown.errors.join('\n\n')}</pre>
     </details>}
     <div className="pdf-body">
-    {markable && <PdfToolRail controller={railControls} tool={tool} onTool={pickTool} group={props.group || null} onGroup={props.onGroupChange} disabled={props.markingDisabled} suspended={props.suspended} editing={Boolean(editing)} stamps={stamps} locked={locked} onLock={slot => slot === null ? setLocked(null) : lock(slot)} history={props.history} sourceTool={Boolean(props.onSource)} anchors={anchorTools} readingTools={findTool('rail-tool')} endTools={cropTool('rail-tool')}/>}
+    {markable && <PdfToolRail controller={railControls} tool={tool} onTool={pickTool} tools={props.railTools} group={props.group || null} onGroup={props.onGroupChange} disabled={props.markingDisabled} suspended={props.suspended} editing={Boolean(editing)} stamps={stamps} locked={locked} onLock={slot => slot === null ? setLocked(null) : lock(slot)} history={props.history} sourceTool={Boolean(props.onSource)} anchors={anchorTools} readingTools={findTool('rail-tool')} endTools={cropTool('rail-tool')}/>}
     {!markable && anchorTools && <div className="pdf-rail" data-anchors role="group" aria-label={t('PDF controls')}><div className="rail-items"><div className="rail-anchors">{anchorTools}</div></div></div>}
     <div className="pdf-scroll-host">
       <div ref={container} className="pdf-container" tabIndex={0} aria-label={t('PDF pages')}>

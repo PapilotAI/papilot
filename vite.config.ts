@@ -1,10 +1,54 @@
-import { defineConfig } from 'vite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { licenseInfoPlugin } from './scripts/licenses.ts';
-export default defineConfig(async ({ mode }) => ({
-  // The workspace and playground both reuse PDF components from the engine.
-  resolve: { dedupe: ['react', 'react-dom'] },
-  base: mode === 'playground' ? '/demo/' : '/',
-  plugins: [react(), licenseInfoPlugin(), ...(mode === 'playground' ? [(await import('./scripts/playground-assets.ts')).playgroundAssets()] : [])],
-  build: { outDir: mode === 'playground' ? '_site/demo' : 'dist', ...(mode === 'playground' ? { rolldownOptions: { input: ['index.html', 'src/web/playground/review.html'] } } : {}) },
-}));
+
+const repoRoot = fileURLToPath(new URL('.', import.meta.url));
+const shareFallbackDecoders = ['jbig2_nowasm_fallback.js', 'openjpeg_nowasm_fallback.js'];
+
+// Ship PDF.js's pure-JS JBIG2/OpenJPEG decoders alongside the share viewer so
+// scanned PDFs decode with useWasm: false under strict CSP (no 'wasm-unsafe-eval').
+function sharePdfAssets(): Plugin {
+  const wasmDir = path.join(repoRoot, 'node_modules/pdfjs-dist/wasm');
+  return {
+    name: 'papilot-share-pdf-assets',
+    generateBundle() {
+      for (const name of shareFallbackDecoders) {
+        this.emitFile({ type: 'asset', fileName: `pdf-wasm/${name}`, source: fs.readFileSync(path.join(wasmDir, name)) });
+      }
+    },
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const url = request.url?.split('?')[0] || '';
+        const prefix = `${server.config.base}pdf-wasm/`;
+        if (!url.startsWith(prefix)) return next();
+        const name = url.slice(prefix.length);
+        if (!shareFallbackDecoders.includes(name)) return next();
+        response.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+        response.end(fs.readFileSync(path.join(wasmDir, name)));
+      });
+    },
+  };
+}
+
+export default defineConfig(async ({ mode }) => {
+  if (mode === 'share') {
+    return {
+      root: path.join(repoRoot, 'src/web/share'),
+      publicDir: path.join(repoRoot, 'public'),
+      resolve: { dedupe: ['react', 'react-dom'] },
+      base: '/s/',
+      plugins: [react(), sharePdfAssets()],
+      build: { outDir: path.join(repoRoot, 'dist-share'), emptyOutDir: true },
+    };
+  }
+  return {
+    // The workspace and playground both reuse PDF components from the engine.
+    resolve: { dedupe: ['react', 'react-dom'] },
+    base: mode === 'playground' ? '/demo/' : '/',
+    plugins: [react(), licenseInfoPlugin(), ...(mode === 'playground' ? [(await import('./scripts/playground-assets.ts')).playgroundAssets()] : [])],
+    build: { outDir: mode === 'playground' ? '_site/demo' : 'dist', ...(mode === 'playground' ? { rolldownOptions: { input: ['index.html', 'src/web/playground/review.html'] } } : {}) },
+  };
+});

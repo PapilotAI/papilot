@@ -1,5 +1,6 @@
 node_modules
 dist/
+dist-share/
 _site/
 /promo/
 .papilot/
