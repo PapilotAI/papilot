@@ -6,7 +6,7 @@ import { buildActivityReport, type ActivityEventRow } from './activity.ts';
 import { canonicalGroup, isNoteGroup, regroupAnnotation, sameAnnotationGroup } from '../note-groups.ts';
 import { isCommitMessageLanguage, type CommitMessageLanguage } from '../commit.ts';
 import { AGENT_NAMES, isManualAgent, noteAlternativeRange, NOTE_ALTERNATIVE_RANGES, validLanes, validRacers, validRoute, validRoutes, taskFinished, type CollaborationRoute, type InFlightMark } from '../shared.ts';
-import Fastify from 'fastify';
+import Fastify, { type FastifyRequest } from 'fastify';
 import compress from '@fastify/compress';
 import multipart from '@fastify/multipart';
 import staticFiles from '@fastify/static';
@@ -421,10 +421,11 @@ export async function buildApp(options: AppOptions) {
   manuscripts.usePins?.(sharePins);
   const shares = new ShareService({ store, manuscripts, pins: sharePins, ...(options.shares?.client ? { client: options.shares.client } : {}), ...(options.shares?.pageSize ? { pageSize: options.shares.pageSize } : {}), sending: id => workspace.annotationSending(id) });
   shareServices.set(app, shares);
+  const shareLocal = (request: FastifyRequest) => !isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, options.connect?.tunnelHostname() ?? null) && isLocalRequest(request.headers, listener.port);
   registerShareRoutes(app, {
     service: shares, store, connect: options.connect, config: project(),
     development: options.shares && 'development' in options.shares ? options.shares.development ?? null : shareDevelopmentUrl(),
-    isLocal: request => !isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, options.connect?.tunnelHostname() ?? null) && isLocalRequest(request.headers, listener.port),
+    isLocal: shareLocal,
   });
   // Uploads a crash interrupted finish once the server is up.
   app.addHook('onReady', async () => { void shares.resume().catch(() => undefined); });
@@ -1737,7 +1738,10 @@ export async function buildApp(options: AppOptions) {
   // The manuscript preview compiles each paper's working tree and reports its Git status.
   app.get<{ Params: { id: string } }>('/api/projects/:id/manuscript', project(), async request => {
     warmProjectReviews(request.params.id);
-    return manuscript(request.params.id, false, await requestedDocument(request));
+    const result = await manuscript(request.params.id, false, await requestedDocument(request));
+    // The workspace pulls reviewer comments only for papers that have share links.
+    if (!shareLocal(request)) return result;
+    return { ...result, shareSync: { pullable: shares.pullable(request.params.id).length > 0, deferred: shares.deferred(request.params.id).length } };
   });
   app.get<{ Params: { id: string } }>('/api/projects/:id/git', project(), request => gitStatus(store.project(request.params.id).path));
   // The paper's library: every bibliography entry, its problems, its online

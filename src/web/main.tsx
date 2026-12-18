@@ -2997,10 +2997,13 @@ function App() {
 
   // Share links hold secrets on this computer: only its own workspace manages them.
   const canShareForReview = Boolean(project && !isPlayground && !state?.host && !state?.connect?.activeRemote && !isMarkdownDoc);
-  const shareSyncProject = canShareForReview && project ? project.id : '';
+  // The manuscript says whether the paper has share links that still pull and how many
+  // reviewer changes wait for a decision, so papers never shared ask nothing more.
+  const shareSync = canShareForReview && project && manuscript.projectId === project.id ? manuscript.data?.shareSync : undefined;
+  const shareSyncProject = shareSync?.pullable && project ? project.id : '';
+  useEffect(() => { setShareDecisions(shareSync?.deferred ?? 0); }, [shareSync?.deferred]);
   // Reviewer comments arrive on open, on focus and every minute while the paper is shown.
   useEffect(() => {
-    setShareDecisions(0);
     if (!shareSyncProject) return;
     let running = false, stopped = false;
     const sync = async () => {
@@ -3786,7 +3789,7 @@ function App() {
     }}/>}
     {shareOpen && canShareForReview && project && pdfKey && <ShareDialog key={project.id} projectId={project.id} document={manuscriptDocument(manuscriptData.data) ?? ''} buildKey={pdfKey}
       buildReady={manuscriptData.data?.build.status === 'ready'} defaultTitle={project.name} connect={state?.connect} api={api}
-      onClose={() => setShareOpen(false)} onNotesChanged={() => { void loadManuscript(project.id); void refresh(true); }}/>}
+      onClose={() => { setShareOpen(false); void loadManuscript(project.id); }} onNotesChanged={() => { void loadManuscript(project.id); void refresh(true); }}/>}
     {comparing && project && <HistoryComparison key={comparing.projectId + ':' + comparing.version.hash} projectId={project.id} version={comparing.version} api={api} onClose={() => setComparison(null)}
       build={manuscriptData.data?.build} read={manuscript.read} observe={observeComparison} notes={notes} active={activeNote} onSelect={note => setActiveNote(note.id)} onDeselect={() => setActiveNote('')}
       noteActions={pdfNoteActions(noteActions)} group={noteActions.group} onGroupChange={noteActions.setGroup}

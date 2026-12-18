@@ -280,3 +280,23 @@ test('pins are released when creating a link fails, and kept while an upload is 
     assert.ok(!fs.existsSync(pin.pdf));
   } finally { await paper.close(); }
 });
+
+test('the manuscript tells the local workspace whether the paper has links to pull, and tells nobody else', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const first = await paper.build();
+    // A paper never shared: the workspace has nothing to pull and asks nothing more.
+    let manuscript = await paper.request('GET', '/api/projects/paper/manuscript');
+    assert.equal(manuscript.status, 200);
+    assert.deepEqual(manuscript.body.shareSync, { pullable: false, deferred: 0 });
+    const created = await paper.request('POST', '/api/projects/paper/shares', { ...first, title: 'Draft', expiresInDays: 7 });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    manuscript = await paper.request('GET', '/api/projects/paper/manuscript');
+    assert.deepEqual(manuscript.body.shareSync, { pullable: true, deferred: 0 });
+    // A visitor from another machine (here: another host header) gets no share state.
+    const visitor = await paper.app.inject({ url: '/api/projects/paper/manuscript', headers: { host: 'laptop.tailnet.ts.net:7274', origin: 'http://laptop.tailnet.ts.net:7274' } });
+    if (visitor.statusCode === 200) assert.equal(visitor.json().shareSync, undefined);
+  } finally {
+    await paper.close();
+  }
+});
