@@ -1,0 +1,29 @@
+{
+  "shareId": "shr_aaaaaaaaaaaaaaaaaaaa",
+  "title": "A paper",
+  "status": "active",
+  "expiresAt": "2026-12-31T12:00:00.000Z",
+  "authorName": "Author",
+  "acceptingComments": true,
+  "createdAt": "2026-12-01T12:00:00.000Z",
+  "snapshots": [
+    {
+      "snapshotId": "snp_bbbbbbbbbbbbbbbbbbbb",
+      "uploadId": "5ff9a713-c675-464c-91f7-6de04cc07e3e",
+      "version": 1,
+      "status": "ready",
+      "byteSize": 29020,
+      "sha256": "05af9e8e57d3dd337de20c15912e5d62f93c6d6171a8797bd2b5c211960933b8",
+      "pageCount": 2,
+      "createdAt": "2026-12-01T12:00:00.000Z"
+    }
+  ],
+  "participants": [
+    {
+      "participantId": "prt_cccccccccccccccccccc",
+      "displayName": "Ada",
+      "commentCount": 1,
+      "lastSeenAt": "2026-12-01T12:00:00.000Z"
+    }
+  ]
+}
