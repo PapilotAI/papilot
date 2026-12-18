@@ -52,6 +52,10 @@ import {
   DIRECT_TRACING_DISABLED_SENTINEL,
   PublishClientConfig,
 } from "./clientConfig.ts";
+import * as Drizzle from "@alchemy.run/drizzle/Postgres";
+import { accounts } from "./shares/accounts.ts";
+import { transactionFor } from "./shares/core.ts";
+import { handle } from "./shares/handler.ts";
 import * as RelayDb from "./db.ts";
 import {
   LOGICAL_DB_ADVISORY_LOCK_KEY,
@@ -757,6 +761,71 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
       { stdio: "ignore" },
     );
     NodeFS.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it("serializes duplicate reservations and concurrent version allocation through the Worker database adapter", async () => {
+    const admin = await openPgClient("postgres", "postgres");
+    try {
+      for (const migration of NodeFS.readdirSync(REAL_MIGRATIONS_DIR).sort()) {
+        const file = NodePath.join(REAL_MIGRATIONS_DIR, migration, "migration.sql");
+        await admin.query(NodeFS.readFileSync(file, "utf8"));
+      }
+    } finally {
+      await admin.end();
+    }
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const url = Redacted.make(`postgres://postgres@127.0.0.1:${port}/postgres`);
+        const db = yield* Drizzle.Postgres(Effect.succeed(url), {
+          client: { prepare: false, ssl: false },
+        });
+        const transaction = transactionFor(db);
+        const svc = {
+          shareOrigin: "https://share.test",
+          shortOrigin: "https://share.test",
+          transaction,
+          allow: async () => true,
+          asset: async () => new Response(),
+          objects: { put: async () => 0, get: async () => null, delete: async () => {} },
+        };
+        const user = accounts(transaction, svc);
+        const created = yield* user.create(
+          "owner",
+          new Request(svc.shareOrigin, { method: "POST", body: '{"title":"Test"}' }),
+        );
+        const base = svc.shareOrigin + "/api/author/shares/" + created.shareId;
+        const headers = { authorization: "Bearer " + created.authorKey };
+        const duplicate = crypto.randomUUID();
+        const results = yield* Effect.forEach(
+          [duplicate, crypto.randomUUID(), duplicate],
+          (uploadId) =>
+            handle(
+              svc,
+              new Request(base + "/snapshots", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  uploadId,
+                  byteSize: 5,
+                  pageCount: 1,
+                  sha256: "a".repeat(64),
+                }),
+              }),
+            ),
+          { concurrency: 3 },
+        );
+        expect(results.map((r) => r.status).sort()).toEqual([200, 201, 201]);
+        const list = yield* user.list("owner");
+        expect(list.shares[0]?.commentCount).toBe(0);
+        const view = yield* handle(svc, new Request(base, { headers }));
+        expect(view.status).toBe(200);
+        const data = yield* Effect.promise(
+          () => view.json() as Promise<{ snapshots: Array<{ version: number }> }>,
+        );
+        expect(data.snapshots.map((s) => s.version)).toEqual([1, 2]);
+        expect((yield* handle(svc, new Request(base + "/changes", { headers }))).status).toBe(200);
+      }).pipe(Effect.scoped),
+    );
   });
 
   it("enforces closed-DB creation, preserves unrelated maintenance grants while revoking cross-stage roles, and enforces two-way migration gating against real PG", async () => {
