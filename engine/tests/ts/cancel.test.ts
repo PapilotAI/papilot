@@ -19,7 +19,7 @@ const until = async (check: () => boolean, ms = 10000) => {
 };
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const stopped = (pid: number) => { try { return execFileSync("ps", ["-o", "stat=", "-p", String(pid)]).toString().trim().startsWith("T"); } catch { return false; } };
-let f: Fixture, gates = "", pool = "", previousPath: string | undefined, previousPool: string | undefined, builder: Builder;
+let f: Fixture, gates = "", pool = "", previousPath: string | undefined, previousPool: string | undefined, previousSlots: string | undefined, builder: Builder;
 let leases: Lease[] = [], children: ChildProcess[] = [];
 const revisions: string[] = [];
 const lease = (priority: "foreground" | "normal" | "background") => { const made = new Lease(() => priority); leases.push(made); return made; };
@@ -76,8 +76,10 @@ exit 0
   fs.writeFileSync(path.join(bin, "xdvipdfmx"), `#!/bin/sh\necho $$ > "${gates}/xdvipdfmx"\nsleep 300\n`, { mode: 0o755 });
   previousPath = process.env.PATH;
   previousPool = process.env.PAPILOT_TEX_POOL;
+  previousSlots = process.env.PAPILOT_TEX_POOL_SLOTS;
   process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
   process.env.PAPILOT_TEX_POOL = pool;
+  process.env.PAPILOT_TEX_POOL_SLOTS = "2";
   builder = new Builder(loadProject(f.root), f.repo);
   revisions.length = 0;
   revisions.push(f.repo.rev("HEAD"));
@@ -94,6 +96,7 @@ afterEach(async () => {
   leases = []; children = [];
   process.env.PATH = previousPath;
   if (previousPool === undefined) delete process.env.PAPILOT_TEX_POOL; else process.env.PAPILOT_TEX_POOL = previousPool;
+  if (previousSlots === undefined) delete process.env.PAPILOT_TEX_POOL_SLOTS; else process.env.PAPILOT_TEX_POOL_SLOTS = previousSlots;
   await sleep(100);
   await f.close();
   fs.rmSync(pool, { recursive: true, force: true });
