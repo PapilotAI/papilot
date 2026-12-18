@@ -658,7 +658,9 @@ try {
   await guardPage.keyboard.press('ControlOrMeta+k');
   const paletteInput = guardPage.getByRole('combobox', { name: /Search commands/i });
   await expect(paletteInput).toBeVisible();
+  await expect(paletteInput).toHaveValue('');
   await paletteInput.fill('Open setup guide');
+  await expect(guardPage.getByRole('option', { name: /Open setup guide/ })).toBeVisible();
   const failedSave = guardPage.waitForResponse(response => response.url().endsWith('/annotations/note1') && response.status() === 500);
   await guardPage.keyboard.press('Enter');
   await failedSave;
@@ -672,6 +674,7 @@ try {
   failNoteSave = false;
   await guardPage.keyboard.press('ControlOrMeta+k');
   await expect(paletteInput).toBeVisible();
+  await expect(paletteInput).toHaveValue('');
   await paletteInput.fill('Open setup guide');
   await expect(guardPage.getByRole('option', { name: /Open setup guide/ })).toBeVisible();
   await guardPage.keyboard.press('Enter');
