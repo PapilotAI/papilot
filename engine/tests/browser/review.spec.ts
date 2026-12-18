@@ -2525,3 +2525,131 @@ test("same-line grouped edits show distinct snippets and accessible names, optio
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 });
+
+test("accepted option preview retains matching blocks for all linked changes sharing the option key", async ({ page }) => {
+  const svgBody = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60" width="200" height="60"><rect width="200" height="60" fill="#fff"/></svg>`;
+  const makeStrip = (src: string, pageNum: number, top: number) => ({
+    src,
+    clean: src,
+    width: 200,
+    height: 60,
+    page: pageNum,
+    label: String(pageNum),
+    top,
+    marks: [],
+    text: [],
+  });
+  const makeUnit = (id: string, line: number, oldText: string, newText: string) => ({
+    id,
+    file: "main.tex",
+    status: "modified",
+    kind: "text",
+    whole_file: false,
+    ops: [["replace", line - 1, line, line - 1, line]],
+    old_start: line,
+    old_end: line,
+    new_start: line,
+    new_end: line,
+    old_text: oldText,
+    new_text: newText,
+    truncated: false,
+  });
+  const unitA = makeUnit("uA", 1, "original-A", "revised-A");
+  const unitB = makeUnit("uB", 2, "old-B", "new-B");
+  const unitC = makeUnit("uC", 3, "old-C", "new-C");
+  const roundDetail = {
+    task: "linked-opt",
+    round: 1,
+    before: "aaa",
+    after: "bbb",
+    warnings: [],
+    files: "/orig/",
+    sections: [
+      {
+        node: "intro",
+        title: "Intro",
+        number: "1",
+        blocks: [
+          {
+            kind: "change",
+            units: ["uA", "uB"],
+            identical: false,
+            before: [makeStrip("before-AB.svg", 1, 20)],
+            after: [makeStrip("AB.svg", 1, 20)],
+          },
+          {
+            kind: "change",
+            units: ["uA", "uC"],
+            identical: false,
+            before: [makeStrip("before-AC.svg", 2, 20)],
+            after: [makeStrip("AC.svg", 2, 20)],
+          },
+        ],
+      },
+    ],
+    loose: [],
+    units: [unitA, unitB, unitC],
+  };
+  const optionDetail = {
+    task: "linked-opt",
+    round: 1,
+    before: "aaa",
+    after: "ccc",
+    warnings: [],
+    files: "/opt/",
+    sections: [
+      {
+        node: "intro",
+        title: "Intro",
+        number: "1",
+        blocks: [
+          {
+            kind: "change",
+            units: ["uB"],
+            identical: false,
+            before: [makeStrip("before-B.svg", 1, 20)],
+            after: [makeStrip("B.svg", 1, 20)],
+          },
+          {
+            kind: "change",
+            units: ["uC"],
+            identical: false,
+            before: [makeStrip("before-C.svg", 2, 20)],
+            after: [makeStrip("C.svg", 2, 20)],
+          },
+        ],
+      },
+    ],
+    loose: [],
+    units: [unitB, unitC],
+  };
+
+  await page.route("**/orig/*", (route) => route.fulfill({ contentType: "image/svg+xml", body: svgBody }));
+  await page.route("**/opt/*", (route) => route.fulfill({ contentType: "image/svg+xml", body: svgBody }));
+  await page.route("**/api/tasks/linked-opt/state*", (route) =>
+    route.fulfill({
+      json: {
+        csrf: "tok",
+        task: "linked-opt",
+        title: "Linked option preview",
+        closed: false,
+        state: "reviewing",
+        latest: 1,
+        round: 1,
+        revision: "rev-1",
+        decisions: { uA: "accepted", uB: "pending", uC: "pending" },
+        variants: { uA: "original-A" },
+        variantSpans: {},
+        comments: {},
+        undo: null,
+      },
+    }),
+  );
+  await page.route("**/api/tasks/linked-opt/rounds/1", (route) => route.fulfill({ json: roundDetail }));
+  await page.route("**/api/tasks/linked-opt/rounds/1/references*", (route) => route.fulfill({ json: { pending: 0, checks: {} } }));
+  await page.route("**/api/tasks/linked-opt/source/options/preview", (route) => route.fulfill({ json: optionDetail }));
+
+  await page.goto("/?task=linked-opt");
+  await expect(page.locator('.change[data-stop="0"] .side.after .pdf-strip')).toHaveAttribute("data-strip-src", "/opt/B.svg");
+  await expect(page.locator('.change[data-stop="1"] .side.after .pdf-strip')).toHaveAttribute("data-strip-src", "/opt/C.svg");
+});

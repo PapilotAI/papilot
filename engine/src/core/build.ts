@@ -646,10 +646,12 @@ export class Builder {
   /** A chapter comparison needs the fixed baseline's auxiliary files, not a
    *  freshly dated full PDF. Reuse that exact snapshot even across days and
    *  app upgrades, with the same compatibility checks as incremental builds. */
-  async buildSeed(rev: string, options: { force?: boolean; progress?: (progress: BuildProgress) => void; priority?: WantedPriority } = {}): Promise<BuildInfo> {
+  async buildSeed(rev: string, options: { force?: boolean; progress?: (progress: BuildProgress) => void; priority?: WantedPriority; signal?: AbortSignal } = {}): Promise<BuildInfo> {
+    if (options.signal?.aborted) throw new Cancelled();
     if (options.force) return this.build(rev, ["full"], null, options);
     const { tree, context, cacheKey } = await this.resolve(rev, ["full"], null),
       entries = this.recent(["full"]), preferred = this.preferred(cacheKey);
+    if (options.signal?.aborted) throw new Cancelled();
     // Older caches did not record recovered refreshes in history. Establish
     // fresh evidence instead of resurrecting their superseded clean seed.
     if (preferred && (!entries.some(entry => entry.key === preferred) || !await this.finished(path.join(this.cache, preferred))))

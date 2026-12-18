@@ -610,19 +610,21 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
       .last()
       .evaluate((el) => el.getBoundingClientRect().width);
     expect(nearHalfWidth).toBeGreaterThan(200);
-    // Reconciled current change must be revealed inside the viewport on BOTH
-    // axes before any keyboard decision is accepted.
+    // Reconciled current change must have its actual rendered strip inside the
+    // viewport on BOTH axes before any keyboard decision is accepted.
     await expect
       .poll(() =>
         page.evaluate(() => {
           const root = document.getElementById("paper")!.getBoundingClientRect();
-          const card = document.querySelector<HTMLElement>('.paper .change[data-stop="2"]')?.getBoundingClientRect();
+          const strip = document.querySelector<HTMLElement>(
+            '.paper .change.current[data-stop="2"] .side.after .pdf-strip',
+          )?.getBoundingClientRect();
           return Boolean(
-            card &&
-              card.bottom > root.top &&
-              card.top < root.bottom &&
-              card.right > root.left &&
-              card.left < root.right,
+            strip &&
+              strip.bottom > root.top &&
+              strip.top < root.bottom &&
+              strip.right > root.left &&
+              strip.left < root.right,
           );
         }),
       )
@@ -673,13 +675,15 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
       .poll(() =>
         page.evaluate(() => {
           const root = document.getElementById("paper")!.getBoundingClientRect();
-          const card = document.querySelector<HTMLElement>('.paper .change[data-stop="3"]')?.getBoundingClientRect();
+          const strip = document.querySelector<HTMLElement>(
+            '.paper .change.current[data-stop="3"] .side.after .pdf-strip',
+          )?.getBoundingClientRect();
           return Boolean(
-            card &&
-              card.bottom > root.top &&
-              card.top < root.bottom &&
-              card.right > root.left &&
-              card.left < root.right,
+            strip &&
+              strip.bottom > root.top &&
+              strip.top < root.bottom &&
+              strip.right > root.left &&
+              strip.left < root.right,
           );
         }),
       )

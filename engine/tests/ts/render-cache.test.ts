@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { Publisher } from "../../src/core/publish.ts";
+import { Builder } from "../../src/core/build.ts";
 import { closeTaskOptionPreviews, previewNoteOption } from "../../src/core/option-preview.ts";
 import { closeTaskMixedPreviews, previewMixedBlock } from "../../src/core/mixed-preview.ts";
 import { Cancelled, runAsync } from "../../src/core/process.ts";
@@ -230,6 +231,37 @@ it("a transient mkdir failure does not poison the render key for subsequent atte
   } finally {
     mkdirSpy.mockRestore();
   }
+});
+
+it("Builder.buildSeed forwards AbortSignal and cancels an uncached seed build cleanly", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "papilot-seed-cancel-"));
+  folders.push(dir);
+  const entered = deferred(), stop = new AbortController();
+  const builder = new Builder(
+    { state: dir, main: "main.tex", source_dir: "", figures: [], format: "latex", compiler: "latexmk" } as never,
+    { treeIdAsync: async () => "tree-1" } as never,
+  );
+  vi.spyOn(builder, "resolve").mockResolvedValue({ tree: "tree-1", context: "ctx", cacheKey: "seed-key" } as never);
+  vi.spyOn(builder as unknown as { recent: () => unknown[] }, "recent").mockReturnValue([]);
+  vi.spyOn(builder as unknown as { preferred: () => undefined }, "preferred").mockReturnValue(undefined);
+  const buildSpy = vi.spyOn(builder, "build").mockImplementation(async (_rev, _targets, _seed, options) => {
+    entered.resolve();
+    await new Promise<void>((_resolve, reject) => {
+      if (options?.signal?.aborted) reject(new Cancelled());
+      else options?.signal?.addEventListener("abort", () => reject(new Cancelled()), { once: true });
+    });
+    return {} as BuildInfo;
+  });
+
+  const pendingSeed = builder.buildSeed("base-rev", { signal: stop.signal });
+  await entered.promise;
+  stop.abort();
+  await expect(pendingSeed).rejects.toBeInstanceOf(Cancelled);
+  expect(buildSpy).toHaveBeenCalledWith("base-rev", ["full"], null, { signal: stop.signal });
+
+  // An already-aborted signal rejects before starting a build.
+  await expect(builder.buildSeed("base-rev", { signal: stop.signal })).rejects.toBeInstanceOf(Cancelled);
+  expect(buildSpy).toHaveBeenCalledTimes(1);
 });
 
 it("task-close preview guards block even cached option and mixed preview lookups while held and release afterward", async () => {

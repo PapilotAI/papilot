@@ -205,7 +205,7 @@ export async function previewNoteOption(app: App, name: string, input: OptionInp
     // Rebuilding the whole thesis here was both slow and a different comparison.
     const keys = round.summary.builds;
     let seed = targets.includes("full") ? null
-      : (keys.length > 2 ? await builder.completed(keys[0]) : null) ?? await builder.buildSeed(task.base, { priority });
+      : (keys.length > 2 ? await builder.completed(keys[0]) : null) ?? await builder.buildSeed(task.base, { priority, signal: stop.signal });
     assertOpen();
     const expanded = Boolean(seed?.errors?.length);
     if (expanded) { targets = ["full"]; seed = null; }

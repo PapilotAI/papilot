@@ -386,7 +386,7 @@ export class Publisher {
     // publication will compile it (see renderComparison).
     if (targets[0] !== "full") {
       if (!(await knownBroken(builder, task.base, ["full"], null, date).catch(compileFailure)))
-        seed = await builder.buildSeed(task.base, { priority }).catch(compileFailure);
+        seed = await builder.buildSeed(task.base, { priority, signal }).catch(compileFailure);
       if (!seed || seed.errors?.length) { targets = ["full"]; seed = null; }
     }
     if (signal.aborted || this.stopping) return replace();

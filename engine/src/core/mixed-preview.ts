@@ -183,7 +183,7 @@ export async function previewMixedBlock(
       let seed = targets.includes("full")
         ? null
         : (keys.length > 2 ? await builder.completed(keys[0]) : null) ??
-          (await builder.buildSeed(task.base, { priority }));
+          (await builder.buildSeed(task.base, { priority, signal: stop.signal }));
       assertOpen();
       const expanded = Boolean(seed?.errors?.length);
       if (expanded) {
