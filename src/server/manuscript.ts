@@ -757,6 +757,90 @@ export class Manuscripts extends EventEmitter {
     this.sessions.set(id, { projectId, document });
     return id;
   }
+  /** Pure read-only view of the cached build for a paper/document without starting a build or taking a snapshot. */
+  cachedBuild(projectId: string, document?: string) {
+    const candidates: string[] = [];
+    if (document !== undefined) {
+      const explicit = this.existingSession(projectId, document);
+      candidates.push(explicit);
+      if (explicit !== projectId) candidates.push(projectId);
+    } else {
+      candidates.push(projectId);
+    }
+    let chosenSession: string | null = null;
+    let build: Build | undefined;
+    for (const sid of candidates) {
+      const candidate = this.builds.get(sid);
+      if (!candidate) continue;
+      const doc = candidate.key ? this.documentOf(projectId, candidate.key) : undefined;
+      if (document !== undefined && doc && doc !== document) continue;
+      chosenSession = sid;
+      build = candidate;
+      break;
+    }
+    if (!build || !chosenSession) return null;
+    const doc = build.key ? this.documentOf(projectId, build.key) : document;
+    return {
+      sessionId: chosenSession,
+      status: build.status,
+      key: build.key ?? null,
+      document: doc ?? null,
+      pdf: build.pdf ?? null,
+      pages: build.pages?.length ?? null,
+      builtAt: build.builtAt ?? null,
+      failedAt: build.failedAt ?? null,
+      error: build.error ?? null,
+      tree: build.tree ?? null,
+      problems: build.problems ?? [],
+      problemsSummary: build.problems ? countProblems(build.problems) : { errors: 0, warnings: 0, minor: 0 },
+    };
+  }
+  /** Checks whether the cached build is ready AND matches the current working-tree snapshot. */
+  async isBuildCurrent(projectId: string, root: string, document?: string): Promise<{ current: boolean; key: string | null }> {
+    const cached = this.cachedBuild(projectId, document);
+    if (!cached || cached.status !== 'ready' || !cached.key || !cached.tree) {
+      return { current: false, key: cached?.key ?? null };
+    }
+    const tree = await this.snapshot(root).catch(() => null);
+    return { current: Boolean(tree && tree === cached.tree), key: cached.key };
+  }
+  /** Triggers (or attaches to) a build and optionally waits until compilation settles on the latest working tree. */
+  async runBuild(projectId: string, root: string, options: { document?: string; rebuild?: boolean; wait?: boolean } = {}) {
+    const sessionId = options.document !== undefined ? this.session(projectId, options.document) : projectId;
+    await this.state(sessionId, root, Boolean(options.rebuild));
+    if (options.wait) {
+      const deadline = Date.now() + 170_000;
+      let settled = false;
+      while (Date.now() < deadline) {
+        const current = this.builds.get(sessionId);
+        if (!current || current.status !== 'building') {
+          if (!this.stale.has(sessionId)) {
+            // Re-verify working tree after build settled; if edits landed mid-build (even after a failed earlier build), compile them too.
+            const latestTree = await this.snapshot(root);
+            if (!current || current.tree === latestTree) {
+              settled = true;
+              break;
+            }
+            await this.state(sessionId, root, false);
+          }
+        }
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(() => { this.off('change', onChange); resolve(); }, 250);
+          const onChange = (changedId?: string) => {
+            if (changedId && changedId !== sessionId) return;
+            clearTimeout(timer);
+            this.off('change', onChange);
+            resolve();
+          };
+          this.on('change', onChange);
+        });
+      }
+      if (!settled) {
+        throw Object.assign(new Error('Build timed out before settling on the current working tree.'), { code: 'BUILD_TIMEOUT', statusCode: 504 });
+      }
+    }
+    return this.cachedBuild(projectId, options.document);
+  }
   /** Use a registered document preview, otherwise keep the standalone selection. */
   existingSession(projectId: string, document?: string) {
     return this.projectSessions(projectId).find(id => this.sessions.get(id)?.document === document) || projectId;

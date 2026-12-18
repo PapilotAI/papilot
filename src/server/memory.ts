@@ -114,6 +114,59 @@ export class Memory {
     return { files, shareable: paper ? await shareable(paper) : false, learning, language };
   }
 
+  /**
+   * Scope-allowlisted read for external callers (such as CLI `memory list`).
+   * Excludes disallowed scopes (e.g. `personal`) BEFORE reading from disk,
+   * omits host filesystem paths, and refuses any project file that aliases
+   * the configured personal memory file (e.g. via PAPILOT_MEMORY).
+   */
+  readScopes(scopes: readonly MemoryScope[], paper?: string): { files: { scope: MemoryScope; rules: string[]; revision: string }[] } {
+    const personalPath = path.join(this.roots.user, this.roots.file || 'memory.md');
+    let personalReal: string | null = null;
+    let personalStat: fs.Stats | null = null;
+    if (!scopes.includes('personal')) {
+      try { personalReal = fs.realpathSync(personalPath); } catch { personalReal = path.resolve(personalPath); }
+      try { personalStat = fs.statSync(personalPath); } catch { personalStat = null; }
+    }
+
+    const files: { scope: MemoryScope; rules: string[]; revision: string }[] = [];
+    for (const scope of scopes) {
+      if (!isScope(scope)) continue;
+      if (scope !== 'personal' && !paper) continue;
+      let fd: number | undefined;
+      try {
+        const place = this.location(scope, paper);
+        this.safe(place.file, place.paper);
+        if (!scopes.includes('personal') && scope !== 'personal') {
+          let targetReal: string;
+          try { targetReal = fs.realpathSync(place.file); } catch { targetReal = path.resolve(place.file); }
+          if (personalReal && targetReal === personalReal) continue;
+        }
+        let text = '';
+        try {
+          const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+          fd = fs.openSync(place.file, flags);
+          const stat = fs.fstatSync(fd);
+          if (!stat.isFile() || stat.nlink > 1) continue;
+          if (!scopes.includes('personal') && scope !== 'personal' && personalStat) {
+            if (stat.dev === personalStat.dev && stat.ino === personalStat.ino && stat.ino !== 0) continue;
+          }
+          text = fs.readFileSync(fd, 'utf8');
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === 'ENOENT') text = '';
+          else if (code === 'ELOOP') continue;
+          else throw error;
+        }
+        files.push({ scope, rules: memoryRules(text), revision: revision(text) });
+      } catch { /* A linked or unreadable file is skipped. */ }
+      finally {
+        if (fd !== undefined) try { fs.closeSync(fd); } catch { /* ignore */ }
+      }
+    }
+    return { files };
+  }
+
   // Adding a rule that is already there changes nothing; replacing one keeps
   // its place in the file, so a refined preference never contradicts itself.
   add(scope: unknown, value: unknown, paper?: string, options: { revision?: unknown; replaces?: string } = {}) { return this.serial(() => this.addNow(scope, value, paper, options)); }

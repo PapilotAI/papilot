@@ -1,4 +1,4 @@
-import { PaperTools, searchPaper } from './paper-tools.ts';
+import { PaperTools, searchPaper, type LibraryAccess } from './paper-tools.ts';
 import type { ExtractedAnnotation } from './annotated-pdf.ts';
 import { agentToolError } from './agent-tool-bridge.ts';
 import { desktopBrowserConfig, isDesktopBrowserAvailable, readDesktopBrowserDownload } from './writer/browser-client.ts';
@@ -244,6 +244,8 @@ export interface AppOptions {
   connect?: ConnectService;
   /** Base retry backoff for transient review warm-up failures (default 15 s). */
   warmRetryMs?: number;
+  /** Exposes wired server capabilities to the dedicated local CLI RPC server. */
+  onCliReady?: (cli: { paperTools: PaperTools; library: LibraryAccess; syncDocument: (projectId: string) => void }) => void;
 }
 
 // Serve the local workspace, including authenticated personal Tailscale access.
@@ -288,14 +290,14 @@ export async function buildApp(options: AppOptions) {
   // One literature library serves every paper; agents read the PDFs of the
   // works their paper cites.
   const papers = () => options.library ?? library();
-  const paperTools = new PaperTools(store, manuscripts, id => workspace.annotationSending(id), {
+  const paperLibraryAccess: LibraryAccess = {
     works: async projectId => {
       const { entries } = await libraryInputs(store.project(projectId).path, false), shelf = papers();
       return entries.map(input => {
         const found = shelf.pdfOf(input), field = (name: string) => plain(input.fields[name] ?? '');
         const names = field('author').split(/\s+and\s+/).filter(Boolean);
         return { key: input.key, title: field('title'), authors: names.length > 3 ? `${names.slice(0, 3).join('; ')} et al.` : names.join('; '), year: field('year') || field('date').slice(0, 4),
-          pdf: Boolean(found), pages: found?.pdf.pages ?? null, lines: () => found ? shelf.text(found.hash) : Promise.resolve(null) };
+          pdf: Boolean(found), pdfHash: found?.hash ?? null, pages: found?.pdf.pages ?? null, lines: () => found ? shelf.text(found.hash) : Promise.resolve(null) };
       });
     },
     // A PDF an agent found goes to the entry, checked like any copy found by DOI or title.
@@ -318,7 +320,8 @@ export async function buildApp(options: AppOptions) {
     },
     citations: async projectId => (await citations(store.project(projectId).path, papers())).sentences,
     record: (projectId, record, taskId) => recordFinding(store.project(projectId).path, record, papers(), taskId),
-  }, { memory: () => workspace.memory, changed: projectId => refreshManuscript(projectId) });
+  };
+  const paperTools = new PaperTools(store, manuscripts, id => workspace.annotationSending(id), paperLibraryAccess, { memory: () => workspace.memory, changed: projectId => refreshManuscript(projectId) });
   workspace.paperTools = async (...args) => {
     const result = await paperTools.call(...args);
     if (['annotation_create', 'annotation_update', 'annotation_delete', 'annotation_restore'].includes(args[1])) manuscripts.emit('change');
@@ -360,6 +363,7 @@ export async function buildApp(options: AppOptions) {
   const documentSync = new DocumentSync(refreshManuscript, id => serialGit.busyFor(id) || workspace.writingPaper(id));
   for (const paper of store.projects()) documentSync.watch(paper);
   app.addHook('onClose', async () => documentSync.stop());
+  options.onCliReady?.({ paperTools, library: paperLibraryAccess, syncDocument: projectId => { documentSync.syncNow(projectId); } });
   const withDocumentSync = async <T>(projectId: string, work: () => Promise<T>, options?: { abortOnExternal?: boolean }): Promise<T> => {
     if (documentSync.syncNow(projectId) && options?.abortOnExternal) {
       throw Object.assign(new Error('The current version changed. Refresh the history and try again.'), { statusCode: 409 });
@@ -2251,6 +2255,11 @@ export async function buildApp(options: AppOptions) {
     if (note.deletedAt !== undefined) throw new Error('This note has been deleted. Undo the deletion first.');
     return note;
   }
+  const clearResolution = (note: Annotation): Annotation => {
+    if (!note.resolution) return note;
+    const { resolution: _, ...reopened } = note;
+    return reopened;
+  };
   app.post<{ Params: { id: string } }>('/api/projects/:id/annotations/regroup', project(), request => {
     const changes = request.body;
     if (!Array.isArray(changes) || !changes.length) throw new Error('Select at least one note.');
@@ -2261,7 +2270,8 @@ export async function buildApp(options: AppOptions) {
       ids.add(edit.id);
       const note = editableAnnotation(request.params.id, edit.id);
       const instruction = optional(edit.groupInstruction, 'Group instruction');
-      const next = regroupAnnotation(note, edit.group, instruction);
+      let next = regroupAnnotation(note, edit.group, instruction);
+      if (next.groupInstruction !== note.groupInstruction) next = clearResolution(next);
       const target = { group: edit.group, groupInstruction: instruction };
       if (note.createdAt !== edit.createdAt || (!sameAnnotationGroup(note, edit.from) && !sameAnnotationGroup(note, target)))
         throw new Error('A selected PDF note is no longer available. Refresh the manuscript and try again.');
@@ -2272,11 +2282,33 @@ export async function buildApp(options: AppOptions) {
   app.post<{ Params: { id: string; note: string } }>('/api/projects/:id/annotations/:note', project(), request => {
     const note = editableAnnotation(request.params.id, request.params.note);
     const edit = request.body as { comment?: string; group?: unknown; groupInstruction?: string } | undefined;
-    const next = edit?.group === undefined ? note : regroupAnnotation(note, edit.group, optional(edit.groupInstruction, 'Group instruction'));
+    let next = edit?.group === undefined ? note : regroupAnnotation(note, edit.group, optional(edit.groupInstruction, 'Group instruction'));
+    if (next.groupInstruction !== note.groupInstruction) next = clearResolution(next);
     if (edit?.group !== undefined && edit.comment === undefined) return store.saveAnnotation(next);
     const readComment = typeof edit?.comment === 'string' && (next.group || next.kind === 'delete' || edit.group === null) ? optional : string;
     const comment = readComment(edit?.comment, 'Note');
+    if (comment !== note.comment) next = clearResolution(next);
     return store.saveAnnotation({ ...next, comment });
+  });
+  app.post<{ Params: { id: string; note: string } }>('/api/projects/:id/annotations/:note/resolve', project(), request => {
+    const note = editableAnnotation(request.params.id, request.params.note);
+    const body = (request.body || {}) as { note?: unknown; commit?: unknown };
+    const summary = typeof body.note === 'string' && body.note.trim() ? body.note.trim().slice(0, 1000) : undefined;
+    const commit = typeof body.commit === 'string' && body.commit.trim() ? body.commit.trim().slice(0, 64) : undefined;
+    const cached = manuscripts.cachedBuild(request.params.id, note.document);
+    const buildKey = cached?.status === 'ready' ? cached.key : null;
+    const saved = store.saveAnnotation({
+      ...note,
+      resolution: { actor: 'user', at: Date.now(), buildKey, ...(commit ? { commit } : {}), ...(summary ? { note: summary } : {}) },
+    });
+    manuscripts.emit('change');
+    return saved;
+  });
+  app.post<{ Params: { id: string; note: string } }>('/api/projects/:id/annotations/:note/unresolve', project(), request => {
+    const note = editableAnnotation(request.params.id, request.params.note);
+    const saved = note.resolution ? store.saveAnnotation(clearResolution(note)) : note;
+    manuscripts.emit('change');
+    return saved;
   });
   app.post<{ Params: { id: string; note: string } }>('/api/projects/:id/annotations/:note/delete', project(), request => {
     const note = store.annotation(request.params.id, request.params.note);
@@ -2424,10 +2456,11 @@ export async function buildApp(options: AppOptions) {
   app.get<{ Params: { id: string }; Querystring: { path?: string; doc?: string } }>('/api/projects/:id/manuscript/asset', project(), (request, reply) =>
     sendDocumentAsset(request.params.id, String(request.query.path || ''), reply, typeof request.query.doc === 'string' ? request.query.doc : undefined));
   // The same build with standard PDF annotations for its current notes.
-  app.get<{ Params: { id: string }; Querystring: { key?: string } }>('/api/projects/:id/manuscript/annotated.pdf', project(), async (request, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { key?: string; includeResolved?: string } }>('/api/projects/:id/manuscript/annotated.pdf', project(), async (request, reply) => {
     const project = store.project(request.params.id), key = String(request.query.key || '');
+    const includeResolved = request.query.includeResolved === '1';
     if (MARKDOWN_FILE.test(manuscripts.pdf(project.id, key))) throw Object.assign(new Error('This file is not a PDF.'), { statusCode: 404 });
-    const notes = store.annotations(project.id).filter(note => !note.taskId && !isTaskReviewNote(note) && note.key === key)
+    const notes = store.annotations(project.id).filter(note => !note.taskId && !isTaskReviewNote(note) && note.key === key && (includeResolved || !note.resolution))
       .map(note => ({
         id: note.id,
         page: note.page,
@@ -2740,7 +2773,7 @@ export async function buildApp(options: AppOptions) {
             if (nextComment === prevComment || (!nextComment && live.kind !== 'delete' && Boolean(prevComment))) {
               skippedDuplicates++;
             } else {
-              const saved = store.saveAnnotation({ ...live, comment: item.comment });
+              const saved = store.saveAnnotation(clearResolution({ ...live, comment: item.comment }));
               updateIndexedNote(currentIndex, saved);
               parentNote = saved;
               updated.push(saved);
@@ -2768,7 +2801,7 @@ export async function buildApp(options: AppOptions) {
             if (nextComment === prevComment || (!nextComment && live.kind !== 'delete' && Boolean(prevComment))) {
               skippedDuplicates++;
             } else {
-              const saved = store.saveAnnotation({ ...live, comment: item.comment });
+              const saved = store.saveAnnotation(clearResolution({ ...live, comment: item.comment }));
               updateIndexedNote(currentIndex, saved);
               parentNote = saved;
               updated.push(saved);
