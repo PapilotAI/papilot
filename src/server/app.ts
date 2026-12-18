@@ -78,6 +78,10 @@ import { resolveHostChrome, type HostChromeConfig } from './host-chrome.ts';
 import type { ConnectService } from './connect/service.ts';
 import { isRemoteProxiedRequest, registerConnectRoutes } from './connect/routes.ts';
 import { isConnectTunnelRequest } from './security.ts';
+import { BuildPins } from './shares/pins.ts';
+import { ShareService } from './shares/service.ts';
+import { registerShareRoutes, shareDevelopmentUrl } from './shares/routes.ts';
+import type { ShareClient } from './shares/client.ts';
 
 const importsByWorkspace = new WeakMap<Workspace, PaperImports>();
 const overleafByWorkspace = new WeakMap<Workspace, OverleafService>();
@@ -244,9 +248,15 @@ export interface AppOptions {
   connect?: ConnectService;
   /** Base retry backoff for transient review warm-up failures (default 15 s). */
   warmRetryMs?: number;
+  /** Share links: where pins live, the HTTP client and the development share server (tests). */
+  shares?: { dataDir?: string; client?: ShareClient; development?: string | null; pageSize?: number };
   /** Exposes wired server capabilities to the dedicated local CLI RPC server. */
   onCliReady?: (cli: { paperTools: PaperTools; library: LibraryAccess; syncDocument: (projectId: string) => void }) => void;
 }
+
+const shareServices = new WeakMap<object, ShareService>();
+/** The app's share service, for tests that drive it directly. */
+export const shareServiceOf = (app: object) => shareServices.get(app);
 
 // Serve the local workspace, including authenticated personal Tailscale access.
 export async function buildApp(options: AppOptions) {
@@ -404,6 +414,17 @@ export async function buildApp(options: AppOptions) {
     });
     await registerConnectRoutes(app, options.connect, options.csrf, () => listener.port);
   }
+  const sharePins = new BuildPins(options.shares?.dataDir ?? DATA);
+  manuscripts.usePins(sharePins);
+  const shares = new ShareService({ store, manuscripts, pins: sharePins, ...(options.shares?.client ? { client: options.shares.client } : {}), ...(options.shares?.pageSize ? { pageSize: options.shares.pageSize } : {}), sending: id => workspace.annotationSending(id) });
+  shareServices.set(app, shares);
+  registerShareRoutes(app, {
+    service: shares, store, connect: options.connect, config: project(),
+    development: options.shares && 'development' in options.shares ? options.shares.development ?? null : shareDevelopmentUrl(),
+    isLocal: request => !isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, options.connect?.tunnelHostname() ?? null) && isLocalRequest(request.headers, listener.port),
+  });
+  // Uploads a crash interrupted finish once the server is up.
+  app.addHook('onReady', async () => { void shares.resume().catch(() => undefined); });
   app.register(async uploads => {
     uploads.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
     uploads.post<{ Params: { id: string } }>('/api/projects/:id/attachments', project(), async (request, reply) => {

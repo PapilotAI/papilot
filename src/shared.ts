@@ -1050,3 +1050,19 @@ export interface ZoteroStatus { local: ZoteroLocal; account: ZoteroAccountStatus
 // search limits and OpenAlex Content API cached PDFs.
 export interface OpenAlexBudget { dailyBudgetUsd: number; dailyUsedUsd: number; dailyRemainingUsd: number; prepaidRemainingUsd: number; resetsAt: string | null }
 export interface OpenAlexStatus { configured: boolean; savedAt: number | null; budget: OpenAlexBudget | null; problem: 'revoked' | 'unreachable' | null }
+
+// A paper's share links as the workspace shows them (docs/share-links.md).
+// The links are secrets of the author's own workspace and never leave it.
+export interface PaperShareReviewer { participantId: string; displayName: string; commentCount: number }
+export interface PaperShare {
+  shareId: string; document: string; title: string; status: 'active' | 'revoked' | 'expired';
+  acceptingComments: boolean; linkUrl: string; directLinkUrl: string; expiresAt: string; createdAt: string;
+  /** Still pulls comments: active, or ended and not yet pulled one last time. */
+  pullable: boolean; lastSyncedAt: number | null; lastError: string | null;
+  /** The latest published version, and whether a newer one is still uploading. */
+  latest: { version: number; buildKey: string; publishedAt: number } | null; publishing: boolean;
+  reviewers: PaperShareReviewer[]; commentCount: number;
+}
+/** A reviewer's edit or deletion not applied because the note changed locally or was sent. */
+export interface ShareDeferredNote { annotationId: string; shareId: string; body: string | null }
+export interface PaperShares { shares: PaperShare[]; available: boolean; development: boolean; deferred: ShareDeferredNote[] }

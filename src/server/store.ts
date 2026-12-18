@@ -41,7 +41,20 @@ export class Store extends EventEmitter {
         CREATE TABLE IF NOT EXISTS activity_sync_ledger(account_id TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(account_id, key));
         CREATE INDEX IF NOT EXISTS task_items ON items(task_id,created);
         CREATE INDEX IF NOT EXISTS task_runs ON runs(task_id,status);
-        CREATE INDEX IF NOT EXISTS task_threads ON tasks(json_extract(data,'$.threadId'));`);
+        CREATE INDEX IF NOT EXISTS task_threads ON tasks(json_extract(data,'$.threadId'));
+        -- Share links (docs/share-links.md). author_key and the link URLs are secrets.
+        CREATE TABLE IF NOT EXISTS shares(share_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, document TEXT NOT NULL, title TEXT NOT NULL,
+          link_url TEXT NOT NULL, direct_link_url TEXT NOT NULL, author_key TEXT NOT NULL, share_origin TEXT NOT NULL, account_user_id TEXT,
+          status TEXT NOT NULL, accepting_comments INTEGER NOT NULL DEFAULT 1, expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
+          cursor INTEGER NOT NULL DEFAULT 0, last_synced_at INTEGER, last_error TEXT, ended_at INTEGER, final_synced_at INTEGER, view TEXT);
+        CREATE INDEX IF NOT EXISTS shares_by_project ON shares(project_id);
+        CREATE TABLE IF NOT EXISTS share_snapshots(share_id TEXT NOT NULL, upload_id TEXT PRIMARY KEY, snapshot_id TEXT, version INTEGER, build_key TEXT NOT NULL,
+          document TEXT NOT NULL, pin_dir TEXT NOT NULL, sha256 TEXT NOT NULL, byte_size INTEGER NOT NULL, page_count INTEGER NOT NULL,
+          state TEXT NOT NULL, created_at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS share_snapshots_by_share ON share_snapshots(share_id, created_at);
+        CREATE TABLE IF NOT EXISTS share_comment_notes(share_id TEXT NOT NULL, comment_id TEXT NOT NULL, annotation_id TEXT, seen_revision INTEGER NOT NULL,
+          applied_revision INTEGER NOT NULL, applied_body TEXT NOT NULL, state TEXT NOT NULL, pending_body TEXT, PRIMARY KEY(share_id, comment_id));
+        CREATE INDEX IF NOT EXISTS share_comment_notes_by_annotation ON share_comment_notes(annotation_id);`);
       // Keep the host's settings when upgrading a formerly shared workspace.
       // Papers, tasks, notes and historical attribution stay intact; credentials
       // and invitations are removed together so they cannot be reused.
