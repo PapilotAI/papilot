@@ -81,21 +81,30 @@ test('Typst detection reads version and resolved path when typst is on PATH, and
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('Typst detection honors quoted Windows Path entries and ignores extensionless files beside PATHEXT shims', async () => {
+test('Typst detection honors quoted Windows Path entries and ignores extensionless files and .cmd/.bat shims', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-typst-win-'));
   try {
-    // Extensionless `typst` is not runnable on Windows and must not shadow `typst.CMD`.
+    // Extensionless files and .CMD/.BAT shims cannot be spawned directly by Typst preview/compilation.
     fs.writeFileSync(path.join(directory, 'typst'), 'non-runnable', { mode: 0o755 });
-    const shim = path.join(directory, 'typst.CMD');
-    fs.writeFileSync(shim, '@echo typst 0.14.0', { mode: 0o755 });
+    fs.writeFileSync(path.join(directory, 'typst.CMD'), '@echo typst 0.14.0', { mode: 0o755 });
+    fs.writeFileSync(path.join(directory, 'typst.BAT'), '@echo typst 0.14.0', { mode: 0o755 });
+    assert.equal(
+      await detectTypst({ Path: `"${directory}"`, PATHEXT: '.CMD;.BAT;.EXE' }, 'win32', async () => {
+        throw new Error('Shims must not be probed for direct Typst execution');
+      }),
+      null,
+    );
+
+    const exe = path.join(directory, 'typst.EXE');
+    fs.writeFileSync(exe, '', { mode: 0o755 });
     const probed: string[] = [];
-    const result = await detectTypst({ Path: `"${directory}"`, PATHEXT: '.EXE;.CMD' }, 'win32', async (file, args) => {
+    const result = await detectTypst({ Path: `"${directory}"`, PATHEXT: '.CMD;.BAT;.EXE' }, 'win32', async (file, args) => {
       probed.push(file);
       assert.deepEqual(args, ['--version']);
       return 'typst 0.14.0 (abcdef)';
     });
-    assert.deepEqual(probed, [shim]);
-    assert.deepEqual(result, { version: '0.14.0', path: fs.realpathSync(shim) });
+    assert.deepEqual(probed, [exe]);
+    assert.deepEqual(result, { version: '0.14.0', path: fs.realpathSync(exe) });
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 

@@ -1,7 +1,8 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { findExecutable, spawnCommand } from '../../bin/agent-paths.mjs';
+import { spawnCommand } from '../../bin/agent-paths.mjs';
 import type { LatexInstallation, TypstInstallation } from '../shared.ts';
 
 type Probe = (file: string, args: string[], env: NodeJS.ProcessEnv) => Promise<string | null>;
@@ -13,6 +14,16 @@ const command: Probe = (file, args, env) => new Promise(resolve => {
   child.on('close', code => resolve(code === 0 ? stdout.trim() : null));
   child.stdin?.end();
 });
+// Typst compilation and preview spawn `typst` directly without a shell, so
+// probing must match direct process execution and never accept .cmd/.bat shims.
+const directCommand: Probe = (file, args, env) => new Promise(resolve => {
+  const child = spawn(file, args, { env, cwd: os.homedir(), timeout: 5000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] });
+  let stdout = '';
+  child.stdout?.on('data', (data) => { stdout += data; });
+  child.on('error', () => resolve(null));
+  child.on('close', code => resolve(code === 0 ? stdout.trim() : null));
+});
+const DIRECT_WIN_EXTS = new Set(['.exe', '.com']);
 
 // MiKTeX and TeX Live install here on Windows, often without being on PATH.
 function texDirectories(env: NodeJS.ProcessEnv) {
@@ -34,32 +45,34 @@ export async function detectPhitex(env: NodeJS.ProcessEnv = process.env, platfor
   return banner?.match(/^phitex (\S+)/m)?.[1] ?? null;
 }
 
-// Typst's version and resolved executable path when `typst` is on the server's PATH.
-export async function detectTypst(env: NodeJS.ProcessEnv = process.env, platform = process.platform, probe: Probe = command): Promise<TypstInstallation | null> {
+// Typst's version and resolved executable path when `typst` is directly runnable on PATH.
+export async function detectTypst(env: NodeJS.ProcessEnv = process.env, platform = process.platform, probe: Probe = directCommand): Promise<TypstInstallation | null> {
   const isWin = platform === 'win32';
+  const pathEntries = isWin
+    ? Object.keys(env).filter(key => key.toLowerCase() === 'path').flatMap(key => (env[key] || '').split(';'))
+    : (env.PATH || '').split(path.delimiter);
+  const directories = pathEntries.map(dir => (isWin ? dir.trim().replace(/^"|"$/g, '') : dir)).filter(Boolean);
+  // Typst preview and compilation spawn `typst` directly without a shell, so on
+  // Windows only native executable extensions (.exe/.com) are usable; extensionless
+  // files and .cmd/.bat shims cannot be executed directly and must be skipped.
+  const rawPathext = isWin
+    ? (Object.entries(env).find(([key]) => key.toLowerCase() === 'pathext')?.[1] || '.EXE;.COM')
+    : '';
+  const extensions = isWin
+    ? rawPathext.split(';').map(ext => ext.trim()).filter(ext => DIRECT_WIN_EXTS.has(ext.toLowerCase()))
+    : [''];
   let file: string | null = null;
-  if (env === process.env && platform === process.platform) {
-    file = findExecutable('typst', env);
-  } else {
-    const pathEntries = isWin
-      ? Object.keys(env).filter(key => key.toLowerCase() === 'path').flatMap(key => (env[key] || '').split(';'))
-      : (env.PATH || '').split(path.delimiter);
-    const directories = pathEntries.map(dir => (isWin ? dir.trim().replace(/^"|"$/g, '') : dir)).filter(Boolean);
-    // Windows executables carry an extension from PATHEXT; an extensionless file
-    // is not runnable there, so it must not shadow a .exe/.cmd shim beside it.
-    const extensions = isWin ? (env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean) : [''];
-    for (const directory of directories) {
-      for (const extension of extensions) {
-        const candidate = path.resolve(directory, 'typst' + extension);
-        try {
-          if (!fs.statSync(candidate).isFile()) continue;
-          fs.accessSync(candidate, isWin ? fs.constants.F_OK : fs.constants.X_OK);
-          file = candidate;
-          break;
-        } catch { /* try next */ }
-      }
-      if (file) break;
+  for (const directory of directories) {
+    for (const extension of extensions) {
+      const candidate = path.resolve(directory, 'typst' + extension);
+      try {
+        if (!fs.statSync(candidate).isFile()) continue;
+        fs.accessSync(candidate, isWin ? fs.constants.F_OK : fs.constants.X_OK);
+        file = candidate;
+        break;
+      } catch { /* try next */ }
     }
+    if (file) break;
   }
   if (!file) return null;
   const banner = await probe(file, ['--version'], env);

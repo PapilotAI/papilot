@@ -676,6 +676,59 @@ try {
   await expect(guardPage.getByRole('heading', { name: 'Welcome to Papilot', exact: true })).toBeVisible();
   await guardContext.close();
 
+  // 13. First-run onboarding defers automatic `papilot:agent` persistence until setup completes:
+  //     when Papilot Writer and Codex both start signed out and the user signs into Codex during setup,
+  //     finishing onboarding selects authenticated Codex (not unauthenticated Writer) in the composer.
+  let deferredCodexAuth = false;
+  const agentDefaultContext = await browser.newContext({ locale: 'en-US', colorScheme: 'light', viewport: { width: 1280, height: 800 } });
+  await agentDefaultContext.addInitScript(() => { localStorage.setItem('papilot:language', 'en'); });
+  await agentDefaultContext.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/state') {
+      const codexRuntime = deferredCodexAuth
+        ? { connected: true, authenticated: true, account: 'codex@example.com', error: null, models: [{ id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', isDefault: true, efforts: ['medium', 'high'], defaultEffort: 'high' }], installed: true }
+        : { connected: true, authenticated: false, account: null, error: null, models: [], installed: true };
+      const writerRuntime = { connected: true, authenticated: false, account: null, error: null, models: [], installed: true };
+      return route.fulfill({
+        json: {
+          ...statePayload(),
+          projects: [{ id: 'demo-agent-1', name: 'Papilot Demo paper', path: '/tmp/demo', demo: true }],
+          runtime: codexRuntime,
+          runtimes: { papilot: writerRuntime, codex: codexRuntime },
+        },
+      });
+    }
+    if (url.pathname === '/api/runtime/codex/refresh') {
+      deferredCodexAuth = true;
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (url.pathname === '/api/runtime/requirements') return route.fulfill({ json: requirementsPayload() });
+    if (url.pathname === '/api/runtime/latex') return route.fulfill({ json: { distribution: 'TeX Live', version: '2026', path: '/Library/TeX/texbin' } });
+    if (url.pathname === '/api/runtime/typst') return route.fulfill({ json: null });
+    if (url.pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
+    if (url.pathname.endsWith('/manuscript')) return route.fulfill({ json: { git: { files: [] }, build: { status: 'idle' }, annotations: [] } });
+    if (url.pathname.endsWith('/skills')) return route.fulfill({ json: { skills: [] } });
+    if (url.pathname.endsWith('/git')) return route.fulfill({ json: { branch: 'main', files: [] } });
+    if (url.pathname.endsWith('/items')) return route.fulfill({ json: { items: [] } });
+    if (url.pathname.startsWith('/api/updates')) return route.fulfill({ json: { currentVersion: '0.18.0', phase: 'idle', canUpdate: false } });
+    return route.fulfill({ json: {} });
+  });
+  const agentDefaultPage = await agentDefaultContext.newPage();
+  agentDefaultPage.on('pageerror', error => errors.push(error.message));
+  await agentDefaultPage.goto(origin);
+  await expect(agentDefaultPage.getByRole('heading', { name: 'Welcome to Papilot', exact: true })).toBeVisible();
+  // Automatic preference must NOT have locked onto unauthenticated Writer while onboarding is open.
+  assert.equal(await agentDefaultPage.evaluate(() => localStorage.getItem('papilot:agent')), null);
+  await agentDefaultPage.getByRole('button', { name: 'Next', exact: true }).click();
+  await agentDefaultPage.getByRole('button', { name: 'Sign in: Codex', exact: true }).click();
+  await agentDefaultPage.getByRole('dialog', { name: 'Codex', exact: true }).getByRole('button', { name: 'Check again', exact: true }).click();
+  await expect(agentDefaultPage.locator('.onboarding-agent-entry[data-agent="codex"]')).toHaveAttribute('data-state', 'ready');
+  await agentDefaultPage.getByRole('button', { name: 'Next', exact: true }).click();
+  await agentDefaultPage.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect(agentDefaultPage.locator('#task-sidebar')).toBeVisible();
+  await expect.poll(() => agentDefaultPage.evaluate(() => localStorage.getItem('papilot:agent'))).toBe('codex');
+  await agentDefaultContext.close();
+
   assert.deepEqual(errors, [], `page errors: ${errors.join('; ')}`);
   console.log('Onboarding wizard checks passed.');
 } finally {

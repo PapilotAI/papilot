@@ -1579,10 +1579,20 @@ function App() {
   const [onboardingState, setOnboardingState] = useState<'idle' | 'first-run' | 'manual'>('idle');
   const onboardingEvaluated = useRef(false);
   const initialSavedProjectId = useRef(browserStorage.getItem('papilot:project'));
+  const pendingFirstRunDecision = state && !onboardingEvaluated.current
+    ? resolveFirstRunOnboarding({
+      isPlayground,
+      hosted: Boolean(state.host),
+      singlePaper: Boolean(state.singlePaper),
+      seen: readOnboardingSeen(),
+      savedProjectId: initialSavedProjectId.current,
+      projects: state.projects,
+    })
+    : null;
   useEffect(() => {
     if (!state || onboardingEvaluated.current) return;
     onboardingEvaluated.current = true;
-    const decision = resolveFirstRunOnboarding({
+    const decision = pendingFirstRunDecision || resolveFirstRunOnboarding({
       isPlayground,
       hosted: Boolean(state.host),
       singlePaper: Boolean(state.singlePaper),
@@ -1594,6 +1604,7 @@ function App() {
     if (decision.showWizard) setOnboardingState('first-run');
   }, [state, isPlayground]);
   const onboardingOpen = onboardingState !== 'idle' && Boolean(state) && !state?.host && !isPlayground;
+  const deferDefaultAgent = onboardingState === 'first-run' || Boolean(pendingFirstRunDecision?.showWizard);
   function finishOnboarding() {
     markOnboardingSeen();
     setOnboardingState('idle');
@@ -1669,8 +1680,10 @@ function App() {
   useEffect(() => {
     // A later disconnect must keep the chosen agent and show its notice.
     // Nothing offered is not a choice: Codex is only the empty-state fallback.
+    // Wait until first-run setup finishes before persisting an automatic choice,
+    // so an agent signed in during onboarding becomes the initial composer default.
     // Re-check storage before writing so a newly synchronized `papilot:agent` is never overwritten.
-    if (savedAgent === null && settled && taskAgents.includes(defaultAgent)) {
+    if (savedAgent === null && settled && !deferDefaultAgent && taskAgents.includes(defaultAgent)) {
       const stored = browserStorage.getItem('papilot:agent');
       if (isAgentId(stored)) {
         setAgentChoice(stored);
@@ -1678,7 +1691,7 @@ function App() {
       }
       setAgentChoice(defaultAgent); browserStorage.setItem('papilot:agent', defaultAgent);
     }
-  }, [savedAgent, settled, defaultAgent, taskAgents]);
+  }, [savedAgent, settled, deferDefaultAgent, defaultAgent, taskAgents]);
   // Authors who already picked another agent keep it; Papilot Writer is suggested once.
   const [writerDismissed, setWriterDismissed] = useState(() => browserStorage.getItem('papilot:writer-suggestion') === 'dismissed');
   const dismissWriter = () => { setWriterDismissed(true); browserStorage.setItem('papilot:writer-suggestion', 'dismissed'); };
