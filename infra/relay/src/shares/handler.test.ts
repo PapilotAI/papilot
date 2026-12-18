@@ -153,13 +153,36 @@ const participants = "/api/s/participants";
 const view = "/api/s/share";
 const runGc = (now?: Date) => Effect.runPromise(collect(transaction, service.objects, now));
 
-it("protects viewer assets, scopes bearer, link, participant and snapshot credentials, and rotates links", async () => {
+it("redirects viewer entry points and limits SPA fallback to extensionless GET and HEAD paths", async () => {
+  for (const method of ["GET", "HEAD"]) {
+    for (const path of ["/", "/s"]) {
+      const response = await Effect.runPromise(
+        handle(service, new Request(origin + path + "?old=1#secret", { method })),
+      );
+      expect(response.status).toBe(302);
+      expect(response.headers.get("location")).toBe("/s/");
+      expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(response.body).toBeNull();
+    }
+    for (const path of ["/s/", "/s/deep/link"]) {
+      const response = await Effect.runPromise(handle(service, new Request(origin + path, { method })));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+      if (method === "HEAD") expect(response.body).toBeNull();
+      else expect(await response.text()).toBe("Viewer");
+    }
+    await send(404, method, "/s/assets/viewer-missing.js?v=1");
+    await send(404, method, "/s/assets/missing%2Ecss");
+    await send(404, method, "/api/unknown");
+  }
+  await send(404, "POST", "/s");
+  await send(404, "POST", "/s/deep/link");
+});
+
+it("scopes bearer, link, participant and snapshot credentials, and rotates links", async () => {
   expect(matches("a".repeat(64), "a".repeat(64))).toBe(true);
   expect(matches("a".repeat(64), "a".repeat(63) + "b")).toBe(false);
   expect(matches("", "")).toBe(false);
-  expect(await send(200, "GET", "/s/deep/link")).toBe("Viewer");
-  await send(404, "GET", "/api/unknown");
-  await send(404, "GET", "/");
   const a = await create();
   const b = await create("other");
   const user = await a.join();

@@ -265,12 +265,18 @@ const dispatch = Effect.fnUntraced(function* (svc: Service, request: Request) {
   if (url.pathname.startsWith("/api/s/")) return yield* guest(svc, request, url);
   const match = /^\/api\/author\/shares\/([^/]+)(\/.*)?$/.exec(url.pathname);
   if (match) return yield* author(svc, request, url, match[1]!, match[2] ?? "");
-  if (request.method === "GET" && url.pathname.startsWith("/s/")) {
-    return yield* Effect.promise(async () => {
-      const path = url.pathname.slice(3);
-      const response = path ? await svc.asset(path) : null;
-      return !response || response.status === 404 ? svc.asset("index.html") : response;
-    });
+  if (request.method === "GET" || request.method === "HEAD") {
+    if (url.pathname === "/" || url.pathname === "/s")
+      return new Response(null, { status: 302, headers: { location: "/s/" } });
+    if (url.pathname.startsWith("/s/")) {
+      return yield* Effect.promise(async () => {
+        const path = url.pathname.slice(3) || "index.html";
+        let response = await svc.asset(path);
+        if (response.status === 404 && !/(?:\.|%2e)[^/]+$/i.test(path))
+          response = await svc.asset("index.html");
+        return request.method === "HEAD" ? new Response(null, response) : response;
+      });
+    }
   }
   return yield* fail("not_found");
 });
