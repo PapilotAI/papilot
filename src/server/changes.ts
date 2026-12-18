@@ -253,6 +253,92 @@ export class Changes {
     };
   }
 
+  private async describeSnapshotForCli(projectId: string, root: string, snapshot: Snapshot) {
+    const comparison = this.comparison(projectId);
+    const { Repo } = await engine();
+    const repo = new Repo(root);
+    const headCommit = (await repo.textAsync(['rev-parse', '--verify', '--quiet', 'HEAD'], { check: false })).trim() || null;
+    const units = snapshot.before ? await this.units(projectId, root, snapshot) : [];
+    const dirtyFiles = [...new Set(units.map(unit => unit.file))];
+    const merging = mergeInProgress(root);
+    const indirect = this.indirectChanges();
+    const targetKey = `${snapshot.before}:${snapshot.after}:${indirect}:${comparison.settingsVersion}`;
+    const matchingRound = comparison.rounds.find(item => item.key === targetKey) ?? null;
+    const latest = comparison.rounds.at(-1) ?? null;
+    const job = comparison.job;
+    const state = !snapshot.before
+      ? 'no_commits'
+      : matchingRound
+        ? 'ready'
+        : job?.status === 'running' && job.key === targetKey
+          ? 'building'
+          : job?.status === 'failed' && job.key === targetKey
+            ? 'build_failed'
+            : 'stale';
+    return {
+      scope: 'head-to-working-tree' as const,
+      base: { kind: 'HEAD' as const, commit: headCommit },
+      beforeTree: snapshot.before,
+      afterTree: snapshot.after,
+      dirty: dirtyFiles.length > 0,
+      dirtyFiles,
+      mergeInProgress: merging,
+      state,
+      round: matchingRound?.number ?? null,
+      latestRound: latest?.number ?? null,
+      unitCount: units.length,
+      units: units.slice(0, 60).map(u => ({ id: u.id, file: u.file, status: u.status, kind: u.kind, oldLines: [u.old_start, u.old_end], newLines: [u.new_start, u.new_end] })),
+      truncatedUnits: units.length > 60,
+      warnings: matchingRound?.warnings ?? [],
+      ...(job?.status === 'failed' && job.key === targetKey ? { error: job.error || 'The comparison could not be built.', errorDetails: job.details ?? [] } : {}),
+    };
+  }
+
+  /**
+   * Read-only CLI status of HEAD-to-working-tree comparison.
+   * Always takes a fresh snapshot (bypassing the 1s cache) without triggering a build.
+   */
+  async statusForCli(projectId: string, root: string, document?: string) {
+    const target = document !== undefined ? this.forDocument(projectId, document) : this;
+    const snapshot = await target.snapshot(projectId, root, true);
+    return target.describeSnapshotForCli(projectId, root, snapshot);
+  }
+
+  /**
+   * Forces a fresh snapshot and schedules a HEAD-to-working-tree comparison build.
+   * When wait=true, waits strictly until the round matching that exact snapshot
+   * finishes and reports status for that exact snapshot (never drifting or timing out silently).
+   */
+  async buildForCli(projectId: string, root: string, wait = false, document?: string) {
+    const target = document !== undefined ? this.forDocument(projectId, document) : this;
+    const comparison = target.comparison(projectId);
+    const snapshot = await target.snapshot(projectId, root, true);
+    if (!snapshot.before) return target.describeSnapshotForCli(projectId, root, snapshot);
+    const indirect = target.indirectChanges();
+    const targetKey = `${snapshot.before}:${snapshot.after}:${indirect}:${comparison.settingsVersion}`;
+    target.schedule(projectId, root, snapshot);
+    if (wait) {
+      const deadline = Date.now() + 170_000;
+      let settled = false;
+      while (Date.now() < deadline) {
+        const matched = comparison.rounds.find(item => item.key === targetKey);
+        if (matched) { settled = true; break; }
+        const job = comparison.job;
+        if (!job) {
+          target.schedule(projectId, root, snapshot);
+        } else if (job.status === 'failed' && job.key === targetKey) {
+          settled = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 150));
+      }
+      if (!settled) {
+        throw Object.assign(new Error('Comparison build timed out before finishing the requested snapshot.'), { code: 'BUILD_TIMEOUT', statusCode: 504 });
+      }
+    }
+    return target.describeSnapshotForCli(projectId, root, snapshot);
+  }
+
   detail(projectId: string, number: number) {
     const round = this.comparison(projectId).rounds.find(item => item.number === number);
     if (!round) throw Object.assign(new Error('This comparison is out of date. Refresh the page.'), { statusCode: 404 });
