@@ -63,7 +63,7 @@ form.overleaf-link { margin-top: 16px; }
 @keyframes overleaf-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .overleaf-dot.syncing, .overleaf-dot.connecting { animation: none; } }
 .overleaf-faces { display: inline-flex; }
-.overleaf-faces i, .overleaf-people i { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: hsl(var(--face, 220) 62% 48%); color: #fff; font: 600 9px/1 var(--sans, inherit); font-style: normal; box-shadow: 0 0 0 2px var(--bg-sidebar, var(--bg)); }
+.overleaf-faces i, .overleaf-people i { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: hsl(var(--face, 220) 62% 48%); color: #fff; font: 600 9px/1 var(--sans, inherit); font-style: normal; box-shadow: 0 0 0 2px var(--sidebar, var(--bg)); }
 .overleaf-faces i + i { margin-left: -5px; }
 
 /* Details panel */

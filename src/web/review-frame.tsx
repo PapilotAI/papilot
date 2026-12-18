@@ -49,7 +49,7 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
     .review-complete{align-items:center}
     .review-complete-actions{flex-wrap:wrap;justify-content:flex-end;max-width:100%}
     .review-complete-actions .commit-state{font-size:12px;color:var(--text-3)}
-    .review-complete-actions .commit-button{display:inline-flex;align-items:center;min-height:28px;padding:4px 12px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--text);font:500 12px/18px var(--sans);white-space:nowrap;cursor:pointer;transition:background-color .15s,border-color .15s}
+    .review-complete-actions .commit-button{display:inline-flex;align-items:center;min-height:28px;padding:4px 12px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--raised);color:var(--text);font:500 12px/18px var(--sans);white-space:nowrap;cursor:pointer;transition:background-color .15s,border-color .15s,transform .1s}
     .review-complete-actions .commit-button:hover{background:var(--bg-muted);border-color:var(--line-hover)}
     .review-complete-actions .commit-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     .review-complete-actions .commit-button:disabled{opacity:.4;cursor:default}
@@ -91,7 +91,7 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
     :root{--icon-minus:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round'><path d='M5 12h14'/></svg>");--icon-revert:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><path d='M9 14 4 9l5-5'/><path d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/></svg>")}
     .change-head .actions .unstage::before{content:"";flex:none;width:16px;height:16px;background:var(--text-2);-webkit-mask:var(--icon-minus) center/contain no-repeat;mask:var(--icon-minus) center/contain no-repeat}
     [data-mode=changes] .change-head .actions .reject{--icon:var(--icon-revert)}
-    .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--text);font-size:0;flex:none;transition:background-color .15s}
+    .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--r);background:transparent;color:var(--text);font-size:0;flex:none;transition:background-color .15s}
     .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source)::before{content:"";flex:none;width:16px;height:16px;forced-color-adjust:none;-webkit-mask:var(--icon) center/contain no-repeat;mask:var(--icon) center/contain no-repeat}
     .edits-row-actions .accept{--icon:var(--icon-check)}.edits-row-actions .reject{--icon:var(--icon-cross)}.edits-row-actions .comment{--icon:var(--icon-comment)}.edits-row-actions .unstage{--icon:var(--icon-minus)}.edits-row-actions .edits-row-source{--icon:var(--icon-source)}
     [data-mode=changes] .edits-row-actions .reject{--icon:var(--icon-revert)}

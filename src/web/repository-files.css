@@ -7,7 +7,7 @@
 .repo-files-panel{position:fixed;inset:auto;margin:0;padding:6px;width:min(320px,calc(100vw - 16px));max-height:min(70vh,560px);border:1px solid transparent;border-radius:var(--r-lg);background:var(--raised);color:var(--text);box-shadow:var(--float);overflow:auto;overscroll-behavior:contain}
 .repo-files-panel:popover-open{display:flex;flex-direction:column;gap:4px;animation:menu-in .14s var(--ease)}
 .repo-files-panel.drop-target{border-color:var(--accent);background:color-mix(in srgb,var(--accent-soft) 40%,var(--raised))}
-.repo-files-toolbar{display:flex;align-items:center;gap:4px;padding:2px 2px 4px;border-bottom:1px solid var(--border-subtle,var(--line))}
+.repo-files-toolbar{display:flex;align-items:center;gap:4px;padding:2px 2px 4px;border-bottom:1px solid var(--line)}
 .repo-toolbar-button{display:inline-flex;align-items:center;gap:5px;flex:1;min-width:0;min-block-size:26px;padding:0 8px;border-radius:var(--r);font-size:12px;font-weight:500;color:var(--text);background:var(--bg-muted);transition:background-color .12s}
 .repo-toolbar-button:hover:not(:disabled){background:var(--bg-active)}
 .repo-toolbar-button:disabled{opacity:.6}
@@ -18,7 +18,7 @@
 .repo-files-list>li>.spinner{margin:8px}
 .repo-files-error{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:6px 8px;font-size:12px;color:var(--text-2)}
 .repo-files-panel ul{list-style:none;margin:0;padding:0}
-.repo-files-hint{margin:2px 0 0;padding:4px 6px 2px;border-top:1px solid var(--border-subtle,var(--line));font-size:11px;color:var(--text-3)}
+.repo-files-hint{margin:2px 0 0;padding:4px 6px 2px;border-top:1px solid var(--line);font-size:11px;color:var(--text-3)}
 .repo-row{position:relative}
 .repo-row-head{position:relative}
 .repo-row.folder.drop-target>.repo-row-head>.repo-entry{background:var(--accent-soft);outline:1px dashed var(--accent);outline-offset:-1px}
