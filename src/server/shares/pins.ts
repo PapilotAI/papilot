@@ -77,6 +77,7 @@ export class BuildPins {
   readonly folder: string;
   private pins = new Map<string, PinnedBuild>();
   private pending = new Map<string, Promise<PinnedBuild>>();
+  private held = new Map<string, number>();
 
   constructor(dataDir: string) {
     this.folder = path.join(dataDir, 'shares', 'pins');
@@ -188,11 +189,25 @@ export class BuildPins {
     }
   }
 
-  /** Removes pins of `projectId` that `keep` does not name. */
+  /** Keeps the pin of `key` through `release()` until the returned function is called, while a publication stages it. */
+  hold(projectId: string, key: string) {
+    const id = this.id(projectId, key);
+    this.held.set(id, (this.held.get(id) ?? 0) + 1);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      const count = (this.held.get(id) ?? 1) - 1;
+      if (count > 0) this.held.set(id, count); else this.held.delete(id);
+    };
+  }
+
+  /** Removes pins of `projectId` that `keep` does not name and nothing holds or is copying. */
   async release(projectId: string, keep: Set<string>) {
     for (const pin of this.list(projectId)) {
-      if (keep.has(pin.key)) continue;
-      this.pins.delete(this.id(projectId, pin.key));
+      const id = this.id(projectId, pin.key);
+      if (keep.has(pin.key) || this.held.has(id) || this.pending.has(id)) continue;
+      this.pins.delete(id);
       await fs.promises.rm(this.dir(projectId, pin.key), { recursive: true, force: true });
     }
   }

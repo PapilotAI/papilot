@@ -35,6 +35,8 @@ export class FakeShareServer {
   private server = http.createServer((request, response) => { void this.handle(request, response); });
   origin = '';
   now = () => Date.now();
+  /** Runs after a request is handled and before its answer is sent, as a concurrent client would. */
+  afterRoute?: (method: string, path: string) => Promise<void> | void;
 
   async start() {
     const port = await listenForFetch(this.server);
@@ -46,6 +48,12 @@ export class FakeShareServer {
   /** After `skip` matching requests, the next `times` fail with `status`, or ('drop') succeed with their answer lost. */
   fault(method: string, path: RegExp, mode: 'fail' | 'drop', options: { times?: number; status?: number; skip?: number } = {}) {
     this.faults.push({ method, path, mode, status: options.status ?? 503, times: options.times ?? 1, skip: options.skip ?? 0 });
+  }
+
+  /** The Share Worker's cron: a snapshot left pending for a day fails, and its upload can no longer finish. */
+  collect() {
+    for (const share of this.shares.values())
+      for (const snapshot of share.snapshots) if (snapshot.status === 'pending' && Date.parse(snapshot.createdAt) <= this.now() - 86_400_000) snapshot.status = 'failed';
   }
 
   private status(share: Share): ShareStatus {
@@ -67,6 +75,7 @@ export class FakeShareServer {
     let result: { status: number; body?: unknown };
     try { result = this.route(method, url, request.headers, raw); }
     catch (error) { result = { status: 500, body: { error: String(error), code: 'invalid_request' } }; }
+    await this.afterRoute?.(method, url.pathname);
     if (fault?.mode === 'drop') { fault.times--; request.socket.destroy(); return; }
     this.send(response, result.status, result.body);
   }
@@ -149,6 +158,7 @@ export class FakeShareServer {
       const snapshot = share.snapshots.find(s => s.snapshotId === upload[1]);
       if (!snapshot) return this.error(404, 'not_found');
       if (snapshot.status === 'ready') return { status: 200, body: { snapshotId: snapshot.snapshotId, uploadId: snapshot.uploadId, version: snapshot.version, status: 'ready', byteSize: snapshot.byteSize, sha256: snapshot.sha256 } };
+      if (snapshot.status !== 'pending') return this.error(409, 'upload_conflict');
       if (raw.length !== snapshot.byteSize || createHash('sha256').update(raw).digest('hex') !== snapshot.sha256) return this.error(400, 'hash_mismatch');
       if (raw.subarray(0, 5).toString('latin1') !== '%PDF-') return this.error(400, 'not_pdf');
       Object.assign(snapshot, { status: 'ready', pdf: raw });

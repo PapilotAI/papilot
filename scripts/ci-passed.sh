@@ -3,6 +3,7 @@ set -euo pipefail
 [[ "${CHECK_RESULT:-}" == success ]] || exit 1
 [[ "${SITE_RESULT:-}" == success ]] || exit 1
 [[ "${REVIEW_RESULT:-}" == success ]] || exit 1
+[[ "${SHARE_RESULT:-}" == success ]] || exit 1
 [[ "${INTERFACE_RESULT:-}" == success ]] || exit 1
 [[ "${VSCODE_RESULT:-}" == success ]] || exit 1
 [[ "${WINDOWS_RESULT:-}" == success ]] || exit 1

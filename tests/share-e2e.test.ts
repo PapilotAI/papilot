@@ -18,7 +18,11 @@ import { latexAvailable, sharePaper } from './fixtures/share-paper.ts';
 
 const relay = path.resolve('infra/relay');
 const relayReady = fs.existsSync(path.join(relay, 'node_modules/@electric-sql/pglite'));
-const skip = !latexAvailable ? 'LaTeX is not installed' : !relayReady ? 'infra/relay dependencies are not installed' : false;
+const missing = !latexAvailable ? 'LaTeX is not installed' : !relayReady ? 'infra/relay dependencies are not installed' : false;
+// CI sets PAPILOT_REQUIRE_SHARE_E2E so a missing dependency fails the job
+// instead of quietly skipping the only test against the real share service.
+const required = process.env.PAPILOT_REQUIRE_SHARE_E2E === '1';
+const skip = required ? false : missing;
 
 async function freePort() {
   const server = net.createServer();
@@ -80,6 +84,7 @@ function reviewer(origin: string, linkToken: string) {
 }
 
 test('a reviewer comments through the real share service and the author pulls them into notes', { skip, timeout: 600_000 }, async () => {
+  assert.equal(missing, false, `PAPILOT_REQUIRE_SHARE_E2E is set, but ${missing}`);
   const shareServer = await startShareServer();
   const paper = await sharePaper({ development: shareServer.origin });
   try {

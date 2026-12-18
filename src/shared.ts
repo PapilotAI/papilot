@@ -235,7 +235,8 @@ export interface ChatPlace { itemId: string; speaker: string; createdAt: number;
 // paper: where a note made in the task's PDF reader was, so its page can be
 // shown to the agent; chat: where a note made on a chat message was;
 // context: what the agent is told beyond its location.
-export interface NoteSummary { group?: NoteGroup; kind?: MarkKind; stamp?: string; where: string; quote: string; comment: string; id?: string; anchor?: NoteAnchor; context?: string[]; paper?: { page: number; rects: [number, number, number, number][]; round?: number; side?: 'before' | 'after'; key?: string; build?: string; noImage?: boolean }; chat?: ChatPlace }
+/** A note as a prompt and the chat show it. `reviewer` names a share-link reviewer whose words it carries. */
+export interface NoteSummary { reviewer?: { id?: string; name: string }; group?: NoteGroup; kind?: MarkKind; stamp?: string; where: string; quote: string; comment: string; id?: string; anchor?: NoteAnchor; context?: string[]; paper?: { page: number; rects: [number, number, number, number][]; round?: number; side?: 'before' | 'after'; key?: string; build?: string; noImage?: boolean }; chat?: ChatPlace }
 export interface NoteChange { round: number; stop: number; units: string[]; state: 'pending' | 'accepted' | 'rejected' | 'commented' | 'mixed'; match: 'source' | 'quote' | 'agent' }
 export interface NoteReturnState { returned: boolean; undoReturnAt?: number }
 export interface RemovedNoteReturn { id: string; projectId: string; createdAt: number; originalId: string }
@@ -855,13 +856,29 @@ export interface PaperShare {
   shareId: string; document: string; title: string; status: 'active' | 'revoked' | 'expired';
   acceptingComments: boolean; linkUrl: string; directLinkUrl: string; expiresAt: string; createdAt: string;
   /** Still pulls comments: active, or ended and not yet pulled one last time. */
-  pullable: boolean; lastSyncedAt: number | null; lastError: string | null;
-  /** The latest published version, and whether a newer one is still uploading. */
-  latest: { version: number; buildKey: string; publishedAt: number } | null; publishing: boolean;
+  pullable: boolean; lastSyncedAt: number | null;
+  /** Why the last pull failed, until one succeeds. */
+  lastError: string | null;
+  /** The latest published version; reviewers can open the link once there is one. */
+  latest: { version: number; buildKey: string; publishedAt: number } | null;
+  /** A version is uploading right now. */
+  publishing: boolean;
+  /** A version is not uploaded yet: uploading, or waiting for a retry after `publishError`. */
+  pendingUpload: boolean;
+  /** Why the last publication failed, until a version is published. */
+  publishError: string | null;
   reviewers: PaperShareReviewer[]; commentCount: number;
 }
-/** A reviewer's edit or deletion not applied because the note changed locally or was sent. */
-export interface ShareDeferredNote { annotationId: string; shareId: string; body: string | null }
+/**
+ * A reviewer's edit or deletion not applied because the note changed locally
+ * or was sent. A decision names the reviewer revision, the operation and the
+ * note's `noteRevision` it was shown, so a later change is never applied blindly.
+ */
+export interface ShareDeferredNote {
+  annotationId: string; shareId: string; operation: 'edit' | 'delete'; body: string | null; revision: number; noteRevision: string;
+  /** Sent to a task: the reviewer's change can only be acknowledged. */
+  sent: boolean;
+}
 export interface PaperShares { shares: PaperShare[]; available: boolean; development: boolean; deferred: ShareDeferredNote[] }
 // Review findings stay with their task; only explicit copies belong to the manuscript.
 export const isTaskReviewNote = (note: Annotation) => Boolean(note.aiReview && !note.aiReview.sourceId);

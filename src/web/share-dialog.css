@@ -7,6 +7,7 @@
 .share-loading{display:block;width:100%;margin:8px 0 4px}
 .share-problem{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .share-sign-in>p{margin:0;font-size:var(--text-base);line-height:1.55}
+.share-sign-in>.inline-error{margin-top:8px;font-size:var(--text-sm)}
 .share-dialog .share-create>label{margin-bottom:12px}
 .share-create .share-note{margin-bottom:8px}
 .share-create .inline-error{margin:0 0 4px}
@@ -29,6 +30,7 @@
 .share-publish{padding:8px 8px 8px 12px;border-radius:var(--r-md);background:var(--bg-muted);font-size:var(--text-sm);line-height:1.45;color:var(--text)}
 .share-publish>span{flex:1 1 200px;min-width:0}
 .share-publish>.button{flex:none}
+.share-dialog .share-publish>.inline-error{flex:1 1 100%;margin:0}
 .share-sync>.button{flex:none}
 
 .share-reviewers,.share-ended,.share-deferred{display:flex;flex-direction:column;margin:0;padding:0;list-style:none}
@@ -51,6 +53,7 @@
 .share-deferred p{margin:0;font-size:var(--text-sm);line-height:1.5;color:var(--text-2)}
 .share-deferred blockquote{margin:6px 0 0;padding:6px 10px;border-inline-start:2px solid var(--line-strong);font-size:var(--text-sm);line-height:1.5;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere}
 .share-dialog .share-deferred .button-row{margin-top:4px;padding-top:4px}
+.share-dialog .share-deferred .button[aria-disabled="true"]{opacity:.45;cursor:default}
 
 @media(max-width:520px){
   .share-dialog .share-actions>.button:not(.share-stop){flex:1 1 auto}

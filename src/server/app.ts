@@ -428,6 +428,7 @@ export async function buildApp(options: AppOptions) {
   });
   // Uploads a crash interrupted finish once the server is up.
   app.addHook('onReady', async () => { void shares.resume().catch(() => undefined); });
+  app.addHook('onClose', async () => { shares.stop(); });
   app.register(async uploads => {
     uploads.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
     uploads.post<{ Params: { id: string } }>('/api/projects/:id/attachments', project(), async (request, reply) => {
@@ -1150,8 +1151,10 @@ export async function buildApp(options: AppOptions) {
   });
   app.post<{ Params: { id: string } }>('/api/projects/:id/remove', request => {
     requireMultiPaper();
-    const id = request.params.id, previousPath = store.findProject(id)?.path;
+    const id = request.params.id, previousPath = store.findProject(id)?.path, shared = shares.rowsOf(id);
     const result = workspace.removeProject(id, () => paperIdle(id));
+    // The paper's share rows went with it; its links stop and its pins go.
+    void shares.removed(id, shared).catch(() => undefined);
     forgetPaper(id, previousPath); overleaf.removed(id); return result;
   });
   // A skill's name: what the author typed after "/".
