@@ -6,6 +6,7 @@ import { Fixture } from "./helpers.ts";
 import { applyUnits, revertUnits } from "../../src/core/changes.ts";
 import { run, which } from "../../src/core/process.ts";
 import { containsCenter, PdfDocument } from "../../src/render/pdf.ts";
+import { decodeLineChars } from "../../src/text-lines.ts";
 import { ROOT } from "../../src/runtime.ts";
 import type { ChangeBlock, Strip, Rect } from "../../src/types.ts";
 const tex = Boolean(which("latexmk") && which("pdflatex"));
@@ -346,7 +347,7 @@ function marked(strip: Strip, folder: string) {
     ].map((m) => [+m[1], +m[2], +m[1] + +m[3], +m[2] + +m[4]] as Rect);
   return (strip.text ?? [])
     .map((line) =>
-      line.chars
+      decodeLineChars(line)
         .map((c) =>
           rects.some((r) => containsCenter(r, c.rect)) ? c.text : " ",
         )

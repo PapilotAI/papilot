@@ -277,7 +277,9 @@ export function ReviewApp({
     >({}),
     // Comparisons of blocks with an edit accepted in a note option's wording,
     // by that wording.
-    [optionBlocks, setOptionBlocks] = useState<Record<string, RoundDetail>>({}),
+    [optionBlocks, setOptionBlocks] = useState<
+      Record<string, Pick<RoundDetail, "files" | "sections" | "loose" | "units">>
+    >({}),
     // A note can reveal a decided change without opening the history controls.
     [linkedChange] = useState(() => {
       const value = Number(new URLSearchParams(location.search).get("change") ?? -1);
@@ -1331,6 +1333,22 @@ export function ReviewApp({
   useEffect(() => {
     if (!detail || changes || history || !live || previewing || detail.sourceOnly || detail.rendering) return;
     const gen = mixedGen.current;
+    const activeKeys = new Set<string>();
+    for (const { block, index } of placed) {
+      if (pendingUnits(stops[index], decisions).length) continue;
+      const key = mixedKey(detail.round, index, block.units, decisions, variants);
+      if (!key) continue;
+      activeKeys.add(key);
+    }
+    // Prune stale decision combinations that no block currently uses so memory
+    // stays bounded without ever evicting an active block's preview.
+    for (const key of [...mixedRequested.current]) {
+      if (!activeKeys.has(key)) mixedRequested.current.delete(key);
+    }
+    setMixedPreviews((prev) => {
+      const entries = Object.entries(prev).filter(([key]) => activeKeys.has(key));
+      return entries.length === Object.keys(prev).length ? prev : Object.fromEntries(entries);
+    });
     for (const { block, index } of placed) {
       if (pendingUnits(stops[index], decisions).length) continue;
       const key = mixedKey(detail.round, index, block.units, decisions, variants);
@@ -1344,7 +1362,7 @@ export function ReviewApp({
         { units: block.units, accepted },
       )
         .then((res) => {
-          if (mixedGen.current !== gen) return;
+          if (mixedGen.current !== gen || !mixedRequested.current.has(key)) return;
           if (res?.strips?.length && res.files && !res.unavailable) {
             setMixedPreviews((prev) => ({
               ...prev,
@@ -1355,7 +1373,7 @@ export function ReviewApp({
           }
         })
         .catch(() => {
-          if (mixedGen.current !== gen) return;
+          if (mixedGen.current !== gen || !mixedRequested.current.has(key)) return;
           setMixedPreviews((prev) => ({ ...prev, [key]: { status: "error" } }));
         });
     }
@@ -1373,18 +1391,63 @@ export function ReviewApp({
     return edits.length ? JSON.stringify([detail!.round, edits]) : null;
   };
   const optionRequested = useRef(new Set<string>());
+  const optionGen = useRef(0);
+  useEffect(() => {
+    optionGen.current++;
+    optionRequested.current.clear();
+    setOptionBlocks({});
+    if (detail?.round !== undefined) {
+      const prefix = `${detail.round}:`;
+      setMore((prev) => {
+        const entries = Object.entries(prev).filter(([k]) => k.startsWith(prefix));
+        return entries.length === Object.keys(prev).length ? prev : Object.fromEntries(entries);
+      });
+    }
+    return () => {
+      optionGen.current++;
+    };
+  }, [detail?.round, detail?.before, detail?.after]);
   // The engine prepares an option's comparison while no build runs; one asked
-  // for is not asked again on this page, failed or not.
+  // for is not asked again while its block still displays that wording.
   const building = state?.job?.status === "queued" || state?.job?.status === "running";
   useEffect(() => {
     if (!detail || changes || !live || previewing || detail.sourceOnly || building) return;
+    const gen = optionGen.current;
+    const activeKeys = new Set<string>();
+    for (const { block } of placed) {
+      const key = optionKey(block.units);
+      if (key) activeKeys.add(key);
+    }
+    for (const key of [...optionRequested.current]) {
+      if (!activeKeys.has(key)) optionRequested.current.delete(key);
+    }
+    setOptionBlocks((prev) => {
+      const entries = Object.entries(prev).filter(([key]) => activeKeys.has(key));
+      return entries.length === Object.keys(prev).length ? prev : Object.fromEntries(entries);
+    });
     for (const { block } of placed) {
       const key = optionKey(block.units);
       if (!key || optionRequested.current.has(key)) continue;
       optionRequested.current.add(key);
+      const blockUnits = block.units;
       const [round, edits] = JSON.parse(key) as [number, { unit: string; text: string }[]];
       void api<RoundDetail>(`/source/options/preview`, { id: "accepted", round, edits, background: true })
-        .then((value) => setOptionBlocks((prev) => ({ ...prev, [key]: value })), () => {});
+        .then((value) => {
+          if (optionGen.current !== gen || !optionRequested.current.has(key)) return;
+          // Retain only the single matching change block and its units rather
+          // than the full RoundDetail snapshot.
+          const matched = [
+            ...value.sections.flatMap((s) => s.blocks.filter((b): b is ChangeBlock => b.kind === "change")),
+            ...value.loose,
+          ].find((b) => b.units.some((id) => blockUnits.includes(id)));
+          const slim: Pick<RoundDetail, "files" | "sections" | "loose" | "units"> = {
+            files: value.files,
+            sections: [],
+            loose: matched ? [matched] : [],
+            units: value.units.filter((u) => blockUnits.includes(u.id)),
+          };
+          setOptionBlocks((prev) => ({ ...prev, [key]: slim }));
+        }, () => {});
     }
   }, [detail, placed, variants, changes, live, previewing, building]);
   const fullPaper = Boolean(detail?.pdf) && !detail?.sourceOnly && !detail?.rendering && placeable(placed),
@@ -2163,15 +2226,18 @@ export function ReviewApp({
     );
   };
   async function loadPlaces(id: string) {
-    const round = detail!.round,
+    const gen = optionGen.current,
+      round = detail!.round,
       key = `${round}:${id}`;
     setMore((m) => ({ ...m, [key]: "loading" }));
     try {
       const { places } = await api<{ places: PlaceView[] }>(
         `/rounds/${round}/effects/${encodeURIComponent(id)}`,
       );
+      if (optionGen.current !== gen) return;
       setMore((m) => ({ ...m, [key]: places }));
     } catch (error) {
+      if (optionGen.current !== gen) return;
       setMore((m) => ({ ...m, [key]: { error: (error as Error).message } }));
     }
   }
@@ -2876,33 +2942,6 @@ export function ReviewApp({
   }, [compare, detail?.round, paperView, compareUnavailable, chosenLayout]);
   const [compareOpened, setCompareOpened] = useState(false);
   useEffect(() => { if (compare) setCompareOpened(true); }, [compare]);
-  // The comparisons of the next few undecided changes are fetched and decoded
-  // ahead, so the next one is on screen the moment a decision moves on. A
-  // small window keeps a phone's memory free.
-  const preloaded = useRef(new Map<string, HTMLImageElement>());
-  useEffect(() => {
-    if (!detail || paperView) return;
-    const decided = withQueued(state?.decisions ?? {}, queued), wanted: string[] = [];
-    for (let step = 0, seen = 0; step < stops.length && seen < 4; step++) {
-      const index = ((current < 0 ? 0 : current) + step) % stops.length, block = placed[index]?.block;
-      if (!block || stops[index].waiting || !pendingUnits(stops[index], decided).length) continue;
-      seen++;
-      for (const image of [...(block.before ?? []), ...(block.after ?? [])]) wanted.push(detail.files + (focused ? image.clean : image.src));
-      // The strips on the page load now too, rather than when the scroll
-      // to them nears: the next change is complete the moment it is current.
-      paper.current?.querySelectorAll<HTMLImageElement>(`[data-stop="${index}"] .pdf-strip img`).forEach((img) => { img.loading = "eager"; });
-    }
-    const keep = new Set(wanted);
-    for (const url of [...preloaded.current.keys()]) if (!keep.has(url)) preloaded.current.delete(url);
-    for (const url of wanted) {
-      if (preloaded.current.has(url)) continue;
-      const image = new Image();
-      image.decoding = "async";
-      image.src = url;
-      void image.decode().catch(() => undefined);
-      preloaded.current.set(url, image);
-    }
-  }, [detail, stops, placed, current, queued, state?.decisions, focused, paperView]);
   // What the author reads now compiles first: the page says which view it
   // shows while it is on screen.
   useEffect(() => {

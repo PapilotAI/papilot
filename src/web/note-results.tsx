@@ -63,23 +63,6 @@ function optionLockText(reason: string) {
 // A dropped connection says nothing the author can act on beyond retrying.
 const optionError = (message: string) => /fetch failed|failed to fetch|networkerror|load failed/i.test(message)
   ? t('Request failed. Please try again.') : errorText(message);
-async function warmComparison(detail: RoundDetail, background = false) {
-  const strips = [...detail.sections.flatMap(section => section.blocks), ...detail.loose].flatMap(block => block.kind === 'context' ? [block.image] : block.kind === 'change' ? [...block.before, ...block.after] : []);
-  // Decode the first visible strips before swapping, so a ready comparison
-  // does not briefly show a blank page while its SVGs arrive.
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      Promise.allSettled([...new Set(strips.map(strip => detail.files + (strip.clean || strip.src)))].slice(0, 16).map(src => {
-        const image = new Image();
-        if (background) image.fetchPriority = 'low';
-        image.src = src; return image.decode();
-      })),
-      new Promise(resolve => { timer = setTimeout(resolve, 500); }),
-    ]);
-  } finally { clearTimeout(timer); }
-  return detail;
-}
 interface Links {
   task?: Task; optionsRequest?: OptionsRequest; previewRequest?: PreviewRequest; preview: Preview; setPreview: Dispatch<SetStateAction<Preview>>;
   cachedPreview: (id: string, key: string, round: number, option: string, version?: string) => RoundDetail | undefined;
@@ -243,7 +226,7 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
     }).finally(() => runningReturns.current.delete(key));
   }
   const value: Links = { task, optionsRequest, previewRequest: previewRequest && ((id, key, round, option, retry, version, background = false) => comparisonCache.read(previewKey(id, key, round, option, version),
-    background => previewRequest(id, key, round, option, retry, version, background).then(detail => warmComparison(detail, background)),
+    background => previewRequest(id, key, round, option, retry, version, background),
     // A second lightweight request promotes the engine's existing work. Keep
     // one decoded result and one promise for everyone waiting in this page.
     background ? () => { void previewRequest(id, key, round, option, retry, version, false).catch(() => {}); } : undefined)), cachedPreview: (id, key, round, option, version) => comparisonCache.peek(previewKey(id, key, round, option, version)), preview: preview?.round === task?.review?.round ? preview : null, setPreview, notes, loading, error, selected, reveal, focus, reload, showNote, focusNote,

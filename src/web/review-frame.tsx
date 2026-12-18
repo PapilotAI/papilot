@@ -656,7 +656,7 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
         const paper = doc.getElementById('paper');
         if (!paper) return;
         setDisplayedRound(Number(doc.documentElement.dataset.papilotRound) || undefined);
-        if (!changesOf && keepPdfRef.current && !doc.querySelector('.review-mode') && paper.querySelector('.comparison-waiting[data-state="failed"]') && !paper.querySelector('.pdf-strip img[src],.paper-page,.comparison-notice,.bib-entry')) {
+        if (!changesOf && keepPdfRef.current && !doc.querySelector('.review-mode') && paper.querySelector('.comparison-waiting[data-state="failed"]') && !paper.querySelector('.pdf-strip[data-strip-src],.pdf-strip img[src],.paper-page,.comparison-notice,.bib-entry')) {
           setPaperError(false); setPhase('error'); return;
         }
         // An inline edit/annotation error must not hide an otherwise usable

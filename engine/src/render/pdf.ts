@@ -29,8 +29,8 @@ import {
   openSvgDocument,
   closeSvgDocument,
   renderPageSvg,
+  renderPageSvgCrop,
   pageGlyphOutlines,
-  cropSvg,
   type GlyphOutlines,
 } from "./svg.ts";
 
@@ -1784,14 +1784,13 @@ export class PdfPage {
   private annots?: PageAnnotation[];
   private hasWidgets?: boolean;
   private shapes?: Rect[];
-  private fullSvg?: string;
   bounds: Rect;
   constructor(
     private document: number,
     readonly handle: number,
     public number: number,
     public label: string,
-    private renderSvg: () => string,
+    private renderSvgCrop: (clip: Rect) => string,
     private getOutlines: () => GlyphOutlines | undefined,
     private onAnnotRender: () => void,
     private getFormHandle: () => number,
@@ -2214,7 +2213,7 @@ export class PdfPage {
     return encodePng(width, height, pixels);
   }
   svg(clip: Rect = this.bounds) {
-    return cropSvg((this.fullSvg ??= this.renderSvg()), clip);
+    return this.renderSvgCrop(clip);
   }
   close() {
     pdf.FPDF_ClosePage(this.handle);
@@ -2363,7 +2362,7 @@ export class PdfDocument {
       pdf.FPDF_CloseDocument(clone);
     }
   }
-  pageSvg(number: number) {
+  private ensureSvgHandle() {
     if (this.svgHandle < 0) {
       const synthesized = this.svgDocumentBytes();
       if (synthesized) this.svgHandle = openSvgDocument(synthesized);
@@ -2373,7 +2372,13 @@ export class PdfDocument {
         this.svgHandle = this.glyphHandle;
       }
     }
-    return renderPageSvg(this.svgHandle, number);
+    return this.svgHandle;
+  }
+  pageSvg(number: number) {
+    return renderPageSvg(this.ensureSvgHandle(), number);
+  }
+  pageSvgCrop(number: number, clip: Rect) {
+    return renderPageSvgCrop(this.ensureSvgHandle(), number, clip);
   }
   get length() {
     return pdf.FPDF_GetPageCount(this.handle);
@@ -2409,7 +2414,7 @@ export class PdfDocument {
             handle,
             number,
             this.pageLabel(number) || String(number + 1),
-            () => this.pageSvg(number),
+            (clip) => this.pageSvgCrop(number, clip),
             () => this.pageOutlines(number),
             () => {
               this.renderedAnnots = true;

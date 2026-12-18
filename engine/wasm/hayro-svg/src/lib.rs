@@ -3,6 +3,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod svg_crop;
+use svg_crop::{SvgScene, crop_svg_fallback};
+
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::kurbo::{
     Affine, BezPath, Cap, Join, Line, ParamCurve, PathEl, PathSeg, Point, Rect, Shape, Stroke,
@@ -15,10 +18,12 @@ use hayro_interpret::{
 use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Rect as PdfRect, Stream};
 use hayro_syntax::page::Rotation;
 
-// Single-threaded WASM module: store open documents by handle and last output buffer.
+// Single-threaded WASM module: store open documents by handle, the active
+// cropped page scene for each open document, and the last output buffer.
 thread_local! {
     static DOCS: RefCell<Vec<Option<hayro_syntax::Pdf>>> = const { RefCell::new(Vec::new()) };
     static LAST_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static SCENES: RefCell<HashMap<i32, (usize, SvgScene)>> = RefCell::new(HashMap::new());
 }
 
 fn fnv1a_128_step(h: &mut u128, bytes: &[u8]) {
@@ -1015,11 +1020,100 @@ pub extern "C" fn doc_close(handle: i32) {
     if handle < 0 {
         return;
     }
+    SCENES.with(|cache| {
+        cache.borrow_mut().remove(&handle);
+    });
     DOCS.with(|docs| {
         if let Some(slot) = docs.borrow_mut().get_mut(handle as usize) {
             *slot = None;
         }
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn page_svg_crop(
+    handle: i32,
+    page_idx: usize,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+) -> i32 {
+    if handle < 0 {
+        return -1;
+    }
+    let hit = SCENES.with(|cache| {
+        let cache = cache.borrow();
+        cache.get(&handle).and_then(|(cached_page, scene)| {
+            (*cached_page == page_idx).then(|| scene.crop(x0, y0, x1, y1))
+        })
+    });
+    let cropped = if let Some(svg) = hit {
+        svg
+    } else {
+        // Release the document's previous page before converting the next one.
+        SCENES.with(|cache| {
+            cache.borrow_mut().remove(&handle);
+        });
+        let rendered = DOCS.with(|docs| {
+            let docs = docs.borrow();
+            let Some(Some(pdf)) = docs.get(handle as usize) else {
+                return None;
+            };
+            let pages = pdf.pages();
+            let page = pages.get(page_idx)?;
+            let cache = hayro_svg::RenderCache::new();
+            Some(hayro_svg::convert(
+                page,
+                &cache,
+                &hayro_interpret::InterpreterSettings::default(),
+                &hayro_svg::SvgRenderSettings::default(),
+            ))
+        });
+        let Some(full_svg) = rendered else {
+            return -1;
+        };
+        match SvgScene::parse(full_svg) {
+            Ok(scene) => {
+                let svg = scene.crop(x0, y0, x1, y1);
+                SCENES.with(|cache| {
+                    cache.borrow_mut().insert(handle, (page_idx, scene));
+                });
+                svg
+            }
+            Err(original) => crop_svg_fallback(&original, x0, y0, x1, y1),
+        }
+    };
+    let bytes = cropped.into_bytes();
+    let len = bytes.len() as i32;
+    LAST_OUT.with(|out| *out.borrow_mut() = bytes);
+    len
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn crop_svg_str(
+    ptr: *const u8,
+    len: usize,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+) -> i32 {
+    if ptr.is_null() {
+        return -1;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let Ok(svg) = std::str::from_utf8(slice) else {
+        return -1;
+    };
+    let cropped = match SvgScene::parse(svg.to_string()) {
+        Ok(scene) => scene.crop(x0, y0, x1, y1),
+        Err(original) => crop_svg_fallback(&original, x0, y0, x1, y1),
+    };
+    let bytes = cropped.into_bytes();
+    let out_len = bytes.len() as i32;
+    LAST_OUT.with(|out| *out.borrow_mut() = bytes);
+    out_len
 }
 
 #[unsafe(no_mangle)]

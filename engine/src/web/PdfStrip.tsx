@@ -10,6 +10,7 @@ import {
   type PointerEvent,
 } from "react";
 import type { Decision, Mark, Rect, Strip, TextGlyph } from "../types.ts";
+import { decodeLineChars, lineRect } from "../text-lines.ts";
 import { language as viewerLanguage, t, type Language } from "./i18n.ts";
 
 type UnitMark = Mark & { unit: string };
@@ -290,10 +291,13 @@ export const PdfStrip = memo(function PdfStrip({
 }) {
   // Keep every line searchable. Only visible strips need the individual
   // glyph boxes used for accurate pointer selection over the PDF image.
+  // Mount the underlying <img> only within a viewport overscan band so
+  // off-screen strips do not retain decoded SVG DOM and GPU textures.
   const box = useRef<HTMLDivElement>(null),
     pointerDown = useRef<{ x: number; y: number } | null>(null),
     [localHover, setLocalHover] = useState(false),
-    [detailed, setDetailed] = useState(false);
+    [detailed, setDetailed] = useState(false),
+    [showImage, setShowImage] = useState(() => typeof IntersectionObserver !== "function");
   const rendered = useRef(detailed),
     restoreSelection = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
@@ -303,6 +307,18 @@ export const PdfStrip = memo(function PdfStrip({
   }, [detailed]);
   useEffect(() => {
     const element = box.current!;
+    if (typeof IntersectionObserver !== "function") {
+      setShowImage(true);
+      return;
+    }
+    const root = element.closest("#paper");
+    const imageObserver = new IntersectionObserver(
+      (entries) => {
+        setShowImage(entries[0].isIntersecting);
+      },
+      { root, rootMargin: "100% 0px" },
+    );
+    imageObserver.observe(element);
     let nearby = false;
     const apply = () => {
       if (nearby === rendered.current) return;
@@ -335,12 +351,13 @@ export const PdfStrip = memo(function PdfStrip({
         nearby = entries[0].isIntersecting;
         update();
       },
-      { root: element.closest("#paper") },
+      { root },
     );
     observer.observe(element);
     document.addEventListener("selectionchange", update);
     return () => {
       settling.delete(apply);
+      imageObserver.disconnect();
       observer.disconnect();
       document.removeEventListener("selectionchange", update);
     };
@@ -348,20 +365,22 @@ export const PdfStrip = memo(function PdfStrip({
   const lines = useMemo(
     () =>
       image.text?.map((line) => ({
-        ...line,
-        rect: line.chars.reduce(
-          ([x0, y0, x1, y1], glyph) => [
-            Math.min(x0, glyph.rect[0]),
-            Math.min(y0, glyph.rect[1]),
-            Math.max(x1, glyph.rect[2]),
-            Math.max(y1, glyph.rect[3]),
-          ],
-          [image.width, image.height, 0, 0],
-        ) as TextGlyph["rect"],
+        line,
+        text: line.text,
+        rect:
+          lineRect(line) ??
+          ([image.width, image.height, 0, 0] as TextGlyph["rect"]),
       })),
     [image],
   );
-  const lineTiles = useMemo(() => (lines?.length ? tiles(lines, image) : []), [lines, image]);
+  const lineTiles = useMemo(
+    () => (detailed && lines?.length ? tiles(lines, image) : []),
+    [detailed, lines, image],
+  );
+  const decodedChars = useMemo(
+    () => (detailed && lines?.length ? lines.map((entry) => decodeLineChars(entry.line)) : null),
+    [detailed, lines],
+  );
   const edges = useMemo(
     () =>
       lines?.reduce(
@@ -375,25 +394,28 @@ export const PdfStrip = memo(function PdfStrip({
   );
   const text = useMemo(
     () =>
-      lines?.map((line, i) => (
-        <span className="pdf-text-line" key={i}>
-          {detailed ? (
-            <span className="pdf-line-run" style={lineStyle(line, lineTiles[i], image)}>
-              {line.chars.map((glyph, j) => (
-                <span key={j} className="pdf-glyph" style={{ letterSpacing: spacing(glyph, line.chars[j + 1], line.rect[3] - line.rect[1], image) }}>
-                  {glyph.text}
-                </span>
-              ))}
-            </span>
-          ) : (
-            <span className="pdf-line-preview" style={style(line, image)}>
-              {line.text}
-            </span>
-          )}
-          {"\n"}
-        </span>
-      )),
-    [image, lines, lineTiles, detailed],
+      lines?.map((line, i) => {
+        const chars = decodedChars?.[i];
+        return (
+          <span className="pdf-text-line" key={i}>
+            {detailed && chars ? (
+              <span className="pdf-line-run" style={lineStyle({ rect: line.rect, chars }, lineTiles[i], image)}>
+                {chars.map((glyph, j) => (
+                  <span key={j} className="pdf-glyph" style={{ letterSpacing: spacing(glyph, chars[j + 1], line.rect[3] - line.rect[1], image) }}>
+                    {glyph.text}
+                  </span>
+                ))}
+              </span>
+            ) : (
+              <span className="pdf-line-preview" style={style(line, image)}>
+                {line.text}
+              </span>
+            )}
+            {"\n"}
+          </span>
+        );
+      }),
+    [image, lines, lineTiles, decodedChars, detailed],
   );
   const interactive = Boolean(
     !clean &&
@@ -507,11 +529,13 @@ export const PdfStrip = memo(function PdfStrip({
           ["--strip-left" as string]: `${((image.left ?? 0) / image.pageWidth) * 100}%`,
         }
       : undefined;
+  const imageSrc = base + (clean || focus || useCleanForUnits ? image.clean : image.src);
   return (
     <div
       ref={box}
       className="pdf-strip"
       data-page={image.label}
+      data-strip-src={imageSrc}
       data-strip-page={image.page}
       data-strip-side={side}
       data-strip-left={image.left ?? 0}
@@ -528,16 +552,18 @@ export const PdfStrip = memo(function PdfStrip({
       onPointerDown={interactive ? onPointerDown : undefined}
       onClick={interactive ? onClick : undefined}
     >
-      <img
-        src={base + (clean || focus || useCleanForUnits ? image.clean : image.src)}
-        alt={image.text?.length ? "" : label}
-        width={image.width}
-        height={image.height}
-        loading="lazy"
-        decoding="async"
-        draggable={false}
-        aria-hidden={Boolean(image.text?.length)}
-      />
+      {showImage && (
+        <img
+          src={imageSrc}
+          alt={image.text?.length ? "" : label}
+          width={image.width}
+          height={image.height}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          aria-hidden={Boolean(image.text?.length)}
+        />
+      )}
       {!clean && !useCleanForUnits && <StripMarks image={image} focus={focus} />}
       {showUnitOverlay && (
         <svg className="pdf-unit-marks" viewBox={`0 0 ${image.width} ${image.height}`} aria-hidden="true">

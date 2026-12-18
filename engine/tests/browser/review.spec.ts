@@ -295,6 +295,56 @@ test("long reviews keep searchable text and preserve selections while limiting g
   })).toBe(true);
   expect(await allText()).toEqual(original);
 });
+test("long reviews with unique strip URLs keep mounted images bounded to viewport overscan", async ({ page }) => {
+  await page.route("**/rounds/1", async route => {
+    const response = await route.fetch(), detail = await response.json();
+    const blocks = Array.from({ length: 100 }, (_, i) => ({
+      kind: "context",
+      image: {
+        src: `unique-strip-${i}.svg`,
+        clean: `unique-strip-${i}.svg`,
+        width: 600,
+        height: 240,
+        page: i + 1,
+        label: `unique-${i}`,
+        text: [{ text: `UniqueStripText${i}`, rect: [20, 20, 180, 34], delta: Array.from(`UniqueStripText${i}`, (_, c) => c === 0 ? [20480, 20480, 26624, 34816] : [6144, 0, 6144, 0]).flat() }],
+      },
+    }));
+    detail.sections.unshift({ node: "unique-fixture", title: "Unique fixture", number: "", blocks });
+    await route.fulfill({ json: detail });
+  });
+  await page.route("**/unique-strip-*.svg", route =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 240" width="600" height="240"><rect x="10" y="10" width="580" height="220" fill="#fff"/></svg>`,
+    }),
+  );
+  await page.reload();
+  const first = page.locator('.pdf-strip[data-page="unique-0"]');
+  const last = page.locator('.pdf-strip[data-page="unique-99"]');
+  await first.waitFor();
+  await page.locator("#paper").evaluate(paper => { paper.scrollTop = 0; });
+  await expect(first.locator("img")).toHaveCount(1);
+  await expect(last.locator("img")).toHaveCount(0);
+  const topMounted = await page.locator('.pdf-strip[data-page^="unique-"] img').count();
+  expect(topMounted).toBeGreaterThan(0);
+  expect(topMounted).toBeLessThan(25);
+  // Offscreen strips keep their searchable text even when their <img> is detached.
+  await expect(last.locator(".pdf-text")).toContainText("UniqueStripText99");
+
+  // Scroll to bottom: last strip mounts its image, first strip detaches its image.
+  await last.evaluate(el => el.scrollIntoView({ block: "center" }));
+  await expect(last.locator("img")).toHaveCount(1);
+  await expect(first.locator("img")).toHaveCount(0);
+  const bottomMounted = await page.locator('.pdf-strip[data-page^="unique-"] img').count();
+  expect(bottomMounted).toBeGreaterThan(0);
+  expect(bottomMounted).toBeLessThan(25);
+
+  // Scroll back to top: first strip re-mounts its image, last detaches.
+  await first.evaluate(el => el.scrollIntoView({ block: "center" }));
+  await expect(first.locator("img")).toHaveCount(1);
+  await expect(last.locator("img")).toHaveCount(0);
+});
 test("expanding a selected compact line preserves its boundaries and copy text", async ({ page }) => {
   const equation = "w(v) = |left(v)|.";
   await page.route("**/rounds/1", async route => {
