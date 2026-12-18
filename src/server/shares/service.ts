@@ -233,18 +233,29 @@ export class ShareService {
 
   // ---- Syncing ----------------------------------------------------------
 
-  sync(projectId: string, shareId: string): Promise<PaperShare> {
+  async sync(projectId: string, shareId: string): Promise<PaperShare> {
     this.share(projectId, shareId);
-    return this.serial(shareId, () => this.pull(projectId, shareId));
+    return (await this.serial(shareId, () => this.pull(projectId, shareId))).share;
   }
 
-  private async pull(projectId: string, shareId: string): Promise<PaperShare> {
-    let row = this.share(projectId, shareId);
-    if (row.final_synced_at) return this.summary(row);
+  /** Pulls every share of the paper that still pulls; `changes` counts what arrived. */
+  async syncAll(projectId: string) {
+    const results = await Promise.allSettled(this.pullable(projectId).map(shareId => this.serial(shareId, () => this.pull(projectId, shareId))));
+    let synced = 0, failed = 0, changes = 0;
+    for (const result of results) {
+      if (result.status === 'fulfilled') { synced++; changes += result.value.received; } else failed++;
+    }
+    return { synced, failed, changes, deferred: this.deferred(projectId).length };
+  }
+
+  private async pull(projectId: string, shareId: string): Promise<{ share: PaperShare; received: number }> {
+    let row = this.share(projectId, shareId), received = 0;
+    if (row.final_synced_at) return { share: this.summary(row), received };
     try {
       for (let page = 0; page < 10_000; page++) {
         const changes = await this.client.changes(row.share_origin, shareId, row.author_key, row.cursor, this.options.pageSize ?? SHARE_LIMITS.pageSize);
         await this.apply(projectId, row, changes);
+        received += changes.changes?.length ?? 0;
         row = this.share(projectId, shareId);
         if (!changes.more || !changes.changes.length) break;
       }
@@ -259,7 +270,7 @@ export class ShareService {
       this.setError(shareId, error);
       throw error;
     }
-    return this.summary(this.share(projectId, shareId));
+    return { share: this.summary(this.share(projectId, shareId)), received };
   }
 
   private async apply(projectId: string, share: ShareRow, page: ShareChangesResponse) {

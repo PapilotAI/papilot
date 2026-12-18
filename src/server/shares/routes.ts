@@ -71,8 +71,7 @@ export function registerShareRoutes(app: FastifyInstance, { service, store, conn
   // Every share of the paper that still pulls: on open, focus and every minute while shown.
   app.post<{ Params: Params }>('/api/projects/:id/shares/sync', config, async (request, reply) => {
     local(request, reply);
-    const results = await Promise.allSettled(service.pullable(request.params.id).map(shareId => service.sync(request.params.id, shareId)));
-    return { synced: results.filter(result => result.status === 'fulfilled').length, failed: results.filter(result => result.status === 'rejected').length };
+    return service.syncAll(request.params.id);
   });
   app.post<{ Params: Params; Body: Body }>('/api/projects/:id/shares/deferred/:annotationId', config, async (request, reply) => {
     local(request, reply);

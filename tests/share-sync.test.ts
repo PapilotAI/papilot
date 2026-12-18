@@ -77,7 +77,9 @@ test('pulling reviewer comments imports each once, and edits, deletions and rena
     const n2 = s.note(s.commentId(c2.clientId))!;
     paper.store.saveAnnotation({ ...n2, comment: 'Shorten this. (I agree)' });
     assert.equal((await ada.edit(c2.clientId, 'Shorten this paragraph.', 1)).status, 200);
-    await s.sync();
+    // The workspace's background pull: what arrived, and what waits for the author.
+    assert.deepEqual((await paper.request('POST', '/api/projects/paper/shares/sync')).body, { synced: 1, failed: 0, changes: 1, deferred: 1 });
+    assert.deepEqual((await paper.request('POST', '/api/projects/paper/shares/sync')).body, { synced: 1, failed: 0, changes: 0, deferred: 1 });
     assert.equal(paper.store.annotation('paper', n2.id).comment, 'Shorten this. (I agree)');
     assert.equal(s.row(s.commentId(c2.clientId))?.state, 'deferred');
     let listed = (await paper.request('GET', '/api/projects/paper/shares')).body as PaperShares;
@@ -173,7 +175,7 @@ test('stopping sharing pulls once more, then the share no longer syncs', { skip,
     assert.equal(s.notes().length, 1, 'the comment made before the end arrived in the final pull');
     const before = paper.server.requests.length;
     const bulk = await paper.request('POST', '/api/projects/paper/shares/sync');
-    assert.deepEqual(bulk.body, { synced: 0, failed: 0 });
+    assert.deepEqual(bulk.body, { synced: 0, failed: 0, changes: 0, deferred: 0 });
     assert.equal(paper.server.requests.length, before);
     // An ended share takes no new version.
     assert.equal((await paper.request('POST', `/api/projects/paper/shares/${s.share.shareId}/publish`, s.built)).status, 410);
