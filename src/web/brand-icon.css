@@ -29,7 +29,7 @@
 :where(.brand-icon[data-brand=zotero]){--brand-color:#cc2936}
 
 /* T3 Code inline SVG fills (light & dark inherit theme ink via --text) */
-.brand-mono-fill{fill:var(--text,#0f0f0f)}
+.brand-mono-fill{fill:currentColor}
 .brand-claude-fill{fill:#d97757}
 .brand-git-fill{fill:#de4c36}
 .brand-opencode-frame{fill:#211e1e}

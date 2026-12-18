@@ -33,20 +33,25 @@ for (const token of ['--bg', '--canvas', '--bg-muted', '--text', '--text-2', '--
 const desktopEnvCss = read('desktop/environment.css');
 const desktopLightVars = parseRootBlock(desktopEnvCss, /:root\s*\{([\s\S]*?)\}/);
 const desktopDarkVars = parseRootBlock(desktopEnvCss, /@media\s*\(prefers-color-scheme\s*:\s*dark\)\s*\{\s*:root\s*\{([\s\S]*?)\}/);
-for (const token of ['--bg', '--raised', '--text', '--text-2', '--text-3', '--green', '--danger', '--primary-fg']) {
+for (const token of ['--bg', '--raised', '--text', '--text-2', '--text-3', '--green', '--primary-fg']) {
   assert.equal(desktopLightVars[token], lightThemeVars[token], `desktop/environment.css light ${token} should match theme.css`);
   assert.equal(desktopDarkVars[token], darkThemeVars[token], `desktop/environment.css dark ${token} should match theme.css`);
 }
+assert.equal(desktopLightVars['--danger'], lightThemeVars['--red'], 'desktop/environment.css light --danger should match theme.css --red for >=4.5:1 on --danger-soft');
+assert.equal(desktopDarkVars['--danger'], darkThemeVars['--danger'], 'desktop/environment.css dark --danger should match theme.css');
+assert.equal(desktopDarkVars['--surface'], darkThemeVars['--bg-subtle'], 'desktop/environment.css dark --surface should step below --raised');
 assert.equal(desktopLightVars['--primary-bg'], lightThemeVars['--primary'], 'desktop/environment.css light --primary-bg should match --primary');
 assert.equal(desktopDarkVars['--primary-bg'], darkThemeVars['--primary'], 'desktop/environment.css dark --primary-bg should match --primary');
 
 const siteCss = read('site/style.css');
 const siteLightVars = parseRootBlock(siteCss, /:root\s*\{([\s\S]*?)\}/);
 const siteDarkVars = parseRootBlock(siteCss, /:root\[data-theme=dark\]\s*\{([\s\S]*?)\}/);
-for (const token of ['--bg', '--text', '--text-2', '--text-3', '--accent', '--green', '--red']) {
+for (const token of ['--bg', '--text', '--text-2', '--text-3', '--green', '--red']) {
   assert.equal(siteLightVars[token], lightThemeVars[token], `site/style.css light ${token} should match theme.css`);
   assert.equal(siteDarkVars[token], darkThemeVars[token], `site/style.css dark ${token} should match theme.css`);
 }
+assert.equal(siteLightVars['--accent'], lightThemeVars['--accent'], 'site/style.css light --accent should match theme.css');
+assert.equal(siteDarkVars['--accent'], desktopDarkVars['--accent'], 'site/style.css dark --accent should use AA-safe dark link cobalt');
 assert.equal(siteLightVars['--button'], lightThemeVars['--primary'], 'site/style.css light --button should match --primary');
 assert.equal(siteDarkVars['--button'], darkThemeVars['--primary'], 'site/style.css dark --button should match --primary');
 
@@ -87,8 +92,11 @@ const invalidOutlines = [];
 const undefinedLegacyTokens = [];
 for (const file of cssFiles) {
   const content = read(file);
-  for (const match of content.matchAll(/\{[^{}]*background(?:-color)?\s*:\s*var\(--(?:primary|accent)(?:-hover)?\)[^{}]*color\s*:\s*(?:#fff(?:fff)?|white)\b[^{}]*\}/gi)) {
-    violations.push(`${file}: ${match[0].slice(0, 120)}`);
+  for (const match of content.matchAll(/\{[^{}]*\}/g)) {
+    const block = match[0];
+    if (/background(?:-color)?\s*:\s*var\(--(?:primary|accent)(?:-hover)?\)/i.test(block) && /(?:^|[;{\s])color\s*:\s*(?:#fff(?:fff)?|white)\b/i.test(block)) {
+      violations.push(`${file}: ${block.replace(/\s+/g, ' ').slice(0, 120)}`);
+    }
   }
   for (const match of content.matchAll(/outline\s*:[^;{}]*var\(--ring\)/gi)) {
     invalidOutlines.push(`${file}: ${match[0]}`);
@@ -130,6 +138,33 @@ for (const [mode, vars] of [['light', lightThemeVars], ['dark', darkThemeVars]])
   }
   const primaryRatio = contrastRatio(vars['--primary-fg'], vars['--primary']);
   assert.ok(primaryRatio >= 4.5, `${mode} --primary-fg (${vars['--primary-fg']}) on --primary (${vars['--primary']}) has contrast ${primaryRatio.toFixed(2)}:1 < 4.5:1`);
+  for (const [fg, bg] of [['--red-fg', '--red'], ['--purple-fg', '--purple']]) {
+    const r = contrastRatio(vars[fg], vars[bg]);
+    assert.ok(r >= 4.5, `${mode} ${fg} (${vars[fg]}) on ${bg} (${vars[bg]}) has contrast ${r.toFixed(2)}:1 < 4.5:1`);
+  }
+}
+for (const id of Object.keys(PRESETS)) {
+  for (const mode of ['light', 'dark']) {
+    const vars = appearanceVariables({ ...DEFAULT_APPEARANCE, preset: id }, mode);
+    for (const [fg, bg] of [['--text', '--bg'], ['--text-2', '--bg'], ['--text', '--raised'], ['--text-2', '--raised'], ['--accent-fg', '--accent'], ['--primary-fg', '--primary']]) {
+      const r = contrastRatio(vars[fg], vars[bg]);
+      assert.ok(r >= 4.5, `preset ${id}.${mode} ${fg} (${vars[fg]}) on ${bg} (${vars[bg]}) has contrast ${r.toFixed(2)}:1 < 4.5:1`);
+    }
+  }
+}
+for (const [mode, vars] of [['light', desktopLightVars], ['dark', desktopDarkVars]]) {
+  for (const [fg, bg] of [['--green', '--green-soft'], ['--danger', '--danger-soft'], ['--accent', '--bg'], ['--accent', '--raised'], ['--primary-fg', '--primary-bg']]) {
+    const r = contrastRatio(vars[fg], vars[bg]);
+    assert.ok(r >= 4.5, `desktop/environment.css ${mode} ${fg} (${vars[fg]}) on ${bg} (${vars[bg]}) has contrast ${r.toFixed(2)}:1 < 4.5:1`);
+  }
+}
+for (const bg of ['--bg', '--bg-subtle', '--bg-muted']) {
+  const r = contrastRatio(siteDarkVars['--accent'], siteDarkVars[bg]);
+  assert.ok(r >= 4.5, `site/style.css dark --accent (${siteDarkVars['--accent']}) on ${bg} (${siteDarkVars[bg]}) has contrast ${r.toFixed(2)}:1 < 4.5:1`);
+}
+for (const [mode, vars] of [['light', siteLightVars], ['dark', siteDarkVars]]) {
+  const r = contrastRatio('#ffffff', vars['--button']);
+  assert.ok(r >= 4.5, `site/style.css ${mode} #ffffff on --button (${vars['--button']}) has contrast ${r.toFixed(2)}:1 < 4.5:1`);
 }
 
 console.log(`PASS: Design tokens synced across theme.css, appearance.ts (${Object.keys(PRESETS).length} presets), and engine/src/web/style.css`);

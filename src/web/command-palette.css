@@ -32,7 +32,6 @@ dialog.command-palette-dialog {
 }
 
 :root[data-theme="dark"] dialog.command-palette-dialog {
-  background: color-mix(in srgb, var(--raised) var(--glass-opacity), transparent);
   border-color: rgb(255 255 255 / 8%);
   box-shadow:
     inset 0 1px rgb(255 255 255 / 4%),

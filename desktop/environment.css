@@ -19,10 +19,10 @@
   --primary-fg:#ffffff;
   --badge-text:#1b4ed8;
   --green:#15803d;
-  --green-soft:#e6f6ec;
+  --green-soft:#eaf7ef;
   --amber:#bb4d00;
   --amber-soft:#fcf4e8;
-  --danger:#dc2626;
+  --danger:#cf222e;
   --danger-soft:#fcebec;
   --r-sm:4px;
   --r:6px;
@@ -41,8 +41,10 @@
     --bg:#000000;
     --canvas:#000000;
     --raised:#111111;
-    --surface:#111111;
-    --muted:rgb(255 255 255/.04);
+    --surface:#0a0a0a;
+    --muted:#1c1c1f;
+    --control-bg:#141416;
+    --control-hover:#1f1f23;
     --line:rgb(255 255 255/.08);
     --line-strong:rgb(255 255 255/.12);
     --line-hover:rgb(255 255 255/.2);
@@ -76,7 +78,7 @@ header{display:flex;align-items:center;margin-bottom:22px}
 .brand-mark .mark-line{fill:#ff6a64}
 .brand-mark .mark-bottom{fill:#4d93f8}
 @media (prefers-color-scheme:dark){
-  .brand-mark .mark-top{fill:#7aa7ff}
+  .brand-mark .mark-top{fill:#d8e2f9}
 }
 h1{font-size:20px;font-weight:600;letter-spacing:-.02em;line-height:1.3;margin:0 0 6px}
 .muted{color:var(--text-2);font-size:13px;line-height:1.55;margin:0}
@@ -113,11 +115,11 @@ h1{font-size:20px;font-weight:600;letter-spacing:-.02em;line-height:1.3;margin:0
 h3{font-weight:600;font-size:13px;margin:0 0 4px}
 .command{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--surface);border:1px solid var(--line);padding:7px 10px 7px 12px;border-radius:var(--r);margin:14px 0 8px}
 code{font-family:ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;font-size:12px}
-.command button{padding:5px 10px;background:var(--raised)}
-button,select{font:inherit;font-size:12px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--raised);color:inherit;padding:7px 12px}
+.command button{padding:5px 10px;background:var(--control-bg,var(--raised))}
+button,select{font:inherit;font-size:12px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--control-bg,var(--raised));color:inherit;padding:7px 12px}
 button{cursor:pointer;transition:background-color .15s,border-color .15s,transform .1s}
 button:active:not(:disabled){transform:scale(.97)}
-button:hover:not(:disabled){background:var(--muted);border-color:var(--line-hover)}
+button:hover:not(:disabled){background:var(--control-hover,var(--muted));border-color:var(--line-hover)}
 button:disabled{opacity:.5;cursor:default}
 .text-button{border:0;background:transparent;color:var(--accent);padding:3px 0;font-size:12px;white-space:nowrap}
 .text-button:hover:not(:disabled){background:transparent;color:var(--accent-hover);text-decoration:underline}
@@ -149,4 +151,5 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;max-height:120px;
 }
 @media(prefers-reduced-motion:reduce){
   .option,button{transition:none}
+  button:active:not(:disabled){transform:none}
 }

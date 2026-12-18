@@ -275,8 +275,7 @@ const ELEMENT_EXTRACTOR_HELPERS = `
  * Builds the isolated-world script that renders a closed-Shadow-DOM interactive
  * element & freeform-region picker directly on top of a live webpage.
  */
-export function buildInteractivePickerScript(accentHex?: string): string {
-  const safeAccent = accentHex && /^#[0-9a-f]{6}$/i.test(accentHex) ? accentHex : '';
+export function buildInteractivePickerScript(): string {
   return `new Promise((resolve) => {
     if (typeof globalThis.__papilotPickerCancel === 'function') {
       try { globalThis.__papilotPickerCancel(); } catch {}
@@ -290,13 +289,13 @@ export function buildInteractivePickerScript(accentHex?: string): string {
     style.textContent = \`
       :host {
         all: initial;
-        --picker-accent: ${safeAccent || '#1b4ed8'};
+        --picker-accent: #1b4ed8;
         --picker-fill: color-mix(in srgb, var(--picker-accent) 13%, transparent);
         --picker-drag-fill: color-mix(in srgb, var(--picker-accent) 16%, transparent);
       }
       @media (prefers-color-scheme: dark) {
         :host {
-          --picker-accent: ${safeAccent || '#346bf1'};
+          --picker-accent: #346bf1;
         }
       }
       .box {

@@ -1352,3 +1352,10 @@
     align-items: center;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .connect-subtle-btn:active:not(:disabled),
+  .connect-ghost-danger-btn:active:not(:disabled) {
+    transform: none;
+  }
+}
