@@ -23,7 +23,6 @@ const directCommand: Probe = (file, args, env) => new Promise(resolve => {
   child.on('error', () => resolve(null));
   child.on('close', code => resolve(code === 0 ? stdout.trim() : null));
 });
-const DIRECT_WIN_EXTS = new Set(['.exe', '.com']);
 
 // MiKTeX and TeX Live install here on Windows, often without being on PATH.
 function texDirectories(env: NodeJS.ProcessEnv) {
@@ -52,15 +51,9 @@ export async function detectTypst(env: NodeJS.ProcessEnv = process.env, platform
     ? Object.keys(env).filter(key => key.toLowerCase() === 'path').flatMap(key => (env[key] || '').split(';'))
     : (env.PATH || '').split(path.delimiter);
   const directories = pathEntries.map(dir => (isWin ? dir.trim().replace(/^"|"$/g, '') : dir)).filter(Boolean);
-  // Typst preview and compilation spawn `typst` directly without a shell, so on
-  // Windows only native executable extensions (.exe/.com) are usable; extensionless
-  // files and .cmd/.bat shims cannot be executed directly and must be skipped.
-  const rawPathext = isWin
-    ? (Object.entries(env).find(([key]) => key.toLowerCase() === 'pathext')?.[1] || '.EXE;.COM')
-    : '';
-  const extensions = isWin
-    ? rawPathext.split(';').map(ext => ext.trim()).filter(ext => DIRECT_WIN_EXTS.has(ext.toLowerCase()))
-    : [''];
+  // Typst preview spawns `typst` directly without a shell; on Windows libuv
+  // ignores PATHEXT and checks .com before .exe, never executing batch shims.
+  const extensions = isWin ? ['.com', '.exe'] : [''];
   let file: string | null = null;
   for (const directory of directories) {
     for (const extension of extensions) {

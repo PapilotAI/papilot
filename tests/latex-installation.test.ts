@@ -72,7 +72,7 @@ test('PhiTeX detection reads the version of the phitex on PATH, and runs nothing
 test('Typst detection reads version and resolved path when typst is on PATH, and runs nothing without one', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-typst-'));
   try {
-    const env = { PATH: directory, PATHEXT: '.EXE;.CMD' }, executable = path.join(directory, process.platform === 'win32' ? 'typst.EXE' : 'typst');
+    const env = { PATH: directory }, executable = path.join(directory, process.platform === 'win32' ? 'typst.exe' : 'typst');
     assert.equal(await detectTypst(env, process.platform, async () => { throw new Error('No commands should run when Typst is absent'); }), null);
     fs.writeFileSync(executable, '', { mode: 0o755 });
     const probe = async (file: string, args: string[]) => { assert.equal(file, executable); assert.deepEqual(args, ['--version']); return 'typst 0.13.1 (8ace67d9)'; };
@@ -81,13 +81,13 @@ test('Typst detection reads version and resolved path when typst is on PATH, and
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('Typst detection honors quoted Windows Path entries and ignores extensionless files and .cmd/.bat shims', async () => {
+test('Typst detection honors quoted Windows Path entries and matches direct libuv .com/.exe lookup', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-typst-win-'));
   try {
-    // Extensionless files and .CMD/.BAT shims cannot be spawned directly by Typst preview/compilation.
+    // Extensionless files and .cmd/.bat shims cannot be spawned directly by Typst preview.
     fs.writeFileSync(path.join(directory, 'typst'), 'non-runnable', { mode: 0o755 });
-    fs.writeFileSync(path.join(directory, 'typst.CMD'), '@echo typst 0.14.0', { mode: 0o755 });
-    fs.writeFileSync(path.join(directory, 'typst.BAT'), '@echo typst 0.14.0', { mode: 0o755 });
+    fs.writeFileSync(path.join(directory, 'typst.cmd'), '@echo typst 0.14.0', { mode: 0o755 });
+    fs.writeFileSync(path.join(directory, 'typst.bat'), '@echo typst 0.14.0', { mode: 0o755 });
     assert.equal(
       await detectTypst({ Path: `"${directory}"`, PATHEXT: '.CMD;.BAT;.EXE' }, 'win32', async () => {
         throw new Error('Shims must not be probed for direct Typst execution');
@@ -95,16 +95,29 @@ test('Typst detection honors quoted Windows Path entries and ignores extensionle
       null,
     );
 
-    const exe = path.join(directory, 'typst.EXE');
+    // Direct Windows spawn ignores PATHEXT (even if .EXE is omitted) and finds typst.exe.
+    const exe = path.join(directory, 'typst.exe');
     fs.writeFileSync(exe, '', { mode: 0o755 });
-    const probed: string[] = [];
-    const result = await detectTypst({ Path: `"${directory}"`, PATHEXT: '.CMD;.BAT;.EXE' }, 'win32', async (file, args) => {
-      probed.push(file);
+    const probedExe: string[] = [];
+    const exeResult = await detectTypst({ Path: `"${directory}"`, PATHEXT: '.CMD;.BAT' }, 'win32', async (file, args) => {
+      probedExe.push(file);
       assert.deepEqual(args, ['--version']);
       return 'typst 0.14.0 (abcdef)';
     });
-    assert.deepEqual(probed, [exe]);
-    assert.deepEqual(result, { version: '0.14.0', path: fs.realpathSync(exe) });
+    assert.deepEqual(probedExe, [exe]);
+    assert.deepEqual(exeResult, { version: '0.14.0', path: fs.realpathSync(exe) });
+
+    // libuv checks .com before .exe regardless of PATHEXT order.
+    const com = path.join(directory, 'typst.com');
+    fs.writeFileSync(com, '', { mode: 0o755 });
+    const probedCom: string[] = [];
+    const comResult = await detectTypst({ Path: `"${directory}"`, PATHEXT: '.EXE;.COM' }, 'win32', async (file, args) => {
+      probedCom.push(file);
+      assert.deepEqual(args, ['--version']);
+      return 'typst 0.14.1 (fedcba)';
+    });
+    assert.deepEqual(probedCom, [com]);
+    assert.deepEqual(comResult, { version: '0.14.1', path: fs.realpathSync(com) });
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 

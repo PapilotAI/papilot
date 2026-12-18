@@ -659,17 +659,21 @@ try {
   const paletteInput = guardPage.getByRole('combobox', { name: /Search commands/i });
   await expect(paletteInput).toBeVisible();
   await paletteInput.fill('Open setup guide');
+  const failedSave = guardPage.waitForResponse(response => response.url().endsWith('/annotations/note1') && response.status() === 500);
   await guardPage.keyboard.press('Enter');
+  await failedSave;
   // Failed note save must block opening onboarding and keep the draft in the editor.
   await expect(guardPage.locator('.onboarding-page')).toHaveCount(0);
   await expect(noteInput).toBeVisible();
   await expect(noteInput).toHaveValue('Unsaved PDF draft before setup');
+  await expect(guardPage.getByRole('alert').first()).toContainText('Could not save note.');
   assert.deepEqual(savedComments, []);
   // When note saving succeeds, the draft commits first and onboarding opens cleanly.
   failNoteSave = false;
   await guardPage.keyboard.press('ControlOrMeta+k');
   await expect(paletteInput).toBeVisible();
   await paletteInput.fill('Open setup guide');
+  await expect(guardPage.getByRole('option', { name: /Open setup guide/ })).toBeVisible();
   await guardPage.keyboard.press('Enter');
   await expect.poll(() => savedComments.length).toBe(1);
   assert.equal(savedComments[0], 'Unsaved PDF draft before setup');
@@ -717,6 +721,13 @@ try {
   agentDefaultPage.on('pageerror', error => errors.push(error.message));
   await agentDefaultPage.goto(origin);
   await expect(agentDefaultPage.getByRole('heading', { name: 'Welcome to Papilot', exact: true })).toBeVisible();
+  // Command Palette must not expose "Open setup guide" while first-run onboarding is already open.
+  await agentDefaultPage.keyboard.press('ControlOrMeta+k');
+  const firstRunPalette = agentDefaultPage.getByRole('combobox', { name: /Search commands/i });
+  await expect(firstRunPalette).toBeVisible();
+  await firstRunPalette.fill('Open setup guide');
+  await expect(agentDefaultPage.getByRole('option', { name: /Open setup guide/ })).toHaveCount(0);
+  await agentDefaultPage.keyboard.press('Escape');
   // Automatic preference must NOT have locked onto unauthenticated Writer while onboarding is open.
   assert.equal(await agentDefaultPage.evaluate(() => localStorage.getItem('papilot:agent')), null);
   await agentDefaultPage.getByRole('button', { name: 'Next', exact: true }).click();
