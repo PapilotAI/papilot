@@ -7,22 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import * as RelayDb from "../db.ts";
-
-// Production builders are Effects; PGlite's are promises, so each one becomes an Effect when yielded.
-const asEffects = (value: object): unknown =>
-  new Proxy(value, {
-    get(target, key) {
-      if (key === Symbol.iterator) {
-        return () => Effect.promise(() => target as PromiseLike<unknown>)[Symbol.iterator]();
-      }
-      const member: unknown = Reflect.get(target, key);
-      if (typeof member !== "function") return member;
-      return (...args: Array<unknown>) => {
-        const result: unknown = member.apply(target, args);
-        return typeof result === "object" && result !== null ? asEffects(result) : result;
-      };
-    },
-  });
+import { asEffects } from "./pglite.ts";
 
 /** A migrated in-memory Postgres; `db` seeds and reads rows, `layer` provides it as RelayDb. */
 export const makePgliteRelayDb = Effect.gen(function* () {

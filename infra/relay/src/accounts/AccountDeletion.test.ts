@@ -174,7 +174,13 @@ describe("AccountDeletion", () => {
       const fakeDb = {
         execute: (query: SQL) =>
           Effect.sync(() => {
-            calls.push(`lock ${params(query).join(",")}`);
+            const { sql, params } = dialect.sqlToQuery(query);
+            const action = sql.startsWith("insert into")
+              ? "enqueue"
+              : sql.includes("for update")
+                ? "lock shares"
+                : "lock";
+            calls.push(`${action} ${params.join(",")}`);
           }),
         select: () => ({
           from: (table: Table) => ({
@@ -231,6 +237,10 @@ describe("AccountDeletion", () => {
           "delete relay_mobile_devices user_1",
           "delete relay_delivery_attempts user_1",
           "delete relay_managed_tunnel_limits user_1",
+          "lock user_1",
+          "lock shares user_1",
+          "enqueue user_1",
+          "delete relay_shares user_1",
           "delete relay_user_settings_sync user_1",
           "delete relay_user_activity_events user_1",
           "unlink-t3chat user_1",
@@ -262,6 +272,7 @@ describe("AccountDeletion", () => {
     // processPending selects the pending deletions, then the notices to send.
     const selected = [pending, []];
     const fakeDb = {
+      execute: () => Effect.void,
       select: () => {
         const rows = selected.shift() ?? [];
         return {
