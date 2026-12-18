@@ -603,6 +603,10 @@ export interface LatexInstallation {
   version: string | null;
   path: string;
 }
+export interface TypstInstallation {
+  version: string | null;
+  path: string;
+}
 /** What compiles papers on this host: latexmk, or the experimental PhiTeX
  *  when installed (its version, else null). */
 export interface CompilerChoice {

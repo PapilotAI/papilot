@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnCommand } from '../../bin/agent-paths.mjs';
-import type { LatexInstallation } from '../shared.ts';
+import type { LatexInstallation, TypstInstallation } from '../shared.ts';
 
 type Probe = (file: string, args: string[], env: NodeJS.ProcessEnv) => Promise<string | null>;
 const command: Probe = (file, args, env) => new Promise(resolve => {
@@ -32,6 +32,21 @@ export async function detectPhitex(env: NodeJS.ProcessEnv = process.env, platfor
   });
   const banner = file ? await probe(file, ['--version'], env) : null;
   return banner?.match(/^phitex (\S+)/m)?.[1] ?? null;
+}
+
+// Typst's version and resolved executable path when `typst` is on the server's PATH.
+export async function detectTypst(env: NodeJS.ProcessEnv = process.env, platform = process.platform, probe: Probe = command): Promise<TypstInstallation | null> {
+  const extensions = platform === 'win32' ? ['', ...(env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';')] : [''];
+  const file = (env.PATH || '').split(path.delimiter).filter(Boolean).flatMap(directory => extensions.map(extension => path.resolve(directory, 'typst' + extension))).find(candidate => {
+    try { fs.accessSync(candidate, platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK); return fs.statSync(candidate).isFile(); } catch { return false; }
+  });
+  if (!file) return null;
+  const banner = await probe(file, ['--version'], env);
+  if (banner === null) return null;
+  const version = banner.match(/^typst\s+(\S+)/im)?.[1] ?? null;
+  let resolved = file;
+  try { resolved = fs.realpathSync(file); } catch { /* keep candidate path */ }
+  return { version, path: resolved };
 }
 
 // Identify the installation actually found on the server's PATH. In particular,
