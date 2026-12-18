@@ -48,6 +48,7 @@ try {
       if (url.pathname.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
       if (url.pathname.endsWith('/files')) return json({ document: 'main.tex', files: [] });
       if (url.pathname.endsWith('/skills')) return json({ skills: [] });
+      if (url.pathname.endsWith('/shares/sync')) return json({ synced: 0, failed: 0, changes: 0, deferred: 0 });
       if (url.pathname.endsWith('/git')) return json(git);
       if (url.pathname.endsWith('/git/overview')) return json({ worktrees: [], commits: [], truncated: false });
       if (url.pathname.endsWith('/manuscript')) return json({ git, document: 'main.tex', build: { status: 'ready', key: 'pdf', document: 'main.tex', pages: [[612, 792], [612, 792]] }, annotations });
