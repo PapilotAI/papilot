@@ -147,8 +147,9 @@
 
 .onboarding-row-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   min-width: 0;
 }
 
@@ -279,6 +280,7 @@
   font-weight: 500;
   line-height: 1.5;
   flex-shrink: 0;
+  max-width: 100%;
 }
 
 .onboarding-pill.is-warn {
@@ -794,5 +796,39 @@
   .onboarding-page input.switch:checked::before,
   .onboarding-page input.switch:checked:active:not(:disabled)::before {
     transform: translateX(14px);
+  }
+}
+
+@media (max-width: 520px) {
+  .onboarding-row.is-tool {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    row-gap: 8px;
+  }
+
+  .onboarding-row.is-tool .onboarding-row-icon {
+    margin-top: 2px;
+  }
+
+  .onboarding-row.is-tool .onboarding-row-copy {
+    flex: 1 1 calc(100% - 32px);
+  }
+
+  .onboarding-row.is-tool .onboarding-row-trailing {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    padding-left: 32px;
+    max-width: 100%;
+  }
+
+  .onboarding-row.is-tool .onboarding-path {
+    max-width: 100%;
+  }
+
+  .onboarding-row.is-tool .onboarding-row-trailing .button {
+    white-space: normal;
+    height: auto;
+    min-height: 28px;
+    padding-block: 5px;
   }
 }

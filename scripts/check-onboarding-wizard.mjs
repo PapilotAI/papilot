@@ -209,6 +209,32 @@ try {
   await expect(page.getByRole('button', { name: 'Continue without an agent', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeDisabled();
 
+  // ZCode (unchecked auth) explains that Papilot cannot verify login, avoids a dead-end Check again loop,
+  // and offers a clear Continue action without pretending ZCode is verified ready.
+  const zcodeSignInBtn = page.getByRole('button', { name: 'Sign in: ZCode', exact: true });
+  await zcodeSignInBtn.click();
+  const zcodeDialog = page.getByRole('dialog', { name: 'ZCode', exact: true });
+  await expect(zcodeDialog).toBeVisible();
+  await expect(zcodeDialog).toContainText('Installed locally. Papilot cannot verify sign-in status for this agent.');
+  await expect(zcodeDialog.locator('.onboarding-command code')).toHaveText('zcode login');
+  await expect(zcodeDialog.getByRole('button', { name: 'Check again', exact: true })).toHaveCount(0);
+  await expect(zcodeDialog.getByRole('button', { name: 'Continue', exact: true })).toBeVisible();
+  await zcodeDialog.locator('.wizard-footer').getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(zcodeDialog).toHaveCount(0);
+  await expect(page.locator('.onboarding-agent-entry[data-agent="zcode"]')).toHaveAttribute('data-state', 'unchecked');
+  await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeDisabled();
+
+  // Clicking Continue inside ZCode's modal advances cleanly to Step 3 with Start enabled,
+  // while keeping ZCode marked unchecked when returning to Step 2.
+  await zcodeSignInBtn.click();
+  await page.getByRole('dialog', { name: 'ZCode', exact: true }).getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByText('Color mode', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Start', exact: true })).toBeEnabled();
+  await page.reload();
+  await page.getByRole('button', { name: /Agents, step 2/ }).click();
+  await expect(page.locator('.onboarding-agent-entry[data-agent="zcode"]')).toHaveAttribute('data-state', 'unchecked');
+  await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeDisabled();
+
   // Installed signed-out Claude receives sign-in instructions (NOT missing-CLI instructions),
   // and WizardPopup supports drag-out non-dismissal + native backdrop click dismissal + focus restoration.
   const claudeSignInBtn = page.getByRole('button', { name: 'Sign in: Claude', exact: true });
@@ -393,6 +419,262 @@ try {
   await recoveryPage.getByRole('button', { name: 'Check again', exact: true }).first().click();
   await expect(recoveryPage.getByText(/Lightweight Git \/ v2\.56\.1/)).toBeVisible();
   await recoveryContext.close();
+
+  // 9. Fresh desktop demo seeding: reloading unfinished onboarding must NOT suppress onboarding
+  //    even though `papilot:project` stores the seeded demo ID; finishing persists setup-seen.
+  const demoContext = await browser.newContext({ locale: 'en-US', colorScheme: 'light', viewport: { width: 1280, height: 800 } });
+  await demoContext.addInitScript(() => { localStorage.setItem('papilot:language', 'en'); });
+  await demoContext.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/state') {
+      return route.fulfill({
+        json: {
+          ...statePayload(),
+          projects: [{ id: 'demo-paper-1', name: 'Papilot Demo paper', path: '/tmp/demo', demo: true }],
+        },
+      });
+    }
+    if (url.pathname === '/api/runtime/requirements') return route.fulfill({ json: requirementsPayload() });
+    if (url.pathname === '/api/runtime/latex') return route.fulfill({ json: { distribution: 'TeX Live', version: '2026', path: '/Library/TeX/texbin' } });
+    if (url.pathname === '/api/runtime/typst') return route.fulfill({ json: null });
+    if (url.pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
+    if (url.pathname.endsWith('/manuscript')) return route.fulfill({ json: { git: { files: [] }, build: { status: 'idle' }, annotations: [] } });
+    if (url.pathname.startsWith('/api/updates')) return route.fulfill({ json: { currentVersion: '0.18.0', phase: 'idle', canUpdate: false } });
+    return route.fulfill({ json: {} });
+  });
+  const demoPage = await demoContext.newPage();
+  demoPage.on('pageerror', error => errors.push(error.message));
+  await demoPage.goto(origin);
+  await expect(demoPage.getByRole('heading', { name: 'Welcome to Papilot', exact: true })).toBeVisible();
+  await expect.poll(() => demoPage.evaluate(() => localStorage.getItem('papilot:project'))).toBe('demo-paper-1');
+  assert.equal(await demoPage.evaluate(() => localStorage.getItem('papilot:setup-seen')), null);
+  // Reload before completing onboarding: seeded demo project ID must not mark setup complete.
+  await demoPage.reload();
+  await expect(demoPage.getByRole('heading', { name: 'Welcome to Papilot', exact: true })).toBeVisible();
+  assert.equal(await demoPage.evaluate(() => localStorage.getItem('papilot:setup-seen')), null);
+  // Complete onboarding, then reload: onboarding stays dismissed.
+  await demoPage.getByRole('button', { name: 'Next', exact: true }).click();
+  await demoPage.getByRole('button', { name: 'Next', exact: true }).click();
+  await demoPage.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect(demoPage.locator('#task-sidebar')).toBeVisible();
+  await expect.poll(() => demoPage.evaluate(() => localStorage.getItem('papilot:setup-seen'))).toBe('1');
+  await demoPage.reload();
+  await expect(demoPage.locator('#task-sidebar')).toBeVisible();
+  await expect(demoPage.locator('.onboarding-page')).toHaveCount(0);
+  await demoContext.close();
+
+  // 10. Custom theme recognition & clearing explicit color/accent overrides when selecting a built-in preset.
+  const themeContext = await browser.newContext({ locale: 'en-US', colorScheme: 'light', viewport: { width: 1280, height: 800 } });
+  await themeContext.addInitScript(() => {
+    localStorage.setItem('papilot:language', 'en');
+    localStorage.setItem('papilot:custom-themes', JSON.stringify([{
+      id: 'solar-paper',
+      name: 'Solar Paper',
+      source: 'custom',
+      light: {
+        bg: '#fdf6e3',
+        sidebar: '#eee8d5',
+        canvas: '#fdf6e3',
+        raised: '#ffffff',
+        text: '#073642',
+        accent: '#268bd2',
+        primary: '#268bd2',
+      },
+    }]));
+    localStorage.setItem('papilot:appearance', JSON.stringify({
+      preset: 'solar-paper',
+      accent: 'blue',
+      colors: { light: { background: '#123456', foreground: '#fedcba' }, dark: {} },
+      pdf: 'theme',
+      review: 'pdf',
+      size: 1,
+    }));
+  });
+  await themeContext.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/state') return route.fulfill({ json: statePayload() });
+    if (url.pathname === '/api/runtime/requirements') return route.fulfill({ json: requirementsPayload() });
+    if (url.pathname === '/api/runtime/latex') return route.fulfill({ json: { distribution: 'TeX Live', version: '2026', path: '/Library/TeX/texbin' } });
+    if (url.pathname === '/api/runtime/typst') return route.fulfill({ json: null });
+    if (url.pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
+    if (url.pathname.startsWith('/api/updates')) return route.fulfill({ json: { currentVersion: '0.18.0', phase: 'idle', canUpdate: false } });
+    return route.fulfill({ json: {} });
+  });
+  const themePage = await themeContext.newPage();
+  themePage.on('pageerror', error => errors.push(error.message));
+  await themePage.goto(origin);
+  await themePage.getByRole('button', { name: /Preferences, step 3/ }).click();
+  await expect(themePage.locator('.onboarding-pref-value')).toHaveText('Solar Paper');
+  await expect(themePage.locator('.onboarding-swatch-btn[aria-pressed="true"]')).toHaveCount(0);
+  await themePage.getByRole('button', { name: 'Rose', exact: true }).click();
+  await expect(themePage.getByRole('button', { name: 'Rose', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(themePage.locator('.onboarding-pref-value')).toHaveText('Rose');
+  const roseVars = await themePage.evaluate(() => {
+    const style = getComputedStyle(document.documentElement);
+    return {
+      bg: style.getPropertyValue('--bg').trim().toLowerCase(),
+      text: style.getPropertyValue('--text').trim().toLowerCase(),
+      accent: style.getPropertyValue('--accent').trim().toLowerCase(),
+      primary: style.getPropertyValue('--primary').trim().toLowerCase(),
+    };
+  });
+  assert.deepEqual(roseVars, {
+    bg: '#faf3fb',
+    text: '#501854',
+    accent: '#db2777',
+    primary: '#db2777',
+  });
+  await themeContext.close();
+
+  // 11. 320px narrow-screen Step 1 with missing Git and incomplete LaTeX in English and German:
+  //     tool titles remain fully visible (never collapsed) and zero horizontal overflow occurs.
+  for (const lang of ['en', 'de']) {
+    const narrowContext = await browser.newContext({ locale: lang === 'de' ? 'de-DE' : 'en-US', colorScheme: 'light', viewport: { width: 320, height: 800 } });
+    await narrowContext.addInitScript(value => { localStorage.setItem('papilot:language', value); }, lang);
+    await narrowContext.route('**/api/**', route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/api/state') return route.fulfill({ json: statePayload() });
+      if (url.pathname === '/api/runtime/requirements') {
+        return route.fulfill({
+          json: {
+            platform: 'linux',
+            checks: [
+              { id: 'git', ok: false },
+              { id: 'latexmk', ok: false },
+              { id: 'synctex', ok: true },
+              { id: 'tex-engine', ok: true },
+            ],
+            gitInstall: { supported: true, installing: false, progress: null, version: 'v2.56.1' },
+          },
+        });
+      }
+      if (url.pathname === '/api/runtime/latex') return route.fulfill({ json: null });
+      if (url.pathname === '/api/runtime/typst') return route.fulfill({ json: null });
+      if (url.pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
+      if (url.pathname.startsWith('/api/updates')) return route.fulfill({ json: { currentVersion: '0.18.0', phase: 'idle', canUpdate: false } });
+      return route.fulfill({ json: {} });
+    });
+    const narrowPage = await narrowContext.newPage();
+    narrowPage.on('pageerror', error => errors.push(error.message));
+    await narrowPage.goto(origin);
+    await expect(narrowPage.locator('.onboarding-row.is-tool')).toHaveCount(3);
+    const overflow = await narrowPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    assert.equal(overflow, false, `no horizontal overflow on step 1 at 320px (${lang})`);
+    const titleMetrics = await narrowPage.locator('.onboarding-row.is-tool .onboarding-row-title').evaluateAll(nodes =>
+      nodes.map(node => ({
+        text: node.textContent?.trim(),
+        width: node.getBoundingClientRect().width,
+        scrollWidth: node.scrollWidth,
+        clientWidth: node.clientWidth,
+      })),
+    );
+    assert.deepEqual(titleMetrics.map(item => item.text), ['Git', 'LaTeX', 'Typst']);
+    for (const item of titleMetrics) {
+      assert.ok(item.width >= 15, `${item.text} title visible at 320px (${lang}): width=${item.width}`);
+      assert.ok(item.scrollWidth <= item.clientWidth + 1, `${item.text} title not clipped at 320px (${lang}): scroll=${item.scrollWidth}, client=${item.clientWidth}`);
+    }
+    if (lang === 'de') {
+      await narrowPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await narrowPage.screenshot({ path: 'test-results/onboarding-step1-320-de.png', animations: 'disabled' });
+    }
+    await narrowContext.close();
+  }
+
+  // 12. Reopening setup via Command Palette (Ctrl/Cmd+K -> Open setup guide) guards unsaved PDF annotations:
+  //     a failed save preserves the open draft and stays on the manuscript; a successful save commits before opening setup.
+  const guardNote = {
+    id: 'note1',
+    projectId: 'paper',
+    key: 'pdf',
+    page: 0,
+    rect: [0.2, 0.2, 0.4, 0.3],
+    rects: [[0.2, 0.2, 0.4, 0.3]],
+    quote: 'Example',
+    comment: 'Original note',
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  let failNoteSave = true;
+  const savedComments = [];
+  const guardContext = await browser.newContext({ locale: 'en-US', colorScheme: 'light', viewport: { width: 1280, height: 800 } });
+  await guardContext.addInitScript(() => {
+    localStorage.setItem('papilot:language', 'en');
+    localStorage.setItem('papilot:setup-seen', '1');
+    localStorage.setItem('papilot:project', 'paper');
+    localStorage.setItem('papilot:task', '');
+  });
+  await guardContext.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/state') {
+      return route.fulfill({
+        json: {
+          ...statePayload(),
+          projects: [{ id: 'paper', name: 'Paper', path: '/tmp/paper' }],
+        },
+      });
+    }
+    if (url.pathname === '/api/runtime/requirements') return route.fulfill({ json: requirementsPayload() });
+    if (url.pathname === '/api/runtime/latex') return route.fulfill({ json: { distribution: 'TeX Live', version: '2026', path: '/Library/TeX/texbin' } });
+    if (url.pathname === '/api/runtime/typst') return route.fulfill({ json: null });
+    if (url.pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
+    if (url.pathname.endsWith('/manuscript')) {
+      return route.fulfill({
+        json: {
+          git: { files: [] },
+          build: { status: 'ready', key: 'pdf', pages: [[612, 792], [612, 792]], current: true },
+          annotations: [guardNote],
+        },
+      });
+    }
+    if (url.pathname.endsWith('/manuscript.pdf')) {
+      return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
+    }
+    if (url.pathname.endsWith('/manuscript/words')) {
+      return route.fulfill({ json: JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'))[Number(url.searchParams.get('page'))] });
+    }
+    if (url.pathname.endsWith('/annotations/note1') && route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      if (failNoteSave) {
+        return route.fulfill({ status: 500, json: { error: 'Could not save note.' } });
+      }
+      guardNote.comment = body.comment;
+      savedComments.push(body.comment);
+      return route.fulfill({ json: guardNote });
+    }
+    if (url.pathname.endsWith('/skills')) return route.fulfill({ json: { skills: [] } });
+    if (url.pathname.endsWith('/git')) return route.fulfill({ json: { branch: 'main', files: [] } });
+    if (url.pathname.endsWith('/items')) return route.fulfill({ json: { items: [] } });
+    if (url.pathname.endsWith('/note-results')) return route.fulfill({ json: { notes: [] } });
+    if (url.pathname.startsWith('/api/updates')) return route.fulfill({ json: { currentVersion: '0.18.0', phase: 'idle', canUpdate: false } });
+    return route.fulfill({ json: {} });
+  });
+  const guardPage = await guardContext.newPage();
+  guardPage.on('pageerror', error => errors.push(error.message));
+  await guardPage.goto(origin);
+  await guardPage.locator('.note-tag[data-note="note1"]').click();
+  await guardPage.getByRole('button', { name: 'Edit note 1: Original note', exact: true }).click();
+  const noteInput = guardPage.getByRole('textbox', { name: 'Edit note 1', exact: true });
+  await noteInput.fill('Unsaved PDF draft before setup');
+  await guardPage.keyboard.press('ControlOrMeta+k');
+  const paletteInput = guardPage.getByRole('combobox', { name: /Search commands/i });
+  await expect(paletteInput).toBeVisible();
+  await paletteInput.fill('Open setup guide');
+  await guardPage.keyboard.press('Enter');
+  // Failed note save must block opening onboarding and keep the draft in the editor.
+  await expect(guardPage.locator('.onboarding-page')).toHaveCount(0);
+  await expect(noteInput).toBeVisible();
+  await expect(noteInput).toHaveValue('Unsaved PDF draft before setup');
+  assert.deepEqual(savedComments, []);
+  // When note saving succeeds, the draft commits first and onboarding opens cleanly.
+  failNoteSave = false;
+  await guardPage.keyboard.press('ControlOrMeta+k');
+  await expect(paletteInput).toBeVisible();
+  await paletteInput.fill('Open setup guide');
+  await guardPage.keyboard.press('Enter');
+  await expect.poll(() => savedComments.length).toBe(1);
+  assert.equal(savedComments[0], 'Unsaved PDF draft before setup');
+  await expect(guardPage.getByRole('heading', { name: 'Welcome to Papilot', exact: true })).toBeVisible();
+  await guardContext.close();
 
   assert.deepEqual(errors, [], `page errors: ${errors.join('; ')}`);
   console.log('Onboarding wizard checks passed.');

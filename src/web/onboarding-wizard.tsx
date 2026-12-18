@@ -13,6 +13,7 @@ import { agentSetup } from './agent-setup.ts';
 import { BrandIcon } from './brand-icon.tsx';
 import { ChipSelect } from './chip-select.tsx';
 import { canUseBrowserClerk, useConnectAuth } from './connect/provider.tsx';
+import { useCustomThemes } from './custom-themes.ts';
 import { Icon } from './icons.tsx';
 import { LANGUAGES, browserLanguage, errorText, setLanguage, t, tn, useLanguage, type LanguageChoice } from './i18n.ts';
 import {
@@ -453,14 +454,20 @@ export function OnboardingWizard({
       return state !== 'off' && !isOnboardingAgentReady(state);
     });
 
-  const activePreset = activePresetForMode(appearance, resolvedTheme);
+  const customThemes = useCustomThemes();
+  const activePreset = activePresetForMode(appearance, resolvedTheme, customThemes);
+  const activeThemeLabel = PRESET_IDS.includes(activePreset as PresetId)
+    ? presetLabel(activePreset)
+    : (customThemes.find(item => item.id === activePreset)?.name || '');
   const browserLangName = LANGUAGES.find(item => item.id === browserLanguage())?.name || 'English';
 
   function selectPreset(presetId: PresetId) {
     onAppearance({
       ...appearance,
       preset: presetId,
-      presets: { ...appearance.presets, [resolvedTheme]: presetId },
+      presets: undefined,
+      accent: 'default',
+      colors: { light: {}, dark: {} },
     });
   }
 
@@ -479,25 +486,30 @@ export function OnboardingWizard({
     const state = onboardingAgentState(online, runtime);
     const guide = isWriter ? null : agentSetup(id);
     const command = isWriter ? '' : agentShellCommand(id);
-    const isInstalledFlow = !isWriter && (state === 'signin' || state === 'unchecked' || state === 'attention');
+    const isUnchecked = !isWriter && state === 'unchecked';
+    const isInstalledFlow = !isWriter && (state === 'signin' || state === 'attention');
     const description = isWriter
       ? t('Built into Papilot. Sign in with ChatGPT or GitHub Copilot, or paste an API key.')
       : state === 'attention'
         ? (runtime?.error ? errorText(runtime.error) : t('Needs attention in Settings.'))
-        : state === 'unchecked'
-          ? t('Sign-in not checked')
+        : isUnchecked
+          ? t('Installed locally. Papilot cannot verify sign-in status for this agent.')
           : state === 'signin'
             ? t('Installed locally. Sign in to connect.')
             : guide?.summary;
     const steps: string[] = isWriter
       ? []
-      : isInstalledFlow
-        ? id === 'pi'
-          ? [t('Run pi in your terminal, then enter /login.'), t('Select Check again after signing in.')]
-          : command
-            ? [t('Run the command below on the host running Papilot to sign in.'), t('Select Check again after signing in.')]
-            : (guide?.steps || [])
-        : (guide?.steps || []);
+      : isUnchecked
+        ? command
+          ? [t('Run the command below on the host running Papilot if you have not signed in yet.'), t('You can continue setup once you have signed in.')]
+          : [t('You can continue setup once you have signed in.')]
+        : isInstalledFlow
+          ? id === 'pi'
+            ? [t('Run pi in your terminal, then enter /login.'), t('Select Check again after signing in.')]
+            : command
+              ? [t('Run the command below on the host running Papilot to sign in.'), t('Select Check again after signing in.')]
+              : (guide?.steps || [])
+          : (guide?.steps || []);
 
     return (
       <WizardPopup
@@ -557,6 +569,29 @@ export function OnboardingWizard({
             <button type="button" className="button primary" onClick={closeSetupModal}>
               {t('Done')}
             </button>
+          ) : isUnchecked ? (
+            canContinueAgents ? (
+              <button type="button" className="button primary" onClick={closeSetupModal}>
+                {t('Done')}
+              </button>
+            ) : (
+              <>
+                <button type="button" className="button ghost" onClick={closeSetupModal}>
+                  {t('Close')}
+                </button>
+                <button
+                  type="button"
+                  className="button primary"
+                  onClick={() => {
+                    setAllowNoAgent(true);
+                    closeSetupModal();
+                    setStep(2);
+                  }}
+                >
+                  {t('Continue')}
+                </button>
+              </>
+            )
           ) : (
             <>
               <button type="button" className="button ghost" onClick={closeSetupModal}>
@@ -709,7 +744,7 @@ export function OnboardingWizard({
           {step === 0 && (
             <div className="onboarding-step-rows">
               {/* Git row */}
-              <div className="onboarding-row">
+              <div className="onboarding-row is-tool">
                 <span className="onboarding-row-icon" aria-hidden="true">
                   <BrandIcon name="git" size={16} />
                 </span>
@@ -803,7 +838,7 @@ export function OnboardingWizard({
               )}
 
               {/* LaTeX row */}
-              <div className="onboarding-row">
+              <div className="onboarding-row is-tool">
                 <span className="onboarding-row-icon" aria-hidden="true">
                   <BrandIcon name="latex" size={16} />
                 </span>
@@ -856,7 +891,7 @@ export function OnboardingWizard({
               </div>
 
               {/* Typst row (optional separate compiler) */}
-              <div className="onboarding-row">
+              <div className="onboarding-row is-tool">
                 <span className="onboarding-row-icon" aria-hidden="true">
                   <BrandIcon name="typst" size={15} />
                 </span>
@@ -968,7 +1003,7 @@ export function OnboardingWizard({
               <div className="onboarding-pref-row is-swatches">
                 <div className="onboarding-pref-heading">
                   <span className="onboarding-pref-label">{t('Theme')}</span>
-                  <span className="onboarding-pref-value">{PRESET_IDS.includes(activePreset as PresetId) ? presetLabel(activePreset) : ''}</span>
+                  <span className="onboarding-pref-value">{activeThemeLabel}</span>
                 </div>
                 <div className="onboarding-swatches" role="group" aria-label={t('Theme')}>
                   {PRESET_IDS.map(presetId => {

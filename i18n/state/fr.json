@@ -1768,7 +1768,7 @@
     "model": "gpt-6.2-astra"
   },
   "Continue": {
-    "revision": "60589dd7de60b332f6d01550828f7c12997e5cf67b7f4900596e95c78c8d66b2",
+    "revision": "494719642d3663ce93ab59c271006c54ebc3db975aca6ce4782c1513791572a9",
     "textHash": "3bc3807f225b2e66992b91a2092dd23b0c1190fdacfd4a2435bc0b7158b7650e",
     "model": "curated"
   },
@@ -3280,6 +3280,11 @@
   "Installed": {
     "revision": "ac294305f589ac2cadfcdb928ff670f65a5a0e30c47d3e4601a7ae83f6924f87",
     "textHash": "e69067fc456e65f27fa2d42635f145a87e94eba6439552fba0d10114abb02ddf",
+    "model": "curated"
+  },
+  "Installed locally. Papilot cannot verify sign-in status for this agent.": {
+    "revision": "c6639c9cb9a1d2a39c9f5a958e9fae45d22e73ba10407317e6c582deb6d0a299",
+    "textHash": "fc0897c3943a49ccc383e1f51c0f31f88df32f42dfbc076498663318bd99b430",
     "model": "curated"
   },
   "Installed locally. Sign in to connect.": {
@@ -6051,6 +6056,11 @@
     "textHash": "7f70a638afa280161d57cda70a193858bdf661b5561353cca45b2fa5ff17c69d",
     "model": "curated"
   },
+  "Run the command below on the host running Papilot if you have not signed in yet.": {
+    "revision": "c5f694a76614d25b22836835dfaf81fe8f97d6e84aea9d7f3447aed761b22ba4",
+    "textHash": "9838e9de60c5a501a99dc094795da17dbc0c53494dd75769cbe76d273f9bfaaa",
+    "model": "curated"
+  },
   "Run the command below on the host running Papilot to sign in.": {
     "revision": "5348298cf81eebbf3ea040a70a20cc1be68af7817c7ddf6e959c46b29b5aeef4",
     "textHash": "eaf3470a58009b4db6c433203997caadcf9be07cc6a12ed6aea496e72cae3704",
@@ -8330,6 +8340,11 @@
     "revision": "3e7f3a44feab6e6e13e1780bc657933b46fcd0fcaca592853f0ca3cfe23aec32",
     "textHash": "a74747c8dbbc00ed38b6dc5bbaaf1cd3fb06648d12e8ce433fcabea3c0b61144",
     "model": "gemini-4-argon-medium"
+  },
+  "You can continue setup once you have signed in.": {
+    "revision": "32dbbbb079a97c445ecf46cedacd619c064f9e625f28e41a7ca98384c36458c6",
+    "textHash": "f8b4556c33cc7f15d6e462a8d12d0a66916b097c7ba1b9fca9f1400f13f49712",
+    "model": "curated"
   },
   "You can reopen this setup anytime from Settings.": {
     "revision": "131c2a6687bcc8ac11fe73139b3d0ec8ee27e2ad1afe127f13cf004fad169c5c",

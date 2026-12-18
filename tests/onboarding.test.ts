@@ -29,21 +29,58 @@ test('resolveFirstRunOnboarding opens only for fresh local workspaces and quietl
       hosted: false,
       singlePaper: false,
       seen: false,
-      hasSavedProject: false,
-      projectCount: 0,
+      savedProjectId: null,
+      projects: [],
     }),
     { showWizard: true, persistSeen: false },
   );
 
-  // Returning user with existing papers skips wizard and persists seen.
+  // Fresh desktop install with an automatically seeded demo paper still shows onboarding,
+  // including when reloaded before completion after `papilot:project` stores the demo ID.
+  const seededDemo = [{ id: 'demo-paper', demo: true }];
   assert.deepEqual(
     resolveFirstRunOnboarding({
       isPlayground: false,
       hosted: false,
       singlePaper: false,
       seen: false,
-      hasSavedProject: false,
-      projectCount: 2,
+      savedProjectId: null,
+      projects: seededDemo,
+    }),
+    { showWizard: true, persistSeen: false },
+  );
+  assert.deepEqual(
+    resolveFirstRunOnboarding({
+      isPlayground: false,
+      hosted: false,
+      singlePaper: false,
+      seen: false,
+      savedProjectId: 'demo-paper',
+      projects: seededDemo,
+    }),
+    { showWizard: true, persistSeen: false },
+  );
+  assert.deepEqual(
+    resolveFirstRunOnboarding({
+      isPlayground: false,
+      hosted: false,
+      singlePaper: false,
+      seen: true,
+      savedProjectId: 'demo-paper',
+      projects: seededDemo,
+    }),
+    { showWizard: false, persistSeen: false },
+  );
+
+  // Returning user with existing non-demo papers skips wizard and persists seen.
+  assert.deepEqual(
+    resolveFirstRunOnboarding({
+      isPlayground: false,
+      hosted: false,
+      singlePaper: false,
+      seen: false,
+      savedProjectId: null,
+      projects: [{ id: 'demo-paper', demo: true }, { id: 'paper-1' }],
     }),
     { showWizard: false, persistSeen: true },
   );
@@ -54,8 +91,8 @@ test('resolveFirstRunOnboarding opens only for fresh local workspaces and quietl
       hosted: false,
       singlePaper: false,
       seen: false,
-      hasSavedProject: true,
-      projectCount: 0,
+      savedProjectId: 'previous-user-paper',
+      projects: seededDemo,
     }),
     { showWizard: false, persistSeen: true },
   );
@@ -67,8 +104,8 @@ test('resolveFirstRunOnboarding opens only for fresh local workspaces and quietl
       hosted: false,
       singlePaper: false,
       seen: true,
-      hasSavedProject: false,
-      projectCount: 0,
+      savedProjectId: null,
+      projects: [],
     }),
     { showWizard: false, persistSeen: false },
   );
@@ -81,8 +118,8 @@ test('resolveFirstRunOnboarding opens only for fresh local workspaces and quietl
         hosted: false,
         singlePaper: false,
         seen: false,
-        hasSavedProject: false,
-        projectCount: 0,
+        savedProjectId: null,
+        projects: [],
         ...overrides,
       }),
       { showWizard: false, persistSeen: false },

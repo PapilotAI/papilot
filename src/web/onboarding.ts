@@ -25,8 +25,8 @@ export interface FirstRunDecisionInput {
   readonly hosted: boolean;
   readonly singlePaper: boolean;
   readonly seen: boolean;
-  readonly hasSavedProject: boolean;
-  readonly projectCount: number;
+  readonly savedProjectId: string | null;
+  readonly projects: ReadonlyArray<{ readonly id: string; readonly demo?: boolean }>;
 }
 
 export interface FirstRunDecision {
@@ -42,7 +42,12 @@ export function resolveFirstRunOnboarding(input: FirstRunDecisionInput): FirstRu
   if (input.seen) {
     return { showWizard: false, persistSeen: false };
   }
-  if (input.projectCount > 0 || input.hasSavedProject) {
+  const hasUserProject = input.projects.some(project => !project.demo);
+  const savedIsSeededDemo = Boolean(
+    input.savedProjectId && input.projects.some(project => project.id === input.savedProjectId && project.demo),
+  );
+  const hasReturningSavedProject = Boolean(input.savedProjectId) && !savedIsSeededDemo;
+  if (hasUserProject || hasReturningSavedProject) {
     return { showWizard: false, persistSeen: true };
   }
   return { showWizard: true, persistSeen: false };
