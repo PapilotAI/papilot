@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { CollaborationLane, CollaborationRole, CollaborationRoute, CollaborationStrategy, NoteSummary } from '../shared.ts';
 import type { GroupInstructions } from '../note-groups.ts';
 import { canonicalGroup } from '../note-groups.ts';
+import { noteProvenance, reviewerNotesNotice } from '../notes.ts';
 import { realPath } from './real-path.ts';
 
 export interface CurrentTurnNote {
@@ -20,6 +21,9 @@ export interface LocatedNote extends CurrentTurnNote {
   /** 1-based inclusive paragraph window around `lines`. */
   window: [number, number] | null;
 }
+
+/** A note in a worker's JSON prompt: its number and text, and who wrote it when a reviewer did. */
+export const promptNote = (n: CurrentTurnNote) => ({ note: n.noteNumber, quote: n.note.quote, comment: n.note.comment, ...noteProvenance(n.note) });
 
 export interface NoteCluster {
   id: string;
@@ -395,9 +399,11 @@ export function buildRouterPrompt(options: {
         comment: n.note.comment,
         ...(n.instruction ? { groupInstruction: n.instruction } : {}),
         ...(n.note.context?.length ? { context: n.note.context } : {}),
+        ...noteProvenance(n.note),
       })),
     })),
   };
+  const notice = reviewerNotesNotice(clusters.flatMap(cluster => cluster.notes.map(n => n.note)));
   if (activeLanes) {
     const laneIds = activeLanes.map(l => `"${l.id}"`).join('|');
     return [
@@ -408,6 +414,7 @@ export function buildRouterPrompt(options: {
       '- "mode": "answer" ONLY when the cluster asks a pure question or verification check without requesting any manuscript edit; otherwise "run" (Papilot automatically runs 1 model directly or races 2+ models based on that lane).',
       'Return ONLY JSON matching:',
       `{"units":[{"clusterId":"c1","lane":${laneIds},"mode":"run"|"answer","instruction":"concise concrete direction for the worker"}]}`,
+      ...(notice ? [notice] : []),
       JSON.stringify(payload),
     ].join('\n');
   }
@@ -427,6 +434,7 @@ export function buildRouterPrompt(options: {
     '- "thorough": use "race" for every editing cluster (except pure questions -> "answer").',
     'Return ONLY JSON matching:',
     '{"units":[{"clusterId":"c1","mode":"assign"|"race"|"answer","role":"quick"|"polish"|"rigorous","instruction":"concise concrete direction for the worker"}]}',
+    ...(notice ? [notice] : []),
     JSON.stringify(payload),
   ].join('\n');
 }
