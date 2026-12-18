@@ -293,7 +293,7 @@ export interface CollaborationRaceResultMeta {
 // request: the author's own overall request sent with notes, which the prompt otherwise only embeds.
 export interface MessageMeta { attachments?: Attachment[]; browserResources?: BrowserResource[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta }
 // Historical attribution on messages and notes from older shared workspaces.
-export interface Author { id: string; name: string }
+export interface Author { id: string; name: string; kind?: 'owner' | 'guest' | 'pdf-import' }
 // A failed review build as the engine reports it; log is the compiler log's path.
 export interface BuildFailure { error: string; details: string[]; log?: string }
 export interface FeedbackSummary { round: number | null; accepted: number; rejected: number; undone: number; comments: { where: string; text: string }[]; buildError?: boolean }
@@ -808,7 +808,7 @@ export function validateQuickNotes(value: unknown): QuickNote[] | null {
   return out;
 }
 export interface AnnotationResolution { actor: string; at: number; buildKey: string | null; commit?: string; note?: string }
-export interface Annotation { returnAction?: { taskId: string; id: string; key: string; originalId: string; undone?: boolean }; returnDecisions?: string[]; returnReplay?: string; returnReplays?: string[]; agentAnnotation?: { taskId?: string; source?: 'cli'; request: string }; resolution?: AnnotationResolution; context?: string[]; groupInstruction?: string; /** The root document whose PDF it is on; absent on notes from before a paper could compile several. */ document?: string; aiReview?: { taskId: string; agent: AgentId; sourceId?: string; copiedTo?: string }; pdfImport?: { id?: string; subtype?: string; replyTo?: string }; group?: NoteGroup; kind?: MarkKind; stamp?: string; id: string; projectId: string; key: string; page: number; rect: [number, number, number, number]; rects?: [number, number, number, number][]; comment: string; quote: string; source: { file: string; lines: [number, number]; excerpt?: string } | null; createdAt: number; taskId?: string; author?: Author; deletedAt?: number; deletedBatch?: string }
+export interface Annotation { returnAction?: { taskId: string; id: string; key: string; originalId: string; undone?: boolean }; returnDecisions?: string[]; returnReplay?: string; returnReplays?: string[]; agentAnnotation?: { taskId?: string; source?: 'cli'; request: string }; resolution?: AnnotationResolution; context?: string[]; groupInstruction?: string; /** The root document whose PDF it is on; absent on notes from before a paper could compile several. */ document?: string; aiReview?: { taskId: string; agent: AgentId; sourceId?: string; copiedTo?: string }; pdfImport?: { id?: string; subtype?: string; replyTo?: string }; group?: NoteGroup; kind?: MarkKind; stamp?: string; id: string; projectId: string; key: string; page: number; rect: [number, number, number, number]; rects?: [number, number, number, number][]; comment: string; quote: string; source: { file: string; lines: [number, number]; excerpt?: string } | null; createdAt: number; taskId?: string; author?: Author; deletedAt?: number; deletedBatch?: string; /** The share-link comment this note was imported from. */ share?: { shareId: string; commentId: string; participantId: string; revision: number } }
 // Review findings stay with their task; only explicit copies belong to the manuscript.
 export const isTaskReviewNote = (note: Annotation) => Boolean(note.aiReview && !note.aiReview.sourceId);
 export interface NoteSection { id: string; title: string; level: number; notes: string[] }
@@ -1050,3 +1050,19 @@ export interface ZoteroStatus { local: ZoteroLocal; account: ZoteroAccountStatus
 // search limits and OpenAlex Content API cached PDFs.
 export interface OpenAlexBudget { dailyBudgetUsd: number; dailyUsedUsd: number; dailyRemainingUsd: number; prepaidRemainingUsd: number; resetsAt: string | null }
 export interface OpenAlexStatus { configured: boolean; savedAt: number | null; budget: OpenAlexBudget | null; problem: 'revoked' | 'unreachable' | null }
+
+// A paper's share links as the workspace shows them (docs/share-links.md).
+// The links are secrets of the author's own workspace and never leave it.
+export interface PaperShareReviewer { participantId: string; displayName: string; commentCount: number }
+export interface PaperShare {
+  shareId: string; document: string; title: string; status: 'active' | 'revoked' | 'expired';
+  acceptingComments: boolean; linkUrl: string; directLinkUrl: string; expiresAt: string; createdAt: string;
+  /** Still pulls comments: active, or ended and not yet pulled one last time. */
+  pullable: boolean; lastSyncedAt: number | null; lastError: string | null;
+  /** The latest published version, and whether a newer one is still uploading. */
+  latest: { version: number; buildKey: string; publishedAt: number } | null; publishing: boolean;
+  reviewers: PaperShareReviewer[]; commentCount: number;
+}
+/** A reviewer's edit or deletion not applied because the note changed locally or was sent. */
+export interface ShareDeferredNote { annotationId: string; shareId: string; body: string | null }
+export interface PaperShares { shares: PaperShare[]; available: boolean; development: boolean; deferred: ShareDeferredNote[] }

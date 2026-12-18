@@ -13,6 +13,7 @@ import {
   type ConnectService,
 } from './service.ts';
 import { isConnectTunnelRequest, isLocalRequest } from '../security.ts';
+import { isShareRoute } from '../shares/routes.ts';
 
 function requestIsHttps(request: FastifyRequest, tunnelHost: string | null): boolean {
   if (isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, tunnelHost)) return true;
@@ -696,6 +697,12 @@ export async function registerConnectRoutes(
     }
     const decodedPathname = validated.pathname;
     const matchedRoute = request.routeOptions.url;
+    // Share links hold this computer's author keys: never forwarded, and not
+    // answered for a remote computer's paper either.
+    if (isShareRoute(decodedPathname) || isShareRoute(matchedRoute)) {
+      reply.code(403).send({ error: 'Share links can only be managed in Papilot on the computer that has the paper.' });
+      return reply;
+    }
     if (!shouldProxyToRemote(decodedPathname) || (matchedRoute && !shouldProxyToRemote(matchedRoute))) return;
     remoteProxiedRequests.add(request);
     await connect.remoteProxy.forward(request, reply, {

@@ -534,6 +534,11 @@
     "textHash": "02da6360492c33d1d164fcae1a23d62ec39db5e7db8722f2246d72993b1af362",
     "model": "gemini-4-argon-medium"
   },
+  "Could not reach the share service. Check your connection.": {
+    "revision": "d3de758e09fe735acdfc85832e5668e4570b87dc5455881f25626dcf85cfcfd9",
+    "textHash": "a88022ecb38a4ec612f32a071f657363d7ca0531e7e86f172be8861e2527537a",
+    "model": "gemini-4-neon-medium"
+  },
   "Could not reach the source website. Check the internet connection and try again.": {
     "revision": "55c3cda46c0c1ec21d301d930572bf15dbec0a71a35107dbb9804a78467f52e8",
     "textHash": "6e5210876843cad18216f0103ab957f26081a7bdae8d857bc2ceb21d81fff7c2",
@@ -778,6 +783,11 @@
     "revision": "341739de3510525e78b4eb2efadefe2f112971f662cd7cdb3b74643d45abefba",
     "textHash": "a2d3ffb95e29f20c3c6d3eec4463193c003bdeddfe32ebddb7a590414de5ac3b",
     "model": "gemini-4-argon-medium"
+  },
+  "Invalid build key.": {
+    "revision": "7bd38a01d51b9b4167f997263d63646b81362a51d9dd824140d11dd31d5501da",
+    "textHash": "3b7fb6e55053cbd4c200f6dbd33f8d55ff914d7240949f0effcae9eacec013a8",
+    "model": "gemini-4-neon-medium"
   },
   "Invalid development revision.": {
     "revision": "0c32531457018f18e0f2628c7b59c5464c97476d81aa65a451ec173e9e560118",
@@ -1129,6 +1139,11 @@
     "textHash": "b18697bf64d6a3f01e8cdcc806b3b85261a5ccbdfb87500a4839cd4581995232",
     "model": "codex"
   },
+  "Papilot Connect is not available on this computer.": {
+    "revision": "da258f5c25d45899f752babe05d5052f9c034b7255acceee39bc3d3eb50dd864",
+    "textHash": "6205b52e6a3fe2a6405972a866f0fb9e28196be3fcc8324e74ad86e11070dedf",
+    "model": "gemini-4-neon-medium"
+  },
   "Papilot cannot read this folder.": {
     "revision": "8af191c27b930e6878f7d8485af828ef8d024f71d1fcc3de874b1cb826f1cf12",
     "textHash": "e0ebd3a58784a6d66c4c3e2853ce1ca13068323161a154800d462e3ab966d007",
@@ -1463,6 +1478,16 @@
     "textHash": "de6108b30ce861da32ee9db3038bd298dcefd63e660b517ddad087109f72154a",
     "model": "curated"
   },
+  "Share links can only be managed in Papilot on the computer that has the paper.": {
+    "revision": "02a3d02126ea0454fc19d01d455ece483d99642349f3d3fa282dcbe1d6759205",
+    "textHash": "131a9e5d0dbd414b53cef8b66d242dc1197397382a36bfe1eb38b26998e54b4c",
+    "model": "gemini-4-neon-medium"
+  },
+  "Share links can only be managed in Papilot on this computer.": {
+    "revision": "9cd96ff759895c9345beec5c4f4d5fcf69095a0e9693dba04f274ef9e68a3906",
+    "textHash": "2fdafae644420c58e725d3eafe6f5e19336afd4e983b51a27053434f96e43fc1",
+    "model": "gemini-4-neon-medium"
+  },
   "Sign in from a browser on the computer Papilot runs on.": {
     "revision": "1ed6e7468d23fb0fbb7c51a794586a3e36a28dd046a04129588b953ee9ef5941",
     "textHash": "5bf94d33d7f8224fa2e39e3c54ec3853effed5df8bb3ebdd535b3bba9c2fc9a9",
@@ -1492,6 +1517,11 @@
     "revision": "eebc416337b813b13122817d016e70fb5f3c9aae6130bfd6e4bef2d9b138ecec",
     "textHash": "81cfa7cfe688de8d4b0287601f1da58617bb65fa9f75aebed74b9c7f71382975",
     "model": "manual"
+  },
+  "Sign in to Papilot Connect to share for review.": {
+    "revision": "646f4a504372adfa59e7d934e5a953a9d4c161233fe652ce1b0281c017d17272",
+    "textHash": "290964629d7b67ac1857d97a82a1ddc417d8063e85335035c107aeaecef2d0d7",
+    "model": "gemini-4-neon-medium"
   },
   "Sign in to Papilot Connect to sync settings.": {
     "revision": "b755d2a9d62f81cc456d769854f6ef6c230420c598f2fad2182c862ffe781a90",
@@ -1611,6 +1641,11 @@
     "revision": "cfe05e364cdda3145a18a336b07af58eb934307d45159d6b28b82b503dd78143",
     "textHash": "b65b8fccd3d5efed61d98d08fcb1c603a1b9bfa2b632a72fe1b2970ef7381d4b",
     "model": "gemini-4-argon-medium"
+  },
+  "The PDF to share is no longer available. Recompile and try again.": {
+    "revision": "05f24567453b591c61b31212d13cde685fb6949103ca1fc8cb1fcd283a80e54e",
+    "textHash": "ee83fe981e7c81f54668f32eea050717593847b4a3b983a1b7422a85e9a4fd6e",
+    "model": "gemini-4-neon-medium"
   },
   "The Pi session file is missing. Restart this task to begin a new conversation.": {
     "revision": "fed9fbb07553e739cf5b10bdb57005648953345c292fe9048ca1f49ac33c899b",
@@ -1846,6 +1881,21 @@
     "revision": "d045fe5f6154d3389e387d85280a09d20546c0fabc3d30da9d91e29ab2ad1f64",
     "textHash": "419cb581d3bcae3e5f5cf1ec5c48998dfc2351968e3fdf89622333eb626c6ed7",
     "model": "gemini-4-argon-medium"
+  },
+  "The share service answered with an unexpected address.": {
+    "revision": "b6ef5639eb497fd76c87067fb1358a7bdc3e20ab6d4d9110654db45f911bf5aa",
+    "textHash": "2d95b7b221ebcf5d93ce5c4f5d810056d8c68b28d111b06f41ec7aa47f9fbd6b",
+    "model": "gemini-4-neon-medium"
+  },
+  "The share service answered with an unexpected share.": {
+    "revision": "cf260fa8113339d064e9e10b420e04777c86212cd80c8135cebf80a96b6609de",
+    "textHash": "b80562c0434385e8f3a2084cfaf8cca28467b304ec37ddaedd138315bb25fa1a",
+    "model": "gemini-4-neon-medium"
+  },
+  "The share service did not answer in time.": {
+    "revision": "b3cbdbbaa3becaf48bedce0b3c2b53fd6d2b5d85732a20e3614c07fcc892ebbb",
+    "textHash": "554cbc2fc9ad8c0d2dda400d83b42bb9808c8c14071f379f7418d34c142d3ea2",
+    "model": "gemini-4-neon-medium"
   },
   "The source archive contains the same file twice.": {
     "revision": "e4ea52fbf5a49683b424bcb71db172dc8b138014a5ea24510fdabd91ea4c817a",

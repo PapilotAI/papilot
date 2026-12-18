@@ -1,0 +1,61 @@
+/* Share for review: the link, its reviewers and what to do with it. */
+.share-dialog-backdrop:modal,.share-dialog-backdrop::backdrop{overscroll-behavior:contain}
+.share-dialog-backdrop::backdrop{overflow:hidden}
+.modal.share-dialog{width:520px}
+.share-dialog .share-note,.share-dialog .share-meta{margin:0;font-size:var(--text-sm);line-height:1.5;color:var(--text-2);overflow-wrap:anywhere}
+.share-dialog .share-meta{color:var(--text-3)}
+.share-loading{display:block;width:100%;margin:8px 0 4px}
+.share-problem{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.share-sign-in>p{margin:0;font-size:var(--text-base);line-height:1.55}
+.share-dialog .share-create>label{margin-bottom:12px}
+.share-create .share-note{margin-bottom:8px}
+.share-create .inline-error{margin:0 0 4px}
+
+.share-active{display:flex;flex-direction:column;gap:12px;min-width:0}
+.share-copy{min-width:0}
+.share-copy>label{display:block;font-size:var(--text-sm);font-weight:500;line-height:1.4;color:var(--text-2)}
+.share-copy-row{display:flex;align-items:center;gap:8px}
+.share-copy>label+.share-copy-row{margin-top:6px}
+.share-dialog .share-copy-row input{flex:1 1 auto;min-width:0;margin:0;font:12px/1 var(--mono);color:var(--text)}
+.share-copy-row>.button{flex:none}
+.share-copy-status{display:block;min-height:1.5em;margin-top:2px;font-size:var(--text-xs);color:var(--text-3)}
+.share-copy-status:empty{min-height:0;margin:0}
+.share-direct>summary{width:max-content;font-size:var(--text-sm);color:var(--text-2);cursor:pointer}
+.share-direct>summary:hover{color:var(--text)}
+.share-direct[open]>summary{margin-bottom:8px}
+.share-direct>.share-note{margin-bottom:8px}
+
+.share-publish,.share-sync{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px}
+.share-publish{padding:8px 8px 8px 12px;border-radius:var(--r-md);background:var(--bg-muted);font-size:var(--text-sm);line-height:1.45;color:var(--text)}
+.share-publish>span{flex:1 1 200px;min-width:0}
+.share-publish>.button{flex:none}
+.share-sync>.button{flex:none}
+
+.share-reviewers,.share-ended,.share-deferred{display:flex;flex-direction:column;margin:0;padding:0;list-style:none}
+.share-reviewers{border-block:1px solid var(--line)}
+.share-reviewers>li{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:6px 0;font-size:var(--text-sm)}
+.share-reviewers>li+li{border-top:1px solid var(--line)}
+.share-reviewer-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.share-reviewers .share-meta{flex:none}
+.share-dialog .share-actions{justify-content:flex-start}
+.share-dialog .share-actions>.share-stop{margin-inline-start:auto;padding-inline:4px;color:var(--red)}
+
+.share-confirm{display:flex;flex-direction:column;gap:8px}
+.share-confirm-title{margin:0;font-size:var(--text-base);font-weight:500;color:var(--text);overflow-wrap:anywhere}
+
+.share-section{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.share-section>h3{margin:0 0 8px;font-size:var(--text-sm);font-weight:500;color:var(--text-2)}
+.share-ended>li{display:flex;flex-direction:column;gap:2px;padding:6px 0}
+.share-ended-title{font-size:var(--text-sm);color:var(--text);overflow-wrap:anywhere}
+.share-deferred{gap:12px}
+.share-deferred p{margin:0;font-size:var(--text-sm);line-height:1.5;color:var(--text-2)}
+.share-deferred blockquote{margin:6px 0 0;padding:6px 10px;border-inline-start:2px solid var(--line-strong);font-size:var(--text-sm);line-height:1.5;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere}
+.share-dialog .share-deferred .button-row{margin-top:4px;padding-top:4px}
+
+@media(max-width:520px){
+  .share-dialog .share-actions>.button:not(.share-stop){flex:1 1 auto}
+}
+@media(pointer:coarse){
+  .share-dialog .share-copy-row input{min-height:44px;font-size:16px}
+  .share-dialog .button{min-height:44px}
+}
