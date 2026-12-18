@@ -10,6 +10,7 @@ import { GroupCard, GroupInstruction, GroupPicker } from './note-groups.tsx';
 import { SectionNotePicker } from './section-note-picker.tsx';
 import { useNoteSelection } from './note-selection.tsx';
 import { ClearAnnotationsDialog } from './clear-annotations-dialog.tsx';
+import { ShareDialog } from './share-dialog.tsx';
 import { useGroupInstructions, type GroupDraftChange } from './group-instructions.ts';
 import { markText, NoteQuote } from './note-content.tsx';
 import { NoteAttachButton, NoteEditButton, PdfNoteCard, TaskRemoveButton, type PdfNoteActions } from './pdf-suggestion.tsx';
@@ -1375,6 +1376,9 @@ function App() {
   const importNotesInput = useRef<HTMLInputElement>(null);
   const [importingNotes, setImportingNotes] = useState(false);
   const [importNotice, setImportNotice] = useState('');
+  const [shareOpen, setShareOpen] = useState(false);
+  // Reviewer edits and deletions waiting for the author's decision.
+  const [shareDecisions, setShareDecisions] = useState(0);
   const reportError = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
   const acceptSavedTask = useCallback((saved: Task) => {
     // A snapshot requested before the save must not restore the old permissions.
@@ -2977,11 +2981,42 @@ function App() {
     }
   }
 
+  // Share links hold secrets on this computer: only its own workspace manages them.
+  const canShareForReview = Boolean(project && !isPlayground && !state?.host && !state?.connect?.activeRemote && !isMarkdownDoc);
+  const shareSyncProject = canShareForReview && project ? project.id : '';
+  // Reviewer comments arrive on open, on focus and every minute while the paper is shown.
+  useEffect(() => {
+    setShareDecisions(0);
+    if (!shareSyncProject) return;
+    let running = false, stopped = false;
+    const sync = async () => {
+      if (running || stopped || window.document.visibilityState !== 'visible') return;
+      running = true;
+      try {
+        const result = await api<{ changes: number; deferred: number }>(`/projects/${shareSyncProject}/shares/sync`, {}, undefined, undefined, 'low');
+        if (stopped) return;
+        setShareDecisions(result.deferred);
+        if (result.changes) void loadManuscript(shareSyncProject);
+      } catch (error) {
+        // Not this computer's workspace (a Tailscale visitor): stop asking.
+        if ((error as { status?: number }).status === 403) stopped = true;
+      } finally { running = false; }
+    };
+    void sync();
+    const timer = setInterval(() => void sync(), 60_000);
+    const visible = () => { if (window.document.visibilityState === 'visible') void sync(); };
+    window.addEventListener('focus', visible);
+    window.document.addEventListener('visibilitychange', visible);
+    return () => { stopped = true; clearInterval(timer); window.removeEventListener('focus', visible); window.document.removeEventListener('visibilitychange', visible); };
+  }, [shareSyncProject, loadManuscript]);
+  useEffect(() => { if (!canShareForReview) setShareOpen(false); }, [canShareForReview]);
+
   // i18n: menu button, shown as a share icon, for opening or exporting the compiled PDF
   const manuscriptShare = project && pdfKey && (isMarkdownDoc
     ? <button type="button" className="icon-button" aria-label={t('Print or save as PDF')} title={t('Print or save as PDF')} onClick={() => window.print()}><Icon name="print" size={16}/></button>
     : <ActionMenu label={t('Share')} className="icon-button" actions={[
-      { label: t('Open PDF'), icon: 'external', href: pdfAsset(`/api/projects/${project.id}/manuscript.pdf?key=${pdfKey}`) },
+      ...(canShareForReview ? [{ label: t('Share for review'), icon: 'link', select: () => setShareOpen(true), ...(shareDecisions ? { detail: tn(shareDecisions, '{n} reviewer change to check', '{n} reviewer changes to check') } : {}) }] : []),
+      { label: t('Open PDF'), icon: 'external', divider: canShareForReview, href: pdfAsset(`/api/projects/${project.id}/manuscript.pdf?key=${pdfKey}`) },
       { label: t('Export PDF'), icon: 'download', href: pdfAsset(`/api/projects/${project.id}/manuscript.pdf?key=${pdfKey}&download=1`), download: true },
       { label: t('Export PDF with notes'), icon: 'notes', ...(isPlayground ? { select: requestPlaygroundDownload } : { href: `/api/projects/${project.id}/manuscript/annotated.pdf?key=${pdfKey}`, download: true }), disabled: !hasNotes, title: hasNotes ? undefined : t('No notes on this PDF yet') },
     ]}><Icon name="share" size={16}/></ActionMenu>);
@@ -3735,6 +3770,9 @@ function App() {
       event.target.value = '';
       if (file) void importPdfNotes(file);
     }}/>}
+    {shareOpen && canShareForReview && project && pdfKey && <ShareDialog key={project.id} projectId={project.id} document={manuscriptDocument(manuscriptData.data) ?? ''} buildKey={pdfKey}
+      buildReady={manuscriptData.data?.build.status === 'ready'} defaultTitle={project.name} connect={state?.connect} api={api}
+      onClose={() => setShareOpen(false)} onNotesChanged={() => { void loadManuscript(project.id); void refresh(true); }}/>}
     {comparing && project && <HistoryComparison key={comparing.projectId + ':' + comparing.version.hash} projectId={project.id} version={comparing.version} api={api} onClose={() => setComparison(null)}
       build={manuscriptData.data?.build} read={manuscript.read} observe={observeComparison} notes={notes} active={activeNote} onSelect={note => setActiveNote(note.id)} onDeselect={() => setActiveNote('')}
       noteActions={pdfNoteActions(noteActions)} group={noteActions.group} onGroupChange={noteActions.setGroup}
