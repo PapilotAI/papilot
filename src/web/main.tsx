@@ -7,6 +7,8 @@ import { demoDownloadProgress, isPlayground, playgroundLogUrl, pdfAsset, wordAss
 import { annotationGroupState, canonicalGroup, groupsWithoutInstructions, noteGroups, type NoteGroup } from '../note-groups.ts';
 import { NOTE_SORT_MODES, groupNoteEntries, isNoteSortMode, sortNoteEntries, type NoteSortMode } from '../note-sort.ts';
 import { GroupCard, GroupInstruction, GroupPicker } from './note-groups.tsx';
+import { noteAuthorKey, noteAuthors, noteReviewer } from '../note-authors.ts';
+import { NoteAuthorChip, NoteAuthorFilter } from './note-author.tsx';
 import { SectionNotePicker } from './section-note-picker.tsx';
 import { useNoteSelection } from './note-selection.tsx';
 import { ClearAnnotationsDialog } from './clear-annotations-dialog.tsx';
@@ -536,6 +538,12 @@ function NotePlacementWarning() {
   return <small className="note-placement-warning" title={t('The position in the new PDF could not be confirmed. The original text and note are kept.')}><Icon name="alert" size={12}/>{t('Position needs confirmation')}</small>;
 }
 
+// Reviewers' notes name their author; the owner's own notes stay as they are.
+function NoteReviewer({ note }: { note: Annotation }) {
+  const author = noteReviewer(note);
+  return author && <NoteAuthorChip author={author}/>;
+}
+
 const manuscriptDocument = (data: Manuscript | null) => data?.document ?? data?.build.document ?? null;
 
 type NoteChange = { note: Annotation; selected?: boolean } & ({ kind: 'add' | 'remove' } | { kind: 'edit'; comment: string } | { kind: 'group'; group: NoteGroup | null });
@@ -682,7 +690,7 @@ function useNoteCards(notes: Annotation[] | undefined, actions: NoteActions, onE
   const card = (note: Annotation, index: number, { currentKey, active, inTask, onShow, onToggle }: { currentKey?: string; active?: string; inTask?: boolean; onShow: (note: Annotation) => void; onToggle: () => void }) => <li key={note.id} data-note={note.id} data-selected={actions.selection.has(note.id)} className={(note.aiReview ? 'review-suggestion ' : '') + (active === note.id ? 'active ' : '') + (note.key !== currentKey ? 'stale' : '')}>
     <PdfNoteCard inline inTask={inTask} note={note} number={index + 1} index={0} total={1} selected={actions.selection.has(note.id)} busy={actions.sending || busyNotes.some(item => item.id === note.id)} error={errors[note.id] || ''}
       draft={drafts[note.id]?.value ?? null} onDraftChange={value => { draft(note.id, value); if (value !== null && drafts[note.id] === undefined) clearError(note.id); }}
-      header={<div className="note-card-context"><div className="note-head"><button type="button" className="note-number" aria-label={note.aiReview ? t('Show suggestion {n} on the page', { n: index + 1 }) : t('Show note {n} on the page', { n: index + 1 })} disabled={note.key !== currentKey} onClick={() => onShow(note)}>{index + 1}</button><span className="note-where">{noteWhere(note)}{note.aiReview ? ' · ' + agentLabel(note.aiReview.agent) : note.author ? ' · ' + t('from {name}', { name: note.author.name }) : ''}</span></div><NoteQuote text={note.quote} kind={note.kind}/></div>}
+      header={<div className="note-card-context"><div className="note-head"><button type="button" className="note-number" aria-label={note.aiReview ? t('Show suggestion {n} on the page', { n: index + 1 }) : t('Show note {n} on the page', { n: index + 1 })} disabled={note.key !== currentKey} onClick={() => onShow(note)}>{index + 1}</button><span className="note-where">{noteWhere(note)}{note.aiReview ? ' · ' + agentLabel(note.aiReview.agent) : ''}</span><NoteReviewer note={note}/></div><NoteQuote text={note.quote} kind={note.kind}/></div>}
       onGroupChange={isTaskReviewNote(note) ? undefined : group => void regroup(note, group)} onToggle={onToggle} onDismiss={() => void remove(note)}
       onSave={(comment, action) => save(note, comment, action === 'quote' ? onToggle : undefined)}>
       {note.key !== currentKey && <NotePlacementWarning/>}
@@ -742,14 +750,19 @@ function NotesPanel({ notes, sections = [], pageLayouts, currentKey, active, act
   const nextSort = NOTE_SORT_MODES[(NOTE_SORT_MODES.indexOf(sortMode) + 1) % NOTE_SORT_MODES.length];
   const sortIcon = sortMode === 'position' ? 'sortPosition' : sortMode === 'newest' ? 'clock' : 'sort';
   const sortLabel = t('Sort notes: {order}', { order: noteSortLabel(sortMode) });
-  const indexed = notes.map((note, index) => ({ note, index }));
-  const ownNotes = notes.filter(note => !note.aiReview);
+  // With notes from more than one person, the list can show one person's
+  // notes; AI suggestions have no author and are hidden while it does.
+  const authors = noteAuthors(notes);
+  const [authorChoice, setAuthorChoice] = useState<string | null>(null);
+  const author = authors.length > 1 && authors.some(facet => facet.key === authorChoice) ? authorChoice : null;
+  const indexed = notes.map((note, index) => ({ note, index })).filter(({ note }) => !author || (!note.aiReview && noteAuthorKey(note) === author));
+  const ownNotes = indexed.flatMap(({ note }) => note.aiReview ? [] : [note]);
   const groups = groupNoteEntries(indexed.filter(({ note }) => !isTaskReviewNote(note)), sortMode, currentKey, pageLayouts);
   const individualNotes = sortNoteEntries(indexed.filter(({ note }) => !note.aiReview && !note.group), sortMode, currentKey, pageLayouts);
   const clearable = notes.filter(note => !isTaskReviewNote(note));
   const batch = actions.batch, clearDisabled = !batch || batch.disabled || selectionLocked || (!batch.uncertain && !clearable.length);
   const clearLabel = batch?.uncertain ? t('Retry clearing annotations…') : t('Clear all annotations…');
-  const unplacedSuggestions = notes.filter(note => note.aiReview && note.key !== currentKey);
+  const unplacedSuggestions = author ? [] : notes.filter(note => note.aiReview && note.key !== currentKey);
   const renderNote = (note: Annotation, index: number) => cards.card(note, index, { currentKey, active, onShow, onToggle: () => toggle(note) });
   return <>
     <div className="pdf-reading-notes-head">
@@ -762,10 +775,11 @@ function NotesPanel({ notes, sections = [], pageLayouts, currentKey, active, act
           aria-disabled={clearDisabled} aria-haspopup="dialog" onClick={() => {
             if (!clearDisabled) setClearTarget(batch.uncertain || { document: batch.document, batch: uuid(), ids: clearable.map(note => note.id) });
           }}><Icon name={batch.uncertain ? 'refresh' : 'trash'}/></button>}
-        <SectionNotePicker key={currentKey} sections={sections.map(section => ({ ...section, notes: section.notes.filter(id => notes.some(note => note.id === id)) }))} notes={ownNotes.map(note => note.id)} disabled={selectionLocked} has={actions.selection.has} select={actions.selection.set} onAdded={onAdded}/>
+        <SectionNotePicker key={currentKey} sections={sections.map(section => ({ ...section, notes: section.notes.filter(id => indexed.some(({ note }) => note.id === id)) }))} notes={ownNotes.map(note => note.id)} disabled={selectionLocked} has={actions.selection.has} select={actions.selection.set} onAdded={onAdded}/>
         <button type="button" className="icon-button" aria-label={t('Close notes')} onClick={onClose}><Icon name="close" size={16}/></button>
       </div>
     </div>
+    {authors.length > 1 && <div className="notes-author-bar"><NoteAuthorFilter facets={authors} value={author} onChange={setAuthorChoice}/></div>}
     <p className="sr-only" role="status" aria-atomic="true">{sortAnnouncement}</p>
     {importNotes && (importNotes.busy || importNotes.notice) && <div className="notes-import-status" role="status">
       {importNotes.busy
@@ -784,7 +798,7 @@ function NotesPanel({ notes, sections = [], pageLayouts, currentKey, active, act
       return <GroupCard key={group} group={group} count={entries.length} onRegroup={next => void cards.regroupMany(entries.map(({ note }) => note), next)} regroupDisabled={selectionLocked} active={actions.group === group || entries.some(({ note }) => note.id === active)} selection={{ count, disabled: selectionLocked, toggle: () => actions.selection.set(entries.map(({ note }) => note.id), count !== entries.length) }}>
       <ol className="group-references">{entries.map(({ note, index }) => cards.drafts[note.id] ? renderNote(note, index) : <li className={'group-location note-card' + (note.id === active ? ' active' : '')} key={note.id} data-note={note.id} data-selected={actions.selection.has(note.id)}>
         <button type="button" className="note-number" aria-label={t('Show note {n} on the page', { n: index + 1 })} disabled={note.key !== currentKey} onClick={() => onShow(note)}>{index + 1}</button>
-        <div className="group-location-target"><blockquote>{note.quote || t('Marked region')}</blockquote>{(note.comment || note.kind === 'delete' || note.stamp) && <p className="task-note-comment">{note.stamp && <span className="pdf-note-stamp"><Icon name="spark" size={12}/>{note.stamp}</span>}{markText(note)}</p>}<span>{noteWhere(note)}</span>{note.key !== currentKey && <NotePlacementWarning/>}</div>
+        <div className="group-location-target"><blockquote>{note.quote || t('Marked region')}</blockquote>{(note.comment || note.kind === 'delete' || note.stamp) && <p className="task-note-comment">{note.stamp && <span className="pdf-note-stamp"><Icon name="spark" size={12}/>{note.stamp}</span>}{markText(note)}</p>}{noteReviewer(note) ? <div className="group-location-meta"><NoteReviewer note={note}/><span>{noteWhere(note)}</span></div> : <span>{noteWhere(note)}</span>}{note.key !== currentKey && <NotePlacementWarning/>}</div>
         <div className="group-note-tools">
           <GroupPicker forNote value={note.group ?? null} onChange={next => void cards.regroup(note, next)} disabled={selectionLocked}/>
           <NoteEditButton grouped number={index + 1} disabled={selectionLocked} onEdit={event => cards.editGrouped(note, event.currentTarget)}/>
@@ -831,7 +845,7 @@ function TaskNotes({ notes, currentKey, actions, onShow, controller, cards }: { 
   };
   // Show each selected passage with its individual comment and group context.
   const reference = (note: Annotation, index: number) => cards.drafts[note.id] ? cards.card(note, index, { currentKey, inTask: true, onShow, onToggle: () => putBack([note]) }) : <li key={note.id} data-note={note.id} className="task-note-reference">
-    <div className="note-head"><button type="button" className="note-number" aria-label={note.aiReview ? t('Show suggestion {n} on the page', { n: index + 1 }) : t('Show note {n} on the page', { n: index + 1 })} disabled={note.key !== currentKey} onClick={() => onShow(note)}>{index + 1}</button><span className="note-where">{noteWhere(note)}</span>{!isTaskReviewNote(note) && <>
+    <div className="note-head"><button type="button" className="note-number" aria-label={note.aiReview ? t('Show suggestion {n} on the page', { n: index + 1 }) : t('Show note {n} on the page', { n: index + 1 })} disabled={note.key !== currentKey} onClick={() => onShow(note)}>{index + 1}</button><span className="note-where">{noteWhere(note)}</span><NoteReviewer note={note}/>{!isTaskReviewNote(note) && <>
       <GroupPicker forNote value={note.group ?? null} disabled={selectionLocked} onChange={next => void cards.regroup(note, next)}/>
       <NoteEditButton grouped number={index + 1} disabled={selectionLocked} onEdit={event => cards.editGrouped(note, event.currentTarget)}/>
     </>}<TaskRemoveButton number={index + 1} ai={Boolean(note.aiReview)} disabled={selectionLocked} onClick={() => putBack([note])}/></div>

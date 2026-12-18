@@ -2224,7 +2224,7 @@
   "e.g. figures": "例: figures",
   "edited {file}": "{file}を編集",
   "edited {n} files": "{n}個のファイルを編集",
-  "from {name}": "{name}より",
+  "from {name}": "{name}から",
   "it is not cited.": "引用されていません。",
   "judged {n} race": "{n} 件の競合を判定",
   "judged {n} races": "{n} 件の競合を判定",
@@ -2388,10 +2388,10 @@
   "{n} models hidden": "{n} 件のモデルが非表示",
   "{n} new commit on {upstream}.": "{upstream} に {n} 件の新しいコミットがあります。",
   "{n} new commits on {upstream}.": "{upstream} に {n} 件の新しいコミットがあります。",
-  "{n} note": "{n} 件の注釈",
+  "{n} note": "{n}件の注釈",
   "{n} note already present": "{n}件の注釈は既存",
   "{n} note skipped (page out of range)": "{n}件の注釈をスキップ（ページ範囲外）",
-  "{n} notes": "{n} 件の注釈",
+  "{n} notes": "{n}件の注釈",
   "{n} notes already present": "{n}件の注釈は既存",
   "{n} notes on the PDF": "PDF 上の注釈 {n} 件",
   "{n} notes on the document": "文書上の注釈 {n} 件",
@@ -2504,5 +2504,7 @@
   "Switch document": "ドキュメントを切り替え",
   "Switch model": "モデルを切り替え",
   "View and layout": "表示とレイアウト",
-  "Workspace navigation": "ワークスペースナビゲーション"
+  "Workspace navigation": "ワークスペースナビゲーション",
+  "All authors": "すべての作成者",
+  "Show notes by": "作成者別に注釈を表示"
 }

@@ -292,8 +292,38 @@ export interface CollaborationRaceResultMeta {
 }
 // request: the author's own overall request sent with notes, which the prompt otherwise only embeds.
 export interface MessageMeta { attachments?: Attachment[]; browserResources?: BrowserResource[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta }
-// Historical attribution on messages and notes from older shared workspaces.
-export interface Author { id: string; name: string }
+// Who wrote a message or note. Notes the local owner writes carry no author;
+// a reviewer's note from a share link is a 'guest', a note read from a PDF's
+// annotations is a 'pdf-import' (older imports have only the id 'pdf-import').
+// Messages and notes from older shared workspaces have no kind.
+export type AuthorKind = 'owner' | 'guest' | 'pdf-import';
+export const AUTHOR_KINDS: readonly AuthorKind[] = ['owner', 'guest', 'pdf-import'];
+export const isAuthorKind = (value: unknown): value is AuthorKind => typeof value === 'string' && (AUTHOR_KINDS as readonly string[]).includes(value);
+/** color: an optional #rrggbb for the author's avatar; without it the color follows the id. */
+export interface Author { id: string; name: string; kind?: AuthorKind; color?: string }
+const CONTROL = /[\u0000-\u001f\u007f]/;
+const cleanId = (value: unknown) => typeof value === 'string' && value.trim() && value.length <= 200 && !CONTROL.test(value) ? value.trim() : '';
+// A display name is one line; a longer one is cut rather than lost.
+const cleanName = (value: unknown) => typeof value === 'string' ? [...value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, 120).join('').trim() : '';
+/** The author as stored, or undefined when it has no usable id or name. Unknown kinds and invalid colors are dropped. */
+export function normalizeAuthor(value: unknown): Author | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const id = cleanId(raw.id), name = cleanName(raw.name);
+  if (!id || !name) return undefined;
+  const kind = isAuthorKind(raw.kind) ? raw.kind : id === 'pdf-import' ? 'pdf-import' : undefined;
+  const color = typeof raw.color === 'string' && /^#[0-9a-f]{6}$/i.test(raw.color.trim()) ? raw.color.trim().toLowerCase() : undefined;
+  return { id, name, ...(kind ? { kind } : {}), ...(color ? { color } : {}) };
+}
+/** The shared review comment a note was imported from (docs/share-links.md). */
+export interface AnnotationShare { shareId: string; commentId: string; participantId: string; revision: number }
+export function normalizeAnnotationShare(value: unknown): AnnotationShare | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const shareId = cleanId(raw.shareId), commentId = cleanId(raw.commentId), participantId = cleanId(raw.participantId);
+  if (!shareId || !commentId || !participantId || !Number.isSafeInteger(raw.revision) || (raw.revision as number) < 1) return undefined;
+  return { shareId, commentId, participantId, revision: raw.revision as number };
+}
 // A failed review build as the engine reports it; log is the compiler log's path.
 export interface BuildFailure { error: string; details: string[]; log?: string }
 export interface FeedbackSummary { round: number | null; accepted: number; rejected: number; undone: number; comments: { where: string; text: string }[]; buildError?: boolean }
@@ -808,7 +838,15 @@ export function validateQuickNotes(value: unknown): QuickNote[] | null {
   return out;
 }
 export interface AnnotationResolution { actor: string; at: number; buildKey: string | null; commit?: string; note?: string }
-export interface Annotation { returnAction?: { taskId: string; id: string; key: string; originalId: string; undone?: boolean }; returnDecisions?: string[]; returnReplay?: string; returnReplays?: string[]; agentAnnotation?: { taskId?: string; source?: 'cli'; request: string }; resolution?: AnnotationResolution; context?: string[]; groupInstruction?: string; /** The root document whose PDF it is on; absent on notes from before a paper could compile several. */ document?: string; aiReview?: { taskId: string; agent: AgentId; sourceId?: string; copiedTo?: string }; pdfImport?: { id?: string; subtype?: string; replyTo?: string }; group?: NoteGroup; kind?: MarkKind; stamp?: string; id: string; projectId: string; key: string; page: number; rect: [number, number, number, number]; rects?: [number, number, number, number][]; comment: string; quote: string; source: { file: string; lines: [number, number]; excerpt?: string } | null; createdAt: number; taskId?: string; author?: Author; deletedAt?: number; deletedBatch?: string }
+export interface Annotation { returnAction?: { taskId: string; id: string; key: string; originalId: string; undone?: boolean }; returnDecisions?: string[]; returnReplay?: string; returnReplays?: string[]; agentAnnotation?: { taskId?: string; source?: 'cli'; request: string }; resolution?: AnnotationResolution; context?: string[]; groupInstruction?: string; /** The root document whose PDF it is on; absent on notes from before a paper could compile several. */ document?: string; aiReview?: { taskId: string; agent: AgentId; sourceId?: string; copiedTo?: string }; pdfImport?: { id?: string; subtype?: string; replyTo?: string }; group?: NoteGroup; kind?: MarkKind; stamp?: string; id: string; projectId: string; key: string; page: number; rect: [number, number, number, number]; rects?: [number, number, number, number][]; comment: string; quote: string; source: { file: string; lines: [number, number]; excerpt?: string } | null; createdAt: number; taskId?: string; author?: Author; share?: AnnotationShare; deletedAt?: number; deletedBatch?: string }
+// Notes are stored as JSON: their author and share link are checked when read,
+// so a malformed one is dropped rather than shown or sent to an agent.
+export function normalizeAnnotation(note: Annotation): Annotation {
+  const { author: rawAuthor, share: rawShare, ...rest } = note;
+  const author = rawAuthor === undefined ? undefined : normalizeAuthor(rawAuthor);
+  const share = rawShare === undefined ? undefined : normalizeAnnotationShare(rawShare);
+  return rawAuthor === undefined && rawShare === undefined ? note : { ...rest, ...(author ? { author } : {}), ...(share ? { share } : {}) };
+}
 // Review findings stay with their task; only explicit copies belong to the manuscript.
 export const isTaskReviewNote = (note: Annotation) => Boolean(note.aiReview && !note.aiReview.sourceId);
 export interface NoteSection { id: string; title: string; level: number; notes: string[] }

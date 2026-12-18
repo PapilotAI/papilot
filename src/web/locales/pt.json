@@ -2388,10 +2388,10 @@
   "{n} models hidden": "{n} modelos ocultos",
   "{n} new commit on {upstream}.": "{n} novo commit em {upstream}.",
   "{n} new commits on {upstream}.": "{n} novos commits em {upstream}.",
-  "{n} note": "{n} nota",
+  "{n} note": "{n} anotação",
   "{n} note already present": "{n} anotação já presente",
   "{n} note skipped (page out of range)": "{n} anotação ignorada (página fora do intervalo)",
-  "{n} notes": "{n} notas",
+  "{n} notes": "{n} anotações",
   "{n} notes already present": "{n} anotações já presentes",
   "{n} notes on the PDF": "{n} anotações no PDF",
   "{n} notes on the document": "{n} anotações no documento",
@@ -2504,5 +2504,7 @@
   "Switch document": "Trocar documento",
   "Switch model": "Trocar modelo",
   "View and layout": "Visualização e layout",
-  "Workspace navigation": "Navegação do espaço de trabalho"
+  "Workspace navigation": "Navegação do espaço de trabalho",
+  "All authors": "Todos os autores",
+  "Show notes by": "Mostrar anotações de"
 }

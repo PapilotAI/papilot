@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Annotation, Project, Task, Run, TimelineItem } from '../shared.ts';
+import { normalizeAnnotation, type Annotation, type Project, type Task, type Run, type TimelineItem } from '../shared.ts';
 
 // A thread's task, through the task_threads index.
 export const TASK_BY_THREAD = "SELECT data FROM tasks WHERE json_extract(data,'$.threadId')=? ORDER BY rowid LIMIT 1";
@@ -225,10 +225,10 @@ export class Store extends EventEmitter {
     if (!row) throw new Error('The PDF snapshot for this review is unavailable. Start a new AI review.');
     return JSON.parse(row.data);
   }
-  annotations(projectId: string, deleted = false) { return (this.db.prepare('SELECT data FROM annotations WHERE project_id=? ORDER BY rowid').all(projectId) as { data: string }[]).map(r => JSON.parse(r.data) as Annotation).filter(note => deleted || note.deletedAt === undefined); }
+  annotations(projectId: string, deleted = false) { return (this.db.prepare('SELECT data FROM annotations WHERE project_id=? ORDER BY rowid').all(projectId) as { data: string }[]).map(r => normalizeAnnotation(JSON.parse(r.data) as Annotation)).filter(note => deleted || note.deletedAt === undefined); }
   findAnnotation(projectId: string, id: string) {
     const row = this.db.prepare('SELECT data FROM annotations WHERE id=? AND project_id=?').get(id, projectId) as { data: string } | undefined;
-    return row ? JSON.parse(row.data) as Annotation : undefined;
+    return row ? normalizeAnnotation(JSON.parse(row.data) as Annotation) : undefined;
   }
   annotation(projectId: string, id: string) {
     const note = this.findAnnotation(projectId, id);
