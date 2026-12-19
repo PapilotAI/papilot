@@ -643,8 +643,6 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 .messages{flex:1;min-height:0;overflow:auto;padding:16px 16px 12px;overscroll-behavior:contain}
 .thread{max-width:760px;margin:0 auto;display:flex;flex-direction:column}
 .message{margin:0 0 14px;min-width:0}
-.message.user{align-self:stretch;max-width:none}
-.message.user .message-body{background:var(--bg-muted);padding:8px 10px;border-radius:var(--r-md);white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.55}
 .message.assistant{align-self:stretch}
 .message-body{font-size:13px;line-height:1.6;color:var(--text);overflow-wrap:anywhere}
 .markdown>:first-child{margin-top:0}.markdown>:last-child{margin-bottom:0}
@@ -691,12 +689,6 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 .markdown .katex{font-size:1.08em}
 .markdown .katex-display{margin:0 0 10px;padding:2px 0;overflow-x:auto;overflow-y:hidden}
 .markdown .katex-error{color:inherit!important;font-family:var(--mono);font-size:.9em}
-.message-actions{display:flex;align-items:center;gap:8px;margin-top:4px;min-height:26px;opacity:0;transition:opacity .15s}
-.message.assistant:hover .message-actions,.message-actions:focus-within{opacity:1}
-.message-actions time{font-size:11px;color:var(--text-3);font-variant-numeric:tabular-nums}
-.message-action{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;margin-left:-8px;border-radius:var(--r-sm);font-size:12px;color:var(--text-2)}
-.message-action:hover{background:var(--bg-hover);color:var(--text)}
-@media(hover:none){.message-actions{opacity:1}}
 .tool-item{margin:0 0 4px;color:var(--text-2);align-self:stretch;max-width:100%}
 .tool-item summary{list-style:none;display:flex;align-items:center;gap:8px;min-height:28px;padding:3px 8px;margin:0 -8px;border-radius:var(--r);font-size:12px;cursor:pointer;transition:background-color .12s}
 .tool-item summary::-webkit-details-marker{display:none}
@@ -1615,7 +1607,6 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .activity-panel{border-left:0}
   .messages{padding:16px 14px 12px}
   .message-body{font-size:15.5px;line-height:1.58}
-  .message.user .message-body{padding:10px 15px;border-radius:var(--r-md);background:var(--bg-muted);font-size:15.5px;line-height:1.5}
   .composer-wrap{flex-shrink:0;padding:6px 10px max(10px,env(safe-area-inset-bottom));background:var(--bg);border-top:.5px solid color-mix(in srgb,var(--line) 75%,transparent)}
   .composer{border-radius:var(--r-lg);border-color:var(--line);background:var(--bg)}
   .composer:focus-within{background:var(--bg);border-color:var(--accent-line);box-shadow:0 3px 14px rgb(0 0 0/.07)}

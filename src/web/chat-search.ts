@@ -160,7 +160,7 @@ export function resolveTextOffset(
   return start !== undefined && lastCharPos !== undefined ? { start, end: lastCharPos + 1 } : null;
 }
 
-const SKIP_SELECTOR = '.message-actions, .katex-mathml, .working, .spinner, script, style, noscript, [hidden]';
+const SKIP_SELECTOR = '.message-actions, .user-message-collapse-footer, .user-message-intent, .katex-mathml, .working, .spinner, script, style, noscript, [hidden]';
 const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, tr, summary, .message-body, .tool-item, .tool-group, .worker-message, .restart-link, .task-error, .conversation-error';
 
 function shouldSkipTextNode(node: Text): boolean {
@@ -236,8 +236,9 @@ export function findThreadMatches(thread: HTMLElement, query: string): ChatSearc
   return results;
 }
 
-/** Opens any collapsed ancestor `<details>` elements containing `range` so the
- *  matched text is visible and measurable before scrolling to it. */
+/** Opens any collapsed ancestor `<details>` elements and folded long user
+ *  messages containing `range` so the matched text is visible and measurable
+ *  before scrolling to it. */
 export function revealDetailsForRange(range: Range): boolean {
   let opened = false;
   let current: Element | null =
@@ -247,6 +248,10 @@ export function revealDetailsForRange(range: Range): boolean {
   while (current) {
     if (current.tagName === 'DETAILS' && !(current as HTMLDetailsElement).open) {
       (current as HTMLDetailsElement).open = true;
+      opened = true;
+    }
+    if (current instanceof HTMLElement && current.dataset.userMessageCollapsed === 'true') {
+      current.dispatchEvent(new CustomEvent('papilot:reveal-collapsed', { bubbles: false }));
       opened = true;
     }
     current = current.parentElement;
