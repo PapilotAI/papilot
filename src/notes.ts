@@ -17,7 +17,7 @@ export const isMarkdownAnnotation = (note: Pick<Annotation, 'document' | 'source
 const marks = (notes: Pick<NoteSummary, 'kind'>[], markdown = false) => notes.some(note => note.kind) ? ` ${markdown ? MARKDOWN_MARKS : MARKS}` : '';
 // A note's heading ends with its color group, quick note name and kind, in that order.
 const heading = (note: NoteSummary) => `${note.where}${note.group ? ` · Color group: ${GROUP_NAMES[note.group]}` : ''}${note.stamp ? ` · Quick note: ${note.stamp}` : ''}${note.kind === 'delete' ? note.comment.trim() ? ' · Replace' : ' · Delete' : ''}`;
-const isChatSummary = (note: Pick<NoteSummary, 'chat' | 'where'>) => Boolean(note.chat) || /^Chat · /i.test(note.where);
+const isChatSummary = (note: Pick<NoteSummary, 'chat' | 'where'>) => Boolean(note.chat) || /^Chat (?:·|-) /i.test(note.where);
 const indentContinuation = (value: string) => value.replace(/\n/g, '\n    ');
 const indentContext = (line: string) => `   ${indentContinuation(line)}`;
 const marked = (note: Pick<NoteSummary, 'kind' | 'quote'> & Partial<Pick<NoteSummary, 'chat' | 'where'>>, markdown = false) => note.kind === 'point' ? `${POINT}${note.quote}"` : note.quote ? isChatSummary({ chat: note.chat, where: note.where ?? '' }) ? `${CHAT_QUOTE}${indentContinuation(note.quote)}"` : `${markdown ? MARKDOWN_QUOTE : QUOTE}${note.quote}"` : REGION;

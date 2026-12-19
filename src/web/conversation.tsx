@@ -43,13 +43,28 @@ import { TaskModelPicker } from './task-model-picker.tsx';
 import { TaskPermissionOptions } from './task-permissions.tsx';
 import { toolIcon, toolNote, toolSentence, toolSummary, workflowKind } from './tool-calls.ts';
 import { type RefreshUsage } from './usage.tsx';
-import { viewOf, copyText } from './owner-window.ts';
+import { viewOf } from './owner-window.ts';
 import { clearChatHighlights, setChatHighlights } from './chat-highlights.ts';
-import { findThreadMatches, readMessageSelection, resolveChatAnnotationRange, revealDetailsForRange, scrollRangeIntoView, type ChatSearchMatch, type ChatSelection } from './chat-search.ts';
+import { collectMessageTextNodes, findThreadMatches, readMessageSelection, resolveChatAnnotationRange, revealDetailsForRange, scrollRangeIntoView, type ChatSearchMatch, type ChatSelection } from './chat-search.ts';
 import { ChatFind, ChatSelectionAction } from './chat-search.tsx';
 import { chatOwnsFind, isFindShortcut, trackFindScope } from './find-scope.ts';
 import { deriveTimelineMinimapItems, TIMELINE_MINIMAP_MIN_ITEMS, TIMELINE_MINIMAP_TARGET_OFFSET, type TimelineMinimapItem } from './timeline-minimap.ts';
 import { TimelineMinimap } from './timeline-minimap.tsx';
+import {
+  buildForkRequestPayload,
+  buildReplyToResponseMark,
+  computeMessageRowFlags,
+  extractEditableUserPrompt,
+  extractUserCopyText,
+  resolveUserMessageIntent,
+} from './message-actions.ts';
+import {
+  AssistantMessageActions,
+  CollapsibleUserMessageBody,
+  EditMessageDialog,
+  UserMessageActions,
+  UserMessageIntentMarker,
+} from './message-actions.tsx';
 export const agentName = (task: Task) => agentLabel(task.agent || 'codex') || 'Codex';
 export const workingAgentName = (task: Task) => task.manualTurn?.executor?.agent ? agentLabel(task.manualTurn.executor.agent) : agentName(task);
 export const ACTIVE = ['running', 'waiting_input', 'queued'];
@@ -284,13 +299,6 @@ export function createConversation(api: ConversationApi) {
     </div>;
   }
 
-  function CopyButton({ text }: { text: string }) {
-    const [copied, setCopied] = useState(false);
-    useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1600); return () => clearTimeout(timer); }, [copied]);
-    async function copy(button: HTMLElement) { setCopied(await copyText(text, button)); }
-    return <button type="button" className="message-action" aria-label={copied ? t('Copied') : t('Copy message')} onClick={event => void copy(event.currentTarget)}><Icon name={copied ? 'check' : 'copy'} size={14}/><span>{copied ? t('Copied') : t('Copy')}</span></button>;
-  }
-
   // Commands arrive wrapped in the login shell that ran them, and files with
   // absolute paths; the chat shows the command itself and paths in the task.
   const shellCommand = (text: string) => text.match(/^\/bin\/(?:ba|z)?sh -lc (['"])([\s\S]*)\1$/)?.[2] ?? text;
@@ -306,12 +314,20 @@ export function createConversation(api: ConversationApi) {
   const senderLabel = (sender: { mine: boolean; name: string }, at: number) => sender.mine ? t('You, {time}', { time: time(at) }) : t('{name}, {time}', { name: sender.name, time: time(at) });
   const SenderName = ({ sender }: { sender: { mine: boolean; name: string } }) => sender.mine ? null : <div className="message-author">{sender.name}</div>;
 
+  interface UserMessageRowOptions {
+    groupedWithPrevious?: boolean;
+    groupedWithNext?: boolean;
+    continuesSteer?: boolean;
+    editDisabled?: boolean;
+    onEditMessage?: (item: TimelineItem) => void;
+  }
+
   // A first message built from PDF notes shows the notes, not the instructions around them.
-  function NotesMessage({ item, notes, onRevealChat }: { item: TimelineItem; notes: NoteSummary[]; onRevealChat?: (note: NoteSummary) => void }) {
+  function NotesMessage({ item, notes, onRevealChat, groupedWithPrevious, groupedWithNext, continuesSteer, editDisabled = false, onEditMessage }: { item: TimelineItem; notes: NoteSummary[]; onRevealChat?: (note: NoteSummary) => void } & UserMessageRowOptions) {
     const sender = senderOf(item.meta?.author);
     const speaker = sender.mine ? 'You' : sender.name;
     const results = useNoteResults();
-    const isChatNote = (note: NoteSummary) => Boolean(note.chat) || /^Chat · /i.test(note.where);
+    const isChatNote = (note: NoteSummary) => Boolean(note.chat) || /^Chat (?:·|-) /i.test(note.where);
     const allChat = notes.length > 0 && notes.every(isChatNote);
     const hasChat = notes.some(isChatNote);
     const headLabel = allChat
@@ -331,19 +347,30 @@ export function createConversation(api: ConversationApi) {
         <SubmittedNoteContent note={note} index={index}><NoteReturnAction noteKey={`${item.id}:${index}`}/></SubmittedNoteContent>
         <NoteReturnError noteKey={`${item.id}:${index}`}/>
       </li>;
-    return <article className="message user notes-message" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={senderLabel(sender, item.createdAt)}><SenderName sender={sender}/><div className="message-body" title={time(item.createdAt)}>
-      {item.meta?.skill && <SkillChip skill={item.meta.skill}/>}
-      {item.meta?.notes && item.text && <p className="notes-request">{item.text}</p>}
-      <div className="sent-notes-head"><Icon name="notes" size={14}/>{headLabel}</div>
-      {noteGroups(notes).map(({ group, entries }) => <GroupCard key={group} group={group} count={entries.length} active={entries.some(({ index }) => results?.selected === `${item.id}:${index}`)}>
-        {item.meta?.groupInstructions?.[group] && <p className="group-instruction-sent">{item.meta.groupInstructions[group]}</p>}
-        <ol className="sent-notes">{entries.map(({ note, index }) => renderNote(note, index))}</ol>
-      </GroupCard>)}
-      <ol className="sent-notes">{notes.map((note, index) => !note.group && renderNote(note, index))}</ol>
-      <MessageBrowserResources resources={item.meta?.browserResources}/>
-      <MessageAttachments files={item.meta?.attachments}/>
-      {item.meta?.feedback && <details className="feedback-attachment"><summary><Icon name="paper" size={13}/>{t('With review feedback')}</summary><FeedbackDetails feedback={item.meta.feedback}/></details>}
-    </div></article>;
+    const intent = resolveUserMessageIntent(item);
+    const copyableText = extractUserCopyText(item);
+    const canEdit = Boolean(onEditMessage && (item.meta?.request?.trim() || item.meta?.skill?.id));
+    return <article className="message user notes-message" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} data-grouped-prev={groupedWithPrevious ? 'true' : undefined} data-grouped-next={groupedWithNext ? 'true' : undefined} aria-label={senderLabel(sender, item.createdAt)}>
+      <SenderName sender={sender}/>
+      {intent && !continuesSteer && <UserMessageIntentMarker intent={intent.intent} unread={intent.unread}/>}
+      <div className="user-message-bubble-wrap">
+        <div className="message-body" title={time(item.createdAt)}>
+          {item.meta?.skill && <SkillChip skill={item.meta.skill}/>}
+          {item.meta?.notes && item.text && <p className="notes-request">{item.text}</p>}
+          <div className="sent-notes-head"><Icon name="notes" size={14}/>{headLabel}</div>
+          {noteGroups(notes).map(({ group, entries }) => <GroupCard key={group} group={group} count={entries.length} active={entries.some(({ index }) => results?.selected === `${item.id}:${index}`)}>
+            {item.meta?.groupInstructions?.[group] && <p className="group-instruction-sent">{item.meta.groupInstructions[group]}</p>}
+            <ol className="sent-notes">{entries.map(({ note, index }) => renderNote(note, index))}</ol>
+          </GroupCard>)}
+          <ol className="sent-notes">{notes.map((note, index) => !note.group && renderNote(note, index))}</ol>
+          <MessageBrowserResources resources={item.meta?.browserResources}/>
+          <MessageAttachments files={item.meta?.attachments}/>
+          {item.meta?.feedback && <details className="feedback-attachment"><summary><Icon name="paper" size={13}/>{t('With review feedback')}</summary><FeedbackDetails feedback={item.meta.feedback}/></details>}
+        </div>
+        {groupedWithNext && <UserMessageActions taskId={item.taskId} itemId={item.id} createdAt={item.createdAt} copyText={copyableText} canEdit={canEdit} editDisabled={editDisabled} onEdit={onEditMessage ? () => onEditMessage(item) : undefined} placement="float"/>}
+      </div>
+      <UserMessageActions taskId={item.taskId} itemId={item.id} createdAt={item.createdAt} copyText={copyableText} canEdit={canEdit} editDisabled={editDisabled} onEdit={onEditMessage ? () => onEditMessage(item) : undefined} placement="below"/>
+    </article>;
   }
 
   // Review feedback as the author gave it: decisions as counts, comments as written.
@@ -355,42 +382,70 @@ export function createConversation(api: ConversationApi) {
     </>;
   }
 
-  function UserMessage({ item, agent, onRevealChat }: { item: TimelineItem; agent: string; onRevealChat?: (note: NoteSummary) => void }) {
+  function UserMessage({ item, agent, onRevealChat, groupedWithPrevious, groupedWithNext, continuesSteer, editDisabled = false, onEditMessage }: { item: TimelineItem; agent: string; onRevealChat?: (note: NoteSummary) => void } & UserMessageRowOptions) {
     const sender = senderOf(item.meta?.author);
     const speaker = sender.mine ? 'You' : sender.name;
     const notes = item.meta?.notes || readNotesInstructions(item.text);
-    if (notes) return <NotesMessage item={item} notes={notes} onRevealChat={onRevealChat}/>;
+    if (notes) return <NotesMessage item={item} notes={notes} onRevealChat={onRevealChat} groupedWithPrevious={groupedWithPrevious} groupedWithNext={groupedWithNext} continuesSteer={continuesSteer} editDisabled={editDisabled} onEditMessage={onEditMessage}/>;
     const { skill, feedback, sendsFeedback, build, attachments, browserResources } = item.meta || {};
+    const intent = resolveUserMessageIntent(item);
+    const copyableText = extractUserCopyText(item);
     // Papilot sent the agent a build its own edits broke.
-    if (build) return <article className="message user notes-message build-message" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={t('Papilot sent the build error to {agent}, {time}', { agent, time: time(item.createdAt) })}><div className="message-body" title={time(item.createdAt)}>
-      <div className="sent-notes-head"><Icon name="alert" size={14}/>{t('Build failed · sent to {agent}', { agent })}</div>
-      <p className="build-error">{[build.error, ...build.details].join('\n')}</p>
-    </div></article>;
-    if (sendsFeedback || isFeedbackPrompt(item.text)) return <article className="message user notes-message" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={sender.mine ? t('You sent review feedback, {time}', { time: time(item.createdAt) }) : t('{name} sent review feedback, {time}', { name: sender.name, time: time(item.createdAt) })}><SenderName sender={sender}/><div className="message-body" title={time(item.createdAt)}>
-      <div className="sent-notes-head"><Icon name="paper" size={14}/>{t('Review feedback')}</div>
-      {feedback && <FeedbackDetails feedback={feedback}/>}
-    </div></article>;
+    if (build) return <article className="message user notes-message build-message" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} data-grouped-prev={groupedWithPrevious ? 'true' : undefined} data-grouped-next={groupedWithNext ? 'true' : undefined} aria-label={t('Papilot sent the build error to {agent}, {time}', { agent, time: time(item.createdAt) })}>
+      <div className="user-message-bubble-wrap">
+        <div className="message-body" title={time(item.createdAt)}>
+          <div className="sent-notes-head"><Icon name="alert" size={14}/>{t('Build failed · sent to {agent}', { agent })}</div>
+          <p className="build-error">{[build.error, ...build.details].join('\n')}</p>
+        </div>
+        {groupedWithNext && <UserMessageActions taskId={item.taskId} itemId={item.id} createdAt={item.createdAt} copyText={copyableText} canEdit={false} editDisabled={editDisabled} placement="float"/>}
+      </div>
+      <UserMessageActions taskId={item.taskId} itemId={item.id} createdAt={item.createdAt} copyText={copyableText} canEdit={false} editDisabled={editDisabled} placement="below"/>
+    </article>;
+    if (sendsFeedback || isFeedbackPrompt(item.text)) return <article className="message user notes-message" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} data-grouped-prev={groupedWithPrevious ? 'true' : undefined} data-grouped-next={groupedWithNext ? 'true' : undefined} aria-label={sender.mine ? t('You sent review feedback, {time}', { time: time(item.createdAt) }) : t('{name} sent review feedback, {time}', { name: sender.name, time: time(item.createdAt) })}>
+      <SenderName sender={sender}/>
+      <div className="user-message-bubble-wrap">
+        <div className="message-body" title={time(item.createdAt)}>
+          <div className="sent-notes-head"><Icon name="paper" size={14}/>{t('Review feedback')}</div>
+          {feedback && <FeedbackDetails feedback={feedback}/>}
+        </div>
+        {groupedWithNext && <UserMessageActions taskId={item.taskId} itemId={item.id} createdAt={item.createdAt} copyText={copyableText} canEdit={false} editDisabled={editDisabled} placement="float"/>}
+      </div>
+      <UserMessageActions taskId={item.taskId} itemId={item.id} createdAt={item.createdAt} copyText={copyableText} canEdit={false} editDisabled={editDisabled} placement="below"/>
+    </article>;
     const { images, others } = partitionAttachments(attachments ?? []);
     const hasBubbleContent = Boolean(item.text?.trim() || skill || feedback || browserResources?.length || others.length);
     const mediaOnly = images.length > 0 && !hasBubbleContent;
     const mediaAboveText = images.length > 0 && hasBubbleContent;
+    const canEdit = Boolean(onEditMessage && (item.text.trim() || skill));
     if (mediaOnly) {
-      return <article className="message user message-media-only" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={senderLabel(sender, item.createdAt)}>
+      return <article className="message user message-media-only" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} data-grouped-prev={groupedWithPrevious ? 'true' : undefined} data-grouped-next={groupedWithNext ? 'true' : undefined} aria-label={senderLabel(sender, item.createdAt)}>
         <SenderName sender={sender}/>
-        <div className="message-media-standalone" title={time(item.createdAt)}>
-          <MessageAttachments files={images} standalone/>
+        {intent && !continuesSteer && <UserMessageIntentMarker intent={intent.intent} unread={intent.unread}/>}
+        <div className="user-message-bubble-wrap">
+          <div className="message-media-standalone" title={time(item.createdAt)}>
+            <MessageAttachments files={images} standalone/>
+          </div>
+          {groupedWithNext && <UserMessageActions taskId={item.taskId} itemId={item.id} createdAt={item.createdAt} copyText={copyableText} canEdit={false} editDisabled={editDisabled} placement="float"/>}
         </div>
+        <UserMessageActions taskId={item.taskId} itemId={item.id} createdAt={item.createdAt} copyText={copyableText} canEdit={false} editDisabled={editDisabled} placement="below"/>
       </article>;
     }
-    return <article className={'message user' + (mediaAboveText ? ' message-has-media-above' : '')} data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={senderLabel(sender, item.createdAt)}>
+    return <article className={'message user' + (mediaAboveText ? ' message-has-media-above' : '')} data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} data-grouped-prev={groupedWithPrevious ? 'true' : undefined} data-grouped-next={groupedWithNext ? 'true' : undefined} aria-label={senderLabel(sender, item.createdAt)}>
       <SenderName sender={sender}/>
+      {intent && !continuesSteer && <UserMessageIntentMarker intent={intent.intent} unread={intent.unread}/>}
       {mediaAboveText && <div className="message-media-above" title={time(item.createdAt)}><MessageAttachments files={images} standalone aboveBubble/></div>}
-      <div className="message-body" title={time(item.createdAt)}>
-        {skill && <SkillChip skill={skill}/>}{skill && item.text ? '\n' : ''}{item.text}
-        <MessageBrowserResources resources={browserResources}/>
-        <MessageAttachments files={others}/>
-        {feedback && <details className="feedback-attachment"><summary><Icon name="paper" size={13}/>{t('With review feedback')}</summary><FeedbackDetails feedback={feedback}/></details>}
+      <div className="user-message-bubble-wrap">
+        <div className="message-body" title={time(item.createdAt)}>
+          <CollapsibleUserMessageBody>
+            {skill && <SkillChip skill={skill}/>}{skill && item.text ? '\n' : ''}{item.text}
+            <MessageBrowserResources resources={browserResources}/>
+            <MessageAttachments files={others}/>
+            {feedback && <details className="feedback-attachment"><summary><Icon name="paper" size={13}/>{t('With review feedback')}</summary><FeedbackDetails feedback={feedback}/></details>}
+          </CollapsibleUserMessageBody>
+        </div>
+        {groupedWithNext && <UserMessageActions taskId={item.taskId} itemId={item.id} createdAt={item.createdAt} copyText={copyableText} canEdit={canEdit} editDisabled={editDisabled} onEdit={onEditMessage ? () => onEditMessage(item) : undefined} placement="float"/>}
       </div>
+      <UserMessageActions taskId={item.taskId} itemId={item.id} createdAt={item.createdAt} copyText={copyableText} canEdit={canEdit} editDisabled={editDisabled} onEdit={onEditMessage ? () => onEditMessage(item) : undefined} placement="below"/>
     </article>;
   }
 
@@ -417,14 +472,14 @@ export function createConversation(api: ConversationApi) {
     return <div className="worker-stop"><button type="button" className="button secondary compact" aria-description={item.text} disabled={busy} onClick={() => void stop()}>{t('Stop worker')}</button>{error && <p className="inline-error" role="alert">{error}</p>}</div>;
   }
 
-  const TimelineEntry = memo(function TimelineEntry({ item, agent, root, pages = true, steps, allSteps, depth = 0, onRevealChat }: { item: TimelineItem; agent: string; root: string; pages?: boolean; steps?: TimelineItem[]; allSteps?: Map<string, TimelineItem[]>; depth?: number; onRevealChat?: (note: NoteSummary) => void }) {
+  const TimelineEntry = memo(function TimelineEntry({ item, agent, root, pages = true, steps, allSteps, depth = 0, onRevealChat, groupedWithPrevious, groupedWithNext, continuesSteer, isLatestAssistant = false, editDisabled = false, onEditMessage, canReply = false, onReplyToResponse, canFork = false, onForkFromResponse }: { item: TimelineItem; agent: string; root: string; pages?: boolean; steps?: TimelineItem[]; allSteps?: Map<string, TimelineItem[]>; depth?: number; onRevealChat?: (note: NoteSummary) => void; groupedWithPrevious?: boolean; groupedWithNext?: boolean; continuesSteer?: boolean; isLatestAssistant?: boolean; editDisabled?: boolean; onEditMessage?: (item: TimelineItem) => void; canReply?: boolean; onReplyToResponse?: (item: TimelineItem, speaker: string) => void; canFork?: boolean; onForkFromResponse?: (item: TimelineItem) => Promise<void> | void }) {
     // Memoized, so it follows a language change itself rather than through App.
     useLanguage();
     if (PlaygroundProgress && item.type === 'demo-progress') return <Suspense fallback={null}><PlaygroundProgress item={item}/></Suspense>;
-    if (item.type === 'user') return <UserMessage item={item} agent={agent} onRevealChat={onRevealChat}/>;
+    if (item.type === 'user') return <UserMessage item={item} agent={agent} onRevealChat={onRevealChat} groupedWithPrevious={groupedWithPrevious} groupedWithNext={groupedWithNext} continuesSteer={continuesSteer} editDisabled={editDisabled} onEditMessage={onEditMessage}/>;
     if (item.type === 'assistant') {
       const speaker = item.meta?.advisor || agent;
-      return <article className="message assistant" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={`${speaker}, ${time(item.createdAt)}`}>{item.meta?.advisor && <div className="message-author"><BrandIcon name="chatgpt" size={14}/>{item.meta.advisor}</div>}<div className="message-body markdown"><Markdown text={item.text} streaming={item.status === 'inProgress'}/></div><div className="message-actions"><CopyButton text={item.text}/><time dateTime={new Date(item.createdAt).toISOString()}>{time(item.createdAt)}</time></div></article>;
+      return <article className="message assistant" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={`${speaker}, ${time(item.createdAt)}`}>{item.meta?.advisor && <div className="message-author"><BrandIcon name="chatgpt" size={14}/>{item.meta.advisor}</div>}<div className="message-body markdown"><Markdown text={item.text} streaming={item.status === 'inProgress'}/></div><AssistantMessageActions item={item} alwaysVisible={isLatestAssistant} canReply={canReply} onReply={onReplyToResponse ? () => onReplyToResponse(item, speaker) : undefined} canFork={canFork} onFork={onForkFromResponse ? () => onForkFromResponse(item) : undefined}/></article>;
     }
     const files = item.type === 'files' ? editedFiles(item, root) : [];
     const label = toolLabel(item, root);
@@ -474,7 +529,7 @@ export function createConversation(api: ConversationApi) {
     return entries;
   }
 
-  function Activity({ runtimes, manualSettingsVersion = 0, relatedTasks, onOpenTask, onInteract, primary = true, onRevealQuote, task, runtime, reconnecting, onReconnect, skills, composer, answerDrafts, items, loading, loadError, retry, requests, refresh, onTaskSaved, reportError, pause, pausing, openReview, feedback, connection, errorActions }: { runtimes: Partial<Record<AgentId, RuntimeStatus>>; manualSettingsVersion?: number; relatedTasks: Task[]; onOpenTask: (id: string) => void; onInteract?: () => void;
+  function Activity({ runtimes, manualSettingsVersion = 0, relatedTasks, onOpenTask, onForkedTask, targetMessageId, targetMessageSeq = 0, onTargetMessageHandled, onInteract, primary = true, onRevealQuote, task, runtime, reconnecting, onReconnect, skills, composer, answerDrafts, items, loading, loadError, retry, requests, refresh, onTaskSaved, reportError, pause, pausing, openReview, feedback, connection, errorActions }: { runtimes: Partial<Record<AgentId, RuntimeStatus>>; manualSettingsVersion?: number; relatedTasks: Task[]; onOpenTask: (id: string) => void; onForkedTask?: (task: Task, prefill?: { text: string; skillId: string | null }) => void; targetMessageId?: string | null; targetMessageSeq?: number; onTargetMessageHandled?: () => void; onInteract?: () => void;
     /** The open task's chat, which the page's controls name; others are chats in tabs beside it. */
     primary?: boolean; errorActions?: React.ReactNode; onRevealQuote: () => void; task: Task; runtime?: RuntimeStatus; reconnecting: boolean; onReconnect: () => void; skills: Skill[]; composer: ComposerDraft; answerDrafts: Map<string, Record<string, string>>; items: TimelineItem[]; loading: boolean; loadError: string; retry: () => void; requests: PendingRequest[]; refresh: () => void; onTaskSaved: (task: Task) => void; reportError: (e: unknown) => void; pause: () => void; pausing: boolean; openReview?: () => void; feedback?: React.ReactNode; connection?: React.ReactNode }) {
     const input = useRef<HTMLTextAreaElement>(null);
@@ -1027,6 +1082,136 @@ export function createConversation(api: ConversationApi) {
       };
     }, [highlightOwner]);
 
+    const [editingMessageItem, setEditingMessageItem] = useState<TimelineItem | null>(null);
+    const [forkingFromEdit, setForkingFromEdit] = useState(false);
+    const [editForkError, setEditForkError] = useState('');
+    useEffect(() => {
+      setEditingMessageItem(null);
+      setForkingFromEdit(false);
+      setEditForkError('');
+    }, [task.id]);
+
+    const handleReplyToResponse = useCallback((item: TimelineItem, speaker: string) => {
+      const threadEl = threadRef.current;
+      let renderedPlainText: string | undefined;
+      if (threadEl) {
+        const article = Array.from(threadEl.querySelectorAll<HTMLElement>('.message[data-item-id]'))
+          .find(el => el.dataset.itemId === item.id);
+        const body = article?.querySelector<HTMLElement>('.message-body');
+        if (body) {
+          renderedPlainText = collectMessageTextNodes(body).map(node => node.data).join('');
+        }
+      }
+      const mark = buildReplyToResponseMark(item, speaker, renderedPlainText);
+      if (!mark) return;
+      reviewNotes.add(mark, true);
+      onInteract?.();
+    }, [onInteract, reviewNotes]);
+
+    const canForkTask = !isPlayground && !blocked && !task.preparation && task.mode !== 'citations' && task.mode !== 'review';
+    const editDisabled = isRunning || blocked || Boolean(task.preparation) || awaitingManual;
+
+    const handleForkFromResponse = useCallback(async (item: TimelineItem) => {
+      if (!canForkTask) return;
+      onInteract?.();
+      try {
+        const forked = await api<Task>(
+          `/tasks/${encodeURIComponent(task.id)}/fork`,
+          buildForkRequestPayload({ itemId: item.id, taskTitle: task.title }),
+        );
+        if (onForkedTask) onForkedTask(forked);
+        else { refresh(); onOpenTask(forked.id); }
+      } catch (e) {
+        reportError(e);
+      }
+    }, [canForkTask, onForkedTask, onInteract, onOpenTask, refresh, reportError, task.id, task.title]);
+
+    const handleBeginEditMessage = useCallback((item: TimelineItem) => {
+      if (editDisabled) return;
+      setEditForkError('');
+      setEditingMessageItem(item);
+    }, [editDisabled]);
+
+    const handleEditInComposer = useCallback(() => {
+      const item = editingMessageItem;
+      if (!item) return;
+      const { text, skillId } = extractEditableUserPrompt(item);
+      if (editingQueued) {
+        editingVersionRef.current++;
+        setEditingQueued(null);
+        setEditingDraftText('');
+      }
+      composer.edit(text);
+      setSkill(skillId ? (skills.find(candidate => candidate.id === skillId) ?? null) : null);
+      setEditingMessageItem(null);
+      setEditForkError('');
+      onInteract?.();
+      viewOf(input.current).requestAnimationFrame(() => {
+        const area = input.current;
+        if (!area) return;
+        area.focus({ preventScroll: true });
+        area.setSelectionRange(area.value.length, area.value.length);
+      });
+    }, [composer, editingMessageItem, editingQueued, onInteract, skills]);
+
+    const handleForkBeforeMessage = useCallback(async () => {
+      const item = editingMessageItem;
+      if (!item || !canForkTask || forkingFromEdit) return;
+      const prefill = extractEditableUserPrompt(item);
+      setForkingFromEdit(true);
+      setEditForkError('');
+      try {
+        const forked = await api<Task>(
+          `/tasks/${encodeURIComponent(task.id)}/fork`,
+          buildForkRequestPayload({ beforeItemId: item.id, taskTitle: task.title }),
+        );
+        setEditingMessageItem(null);
+        if (onForkedTask) onForkedTask(forked, prefill);
+        else { refresh(); onOpenTask(forked.id); }
+      } catch (e) {
+        setEditForkError(errorText(e instanceof Error ? e.message : String(e)));
+      } finally {
+        setForkingFromEdit(false);
+      }
+    }, [canForkTask, editingMessageItem, forkingFromEdit, onForkedTask, onOpenTask, refresh, task.id, task.title]);
+
+    // Deep-link `#task=<taskId>&msg=<itemId>` scroll and highlight pulse.
+    useEffect(() => {
+      if (!targetMessageId || loading) return;
+      const threadEl = threadRef.current;
+      const box = scroller.current;
+      if (!threadEl || !box) return;
+      const article = Array.from(threadEl.querySelectorAll<HTMLElement>('.message[data-item-id]'))
+        .find(el => el.dataset.itemId === targetMessageId) ?? null;
+      if (!article) {
+        onTargetMessageHandled?.();
+        return;
+      }
+      back.current = undefined;
+      shouldFollow.current = false;
+      setFollowing(false);
+      clearJumpingUp();
+      const view = viewOf(box);
+      const reduced = view.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+      const boxRect = box.getBoundingClientRect();
+      const targetRect = article.getBoundingClientRect();
+      const maxTop = Math.max(0, box.scrollHeight - box.clientHeight);
+      const nextTop = Math.max(0, Math.min(maxTop, box.scrollTop + (targetRect.top - boxRect.top) - box.clientHeight / 3));
+      box.scrollTo({ top: nextTop, behavior: reduced ? 'instant' : 'smooth' });
+      if (flashTimerRef.current !== null) view.clearTimeout(flashTimerRef.current);
+      if (flashArticleRef.current) flashArticleRef.current.removeAttribute('data-chat-reveal');
+      article.setAttribute('data-chat-reveal', 'true');
+      flashArticleRef.current = article;
+      flashTimerRef.current = view.setTimeout(() => {
+        flashTimerRef.current = null;
+        if (flashArticleRef.current) {
+          flashArticleRef.current.removeAttribute('data-chat-reveal');
+          flashArticleRef.current = null;
+        }
+      }, 1500);
+      onTargetMessageHandled?.();
+    }, [targetMessageId, targetMessageSeq, items, loading, onTargetMessageHandled]);
+
     const annotateSelection = useCallback((sel: ChatSelection) => {
       reviewNotes.add({
         strip: `chat:${sel.itemId}`,
@@ -1093,8 +1278,10 @@ export function createConversation(api: ConversationApi) {
       const steps = new Map<string, TimelineItem[]>(), lines = new Set(items.map(item => item.id));
       const nested = (item: TimelineItem) => Boolean(item.parent && lines.has(item.parent));
       for (const item of items) if (nested(item)) { const list = steps.get(item.parent!); if (list) list.push(item); else steps.set(item.parent!, [item]); }
-      return timelineEntries(visibleTimeline(items).filter(item => item.type !== 'reviewOutput' && !nested(item)).map(item => review && item.type === 'assistant' ? { ...item, text: aiReviewSummary(item.text) } : item))
-      .flatMap((entry, index, all) => {
+      const entries = timelineEntries(visibleTimeline(items).filter(item => item.type !== 'reviewOutput' && !nested(item)).map(item => review && item.type === 'assistant' ? { ...item, text: aiReviewSummary(item.text) } : item));
+      const rowFlags = computeMessageRowFlags(entries);
+      return entries.flatMap((entry, index, all) => {
+        const flags = rowFlags[index];
         const childSteps = steps.get(entry[0].id);
         const hasNested = Boolean(childSteps?.some(child => steps.has(child.id)));
         const hasDispatch = entry.some(item => workflowKind(item) === 'workflow_route');
@@ -1120,14 +1307,32 @@ export function createConversation(api: ConversationApi) {
             </Fragment>
           : entry.length > 1
             ? <ToolGroup key={entry[0].id} items={entry} agent={agent} root={root} steps={steps}/>
-            : <TimelineEntry key={entry[0].id} item={entry[0]} agent={agent} root={root} steps={childSteps} allSteps={hasNested ? steps : undefined} onRevealChat={revealChatTarget}/>;
+            : <TimelineEntry
+                key={entry[0].id}
+                item={entry[0]}
+                agent={agent}
+                root={root}
+                steps={childSteps}
+                allSteps={hasNested ? steps : undefined}
+                onRevealChat={revealChatTarget}
+                groupedWithPrevious={flags.groupedWithPrevious}
+                groupedWithNext={flags.groupedWithNext}
+                continuesSteer={flags.continuesSteer}
+                isLatestAssistant={flags.isLatestAssistant}
+                editDisabled={editDisabled}
+                onEditMessage={handleBeginEditMessage}
+                canReply={canAnnotateChat}
+                onReplyToResponse={handleReplyToResponse}
+                canFork={canForkTask}
+                onForkFromResponse={handleForkFromResponse}
+              />;
         // A finished turn that changed files ends with where it changed the paper.
         const turn = turnOf(entry[0]), next = all[index + 1];
         if (!turn || (next && (next[0].type !== 'user' && turnOf(next[0]) === turn)) || (!next && active)) return [shown];
         const edits = all.filter(other => turnOf(other[0]) === turn).flat().filter(item => (item.type === 'files' || (item.type === 'tool' && (item.text.startsWith('workflow_delegate') || item.text.startsWith('workflow_race')))) && item.changes?.length);
         return edits.length ? [shown, <ChangeSummary key={turn + ':changes'} items={edits}/>] : [shown];
       });
-    }, [items, review, agent, root, active, revealChatTarget]);
+    }, [items, review, agent, root, active, revealChatTarget, editDisabled, handleBeginEditMessage, canAnnotateChat, handleReplyToResponse, canForkTask, handleForkFromResponse]);
     const showStopOnly = active && !awaitingManual && !hasSendableContent && !editingQueued && !sending;
     const showStopBesideSubmit = active && !awaitingManual && !showStopOnly && (pausing || (!hasComposerDraft && !editingQueued && !sending && Boolean(feedbackCount)));
     const submitIcon = editingQueued ? 'check' : dispatchMode === 'queue' ? 'listPlus' : dispatchMode === 'steer' ? 'cornerUpRight' : 'arrowUp';
@@ -1166,7 +1371,14 @@ export function createConversation(api: ConversationApi) {
         <div className="messages" ref={scroller} onWheel={clearJumpingUp} onPointerDown={clearJumpingUp} onScroll={() => { if (scroller.current && back.current === undefined) { const el = scroller.current; const nearEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 90; if (jumpingUpRef.current) { if (!nearEnd) clearJumpingUp(); else return; } shouldFollow.current = nearEnd; setFollowing(nearEnd); savePlace(place, nearEnd ? undefined : Math.round(el.scrollTop)); } }}><div ref={threadRef} className="thread">
         {loading && <p className="muted" role="status">{t('Loading conversation…')}</p>}
         {loadError && <div className="conversation-error" role="alert"><p>{loadError}</p><button className="button secondary compact" onClick={retry}>{t('Retry conversation')}</button></div>}
-        {relatedTasks.map(related => <p className="restart-link" key={related.id}>{related.id === task.restart?.taskId ? t('Restarted from') : t('Replacement task')}: <button type="button" onClick={() => onOpenTask(related.id)}>{related.title}</button></p>)}
+        {relatedTasks.map(related => {
+          const isParent = related.id === task.restart?.taskId;
+          const isFork = isParent ? task.restart?.kind === 'fork' : related.restart?.kind === 'fork';
+          const label = isParent
+            ? (isFork ? t('Forked from') : t('Restarted from'))
+            : (isFork ? t('Forked task') : t('Replacement task'));
+          return <p className="restart-link" key={related.id}>{label}: <button type="button" onClick={() => onOpenTask(related.id)}>{related.title}</button></p>;
+        })}
         {thread}
         {awaitingManual && <ManualTurnCard key={task.manualTurn!.runId} taskId={task.id} runId={task.manualTurn!.runId} api={api} refreshKey={manualRefreshKey} onExecutor={setManualExecutor}/>}
         {requests.map(r => <RequestCard key={r.id} request={r} agent={activeAgent} answerDrafts={answerDrafts} onDone={refresh} onInteract={onInteract}/>)}
@@ -1282,6 +1494,19 @@ export function createConversation(api: ConversationApi) {
           </div>}/>
         {hint && <p className="composer-hint" role="status">{hint}</p>}
       </div>
+      <EditMessageDialog
+        open={Boolean(editingMessageItem)}
+        preview={editingMessageItem ? extractEditableUserPrompt(editingMessageItem).text : ''}
+        canFork={canForkTask}
+        forking={forkingFromEdit}
+        error={editForkError}
+        onEditInComposer={handleEditInComposer}
+        onForkBefore={() => void handleForkBeforeMessage()}
+        onClose={() => {
+          setEditingMessageItem(null);
+          setEditForkError('');
+        }}
+      />
       <ImageLightboxHost ownerTaskId={task.id} ownerRef={panelRef} primary={primary}/>
     </section></ImageLightboxScopeProvider>;
   }

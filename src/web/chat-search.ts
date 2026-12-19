@@ -160,7 +160,7 @@ export function resolveTextOffset(
   return start !== undefined && lastCharPos !== undefined ? { start, end: lastCharPos + 1 } : null;
 }
 
-const SKIP_SELECTOR = '.message-actions, .markdown-code-actions, .markdown-table-actions, .markdown-mermaid-canvas, .katex-mathml, .working, .spinner, script, style, noscript, [hidden]';
+const SKIP_SELECTOR = '.message-actions, .markdown-code-actions, .markdown-table-actions, .markdown-mermaid-canvas, .user-message-collapse-footer, .user-message-intent, .katex-mathml, .working, .spinner, script, style, noscript, [hidden]';
 const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, tr, summary, .message-body, .tool-item, .tool-group, .worker-message, .restart-link, .task-error, .conversation-error';
 
 function shouldSkipTextNode(node: Text): boolean {
@@ -236,8 +236,9 @@ export function findThreadMatches(thread: HTMLElement, query: string): ChatSearc
   return results;
 }
 
-/** Opens any collapsed ancestor `<details>` elements or `[data-chat-find-fold]`
- *  regions containing `range` so the matched text is visible before scrolling. */
+/** Opens any collapsed ancestor `<details>` elements, `[data-chat-find-fold]`
+ *  regions, and folded long user messages containing `range` so the matched
+ *  text is visible and measurable before scrolling to it. */
 export function revealDetailsForRange(range: Range): boolean {
   let opened = false;
   let current: Element | null =
@@ -250,6 +251,11 @@ export function revealDetailsForRange(range: Range): boolean {
       opened = true;
     } else if (current.hasAttribute('data-chat-find-fold')) {
       current.dispatchEvent(new CustomEvent('chat-find-reveal'));
+      opened = true;
+    }
+    if (current.getAttribute('data-user-message-collapsed') === 'true') {
+      const EventCtor = (viewOf(current) as typeof window).CustomEvent;
+      current.dispatchEvent(new EventCtor('papilot:reveal-collapsed', { bubbles: false }));
       opened = true;
     }
     current = current.parentElement;

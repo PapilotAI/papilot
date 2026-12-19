@@ -1410,6 +1410,11 @@ export class Workspace extends EventEmitter {
       return `Earlier turn ${index + 1}, request:\n${request}\n\nEarlier turn ${index + 1}, ${reply.length ? 'reply:\n' + reply.join('\n\n') : 'no reply.'}`;
     });
     if (!turns.length) return '';
+    if (task.restart?.kind === 'fork') {
+      return 'Papilot handoff: this task was forked from an earlier conversation in another agent session, which you cannot see. The conversation up to the fork point follows, oldest first. '
+        + 'This forked task starts in a fresh worktree from the repository\'s current manuscript state, so uncommitted edits from the original task\'s worktree are not automatically present; inspect the files in your worktree before making changes. The author\'s new message comes after it.\n\n'
+        + turns.join('\n\n') + '\n\nNew message from the author:\n';
+    }
     return 'Papilot handoff: earlier turns of this task ran in another agent session, which you cannot see. Its conversation follows, oldest first. '
       + 'Your worktree already contains the files as that session left them; read them rather than relying on this record. The author\'s new message comes after it.\n\n'
       + turns.join('\n\n') + '\n\nNew message from the author:\n';
@@ -1489,6 +1494,115 @@ export class Workspace extends EventEmitter {
     });
     this.schedule();
     return this.store.task(taskId);
+  }
+  // Forks a task from a specific message (inclusive via itemId, or strictly
+  // before beforeItemId), preserving conversation context via handoff on a fresh
+  // worktree so the original task remains untouched.
+  async forkTask(taskId: string, options: { itemId?: string; beforeItemId?: string; title?: string; id?: string } = {}): Promise<Task> {
+    if (options.itemId && options.beforeItemId) {
+      throw Object.assign(new Error('Specify either itemId or beforeItemId, not both.'), { statusCode: 400 });
+    }
+    const newId = options.id || randomUUID();
+    if (!/^[\w-]{16,64}$/.test(newId)) throw Object.assign(new Error('Invalid task ID.'), { statusCode: 400 });
+    const created = this.store.transaction(() => {
+      const source = this.store.task(taskId);
+      if (source.status === 'deleting') throw Object.assign(new Error('This task is being deleted.'), { statusCode: 409 });
+      if (source.preparation) throw Object.assign(new Error('Wait for this task to finish preparing before forking.'), { statusCode: 409 });
+      if (source.mode === 'citations') throw Object.assign(new Error('Citation check tasks cannot be forked.'), { statusCode: 400 });
+      if (source.mode === 'review') throw Object.assign(new Error('AI review tasks cannot be forked.'), { statusCode: 400 });
+      const existing = this.store.findTask(newId);
+      if (existing) {
+        if (existing.projectId !== source.projectId || existing.restart?.taskId !== taskId || existing.restart?.kind !== 'fork') {
+          throw Object.assign(new Error('This task ID is already in use.'), { statusCode: 409 });
+        }
+        return existing;
+      }
+      const sourceItems = this.store.items(taskId);
+      let slicedItems = sourceItems;
+      if (options.beforeItemId) {
+        const idx = sourceItems.findIndex(item => item.id === options.beforeItemId);
+        if (idx === -1) throw Object.assign(new Error('Target message was not found.'), { statusCode: 404 });
+        slicedItems = sourceItems.slice(0, idx);
+      } else if (options.itemId) {
+        const idx = sourceItems.findIndex(item => item.id === options.itemId);
+        if (idx === -1) throw Object.assign(new Error('Target message was not found.'), { statusCode: 404 });
+        slicedItems = sourceItems.slice(0, idx + 1);
+      }
+      const idMap = new Map<string, string>();
+      const sourcePrefix = `${source.id}:`;
+      slicedItems.forEach((item, index) => {
+        const mapped = item.id.startsWith(sourcePrefix)
+          ? `${newId}:${item.id.slice(sourcePrefix.length)}`
+          : `${newId}:item:${index}:${randomUUID().slice(0, 8)}`;
+        idMap.set(item.id, mapped);
+      });
+      const keptSourceItemIds = new Set(slicedItems.map(item => item.id));
+      const excludedUserIds = new Set(sourceItems.slice(slicedItems.length).filter(item => item.type === 'user').map(item => item.id));
+      const lastKeptTime = slicedItems.at(-1)?.createdAt ?? -1;
+      const sourceRuns = this.store.runs()
+        .filter(run => run.taskId === taskId && run.status !== 'queued')
+        .sort((a, b) => (a.startedAt ?? a.createdAt) - (b.startedAt ?? b.createdAt));
+      const keptRuns = slicedItems.length === 0
+        ? []
+        : sourceRuns.filter(run => !excludedUserIds.has(run.id) && (keptSourceItemIds.has(run.id) || (run.startedAt ?? run.createdAt) <= lastKeptTime));
+      const now = Date.now();
+      const title = (options.title?.trim() || `${source.title} (fork)`).slice(0, 120);
+      const name = 'p-' + newId.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 48);
+      const forked: Task = {
+        id: newId,
+        projectId: source.projectId,
+        ...(source.document ? { document: source.document } : {}),
+        name,
+        title,
+        titleSource: 'manual',
+        instructions: source.instructions,
+        permissions: source.permissions,
+        worktree: '',
+        deferred: true,
+        threadId: null,
+        turnId: null,
+        agent: source.agent || this.defaultAgentId(),
+        model: source.model,
+        effort: source.effort ?? null,
+        ...(source.serviceTier ? { serviceTier: source.serviceTier } : {}),
+        restart: { taskId: source.id, kind: 'fork' },
+        ...(keptRuns.length > 0 ? { handoff: true } : {}),
+        status: 'preparing',
+        preparation: {},
+        createdAt: now,
+        updatedAt: now,
+        feedbackCursor: 0,
+        error: null,
+        review: null,
+      };
+      this.store.saveTask(forked);
+      for (const item of slicedItems) {
+        const { parent, ...rest } = item;
+        const mappedParent = parent ? idMap.get(parent) : undefined;
+        const cloned: TimelineItem = {
+          ...rest,
+          id: idMap.get(item.id)!,
+          taskId: newId,
+          ...(mappedParent ? { parent: mappedParent } : {}),
+          ...(item.status === 'inProgress' ? { status: 'completed' } : {}),
+        };
+        this.store.saveItem(cloned);
+      }
+      keptRuns.forEach((run, index) => {
+        const clonedRun: Run = {
+          ...run,
+          id: idMap.get(run.id) ?? randomUUID(),
+          taskId: newId,
+          requestKey: `fork-${newId}-${index}`,
+          status: run.status === 'running' ? 'interrupted' : run.status,
+          finishedAt: run.finishedAt ?? now,
+        };
+        this.store.saveRun(clonedRun);
+      });
+      return this.store.task(newId);
+    });
+    if (created.preparation) void this.prepareTask(created.id);
+    return this.store.task(created.id);
   }
   // Makes a saved task's manuscript copy: connecting to the review engine,
   // its task and worktree, and an AI review's PDF; then the queued first
@@ -1673,6 +1787,9 @@ export class Workspace extends EventEmitter {
       const heldByFailureOrInterrupt = isCurrentlyHeld && !sameOriginHold;
       const isBehindActive = !options.admit && !options.build && !options.merge && (BUSY.has(current.status) || this.active.has(taskId) || existingQueued.length > 0 || heldByFailureOrInterrupt);
       const wantsSteer = options.dispatch === 'steer' && isBehindActive;
+      if (wantsSteer) {
+        meta.intent = 'steer';
+      }
       const pinnedQueued = existingQueued.filter(r => !r.queuedOnly);
       const followUpQueued = existingQueued.filter(r => r.queuedOnly);
       let queueOrder = run.createdAt;
@@ -3054,16 +3171,22 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       const restQueued = allQueued.filter(r => r.queuedOnly && r.id !== runId);
       const target = allQueued.find(r => r.id === runId);
       if (!target) throw Object.assign(new Error('This queued message is no longer queued.'), { statusCode: 409 });
+      const active = this.active.get(taskId);
       const next = [...pinned, target, ...restQueued];
       const base = Math.min(...next.map(r => r.queueOrder ?? r.createdAt));
       next.forEach((entry, index) => {
         const nextOrder = base + index;
-        if (entry.queueOrder !== nextOrder) this.store.saveRun({ ...entry, queueOrder: nextOrder });
+        const promotedMeta = active && entry.id === runId
+          ? { ...(entry.meta ?? {}), intent: (entry.meta?.intent === 'steer' ? 'steer' : 'promoted_queued_to_steer') as 'steer' | 'promoted_queued_to_steer' }
+          : entry.meta;
+        const metaChanged = active && entry.id === runId && entry.meta?.intent !== promotedMeta?.intent;
+        if (entry.queueOrder !== nextOrder || metaChanged) {
+          this.store.saveRun({ ...entry, queueOrder: nextOrder, ...(promotedMeta ? { meta: promotedMeta } : {}) });
+        }
       });
       if (!BUSY.has(task.status) && !this.active.has(taskId)) {
         this.store.updateTask(taskId, { status: 'queued', error: null, failedRunId: null });
       }
-      const active = this.active.get(taskId);
       if (active) steerTargetAttempt = active.attemptId || active.id;
     });
     if (steerTargetAttempt) await this.steerActiveTurn(taskId, steerTargetAttempt, runId);

@@ -68,6 +68,8 @@ const paths: Record<string, React.ReactNode> & Record<SkillIcon, React.ReactNode
   chevronLeft: <path d="m15 18-6-6 6-6"/>,
   chevronRight: <path d="m9 18 6-6-6-6"/>,
   minus: <path d="M5 12h14"/>,
+  reply: <><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></>,
+  gitFork: <><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9"/><path d="M12 12v3"/></>,
   branch: <><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></>,
   commit: <><circle cx="12" cy="12" r="3"/><path d="M3 12h6m6 0h6"/></>,
   // Source control, after an editor's: discard, a remote branch, fetch, pull and push.

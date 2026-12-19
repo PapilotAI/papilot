@@ -38,15 +38,18 @@ a.attachment:hover{border-color:var(--line-hover);background:var(--bg-muted)}
 .message-image-gallery[data-layout="single"] .attachment.attachment-image-tile img{width:auto;height:auto;max-width:min(360px,100%);max-height:220px;object-fit:contain}
 .attachment-image-placeholder{display:flex;align-items:center;justify-content:center;width:100%;height:100%;min-height:96px;padding:8px 12px;font-size:11px;color:var(--text-3);text-align:center}
 
-/* Tighten inner corners where standalone media pairs with the user text bubble below */
-.message-attachments-above .message-image-gallery,
-.message-attachments-above .message-image-gallery[data-layout="single"] .attachment.attachment-image-tile{border-bottom-left-radius:var(--r-sm)}
-.message.user.message-has-media-above .message-body{border-top-left-radius:var(--r-sm)}
-.message.user.message-has-media-above:has(>.message-author) .message-media-above,
-.message.user.message-media-only:has(>.message-author) .message-media-standalone{align-items:flex-end}
-.message.user.message-has-media-above:has(>.message-author) .message-attachments-above .message-image-gallery,
-.message.user.message-has-media-above:has(>.message-author) .message-attachments-above .message-image-gallery[data-layout="single"] .attachment.attachment-image-tile{border-bottom-left-radius:var(--r-lg);border-bottom-right-radius:var(--r-sm)}
-.message.user.message-has-media-above:has(>.message-author) .message-body{border-top-left-radius:var(--r-md);border-top-right-radius:var(--r-sm)}
+/* Tighten inner corners where standalone media pairs with right-aligned user text bubble below (T3 parity) */
+.message.user .message-media-standalone,
+.message.user .message-media-above{align-items:flex-end;max-width:min(80%,608px)}
+.message.user.message-has-media-above .message-attachments-above .message-image-gallery,
+.message.user.message-has-media-above .message-attachments-above .message-image-gallery[data-layout="single"] .attachment.attachment-image-tile{border-bottom-right-radius:var(--r)}
+.message.user.message-has-media-above .message-body{border-top-right-radius:var(--r)}
+.message.user[data-grouped-prev="true"] .message-media-standalone .message-image-gallery,
+.message.user[data-grouped-prev="true"] .message-media-standalone .message-image-gallery[data-layout="single"] .attachment.attachment-image-tile,
+.message.user[data-grouped-prev="true"] .message-media-above .message-image-gallery,
+.message.user[data-grouped-prev="true"] .message-media-above .message-image-gallery[data-layout="single"] .attachment.attachment-image-tile{border-top-right-radius:var(--r)}
+.message.user[data-grouped-next="true"] .message-media-standalone .message-image-gallery,
+.message.user[data-grouped-next="true"] .message-media-standalone .message-image-gallery[data-layout="single"] .attachment.attachment-image-tile{border-bottom-right-radius:var(--r)}
 
 /* Fold toggle for > 4 non-image file attachments */
 .message-attachments-fold{display:flex;align-items:center}
