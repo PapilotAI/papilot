@@ -28,7 +28,7 @@ import { effectiveServiceTier, modelServiceTier, normalizeFavoriteModels, AGENT_
 import type { ChatgptProSettings as ChatgptProSettingsState, FavoriteModel, PendingRequest, TaskCommitReview, CompilerChoice, LatexInstallation, TypstInstallation, OpenAlexStatus, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
 import { SkillPicker, skillName } from './skills.tsx';
 import { reviewDraft, useReviewDraft, reviewSubmission } from './review-draft.ts';
-import { ComposerDraft, sendsMessage, taskTitle, pendingReviewFeedback } from './composer.ts';
+import { ComposerDraft, noteTitle, sendsMessage, taskTitle, pendingReviewFeedback } from './composer.ts';
 import { composerHistory } from './input-history.ts';
 import { useAttachmentDraft } from './attachments.tsx';
 import { getBrowserResourceDraft } from './browser-resource-draft.ts';
@@ -1983,7 +1983,7 @@ function App() {
     setCreating(true); setCreateError('');
     try {
       // The ID is kept until creation succeeds, so a retried request cannot create a second task.
-      const title = skill ? (text ? `${skillName(skill)}: ${taskTitle(text)}` : skillName(skill)).slice(0, 120) : text ? taskTitle(text) : attached.length === 1 ? taskTitle(attached[0].comment || (attached[0].group && groupInstructions[canonicalGroup(attached[0].group)]) || '') : attached.length ? t('Address {n} PDF notes', { n: attached.length }) : browserResources.length ? browserResources[0]!.title.slice(0, 120) : files[0].name.slice(0, 120);
+      const title = skill ? (text ? `${skillName(skill)}: ${taskTitle(text)}` : skillName(skill)).slice(0, 120) : text ? taskTitle(text) : (attached.length === 1 && noteTitle(attached[0], groupInstructions)) || (attached.length ? t('Address {n} PDF notes', { n: attached.length }) : browserResources.length ? browserResources[0]!.title.slice(0, 120) : files[0].name.slice(0, 120));
       const body = { projectId: target, title, instructions: text, ...(skill ? { skill: skill.id } : {}), ...(attached.length ? { annotations: [...submittedNotes] } : {}), ...(Object.keys(groupInstructions).length ? { groupInstructions } : {}), ...(files.length ? { attachments: files.map(file => file.id) } : {}), ...(browserResourceInputs.length ? { browserResources: browserResourceInputs } : {}), agent: agent.agent, model: agent.model, effort: agent.effort, serviceTier: agent.serviceTier, permissions: reviewing ? 'workspace' : effectivePermissions };
       const id = requestId(browserStorage, 'papilot:new-task-request', JSON.stringify([target, text, skill?.id || '', [...submittedNotes], groupInstructions, files.map(file => file.id), ...(browserResourceInputs.length ? [browserResourceInputs.map(item => item.id)] : [])]), uuid);
       // The task answers at once and gets its manuscript copy in the background.
