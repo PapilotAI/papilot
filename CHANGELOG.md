@@ -9,6 +9,10 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 - Share a paper for review with **Share → Share for review**: coauthors and reviewers open the link in any desktop or phone browser and comment on the compiled PDF without installing Papilot or signing in, even while your computer is off. Their comments arrive as notes on the same passages, with their names; publish newer PDFs to the same link, choose whether reviewer edits replace notes you changed, and stop accepting comments, replace the link or stop sharing at any time. Creating links needs a Papilot Connect account. See [Share for review](docs/guide/annotate-and-read.md#share-for-review).
 - Show who wrote each note: notes imported from PDFs carry their reviewer's initials and name on PDF marks, note cards and **My notes**, while your own notes look as before. **My notes** can show one author's notes at a time when a paper's notes have several authors.
 
+### Changed
+
+- Refined chat quote bubbles, the composer quote shelf, the frosted selection capsule, theme-aware chat highlights, and New Task PDF annotation cards across light, dark OLED, and mobile layouts; chat quotes without inline comments can now be sent directly with a main composer reply or skill. ([#516](https://github.com/PapilotAI/papilot/pull/516))
+
 ## [0.18.0] - 2026-12-17
 
 Browse academic publishers inside Papilot Desktop with a **Built-in Browser**, **Academic Readers**, institutional Library PDF import, and webpage element picking; navigate everywhere with the global **Command Palette** (`⌘K` / `Ctrl+K`); unify the workspace under a cohesive design language with custom / VS Code themes, a conversation timeline minimap, and follow-up message **Queue / Steer**; export and round-trip standard ISO 32000 PDF annotations; speed up writing with LaTeX/Typst autocomplete, focus-scoped Chat Search & Annotations, CLI composer history, OpenAlex API keys, a redesigned agent/model picker with **Supervised** permissions, and true 1:1 two-column inline PDF reviews. See the [release notes](docs/releases/0.18.0/release-notes.md) for update instructions.
