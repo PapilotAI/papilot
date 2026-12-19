@@ -1112,6 +1112,8 @@ function App() {
     const parsed = typeof window !== 'undefined' ? parseMessageLinkHash(window.location.hash) : null;
     return parsed ? { ...parsed, seq: 1 } : null;
   });
+  const messageLinkSeq = useRef(pendingMessageLink ? 1 : 0);
+  const appliedMessageLinkSeq = useRef(0);
   const [selected, setSelected] = useState(() => pendingMessageLink?.taskId || savedTask || '');
   const [projectId, setProjectId] = useState(() => browserStorage.getItem('papilot:project') || '');
   const [timeline, setTimeline] = useState<{ taskId: string; items: TimelineItem[] }>({ taskId: '', items: [] });
@@ -3201,27 +3203,42 @@ function App() {
     const onHashChange = () => {
       const parsed = parseMessageLinkHash(window.location.hash);
       if (!parsed) return;
-      setPendingMessageLink(current => ({ ...parsed, seq: (current?.seq ?? 0) + 1 }));
+      setPendingMessageLink({ ...parsed, seq: ++messageLinkSeq.current });
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
   useEffect(() => {
     if (!pendingMessageLink || !state) return;
-    const target = state.tasks.find(candidate => candidate.id === pendingMessageLink.taskId);
-    if (!target) return;
-    if (projectId !== target.projectId) setProjectId(target.projectId);
-    if (selected !== target.id) setSelected(target.id);
+    if (appliedMessageLinkSeq.current === pendingMessageLink.seq) return;
+    appliedMessageLinkSeq.current = pendingMessageLink.seq;
+    const target = state.tasks.find(candidate => candidate.id === pendingMessageLink.taskId && candidate.status !== 'deleting');
+    if (!target) {
+      setPendingMessageLink(current => current?.seq === pendingMessageLink.seq ? null : current);
+      return;
+    }
+    setProjectId(target.projectId);
+    setSelected(target.id);
     setPage('manuscript');
     setSidebar(false);
-    if (mobile) setMobileTab('conversation');
-  }, [pendingMessageLink, state, projectId, selected, mobile]);
+    if (target.mode === 'citations') {
+      setPendingMessageLink(current => current?.seq === pendingMessageLink.seq ? null : current);
+      return;
+    }
+    if (mobile) {
+      setMobileTab('conversation');
+    } else {
+      panelsRef.current.setHidden(false);
+      panelsRef.current.reveal(chatTab(target.id), { preview: true, visible: tabOpen });
+    }
+  }, [pendingMessageLink, state]);
   // A task's chat, in a tab: the open task's reads what the page loads for it;
   // another's reads its own conversation (ChatItems).
   const chatActivity = (item: Task, history: ChatTimeline, primary: boolean) => {
     const alone = primary && chatOnly;
     const targetMsgId = pendingMessageLink?.taskId === item.id ? pendingMessageLink.itemId : null;
-    return <Activity key={item.id} primary={primary} runtimes={runtimes} manualSettingsVersion={manualSettingsVersion} relatedTasks={state?.tasks.filter(other => other.id === item.restart?.taskId || other.restart?.taskId === item.id) || []} onOpenTask={openTask} onForkedTask={handleForkedTask} targetMessageId={targetMsgId} targetMessageSeq={pendingMessageLink?.seq ?? 0} onTargetMessageHandled={() => setPendingMessageLink(current => current?.taskId === item.id && current.itemId === targetMsgId ? null : current)} onInteract={() => panels.keep(chatTab(item.id))}
+    const targetMsgSeq = pendingMessageLink?.taskId === item.id ? pendingMessageLink.seq : 0;
+    return <Activity key={item.id} primary={primary} runtimes={runtimes} manualSettingsVersion={manualSettingsVersion} relatedTasks={state?.tasks.filter(other => other.id === item.restart?.taskId || other.restart?.taskId === item.id) || []} onOpenTask={openTask} onForkedTask={handleForkedTask} targetMessageId={targetMsgId} targetMessageSeq={targetMsgSeq} onTargetMessageHandled={() => setPendingMessageLink(current => current?.seq === targetMsgSeq ? null : current)} onInteract={() => panels.keep(chatTab(item.id))}
       onRevealQuote={primary ? showReview : () => openTask(item.id)} task={item} runtime={runtimes[item.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}
       connection={<AgentConnectionNotice name={agentName(item)} runtime={runtimes[item.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}/>}
       composer={composerFor(item.id)} answerDrafts={answerDrafts.current} items={history.items} loading={history.loading} loadError={history.error} retry={history.retry}

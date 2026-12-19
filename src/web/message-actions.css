@@ -6,6 +6,7 @@
 /* User message container: right-aligned T3 bubble layout with container queries
  * for floating hover actions beside consecutive user messages. */
 .message.user {
+  --user-bubble-bg: var(--bg-muted);
   container-type: inline-size;
   display: flex;
   flex-direction: column;
@@ -14,6 +15,10 @@
   align-self: stretch;
   max-width: none;
   margin: 0 0 12px;
+}
+
+:root[data-theme="dark"] .message.user {
+  --user-bubble-bg: color-mix(in srgb, var(--raised) 96%, var(--text) 4%);
 }
 
 .message.user[data-grouped-next="true"] {
@@ -39,7 +44,7 @@
 }
 
 .message.user .message-body {
-  background: var(--bg-muted);
+  background: var(--user-bubble-bg);
   padding: 9px 13px;
   border-radius: var(--r-2xl);
   white-space: pre-wrap;
@@ -47,6 +52,10 @@
   font-size: 13px;
   line-height: 1.55;
   color: var(--text);
+}
+
+:root[data-theme="dark"] .message.user .message-body {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 85%, transparent);
 }
 
 .message.user[data-grouped-prev="true"] .message-body {
@@ -239,7 +248,7 @@
     inset-inline: 0;
     bottom: 0;
     height: 28px;
-    background: linear-gradient(to bottom, transparent, var(--bg-muted));
+    background: linear-gradient(to bottom, transparent, var(--user-bubble-bg));
     pointer-events: none;
   }
 }

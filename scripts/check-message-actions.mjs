@@ -6,7 +6,7 @@ import Fastify from 'fastify';
 import staticFiles from '@fastify/static';
 import { chromium, expect } from './playwright.mjs';
 
-const screenshotDir = process.env.WS1_SCREENSHOT_DIR || '/Users/chen/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/76b7ac8e-8ef9-479d-b598-152974e98a1d/scratch/screenshots/ws1';
+const screenshotDir = process.env.PAPILOT_SCREENSHOT_DIR || process.env.WS1_SCREENSHOT_DIR || 'test-results/message-actions';
 fs.mkdirSync(screenshotDir, { recursive: true });
 fs.mkdirSync('test-results', { recursive: true });
 
@@ -28,10 +28,15 @@ const longUserText = [
   '4. Ensure all references to Figure 2a and Figure 2b use consistent terminology for the attention routing weights.',
   '5. Confirm that the appendix theorem proof states the Lipschitz smoothness constant explicitly before Lemma A.1.',
   '6. Add a concise limitation sentence noting sensitivity to sparse citation graphs on low-resource domains.',
-  '7. Double-check the hidden-needle-token-9482 keyword near the bottom of this prompt so Chat Find expands collapsed bubbles cleanly.',
-  '8. Keep every equation label unchanged so cross-references in the rebuttal response letter stay valid.',
-  '9. Summarize any remaining LaTeX overfull hbox warnings that exceed 3pt in the two-column IEEE layout.',
-  '10. Finally, verify that the bibliography keys resolve cleanly with zero undefined citations.',
+  '7. Cross-check the hyperparameter table in Appendix B against the exact learning-rate schedules used in our final checkpoints.',
+  '8. Confirm that the statistical significance tests report Benjamini-Hochberg adjusted p-values for every pairwise baseline comparison.',
+  '9. Verify that dataset license notices and ethical impact statements appear in the dedicated camera-ready checklist section.',
+  '10. Audit all inline citations in Section 2 so venue names, arXiv identifiers, and publication years follow uniform formatting.',
+  '11. Confirm that the qualitative error analysis covers at least one failure case from each benchmark split.',
+  '12. Keep every equation label unchanged so cross-references in the rebuttal response letter stay valid.',
+  '13. Double-check the hidden-needle-token-9482 keyword near the bottom of this prompt so Chat Find expands collapsed bubbles cleanly.',
+  '14. Summarize any remaining LaTeX overfull hbox warnings that exceed 3pt in the two-column IEEE layout.',
+  '15. Finally, verify that the bibliography keys resolve cleanly with zero undefined citations.',
 ].join('\n');
 
 const baseTask = {
@@ -52,11 +57,32 @@ const baseTask = {
   review: null,
 };
 
+const secondaryTask = {
+  ...baseTask,
+  id: 'ws1-task-other',
+  name: 'ws1-other',
+  title: 'Check bibliography formatting',
+  createdAt: now - 3 * dayMs,
+  updatedAt: now - dayMs,
+};
+
 const runtime = { connected: true, authenticated: true, models: [{ id: 'claude-sonnet', name: 'Claude Sonnet', isDefault: true, efforts: [], defaultEffort: null }] };
 
 function createFixtureState() {
-  const tasks = [{ ...baseTask }];
+  const tasks = [{ ...secondaryTask }, { ...baseTask }];
   const itemsByTask = new Map([
+    [
+      secondaryTask.id,
+      [
+        {
+          id: 'other-u1',
+          taskId: secondaryTask.id,
+          type: 'user',
+          text: 'Verify BibTeX entries.',
+          createdAt: now - dayMs,
+        },
+      ],
+    ],
     [
       baseTask.id,
       [
@@ -184,7 +210,7 @@ async function setupRoutes(page, fixture) {
         id: forkedId,
         name: `p-${forkedId}`,
         title: body.title || `${baseTask.title} (fork)`,
-        restart: { taskId: sourceId },
+        restart: { taskId: sourceId, kind: 'fork' },
         handoff: sliced.length > 0,
         status: 'idle',
         createdAt: Date.now(),
@@ -274,6 +300,8 @@ try {
   // Capture ws1-user-hover-dark.png cleanly before clicking copy buttons
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  const darkBubbleBg = await earlierUser.locator('.message-body').evaluate(el => getComputedStyle(el).backgroundColor);
+  assert.notEqual(darkBubbleBg, 'rgb(0, 0, 0)', `Dark user bubble must lift above true black canvas, got ${darkBubbleBg}`);
   await earlierUser.locator('.message-body').hover();
   await expect(earlierUser.locator('.user-actions-below')).toHaveCSS('opacity', '1');
   await panel.screenshot({ animations: 'disabled', path: path.join(screenshotDir, 'ws1-user-hover-dark.png') });
@@ -296,7 +324,7 @@ try {
   assert.equal(copiedValues[0], 'Tighten the opening paragraph of Section 4 so the main benchmark finding comes first.');
   assert.ok(copiedValues[1].includes('#task=ws1-task-main&msg=u-earlier'), `Unexpected message link: ${copiedValues[1]}`);
 
-  // D. Long user message auto-collapse with fade mask + toggle + auto-expand on Chat Find!
+  // D. Long user message auto-collapse (2x = 352px threshold) with fade mask + toggle + auto-expand on Chat Find!
   const longUser = panel.locator('.message.user[data-item-id="u-long"]');
   await longUser.scrollIntoViewIfNeeded();
   const foldEl = longUser.locator('.user-message-fold');
@@ -309,7 +337,8 @@ try {
   await expect(toggleBtn).toHaveText('Show full message');
   await expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
 
-  // Screenshot: ws1-long-collapse-light.png (move mouse off earlierUser so focus is on collapsed bubble)
+  // Screenshot: ws1-long-collapse-light.png (blur prior button focus & move mouse off so no stray hover bar bleeds)
+  await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
   await page.mouse.move(8, 8);
   await panel.screenshot({ animations: 'disabled', path: path.join(screenshotDir, 'ws1-long-collapse-light.png') });
 
@@ -318,7 +347,7 @@ try {
   await expect(foldEl).toHaveAttribute('data-user-message-collapsed', 'false');
   await expect(toggleBtn).toHaveText('Show less');
   const expandedHeight = await foldEl.evaluate(el => el.getBoundingClientRect().height);
-  assert.ok(expandedHeight > 220, `Expected expanded height > 220px, got ${expandedHeight}`);
+  assert.ok(expandedHeight > 352, `Expected expanded height > 352px (2x threshold), got ${expandedHeight}`);
   await toggleBtn.click();
   await expect(foldEl).toHaveAttribute('data-user-message-collapsed', 'true');
 
@@ -349,6 +378,7 @@ try {
   await expect(grouped2.locator('.user-message-intent')).toHaveCount(0);
 
   // On wide desktop viewport (>= 592px container), grouped1 floats its actions to the left of the bubble!
+  await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
   await grouped1.locator('.message-body').hover();
   const floatBar = grouped1.locator('.user-actions-float');
   await expect(floatBar).toBeVisible();
@@ -364,13 +394,18 @@ try {
   // Screenshot: ws1-steer-and-grouped-light.png (floating left actions visible beside grouped bubble!)
   await panel.screenshot({ animations: 'disabled', path: path.join(screenshotDir, 'ws1-steer-and-grouped-light.png') });
 
-  // F. Assistant hover action bar: hover earlier assistant + latest assistant always visible, reply adds draft card!
+  // F. Assistant hover action bar: verify T3 order (Copy -> Fork -> Reply -> Timestamp), blur prior focus!
   const lastAssistant = panel.locator('.message.assistant[data-item-id="ws1-task-main:t3:a3"]');
+  await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
   await lastAssistant.scrollIntoViewIfNeeded();
   await lastAssistant.hover();
   await expect(lastAssistant.locator('[data-msg-action="copy"]')).toBeVisible();
-  await expect(lastAssistant.locator('[data-msg-action="reply"]')).toBeVisible();
   await expect(lastAssistant.locator('[data-msg-action="fork"]')).toBeVisible();
+  await expect(lastAssistant.locator('[data-msg-action="reply"]')).toBeVisible();
+  const actionOrder = await lastAssistant.locator('.assistant-message-actions [data-msg-action]').evaluateAll(
+    els => els.map(el => el.getAttribute('data-msg-action')),
+  );
+  assert.deepEqual(actionOrder, ['copy', 'fork', 'reply'], `Assistant actions must follow T3 order Copy -> Fork -> Reply, got ${JSON.stringify(actionOrder)}`);
 
   // Screenshot: ws1-assistant-hover-light.png
   await panel.screenshot({ animations: 'disabled', path: path.join(screenshotDir, 'ws1-assistant-hover-light.png') });
@@ -378,6 +413,7 @@ try {
   // Dark mode screenshot: assistant hover
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
   await lastAssistant.hover();
   await panel.screenshot({ animations: 'disabled', path: path.join(screenshotDir, 'ws1-assistant-hover-dark.png') });
 
@@ -390,7 +426,7 @@ try {
   await expect(panel.locator('.review-draft')).toBeVisible();
   await expect(panel.locator('.review-draft blockquote')).toContainText('Updated the Figure 2 caption punctuation');
 
-  // H. Edit from here dialog -> Edit in composer restores prompt + skill and focuses textarea at end!
+  // H. Edit from here dialog -> Edit in composer restores prompt + skill, then editing skill-less message clears stale skill!
   await earlierUser.scrollIntoViewIfNeeded();
   await earlierUser.hover();
   await earlierUser.locator('.user-actions-below [data-msg-action="edit"]').click();
@@ -403,17 +439,44 @@ try {
   await expect(panel.locator('form.composer .composer-skill .skill-chip')).toContainText('Polish');
   await expect(composerInput).toBeFocused();
 
-  // I. Deep-link `#task=ws1-task-main&msg=u-earlier` scrolls to and flashes that exact message!
+  await grouped2.scrollIntoViewIfNeeded();
+  await grouped2.hover();
+  await grouped2.locator('.user-actions-below [data-msg-action="edit"]').click();
+  await expect(editDialog).toBeVisible();
+  await editDialog.locator('[data-edit-dialog-action="composer"]').click();
+  await expect(editDialog).toBeHidden();
+  await expect(composerInput).toHaveValue('And keep the appendix notation consistent with Section 3.');
+  await expect(panel.locator('form.composer .composer-skill .skill-chip')).toHaveCount(0);
+
+  // I. Deep-link `#task=ws1-task-main&msg=u-earlier` scrolls to and flashes that exact message,
+  //    and nonexistent `#msg=` / `#task=` hashes clear cleanly without trapping task switching!
   await lastAssistant.scrollIntoViewIfNeeded();
   await page.evaluate(() => { window.location.hash = '#task=ws1-task-main&msg=u-earlier'; });
   await expect(earlierUser).toHaveAttribute('data-chat-reveal', 'true');
 
-  // J. Fork from assistant response creates and opens the forked task!
+  // Nonexistent message ID must clear cleanly and NOT trap navigation away to another task
+  await page.evaluate(() => { window.location.hash = '#task=ws1-task-main&msg=does-not-exist-999'; });
+  await page.waitForTimeout(150);
+  await page.locator('[data-task="ws1-task-other"] .task-link').click();
+  await expect(panel.locator('.message.user[data-item-id="other-u1"]')).toBeVisible();
+  // Return cleanly via deep link to ws1-task-main (verifies monotonic seq works after previous link cleared!)
+  await page.evaluate(() => { window.location.hash = '#task=ws1-task-main&msg=u-grouped-1'; });
+  await expect(grouped1).toHaveAttribute('data-chat-reveal', 'true');
+  // Nonexistent task ID must also clear cleanly without trapping navigation
+  await page.evaluate(() => { window.location.hash = '#task=nonexistent-task&msg=foo'; });
+  await page.waitForTimeout(150);
+  await page.locator('[data-task="ws1-task-other"] .task-link').click();
+  await expect(panel.locator('.message.user[data-item-id="other-u1"]')).toBeVisible();
+  await page.locator('[data-task="ws1-task-main"] .task-link').click();
+  await expect(lastAssistant).toBeVisible();
+
+  // J. Fork from assistant response creates and opens the forked task with "Forked from" label!
   await lastAssistant.scrollIntoViewIfNeeded();
   await lastAssistant.locator('[data-msg-action="fork"]').click();
   await expect.poll(() => fixture.forkCalls.length).toBe(1);
   assert.equal(fixture.forkCalls[0].sourceId, 'ws1-task-main');
   assert.equal(fixture.forkCalls[0].body.itemId, 'ws1-task-main:t3:a3');
+  await expect(panel.locator('.restart-link')).toContainText('Forked from');
   await expect(panel.locator('.restart-link')).toContainText('Refine Section 4 evaluation and ablations');
 
   // K. Live zh-Hans localization check
@@ -421,6 +484,7 @@ try {
     localStorage.setItem('papilot:language', 'zh-Hans');
     window.dispatchEvent(new StorageEvent('storage', { key: 'papilot:language', newValue: 'zh-Hans' }));
   });
+  await expect(panel.locator('.restart-link')).toContainText('分支自');
   await expect(panel.locator('.message.assistant').last().locator('[data-msg-action="reply"]')).toHaveAccessibleName('回复此回答');
   await expect(panel.locator('.message.assistant').last().locator('[data-msg-action="fork"]')).toHaveAccessibleName('从此回答分支');
   await desktopContext.close();

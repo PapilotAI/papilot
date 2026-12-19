@@ -1410,6 +1410,11 @@ export class Workspace extends EventEmitter {
       return `Earlier turn ${index + 1}, request:\n${request}\n\nEarlier turn ${index + 1}, ${reply.length ? 'reply:\n' + reply.join('\n\n') : 'no reply.'}`;
     });
     if (!turns.length) return '';
+    if (task.restart?.kind === 'fork') {
+      return 'Papilot handoff: this task was forked from an earlier conversation in another agent session, which you cannot see. The conversation up to the fork point follows, oldest first. '
+        + 'This forked task starts in a fresh worktree from the repository\'s current manuscript state, so uncommitted edits from the original task\'s worktree are not automatically present; inspect the files in your worktree before making changes. The author\'s new message comes after it.\n\n'
+        + turns.join('\n\n') + '\n\nNew message from the author:\n';
+    }
     return 'Papilot handoff: earlier turns of this task ran in another agent session, which you cannot see. Its conversation follows, oldest first. '
       + 'Your worktree already contains the files as that session left them; read them rather than relying on this record. The author\'s new message comes after it.\n\n'
       + turns.join('\n\n') + '\n\nNew message from the author:\n';
@@ -1494,6 +1499,9 @@ export class Workspace extends EventEmitter {
   // before beforeItemId), preserving conversation context via handoff on a fresh
   // worktree so the original task remains untouched.
   async forkTask(taskId: string, options: { itemId?: string; beforeItemId?: string; title?: string; id?: string } = {}): Promise<Task> {
+    if (options.itemId && options.beforeItemId) {
+      throw Object.assign(new Error('Specify either itemId or beforeItemId, not both.'), { statusCode: 400 });
+    }
     const newId = options.id || randomUUID();
     if (!/^[\w-]{16,64}$/.test(newId)) throw Object.assign(new Error('Invalid task ID.'), { statusCode: 400 });
     const created = this.store.transaction(() => {
@@ -1501,9 +1509,12 @@ export class Workspace extends EventEmitter {
       if (source.status === 'deleting') throw Object.assign(new Error('This task is being deleted.'), { statusCode: 409 });
       if (source.preparation) throw Object.assign(new Error('Wait for this task to finish preparing before forking.'), { statusCode: 409 });
       if (source.mode === 'citations') throw Object.assign(new Error('Citation check tasks cannot be forked.'), { statusCode: 400 });
+      if (source.mode === 'review') throw Object.assign(new Error('AI review tasks cannot be forked.'), { statusCode: 400 });
       const existing = this.store.findTask(newId);
       if (existing) {
-        if (existing.projectId !== source.projectId) throw Object.assign(new Error('Invalid task ID.'), { statusCode: 400 });
+        if (existing.projectId !== source.projectId || existing.restart?.taskId !== taskId || existing.restart?.kind !== 'fork') {
+          throw Object.assign(new Error('This task ID is already in use.'), { statusCode: 409 });
+        }
         return existing;
       }
       const sourceItems = this.store.items(taskId);
@@ -1538,7 +1549,6 @@ export class Workspace extends EventEmitter {
       const title = (options.title?.trim() || `${source.title} (fork)`).slice(0, 120);
       const name = 'p-' + newId.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 48);
       const forked: Task = {
-        ...(source.mode === 'review' ? { mode: 'review' as const } : {}),
         id: newId,
         projectId: source.projectId,
         ...(source.document ? { document: source.document } : {}),
@@ -1555,7 +1565,7 @@ export class Workspace extends EventEmitter {
         model: source.model,
         effort: source.effort ?? null,
         ...(source.serviceTier ? { serviceTier: source.serviceTier } : {}),
-        restart: { taskId: source.id },
+        restart: { taskId: source.id, kind: 'fork' },
         ...(keptRuns.length > 0 ? { handoff: true } : {}),
         status: 'preparing',
         preparation: {},
@@ -1567,11 +1577,13 @@ export class Workspace extends EventEmitter {
       };
       this.store.saveTask(forked);
       for (const item of slicedItems) {
+        const { parent, ...rest } = item;
+        const mappedParent = parent ? idMap.get(parent) : undefined;
         const cloned: TimelineItem = {
-          ...item,
+          ...rest,
           id: idMap.get(item.id)!,
           taskId: newId,
-          ...(item.parent ? { parent: idMap.get(item.parent) ?? item.parent } : {}),
+          ...(mappedParent ? { parent: mappedParent } : {}),
           ...(item.status === 'inProgress' ? { status: 'completed' } : {}),
         };
         this.store.saveItem(cloned);

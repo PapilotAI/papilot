@@ -326,7 +326,7 @@ export function createConversation(api: ConversationApi) {
     const sender = senderOf(item.meta?.author);
     const speaker = sender.mine ? 'You' : sender.name;
     const results = useNoteResults();
-    const isChatNote = (note: NoteSummary) => Boolean(note.chat) || /^Chat · /i.test(note.where);
+    const isChatNote = (note: NoteSummary) => Boolean(note.chat) || /^Chat (?:·|-) /i.test(note.where);
     const allChat = notes.length > 0 && notes.every(isChatNote);
     const hasChat = notes.some(isChatNote);
     const headLabel = allChat
@@ -348,8 +348,7 @@ export function createConversation(api: ConversationApi) {
       </li>;
     const intent = resolveUserMessageIntent(item);
     const copyableText = extractUserCopyText(item);
-    const editablePrompt = extractEditableUserPrompt(item);
-    const canEdit = Boolean(onEditMessage && (editablePrompt.text || editablePrompt.skillId));
+    const canEdit = Boolean(onEditMessage && (item.meta?.request?.trim() || item.meta?.skill?.id));
     return <article className="message user notes-message" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} data-grouped-prev={groupedWithPrevious ? 'true' : undefined} data-grouped-next={groupedWithNext ? 'true' : undefined} aria-label={senderLabel(sender, item.createdAt)}>
       <SenderName sender={sender}/>
       {intent && !continuesSteer && <UserMessageIntentMarker intent={intent.intent} unread={intent.unread}/>}
@@ -1041,7 +1040,7 @@ export function createConversation(api: ConversationApi) {
       onInteract?.();
     }, [onInteract, reviewNotes]);
 
-    const canForkTask = !isPlayground && !blocked && !task.preparation && task.mode !== 'citations';
+    const canForkTask = !isPlayground && !blocked && !task.preparation && task.mode !== 'citations' && task.mode !== 'review';
     const editDisabled = isRunning || blocked || Boolean(task.preparation) || awaitingManual;
 
     const handleForkFromResponse = useCallback(async (item: TimelineItem) => {
@@ -1075,10 +1074,7 @@ export function createConversation(api: ConversationApi) {
         setEditingDraftText('');
       }
       composer.edit(text);
-      if (skillId) {
-        const matched = skills.find(candidate => candidate.id === skillId) || null;
-        if (matched) setSkill(matched);
-      }
+      setSkill(skillId ? (skills.find(candidate => candidate.id === skillId) ?? null) : null);
       setEditingMessageItem(null);
       setEditForkError('');
       onInteract?.();
@@ -1119,7 +1115,10 @@ export function createConversation(api: ConversationApi) {
       if (!threadEl || !box) return;
       const article = Array.from(threadEl.querySelectorAll<HTMLElement>('.message[data-item-id]'))
         .find(el => el.dataset.itemId === targetMessageId) ?? null;
-      if (!article) return;
+      if (!article) {
+        onTargetMessageHandled?.();
+        return;
+      }
       back.current = undefined;
       shouldFollow.current = false;
       setFollowing(false);
@@ -1304,7 +1303,14 @@ export function createConversation(api: ConversationApi) {
         <div className="messages" ref={scroller} onWheel={clearJumpingUp} onPointerDown={clearJumpingUp} onScroll={() => { if (scroller.current && back.current === undefined) { const el = scroller.current; const nearEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 90; if (jumpingUpRef.current) { if (!nearEnd) clearJumpingUp(); else return; } shouldFollow.current = nearEnd; setFollowing(nearEnd); savePlace(place, nearEnd ? undefined : Math.round(el.scrollTop)); } }}><div ref={threadRef} className="thread">
         {loading && <p className="muted" role="status">{t('Loading conversation…')}</p>}
         {loadError && <div className="conversation-error" role="alert"><p>{loadError}</p><button className="button secondary compact" onClick={retry}>{t('Retry conversation')}</button></div>}
-        {relatedTasks.map(related => <p className="restart-link" key={related.id}>{related.id === task.restart?.taskId ? t('Restarted from') : t('Replacement task')}: <button type="button" onClick={() => onOpenTask(related.id)}>{related.title}</button></p>)}
+        {relatedTasks.map(related => {
+          const isParent = related.id === task.restart?.taskId;
+          const isFork = isParent ? task.restart?.kind === 'fork' : related.restart?.kind === 'fork';
+          const label = isParent
+            ? (isFork ? t('Forked from') : t('Restarted from'))
+            : (isFork ? t('Forked task') : t('Replacement task'));
+          return <p className="restart-link" key={related.id}>{label}: <button type="button" onClick={() => onOpenTask(related.id)}>{related.title}</button></p>;
+        })}
         {thread}
         {awaitingManual && <ManualTurnCard key={task.manualTurn!.runId} taskId={task.id} runId={task.manualTurn!.runId} api={api} refreshKey={manualRefreshKey} onExecutor={setManualExecutor}/>}
         {requests.map(r => <RequestCard key={r.id} request={r} agent={activeAgent} answerDrafts={answerDrafts} onDone={refresh} onInteract={onInteract}/>)}

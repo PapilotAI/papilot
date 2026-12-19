@@ -221,18 +221,6 @@ export function AssistantMessageActions({
             dataAction="copy"
           />
         )}
-        {!streaming && hasText && canReply && onReply && (
-          <button
-            type="button"
-            className="msg-action-btn"
-            data-msg-action="reply"
-            aria-label={t('Reply to this response')}
-            title={t('Reply to this response')}
-            onClick={onReply}
-          >
-            <Icon name="reply" size={13} />
-          </button>
-        )}
         {!streaming && canFork && onFork && (
           <button
             type="button"
@@ -246,6 +234,18 @@ export function AssistantMessageActions({
             onClick={() => void handleFork()}
           >
             <Icon name="gitFork" size={13} />
+          </button>
+        )}
+        {!streaming && hasText && canReply && onReply && (
+          <button
+            type="button"
+            className="msg-action-btn"
+            data-msg-action="reply"
+            aria-label={t('Reply to this response')}
+            title={t('Reply to this response')}
+            onClick={onReply}
+          >
+            <Icon name="reply" size={13} />
           </button>
         )}
       </div>

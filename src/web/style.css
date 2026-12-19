@@ -1525,7 +1525,6 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
 .settings-text p{margin:3px 0 0;font-size:12px;line-height:1.5;color:var(--text-3)}
 :root[data-theme="dark"] .settings-text p{color:var(--text-2)}
 .message-author{align-self:flex-end;margin:0 6px 3px;font-size:12px;font-weight:500;color:var(--text-3)}
-.message.user:has(>.message-author){display:flex;flex-direction:column;align-items:flex-end}
 .settings-dialog input.switch,.citation-check-show input.switch,.import-sync input.switch{appearance:none;flex:none;position:relative;width:30px;height:18px;margin:2px 0 0;padding:0;border:0;border-radius:999px;background:var(--line-strong);box-shadow:none;cursor:pointer;transition:background-color .2s}
 :root[data-theme="dark"] .settings-dialog input.switch:not(:checked),:root[data-theme="dark"] .citation-check-show input.switch:not(:checked),:root[data-theme="dark"] .import-sync input.switch:not(:checked){background:rgb(255 255 255/.11)}
 .settings-dialog input.switch::before,.citation-check-show input.switch::before,.import-sync input.switch::before{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--raised);box-shadow:0 1px 2px rgb(0 0 0/.14);transition:transform .15s var(--ease),background-color .15s}
@@ -1739,7 +1738,6 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .task-row .more-button{width:36px;height:36px;border-radius:9px}
   .task-row .task-pin{width:auto;height:auto;min-inline-size:40px;min-block-size:40px;border-radius:9px}
   .task-rename input{height:42px;font-size:16px}
-  .message-action{height:36px}
   .markdown-code-actions{padding:2px 4px}
   .markdown-code-copy{min-inline-size:44px;min-block-size:36px;padding:0 10px;font-size:12px;opacity:1}
   .tool-item summary{min-height:38px}

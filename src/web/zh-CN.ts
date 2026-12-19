@@ -968,5 +968,7 @@ export const zhCN: Record<string, string> = {
   "Load this prompt into the composer to resend, or branch a new task from before this message.": "将这条提示加载到输入框重新发送，或从此消息之前分支出一个新任务。",
   "Forking…": "正在创建分支…",
   "Fork from before this message": "从此消息之前分支",
+  "Forked from": "分支自",
+  "Forked task": "分支任务",
   "Edit in composer": "在输入框中编辑",
 };

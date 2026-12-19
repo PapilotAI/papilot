@@ -250,8 +250,9 @@ export function revealDetailsForRange(range: Range): boolean {
       (current as HTMLDetailsElement).open = true;
       opened = true;
     }
-    if (current instanceof HTMLElement && current.dataset.userMessageCollapsed === 'true') {
-      current.dispatchEvent(new CustomEvent('papilot:reveal-collapsed', { bubbles: false }));
+    if (current.getAttribute('data-user-message-collapsed') === 'true') {
+      const EventCtor = (viewOf(current) as typeof window).CustomEvent;
+      current.dispatchEvent(new EventCtor('papilot:reveal-collapsed', { bubbles: false }));
       opened = true;
     }
     current = current.parentElement;

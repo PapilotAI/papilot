@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readNotesInstructions, reviewNotesInstructions } from '../src/notes.ts';
 import type { TimelineItem } from '../src/shared.ts';
 import {
   COLLAPSE_ENTER_THRESHOLD_PX,
@@ -111,15 +112,18 @@ test('buildMessageLink and parseMessageLinkHash round-trip special IDs and rejec
   assert.equal(parseMessageLinkHash('#task=t1&msg=%E0%A4%A'), null);
 });
 
-test('shouldCollapseUserMessage applies fold threshold and resize hysteresis', () => {
+test('shouldCollapseUserMessage applies 2x fold threshold and resize hysteresis', () => {
   assert.equal(COLLAPSED_USER_MESSAGE_MAX_PX, 176);
+  assert.equal(COLLAPSE_ENTER_THRESHOLD_PX, 352);
+  assert.equal(COLLAPSE_EXIT_THRESHOLD_PX, 320);
   assert.equal(shouldCollapseUserMessage(120, false), false);
+  assert.equal(shouldCollapseUserMessage(240, false), false);
   assert.equal(shouldCollapseUserMessage(COLLAPSE_ENTER_THRESHOLD_PX - 1, false), false);
   assert.equal(shouldCollapseUserMessage(COLLAPSE_ENTER_THRESHOLD_PX, false), true);
 
-  // Within hysteresis band [192, 224): stays collapsed if already collapsible, stays open if not
-  assert.equal(shouldCollapseUserMessage(205, false), false);
-  assert.equal(shouldCollapseUserMessage(205, true), true);
+  // Within hysteresis band [320, 352): stays collapsed if already collapsible, stays open if not
+  assert.equal(shouldCollapseUserMessage(336, false), false);
+  assert.equal(shouldCollapseUserMessage(336, true), true);
 
   // Below exit threshold: stops being collapsible
   assert.equal(shouldCollapseUserMessage(COLLAPSE_EXIT_THRESHOLD_PX - 1, true), false);
@@ -216,6 +220,18 @@ test('buildReplyToResponseMark builds opening excerpt with exact offsets and cha
 
   // Empty text returns null
   assert.equal(buildReplyToResponseMark({ id: 'a', text: '   ', createdAt: 1 }, 'Codex'), null);
+
+  // Round-trip `Chat - <speaker>` through reviewNotesInstructions & readNotesInstructions
+  const instructions = reviewNotesInstructions([
+    { where: mark.where, quote: mark.quote, comment: 'Expand this proof.', chat: mark.chat },
+  ]);
+  assert.ok(instructions.startsWith('Respond to these annotated excerpts from the conversation.'));
+  const parsed = readNotesInstructions(instructions);
+  assert.ok(parsed);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].where, 'Chat - Claude');
+  assert.equal(parsed[0].quote, mark.quote);
+  assert.equal(parsed[0].comment, 'Expand this proof.');
 });
 
 test('extractEditableUserPrompt, extractUserCopyText, and buildForkRequestPayload handle all variants', () => {
@@ -232,6 +248,24 @@ test('extractEditableUserPrompt, extractUserCopyText, and buildForkRequestPayloa
       meta: { request: 'Original author request' },
     }),
     { text: 'Original author request', skillId: null },
+  );
+  // Notes messages without meta.request must not dump raw system preamble into composer
+  const rawNotesPrompt = reviewNotesInstructions([
+    { where: 'Chat - Claude', quote: 'Quoted excerpt', comment: 'Follow up' },
+  ]);
+  assert.deepEqual(
+    extractEditableUserPrompt({
+      text: rawNotesPrompt,
+      meta: { skill: { id: 'polish', name: 'Polish' } },
+    }),
+    { text: '', skillId: 'polish' },
+  );
+  assert.deepEqual(
+    extractEditableUserPrompt({
+      text: 'Should not leak when notes has no request',
+      meta: { notes: [{ where: 'Page 1', quote: 'foo', comment: 'bar' }] },
+    }),
+    { text: '', skillId: null },
   );
 
   assert.equal(

@@ -1,13 +1,14 @@
+import { readNotesInstructions } from '../notes.ts';
 import type { TimelineItem, UserMessageIntent } from '../shared.ts';
 import type { ReviewMark } from './review-draft.ts';
 
 /** Collapsed height matches T3 Code's `max-h-44` (11rem at 16px = 176px).
- *  Papilot's root font size is 11px, so dimensions are specified in px. */
+ *  Papilot's root font size is 11px, so dimensions are specified in px.
+ *  Matches T3 Code's 2x collapse threshold (352px) with resize hysteresis (320px). */
 export const COLLAPSED_USER_MESSAGE_MAX_PX = 176;
 export const COLLAPSED_USER_MESSAGE_FADE_PX = 28;
-/** Enter/exit hysteresis prevents ResizeObserver oscillation near the fold edge. */
-export const COLLAPSE_ENTER_THRESHOLD_PX = 224;
-export const COLLAPSE_EXIT_THRESHOLD_PX = 192;
+export const COLLAPSE_ENTER_THRESHOLD_PX = 352;
+export const COLLAPSE_EXIT_THRESHOLD_PX = 320;
 
 export function shouldCollapseUserMessage(measuredHeightPx: number, wasCollapsible: boolean): boolean {
   if (!Number.isFinite(measuredHeightPx) || measuredHeightPx <= 0) return false;
@@ -284,7 +285,10 @@ export function buildReplyToResponseMark(
 export function extractEditableUserPrompt(
   item: Pick<TimelineItem, 'text' | 'meta'>,
 ): { text: string; skillId: string | null } {
-  const text = (item.meta?.request ?? item.text ?? '').trim();
+  const isNotesItem = Boolean(item.meta?.notes || readNotesInstructions(item.text));
+  const text = isNotesItem
+    ? (item.meta?.request ?? '').trim()
+    : (item.meta?.request ?? item.text ?? '').trim();
   const skillId = item.meta?.skill?.id ?? null;
   return { text, skillId };
 }
