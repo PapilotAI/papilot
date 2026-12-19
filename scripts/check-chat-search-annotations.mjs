@@ -372,8 +372,34 @@ try {
 
   const sentCard = chatPanel.locator('.notes-message').last();
   await expect(sentCard.locator('.sent-notes-head')).toHaveText('2 chat annotations');
-  await expect(sentCard).toContainText('Chat · Codex');
-  await expect(sentCard).toContainText('Chat · You');
+  await expect(sentCard.locator('.sent-note-location').first()).toContainText('Chat');
+  await expect(sentCard.locator('.sent-note-location').first()).toContainText('Codex');
+  await expect(sentCard.locator('.sent-note-location').nth(1)).toContainText('Chat');
+  await expect(sentCard.locator('.sent-note-location').nth(1)).toContainText('You');
+  assert.doesNotMatch(await sentCard.locator('.sent-note-location').first().innerText(), /·/);
+  await settledSnap(page, 'chat-sent-quotes-light.png');
+
+  // 2f. Single chat quote with reply written directly in the main composer sends cleanly.
+  await selectSubstringInMessage(page, 'a2', 'appendix notation now match Section 2');
+  await expect(annotatePill).toBeVisible();
+  await annotatePill.click();
+  await expect(draftCards).toHaveCount(1);
+  assert.doesNotMatch(await draftCards.first().locator('.review-draft-location').innerText(), /·/);
+  await composerInput.fill('Can we double-check the symbol table too?');
+  await chatPanel.getByRole('button', { name: 'Send instructions' }).click();
+  await expect.poll(() => messages.length).toBe(2);
+  assert.equal(messages[1].text, 'Can we double-check the symbol table too?');
+  assert.equal(messages[1].notes.length, 1);
+  assert.equal(messages[1].notes[0].quote, 'appendix notation now match Section 2');
+  assert.equal(messages[1].notes[0].comment, '');
+  await expect(chatPanel.locator('.review-draft')).toHaveCount(0);
+  const replyCard = chatPanel.locator('.notes-message').last();
+  await expect(replyCard.locator('.sent-notes-head')).toHaveText('Chat annotation');
+  await expect(replyCard.locator('.notes-request-reply')).toHaveText('Can we double-check the symbol table too?');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await settledSnap(page, 'chat-sent-quotes-dark.png');
+  await page.emulateMedia({ colorScheme: 'light' });
   await page.close();
 
   // === 3. Mobile viewport (390x844) verification ===

@@ -426,19 +426,20 @@ export function createConversation(api: ConversationApi) {
     const intent = resolveUserMessageIntent(item);
     const copyableText = extractUserCopyText(item);
     const canEdit = Boolean(onEditMessage && (item.meta?.request?.trim() || item.meta?.skill?.id));
-    return <article className="message user notes-message" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} data-grouped-prev={groupedWithPrevious ? 'true' : undefined} data-grouped-next={groupedWithNext ? 'true' : undefined} aria-label={senderLabel(sender, item.createdAt)}>
+    return <article className="message user notes-message" data-note-kind={allChat ? 'chat' : hasChat ? 'mixed' : 'document'} data-single={notes.length === 1 ? 'true' : undefined} data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} data-grouped-prev={groupedWithPrevious ? 'true' : undefined} data-grouped-next={groupedWithNext ? 'true' : undefined} aria-label={senderLabel(sender, item.createdAt)}>
       <SenderName sender={sender}/>
       {intent && !continuesSteer && <UserMessageIntentMarker intent={intent.intent} unread={intent.unread}/>}
       <div className="user-message-bubble-wrap">
         <div className="message-body" title={time(item.createdAt)}>
           {item.meta?.skill && <SkillChip skill={item.meta.skill}/>}
-          {item.meta?.notes && item.text && <p className="notes-request">{item.text}</p>}
-          <div className="sent-notes-head"><Icon name="notes" size={14}/>{headLabel}</div>
+          {!allChat && item.meta?.notes && item.text && <p className="notes-request">{item.text}</p>}
+          <div className="sent-notes-head"><Icon name={allChat ? 'quote' : 'notes'} size={13}/>{headLabel}</div>
           {noteGroups(notes).map(({ group, entries }) => <GroupCard key={group} group={group} count={entries.length} active={entries.some(({ index }) => results?.selected === `${item.id}:${index}`)}>
             {item.meta?.groupInstructions?.[group] && <p className="group-instruction-sent">{item.meta.groupInstructions[group]}</p>}
             <ol className="sent-notes">{entries.map(({ note, index }) => renderNote(note, index))}</ol>
           </GroupCard>)}
           <ol className="sent-notes">{notes.map((note, index) => !note.group && renderNote(note, index))}</ol>
+          {allChat && item.meta?.notes && item.text && <p className={notes.length > 1 || notes.some(note => note.comment.trim()) ? 'notes-request notes-request-reply has-divider' : 'notes-request notes-request-reply'}>{item.text}</p>}
           <MessageBrowserResources resources={item.meta?.browserResources}/>
           <MessageAttachments files={item.meta?.attachments}/>
           {item.meta?.feedback && <details className="feedback-attachment"><summary><Icon name="paper" size={13}/>{t('With review feedback')}</summary><FeedbackDetails feedback={item.meta.feedback}/></details>}
