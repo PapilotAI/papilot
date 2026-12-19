@@ -2622,5 +2622,7 @@
   "{n} comment waiting to save": "{n} commento in attesa di salvataggio",
   "{n} comments waiting to save": "{n} commenti in attesa di salvataggio",
   "{n} conflict to resolve": "{n} conflitto da risolvere",
-  "{n} conflicts to resolve": "{n} conflitti da risolvere"
+  "{n} conflicts to resolve": "{n} conflitti da risolvere",
+  "Could not load your comments.": "Impossibile caricare i tuoi commenti.",
+  "Shorten this comment to {max} characters or fewer.": "Accorcia questo commento a {max} caratteri o meno."
 }

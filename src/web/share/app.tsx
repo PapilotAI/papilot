@@ -1,9 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  ShareGuestComment,
-  ShareGuestCommentCreate,
-  ShareGuestView,
-} from '../../share-contract.ts';
+import type { ShareGuestComment, ShareGuestView } from '../../share-contract.ts';
 import type { Annotation, MarkKind } from '../../shared.ts';
 import { Icon } from '../icons.tsx';
 import { t, tn, useLanguage } from '../i18n.ts';
@@ -23,6 +19,8 @@ import {
   renameParticipant,
 } from './api.ts';
 import {
+  bodyLengthMessage,
+  bodyTooLong,
   commentToAnnotation,
   newClientId,
   normalizeBody,
@@ -31,28 +29,38 @@ import {
   normalizeRects,
   toShareKind,
 } from './comment-model.ts';
-import { CommentsPanel } from './comments-panel.tsx';
-import { NameDialog } from './dialogs.tsx';
+import { CommentsPanel, type CommentsLoadState } from './comments-panel.tsx';
+import { CommentsDrawer, NameDialog } from './dialogs.tsx';
 import { ShareStateScreen, SharedWithPapilotLink, type ShareScreenState } from './state-screen.tsx';
 import {
+  addComment,
+  clearOutbox,
   clearParticipant,
-  enqueueCreate,
-  enqueueDelete,
-  enqueueEdit,
+  deleteIntent,
+  editIntent,
   isLocalStorageAvailable,
+  keepMine,
+  loadOutbox,
   loadParticipant,
   loadPreferredName,
-  loadQueue,
-  markQueuedOpFailed,
-  mergeServerAndQueuedComments,
-  removeQueuedOp,
-  retryQueuedOps,
+  markCreateSent,
+  mergeServerAndOutbox,
+  nextRequest,
+  outboxConflicts,
+  outboxKeyPrefix,
+  participantStorageKey,
+  retryEntry,
   saveParticipant,
-  saveQueue,
+  settleConflict,
+  settleFailed,
+  settleSaved,
   type CommentConflict,
-  type CommentQueue,
+  type Outbox,
+  type OutboxEntry,
+  type OutboxRequest,
   type StoredParticipant,
   type ViewerComment,
+  updateStoredEntry,
 } from './storage.ts';
 import { useShareTheme } from './theme.ts';
 import { clearHashToken, readTokenFromHash, setHashToken } from './token.ts';
@@ -60,6 +68,8 @@ import { clearHashToken, readTokenFromHash, setHashToken } from './token.ts';
 const PdfView = lazy(() => import('../pdf-view.tsx').then(module => ({ default: module.PdfView })));
 
 const SHARE_RAIL_TOOLS: readonly PdfTool[] = ['note', 'region', 'point', 'delete', 'select', 'hand'];
+const NARROW_QUERY = '(max-width: 900px)';
+const FIRST_RETRY_MS = 2000;
 
 interface PendingDraftCreate {
   snapshotId: string;
@@ -69,11 +79,6 @@ interface PendingDraftCreate {
   quote: string;
   body: string;
   kind?: MarkKind;
-}
-
-function isOutsideDialog(event: PointerEvent, dialog: HTMLDialogElement): boolean {
-  const rect = dialog.getBoundingClientRect();
-  return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
 }
 
 function friendlyWriteError(error: ShareApiError): string {
@@ -91,8 +96,39 @@ function friendlyWriteError(error: ShareApiError): string {
     case 'network':
       return t('Offline — retrying…');
     default:
-      return error.message || t('Could not save');
+      return t('Could not save');
   }
+}
+
+function loadErrorMessage(error: unknown): string {
+  if (error instanceof ShareApiError) {
+    if (error.code === 'network') return t('Check your connection and try again.');
+    if (error.code === 'rate_limited') return t('Too many requests. Please wait a moment and try again.');
+  }
+  return t('Request failed. Please try again.');
+}
+
+// A request the server definitely did not apply (as opposed to one that may have landed).
+const rejectedCodes = new Set(['stale_snapshot', 'quota_exceeded', 'too_large', 'invalid_request']);
+
+async function sendRequest(
+  linkToken: string,
+  participantToken: string,
+  clientId: string,
+  request: OutboxRequest,
+): Promise<ShareGuestComment | null> {
+  if (request.op === 'create') return putCreateComment(linkToken, participantToken, clientId, request.payload);
+  if (request.op === 'edit') return putEditComment(linkToken, participantToken, clientId, { body: request.body, baseRevision: request.baseRevision });
+  await deleteComment(linkToken, participantToken, clientId, request.revision);
+  return null;
+}
+
+/** Applies one server answer about a comment (null: it is gone), never replacing a newer revision. */
+function applyServerComment(list: ShareGuestComment[], clientId: string, comment: ShareGuestComment | null): ShareGuestComment[] {
+  if (!comment) return list.filter(item => item.clientId !== clientId);
+  const existing = list.find(item => item.clientId === clientId);
+  if (!existing) return [...list, comment];
+  return existing.revision > comment.revision ? list : list.map(item => (item.clientId === clientId ? comment : item));
 }
 
 export function ShareApp() {
@@ -104,20 +140,21 @@ export function ShareApp() {
   const [screen, setScreen] = useState<ShareScreenState>(() => (readTokenFromHash(window.location.hash) ? { kind: 'loading' } : { kind: 'missing_token' }));
   const [reloadTick, setReloadTick] = useState(0);
 
+  // Every token change or reload starts a new generation; async work from an
+  // earlier generation is dropped when it completes.
+  const generationRef = useRef(0);
+
   const [share, setShare] = useState<ShareGuestView | null>(null);
+  const shareRef = useRef<ShareGuestView | null>(null);
   const [participant, setParticipant] = useState<StoredParticipant | null>(null);
   const participantRef = useRef<StoredParticipant | null>(null);
-  participantRef.current = participant;
-
   const [serverComments, setServerComments] = useState<ShareGuestComment[]>([]);
   const serverCommentsRef = useRef<ShareGuestComment[]>([]);
-  serverCommentsRef.current = serverComments;
+  const [commentsLoad, setCommentsLoad] = useState<CommentsLoadState>('ready');
+  const commentsLoadRef = useRef<CommentsLoadState>('ready');
+  const [outbox, setOutbox] = useState<Outbox>({});
+  const outboxRef = useRef<Outbox>({});
 
-  const [queue, setQueue] = useState<CommentQueue>({});
-  const queueRef = useRef<CommentQueue>({});
-  queueRef.current = queue;
-
-  const [conflicts, setConflicts] = useState<Record<string, CommentConflict>>({});
   const [notice, setNotice] = useState('');
   const [staleSnapshot, setStaleSnapshot] = useState(false);
   const [offline, setOffline] = useState(() => typeof navigator !== 'undefined' && navigator.onLine === false);
@@ -133,10 +170,9 @@ export function ShareApp() {
   const [outline, setOutline] = useState<OutlineItem[]>([]);
   const [section, setSection] = useState(-1);
 
-  const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 900px)').matches);
-  const [sidebarOpen, setSidebarOpen] = useState(() => typeof window === 'undefined' || !window.matchMedia('(max-width: 900px)').matches);
+  const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.matchMedia(NARROW_QUERY).matches);
+  const [sidebarOpen, setSidebarOpen] = useState(() => typeof window === 'undefined' || !window.matchMedia(NARROW_QUERY).matches);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const drawerRef = useRef<HTMLDialogElement>(null);
 
   const [nameDialogMode, setNameDialogMode] = useState<'join' | 'rename' | null>(null);
   const [nameBusy, setNameBusy] = useState(false);
@@ -145,11 +181,11 @@ export function ShareApp() {
 
   const pdfRef = useRef<PdfHandle>(null);
   const pendingRevealRef = useRef<{ snapshotId: string; page: number; rect: Rect } | null>(null);
-  const flushRunningRef = useRef(false);
+  const flushGenerationRef = useRef<number | null>(null);
+  // Server answers received while a comment list is loading, applied on top of that list.
+  const listLoadsRef = useRef(new Set<Map<string, ShareGuestComment | null>>());
   const retryTimerRef = useRef<number | undefined>(undefined);
-  const backoffMsRef = useRef(2000);
-  const shareRef = useRef<ShareGuestView | null>(null);
-  shareRef.current = share;
+  const backoffMsRef = useRef(FIRST_RETRY_MS);
   const tokenRef = useRef<string | null>(token);
   tokenRef.current = token;
 
@@ -158,9 +194,40 @@ export function ShareApp() {
     return new URL(`${import.meta.env.BASE_URL}pdf-wasm/`, window.location.origin).href;
   }, []);
 
+  const putShare = useCallback((next: ShareGuestView | null) => {
+    shareRef.current = next;
+    setShare(next);
+  }, []);
+  const putParticipant = useCallback((next: StoredParticipant | null) => {
+    participantRef.current = next;
+    setParticipant(next);
+  }, []);
+  const putServerComments = useCallback((update: (current: ShareGuestComment[]) => ShareGuestComment[]) => {
+    const next = update(serverCommentsRef.current);
+    serverCommentsRef.current = next;
+    setServerComments(next);
+  }, []);
+  const recordServerComment = useCallback((clientId: string, comment: ShareGuestComment | null) => {
+    for (const answers of listLoadsRef.current) answers.set(clientId, comment);
+    putServerComments(list => applyServerComment(list, clientId, comment));
+  }, [putServerComments]);
+  const putCommentsLoad = useCallback((next: CommentsLoadState) => {
+    commentsLoadRef.current = next;
+    setCommentsLoad(next);
+  }, []);
+  const putOutbox = useCallback((next: Outbox) => {
+    outboxRef.current = next;
+    setOutbox(next);
+  }, []);
+
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current !== undefined) window.clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = undefined;
+  }, []);
+
   // Track responsive breakpoint for docked sidebar vs modal mobile drawer.
   useEffect(() => {
-    const media = window.matchMedia('(max-width: 900px)');
+    const media = window.matchMedia(NARROW_QUERY);
     const sync = () => {
       setNarrow(media.matches);
       if (!media.matches) setDrawerOpen(false);
@@ -170,287 +237,174 @@ export function ShareApp() {
     return () => media.removeEventListener('change', sync);
   }, []);
 
-  // Sync mobile comments drawer with native <dialog>.showModal().
-  useEffect(() => {
-    const dialog = drawerRef.current;
-    if (!dialog) return;
-    if (narrow && drawerOpen && !dialog.open) {
-      dialog.showModal();
-    } else if ((!narrow || !drawerOpen) && dialog.open) {
-      dialog.close();
-    }
-  }, [narrow, drawerOpen]);
-
-  // Safari fallback for mobile drawer light-dismiss.
-  useEffect(() => {
-    const dialog = drawerRef.current;
-    if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
-    let pressedOutside = false;
-    const onDown = (event: PointerEvent) => { pressedOutside = isOutsideDialog(event, dialog); };
-    const onUp = (event: PointerEvent) => {
-      if (pressedOutside && isOutsideDialog(event, dialog)) dialog.close();
-      pressedOutside = false;
-    };
-    dialog.addEventListener('pointerdown', onDown);
-    dialog.addEventListener('pointerup', onUp);
-    return () => {
-      dialog.removeEventListener('pointerdown', onDown);
-      dialog.removeEventListener('pointerup', onUp);
-    };
-  }, []);
-
   // React to URL hash changes (e.g. user pastes a new URL in the address bar).
   useEffect(() => {
-    const onHash = () => {
-      const next = readTokenFromHash(window.location.hash);
-      setToken(next);
-      if (!next) {
-        setShare(null);
-        setActivePdfBytes(null);
-        setScreen({ kind: 'missing_token' });
-      }
-    };
+    const onHash = () => setToken(readTokenFromHash(window.location.hash));
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
   // Keep document title unique and descriptive.
   useEffect(() => {
-    if (share?.title) {
-      document.title = `${share.title} — Papilot`;
-    } else {
-      document.title = 'Papilot';
-    }
+    document.title = share?.title ? `${share.title} — Papilot` : 'Papilot';
   }, [share?.title]);
 
-  const updateQueue = useCallback((updater: (current: CommentQueue) => CommentQueue) => {
+  /** Applies a transition to one comment's stored entry and mirrors the result, unless the generation moved on. */
+  const applyEntry = useCallback((generation: number, clientId: string, transition: (entry: OutboxEntry | undefined) => OutboxEntry | null) => {
     const currentShare = shareRef.current;
-    const next = updater(queueRef.current);
-    queueRef.current = next;
-    setQueue(next);
-    if (currentShare) saveQueue(currentShare.shareId, next);
-    return next;
-  }, []);
+    const currentParticipant = participantRef.current;
+    if (generation !== generationRef.current || !currentShare || !currentParticipant) return;
+    const next = updateStoredEntry(currentShare.shareId, currentParticipant.participantId, clientId, transition);
+    const copy = { ...outboxRef.current };
+    if (next) copy[clientId] = next;
+    else delete copy[clientId];
+    putOutbox(copy);
+  }, [putOutbox]);
 
   const handleTerminalError = useCallback((error: ShareApiError) => {
     if (error.code === 'revoked') setScreen({ kind: 'revoked' });
     else if (error.code === 'expired') setScreen({ kind: 'expired' });
     else setScreen({ kind: 'invalid' });
-    setShare(null);
+    putShare(null);
     setActivePdfBytes(null);
-  }, []);
+  }, [putShare]);
 
-  const flushQueue = useCallback(async () => {
-    if (flushRunningRef.current) return;
+  const loadComments = useCallback(async () => {
+    const generation = generationRef.current;
     const currentToken = tokenRef.current;
     const currentShare = shareRef.current;
     const currentParticipant = participantRef.current;
     if (!currentToken || !currentShare || !currentParticipant) return;
+    if (commentsLoadRef.current !== 'ready' || serverCommentsRef.current.length === 0) putCommentsLoad('loading');
+    const answers = new Map<string, ShareGuestComment | null>();
+    listLoadsRef.current.add(answers);
+    try {
+      const comments = await listAllComments(currentToken, currentParticipant.participantToken);
+      if (generation !== generationRef.current) return;
+      let next = comments;
+      for (const [clientId, comment] of answers) next = applyServerComment(next, clientId, comment);
+      putServerComments(() => next);
+      putCommentsLoad('ready');
+    } catch (error) {
+      if (generation !== generationRef.current) return;
+      if (error instanceof ShareApiError && (error.code === 'revoked' || error.code === 'expired')) {
+        handleTerminalError(error);
+        return;
+      }
+      if (error instanceof ShareApiError && error.code === 'not_found') {
+        // The share loaded, so the participant token is no longer recognized.
+        clearParticipant(currentShare.shareId);
+        clearOutbox(currentShare.shareId, currentParticipant.participantId);
+        putParticipant(null);
+        putOutbox({});
+        putServerComments(() => []);
+        putCommentsLoad('ready');
+        return;
+      }
+      putCommentsLoad('error');
+    } finally {
+      listLoadsRef.current.delete(answers);
+    }
+  }, [handleTerminalError, putCommentsLoad, putOutbox, putParticipant, putServerComments]);
 
-    const runnableIds = () =>
-      Object.values(queueRef.current)
-        .filter(op => !op.paused)
-        .map(op => op.clientId);
-
-    if (runnableIds().length === 0) return;
-
+  // Sends one request at a time, each derived from a comment's outbox entry, and
+  // reconciles the entry with the answer. Exits as soon as the generation changes.
+  const flush = useCallback(async () => {
+    const generation = generationRef.current;
+    const currentToken = tokenRef.current;
+    if (flushGenerationRef.current === generation || !currentToken || !shareRef.current || !participantRef.current) return;
+    if (!Object.values(outboxRef.current).some(nextRequest)) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setOffline(true);
       return;
     }
 
-    flushRunningRef.current = true;
+    flushGenerationRef.current = generation;
     setFlushing(true);
-    if (retryTimerRef.current !== undefined) {
-      window.clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = undefined;
-    }
-
-    let shouldScheduleRetry = false;
+    clearRetryTimer();
+    let scheduleRetry = false;
+    const current = () => generation === generationRef.current;
 
     try {
       for (;;) {
-        const nextId = runnableIds()[0];
-        if (!nextId) break;
-        const op = queueRef.current[nextId];
-        if (!op || op.paused) continue;
+        const currentParticipant = participantRef.current;
+        if (!current() || !currentParticipant) return;
+        const entry = Object.values(outboxRef.current).find(nextRequest);
+        if (!entry) break;
+        const request = nextRequest(entry) as OutboxRequest;
+        const { clientId } = entry;
+        if (request.op === 'create' && !entry.createSent) applyEntry(generation, clientId, markCreateSent);
 
         try {
-          if (op.op === 'create') {
-            const saved = await putCreateComment(
-              currentToken,
-              currentParticipant.participantToken,
-              op.clientId,
-              op.payload,
-            );
-            setOffline(false);
-            backoffMsRef.current = 2000;
-            setServerComments(current => {
-              const filtered = current.filter(item => item.clientId !== saved.clientId);
-              const next = [...filtered, saved];
-              serverCommentsRef.current = next;
-              return next;
-            });
-            updateQueue(current => {
-              const latestOp = current[op.clientId];
-              // If the user edited the comment again while the create request was in flight,
-              // convert it to a queued edit against the newly confirmed revision.
-              if (latestOp?.op === 'create' && latestOp.payload.body !== op.payload.body) {
-                return {
-                  ...current,
-                  [op.clientId]: {
-                    op: 'edit',
-                    clientId: op.clientId,
-                    body: latestOp.payload.body,
-                    baseRevision: saved.revision,
-                    updatedAt: latestOp.updatedAt,
-                    attempts: 0,
-                  },
-                };
-              }
-              return removeQueuedOp(current, op.clientId);
-            });
-          } else if (op.op === 'edit') {
-            const saved = await putEditComment(
-              currentToken,
-              currentParticipant.participantToken,
-              op.clientId,
-              { body: op.body, baseRevision: op.baseRevision },
-            );
-            setOffline(false);
-            backoffMsRef.current = 2000;
-            setServerComments(current => {
-              const next = current.map(item => (item.clientId === saved.clientId ? saved : item));
-              serverCommentsRef.current = next;
-              return next;
-            });
-            updateQueue(current => {
-              const latestOp = current[op.clientId];
-              if (latestOp?.op === 'edit' && latestOp.body !== op.body) {
-                return {
-                  ...current,
-                  [op.clientId]: { ...latestOp, baseRevision: saved.revision, attempts: 0 },
-                };
-              }
-              return removeQueuedOp(current, op.clientId);
-            });
-          } else if (op.op === 'delete') {
-            await deleteComment(
-              currentToken,
-              currentParticipant.participantToken,
-              op.clientId,
-              op.revision,
-            );
-            setOffline(false);
-            backoffMsRef.current = 2000;
-            setServerComments(current => {
-              const next = current.filter(item => item.clientId !== op.clientId);
-              serverCommentsRef.current = next;
-              return next;
-            });
-            updateQueue(current => removeQueuedOp(current, op.clientId));
-          }
+          const saved = await sendRequest(currentToken, currentParticipant.participantToken, clientId, request);
+          if (!current()) return;
+          setOffline(false);
+          backoffMsRef.current = FIRST_RETRY_MS;
+          recordServerComment(clientId, saved);
+          applyEntry(generation, clientId, latest => (saved ? settleSaved(latest, saved) : null));
         } catch (error) {
+          if (!current()) return;
           if (!(error instanceof ShareApiError)) {
-            shouldScheduleRetry = true;
-            updateQueue(current => markQueuedOpFailed(current, op.clientId, t('Could not save'), false));
+            applyEntry(generation, clientId, latest => settleFailed(latest, request, { error: t('Could not save'), paused: false, rejected: false }));
+            scheduleRetry = true;
             break;
           }
-
           if (isTerminalAccessError(error.code)) {
             handleTerminalError(error);
             return;
           }
-
-          if (error.code === 'closed') {
-            setShare(current => (current ? { ...current, acceptingComments: false } : current));
-            updateQueue(current => markQueuedOpFailed(current, op.clientId, friendlyWriteError(error), true));
-            continue;
-          }
-
-          if (error.code === 'stale_snapshot') {
-            setStaleSnapshot(true);
-            updateQueue(current => markQueuedOpFailed(current, op.clientId, friendlyWriteError(error), true));
-            continue;
-          }
-
           if (error.code === 'deleted') {
-            setServerComments(current => {
-              const next = current.filter(item => item.clientId !== op.clientId);
-              serverCommentsRef.current = next;
-              return next;
-            });
-            updateQueue(current => removeQueuedOp(current, op.clientId));
-            setConflicts(current => {
-              if (!(op.clientId in current)) return current;
-              const next = { ...current };
-              delete next[op.clientId];
-              return next;
-            });
-            setNotice(t('This comment was already deleted.'));
+            // Tombstones are terminal: whatever the reviewer intended, the comment is gone.
+            recordServerComment(clientId, null);
+            applyEntry(generation, clientId, () => null);
+            if (request.op !== 'delete') setNotice(t('This comment was already deleted.'));
             continue;
           }
-
           if (error.code === 'revision_conflict' && error.current) {
             const serverCurrent = error.current;
-            setServerComments(current => {
-              const exists = current.some(item => item.clientId === serverCurrent.clientId);
-              const next = exists
-                ? current.map(item => (item.clientId === serverCurrent.clientId ? serverCurrent : item))
-                : [...current, serverCurrent];
-              serverCommentsRef.current = next;
-              return next;
-            });
-            updateQueue(current => removeQueuedOp(current, op.clientId));
-            // If a retried edit already converged to the exact same body on the server
-            // (e.g. page reloaded while the response was in flight), accept it silently.
-            if (op.op === 'edit' && serverCurrent.body === op.body) {
-              continue;
-            }
-            setConflicts(current => ({
-              ...current,
-              [op.clientId]: {
-                clientId: op.clientId,
-                attemptedOp: op.op,
-                attemptedBody: op.op === 'create' ? op.payload.body : op.op === 'edit' ? op.body : undefined,
-                serverComment: serverCurrent,
-              },
-            }));
+            recordServerComment(clientId, serverCurrent);
+            applyEntry(generation, clientId, latest => settleConflict(latest, serverCurrent));
             continue;
           }
-
-          if (isRetryableError(error)) {
+          if (error.code === 'closed') putShare(shareRef.current ? { ...shareRef.current, acceptingComments: false } : null);
+          if (error.code === 'stale_snapshot') setStaleSnapshot(true);
+          const retryable = isRetryableError(error);
+          applyEntry(generation, clientId, latest => settleFailed(latest, request, {
+            error: friendlyWriteError(error),
+            paused: !retryable,
+            rejected: rejectedCodes.has(error.code),
+          }));
+          if (retryable) {
             if (error.code === 'network') setOffline(true);
-            updateQueue(current => markQueuedOpFailed(current, op.clientId, friendlyWriteError(error), false));
-            shouldScheduleRetry = true;
+            scheduleRetry = true;
             break;
           }
-
-          // Deterministic client error (quota_exceeded, too_large, invalid_request).
-          updateQueue(current => markQueuedOpFailed(current, op.clientId, friendlyWriteError(error), true));
         }
       }
     } finally {
-      flushRunningRef.current = false;
-      setFlushing(false);
+      if (flushGenerationRef.current === generation) {
+        flushGenerationRef.current = null;
+        setFlushing(false);
+      }
     }
 
-    if (shouldScheduleRetry && Object.values(queueRef.current).some(op => !op.paused)) {
+    if (scheduleRetry && current() && Object.values(outboxRef.current).some(nextRequest)) {
       const delay = backoffMsRef.current;
       backoffMsRef.current = Math.min(30_000, backoffMsRef.current * 2);
       retryTimerRef.current = window.setTimeout(() => {
         retryTimerRef.current = undefined;
-        void flushQueue();
+        void flush();
       }, delay);
     }
-  }, [handleTerminalError, updateQueue]);
+  }, [applyEntry, clearRetryTimer, handleTerminalError, putShare, recordServerComment]);
 
-  // Listen to online/offline events to retry queued saves immediately on reconnect.
+  // Retry saves and a failed comment load as soon as the browser is back online.
   useEffect(() => {
     const onOnline = () => {
       setOffline(false);
-      backoffMsRef.current = 2000;
-      void flushQueue();
+      backoffMsRef.current = FIRST_RETRY_MS;
+      if (commentsLoadRef.current === 'error') void loadComments();
+      void flush();
     };
     const onOffline = () => setOffline(true);
     window.addEventListener('online', onOnline);
@@ -458,105 +412,106 @@ export function ShareApp() {
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
-      if (retryTimerRef.current !== undefined) window.clearTimeout(retryTimerRef.current);
     };
-  }, [flushQueue]);
+  }, [flush, loadComments]);
 
-  // Initial share & PDF load.
+  // Other tabs on the same share write their own entries; pick them up, and the
+  // comments they confirmed, so every tab shows the same review.
   useEffect(() => {
-    if (!token) return;
-    const controller = new AbortController();
-    let cancelled = false;
-    setScreen({ kind: 'loading' });
+    const onStorage = (event: StorageEvent) => {
+      const currentShare = shareRef.current;
+      if (!currentShare) return;
+      const currentParticipant = participantRef.current;
+      if (!currentParticipant) {
+        const joined = event.key === null || event.key === participantStorageKey(currentShare.shareId) ? loadParticipant(currentShare.shareId) : null;
+        if (!joined) return;
+        putParticipant(joined);
+        putOutbox(loadOutbox(currentShare.shareId, joined.participantId));
+        void loadComments();
+        return;
+      }
+      if (event.key !== null && !event.key.startsWith(outboxKeyPrefix(currentShare.shareId, currentParticipant.participantId))) return;
+      putOutbox(loadOutbox(currentShare.shareId, currentParticipant.participantId));
+      void loadComments();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [loadComments, putOutbox, putParticipant]);
+
+  // Load the share for the current token. A new token or reload resets all
+  // reviewer state first, so nothing from the previous paper can show.
+  useEffect(() => {
+    const generation = ++generationRef.current;
+    clearRetryTimer();
+    flushGenerationRef.current = null;
+    setFlushing(false);
+    putShare(null);
+    putParticipant(null);
+    putServerComments(() => []);
+    putCommentsLoad('ready');
+    putOutbox({});
+    setActivePdfBytes(null);
+    setViewingSnapshotId('');
     setNotice('');
     setStaleSnapshot(false);
+    setLoadingVersion(false);
+    setSelectedId('');
+    setOutline([]);
+    setSection(-1);
+    setDrawerOpen(false);
+    setNameDialogMode(null);
+    pendingCreateRef.current = null;
+    pendingRevealRef.current = null;
+    if (!token) {
+      setScreen({ kind: 'missing_token' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const current = () => generation === generationRef.current;
+    setScreen({ kind: 'loading' });
 
     void (async () => {
       const view = await fetchShareView(token, controller.signal);
-      if (cancelled) return;
-
-      if (view.status === 'revoked') {
-        setShare(null);
-        setScreen({ kind: 'revoked' });
-        return;
-      }
-      if (view.status === 'expired') {
-        setShare(null);
-        setScreen({ kind: 'expired' });
+      if (!current()) return;
+      if (view.status === 'revoked' || view.status === 'expired') {
+        setScreen({ kind: view.status });
         return;
       }
       if (!view.snapshot) {
-        setShare(null);
         setScreen({ kind: 'not_ready', title: view.title, authorName: view.authorName });
         return;
       }
 
-      const snapshotId = view.snapshot.snapshotId;
       const storedParticipant = loadParticipant(view.shareId);
-      const storedQueue = loadQueue(view.shareId);
-
-      // Fetch the latest PDF bytes and (if returning reviewer) their comments in parallel.
-      const pdfPromise = pdfCacheRef.current.has(snapshotId)
-        ? Promise.resolve(pdfCacheRef.current.get(snapshotId)!)
-        : fetchSnapshotPdf(token, snapshotId, controller.signal).then(bytes => {
-            pdfCacheRef.current.set(snapshotId, bytes);
-            return bytes;
-          });
-
-      const commentsPromise: Promise<{ participant: StoredParticipant | null; comments: ShareGuestComment[] }> = storedParticipant
-        ? listAllComments(token, storedParticipant.participantToken, controller.signal)
-            .then(comments => ({ participant: storedParticipant, comments }))
-            .catch(error => {
-              if (error instanceof ShareApiError && (error.code === 'revoked' || error.code === 'expired')) throw error;
-              if (error instanceof ShareApiError && error.code === 'not_found') {
-                // Share itself loaded; participant token is no longer recognized.
-                clearParticipant(view.shareId);
-                return { participant: null, comments: [] };
-              }
-              // Offline or transient failure loading comments: keep participant & local queue.
-              return { participant: storedParticipant, comments: [] };
-            })
-        : Promise.resolve({ participant: null, comments: [] });
-
-      const [pdfBytes, commentData] = await Promise.all([pdfPromise, commentsPromise]);
-      if (cancelled) return;
-
-      shareRef.current = view;
-      setShare(view);
-      participantRef.current = commentData.participant;
-      setParticipant(commentData.participant);
-      serverCommentsRef.current = commentData.comments;
-      setServerComments(commentData.comments);
-      queueRef.current = storedQueue;
-      setQueue(storedQueue);
-      setConflicts({});
-      setViewingSnapshotId(snapshotId);
-      setActivePdfBytes(pdfBytes);
-      setSelectedId('');
-      setOutline([]);
-      setSection(-1);
-      setScreen({ kind: 'loading' }); // cleared below via share + activePdfBytes
-
-      if (commentData.participant && Object.keys(storedQueue).length > 0) {
-        void flushQueue();
+      putShare(view);
+      putParticipant(storedParticipant);
+      putOutbox(storedParticipant ? loadOutbox(view.shareId, storedParticipant.participantId) : {});
+      if (storedParticipant) {
+        void loadComments();
+        void flush();
       }
+
+      const snapshotId = view.snapshot.snapshotId;
+      const bytes = pdfCacheRef.current.get(snapshotId) ?? await fetchSnapshotPdf(token, snapshotId, controller.signal);
+      if (!current()) return;
+      pdfCacheRef.current.set(snapshotId, bytes);
+      setViewingSnapshotId(snapshotId);
+      setActivePdfBytes(bytes);
     })().catch(error => {
-      if (cancelled || (error instanceof DOMException && error.name === 'AbortError')) return;
-      if (error instanceof ShareApiError) {
-        if (error.code === 'revoked') { setScreen({ kind: 'revoked' }); return; }
-        if (error.code === 'expired') { setScreen({ kind: 'expired' }); return; }
-        if (error.code === 'not_found') { setScreen({ kind: 'invalid' }); return; }
-        setScreen({ kind: 'error', message: error.message });
+      if (!current() || (error instanceof DOMException && error.name === 'AbortError')) return;
+      putShare(null);
+      if (error instanceof ShareApiError && isTerminalAccessError(error.code)) {
+        handleTerminalError(error);
         return;
       }
-      setScreen({ kind: 'error', message: error instanceof Error ? error.message : t('Could not load this paper') });
+      setScreen({ kind: 'error', message: loadErrorMessage(error) });
     });
 
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [token, reloadTick, flushQueue]);
+    return () => controller.abort();
+  }, [token, reloadTick, clearRetryTimer, flush, handleTerminalError, loadComments, putCommentsLoad, putOutbox, putParticipant, putServerComments, putShare]);
+
+  useEffect(() => clearRetryTimer, [clearRetryTimer]);
 
   // After switching to an earlier version's PDF, jump to the selected comment's mark.
   useEffect(() => {
@@ -572,10 +527,8 @@ export function ShareApp() {
   const viewingEarlier = Boolean(share?.snapshot && viewingSnapshotId && viewingSnapshotId !== latestSnapshotId);
   const canCommentOnCurrentPdf = Boolean(share?.acceptingComments && !viewingEarlier);
 
-  const allComments = useMemo(
-    () => mergeServerAndQueuedComments(serverComments, queue),
-    [serverComments, queue],
-  );
+  const allComments = useMemo(() => mergeServerAndOutbox(serverComments, outbox), [serverComments, outbox]);
+  const conflicts = useMemo(() => outboxConflicts(outbox), [outbox]);
 
   const currentVersionComments = useMemo(
     () => allComments.filter(comment => comment.snapshotId === latestSnapshotId),
@@ -595,9 +548,9 @@ export function ShareApp() {
     }));
   }, [allComments, viewingSnapshotId]);
 
-  const enqueueAndFlushCreate = useCallback((draft: PendingDraftCreate) => {
+  const saveNewComment = useCallback((draft: PendingDraftCreate) => {
     const clientId = newClientId();
-    const payload: ShareGuestCommentCreate = {
+    const payload = {
       snapshotId: draft.snapshotId,
       kind: toShareKind(draft.kind),
       page: draft.page,
@@ -606,10 +559,10 @@ export function ShareApp() {
       quote: normalizeQuote(draft.quote),
       body: normalizeBody(draft.body),
     };
-    updateQueue(current => enqueueCreate(current, clientId, payload));
+    applyEntry(generationRef.current, clientId, () => addComment(clientId, payload));
     setSelectedId(clientId);
-    void flushQueue();
-  }, [flushQueue, updateQueue]);
+    void flush();
+  }, [applyEntry, flush]);
 
   const handlePdfCreate = useCallback(async (
     page: number,
@@ -622,6 +575,8 @@ export function ShareApp() {
   ) => {
     const currentShare = shareRef.current;
     if (!currentShare?.snapshot || !currentShare.acceptingComments) return;
+    // Throwing keeps the composer open with its draft and shows the message.
+    if (bodyTooLong(comment)) throw new Error(bodyLengthMessage());
     const draft: PendingDraftCreate = {
       snapshotId: options?.key || currentShare.snapshot.snapshotId,
       page,
@@ -637,41 +592,26 @@ export function ShareApp() {
       setNameDialogMode('join');
       return;
     }
-    enqueueAndFlushCreate(draft);
-  }, [enqueueAndFlushCreate]);
+    saveNewComment(draft);
+  }, [saveNewComment]);
 
   const handleEditComment = useCallback((comment: ViewerComment, nextBody: string) => {
-    const normalized = normalizeBody(nextBody);
-    const serverItem = serverCommentsRef.current.find(item => item.clientId === comment.clientId);
-    updateQueue(current => enqueueEdit(current, comment.clientId, normalized, serverItem?.revision ?? comment.revision));
-    setConflicts(current => {
-      if (!(comment.clientId in current)) return current;
-      const next = { ...current };
-      delete next[comment.clientId];
-      return next;
-    });
-    void flushQueue();
-  }, [flushQueue, updateQueue]);
+    if (bodyTooLong(nextBody)) throw new Error(bodyLengthMessage());
+    const body = normalizeBody(nextBody);
+    const serverRevision = serverCommentsRef.current.find(item => item.clientId === comment.clientId)?.revision ?? comment.revision;
+    applyEntry(generationRef.current, comment.clientId, entry => editIntent(entry, comment.clientId, body, serverRevision));
+    void flush();
+  }, [applyEntry, flush]);
 
   const handleDeleteComment = useCallback((comment: ViewerComment) => {
-    const serverItem = serverCommentsRef.current.find(item => item.clientId === comment.clientId);
-    let cancelledLocal = false;
-    updateQueue(current => {
-      const result = enqueueDelete(current, comment.clientId, serverItem?.revision ?? comment.revision);
-      cancelledLocal = result.cancelledLocalCreate;
-      return result.queue;
-    });
-    setConflicts(current => {
-      if (!(comment.clientId in current)) return current;
-      const next = { ...current };
-      delete next[comment.clientId];
-      return next;
-    });
-    if (selectedId === comment.clientId) setSelectedId('');
-    if (!cancelledLocal) void flushQueue();
-  }, [flushQueue, selectedId, updateQueue]);
+    const serverRevision = serverCommentsRef.current.find(item => item.clientId === comment.clientId)?.revision ?? comment.revision;
+    applyEntry(generationRef.current, comment.clientId, entry => deleteIntent(entry, comment.clientId, serverRevision));
+    setSelectedId(current => (current === comment.clientId ? '' : current));
+    void flush();
+  }, [applyEntry, flush]);
 
   const handleNameSubmit = useCallback(async (displayName: string) => {
+    const generation = generationRef.current;
     const currentToken = tokenRef.current;
     const currentShare = shareRef.current;
     if (!currentToken || !currentShare) return;
@@ -680,51 +620,53 @@ export function ShareApp() {
     try {
       if (nameDialogMode === 'rename' && participantRef.current) {
         const updated = await renameParticipant(currentToken, participantRef.current.participantToken, displayName);
-        const nextParticipant: StoredParticipant = {
-          ...participantRef.current,
-          displayName: updated.displayName,
-        };
-        participantRef.current = nextParticipant;
-        setParticipant(nextParticipant);
+        if (generation !== generationRef.current || !participantRef.current) return;
+        const nextParticipant: StoredParticipant = { ...participantRef.current, displayName: updated.displayName };
+        putParticipant(nextParticipant);
         saveParticipant(currentShare.shareId, nextParticipant);
         setNameDialogMode(null);
-      } else {
+        return;
+      }
+      // Another tab may have joined meanwhile; reuse its participant so both tabs edit the same comments.
+      let nextParticipant = loadParticipant(currentShare.shareId);
+      if (!nextParticipant) {
         const created = await createParticipant(currentToken, displayName);
-        const nextParticipant: StoredParticipant = {
+        if (generation !== generationRef.current) return;
+        nextParticipant = loadParticipant(currentShare.shareId) ?? {
           participantId: created.participantId,
           participantToken: created.participantToken,
           displayName: created.displayName,
         };
-        participantRef.current = nextParticipant;
-        setParticipant(nextParticipant);
         saveParticipant(currentShare.shareId, nextParticipant);
-        setNameDialogMode(null);
-        const pending = pendingCreateRef.current;
-        pendingCreateRef.current = null;
-        if (pending) enqueueAndFlushCreate(pending);
       }
+      putParticipant(nextParticipant);
+      putOutbox(loadOutbox(currentShare.shareId, nextParticipant.participantId));
+      setNameDialogMode(null);
+      void loadComments();
+      const pending = pendingCreateRef.current;
+      pendingCreateRef.current = null;
+      if (pending) saveNewComment(pending);
+      else void flush();
     } catch (error) {
+      if (generation !== generationRef.current) return;
       if (error instanceof ShareApiError) {
         if (isTerminalAccessError(error.code)) {
           setNameDialogMode(null);
           handleTerminalError(error);
           return;
         }
-        if (error.code === 'closed') {
-          setShare(current => (current ? { ...current, acceptingComments: false } : current));
-          setNameError(friendlyWriteError(error));
-          return;
-        }
+        if (error.code === 'closed') putShare(shareRef.current ? { ...shareRef.current, acceptingComments: false } : null);
         setNameError(friendlyWriteError(error));
       } else {
-        setNameError(error instanceof Error ? error.message : t('Could not save'));
+        setNameError(t('Could not save'));
       }
     } finally {
-      setNameBusy(false);
+      if (generation === generationRef.current) setNameBusy(false);
     }
-  }, [enqueueAndFlushCreate, handleTerminalError, nameDialogMode]);
+  }, [saveNewComment, flush, handleTerminalError, loadComments, nameDialogMode, putOutbox, putParticipant, putShare]);
 
   const openSnapshot = useCallback(async (snapshotId: string, reveal?: { page: number; rect: Rect }) => {
+    const generation = generationRef.current;
     const currentToken = tokenRef.current;
     if (!currentToken) return;
     if (reveal) pendingRevealRef.current = { snapshotId, ...reveal };
@@ -742,18 +684,20 @@ export function ShareApp() {
     setNotice('');
     try {
       const bytes = await fetchSnapshotPdf(currentToken, snapshotId);
+      if (generation !== generationRef.current) return;
       pdfCacheRef.current.set(snapshotId, bytes);
       setViewingSnapshotId(snapshotId);
       setActivePdfBytes(bytes);
     } catch (error) {
+      if (generation !== generationRef.current) return;
       pendingRevealRef.current = null;
       if (error instanceof ShareApiError && isTerminalAccessError(error.code)) {
         handleTerminalError(error);
         return;
       }
-      setNotice(error instanceof Error ? error.message : t('Could not load this paper'));
+      setNotice(loadErrorMessage(error));
     } finally {
-      setLoadingVersion(false);
+      if (generation === generationRef.current) setLoadingVersion(false);
     }
   }, [handleTerminalError, viewingSnapshotId]);
 
@@ -770,33 +714,20 @@ export function ShareApp() {
   }, [narrow, openSnapshot]);
 
   const handleRetryComment = useCallback((clientId?: string) => {
-    backoffMsRef.current = 2000;
-    updateQueue(current => retryQueuedOps(current, clientId));
-    void flushQueue();
-  }, [flushQueue, updateQueue]);
+    backoffMsRef.current = FIRST_RETRY_MS;
+    const ids = clientId ? [clientId] : Object.keys(outboxRef.current);
+    for (const id of ids) applyEntry(generationRef.current, id, retryEntry);
+    void flush();
+  }, [applyEntry, flush]);
 
-  const handleReapplyConflict = useCallback((conflict: CommentConflict, body?: string) => {
-    setConflicts(current => {
-      const next = { ...current };
-      delete next[conflict.clientId];
-      return next;
-    });
-    if (conflict.attemptedOp === 'delete') {
-      updateQueue(current => enqueueDelete(current, conflict.clientId, conflict.serverComment.revision).queue);
-    } else {
-      const nextBody = normalizeBody(body ?? conflict.attemptedBody ?? '');
-      updateQueue(current => enqueueEdit(current, conflict.clientId, nextBody, conflict.serverComment.revision));
-    }
-    void flushQueue();
-  }, [flushQueue, updateQueue]);
+  const handleReapplyConflict = useCallback((conflict: CommentConflict) => {
+    applyEntry(generationRef.current, conflict.clientId, keepMine);
+    void flush();
+  }, [applyEntry, flush]);
 
   const handleKeepServerConflict = useCallback((clientId: string) => {
-    setConflicts(current => {
-      const next = { ...current };
-      delete next[clientId];
-      return next;
-    });
-  }, []);
+    applyEntry(generationRef.current, clientId, () => null);
+  }, [applyEntry]);
 
   const noteActions = useMemo<PdfNoteActions | undefined>(() => {
     if (!canCommentOnCurrentPdf) return undefined;
@@ -812,7 +743,7 @@ export function ShareApp() {
         const currentShare = shareRef.current;
         if (!currentShare?.snapshot || !currentShare.acceptingComments) return;
         if (!participantRef.current) return;
-        enqueueAndFlushCreate({
+        saveNewComment({
           snapshotId: note.key || currentShare.snapshot.snapshotId,
           page: note.page,
           rect: note.rect,
@@ -831,7 +762,7 @@ export function ShareApp() {
       disabled: false,
       saveLabel: t('Save comment'),
     };
-  }, [allComments, canCommentOnCurrentPdf, enqueueAndFlushCreate, handleDeleteComment, handleEditComment]);
+  }, [allComments, canCommentOnCurrentPdf, saveNewComment, handleDeleteComment, handleEditComment]);
 
   const handleSubmitPastedToken = useCallback((nextToken: string) => {
     setHashToken(nextToken);
@@ -843,9 +774,6 @@ export function ShareApp() {
   const handleOpenPasteLink = useCallback(() => {
     clearHashToken();
     setToken(null);
-    setShare(null);
-    setActivePdfBytes(null);
-    setScreen({ kind: 'missing_token' });
   }, []);
 
   // Show full-page state screen whenever there is no active PDF ready to display.
@@ -862,10 +790,10 @@ export function ShareApp() {
     );
   }
 
-  const queuedEntries = Object.values(queue);
-  const failedCount = queuedEntries.filter(op => Boolean(op.lastError)).length;
-  const pendingCount = queuedEntries.length;
+  const entries = Object.values(outbox);
+  const failedCount = entries.filter(entry => Boolean(entry.error)).length;
   const conflictCount = Object.keys(conflicts).length;
+  const pendingCount = entries.length - conflictCount;
   const showSyncStatus = flushing || pendingCount > 0 || failedCount > 0 || conflictCount > 0 || offline;
   const totalCommentsCount = currentVersionComments.length + earlierVersionComments.length;
 
@@ -879,6 +807,8 @@ export function ShareApp() {
       acceptingComments={share.acceptingComments}
       participantName={participant?.displayName ?? null}
       conflicts={conflicts}
+      loadState={commentsLoad}
+      onReload={() => void loadComments()}
       showClose={narrow || sidebarOpen}
       onSelectCurrent={handleSelectCurrent}
       onSelectEarlier={handleSelectEarlier}
@@ -1081,18 +1011,9 @@ export function ShareApp() {
         )}
       </div>
 
-      <dialog
-        ref={drawerRef}
-        className="share-comments-drawer"
-        closedby="any"
-        aria-label={t('Your comments')}
-        onClose={() => {
-          if (drawerRef.current) drawerRef.current.returnValue = '';
-          setDrawerOpen(false);
-        }}
-      >
-        {narrow && drawerOpen && commentsPanelNode}
-      </dialog>
+      <CommentsDrawer open={narrow && drawerOpen} label={t('Your comments')} onClose={() => setDrawerOpen(false)}>
+        {commentsPanelNode}
+      </CommentsDrawer>
 
       <NameDialog
         open={nameDialogMode !== null}

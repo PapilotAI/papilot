@@ -15,6 +15,7 @@ import {
 
 export type ShareApiErrorCode = ShareErrorCode | 'network' | 'unknown';
 
+/** `message` is a diagnostic in English; the viewer shows localized text chosen by `code`. */
 export class ShareApiError extends Error {
   readonly status: number;
   readonly code: ShareApiErrorCode;

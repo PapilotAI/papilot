@@ -353,6 +353,27 @@ html, body, #root {
   text-align: center;
 }
 
+.share-comments-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 4px 2px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--red-line);
+  border-radius: var(--r);
+  background: var(--red-soft);
+}
+
+.share-comments-error p {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--red);
+  font-size: 12px;
+}
+
 .share-comment-list {
   display: flex;
   flex-direction: column;

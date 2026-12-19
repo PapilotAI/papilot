@@ -2622,5 +2622,7 @@
   "{n} comment waiting to save": "{n} 件のコメントが保存待ち",
   "{n} comments waiting to save": "{n} 件のコメントが保存待ち",
   "{n} conflict to resolve": "{n} 件の競合を解決してください",
-  "{n} conflicts to resolve": "{n} 件の競合を解決してください"
+  "{n} conflicts to resolve": "{n} 件の競合を解決してください",
+  "Could not load your comments.": "コメントを読み込めませんでした。",
+  "Shorten this comment to {max} characters or fewer.": "このコメントを{max}文字以内にしてください。"
 }

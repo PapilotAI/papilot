@@ -187,3 +187,63 @@ export function NameDialog({
     </dialog>
   );
 }
+
+/**
+ * Mobile comments drawer as a native modal <dialog> with closedby="any"
+ * (MWG light-dismiss-a-dialog). The Safari fallback listens on the dialog
+ * itself, so it attaches when the drawer mounts rather than with the app.
+ */
+export function CommentsDrawer({
+  open,
+  label,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  label: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && !dialog.open) dialog.showModal();
+    else if (!open && dialog.open) dialog.close();
+  }, [open]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
+    let pressedOutside = false;
+    const onDown = (event: PointerEvent) => {
+      pressedOutside = event.target === dialog && isOutsideRect(event, dialog);
+    };
+    const onUp = (event: PointerEvent) => {
+      if (pressedOutside && event.target === dialog && isOutsideRect(event, dialog)) dialog.close();
+      pressedOutside = false;
+    };
+    dialog.addEventListener('pointerdown', onDown);
+    dialog.addEventListener('pointerup', onUp);
+    return () => {
+      dialog.removeEventListener('pointerdown', onDown);
+      dialog.removeEventListener('pointerup', onUp);
+    };
+  }, []);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="share-comments-drawer"
+      closedby="any"
+      aria-label={label}
+      onClose={() => {
+        if (dialogRef.current) dialogRef.current.returnValue = '';
+        onClose();
+      }}
+    >
+      {open && children}
+    </dialog>
+  );
+}

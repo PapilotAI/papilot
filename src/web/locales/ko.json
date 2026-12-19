@@ -2622,5 +2622,7 @@
   "{n} comment waiting to save": "저장 대기 중인 댓글 {n}개",
   "{n} comments waiting to save": "저장 대기 중인 댓글 {n}개",
   "{n} conflict to resolve": "해결할 충돌 {n}건",
-  "{n} conflicts to resolve": "해결할 충돌 {n}건"
+  "{n} conflicts to resolve": "해결할 충돌 {n}건",
+  "Could not load your comments.": "내 댓글을 불러올 수 없습니다.",
+  "Shorten this comment to {max} characters or fewer.": "이 댓글을 {max}자 이하로 줄여 주세요."
 }

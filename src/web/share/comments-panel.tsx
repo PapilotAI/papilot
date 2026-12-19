@@ -1,10 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { SHARE_LIMITS } from '../../share-contract.ts';
 import { Icon } from '../icons.tsx';
 import { markText, NoteQuote } from '../note-content.tsx';
 import { t } from '../i18n.ts';
+import { bodyLengthMessage, bodyTooLong } from './comment-model.ts';
 import type { CommentConflict, ViewerComment } from './storage.ts';
 import { SharedWithPapilotLink } from './state-screen.tsx';
+
+export type CommentsLoadState = 'loading' | 'ready' | 'error';
 
 function CommentCard({
   comment,
@@ -28,13 +30,15 @@ function CommentCard({
   onEdit: (body: string) => void;
   onDelete: () => void;
   onRetry: () => void;
-  onReapplyConflict: (body?: string) => void;
+  onReapplyConflict: () => void;
   onKeepServerConflict: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(comment.body);
+  const [editError, setEditError] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const textareaId = useId();
+  const errorId = useId();
   const deleting = comment.kind === 'delete';
 
   useEffect(() => {
@@ -58,13 +62,27 @@ function CommentCard({
   function startEdit() {
     if (!acceptingComments) return;
     setDraft(comment.body);
+    setEditError('');
     setEditing(true);
+  }
+
+  function cancelEdit() {
+    setEditing(false);
+    setEditError('');
+    setDraft(comment.body);
   }
 
   function submitEdit() {
     const trimmed = draft.trim();
     if (!deleting && !trimmed) return;
+    // Keep the draft and say how to fix it rather than shortening the reviewer's text.
+    if (bodyTooLong(trimmed)) {
+      setEditError(bodyLengthMessage());
+      textareaRef.current?.focus();
+      return;
+    }
     setEditing(false);
+    setEditError('');
     if (trimmed !== comment.body) onEdit(trimmed);
   }
 
@@ -133,15 +151,18 @@ function CommentCard({
             id={textareaId}
             className="share-comment-textarea"
             rows={2}
-            maxLength={SHARE_LIMITS.bodyChars}
             placeholder={deleting ? t('Replacement text (leave empty to delete)') : t('Comment text')}
             value={draft}
-            onChange={event => setDraft(event.target.value)}
+            aria-invalid={editError ? 'true' : undefined}
+            aria-describedby={editError ? errorId : undefined}
+            onChange={event => {
+              setDraft(event.target.value);
+              if (editError && !bodyTooLong(event.target.value)) setEditError('');
+            }}
             onKeyDown={event => {
               if (event.key === 'Escape') {
                 event.preventDefault();
-                setEditing(false);
-                setDraft(comment.body);
+                cancelEdit();
                 return;
               }
               // IME-safe Enter-to-submit (MWG ime-safe-enter-submit: guard isComposing and Safari keyCode 229).
@@ -152,14 +173,17 @@ function CommentCard({
               }
             }}
           />
+          {editError && (
+            <p id={errorId} className="share-field-error" role="alert">
+              <Icon name="alert" size={14}/>
+              <span>{editError}</span>
+            </p>
+          )}
           <div className="share-comment-editor-actions">
             <button
               type="button"
               className="button secondary compact"
-              onClick={() => {
-                setEditing(false);
-                setDraft(comment.body);
-              }}
+              onClick={cancelEdit}
             >
               {t('Cancel')}
             </button>
@@ -215,7 +239,7 @@ function CommentCard({
             <button
               type="button"
               className="button primary compact"
-              onClick={() => onReapplyConflict(conflict.attemptedBody)}
+              onClick={onReapplyConflict}
             >
               {conflict.attemptedOp === 'delete' ? t('Delete anyway') : t('Reapply my edit')}
             </button>
@@ -242,6 +266,8 @@ export function CommentsPanel({
   acceptingComments,
   participantName,
   conflicts,
+  loadState,
+  onReload,
   showClose,
   onSelectCurrent,
   onSelectEarlier,
@@ -261,13 +287,15 @@ export function CommentsPanel({
   acceptingComments: boolean;
   participantName: string | null;
   conflicts: Record<string, CommentConflict>;
+  loadState: CommentsLoadState;
+  onReload: () => void;
   showClose: boolean;
   onSelectCurrent: (comment: ViewerComment) => void;
   onSelectEarlier: (comment: ViewerComment) => void;
   onEdit: (comment: ViewerComment, body: string) => void;
   onDelete: (comment: ViewerComment) => void;
   onRetry: (clientId: string) => void;
-  onReapplyConflict: (conflict: CommentConflict, body?: string) => void;
+  onReapplyConflict: (conflict: CommentConflict) => void;
   onKeepServerConflict: (clientId: string) => void;
   onRename: () => void;
   onClose: () => void;
@@ -308,10 +336,23 @@ export function CommentsPanel({
       </div>
 
       <div className="share-comments-scroll">
+        {loadState === 'error' && (
+          <div className="share-comments-error" role="alert">
+            <p>
+              <Icon name="alert" size={14}/>
+              <span>{t('Could not load your comments.')}</span>
+            </p>
+            <button type="button" className="button secondary compact" onClick={onReload}>
+              {t('Try again')}
+            </button>
+          </div>
+        )}
         {totalCount === 0 ? (
-          <p className="share-comments-empty">
-            {acceptingComments ? t('Select text or use a marking tool to leave a comment.') : ''}
-          </p>
+          loadState === 'error' ? null : (
+            <p className="share-comments-empty" role={loadState === 'loading' ? 'status' : undefined}>
+              {loadState === 'loading' ? t('Loading…') : acceptingComments ? t('Select text or use a marking tool to leave a comment.') : ''}
+            </p>
+          )
         ) : (
           <>
             {currentComments.length > 0 && (
@@ -328,9 +369,9 @@ export function CommentsPanel({
                     onEdit={body => onEdit(comment, body)}
                     onDelete={() => onDelete(comment)}
                     onRetry={() => onRetry(comment.clientId)}
-                    onReapplyConflict={body => {
+                    onReapplyConflict={() => {
                       const conflict = conflicts[comment.clientId];
-                      if (conflict) onReapplyConflict(conflict, body);
+                      if (conflict) onReapplyConflict(conflict);
                     }}
                     onKeepServerConflict={() => onKeepServerConflict(comment.clientId)}
                   />
@@ -354,9 +395,9 @@ export function CommentsPanel({
                       onEdit={body => onEdit(comment, body)}
                       onDelete={() => onDelete(comment)}
                       onRetry={() => onRetry(comment.clientId)}
-                      onReapplyConflict={body => {
+                      onReapplyConflict={() => {
                         const conflict = conflicts[comment.clientId];
-                        if (conflict) onReapplyConflict(conflict, body);
+                        if (conflict) onReapplyConflict(conflict);
                       }}
                       onKeepServerConflict={() => onKeepServerConflict(comment.clientId)}
                     />

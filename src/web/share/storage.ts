@@ -10,41 +10,41 @@ export interface StoredParticipant {
   displayName: string;
 }
 
-export type QueuedCommentOp =
-  | {
-      op: 'create';
-      clientId: string;
-      payload: ShareGuestCommentCreate;
-      createdAt: string;
-      updatedAt: string;
-      attempts: number;
-      paused?: boolean;
-      lastError?: string;
-    }
-  | {
-      op: 'edit';
-      clientId: string;
-      body: string;
-      baseRevision: number;
-      updatedAt: string;
-      attempts: number;
-      paused?: boolean;
-      lastError?: string;
-    }
-  | {
-      op: 'delete';
-      clientId: string;
-      revision: number;
-      attempts: number;
-      paused?: boolean;
-      lastError?: string;
-    };
+// One outbox entry per comment (clientId): the server state the reviewer's
+// change builds on and the reviewer's latest intent for that comment. The app
+// sends at most one request per comment, derived from the entry, and when a
+// request settles it reconciles the entry against the intent as it is then
+// (which may have changed meanwhile) instead of clearing it.
+export type CommentIntent = { op: 'save'; body: string } | { op: 'delete' };
 
-export type CommentQueue = Record<string, QueuedCommentOp>;
+export interface OutboxEntry {
+  clientId: string;
+  /** Last server-confirmed revision; 0 while the comment is not known to exist on the server. */
+  revision: number;
+  /** Create payload, kept until the server confirms the comment. */
+  create?: ShareGuestCommentCreate;
+  /** The create may have reached the server, so retries resend this exact payload. */
+  createSent?: boolean;
+  intent: CommentIntent;
+  /** Server version from a 409, shown until the reviewer chooses. Blocks sending. */
+  conflict?: ShareGuestComment;
+  error?: string;
+  /** A failure that retrying the same request will not fix; waits for the reviewer. */
+  paused?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type Outbox = Record<string, OutboxEntry>;
+
+export type OutboxRequest =
+  | { op: 'create'; payload: ShareGuestCommentCreate }
+  | { op: 'edit'; body: string; baseRevision: number }
+  | { op: 'delete'; revision: number };
 
 export interface CommentConflict {
   clientId: string;
-  attemptedOp: 'create' | 'edit' | 'delete';
+  attemptedOp: 'edit' | 'delete';
   attemptedBody?: string;
   serverComment: ShareGuestComment;
 }
@@ -58,7 +58,9 @@ export interface ViewerComment extends ShareGuestComment {
 export const NAME_STORAGE_KEY = `${SHARE_STORAGE_PREFIX}name`;
 export const THEME_STORAGE_KEY = `${SHARE_STORAGE_PREFIX}theme`;
 export const participantStorageKey = (shareId: string) => `${SHARE_STORAGE_PREFIX}${shareId}`;
-export const queueStorageKey = (shareId: string) => `${SHARE_STORAGE_PREFIX}queue:${shareId}`;
+// Each comment's entry has its own key, so tabs writing different comments never overwrite each other.
+export const outboxKeyPrefix = (shareId: string, participantId: string) => `${SHARE_STORAGE_PREFIX}outbox:${shareId}:${participantId}:`;
+export const outboxStorageKey = (shareId: string, participantId: string, clientId: string) => outboxKeyPrefix(shareId, participantId) + clientId;
 
 const memoryStore = new Map<string, string>();
 let storageProbe: boolean | null = null;
@@ -161,243 +163,204 @@ export function loadPreferredName(): string {
   return readStorage(NAME_STORAGE_KEY)?.trim() ?? '';
 }
 
-export function loadQueue(shareId: string): CommentQueue {
-  const raw = readStorage(queueStorageKey(shareId));
-  if (!raw) return {};
+export function listStorageKeys(prefix: string): string[] {
+  const keys = new Set([...memoryStore.keys()].filter(key => key.startsWith(prefix)));
   try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const valid: CommentQueue = {};
-    for (const [clientId, entry] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const op = entry as Partial<QueuedCommentOp>;
-      if (op.op === 'create' && op.payload && typeof op.clientId === 'string') {
-        valid[clientId] = {
-          op: 'create',
-          clientId: op.clientId,
-          payload: op.payload,
-          createdAt: typeof op.createdAt === 'string' ? op.createdAt : new Date().toISOString(),
-          updatedAt: typeof op.updatedAt === 'string' ? op.updatedAt : new Date().toISOString(),
-          attempts: typeof op.attempts === 'number' ? op.attempts : 0,
-          ...(op.paused ? { paused: true } : {}),
-          ...(typeof op.lastError === 'string' ? { lastError: op.lastError } : {}),
-        };
-      } else if (op.op === 'edit' && typeof op.body === 'string' && typeof op.baseRevision === 'number' && typeof op.clientId === 'string') {
-        valid[clientId] = {
-          op: 'edit',
-          clientId: op.clientId,
-          body: op.body,
-          baseRevision: op.baseRevision,
-          updatedAt: typeof op.updatedAt === 'string' ? op.updatedAt : new Date().toISOString(),
-          attempts: typeof op.attempts === 'number' ? op.attempts : 0,
-          ...(op.paused ? { paused: true } : {}),
-          ...(typeof op.lastError === 'string' ? { lastError: op.lastError } : {}),
-        };
-      } else if (op.op === 'delete' && typeof op.revision === 'number' && typeof op.clientId === 'string') {
-        valid[clientId] = {
-          op: 'delete',
-          clientId: op.clientId,
-          revision: op.revision,
-          attempts: typeof op.attempts === 'number' ? op.attempts : 0,
-          ...(op.paused ? { paused: true } : {}),
-          ...(typeof op.lastError === 'string' ? { lastError: op.lastError } : {}),
-        };
+    if (typeof window !== 'undefined' && window.localStorage) {
+      for (let index = 0; index < window.localStorage.length; index++) {
+        const key = window.localStorage.key(index);
+        if (key?.startsWith(prefix)) keys.add(key);
       }
     }
-    return valid;
   } catch {
-    return {};
+    // Blocked storage only has tab memory.
+  }
+  return [...keys];
+}
+
+function parseEntry(raw: string | null, clientId: string): OutboxEntry | null {
+  if (!raw) return null;
+  try {
+    const entry = JSON.parse(raw) as Partial<OutboxEntry> | null;
+    const intent = entry?.intent;
+    const validIntent = intent?.op === 'delete' || (intent?.op === 'save' && typeof intent.body === 'string');
+    if (!entry || entry.clientId !== clientId || typeof entry.revision !== 'number' || !validIntent) return null;
+    if (entry.revision === 0 && !entry.create) return null;
+    return entry as OutboxEntry;
+  } catch {
+    return null;
   }
 }
 
-export function saveQueue(shareId: string, queue: CommentQueue): void {
-  if (Object.keys(queue).length === 0) {
-    removeStorage(queueStorageKey(shareId));
-    return;
+export function loadOutbox(shareId: string, participantId: string): Outbox {
+  const prefix = outboxKeyPrefix(shareId, participantId);
+  const outbox: Outbox = {};
+  for (const key of listStorageKeys(prefix)) {
+    const clientId = key.slice(prefix.length);
+    const entry = parseEntry(readStorage(key), clientId);
+    if (entry) outbox[clientId] = entry;
   }
-  writeStorage(queueStorageKey(shareId), JSON.stringify(queue));
+  return outbox;
 }
 
-// Pure queue transitions preserve exact API retry semantics:
-// - create has no baseRevision
-// - edit keeps the server-confirmed baseRevision across local edits
-// - delete of an unsent create cancels locally; delete of an edited comment uses its baseRevision
-export function enqueueCreate(
-  queue: CommentQueue,
+/** Drops every stored entry of a participant whose token the server no longer accepts. */
+export function clearOutbox(shareId: string, participantId: string): void {
+  for (const key of listStorageKeys(outboxKeyPrefix(shareId, participantId))) removeStorage(key);
+}
+
+/** Applies a transition to the stored entry, re-read first so another tab's newer write is not lost. */
+export function updateStoredEntry(
+  shareId: string,
+  participantId: string,
   clientId: string,
-  payload: ShareGuestCommentCreate,
-  now = new Date().toISOString(),
-): CommentQueue {
-  return {
-    ...queue,
-    [clientId]: {
-      op: 'create',
-      clientId,
-      payload,
-      createdAt: now,
-      updatedAt: now,
-      attempts: 0,
-    },
-  };
+  transition: (entry: OutboxEntry | undefined) => OutboxEntry | null,
+): OutboxEntry | null {
+  const key = outboxStorageKey(shareId, participantId, clientId);
+  const next = transition(parseEntry(readStorage(key), clientId) ?? undefined);
+  if (next) writeStorage(key, JSON.stringify(next));
+  else removeStorage(key);
+  return next;
 }
 
-export function enqueueEdit(
-  queue: CommentQueue,
+// Pure transitions. Reviewer actions change the intent; settle* functions apply a
+// server answer and keep whatever the reviewer asked for meanwhile.
+
+export function addComment(clientId: string, payload: ShareGuestCommentCreate, now = new Date().toISOString()): OutboxEntry {
+  return { clientId, revision: 0, create: payload, intent: { op: 'save', body: payload.body }, createdAt: now, updatedAt: now };
+}
+
+export function editIntent(
+  entry: OutboxEntry | undefined,
   clientId: string,
   body: string,
   serverRevision: number,
   now = new Date().toISOString(),
-): CommentQueue {
-  const existing = queue[clientId];
-  if (existing?.op === 'create') {
-    return {
-      ...queue,
-      [clientId]: {
-        ...existing,
-        payload: { ...existing.payload, body },
-        updatedAt: now,
-        paused: false,
-        lastError: undefined,
-      },
-    };
-  }
-  const baseRevision = existing?.op === 'edit' ? existing.baseRevision : serverRevision;
-  return {
-    ...queue,
-    [clientId]: {
-      op: 'edit',
-      clientId,
-      body,
-      baseRevision,
-      updatedAt: now,
-      attempts: 0,
-    },
-  };
+): OutboxEntry {
+  if (!entry) return { clientId, revision: serverRevision, intent: { op: 'save', body }, createdAt: now, updatedAt: now };
+  const create = entry.create && !entry.createSent ? { ...entry.create, body } : entry.create;
+  return { ...entry, create, intent: { op: 'save', body }, error: undefined, paused: undefined, updatedAt: now };
 }
 
-export function enqueueDelete(
-  queue: CommentQueue,
+/** Returns null when the comment never reached the server, so nothing needs sending. */
+export function deleteIntent(
+  entry: OutboxEntry | undefined,
   clientId: string,
   serverRevision: number,
-): { queue: CommentQueue; cancelledLocalCreate: boolean } {
-  const existing = queue[clientId];
-  if (existing?.op === 'create') {
-    const next = { ...queue };
-    delete next[clientId];
-    return { queue: next, cancelledLocalCreate: true };
+  now = new Date().toISOString(),
+): OutboxEntry | null {
+  if (!entry) return { clientId, revision: serverRevision, intent: { op: 'delete' }, createdAt: now, updatedAt: now };
+  if (entry.revision === 0 && !entry.createSent) return null;
+  return { ...entry, intent: { op: 'delete' }, error: undefined, paused: undefined, updatedAt: now };
+}
+
+export function retryEntry(entry: OutboxEntry | undefined): OutboxEntry | null {
+  return entry ? { ...entry, error: undefined, paused: undefined } : null;
+}
+
+/** Reapply the reviewer's intent on top of the server version shown in the conflict. */
+export function keepMine(entry: OutboxEntry | undefined): OutboxEntry | null {
+  if (!entry?.conflict) return entry ?? null;
+  return { ...entry, revision: Math.max(entry.revision, entry.conflict.revision), conflict: undefined, error: undefined, paused: undefined };
+}
+
+/** The request that moves the comment toward the intent, or null while it waits for the reviewer. */
+export function nextRequest(entry: OutboxEntry): OutboxRequest | null {
+  if (entry.conflict || entry.paused) return null;
+  if (entry.revision === 0) return entry.create ? { op: 'create', payload: entry.create } : null;
+  if (entry.intent.op === 'delete') return { op: 'delete', revision: entry.revision };
+  return { op: 'edit', body: entry.intent.body, baseRevision: entry.revision };
+}
+
+/** Freeze the create payload before sending: once it may have landed, retries must be identical. */
+export function markCreateSent(entry: OutboxEntry | undefined): OutboxEntry | null {
+  return entry ? { ...entry, createSent: true } : null;
+}
+
+function confirmed(entry: OutboxEntry, revision: number): OutboxEntry {
+  return { ...entry, revision, create: undefined, createSent: undefined, error: undefined, paused: undefined };
+}
+
+/** A create or edit succeeded; done only if the reviewer still wants exactly what the server now has. */
+export function settleSaved(entry: OutboxEntry | undefined, saved: ShareGuestComment): OutboxEntry | null {
+  if (!entry) return null;
+  if (entry.intent.op === 'save' && entry.intent.body === saved.body && !entry.conflict) return null;
+  return confirmed(entry, Math.max(entry.revision, saved.revision));
+}
+
+/** 409 revision_conflict: keep the latest intent and show it against the server version. */
+export function settleConflict(entry: OutboxEntry | undefined, current: ShareGuestComment): OutboxEntry | null {
+  if (!entry) return null;
+  if (entry.intent.op === 'save' && entry.intent.body === current.body) return null;
+  return { ...confirmed(entry, current.revision), conflict: current };
+}
+
+export function settleFailed(
+  entry: OutboxEntry | undefined,
+  request: OutboxRequest,
+  failure: { error: string; paused: boolean; rejected: boolean },
+): OutboxEntry | null {
+  if (!entry) return null;
+  if (request.op === 'create' && failure.rejected && entry.revision === 0 && entry.create) {
+    // The server refused to store the comment, so its text may change again and a delete is local.
+    if (entry.intent.op === 'delete') return null;
+    return { ...entry, create: { ...entry.create, body: entry.intent.body }, createSent: false, error: failure.error, paused: failure.paused };
   }
-  const revision = existing?.op === 'edit' ? existing.baseRevision : existing?.op === 'delete' ? existing.revision : serverRevision;
-  return {
-    queue: {
-      ...queue,
-      [clientId]: {
-        op: 'delete',
-        clientId,
-        revision,
-        attempts: 0,
-      },
-    },
-    cancelledLocalCreate: false,
-  };
+  return { ...entry, error: failure.error, paused: failure.paused };
 }
 
-export function removeQueuedOp(queue: CommentQueue, clientId: string): CommentQueue {
-  if (!(clientId in queue)) return queue;
-  const next = { ...queue };
-  delete next[clientId];
-  return next;
-}
-
-export function markQueuedOpFailed(
-  queue: CommentQueue,
-  clientId: string,
-  lastError: string,
-  paused = false,
-): CommentQueue {
-  const existing = queue[clientId];
-  if (!existing) return queue;
-  return {
-    ...queue,
-    [clientId]: {
-      ...existing,
-      attempts: existing.attempts + 1,
-      paused,
-      lastError,
-    },
-  };
-}
-
-export function retryQueuedOps(queue: CommentQueue, clientId?: string): CommentQueue {
-  const next: CommentQueue = {};
-  for (const [id, entry] of Object.entries(queue)) {
-    if (!clientId || id === clientId) {
-      next[id] = { ...entry, paused: false, lastError: undefined };
-    } else {
-      next[id] = entry;
-    }
+export function outboxConflicts(outbox: Outbox): Record<string, CommentConflict> {
+  const conflicts: Record<string, CommentConflict> = {};
+  for (const entry of Object.values(outbox)) {
+    if (!entry.conflict) continue;
+    conflicts[entry.clientId] = {
+      clientId: entry.clientId,
+      attemptedOp: entry.intent.op === 'delete' ? 'delete' : 'edit',
+      ...(entry.intent.op === 'save' ? { attemptedBody: entry.intent.body } : {}),
+      serverComment: entry.conflict,
+    };
   }
-  return next;
+  return conflicts;
 }
 
-export function mergeServerAndQueuedComments(
-  serverComments: ShareGuestComment[],
-  queue: CommentQueue,
-): ViewerComment[] {
+export function mergeServerAndOutbox(serverComments: ShareGuestComment[], outbox: Outbox): ViewerComment[] {
   const merged: ViewerComment[] = [];
-  const seenClientIds = new Set<string>();
+  const seen = new Set<string>();
 
   for (const comment of serverComments) {
-    seenClientIds.add(comment.clientId);
-    const pending = queue[comment.clientId];
-    if (pending?.op === 'delete') {
-      // Hide pending deletes from the active list unless they failed and paused.
-      if (pending.paused && pending.lastError) {
-        merged.push({
-          ...comment,
-          pending: 'delete',
-          failedError: pending.lastError,
-          paused: true,
-        });
-      }
-      continue;
+    seen.add(comment.clientId);
+    const entry = outbox[comment.clientId];
+    if (!entry || entry.conflict) {
+      merged.push(comment);
+    } else if (entry.intent.op === 'delete') {
+      // A pending delete hides the comment unless it failed for good.
+      if (entry.paused && entry.error) merged.push({ ...comment, pending: 'delete', failedError: entry.error, paused: true });
+    } else {
+      merged.push({ ...comment, body: entry.intent.body, updatedAt: entry.updatedAt, pending: 'edit', failedError: entry.error, paused: entry.paused });
     }
-    if (pending?.op === 'edit') {
-      merged.push({
-        ...comment,
-        body: pending.body,
-        updatedAt: pending.updatedAt,
-        pending: 'edit',
-        failedError: pending.lastError,
-        paused: pending.paused,
-      });
-      continue;
-    }
-    merged.push(comment);
   }
 
-  const pendingCreates = Object.values(queue)
-    .filter((entry): entry is Extract<QueuedCommentOp, { op: 'create' }> => entry.op === 'create' && !seenClientIds.has(entry.clientId))
+  const unconfirmed = Object.values(outbox)
+    .filter(entry => entry.revision === 0 && entry.create && entry.intent.op === 'save' && !seen.has(entry.clientId))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-
-  for (const entry of pendingCreates) {
+  for (const entry of unconfirmed) {
+    const payload = entry.create!;
     merged.push({
       commentId: `pending:${entry.clientId}`,
       clientId: entry.clientId,
-      snapshotId: entry.payload.snapshotId,
-      kind: entry.payload.kind,
-      page: entry.payload.page,
-      rect: entry.payload.rect,
-      rects: entry.payload.rects,
-      quote: entry.payload.quote,
-      body: entry.payload.body,
+      snapshotId: payload.snapshotId,
+      kind: payload.kind,
+      page: payload.page,
+      rect: payload.rect,
+      rects: payload.rects,
+      quote: payload.quote,
+      body: entry.intent.op === 'save' ? entry.intent.body : payload.body,
       revision: 0,
       createdAt: entry.createdAt,
       updatedAt: entry.updatedAt,
       pending: 'create',
-      failedError: entry.lastError,
+      failedError: entry.error,
       paused: entry.paused,
     });
   }
-
   return merged;
 }

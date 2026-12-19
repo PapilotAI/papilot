@@ -119,6 +119,12 @@ function createMockShareState() {
       comments: new Map(), // clientId -> record
       failNextWrite: false,
       forceConflictClientId: null,
+      failCommentsList: false,
+      failView: false,
+      // Holds guest writes until released, so a test can act while a save is in flight.
+      writeGate: null,
+      heldWrites: 0,
+      writes: [],
     });
   };
 
@@ -180,6 +186,7 @@ function createMockShareState() {
 
   return {
     shares,
+    addShare,
     nextCommentId: () => `cmt_${String(commentSeq++).padStart(6, '0')}`,
     nextParticipantId: () => `prt_${String(participantSeq++).padStart(6, '0')}`,
     nextParticipantToken: () => `ptok_${participantSeq}_${Math.random().toString(36).slice(2)}`,
@@ -233,10 +240,19 @@ async function startMockShareServer(state) {
     return participant;
   }
 
+  async function passWriteGate(share, request) {
+    share.writes.push({ method: request.method, clientId: request.params.clientId, body: request.body, query: request.query });
+    if (!share.writeGate) return;
+    share.heldWrites += 1;
+    await share.writeGate;
+    share.heldWrites -= 1;
+  }
+
   app.get('/api/s/share', async (request, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const share = authenticateLink(request, reply);
     if (!share) return;
+    if (share.failView) return reply.code(500).send({ error: 'Internal boom', code: 'invalid_request' });
     const snap = share.latestSnapshotId ? share.snapshots[share.latestSnapshotId] : null;
     return {
       shareId: share.shareId,
@@ -300,6 +316,7 @@ async function startMockShareServer(state) {
     if (!share) return;
     const participant = authenticateParticipant(request, reply, share);
     if (!participant) return;
+    if (share.failCommentsList) return reply.code(500).send({ error: 'Internal boom' });
     const comments = [...share.comments.values()]
       .filter(c => c.participantId === participant.participantId && !c.deletedAt)
       .map(({ participantId: _p, deletedAt: _d, ...rest }) => rest);
@@ -313,6 +330,7 @@ async function startMockShareServer(state) {
     const participant = authenticateParticipant(request, reply, share);
     if (!participant) return;
     if (!share.acceptingComments) return reply.code(403).send({ error: 'Comments are closed', code: 'closed' });
+    await passWriteGate(share, request);
     if (share.failNextWrite) {
       return reply.code(503).send({ error: 'Temporary outage', code: 'rate_limited' });
     }
@@ -387,9 +405,11 @@ async function startMockShareServer(state) {
     const participant = authenticateParticipant(request, reply, share);
     if (!participant) return;
     if (!share.acceptingComments) return reply.code(403).send({ error: 'Comments are closed', code: 'closed' });
+    await passWriteGate(share, request);
     const clientId = request.params.clientId;
     const existing = share.comments.get(clientId);
-    if (!existing || existing.deletedAt) return reply.code(204).send();
+    if (existing?.deletedAt) return reply.code(204).send();
+    if (!existing) return reply.code(404).send({ error: 'Comment not found', code: 'not_found' });
     const rev = Number(request.query?.revision);
     if (existing.revision !== rev) {
       const { participantId: _p, deletedAt: _d, ...current } = existing;
@@ -460,6 +480,82 @@ async function attachMonitors(page) {
       assert.deepEqual(pageErrors, [], `${label}: zero uncaught page errors`);
     },
   };
+}
+
+// Outbox entries the viewer keeps in localStorage for a share, one key per comment.
+const storedOutbox = (page, shareId) => page.evaluate(prefix => Object.keys(localStorage)
+  .filter(key => key.startsWith(prefix))
+  .map(key => localStorage.getItem(key)), `papilot-share:outbox:${shareId}:`);
+
+function holdWrites(share) {
+  let release;
+  share.writeGate = new Promise(resolve => { release = resolve; });
+  return () => {
+    share.writeGate = null;
+    release();
+  };
+}
+
+function seedParticipant(share, displayName) {
+  const participantId = `prt_seed_${share.participants.size + 1}_${share.shareId}`;
+  const participant = { participantId, participantToken: `ptok_seed_${participantId}`, displayName };
+  share.participants.set(participant.participantToken, participant);
+  return participant;
+}
+
+async function rememberParticipant(context, share, participant) {
+  await context.addInitScript(([key, value]) => {
+    if (!localStorage.getItem(key)) localStorage.setItem(key, value);
+  }, [`papilot-share:${share.shareId}`, JSON.stringify(participant)]);
+}
+
+function seedComment(share, participant, clientId, body, revision = 1) {
+  share.comments.set(clientId, {
+    commentId: `cmt_${clientId.slice(0, 8)}`,
+    clientId,
+    participantId: participant.participantId,
+    snapshotId: share.latestSnapshotId,
+    kind: null,
+    page: 0,
+    rect: [0.2, 0.3, 0.6, 0.34],
+    rects: [[0.2, 0.3, 0.6, 0.34]],
+    quote: 'Seeded passage',
+    body,
+    revision,
+    createdAt: '2026-12-18T01:00:00.000Z',
+    updatedAt: '2026-12-18T01:00:00.000Z',
+    deletedAt: null,
+  });
+}
+
+const liveComments = (share, participant) => [...share.comments.values()]
+  .filter(comment => comment.participantId === participant.participantId && !comment.deletedAt);
+
+async function openShare(page, token) {
+  await page.goto(`${origin}/s/#${token}`, { waitUntil: 'networkidle' });
+  await expect(page.locator('.pdf-container .textLayer span').first()).toBeVisible({ timeout: 20_000 });
+}
+
+async function addPointComment(page, text, yFraction) {
+  await page.locator('.pdf-rail button[aria-label="Sticky note"]').click();
+  const box = await page.locator('.pdf-container .page[data-page-number="1"]').boundingBox();
+  await page.mouse.click(box.x + box.width * 0.45, box.y + box.height * yFraction);
+  const input = page.locator('.pdf-note-compose .pdf-note-input');
+  await expect(input).toBeVisible();
+  await input.fill(text);
+  await input.press('Enter');
+}
+
+function addPaper(token, shareId, title) {
+  state.addShare(token, {
+    shareId,
+    title,
+    latestSnapshotId: `snp_${shareId}`,
+    snapshots: {
+      [`snp_${shareId}`]: { snapshotId: `snp_${shareId}`, version: 1, byteSize: mainPdf.length, pageCount: 4, createdAt: '2026-12-18T00:00:00.000Z', bytes: mainPdf },
+    },
+  });
+  return state.shares.get(token);
 }
 
 const state = createMockShareState();
@@ -578,14 +674,14 @@ try {
 
   await expect(page.locator('.share-sync-pill')).toBeVisible();
   await expect(page.locator('.share-sync-pill').getByRole('button', { name: 'Retry now' })).toBeVisible();
-  const queuedRaw = await page.evaluate(() => localStorage.getItem('papilot-share:queue:shr_active01'));
-  assert.ok(queuedRaw && queuedRaw.includes('Offline edited figure note'), 'Queued edit persisted in localStorage');
+  const queuedRaw = await storedOutbox(page, 'shr_active01');
+  assert.ok(queuedRaw.some(entry => entry.includes('Offline edited figure note')), 'Queued edit persisted in localStorage');
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, '05-offline-retry-desktop-light.png'), animations: 'disabled' });
 
   activeShare.failNextWrite = false;
   await page.locator('.share-sync-pill').getByRole('button', { name: 'Retry now' }).click();
   await expect(page.locator('.share-sync-pill')).toHaveCount(0);
-  assert.equal(await page.evaluate(() => localStorage.getItem('papilot-share:queue:shr_active01')), null);
+  assert.deepEqual(await storedOutbox(page, 'shr_active01'), []);
 
   // 1i. 409 revision_conflict: trigger conflict on edit -> show server version -> reapply!
   const firstClientId = await page.locator('.share-comment-item').first().getAttribute('data-comment');
@@ -710,6 +806,15 @@ try {
       colorScheme: scheme,
       locale: 'en-US',
     });
+    if (scheme === 'light') {
+      // Behave like Safari, which lacks <dialog closedby>, so only the fallback can light-dismiss.
+      await mobileContext.addInitScript(() => {
+        delete HTMLDialogElement.prototype.closedBy;
+        new MutationObserver(() => {
+          for (const dialog of document.querySelectorAll('dialog[closedby]')) dialog.removeAttribute('closedby');
+        }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['closedby'] });
+      });
+    }
     const mobilePage = await mobileContext.newPage();
     const mobileMonitor = await attachMonitors(mobilePage);
 
@@ -733,6 +838,37 @@ try {
     await drawer.getByRole('button', { name: 'Close comments' }).click();
     await expect(drawer).toBeHidden();
 
+    // Tapping the backdrop closes the drawer, natively or through the fallback.
+    await mobilePage.locator('.share-comments-toggle').click();
+    await expect(drawer).toBeVisible();
+    await mobilePage.mouse.click(15, 420);
+    await expect(drawer).toBeHidden();
+
+    // A 409 in the drawer shows both versions until the reviewer chooses.
+    activeShare.forceConflictClientId = firstClientId;
+    await mobilePage.locator('.share-comments-toggle').click();
+    const mobileCard = drawer.locator('.share-comment-item').first();
+    await mobileCard.getByRole('button', { name: 'Edit comment' }).click();
+    await mobileCard.locator('textarea').fill(`Phone edit in ${scheme}`);
+    await mobileCard.getByRole('button', { name: 'Save comment' }).click();
+    await expect(drawer.locator('.share-conflict-box')).toContainText(`Phone edit in ${scheme}`);
+    await mobilePage.screenshot({ path: path.join(SCREENSHOT_DIR, `21-mobile-conflict-${scheme}.png`), animations: 'disabled' });
+    await drawer.getByRole('button', { name: 'Keep server version' }).click();
+    await expect(drawer.locator('.share-conflict-box')).toHaveCount(0);
+    await drawer.getByRole('button', { name: 'Close comments' }).click();
+
+    // A failed comment load shows a retry in the drawer.
+    activeShare.failCommentsList = true;
+    await mobilePage.reload({ waitUntil: 'networkidle' });
+    await expect(mobilePage.locator('.pdf-container .textLayer span').first()).toBeVisible({ timeout: 20_000 });
+    await mobilePage.locator('.share-comments-toggle').click();
+    await expect(drawer.locator('.share-comments-error')).toBeVisible();
+    await mobilePage.screenshot({ path: path.join(SCREENSHOT_DIR, `22-mobile-comments-load-error-${scheme}.png`), animations: 'disabled' });
+    activeShare.failCommentsList = false;
+    await drawer.locator('.share-comments-error').getByRole('button', { name: 'Try again' }).click();
+    await expect(drawer.locator('.share-comment-item')).toHaveCount(3);
+    await drawer.getByRole('button', { name: 'Close comments' }).click();
+
     // Missing token on mobile dark.
     if (scheme === 'dark') {
       await mobilePage.goto(`${origin}/s/`, { waitUntil: 'networkidle' });
@@ -742,6 +878,184 @@ try {
 
     await mobileMonitor.assertClean(`mobile-${scheme}`);
     await mobileContext.close();
+  }
+
+  // 5. Outbox: each comment's latest intent wins over requests already in flight.
+  {
+    const share = addPaper('tok_outbox_paper_123456', 'shr_outbox01', 'Outbox Paper');
+    const reviewer = seedParticipant(share, 'Outbox Reviewer');
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const outboxPage = await context.newPage();
+    const outboxMonitor = await attachMonitors(outboxPage);
+    await openShare(outboxPage, 'tok_outbox_paper_123456');
+    const items = outboxPage.locator('.share-comment-item');
+
+    // 5a. The new-comment card saves a comment rather than quoting it in a chat.
+    await outboxPage.locator('.pdf-rail button[aria-label="Sticky note"]').click();
+    const box = await outboxPage.locator('.pdf-container .page[data-page-number="1"]').boundingBox();
+    await outboxPage.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.12);
+    await expect(outboxPage.locator('.pdf-note-compose .note-send')).toHaveAttribute('aria-label', 'Save comment');
+
+    // 5b. A draft over the limit stays in the composer with a message instead of being shortened.
+    const tooLong = 'x'.repeat(10_003);
+    const composeInput = outboxPage.locator('.pdf-note-compose .pdf-note-input');
+    await composeInput.fill(tooLong);
+    await composeInput.press('Enter');
+    await expect(outboxPage.locator('.pdf-note-compose')).toContainText('Shorten this comment to 10,000 characters or fewer.');
+    assert.equal((await composeInput.inputValue()).length, 10_003, 'the draft is kept whole');
+    assert.equal(share.writes.length, 0, 'nothing was sent');
+    await outboxPage.screenshot({ path: path.join(SCREENSHOT_DIR, '23-composer-too-long-desktop-light.png'), animations: 'disabled' });
+    await composeInput.press('Escape');
+
+    // 5c. Deleting a comment while its create is in flight deletes it once the create lands.
+    let release = holdWrites(share);
+    await addPointComment(outboxPage, 'Delete me while saving', 0.2);
+    await expect(items).toHaveCount(1);
+    await expect.poll(() => share.heldWrites).toBe(1);
+    await items.first().getByRole('button', { name: 'Delete comment' }).click();
+    await expect(items).toHaveCount(0);
+    release();
+    await expect.poll(() => share.writes.map(write => write.method).join(' ')).toBe('PUT DELETE');
+    assert.equal(share.writes[1].query.revision, '1', 'the delete uses the confirmed revision');
+    await expect(outboxPage.locator('.share-sync-pill')).toHaveCount(0);
+    await expect(items).toHaveCount(0);
+    assert.deepEqual(liveComments(share, reviewer), []);
+
+    // 5d. Editing while an edit is in flight sends the newer text afterwards.
+    seedComment(share, reviewer, '11111111-1111-4111-8111-111111111111', 'Seeded body');
+    await outboxPage.reload({ waitUntil: 'networkidle' });
+    await expect(items).toHaveCount(1);
+    share.writes.length = 0;
+    release = holdWrites(share);
+    const editCard = items.first();
+    await editCard.getByRole('button', { name: 'Edit comment' }).click();
+    await editCard.locator('textarea').fill('Edit one');
+    await editCard.getByRole('button', { name: 'Save comment' }).click();
+    await expect.poll(() => share.heldWrites).toBe(1);
+    await editCard.getByRole('button', { name: 'Edit comment' }).click();
+    await editCard.locator('textarea').fill('Edit two');
+    await editCard.getByRole('button', { name: 'Save comment' }).click();
+    release();
+    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Edit two');
+    await expect(outboxPage.locator('.share-sync-pill')).toHaveCount(0);
+    await expect(editCard).toContainText('Edit two');
+
+    // The sidebar editor also keeps an over-long draft with a message.
+    await editCard.getByRole('button', { name: 'Edit comment' }).click();
+    await editCard.locator('textarea').fill(tooLong);
+    await editCard.getByRole('button', { name: 'Save comment' }).click();
+    await expect(editCard.getByRole('alert')).toHaveText('Shorten this comment to 10,000 characters or fewer.');
+    await expect(editCard.locator('textarea')).toHaveAttribute('aria-invalid', 'true');
+    assert.equal((await editCard.locator('textarea').inputValue()).length, 10_003);
+    await editCard.getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(liveComments(share, reviewer)[0].body, 'Edit two');
+
+    // 5e. A 409 for an older edit shows the newest edit, and survives a reload until resolved.
+    share.forceConflictClientId = '11111111-1111-4111-8111-111111111111';
+    release = holdWrites(share);
+    await editCard.getByRole('button', { name: 'Edit comment' }).click();
+    await editCard.locator('textarea').fill('Older draft');
+    await editCard.getByRole('button', { name: 'Save comment' }).click();
+    await expect.poll(() => share.heldWrites).toBe(1);
+    // The reviewer changes it again before the 409 for the first draft comes back.
+    await editCard.getByRole('button', { name: 'Edit comment' }).click();
+    await editCard.locator('textarea').fill('Newest draft');
+    await editCard.getByRole('button', { name: 'Save comment' }).click();
+    release();
+    const conflictBox = outboxPage.locator('.share-conflict-box');
+    await expect(conflictBox).toBeVisible();
+    await expect(conflictBox).toContainText('Server updated version from another tab');
+    await expect(conflictBox).toContainText('Newest draft');
+    await expect(conflictBox).not.toContainText('Older draft');
+    await outboxPage.screenshot({ path: path.join(SCREENSHOT_DIR, '18-conflict-latest-edit-desktop-light.png'), animations: 'disabled' });
+    await outboxPage.reload({ waitUntil: 'networkidle' });
+    await expect(conflictBox).toBeVisible();
+    await expect(conflictBox).toContainText('Newest draft');
+    await outboxPage.getByRole('button', { name: 'Switch to dark theme' }).click();
+    await outboxPage.screenshot({ path: path.join(SCREENSHOT_DIR, '19-conflict-after-reload-desktop-dark.png'), animations: 'disabled' });
+    await outboxPage.getByRole('button', { name: 'Switch to light theme' }).click();
+    await conflictBox.getByRole('button', { name: 'Reapply my edit' }).click();
+    await expect(conflictBox).toHaveCount(0);
+    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Newest draft');
+    await expect.poll(() => storedOutbox(outboxPage, share.shareId)).toEqual([]);
+
+    // 5f. A failed comment load is an error with a retry, not an empty review, and reconnecting reloads it.
+    share.failCommentsList = true;
+    await outboxPage.reload({ waitUntil: 'networkidle' });
+    const loadError = outboxPage.locator('.share-comments-error');
+    await expect(loadError).toContainText('Could not load your comments.');
+    await expect(outboxPage.locator('.share-comments-empty')).toHaveCount(0);
+    await outboxPage.screenshot({ path: path.join(SCREENSHOT_DIR, '20-comments-load-error-desktop-light.png'), animations: 'disabled' });
+    await outboxPage.getByRole('button', { name: 'Switch to dark theme' }).click();
+    await outboxPage.screenshot({ path: path.join(SCREENSHOT_DIR, '20-comments-load-error-desktop-dark.png'), animations: 'disabled' });
+    await outboxPage.getByRole('button', { name: 'Switch to light theme' }).click();
+    await loadError.getByRole('button', { name: 'Try again' }).click();
+    await expect(loadError).toBeVisible();
+    share.failCommentsList = false;
+    await context.setOffline(true);
+    await context.setOffline(false);
+    await expect(loadError).toHaveCount(0);
+    await expect(items).toHaveCount(1);
+
+    // 5g. Switching links resets the viewer and ignores late answers from the previous paper.
+    const other = addPaper('tok_other_paper_1234567', 'shr_other01', 'Other Paper');
+    release = holdWrites(share);
+    await addPointComment(outboxPage, 'Late answer from paper A', 0.5);
+    await expect.poll(() => share.heldWrites).toBe(1);
+    await outboxPage.evaluate(() => { window.location.hash = '#tok_other_paper_1234567'; });
+    await expect(outboxPage.locator('.share-header h1')).toHaveText('Other Paper');
+    release();
+    await expect.poll(() => liveComments(share, reviewer).length).toBe(2);
+    await outboxPage.waitForTimeout(300);
+    await expect(outboxPage.locator('.share-comment-item')).toHaveCount(0);
+    await expect(outboxPage.locator('.note-point')).toHaveCount(0);
+    assert.equal(other.writes.length, 0);
+    await outboxPage.evaluate(() => { window.location.hash = '#tok_outbox_paper_123456'; });
+    await expect(outboxPage.locator('.share-header h1')).toHaveText('Outbox Paper');
+    await expect(items).toHaveCount(2);
+    await outboxPage.evaluate(() => { window.location.hash = '#tok_revoked_paper_12345'; });
+    await expect(outboxPage.getByRole('heading', { name: 'This share has ended' })).toBeVisible();
+    await expect(outboxPage.locator('.share-app')).toHaveCount(0);
+
+    // 5h. A server error while opening a paper is shown in the viewer's language, not the raw message.
+    const broken = addPaper('tok_broken_paper_123456', 'shr_broken01', 'Broken Paper');
+    broken.failView = true;
+    await outboxPage.goto(`${origin}/s/#tok_broken_paper_123456`, { waitUntil: 'networkidle' });
+    await expect(outboxPage.getByRole('heading', { name: 'Could not load this paper' })).toBeVisible();
+    await expect(outboxPage.locator('.share-state-copy')).toHaveText('Request failed. Please try again.');
+
+    await outboxMonitor.assertClean('outbox');
+    await context.close();
+  }
+
+  // 6. Two tabs on one browser profile keep each other's offline comments.
+  {
+    const share = addPaper('tok_tabs_paper_12345678', 'shr_tabs01', 'Two Tabs Paper');
+    const reviewer = seedParticipant(share, 'Tab Reviewer');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const tabA = await context.newPage();
+    const tabB = await context.newPage();
+    const monitorA = await attachMonitors(tabA);
+    await openShare(tabA, 'tok_tabs_paper_12345678');
+    await openShare(tabB, 'tok_tabs_paper_12345678');
+    share.failNextWrite = true;
+    await addPointComment(tabA, 'Written in tab A', 0.2);
+    await addPointComment(tabB, 'Written in tab B', 0.4);
+    // Each tab sees the other's pending comment.
+    await expect(tabA.locator('.share-comment-item')).toHaveCount(2);
+    await expect(tabB.locator('.share-comment-item')).toHaveCount(2);
+    assert.equal((await storedOutbox(tabA, share.shareId)).length, 2, 'both offline comments are stored');
+    await monitorA.assertClean('two-tabs');
+    await tabA.close();
+    await tabB.close();
+    share.failNextWrite = false;
+    const tabC = await context.newPage();
+    await openShare(tabC, 'tok_tabs_paper_12345678');
+    await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).sort().join(' | ')).toBe('Written in tab A | Written in tab B');
+    await expect(tabC.locator('.share-comment-item')).toHaveCount(2);
+    await context.close();
   }
 
   // Assert no link token EVER appeared in any query string.

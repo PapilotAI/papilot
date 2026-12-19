@@ -2551,7 +2551,7 @@
     "model": "Gemini 4 Carbon (Medium)"
   },
   "Try again": {
-    "revision": "35b7ce4bd2f7f93442f4a1bc2326e97e3acef0ada6628f1cc1f9d51560cce192",
+    "revision": "9317b7b51086fec6c8b4564faaea1f46c0c1275123699330884df2674e6cdd97",
     "textHash": "b8784c8dd5636ff231b121892144e4a3977d5b874f21934c53f850cde7bac0ea",
     "model": "gemini-4-argon-medium"
   },
@@ -3134,5 +3134,15 @@
     "revision": "85fbb65c89dad5e424f31b0a499a5a4b89be513222a7326c333e6286f60712be",
     "textHash": "c2b3d856036711f44190d15562169e720c2f4c3aa36e7bf78b5d86fae37fee0b",
     "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Could not load your comments.": {
+    "revision": "90f7a6aa9ce24d148c63ba727a8a91a38ead5cf3ada8a68548b7900a82dcc5ab",
+    "textHash": "dad7ad56fac040967dfda9f50d3267bb21cccfec04cff72450f6ce5c074644f4",
+    "model": "gemini-4-neon-medium"
+  },
+  "Shorten this comment to {max} characters or fewer.": {
+    "revision": "53bb78864c5d7ef4696d25ffeda09797942619b4ac24658200d2cb297b6177ac",
+    "textHash": "7a5f7872e77c76f5cf2532b12db1bc2e79fc9f0eb087bfcb23338f4fb01cab8e",
+    "model": "gemini-4-neon-medium"
   }
 }

@@ -1208,5 +1208,7 @@
   "{n} comment waiting to save": "{n} 条批注等待保存",
   "{n} comments waiting to save": "{n} 条批注等待保存",
   "{n} conflict to resolve": "{n} 处冲突待处理",
-  "{n} conflicts to resolve": "{n} 处冲突待处理"
+  "{n} conflicts to resolve": "{n} 处冲突待处理",
+  "Could not load your comments.": "无法加载你的评论。",
+  "Shorten this comment to {max} characters or fewer.": "请将此评论缩短至 {max} 个字符以内。"
 }

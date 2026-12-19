@@ -2622,5 +2622,7 @@
   "{n} comment waiting to save": "{n} Kommentar wartet auf Speicherung",
   "{n} comments waiting to save": "{n} Kommentare warten auf Speicherung",
   "{n} conflict to resolve": "{n} Konflikt zu klären",
-  "{n} conflicts to resolve": "{n} Konflikte zu klären"
+  "{n} conflicts to resolve": "{n} Konflikte zu klären",
+  "Could not load your comments.": "Ihre Kommentare konnten nicht geladen werden.",
+  "Shorten this comment to {max} characters or fewer.": "Kürzen Sie diesen Kommentar auf höchstens {max} Zeichen."
 }

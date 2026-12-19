@@ -1,16 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SHARE_LIMITS, type ShareGuestComment, type ShareGuestCommentCreate } from '../src/share-contract.ts';
-import { commentToAnnotation, normalizeBody, normalizeDisplayName, normalizeQuote, normalizeRect, normalizeRects } from '../src/web/share/comment-model.ts';
 import {
-  enqueueCreate,
-  enqueueDelete,
-  enqueueEdit,
-  markQueuedOpFailed,
-  mergeServerAndQueuedComments,
-  removeQueuedOp,
-  retryQueuedOps,
-  type CommentQueue,
+  bodyTooLong,
+  characterCount,
+  commentToAnnotation,
+  normalizeBody,
+  normalizeDisplayName,
+  normalizeQuote,
+  normalizeRect,
+  normalizeRects,
+} from '../src/web/share/comment-model.ts';
+import {
+  addComment,
+  deleteIntent,
+  editIntent,
+  keepMine,
+  loadOutbox,
+  markCreateSent,
+  mergeServerAndOutbox,
+  nextRequest,
+  outboxConflicts,
+  resetStorageProbeForTests,
+  retryEntry,
+  settleConflict,
+  settleFailed,
+  settleSaved,
+  updateStoredEntry,
+  type Outbox,
+  type OutboxEntry,
 } from '../src/web/share/storage.ts';
 import { parseShareLinkInput, readTokenFromHash } from '../src/web/share/token.ts';
 
@@ -27,108 +45,185 @@ test('token parsing reads fragments and pasted links locally', () => {
   assert.equal(parseShareLinkInput('not a link'), null);
 });
 
-test('retry queue preserves create/edit/delete revision semantics', () => {
-  const payload: ShareGuestCommentCreate = {
+const payload: ShareGuestCommentCreate = {
+  snapshotId: 'snp_1',
+  kind: null,
+  page: 0,
+  rect: [0.1, 0.2, 0.5, 0.25],
+  rects: [[0.1, 0.2, 0.5, 0.25]],
+  quote: 'Original passage',
+  body: 'First draft',
+};
+
+function serverComment(clientId: string, revision: number, body: string, extra: Partial<ShareGuestComment> = {}): ShareGuestComment {
+  return {
+    commentId: `cmt_${clientId}`,
+    clientId,
     snapshotId: 'snp_1',
     kind: null,
     page: 0,
-    rect: [0.1, 0.2, 0.5, 0.25],
-    rects: [[0.1, 0.2, 0.5, 0.25]],
-    quote: 'Original passage',
-    body: 'First draft',
+    rect: [0.1, 0.1, 0.4, 0.2],
+    rects: [[0.1, 0.1, 0.4, 0.2]],
+    quote: 'Alpha',
+    body,
+    revision,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    ...extra,
   };
+}
 
-  let queue: CommentQueue = {};
-  queue = enqueueCreate(queue, 'cli-1', payload, '2026-01-01T00:00:00Z');
-  assert.equal(queue['cli-1'].op, 'create');
+const sent = (entry: OutboxEntry) => markCreateSent(entry)!;
 
-  // Editing an unsent create stays a create (no baseRevision) with updated body.
-  queue = enqueueEdit(queue, 'cli-1', 'Revised draft', 0, '2026-01-01T00:01:00Z');
-  assert.equal(queue['cli-1'].op, 'create');
-  assert.equal(queue['cli-1'].payload.body, 'Revised draft');
+test('a comment that never reached the server changes and cancels locally', () => {
+  let entry: OutboxEntry | null = addComment('cli-1', payload, '2026-01-01T00:00:00Z');
+  assert.deepEqual(nextRequest(entry), { op: 'create', payload });
 
-  // Deleting an unsent create cancels locally without a network request.
-  const cancelled = enqueueDelete(queue, 'cli-1', 0);
-  assert.equal(cancelled.cancelledLocalCreate, true);
-  assert.deepEqual(cancelled.queue, {});
+  // Editing an unsent create rewrites its payload; there is still no baseRevision.
+  entry = editIntent(entry, 'cli-1', 'Revised draft', 0);
+  assert.deepEqual(nextRequest(entry), { op: 'create', payload: { ...payload, body: 'Revised draft' } });
 
-  // Editing a server-confirmed comment twice offline keeps the server's baseRevision.
-  queue = enqueueEdit({}, 'cli-2', 'Edit A', 3, '2026-01-01T00:02:00Z');
-  queue = enqueueEdit(queue, 'cli-2', 'Edit B', 99, '2026-01-01T00:03:00Z');
-  assert.equal(queue['cli-2'].op, 'edit');
-  assert.equal(queue['cli-2'].baseRevision, 3);
-  assert.equal(queue['cli-2'].body, 'Edit B');
-
-  // Deleting a comment with a pending edit uses the server-confirmed baseRevision.
-  const del = enqueueDelete(queue, 'cli-2', 99);
-  assert.equal(del.cancelledLocalCreate, false);
-  assert.equal(del.queue['cli-2'].op, 'delete');
-  assert.equal(del.queue['cli-2'].revision, 3);
-
-  // Marking failed & retrying clears error and paused state.
-  let failed = markQueuedOpFailed(del.queue, 'cli-2', 'Network error', true);
-  assert.equal(failed['cli-2'].attempts, 1);
-  assert.equal(failed['cli-2'].paused, true);
-  failed = retryQueuedOps(failed, 'cli-2');
-  assert.equal(failed['cli-2'].paused, false);
-  assert.equal(failed['cli-2'].lastError, undefined);
-  assert.deepEqual(removeQueuedOp(failed, 'cli-2'), {});
+  // Deleting it needs no request at all.
+  assert.equal(deleteIntent(entry, 'cli-1', 0), null);
 });
 
-test('mergeServerAndQueuedComments overlays pending creates, edits, and deletes', () => {
-  const server: ShareGuestComment[] = [
-    {
-      commentId: 'cmt_1',
-      clientId: 'cli-1',
-      snapshotId: 'snp_1',
-      kind: null,
-      page: 0,
-      rect: [0.1, 0.1, 0.4, 0.2],
-      rects: [[0.1, 0.1, 0.4, 0.2]],
-      quote: 'Alpha',
-      body: 'Server body 1',
-      revision: 1,
-      createdAt: '2026-01-01T00:00:00Z',
-      updatedAt: '2026-01-01T00:00:00Z',
-    },
-    {
-      commentId: 'cmt_2',
-      clientId: 'cli-2',
-      snapshotId: 'snp_1',
-      kind: 'delete',
-      page: 1,
-      rect: [0.2, 0.2, 0.5, 0.3],
-      rects: [[0.2, 0.2, 0.5, 0.3]],
-      quote: 'Beta',
-      body: '',
-      revision: 2,
-      createdAt: '2026-01-01T00:01:00Z',
-      updatedAt: '2026-01-01T00:01:00Z',
-    },
+test('deleting while a create is in flight sends the delete with the confirmed revision', () => {
+  const inFlight = sent(addComment('cli-1', payload));
+  const request = nextRequest(inFlight);
+  assert.equal(request?.op, 'create');
+
+  const deleting = deleteIntent(inFlight, 'cli-1', 0);
+  assert.ok(deleting, 'a create that may have landed is not cancelled locally');
+  // While the create is unanswered, the next request is still the identical create.
+  assert.deepEqual(nextRequest(deleting), request);
+
+  const settled = settleSaved(deleting, serverComment('cli-1', 1, payload.body));
+  assert.ok(settled, 'the delete survives the create succeeding');
+  assert.deepEqual(nextRequest(settled), { op: 'delete', revision: 1 });
+});
+
+test('deleting while an edit is in flight sends the delete after it', () => {
+  const editing = editIntent(undefined, 'cli-2', 'Edit A', 3);
+  assert.deepEqual(nextRequest(editing), { op: 'edit', body: 'Edit A', baseRevision: 3 });
+  const deleting = deleteIntent(editing, 'cli-2', 3);
+  const settled = settleSaved(deleting!, serverComment('cli-2', 4, 'Edit A'));
+  assert.deepEqual(nextRequest(settled!), { op: 'delete', revision: 4 });
+});
+
+test('editing while a save is in flight sends the newer text next', () => {
+  // A sent create is frozen: the retry must be identical, the new text follows as an edit.
+  const creating = sent(addComment('cli-1', payload));
+  const edited = editIntent(creating, 'cli-1', 'Second thought', 0);
+  assert.deepEqual(nextRequest(edited), { op: 'create', payload });
+  const afterCreate = settleSaved(edited, serverComment('cli-1', 1, payload.body));
+  assert.deepEqual(nextRequest(afterCreate!), { op: 'edit', body: 'Second thought', baseRevision: 1 });
+  assert.equal(settleSaved(afterCreate!, serverComment('cli-1', 2, 'Second thought')), null);
+
+  const editing = editIntent(undefined, 'cli-2', 'Edit A', 3);
+  const newer = editIntent(editing, 'cli-2', 'Edit B', 3);
+  const afterEdit = settleSaved(newer, serverComment('cli-2', 4, 'Edit A'));
+  assert.deepEqual(nextRequest(afterEdit!), { op: 'edit', body: 'Edit B', baseRevision: 4 });
+  // Edits made offline keep building on the confirmed revision.
+  assert.deepEqual(nextRequest(editIntent(editing, 'cli-2', 'Edit C', 99)), { op: 'edit', body: 'Edit C', baseRevision: 3 });
+});
+
+test('a 409 shows the latest edit and waits for the reviewer', () => {
+  const first = editIntent(undefined, 'cli-1', 'First edit', 3);
+  const second = editIntent(first, 'cli-1', 'Second edit', 3);
+  const server = serverComment('cli-1', 5, 'Changed elsewhere');
+  const conflicted = settleConflict(second, server)!;
+
+  assert.equal(nextRequest(conflicted), null, 'nothing is sent until the reviewer chooses');
+  assert.deepEqual(outboxConflicts({ 'cli-1': conflicted })['cli-1'], {
+    clientId: 'cli-1',
+    attemptedOp: 'edit',
+    attemptedBody: 'Second edit',
+    serverComment: server,
+  });
+  assert.equal(retryEntry(conflicted)!.conflict, server, 'retrying does not drop the conflict');
+
+  // An edit made while the conflict is shown replaces the text it shows.
+  const third = editIntent(conflicted, 'cli-1', 'Third edit', 5);
+  assert.equal(outboxConflicts({ 'cli-1': third })['cli-1'].attemptedBody, 'Third edit');
+
+  // Reapplying rebases the latest text on the server version.
+  assert.deepEqual(nextRequest(keepMine(third)!), { op: 'edit', body: 'Third edit', baseRevision: 5 });
+
+  // A conflict whose server text already matches is resolved silently.
+  assert.equal(settleConflict(second, serverComment('cli-1', 4, 'Second edit')), null);
+
+  const deleting = settleConflict(deleteIntent(undefined, 'cli-2', 2)!, serverComment('cli-2', 3, 'Edited elsewhere'))!;
+  assert.equal(outboxConflicts({ 'cli-2': deleting })['cli-2'].attemptedOp, 'delete');
+  assert.deepEqual(nextRequest(keepMine(deleting)!), { op: 'delete', revision: 3 });
+});
+
+test('failures keep the same request, and a refused create can change or cancel again', () => {
+  const creating = sent(addComment('cli-1', payload));
+  const offline = settleFailed(creating, { op: 'create', payload }, { error: 'Offline', paused: false, rejected: false })!;
+  assert.equal(offline.error, 'Offline');
+  assert.deepEqual(nextRequest(offline), { op: 'create', payload }, 'a retry resends the identical create');
+
+  const stale = settleFailed(creating, { op: 'create', payload }, { error: 'Stale', paused: true, rejected: true })!;
+  assert.equal(nextRequest(stale), null);
+  assert.equal(stale.createSent, false);
+  assert.equal(deleteIntent(stale, 'cli-1', 0), null, 'a refused create never existed, so deleting it is local');
+  const edited = editIntent(stale, 'cli-1', 'Shorter', 0);
+  assert.deepEqual(nextRequest(edited), { op: 'create', payload: { ...payload, body: 'Shorter' } }, 'editing unpauses it');
+});
+
+test('stored entries are independent per comment and re-read before each write', () => {
+  resetStorageProbeForTests();
+  // Two tabs, each with a stale view of the outbox, save different comments.
+  updateStoredEntry('shr_1', 'prt_1', 'cli-a', () => addComment('cli-a', payload));
+  updateStoredEntry('shr_1', 'prt_1', 'cli-b', () => addComment('cli-b', { ...payload, body: 'Other tab' }));
+  assert.deepEqual(Object.keys(loadOutbox('shr_1', 'prt_1')).sort(), ['cli-a', 'cli-b']);
+
+  // A transition sees what another tab last wrote for the same comment.
+  updateStoredEntry('shr_1', 'prt_1', 'cli-a', entry => editIntent(entry, 'cli-a', 'Edited in tab two', 0));
+  const seen: Array<OutboxEntry | undefined> = [];
+  updateStoredEntry('shr_1', 'prt_1', 'cli-a', entry => {
+    seen.push(entry);
+    return entry ?? null;
+  });
+  assert.deepEqual(seen[0]?.intent, { op: 'save', body: 'Edited in tab two' });
+
+  // Unresolved conflicts persist until the reviewer chooses.
+  updateStoredEntry('shr_1', 'prt_1', 'cli-c', () => settleConflict(editIntent(undefined, 'cli-c', 'Mine', 1), serverComment('cli-c', 2, 'Theirs')));
+  assert.equal(loadOutbox('shr_1', 'prt_1')['cli-c'].conflict?.body, 'Theirs');
+
+  // Other participants and shares are separate, and a finished entry is removed.
+  assert.deepEqual(loadOutbox('shr_1', 'prt_2'), {});
+  assert.deepEqual(loadOutbox('shr_2', 'prt_1'), {});
+  updateStoredEntry('shr_1', 'prt_1', 'cli-b', () => null);
+  assert.deepEqual(Object.keys(loadOutbox('shr_1', 'prt_1')).sort(), ['cli-a', 'cli-c']);
+  resetStorageProbeForTests();
+});
+
+test('mergeServerAndOutbox overlays the latest intent of each comment', () => {
+  const server = [
+    serverComment('cli-1', 1, 'Server body 1'),
+    serverComment('cli-2', 2, '', { kind: 'delete' }),
+    serverComment('cli-4', 1, 'Server body 4'),
+    serverComment('cli-5', 3, 'Server version'),
   ];
-  let queue: CommentQueue = {};
-  queue = enqueueEdit(queue, 'cli-1', 'Updated offline', 1, '2026-01-01T00:05:00Z');
-  queue = enqueueDelete(queue, 'cli-2', 2).queue;
-  queue = enqueueCreate(queue, 'cli-3', {
-    snapshotId: 'snp_1',
-    kind: 'point',
-    page: 2,
-    rect: [0.5, 0.5, 0.51, 0.51],
-    rects: [],
-    quote: 'Gamma',
-    body: 'Offline point',
-  }, '2026-01-01T00:06:00Z');
+  const outbox: Outbox = {
+    'cli-1': editIntent(undefined, 'cli-1', 'Updated offline', 1, '2026-01-01T00:05:00Z'),
+    'cli-2': deleteIntent(undefined, 'cli-2', 2)!,
+    'cli-3': addComment('cli-3', { ...payload, kind: 'point', page: 2, rects: [], body: 'Offline point' }, '2026-01-01T00:06:00Z'),
+    'cli-4': settleFailed(deleteIntent(undefined, 'cli-4', 1)!, { op: 'delete', revision: 1 }, { error: 'Closed', paused: true, rejected: false })!,
+    'cli-5': settleConflict(editIntent(undefined, 'cli-5', 'Mine', 2), serverComment('cli-5', 3, 'Server version'))!,
+    'cli-6': deleteIntent(sent(addComment('cli-6', payload)), 'cli-6', 0)!,
+  };
 
-  const merged = mergeServerAndQueuedComments(server, queue);
-  assert.equal(merged.length, 2);
-  assert.equal(merged[0].clientId, 'cli-1');
-  assert.equal(merged[0].body, 'Updated offline');
-  assert.equal(merged[0].pending, 'edit');
-  assert.equal(merged[1].clientId, 'cli-3');
-  assert.equal(merged[1].pending, 'create');
-  assert.equal(merged[1].kind, 'point');
+  const merged = mergeServerAndOutbox(server, outbox);
+  assert.deepEqual(merged.map(comment => [comment.clientId, comment.pending ?? null, comment.body]), [
+    ['cli-1', 'edit', 'Updated offline'],
+    ['cli-4', 'delete', 'Server body 4'],
+    ['cli-5', null, 'Server version'],
+    ['cli-3', 'create', 'Offline point'],
+  ]);
 
-  const ann = commentToAnnotation(merged[1]);
+  const ann = commentToAnnotation(merged[3]);
   assert.equal(ann.id, 'cli-3');
   assert.equal(ann.key, 'snp_1');
   assert.equal(ann.kind, 'point');
@@ -141,5 +236,23 @@ test('comment normalization enforces share contract bounds', () => {
   assert.equal(normalizeDisplayName('  Dr.\nAda\tLovelace\x00  '), 'Dr. Ada Lovelace');
   assert.equal(normalizeDisplayName('a'.repeat(120)).length, SHARE_LIMITS.displayNameChars);
   assert.equal(normalizeQuote('q'.repeat(5000)).length, SHARE_LIMITS.quoteChars);
-  assert.equal(normalizeBody('b'.repeat(12000)).length, SHARE_LIMITS.bodyChars);
+});
+
+test('comment text is validated by code point, never silently shortened', () => {
+  const long = 'b'.repeat(SHARE_LIMITS.bodyChars + 3);
+  assert.equal(normalizeBody(long), long, 'the reviewer text is kept whole');
+  assert.equal(bodyTooLong(long), true);
+  assert.equal(bodyTooLong(`  ${'b'.repeat(SHARE_LIMITS.bodyChars)}  `), false);
+
+  // The relay counts code points: 10,000 emoji are 20,000 UTF-16 units but within the limit.
+  const emoji = '😀'.repeat(SHARE_LIMITS.bodyChars);
+  assert.equal(characterCount(emoji), SHARE_LIMITS.bodyChars);
+  assert.equal(bodyTooLong(emoji), false);
+
+  // Generated quotes are shortened on a code point boundary and stay well formed.
+  const quote = normalizeQuote('a' + '😀'.repeat(SHARE_LIMITS.quoteChars));
+  assert.equal(characterCount(quote), SHARE_LIMITS.quoteChars);
+  assert.equal(/[\uD800-\uDFFF]/u.test(quote), false, 'no unpaired surrogate');
+  assert.equal(quote.endsWith('😀'), true);
+  assert.equal(normalizeQuote('x\uD800y\u0000z'), 'xyz');
 });

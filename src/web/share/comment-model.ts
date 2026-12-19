@@ -4,6 +4,7 @@ import {
   type ShareRect,
 } from '../../share-contract.ts';
 import type { Annotation, MarkKind } from '../../shared.ts';
+import { t } from '../i18n.ts';
 import type { ViewerComment } from './storage.ts';
 
 const clampUnit = (value: number): number => {
@@ -23,20 +24,38 @@ export function normalizeRects(rects: ShareRect[]): ShareRect[] {
   return rects.slice(0, SHARE_LIMITS.rectsPerComment).map(normalizeRect);
 }
 
+// The relay counts characters by code point and rejects NUL and unpaired surrogates.
+const wellFormed = (raw: string): string => raw.replace(/[\u0000\uD800-\uDFFF]/gu, '');
+const codePoints = (raw: string): string[] => Array.from(raw);
+
+export function characterCount(raw: string): number {
+  return codePoints(raw).length;
+}
+
 export function normalizeDisplayName(raw: string): string {
-  return raw
+  const name = raw
     .replace(/[\u0000-\u001f\u007f]+/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, SHARE_LIMITS.displayNameChars);
+    .trim();
+  return codePoints(wellFormed(name)).slice(0, SHARE_LIMITS.displayNameChars).join('');
 }
 
+/** Quotes are generated from the PDF, so they are shortened rather than refused. */
 export function normalizeQuote(raw: string): string {
-  return raw.trim().slice(0, SHARE_LIMITS.quoteChars);
+  return codePoints(wellFormed(raw).trim()).slice(0, SHARE_LIMITS.quoteChars).join('');
 }
 
+/** The reviewer's text is never shortened; callers check bodyTooLong first. */
 export function normalizeBody(raw: string): string {
-  return raw.trim().slice(0, SHARE_LIMITS.bodyChars);
+  return wellFormed(raw).trim();
+}
+
+export function bodyTooLong(raw: string): boolean {
+  return characterCount(normalizeBody(raw)) > SHARE_LIMITS.bodyChars;
+}
+
+export function bodyLengthMessage(): string {
+  return t('Shorten this comment to {max} characters or fewer.', { max: SHARE_LIMITS.bodyChars.toLocaleString() });
 }
 
 export function toShareKind(kind?: MarkKind): ShareCommentKind {

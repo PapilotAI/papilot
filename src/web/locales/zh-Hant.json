@@ -2622,5 +2622,7 @@
   "{n} comment waiting to save": "{n} 則註解等待儲存",
   "{n} comments waiting to save": "{n} 則註解等待儲存",
   "{n} conflict to resolve": "{n} 處衝突待解決",
-  "{n} conflicts to resolve": "{n} 處衝突待解決"
+  "{n} conflicts to resolve": "{n} 處衝突待解決",
+  "Could not load your comments.": "無法載入您的留言。",
+  "Shorten this comment to {max} characters or fewer.": "請將此留言縮短至 {max} 個字元以內。"
 }
