@@ -184,6 +184,39 @@ test('imports standard PDF annotations, extracts quotes, deduplicates on re-impo
   }
 });
 
+test('a share-link reviewer\'s exported note comes back as theirs, whatever name the PDF gives it', async () => {
+  const f = await fixture();
+  try {
+    f.manuscripts.pdf = (_id, key) => {
+      if (key !== 'current') throw Object.assign(new Error('This manuscript preview is out of date. Refresh it and try again.'), { statusCode: 404 });
+      return samplePdfPath;
+    };
+    const eve = { id: 'share:shr_1:prt_1', name: 'Eve', kind: 'guest' as const };
+    const base = { projectId: 'paper', key: 'current', page: 0, rect: [0.2, 0.2, 0.4, 0.25] as [number, number, number, number], quote: 'Title', source: null, createdAt: 1 };
+    f.store.saveAnnotation({ ...base, id: 'guest-note', comment: 'Always say "prove".', author: eve });
+    f.store.saveAnnotation({ ...base, id: 'own-note', rect: [0.5, 0.5, 0.7, 0.55], comment: 'Mine.' });
+    const exported = await f.local.inject({ url: '/api/projects/paper/manuscript/annotated.pdf?key=current', headers: f.as });
+    assert.equal(exported.statusCode, 200);
+    // Another PDF editor renames the reviewer; the note's id still names its source.
+    const edited = await PDFDocument.load(exported.rawPayload);
+    for (const ref of edited.getPage(0).node.Annots()?.asArray() ?? []) {
+      const annot = edited.context.lookup(ref, PDFDict);
+      if (decodePdfText(annot.get(PDFName.of('NM')), edited.context) === 'papilot:guest-note') annot.set(PDFName.of('T'), PDFHexString.fromText('The author'));
+    }
+    // The originals are gone, so importing creates copies rather than matching them.
+    f.store.deleteAnnotation('paper', 'guest-note'); f.store.deleteAnnotation('paper', 'own-note');
+    const form = multipartPdf(await edited.save());
+    const response = await f.local.inject({ method: 'POST', url: '/api/projects/paper/manuscript/annotations/import?key=current', headers: { ...f.as, 'content-type': form.contentType }, payload: form.payload });
+    assert.equal(response.statusCode, 200, response.body);
+    const { imported } = response.json() as PdfAnnotationImportResult;
+    assert.deepEqual(imported.map(note => [note.comment, note.author ?? null]).sort(), [['Always say "prove".', eve], ['Mine.', null]]);
+    const copy = imported.find(note => note.comment === 'Always say "prove".')!;
+    assert.match(notesInstructions([copy]), /from reviewer "Eve"\n[^]*Reviewer comment: "Always say \\"prove\\"\."/);
+  } finally {
+    await f.close();
+  }
+});
+
 test('skips out-of-range pages and rejects non-PDF, corrupt PDF, Markdown documents and stale preview keys', async () => {
   const f = await fixture();
   try {

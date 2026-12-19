@@ -2913,6 +2913,11 @@ export async function buildApp(options: AppOptions) {
               skippedDuplicates++;
             } else {
               const pdfImportId = item.externalId || (item.sourceId ? `papilot:${item.sourceId}` : undefined);
+              // A copy of a share-link reviewer's exported note stays theirs: the
+              // note it was exported from names them, whatever the PDF says.
+              const exported = item.sourceId ? store.findAnnotation(current.id, item.sourceId) : undefined;
+              const author = exported?.author?.kind === 'guest' ? exported.author
+                : item.author ? { id: 'pdf-import', name: item.author, kind: 'pdf-import' as const } : undefined;
               const note = store.saveAnnotation({
                 id: randomUUID(),
                 projectId: current.id,
@@ -2924,7 +2929,7 @@ export async function buildApp(options: AppOptions) {
                 ...(item.group ? { group: item.group } : {}),
                 ...(item.kind ? { kind: item.kind } : {}),
                 ...(item.stamp ? { stamp: item.stamp } : {}),
-                ...(item.author ? { author: { id: 'pdf-import', name: item.author, kind: 'pdf-import' as const } } : {}),
+                ...(author ? { author } : {}),
                 pdfImport: { ...(pdfImportId ? { id: pdfImportId } : {}), subtype: item.subtype },
                 comment: item.comment,
                 quote,
