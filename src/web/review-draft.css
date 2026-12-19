@@ -1,13 +1,12 @@
-/* Direction B — Academic Editorial (Craft / Apple):
- * Airy composer reference shelf with uniformly rounded 10px excerpt cards,
- * floating 2px inset pill rails, 5px semantic dots (no loud pills), and
- * calm borderless auto-growing inline note inputs. */
+/* Composer reference shelf: clean elevated cards with crisp semantic source
+ * tags, bounded inset quote wells with a 2px left rail strictly on the quoted
+ * excerpt, and calm borderless auto-growing inline note inputs. */
 .review-draft {
   margin: 0;
   padding: 6px 10px 8px;
   border-radius: 0;
   background: transparent;
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
 }
 
 .review-draft:first-child {
@@ -15,7 +14,7 @@
 }
 
 :root[data-theme="dark"] .review-draft {
-  border-bottom-color: rgb(255 255 255 / 7%);
+  border-bottom-color: rgb(255 255 255 / 8%);
 }
 
 .review-draft-heading {
@@ -27,7 +26,7 @@
   border: 0;
   border-radius: 7px;
   background: none;
-  color: var(--text-3);
+  color: var(--text-2);
   padding: 2px 4px 4px;
   font: inherit;
   text-align: left;
@@ -36,7 +35,7 @@
 }
 
 .review-draft-heading:hover {
-  color: var(--text-2);
+  color: var(--text);
 }
 
 .review-draft-heading:focus-visible {
@@ -45,31 +44,26 @@
 }
 
 .review-draft-heading > svg:first-child {
-  color: var(--text-3);
+  color: var(--text-2);
   flex-shrink: 0;
 }
 
 .review-draft-heading strong {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-3);
-  letter-spacing: 0.01em;
-}
-
-.review-draft-heading:hover strong {
-  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .review-draft-heading > span {
   font-size: 11px;
   margin-inline-start: auto;
-  color: var(--text-3);
+  color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
 
 .review-draft-heading > svg:last-child {
   flex-shrink: 0;
-  color: var(--text-3);
+  color: var(--text-2);
   transition: transform .16s ease-out;
 }
 
@@ -90,74 +84,46 @@
 
 .review-draft-decisions {
   font-size: 11px;
-  color: var(--text-3);
+  color: var(--text-2);
   margin: 0;
   padding: 2px 4px;
 }
 
 .review-draft-note {
-  --review-dot: var(--note-color, var(--text-3));
-  --review-rail: var(--note-color, color-mix(in srgb, var(--text) 20%, transparent));
+  --review-rail: var(--note-color, var(--line-strong));
   position: relative;
-  padding: 8px 10px 8px 17px;
+  padding: 8px 10px 8px;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--text) 3%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 65%, transparent);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
   transition: background-color .14s ease-out, box-shadow .14s ease-out;
 }
 
-:root[data-theme="dark"] .review-draft-note {
-  --review-rail: var(--note-color, rgb(255 255 255 / 18%));
-  background: rgb(0 0 0 / 34%);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 5.5%);
-}
-
-/* Floating 1.5px inset pill rail — never flush against a square corner. */
-.review-draft-note::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: 8px;
-  inset-block: 9px;
-  inline-size: 1.5px;
-  border-radius: 999px;
-  background: var(--review-rail);
-  transition: background-color .14s ease-out;
+:where(:root[data-theme="dark"]) .review-draft-note {
+  --review-rail: var(--note-color, rgb(255 255 255 / 26%));
+  background: rgb(255 255 255 / 3%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 9%);
 }
 
 .review-draft-note[data-version="before"] {
-  --review-dot: var(--red);
-  --review-rail: color-mix(in srgb, var(--red) 62%, transparent);
-}
-
-.review-draft-note[data-version="after"] {
-  --review-dot: var(--green);
-  --review-rail: color-mix(in srgb, var(--green) 62%, transparent);
-}
-
-.review-draft-note[data-version="chat"] {
-  --review-dot: var(--accent);
-}
-
-.review-draft-note:focus-within {
-  background: var(--raised);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line-strong) 92%, transparent);
-}
-
-:root[data-theme="dark"] .review-draft-note:focus-within {
-  background: rgb(0 0 0 / 48%);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 13%);
-}
-
-.review-draft-note:focus-within[data-version="chat"] {
-  --review-rail: color-mix(in srgb, var(--accent) 75%, transparent);
-}
-
-.review-draft-note:focus-within[data-version="before"] {
   --review-rail: var(--red);
 }
 
-.review-draft-note:focus-within[data-version="after"] {
+.review-draft-note[data-version="after"] {
   --review-rail: var(--green);
+}
+
+.review-draft-note[data-version="chat"] {
+  --review-rail: var(--accent);
+}
+
+.review-draft-note:focus-within {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, var(--line-strong));
+}
+
+:root[data-theme="dark"] .review-draft-note:focus-within {
+  background: rgb(255 255 255 / 4.5%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, rgb(255 255 255 / 14%));
 }
 
 .review-draft-location {
@@ -165,7 +131,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 3px;
+  margin-bottom: 5px;
 }
 
 .review-draft-jump {
@@ -177,8 +143,8 @@
   padding: 0;
   border: 0;
   background: none;
-  color: var(--text-3);
-  font: 11px/1.35 var(--sans);
+  color: var(--text-2);
+  font: 11.5px/1.35 var(--sans);
   text-align: left;
   cursor: pointer;
   transition: color .14s ease-out;
@@ -195,38 +161,50 @@
 }
 
 .review-draft-number {
-  font-family: var(--mono);
-  font-size: 10px;
-  font-weight: 500;
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 18px;
+  block-size: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: var(--bg-muted);
+  color: var(--text-2);
+  font: 600 10.5px/1 var(--mono);
   font-variant-numeric: tabular-nums;
-  color: var(--text-3);
-  opacity: 0.78;
   flex-shrink: 0;
+}
+
+:root[data-theme="dark"] .review-draft-number {
+  background: rgb(255 255 255 / 9%);
+  color: var(--text-2);
 }
 
 .review-draft-side {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 0;
-  background: transparent;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-muted);
   color: var(--text-2);
+  font-size: 11px;
   font-weight: 500;
+  line-height: 1.45;
   white-space: nowrap;
 }
 
-.review-draft-side::before {
-  content: "";
-  inline-size: 5px;
-  block-size: 5px;
-  border-radius: 999px;
-  background: var(--review-dot);
-  flex-shrink: 0;
+.review-draft-note[data-version="before"] .review-draft-side {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.review-draft-note[data-version="after"] .review-draft-side {
+  background: var(--green-soft);
+  color: var(--green);
 }
 
 .review-draft-note[data-version="chat"] .review-draft-side {
-  color: var(--text-3);
-  font-weight: 500;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .review-draft-page {
@@ -238,23 +216,22 @@
 }
 
 .review-draft-note:not([data-version="chat"]) .review-draft-page {
-  color: var(--text-3);
+  color: var(--text-2);
   font-weight: 400;
 }
 
 .review-draft-jump > svg:last-child {
   flex-shrink: 0;
   color: var(--text-3);
-  opacity: 0;
-  transform: translateX(-2px);
+  opacity: 0.65;
   transition: opacity .14s ease-out, transform .14s ease-out, color .14s ease-out;
 }
 
 .review-draft-jump:hover > svg:last-child,
 .review-draft-jump:focus-visible > svg:last-child {
-  opacity: 0.85;
+  opacity: 1;
   color: var(--text);
-  transform: translateX(1px);
+  transform: translateX(1.5px);
 }
 
 .review-draft-remove {
@@ -268,8 +245,8 @@
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--text-3);
-  opacity: 0.65;
+  color: var(--text-2);
+  opacity: 0.72;
   cursor: pointer;
   transition: background-color .14s ease-out, color .14s ease-out, opacity .14s ease-out;
 }
@@ -280,7 +257,7 @@
 }
 
 .review-draft-remove:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text) 7%, transparent);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
   color: var(--text);
 }
 
@@ -295,23 +272,44 @@
   cursor: default;
 }
 
+/* Distinct recessed quote well with a crisp 2px semantic rail strictly beside
+ * the quoted passage so it stays unmistakably separate from the user's comment. */
 .review-draft-note blockquote {
-  margin: 0 0 5px;
-  padding: 0;
+  position: relative;
+  margin: 0 0 6px;
+  padding: 5px 9px 5px 13px;
   border: 0;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--text) 3.5%, transparent);
   font-size: 12px;
-  line-height: 1.48;
+  line-height: 1.46;
   color: var(--text-2);
   white-space: pre-wrap;
-  max-height: 56px;
+  max-height: 58px;
   overflow-y: auto;
   overflow-wrap: anywhere;
   scrollbar-width: thin;
 }
 
+:root[data-theme="dark"] .review-draft-note blockquote {
+  background: rgb(0 0 0 / 38%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 6%);
+  color: color-mix(in srgb, var(--text) 82%, transparent);
+}
+
+.review-draft-note blockquote::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 5px;
+  inset-block: 6px;
+  inline-size: 2px;
+  border-radius: 999px;
+  background: var(--review-rail);
+}
+
 .review-draft-note small {
   display: block;
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-3);
   margin: -1px 0 4px;
 }
@@ -337,7 +335,7 @@
   font: 12.5px/1.5 var(--sans);
   min-block-size: 21px;
   max-block-size: 120px;
-  padding: 1px 0 0;
+  padding: 1px 1px 0;
   background: transparent;
   border: 0;
   resize: none;
@@ -357,13 +355,13 @@
   padding: 8px 10px;
   min-block-size: 38px;
   border-radius: 9px;
-  background: color-mix(in srgb, var(--text) 3%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 65%, transparent);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 
 @media (hover: none), (pointer: coarse) {
   .review-draft-jump > svg:last-child {
-    opacity: 0.55;
+    opacity: 0.7;
     transform: none;
   }
 
@@ -394,7 +392,6 @@
   .review-draft-heading,
   .review-draft-heading > svg:last-child,
   .review-draft-note,
-  .review-draft-note::before,
   .review-draft-jump,
   .review-draft-jump > svg:last-child,
   .review-draft-remove {
@@ -407,13 +404,13 @@
     border-bottom: 1px solid CanvasText;
   }
 
-  .review-draft-note {
+  .review-draft-note,
+  .review-draft-note blockquote {
     border: 1px solid CanvasText;
     box-shadow: none;
   }
 
-  .review-draft-note::before,
-  .review-draft-side::before {
+  .review-draft-note blockquote::before {
     forced-color-adjust: none;
     background: Highlight;
   }

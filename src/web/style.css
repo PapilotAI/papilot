@@ -831,28 +831,32 @@ button.collab-note-pill.is-linked:focus-visible{outline:2px solid var(--accent);
 .worker-stop{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0 8px}
 .worker-stop .inline-error{margin:0}
 .notes-message .message-body{white-space:normal;padding:10px 12px 11px}
-.sent-notes-head{display:flex;align-items:center;gap:5px;margin:0 2px 7px;font-size:11px;font-weight:500;color:var(--text-3);letter-spacing:.01em}
-.sent-notes-head>svg{color:var(--text-3);flex-shrink:0;opacity:.75}
+.sent-notes-head{display:flex;align-items:center;gap:5px;margin:0 2px 7px;font-size:11.5px;font-weight:500;color:var(--text-2);letter-spacing:.005em}
+.sent-notes-head>svg{color:var(--text-2);flex-shrink:0;opacity:.8}
 .sent-notes{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
 .sent-notes li+li{margin-top:0;padding-top:10px;border-top:1px solid color-mix(in srgb,var(--line) 65%,transparent)}
-:root[data-theme="dark"] .sent-notes li+li{border-top-color:rgb(255 255 255 / 7%)}
-/* Direction B — Academic Editorial inset paper card holding both eyebrow + quote. */
-.sent-note-excerpt{position:relative;padding:8px 11px 8px 17px;border-radius:10px;background:color-mix(in srgb,var(--raised) 82%,transparent);border:1px solid color-mix(in srgb,var(--line) 72%,transparent);transition:border-color .14s ease-out,background-color .14s ease-out}
-:root[data-theme="dark"] .sent-note-excerpt{background:rgb(0 0 0 / 28%);border-color:rgb(255 255 255 / 6%)}
-.sent-note-excerpt::before{content:"";position:absolute;inset-inline-start:8px;inset-block:9px;inline-size:1.5px;border-radius:999px;background:var(--note-color,color-mix(in srgb,var(--text) 20%,transparent));transition:background-color .14s ease-out}
-:root[data-theme="dark"] .sent-note-excerpt::before{background:var(--note-color,rgb(255 255 255 / 18%))}
-.sent-note-where{display:block;margin-bottom:3px;font:10.5px/1.4 var(--mono);color:var(--text-3)}
-.sent-note-heading{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:3px}
+:root[data-theme="dark"] .sent-notes li+li{border-top-color:rgb(255 255 255 / 8%)}
+/* Inset paper card holding both eyebrow and quote with clear contrast in light and OLED dark. */
+.sent-note-excerpt{position:relative;padding:8px 11px 8px 17px;border-radius:10px;background:color-mix(in srgb,var(--raised) 88%,transparent);border:1px solid color-mix(in srgb,var(--line) 78%,transparent);transition:border-color .14s ease-out,background-color .14s ease-out}
+:root[data-theme="dark"] .sent-note-excerpt{background:rgb(0 0 0 / 40%);border-color:rgb(255 255 255 / 11%)}
+.sent-note-excerpt::before{content:"";position:absolute;inset-inline-start:8px;inset-block:9px;inline-size:2px;border-radius:999px;background:var(--note-color,color-mix(in srgb,var(--text) 24%,transparent));transition:background-color .14s ease-out}
+:root[data-theme="dark"] .sent-note-excerpt::before{background:var(--note-color,rgb(255 255 255 / 26%))}
+.sent-note-excerpt:has([data-source="chat"])::before{background:var(--note-color,color-mix(in srgb,var(--accent) 72%,transparent))}
+:root[data-theme="dark"] .sent-note-excerpt:has([data-source="chat"])::before{background:var(--note-color,var(--accent))}
+.sent-note-where{display:block;margin-bottom:3px;font:11px/1.4 var(--mono);color:var(--text-2)}
+.sent-note-heading{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px}
 .sent-note-heading .sent-note-where{display:flex;align-items:center;min-inline-size:0;margin:0}
-.sent-note-heading[data-source="chat"] .sent-note-where{font:10.5px/1.4 var(--sans)}
+.sent-note-heading[data-source="chat"] .sent-note-where{font:11px/1.4 var(--sans)}
 .sent-note-location{display:inline-flex;align-items:center;flex-wrap:wrap;gap:5px;min-width:0;overflow-wrap:anywhere}
-.sent-note-source{display:inline-flex;align-items:center;gap:5px;color:var(--text-3);font-weight:500}
+.sent-note-source{display:inline-flex;align-items:center;gap:5px;color:var(--text-2);font-weight:500}
 .sent-note-source::before{content:"";inline-size:5px;block-size:5px;border-radius:999px;background:var(--accent);flex-shrink:0}
-.sent-note-speaker{color:var(--text-2);font-weight:500}
+.sent-note-speaker{color:var(--text);font-weight:500}
 .sent-notes blockquote{margin:0;padding:0;border:0;background:transparent;font-size:12px;line-height:1.5;font-style:normal;color:var(--text-2);white-space:pre-wrap;overflow-wrap:anywhere;transition:color .14s ease-out}
+:root[data-theme="dark"] .sent-notes blockquote{color:color-mix(in srgb,var(--text) 82%,transparent)}
 .sent-note-region{display:block;font-size:12px;color:var(--text-3)}
 .sent-notes p{margin:7px 2px 0;font-size:13px;line-height:1.56;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere}
-.sent-note-number{display:inline-block;flex-shrink:0;margin-inline-end:6px;color:var(--text-3);opacity:.78;font:500 10px/1 var(--mono);font-variant-numeric:tabular-nums}
+.sent-note-number{display:inline-grid;place-items:center;flex-shrink:0;min-inline-size:17px;block-size:17px;padding:0 4px;margin-inline-end:6px;border-radius:5px;background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text-2);font:600 10px/1 var(--mono);font-variant-numeric:tabular-nums}
+:root[data-theme="dark"] .sent-note-number{background:rgb(255 255 255 / 10%);color:var(--text-2)}
 .sent-notes li.linked-note-selected{outline:2px solid var(--accent-line);outline-offset:5px;border-radius:8px}
 .notes-request-reply{margin:8px 2px 0;font-size:13px;line-height:1.56;color:var(--text)}
 .notes-request-reply.has-divider{margin-top:10px;padding-top:10px;border-top:1px solid color-mix(in srgb,var(--line) 65%,transparent)}
@@ -1871,34 +1875,35 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .pdf-reading-notes .notes-panel{padding:4px 8px 12px}
 }
 .task-notes-panel{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;font-size:12px;color:var(--text-2)}
-.task-notes-panel .note-selection-head{padding:2px 2px 8px;font-size:11px;font-weight:500;color:var(--text-3);letter-spacing:.01em}
-.task-notes-panel .note-select-all{padding:3px 7px;border-radius:6px;font-size:11px;color:var(--text-3);transition:background-color .14s ease-out,color .14s ease-out}
+.task-notes-panel .note-selection-head{padding:2px 2px 6px;font-size:11.5px;font-weight:500;color:var(--text-2)}
+.task-notes-panel .note-select-all{padding:3px 7px;border-radius:6px;font-size:11.5px;color:var(--text-2);transition:background-color .14s ease-out,color .14s ease-out}
 .task-notes-panel .note-select-all:hover:not(:disabled){background:var(--bg-muted);color:var(--text)}
-.task-note-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
-.task-note-reference{padding:9px 10px 10px 12px;margin:0;border-radius:10px;transition:background-color .14s ease-out}
-.task-note-reference:not(:first-child){border-top:1px solid color-mix(in srgb,var(--line) 65%,transparent);border-radius:0 0 10px 10px}
-.task-note-reference:hover{background:color-mix(in srgb,var(--bg-muted) 52%,transparent)}
-.task-note-comment{margin:7px 2px 0;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55 var(--sans);color:var(--text)}
-.task-note-remove{flex:none;color:var(--text-3);opacity:.65;transition:opacity .14s ease-out,color .14s ease-out}
+.task-note-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.task-note-reference{padding:7px 6px 8px;margin:0;border-radius:8px;transition:background-color .14s ease-out}
+.task-note-reference:not(:first-child){border-top:1px solid color-mix(in srgb,var(--line) 70%,transparent);border-radius:0 0 8px 8px}
+.task-note-reference:hover{background:color-mix(in srgb,var(--bg-muted) 56%,transparent)}
+.task-note-comment{margin:6px 2px 0;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.5 var(--sans);color:var(--text)}
+.task-note-remove{flex:none;color:var(--text-2);opacity:.78;transition:opacity .14s ease-out,color .14s ease-out}
 .task-note-remove:hover:not(:disabled){color:var(--text);opacity:1}
 @media(pointer:coarse){.note-head .task-note-remove{width:36px;height:36px;opacity:1}}
 .task-note-cards>li{margin:0}
-.task-notes-panel .task-note-cards>li>.pdf-note-inline{padding:11px 12px 12px 13px;border:1px solid color-mix(in srgb,var(--line) 82%,transparent);border-radius:13px;background:var(--raised);box-shadow:0 1px 2px rgb(0 0 0 / 3%);transition:border-color .14s ease-out,background-color .14s ease-out}
-:root[data-theme="dark"] .task-notes-panel .task-note-cards>li>.pdf-note-inline{border-color:rgb(255 255 255 / 8%);background:var(--raised);box-shadow:inset 0 1px 0 rgb(255 255 255 / 3.5%)}
+.task-notes-panel .task-note-cards>li>.pdf-note-inline{padding:9px 10px 10px;border:1px solid color-mix(in srgb,var(--line) 86%,transparent);border-radius:11px;background:var(--raised);box-shadow:0 1px 2px rgb(0 0 0 / 3%);transition:border-color .14s ease-out,background-color .14s ease-out}
+:root[data-theme="dark"] .task-notes-panel .task-note-cards>li>.pdf-note-inline{border-color:rgb(255 255 255 / 9%);background:var(--raised);box-shadow:inset 0 1px 0 rgb(255 255 255 / 4%)}
 .task-notes-panel .task-note-cards>li>.pdf-note-inline:hover{background:var(--raised);border-color:var(--line-strong)}
-:root[data-theme="dark"] .task-notes-panel .task-note-cards>li>.pdf-note-inline:hover{background:var(--raised);border-color:rgb(255 255 255 / 14%)}
-.task-notes-panel .annotation-group{margin:0 0 8px;border-color:color-mix(in srgb,var(--line) 82%,transparent);border-radius:13px;background:var(--raised);box-shadow:0 1px 2px rgb(0 0 0 / 3%)}
-:root[data-theme="dark"] .task-notes-panel .annotation-group{border-color:rgb(255 255 255 / 8%);background:var(--raised);box-shadow:inset 0 1px 0 rgb(255 255 255 / 3.5%)}
-/* Quiet tabular index instead of a bright blue pill badge inside the editorial card. */
-.task-notes-panel .note-number{min-width:auto;height:20px;padding:0 3px;border-radius:4px;background:transparent;color:var(--text-3);opacity:.78;font-family:var(--mono);font-size:11px;font-weight:500}
-.task-notes-panel .note-number:hover:not(:disabled){background:var(--bg-muted);color:var(--text);opacity:1}
-.task-notes-panel .pdf-note-inline .pdf-suggestion-body p,.task-notes-panel .pdf-note-inline .pdf-note-input{font-size:13px;line-height:1.55;color:var(--text)}
+:root[data-theme="dark"] .task-notes-panel .task-note-cards>li>.pdf-note-inline:hover{background:var(--raised);border-color:rgb(255 255 255 / 15%)}
+.task-notes-panel .annotation-group{margin:0 0 6px;border-color:color-mix(in srgb,var(--line) 86%,transparent);border-radius:11px;background:var(--raised);box-shadow:0 1px 2px rgb(0 0 0 / 3%)}
+:root[data-theme="dark"] .task-notes-panel .annotation-group{border-color:rgb(255 255 255 / 9%);background:var(--raised);box-shadow:inset 0 1px 0 rgb(255 255 255 / 4%)}
+.task-notes-panel .group-locations{max-height:none;overflow:visible;padding:0 8px 6px}
+/* Keep crisp PDF pin badges matching the manuscript markers in light and dark modes. */
+.task-notes-panel .note-number{min-width:20px;height:20px;padding:0 5px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-family:var(--sans);font-size:11px;font-weight:600;opacity:1}
+.task-notes-panel .note-number:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 20%,transparent);color:var(--accent)}
+.task-notes-panel .pdf-note-inline .pdf-suggestion-body p,.task-notes-panel .pdf-note-inline .pdf-note-input{font-size:12.5px;line-height:1.5;color:var(--text)}
 .task-notes-panel .note-placement-warning{font-size:11px;color:var(--amber-text)}
-/* Keep secondary note actions quiet until hover or keyboard focus on desktop pointers,
-   while keeping the group header's own color dot always visible. */
+/* Keep edit/delete actions softly visible at rest (never hidden), brightening on
+   hover or focus, while assigned color group dots stay at full opacity. */
 @media(hover:hover) and (pointer:fine){
-  .task-notes-panel :is(.pdf-note-inline,.task-note-reference) :is(.group-picker,.pdf-note-edit-control,.pdf-note-delete){opacity:0;transition:opacity .14s ease-out}
-  .task-notes-panel :is(.pdf-note-inline,.task-note-reference):is(:hover,:focus-within) :is(.group-picker,.pdf-note-edit-control,.pdf-note-delete,.task-note-remove){opacity:1}
+  .task-notes-panel :is(.pdf-note-inline,.task-note-reference) :is(.pdf-note-edit-control,.pdf-note-delete,.group-picker .group-select:not([data-group])){opacity:.68;transition:opacity .14s ease-out}
+  .task-notes-panel :is(.pdf-note-inline,.task-note-reference):is(:hover,:focus-within) :is(.pdf-note-edit-control,.pdf-note-delete,.group-picker .group-select,.task-note-remove){opacity:1}
 }
 
 .ai-review-view{display:flex;flex:1;flex-direction:column;min-height:0;min-width:0}
@@ -1914,7 +1919,7 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
 .sent-notes li[data-note-result]:hover .sent-note-speaker { color: var(--text); }
 .sent-notes li[data-note-result]:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 8px; }
 @media (prefers-reduced-motion: reduce) {
-  .sent-note-excerpt, .sent-note-excerpt::before, .sent-notes blockquote, .task-note-reference, .task-note-remove, .task-notes-panel .task-note-cards>li>.pdf-note-inline, .task-notes-panel :is(.group-picker,.pdf-note-edit-control,.pdf-note-delete) { transition: none; }
+  .sent-note-excerpt, .sent-note-excerpt::before, .sent-notes blockquote, .task-note-reference, .task-note-remove, .task-notes-panel .task-note-cards>li>.pdf-note-inline, .task-notes-panel :is(.pdf-note-edit-control,.pdf-note-delete,.group-picker .group-select) { transition: none; }
 }
 @media (forced-colors: active) {
   .sent-note-excerpt { border-color: CanvasText; }
