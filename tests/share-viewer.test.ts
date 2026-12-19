@@ -18,9 +18,13 @@ import {
   editIntent,
   markCreateSent,
   mergeServerAndOutbox,
+  UNLOCKED_QUEUE_PREFIX,
+  knownParticipantKey,
+  legacyOutboxKey,
+  legacyQueueId,
   nextRequest,
-  outboxStorageKey,
   participantStorageKey,
+  queueEntryKey,
   resetStorageProbeForTests,
   retryEntry,
   settleConflict,
@@ -28,6 +32,7 @@ import {
   settleSaved,
   type Outbox,
   type OutboxEntry,
+  type QueuedEntry,
 } from '../src/web/share/storage.ts';
 import { parseShareLinkInput, readTokenFromHash } from '../src/web/share/token.ts';
 
@@ -253,129 +258,236 @@ function withStorage(run: (storage: { backing: Map<string, string>; refuse: (tes
 }
 
 const reviewer = { participantId: 'prt_1', participantToken: 'ptok_1', displayName: 'Ada' };
+const at = (minute: number) => `2026-01-01T00:${String(minute).padStart(2, '0')}:00.000Z`;
+const stored = (backing: Map<string, string>, key: string) => JSON.parse(backing.get(key)!) as QueuedEntry;
+// A tab that holds its queue's lock: it writes its own queue.
+function tab(shareId: string, queueId: string) {
+  const store = new ShareStore(shareId, queueId);
+  assert.equal(store.start(true), true);
+  return store;
+}
 
-test('only the editor tab writes the outbox; it keeps it in memory and writes it through', () => withStorage(({ backing }) => {
-  const editor = new ShareStore('shr_1');
-  editor.editing = true;
-  assert.equal(editor.setParticipant(reviewer), true);
-  const reader = new ShareStore('shr_1');
-  assert.equal(reader.participant?.participantId, 'prt_1', 'another tab finds the stored reviewer');
+test('each tab writes only its own queue, one key per comment, for the reviewer it was written for', () => withStorage(({ backing }) => {
+  const tabA = new ShareStore('shr_1', 'qa');
+  // Before it holds its queue's lock, a tab writes nothing.
+  assert.equal(tabA.saveParticipant(reviewer, true), false);
+  assert.equal(tabA.apply('cli-a', () => addComment('cli-a', payload), 'prt_1'), false);
+  assert.equal(backing.size, 0);
+  assert.equal(tabA.start(true), true);
+  assert.equal(tabA.saveParticipant(reviewer, true), true);
+  assert.deepEqual(JSON.parse(backing.get(participantStorageKey('shr_1'))!), reviewer);
+  assert.deepEqual(JSON.parse(backing.get(knownParticipantKey('shr_1', 'prt_1'))!), reviewer);
 
-  // A tab that is not the editor changes nothing, and is not read-only for it.
-  assert.equal(reader.apply('cli-r', () => addComment('cli-r', payload)), false);
-  assert.equal(reader.setParticipant({ ...reviewer, displayName: 'Other' }), false);
-  assert.equal(reader.readOnly, false);
-  assert.equal(backing.has(outboxStorageKey('shr_1', 'prt_1', 'cli-r')), false);
+  assert.equal(tabA.apply('cli-a', () => addComment('cli-a', payload, at(1)), 'prt_1'), true);
+  assert.equal(stored(backing, queueEntryKey('shr_1', 'qa', 'cli-a')).participantId, 'prt_1');
+  const tabB = tab('shr_1', 'qb');
+  assert.equal(tabB.participant?.participantId, 'prt_1', 'another tab finds the current reviewer');
+  assert.deepEqual(tabB.adoptable(), ['qa']);
+  assert.deepEqual(Object.keys(tabB.queue), [], 'tab A\'s queue is not tab B\'s');
+  assert.deepEqual(Object.keys(tabB.visible()), ['cli-a'], 'but tab B shows its entries');
+  assert.equal(tabB.visible()['cli-a'].mine, false);
 
-  // The editor writes each comment's entry under its own key, and readers see it on reload.
-  assert.equal(editor.apply('cli-a', () => addComment('cli-a', payload)), true);
-  assert.equal(editor.apply('cli-b', () => addComment('cli-b', { ...payload, body: 'Second' })), true);
-  reader.reload();
-  assert.deepEqual(Object.keys(reader.outbox).sort(), ['cli-a', 'cli-b']);
+  // Tab B's edit of tab A's comment goes to tab B's own queue, never to tab A's key.
+  const before = backing.get(queueEntryKey('shr_1', 'qa', 'cli-a'));
+  assert.equal(tabB.apply('cli-a', entry => editIntent(entry, 'cli-a', 'From B', 0, at(2)), 'prt_1'), true);
+  assert.equal(backing.get(queueEntryKey('shr_1', 'qa', 'cli-a')), before);
+  const fromB = stored(backing, queueEntryKey('shr_1', 'qb', 'cli-a'));
+  assert.equal(fromB.participantId, 'prt_1');
+  assert.equal(fromB.createSent, true, 'tab A may have sent its create, so tab B never cancels or rewrites it');
+  assert.deepEqual(nextRequest(fromB), { op: 'create', payload }, 'tab B sends the identical create, then its text');
 
-  // Transitions build on the editor's own entry, never on a copy re-read from storage.
-  backing.set(outboxStorageKey('shr_1', 'prt_1', 'cli-a'), JSON.stringify(edit(undefined, 'cli-a', 'Stray write', 1)));
+  // Transitions for server answers build on the tab's own entry, never on a copy re-read from storage.
+  backing.set(queueEntryKey('shr_1', 'qb', 'cli-a'), JSON.stringify({ ...fromB, intent: { op: 'save', body: 'Stray write' } }));
   const seen: Array<OutboxEntry | undefined> = [];
-  editor.apply('cli-a', entry => {
+  tabB.apply('cli-a', entry => {
     seen.push(entry);
     return entry ?? null;
   });
-  assert.deepEqual(seen[0]?.intent, { op: 'save', body: payload.body });
-  assert.deepEqual(JSON.parse(backing.get(outboxStorageKey('shr_1', 'prt_1', 'cli-a'))!).intent, { op: 'save', body: payload.body });
+  assert.deepEqual(seen[0]?.intent, { op: 'save', body: 'From B' });
+  assert.equal(new ShareStore('shr_2', 'qc').participant, null, 'other shares are separate');
+}));
 
-  // A new editor starts from what is stored; other shares are separate, and a finished entry is removed.
-  assert.equal(new ShareStore('shr_2').participant, null);
-  editor.apply('cli-b', () => null);
-  assert.deepEqual(Object.keys(new ShareStore('shr_1').outbox), ['cli-a']);
+test('a tab adopts a closed tab\'s queue, keeping each comment\'s newest intent', () => withStorage(({ backing }) => {
+  const tabA = tab('shr_ad', 'qa');
+  tabA.saveParticipant(reviewer, true);
+  const tabB = tab('shr_ad', 'qb');
+  tabB.apply('cli-2', () => editIntent(undefined, 'cli-2', 'B older', 4, at(2)), 'prt_1');
+  tabA.apply('cli-1', () => addComment('cli-1', payload, at(1)), 'prt_1');
+  tabA.apply('cli-2', () => editIntent(undefined, 'cli-2', 'A newer', 3, at(5)), 'prt_1');
+  tabA.apply('cli-3', () => editIntent(undefined, 'cli-3', 'A older', 2, at(1)), 'prt_1');
+  // Tab B's entry for this one is newer than tab A's.
+  tabB.reload();
+  tabB.apply('cli-3', () => editIntent(undefined, 'cli-3', 'B newer', 2, at(6)), 'prt_1');
+
+  // Tab A closes: its lock frees, and tab B, granted it, moves A's queue into its own.
+  assert.equal(tabB.adopt('qa'), true);
+  assert.deepEqual([...backing.keys()].filter(key => key.includes(':qa:')), [], 'tab A\'s queue is gone from storage');
+  assert.deepEqual(Object.keys(tabB.queue).sort(), ['cli-1', 'cli-2', 'cli-3']);
+  assert.deepEqual(tabB.queue['cli-1'].intent, { op: 'save', body: payload.body });
+  assert.deepEqual(tabB.queue['cli-1'].create, payload, 'an unsent create is still sent');
+  assert.deepEqual(tabB.queue['cli-2'].intent, { op: 'save', body: 'A newer' }, 'the newer intent wins');
+  assert.equal(tabB.queue['cli-2'].revision, 4, 'on the later confirmed revision');
+  assert.deepEqual(tabB.queue['cli-3'].intent, { op: 'save', body: 'B newer' });
+  assert.deepEqual(stored(backing, queueEntryKey('shr_ad', 'qb', 'cli-2')).intent, { op: 'save', body: 'A newer' });
+  assert.deepEqual(tabB.adoptable(), []);
+
+  // A queue written without Web Locks is never adopted: nobody can tell whether its tab is still open.
+  const lockless = new ShareStore('shr_ad', 'qn');
+  lockless.start(false);
+  lockless.apply('cli-4', () => addComment('cli-4', payload, at(7)), 'prt_1');
+  assert.equal(lockless.queueId.startsWith(UNLOCKED_QUEUE_PREFIX), true);
+  tabB.reload();
+  assert.deepEqual(tabB.adoptable(), []);
+  assert.equal(tabB.visible()['cli-4'].mine, false, 'its entries are still shown');
+}));
+
+test('a change builds on the newest intent queued in any tab, and each live tab sends only its own', () => withStorage(({ backing }) => {
+  const tabA = tab('shr_new', 'qa');
+  tabA.saveParticipant(reviewer, true);
+  tabA.apply('cli-1', () => editIntent(undefined, 'cli-1', 'A first', 2, at(1)), 'prt_1');
+  const tabB = tab('shr_new', 'qb');
+  tabB.apply('cli-1', entry => editIntent(entry, 'cli-1', 'B later', 2, at(2)), 'prt_1');
+  assert.equal(stored(backing, queueEntryKey('shr_new', 'qb', 'cli-1')).revision, 2, 'tab B builds on tab A\'s entry');
+
+  // Each live tab keeps and sends its own intent; the server's latest save decides between them.
+  tabA.reload();
+  assert.deepEqual(tabA.queue['cli-1'].intent, { op: 'save', body: 'A first' });
+  assert.deepEqual(tabA.visible()['cli-1'].intent, { op: 'save', body: 'B later' }, 'every tab shows the newest intent');
+  assert.equal(tabA.visible()['cli-1'].mine, false);
+
+  // A reviewer's change is newer than the intent it builds on, even if this tab's clock is behind.
+  tabB.apply('cli-1', entry => editIntent(entry, 'cli-1', 'B ahead', 2, at(30)), 'prt_1');
+  tabA.reload();
+  assert.equal(tabA.apply('cli-1', entry => editIntent(entry, 'cli-1', 'A newest', 2, at(10)), 'prt_1'), true);
+  assert.equal(tabA.queue['cli-1'].updatedAt > at(30), true);
+  tabB.reload();
+  assert.deepEqual(tabB.visible()['cli-1'].intent, { op: 'save', body: 'A newest' });
+
+  // Deleting a comment whose unsent create lives in another tab's queue is sent, never dropped locally.
+  tabB.apply('cli-4', () => addComment('cli-4', payload, at(11)), 'prt_1');
+  tabA.reload();
+  assert.equal(tabA.apply('cli-4', entry => deleteIntent(entry, 'cli-4', 0), 'prt_1'), true);
+  assert.deepEqual(tabA.queue['cli-4'].intent, { op: 'delete' });
+  assert.deepEqual(nextRequest(tabA.queue['cli-4']), { op: 'create', payload }, 'the create first, then the delete');
+  assert.equal(tabA.visible()['cli-4'].intent.op, 'delete', 'the comment shows as deleted');
+}));
+
+test('an earlier build\'s shared outbox is read as a queue left by a closed tab and moves into the adopting tab\'s queue', () => withStorage(({ backing }) => {
+  backing.set(participantStorageKey('shr_old'), JSON.stringify({ ...reviewer, nameUpdatedAt: '2026-01-01T00:00:00.000Z' }));
+  const conflicted = { ...edit(undefined, 'cli-o', 'Mine', 2, at(1)), conflict: serverComment('cli-o', 3, 'Theirs') };
+  backing.set(legacyOutboxKey('shr_old', 'prt_1', 'cli-o'), JSON.stringify(conflicted));
+  backing.set(legacyOutboxKey('shr_old', 'prt_1', 'cli-n'), JSON.stringify(addComment('cli-n', payload, at(2))));
+
+  const tabA = tab('shr_old', 'qa');
+  assert.deepEqual(tabA.participant, reviewer, 'fields an earlier build stored besides these are dropped');
+  assert.deepEqual(tabA.adoptable(), [legacyQueueId('prt_1')]);
+  assert.deepEqual(Object.keys(tabA.visible()).sort(), ['cli-n', 'cli-o'], 'shown before it is adopted');
+  assert.equal(tabA.adopt(legacyQueueId('prt_1')), true);
+  assert.deepEqual([...backing.keys()].filter(key => key.includes(':outbox:')), [], 'the old keys are gone');
+  const entry = stored(backing, queueEntryKey('shr_old', 'qa', 'cli-o'));
+  assert.equal(entry.participantId, 'prt_1', 'written for the participant of the old key');
+  assert.equal('conflict' in entry, false, 'the old conflict field is dropped');
+  assert.deepEqual(nextRequest(entry), { op: 'edit', body: 'Mine', baseRevision: 2 });
+  assert.deepEqual(nextRequest(tabA.queue['cli-n']), { op: 'create', payload });
+
+  // Without Web Locks, an earlier build's outbox moves into the tab's own queue when it starts.
+  backing.set(legacyOutboxKey('shr_old', 'prt_1', 'cli-x'), JSON.stringify(addComment('cli-x', payload, at(3))));
+  const lockless = new ShareStore('shr_old', 'qn');
+  lockless.start(false);
+  assert.deepEqual(Object.keys(lockless.queue), ['cli-x']);
+  assert.equal(backing.has(legacyOutboxKey('shr_old', 'prt_1', 'cli-x')), false);
+}));
+
+test('tabs that join at once keep both reviewers, and every queued comment keeps its own token', () => withStorage(({ backing }) => {
+  const tabA = tab('shr_id', 'qa');
+  const tabB = tab('shr_id', 'qb');
+  const second = { participantId: 'prt_2', participantToken: 'ptok_2', displayName: 'Bea' };
+  // Neither tab had seen the other's reviewer when it joined.
+  assert.equal(tabA.saveParticipant(reviewer, true), true);
+  tabA.apply('cli-a', () => addComment('cli-a', payload, at(1)), 'prt_1');
+  assert.equal(tabB.saveParticipant(second, true), true);
+  tabB.apply('cli-b', () => addComment('cli-b', payload, at(2)), 'prt_2');
+
+  // The current reviewer is the one stored last; tab A follows it, and still knows its own reviewer and token.
+  tabA.reload();
+  assert.equal(tabA.participant?.participantId, 'prt_2');
+  assert.deepEqual([...tabA.participants.keys()].sort(), ['prt_1', 'prt_2']);
+  assert.equal(tabA.queue['cli-a'].participantId, 'prt_1');
+  assert.equal(tabA.participants.get('prt_1')?.participantToken, 'ptok_1');
+
+  // A tab that adopts tab A's queue finds the token too, even after the current reviewer changed.
+  const tabC = tab('shr_id', 'qc');
+  tabC.adopt('qa');
+  assert.equal(tabC.queue['cli-a'].participantId, 'prt_1');
+  assert.equal(tabC.participants.get('prt_1')?.participantToken, 'ptok_1');
+
+  // A rename keeps the reviewer's own key in step; renaming another reviewer leaves the current one alone.
+  assert.equal(tabC.saveParticipant({ ...reviewer, displayName: 'Ada Renamed' }, false), true);
+  assert.equal(JSON.parse(backing.get(participantStorageKey('shr_id'))!).participantId, 'prt_2');
+  assert.equal(JSON.parse(backing.get(knownParticipantKey('shr_id', 'prt_1'))!).displayName, 'Ada Renamed');
+  assert.equal(tabC.saveParticipant({ ...second, displayName: 'Bea Renamed' }, false), true);
+  assert.equal(JSON.parse(backing.get(participantStorageKey('shr_id'))!).displayName, 'Bea Renamed');
+
+  // Reviewers are never forgotten, even if storage loses the current one.
+  backing.delete(participantStorageKey('shr_id'));
+  tabC.reload();
+  assert.equal(tabC.participant?.participantId, 'prt_2');
+  assert.equal(new ShareStore('shr_id', 'qd').participants.size, 2);
 }));
 
 test('a write storage refuses is not applied and leaves the share read-only for the page', () => withStorage(({ backing, refuse }) => {
-  const tabA = new ShareStore('shr_q');
-  tabA.editing = true;
-  tabA.setParticipant(reviewer);
-  const tabB = new ShareStore('shr_q');
-  assert.equal(tabA.apply('cli-q', () => addComment('cli-q', payload)), true);
-  const stored = backing.get(outboxStorageKey('shr_q', 'prt_1', 'cli-q'));
+  const tabA = tab('shr_q', 'qa');
+  tabA.saveParticipant(reviewer, true);
+  const tabB = tab('shr_q', 'qb');
+  assert.equal(tabA.apply('cli-q', () => addComment('cli-q', payload, at(1)), 'prt_1'), true);
+  const key = queueEntryKey('shr_q', 'qa', 'cli-q');
+  const before = backing.get(key);
 
   // Storage refuses tab A's edit: nothing changes, and A only reads from then on.
   refuse(value => value.includes('A newer'));
-  assert.equal(tabA.apply('cli-q', entry => edit(entry, 'cli-q', 'A newer', 0)), false);
+  assert.equal(tabA.apply('cli-q', entry => edit(entry, 'cli-q', 'A newer', 0), 'prt_1'), false);
   assert.equal(tabA.readOnly, true);
-  assert.equal(tabA.editing, false, 'it stops being the editor');
-  assert.equal(backing.get(outboxStorageKey('shr_q', 'prt_1', 'cli-q')), stored);
-  assert.deepEqual(tabA.outbox['cli-q'].intent, { op: 'save', body: payload.body }, 'the tab shows what is stored');
+  assert.equal(tabA.ready, false, 'it stops writing its queue');
+  assert.equal(backing.get(key), before);
+  assert.deepEqual(tabA.queue, {});
+  assert.deepEqual(tabA.visible()['cli-q'].intent, { op: 'save', body: payload.body }, 'the tab shows what is stored');
 
   // Deleting the unsent comment is refused too, even with storage accepting writes again, so it is never published later.
   refuse(() => false);
-  assert.equal(tabA.apply('cli-q', entry => deleteIntent(entry, 'cli-q', 0)), false);
-  assert.ok(backing.has(outboxStorageKey('shr_q', 'prt_1', 'cli-q')));
-  assert.equal(tabA.setParticipant({ ...reviewer, displayName: 'Renamed' }), false);
-  assert.equal(new ShareStore('shr_q').readOnly, true, 'the share stays read-only until the page reloads');
+  assert.equal(tabA.apply('cli-q', entry => deleteIntent(entry, 'cli-q', 0), 'prt_1'), false);
+  assert.ok(backing.has(key));
+  assert.equal(tabA.saveParticipant({ ...reviewer, displayName: 'Renamed' }, false), false);
+  assert.equal(new ShareStore('shr_q', 'qr').readOnly, true, 'the share stays read-only until the page reloads');
 
-  // A read-only tab still follows what the next editor stores.
-  assert.equal(tabB.readOnly, false);
-  tabB.editing = true;
+  // Tab A's queue is left for another tab to adopt, which keeps working; tab A shows what it stores.
   tabB.reload();
-  assert.equal(tabB.apply('cli-q', entry => edit(entry, 'cli-q', 'B text', 0)), true);
+  assert.deepEqual(tabB.adoptable(), ['qa']);
+  assert.equal(tabB.adopt('qa'), true);
+  assert.equal(tabB.apply('cli-q', entry => edit(entry, 'cli-q', 'B text', 0), 'prt_1'), true);
   tabA.reload();
-  assert.deepEqual(tabA.outbox['cli-q'].intent, { op: 'save', body: 'B text' });
-  assert.equal(new ShareStore('shr_other').readOnly, false, 'other shares are unaffected');
+  assert.deepEqual(tabA.visible()['cli-q'].intent, { op: 'save', body: 'B text' });
 }));
 
 test('a full storage still shows the stored reviewer and comments, read-only', () => withStorage(({ backing, refuse }) => {
-  const at = '2026-01-01T00:00:00Z';
   backing.set(participantStorageKey('shr_full'), JSON.stringify(reviewer));
-  backing.set(outboxStorageKey('shr_full', 'prt_1', 'cli-f'), JSON.stringify(addComment('cli-f', payload, at)));
+  backing.set(queueEntryKey('shr_full', 'qold', 'cli-f'), JSON.stringify({ ...addComment('cli-f', payload, at(1)), participantId: 'prt_1' }));
   refuse(() => true);
-  const tab = new ShareStore('shr_full');
-  assert.equal(tab.readOnly, true);
-  assert.equal(tab.participant?.displayName, 'Ada');
-  assert.deepEqual(Object.keys(tab.outbox), ['cli-f']);
-  assert.equal(tab.apply('cli-g', () => addComment('cli-g', payload, at)), false);
-  assert.deepEqual(Object.keys(tab.outbox), ['cli-f']);
+  const full = new ShareStore('shr_full', 'qa');
+  assert.equal(full.readOnly, true);
+  assert.equal(full.start(true), false);
+  assert.equal(full.participant?.displayName, 'Ada');
+  assert.deepEqual(Object.keys(full.visible()), ['cli-f']);
+  assert.equal(full.apply('cli-g', () => addComment('cli-g', payload, at(2)), 'prt_1'), false);
+  assert.deepEqual(Object.keys(full.visible()), ['cli-f']);
+  assert.deepEqual(full.adoptable(), [], 'a read-only tab adopts nothing');
 
   // A new reviewer is not kept when storage refuses it.
-  const fresh = new ShareStore('shr_new');
-  fresh.editing = true;
-  assert.equal(fresh.setParticipant(reviewer), false);
+  refuse(value => value.includes('ptok_new'));
+  resetStorageProbeForTests();
+  const fresh = tab('shr_new', 'qb');
+  assert.equal(fresh.saveParticipant({ ...reviewer, participantToken: 'ptok_new' }, true), false);
   assert.equal(fresh.participant, null);
   assert.equal(backing.has(participantStorageKey('shr_new')), false);
-}));
-
-test('an entry an earlier build stopped at a conflict still loads and sends', () => withStorage(({ backing }) => {
-  backing.set(participantStorageKey('shr_old'), JSON.stringify(reviewer));
-  const stored = { ...edit(undefined, 'cli-o', 'Mine', 2, '2026-01-01T00:00:00Z'), conflict: serverComment('cli-o', 3, 'Theirs') };
-  backing.set(outboxStorageKey('shr_old', 'prt_1', 'cli-o'), JSON.stringify(stored));
-  const tab = new ShareStore('shr_old');
-  tab.editing = true;
-  const entry = tab.outbox['cli-o'];
-  assert.equal('conflict' in entry, false, 'the old field is dropped');
-  assert.deepEqual(nextRequest(entry), { op: 'edit', body: 'Mine', baseRevision: 2 });
-  // Its 409 then rebases it like any other entry.
-  assert.deepEqual(nextRequest(conflict(entry, serverComment('cli-o', 3, 'Theirs'))!), { op: 'edit', body: 'Mine', baseRevision: 3 });
-  assert.equal(tab.apply('cli-o', retryEntry), true);
-  assert.equal('conflict' in JSON.parse(backing.get(outboxStorageKey('shr_old', 'prt_1', 'cli-o'))!), false, 'and not written back');
-}));
-
-test('a tab handing editing over still stores its own join or rename, and old stored fields still load', () => withStorage(({ backing }) => {
-  // A participant an earlier build stored with `nameUpdatedAt` loads, and the field is not kept.
-  backing.set(participantStorageKey('shr_h'), JSON.stringify({ ...reviewer, nameUpdatedAt: '2026-01-01T00:00:00.000Z' }));
-  const tab = new ShareStore('shr_h');
-  assert.deepEqual(tab.participant, reviewer);
-  assert.equal(tab.startEditing(), true);
-  assert.equal(backing.size, 1, 'becoming the editor writes nothing');
-
-  // After it stops editing the tab writes nothing, unless it is storing the answer to its own request while it hands over.
-  tab.stopEditing();
-  assert.equal(tab.setParticipant({ ...reviewer, displayName: 'Late' }), false);
-  assert.equal(tab.apply('cli-h', () => addComment('cli-h', payload)), false);
-  assert.equal(tab.setParticipant({ ...reviewer, displayName: 'Renamed' }, true), true);
-  assert.equal(tab.editing, false);
-  assert.equal(tab.participant?.displayName, 'Renamed');
-  assert.deepEqual(JSON.parse(backing.get(participantStorageKey('shr_h'))!), { ...reviewer, displayName: 'Renamed' });
-  const next = new ShareStore('shr_h');
-  next.startEditing();
-  assert.equal(next.participant?.displayName, 'Renamed', 'the next editor loads it');
 }));
 
 test('an edit is sent on the latest revision the viewer knows', () => {
