@@ -444,6 +444,8 @@ try {
   await expect(sentReviewerCard.locator('.sent-note-location')).toHaveAttribute('data-reviewers', '["Ada Lovelace"]');
   await selectSubstringInMessage(reviewerPage, 'u-reviewer', 'matching lower bound');
   await reviewerChat.locator('.chat-annotate-pill').click();
+  // The new draft focuses its textarea, which clears any selection made before.
+  await expect(reviewerChat.locator('.review-draft-note textarea').first()).toBeFocused();
   await selectSubstringInMessage(reviewerPage, 'u-reviewer', 'fast algorithm');
   await reviewerChat.locator('.chat-annotate-pill').click();
   await expect(reviewerChat.locator('.review-draft-note')).toHaveCount(2);
@@ -464,6 +466,7 @@ try {
   // Quoting that excerpt again from the sent message still names the reviewer.
   const resent = reviewerChat.locator('.message[data-item-id="u-sent-1"]');
   await expect(resent.locator('blockquote[data-reviewers]')).toHaveText('matching lower bound');
+  await expect(reviewerChat.locator('.review-draft-note')).toHaveCount(0);
   await selectSubstringInMessage(reviewerPage, 'u-sent-1', 'lower bound');
   await reviewerChat.locator('.chat-annotate-pill').click();
   await reviewerChat.locator('.review-draft-note textarea').first().fill('Still open.');
@@ -506,6 +509,9 @@ try {
   await textOnlyChat.getByRole('button', { name: 'Send instructions' }).click();
   await expect.poll(() => textOnlyMessages.length).toBe(1);
   assert.equal(textOnlyMessages[0].notes[0].where, 'Chat · You · quoting reviewer "Ada Lovelace"');
+  // Annotating waits until the send has finished and its message is shown.
+  await expect(textOnlyChat.locator('.message[data-item-id="u-sent-1"]')).toBeVisible();
+  await expect(textOnlyChat.locator('.review-draft-note')).toHaveCount(0);
   // Shown as text, that prompt still names its reviewer when quoted, never "You" alone.
   await expect(textOnlyChat.locator('.message[data-item-id="u-old"] .message-body')).toHaveAttribute('data-reviewers', '["Eve"]');
   await selectSubstringInMessage(textOnlyPage, 'u-old', 'Always say prove.');
