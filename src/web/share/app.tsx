@@ -9,8 +9,8 @@ import {
   ShareApiError,
   type ShareApiErrorCode,
   createParticipant,
+  checkLink,
   deleteComment,
-  diagnoseNotFound,
   fetchShareView,
   fetchSnapshotPdf,
   isRetryableError,
@@ -35,27 +35,20 @@ import { CommentsPanel, type CommentsLoadState } from './comments-panel.tsx';
 import { CommentsDrawer, NameDialog } from './dialogs.tsx';
 import { ShareStateScreen, SharedWithPapilotLink, type ShareScreenState } from './state-screen.tsx';
 import {
+  ShareStore,
   addComment,
-  clearOutbox,
-  clearParticipant,
   deleteIntent,
   editIntent,
-  hasUnsavedStorage,
   isLocalStorageAvailable,
-  isUnsaved,
   keepMine,
-  loadOutbox,
-  loadParticipant,
   loadPreferredName,
   markCreateSent,
   mergeServerAndOutbox,
   nextRequest,
   outboxConflicts,
   outboxKeyPrefix,
-  outboxStorageKey,
   participantStorageKey,
   retryEntry,
-  saveParticipant,
   settleConflict,
   settleFailed,
   settleSaved,
@@ -65,7 +58,6 @@ import {
   type OutboxRequest,
   type StoredParticipant,
   type ViewerComment,
-  updateStoredEntry,
 } from './storage.ts';
 import { useShareTheme } from './theme.ts';
 import { clearHashToken, readTokenFromHash, setHashToken } from './token.ts';
@@ -75,6 +67,8 @@ const PdfView = lazy(() => import('../pdf-view.tsx').then(module => ({ default: 
 const SHARE_RAIL_TOOLS: readonly PdfTool[] = ['note', 'region', 'point', 'delete', 'select', 'hand'];
 const NARROW_QUERY = '(max-width: 900px)';
 const FIRST_RETRY_MS = 2000;
+
+type ReviewerStatus = 'unchecked' | 'known' | 'unknown';
 
 interface PendingDraftCreate {
   snapshotId: string;
@@ -151,20 +145,29 @@ export function ShareApp() {
 
   const [share, setShare] = useState<ShareGuestView | null>(null);
   const shareRef = useRef<ShareGuestView | null>(null);
+  // The open share's reviewer and outbox; React state mirrors it for rendering.
+  const storeRef = useRef<ShareStore | null>(null);
+  // Stores that left shared storage after a refused write, kept for the life of the tab.
+  const detachedStoresRef = useRef(new Map<string, ShareStore>());
   const [participant, setParticipant] = useState<StoredParticipant | null>(null);
-  const participantRef = useRef<StoredParticipant | null>(null);
   const [serverComments, setServerComments] = useState<ShareGuestComment[]>([]);
   const serverCommentsRef = useRef<ShareGuestComment[]>([]);
   const [commentsLoad, setCommentsLoad] = useState<CommentsLoadState>('ready');
   const commentsLoadRef = useRef<CommentsLoadState>('ready');
   const [outbox, setOutbox] = useState<Outbox>({});
-  const outboxRef = useRef<Outbox>({});
+  const [detached, setDetached] = useState(false);
+  // Whether the server has confirmed the reviewer in this generation (a comment
+  // list loaded, or they joined or renamed). Saves wait until it has: with the
+  // link working, a 404 for a save reads as "that comment is gone", which is only
+  // true for a reviewer the server knows. 'unknown' (not expected: the link works
+  // but the reviewer does not) waits for the reviewer to retry.
+  const [reviewerStatus, setReviewerStatus] = useState<ReviewerStatus>('unchecked');
+  const reviewerStatusRef = useRef<ReviewerStatus>('unchecked');
 
   const [notice, setNotice] = useState('');
   const [staleSnapshot, setStaleSnapshot] = useState(false);
   const [offline, setOffline] = useState(() => typeof navigator !== 'undefined' && navigator.onLine === false);
   const [flushing, setFlushing] = useState(false);
-  const [storageFailed, setStorageFailed] = useState(false);
 
   const pdfCacheRef = useRef<Map<string, Uint8Array>>(new Map());
   const [viewingSnapshotId, setViewingSnapshotId] = useState<string>('');
@@ -208,9 +211,17 @@ export function ShareApp() {
     shareRef.current = next;
     setShare(next);
   }, []);
-  const putParticipant = useCallback((next: StoredParticipant | null) => {
-    participantRef.current = next;
-    setParticipant(next);
+  /** Makes `next` the open share's store (null: none) and mirrors it into React state. */
+  const syncStore = useCallback((next: ShareStore | null = storeRef.current) => {
+    storeRef.current = next;
+    if (next?.detached) detachedStoresRef.current.set(next.shareId, next);
+    setParticipant(next?.participant ?? null);
+    setOutbox(next?.outbox ?? {});
+    setDetached(Boolean(next?.detached));
+  }, []);
+  const putReviewerStatus = useCallback((next: ReviewerStatus) => {
+    reviewerStatusRef.current = next;
+    setReviewerStatus(next);
   }, []);
   const putServerComments = useCallback((update: (current: ShareGuestComment[]) => ShareGuestComment[]) => {
     const next = update(serverCommentsRef.current);
@@ -224,10 +235,6 @@ export function ShareApp() {
   const putCommentsLoad = useCallback((next: CommentsLoadState) => {
     commentsLoadRef.current = next;
     setCommentsLoad(next);
-  }, []);
-  const putOutbox = useCallback((next: Outbox) => {
-    outboxRef.current = next;
-    setOutbox(next);
   }, []);
 
   const clearRetryTimer = useCallback(() => {
@@ -260,21 +267,16 @@ export function ShareApp() {
   }, [share?.title]);
 
   /**
-   * Applies a transition to one comment's stored entry and mirrors the result.
+   * Applies a transition to one comment's outbox entry and mirrors the result.
    * Returns false, changing nothing, once the generation has moved on.
    */
   const applyEntry = useCallback((generation: number, clientId: string, transition: (entry: OutboxEntry | undefined) => OutboxEntry | null) => {
-    const currentShare = shareRef.current;
-    const currentParticipant = participantRef.current;
-    if (generation !== generationRef.current || !currentShare || !currentParticipant) return false;
-    const next = updateStoredEntry(currentShare.shareId, currentParticipant.participantId, clientId, transition);
-    const copy = { ...outboxRef.current };
-    if (next) copy[clientId] = next;
-    else delete copy[clientId];
-    putOutbox(copy);
-    setStorageFailed(hasUnsavedStorage());
+    const store = storeRef.current;
+    if (generation !== generationRef.current || !store?.participant) return false;
+    store.apply(clientId, transition);
+    syncStore();
     return true;
-  }, [putOutbox]);
+  }, [syncStore]);
 
   /** Leaves the paper for a full-page screen and drops every request still in flight for it. */
   const endShare = useCallback((next: ShareScreenState) => {
@@ -293,44 +295,135 @@ export function ShareApp() {
     endShare(code === 'revoked' || code === 'expired' ? { kind: code } : { kind: 'invalid' });
   }, [endShare]);
 
-  const forgetParticipant = useCallback((shareId: string, participantId: string) => {
-    clearParticipant(shareId);
-    clearOutbox(shareId, participantId);
-    putParticipant(null);
-    putOutbox({});
-    putServerComments(() => []);
-    putCommentsLoad('ready');
-  }, [putCommentsLoad, putOutbox, putParticipant, putServerComments]);
-
   /**
-   * Handles not_found on a participant request. Returns 'resource' when only the
-   * comment is missing, 'unknown' when the cause could not be checked, and
-   * 'handled' when the link or participant is gone (or the generation moved on).
+   * After a 404 on a request that also carried the participant token, asks once
+   * whether the link still works. Returns true if it does. Otherwise it shows the
+   * link's state, keeping the reviewer and every outbox entry for a later valid
+   * link, and returns false; it also returns false, changing nothing, once the
+   * generation has moved on. A failed check is thrown: it is no verdict.
    */
-  const resolveNotFound = useCallback(async (generation: number, linkToken: string, shareId: string, participant: StoredParticipant) => {
-    let cause: Awaited<ReturnType<typeof diagnoseNotFound>>;
-    try {
-      cause = await diagnoseNotFound(linkToken, participant.participantToken);
-    } catch (error) {
-      if (generation !== generationRef.current) return 'handled';
-      if (error instanceof ShareApiError && isTerminalAccessError(error.code)) {
-        handleTerminalError(error.code);
-        return 'handled';
-      }
-      return 'unknown';
+  const linkStillValid = useCallback(async (generation: number, linkToken: string) => {
+    const verdict = await checkLink(linkToken);
+    if (generation !== generationRef.current) return false;
+    if (verdict === 'valid') return true;
+    handleTerminalError(verdict);
+    return false;
+  }, [handleTerminalError]);
+
+  // Sends one request at a time, each derived from a comment's outbox entry, and
+  // reconciles the entry with the answer. The sender tab sends the shared outbox;
+  // a detached tab sends its own, which no other tab can see. Exits as soon as
+  // the generation changes or an answer can no longer be applied, so a request
+  // is never sent again for a paper that has gone.
+  const flush = useCallback(async () => {
+    const generation = generationRef.current;
+    const currentToken = tokenRef.current;
+    const store = storeRef.current;
+    if (flushGenerationRef.current === generation || !currentToken || !store?.participant || reviewerStatusRef.current !== 'known') return;
+    const sendable = (entry: OutboxEntry) => Boolean(nextRequest(entry)) && (senderRef.current || store.detached);
+    if (!Object.values(store.outbox).some(sendable)) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setOffline(true);
+      return;
     }
-    if (generation !== generationRef.current) return 'handled';
-    if (cause === 'link') handleTerminalError('not_found');
-    else if (cause === 'participant') forgetParticipant(shareId, participant.participantId);
-    else return 'resource';
-    return 'handled';
-  }, [forgetParticipant, handleTerminalError]);
+
+    flushGenerationRef.current = generation;
+    setFlushing(true);
+    clearRetryTimer();
+    let scheduleRetry = false;
+    const current = () => generation === generationRef.current;
+
+    try {
+      for (;;) {
+        const currentParticipant = store.participant;
+        if (!current() || !currentParticipant || reviewerStatusRef.current !== 'known') return;
+        const entry = Object.values(store.outbox).find(sendable);
+        if (!entry) break;
+        const request = nextRequest(entry) as OutboxRequest;
+        const { clientId } = entry;
+        if (request.op === 'create' && !entry.createSent && !applyEntry(generation, clientId, markCreateSent)) return;
+
+        try {
+          const saved = await sendRequest(currentToken, currentParticipant.participantToken, clientId, request);
+          if (!current()) return;
+          setOffline(false);
+          backoffMsRef.current = FIRST_RETRY_MS;
+          recordServerComment(clientId, saved);
+          if (!applyEntry(generation, clientId, latest => (saved ? settleSaved(latest, saved) : null))) return;
+        } catch (caught) {
+          if (!current()) return;
+          if (!(caught instanceof ShareApiError)) {
+            if (!applyEntry(generation, clientId, latest => settleFailed(latest, request, { error: t('Could not save'), paused: false, rejected: false }))) return;
+            scheduleRetry = true;
+            break;
+          }
+          let error = caught;
+          if (error.code === 'revoked' || error.code === 'expired') {
+            handleTerminalError(error.code);
+            return;
+          }
+          let gone = error.code === 'deleted';
+          if (error.code === 'not_found') {
+            // A reviewer only disappears with the share, so a working link means
+            // only this comment is gone, which is as final as a tombstone.
+            try {
+              if (!await linkStillValid(generation, currentToken)) return;
+              gone = true;
+            } catch (checkError) {
+              if (!current()) return;
+              if (checkError instanceof ShareApiError && isRetryableError(checkError)) error = checkError;
+            }
+          }
+          if (gone) {
+            // Tombstones are terminal: whatever the reviewer intended, the comment is gone.
+            recordServerComment(clientId, null);
+            if (!applyEntry(generation, clientId, () => null)) return;
+            if (request.op !== 'delete') setNotice(t('This comment was already deleted.'));
+            continue;
+          }
+          if (error.code === 'revision_conflict' && error.current) {
+            const serverCurrent = error.current;
+            recordServerComment(clientId, serverCurrent);
+            if (!applyEntry(generation, clientId, latest => settleConflict(latest, serverCurrent))) return;
+            continue;
+          }
+          if (error.code === 'closed') putShare(shareRef.current ? { ...shareRef.current, acceptingComments: false } : null);
+          if (error.code === 'stale_snapshot') setStaleSnapshot(true);
+          // A not_found whose link check failed (offline) is no verdict: it is retried like the failed check.
+          const retryable = isRetryableError(error) || error.code === 'not_found';
+          if (!applyEntry(generation, clientId, latest => settleFailed(latest, request, {
+            error: friendlyWriteError(error),
+            paused: !retryable,
+            rejected: rejectedCodes.has(error.code),
+          }))) return;
+          if (retryable) {
+            if (error.code === 'network') setOffline(true);
+            scheduleRetry = true;
+            break;
+          }
+        }
+      }
+    } finally {
+      if (flushGenerationRef.current === generation) {
+        flushGenerationRef.current = null;
+        setFlushing(false);
+      }
+    }
+
+    if (scheduleRetry && current() && Object.values(store.outbox).some(sendable)) {
+      const delay = backoffMsRef.current;
+      backoffMsRef.current = Math.min(30_000, backoffMsRef.current * 2);
+      retryTimerRef.current = window.setTimeout(() => {
+        retryTimerRef.current = undefined;
+        void flush();
+      }, delay);
+    }
+  }, [applyEntry, clearRetryTimer, handleTerminalError, linkStillValid, putShare, recordServerComment]);
 
   const loadCommentsOnce = useCallback(async (generation: number) => {
     const currentToken = tokenRef.current;
-    const currentShare = shareRef.current;
-    const currentParticipant = participantRef.current;
-    if (generation !== generationRef.current || !currentToken || !currentShare || !currentParticipant) return;
+    const currentParticipant = storeRef.current?.participant;
+    if (generation !== generationRef.current || !currentToken || !currentParticipant) return;
     if (commentsLoadRef.current !== 'ready' || serverCommentsRef.current.length === 0) putCommentsLoad('loading');
     const answers = new Map<string, ShareGuestComment | null>();
     listLoadsRef.current.add(answers);
@@ -341,19 +434,29 @@ export function ShareApp() {
       for (const [clientId, comment] of answers) next = applyServerComment(next, clientId, comment);
       putServerComments(() => next);
       putCommentsLoad('ready');
+      if (reviewerStatusRef.current !== 'known') {
+        putReviewerStatus('known');
+        void flush();
+      }
     } catch (error) {
       if (generation !== generationRef.current) return;
       if (error instanceof ShareApiError && (error.code === 'revoked' || error.code === 'expired')) {
         handleTerminalError(error.code);
         return;
       }
-      if (error instanceof ShareApiError && error.code === 'not_found'
-        && await resolveNotFound(generation, currentToken, currentShare.shareId, currentParticipant) === 'handled') return;
+      if (error instanceof ShareApiError && error.code === 'not_found') {
+        try {
+          if (!await linkStillValid(generation, currentToken)) return;
+          putReviewerStatus('unknown');
+        } catch {
+          // The check failed (offline): show the load error with its retry.
+        }
+      }
       if (generation === generationRef.current) putCommentsLoad('error');
     } finally {
       listLoadsRef.current.delete(answers);
     }
-  }, [handleTerminalError, putCommentsLoad, putServerComments, resolveNotFound]);
+  }, [flush, handleTerminalError, linkStillValid, putCommentsLoad, putReviewerStatus, putServerComments]);
 
   // Loads run one at a time, so an older list can never replace a newer one;
   // requests made during a load collapse into one more load after it.
@@ -376,123 +479,22 @@ export function ShareApp() {
     }
   }, [loadCommentsOnce]);
 
-  // Sends one request at a time, each derived from a comment's outbox entry, and
-  // reconciles the entry with the answer. Only the sender tab sends; another tab
-  // sends just the entries storage refused, which no other tab can see. Exits as
-  // soon as the generation changes or an answer can no longer be applied, so a
-  // request is never sent again for a paper that has gone.
-  const flush = useCallback(async () => {
-    const generation = generationRef.current;
-    const currentToken = tokenRef.current;
-    const currentShare = shareRef.current;
-    if (flushGenerationRef.current === generation || !currentToken || !currentShare || !participantRef.current) return;
-    const sendable = (entry: OutboxEntry) => Boolean(nextRequest(entry)) && (senderRef.current
-      || isUnsaved(outboxStorageKey(currentShare.shareId, participantRef.current?.participantId ?? '', entry.clientId)));
-    if (!Object.values(outboxRef.current).some(sendable)) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      setOffline(true);
-      return;
-    }
-
-    flushGenerationRef.current = generation;
-    setFlushing(true);
-    clearRetryTimer();
-    let scheduleRetry = false;
-    const current = () => generation === generationRef.current;
-
-    try {
-      for (;;) {
-        const currentParticipant = participantRef.current;
-        if (!current() || !currentParticipant) return;
-        const entry = Object.values(outboxRef.current).find(sendable);
-        if (!entry) break;
-        const request = nextRequest(entry) as OutboxRequest;
-        const { clientId } = entry;
-        if (request.op === 'create' && !entry.createSent && !applyEntry(generation, clientId, markCreateSent)) return;
-
-        try {
-          const saved = await sendRequest(currentToken, currentParticipant.participantToken, clientId, request);
-          if (!current()) return;
-          setOffline(false);
-          backoffMsRef.current = FIRST_RETRY_MS;
-          recordServerComment(clientId, saved);
-          if (!applyEntry(generation, clientId, latest => (saved ? settleSaved(latest, saved) : null))) return;
-        } catch (error) {
-          if (!current()) return;
-          if (!(error instanceof ShareApiError)) {
-            if (!applyEntry(generation, clientId, latest => settleFailed(latest, request, { error: t('Could not save'), paused: false, rejected: false }))) return;
-            scheduleRetry = true;
-            break;
-          }
-          if (error.code === 'revoked' || error.code === 'expired') {
-            handleTerminalError(error.code);
-            return;
-          }
-          let gone = error.code === 'deleted';
-          if (error.code === 'not_found') {
-            const cause = await resolveNotFound(generation, currentToken, currentShare.shareId, currentParticipant);
-            if (cause === 'handled' || !current()) return;
-            // Only the comment is missing (removed on the server), which is as final as a tombstone.
-            gone = cause === 'resource';
-          }
-          if (gone) {
-            // Tombstones are terminal: whatever the reviewer intended, the comment is gone.
-            recordServerComment(clientId, null);
-            if (!applyEntry(generation, clientId, () => null)) return;
-            if (request.op !== 'delete') setNotice(t('This comment was already deleted.'));
-            continue;
-          }
-          if (error.code === 'revision_conflict' && error.current) {
-            const serverCurrent = error.current;
-            recordServerComment(clientId, serverCurrent);
-            if (!applyEntry(generation, clientId, latest => settleConflict(latest, serverCurrent))) return;
-            continue;
-          }
-          if (error.code === 'closed') putShare(shareRef.current ? { ...shareRef.current, acceptingComments: false } : null);
-          if (error.code === 'stale_snapshot') setStaleSnapshot(true);
-          // A not_found whose cause could not be checked (offline) is retried like any network failure.
-          const retryable = isRetryableError(error) || error.code === 'not_found';
-          if (!applyEntry(generation, clientId, latest => settleFailed(latest, request, {
-            error: friendlyWriteError(error),
-            paused: !retryable,
-            rejected: rejectedCodes.has(error.code),
-          }))) return;
-          if (retryable) {
-            if (error.code === 'network') setOffline(true);
-            scheduleRetry = true;
-            break;
-          }
-        }
-      }
-    } finally {
-      if (flushGenerationRef.current === generation) {
-        flushGenerationRef.current = null;
-        setFlushing(false);
-      }
-    }
-
-    if (scheduleRetry && current() && Object.values(outboxRef.current).some(sendable)) {
-      const delay = backoffMsRef.current;
-      backoffMsRef.current = Math.min(30_000, backoffMsRef.current * 2);
-      retryTimerRef.current = window.setTimeout(() => {
-        retryTimerRef.current = undefined;
-        void flush();
-      }, delay);
-    }
-  }, [applyEntry, clearRetryTimer, handleTerminalError, putShare, recordServerComment, resolveNotFound]);
-
-  // The sender role: with Web Locks exactly one tab per share and reviewer holds
-  // it, and when that tab closes or leaves the paper the next tab takes over
-  // and sends whatever is still pending in storage. Without Web Locks every tab
-  // sends; settlement re-reads storage and ignores late answers, so the outcome
-  // is the same with more requests.
-  const senderKey = share && participant ? `${share.shareId}:${participant.participantId}` : '';
+  // The sender role for the stored outbox: with Web Locks exactly one tab per
+  // share and reviewer holds it, and when that tab closes, leaves the paper or
+  // detaches from storage the next tab takes over and sends whatever is still
+  // pending in storage. Without Web Locks, or when the lock request fails, every
+  // tab sends; settlement re-reads storage and ignores late answers, so the
+  // outcome is the same with more requests.
+  const senderKey = share && participant && !detached ? `${share.shareId}:${participant.participantId}` : '';
   useEffect(() => {
     if (!senderKey) return;
-    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
-    if (!locks?.request) {
+    const send = () => {
       senderRef.current = true;
       void flush();
+    };
+    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+    if (!locks?.request) {
+      send();
       return () => {
         senderRef.current = false;
       };
@@ -501,10 +503,10 @@ export function ShareApp() {
     locks.request(`${SHARE_STORAGE_PREFIX}sender:${senderKey}`, { signal: controller.signal }, () => new Promise<void>(release => {
       if (controller.signal.aborted) return release();
       controller.signal.addEventListener('abort', () => release(), { once: true });
-      senderRef.current = true;
-      void flush();
+      send();
     })).catch(() => {
-      // Aborted before the lock was granted.
+      // Only this tab giving up the lock means another tab sends; any other failure falls back to sending here.
+      if (!controller.signal.aborted) send();
     });
     return () => {
       senderRef.current = false;
@@ -531,28 +533,33 @@ export function ShareApp() {
 
   // Other tabs on the same share write their own entries; pick them up, and the
   // comments they confirmed, so every tab shows the same review. The sender
-  // also sends what other tabs asked for.
+  // also sends what other tabs asked for. A detached tab never reads the stored
+  // entries, but still reloads the comments other tabs may have changed.
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      const currentShare = shareRef.current;
-      if (!currentShare) return;
-      const currentParticipant = participantRef.current;
-      if (!currentParticipant) {
-        const joined = event.key === null || event.key === participantStorageKey(currentShare.shareId) ? loadParticipant(currentShare.shareId) : null;
-        if (!joined) return;
-        putParticipant(joined);
-        putOutbox(loadOutbox(currentShare.shareId, joined.participantId));
+      const store = storeRef.current;
+      if (!store || !shareRef.current) return;
+      const known = store.participant;
+      const outboxChanged = Boolean(known) && (event.key === null || event.key.startsWith(outboxKeyPrefix(store.shareId, known!.participantId)));
+      if (store.detached || known) {
+        if (!outboxChanged) return;
+        if (!store.detached) {
+          store.reload();
+          syncStore();
+          void flush();
+        }
         void loadComments();
         return;
       }
-      if (event.key !== null && !event.key.startsWith(outboxKeyPrefix(currentShare.shareId, currentParticipant.participantId))) return;
-      putOutbox(loadOutbox(currentShare.shareId, currentParticipant.participantId));
+      if (event.key !== null && event.key !== participantStorageKey(store.shareId)) return;
+      store.reload();
+      if (!store.participant) return;
+      syncStore();
       void loadComments();
-      void flush();
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [flush, loadComments, putOutbox, putParticipant]);
+  }, [flush, loadComments, syncStore]);
 
   // Load the share for the current token. A new token or reload resets all
   // reviewer state first, so nothing from the previous paper can show.
@@ -562,10 +569,10 @@ export function ShareApp() {
     flushGenerationRef.current = null;
     setFlushing(false);
     putShare(null);
-    putParticipant(null);
+    syncStore(null);
+    putReviewerStatus('unchecked');
     putServerComments(() => []);
     putCommentsLoad('ready');
-    putOutbox({});
     setActivePdfBytes(null);
     setViewingSnapshotId('');
     setNotice('');
@@ -601,11 +608,12 @@ export function ShareApp() {
         return;
       }
 
-      const storedParticipant = loadParticipant(view.shareId);
+      // A tab that detached from storage for this share resumes its own copy.
+      const store = detachedStoresRef.current.get(view.shareId) ?? new ShareStore(view.shareId);
       putShare(view);
-      putParticipant(storedParticipant);
-      putOutbox(storedParticipant ? loadOutbox(view.shareId, storedParticipant.participantId) : {});
-      if (storedParticipant) void loadComments();
+      syncStore(store);
+      // Saves start once the list confirms the reviewer.
+      if (store.participant) void loadComments();
 
       const snapshotId = view.snapshot.snapshotId;
       const bytes = pdfCacheRef.current.get(snapshotId) ?? await fetchSnapshotPdf(token, snapshotId, controller.signal);
@@ -621,7 +629,7 @@ export function ShareApp() {
     });
 
     return () => controller.abort();
-  }, [token, reloadTick, clearRetryTimer, endShare, handleTerminalError, loadComments, putCommentsLoad, putOutbox, putParticipant, putServerComments, putShare]);
+  }, [token, reloadTick, clearRetryTimer, endShare, handleTerminalError, loadComments, putCommentsLoad, putReviewerStatus, putServerComments, putShare, syncStore]);
 
   useEffect(() => clearRetryTimer, [clearRetryTimer]);
 
@@ -698,7 +706,7 @@ export function ShareApp() {
       body: comment,
       kind: options?.kind,
     };
-    if (!participantRef.current) {
+    if (!storeRef.current?.participant) {
       pendingCreateRef.current = draft;
       setNameError('');
       setNameDialogMode('join');
@@ -725,36 +733,37 @@ export function ShareApp() {
   const handleNameSubmit = useCallback(async (displayName: string) => {
     const generation = generationRef.current;
     const currentToken = tokenRef.current;
-    const currentShare = shareRef.current;
-    if (!currentToken || !currentShare) return;
+    const store = storeRef.current;
+    if (!currentToken || !store) return;
+    const current = () => generation === generationRef.current;
+    const renaming = nameDialogMode === 'rename' ? store.participant : null;
     setNameBusy(true);
     setNameError('');
     try {
-      if (nameDialogMode === 'rename' && participantRef.current) {
-        const updated = await renameParticipant(currentToken, participantRef.current.participantToken, displayName);
-        if (generation !== generationRef.current || !participantRef.current) return;
-        const nextParticipant: StoredParticipant = { ...participantRef.current, displayName: updated.displayName };
-        putParticipant(nextParticipant);
-        saveParticipant(currentShare.shareId, nextParticipant);
-        setStorageFailed(hasUnsavedStorage());
+      if (renaming) {
+        const updated = await renameParticipant(currentToken, renaming.participantToken, displayName);
+        if (!current() || !store.participant) return;
+        store.setParticipant({ ...store.participant, displayName: updated.displayName });
+        syncStore();
         setNameDialogMode(null);
+        if (reviewerStatusRef.current !== 'known') {
+          putReviewerStatus('known');
+          void flush();
+        }
         return;
       }
       // Another tab may have joined meanwhile; reuse its participant so both tabs edit the same comments.
-      let nextParticipant = loadParticipant(currentShare.shareId);
-      if (!nextParticipant) {
+      store.reload();
+      if (!store.participant) {
         const created = await createParticipant(currentToken, displayName);
-        if (generation !== generationRef.current) return;
-        nextParticipant = loadParticipant(currentShare.shareId) ?? {
-          participantId: created.participantId,
-          participantToken: created.participantToken,
-          displayName: created.displayName,
-        };
-        saveParticipant(currentShare.shareId, nextParticipant);
-        setStorageFailed(hasUnsavedStorage());
+        if (!current()) return;
+        store.reload();
+        if (!store.participant) {
+          store.setParticipant({ participantId: created.participantId, participantToken: created.participantToken, displayName: created.displayName });
+          putReviewerStatus('known');
+        }
       }
-      putParticipant(nextParticipant);
-      putOutbox(loadOutbox(currentShare.shareId, nextParticipant.participantId));
+      syncStore();
       setNameDialogMode(null);
       void loadComments();
       const pending = pendingCreateRef.current;
@@ -762,28 +771,32 @@ export function ShareApp() {
       if (pending) saveNewComment(pending);
       else void flush();
     } catch (error) {
-      if (generation !== generationRef.current) return;
-      if (error instanceof ShareApiError) {
-        const renaming = participantRef.current;
-        if (error.code === 'not_found' && renaming
-          && await resolveNotFound(generation, currentToken, currentShare.shareId, renaming) === 'handled') {
-          setNameDialogMode(null);
-          return;
-        }
-        if (isTerminalAccessError(error.code)) {
-          setNameDialogMode(null);
-          handleTerminalError(error.code);
-          return;
-        }
-        if (error.code === 'closed') putShare(shareRef.current ? { ...shareRef.current, acceptingComments: false } : null);
-        setNameError(friendlyWriteError(error));
-      } else {
+      if (!current()) return;
+      if (!(error instanceof ShareApiError)) {
         setNameError(t('Could not save'));
+        return;
       }
+      let failure = error;
+      if (error.code === 'not_found' && renaming) {
+        try {
+          if (!await linkStillValid(generation, currentToken)) return;
+          putReviewerStatus('unknown');
+          putCommentsLoad('error');
+        } catch (checkError) {
+          if (!current()) return;
+          if (checkError instanceof ShareApiError) failure = checkError;
+        }
+      } else if (isTerminalAccessError(error.code)) {
+        setNameDialogMode(null);
+        handleTerminalError(error.code);
+        return;
+      }
+      if (failure.code === 'closed') putShare(shareRef.current ? { ...shareRef.current, acceptingComments: false } : null);
+      setNameError(friendlyWriteError(failure));
     } finally {
-      if (generation === generationRef.current) setNameBusy(false);
+      if (current()) setNameBusy(false);
     }
-  }, [saveNewComment, flush, handleTerminalError, loadComments, nameDialogMode, putOutbox, putParticipant, putShare, resolveNotFound]);
+  }, [saveNewComment, flush, handleTerminalError, linkStillValid, loadComments, nameDialogMode, putCommentsLoad, putReviewerStatus, putShare, syncStore]);
 
   const openSnapshot = useCallback(async (snapshotId: string, reveal?: { page: number; rect: Rect }) => {
     const generation = generationRef.current;
@@ -835,10 +848,12 @@ export function ShareApp() {
 
   const handleRetryComment = useCallback((clientId?: string) => {
     backoffMsRef.current = FIRST_RETRY_MS;
-    const ids = clientId ? [clientId] : Object.keys(outboxRef.current);
+    const ids = clientId ? [clientId] : Object.keys(storeRef.current?.outbox ?? {});
     for (const id of ids) applyEntry(generationRef.current, id, retryEntry);
-    void flush();
-  }, [applyEntry, flush]);
+    // Sending starts once a comment list shows the server knows the reviewer.
+    if (reviewerStatusRef.current === 'known') void flush();
+    else void loadComments();
+  }, [applyEntry, flush, loadComments]);
 
   const handleReapplyConflict = useCallback((conflict: CommentConflict) => {
     applyEntry(generationRef.current, conflict.clientId, keepMine);
@@ -862,7 +877,7 @@ export function ShareApp() {
       restore: async (note: Annotation) => {
         const currentShare = shareRef.current;
         if (!currentShare?.snapshot || !currentShare.acceptingComments) return;
-        if (!participantRef.current) return;
+        if (!storeRef.current?.participant) return;
         saveNewComment({
           snapshotId: note.key || currentShare.snapshot.snapshotId,
           page: note.page,
@@ -911,9 +926,11 @@ export function ShareApp() {
   }
 
   const entries = Object.values(outbox);
-  const failedCount = entries.filter(entry => Boolean(entry.error)).length;
   const conflictCount = Object.keys(conflicts).length;
   const pendingCount = entries.length - conflictCount;
+  // Saves that wait for a comment list to confirm the reviewer count as failed once that list failed.
+  const reviewerBlocked = reviewerStatus === 'unknown' || (reviewerStatus === 'unchecked' && commentsLoad === 'error');
+  const failedCount = entries.filter(entry => Boolean(entry.error)).length + (reviewerBlocked ? pendingCount : 0);
   const showSyncStatus = flushing || pendingCount > 0 || failedCount > 0 || conflictCount > 0 || offline;
   const totalCommentsCount = currentVersionComments.length + earlierVersionComments.length;
 
@@ -1070,7 +1087,7 @@ export function ShareApp() {
         </div>
       )}
 
-      {(!storageAvailable || storageFailed) && (
+      {detached && (
         <div className="share-banner" role="status">
           <Icon name="info" size={14}/>
           <span>{t('Browser storage is unavailable. You can comment in this session, but you will not be able to edit comments later.')}</span>

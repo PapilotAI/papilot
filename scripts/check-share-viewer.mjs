@@ -192,6 +192,9 @@ function createMockShareState() {
   return {
     shares,
     addShare,
+    // GET /share requests held per link token, so a test can answer a link check late.
+    viewGates: new Map(),
+    heldViews: 0,
     nextCommentId: () => `cmt_${String(commentSeq++).padStart(6, '0')}`,
     nextParticipantId: () => `prt_${String(participantSeq++).padStart(6, '0')}`,
     nextParticipantToken: () => `ptok_${participantSeq}_${Math.random().toString(36).slice(2)}`,
@@ -255,9 +258,16 @@ async function startMockShareServer(state) {
 
   app.get('/api/s/share', async (request, reply) => {
     reply.header('Cache-Control', 'private, no-store');
+    const viewGate = state.viewGates.get(request.headers[SHARE_HEADER_LINK.toLowerCase()]);
+    if (viewGate) {
+      state.heldViews += 1;
+      await viewGate;
+      state.heldViews -= 1;
+    }
     const share = authenticateLink(request, reply);
     if (!share) return;
     if (share.failView) return reply.code(500).send({ error: 'Internal boom', code: 'invalid_request' });
+    share.onView?.();
     const snap = share.latestSnapshotId ? share.snapshots[share.latestSnapshotId] : null;
     return {
       shareId: share.shareId,
@@ -527,6 +537,15 @@ function holdPdf(share) {
   };
 }
 
+function holdView(token) {
+  let release;
+  state.viewGates.set(token, new Promise(resolve => { release = resolve; }));
+  return () => {
+    state.viewGates.delete(token);
+    release();
+  };
+}
+
 // The author replaces the link: the old token stops working at once.
 function rotateLink(oldToken, newToken) {
   const share = state.shares.get(oldToken);
@@ -547,6 +566,31 @@ function seedParticipant(share, displayName) {
   const participant = { participantId, participantToken: `ptok_seed_${participantId}`, displayName };
   share.participants.set(participant.participantToken, participant);
   return participant;
+}
+
+// Stores entries once, from a page without a link, so later tabs do not re-seed them.
+async function seedStorage(page, entries) {
+  await page.goto(`${origin}/s/`, { waitUntil: 'networkidle' });
+  await page.evaluate(pairs => {
+    for (const [key, value] of pairs) localStorage.setItem(key, value);
+  }, entries.map(([key, value]) => [key, JSON.stringify(value)]));
+}
+
+const outboxKey = (share, participant, clientId) => `papilot-share:outbox:${share.shareId}:${participant.participantId}:${clientId}`;
+
+// Makes this tab's storage refuse writes whose value contains `text`, as a full storage does.
+const refuseStorageWrites = (page, text) => page.evaluate(refused => {
+  const setItem = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (key, value) {
+    if (String(value).includes(refused)) throw new DOMException('Storage is full', 'QuotaExceededError');
+    return setItem.call(this, key, value);
+  };
+}, text);
+
+async function editCard(card, text) {
+  await card.getByRole('button', { name: 'Edit comment' }).click();
+  await card.locator('textarea').fill(text);
+  await card.getByRole('button', { name: 'Save comment' }).click();
 }
 
 async function rememberParticipant(context, share, participant) {
@@ -1179,13 +1223,6 @@ try {
     await expect(tabD.locator('.share-sync-pill')).toHaveCount(0, { timeout: 10_000 });
     await expect(tabD.locator('.share-comment-item')).toHaveCount(4);
 
-    // 7d. A participant the server no longer knows is forgotten, so the reviewer can join again.
-    share.participants.delete(reviewer.participantToken);
-    await tabD.reload({ waitUntil: 'networkidle' });
-    await expect(tabD.locator('.share-name-chip')).toHaveCount(0);
-    await expect(tabD.locator('.share-comment-item')).toHaveCount(0);
-    assert.equal(await tabD.evaluate(key => localStorage.getItem(key), `papilot-share:${share.shareId}`), null);
-
     await monitorB.assertClean('tabs-handoff-b');
     await monitorC.assertClean('tabs-handoff-c');
     await monitorD.assertClean('tabs-handoff-d');
@@ -1256,7 +1293,7 @@ try {
     await context.close();
   }
 
-  // 10. An edit that browser storage refuses stays shown and is saved, with a storage warning meanwhile.
+  // 10. An edit that browser storage refuses stays shown and is saved; the tab keeps its outbox in memory from then on, with a storage warning.
   {
     const share = addPaper('tok_quota_paper_123456', 'shr_quota01', 'Storage Full Paper');
     const reviewer = seedParticipant(share, 'Quota Reviewer');
@@ -1273,13 +1310,7 @@ try {
     await card.getByRole('button', { name: 'Save comment' }).click();
     await expect.poll(() => share.heldWrites).toBe(1);
     // Storage refuses the longer text, as it does when full.
-    await page.evaluate(() => {
-      const setItem = Storage.prototype.setItem;
-      Storage.prototype.setItem = function (key, value) {
-        if (String(value).includes('longer edit')) throw new DOMException('Storage is full', 'QuotaExceededError');
-        return setItem.call(this, key, value);
-      };
-    });
+    await refuseStorageWrites(page, 'longer edit');
     const longer = 'A longer edit that browser storage refused';
     await card.getByRole('button', { name: 'Edit comment' }).click();
     await card.locator('textarea').fill(longer);
@@ -1297,9 +1328,238 @@ try {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '27-storage-refused-phone-light.png'), animations: 'disabled' });
     release();
     await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe(longer);
-    await expect(storageBanner).toHaveCount(0);
     await expect(page.locator('.share-sync-pill')).toHaveCount(0);
+    await expect(storageBanner).toBeVisible();
+    // The stored entry is left as it was: this tab no longer reads or writes it.
+    assert.equal((await storedOutbox(page, share.shareId)).length, 1);
     await monitor.assertClean('storage-refused');
+    await context.close();
+  }
+
+  // 11. A missing comment's 404 drops only that comment after one link check. A link replaced right after
+  //     that check keeps the reviewer and every other queued comment for the new link.
+  {
+    const share = addPaper('tok_gone_paper_1234567', 'shr_gone01', 'Missing Comment Paper');
+    const reviewer = seedParticipant(share, 'Gone Reviewer');
+    const missingId = '44444444-4444-4444-8444-444444444444';
+    const queuedId = '55555555-5555-4555-8555-555555555555';
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    const page = await context.newPage();
+    const monitor = await attachMonitors(page);
+    const at = '2026-12-18T03:00:00.000Z';
+    await seedStorage(page, [
+      [`papilot-share:${share.shareId}`, reviewer],
+      [outboxKey(share, reviewer, missingId), { clientId: missingId, revision: 1, intent: { op: 'save', body: 'Edit of a removed comment' }, createdAt: at, updatedAt: at }],
+      [outboxKey(share, reviewer, queuedId), {
+        clientId: queuedId,
+        revision: 0,
+        create: { snapshotId: share.latestSnapshotId, kind: 'point', page: 0, rect: [0.3, 0.3, 0.3, 0.3], rects: [], quote: '', body: 'Queued next to it' },
+        intent: { op: 'save', body: 'Queued next to it' },
+        createdAt: at,
+        updatedAt: at,
+      }],
+    ]);
+    // The second GET /share is the link check after the 404; the author replaces the link right after it.
+    let views = 0;
+    share.onView = () => {
+      if (++views === 2) rotateLink('tok_gone_paper_1234567', 'tok_gone_new_123456789');
+    };
+    const release = holdWrites(share);
+    await openShare(page, 'tok_gone_paper_1234567');
+    release();
+    const queuedLive = () => liveComments(share, reviewer).some(comment => comment.clientId === queuedId);
+    const linkGone = page.getByRole('heading', { name: 'Link not found' });
+    await expect.poll(async () => queuedLive() || await linkGone.isVisible()).toBe(true);
+    await page.waitForTimeout(300);
+    assert.ok(views >= 2, 'the 404 was checked against the link');
+    assert.ok(await page.evaluate(key => localStorage.getItem(key), `papilot-share:${share.shareId}`), 'the reviewer is kept');
+    const stored = await storedOutbox(page, share.shareId);
+    assert.ok(!stored.some(entry => entry.includes(missingId)), 'the missing comment is dropped');
+    assert.ok(queuedLive() || stored.some(entry => entry.includes(queuedId)), 'the queued comment is saved or kept');
+    share.onView = undefined;
+    const next = await context.newPage();
+    await openShare(next, 'tok_gone_new_123456789');
+    await expect.poll(queuedLive).toBe(true);
+    await expect.poll(() => storedOutbox(next, share.shareId)).toEqual([]);
+    await expect(next.locator('.share-name-chip')).toContainText('Gone Reviewer');
+    await monitor.assertClean('missing-comment');
+    await context.close();
+  }
+
+  // 12. A tab whose storage refuses a write stops sending the stored outbox; another tab's newer stored
+  //     edit is not removed and meets the server's revision check.
+  {
+    const share = addPaper('tok_refuse_paper_123456', 'shr_refuse01', 'Refused Storage Paper');
+    const reviewer = seedParticipant(share, 'Refused Reviewer');
+    seedComment(share, reviewer, '66666666-6666-4666-8666-666666666666', 'Seeded body');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const tabA = await context.newPage();
+    const tabB = await context.newPage();
+    const monitorB = await attachMonitors(tabB);
+    await openShare(tabA, 'tok_refuse_paper_123456');
+    await openShare(tabB, 'tok_refuse_paper_123456');
+    const release = holdWrites(share);
+    await editCard(tabA.locator('.share-comment-item').first(), 'Text from tab A');
+    await expect.poll(() => share.heldWrites).toBe(1);
+    await refuseStorageWrites(tabA, 'Newer text from tab A');
+    await editCard(tabA.locator('.share-comment-item').first(), 'Newer text from tab A');
+    await expect(tabA.locator('.share-banner', { hasText: 'Browser storage is unavailable.' })).toBeVisible();
+    // Tab B takes over the stored outbox.
+    await expect.poll(() => share.heldWrites, { message: 'tab B sends the stored outbox' }).toBe(2);
+    await editCard(tabB.locator('.share-comment-item').first(), 'Text from tab B');
+    release();
+    const conflict = tabB.locator('.share-conflict-box');
+    await expect(conflict).toContainText('Text from tab B');
+    assert.ok((await storedOutbox(tabB, share.shareId)).some(entry => entry.includes('Text from tab B')), "tab B's edit stays stored");
+    // Tab A's newer text lands on top, so reapplying meets it in a second revision check.
+    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Newer text from tab A');
+    await expect(tabA.locator('.share-sync-pill')).toHaveCount(0);
+    await conflict.getByRole('button', { name: 'Reapply my edit' }).click();
+    await expect(conflict).toContainText('Newer text from tab A');
+    await conflict.getByRole('button', { name: 'Reapply my edit' }).click();
+    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Text from tab B');
+    await expect(conflict).toHaveCount(0);
+    await monitorB.assertClean('refused-storage-two-tabs');
+    await context.close();
+  }
+
+  // 13. When storage refuses the "create sent" marker, another tab takes over sending, so deleting the
+  //     comment there while the create is in flight deletes it on the server.
+  {
+    const share = addPaper('tok_marker_paper_123456', 'shr_marker01', 'Create Marker Paper');
+    const reviewer = seedParticipant(share, 'Marker Reviewer');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const tabA = await context.newPage();
+    const tabB = await context.newPage();
+    const monitorB = await attachMonitors(tabB);
+    await openShare(tabA, 'tok_marker_paper_123456');
+    await openShare(tabB, 'tok_marker_paper_123456');
+    const release = holdWrites(share);
+    await refuseStorageWrites(tabA, '"createSent":true');
+    await addPointComment(tabA, 'Deleted from the other tab', 0.3);
+    await expect.poll(() => share.heldWrites, { message: 'both tabs send the identical create' }).toBe(2);
+    const itemsB = tabB.locator('.share-comment-item');
+    await expect(itemsB).toHaveCount(1);
+    await itemsB.first().getByRole('button', { name: 'Delete comment' }).click();
+    await expect(itemsB).toHaveCount(0);
+    release();
+    await expect.poll(() => share.writes.map(write => write.method).join(' ')).toBe('PUT PUT DELETE');
+    assert.deepEqual(liveComments(share, reviewer), []);
+    await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
+    await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
+    await expect(tabA.locator('.share-comment-item')).toHaveCount(0);
+    await monitorB.assertClean('create-marker-refused');
+    await context.close();
+  }
+
+  // 14. A lock request the browser rejects falls back to sending from this tab.
+  {
+    const share = addPaper('tok_nolock_paper_123456', 'shr_nolock01', 'Rejected Lock Paper');
+    const reviewer = seedParticipant(share, 'Lock Reviewer');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    await context.addInitScript(() => {
+      LockManager.prototype.request = () => Promise.reject(new DOMException('Locks are blocked', 'SecurityError'));
+    });
+    const page = await context.newPage();
+    const monitor = await attachMonitors(page);
+    await openShare(page, 'tok_nolock_paper_123456');
+    await addPointComment(page, 'Saved without a lock', 0.3);
+    await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).join(' | ')).toBe('Saved without a lock');
+    await expect(page.locator('.share-sync-pill')).toHaveCount(0);
+    await monitor.assertClean('rejected-lock');
+    await context.close();
+  }
+
+  // 15. A late link check for a rename leaves the next paper's name dialog alone.
+  {
+    const first = addPaper('tok_late_one_123456789', 'shr_late01', 'Late Check One');
+    const second = addPaper('tok_late_two_123456789', 'shr_late02', 'Late Check Two');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, first, seedParticipant(first, 'First Late'));
+    await rememberParticipant(context, second, seedParticipant(second, 'Second Late'));
+    const page = await context.newPage();
+    const monitor = await attachMonitors(page);
+    await openShare(page, 'tok_late_one_123456789');
+    rotateLink('tok_late_one_123456789', 'tok_late_one_new_12345678');
+    const releaseView = holdView('tok_late_one_123456789');
+    const dialog = page.locator('dialog[open]');
+    await page.getByRole('button', { name: 'Change your name' }).click();
+    await dialog.getByLabel('Name').fill('Renamed on a replaced link');
+    await dialog.getByRole('button', { name: 'Save name' }).click();
+    await expect.poll(() => state.heldViews, { message: 'the link check is held' }).toBe(1);
+    await page.evaluate(() => { window.location.hash = '#tok_late_two_123456789'; });
+    await expect(page.locator('.share-header h1')).toHaveText('Late Check Two');
+    await page.getByRole('button', { name: 'Change your name' }).click();
+    releaseView();
+    await expect.poll(() => state.heldViews).toBe(0);
+    await page.waitForTimeout(300);
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel('Name').fill('Second Renamed Later');
+    await dialog.getByRole('button', { name: 'Save name' }).click();
+    await expect(page.locator('.share-name-chip')).toContainText('Second Renamed Later');
+    await monitor.assertClean('late-link-check');
+    await context.close();
+  }
+
+  // 16. A reviewer the server does not know although the link works: a failed link check is no verdict,
+  //     and once the link answers, nothing is forgotten and saving waits until the reviewer is known again.
+  {
+    const share = addPaper('tok_unknown_paper_12345', 'shr_unknown01', 'Unknown Reviewer Paper');
+    const reviewer = seedParticipant(share, 'Unknown Reviewer');
+    seedComment(share, reviewer, '77777777-7777-4777-8777-777777777777', 'Seeded body');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const page = await context.newPage();
+    const monitor = await attachMonitors(page);
+    await openShare(page, 'tok_unknown_paper_12345');
+    await expect(page.locator('.share-comment-item')).toHaveCount(1);
+    share.participants.delete(reviewer.participantToken);
+    share.failView = true;
+    const dialog = page.locator('dialog[open]');
+    await page.getByRole('button', { name: 'Change your name' }).click();
+    await dialog.getByLabel('Name').fill('Renamed while unknown');
+    await dialog.getByRole('button', { name: 'Save name' }).click();
+    await expect(dialog.getByRole('alert')).toHaveText('Could not save');
+    await expect(page.getByRole('heading', { name: 'Link not found' })).toHaveCount(0);
+
+    share.failView = false;
+    await dialog.getByRole('button', { name: 'Save name' }).click();
+    await expect(dialog.getByRole('alert')).toHaveText('Could not save');
+    await expect(page.locator('.share-comments-error')).toContainText('Could not load your comments.');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await addPointComment(page, 'Waiting for the reviewer', 0.5);
+    const pill = page.locator('.share-sync-pill');
+    await expect(pill).toContainText('Save failed');
+    await page.waitForTimeout(300);
+    assert.equal(share.writes.filter(write => write.method === 'PUT').length, 0, 'nothing is sent meanwhile');
+
+    // A reload keeps the reviewer and the queued comment, and shows the same recoverable error.
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.locator('.share-comments-error')).toContainText('Could not load your comments.');
+    await expect(page.locator('.share-comment-item')).toContainText(['Waiting for the reviewer']);
+    await expect(page.locator('.share-name-chip')).toContainText('Unknown Reviewer');
+    await expect(pill).toContainText('Save failed');
+    assert.equal((await storedOutbox(page, share.shareId)).length, 1);
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '28-reviewer-unknown-desktop-light.png'), animations: 'disabled' });
+    await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '28-reviewer-unknown-desktop-dark.png'), animations: 'disabled' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('.share-comments-toggle').click();
+    await expect(page.locator('dialog.share-comments-drawer[open] .share-comments-error')).toBeVisible();
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '29-reviewer-unknown-phone-dark.png'), animations: 'disabled' });
+    await page.getByRole('button', { name: 'Close comments' }).click();
+    await page.getByRole('button', { name: 'Switch to light theme' }).click();
+    await page.locator('.share-comments-toggle').click();
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '29-reviewer-unknown-phone-light.png'), animations: 'disabled' });
+
+    share.participants.set(reviewer.participantToken, reviewer);
+    await page.locator('dialog.share-comments-drawer[open] .share-comments-error').getByRole('button', { name: 'Try again' }).click();
+    await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).sort().join(' | ')).toBe('Seeded body | Waiting for the reviewer');
+    await expect(pill).toHaveCount(0);
+    await monitor.assertClean('unknown-reviewer');
     await context.close();
   }
 

@@ -12,25 +12,21 @@ import {
   normalizeRects,
 } from '../src/web/share/comment-model.ts';
 import {
+  ShareStore,
   addComment,
   deleteIntent,
   editIntent,
   keepMine,
-  hasUnsavedStorage,
-  isUnsaved,
-  loadOutbox,
   markCreateSent,
-  outboxStorageKey,
-  readStorage,
   mergeServerAndOutbox,
   nextRequest,
   outboxConflicts,
+  participantStorageKey,
   resetStorageProbeForTests,
   retryEntry,
   settleConflict,
   settleFailed,
   settleSaved,
-  updateStoredEntry,
   type Outbox,
   type OutboxEntry,
 } from '../src/web/share/storage.ts';
@@ -175,33 +171,120 @@ test('failures keep the same request, and a refused create can change or cancel 
   assert.deepEqual(nextRequest(edited), { op: 'create', payload: { ...payload, body: 'Shorter' } }, 'editing unpauses it');
 });
 
-test('stored entries are independent per comment and re-read before each write', () => {
+// One localStorage shared by every ShareStore (tab) in the callback; `refuse` makes it throw like a full storage.
+function withStorage(run: (storage: { backing: Map<string, string>; refuse: (test: (value: string) => boolean) => void }) => void) {
+  const backing = new Map<string, string>();
+  let refused = (_value: string) => false;
+  const localStorage = {
+    get length() { return backing.size; },
+    key: (index: number) => [...backing.keys()][index] ?? null,
+    getItem: (key: string) => backing.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      if (refused(value)) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      backing.set(key, value);
+    },
+    removeItem: (key: string) => { backing.delete(key); },
+  };
+  const globals = globalThis as { window?: unknown };
+  const previousWindow = globals.window;
+  globals.window = { localStorage };
   resetStorageProbeForTests();
+  try {
+    run({ backing, refuse: test => { refused = test; } });
+  } finally {
+    globals.window = previousWindow;
+    resetStorageProbeForTests();
+  }
+}
+
+const reviewer = { participantId: 'prt_1', participantToken: 'ptok_1', displayName: 'Ada' };
+
+test('stored entries are independent per comment and re-read before each write', () => withStorage(() => {
   // Two tabs, each with a stale view of the outbox, save different comments.
-  updateStoredEntry('shr_1', 'prt_1', 'cli-a', () => addComment('cli-a', payload));
-  updateStoredEntry('shr_1', 'prt_1', 'cli-b', () => addComment('cli-b', { ...payload, body: 'Other tab' }));
-  assert.deepEqual(Object.keys(loadOutbox('shr_1', 'prt_1')).sort(), ['cli-a', 'cli-b']);
+  const tabA = new ShareStore('shr_1');
+  tabA.setParticipant(reviewer);
+  const tabB = new ShareStore('shr_1');
+  assert.equal(tabB.participant?.participantId, 'prt_1', 'the second tab finds the stored reviewer');
+  tabA.apply('cli-a', () => addComment('cli-a', payload));
+  tabB.apply('cli-b', () => addComment('cli-b', { ...payload, body: 'Other tab' }));
+  assert.deepEqual(Object.keys(new ShareStore('shr_1').outbox).sort(), ['cli-a', 'cli-b']);
 
   // A transition sees what another tab last wrote for the same comment.
-  updateStoredEntry('shr_1', 'prt_1', 'cli-a', entry => editIntent(entry, 'cli-a', 'Edited in tab two', 0));
+  tabB.apply('cli-a', entry => editIntent(entry, 'cli-a', 'Edited in tab two', 0));
   const seen: Array<OutboxEntry | undefined> = [];
-  updateStoredEntry('shr_1', 'prt_1', 'cli-a', entry => {
+  tabA.apply('cli-a', entry => {
     seen.push(entry);
     return entry ?? null;
   });
   assert.deepEqual(seen[0]?.intent, { op: 'save', body: 'Edited in tab two' });
 
   // Unresolved conflicts persist until the reviewer chooses.
-  updateStoredEntry('shr_1', 'prt_1', 'cli-c', () => settleConflict(editIntent(undefined, 'cli-c', 'Mine', 1), serverComment('cli-c', 2, 'Theirs')));
-  assert.equal(loadOutbox('shr_1', 'prt_1')['cli-c'].conflict?.body, 'Theirs');
+  tabA.apply('cli-c', () => settleConflict(editIntent(undefined, 'cli-c', 'Mine', 1), serverComment('cli-c', 2, 'Theirs')));
+  assert.equal(new ShareStore('shr_1').outbox['cli-c'].conflict?.body, 'Theirs');
 
-  // Other participants and shares are separate, and a finished entry is removed.
-  assert.deepEqual(loadOutbox('shr_1', 'prt_2'), {});
-  assert.deepEqual(loadOutbox('shr_2', 'prt_1'), {});
-  updateStoredEntry('shr_1', 'prt_1', 'cli-b', () => null);
-  assert.deepEqual(Object.keys(loadOutbox('shr_1', 'prt_1')).sort(), ['cli-a', 'cli-c']);
+  // Other shares are separate, and a finished entry is removed.
+  assert.equal(new ShareStore('shr_2').participant, null);
+  tabA.apply('cli-b', () => null);
+  assert.deepEqual(Object.keys(new ShareStore('shr_1').outbox).sort(), ['cli-a', 'cli-c']);
+  assert.equal(tabA.detached || tabB.detached, false);
+}));
+
+test('a tab whose write storage refuses detaches and never touches the stored entries again', () => withStorage(({ refuse }) => {
+  const tabA = new ShareStore('shr_q');
+  tabA.setParticipant(reviewer);
+  const tabB = new ShareStore('shr_q');
+  tabA.apply('cli-q', entry => editIntent(entry, 'cli-q', 'A text', 1));
+
+  // Storage refuses tab A's next edit: A keeps it in memory, and stops using storage for this share.
+  refuse(value => value.includes('A newer'));
+  tabA.apply('cli-q', entry => editIntent(entry, 'cli-q', 'A newer', 1));
+  assert.equal(tabA.detached, true);
+  assert.deepEqual(tabA.outbox['cli-q'].intent, { op: 'save', body: 'A newer' });
+  assert.equal(tabB.detached, false, 'other tabs keep using storage');
+
+  // Tab B stores a newer edit of the same comment, then A's requests succeed.
+  tabB.reload();
+  tabB.apply('cli-q', entry => editIntent(entry, 'cli-q', 'B text', 1));
+  tabA.apply('cli-q', entry => settleSaved(entry, serverComment('cli-q', 2, 'A text')));
+  assert.deepEqual(nextRequest(tabA.outbox['cli-q']), { op: 'edit', body: 'A newer', baseRevision: 2 });
+  tabA.apply('cli-q', entry => settleSaved(entry, serverComment('cli-q', 3, 'A newer')));
+  assert.equal(tabA.outbox['cli-q'], undefined);
+
+  // B's edit is still stored on revision 1, so the server answers it with a conflict instead of it being lost.
+  const stored = new ShareStore('shr_q').outbox['cli-q'];
+  assert.deepEqual(nextRequest(stored), { op: 'edit', body: 'B text', baseRevision: 1 });
+
+  // A never reads the stored entries again, even after storage accepts writes.
+  refuse(() => false);
+  tabA.reload();
+  assert.equal(tabA.outbox['cli-q'], undefined);
+  tabA.apply('cli-r', () => addComment('cli-r', payload));
+  assert.equal(new ShareStore('shr_q').outbox['cli-r'], undefined, 'a detached tab writes nothing');
+}));
+
+test('a reviewer storage refuses is kept in tab memory', () => withStorage(({ backing, refuse }) => {
+  refuse(value => value.includes('ptok_1'));
+  const tab = new ShareStore('shr_j');
+  tab.setParticipant(reviewer);
+  assert.equal(tab.detached, true);
+  assert.equal(tab.participant?.participantId, 'prt_1');
+  assert.equal(backing.has(participantStorageKey('shr_j')), false);
+  tab.apply('cli-j', () => addComment('cli-j', payload));
+  assert.equal(tab.outbox['cli-j'].intent.op, 'save');
+  assert.equal([...backing.keys()].some(key => key.includes('outbox')), false);
+
+  // Without any storage, the store starts detached.
+  const globals = globalThis as { window?: unknown };
+  const previous = globals.window;
+  globals.window = {};
   resetStorageProbeForTests();
-});
+  try {
+    assert.equal(new ShareStore('shr_none').detached, true);
+  } finally {
+    globals.window = previous;
+    resetStorageProbeForTests();
+  }
+}));
 
 test('a late answer older than the confirmed revision never settles newer work', () => {
   // Tab A's create (revision 1) is answered late. Meanwhile revision 2 was
@@ -220,55 +303,6 @@ test('a late answer older than the confirmed revision never settles newer work',
   // An answer at or after the confirmed revision still settles as before.
   assert.equal(settleSaved(atTwo, serverComment('cli-1', 3, payload.body)), null);
   assert.equal(settleConflict(atTwo, serverComment('cli-1', 2, payload.body)), null);
-});
-
-test('a write storage refuses stays authoritative in the tab until it persists', () => {
-  resetStorageProbeForTests();
-  const backing = new Map<string, string>();
-  let quota = Infinity;
-  const localStorage = {
-    get length() { return backing.size; },
-    key: (index: number) => [...backing.keys()][index] ?? null,
-    getItem: (key: string) => backing.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      if (value.length > quota) throw new DOMException('Quota exceeded', 'QuotaExceededError');
-      backing.set(key, value);
-    },
-    removeItem: (key: string) => { backing.delete(key); },
-  };
-  const globals = globalThis as { window?: unknown };
-  const previousWindow = globals.window;
-  globals.window = { localStorage };
-  try {
-    const key = outboxStorageKey('shr_q', 'prt_q', 'cli-q');
-    updateStoredEntry('shr_q', 'prt_q', 'cli-q', () => editIntent(undefined, 'cli-q', 'Short', 1));
-    assert.equal(isUnsaved(key), false);
-
-    // A longer edit does not fit; the tab keeps showing and settling it rather than the older stored text.
-    quota = backing.get(key)!.length + 10;
-    const longer = 'A much longer edit that no longer fits in browser storage';
-    updateStoredEntry('shr_q', 'prt_q', 'cli-q', entry => editIntent(entry, 'cli-q', longer, 1));
-    assert.match(backing.get(key)!, /"Short"/, 'storage still holds the older text');
-    assert.deepEqual(loadOutbox('shr_q', 'prt_q')['cli-q'].intent, { op: 'save', body: longer });
-    const seen: string[] = [];
-    updateStoredEntry('shr_q', 'prt_q', 'cli-q', entry => {
-      if (entry?.intent.op === 'save') seen.push(entry.intent.body);
-      return entry ?? null;
-    });
-    assert.deepEqual(seen, [longer], 'settlement re-reads the tab copy');
-    assert.equal(isUnsaved(key), true);
-    assert.equal(hasUnsavedStorage(), true);
-
-    // Once a write succeeds, storage holds it and the tab copy is dropped.
-    quota = Infinity;
-    updateStoredEntry('shr_q', 'prt_q', 'cli-q', entry => settleSaved(entry, serverComment('cli-q', 2, 'Short')));
-    assert.equal(isUnsaved(key), false);
-    assert.equal(hasUnsavedStorage(), false);
-    assert.match(readStorage(key)!, /much longer edit/);
-  } finally {
-    globals.window = previousWindow;
-    resetStorageProbeForTests();
-  }
 });
 
 test('mergeServerAndOutbox overlays the latest intent of each comment', () => {

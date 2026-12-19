@@ -62,7 +62,6 @@ export const participantStorageKey = (shareId: string) => `${SHARE_STORAGE_PREFI
 export const outboxKeyPrefix = (shareId: string, participantId: string) => `${SHARE_STORAGE_PREFIX}outbox:${shareId}:${participantId}:`;
 export const outboxStorageKey = (shareId: string, participantId: string, clientId: string) => outboxKeyPrefix(shareId, participantId) + clientId;
 
-const memoryStore = new Map<string, string>();
 let storageProbe: boolean | null = null;
 
 export function isLocalStorageAvailable(): boolean {
@@ -85,60 +84,44 @@ export function isLocalStorageAvailable(): boolean {
 
 export function resetStorageProbeForTests(): void {
   storageProbe = null;
-  memoryStore.clear();
 }
 
 export function readStorage(key: string): string | null {
-  // A value this tab could not persist stays authoritative here until a later write succeeds.
-  const unsaved = memoryStore.get(key);
-  if (unsaved !== undefined) return unsaved;
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const value = window.localStorage.getItem(key);
-      if (value !== null) return value;
-    }
+    if (typeof window !== 'undefined' && window.localStorage) return window.localStorage.getItem(key);
   } catch {
     // Blocked storage reads as empty.
   }
   return null;
 }
 
-/** Whether a value written in this tab is held only in tab memory because storage refused it. */
-export function isUnsaved(key: string): boolean {
-  return memoryStore.has(key);
-}
-
-/** Whether any value written in this tab is held only in tab memory. */
-export function hasUnsavedStorage(): boolean {
-  return memoryStore.size > 0;
-}
-
+/** Returns false when storage refused the write. */
 export function writeStorage(key: string, value: string): boolean {
-  memoryStore.set(key, value);
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(key, value);
-      memoryStore.delete(key);
       return true;
     }
   } catch {
-    // Tab memory keeps the session working even when storage is blocked.
+    // Refused (full or blocked).
   }
   return false;
 }
 
-export function removeStorage(key: string): void {
-  memoryStore.delete(key);
+/** Returns false when storage refused the removal. */
+export function removeStorage(key: string): boolean {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.removeItem(key);
+      return true;
     }
   } catch {
-    // Ignore blocked storage.
+    // Blocked storage.
   }
+  return false;
 }
 
-export function loadParticipant(shareId: string): StoredParticipant | null {
+function loadParticipant(shareId: string): StoredParticipant | null {
   const raw = readStorage(participantStorageKey(shareId));
   if (!raw) return null;
   try {
@@ -162,33 +145,8 @@ export function loadParticipant(shareId: string): StoredParticipant | null {
   return null;
 }
 
-export function saveParticipant(shareId: string, participant: StoredParticipant): boolean {
-  const ok = writeStorage(participantStorageKey(shareId), JSON.stringify(participant));
-  writeStorage(NAME_STORAGE_KEY, participant.displayName);
-  return ok;
-}
-
-export function clearParticipant(shareId: string): void {
-  removeStorage(participantStorageKey(shareId));
-}
-
 export function loadPreferredName(): string {
   return readStorage(NAME_STORAGE_KEY)?.trim() ?? '';
-}
-
-export function listStorageKeys(prefix: string): string[] {
-  const keys = new Set([...memoryStore.keys()].filter(key => key.startsWith(prefix)));
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      for (let index = 0; index < window.localStorage.length; index++) {
-        const key = window.localStorage.key(index);
-        if (key?.startsWith(prefix)) keys.add(key);
-      }
-    }
-  } catch {
-    // Blocked storage only has tab memory.
-  }
-  return [...keys];
 }
 
 function parseEntry(raw: string | null, clientId: string): OutboxEntry | null {
@@ -205,34 +163,72 @@ function parseEntry(raw: string | null, clientId: string): OutboxEntry | null {
   }
 }
 
-export function loadOutbox(shareId: string, participantId: string): Outbox {
+function loadOutbox(shareId: string, participantId: string): Outbox {
   const prefix = outboxKeyPrefix(shareId, participantId);
   const outbox: Outbox = {};
-  for (const key of listStorageKeys(prefix)) {
-    const clientId = key.slice(prefix.length);
-    const entry = parseEntry(readStorage(key), clientId);
-    if (entry) outbox[clientId] = entry;
+  try {
+    const storage = typeof window !== 'undefined' ? window.localStorage : undefined;
+    for (let index = 0; storage && index < storage.length; index++) {
+      const key = storage.key(index);
+      if (!key?.startsWith(prefix)) continue;
+      const clientId = key.slice(prefix.length);
+      const entry = parseEntry(storage.getItem(key), clientId);
+      if (entry) outbox[clientId] = entry;
+    }
+  } catch {
+    // Blocked storage has no entries.
   }
   return outbox;
 }
 
-/** Drops every stored entry of a participant whose token the server no longer accepts. */
-export function clearOutbox(shareId: string, participantId: string): void {
-  for (const key of listStorageKeys(outboxKeyPrefix(shareId, participantId))) removeStorage(key);
-}
+/**
+ * One tab's reviewer and outbox for a share. It shares them with the other tabs
+ * through localStorage until storage refuses a write. Then it detaches: it keeps
+ * its reviewer and outbox in this tab's memory and never reads, writes or
+ * removes that share's stored entries again, so a write it could not make can
+ * never be undone, or undo another tab's newer write, behind its back. Other
+ * tabs keep using storage; the server's revision checks settle what both send.
+ */
+export class ShareStore {
+  readonly shareId: string;
+  detached = !isLocalStorageAvailable();
+  participant: StoredParticipant | null = null;
+  outbox: Outbox = {};
 
-/** Applies a transition to the stored entry, re-read first so another tab's newer write is not lost. */
-export function updateStoredEntry(
-  shareId: string,
-  participantId: string,
-  clientId: string,
-  transition: (entry: OutboxEntry | undefined) => OutboxEntry | null,
-): OutboxEntry | null {
-  const key = outboxStorageKey(shareId, participantId, clientId);
-  const next = transition(parseEntry(readStorage(key), clientId) ?? undefined);
-  if (next) writeStorage(key, JSON.stringify(next));
-  else removeStorage(key);
-  return next;
+  constructor(shareId: string) {
+    this.shareId = shareId;
+    this.reload();
+  }
+
+  /** Picks up what other tabs stored. A detached store keeps its own copy. */
+  reload(): void {
+    if (this.detached) return;
+    this.participant ??= loadParticipant(this.shareId);
+    this.outbox = this.participant ? loadOutbox(this.shareId, this.participant.participantId) : {};
+  }
+
+  setParticipant(participant: StoredParticipant): void {
+    const joined = participant.participantId !== this.participant?.participantId;
+    this.participant = participant;
+    writeStorage(NAME_STORAGE_KEY, participant.displayName);
+    if (this.detached) return;
+    if (!writeStorage(participantStorageKey(this.shareId), JSON.stringify(participant))) this.detached = true;
+    else if (joined) this.outbox = loadOutbox(this.shareId, participant.participantId);
+  }
+
+  /** Applies a transition to one comment's entry, re-read from storage first so another tab's newer write is not lost. */
+  apply(clientId: string, transition: (entry: OutboxEntry | undefined) => OutboxEntry | null): OutboxEntry | null {
+    const participant = this.participant;
+    if (!participant) return null;
+    const key = outboxStorageKey(this.shareId, participant.participantId, clientId);
+    const next = transition(this.detached ? this.outbox[clientId] : parseEntry(readStorage(key), clientId) ?? undefined);
+    if (!this.detached && !(next ? writeStorage(key, JSON.stringify(next)) : removeStorage(key))) this.detached = true;
+    const outbox = { ...this.outbox };
+    if (next) outbox[clientId] = next;
+    else delete outbox[clientId];
+    this.outbox = outbox;
+    return next;
+  }
 }
 
 // Pure transitions. Reviewer actions change the intent; settle* functions apply a

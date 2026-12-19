@@ -151,25 +151,18 @@ export function renameParticipant(
 
 /**
  * The relay answers not_found alike for an unknown link, an unknown participant
- * and a missing comment, so it does not reveal which token is wrong. Asking with
- * the link alone, then with the participant, tells the caller which one it was.
- * Other errors (revoked, offline) are thrown.
+ * and a missing comment. After a 404 on a request that also carried the
+ * participant token, this asks once with the link alone. Any other failure
+ * (offline, 5xx, 429) is thrown: it says nothing about the link.
  */
-export async function diagnoseNotFound(linkToken: string, participantToken: string): Promise<'link' | 'participant' | 'resource'> {
-  const notFound = (error: unknown) => error instanceof ShareApiError && error.code === 'not_found';
+export async function checkLink(linkToken: string): Promise<'valid' | 'not_found' | 'revoked' | 'expired'> {
   try {
-    await fetchShareView(linkToken);
+    const view = await fetchShareView(linkToken);
+    return view.status === 'revoked' || view.status === 'expired' ? view.status : 'valid';
   } catch (error) {
-    if (notFound(error)) return 'link';
+    if (error instanceof ShareApiError && isTerminalAccessError(error.code)) return error.code;
     throw error;
   }
-  try {
-    await requestJson<ShareGuestCommentsResponse>('/api/s/comments?limit=1', { linkToken, participantToken });
-  } catch (error) {
-    if (notFound(error)) return 'participant';
-    throw error;
-  }
-  return 'resource';
 }
 
 export async function listAllComments(
