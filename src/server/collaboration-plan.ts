@@ -467,14 +467,22 @@ function resolveLaneMode(lane: CollaborationLane | undefined, strategy: Collabor
   return 'assign';
 }
 
+// A fallback instruction is the author's words only: a reviewer's comment
+// stays in its note, which says who wrote it, and is referred to by number.
+// Color-group instructions and quick notes are always the author's.
+const fallbackInstruction = (cluster: NoteCluster) => cluster.notes.map(n =>
+  [n.note.reviewer ? `Address reviewer note ${n.noteNumber} as feedback.` : n.note.comment, n.instruction, n.note.stamp].filter(Boolean).join(' ')).join(' ').trim();
+
 export function deterministicFallbackPlan(clusters: NoteCluster[], strategy: CollaborationStrategy, racerCount: number, lanes?: CollaborationLane[]): RoutingPlan {
   const canRace = racerCount >= 2;
   const laneById = lanes?.length ? new Map(lanes.map(l => [l.id, l])) : null;
   const units: RoutedUnit[] = clusters.map(cluster => {
+    // Every note's text decides the route; only the author's words become the instruction.
     const combined = cluster.notes.map(n => [n.note.comment, n.instruction, n.note.stamp].filter(Boolean).join(' ')).join(' ').trim();
+    const instruction = fallbackInstruction(cluster);
     const isDelete = cluster.notes.every(n => n.note.kind === 'delete');
     if (!isDelete && combined && QUESTION_ONLY.test(combined) && !/\b(fix|change|rewrite|edit|update|polish|shorten|replace|add)\b/i.test(combined)) {
-      return { clusterId: cluster.id, mode: 'answer', role: 'rigorous', lane: laneById?.has('rigorous') ? 'rigorous' : 'rigorous', instruction: combined };
+      return { clusterId: cluster.id, mode: 'answer', role: 'rigorous', lane: laneById?.has('rigorous') ? 'rigorous' : 'rigorous', instruction };
     }
     if (laneById) {
       const customHit = matchCustomLane(combined, lanes!);
@@ -490,7 +498,7 @@ export function deterministicFallbackPlan(clusters: NoteCluster[], strategy: Col
         mode: resolveLaneMode(lane, strategy, racerCount),
         role: laneToRole(laneId),
         lane: laneId,
-        instruction: combined || 'Address the annotations in this passage cleanly.',
+        instruction: instruction || 'Address the annotations in this passage cleanly.',
       };
     }
     if (isDelete || (MECHANICAL_HINT.test(combined) && !RIGOR_HINT.test(combined) && combined.length < 140)) {
@@ -499,7 +507,7 @@ export function deterministicFallbackPlan(clusters: NoteCluster[], strategy: Col
         mode: strategy === 'thorough' && canRace ? 'race' : 'assign',
         role: 'quick',
         lane: 'quick',
-        instruction: combined || 'Apply the requested edit cleanly.',
+        instruction: instruction || 'Apply the requested edit cleanly.',
       };
     }
     if (strategy === 'fast' || !canRace) {
@@ -509,7 +517,7 @@ export function deterministicFallbackPlan(clusters: NoteCluster[], strategy: Col
         mode: 'assign',
         role,
         lane: role,
-        instruction: combined || 'Address the annotations in this passage.',
+        instruction: instruction || 'Address the annotations in this passage.',
       };
     }
     const role: CollaborationRole = RIGOR_HINT.test(combined) ? 'rigorous' : 'polish';
@@ -518,7 +526,7 @@ export function deterministicFallbackPlan(clusters: NoteCluster[], strategy: Col
       mode: 'race',
       role,
       lane: role,
-      instruction: combined || 'Revise this passage to address the annotations while preserving technical rigor.',
+      instruction: instruction || 'Revise this passage to address the annotations while preserving technical rigor.',
     };
   });
   return { units, fallback: true, reason: 'Used deterministic routing.' };
