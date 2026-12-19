@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, count, eq, isNull, sql } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -76,11 +76,18 @@ const authorView = Effect.fnUntraced(function* (db: Db, share: Share, now: Date)
       participantId: people.id,
       displayName: people.displayName,
       lastSeenAt: people.lastSeenAt,
-      commentCount: sql<number>`(select count(*)::int from ${comments} where share_id = ${share.id} and participant_id = ${people.id} and deleted_at is null)`,
     })
     .from(people)
     .where(eq(people.shareId, share.id))
     .orderBy(people.createdAt);
+  // Grouped rather than correlated: Drizzle leaves a column of the outer
+  // table unqualified in a subquery, where it names the comment's own column.
+  const counts = yield* db
+    .select({ participantId: comments.participantId, n: count() })
+    .from(comments)
+    .where(and(eq(comments.shareId, share.id), isNull(comments.deletedAt)))
+    .groupBy(comments.participantId);
+  const written = new Map(counts.map(({ participantId, n }) => [participantId, n]));
   return json({
     ...summary(share, now),
     createdAt: share.createdAt.toISOString(),
@@ -91,7 +98,11 @@ const authorView = Effect.fnUntraced(function* (db: Db, share: Share, now: Date)
       pageCount: row.pageCount,
       createdAt: row.createdAt.toISOString(),
     })),
-    participants: participants.map((p) => ({ ...p, lastSeenAt: p.lastSeenAt.toISOString() })),
+    participants: participants.map((p) => ({
+      ...p,
+      lastSeenAt: p.lastSeenAt.toISOString(),
+      commentCount: written.get(p.participantId) ?? 0,
+    })),
   } satisfies typeof C.ShareAuthorView.Type);
 });
 

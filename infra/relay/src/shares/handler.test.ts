@@ -350,6 +350,38 @@ it("distinguishes create retries, conflicts, stale snapshots, edits and terminal
   ]);
 });
 
+it("counts each reviewer's live comments for the author and the account", async () => {
+  const a = await create();
+  const other = await create();
+  const snap = await a.publish();
+  const ada = await a.join();
+  const jan = await a.join();
+  await a.join();
+  const kept = client();
+  const removed = client();
+  await send(201, "PUT", kept, ada, mark(snap));
+  await send(201, "PUT", client(), ada, mark(snap));
+  await send(201, "PUT", removed, jan, mark(snap));
+  await send(204, "DELETE", removed + "?revision=1", jan);
+  await send(201, "PUT", client(), await other.join(), mark(await other.publish()));
+  const counts = (await send(200, "GET", a.path, a.author)).participants.map(
+    (p: { commentCount: number }) => p.commentCount,
+  );
+  expect(counts).toEqual([2, 0, 0]);
+  const listed = await Effect.runPromise(account.list("owner"));
+  expect(
+    listed.shares.map(({ shareId, participantCount, commentCount }) => ({
+      shareId,
+      participantCount,
+      commentCount,
+    })),
+  ).toEqual([
+    { shareId: other.shareId, participantCount: 1, commentCount: 1 },
+    { shareId: a.shareId, participantCount: 3, commentCount: 2 },
+  ]);
+  expect((await Effect.runPromise(account.list("nobody"))).shares).toEqual([]);
+});
+
 it("validates geometry, text, streamed JSON and all row quotas, counting tombstones", async () => {
   const a = await create();
   const snap = await a.publish();

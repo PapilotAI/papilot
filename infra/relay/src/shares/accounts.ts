@@ -1,4 +1,4 @@
-import { and, count, desc, eq, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { SHARE_LIMITS as limits } from "../../../../src/share-contract.ts";
@@ -108,24 +108,43 @@ export function accounts(transaction: Transaction, origins: Origins) {
     transaction((db) =>
       Effect.gen(function* () {
         const rows = yield* db
-          .select({
-            share: shares,
-            participantCount: sql<number>`(select count(*)::int from ${participants} where share_id = ${shares.id})`,
-            commentCount: sql<number>`(select count(*)::int from ${comments} where share_id = ${shares.id} and deleted_at is null)`,
-          })
+          .select()
           .from(shares)
           .where(eq(shares.ownerUserId, owner))
           .orderBy(desc(shares.createdAt));
+        // Grouped rather than correlated: Drizzle leaves a column of the outer
+        // table unqualified in a subquery, where it names the inner table's column.
+        const owned = rows.map((share) => share.id);
+        const tally = (rows: readonly { shareId: string; n: number }[]) =>
+          new Map(rows.map(({ shareId, n }) => [shareId, n]));
+        const people = owned.length
+          ? tally(
+              yield* db
+                .select({ shareId: participants.shareId, n: count() })
+                .from(participants)
+                .where(inArray(participants.shareId, owned))
+                .groupBy(participants.shareId),
+            )
+          : new Map<string, number>();
+        const written = owned.length
+          ? tally(
+              yield* db
+                .select({ shareId: comments.shareId, n: count() })
+                .from(comments)
+                .where(and(inArray(comments.shareId, owned), isNull(comments.deletedAt)))
+                .groupBy(comments.shareId),
+            )
+          : new Map<string, number>();
         const now = new Date();
         return {
-          shares: rows.map(({ share, participantCount, commentCount }) => ({
+          shares: rows.map((share) => ({
             shareId: share.id,
             title: share.title,
             status: status(share, now),
             createdAt: share.createdAt.toISOString(),
             expiresAt: share.expiresAt.toISOString(),
-            participantCount,
-            commentCount,
+            participantCount: people.get(share.id) ?? 0,
+            commentCount: written.get(share.id) ?? 0,
           })),
         };
       }),
