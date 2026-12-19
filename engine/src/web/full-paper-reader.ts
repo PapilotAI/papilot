@@ -1,10 +1,10 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { pdfZoom, PDF_ZOOM_STORAGE, readOutline, PDF_READER_COMMAND, PDF_READER_STATE, type PdfReaderCommand, type PdfReaderCrop, type PdfReaderPosition, type PdfReaderState } from './pdf-reader.ts';
+import { DEFAULT_PDF_ZOOM, pdfZoom, PDF_ZOOM_STORAGE, readOutline, PDF_READER_COMMAND, PDF_READER_STATE, type PdfReaderCommand, type PdfReaderCrop, type PdfReaderPosition, type PdfReaderState } from './pdf-reader.ts';
 import { fullPaperSearch } from './full-paper-search.ts';
 import { minColumnHostWidth } from './paper.ts';
 import { clearSoon, keepControls } from './reader-handoff.ts';
 
-interface Place { anchor: string; offset: number; top: number; left: number; zoom: string }
+interface Place { anchor: string; offset: number; top: number; left: number; zoom: string; zoomScope?: string }
 const memory = new Map<string, Place>();
 function read(key: string): Place | undefined {
   try { return memory.get(key) ?? JSON.parse(localStorage.getItem(key) || 'null') ?? undefined; } catch { return memory.get(key); }
@@ -21,16 +21,19 @@ const roundOf = (key: string) => key.replace(/:(pdf|compare):(\d+)$/, ':$2');
 
 // The review opens PDF pages to insert before/after rows. Keep its rendering,
 // but adapt those pages to the same navigation contract as the manuscript.
-export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: PDFDocumentProxy, key: string, restore: boolean, preparing?: number, options?: { crop?: PdfReaderCrop; onCrop?: (crop: PdfReaderCrop) => void; resolvePage?: (ref: { page: number; label: string }) => number }) {
+export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: PDFDocumentProxy, key: string, restore: boolean, preparing?: number, options?: { crop?: PdfReaderCrop; onCrop?: (crop: PdfReaderCrop) => void; resolvePage?: (ref: { page: number; label: string }) => number; defaultZoom?: string; zoomStorage?: string }) {
   const document = container.ownerDocument, view = document.defaultView!;
   const documentBox = container.closest<HTMLElement>('.document')!;
+  const defaultZoom = options?.defaultZoom ?? DEFAULT_PDF_ZOOM;
+  const zoomStorage = options?.zoomStorage ?? PDF_ZOOM_STORAGE;
   // The other view was read here a moment ago: this one opens at that line.
   const handed = restore && spot && spot.pdf === (pdf.fingerprints[0] ?? '') && spot.round === roundOf(key) ? spot : null;
   let alive = true, initialized = false, tick = 0, timer: ReturnType<typeof setTimeout> | undefined;
   let saved = read(key), position: Place | undefined, globalZoom: string | null = null;
-  try { globalZoom = localStorage.getItem(PDF_ZOOM_STORAGE); } catch { /* Optional storage. */ }
-  const savedPage = restore && saved ? Number(saved.anchor.split(':')[0]) + 1 : 1;
-  let state: PdfReaderState = { pages: pdf.numPages, page: Number.isInteger(savedPage) ? Math.max(1, Math.min(pdf.numPages, savedPage)) : 1, zoom: { value: pdfZoom(saved?.zoom || globalZoom), scale: 1 }, outline: [], section: -1, ...(preparing ? { preparing } : {}), pdf };
+  try { globalZoom = localStorage.getItem(zoomStorage); } catch { /* Optional storage. */ }
+  const savedZoom = saved && (saved.zoomScope === zoomStorage || (!saved.zoomScope && zoomStorage === PDF_ZOOM_STORAGE)) ? saved.zoom : undefined;
+  const savedPage = handed ? handed.page + 1 : restore && saved ? Number(saved.anchor.split(':')[0]) + 1 : 1;
+  let state: PdfReaderState = { pages: pdf.numPages, page: Number.isInteger(savedPage) ? Math.max(1, Math.min(pdf.numPages, savedPage)) : 1, zoom: { value: pdfZoom(savedZoom || globalZoom, defaultZoom), scale: 1 }, outline: [], section: -1, ...(preparing ? { preparing } : {}), pdf };
   // The pages of the version read: the full paper's, or side by side the new
   // version's, beside the old one's.
   const pages = () => [...container.querySelectorAll<HTMLElement>('[data-reader-page]')];
@@ -38,7 +41,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
   const top = (element: HTMLElement) => element.getBoundingClientRect().top - root.getBoundingClientRect().top;
   const capture = (): Place => {
     const list = anchors(), anchor = list.find(item => top(item) + item.offsetHeight > 0) || list.at(-1);
-    return { anchor: anchor?.dataset.readingAnchor || '', offset: anchor ? -top(anchor) / Math.max(1, anchor.offsetHeight) : 0, top: root.scrollTop, left: root.scrollLeft, zoom: state.zoom.value };
+    return { anchor: anchor?.dataset.readingAnchor || '', offset: anchor ? -top(anchor) / Math.max(1, anchor.offsetHeight) : 0, top: root.scrollTop, left: root.scrollLeft, zoom: state.zoom.value, zoomScope: zoomStorage };
   };
   const goBack = (place: Place) => {
     const anchor = anchors().find(item => item.dataset.readingAnchor === place.anchor);
@@ -371,7 +374,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const element = hit && container.contains(hit) ? hit : undefined, before = element?.getBoundingClientRect();
     const point = origin && before?.width && before.height ? [(origin[0] - before.left) / before.width, (origin[1] - before.top) / before.height] : undefined;
     const page = state.page;
-    state = { ...state, zoom: { ...state.zoom, value: pdfZoom(value) } };
+    state = { ...state, zoom: { ...state.zoom, value: pdfZoom(value, defaultZoom) } };
     if (value === 'page-fit') goTo(page); else resize();
     if (element && point && origin) {
       const after = element.getBoundingClientRect();
@@ -379,7 +382,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
       root.scrollTop += after.top + point[1] * after.height - origin[1];
     }
     persist(); update();
-    try { localStorage.setItem(PDF_ZOOM_STORAGE, state.zoom.value); } catch { /* Optional storage. */ }
+    try { localStorage.setItem(zoomStorage, state.zoom.value); } catch { /* Optional storage. */ }
   };
   const command = (event: Event) => {
     const action = (event as CustomEvent<PdfReaderCommand>).detail;
@@ -433,15 +436,20 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const element = pages()[handed.page];
     if (element) {
       if (handed.x != null) activeColumn = { page: handed.page, x: handed.x };
-      const handedY = Number(element.dataset.pdfHeight) - handed.y;
-      const handedLeft = destinationLeft(element, handedY, handed.x ?? null);
-      root.scrollTop = destination(element, handedY, handed.x ?? null);
-      if (handedLeft !== undefined) root.scrollLeft = handedLeft;
-      // A line near the end of the page may leave the next page the most
-      // visible here; then the page itself starts the view, so the controls
-      // show the same page as before the switch.
-      const shown = (item: HTMLElement) => Math.max(0, Math.min(root.clientHeight, top(item) + item.offsetHeight) - Math.max(0, top(item)));
-      if (pages().some(item => item !== element && shown(item) > shown(element))) root.scrollTop += top(element);
+      if (state.zoom.value === 'page-fit') {
+        root.scrollTop = handed.page === 0 ? 0 : destination(element, null);
+        root.scrollLeft = 0;
+      } else {
+        const handedY = Number(element.dataset.pdfHeight) - handed.y;
+        const handedLeft = destinationLeft(element, handedY, handed.x ?? null);
+        root.scrollTop = destination(element, handedY, handed.x ?? null);
+        if (handedLeft !== undefined) root.scrollLeft = handedLeft;
+        // A line near the end of the page may leave the next page the most
+        // visible here; then the page itself starts the view, so the controls
+        // show the same page as before the switch.
+        const shown = (item: HTMLElement) => Math.max(0, Math.min(root.clientHeight, top(item) + item.offsetHeight) - Math.max(0, top(item)));
+        if (pages().some(item => item !== element && shown(item) > shown(element))) root.scrollTop += top(element);
+      }
       position = capture(); update();
     }
   }
