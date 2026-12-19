@@ -26,7 +26,9 @@ export function SubmittedNoteContent({ note, index, children }: { note: NoteSumm
   const source = note.chat ? 'chat' : 'document';
   // Text a reviewer wrote names them, so quoting it again in Chat keeps it theirs:
   // a reviewer note's comment, and a chat excerpt that quoted a reviewer's comment.
-  const quoting = note.chat ? quotedReviewers(note) : [];
+  // Such an excerpt may mix their words with others', so any part of it names them.
+  // Messages read back from their text have no chat place, only the "Chat ·" heading.
+  const quoting = source === 'chat' || /^Chat (?:·|-) /i.test(note.where) ? quotedReviewers(note) : [];
   return <>
     <div className="sent-note-excerpt" data-source={source}>
       <div className="sent-note-heading" data-source={source}>

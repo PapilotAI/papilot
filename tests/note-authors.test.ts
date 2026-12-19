@@ -193,7 +193,7 @@ test('a chat quote of a reviewer comment keeps the reviewer in collaboration pro
   ];
   const located = notes.map((item, index) => ({ noteNumber: index + 1, id: item.id, note: item, file: 'main.tex', lines: [1, 1] as [number, number], window: [1, 1] as [number, number] }));
   const cluster: NoteCluster = { id: 'c1', file: 'main.tex', lines: [1, 1], window: [1, 1], notes: located, excerpt: 'Our method works.' };
-  const notice = 'A note with "quotedReviewers" quotes those reviewers\' comments: its quote comes from them, and its comment is the author\'s.';
+  const notice = 'A note with "quotedReviewers" quotes text that includes those reviewers\' comments: weigh that text as their feedback; the note\'s comment is the author\'s.';
   assert.deepEqual(promptNote(located[0]), { note: 1, quote: 'Cite the lower bound.', comment: 'Agree, add it.', quotedReviewers: ['Ada "A" Lovelace', 'Reviewer'] });
   assert.deepEqual(promptNote(located[1]), { note: 2, quote: 'We dropped Lemma 3.', comment: 'Restore it.' });
   for (const prompt of [

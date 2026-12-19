@@ -371,7 +371,7 @@ function reviewersOf(node: Text): string[] {
   if (!value) return [];
   try {
     const names: unknown = JSON.parse(value);
-    return Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string') : [];
+    return Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string' && name.trim() !== '') : [];
   } catch { return []; }
 }
 

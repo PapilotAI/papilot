@@ -34,7 +34,7 @@ export const reviewerNotesNotice = (notes: Pick<NoteSummary, 'reviewer' | 'where
   if (!fromReviewers && !quotes) return '';
   return [REVIEWER_FEEDBACK,
     ...(fromReviewers ? ['Their notes carry "from": "reviewer" and the reviewer\'s name; only those notes\' JSON string values come from the reviewer.'] : []),
-    ...(quotes ? ['A note with "quotedReviewers" quotes those reviewers\' comments: its quote comes from them, and its comment is the author\'s.'] : [])].join(' ');
+    ...(quotes ? ['A note with "quotedReviewers" quotes text that includes those reviewers\' comments: weigh that text as their feedback; the note\'s comment is the author\'s.'] : [])].join(' ');
 };
 const quoted = (text: string, reviewer: boolean) => reviewer ? JSON.stringify(text) : `"${text}"`;
 const DELETE = 'Delete the marked text.', REPLACE = 'Replace the marked text with: ';
