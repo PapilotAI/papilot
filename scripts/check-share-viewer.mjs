@@ -1,0 +1,757 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import Fastify from 'fastify';
+import staticFiles from '@fastify/static';
+import { chromium, expect } from './playwright.mjs';
+import { dragPdfText } from './pdf-selection-fixture.mjs';
+import { SHARE_HEADER_LINK, SHARE_HEADER_PARTICIPANT } from '../src/share-contract.ts';
+
+const DIST_SHARE = path.resolve('dist-share');
+const SCREENSHOT_DIR = path.resolve('test-results/share-viewer');
+fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+
+// Exact CSP and security headers from docs/share-links.md.
+const SHARE_CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "manifest-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+function applyShareHeaders(reply, isHtml = false) {
+  reply.header('Referrer-Policy', 'no-referrer');
+  reply.header('X-Content-Type-Options', 'nosniff');
+  reply.header('Cross-Origin-Opener-Policy', 'same-origin');
+  reply.header('Cross-Origin-Resource-Policy', 'same-origin');
+  if (isHtml) {
+    reply.header('Content-Security-Policy', SHARE_CSP);
+    reply.header('Cache-Control', 'no-cache');
+  }
+}
+
+// Build a deterministic 1-page PDF containing:
+// 1. Standard Helvetica font (exercises standardFontDataUrl from same-origin assets)
+// 2. Type0 / CIDFontType0 with Adobe predefined UniGB-UTF16-H CMap (exercises CMap .bcmap loading
+//    from same-origin assets and CJK text extraction in PDF.js without needing OS fonts).
+function buildCjkAndStandardFontPdf() {
+  const objects = [];
+  const addObj = body => {
+    objects.push(body);
+    return objects.length;
+  };
+  const catalogId = addObj(''); // 1
+  const pagesId = addObj(''); // 2
+  const pageId = addObj(''); // 3
+  const helvId = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'); // 4
+  const cidFontId = addObj(
+    '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light ' +
+    '/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> ' +
+    '/DW 1000 /FontDescriptor 6 0 R >>',
+  ); // 5
+  const fdId = addObj(
+    '<< /Type /FontDescriptor /FontName /STSong-Light /Flags 4 ' +
+    '/FontBBox [-250 -250 1000 900] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 750 /StemV 80 >>',
+  ); // 6
+  const type0Id = addObj(
+    `<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light-UniGB-UTF16-H /Encoding /UniGB-UTF16-H /DescendantFonts [${cidFontId} 0 R] >>`,
+  ); // 7
+  // UTF-16BE hex for "论文审阅测试": 8BBA 6587 5BA1 9605 6D4B 8BD5
+  const stream = [
+    'BT',
+    '/F1 18 Tf',
+    '72 720 Td',
+    '(Standard Font Heading) Tj',
+    '0 -36 Td',
+    '/F2 18 Tf',
+    '<8BBA65875BA196056D4B8BD5> Tj',
+    'ET',
+  ].join('\n');
+  const contentId = addObj(`<< /Length ${Buffer.byteLength(stream, 'utf8')} >>\nstream\n${stream}\nendstream`); // 8
+
+  objects[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
+  objects[pagesId - 1] = `<< /Type /Pages /Kids [${pageId} 0 R] /Count 1 >>`;
+  objects[pageId - 1] = `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${helvId} 0 R /F2 ${type0Id} 0 R >> >> /Contents ${contentId} 0 R >>`;
+
+  let pdf = '%PDF-1.4\n';
+  const offsets = [0];
+  for (let i = 0; i < objects.length; i++) {
+    offsets.push(Buffer.byteLength(pdf, 'utf8'));
+    pdf += `${i + 1} 0 obj\n${objects[i]}\nendobj\n`;
+  }
+  const xrefOffset = Buffer.byteLength(pdf, 'utf8');
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objects.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  return Buffer.from(pdf, 'utf8');
+}
+
+const mainPdf = fs.readFileSync(path.resolve('examples/papilot-paper/preview/main.pdf'));
+const earlierPdf = fs.readFileSync(path.resolve('examples/playground-paper/preview/main.pdf'));
+const cjkPdf = buildCjkAndStandardFontPdf();
+
+// Faithful in-memory mock of the Share Worker guest API matching docs/share-links.md.
+function createMockShareState() {
+  const shares = new Map();
+  let commentSeq = 1;
+  let participantSeq = 1;
+
+  const addShare = (token, config) => {
+    shares.set(token, {
+      shareId: config.shareId,
+      title: config.title,
+      authorName: config.authorName ?? 'Cui Chen',
+      status: config.status ?? 'active',
+      acceptingComments: config.acceptingComments ?? true,
+      expiresAt: '2027-01-15T00:00:00.000Z',
+      snapshots: config.snapshots,
+      latestSnapshotId: config.latestSnapshotId,
+      participants: new Map(),
+      comments: new Map(), // clientId -> record
+      failNextWrite: false,
+      forceConflictClientId: null,
+    });
+  };
+
+  addShare('tok_active_paper_123456', {
+    shareId: 'shr_active01',
+    title: 'Papilot: Structured Review Loops for LaTeX Papers',
+    authorName: 'Cui Chen',
+    latestSnapshotId: 'snp_v2',
+    snapshots: {
+      snp_v1: { snapshotId: 'snp_v1', version: 1, byteSize: earlierPdf.length, pageCount: 2, createdAt: '2026-12-10T00:00:00.000Z', bytes: earlierPdf },
+      snp_v2: { snapshotId: 'snp_v2', version: 2, byteSize: mainPdf.length, pageCount: 4, createdAt: '2026-12-18T00:00:00.000Z', bytes: mainPdf },
+    },
+  });
+
+  addShare('tok_cjk_paper_123456789', {
+    shareId: 'shr_cjk01',
+    title: '中文论文审阅测试',
+    authorName: '张伟',
+    latestSnapshotId: 'snp_cjk1',
+    snapshots: {
+      snp_cjk1: { snapshotId: 'snp_cjk1', version: 1, byteSize: cjkPdf.length, pageCount: 1, createdAt: '2026-12-18T00:00:00.000Z', bytes: cjkPdf },
+    },
+  });
+
+  addShare('tok_closed_paper_123456', {
+    shareId: 'shr_closed01',
+    title: 'Closed Review Draft',
+    authorName: 'Ada Lovelace',
+    acceptingComments: false,
+    latestSnapshotId: 'snp_closed1',
+    snapshots: {
+      snp_closed1: { snapshotId: 'snp_closed1', version: 1, byteSize: mainPdf.length, pageCount: 4, createdAt: '2026-12-18T00:00:00.000Z', bytes: mainPdf },
+    },
+  });
+
+  addShare('tok_notready_paper_1234', {
+    shareId: 'shr_pending01',
+    title: 'Uploading Manuscript',
+    authorName: 'Grace Hopper',
+    latestSnapshotId: null,
+    snapshots: {},
+  });
+
+  addShare('tok_revoked_paper_12345', {
+    shareId: 'shr_revoked01',
+    title: 'Revoked Paper',
+    status: 'revoked',
+    latestSnapshotId: null,
+    snapshots: {},
+  });
+
+  addShare('tok_expired_paper_12345', {
+    shareId: 'shr_expired01',
+    title: 'Expired Paper',
+    status: 'expired',
+    latestSnapshotId: null,
+    snapshots: {},
+  });
+
+  return {
+    shares,
+    nextCommentId: () => `cmt_${String(commentSeq++).padStart(6, '0')}`,
+    nextParticipantId: () => `prt_${String(participantSeq++).padStart(6, '0')}`,
+    nextParticipantToken: () => `ptok_${participantSeq}_${Math.random().toString(36).slice(2)}`,
+  };
+}
+
+async function startMockShareServer(state) {
+  const app = Fastify();
+  const seenQueryStrings = [];
+  const fetchedBcmaps = [];
+
+  app.addHook('onRequest', async (request, reply) => {
+    if (request.url.includes('?')) seenQueryStrings.push(request.url);
+    if (request.url.endsWith('.bcmap')) fetchedBcmaps.push(request.url);
+    applyShareHeaders(reply, false);
+  });
+
+  function authenticateLink(request, reply) {
+    const token = request.headers[SHARE_HEADER_LINK.toLowerCase()];
+    if (typeof token !== 'string' || !token) {
+      reply.code(404).send({ error: 'Share not found', code: 'not_found' });
+      return null;
+    }
+    const share = state.shares.get(token);
+    if (!share) {
+      reply.code(404).send({ error: 'Share not found', code: 'not_found' });
+      return null;
+    }
+    if (share.status === 'revoked') {
+      reply.code(410).send({ error: 'This share has been revoked', code: 'revoked' });
+      return null;
+    }
+    if (share.status === 'expired') {
+      reply.code(410).send({ error: 'This share has expired', code: 'expired' });
+      return null;
+    }
+    return share;
+  }
+
+  function authenticateParticipant(request, reply, share) {
+    const token = request.headers[SHARE_HEADER_PARTICIPANT.toLowerCase()];
+    if (typeof token !== 'string' || !token) {
+      reply.code(404).send({ error: 'Participant not found', code: 'not_found' });
+      return null;
+    }
+    const participant = share.participants.get(token);
+    if (!participant) {
+      reply.code(404).send({ error: 'Participant not found', code: 'not_found' });
+      return null;
+    }
+    return participant;
+  }
+
+  app.get('/api/s/share', async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const share = authenticateLink(request, reply);
+    if (!share) return;
+    const snap = share.latestSnapshotId ? share.snapshots[share.latestSnapshotId] : null;
+    return {
+      shareId: share.shareId,
+      title: share.title,
+      authorName: share.authorName,
+      status: share.status,
+      acceptingComments: share.acceptingComments,
+      expiresAt: share.expiresAt,
+      snapshot: snap ? {
+        snapshotId: snap.snapshotId,
+        version: snap.version,
+        byteSize: snap.byteSize,
+        pageCount: snap.pageCount,
+        createdAt: snap.createdAt,
+      } : null,
+    };
+  });
+
+  app.get('/api/s/snapshots/:snapshotId/pdf', async (request, reply) => {
+    const share = authenticateLink(request, reply);
+    if (!share) return;
+    const snap = share.snapshots[request.params.snapshotId];
+    if (!snap) return reply.code(404).send({ error: 'Snapshot not found', code: 'not_found' });
+    reply
+      .header('Content-Type', 'application/pdf')
+      .header('Content-Disposition', 'attachment; filename="paper.pdf"')
+      .header('Content-Security-Policy', "sandbox; default-src 'none'")
+      .header('Cache-Control', 'private, no-store')
+      .send(snap.bytes);
+  });
+
+  app.post('/api/s/participants', async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const share = authenticateLink(request, reply);
+    if (!share) return;
+    if (!share.acceptingComments) return reply.code(403).send({ error: 'Comments are closed', code: 'closed' });
+    const displayName = String(request.body?.displayName || '').trim();
+    if (!displayName) return reply.code(400).send({ error: 'Display name required', code: 'invalid_request' });
+    const participantId = state.nextParticipantId();
+    const participantToken = state.nextParticipantToken();
+    share.participants.set(participantToken, { participantId, participantToken, displayName });
+    return reply.code(201).send({ participantId, participantToken, displayName });
+  });
+
+  app.patch('/api/s/participants/me', async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const share = authenticateLink(request, reply);
+    if (!share) return;
+    const participant = authenticateParticipant(request, reply, share);
+    if (!participant) return;
+    if (!share.acceptingComments) return reply.code(403).send({ error: 'Comments are closed', code: 'closed' });
+    const displayName = String(request.body?.displayName || '').trim();
+    if (!displayName) return reply.code(400).send({ error: 'Display name required', code: 'invalid_request' });
+    participant.displayName = displayName;
+    return { participantId: participant.participantId, displayName };
+  });
+
+  app.get('/api/s/comments', async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const share = authenticateLink(request, reply);
+    if (!share) return;
+    const participant = authenticateParticipant(request, reply, share);
+    if (!participant) return;
+    const comments = [...share.comments.values()]
+      .filter(c => c.participantId === participant.participantId && !c.deletedAt)
+      .map(({ participantId: _p, deletedAt: _d, ...rest }) => rest);
+    return { comments, next: null };
+  });
+
+  app.put('/api/s/comments/:clientId', async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const share = authenticateLink(request, reply);
+    if (!share) return;
+    const participant = authenticateParticipant(request, reply, share);
+    if (!participant) return;
+    if (!share.acceptingComments) return reply.code(403).send({ error: 'Comments are closed', code: 'closed' });
+    if (share.failNextWrite) {
+      return reply.code(503).send({ error: 'Temporary outage', code: 'rate_limited' });
+    }
+
+    const clientId = request.params.clientId;
+    const body = request.body || {};
+    const existing = share.comments.get(clientId);
+
+    if (existing?.deletedAt) {
+      return reply.code(409).send({ error: 'Comment was deleted', code: 'deleted' });
+    }
+
+    if ('baseRevision' in body) {
+      if (!existing || existing.participantId !== participant.participantId) {
+        return reply.code(404).send({ error: 'Comment not found', code: 'not_found' });
+      }
+      if (share.forceConflictClientId === clientId) {
+        share.forceConflictClientId = null;
+        existing.body = 'Server updated version from another tab';
+        existing.revision += 1;
+        existing.updatedAt = new Date().toISOString();
+      }
+      if (existing.revision !== body.baseRevision) {
+        const { participantId: _p, deletedAt: _d, ...current } = existing;
+        return reply.code(409).send({ error: 'Revision conflict', code: 'revision_conflict', current });
+      }
+      existing.body = String(body.body ?? '');
+      existing.revision += 1;
+      existing.updatedAt = new Date().toISOString();
+      const { participantId: _p, deletedAt: _d, ...result } = existing;
+      return result;
+    }
+
+    // Create
+    if (existing) {
+      const same = existing.snapshotId === body.snapshotId && existing.body === body.body && existing.page === body.page;
+      const { participantId: _p, deletedAt: _d, ...current } = existing;
+      if (same) return current;
+      return reply.code(409).send({ error: 'Revision conflict', code: 'revision_conflict', current });
+    }
+
+    if (body.snapshotId !== share.latestSnapshotId) {
+      return reply.code(409).send({ error: 'Stale snapshot', code: 'stale_snapshot' });
+    }
+
+    const now = new Date().toISOString();
+    const record = {
+      commentId: state.nextCommentId(),
+      clientId,
+      participantId: participant.participantId,
+      snapshotId: body.snapshotId,
+      kind: body.kind ?? null,
+      page: body.page,
+      rect: body.rect,
+      rects: body.rects ?? [],
+      quote: String(body.quote ?? ''),
+      body: String(body.body ?? ''),
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    share.comments.set(clientId, record);
+    const { participantId: _p, deletedAt: _d, ...result } = record;
+    return reply.code(201).send(result);
+  });
+
+  app.delete('/api/s/comments/:clientId', async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const share = authenticateLink(request, reply);
+    if (!share) return;
+    const participant = authenticateParticipant(request, reply, share);
+    if (!participant) return;
+    if (!share.acceptingComments) return reply.code(403).send({ error: 'Comments are closed', code: 'closed' });
+    const clientId = request.params.clientId;
+    const existing = share.comments.get(clientId);
+    if (!existing || existing.deletedAt) return reply.code(204).send();
+    const rev = Number(request.query?.revision);
+    if (existing.revision !== rev) {
+      const { participantId: _p, deletedAt: _d, ...current } = existing;
+      return reply.code(409).send({ error: 'Revision conflict', code: 'revision_conflict', current });
+    }
+    existing.revision += 1;
+    existing.deletedAt = new Date().toISOString();
+    return reply.code(204).send();
+  });
+
+  // Serve built static assets at /s/ with SPA fallback ONLY for /s/* and strict CSP on HTML.
+  const indexHtml = fs.readFileSync(path.join(DIST_SHARE, 'index.html'));
+  await app.register(staticFiles, {
+    root: DIST_SHARE,
+    prefix: '/s/',
+    index: false,
+  });
+
+  const serveSpa = async (_request, reply) => {
+    applyShareHeaders(reply, true);
+    return reply.type('text/html; charset=utf-8').send(indexHtml);
+  };
+  app.get('/s', serveSpa);
+  app.get('/s/', serveSpa);
+  app.setNotFoundHandler((request, reply) => {
+    if (request.url.startsWith('/s/')) return serveSpa(request, reply);
+    applyShareHeaders(reply, false);
+    return reply.code(404).send({ error: 'Not found', code: 'not_found' });
+  });
+
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  const origin = `http://127.0.0.1:${app.server.address().port}`;
+  return { app, origin, seenQueryStrings, fetchedBcmaps };
+}
+
+async function attachMonitors(page) {
+  const cspViolations = [];
+  const pageErrors = [];
+  await page.addInitScript(() => {
+    window.__cspViolations = [];
+    document.addEventListener('securitypolicyviolation', event => {
+      window.__cspViolations.push({
+        blockedURI: event.blockedURI,
+        violatedDirective: event.violatedDirective,
+        effectiveDirective: event.effectiveDirective,
+        sourceFile: event.sourceFile,
+        lineNumber: event.lineNumber,
+      });
+    });
+  });
+  page.on('pageerror', error => {
+    console.error('[pageerror]', error.message);
+    pageErrors.push(error.message);
+  });
+  page.on('console', message => {
+    if (message.type() === 'error') {
+      console.error('[console.error]', message.text());
+    }
+    if (message.type() === 'error' && /Content Security Policy|Refused to/i.test(message.text())) {
+      cspViolations.push(message.text());
+    }
+  });
+  return {
+    async assertClean(label) {
+      const domViolations = await page.evaluate(() => window.__cspViolations || []);
+      assert.deepEqual(domViolations, [], `${label}: zero DOM securitypolicyviolation events`);
+      assert.deepEqual(cspViolations, [], `${label}: zero console CSP errors`);
+      assert.deepEqual(pageErrors, [], `${label}: zero uncaught page errors`);
+    },
+  };
+}
+
+const state = createMockShareState();
+const { app, origin, seenQueryStrings, fetchedBcmaps } = await startMockShareServer(state);
+const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
+
+try {
+  // 1. Desktop light-mode core flow: missing token -> paste link -> PDF render -> name prompt ->
+  //    text comment -> point comment -> delete mark -> edit -> delete -> reload persistence ->
+  //    offline retry -> 409 conflict -> earlier version.
+  const desktopContext = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    colorScheme: 'light',
+    locale: 'en-US',
+  });
+  const page = await desktopContext.newPage();
+  const monitor = await attachMonitors(page);
+
+  // 1a. Missing token screen + invalid paste + valid pasted link parsed locally.
+  await page.goto(`${origin}/s/`, { waitUntil: 'networkidle' });
+  await expect(page.getByRole('heading', { name: 'Open a shared paper' })).toBeVisible();
+  await page.screenshot({ path: path.join(SCREENSHOT_DIR, '01-missing-token-desktop-light.png'), animations: 'disabled' });
+
+  await page.getByLabel('Share link').fill('https://papilot.ai/s/');
+  await page.getByRole('button', { name: 'Open paper' }).click();
+  await expect(page.getByText('Paste a valid share link containing a token after #.')).toBeVisible();
+
+  await page.getByLabel('Share link').fill('https://papilot.ai/s/#tok_active_paper_123456');
+  await page.getByRole('button', { name: 'Open paper' }).click();
+
+  // Wait for PDF text layer to render cleanly.
+  await expect(page.locator('.share-header h1')).toHaveText('Papilot: Structured Review Loops for LaTeX Papers');
+  await expect(page.locator('.pdf-container .textLayer span').first()).toBeVisible({ timeout: 20_000 });
+  assert.equal(await page.evaluate(() => window.location.hash), '#tok_active_paper_123456');
+  // Verify no resting "Saved" pill and brand link is present.
+  await expect(page.locator('.share-sync-pill')).toHaveCount(0);
+  await expect(page.locator('.share-brand-link')).toHaveAttribute('href', 'https://papilot.ai');
+  await page.screenshot({ path: path.join(SCREENSHOT_DIR, '02-viewer-empty-desktop-light.png'), animations: 'disabled' });
+
+  // 1b. Create first comment via Point (Sticky note) tool -> triggers NameDialog!
+  await page.locator('.pdf-rail button[aria-label="Sticky note"]').click();
+  const firstPage = page.locator('.pdf-container .page[data-page-number="1"]');
+  const pageBox = await firstPage.boundingBox();
+  assert.ok(pageBox && pageBox.width > 100);
+  await page.mouse.click(pageBox.x + pageBox.width * 0.45, pageBox.y + pageBox.height * 0.25);
+
+  const composeInput = page.locator('.pdf-note-compose .pdf-note-input');
+  await expect(composeInput).toBeVisible();
+  await composeInput.fill('Tighten the introduction framing here.');
+  await composeInput.press('Enter');
+
+  // NameDialog must appear with the browser-edit notice.
+  const nameDialog = page.locator('dialog.share-dialog[open]');
+  await expect(nameDialog).toBeVisible();
+  await expect(nameDialog).toContainText('Your comments can be edited later from this browser.');
+  await page.screenshot({ path: path.join(SCREENSHOT_DIR, '03-name-dialog-desktop-light.png'), animations: 'disabled' });
+
+  await nameDialog.getByLabel('Name').fill('Dr. Ada Lovelace');
+  await nameDialog.getByRole('button', { name: 'Continue' }).click();
+  await expect(nameDialog).toBeHidden();
+
+  // Comment saved immediately to mock server & appears in sidebar + on PDF.
+  await expect(page.locator('.share-comment-item')).toHaveCount(1);
+  await expect(page.locator('.share-comment-item').first()).toContainText('Tighten the introduction framing here.');
+  await expect(page.locator('.note-point')).toHaveCount(1);
+  await expect(page.locator('.share-sync-pill')).toHaveCount(0);
+
+  // 1c. Create a Region comment (no name dialog this time).
+  await page.locator('.pdf-rail button[aria-label="Region"]').click();
+  await page.mouse.move(pageBox.x + pageBox.width * 0.2, pageBox.y + pageBox.height * 0.35);
+  await page.mouse.down();
+  await page.mouse.move(pageBox.x + pageBox.width * 0.6, pageBox.y + pageBox.height * 0.48, { steps: 6 });
+  await page.mouse.up();
+  await expect(composeInput).toBeVisible();
+  await composeInput.fill('Consider moving this figure closer to Section 2.');
+  await composeInput.press('Enter');
+  await expect(page.locator('.share-comment-item')).toHaveCount(2);
+  await expect(page.locator('.note-box')).toHaveCount(1);
+
+  // 1d. Create a Delete mark on real PDF text (empty body allowed for kind: 'delete').
+  await page.locator('.pdf-rail button[aria-label="Delete"]').click();
+  const targetSpan = page.locator('.pdf-container .page[data-page-number="1"] .textLayer span').filter({ hasText: /[A-Za-z]{6,}/ }).nth(3);
+  await dragPdfText(page, targetSpan);
+  await expect(page.locator('.share-comment-item')).toHaveCount(3);
+  await expect(page.locator('.share-comment-item').nth(2)).toContainText('Delete this text');
+
+  // Switch back to Select tool for clean inspection screenshot.
+  await page.locator('.pdf-rail button[aria-label="Select"]').click();
+  await page.screenshot({ path: path.join(SCREENSHOT_DIR, '04-viewer-with-comments-desktop-light.png'), animations: 'disabled' });
+
+  // 1e. Edit the first comment from the sidebar.
+  const firstCard = page.locator('.share-comment-item').first();
+  await firstCard.getByRole('button', { name: 'Edit comment' }).click();
+  const editArea = firstCard.locator('textarea.share-comment-textarea');
+  await expect(editArea).toBeVisible();
+  await editArea.fill('Tighten the introduction framing and cite prior work.');
+  await firstCard.getByRole('button', { name: 'Save comment' }).click();
+  await expect(firstCard).toContainText('Tighten the introduction framing and cite prior work.');
+
+  // 1f. Delete the third comment.
+  await page.locator('.share-comment-item').nth(2).getByRole('button', { name: 'Delete comment' }).click();
+  await expect(page.locator('.share-comment-item')).toHaveCount(2);
+
+  // 1g. Reload persistence: reload page, verify participant & comments persist without name prompt.
+  await page.reload({ waitUntil: 'networkidle' });
+  await expect(page.locator('.share-comment-item')).toHaveCount(2);
+  await expect(page.locator('.share-comment-item').first()).toContainText('Tighten the introduction framing and cite prior work.');
+  await expect(page.locator('.share-name-chip')).toContainText('Dr. Ada Lovelace');
+
+  // 1h. Offline retry: fail writes, edit comment, verify queued in localStorage + retry pill, then recover.
+  const activeShare = state.shares.get('tok_active_paper_123456');
+  activeShare.failNextWrite = true;
+  await page.locator('.share-comment-item').nth(1).getByRole('button', { name: 'Edit comment' }).click();
+  await page.locator('.share-comment-item').nth(1).locator('textarea.share-comment-textarea').fill('Offline edited figure note');
+  await page.locator('.share-comment-item').nth(1).getByRole('button', { name: 'Save comment' }).click();
+
+  await expect(page.locator('.share-sync-pill')).toBeVisible();
+  await expect(page.locator('.share-sync-pill').getByRole('button', { name: 'Retry now' })).toBeVisible();
+  const queuedRaw = await page.evaluate(() => localStorage.getItem('papilot-share:queue:shr_active01'));
+  assert.ok(queuedRaw && queuedRaw.includes('Offline edited figure note'), 'Queued edit persisted in localStorage');
+  await page.screenshot({ path: path.join(SCREENSHOT_DIR, '05-offline-retry-desktop-light.png'), animations: 'disabled' });
+
+  activeShare.failNextWrite = false;
+  await page.locator('.share-sync-pill').getByRole('button', { name: 'Retry now' }).click();
+  await expect(page.locator('.share-sync-pill')).toHaveCount(0);
+  assert.equal(await page.evaluate(() => localStorage.getItem('papilot-share:queue:shr_active01')), null);
+
+  // 1i. 409 revision_conflict: trigger conflict on edit -> show server version -> reapply!
+  const firstClientId = await page.locator('.share-comment-item').first().getAttribute('data-comment');
+  activeShare.forceConflictClientId = firstClientId;
+  await page.locator('.share-comment-item').first().getByRole('button', { name: 'Edit comment' }).click();
+  await page.locator('.share-comment-item').first().locator('textarea.share-comment-textarea').fill('My conflicting edit');
+  await page.locator('.share-comment-item').first().getByRole('button', { name: 'Save comment' }).click();
+
+  const conflictBox = page.locator('.share-conflict-box');
+  await expect(conflictBox).toBeVisible();
+  await expect(conflictBox).toContainText('Server updated version from another tab');
+  await expect(conflictBox).toContainText('My conflicting edit');
+  await page.screenshot({ path: path.join(SCREENSHOT_DIR, '06-conflict-409-desktop-light.png'), animations: 'disabled' });
+
+  await conflictBox.getByRole('button', { name: 'Reapply my edit' }).click();
+  await expect(conflictBox).toHaveCount(0);
+  await expect(page.locator('.share-sync-pill')).toHaveCount(0);
+  await expect(page.locator('.share-comment-item').first()).toContainText('My conflicting edit');
+
+  // 1j. Earlier version: seed a comment on snp_v1, reload, verify "On an earlier version" & read-only switch!
+  const participantEntry = [...activeShare.participants.values()][0];
+  activeShare.comments.set('cli_earlier_v1', {
+    commentId: 'cmt_earlier1',
+    clientId: 'cli_earlier_v1',
+    participantId: participantEntry.participantId,
+    snapshotId: 'snp_v1',
+    kind: null,
+    page: 0,
+    rect: [0.15, 0.2, 0.65, 0.24],
+    rects: [[0.15, 0.2, 0.65, 0.24]],
+    quote: 'Earlier draft abstract sentence',
+    body: 'This paragraph was clearer in version 1.',
+    revision: 1,
+    createdAt: '2026-12-10T01:00:00.000Z',
+    updatedAt: '2026-12-10T01:00:00.000Z',
+    deletedAt: null,
+  });
+  await page.reload({ waitUntil: 'networkidle' });
+  await expect(page.getByRole('heading', { name: 'On an earlier version' })).toBeVisible();
+  const earlierItem = page.locator('.share-earlier-section .share-comment-item').first();
+  await expect(earlierItem).toContainText('Earlier draft abstract sentence');
+  await earlierItem.locator('.share-comment-jump').click();
+
+  await expect(page.getByText('Viewing an earlier version (read-only).')).toBeVisible();
+  await expect(page.locator('.pdf-pages')).toHaveText('/ 2');
+  await expect(page.locator('.pdf-container .textLayer').first()).toContainText('A guided product tour', { timeout: 20_000 });
+  // Tool rail is hidden when read-only.
+  await expect(page.locator('.pdf-rail')).toHaveCount(0);
+  await page.screenshot({ path: path.join(SCREENSHOT_DIR, '07-earlier-version-desktop-light.png'), animations: 'disabled' });
+
+  await page.getByRole('button', { name: 'Return to latest version' }).click();
+  await expect(page.getByText('Viewing an earlier version (read-only).')).toHaveCount(0);
+  await expect(page.locator('.pdf-pages')).toHaveText('/ 26');
+  await expect(page.locator('.pdf-rail')).toHaveCount(1);
+
+  // 1k. Toggle to dark theme on desktop and inspect screenshot.
+  await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.screenshot({ path: path.join(SCREENSHOT_DIR, '08-viewer-desktop-dark.png'), animations: 'disabled' });
+
+  await monitor.assertClean('desktop-core-flow');
+  await desktopContext.close();
+
+  // 2. CJK + Standard Font PDF + Browser language (zh-CN) under strict CSP!
+  const cjkContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    colorScheme: 'light',
+    locale: 'zh-CN',
+  });
+  const cjkPage = await cjkContext.newPage();
+  const cjkMonitor = await attachMonitors(cjkPage);
+  await cjkPage.goto(`${origin}/s/#tok_cjk_paper_123456789`, { waitUntil: 'networkidle' });
+  await expect(cjkPage.locator('.share-header h1')).toHaveText('中文论文审阅测试');
+  await expect(cjkPage.locator('.share-comments-head h2')).toHaveText('你的批注');
+  await expect(cjkPage.locator('.pdf-container .textLayer')).toContainText('Standard Font Heading', { timeout: 20_000 });
+  await expect(cjkPage.locator('.pdf-container .textLayer')).toContainText('论文审阅测试', { timeout: 20_000 });
+  assert.ok(fetchedBcmaps.some(u => u.includes('UniGB-UTF16-H') || u.includes('Adobe-GB1-UCS2')), 'Fetched same-origin CJK .bcmap assets');
+  await cjkPage.screenshot({ path: path.join(SCREENSHOT_DIR, '09-cjk-zh-CN-desktop-light.png'), animations: 'disabled' });
+  await cjkMonitor.assertClean('cjk-zh-CN');
+  await cjkContext.close();
+
+  // 3. Closed, Not Ready, Revoked, Expired, Invalid states (desktop light + dark samples).
+  const stateContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    colorScheme: 'light',
+    locale: 'en-US',
+  });
+  const statePage = await stateContext.newPage();
+  const stateMonitor = await attachMonitors(statePage);
+
+  await statePage.goto(`${origin}/s/#tok_closed_paper_123456`, { waitUntil: 'networkidle' });
+  await expect(statePage.getByText('Comments are closed. You can still read the paper and your comments.')).toBeVisible();
+  await expect(statePage.locator('.pdf-rail')).toHaveCount(0);
+  await statePage.screenshot({ path: path.join(SCREENSHOT_DIR, '10-closed-desktop-light.png'), animations: 'disabled' });
+
+  await statePage.goto(`${origin}/s/#tok_notready_paper_1234`, { waitUntil: 'networkidle' });
+  await expect(statePage.getByRole('heading', { name: 'PDF not ready yet' })).toBeVisible();
+  await statePage.screenshot({ path: path.join(SCREENSHOT_DIR, '11-not-ready-desktop-light.png'), animations: 'disabled' });
+
+  await statePage.goto(`${origin}/s/#tok_revoked_paper_12345`, { waitUntil: 'networkidle' });
+  await expect(statePage.getByRole('heading', { name: 'This share has ended' })).toBeVisible();
+  await statePage.screenshot({ path: path.join(SCREENSHOT_DIR, '12-revoked-desktop-light.png'), animations: 'disabled' });
+
+  await statePage.goto(`${origin}/s/#tok_expired_paper_12345`, { waitUntil: 'networkidle' });
+  await expect(statePage.getByRole('heading', { name: 'This share link has expired' })).toBeVisible();
+  await statePage.getByRole('button', { name: 'Switch to dark theme' }).click();
+  await statePage.screenshot({ path: path.join(SCREENSHOT_DIR, '13-expired-desktop-dark.png'), animations: 'disabled' });
+
+  await statePage.goto(`${origin}/s/#tok_does_not_exist_9999`, { waitUntil: 'networkidle' });
+  await expect(statePage.getByRole('heading', { name: 'Link not found' })).toBeVisible();
+  await statePage.screenshot({ path: path.join(SCREENSHOT_DIR, '14-invalid-desktop-dark.png'), animations: 'disabled' });
+
+  await stateMonitor.assertClean('state-screens');
+  await stateContext.close();
+
+  // 4. Mobile phone viewport (390x844, touch) in light and dark, including comments drawer!
+  for (const scheme of ['light', 'dark']) {
+    const mobileContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      colorScheme: scheme,
+      locale: 'en-US',
+    });
+    const mobilePage = await mobileContext.newPage();
+    const mobileMonitor = await attachMonitors(mobilePage);
+
+    // Seed participant so mobile shows existing comments in the drawer.
+    await mobilePage.goto(`${origin}/s/`, { waitUntil: 'networkidle' });
+    await mobilePage.evaluate(participant => {
+      localStorage.setItem('papilot-share:shr_active01', JSON.stringify(participant));
+    }, participantEntry);
+
+    await mobilePage.goto(`${origin}/s/#tok_active_paper_123456`, { waitUntil: 'networkidle' });
+    await expect(mobilePage.locator('.pdf-container .textLayer span').first()).toBeVisible({ timeout: 20_000 });
+    await mobilePage.screenshot({ path: path.join(SCREENSHOT_DIR, `15-mobile-viewer-${scheme}.png`), animations: 'disabled' });
+
+    // Open mobile comments drawer (<dialog>).
+    await mobilePage.locator('.share-comments-toggle').click();
+    const drawer = mobilePage.locator('dialog.share-comments-drawer[open]');
+    await expect(drawer).toBeVisible();
+    await expect(drawer.locator('.share-comment-item')).toHaveCount(3);
+    await mobilePage.screenshot({ path: path.join(SCREENSHOT_DIR, `16-mobile-drawer-${scheme}.png`), animations: 'disabled' });
+
+    await drawer.getByRole('button', { name: 'Close comments' }).click();
+    await expect(drawer).toBeHidden();
+
+    // Missing token on mobile dark.
+    if (scheme === 'dark') {
+      await mobilePage.goto(`${origin}/s/`, { waitUntil: 'networkidle' });
+      await expect(mobilePage.getByRole('heading', { name: 'Open a shared paper' })).toBeVisible();
+      await mobilePage.screenshot({ path: path.join(SCREENSHOT_DIR, '17-mobile-missing-token-dark.png'), animations: 'disabled' });
+    }
+
+    await mobileMonitor.assertClean(`mobile-${scheme}`);
+    await mobileContext.close();
+  }
+
+  // Assert no link token EVER appeared in any query string.
+  for (const qs of seenQueryStrings) {
+    assert.ok(!qs.includes('tok_'), `Link token must never appear in query string: ${qs}`);
+    assert.ok(!qs.includes('ptok_'), `Participant token must never appear in query string: ${qs}`);
+  }
+
+  console.log('PASS: Share reviewer viewer verified across desktop/mobile, light/dark, CJK/embedded fonts, offline retry, 409 conflict, earlier version, all states, and zero CSP violations');
+} finally {
+  await browser.close();
+  await app.close();
+}

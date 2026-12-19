@@ -67,6 +67,8 @@
     "dev": "tsx watch src/server/main.ts",
     "start": "tsx src/server/main.ts",
     "build": "tsc --noEmit && vite build",
+    "build:share": "tsc --noEmit && vite build --mode share",
+    "test:share": "npm run build:share && node --import tsx --test tests/share-viewer.test.ts && node --import tsx scripts/check-share-viewer.mjs",
     "typecheck": "tsc --noEmit && tsc -p desktop/tsconfig.json --noEmit",
     "test": "node scripts/with-test-worktrees.mjs test:unit",
     "test:tokens": "node --import tsx scripts/check-design-tokens.mjs",

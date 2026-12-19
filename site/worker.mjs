@@ -116,9 +116,25 @@ async function apt(request, url) {
   return new Response(request.method === 'HEAD' ? null : response.body, { status: response.status, headers });
 }
 
+const SHARE_PREFIX = '/s';
+const SHARE_TARGET = 'https://share.papilot.ai/s/';
+
+function shareRedirect() {
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: SHARE_TARGET,
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === SHARE_PREFIX || url.pathname.startsWith(`${SHARE_PREFIX}/`)) return shareRedirect();
     if (url.pathname === STARS_PATH && request.method === 'GET') return stars(request);
     if (url.pathname === APT_PREFIX || url.pathname.startsWith(`${APT_PREFIX}/`)) return apt(request, url);
     return env.ASSETS.fetch(request);
