@@ -12,7 +12,8 @@ function CommentCard({
   comment,
   number,
   active,
-  acceptingComments,
+  editable,
+  readOnly,
   conflict,
   onSelect,
   onEdit,
@@ -24,10 +25,12 @@ function CommentCard({
   comment: ViewerComment;
   number: number;
   active: boolean;
-  acceptingComments: boolean;
+  editable: boolean;
+  readOnly: boolean;
   conflict?: CommentConflict;
   onSelect: () => void;
-  onEdit: (body: string) => void;
+  /** Throws when the edit was not saved; the editor then keeps it with the message. */
+  onEdit: (body: string, baseRevision: number) => void;
   onDelete: () => void;
   onRetry: () => void;
   onReapplyConflict: () => void;
@@ -36,6 +39,8 @@ function CommentCard({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(comment.body);
   const [editError, setEditError] = useState('');
+  // The revision the edit builds on, kept from when editing began.
+  const [baseRevision, setBaseRevision] = useState(comment.revision);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const textareaId = useId();
   const errorId = useId();
@@ -60,7 +65,8 @@ function CommentCard({
   }, [draft, editing]);
 
   function startEdit() {
-    if (!acceptingComments) return;
+    if (!editable) return;
+    setBaseRevision(comment.revision);
     setDraft(comment.body);
     setEditError('');
     setEditing(true);
@@ -81,9 +87,17 @@ function CommentCard({
       textareaRef.current?.focus();
       return;
     }
+    if (trimmed !== comment.body) {
+      try {
+        onEdit(trimmed, baseRevision);
+      } catch (error) {
+        setEditError(error instanceof Error ? error.message : String(error));
+        textareaRef.current?.focus();
+        return;
+      }
+    }
     setEditing(false);
     setEditError('');
-    if (trimmed !== comment.body) onEdit(trimmed);
   }
 
   const displayBody = deleting
@@ -105,7 +119,7 @@ function CommentCard({
           <span className="share-comment-num" data-kind={comment.kind ?? undefined}>{number}</span>
           <span className="share-comment-page">{t('Page {n}', { n: comment.page + 1 })}</span>
         </button>
-        {acceptingComments && !editing && !conflict && (
+        {editable && !editing && !conflict && (
           <div className="share-comment-tools">
             <button
               type="button"
@@ -206,11 +220,11 @@ function CommentCard({
             <>
               <Icon name="alert" size={13}/>
               <span>{comment.failedError || t('Could not save')}</span>
-              <button type="button" className="share-inline-action" onClick={onRetry}>{t('Retry')}</button>
+              {!readOnly && <button type="button" className="share-inline-action" onClick={onRetry}>{t('Retry')}</button>}
             </>
           ) : (
             <>
-              <span className="spinner" aria-hidden="true"/>
+              {!readOnly && <span className="spinner" aria-hidden="true"/>}
               <span>{t('Pending…')}</span>
             </>
           )}
@@ -235,7 +249,7 @@ function CommentCard({
               </div>
             )}
           </div>
-          <div className="share-conflict-actions">
+          {!readOnly && <div className="share-conflict-actions">
             <button
               type="button"
               className="button primary compact"
@@ -250,7 +264,7 @@ function CommentCard({
             >
               {t('Keep server version')}
             </button>
-          </div>
+          </div>}
         </div>
       )}
     </li>
@@ -264,6 +278,7 @@ export function CommentsPanel({
   viewingSnapshotId,
   latestSnapshotId,
   acceptingComments,
+  readOnly,
   participantName,
   conflicts,
   loadState,
@@ -285,6 +300,7 @@ export function CommentsPanel({
   viewingSnapshotId: string;
   latestSnapshotId: string;
   acceptingComments: boolean;
+  readOnly: boolean;
   participantName: string | null;
   conflicts: Record<string, CommentConflict>;
   loadState: CommentsLoadState;
@@ -292,7 +308,7 @@ export function CommentsPanel({
   showClose: boolean;
   onSelectCurrent: (comment: ViewerComment) => void;
   onSelectEarlier: (comment: ViewerComment) => void;
-  onEdit: (comment: ViewerComment, body: string) => void;
+  onEdit: (comment: ViewerComment, body: string, baseRevision: number) => void;
   onDelete: (comment: ViewerComment) => void;
   onRetry: (clientId: string) => void;
   onReapplyConflict: (conflict: CommentConflict) => void;
@@ -301,6 +317,7 @@ export function CommentsPanel({
   onClose: () => void;
 }) {
   const totalCount = currentComments.length + earlierComments.length;
+  const editable = acceptingComments && !readOnly;
 
   return (
     <div className="share-comments-panel">
@@ -316,6 +333,7 @@ export function CommentsPanel({
               className="share-name-chip"
               title={t('Change your name')}
               aria-label={t('Change your name')}
+              disabled={readOnly}
               onClick={onRename}
             >
               <span>{participantName}</span>
@@ -350,7 +368,7 @@ export function CommentsPanel({
         {totalCount === 0 ? (
           loadState === 'error' ? null : (
             <p className="share-comments-empty" role={loadState === 'loading' ? 'status' : undefined}>
-              {loadState === 'loading' ? t('Loading…') : acceptingComments ? t('Select text or use a marking tool to leave a comment.') : ''}
+              {loadState === 'loading' ? t('Loading…') : editable ? t('Select text or use a marking tool to leave a comment.') : ''}
             </p>
           )
         ) : (
@@ -363,10 +381,11 @@ export function CommentsPanel({
                     comment={comment}
                     number={index + 1}
                     active={activeId === comment.clientId && viewingSnapshotId === latestSnapshotId}
-                    acceptingComments={acceptingComments}
+                    editable={editable}
+                    readOnly={readOnly}
                     conflict={conflicts[comment.clientId]}
                     onSelect={() => onSelectCurrent(comment)}
-                    onEdit={body => onEdit(comment, body)}
+                    onEdit={(body, base) => onEdit(comment, body, base)}
                     onDelete={() => onDelete(comment)}
                     onRetry={() => onRetry(comment.clientId)}
                     onReapplyConflict={() => {
@@ -389,10 +408,11 @@ export function CommentsPanel({
                       comment={comment}
                       number={index + 1}
                       active={activeId === comment.clientId && viewingSnapshotId === comment.snapshotId}
-                      acceptingComments={acceptingComments}
+                      editable={editable}
+                      readOnly={readOnly}
                       conflict={conflicts[comment.clientId]}
                       onSelect={() => onSelectEarlier(comment)}
-                      onEdit={body => onEdit(comment, body)}
+                      onEdit={(body, base) => onEdit(comment, body, base)}
                       onDelete={() => onDelete(comment)}
                       onRetry={() => onRetry(comment.clientId)}
                       onReapplyConflict={() => {

@@ -578,6 +578,8 @@ async function seedStorage(page, entries) {
 
 const outboxKey = (share, participant, clientId) => `papilot-share:outbox:${share.shareId}:${participant.participantId}:${clientId}`;
 
+const STORAGE_FULL = "This browser can't save your comments right now. Free up storage and reload to keep commenting.";
+
 // Makes this tab's storage refuse writes whose value contains `text`, as a full storage does.
 const refuseStorageWrites = (page, text) => page.evaluate(refused => {
   const setItem = Storage.prototype.setItem;
@@ -1293,7 +1295,8 @@ try {
     await context.close();
   }
 
-  // 10. An edit that browser storage refuses stays shown and is saved; the tab keeps its outbox in memory from then on, with a storage warning.
+  // 10. A new comment that browser storage refuses is not saved: its composer keeps the text with the reason,
+  //     and the tab turns read-only.
   {
     const share = addPaper('tok_quota_paper_123456', 'shr_quota01', 'Storage Full Paper');
     const reviewer = seedParticipant(share, 'Quota Reviewer');
@@ -1303,21 +1306,19 @@ try {
     const page = await context.newPage();
     const monitor = await attachMonitors(page);
     await openShare(page, 'tok_quota_paper_123456');
-    const card = page.locator('.share-comment-item').first();
-    const release = holdWrites(share);
-    await card.getByRole('button', { name: 'Edit comment' }).click();
-    await card.locator('textarea').fill('Short edit');
-    await card.getByRole('button', { name: 'Save comment' }).click();
-    await expect.poll(() => share.heldWrites).toBe(1);
-    // Storage refuses the longer text, as it does when full.
-    await refuseStorageWrites(page, 'longer edit');
-    const longer = 'A longer edit that browser storage refused';
-    await card.getByRole('button', { name: 'Edit comment' }).click();
-    await card.locator('textarea').fill(longer);
-    await card.getByRole('button', { name: 'Save comment' }).click();
-    const storageBanner = page.locator('.share-banner', { hasText: 'Browser storage is unavailable.' });
+    await expect(page.locator('.share-comment-item')).toHaveCount(1);
+    // Storage refuses the new comment, as it does when full.
+    const typed = 'Typed while browser storage was full';
+    await refuseStorageWrites(page, typed);
+    await addPointComment(page, typed, 0.5);
+    const composer = page.locator('.pdf-note-card.pdf-note-compose');
+    await expect(composer.locator('.pdf-note-input')).toHaveValue(typed);
+    await expect(composer).toContainText(STORAGE_FULL);
+    const storageBanner = page.locator('.share-banner', { hasText: STORAGE_FULL });
     await expect(storageBanner).toBeVisible();
-    await expect(card).toContainText(longer);
+    await expect(page.locator('.share-comment-item')).toHaveCount(1);
+    await expect(page.locator('.share-comment-item').getByRole('button', { name: 'Edit comment' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Change your name' })).toBeDisabled();
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '26-storage-refused-desktop-light.png'), animations: 'disabled' });
     await page.getByRole('button', { name: 'Switch to dark theme' }).click();
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '26-storage-refused-desktop-dark.png'), animations: 'disabled' });
@@ -1326,12 +1327,8 @@ try {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '27-storage-refused-phone-dark.png'), animations: 'disabled' });
     await page.getByRole('button', { name: 'Switch to light theme' }).click();
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '27-storage-refused-phone-light.png'), animations: 'disabled' });
-    release();
-    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe(longer);
-    await expect(page.locator('.share-sync-pill')).toHaveCount(0);
-    await expect(storageBanner).toBeVisible();
-    // The stored entry is left as it was: this tab no longer reads or writes it.
-    assert.equal((await storedOutbox(page, share.shareId)).length, 1);
+    assert.equal(share.writes.length, 0, 'nothing is sent');
+    assert.deepEqual(await storedOutbox(page, share.shareId), []);
     await monitor.assertClean('storage-refused');
     await context.close();
   }
@@ -1386,46 +1383,57 @@ try {
     await context.close();
   }
 
-  // 12. A tab whose storage refuses a write stops sending the stored outbox; another tab's newer stored
-  //     edit is not removed and meets the server's revision check.
+  // 12. An edit begun before another tab saved a newer version meets a conflict instead of overwriting it,
+  //     and a tab whose edit storage refuses keeps the text in its editor and stops writing.
   {
-    const share = addPaper('tok_refuse_paper_123456', 'shr_refuse01', 'Refused Storage Paper');
-    const reviewer = seedParticipant(share, 'Refused Reviewer');
+    const share = addPaper('tok_stale_paper_1234567', 'shr_stale01', 'Stale Edit Paper');
+    const reviewer = seedParticipant(share, 'Stale Reviewer');
     seedComment(share, reviewer, '66666666-6666-4666-8666-666666666666', 'Seeded body');
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
     await rememberParticipant(context, share, reviewer);
     const tabA = await context.newPage();
     const tabB = await context.newPage();
+    const monitorA = await attachMonitors(tabA);
     const monitorB = await attachMonitors(tabB);
-    await openShare(tabA, 'tok_refuse_paper_123456');
-    await openShare(tabB, 'tok_refuse_paper_123456');
-    const release = holdWrites(share);
-    await editCard(tabA.locator('.share-comment-item').first(), 'Text from tab A');
-    await expect.poll(() => share.heldWrites).toBe(1);
-    await refuseStorageWrites(tabA, 'Newer text from tab A');
-    await editCard(tabA.locator('.share-comment-item').first(), 'Newer text from tab A');
-    await expect(tabA.locator('.share-banner', { hasText: 'Browser storage is unavailable.' })).toBeVisible();
-    // Tab B takes over the stored outbox.
-    await expect.poll(() => share.heldWrites, { message: 'tab B sends the stored outbox' }).toBe(2);
+    await openShare(tabA, 'tok_stale_paper_1234567');
+    await openShare(tabB, 'tok_stale_paper_1234567');
+    const cardA = tabA.locator('.share-comment-item').first();
+    await cardA.getByRole('button', { name: 'Edit comment' }).click();
+    await cardA.locator('textarea').fill('Text from tab A');
     await editCard(tabB.locator('.share-comment-item').first(), 'Text from tab B');
-    release();
-    const conflict = tabB.locator('.share-conflict-box');
+    await expect.poll(() => liveComments(share, reviewer)[0]?.revision).toBe(2);
+    await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
+    await tabA.waitForTimeout(300);
+    await cardA.getByRole('button', { name: 'Save comment' }).click();
+    const conflict = cardA.locator('.share-conflict-box');
     await expect(conflict).toContainText('Text from tab B');
-    assert.ok((await storedOutbox(tabB, share.shareId)).some(entry => entry.includes('Text from tab B')), "tab B's edit stays stored");
-    // Tab A's newer text lands on top, so reapplying meets it in a second revision check.
-    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Newer text from tab A');
-    await expect(tabA.locator('.share-sync-pill')).toHaveCount(0);
+    await expect(conflict).toContainText('Text from tab A');
+    assert.ok(share.writes.some(write => write.body?.body === 'Text from tab A' && write.body?.baseRevision === 1), 'the edit is sent on the revision it began from');
+    assert.equal(liveComments(share, reviewer)[0].body, 'Text from tab B');
     await conflict.getByRole('button', { name: 'Reapply my edit' }).click();
-    await expect(conflict).toContainText('Newer text from tab A');
-    await conflict.getByRole('button', { name: 'Reapply my edit' }).click();
-    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Text from tab B');
-    await expect(conflict).toHaveCount(0);
-    await monitorB.assertClean('refused-storage-two-tabs');
+    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Text from tab A');
+    await expect(tabB.locator('.share-conflict-box')).toHaveCount(0);
+
+    // Storage refuses tab A's next edit: the editor keeps it with the reason, and tab B sends from then on.
+    const writesBefore = share.writes.length;
+    await refuseStorageWrites(tabA, 'Refused text');
+    await editCard(cardA, 'Refused text from tab A');
+    await expect(cardA.locator('textarea')).toHaveValue('Refused text from tab A');
+    await expect(cardA.getByRole('alert')).toHaveText(STORAGE_FULL);
+    await expect(tabA.locator('.share-banner', { hasText: STORAGE_FULL })).toBeVisible();
+    await cardA.getByRole('button', { name: 'Cancel' }).click();
+    await expect(cardA.getByRole('button', { name: 'Edit comment' })).toHaveCount(0);
+    await editCard(tabB.locator('.share-comment-item').first(), 'Saved by tab B');
+    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Saved by tab B');
+    await expect(cardA).toContainText('Saved by tab B');
+    assert.equal(share.writes.length, writesBefore + 1, 'only tab B sends');
+    await monitorA.assertClean('stale-edit-a');
+    await monitorB.assertClean('stale-edit-b');
     await context.close();
   }
 
-  // 13. When storage refuses the "create sent" marker, another tab takes over sending, so deleting the
-  //     comment there while the create is in flight deletes it on the server.
+  // 13. When storage refuses the "create sent" marker, that tab turns read-only without sending and another
+  //     tab takes over, so deleting the comment there while the create is in flight deletes it on the server.
   {
     const share = addPaper('tok_marker_paper_123456', 'shr_marker01', 'Create Marker Paper');
     const reviewer = seedParticipant(share, 'Marker Reviewer');
@@ -1439,13 +1447,14 @@ try {
     const release = holdWrites(share);
     await refuseStorageWrites(tabA, '"createSent":true');
     await addPointComment(tabA, 'Deleted from the other tab', 0.3);
-    await expect.poll(() => share.heldWrites, { message: 'both tabs send the identical create' }).toBe(2);
+    await expect.poll(() => share.heldWrites, { message: 'tab B sends the create' }).toBe(1);
+    await expect(tabA.locator('.share-banner', { hasText: STORAGE_FULL })).toBeVisible();
     const itemsB = tabB.locator('.share-comment-item');
     await expect(itemsB).toHaveCount(1);
     await itemsB.first().getByRole('button', { name: 'Delete comment' }).click();
     await expect(itemsB).toHaveCount(0);
     release();
-    await expect.poll(() => share.writes.map(write => write.method).join(' ')).toBe('PUT PUT DELETE');
+    await expect.poll(() => share.writes.map(write => write.method).join(' ')).toBe('PUT DELETE');
     assert.deepEqual(liveComments(share, reviewer), []);
     await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
     await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
@@ -1517,10 +1526,15 @@ try {
     await openShare(page, 'tok_unknown_paper_12345');
     await expect(page.locator('.share-comment-item')).toHaveCount(1);
     share.participants.delete(reviewer.participantToken);
-    share.failView = true;
+    // The name dialog does not retry by itself, so a link check that cannot connect asks the reviewer to.
+    await page.route('**/api/s/share', route => route.abort());
     const dialog = page.locator('dialog[open]');
     await page.getByRole('button', { name: 'Change your name' }).click();
     await dialog.getByLabel('Name').fill('Renamed while unknown');
+    await dialog.getByRole('button', { name: 'Save name' }).click();
+    await expect(dialog.getByRole('alert')).toHaveText('Check your connection and try again.');
+    await page.unroute('**/api/s/share');
+    share.failView = true;
     await dialog.getByRole('button', { name: 'Save name' }).click();
     await expect(dialog.getByRole('alert')).toHaveText('Could not save');
     await expect(page.getByRole('heading', { name: 'Link not found' })).toHaveCount(0);
@@ -1560,6 +1574,83 @@ try {
     await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).sort().join(' | ')).toBe('Seeded body | Waiting for the reviewer');
     await expect(pill).toHaveCount(0);
     await monitor.assertClean('unknown-reviewer');
+    await context.close();
+  }
+
+  // 17. With storage full when the paper opens, the stored reviewer and their saved and unsaved comments
+  //     still show, read-only, and nothing is sent.
+  {
+    const share = addPaper('tok_full_paper_12345678', 'shr_full01', 'Full Storage Paper');
+    const reviewer = seedParticipant(share, 'Full Reviewer');
+    seedComment(share, reviewer, '88888888-8888-4888-8888-888888888888', 'Saved before storage filled');
+    const unsavedId = '88888888-8888-4888-8888-999999999999';
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    const page = await context.newPage();
+    const monitor = await attachMonitors(page);
+    const at = '2026-12-18T04:00:00.000Z';
+    await seedStorage(page, [
+      [`papilot-share:${share.shareId}`, reviewer],
+      [outboxKey(share, reviewer, unsavedId), {
+        clientId: unsavedId,
+        revision: 0,
+        create: { snapshotId: share.latestSnapshotId, kind: 'point', page: 0, rect: [0.3, 0.5, 0.3, 0.5], rects: [], quote: '', body: 'Unsaved before storage filled' },
+        intent: { op: 'save', body: 'Unsaved before storage filled' },
+        createdAt: at,
+        updatedAt: at,
+      }],
+    ]);
+    await page.addInitScript(() => {
+      Storage.prototype.setItem = () => {
+        throw new DOMException('Storage is full', 'QuotaExceededError');
+      };
+    });
+    // A full load, so the script runs before the viewer (a hash change alone would keep the current page).
+    await page.goto('about:blank');
+    await openShare(page, 'tok_full_paper_12345678');
+    await expect(page.locator('.share-name-chip')).toContainText('Full Reviewer');
+    await expect(page.locator('.share-comment-item')).toContainText(['Saved before storage filled', 'Unsaved before storage filled']);
+    await expect(page.locator('.share-banner', { hasText: STORAGE_FULL })).toBeVisible();
+    await expect(page.locator('.share-comment-item').getByRole('button', { name: 'Edit comment' })).toHaveCount(0);
+    await expect(page.locator('.share-sync-pill')).toHaveCount(0);
+    await page.waitForTimeout(300);
+    assert.equal(share.writes.length, 0, 'a read-only tab sends nothing');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '30-storage-full-desktop-light.png'), animations: 'disabled' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+    await page.locator('.share-comments-toggle').click();
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '30-storage-full-phone-dark.png'), animations: 'disabled' });
+    await monitor.assertClean('storage-full-at-start');
+    await context.close();
+  }
+
+  // 18. Once a link check ends the paper, going back online sends nothing; the unsaved edit is kept.
+  {
+    const share = addPaper('tok_end_paper_123456789', 'shr_end01', 'Ended Paper');
+    const reviewer = seedParticipant(share, 'Ended Reviewer');
+    const missingId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    const page = await context.newPage();
+    const monitor = await attachMonitors(page);
+    const at = '2026-12-18T05:00:00.000Z';
+    await seedStorage(page, [
+      [`papilot-share:${share.shareId}`, reviewer],
+      [outboxKey(share, reviewer, missingId), { clientId: missingId, revision: 1, intent: { op: 'save', body: 'Edit kept after the end' }, createdAt: at, updatedAt: at }],
+    ]);
+    let commentWrites = 0;
+    page.on('request', request => {
+      if (request.url().includes('/api/s/comments/') && request.method() !== 'GET') commentWrites += 1;
+    });
+    const release = holdWrites(share);
+    await openShare(page, 'tok_end_paper_123456789');
+    await expect.poll(() => share.heldWrites).toBe(1);
+    rotateLink('tok_end_paper_123456789', 'tok_end_new_12345678901');
+    release();
+    await expect(page.getByRole('heading', { name: 'Link not found' })).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.waitForTimeout(500);
+    assert.equal(commentWrites, 1, 'nothing is sent after the paper ended');
+    assert.equal((await storedOutbox(page, share.shareId)).length, 1, 'the unsaved edit is kept');
+    await monitor.assertClean('ended-online');
     await context.close();
   }
 
