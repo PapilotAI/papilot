@@ -235,7 +235,8 @@ export interface ChatPlace { itemId: string; speaker: string; createdAt: number;
 // paper: where a note made in the task's PDF reader was, so its page can be
 // shown to the agent; chat: where a note made on a chat message was;
 // context: what the agent is told beyond its location.
-export interface NoteSummary { group?: NoteGroup; kind?: MarkKind; stamp?: string; where: string; quote: string; comment: string; id?: string; anchor?: NoteAnchor; context?: string[]; paper?: { page: number; rects: [number, number, number, number][]; round?: number; side?: 'before' | 'after'; key?: string; build?: string; noImage?: boolean }; chat?: ChatPlace }
+/** A note as a prompt and the chat show it. `reviewer` names a share-link reviewer whose words it carries. */
+export interface NoteSummary { reviewer?: { id?: string; name: string }; group?: NoteGroup; kind?: MarkKind; stamp?: string; where: string; quote: string; comment: string; id?: string; anchor?: NoteAnchor; context?: string[]; paper?: { page: number; rects: [number, number, number, number][]; round?: number; side?: 'before' | 'after'; key?: string; build?: string; noImage?: boolean }; chat?: ChatPlace }
 export interface NoteChange { round: number; stop: number; units: string[]; state: 'pending' | 'accepted' | 'rejected' | 'commented' | 'mixed'; match: 'source' | 'quote' | 'agent' }
 export interface NoteReturnState { returned: boolean; undoReturnAt?: number }
 export interface RemovedNoteReturn { id: string; projectId: string; createdAt: number; originalId: string }
@@ -293,8 +294,38 @@ export interface CollaborationRaceResultMeta {
 export type UserMessageIntent = 'steer' | 'promoted_queued_to_steer';
 // request: the author's own overall request sent with notes, which the prompt otherwise only embeds.
 export interface MessageMeta { attachments?: Attachment[]; browserResources?: BrowserResource[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta; intent?: UserMessageIntent }
-// Historical attribution on messages and notes from older shared workspaces.
-export interface Author { id: string; name: string }
+// Who wrote a message or note. Notes the local owner writes carry no author;
+// a reviewer's note from a share link is a 'guest', a note read from a PDF's
+// annotations is a 'pdf-import' (older imports have only the id 'pdf-import').
+// Messages and notes from older shared workspaces have no kind.
+export type AuthorKind = 'owner' | 'guest' | 'pdf-import';
+export const AUTHOR_KINDS: readonly AuthorKind[] = ['owner', 'guest', 'pdf-import'];
+export const isAuthorKind = (value: unknown): value is AuthorKind => typeof value === 'string' && (AUTHOR_KINDS as readonly string[]).includes(value);
+/** color: an optional #rrggbb for the author's avatar; without it the color follows the id. */
+export interface Author { id: string; name: string; kind?: AuthorKind; color?: string }
+const CONTROL = /[\u0000-\u001f\u007f]/;
+const cleanId = (value: unknown) => typeof value === 'string' && value.trim() && value.length <= 200 && !CONTROL.test(value) ? value.trim() : '';
+// A display name is one line; a longer one is cut rather than lost.
+const cleanName = (value: unknown) => typeof value === 'string' ? [...value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, 120).join('').trim() : '';
+/** The author as stored, or undefined when it has no usable id or name. Unknown kinds and invalid colors are dropped. */
+export function normalizeAuthor(value: unknown): Author | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const id = cleanId(raw.id), name = cleanName(raw.name);
+  if (!id || !name) return undefined;
+  const kind = isAuthorKind(raw.kind) ? raw.kind : id === 'pdf-import' ? 'pdf-import' : undefined;
+  const color = typeof raw.color === 'string' && /^#[0-9a-f]{6}$/i.test(raw.color.trim()) ? raw.color.trim().toLowerCase() : undefined;
+  return { id, name, ...(kind ? { kind } : {}), ...(color ? { color } : {}) };
+}
+/** The shared review comment a note was imported from (docs/share-links.md). */
+export interface AnnotationShare { shareId: string; commentId: string; participantId: string; revision: number }
+export function normalizeAnnotationShare(value: unknown): AnnotationShare | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const shareId = cleanId(raw.shareId), commentId = cleanId(raw.commentId), participantId = cleanId(raw.participantId);
+  if (!shareId || !commentId || !participantId || !Number.isSafeInteger(raw.revision) || (raw.revision as number) < 1) return undefined;
+  return { shareId, commentId, participantId, revision: raw.revision as number };
+}
 // A failed review build as the engine reports it; log is the compiler log's path.
 export interface BuildFailure { error: string; details: string[]; log?: string }
 export interface FeedbackSummary { round: number | null; accepted: number; rejected: number; undone: number; comments: { where: string; text: string }[]; buildError?: boolean }
@@ -813,7 +844,47 @@ export function validateQuickNotes(value: unknown): QuickNote[] | null {
   return out;
 }
 export interface AnnotationResolution { actor: string; at: number; buildKey: string | null; commit?: string; note?: string }
-export interface Annotation { returnAction?: { taskId: string; id: string; key: string; originalId: string; undone?: boolean }; returnDecisions?: string[]; returnReplay?: string; returnReplays?: string[]; agentAnnotation?: { taskId?: string; source?: 'cli'; request: string }; resolution?: AnnotationResolution; context?: string[]; groupInstruction?: string; /** The root document whose PDF it is on; absent on notes from before a paper could compile several. */ document?: string; aiReview?: { taskId: string; agent: AgentId; sourceId?: string; copiedTo?: string }; pdfImport?: { id?: string; subtype?: string; replyTo?: string }; group?: NoteGroup; kind?: MarkKind; stamp?: string; id: string; projectId: string; key: string; page: number; rect: [number, number, number, number]; rects?: [number, number, number, number][]; comment: string; quote: string; source: { file: string; lines: [number, number]; excerpt?: string } | null; createdAt: number; taskId?: string; author?: Author; deletedAt?: number; deletedBatch?: string }
+export interface Annotation { returnAction?: { taskId: string; id: string; key: string; originalId: string; undone?: boolean }; returnDecisions?: string[]; returnReplay?: string; returnReplays?: string[]; agentAnnotation?: { taskId?: string; source?: 'cli'; request: string }; resolution?: AnnotationResolution; context?: string[]; groupInstruction?: string; /** The root document whose PDF it is on; absent on notes from before a paper could compile several. */ document?: string; aiReview?: { taskId: string; agent: AgentId; sourceId?: string; copiedTo?: string }; pdfImport?: { id?: string; subtype?: string; replyTo?: string }; group?: NoteGroup; kind?: MarkKind; stamp?: string; id: string; projectId: string; key: string; page: number; rect: [number, number, number, number]; rects?: [number, number, number, number][]; comment: string; quote: string; source: { file: string; lines: [number, number]; excerpt?: string } | null; createdAt: number; taskId?: string; author?: Author; share?: AnnotationShare; deletedAt?: number; deletedBatch?: string }
+// Notes are stored as JSON: their author and share link are checked when read,
+// so a malformed one is dropped rather than shown or sent to an agent.
+export function normalizeAnnotation(note: Annotation): Annotation {
+  const { author: rawAuthor, share: rawShare, ...rest } = note;
+  const author = rawAuthor === undefined ? undefined : normalizeAuthor(rawAuthor);
+  const share = rawShare === undefined ? undefined : normalizeAnnotationShare(rawShare);
+  return rawAuthor === undefined && rawShare === undefined ? note : { ...rest, ...(author ? { author } : {}), ...(share ? { share } : {}) };
+}
+
+// A paper's share links as the workspace shows them (docs/share-links.md).
+// The links are secrets of the author's own workspace and never leave it.
+export interface PaperShareReviewer { participantId: string; displayName: string; commentCount: number }
+export interface PaperShare {
+  shareId: string; document: string; title: string; status: 'active' | 'revoked' | 'expired';
+  acceptingComments: boolean; linkUrl: string; directLinkUrl: string; expiresAt: string; createdAt: string;
+  /** Still pulls comments: active, or ended and not yet pulled one last time. */
+  pullable: boolean; lastSyncedAt: number | null;
+  /** Why the last pull failed, until one succeeds. */
+  lastError: string | null;
+  /** The latest published version; reviewers can open the link once there is one. */
+  latest: { version: number; buildKey: string; publishedAt: number } | null;
+  /** A version is uploading right now. */
+  publishing: boolean;
+  /** A version is not uploaded yet: uploading, or waiting for a retry after `publishError`. */
+  pendingUpload: boolean;
+  /** Why the last publication failed, until a version is published. */
+  publishError: string | null;
+  reviewers: PaperShareReviewer[]; commentCount: number;
+}
+/**
+ * A reviewer's edit or deletion not applied because the note changed locally
+ * or was sent. A decision names the reviewer revision, the operation and the
+ * note's `noteRevision` it was shown, so a later change is never applied blindly.
+ */
+export interface ShareDeferredNote {
+  annotationId: string; shareId: string; operation: 'edit' | 'delete'; body: string | null; revision: number; noteRevision: string;
+  /** Sent to a task: the reviewer's change can only be acknowledged. */
+  sent: boolean;
+}
+export interface PaperShares { shares: PaperShare[]; available: boolean; development: boolean; deferred: ShareDeferredNote[] }
 // Review findings stay with their task; only explicit copies belong to the manuscript.
 export const isTaskReviewNote = (note: Annotation) => Boolean(note.aiReview && !note.aiReview.sourceId);
 export interface NoteSection { id: string; title: string; level: number; notes: string[] }
@@ -831,7 +902,8 @@ export interface AnnotationGroupEdit extends AnnotationGroupState { from: Pick<A
 export interface AnnotationBatch { document: string | null; batch: string; ids: string[] }
 export interface AnnotationBatchResult { changed: string[]; restoredIds?: string[]; failed: { id: string; error: string }[]; annotations: Annotation[] }
 export interface PdfAnnotationImportResult { imported: Annotation[]; updated: Annotation[]; skippedDuplicates: number; skippedOutOfRange: number; totalFound: number }
-export interface Manuscript { git: GitStatus; build: ManuscriptBuild; document?: string; annotations: Annotation[]; inFlightMarks?: InFlightMark[]; noteSections?: NoteSection[]; unplacedSectionNotes?: number; notePageLayouts?: Record<number, PageReadingLayout> }
+/** shareSync: on this computer's own workspace, whether the paper has share links that still pull reviewer comments, and how many reviewer changes wait for the author's decision. */
+export interface Manuscript { git: GitStatus; build: ManuscriptBuild; document?: string; annotations: Annotation[]; inFlightMarks?: InFlightMark[]; noteSections?: NoteSection[]; unplacedSectionNotes?: number; notePageLayouts?: Record<number, PageReadingLayout>; shareSync?: { pullable: boolean; deferred: number } }
 // A source file for manual editing, as it is on disk: `revision` names its
 // bytes, so a save refuses when the file changed meanwhile, and `base` is the
 // file at the last commit (null when it has none), to show what changed.

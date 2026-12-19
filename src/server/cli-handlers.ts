@@ -13,6 +13,7 @@ import { MARKDOWN_FILE } from './documents.ts';
 import { gitStatus, type Manuscripts } from './manuscript.ts';
 import { documentFormat } from './paper-format.ts';
 import {
+  annotationAuthor,
   annotationContentRevision,
   PaperTools,
   readPaper,
@@ -410,6 +411,7 @@ export function createCliDispatcher(deps: CliHandlerDeps): CliRpcDispatch {
       sent: Boolean(note.taskId),
       deleted: note.deletedAt !== undefined,
       resolution: note.resolution ?? null,
+      author: annotationAuthor(note),
     };
   }
 

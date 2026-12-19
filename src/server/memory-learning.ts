@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { MemoryExample, MemoryScope, MemorySuggestion, Run, TimelineItem } from '../shared.ts';
 import { memoryRule, ruleKey } from './memory.ts';
+import { authorText, messageNotes, quotedReviewers } from '../notes.ts';
 
 // What a task's author wrote and decided, rebuilt whole from the timeline and
 // the review engine's feedback, which already leaves out undone decisions.
@@ -23,7 +24,8 @@ export interface EvidenceRecord { projectId: string; hash: string; at: number; e
 export interface MemoryEvidence {
   task: string;
   requests: string[];
-  notes: { quote: string; comment: string }[];
+  /** quote: the passage the author marked; absent when it quotes a reviewer's words. */
+  notes: { quote?: string; comment: string }[];
   comments: { text: string; changes: { old: string; new: string }[] }[];
   rejected: { old: string; new: string }[];
 }
@@ -36,9 +38,19 @@ export function taskEvidence(taskId: string, items: TimelineItem[], runs: Run[],
   const requests: string[] = [], notes: MemoryEvidence['notes'] = [];
   for (const item of items) {
     if (item.type !== 'user' || automatic.has(item.id)) continue;
-    if (item.text.trim()) requests.push(item.text.trim());
+    // A note message without its notes saved is the prompt Papilot wrote from
+    // them: its notes are read back, and the prompt, with any reviewer's words
+    // in it, is never the author's request.
+    const request = authorText(item);
+    if (request) requests.push(request);
     for (const instruction of Object.values(item.meta?.groupInstructions || {})) if (instruction?.trim()) requests.push(instruction.trim());
-    for (const note of item.meta?.notes || []) if (note.comment.trim() || note.quote.trim()) notes.push({ quote: note.quote, comment: note.comment });
+    // A share-link reviewer's note is their feedback, not the author's preference,
+    // and a chat excerpt quoting one is their words: only the author's comment on it counts.
+    for (const note of messageNotes(item)) {
+      if (note.reviewer) continue;
+      const quote = quotedReviewers(note).length ? '' : note.quote;
+      if (note.comment.trim() || quote.trim()) notes.push({ ...(quote ? { quote } : {}), comment: note.comment });
+    }
   }
   const pair = (change: FeedbackChange) => typeof change === 'object' ? [{ old: change.old || '', new: change.new || '' }] : [];
   const comments: MemoryEvidence['comments'] = [], rejected: MemoryEvidence['rejected'] = [];
@@ -55,7 +67,7 @@ const authorWords = (evidence: MemoryEvidence) => [...evidence.requests, ...evid
 
 export const memoryLearningInstructions = `You maintain an academic author's writing memory for Papilot, a paper editing workspace. Agents follow this memory in the author's later tasks. A task's review has just finished. Read the author's feedback across this paper's tasks, the current one and the earlier ones, as a whole, and propose at most two lasting writing preferences it reveals, or none. Proposing none is usually right: the author sees a suggestion as they save the task, and a weak one only takes their attention.
 
-Each task's evidence holds the author's requests, PDF notes (a quoted passage and the author's comment), comments on proposed changes, and rejected changes, where "old" is the text the author kept and "new" the agent's proposal they rejected.
+Each task's evidence holds the author's requests, notes (the author's comment and, when given, the passage it marks), comments on proposed changes, and rejected changes, where "old" is the text the author kept and "new" the agent's proposal they rejected.
 
 Look for what the author's choices say about how they write and what agents keep getting wrong: how strongly claims are stated, which terms they use or avoid, voice and register, how they cite and structure text, and what they want left alone. Name the principle behind several corrections rather than repeating one edit: when the author rejects "We prove" for "We show" in one task and "significantly outperforms" for "outperforms" in another, propose not strengthening claims, not two word swaps.
 

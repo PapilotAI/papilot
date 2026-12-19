@@ -81,6 +81,8 @@ import * as ManagedTunnelBinding from "./environments/ManagedTunnelBinding.ts";
 import * as AccountDeletion from "./accounts/AccountDeletion.ts";
 import * as AccountEmails from "./accounts/AccountEmails.ts";
 import * as ActivitySync from "./accounts/ActivitySync.ts";
+import { accounts, ShareAccounts } from "./shares/accounts.ts";
+import { transactionFor } from "./shares/core.ts";
 import * as SettingsSync from "./accounts/SettingsSync.ts";
 import * as HeldHooks from "./hooks/HeldHooks.ts";
 import * as HookInbox from "./hooks/HookInbox.ts";
@@ -144,7 +146,8 @@ export const layer = Api.make(
     };
   }).pipe(Effect.orDie),
   Effect.gen(function* () {
-    const { relayPublicOrigin, stage, relayApiZoneName } = yield* RelayDeploymentConfig;
+    const { relayPublicOrigin, stage, relayApiZoneName, shareDomain } =
+      yield* RelayDeploymentConfig;
     const apnsDeliveryQueue = yield* RelayApnsDeliveryQueue;
     const apnsDeliveryDeadLetterQueue = yield* RelayApnsDeliveryDeadLetterQueue;
     const fcmDeliveryQueue = yield* RelayFcmDeliveryQueue;
@@ -423,6 +426,14 @@ export const layer = Api.make(
           EnvironmentLinks.layer,
           ManagedEndpointAllocations.layer,
           ManagedTunnelLimits.layer,
+          Layer.succeed(
+            ShareAccounts,
+            accounts(transactionFor(db), {
+              shareOrigin: `https://${shareDomain}`,
+              shortOrigin:
+                stage === "prod" ? `https://${relayApiZoneName}` : `https://${shareDomain}`,
+            }),
+          ),
           SettingsSync.layer,
           ActivitySync.layer,
         ),

@@ -46,6 +46,11 @@ import * as HostRequests from "../environments/HostRequests.ts";
 import * as ManagedTunnelLimits from "../environments/ManagedTunnelLimits.ts";
 import * as ActivitySync from "../accounts/ActivitySync.ts";
 import * as AccountDeletion from "../accounts/AccountDeletion.ts";
+import { sql } from "drizzle-orm";
+import { makePgliteRelayDb } from "../persistence/pgliteTestDb.ts";
+import { pgliteTransaction } from "../persistence/pglite.ts";
+import { relayAccountDeletions } from "../persistence/schema.ts";
+import { accounts, ShareAccounts } from "../shares/accounts.ts";
 import * as SettingsSync from "../accounts/SettingsSync.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 
@@ -79,6 +84,7 @@ describe("client compatibility", () => {
     devices: ReadonlyArray<RelayClientDeviceRecord>,
     override: number | null,
     unlink = layerRelayUnlinkTest(),
+    shares = Layer.mock(ShareAccounts, {}),
   ) => {
     const layerHandlers = RelayHttpApi.layerClientApi.pipe(
       HttpRouter.provideRequest(unlink),
@@ -100,6 +106,7 @@ describe("client compatibility", () => {
             getOverride: () => Effect.succeed(override),
           }),
           Layer.mock(HostRequests.HostRequests, {}),
+          shares,
           Layer.mock(SettingsSync.SettingsSync, {}),
           Layer.mock(ActivitySync.ActivitySync, {}),
           Layer.mock(AccountDeletion.AccountDeletion, {}),
@@ -128,6 +135,70 @@ describe("client compatibility", () => {
       (app) => Effect.promise(() => app.dispose()),
     );
   };
+
+  it.effect(
+    "creates, lists and revokes account shares and refuses quota or deletion violations",
+    () =>
+      Effect.gen(function* () {
+        const { db } = yield* makePgliteRelayDb;
+        const service = accounts(pgliteTransaction(db), {
+          shareOrigin: "https://share.papilot.ai",
+          shortOrigin: "https://papilot.ai",
+        });
+        const app = yield* clientApp([], null, undefined, Layer.succeed(ShareAccounts, service));
+        const send = (method: string, status: number, path = "", body = '{"title":"Paper"}') =>
+          Effect.promise(async () => {
+            const response = await app.handler(
+              new Request("https://relay.example.test/v1/client/shares" + path, {
+                method,
+                headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+                ...(method === "POST" ? { body } : {}),
+              }),
+            );
+            const result = await response.text();
+            expect(response.status, result).toBe(status);
+            return result ? JSON.parse(result) : null;
+          });
+        const created = yield* send("POST", 201);
+        expect(created.linkUrl).toBe("https://papilot.ai/s/#" + created.linkToken);
+        expect(created.directLinkUrl).toBe(created.shareOrigin + "/s/#" + created.linkToken);
+        expect(created.authorKey).toHaveLength(43);
+        expect(created.linkToken).toHaveLength(22);
+        expect((yield* send("GET", 200)).shares).toEqual([
+          {
+            shareId: created.shareId,
+            title: "Paper",
+            status: "active",
+            participantCount: 0,
+            commentCount: 0,
+            expiresAt: created.expiresAt,
+            createdAt: expect.any(String),
+          },
+        ]);
+        yield* send("DELETE", 204, "/" + created.shareId);
+        yield* send("DELETE", 204, "/" + created.shareId);
+        expect((yield* send("GET", 200)).shares[0].status).toBe("revoked");
+        expect((yield* send("DELETE", 404, "/unknown")).code).toBe("not_found");
+        yield* send("POST", 413, "", " ".repeat(65537));
+        yield* send("POST", 413, "", JSON.stringify({ title: "a".repeat(201) }));
+        yield* send("POST", 413, "", JSON.stringify({ title: "a", authorName: "a".repeat(121) }));
+        for (const expiresInDays of [0, 91])
+          yield* send("POST", 400, "", JSON.stringify({ title: "a", expiresInDays }));
+        yield* Effect.promise(() =>
+          db.execute(sql`insert into relay_shares
+        (id, owner_user_id, title, link_token_hash, author_key_hash, expires_at, purge_after)
+        select 'id'||i, 'user-1', 'x', 'hash'||i, 'y', now(), now() from generate_series(1,49) i`),
+        );
+        expect((yield* send("POST", 429)).code).toBe("quota_exceeded");
+        yield* Effect.promise(() =>
+          db
+            .insert(relayAccountDeletions)
+            .values({ userId: "user-1", requestedAt: new Date().toISOString() }),
+        );
+        expect((yield* send("POST", 409)).code).toBe("account_pending_deletion");
+      }).pipe(Effect.scoped),
+    20000,
+  );
 
   it.effect("reports the host limit to clients that still assume three by default", () =>
     Effect.gen(function* () {
@@ -284,6 +355,7 @@ describe("Cloudflare rate-limit retry hint", () => {
           Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
           Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
           Layer.mock(HostRequests.HostRequests, {}),
+          Layer.mock(ShareAccounts, {}),
           Layer.mock(SettingsSync.SettingsSync, {}),
           Layer.mock(ActivitySync.ActivitySync, {}),
           Layer.mock(AccountDeletion.AccountDeletion, {}),
@@ -517,6 +589,7 @@ describe("relay client authentication", () => {
             Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
             Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
             Layer.mock(HostRequests.HostRequests, {}),
+            Layer.mock(ShareAccounts, {}),
             Layer.mock(SettingsSync.SettingsSync, {}),
             Layer.mock(ActivitySync.ActivitySync, {}),
             Layer.mock(AccountDeletion.AccountDeletion, {

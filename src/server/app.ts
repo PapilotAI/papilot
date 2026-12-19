@@ -6,7 +6,7 @@ import { buildActivityReport, type ActivityEventRow } from './activity.ts';
 import { canonicalGroup, isNoteGroup, regroupAnnotation, sameAnnotationGroup } from '../note-groups.ts';
 import { isCommitMessageLanguage, type CommitMessageLanguage } from '../commit.ts';
 import { AGENT_NAMES, isManualAgent, noteAlternativeRange, NOTE_ALTERNATIVE_RANGES, validLanes, validRacers, validRoute, validRoutes, taskFinished, type CollaborationRoute, type InFlightMark } from '../shared.ts';
-import Fastify from 'fastify';
+import Fastify, { type FastifyRequest } from 'fastify';
 import compress from '@fastify/compress';
 import multipart from '@fastify/multipart';
 import staticFiles from '@fastify/static';
@@ -78,6 +78,11 @@ import { resolveHostChrome, type HostChromeConfig } from './host-chrome.ts';
 import type { ConnectService } from './connect/service.ts';
 import { isRemoteProxiedRequest, registerConnectRoutes } from './connect/routes.ts';
 import { isConnectTunnelRequest } from './security.ts';
+import { BuildPins } from './shares/pins.ts';
+import { ShareService } from './shares/service.ts';
+import { registerShareRoutes, shareDevelopmentUrl } from './shares/routes.ts';
+import type { ShareClient } from './shares/client.ts';
+import { summarizeNotes } from '../notes.ts';
 
 const importsByWorkspace = new WeakMap<Workspace, PaperImports>();
 const overleafByWorkspace = new WeakMap<Workspace, OverleafService>();
@@ -245,9 +250,15 @@ export interface AppOptions {
   connect?: ConnectService;
   /** Base retry backoff for transient review warm-up failures (default 15 s). */
   warmRetryMs?: number;
+  /** Share links: where pins live, the HTTP client and the development share server (tests). */
+  shares?: { client?: ShareClient; development?: string | null; pageSize?: number };
   /** Exposes wired server capabilities to the dedicated local CLI RPC server. */
   onCliReady?: (cli: { paperTools: PaperTools; library: LibraryAccess; syncDocument: (projectId: string) => void }) => void;
 }
+
+const shareServices = new WeakMap<object, ShareService>();
+/** The app's share service, for tests that drive it directly. */
+export const shareServiceOf = (app: object) => shareServices.get(app);
 
 // Serve the local workspace, including authenticated personal Tailscale access.
 export async function buildApp(options: AppOptions) {
@@ -405,6 +416,22 @@ export async function buildApp(options: AppOptions) {
     });
     await registerConnectRoutes(app, options.connect, options.csrf, () => listener.port);
   }
+  // Pins live beside the database whose shares hold them (never another
+  // install's data); an in-memory store's pins are as temporary as it is.
+  const sharePins = new BuildPins(store.file && store.file !== ':memory:' ? path.dirname(store.file) : path.join(os.tmpdir(), `papilot-share-pins-${randomUUID()}`));
+  // Partial Manuscripts doubles in tests have no pins to consult.
+  manuscripts.usePins?.(sharePins);
+  const shares = new ShareService({ store, manuscripts, pins: sharePins, ...(options.shares?.client ? { client: options.shares.client } : {}), ...(options.shares?.pageSize ? { pageSize: options.shares.pageSize } : {}), sending: id => workspace.annotationSending(id) });
+  shareServices.set(app, shares);
+  const shareLocal = (request: FastifyRequest) => !isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, options.connect?.tunnelHostname() ?? null) && isLocalRequest(request.headers, listener.port);
+  registerShareRoutes(app, {
+    service: shares, store, connect: options.connect, config: project(),
+    development: options.shares && 'development' in options.shares ? options.shares.development ?? null : shareDevelopmentUrl(),
+    isLocal: shareLocal,
+  });
+  // Uploads a crash interrupted finish once the server is up.
+  app.addHook('onReady', async () => { void shares.resume().catch(() => undefined); });
+  app.addHook('onClose', async () => { shares.stop(); });
   app.register(async uploads => {
     uploads.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
     uploads.post<{ Params: { id: string } }>('/api/projects/:id/attachments', project(), async (request, reply) => {
@@ -1132,8 +1159,10 @@ export async function buildApp(options: AppOptions) {
   });
   app.post<{ Params: { id: string } }>('/api/projects/:id/remove', request => {
     requireMultiPaper();
-    const id = request.params.id, previousPath = store.findProject(id)?.path;
+    const id = request.params.id, previousPath = store.findProject(id)?.path, shared = shares.rowsOf(id);
     const result = workspace.removeProject(id, () => paperIdle(id));
+    // The paper's share rows went with it; its links stop and its pins go.
+    void shares.removed(id, shared).catch(() => undefined);
     forgetPaper(id, previousPath); overleaf.removed(id); return result;
   });
   // A skill's name: what the author typed after "/".
@@ -1501,7 +1530,7 @@ export async function buildApp(options: AppOptions) {
         const comment = chat
           ? (hasChatReplyContext ? optional(note.comment, 'Note') : string(note.comment, 'Note'))
           : (note.group || note.kind === 'delete' ? optional(note.comment, 'Note') : string(note.comment, 'Note'));
-        let noteId = note.id, groupInstruction: string | undefined;
+        let noteId = note.id, groupInstruction: string | undefined, reviewer: Pick<NoteSummary, 'reviewer' | 'where'> | undefined;
         if (note.returnedFrom) {
           const original = string(note.returnedFrom.original, 'Note ID', 100);
           if (!Number.isSafeInteger(note.returnedFrom.createdAt)) throw new Error('Select valid review notes.');
@@ -1509,6 +1538,10 @@ export async function buildApp(options: AppOptions) {
           const copy = store.findAnnotation(task.projectId, noteId);
           if (!copy) throw new Error('Select valid review notes.');
           groupInstruction = copy.groupInstruction;
+          // Who wrote a returned note comes from its stored copy, never the
+          // client: a reviewer's note stays theirs when it is sent again.
+          const own = summarizeNotes([copy])[0]!;
+          if (own.reviewer) reviewer = { reviewer: own.reviewer, where: own.where };
           returnedNotes.set(noteId, note.returnedFrom.createdAt);
         }
         const anchor = note.anchor;
@@ -1517,7 +1550,7 @@ export async function buildApp(options: AppOptions) {
           if (!source || !Array.isArray(source.lines) || source.lines.length !== 2 || !source.lines.every((line: unknown) => Number.isSafeInteger(line) && Number(line) >= 1) || source.lines[1] < source.lines[0]) throw new Error('Invalid note location.');
           return { file: string(source.file, 'Source file', 4096), lines: source.lines as [number, number] };
         });
-        return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote, comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
+        return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), ...reviewer, quote, comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
       });
     }
     const enqueueOrigin = workspace.enqueueContext(task.id);
@@ -1729,7 +1762,10 @@ export async function buildApp(options: AppOptions) {
   // The manuscript preview compiles each paper's working tree and reports its Git status.
   app.get<{ Params: { id: string } }>('/api/projects/:id/manuscript', project(), async request => {
     warmProjectReviews(request.params.id);
-    return manuscript(request.params.id, false, await requestedDocument(request));
+    const result = await manuscript(request.params.id, false, await requestedDocument(request));
+    // The workspace pulls reviewer comments only for papers that have share links.
+    if (!shareLocal(request)) return result;
+    return { ...result, shareSync: { pullable: shares.pullable(request.params.id).length > 0, deferred: shares.deferred(request.params.id).length } };
   });
   app.get<{ Params: { id: string } }>('/api/projects/:id/git', project(), request => gitStatus(store.project(request.params.id).path));
   // The paper's library: every bibliography entry, its problems, its online
@@ -2877,6 +2913,11 @@ export async function buildApp(options: AppOptions) {
               skippedDuplicates++;
             } else {
               const pdfImportId = item.externalId || (item.sourceId ? `papilot:${item.sourceId}` : undefined);
+              // A copy of a share-link reviewer's exported note stays theirs: the
+              // note it was exported from names them, whatever the PDF says.
+              const exported = item.sourceId ? store.findAnnotation(current.id, item.sourceId) : undefined;
+              const author = exported?.author?.kind === 'guest' ? exported.author
+                : item.author ? { id: 'pdf-import', name: item.author, kind: 'pdf-import' as const } : undefined;
               const note = store.saveAnnotation({
                 id: randomUUID(),
                 projectId: current.id,
@@ -2888,7 +2929,7 @@ export async function buildApp(options: AppOptions) {
                 ...(item.group ? { group: item.group } : {}),
                 ...(item.kind ? { kind: item.kind } : {}),
                 ...(item.stamp ? { stamp: item.stamp } : {}),
-                ...(item.author ? { author: { id: 'pdf-import', name: item.author } } : {}),
+                ...(author ? { author } : {}),
                 pdfImport: { ...(pdfImportId ? { id: pdfImportId } : {}), subtype: item.subtype },
                 comment: item.comment,
                 quote,

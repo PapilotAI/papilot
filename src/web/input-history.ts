@@ -1,5 +1,5 @@
 import { isFeedbackPrompt, mergeReviewPrompt } from '../conversation.ts';
-import { readNotesInstructions } from '../notes.ts';
+import { authorText } from '../notes.ts';
 import type { TimelineItem } from '../shared.ts';
 
 const MAX_ENTRIES = 200;
@@ -87,9 +87,9 @@ export function taskPromptHistory(items: readonly TimelineItem[]): string[] {
   for (const item of items) {
     if (item.type !== 'user') continue;
     if (item.meta?.author || item.meta?.build || item.meta?.sendsFeedback) continue;
-    const text = item.text.trim();
+    // A prompt Papilot wrote from notes is never the author's typed text.
+    const text = authorText(item);
     if (!text || isFeedbackPrompt(text) || text === mergeReviewPrompt) continue;
-    if (!item.meta?.notes && readNotesInstructions(item.text)) continue;
     prompts.push(text);
   }
   return prompts;

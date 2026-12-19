@@ -63,6 +63,15 @@ try {
   assert.deepEqual(await lookup('', 503), { stars: null, refreshAfter: 60 });
   const assets = { fetch: request => new Response(request.url) };
   assert.equal(await (await worker.fetch(new Request('https://papilot.ai/'), { ASSETS: assets })).text(), 'https://papilot.ai/');
+  for (const sharePath of ['/s', '/s/', '/s/extra', '/s/nested/path?ignored=1']) {
+    const redirected = await worker.fetch(new Request(`https://papilot.ai${sharePath}`), { ASSETS: assets });
+    assert.equal(redirected.status, 302, `${sharePath} redirects with 302`);
+    assert.equal(redirected.headers.get('Location'), 'https://share.papilot.ai/s/', `${sharePath} redirects to share origin without fragment or path`);
+    assert.equal(redirected.headers.get('Location').includes('#'), false, `${sharePath} Location has no fragment`);
+    assert.equal(redirected.headers.get('Referrer-Policy'), 'no-referrer');
+    assert.equal(redirected.headers.get('X-Content-Type-Options'), 'nosniff');
+  }
+  assert.equal(await (await worker.fetch(new Request('https://papilot.ai/style.css'), { ASSETS: assets })).text(), 'https://papilot.ai/style.css', 'Non-share /s* assets are not redirected');
 } finally {
   globalThis.fetch = originalFetch;
   Date.now = originalNow;

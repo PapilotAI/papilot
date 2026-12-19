@@ -25,6 +25,7 @@ import { parseLatexRepair } from './latex-repair.ts';
 import { MEMORY_PATHS } from './memory.ts';
 import { MARKDOWN_FILE } from './documents.ts';
 import { followLines, sourceExcerpt, type LineOp, type Located } from './note-location.ts';
+import type { BuildPins, PinSource } from './shares/pins.ts';
 // Where a note comes from in the source, worked out in the PDF reader's worker.
 export { anchor, followLines, parseSynctex, settleLines, sourceExcerpt, type Anchor } from './note-location.ts';
 
@@ -898,17 +899,33 @@ export class Manuscripts extends EventEmitter {
     if (session) this.remember(session.projectId, key, pdf, root, sourceDir, document, cwd);
   }
 
-  private shownBuild(projectId: string, key: string) {
+  private shownBuild(projectId: string, key: string): { pdf: string; root?: string; cwd?: string; sourceDir?: string; document?: string; working?: string } | null {
     for (const id of [projectId, ...this.projectSessions(projectId)]) {
       const build = this.builds.get(id);
-      if (build?.pdf && build.key === key) {
+      // Pruning may delete the build shown now; its pin, if any, still holds it.
+      if (build?.pdf && build.key === key && fs.existsSync(build.pdf)) {
         const document = this.documents.get(id);
         this.remember(id, key, build.pdf, build.root, build.sourceDir, document, build.cwd);
         return { pdf: build.pdf, root: build.root, cwd: build.cwd, sourceDir: build.sourceDir, document };
       }
     }
     const shown = key ? this.shown.get(`${projectId}:${key}`) : undefined;
-    return shown && fs.existsSync(shown.pdf) ? shown : null;
+    if (shown && fs.existsSync(shown.pdf)) return shown;
+    // A build a share link points at outlives the cache and the process.
+    const pin = key ? this.pins?.get(this.sessions.get(projectId)?.projectId ?? projectId, key) : undefined;
+    return pin ? { pdf: pin.pdf, root: pin.root, cwd: pin.cwd, sourceDir: pin.sourceDir, document: pin.document, working: pin.working } : null;
+  }
+
+  // Durable copies of shared builds (see shares/pins.ts).
+  private pins?: BuildPins;
+  usePins(pins: BuildPins) { this.pins = pins; }
+  /** What a pin of the PDF named `key` copies: its build as shown now. */
+  pinSource(projectId: string, key: string): PinSource | null {
+    const shown = this.shownBuild(projectId, key);
+    if (!shown) return null;
+    const owner = this.sessions.get(projectId)?.projectId ?? projectId;
+    const working = this.roots.get(projectId) ?? this.roots.get(owner) ?? shown.working;
+    return { key, pdf: shown.pdf, root: shown.root, cwd: shown.cwd, sourceDir: shown.sourceDir, document: shown.document, ...(working ? { working } : {}) };
   }
 
   // Demo previews live outside the compiler cache. Register their persisted
@@ -1423,7 +1440,10 @@ export class Manuscripts extends EventEmitter {
 
   async cachedPdf(root: string, key: string): Promise<string | null> {
     const lookup = `${root}:${key}`;
-    if (this.oldPdfs.has(lookup)) return this.oldPdfs.get(lookup)!;
+    const remembered = this.oldPdfs.get(lookup);
+    if (remembered && fs.existsSync(remembered)) return remembered;
+    // Before reporting a build as gone, a share link's pin may still hold it.
+    if (this.oldPdfs.has(lookup)) return this.pins?.find(root, key)?.pdf ?? null;
     const { stateOf } = await engine();
     const cache = path.join(stateOf(root), 'cache/builds');
     let found: string | null = null;
@@ -1442,7 +1462,7 @@ export class Manuscripts extends EventEmitter {
           if (candidate) found = candidate;
         } catch { /* Incomplete builds have no usable PDF. */ }
       }));
-    this.oldPdfs.set(lookup, found); return found;
+    this.oldPdfs.set(lookup, found); return found ?? this.pins?.find(root, key)?.pdf ?? null;
   }
 
   async placeReviewNote(projectId: string, root: string, note: Annotation, pdf: string): Promise<Annotation> {
@@ -1644,7 +1664,7 @@ export class Manuscripts extends EventEmitter {
         rect: markdownLineRect(initial, total),
       };
     }
-    const located = await this.pdfReader.locate({ pdf, page, rect, rects, selected, ...(options?.point ? { point: true } : {}), root: build?.root, cwd: build?.cwd, sourceDir: build?.sourceDir, working: this.roots.get(projectId) });
+    const located = await this.pdfReader.locate({ pdf, page, rect, rects, selected, ...(options?.point ? { point: true } : {}), root: build?.root, cwd: build?.cwd, sourceDir: build?.sourceDir, working: this.roots.get(projectId) ?? build?.working });
     if (!located) throw Object.assign(new Error('That page is not part of the manuscript.'), { statusCode: 400 });
     return located;
   }

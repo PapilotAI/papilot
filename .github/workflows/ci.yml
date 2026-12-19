@@ -227,6 +227,38 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Share links end to end against the real share service: infra/relay's
+  # development server, a real LaTeX paper and the app's share routes. The
+  # test skips without its dependencies, so this job requires it to run.
+  share:
+    name: Share links end to end
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Isolate test worktrees
+        run: echo "PAPILOT_WORKTREES=$RUNNER_TEMP/papilot-worktrees" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # The relay runs on Node 24, as in Relay CI.
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            engine/package-lock.json
+      - run: node scripts/check-install-scripts.mjs
+      - run: npm ci
+      - run: npm run setup:review
+      - name: Install TeX
+        uses: ./.github/actions/setup-tex
+      - name: Install relay dependencies
+        working-directory: infra/relay
+        run: npx -y pnpm@12.26.0 install --frozen-lockfile
+      - name: Share links against the real share service
+        run: node --import tsx --test --test-timeout=600000 tests/share-e2e.test.ts
+        env:
+          PAPILOT_REQUIRE_SHARE_E2E: '1'
+
   # Every other interface check, against the real built app with mocked or
   # real services, real LaTeX where a check compiles. Split across 3 parallel
   # shards with one step per check, so one failure never hides the others.
@@ -330,6 +362,9 @@ jobs:
       - name: note-sort
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
         run: node scripts/check-note-sort.mjs
+      - name: note-authors
+        if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
+        run: node scripts/check-note-authors.mjs
       - name: in-flight-marks
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
         run: node scripts/check-in-flight-marks.mjs
@@ -406,6 +441,9 @@ jobs:
       - name: connect
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 2 }}
         run: node --import tsx scripts/check-connect.mjs
+      - name: share-dialog
+        if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 2 }}
+        run: node --import tsx scripts/check-share-dialog.mjs
       - name: activity-settings
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 2 }}
         run: node --import tsx scripts/check-activity-settings.mjs
@@ -740,7 +778,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [check, site, review, interface, vscode, windows, dependency-review, changes, desktop]
+    needs: [check, site, review, share, interface, vscode, windows, dependency-review, changes, desktop]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -749,6 +787,7 @@ jobs:
           CHECK_RESULT: ${{ needs.check.result }}
           SITE_RESULT: ${{ needs.site.result }}
           REVIEW_RESULT: ${{ needs.review.result }}
+          SHARE_RESULT: ${{ needs.share.result }}
           INTERFACE_RESULT: ${{ needs.interface.result }}
           VSCODE_RESULT: ${{ needs.vscode.result }}
           WINDOWS_RESULT: ${{ needs.windows.result }}

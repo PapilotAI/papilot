@@ -1,3 +1,4 @@
+import * as Shares from "./shares.ts";
 import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -1396,6 +1397,32 @@ const RelayMobileGroup = HttpApiGroup.make("mobile")
   .annotate(OpenApi.Description, "Mobile push-notification and Live Activity registration.")
   .middleware(RelayDpopClientAuth);
 
+export class RelayAccountPendingDeletionError extends Schema.TaggedError<RelayAccountPendingDeletionError>()(
+  "RelayAccountPendingDeletionError",
+  { code: Schema.Literal("account_pending_deletion"), traceId: TrimmedNonEmptyString },
+  { httpApiStatus: 409 },
+) {}
+export class RelayShareNotFoundError extends Schema.TaggedError<RelayShareNotFoundError>()(
+  "RelayShareNotFoundError",
+  { code: Schema.Literal("not_found"), traceId: TrimmedNonEmptyString },
+  { httpApiStatus: 404 },
+) {}
+export class RelayShareQuotaError extends Schema.TaggedError<RelayShareQuotaError>()(
+  "RelayShareQuotaError",
+  { code: Schema.Literal("quota_exceeded"), traceId: TrimmedNonEmptyString },
+  { httpApiStatus: 429 },
+) {}
+export class RelayShareSizeError extends Schema.TaggedError<RelayShareSizeError>()(
+  "RelayShareSizeError",
+  { code: Schema.Literal("too_large"), traceId: TrimmedNonEmptyString },
+  { httpApiStatus: 413 },
+) {}
+export class RelayShareInputError extends Schema.TaggedError<RelayShareInputError>()(
+  "RelayShareInputError",
+  { code: Schema.Literal("invalid_request"), traceId: TrimmedNonEmptyString },
+  { httpApiStatus: 400 },
+) {}
+
 const RelayClientGroup = HttpApiGroup.make("client")
   .add(
     HttpApiEndpoint.get("listEnvironments", "/v1/environments", {
@@ -1486,6 +1513,29 @@ const RelayClientGroup = HttpApiGroup.make("client")
       success: RelayOkResponse,
       error: RelayAuthAndInternalErrors,
     }).annotate(OpenApi.Summary, "Unlink the T3 Chat account"),
+    HttpApiEndpoint.post("createShare", "/v1/client/shares", {
+      headers: RelayBearerRequestHeaders,
+      payload: Shares.ShareCreateRequest,
+      success: Shares.ShareCreateResponse.pipe(HttpApiSchema.status(201)),
+      error: [
+        ...RelayAuthAndInternalErrors,
+        RelayAccountPendingDeletionError,
+        RelayShareQuotaError,
+        RelayShareSizeError,
+        RelayShareInputError,
+      ],
+    }),
+    HttpApiEndpoint.get("listShares", "/v1/client/shares", {
+      headers: RelayBearerRequestHeaders,
+      success: Shares.ShareAccountListResponse,
+      error: RelayAuthAndInternalErrors,
+    }),
+    HttpApiEndpoint.delete("deleteShare", "/v1/client/shares/:shareId", {
+      headers: RelayBearerRequestHeaders,
+      params: { shareId: TrimmedNonEmptyString },
+      success: HttpApiSchema.NoContent,
+      error: [...RelayAuthAndInternalErrors, RelayShareNotFoundError],
+    }),
     HttpApiEndpoint.get("getSettingsSync", "/v1/client/settings-sync", {
       headers: RelayBearerRequestHeaders,
       success: RelaySettingsSyncSnapshot,

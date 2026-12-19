@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Annotation, Project, Task, Run, TimelineItem } from '../shared.ts';
+import { normalizeAnnotation, type Annotation, type Project, type Task, type Run, type TimelineItem } from '../shared.ts';
 
 // A thread's task, through the task_threads index.
 export const TASK_BY_THREAD = "SELECT data FROM tasks WHERE json_extract(data,'$.threadId')=? ORDER BY rowid LIMIT 1";
@@ -41,7 +41,20 @@ export class Store extends EventEmitter {
         CREATE TABLE IF NOT EXISTS activity_sync_ledger(account_id TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(account_id, key));
         CREATE INDEX IF NOT EXISTS task_items ON items(task_id,created);
         CREATE INDEX IF NOT EXISTS task_runs ON runs(task_id,status);
-        CREATE INDEX IF NOT EXISTS task_threads ON tasks(json_extract(data,'$.threadId'));`);
+        CREATE INDEX IF NOT EXISTS task_threads ON tasks(json_extract(data,'$.threadId'));
+        -- Share links (docs/share-links.md). author_key and the link URLs are secrets.
+        CREATE TABLE IF NOT EXISTS shares(share_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, document TEXT NOT NULL, title TEXT NOT NULL,
+          link_url TEXT NOT NULL, direct_link_url TEXT NOT NULL, author_key TEXT NOT NULL, share_origin TEXT NOT NULL, account_user_id TEXT,
+          status TEXT NOT NULL, accepting_comments INTEGER NOT NULL DEFAULT 1, expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
+          cursor INTEGER NOT NULL DEFAULT 0, last_synced_at INTEGER, last_error TEXT, ended_at INTEGER, final_synced_at INTEGER, view TEXT, publish_error TEXT);
+        CREATE INDEX IF NOT EXISTS shares_by_project ON shares(project_id);
+        CREATE TABLE IF NOT EXISTS share_snapshots(share_id TEXT NOT NULL, upload_id TEXT PRIMARY KEY, snapshot_id TEXT, version INTEGER, build_key TEXT NOT NULL,
+          document TEXT NOT NULL, pin_dir TEXT NOT NULL, sha256 TEXT NOT NULL, byte_size INTEGER NOT NULL, page_count INTEGER NOT NULL,
+          state TEXT NOT NULL, created_at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS share_snapshots_by_share ON share_snapshots(share_id, created_at);
+        CREATE TABLE IF NOT EXISTS share_comment_notes(share_id TEXT NOT NULL, comment_id TEXT NOT NULL, annotation_id TEXT, seen_revision INTEGER NOT NULL,
+          applied_revision INTEGER NOT NULL, applied_body TEXT NOT NULL, state TEXT NOT NULL, pending_body TEXT, applied_fingerprint TEXT, PRIMARY KEY(share_id, comment_id));
+        CREATE INDEX IF NOT EXISTS share_comment_notes_by_annotation ON share_comment_notes(annotation_id);`);
       // Keep the host's settings when upgrading a formerly shared workspace.
       // Papers, tasks, notes and historical attribution stay intact; credentials
       // and invitations are removed together so they cannot be reused.
@@ -58,6 +71,11 @@ export class Store extends EventEmitter {
         const ledgerCols = new Set((this.db.prepare('PRAGMA table_info(activity_sync_ledger)').all() as { name: string }[]).map(col => col.name));
         if (!ledgerCols.has('account_id')) {
           this.db.exec('DROP TABLE activity_sync_ledger; CREATE TABLE activity_sync_ledger(account_id TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(account_id, key));');
+        }
+        // Columns share links gained before their first release.
+        for (const [table, column] of [['shares', 'publish_error'], ['share_comment_notes', 'applied_fingerprint']]) {
+          const columns = new Set((this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(col => col.name));
+          if (!columns.has(column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
         }
         backfillActivity(this);
       });
@@ -146,6 +164,9 @@ export class Store extends EventEmitter {
       const clearPrefix = `annotation-clear:${id}:`;
       this.db.prepare('DELETE FROM settings WHERE substr(key,1,?)=?').run(clearPrefix.length, clearPrefix);
       for (const table of ['tasks', 'annotations', 'anchor_sources']) this.db.prepare(`DELETE FROM ${table} WHERE project_id=?`).run(id);
+      // A share's author key and links are secrets: they go with the paper (ShareService.removed stops the links).
+      for (const table of ['share_comment_notes', 'share_snapshots']) this.db.prepare(`DELETE FROM ${table} WHERE share_id IN (SELECT share_id FROM shares WHERE project_id=?)`).run(id);
+      this.db.prepare('DELETE FROM shares WHERE project_id=?').run(id);
       this.db.prepare(
         'DELETE FROM activity_sync_ledger WHERE key IN (SELECT key FROM activity_events WHERE project_id=? AND source_account_id IS NULL)',
       ).run(id);
@@ -225,10 +246,10 @@ export class Store extends EventEmitter {
     if (!row) throw new Error('The PDF snapshot for this review is unavailable. Start a new AI review.');
     return JSON.parse(row.data);
   }
-  annotations(projectId: string, deleted = false) { return (this.db.prepare('SELECT data FROM annotations WHERE project_id=? ORDER BY rowid').all(projectId) as { data: string }[]).map(r => JSON.parse(r.data) as Annotation).filter(note => deleted || note.deletedAt === undefined); }
+  annotations(projectId: string, deleted = false) { return (this.db.prepare('SELECT data FROM annotations WHERE project_id=? ORDER BY rowid').all(projectId) as { data: string }[]).map(r => normalizeAnnotation(JSON.parse(r.data) as Annotation)).filter(note => deleted || note.deletedAt === undefined); }
   findAnnotation(projectId: string, id: string) {
     const row = this.db.prepare('SELECT data FROM annotations WHERE id=? AND project_id=?').get(id, projectId) as { data: string } | undefined;
-    return row ? JSON.parse(row.data) as Annotation : undefined;
+    return row ? normalizeAnnotation(JSON.parse(row.data) as Annotation) : undefined;
   }
   annotation(projectId: string, id: string) {
     const note = this.findAnnotation(projectId, id);

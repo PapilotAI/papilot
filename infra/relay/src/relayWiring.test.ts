@@ -52,6 +52,17 @@ import {
   DIRECT_TRACING_DISABLED_SENTINEL,
   PublishClientConfig,
 } from "./clientConfig.ts";
+import * as Drizzle from "@alchemy.run/drizzle/Postgres";
+import type {
+  ShareChangesResponse,
+  ShareCommentState,
+  ShareGuestComment,
+  ShareParticipantCreateResponse,
+  ShareSnapshotReserveResponse,
+} from "../../../src/share-contract.ts";
+import { accounts } from "./shares/accounts.ts";
+import { transactionFor } from "./shares/core.ts";
+import { handle } from "./shares/handler.ts";
 import * as RelayDb from "./db.ts";
 import {
   LOGICAL_DB_ADVISORY_LOCK_KEY,
@@ -744,6 +755,10 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
       await admin.query(`CREATE ROLE "pscale_api_prod" LOGIN`);
       await admin.query(`CREATE ROLE "pscale_api_stg" LOGIN`);
       await admin.query(`CREATE ROLE "maintenance_dba" LOGIN`);
+      for (const migration of NodeFS.readdirSync(REAL_MIGRATIONS_DIR).sort()) {
+        const file = NodePath.join(REAL_MIGRATIONS_DIR, migration, "migration.sql");
+        await admin.query(NodeFS.readFileSync(file, "utf8"));
+      }
     } finally {
       await admin.end();
     }
@@ -757,6 +772,244 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
       { stdio: "ignore" },
     );
     NodeFS.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const makeShare = Effect.gen(function* () {
+    const url = Redacted.make(`postgres://postgres@127.0.0.1:${port}/postgres`);
+    const db = yield* Drizzle.Postgres(Effect.succeed(url), {
+      client: { prepare: false, ssl: false },
+    });
+    const transaction = transactionFor(db);
+    const svc = {
+      shareOrigin: "https://share.test",
+      shortOrigin: "https://share.test",
+      transaction,
+      allow: async () => true,
+      asset: async () => new Response(),
+      objects: {
+        put: async () => 5,
+        get: async () => new Response("%PDF-").body,
+        delete: async () => {},
+      },
+    };
+    const user = accounts(transaction, svc);
+    const owner = crypto.randomUUID();
+    const created = yield* user.create(
+      owner,
+      new Request(svc.shareOrigin, { method: "POST", body: '{"title":"Test"}' }),
+    );
+    const base = svc.shareOrigin + "/api/author/shares/" + created.shareId;
+    const headers = { authorization: "Bearer " + created.authorKey };
+    return { svc, user, owner, base, headers, linkToken: created.linkToken };
+  });
+
+  it("serializes duplicate reservations and concurrent version allocation through the Worker database adapter", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const { svc, user, owner, base, headers } = yield* makeShare;
+        const duplicate = crypto.randomUUID();
+        const results = yield* Effect.forEach(
+          [duplicate, crypto.randomUUID(), duplicate],
+          (uploadId) =>
+            handle(
+              svc,
+              new Request(base + "/snapshots", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  uploadId,
+                  byteSize: 5,
+                  pageCount: 1,
+                  sha256: "a".repeat(64),
+                }),
+              }),
+            ),
+          { concurrency: 3 },
+        );
+        expect(results.map((r) => r.status).sort()).toEqual([200, 201, 201]);
+        const list = yield* user.list(owner);
+        expect(list.shares[0]?.commentCount).toBe(0);
+        const view = yield* handle(svc, new Request(base, { headers }));
+        expect(view.status).toBe(200);
+        const data = yield* Effect.promise(
+          () => view.json() as Promise<{ snapshots: Array<{ version: number }> }>,
+        );
+        expect(data.snapshots.map((s) => s.version)).toEqual([1, 2]);
+        expect((yield* handle(svc, new Request(base + "/changes", { headers }))).status).toBe(200);
+      }).pipe(Effect.scoped),
+    );
+  });
+
+  it("pages every sequence once while reviewers concurrently create, edit, delete and rename", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const { svc, base, headers, linkToken } = yield* makeShare;
+        const send = <A = void>(
+          status: number,
+          method: string,
+          url: string,
+          auth: Record<string, string>,
+          body?: unknown,
+        ) =>
+          handle(
+            svc,
+            new Request(url, {
+              method,
+              headers: auth,
+              ...(body === undefined
+                ? {}
+                : { body: typeof body === "string" ? body : JSON.stringify(body) }),
+            }),
+          ).pipe(
+            Effect.flatMap((response) =>
+              Effect.promise(async () => {
+                expect(response.status, method + " " + url).toBe(status);
+                return (status === 204 ? undefined : await response.json()) as A;
+              }),
+            ),
+          );
+        const { snapshotId } = yield* send<ShareSnapshotReserveResponse>(
+          201,
+          "POST",
+          base + "/snapshots",
+          headers,
+          {
+            uploadId: crypto.randomUUID(),
+            byteSize: 5,
+            pageCount: 1,
+            sha256: "a".repeat(64),
+          },
+        );
+        yield* send(
+          200,
+          "PUT",
+          base + "/snapshots/" + snapshotId + "/pdf",
+          { ...headers, "content-length": "5" },
+          "%PDF-",
+        );
+        const guest = svc.shareOrigin + "/api/s/";
+        const link = { "X-Share-Token": linkToken };
+        const reviewers = yield* Effect.forEach(
+          [1, 2, 3],
+          (n) =>
+            Effect.gen(function* () {
+              const person = yield* send<ShareParticipantCreateResponse>(
+                201,
+                "POST",
+                guest + "participants",
+                link,
+                { displayName: "Reviewer " + n },
+              );
+              const auth = { ...link, "X-Participant-Token": person.participantToken };
+              const create = (body: string) =>
+                send<ShareGuestComment>(
+                  201,
+                  "PUT",
+                  guest + "comments/" + crypto.randomUUID(),
+                  auth,
+                  {
+                    snapshotId,
+                    kind: null,
+                    page: 0,
+                    rect: [0, 0, 1, 1],
+                    rects: [],
+                    quote: "",
+                    body,
+                  },
+                );
+              const edit = yield* create("original");
+              const remove = yield* create("remove");
+              return { n, auth, create, edit, remove, participantId: person.participantId };
+            }),
+          { concurrency: 3 },
+        );
+
+        const comments = new Map<string, ShareCommentState>();
+        const names = new Map<string, string>();
+        let cursor = 0;
+        let writing = false;
+        const pull = Effect.gen(function* () {
+          for (;;) {
+            const startedAfterWrites = !writing;
+            const page = yield* send<ShareChangesResponse>(
+              200,
+              "GET",
+              base + "/changes?limit=2&after=" + cursor,
+              headers,
+            );
+            expect(page.changes.length).toBeLessThanOrEqual(2);
+            if (page.more) expect(page.changes).toHaveLength(2);
+            for (const change of page.changes) {
+              cursor += 1;
+              expect(change.seq).toBe(cursor);
+              if (change.type === "comment") comments.set(change.comment.commentId, change.comment);
+              else names.set(change.participant.participantId, change.participant.displayName);
+            }
+            expect(page.cursor).toBe(cursor);
+            if (startedAfterWrites && !page.more) return;
+          }
+        });
+
+        // The feed coalesces intermediate edits. Read the initial versions before
+        // racing one mutation per row against a reader on the same connection pool.
+        yield* pull;
+        expect(cursor).toBe(3 * reviewers.length);
+        writing = true;
+        const writes = Effect.forEach(
+          reviewers,
+          ({ n, auth, create, edit, remove }) =>
+            Effect.all(
+              {
+                added: create("new " + n),
+                edited: send(200, "PUT", guest + "comments/" + edit.clientId, auth, {
+                  baseRevision: 1,
+                  body: "edited " + n,
+                }),
+                deleted: send(
+                  204,
+                  "DELETE",
+                  guest + "comments/" + remove.clientId + "?revision=1",
+                  auth,
+                ),
+                renamed: send(200, "PATCH", guest + "participants/me", auth, {
+                  displayName: "Renamed " + n,
+                }),
+              },
+              { concurrency: "unbounded" },
+            ),
+          { concurrency: "unbounded" },
+        ).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              writing = false;
+            }),
+          ),
+        );
+        const [, results] = yield* Effect.all([pull, writes], { concurrency: 2 });
+        expect(cursor).toBe(7 * reviewers.length);
+        expect(comments.size).toBe(3 * reviewers.length);
+        reviewers.forEach(({ n, participantId, edit, remove }, i) => {
+          expect(names.get(participantId)).toBe("Renamed " + n);
+          expect(comments.get(edit.commentId)).toMatchObject({
+            participantId,
+            body: "edited " + n,
+            revision: 2,
+            deletedAt: null,
+          });
+          expect(comments.get(remove.commentId)).toMatchObject({
+            participantId,
+            revision: 2,
+            deletedAt: expect.any(String),
+          });
+          expect(comments.get(results[i]!.added.commentId)).toMatchObject({
+            participantId,
+            body: "new " + n,
+            revision: 1,
+            deletedAt: null,
+          });
+        });
+      }).pipe(Effect.scoped),
+    );
   });
 
   it("enforces closed-DB creation, preserves unrelated maintenance grants while revoking cross-stage roles, and enforces two-way migration gating against real PG", async () => {
@@ -2122,6 +2375,7 @@ describe("end-to-end workflow, stack, provider, and worker wiring invariants", (
           string,
           {
             readonly if?: string;
+            readonly needs?: string;
             readonly "continue-on-error"?: unknown;
             readonly concurrency?: Readonly<Record<string, unknown>>;
             readonly environment?: unknown;
@@ -2130,6 +2384,7 @@ describe("end-to-end workflow, stack, provider, and worker wiring invariants", (
             readonly secrets?: unknown;
             readonly steps?: ReadonlyArray<{
               readonly if?: unknown;
+              readonly uses?: string;
               readonly "continue-on-error"?: unknown;
               readonly env?: unknown;
               readonly with?: unknown;
@@ -2204,7 +2459,19 @@ describe("end-to-end workflow, stack, provider, and worker wiring invariants", (
       "github.repository == 'PapilotAI/papilot' && github.ref != 'refs/heads/main'";
 
     const jobs = doc.jobs ?? {};
-    expect(Object.keys(jobs).sort()).toEqual(["deploy_relay", "refuse_non_main_ref"]);
+    expect(Object.keys(jobs).sort()).toEqual(["build_share", "deploy_relay", "refuse_non_main_ref"]);
+    const build = jobs.build_share!;
+    expect(normalizeExpr(build.if)).toBe(EXPECTED_MAIN_ONLY_IF);
+    expect(build.environment).toBeUndefined();
+    expect(collectSecretRefs(build, "build_share")).toEqual([]);
+    expect(build.steps?.map((step) => step.run).filter(Boolean)).toEqual([
+      "npm ci --ignore-scripts",
+      "npm --prefix engine ci --ignore-scripts",
+      "npm run build:share",
+    ]);
+    const artifact = { name: "share-viewer", path: "dist-share/" };
+    expect(build.steps?.find((step) => step.uses?.startsWith("actions/upload-artifact@"))?.with)
+      .toMatchObject({ ...artifact, "if-no-files-found": "error" });
     expect(normalizeExpr(jobs.deploy_relay?.if)).toBe(EXPECTED_MAIN_ONLY_IF);
     expect(normalizeExpr(jobs.refuse_non_main_ref?.if)).toBe(EXPECTED_NON_MAIN_REFUSE_IF);
 
@@ -2283,6 +2550,27 @@ describe("end-to-end workflow, stack, provider, and worker wiring invariants", (
     // 4. deploy_relay binds the exact stage environment expression, holds job-level concurrency,
     //    and passes dispatch inputs to relay-deploy.ts via intermediate step env vars.
     const deployJob = jobs.deploy_relay!;
+    expect(deployJob.needs).toBe("build_share");
+    const steps = deployJob.steps!;
+    expect(steps.some((step) => step.run?.includes("npm ci"))).toBe(false);
+    const download = steps.findIndex((step) => step.uses?.startsWith("actions/download-artifact@"));
+    expect(steps[download]?.with).toMatchObject(artifact);
+    const verify = steps.findIndex((step) => step.run?.includes("dist-share/index.html"));
+    expect(verify).toBeGreaterThan(download);
+    expect(verify).toBeLessThan(steps.findIndex((step) => step.run?.includes("relay-deploy.ts")));
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "papilot-viewer-"));
+    try {
+      const check = () => NodeChildProcess.spawnSync("bash", ["-ec", steps[verify]!.run!], { cwd: dir });
+      NodeFS.mkdirSync(NodePath.join(dir, "dist-share"));
+      const index = NodePath.join(dir, "dist-share/index.html");
+      expect(check().status).toBe(1);
+      NodeFS.writeFileSync(index, "");
+      expect(check().status).toBe(1);
+      NodeFS.writeFileSync(index, "<html></html>");
+      expect(check().status).toBe(0);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
     expect(deployJob.environment).toEqual({ name: "relay-${{ inputs.stage }}" });
     expect(deployJob.concurrency).toEqual({
       group: "papilot-relay",

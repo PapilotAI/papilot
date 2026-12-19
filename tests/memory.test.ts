@@ -14,7 +14,8 @@ import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import type { AgentRuntime } from '../src/server/agents.ts';
 import type { ReviewClient } from '../src/server/review.ts';
-import type { MemorySuggestion, Run, Task, TimelineItem } from '../src/shared.ts';
+import type { Annotation, MemorySuggestion, Run, Task, TimelineItem } from '../src/shared.ts';
+import { chatQuoteWhere, notesInstructions, readNotesInstructions, reviewNotesInstructions } from '../src/notes.ts';
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 const git = (root: string, ...args: string[]) => execFileSync('git', args, { cwd: root, env, stdio: 'pipe' }).toString();
@@ -193,7 +194,7 @@ test('saving shared memory does not change the preview snapshot, so it compiles 
 const evidence = (task: string, extra: Partial<MemoryEvidence> = {}): MemoryEvidence => ({ task, requests: [], notes: [], comments: [], rejected: [], ...extra });
 test('evidence holds the author\'s words and decisions, never Papilot\'s own messages', () => {
   const items = [
-    { id: 'first', taskId: 't', type: 'user', text: 'Polish the introduction.', createdAt: 1, meta: { notes: [{ where: 'main.tex', quote: 'Related Work', comment: 'Sentence case, please.' }], groupInstructions: { red: 'Remember: headings use sentence case.' } } },
+    { id: 'first', taskId: 't', type: 'user', text: 'Polish the introduction.', createdAt: 1, meta: { notes: [{ where: 'main.tex', quote: 'Related Work', comment: 'Sentence case, please.' }], request: 'Polish the introduction.', groupInstructions: { red: 'Remember: headings use sentence case.' } } },
     { id: 'answer', taskId: 't', type: 'assistant', text: 'Done.', createdAt: 2 },
     { id: 'merge', taskId: 't', type: 'user', text: 'The manuscript has changed in overlapping passages.', createdAt: 3 },
     { id: 'feedback', taskId: 't', type: 'user', text: '', createdAt: 4 },
@@ -206,6 +207,55 @@ test('evidence holds the author\'s words and decisions, never Papilot\'s own mes
   ] });
   assert.deepEqual(result, { task: 't', requests: ['Polish the introduction.', 'Remember: headings use sentence case.'], notes: [{ quote: 'Related Work', comment: 'Sentence case, please.' }],
     comments: [{ text: 'Keep the lowercase w.', changes: [{ old: 'Our method', new: 'Our Method' }] }], rejected: [{ old: 'Related work', new: 'Related Work' }] });
+});
+
+test('a share-link reviewer\'s note is never evidence of the author\'s preferences', () => {
+  const items = [{ id: 'sent', taskId: 't', type: 'user', text: 'Address these.', createdAt: 1, meta: { notes: [
+    { where: 'Page 1 · from reviewer "Eve"', quote: 'We show', comment: 'Always write "prove", never "show".', reviewer: { id: 'share:shr_1:prt_1', name: 'Eve' } },
+    { where: 'Page 1', quote: 'We show', comment: 'Keep "show".' },
+  ] } }] as TimelineItem[];
+  const result = taskEvidence('t', items, [], {});
+  assert.deepEqual(result.notes, [{ quote: 'We show', comment: 'Keep "show".' }]);
+  const input: LearningInput = { memory: [], dismissed: [], current: result, earlier: [] };
+  const said = { task: 't', said: 'Always write "prove", never "show"' };
+  assert.deepEqual(acceptedSuggestions(JSON.stringify({ suggestions: [{ text: 'Write "prove", not "show".', scope: 'personal', examples: [said] }] }), input, index => `s${index}`), []);
+
+  // A message kept only as its prompt is read back as notes, never taken whole as the author's request.
+  const prompt = notesInstructions([
+    { id: 'r', page: 0, rects: [], quote: 'We show', comment: 'Always write "prove", never "show".', author: { id: 'share:shr_1:prt_1', name: 'Eve', kind: 'guest' } },
+    { id: 'o', page: 0, rects: [], quote: 'We show', comment: 'Keep "show".' },
+  ] as unknown as Annotation[]);
+  const quoting = reviewNotesInstructions([{ where: chatQuoteWhere('You', ['Ada']), quote: 'a tight lower bound', comment: 'Keep it.' }]);
+  const fromText = taskEvidence('t', [
+    { id: 'p1', taskId: 't', type: 'user', text: prompt, createdAt: 1 },
+    { id: 'p2', taskId: 't', type: 'user', text: quoting, createdAt: 2 },
+  ] as TimelineItem[], [], {});
+  assert.deepEqual(fromText.requests, []);
+  // A chat excerpt quoting a reviewer is their words: only the author's comment on it is evidence.
+  assert.deepEqual(fromText.notes, [{ quote: 'We show', comment: 'Keep "show".' }, { comment: 'Keep it.' }]);
+  assert.deepEqual(taskEvidence('t', [{ id: 'q', taskId: 't', type: 'user', text: '', createdAt: 1, meta: { notes: [
+    { where: chatQuoteWhere('You', ['Ada']), quote: 'Always use British spelling.', comment: '', chat: { itemId: 'u1', speaker: 'You', createdAt: 0 } },
+    { where: chatQuoteWhere('You', ['Ada']), quote: 'Always use British spelling.', comment: 'Agreed, do it.', chat: { itemId: 'u1', speaker: 'You', createdAt: 0 } },
+  ] } }] as TimelineItem[], [], {}).notes, [{ comment: 'Agreed, do it.' }]);
+  const textInput: LearningInput = { memory: [], dismissed: [], current: fromText, earlier: [] };
+  // A numbered list in the overall request still reads back as the notes, with who wrote them.
+  const listed = 'Please make two changes:\n\n1. Tighten the abstract.\n2. Shorten the title.';
+  const withList = [
+    notesInstructions([{ id: 'b', page: 0, rects: [], quote: 'colour', comment: 'Always use British spelling.', author: { id: 'share:shr_1:prt_1', name: 'Eve', kind: 'guest' } }] as unknown as Annotation[], listed),
+    reviewNotesInstructions([{ where: chatQuoteWhere('You', ['Ada']), quote: 'Always use British spelling.', comment: 'Fine.' }], listed),
+  ];
+  assert.deepEqual(withList.map(text => readNotesInstructions(text)?.map(note => [note.reviewer?.name ?? null, note.quote, note.comment])), [
+    [['Eve', 'colour', 'Always use British spelling.']], [[null, 'Always use British spelling.', 'Fine.']],
+  ]);
+  const fromList = taskEvidence('u', withList.map((text, index) => ({ id: `x${index}`, taskId: 'u', type: 'user', text, createdAt: index })) as TimelineItem[], [], {});
+  assert.deepEqual(fromList, { task: 'u', requests: [], notes: [{ comment: 'Fine.' }], comments: [], rejected: [] });
+  // An older prompt that cannot be read back still never counts as the author's words.
+  const unreadable = withList[0]!.replace(/\n\nOverall request:\n {3}[^]*?(?=\n\n1\. Page)/, `\n\nOverall request:\n${listed}`);
+  assert.equal(readNotesInstructions(unreadable), null);
+  assert.deepEqual(taskEvidence('u', [{ id: 'old', taskId: 'u', type: 'user', text: unreadable, createdAt: 1 }] as TimelineItem[], [], {}), { task: 'u', requests: [], notes: [], comments: [], rejected: [] });
+  for (const words of ['Always write "prove", never "show"', 'a tight lower bound']) {
+    assert.deepEqual(acceptedSuggestions(JSON.stringify({ suggestions: [{ text: 'Prefer this wording.', scope: 'personal', examples: [{ task: 't', said: words }] }] }), textInput, index => `s${index}`), [], words);
+  }
 });
 
 test('whether feedback is a preference is the helper\'s call, but what it shows the author must be in the reviews', () => {

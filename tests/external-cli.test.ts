@@ -459,6 +459,13 @@ test('PR-style notes resolve/unresolve, contentRevision stability across placeme
     assert.equal(listed1.exitCode, CLI_EXIT.OK);
     assert.equal(listed1.json.data.notes.length, 1);
     assert.equal(listed1.json.data.notes[0].id, 'n-open');
+    assert.equal(listed1.json.data.notes[0].author, null, 'the author\'s own notes carry no author');
+    // A reviewer's note from a share link says who wrote it and that it came from a reviewer.
+    inst.store.saveAnnotation({ ...openNote, id: 'n-guest', comment: 'Cite the original study', createdAt: 1002,
+      author: { id: 'share:shr_1:prt_1', name: 'Prof. Ada', kind: 'guest' }, share: { shareId: 'shr_1', commentId: 'cmt_1', participantId: 'prt_1', revision: 1 } });
+    const withGuest = await runClientCapture(['notes', 'list'], { cwd: paper.dir, env });
+    assert.deepEqual(withGuest.json.data.notes.find((note: { id: string }) => note.id === 'n-guest')?.author, { name: 'Prof. Ada', kind: 'guest' });
+    inst.store.deleteAnnotation(project.id, 'n-guest');
     const revBeforeReanchor = listed1.json.data.notes[0].contentRevision;
 
     // Simulate reanchor updating placement (key/page/rect) while content stays untouched

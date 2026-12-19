@@ -15,7 +15,7 @@ function paper() {
   git('init'); fs.writeFileSync(path.join(root, 'main.tex'), 'First paragraph.\n\nSecond paragraph.\n'); git('add', '.'); git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'Base');
   return { root, close: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
-const notes = workflowNotes([{ id: 'message', meta: { notes: [{ where: 'main.tex', quote: 'First', comment: 'Polish first.' }, { where: 'main.tex', quote: 'Second', comment: 'Check second.' }] } }], 'Edit');
+const notes = workflowNotes([{ id: 'message', type: 'user', text: '', meta: { notes: [{ where: 'main.tex', quote: 'First', comment: 'Polish first.' }, { where: 'main.tex', quote: 'Second', comment: 'Check second.' }] } }], 'Edit');
 const signal = () => new AbortController().signal;
 const routes: Record<CollaborationRole, WorkflowWorker> = {
   quick: { agent: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' },

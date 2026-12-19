@@ -11,12 +11,15 @@ import { demoDownloadProgress, isPlayground, playgroundLogUrl, pdfAsset, wordAss
 import { annotationGroupState, canonicalGroup, groupsWithoutInstructions, noteGroups, type NoteGroup } from '../note-groups.ts';
 import { NOTE_SORT_MODES, groupNoteEntries, isNoteSortMode, sortNoteEntries, type NoteSortMode } from '../note-sort.ts';
 import { GroupCard, GroupInstruction, GroupPicker } from './note-groups.tsx';
+import { noteAuthorKey, noteAuthors, noteReviewer } from '../note-authors.ts';
+import { NoteAuthorChip, NoteAuthorFilter } from './note-author.tsx';
 import { SectionNotePicker } from './section-note-picker.tsx';
 import { useNoteSelection } from './note-selection.tsx';
 import { ClearAnnotationsDialog } from './clear-annotations-dialog.tsx';
+import { ShareDialog } from './share-dialog.tsx';
 import { useGroupInstructions, type GroupDraftChange } from './group-instructions.ts';
 import { markText, NoteQuote } from './note-content.tsx';
-import { NoteAttachButton, NoteEditButton, PdfNoteCard, TaskRemoveButton, type PdfNoteActions } from './pdf-suggestion.tsx';
+import { NoteAttachButton, NoteEditButton, PdfNoteCard, TaskRemoveButton, noteDraft, type NoteDraft, type PdfNoteActions } from './pdf-suggestion.tsx';
 import { StrictMode, Suspense, lazy, useCallback, type ComponentProps, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
@@ -25,7 +28,7 @@ import { effectiveServiceTier, modelServiceTier, normalizeFavoriteModels, AGENT_
 import type { ChatgptProSettings as ChatgptProSettingsState, FavoriteModel, PendingRequest, TaskCommitReview, CompilerChoice, LatexInstallation, TypstInstallation, OpenAlexStatus, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
 import { SkillPicker, skillName } from './skills.tsx';
 import { reviewDraft, useReviewDraft, reviewSubmission } from './review-draft.ts';
-import { ComposerDraft, sendsMessage, taskTitle, pendingReviewFeedback } from './composer.ts';
+import { ComposerDraft, noteTitle, sendsMessage, taskTitle, pendingReviewFeedback } from './composer.ts';
 import { composerHistory } from './input-history.ts';
 import { useAttachmentDraft } from './attachments.tsx';
 import { getBrowserResourceDraft } from './browser-resource-draft.ts';
@@ -544,6 +547,12 @@ function NotePlacementWarning() {
   return <small className="note-placement-warning" title={t('The position in the new PDF could not be confirmed. The original text and note are kept.')}><Icon name="alert" size={12}/>{t('Position needs confirmation')}</small>;
 }
 
+// Reviewers' notes name their author; the owner's own notes stay as they are.
+function NoteReviewer({ note }: { note: Annotation }) {
+  const author = noteReviewer(note);
+  return author && <NoteAuthorChip author={author}/>;
+}
+
 const manuscriptDocument = (data: Manuscript | null) => data?.document ?? data?.build.document ?? null;
 
 type NoteChange = { note: Annotation; selected?: boolean } & ({ kind: 'add' | 'remove' } | { kind: 'edit'; comment: string } | { kind: 'group'; group: NoteGroup | null });
@@ -596,7 +605,7 @@ function pdfNoteActions(actions: NoteActions): PdfNoteActions {
 // My notes and the task's notes edit in place the same way: one draft per
 // note, saved with Enter, Escape or a click elsewhere; errors stay beside it.
 function useNoteCards(notes: Annotation[] | undefined, actions: NoteActions, onEditing?: (editing: boolean) => void, projectId?: string) {
-  const [drafts, setDrafts] = useState<Record<string, { note: Annotation; value: string }>>({});
+  const [drafts, setDrafts] = useState<Record<string, { note: Annotation; value: NoteDraft }>>({});
   const draftValues = useRef(drafts);
   const [lastDismissed, setDismissed] = useState<Annotation | null>(null);
   const pending = useRef(new Map<string, { note: Annotation; promise: Promise<boolean> }>());
@@ -625,10 +634,10 @@ function useNoteCards(notes: Annotation[] | undefined, actions: NoteActions, onE
     const panel = button.closest('.notes-panel, .task-notes-panel');
     if (panel) editingRow.current = { id: note.id, panel };
     clearError(note.id);
-    draft(note.id, note.comment);
+    draft(note.id, noteDraft(note.comment));
   }
   const clearError = (id: string) => setErrors(current => { const next = { ...current }; delete next[id]; return next; });
-  function draft(id: string, value: string | null) {
+  function draft(id: string, value: NoteDraft | null) {
     const next = { ...draftValues.current };
     if (value === null) delete next[id];
     else {
@@ -658,8 +667,9 @@ function useNoteCards(notes: Annotation[] | undefined, actions: NoteActions, onE
     if (actions.sending || (await Promise.all([...pending.current.values()].filter(entry => included(entry.note)).map(entry => entry.promise))).some(saved => !saved)) return false;
     for (const [id, entry] of Object.entries(draftValues.current)) {
       if (!included(entry.note)) continue;
-      const note = notes?.find(note => note.id === id) || entry.note, comment = entry.value.trim();
-      if (comment !== note.comment && (comment || note.group || note.kind === 'delete')) { if (!await save(note, comment)) return false; }
+      const note = notes?.find(note => note.id === id) || entry.note, comment = entry.value.text.trim();
+      // Like the card, only a change from the text the edit began from is saved.
+      if (comment !== entry.value.base && (comment || note.group || note.kind === 'delete')) { if (!await save(note, comment)) return false; }
       else draft(id, null);
     }
     return true;
@@ -690,7 +700,7 @@ function useNoteCards(notes: Annotation[] | undefined, actions: NoteActions, onE
   const card = (note: Annotation, index: number, { currentKey, active, inTask, onShow, onToggle }: { currentKey?: string; active?: string; inTask?: boolean; onShow: (note: Annotation) => void; onToggle: () => void }) => <li key={note.id} data-note={note.id} data-selected={actions.selection.has(note.id)} className={(note.aiReview ? 'review-suggestion ' : '') + (active === note.id ? 'active ' : '') + (note.key !== currentKey ? 'stale' : '')}>
     <PdfNoteCard inline inTask={inTask} note={note} number={index + 1} index={0} total={1} selected={actions.selection.has(note.id)} busy={actions.sending || busyNotes.some(item => item.id === note.id)} error={errors[note.id] || ''}
       draft={drafts[note.id]?.value ?? null} onDraftChange={value => { draft(note.id, value); if (value !== null && drafts[note.id] === undefined) clearError(note.id); }}
-      header={<div className="note-card-context"><div className="note-head"><button type="button" className="note-number" aria-label={note.aiReview ? t('Show suggestion {n} on the page', { n: index + 1 }) : t('Show note {n} on the page', { n: index + 1 })} disabled={note.key !== currentKey} onClick={() => onShow(note)}>{index + 1}</button><span className="note-where">{noteWhere(note)}{note.aiReview ? ' · ' + agentLabel(note.aiReview.agent) : note.author ? ' · ' + t('from {name}', { name: note.author.name }) : ''}</span></div><NoteQuote text={note.quote} kind={note.kind}/></div>}
+      header={<div className="note-card-context"><div className="note-head"><button type="button" className="note-number" aria-label={note.aiReview ? t('Show suggestion {n} on the page', { n: index + 1 }) : t('Show note {n} on the page', { n: index + 1 })} disabled={note.key !== currentKey} onClick={() => onShow(note)}>{index + 1}</button><span className="note-where">{noteWhere(note)}{note.aiReview ? ' · ' + agentLabel(note.aiReview.agent) : ''}</span><NoteReviewer note={note}/></div><NoteQuote text={note.quote} kind={note.kind}/></div>}
       onGroupChange={isTaskReviewNote(note) ? undefined : group => void regroup(note, group)} onToggle={onToggle} onDismiss={() => void remove(note)}
       onSave={(comment, action) => save(note, comment, action === 'quote' ? onToggle : undefined)}>
       {note.key !== currentKey && <NotePlacementWarning/>}
@@ -750,14 +760,19 @@ function NotesPanel({ notes, sections = [], pageLayouts, currentKey, active, act
   const nextSort = NOTE_SORT_MODES[(NOTE_SORT_MODES.indexOf(sortMode) + 1) % NOTE_SORT_MODES.length];
   const sortIcon = sortMode === 'position' ? 'sortPosition' : sortMode === 'newest' ? 'clock' : 'sort';
   const sortLabel = t('Sort notes: {order}', { order: noteSortLabel(sortMode) });
-  const indexed = notes.map((note, index) => ({ note, index }));
-  const ownNotes = notes.filter(note => !note.aiReview);
+  // With notes from more than one person, the list can show one person's
+  // notes; AI suggestions have no author and are hidden while it does.
+  const authors = noteAuthors(notes);
+  const [authorChoice, setAuthorChoice] = useState<string | null>(null);
+  const author = authors.length > 1 && authors.some(facet => facet.key === authorChoice) ? authorChoice : null;
+  const indexed = notes.map((note, index) => ({ note, index })).filter(({ note }) => !author || (!note.aiReview && noteAuthorKey(note) === author));
+  const ownNotes = indexed.flatMap(({ note }) => note.aiReview ? [] : [note]);
   const groups = groupNoteEntries(indexed.filter(({ note }) => !isTaskReviewNote(note)), sortMode, currentKey, pageLayouts);
   const individualNotes = sortNoteEntries(indexed.filter(({ note }) => !note.aiReview && !note.group), sortMode, currentKey, pageLayouts);
   const clearable = notes.filter(note => !isTaskReviewNote(note));
   const batch = actions.batch, clearDisabled = !batch || batch.disabled || selectionLocked || (!batch.uncertain && !clearable.length);
   const clearLabel = batch?.uncertain ? t('Retry clearing annotations…') : t('Clear all annotations…');
-  const unplacedSuggestions = notes.filter(note => note.aiReview && note.key !== currentKey);
+  const unplacedSuggestions = author ? [] : notes.filter(note => note.aiReview && note.key !== currentKey);
   const renderNote = (note: Annotation, index: number) => cards.card(note, index, { currentKey, active, onShow, onToggle: () => toggle(note) });
   return <>
     <div className="pdf-reading-notes-head">
@@ -770,10 +785,11 @@ function NotesPanel({ notes, sections = [], pageLayouts, currentKey, active, act
           aria-disabled={clearDisabled} aria-haspopup="dialog" onClick={() => {
             if (!clearDisabled) setClearTarget(batch.uncertain || { document: batch.document, batch: uuid(), ids: clearable.map(note => note.id) });
           }}><Icon name={batch.uncertain ? 'refresh' : 'trash'}/></button>}
-        <SectionNotePicker key={currentKey} sections={sections.map(section => ({ ...section, notes: section.notes.filter(id => notes.some(note => note.id === id)) }))} notes={ownNotes.map(note => note.id)} disabled={selectionLocked} has={actions.selection.has} select={actions.selection.set} onAdded={onAdded}/>
+        <SectionNotePicker key={currentKey} sections={sections.map(section => ({ ...section, notes: section.notes.filter(id => indexed.some(({ note }) => note.id === id)) }))} notes={ownNotes.map(note => note.id)} disabled={selectionLocked} has={actions.selection.has} select={actions.selection.set} onAdded={onAdded}/>
         <button type="button" className="icon-button" aria-label={t('Close notes')} onClick={onClose}><Icon name="close" size={16}/></button>
       </div>
     </div>
+    {authors.length > 1 && <div className="notes-author-bar"><NoteAuthorFilter facets={authors} value={author} onChange={setAuthorChoice}/></div>}
     <p className="sr-only" role="status" aria-atomic="true">{sortAnnouncement}</p>
     {importNotes && (importNotes.busy || importNotes.notice) && <div className="notes-import-status" role="status">
       {importNotes.busy
@@ -792,7 +808,7 @@ function NotesPanel({ notes, sections = [], pageLayouts, currentKey, active, act
       return <GroupCard key={group} group={group} count={entries.length} onRegroup={next => void cards.regroupMany(entries.map(({ note }) => note), next)} regroupDisabled={selectionLocked} active={actions.group === group || entries.some(({ note }) => note.id === active)} selection={{ count, disabled: selectionLocked, toggle: () => actions.selection.set(entries.map(({ note }) => note.id), count !== entries.length) }}>
       <ol className="group-references">{entries.map(({ note, index }) => cards.drafts[note.id] ? renderNote(note, index) : <li className={'group-location note-card' + (note.id === active ? ' active' : '')} key={note.id} data-note={note.id} data-selected={actions.selection.has(note.id)}>
         <button type="button" className="note-number" aria-label={t('Show note {n} on the page', { n: index + 1 })} disabled={note.key !== currentKey} onClick={() => onShow(note)}>{index + 1}</button>
-        <div className="group-location-target"><blockquote>{note.quote || t('Marked region')}</blockquote>{(note.comment || note.kind === 'delete' || note.stamp) && <p className="task-note-comment">{note.stamp && <span className="pdf-note-stamp"><Icon name="spark" size={12}/>{note.stamp}</span>}{markText(note)}</p>}<span>{noteWhere(note)}</span>{note.key !== currentKey && <NotePlacementWarning/>}</div>
+        <div className="group-location-target"><blockquote>{note.quote || t('Marked region')}</blockquote>{(note.comment || note.kind === 'delete' || note.stamp) && <p className="task-note-comment">{note.stamp && <span className="pdf-note-stamp"><Icon name="spark" size={12}/>{note.stamp}</span>}{markText(note)}</p>}{noteReviewer(note) ? <div className="group-location-meta"><NoteReviewer note={note}/><span>{noteWhere(note)}</span></div> : <span>{noteWhere(note)}</span>}{note.key !== currentKey && <NotePlacementWarning/>}</div>
         <div className="group-note-tools">
           <GroupPicker forNote value={note.group ?? null} onChange={next => void cards.regroup(note, next)} disabled={selectionLocked}/>
           <NoteEditButton grouped number={index + 1} disabled={selectionLocked} onEdit={event => cards.editGrouped(note, event.currentTarget)}/>
@@ -839,7 +855,7 @@ function TaskNotes({ notes, currentKey, actions, onShow, controller, cards }: { 
   };
   // Show each selected passage with its individual comment and group context.
   const reference = (note: Annotation, index: number) => cards.drafts[note.id] ? cards.card(note, index, { currentKey, inTask: true, onShow, onToggle: () => putBack([note]) }) : <li key={note.id} data-note={note.id} className="task-note-reference">
-    <div className="note-head"><button type="button" className="note-number" aria-label={note.aiReview ? t('Show suggestion {n} on the page', { n: index + 1 }) : t('Show note {n} on the page', { n: index + 1 })} disabled={note.key !== currentKey} onClick={() => onShow(note)}>{index + 1}</button><span className="note-where">{noteWhere(note)}</span>{!isTaskReviewNote(note) && <>
+    <div className="note-head"><button type="button" className="note-number" aria-label={note.aiReview ? t('Show suggestion {n} on the page', { n: index + 1 }) : t('Show note {n} on the page', { n: index + 1 })} disabled={note.key !== currentKey} onClick={() => onShow(note)}>{index + 1}</button><span className="note-where">{noteWhere(note)}</span><NoteReviewer note={note}/>{!isTaskReviewNote(note) && <>
       <GroupPicker forNote value={note.group ?? null} disabled={selectionLocked} onChange={next => void cards.regroup(note, next)}/>
       <NoteEditButton grouped number={index + 1} disabled={selectionLocked} onEdit={event => cards.editGrouped(note, event.currentTarget)}/>
     </>}<TaskRemoveButton number={index + 1} ai={Boolean(note.aiReview)} disabled={selectionLocked} onClick={() => putBack([note])}/></div>
@@ -1389,6 +1405,9 @@ function App() {
   const importNotesInput = useRef<HTMLInputElement>(null);
   const [importingNotes, setImportingNotes] = useState(false);
   const [importNotice, setImportNotice] = useState('');
+  const [shareOpen, setShareOpen] = useState(false);
+  // Reviewer edits and deletions waiting for the author's decision.
+  const [shareDecisions, setShareDecisions] = useState(0);
   const reportError = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
   const acceptSavedTask = useCallback((saved: Task) => {
     // A snapshot requested before the save must not restore the old permissions.
@@ -1964,7 +1983,7 @@ function App() {
     setCreating(true); setCreateError('');
     try {
       // The ID is kept until creation succeeds, so a retried request cannot create a second task.
-      const title = skill ? (text ? `${skillName(skill)}: ${taskTitle(text)}` : skillName(skill)).slice(0, 120) : text ? taskTitle(text) : attached.length === 1 ? taskTitle(attached[0].comment || (attached[0].group && groupInstructions[canonicalGroup(attached[0].group)]) || '') : attached.length ? t('Address {n} PDF notes', { n: attached.length }) : browserResources.length ? browserResources[0]!.title.slice(0, 120) : files[0].name.slice(0, 120);
+      const title = skill ? (text ? `${skillName(skill)}: ${taskTitle(text)}` : skillName(skill)).slice(0, 120) : text ? taskTitle(text) : (attached.length === 1 && noteTitle(attached[0], groupInstructions)) || (attached.length ? t('Address {n} PDF notes', { n: attached.length }) : browserResources.length ? browserResources[0]!.title.slice(0, 120) : files[0].name.slice(0, 120));
       const body = { projectId: target, title, instructions: text, ...(skill ? { skill: skill.id } : {}), ...(attached.length ? { annotations: [...submittedNotes] } : {}), ...(Object.keys(groupInstructions).length ? { groupInstructions } : {}), ...(files.length ? { attachments: files.map(file => file.id) } : {}), ...(browserResourceInputs.length ? { browserResources: browserResourceInputs } : {}), agent: agent.agent, model: agent.model, effort: agent.effort, serviceTier: agent.serviceTier, permissions: reviewing ? 'workspace' : effectivePermissions };
       const id = requestId(browserStorage, 'papilot:new-task-request', JSON.stringify([target, text, skill?.id || '', [...submittedNotes], groupInstructions, files.map(file => file.id), ...(browserResourceInputs.length ? [browserResourceInputs.map(item => item.id)] : [])]), uuid);
       // The task answers at once and gets its manuscript copy in the background.
@@ -3030,11 +3049,45 @@ function App() {
     }
   }
 
+  // Share links hold secrets on this computer: only its own workspace manages them.
+  const canShareForReview = Boolean(project && !isPlayground && !state?.host && !state?.connect?.activeRemote && !isMarkdownDoc);
+  // The manuscript says whether the paper has share links that still pull and how many
+  // reviewer changes wait for a decision, so papers never shared ask nothing more.
+  const shareSync = canShareForReview && project && manuscript.projectId === project.id ? manuscript.data?.shareSync : undefined;
+  const shareSyncProject = shareSync?.pullable && project ? project.id : '';
+  useEffect(() => { setShareDecisions(shareSync?.deferred ?? 0); }, [shareSync?.deferred]);
+  // Reviewer comments arrive on open, on focus and every minute while the paper is shown.
+  useEffect(() => {
+    if (!shareSyncProject) return;
+    let running = false, stopped = false;
+    const sync = async () => {
+      if (running || stopped || window.document.visibilityState !== 'visible') return;
+      running = true;
+      try {
+        const result = await api<{ changes: number; deferred: number }>(`/projects/${shareSyncProject}/shares/sync`, {}, undefined, undefined, 'low');
+        if (stopped) return;
+        setShareDecisions(result.deferred);
+        if (result.changes) void loadManuscript(shareSyncProject);
+      } catch (error) {
+        // Not this computer's workspace (a Tailscale visitor): stop asking.
+        if ((error as { status?: number }).status === 403) stopped = true;
+      } finally { running = false; }
+    };
+    void sync();
+    const timer = setInterval(() => void sync(), 60_000);
+    const visible = () => { if (window.document.visibilityState === 'visible') void sync(); };
+    window.addEventListener('focus', visible);
+    window.document.addEventListener('visibilitychange', visible);
+    return () => { stopped = true; clearInterval(timer); window.removeEventListener('focus', visible); window.document.removeEventListener('visibilitychange', visible); };
+  }, [shareSyncProject, loadManuscript]);
+  useEffect(() => { if (!canShareForReview) setShareOpen(false); }, [canShareForReview]);
+
   // i18n: menu button, shown as a share icon, for opening or exporting the compiled PDF
   const manuscriptShare = project && pdfKey && (isMarkdownDoc
     ? <button type="button" className="icon-button" aria-label={t('Print or save as PDF')} title={t('Print or save as PDF')} onClick={() => window.print()}><Icon name="print" size={16}/></button>
     : <ActionMenu label={t('Share')} className="icon-button" actions={[
-      { label: t('Open PDF'), icon: 'external', href: pdfAsset(`/api/projects/${project.id}/manuscript.pdf?key=${pdfKey}`) },
+      ...(canShareForReview ? [{ label: t('Share for review'), icon: 'link', select: () => setShareOpen(true), ...(shareDecisions ? { detail: tn(shareDecisions, '{n} reviewer change to check', '{n} reviewer changes to check') } : {}) }] : []),
+      { label: t('Open PDF'), icon: 'external', divider: canShareForReview, href: pdfAsset(`/api/projects/${project.id}/manuscript.pdf?key=${pdfKey}`) },
       { label: t('Export PDF'), icon: 'download', href: pdfAsset(`/api/projects/${project.id}/manuscript.pdf?key=${pdfKey}&download=1`), download: true },
       { label: t('Export PDF with notes'), icon: 'notes', ...(isPlayground ? { select: requestPlaygroundDownload } : { href: `/api/projects/${project.id}/manuscript/annotated.pdf?key=${pdfKey}`, download: true }), disabled: !hasNotes, title: hasNotes ? undefined : t('No notes on this PDF yet') },
     ]}><Icon name="share" size={16}/></ActionMenu>);
@@ -3875,6 +3928,9 @@ function App() {
       event.target.value = '';
       if (file) void importPdfNotes(file);
     }}/>}
+    {shareOpen && canShareForReview && project && pdfKey && <ShareDialog key={project.id} projectId={project.id} document={manuscriptDocument(manuscriptData.data) ?? ''} buildKey={pdfKey}
+      buildReady={manuscriptData.data?.build.status === 'ready'} defaultTitle={project.name} connect={state?.connect} api={api}
+      onClose={() => { setShareOpen(false); void loadManuscript(project.id); }} onNotesChanged={() => { void loadManuscript(project.id); void refresh(true); }}/>}
     {comparing && project && <HistoryComparison key={comparing.projectId + ':' + comparing.version.hash} projectId={project.id} version={comparing.version} api={api} onClose={() => setComparison(null)}
       build={manuscriptData.data?.build} read={manuscript.read} observe={observeComparison} notes={notes} active={activeNote} onSelect={note => setActiveNote(note.id)} onDeselect={() => setActiveNote('')}
       noteActions={pdfNoteActions(noteActions)} group={noteActions.group} onGroupChange={noteActions.setGroup}

@@ -48,7 +48,35 @@ jobs:
           echo "::error::Papilot relay plan and deploy (both staging and prod) are allowed only from refs/heads/main (got ${GITHUB_REF}). Feature branches cannot receive cloud secrets; run offline CI checks instead."
           exit 1
 
+  build_share:
+    name: Build share viewer
+    if: >-
+      github.repository == 'PapilotAI/papilot' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - run: npm ci --ignore-scripts
+      - run: npm --prefix engine ci --ignore-scripts
+      - run: npm run build:share
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: share-viewer
+          path: dist-share/
+          if-no-files-found: error
+          retention-days: 1
+
   deploy_relay:
+    needs: build_share
     name: Papilot relay ${{ inputs.operation }} (${{ inputs.stage }})
     if: >-
       github.repository == 'PapilotAI/papilot' &&
@@ -107,6 +135,18 @@ jobs:
       - name: Install relay dependencies
         working-directory: infra/relay
         run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: share-viewer
+          path: dist-share/
+
+      - name: Verify share viewer before planning or deploying
+        run: |
+          if [ ! -s dist-share/index.html ]; then
+            echo "::error::Share viewer is missing or empty at dist-share/index.html. Check npm run build:share."
+            exit 1
+          fi
 
       - name: Validate, guard single plan, and run Papilot relay
         run: node infra/relay/scripts/relay-deploy.ts "$PAPILOT_RELAY_OPERATION" --stage "$PAPILOT_RELAY_STAGE"

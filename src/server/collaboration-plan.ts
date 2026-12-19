@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { CollaborationLane, CollaborationRole, CollaborationRoute, CollaborationStrategy, NoteSummary } from '../shared.ts';
 import type { GroupInstructions } from '../note-groups.ts';
 import { canonicalGroup } from '../note-groups.ts';
+import { noteProvenance, reviewerNotesNotice } from '../notes.ts';
 import { realPath } from './real-path.ts';
 
 export interface CurrentTurnNote {
@@ -20,6 +21,9 @@ export interface LocatedNote extends CurrentTurnNote {
   /** 1-based inclusive paragraph window around `lines`. */
   window: [number, number] | null;
 }
+
+/** A note in a worker's JSON prompt: its number and text, and who wrote it when a reviewer did. */
+export const promptNote = (n: CurrentTurnNote) => ({ note: n.noteNumber, quote: n.note.quote, comment: n.note.comment, ...noteProvenance(n.note) });
 
 export interface NoteCluster {
   id: string;
@@ -395,9 +399,11 @@ export function buildRouterPrompt(options: {
         comment: n.note.comment,
         ...(n.instruction ? { groupInstruction: n.instruction } : {}),
         ...(n.note.context?.length ? { context: n.note.context } : {}),
+        ...noteProvenance(n.note),
       })),
     })),
   };
+  const notice = reviewerNotesNotice(clusters.flatMap(cluster => cluster.notes.map(n => n.note)));
   if (activeLanes) {
     const laneIds = activeLanes.map(l => `"${l.id}"`).join('|');
     return [
@@ -408,6 +414,7 @@ export function buildRouterPrompt(options: {
       '- "mode": "answer" ONLY when the cluster asks a pure question or verification check without requesting any manuscript edit; otherwise "run" (Papilot automatically runs 1 model directly or races 2+ models based on that lane).',
       'Return ONLY JSON matching:',
       `{"units":[{"clusterId":"c1","lane":${laneIds},"mode":"run"|"answer","instruction":"concise concrete direction for the worker"}]}`,
+      ...(notice ? [notice] : []),
       JSON.stringify(payload),
     ].join('\n');
   }
@@ -427,6 +434,7 @@ export function buildRouterPrompt(options: {
     '- "thorough": use "race" for every editing cluster (except pure questions -> "answer").',
     'Return ONLY JSON matching:',
     '{"units":[{"clusterId":"c1","mode":"assign"|"race"|"answer","role":"quick"|"polish"|"rigorous","instruction":"concise concrete direction for the worker"}]}',
+    ...(notice ? [notice] : []),
     JSON.stringify(payload),
   ].join('\n');
 }
@@ -459,14 +467,22 @@ function resolveLaneMode(lane: CollaborationLane | undefined, strategy: Collabor
   return 'assign';
 }
 
+// A fallback instruction is the author's words only: a reviewer's comment
+// stays in its note, which says who wrote it, and is referred to by number.
+// Color-group instructions and quick notes are always the author's.
+const fallbackInstruction = (cluster: NoteCluster) => cluster.notes.map(n =>
+  [n.note.reviewer ? `Address reviewer note ${n.noteNumber} as feedback.` : n.note.comment, n.instruction, n.note.stamp].filter(Boolean).join(' ')).join(' ').trim();
+
 export function deterministicFallbackPlan(clusters: NoteCluster[], strategy: CollaborationStrategy, racerCount: number, lanes?: CollaborationLane[]): RoutingPlan {
   const canRace = racerCount >= 2;
   const laneById = lanes?.length ? new Map(lanes.map(l => [l.id, l])) : null;
   const units: RoutedUnit[] = clusters.map(cluster => {
+    // Every note's text decides the route; only the author's words become the instruction.
     const combined = cluster.notes.map(n => [n.note.comment, n.instruction, n.note.stamp].filter(Boolean).join(' ')).join(' ').trim();
+    const instruction = fallbackInstruction(cluster);
     const isDelete = cluster.notes.every(n => n.note.kind === 'delete');
     if (!isDelete && combined && QUESTION_ONLY.test(combined) && !/\b(fix|change|rewrite|edit|update|polish|shorten|replace|add)\b/i.test(combined)) {
-      return { clusterId: cluster.id, mode: 'answer', role: 'rigorous', lane: laneById?.has('rigorous') ? 'rigorous' : 'rigorous', instruction: combined };
+      return { clusterId: cluster.id, mode: 'answer', role: 'rigorous', lane: laneById?.has('rigorous') ? 'rigorous' : 'rigorous', instruction };
     }
     if (laneById) {
       const customHit = matchCustomLane(combined, lanes!);
@@ -482,7 +498,7 @@ export function deterministicFallbackPlan(clusters: NoteCluster[], strategy: Col
         mode: resolveLaneMode(lane, strategy, racerCount),
         role: laneToRole(laneId),
         lane: laneId,
-        instruction: combined || 'Address the annotations in this passage cleanly.',
+        instruction: instruction || 'Address the annotations in this passage cleanly.',
       };
     }
     if (isDelete || (MECHANICAL_HINT.test(combined) && !RIGOR_HINT.test(combined) && combined.length < 140)) {
@@ -491,7 +507,7 @@ export function deterministicFallbackPlan(clusters: NoteCluster[], strategy: Col
         mode: strategy === 'thorough' && canRace ? 'race' : 'assign',
         role: 'quick',
         lane: 'quick',
-        instruction: combined || 'Apply the requested edit cleanly.',
+        instruction: instruction || 'Apply the requested edit cleanly.',
       };
     }
     if (strategy === 'fast' || !canRace) {
@@ -501,7 +517,7 @@ export function deterministicFallbackPlan(clusters: NoteCluster[], strategy: Col
         mode: 'assign',
         role,
         lane: role,
-        instruction: combined || 'Address the annotations in this passage.',
+        instruction: instruction || 'Address the annotations in this passage.',
       };
     }
     const role: CollaborationRole = RIGOR_HINT.test(combined) ? 'rigorous' : 'polish';
@@ -510,7 +526,7 @@ export function deterministicFallbackPlan(clusters: NoteCluster[], strategy: Col
       mode: 'race',
       role,
       lane: role,
-      instruction: combined || 'Revise this passage to address the annotations while preserving technical rigor.',
+      instruction: instruction || 'Revise this passage to address the annotations while preserving technical rigor.',
     };
   });
   return { units, fallback: true, reason: 'Used deterministic routing.' };
