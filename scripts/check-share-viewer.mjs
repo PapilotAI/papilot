@@ -1753,6 +1753,55 @@ try {
     await context.close();
   }
 
+  // 22. A second edit begun while the reviewer's first edit was still saving builds on it once it lands:
+  //     no conflict with the reviewer's own text.
+  {
+    const share = addPaper('tok_own_edit_paper_1234', 'shr_ownedit01', 'Own Edit Paper');
+    const reviewer = seedParticipant(share, 'Own Edit Reviewer');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const page = await context.newPage();
+    const monitor = await attachMonitors(page);
+    await openShare(page, 'tok_own_edit_paper_1234');
+    const release = holdWrites(share);
+    await addPointComment(page, 'First text', 0.3);
+    await expect.poll(() => share.heldWrites).toBe(1);
+    const card = page.locator('.share-comment-item').first();
+    await editCard(card, 'Second text');
+    await card.getByRole('button', { name: 'Edit comment' }).click();
+    await card.locator('textarea').fill('Third text');
+    release();
+    await expect.poll(() => liveComments(share, reviewer)[0]?.revision).toBe(2);
+    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Second text');
+    await card.getByRole('button', { name: 'Save comment' }).click();
+    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Third text');
+    await expect(page.locator('.share-conflict-box')).toHaveCount(0);
+    await monitor.assertClean('own-edit');
+    await context.close();
+  }
+
+  // 23. Text an editor kept after storage refused it survives closing and reopening the comments panel.
+  {
+    const share = addPaper('tok_panel_paper_1234567', 'shr_panel01', 'Panel Reopen Paper');
+    const reviewer = seedParticipant(share, 'Panel Reviewer');
+    seedComment(share, reviewer, '77777777-7777-4777-8777-777777777777', 'Seeded body');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const page = await context.newPage();
+    const monitor = await attachMonitors(page);
+    await openShare(page, 'tok_panel_paper_1234567');
+    await refuseStorageWrites(page, 'Refused before closing');
+    const card = page.locator('.share-comment-item').first();
+    await editCard(card, 'Refused before closing the panel');
+    await expect(card.getByRole('alert')).toHaveText('Could not save');
+    await page.getByRole('button', { name: 'Close comments' }).click();
+    await expect(page.locator('.share-comment-item')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Show comments' }).click();
+    await expect(page.locator('.share-comment-item textarea')).toHaveValue('Refused before closing the panel');
+    await monitor.assertClean('panel-reopen');
+    await context.close();
+  }
+
   // Assert no link token EVER appeared in any query string.
   for (const qs of seenQueryStrings) {
     assert.ok(!qs.includes('tok_'), `Link token must never appear in query string: ${qs}`);

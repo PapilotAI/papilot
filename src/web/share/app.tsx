@@ -31,7 +31,7 @@ import {
   normalizeRects,
   toShareKind,
 } from './comment-model.ts';
-import { CommentsPanel, type CommentsLoadState } from './comments-panel.tsx';
+import { CommentsPanel, type CommentEdit, type CommentsLoadState } from './comments-panel.tsx';
 import { CommentsDrawer, NameDialog } from './dialogs.tsx';
 import { ShareStateScreen, SharedWithPapilotLink, type ShareScreenState } from './state-screen.tsx';
 import {
@@ -193,7 +193,9 @@ export function ShareApp() {
   const pendingJoinRef = useRef<PendingJoin | null>(null);
   // Whether a note card on the PDF is being written, and the revision of each comment when it began.
   const [pdfEditing, setPdfEditing] = useState(false);
-  const pdfEditBaseRef = useRef(new Map<string, number>());
+  const pdfEditBaseRef = useRef(new Map<string, { revision: number; body: string }>());
+  // Edits in progress in the comments panel, kept for the share so closing the panel loses none.
+  const commentEditsRef = useRef(new Map<string, CommentEdit>());
 
   const pdfRef = useRef<PdfHandle>(null);
   const pendingRevealRef = useRef<{ snapshotId: string; page: number; rect: Rect } | null>(null);
@@ -589,6 +591,7 @@ export function ShareApp() {
   // reviewer state first, so nothing from the previous paper can show.
   useEffect(() => {
     const generation = ++generationRef.current;
+    commentEditsRef.current = new Map();
     clearRetryTimer();
     flushGenerationRef.current = null;
     setFlushing(false);
@@ -740,13 +743,17 @@ export function ShareApp() {
     });
   }, [saveNewComment, takePendingJoin]);
 
-  /** `baseRevision`: the comment's revision when the reviewer began editing it, so a version saved meanwhile meets a conflict. */
-  const handleEditComment = useCallback((comment: ViewerComment, nextBody: string, baseRevision = comment.revision) => {
+  /**
+   * `baseRevision` and `startBody`: the comment's revision and text when the reviewer began editing it.
+   * While the comment still shows that text, the edit builds on its current revision, which includes the
+   * reviewer's own saves that landed meanwhile. Once it shows other text, the edit builds on the revision
+   * it began from (1 for a comment whose create was unconfirmed), so the newer version meets a conflict.
+   */
+  const handleEditComment = useCallback((comment: ViewerComment, nextBody: string, baseRevision = comment.revision, startBody = comment.body) => {
     if (bodyTooLong(nextBody)) throw new Error(bodyLengthMessage());
     const body = normalizeBody(nextBody);
-    // An edit begun on a comment the server had not confirmed yet builds on its creation, which is always
-    // revision 1, so an edit saved meanwhile from another tab meets a conflict.
-    const base = baseRevision || 1;
+    const current = allCommentsRef.current.find(item => item.clientId === comment.clientId) ?? comment;
+    const base = current.body === startBody ? current.revision : (baseRevision || 1);
     applyChange(comment.clientId, entry => editIntent(entry, comment.clientId, body, base));
     void flush();
   }, [applyChange, flush]);
@@ -914,7 +921,7 @@ export function ShareApp() {
   allCommentsRef.current = allComments;
   // Stable, so a note card reports only when its editing starts or ends.
   const handlePdfEditing = useCallback((editing: boolean) => {
-    if (editing) pdfEditBaseRef.current = new Map(allCommentsRef.current.map(comment => [comment.clientId, comment.revision]));
+    if (editing) pdfEditBaseRef.current = new Map(allCommentsRef.current.map(comment => [comment.clientId, { revision: comment.revision, body: comment.body }]));
     setPdfEditing(editing);
   }, []);
 
@@ -945,7 +952,8 @@ export function ShareApp() {
       },
       edit: async (note: Annotation, nextComment: string) => {
         const match = allComments.find(item => item.clientId === note.id);
-        if (match) handleEditComment(match, nextComment, pdfEditBaseRef.current.get(note.id) ?? match.revision);
+        const began = pdfEditBaseRef.current.get(note.id);
+        if (match) handleEditComment(match, nextComment, began?.revision ?? match.revision, began?.body ?? match.body);
       },
       onEditing: handlePdfEditing,
       onBusy: () => {},
@@ -1007,6 +1015,7 @@ export function ShareApp() {
       onSelectCurrent={handleSelectCurrent}
       onSelectEarlier={handleSelectEarlier}
       onEdit={handleEditComment}
+      edits={commentEditsRef.current}
       onDelete={handleDeleteComment}
       onRetry={handleRetryComment}
       onReapplyConflict={handleReapplyConflict}

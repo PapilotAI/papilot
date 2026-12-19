@@ -8,8 +8,11 @@ import { SharedWithPapilotLink } from './state-screen.tsx';
 
 export type CommentsLoadState = 'loading' | 'ready' | 'error';
 
-/** An edit in progress, kept by the panel so it survives the card leaving and rejoining the list. */
-type EditState = { draft: string; error: string; base: number };
+/**
+ * An edit in progress: the draft, its message, and the revision and text it began from. The viewer keeps
+ * these per share, so an edit survives its card or the whole panel leaving and coming back.
+ */
+export type CommentEdit = { draft: string; error: string; base: number; start: string };
 
 function CommentCard({
   comment,
@@ -34,12 +37,12 @@ function CommentCard({
   conflict?: CommentConflict;
   onSelect: () => void;
   /** Throws when the edit was not saved; the editor then keeps it with the message. */
-  onEdit: (body: string, baseRevision: number) => void;
+  onEdit: (body: string, baseRevision: number, startBody: string) => void;
   onDelete: () => void;
   onRetry: () => void;
   onReapplyConflict: () => void;
   onKeepServerConflict: () => void;
-  edits: Map<string, EditState>;
+  edits: Map<string, CommentEdit>;
 }) {
   const kept = edits.get(comment.clientId);
   const [editing, setEditing] = useState(Boolean(kept));
@@ -47,11 +50,12 @@ function CommentCard({
   const [editError, setEditError] = useState(kept?.error ?? '');
   // The revision the edit builds on, kept from when editing began.
   const [baseRevision, setBaseRevision] = useState(kept?.base ?? comment.revision);
+  const [startBody, setStartBody] = useState(kept?.start ?? comment.body);
 
   useEffect(() => {
-    if (editing) edits.set(comment.clientId, { draft, error: editError, base: baseRevision });
+    if (editing) edits.set(comment.clientId, { draft, error: editError, base: baseRevision, start: startBody });
     else edits.delete(comment.clientId);
-  }, [edits, comment.clientId, editing, draft, editError, baseRevision]);
+  }, [edits, comment.clientId, editing, draft, editError, baseRevision, startBody]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const textareaId = useId();
   const errorId = useId();
@@ -78,6 +82,7 @@ function CommentCard({
   function startEdit() {
     if (!editable) return;
     setBaseRevision(comment.revision);
+    setStartBody(comment.body);
     setDraft(comment.body);
     setEditError('');
     setEditing(true);
@@ -100,7 +105,7 @@ function CommentCard({
     }
     if (trimmed !== comment.body) {
       try {
-        onEdit(trimmed, baseRevision);
+        onEdit(trimmed, baseRevision, startBody);
       } catch (error) {
         setEditError(error instanceof Error ? error.message : String(error));
         textareaRef.current?.focus();
@@ -304,6 +309,7 @@ export function CommentsPanel({
   onKeepServerConflict,
   onRename,
   onClose,
+  edits,
 }: {
   currentComments: ViewerComment[];
   earlierComments: ViewerComment[];
@@ -319,7 +325,8 @@ export function CommentsPanel({
   showClose: boolean;
   onSelectCurrent: (comment: ViewerComment) => void;
   onSelectEarlier: (comment: ViewerComment) => void;
-  onEdit: (comment: ViewerComment, body: string, baseRevision: number) => void;
+  onEdit: (comment: ViewerComment, body: string, baseRevision: number, startBody: string) => void;
+  edits: Map<string, CommentEdit>;
   onDelete: (comment: ViewerComment) => void;
   onRetry: (clientId: string) => void;
   onReapplyConflict: (conflict: CommentConflict) => void;
@@ -329,7 +336,6 @@ export function CommentsPanel({
 }) {
   const totalCount = currentComments.length + earlierComments.length;
   const editable = acceptingComments && !readOnly;
-  const edits = useRef(new Map<string, EditState>()).current;
 
   return (
     <div className="share-comments-panel">
@@ -398,7 +404,7 @@ export function CommentsPanel({
                     conflict={conflicts[comment.clientId]}
                     onSelect={() => onSelectCurrent(comment)}
                     edits={edits}
-                    onEdit={(body, base) => onEdit(comment, body, base)}
+                    onEdit={(body, base, start) => onEdit(comment, body, base, start)}
                     onDelete={() => onDelete(comment)}
                     onRetry={() => onRetry(comment.clientId)}
                     onReapplyConflict={() => {
@@ -426,7 +432,7 @@ export function CommentsPanel({
                       conflict={conflicts[comment.clientId]}
                       onSelect={() => onSelectEarlier(comment)}
                       edits={edits}
-                      onEdit={(body, base) => onEdit(comment, body, base)}
+                      onEdit={(body, base, start) => onEdit(comment, body, base, start)}
                       onDelete={() => onDelete(comment)}
                       onRetry={() => onRetry(comment.clientId)}
                       onReapplyConflict={() => {
