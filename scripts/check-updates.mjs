@@ -68,7 +68,8 @@ try {
   update.phase = 'failed'; update.error = 'Startup check failed.';
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await dialog.getByRole('button', { name: '重试更新', exact: true }).click();
-  // The retry's install request lands after the click resolves.
+  // Each click's request reaches the route after the click resolves, so the
+  // install and cancel counts below are polled rather than read at once.
   await expect.poll(() => installs.length).toBe(2);
   update.phase = 'restarting'; update.error = null;
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
@@ -93,7 +94,7 @@ try {
   await expect(settingsDialog.getByText('0.7.0-dev.aaaaaaa', { exact: true })).toBeVisible();
   assert.equal(installs.length, 2, 'changing channels only checks; it never installs automatically');
   await settingsDialog.getByRole('button', { name: '立即更新', exact: true }).click();
-  assert.deepEqual(installs.at(-1), { version: devVersion });
+  await expect.poll(() => installs.at(-1)).toEqual({ version: devVersion });
   await expect(channel).toBeDisabled();
   await expect(settingsDialog.getByText('正在下载并构建选定的 GitHub 提交…', { exact: true })).toBeVisible();
   update.phase = 'failed'; update.error = 'The dev build needs at least 2 GB of free disk space. Free some space and retry.';
@@ -110,7 +111,7 @@ try {
   await expect(channel).toHaveAttribute('data-value', 'dev');
   await selectOption(channel, 'stable');
   await settingsDialog.getByRole('button', { name: '立即更新', exact: true }).click();
-  assert.deepEqual(installs.at(-1), { version: '0.7.0' }, 'returning to stable is available from a dev build');
+  await expect.poll(() => installs.at(-1), { message: 'returning to stable is available from a dev build' }).toEqual({ version: '0.7.0' });
   assert.deepEqual(channels, ['dev', 'stable']);
   await settingsDialog.getByRole('button', { name: '关闭', exact: true }).click();
   update = { ...update, currentVersion: devVersion, latestVersion: devVersion, phase: 'idle' }; state.version = devVersion;
@@ -199,7 +200,7 @@ try {
   await settingsDialog.screenshot({ path: 'test-results/desktop-progress-mobile.png', animations: 'disabled' });
   await page.setViewportSize({ width: 1440, height: 900 });
   await settingsDialog.getByRole('button', { name: '取消下载', exact: true }).click();
-  assert.equal(cancels.length, 1);
+  await expect.poll(() => cancels.length).toBe(1);
   // Unsigned macOS open-installer downloads and opens the DMG directly.
   update = {
     currentVersion: '0.8.0', latestVersion: '0.9.0', phase: 'available', checkedAt: Date.now(), error: null, canUpdate: true, channel: 'stable',
