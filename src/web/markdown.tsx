@@ -5,6 +5,10 @@ import type { MathPlugins } from './math-plugins.ts';
 import { t, useLanguage } from './i18n.ts';
 import { Icon } from './icons.tsx';
 import { copyText } from './owner-window.ts';
+import { highlightCode, isHighlightableLanguage } from './markdown-highlight.ts';
+import { MarkdownMermaidBlock } from './markdown-mermaid.tsx';
+import { MarkdownTable } from './markdown-table.tsx';
+import './markdown-rich.css';
 
 // Host paths are references, not routes on the Papilot web server. Clicking
 // copies the path, including line numbers, even over Tailscale HTTP.
@@ -57,16 +61,30 @@ function extractCodeLanguage(node: ReactNode): string {
 
 let lastCodeCopyAnnouncement = '';
 
+function HighlightedCode({ code, language }: { code: string; language: string }) {
+  const spans = useMemo(() => highlightCode(code, language), [code, language]);
+  return (
+    <code className={language ? `language-${language}` : undefined}>
+      {spans.map((span, index) =>
+        span.className ? <span key={index} className={span.className}>{span.text}</span> : span.text,
+      )}
+    </code>
+  );
+}
+
 function CodeBlock({ children }: { children?: ReactNode }) {
   // The reply around it is memoized, so its labels follow language switches.
   useLanguage();
-  const hasCode = codeBlockText(extractNodeText(children)).length > 0;
+  const rawText = extractNodeText(children);
+  const trimmedCode = codeBlockText(rawText);
+  const hasCode = trimmedCode.length > 0;
   const language = extractCodeLanguage(children);
   const preRef = useRef<HTMLPreElement>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [announcement, setAnnouncement] = useState('');
+  const [wrapped, setWrapped] = useState(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -75,6 +93,13 @@ function CodeBlock({ children }: { children?: ReactNode }) {
       if (timerRef.current !== null) clearTimeout(timerRef.current);
     };
   }, []);
+
+  const canHighlight = hasCode && isHighlightableLanguage(language);
+  const renderedCode = canHighlight ? <HighlightedCode code={rawText} language={language}/> : children;
+
+  if (hasCode && language.toLowerCase() === 'mermaid') {
+    return <MarkdownMermaidBlock code={trimmedCode} renderedCode={renderedCode}/>;
+  }
 
   async function copy(button: HTMLButtonElement) {
     const text = codeBlockText(preRef.current?.textContent ?? '');
@@ -102,26 +127,39 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 
   const ariaLabel = status === 'copied' ? t('Copied') : status === 'failed' ? t('Copy failed') : t('Copy code');
   const icon = status === 'copied' ? 'check' : status === 'failed' ? 'alert' : 'copy';
+  const wrapLabel = wrapped ? t('Disable line wrap') : t('Wrap lines');
 
   return (
-    <div className="markdown-code">
+    <div className="markdown-code" data-language={language || undefined} data-wrap={wrapped ? 'true' : 'false'}>
       {hasCode && <div className="markdown-code-actions">
         {language && <span className="markdown-code-lang">{language}</span>}
-        <button
-          type="button"
-          className="markdown-code-copy"
-          title={ariaLabel}
-          aria-label={ariaLabel}
-          data-copied={status === 'copied' ? '' : undefined}
-          data-failed={status === 'failed' ? '' : undefined}
-          onClick={event => void copy(event.currentTarget)}
-        >
-          <Icon name={icon} size={13}/>
-          {status === 'failed' && <span>{t('Copy failed')}</span>}
-        </button>
+        <div className="markdown-code-buttons" role="toolbar" aria-label={t('Code block actions')}>
+          <button
+            type="button"
+            className="markdown-code-btn markdown-code-wrap"
+            title={wrapLabel}
+            aria-label={wrapLabel}
+            aria-pressed={wrapped}
+            onClick={() => setWrapped(value => !value)}
+          >
+            <Icon name="wrapText" size={13}/>
+          </button>
+          <button
+            type="button"
+            className="markdown-code-copy"
+            title={ariaLabel}
+            aria-label={ariaLabel}
+            data-copied={status === 'copied' ? '' : undefined}
+            data-failed={status === 'failed' ? '' : undefined}
+            onClick={event => void copy(event.currentTarget)}
+          >
+            <Icon name={icon} size={13}/>
+            {status === 'failed' && <span>{t('Copy failed')}</span>}
+          </button>
+        </div>
         <span className="sr-only" role="status">{announcement}</span>
       </div>}
-      <pre ref={preRef} tabIndex={0}>{children}</pre>
+      <pre ref={preRef} tabIndex={0}>{renderedCode}</pre>
     </div>
   );
 }
@@ -153,7 +191,7 @@ const components: Components = {
   a: ({ href, children, title }) => !href ? <>{children}</> : /^(?:https?:\/\/|mailto:)/i.test(href)
     ? <a href={href} title={title} target="_blank" rel="noreferrer">{children}</a>
     : href.startsWith('#') ? <a href={href}>{children}</a> : <FileReference path={href}>{children}</FileReference>,
-  table: ({ children }) => <div className="markdown-table"><table>{children}</table></div>,
+  table: ({ children, ...props }) => <MarkdownTable {...props}>{children}</MarkdownTable>,
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
   // Do not load arbitrary images embedded in agent output automatically.
   img: ({ alt }) => <span>{alt}</span>,

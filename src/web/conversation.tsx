@@ -25,6 +25,7 @@ import { ContextMeter } from './context-meter.tsx';
 import { ChangeSummary, FileDiffs } from './file-changes.tsx';
 import { errorText, locale, t, tn, useLanguage } from './i18n.ts';
 import { Icon } from './icons.tsx';
+import { ImageLightboxHost } from './image-lightbox.tsx';
 import { Markdown } from './markdown.tsx';
 import { ManualTurnCard, type ManualExecutorPreview } from './manual-turn-card.tsx';
 import { SubmittedNoteContent } from './note-content.tsx';
@@ -1216,7 +1217,7 @@ export function createConversation(api: ConversationApi) {
           </div>}/>
         {hint && <p className="composer-hint" role="status">{hint}</p>}
       </div>
-
+      {primary && <ImageLightboxHost/>}
     </section>;
   }
 

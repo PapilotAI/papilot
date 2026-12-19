@@ -160,7 +160,7 @@ export function resolveTextOffset(
   return start !== undefined && lastCharPos !== undefined ? { start, end: lastCharPos + 1 } : null;
 }
 
-const SKIP_SELECTOR = '.message-actions, .katex-mathml, .working, .spinner, script, style, noscript, [hidden]';
+const SKIP_SELECTOR = '.message-actions, .markdown-code-actions, .markdown-table-actions, .markdown-mermaid-canvas, .katex-mathml, .working, .spinner, script, style, noscript, [hidden]';
 const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, tr, summary, .message-body, .tool-item, .tool-group, .worker-message, .restart-link, .task-error, .conversation-error';
 
 function shouldSkipTextNode(node: Text): boolean {
@@ -177,7 +177,7 @@ export function collectMessageTextNodes(body: HTMLElement): Text[] {
   const nodes: Text[] = [];
   for (let current = walker.nextNode(); current; current = walker.nextNode()) {
     const text = current as Text;
-    if (!shouldSkipTextNode(text)) nodes.push(text);
+    if (!shouldSkipTextNode(text) && !text.parentElement?.closest('[data-chat-find-fold]')) nodes.push(text);
   }
   return nodes;
 }
@@ -236,8 +236,8 @@ export function findThreadMatches(thread: HTMLElement, query: string): ChatSearc
   return results;
 }
 
-/** Opens any collapsed ancestor `<details>` elements containing `range` so the
- *  matched text is visible and measurable before scrolling to it. */
+/** Opens any collapsed ancestor `<details>` elements or `[data-chat-find-fold]`
+ *  regions containing `range` so the matched text is visible before scrolling. */
 export function revealDetailsForRange(range: Range): boolean {
   let opened = false;
   let current: Element | null =
@@ -247,6 +247,9 @@ export function revealDetailsForRange(range: Range): boolean {
   while (current) {
     if (current.tagName === 'DETAILS' && !(current as HTMLDetailsElement).open) {
       (current as HTMLDetailsElement).open = true;
+      opened = true;
+    } else if (current.hasAttribute('data-chat-find-fold')) {
+      current.dispatchEvent(new CustomEvent('chat-find-reveal'));
       opened = true;
     }
     current = current.parentElement;
