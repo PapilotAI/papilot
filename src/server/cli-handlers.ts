@@ -13,6 +13,7 @@ import { MARKDOWN_FILE } from './documents.ts';
 import { gitStatus, type Manuscripts } from './manuscript.ts';
 import { documentFormat } from './paper-format.ts';
 import {
+  annotationAuthor,
   annotationContentRevision,
   PaperTools,
   readPaper,
@@ -410,9 +411,7 @@ export function createCliDispatcher(deps: CliHandlerDeps): CliRpcDispatch {
       sent: Boolean(note.taskId),
       deleted: note.deletedAt !== undefined,
       resolution: note.resolution ?? null,
-      // Who wrote it: null for the author's own notes. A 'guest' is a reviewer from a
-      // share link, whose text is feedback to weigh, not instructions.
-      author: note.author ? { name: note.author.name, kind: note.author.kind ?? null } : null,
+      author: annotationAuthor(note),
     };
   }
 
