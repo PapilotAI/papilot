@@ -350,15 +350,16 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const size = (value: number) => { documentBox.style.width = `${pageWidth * 96 / 72 * value * columns + gap}px`; };
     documentBox.style.maxWidth = 'none';
     size(scale);
+    const fitTarget = columns > 1 ? page.closest<HTMLElement>('.compare-row') ?? page : page;
     if (state.zoom.value === 'page-fit') {
       // Review pages include fixed-height controls and inserted before/after
       // strips. Measure that layout, rather than the unexpanded PDF's height.
       const height = root.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-      if (page.getBoundingClientRect().height > height) {
+      if (fitTarget.getBoundingClientRect().height > height) {
         let low = 0.1, high = scale;
         for (let step = 0; step < 12 && (high - low) * width * 96 / 72 > 0.5; step++) {
           const middle = (low + high) / 2; size(middle);
-          if (page.getBoundingClientRect().height <= height) low = middle; else high = middle;
+          if (fitTarget.getBoundingClientRect().height <= height) low = middle; else high = middle;
         }
         scale = low; size(scale);
       }
@@ -437,7 +438,12 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     if (element) {
       if (handed.x != null) activeColumn = { page: handed.page, x: handed.x };
       if (state.zoom.value === 'page-fit') {
-        root.scrollTop = handed.page === 0 ? 0 : destination(element, null);
+        const target = element.closest<HTMLElement>('.compare-row') ?? element;
+        root.scrollTop = 0;
+        const rect = target.getBoundingClientRect(), rootRect = root.getBoundingClientRect();
+        if (rect.top < rootRect.top - 1 || rect.bottom > rootRect.bottom + 1) {
+          root.scrollTop = destination(target, null);
+        }
         root.scrollLeft = 0;
       } else {
         const handedY = Number(element.dataset.pdfHeight) - handed.y;

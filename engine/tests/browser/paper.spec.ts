@@ -1677,9 +1677,14 @@ test("side by side shows both versions' whole pages, paired with a blank page, a
     await expect.poll(() => page.locator(".compare-page .textLayer span").count()).toBeGreaterThan(0);
     await expect.poll(() => page.evaluate(() => (window as unknown as { readerZooms: (string | null)[] }).readerZooms.at(-1))).toBe("page-fit");
     await expect.poll(() => page.locator("#paper").evaluate((root) => {
-      const box = root.querySelector('.compare-row .compare-page[data-side="after"]')!.getBoundingClientRect();
+      const pages = [...(root.querySelector('.compare-row')?.querySelectorAll('.compare-page:not(.compare-blank)') ?? [])];
       const viewport = root.getBoundingClientRect();
-      return box.height <= root.clientHeight + 1 && box.width <= root.clientWidth + 1 && box.top >= viewport.top - 1 && box.bottom <= viewport.bottom + 1;
+      return pages.length === 2 && pages.every((el) => {
+        const box = el.getBoundingClientRect();
+        return box.height <= root.clientHeight + 1 && box.width <= root.clientWidth + 1
+          && box.top >= viewport.top - 1 && box.bottom <= viewport.bottom + 1
+          && box.left >= viewport.left - 1 && box.right <= viewport.right + 1;
+      });
     })).toBe(true);
     expect(await page.evaluate(() => localStorage.getItem("papilot:pdf-zoom"))).toBe("page-width");
     // The change is marked on both pages, level with each other.
@@ -2038,4 +2043,73 @@ test("full-paper review keeps text layers and selections intact across unchanged
   const currentSelection = await page.evaluate(() => getSelection()?.toString() ?? "");
   expect(removed).toBe(0);
   expect(currentSelection).toBe(initialSelection);
+});
+
+test("side-by-side fit page handles a deleted cover page and a taller Before page", async ({ page }) => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-compare-fit-edge-"));
+  const stream = (lines: string[], topY: number) =>
+    lines.map((line, row) => `BT /F1 12 Tf 60 ${topY - row * 24} Td (${line}) Tj ET\n`).join("");
+  const coverLines = Array.from({ length: 10 }, (_, row) => `Removed cover sheet line ${row} title abstract`);
+  const bodyLines = (changed: string) =>
+    Array.from({ length: 12 }, (_, row) => (row === 4 ? changed : `Shared manuscript body line ${row} discussion`));
+  const oldBytes = pdfBytes([stream(coverLines, 740), stream(bodyLines("OLD portrait wording"), 740)], [612, 792]);
+  const newBytes = pdfBytes([stream(bodyLines("NEW landscape wording"), 560)], [792, 612]);
+  fs.writeFileSync(path.join(folder, "old.pdf"), oldBytes);
+  fs.writeFileSync(path.join(folder, "new.pdf"), newBytes);
+  const oldDocument = new PdfDocument(oldBytes), newDocument = new PdfDocument(newBytes);
+  let block: ChangeBlock;
+  try {
+    const oldRect = oldDocument.page(1).search("OLD portrait wording")[0];
+    const newRect = newDocument.page(0).search("NEW landscape wording")[0];
+    block = renderDocument(
+      { document: oldDocument, outline: [] } as unknown as Build,
+      { document: newDocument, outline: [] } as unknown as Build,
+      [{ id: "fixture", file: "paper.tex", comparison: "text", aligned: true, pairs: [{
+        old: { page: 1, clip: [0, oldRect[1] - 4, 612, oldRect[3] + 4], label: "2" },
+        new: { page: 0, clip: [0, newRect[1] - 4, 792, newRect[3] + 4], label: "1" },
+        group: 0,
+        before_marks: [{ kind: "removed", rect: oldRect }],
+        after_marks: [{ kind: "added", rect: newRect }],
+      }] }],
+      new Strips(folder),
+      () => false,
+    ).loose[0];
+  } finally {
+    oldDocument.close(); newDocument.close();
+  }
+  try {
+    await page.setViewportSize({ width: 1440, height: 700 });
+    await page.route("**/compare-fit-edge/*", async (route) => {
+      const name = path.basename(new URL(route.request().url()).pathname);
+      await route.fulfill({ body: fs.readFileSync(path.join(folder, name)), contentType: name.endsWith(".pdf") ? "application/pdf" : "image/svg+xml" });
+    });
+    await page.route(/\/api\/tasks\/tighten-design\/rounds\/\d+$/, async (route) => {
+      const detail = (await (await route.fetch()).json()) as RoundDetail;
+      const unit = { ...detail.units[0], visual: "text" as const, effects: undefined };
+      await route.fulfill({ json: { ...detail, units: [unit], sections: [], loose: [{ ...block, units: [unit.id] }],
+        pdf: "/compare-fit-edge/new.pdf", pdfBefore: "/compare-fit-edge/old.pdf", files: "/compare-fit-edge/", passes: undefined, references: undefined } });
+    });
+    await page.goto("/?task=tighten-design");
+    await expect.poll(() => page.locator(".paper-page canvas").count()).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "Side by side", exact: true }).click();
+    const rows = page.locator(".compare-row");
+    await expect(rows).toHaveCount(2);
+    // Row 0 is the deleted cover paired with a blank page; row 1 pairs the
+    // portrait Before page with the landscape After page (revised page 1).
+    await expect(rows.nth(0).locator(".compare-blank")).toHaveCount(1);
+    await expect(rows.nth(1).locator(".compare-page:not(.compare-blank)")).toHaveCount(2);
+    await expect.poll(() => page.locator("#paper").evaluate((root) => {
+      const targetRow = root.querySelectorAll(".compare-row")[1];
+      const pages = [...targetRow.querySelectorAll(".compare-page:not(.compare-blank)")];
+      const viewport = root.getBoundingClientRect();
+      return root.scrollTop > 0 && pages.length === 2 && pages.every((el) => {
+        const box = el.getBoundingClientRect();
+        return box.height <= root.clientHeight + 1 && box.width <= root.clientWidth + 1
+          && box.top >= viewport.top - 1 && box.bottom <= viewport.bottom + 1
+          && box.left >= viewport.left - 1 && box.right <= viewport.right + 1;
+      });
+    })).toBe(true);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
 });
