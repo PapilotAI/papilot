@@ -6,6 +6,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Share a paper for review with **Share → Share for review**: coauthors and reviewers open the link in any desktop or phone browser and comment on the compiled PDF without installing Papilot or signing in, even while your computer is off. Their comments arrive as notes on the same passages, with their names; publish newer PDFs to the same link, choose whether reviewer edits replace notes you changed, and stop accepting comments, replace the link or stop sharing at any time. Creating links needs a Papilot Connect account. See [Share for review](docs/guide/annotate-and-read.md#share-for-review).
 - Show who wrote each note: notes imported from PDFs carry their reviewer's initials and name on PDF marks, note cards and **My notes**, while your own notes look as before. **My notes** can show one author's notes at a time when a paper's notes have several authors.
 
 ## [0.18.0] - 2026-12-17

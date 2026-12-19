@@ -24,8 +24,21 @@ The **Marking tools** rail sits beside the PDF on desktop and floats along the b
 - **Quote single notes or whole sections**: click the right arrow on any note to quote it into **New task**, or use **Add to task** in the **My notes** header to select all notes in a specific paper section (and its subsections) at once.
 - **Export PDF with notes** writes your highlights, strikeouts, regions, sticky notes and comments as standard PDF annotations without changing page dimensions, so coauthors can read and reply in macOS Preview, Adobe Acrobat, Zotero, GoodNotes, PDF Expert and other PDF viewers that support standard annotations (including Unicode, CJK and emoji).
 - **Import notes from PDF…** (in **My notes**) imports standard PDF annotations (highlights, underlines, strikeouts, regions, sticky notes, free text and threaded replies) from annotated PDFs — including round-tripped Papilot exports — back onto your manuscript with automatic quote extraction, SyncTeX source anchoring, reply updates and duplicate detection.
-- **Notes from other people**: notes imported from a PDF show their reviewer's initials and name on the PDF mark, in its note card and in **My notes**; your own notes look as before. When a paper's notes have more than one author, **All authors** under the **My notes** header shows one person's notes at a time.
+- **Notes from other people**: notes imported from a PDF or received through a [review link](#share-for-review) show their reviewer's initials and name on the PDF mark, in its note card and in **My notes**; your own notes look as before. When a paper's notes have more than one author, **All authors** under the **My notes** header shows one person's notes at a time.
 - **Clear safely**: **Clear all annotations…** (trash icon) clears unsent annotations on the active document with confirmation and one-click **Undo**.
+
+## Share for review
+
+Send a link to coauthors, advisors or reviewers. They read the compiled PDF and comment in any desktop or phone browser, without installing Papilot or creating an account, and their comments arrive in your workspace as notes. The PDF and comments are kept on Papilot's share service, so reviewers can open the link at any time, even while your computer is off.
+
+- **Create a link**: sign in to Papilot Connect, then choose **Share → Share for review** in the PDF toolbar. Set the title reviewers see and how long the link works (7, 30 or 90 days), then **Create link** and **Copy** it. If an email or chat app drops the part after `#`, send the **Direct link** instead; it opens the same review.
+- **What reviewers do**: they select text or use the marking tools (note, region, sticky note, delete) and write a comment. Papilot asks for a display name before their first comment. They can edit or delete their own comments later from the same browser.
+- **Receiving comments**: Papilot checks for new comments when you open the paper, when the window regains focus and every minute while the paper is shown; **Check now** checks immediately. Each comment becomes a note on the same passage, with the reviewer's initials and name, ready to send to a task like any other note.
+- **New versions**: when the PDF in your workspace is newer than the shared one, **Publish current PDF** replaces it for reviewers. Comments on earlier versions are kept and stay where they were written.
+- **Your edits win**: if you change a reviewer's note and the reviewer later edits or deletes their comment, **Reviewer changes to notes you edited** asks whether to use their text or keep yours.
+- **Control the link**: **Stop accepting comments** keeps the PDF readable, **Replace link** stops the current link and gives you a new one, and **Stop sharing** stops the link for everyone. Comments you already received stay in your notes.
+
+Anyone with the link can read the PDF and comment until it expires or you stop sharing, so send it only to people who should see the paper.
 
 ## Reading helpers
 
