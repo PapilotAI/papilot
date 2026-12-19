@@ -127,7 +127,7 @@ test('each TeX pass that latexmk follows with more work is shown before the buil
 
 test('a background build compiles beside another at full speed, lends its slot only when none is free, and gets it back once someone waits for it', { skip: process.platform === 'win32' && 'uses POSIX signals', timeout: 60000 }, async () => {
   const f = paper({ 'main.tex': document('Text.\n') });
-  const bin = path.join(f.base, 'bin'), previousPath = process.env.PATH, previousPool = process.env.PAPILOT_TEX_POOL;
+  const bin = path.join(f.base, 'bin'), previousPath = process.env.PATH, previousPool = process.env.PAPILOT_TEX_POOL, previousSlots = process.env.PAPILOT_TEX_POOL_SLOTS;
   const pool = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-pool-'));
   const pending: Promise<unknown>[] = [];
   try {
@@ -138,6 +138,7 @@ test('a background build compiles beside another at full speed, lends its slot o
     fs.writeFileSync(path.join(bin, 'latexmk'), `#!/bin/sh\nkey=$(basename "$(dirname "$PWD")")\necho $$ > "${f.base}/tmp-pid-$key" && mv "${f.base}/tmp-pid-$key" "${f.base}/pid-$key"\ni=0; while [ ! -e "${f.base}/go-$key" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\nmkdir -p build && echo pdf > build/main.pdf\n`, { mode: 0o755 });
     process.env.PATH = `${bin}:${previousPath}`;
     process.env.PAPILOT_TEX_POOL = pool;
+    process.env.PAPILOT_TEX_POOL_SLOTS = '2';
     const builder = new Builder(loadProject(f.root), f.repo), keyOf = (folder: string) => path.basename(path.dirname(folder));
     const waitFor = async (check: () => boolean | Promise<boolean>, timeoutMs = 30000) => {
       for (const end = Date.now() + timeoutMs; !(await check()) && Date.now() < end; ) await new Promise(r => setTimeout(r, 50));
@@ -184,6 +185,7 @@ test('a background build compiles beside another at full speed, lends its slot o
     await Promise.allSettled(pending);
     process.env.PATH = previousPath;
     if (previousPool === undefined) delete process.env.PAPILOT_TEX_POOL; else process.env.PAPILOT_TEX_POOL = previousPool;
+    if (previousSlots === undefined) delete process.env.PAPILOT_TEX_POOL_SLOTS; else process.env.PAPILOT_TEX_POOL_SLOTS = previousSlots;
     f.close(); fs.rmSync(pool, { recursive: true, force: true });
   }
 });
