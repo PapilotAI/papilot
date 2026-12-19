@@ -2137,3 +2137,80 @@ test("side-by-side fit page handles a deleted cover page and a taller Before pag
     fs.rmSync(folder, { recursive: true, force: true });
   }
 });
+
+test("side-by-side fit-page handoff keeps the active page when multiple comparison rows fit", async ({ page }) => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-compare-multi-row-"));
+  const pageStream = (index: number, changed?: string) =>
+    Array.from({ length: 12 }, (_, row) =>
+      `BT /F1 12 Tf 60 ${560 - row * 24} Td (${row === 4 && changed ? changed : `Landscape page ${index + 1} line ${row} unique${index}w${row}`}) Tj ET\n`,
+    ).join("");
+  const oldBytes = pdfBytes([pageStream(0, "OLD slide phrase"), pageStream(1), pageStream(2)], [792, 612]);
+  const newBytes = pdfBytes([pageStream(0, "NEW slide phrase"), pageStream(1), pageStream(2)], [792, 612]);
+  fs.writeFileSync(path.join(folder, "old.pdf"), oldBytes);
+  fs.writeFileSync(path.join(folder, "new.pdf"), newBytes);
+  const oldDocument = new PdfDocument(oldBytes), newDocument = new PdfDocument(newBytes);
+  let block: ChangeBlock;
+  try {
+    const oldRect = oldDocument.page(0).search("OLD slide phrase")[0];
+    const newRect = newDocument.page(0).search("NEW slide phrase")[0];
+    block = renderDocument(
+      { document: oldDocument, outline: [] } as unknown as Build,
+      { document: newDocument, outline: [] } as unknown as Build,
+      [{ id: "fixture", file: "paper.tex", comparison: "text", aligned: true, pairs: [{
+        old: { page: 0, clip: [0, oldRect[1] - 4, 792, oldRect[3] + 4], label: "1" },
+        new: { page: 0, clip: [0, newRect[1] - 4, 792, newRect[3] + 4], label: "1" },
+        group: 0,
+        before_marks: [{ kind: "removed", rect: oldRect }],
+        after_marks: [{ kind: "added", rect: newRect }],
+      }] }],
+      new Strips(folder),
+      () => false,
+    ).loose[0];
+  } finally {
+    oldDocument.close(); newDocument.close();
+  }
+  try {
+    // Tall viewport where multiple landscape comparison rows fit at once.
+    await page.setViewportSize({ width: 982, height: 850 });
+    await page.route("**/compare-multi-row/*", async (route) => {
+      const name = path.basename(new URL(route.request().url()).pathname);
+      await route.fulfill({ body: fs.readFileSync(path.join(folder, name)), contentType: name.endsWith(".pdf") ? "application/pdf" : "image/svg+xml" });
+    });
+    await page.route(/\/api\/tasks\/tighten-design\/rounds\/\d+$/, async (route) => {
+      const detail = (await (await route.fetch()).json()) as RoundDetail;
+      const unit = { ...detail.units[0], visual: "text" as const, effects: undefined };
+      await route.fulfill({ json: { ...detail, units: [unit], sections: [], loose: [{ ...block, units: [unit.id] }],
+        pdf: "/compare-multi-row/new.pdf", pdfBefore: "/compare-multi-row/old.pdf", files: "/compare-multi-row/", passes: undefined, references: undefined } });
+    });
+    await page.goto("/?task=tighten-design");
+    await expect.poll(() => page.locator(".paper-page canvas").count()).toBeGreaterThan(0);
+    await page.evaluate(() => {
+      (window as unknown as { latestReader?: { page: number; capture?: () => { page: number; left: number; top: number } | null } }).latestReader = undefined;
+      window.addEventListener("papilot:review:pdf-reader-state", (event) => {
+        const detail = (event as CustomEvent<{ page: number; capture?: () => { page: number; left: number; top: number } | null } | null>).detail;
+        if (detail) (window as unknown as { latestReader?: typeof detail }).latestReader = detail;
+      });
+      window.dispatchEvent(new CustomEvent("papilot:review:pdf-reader-command", { detail: { type: "state" } }));
+      window.dispatchEvent(new CustomEvent("papilot:review:pdf-reader-command", { detail: { type: "zoom", value: "2" } }));
+      window.dispatchEvent(new CustomEvent("papilot:review:pdf-reader-command", { detail: { type: "jump", page: 3, left: 0, top: 400 } }));
+    });
+    await expect.poll(() => page.evaluate(() => (window as unknown as { latestReader?: { page: number; capture?: () => { page: number; left: number; top: number } | null } }).latestReader?.capture?.())).toMatchObject({ page: 3 });
+    const before = await page.evaluate(() => (window as unknown as { latestReader?: { capture?: () => { page: number; left: number; top: number } | null } }).latestReader!.capture!()!);
+    expect(Math.abs(before.top - 400)).toBeLessThan(20);
+    const toggle = page.getByRole("button", { name: "Side by side", exact: true });
+    await toggle.click();
+    await expect(page.locator(".compare-row")).toHaveCount(3);
+    await expect.poll(() => page.evaluate(() => (window as unknown as { latestReader?: { page: number } }).latestReader?.page)).toBe(3);
+    await toggle.click();
+    await expect(page.locator(".paper-page")).toHaveCount(3);
+    await expect.poll(() => page.evaluate(() => {
+      const pos = (window as unknown as { latestReader?: { capture?: () => { page: number; left: number; top: number } | null } }).latestReader?.capture?.();
+      return pos ? { page: pos.page, delta: Math.abs(pos.top - 400) } : null;
+    })).toEqual({ page: 3, delta: expect.any(Number) });
+    const after = await page.evaluate(() => (window as unknown as { latestReader?: { capture?: () => { page: number; left: number; top: number } | null } }).latestReader!.capture!()!);
+    expect(after.page).toBe(3);
+    expect(Math.abs(after.top - before.top)).toBeLessThan(15);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});

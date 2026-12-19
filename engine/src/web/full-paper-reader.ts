@@ -446,6 +446,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
   if (handed) {
     const element = pages()[handed.page];
     if (element) {
+      state = { ...state, page: handed.page + 1 };
       if (handed.x != null) activeColumn = { page: handed.page, x: handed.x };
       if (state.zoom.value === 'page-fit') {
         const target = element.closest<HTMLElement>('.compare-row') ?? element;
