@@ -38,6 +38,7 @@
     "src/web/fonts/TeXGyrePagellaX-Regular.otf",
     "src/web/fonts/TeXGyrePagellaX-Bold.otf",
     "src/shared.ts",
+    "src/share-contract.ts",
     "src/latex-log.ts",
     "src/latex-completions.ts",
     "src/skill-icons.ts",
