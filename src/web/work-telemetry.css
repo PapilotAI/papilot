@@ -25,7 +25,7 @@
   max-inline-size: 100%;
   min-inline-size: 0;
   overflow: hidden;
-  vertical-align: bottom;
+  vertical-align: middle;
 }
 
 .work-shimmer-base {
@@ -141,6 +141,25 @@
 .tool-label .work-shimmer {
   display: inline-grid;
   max-inline-size: 100%;
+}
+
+.tool-label.has-shimmer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tool-label.has-shimmer > .work-shimmer {
+  flex: 0 1 auto;
+}
+
+.tool-label.has-shimmer > .tool-note {
+  margin-left: 0;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Quiet horizontal hairline divider marking unread assistant messages on return. */

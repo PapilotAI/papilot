@@ -5,6 +5,7 @@ import { viewOf } from './owner-window.ts';
 import {
   buildSettledTaskVisit,
   deriveUnreadBoundaryItemId,
+  isTimelineLaggingVisitSnapshot,
   readTaskVisit,
   writeTaskVisit,
   type TaskVisitRecord,
@@ -267,18 +268,24 @@ export function WorkingStatus({
   );
 }
 
-/** Quiet tabular duration metadata for `ToolGroup` and multi-step work blocks. */
+/** Quiet tabular duration metadata for `ToolGroup` and standalone/multi-step work blocks. */
 export function WorkGroupDurationLabel({
   items,
   nextItem,
+  nextAssistantCreatedAt,
   allSteps,
 }: {
   items: readonly TelemetryTimelineItem[];
   nextItem?: TelemetryTimelineItem;
+  nextAssistantCreatedAt?: number;
   allSteps?: ReadonlyMap<string, readonly TelemetryTimelineItem[]>;
 }) {
   useLanguage();
-  const { durationMs, running, startMs } = deriveWorkGroupDuration(items, { nextItem, allSteps });
+  const { durationMs, running, startMs } = deriveWorkGroupDuration(items, {
+    nextItem,
+    nextAssistantCreatedAt,
+    allSteps,
+  });
 
   if (running && startMs !== null) {
     return <ElapsedTimer startMs={startMs} live className="tool-group-duration" />;
@@ -320,12 +327,14 @@ export function VisitWatermarkDivider() {
  */
 export function useTaskVisitWatermark({
   taskId,
+  taskUpdatedAt,
   items,
   loading,
   nearBottom,
   panelRef,
 }: {
   taskId: string;
+  taskUpdatedAt?: number;
   items: readonly TelemetryTimelineItem[];
   loading: boolean;
   nearBottom: boolean;
@@ -362,9 +371,18 @@ export function useTaskVisitWatermark({
     };
   }, [panelRef, taskId]);
 
+  const activeSnapshot = visitState.taskId === taskId ? visitState.snapshot : null;
+
   const unreadBoundaryId = useMemo(
-    () => deriveUnreadBoundaryItemId(items, visitState.taskId === taskId ? visitState.snapshot : null),
-    [items, visitState, taskId],
+    () => deriveUnreadBoundaryItemId(items, activeSnapshot),
+    [items, activeSnapshot],
+  );
+
+  const cacheLagging = useMemo(
+    () =>
+      unreadBoundaryId === null &&
+      isTimelineLaggingVisitSnapshot(items, activeSnapshot, taskUpdatedAt),
+    [items, activeSnapshot, taskUpdatedAt, unreadBoundaryId],
   );
 
   const persistCurrentVisit = useCallback(
@@ -377,7 +395,7 @@ export function useTaskVisitWatermark({
   );
 
   useEffect(() => {
-    if (!viewed || !nearBottom || loading || items.length === 0) return;
+    if (!viewed || !nearBottom || loading || items.length === 0 || cacheLagging) return;
     persistCurrentVisit();
     // If the view opened already caught up (no unread boundary), clear the initial
     // snapshot so subsequent live replies arriving while actively viewing do not
@@ -388,7 +406,7 @@ export function useTaskVisitWatermark({
         current.taskId === taskId && current.snapshot === null ? current : { taskId, snapshot: null },
       );
     }
-  }, [viewed, nearBottom, loading, items, unreadBoundaryId, taskId, persistCurrentVisit]);
+  }, [viewed, nearBottom, loading, items, unreadBoundaryId, cacheLagging, taskId, persistCurrentVisit]);
 
   const settleAndDismiss = useCallback(() => {
     const settled = buildSettledTaskVisit(items, Date.now()) ?? { visitedAt: Date.now() };

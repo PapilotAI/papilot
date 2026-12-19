@@ -125,6 +125,32 @@ export function buildSettledTaskVisit(
 }
 
 /**
+ * Returns true when cached timeline items lag behind the task's latest
+ * `updatedAt` timestamp relative to a captured visit snapshot, meaning the
+ * client should wait for fresh items before settling or clearing the snapshot.
+ */
+export function isTimelineLaggingVisitSnapshot(
+  items: readonly (Pick<TimelineItem, 'type' | 'createdAt'> & { completedAt?: number })[],
+  visitSnapshot: TaskVisitRecord | null,
+  taskUpdatedAt?: number,
+): boolean {
+  if (!visitSnapshot || !isValidTimestamp(visitSnapshot.visitedAt)) return false;
+  if (!isValidTimestamp(taskUpdatedAt) || taskUpdatedAt <= visitSnapshot.visitedAt) return false;
+
+  let latestItemCreatedAt = 0;
+  for (const item of items) {
+    if (item.type === 'reviewOutput') continue;
+    if (isValidTimestamp(item.createdAt) && item.createdAt > latestItemCreatedAt) {
+      latestItemCreatedAt = item.createdAt;
+    }
+    if (isValidTimestamp(item.completedAt) && item.completedAt > latestItemCreatedAt) {
+      latestItemCreatedAt = item.completedAt;
+    }
+  }
+  return latestItemCreatedAt < taskUpdatedAt;
+}
+
+/**
  * Returns the ID of the first unread assistant message that arrived after `visitSnapshot`
  * when the conversation already had prior seen history; otherwise returns `null`.
  */
@@ -146,8 +172,9 @@ export function deriveUnreadBoundaryItemId(
   for (let index = 0; index < visible.length; index++) {
     const item = visible[index]!;
     const itemSeen =
-      (seenIdx >= 0 && index <= seenIdx) ||
-      (isValidTimestamp(item.createdAt) && item.createdAt <= visitSnapshot.visitedAt);
+      seenIdx >= 0
+        ? index <= seenIdx
+        : isValidTimestamp(item.createdAt) && item.createdAt <= visitSnapshot.visitedAt;
 
     if (itemSeen) {
       hasPriorSeenHistory = true;

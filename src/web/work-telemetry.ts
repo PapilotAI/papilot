@@ -126,6 +126,10 @@ export function deriveActiveTurnStartMs(
       }
       if (earliest !== null) return earliest;
     }
+  } else if (afterUser.some(item => item.type === 'assistant' && item.status !== 'inProgress')) {
+    // Retry thinking state: a completed assistant reply already sits after the
+    // last user message and no in-progress item has started yet.
+    if (isValidTimestamp(task.updatedAt)) return task.updatedAt;
   }
 
   if (lastUserIndex >= 0 && isValidTimestamp(items[lastUserIndex]!.createdAt)) {
@@ -256,6 +260,7 @@ export function deriveWorkGroupDuration(
   groupItems: readonly TelemetryTimelineItem[],
   options: {
     nextItem?: TelemetryTimelineItem;
+    nextAssistantCreatedAt?: number;
     allSteps?: ReadonlyMap<string, readonly TelemetryTimelineItem[]>;
     nowMs?: number;
   } = {},
@@ -268,6 +273,7 @@ export function deriveWorkGroupDuration(
   let startMs: number | null = null;
   let maxCreatedAt: number | null = null;
   let maxCompletedAt: number | null = null;
+  let allHaveCompletedAt = true;
   let running = false;
 
   for (const item of all) {
@@ -279,6 +285,8 @@ export function deriveWorkGroupDuration(
     if (isValidTimestamp(item.completedAt)) {
       maxCompletedAt =
         maxCompletedAt === null ? item.completedAt : Math.max(maxCompletedAt, item.completedAt);
+    } else {
+      allHaveCompletedAt = false;
     }
   }
 
@@ -297,12 +305,37 @@ export function deriveWorkGroupDuration(
   let endMs = maxCreatedAt ?? startMs;
   if (maxCompletedAt !== null) {
     endMs = Math.max(endMs, maxCompletedAt);
-  } else if (options.nextItem && options.nextItem.type === 'assistant' && isValidTimestamp(options.nextItem.createdAt)) {
-    const groupTurn = itemTurnId(groupItems[groupItems.length - 1]!);
-    const nextTurn = itemTurnId(options.nextItem);
-    const sameTurn = !groupTurn || !nextTurn || groupTurn === nextTurn;
-    if (sameTurn && options.nextItem.createdAt >= endMs) {
-      endMs = options.nextItem.createdAt;
+  }
+
+  const latestItemsHaveCompletedAt =
+    maxCreatedAt !== null &&
+    all.some(item => item.createdAt === maxCreatedAt) &&
+    all
+      .filter(item => item.createdAt === maxCreatedAt)
+      .every(item => isValidTimestamp(item.completedAt) && item.completedAt >= maxCreatedAt!);
+
+  const hasAuthoritativeCompletedAt =
+    maxCompletedAt !== null && (allHaveCompletedAt || latestItemsHaveCompletedAt);
+
+  if (!hasAuthoritativeCompletedAt) {
+    let fallbackAssistantCreatedAt: number | null = null;
+    if (isValidTimestamp(options.nextAssistantCreatedAt)) {
+      fallbackAssistantCreatedAt = options.nextAssistantCreatedAt;
+    } else if (
+      options.nextItem &&
+      options.nextItem.type === 'assistant' &&
+      isValidTimestamp(options.nextItem.createdAt)
+    ) {
+      const groupTurn = itemTurnId(groupItems[groupItems.length - 1]!);
+      const nextTurn = itemTurnId(options.nextItem);
+      const sameTurn = !groupTurn || !nextTurn || groupTurn === nextTurn;
+      if (sameTurn) {
+        fallbackAssistantCreatedAt = options.nextItem.createdAt;
+      }
+    }
+
+    if (fallbackAssistantCreatedAt !== null && fallbackAssistantCreatedAt >= endMs) {
+      endMs = fallbackAssistantCreatedAt;
     }
   }
 

@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   buildSettledTaskVisit,
   deriveUnreadBoundaryItemId,
+  isTimelineLaggingVisitSnapshot,
   readTaskVisit,
   visitStorageKey,
   writeTaskVisit,
@@ -96,6 +97,17 @@ describe('deriveActiveTurnStartMs', () => {
     );
   });
 
+  it('prefers task.updatedAt during retry thinking state before any inProgress item starts', () => {
+    const items = [
+      makeItem({ id: 'u1', type: 'user', createdAt: base }),
+      makeItem({ id: 'task-1:t1:a1', type: 'assistant', status: 'completed', text: 'First try', createdAt: base + 12_000 }),
+    ];
+    assert.equal(
+      deriveActiveTurnStartMs(items, { createdAt: base, updatedAt: base + 180_000 }),
+      base + 180_000,
+    );
+  });
+
   it('falls back to task.updatedAt when timeline has no items', () => {
     assert.equal(
       deriveActiveTurnStartMs([], { createdAt: base, updatedAt: base + 4_000 }),
@@ -180,6 +192,36 @@ describe('deriveWorkGroupDuration', () => {
       deriveWorkGroupDuration(items, { nextItem: nextAssistant }),
       { durationMs: 42_000, running: false, startMs: t0 },
     );
+    assert.deepEqual(
+      deriveWorkGroupDuration(items, { nextAssistantCreatedAt: t0 + 42_000 }),
+      { durationMs: 42_000, running: false, startMs: t0 },
+    );
+  });
+
+  it('uses nextItem/nextAssistantCreatedAt for mixed completedAt items when the latest item lacks completedAt', () => {
+    const items = [
+      makeItem({ id: 'task-1:t1:i1', type: 'files', status: 'completed', createdAt: t0, completedAt: t0 + 5_000 }),
+      makeItem({ id: 'task-1:t1:i2', type: 'command', status: 'completed', createdAt: t0 + 10_000 }),
+    ];
+    const nextAssistant = makeItem({ id: 'task-1:t1:a1', type: 'assistant', createdAt: t0 + 42_000 });
+    assert.deepEqual(
+      deriveWorkGroupDuration(items, { nextItem: nextAssistant }),
+      { durationMs: 42_000, running: false, startMs: t0 },
+    );
+    assert.deepEqual(
+      deriveWorkGroupDuration(items, { nextAssistantCreatedAt: t0 + 42_000 }),
+      { durationMs: 42_000, running: false, startMs: t0 },
+    );
+
+    // When the latest item itself carries completedAt >= maxCreatedAt, honor completedAt instead of nextAssistantCreatedAt.
+    const latestHasCompleted = [
+      makeItem({ id: 'task-1:t1:i1', type: 'files', status: 'completed', createdAt: t0 }),
+      makeItem({ id: 'task-1:t1:i2', type: 'command', status: 'completed', createdAt: t0 + 15_000, completedAt: t0 + 30_000 }),
+    ];
+    assert.deepEqual(
+      deriveWorkGroupDuration(latestHasCompleted, { nextAssistantCreatedAt: t0 + 90_000 }),
+      { durationMs: 30_000, running: false, startMs: t0 },
+    );
   });
 
   it('ignores a following assistant item from a different turn and falls back to last item createdAt', () => {
@@ -231,6 +273,27 @@ describe('visit watermark boundary & persistence', () => {
   it('returns the first unread assistant message when returning after new messages arrive', () => {
     const priorVisit = { visitedAt: t0 + 10_000, lastSeenItemId: 'a1' };
     assert.equal(deriveUnreadBoundaryItemId(items, priorVisit), 'a2');
+  });
+
+  it('treats lastSeenItemId as authoritative under positive browser clock skew (+15s ahead of server)', () => {
+    // Browser clock was +15s ahead of server timestamps when settling after `a1`,
+    // so `visitedAt` is already later than `a2.createdAt` even though `a2` arrived after `a1`.
+    const skewedItems = [
+      makeItem({ id: 'u1', type: 'user', text: 'Check intro', createdAt: t0 }),
+      makeItem({ id: 'a1', type: 'assistant', text: 'Intro checked.', createdAt: t0 + 5_000 }),
+      makeItem({ id: 'a2', type: 'assistant', text: 'Follow-up note.', createdAt: t0 + 12_000 }),
+    ];
+    const skewedVisit = { visitedAt: t0 + 20_000, lastSeenItemId: 'a1' };
+    assert.equal(deriveUnreadBoundaryItemId(skewedItems, skewedVisit), 'a2');
+  });
+
+  it('detects when cached timeline items lag behind task.updatedAt relative to a visit snapshot', () => {
+    const cachedItems = items.slice(0, 2); // u1 (t0), a1 (t0 + 5s)
+    const snapshot = { visitedAt: t0 + 10_000, lastSeenItemId: 'a1' };
+    assert.equal(isTimelineLaggingVisitSnapshot(cachedItems, snapshot, t0 + 35_000), true);
+    assert.equal(isTimelineLaggingVisitSnapshot(cachedItems, snapshot, t0 + 8_000), false);
+    assert.equal(isTimelineLaggingVisitSnapshot(items, snapshot, t0 + 35_000), false);
+    assert.equal(isTimelineLaggingVisitSnapshot(cachedItems, null, t0 + 35_000), false);
   });
 
   it('returns null when there is no prior seen history before the assistant message', () => {

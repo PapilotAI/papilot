@@ -6,11 +6,8 @@ import Fastify from 'fastify';
 import staticFiles from '@fastify/static';
 import { chromium, expect } from './playwright.mjs';
 
-const SCREENSHOT_DIR =
-  process.env.WS3_SCREENSHOT_DIR ||
-  '/Users/chen/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/76b7ac8e-8ef9-479d-b598-152974e98a1d/scratch/screenshots/ws3';
+const SCREENSHOT_DIR = process.env.PAPILOT_SCREENSHOT_DIR || 'test-results';
 fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
-fs.mkdirSync('test-results', { recursive: true });
 
 const server = Fastify();
 await server.register(staticFiles, { root: path.resolve(process.env.PAPILOT_WEB_DIST || 'dist') });
@@ -21,6 +18,7 @@ const browser = await chromium.launch({
   headless: true,
 });
 
+const modKey = process.platform === 'darwin' ? 'Meta' : 'Control';
 const now = Date.now();
 const runtime = { connected: true, authenticated: true, models: [] };
 
@@ -148,6 +146,30 @@ const completedGroupItems = [
     text: 'Unified the notation across Section 3 and `macros.tex`, then recompiled the manuscript cleanly with zero overfull boxes.',
     createdAt: workgroupBase + 42_000,
   },
+  {
+    id: 'wg-user-2',
+    taskId: completedGroupTask.id,
+    type: 'user',
+    text: 'Run bibtex once more to verify zero missing keys.',
+    createdAt: workgroupBase + 50_000,
+  },
+  {
+    id: `${completedGroupTask.id}:t2:cmd-standalone`,
+    taskId: completedGroupTask.id,
+    type: 'command',
+    status: 'completed',
+    text: "/bin/zsh -lc 'bibtex main'",
+    detail: 'Database file #1: references.bib',
+    createdAt: workgroupBase + 52_000,
+  },
+  {
+    id: `${completedGroupTask.id}:t2:assistant-2`,
+    taskId: completedGroupTask.id,
+    type: 'assistant',
+    status: 'completed',
+    text: 'BibTeX finished cleanly with zero missing keys.',
+    createdAt: workgroupBase + 64_000,
+  },
 ];
 
 const wmBase = now - 400_000;
@@ -226,6 +248,8 @@ const snapshot = {
   runtimes: { claude: runtime },
 };
 
+let delayedTaskItemsOnce = null;
+
 async function setupRoutes(page) {
   await page.route('**/api/**', async route => {
     const req = route.request();
@@ -241,7 +265,13 @@ async function setupRoutes(page) {
 
     const itemsMatch = url.pathname.match(/^\/api\/tasks\/([^/]+)\/items$/);
     if (itemsMatch) {
-      return json({ items: itemsByTask.get(decodeURIComponent(itemsMatch[1])) || [] });
+      const taskId = decodeURIComponent(itemsMatch[1]);
+      if (delayedTaskItemsOnce && delayedTaskItemsOnce.taskId === taskId) {
+        const delayMs = delayedTaskItemsOnce.delayMs;
+        delayedTaskItemsOnce = null;
+        await new Promise(resolve => setTimeout(resolve, delayMs));
+      }
+      return json({ items: itemsByTask.get(taskId) || [] });
     }
 
     const msgMatch = url.pathname.match(/^\/api\/tasks\/([^/]+)\/messages$/);
@@ -355,6 +385,18 @@ try {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await page.screenshot({ animations: 'disabled', path: path.join(SCREENSHOT_DIR, 'ws3-running-shimmer-dark.png') });
 
+    // Verify Chat Find ignores `.work-shimmer-overlay` so running tool-group text is not double-counted.
+    const groupSummaryText = (await runningGroup.locator('.tool-group-label .work-shimmer-base').textContent())?.trim() || '';
+    assert.ok(groupSummaryText.length > 0, 'Expected non-empty running tool-group summary text');
+    await page.locator('#conversation-panel form.composer textarea').click();
+    await page.keyboard.press(`${modKey}+f`);
+    const findInput = page.locator('.chat-find input');
+    await expect(findInput).toBeVisible();
+    await findInput.fill(groupSummaryText);
+    await expect(page.locator('.chat-find .pdf-find-count')).toHaveText('1 of 1');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.chat-find')).toHaveCount(0);
+
     // Verify prefers-reduced-motion disables shimmer overlay cleanly.
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const reducedDisplay = await working.locator('.work-shimmer-overlay').evaluate(el => getComputedStyle(el).display);
@@ -386,6 +428,12 @@ try {
     const duration = summary.locator('.tool-group-duration');
     await expect(duration).toHaveText('Worked for 42s');
 
+    // Verify top-level standalone completed tool item also renders duration (`Worked for 12s`).
+    const standaloneTool = page.locator('.thread > .tool-item').first();
+    await expect(standaloneTool).toBeVisible();
+    const standaloneDuration = standaloneTool.locator(':scope > summary .tool-group-duration');
+    await expect(standaloneDuration).toHaveText('Worked for 12s');
+
     const summaryMeta = await summary.evaluate(el => {
       const dur = el.querySelector('.tool-group-duration');
       const cs = getComputedStyle(dur);
@@ -397,7 +445,7 @@ try {
     assert.doesNotMatch(summaryMeta.text, /·/, 'ToolGroup summary must not contain middle dot');
     assert.match(summaryMeta.fontVariantNumeric, /tabular-nums/);
 
-    // Capture Light screenshot (closed summary + clean Worked for 42s), then verify opening cleanly.
+    // Capture Light screenshot (closed summary + clean Worked for 42s & standalone Worked for 12s), then verify opening cleanly.
     await page.screenshot({ animations: 'disabled', path: path.join(SCREENSHOT_DIR, 'ws3-workgroup-duration-light.png') });
 
     await summary.click();
@@ -415,6 +463,7 @@ try {
       window.dispatchEvent(new StorageEvent('storage', { key: 'papilot:language', newValue: 'zh-Hans' }));
     });
     await expect(duration).toHaveText('用时 42s', { timeout: 3000 });
+    await expect(standaloneDuration).toHaveText('用时 12s', { timeout: 3000 });
     await context.close();
   }
 
@@ -459,6 +508,16 @@ try {
     const nextItemId = await divider.evaluate(el => el.nextElementSibling?.getAttribute('data-item-id') || null);
     assert.equal(nextItemId, `${watermarkTask.id}:t2:assistant-2`, 'Divider must sit right before first unread assistant message');
 
+    // Verify Chat Find ignores `.visit-watermark-divider` (`New messages` produces No matches).
+    await page.locator('#conversation-panel form.composer textarea').click();
+    await page.keyboard.press(`${modKey}+f`);
+    const findInput = page.locator('.chat-find input');
+    await expect(findInput).toBeVisible();
+    await findInput.fill('New messages');
+    await expect(page.locator('.chat-find .pdf-find-count')).toHaveText('No matches');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.chat-find')).toHaveCount(0);
+
     // Confirm storage settled in background while divider remains visible during this view!
     const storedAfterView = await page.evaluate(taskId => {
       const raw = localStorage.getItem(`papilot:visit:${taskId}`);
@@ -492,6 +551,84 @@ try {
     await textarea.fill('Looks good, thanks!');
     await textarea.press('Enter');
     await expect(page.locator('.visit-watermark-divider')).toHaveCount(0, { timeout: 4000 });
+
+    await context.close();
+  }
+
+  // --- Scenario 4: Task A -> Task B -> Task A switch with warm timelineCache ---
+  {
+    // Reset watermarkTask items & updatedAt to clean base before warm-cache switch check.
+    itemsByTask.set(watermarkTask.id, [...watermarkItemsBase]);
+    watermarkTask.updatedAt = now - 30_000;
+
+    const context = await browser.newContext({
+      locale: 'en-US',
+      colorScheme: 'light',
+      viewport: { width: 1200, height: 780 },
+    });
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(`warm-cache: ${error.message}`));
+    await page.addInitScript(taskId => {
+      localStorage.setItem('papilot:task', taskId);
+      localStorage.setItem('papilot:onboarding-seen', '1');
+    }, watermarkTask.id);
+    await setupRoutes(page);
+
+    await page.goto(origin);
+    await expect(page.locator(`.message.assistant[data-item-id="${watermarkTask.id}:t2:assistant-3"]`)).toBeVisible();
+
+    // Wait until Task A's initial visit is persisted in localStorage and timelineCache is warm.
+    await expect.poll(async () => {
+      return page.evaluate(taskId => {
+        const raw = localStorage.getItem(`papilot:visit:${taskId}`);
+        return raw ? JSON.parse(raw).lastSeenItemId : null;
+      }, watermarkTask.id);
+    }).toBe(`${watermarkTask.id}:t2:assistant-3`);
+
+    // Switch to Task B via sidebar so Task A stays in warm timelineCache.
+    await page.locator(`.task-row[data-task="${completedGroupTask.id}"] .task-link`).click();
+    await expect(page.locator(`.message.assistant[data-item-id="${completedGroupTask.id}:t1:assistant-1"]`)).toBeVisible();
+
+    // While viewing Task B, a new assistant reply arrives on Task A and bumps task.updatedAt.
+    const replyTime = Date.now() + 5_000;
+    const newReplyId = `${watermarkTask.id}:t3:assistant-4`;
+    itemsByTask.set(watermarkTask.id, [
+      ...watermarkItemsBase,
+      {
+        id: newReplyId,
+        taskId: watermarkTask.id,
+        type: 'assistant',
+        status: 'completed',
+        text: 'Added the requested citation check to the appendix as well.',
+        createdAt: replyTime,
+      },
+    ]);
+    watermarkTask.updatedAt = replyTime;
+
+    // Wait for /api/state poll to deliver the bumped task.updatedAt to the client.
+    await page.waitForResponse(
+      res => res.url().endsWith('/api/state') && res.status() === 200,
+      { timeout: 5000 },
+    );
+
+    // Delay Task A's items refresh slightly so React renders stale warm timelineCache first.
+    delayedTaskItemsOnce = { taskId: watermarkTask.id, delayMs: 200 };
+
+    // Switch back to Task A: warm timelineCache renders immediately, then fresh items arrive.
+    await page.locator(`.task-row[data-task="${watermarkTask.id}"] .task-link`).click();
+
+    const divider = page.locator('.visit-watermark-divider[data-visit-watermark="true"]');
+    await expect(divider).toHaveCount(1, { timeout: 5000 });
+    await expect(divider).toBeVisible();
+    const nextItemId = await divider.evaluate(el => el.nextElementSibling?.getAttribute('data-item-id') || null);
+    assert.equal(nextItemId, newReplyId, 'Warm-cache switch back to Task A must place New messages above the newly arrived reply');
+
+    // Switch away to Task B and back to Task A again with no new replies -> divider must clear.
+    await page.locator(`.task-row[data-task="${completedGroupTask.id}"] .task-link`).click();
+    await expect(page.locator(`.message.assistant[data-item-id="${completedGroupTask.id}:t1:assistant-1"]`)).toBeVisible();
+    await page.locator(`.task-row[data-task="${watermarkTask.id}"] .task-link`).click();
+    await expect(page.locator(`.message.assistant[data-item-id="${newReplyId}"]`)).toBeVisible();
+    await expect(page.locator('.visit-watermark-divider')).toHaveCount(0);
 
     await context.close();
   }
