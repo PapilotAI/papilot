@@ -2,6 +2,8 @@ export type TableAlign = 'left' | 'center' | 'right' | '';
 
 export interface TableCellData {
   text: string;
+  /** Markdown-formatted cell text preserving links, inline code, emphasis, `<br>`, and `$...$` math. */
+  markdown?: string;
   /** Raw LaTeX-friendly fragments preserving inline math ($...$) when extracted from KaTeX. */
   latex?: string;
   header: boolean;
@@ -62,22 +64,80 @@ export function escapeHtml(value: string): string {
     .replaceAll('"', '&quot;');
 }
 
-function collectCellParts(node: Node, plain: string[], latex: string[]): void {
+/** Escapes table-breaking pipes in prose while leaving `$...$` / `$$...$$` math spans untouched. */
+function escapeMarkdownProsePipes(text: string): string {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === '\\' && i + 1 < text.length) {
+      out += text.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (text[i] === '$') {
+      const dbl = text[i + 1] === '$';
+      const delim = dbl ? '$$' : '$';
+      const start = i + delim.length;
+      if (start < text.length && (dbl || !/\s/.test(text[start]))) {
+        let j = start;
+        let found = -1;
+        while (j < text.length) {
+          if (text[j] === '\\') { j += 2; continue; }
+          if (dbl ? (text[j] === '$' && text[j + 1] === '$') : (text[j] === '$' && !/\s/.test(text[j - 1]))) {
+            found = j;
+            break;
+          }
+          j++;
+        }
+        if (found > start) {
+          out += text.slice(i, found + delim.length);
+          i = found + delim.length;
+          continue;
+        }
+      }
+    }
+    out += text[i] === '|' ? '\\|' : text[i];
+    i++;
+  }
+  return out;
+}
+
+function formatMarkdownInlineCode(raw: string): string {
+  const singleLine = raw.replace(/\r?\n/g, ' ').replaceAll('|', '\\|');
+  let maxTicks = 0;
+  for (const match of singleLine.matchAll(/`+/g)) {
+    if (match[0].length > maxTicks) maxTicks = match[0].length;
+  }
+  const fence = '`'.repeat(maxTicks + 1);
+  const needsPad = singleLine.startsWith('`')
+    || singleLine.endsWith('`')
+    || (singleLine.startsWith(' ') && singleLine.endsWith(' ') && singleLine.trim().length > 0);
+  return needsPad ? `${fence} ${singleLine} ${fence}` : `${fence}${singleLine}${fence}`;
+}
+
+function formatMarkdownHref(href: string): string {
+  const safe = href.trim().replaceAll('|', '%7C');
+  return /[\s()]/.test(safe) ? `<${safe}>` : safe;
+}
+
+function collectCellParts(node: Node, plain: string[], markdown: string[], latex: string[]): void {
   for (const child of node.childNodes) {
     if (child.nodeType === 3) {
       const text = child.textContent ?? '';
       plain.push(text);
+      markdown.push(escapeMarkdownProsePipes(text));
       latex.push(escapeLatexText(text));
       continue;
     }
     if (child.nodeType !== 1) continue;
     const element = child as Element;
     const tag = element.tagName.toUpperCase();
-    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'BUTTON') continue;
+    if (tag === 'SCRIPT' || tag === 'STYLE' || (tag === 'BUTTON' && !element.classList?.contains('file-reference'))) continue;
     if (element.classList?.contains('katex')) {
       const tex = element.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim();
       if (tex) {
         plain.push(`$${tex}$`);
+        markdown.push(`$${tex}$`);
         latex.push(`$${tex}$`);
         continue;
       }
@@ -86,33 +146,78 @@ function collectCellParts(node: Node, plain: string[], latex: string[]): void {
     if (element.getAttribute('aria-hidden') === 'true' && !element.classList?.contains('katex-html')) continue;
     if (tag === 'BR') {
       plain.push('\n');
+      markdown.push('<br>');
       latex.push(' ');
+      continue;
+    }
+    if (tag === 'CODE') {
+      const codeText = element.textContent ?? '';
+      plain.push(codeText);
+      markdown.push(formatMarkdownInlineCode(codeText));
+      latex.push(escapeLatexText(codeText));
+      continue;
+    }
+    if (tag === 'A') {
+      const subPlain: string[] = [];
+      const subMd: string[] = [];
+      const subLatex: string[] = [];
+      collectCellParts(element, subPlain, subMd, subLatex);
+      plain.push(...subPlain);
+      latex.push(...subLatex);
+      const href = element.getAttribute('href')?.trim();
+      if (href) {
+        const label = subMd.join('').trim() || escapeMarkdownProsePipes(href);
+        markdown.push(`[${label}](${formatMarkdownHref(href)})`);
+      } else {
+        markdown.push(...subMd);
+      }
+      continue;
+    }
+    if (tag === 'STRONG' || tag === 'B' || tag === 'EM' || tag === 'I' || tag === 'DEL' || tag === 'S') {
+      const subPlain: string[] = [];
+      const subMd: string[] = [];
+      const subLatex: string[] = [];
+      collectCellParts(element, subPlain, subMd, subLatex);
+      plain.push(...subPlain);
+      latex.push(...subLatex);
+      const innerMd = subMd.join('');
+      const marker = tag === 'STRONG' || tag === 'B' ? '**' : tag === 'EM' || tag === 'I' ? '*' : '~~';
+      markdown.push(innerMd.trim() ? `${marker}${innerMd}${marker}` : innerMd);
       continue;
     }
     if (tag === 'IMG') {
       const alt = element.getAttribute('alt') ?? '';
       plain.push(alt);
+      markdown.push(escapeMarkdownProsePipes(alt));
       latex.push(escapeLatexText(alt));
       continue;
     }
     if (tag === 'INPUT' && element.getAttribute('type') === 'checkbox') {
       const checked = (element as HTMLInputElement).checked ? '[x]' : '[ ]';
       plain.push(checked);
+      markdown.push(checked);
       latex.push(checked);
       continue;
     }
-    collectCellParts(element, plain, latex);
+    collectCellParts(element, plain, markdown, latex);
   }
 }
 
 function extractCell(cell: Element, forceHeader: boolean): TableCellData {
   const plain: string[] = [];
+  const markdown: string[] = [];
   const latex: string[] = [];
-  collectCellParts(cell, plain, latex);
+  collectCellParts(cell, plain, markdown, latex);
   const text = plain
     .join('')
     .replace(/[ \t\r\f]+/g, ' ')
     .replace(/ *\n */g, '\n')
+    .trim();
+  const markdownText = markdown
+    .join('')
+    .replace(/[ \t\r\f]+/g, ' ')
+    .replace(/ *\n */g, '<br>')
+    .replace(/ *<br> */g, '<br>')
     .trim();
   const latexText = latex
     .join('')
@@ -120,6 +225,7 @@ function extractCell(cell: Element, forceHeader: boolean): TableCellData {
     .trim();
   return {
     text,
+    markdown: markdownText,
     latex: latexText,
     header: forceHeader || cell.tagName.toUpperCase() === 'TH',
     align: cellAlignment(cell),
@@ -193,8 +299,10 @@ export function extractTableData(table: Element): TableData {
 
 interface GridSlot {
   text: string;
+  markdown: string;
   latex: string;
   align: TableAlign;
+  colSpan: number;
   origin: boolean;
 }
 
@@ -206,14 +314,17 @@ function expandSectionGrid(rows: readonly TableCellData[][]): GridSlot[][] {
       while (grid[r][col]) col++;
       const colSpan = Math.max(1, cell.colSpan);
       const rowSpan = Math.min(Math.max(1, cell.rowSpan), rows.length - r);
+      const markdownText = cell.markdown ?? escapeMarkdownProsePipes(cell.text).replace(/\r?\n/g, '<br>');
       const latexText = cell.latex ?? escapeLatexText(cell.text);
       for (let dr = 0; dr < rowSpan; dr++) {
         for (let dc = 0; dc < colSpan; dc++) {
           const isOrigin = dr === 0 && dc === 0;
           grid[r + dr][col + dc] = {
             text: isOrigin ? cell.text : '',
+            markdown: isOrigin ? markdownText : '',
             latex: isOrigin ? latexText : '',
             align: cell.align,
+            colSpan: isOrigin ? colSpan : 1,
             origin: isOrigin,
           };
         }
@@ -223,7 +334,7 @@ function expandSectionGrid(rows: readonly TableCellData[][]): GridSlot[][] {
   }
   const width = grid.reduce((max, row) => Math.max(max, row.length), 0);
   return grid.map(row =>
-    Array.from({ length: width }, (_, index) => row[index] ?? { text: '', latex: '', align: '', origin: true }),
+    Array.from({ length: width }, (_, index) => row[index] ?? { text: '', markdown: '', latex: '', align: '', colSpan: 1, origin: true }),
   );
 }
 
@@ -238,7 +349,7 @@ function expandTableGrid(data: TableData): { headerRows: GridSlot[][]; bodyRows:
   const padRow = (row: GridSlot[]): GridSlot[] =>
     row.length >= columns
       ? row
-      : [...row, ...Array.from({ length: columns - row.length }, () => ({ text: '', latex: '', align: '' as TableAlign, origin: true }))];
+      : [...row, ...Array.from({ length: columns - row.length }, () => ({ text: '', markdown: '', latex: '', align: '' as TableAlign, colSpan: 1, origin: true }))];
   const alignments = Array.from({ length: columns }, (_, index) =>
     data.alignments[index] || headerRows[0]?.[index]?.align || bodyRows[0]?.[index]?.align || '',
   );
@@ -254,8 +365,8 @@ function resolveTableData(input: TableData | Element): TableData {
   return 'headers' in input && 'body' in input ? input : extractTableData(input);
 }
 
-function markdownCell(text: string): string {
-  return text.replace(/\r?\n+/g, ' ').replaceAll('|', '\\|').trim();
+function markdownCell(slot: GridSlot): string {
+  return slot.markdown.replace(/\r?\n/g, '<br>').trim();
 }
 
 function markdownSeparator(align: TableAlign): string {
@@ -270,7 +381,7 @@ export function serializeTableToMarkdown(input: TableData | Element): string {
   if (columns === 0 || (headerRows.length === 0 && bodyRows.length === 0)) return '';
   const allRows = [...headerRows, ...bodyRows];
   const [first, ...rest] = allRows;
-  const formatRow = (row: GridSlot[]) => `| ${row.map(slot => markdownCell(slot.text)).join(' | ')} |`;
+  const formatRow = (row: GridSlot[]) => `| ${row.map(markdownCell).join(' | ')} |`;
   const lines = [
     formatRow(first),
     `| ${alignments.map(markdownSeparator).join(' | ')} |`,
@@ -285,37 +396,42 @@ function latexColumnSpec(align: TableAlign): 'l' | 'c' | 'r' {
   return 'l';
 }
 
-function formatLatexRow(row: readonly TableCellData[], fallbackAligns: readonly TableAlign[]): string {
-  let col = 0;
+function formatLatexGridRow(row: readonly GridSlot[], fallbackAligns: readonly TableAlign[]): string {
   const parts: string[] = [];
-  for (const cell of row) {
-    const content = (cell.latex ?? escapeLatexText(cell.text)).replace(/\r?\n+/g, ' ').trim();
-    const spec = latexColumnSpec(cell.align || fallbackAligns[col] || '');
-    if (cell.colSpan > 1) {
-      parts.push(`\\multicolumn{${cell.colSpan}}{${spec}}{${content}}`);
+  for (let col = 0; col < row.length; ) {
+    const slot = row[col];
+    if (!slot.origin) {
+      parts.push('');
+      col += 1;
+      continue;
+    }
+    const span = Math.min(Math.max(1, slot.colSpan), row.length - col);
+    const content = slot.latex.replace(/\r?\n+/g, ' ').trim();
+    const spec = latexColumnSpec(slot.align || fallbackAligns[col] || '');
+    if (span > 1) {
+      parts.push(`\\multicolumn{${span}}{${spec}}{${content}}`);
     } else {
       parts.push(content);
     }
-    col += Math.max(1, cell.colSpan);
+    col += span;
   }
   return `${parts.join(' & ')} \\\\`;
 }
 
 /** Serializes a table into clean booktabs LaTeX (`\begin{tabular}...\end{tabular}`). */
 export function serializeTableToLatex(input: TableData | Element): string {
-  const data = resolveTableData(input);
-  const { columns, alignments } = expandTableGrid(data);
-  if (columns === 0 || (data.headers.length === 0 && data.body.length === 0)) return '';
+  const { headerRows, bodyRows, columns, alignments } = expandTableGrid(resolveTableData(input));
+  if (columns === 0 || (headerRows.length === 0 && bodyRows.length === 0)) return '';
   const colSpec = alignments.map(latexColumnSpec).join('');
   const lines: string[] = [`\\begin{tabular}{${colSpec}}`, '\\toprule'];
-  for (const row of data.headers) {
-    lines.push(formatLatexRow(row, alignments));
+  for (const row of headerRows) {
+    lines.push(formatLatexGridRow(row, alignments));
   }
-  if (data.headers.length > 0 && data.body.length > 0) {
+  if (headerRows.length > 0 && bodyRows.length > 0) {
     lines.push('\\midrule');
   }
-  for (const row of data.body) {
-    lines.push(formatLatexRow(row, alignments));
+  for (const row of bodyRows) {
+    lines.push(formatLatexGridRow(row, alignments));
   }
   lines.push('\\bottomrule', '\\end{tabular}');
   return lines.join('\n');

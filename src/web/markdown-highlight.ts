@@ -196,7 +196,10 @@ function getLanguage(lang: string): StreamLanguage<any> | null {
   if (!parser) return null;
   let compiled = compiledLanguages.get(parser);
   if (!compiled) {
-    compiled = StreamLanguage.define(parser);
+    compiled = StreamLanguage.define({
+      ...parser,
+      tokenTable: { ...parser.tokenTable, property: tags.propertyName },
+    });
     compiledLanguages.set(parser, compiled);
   }
   return compiled;

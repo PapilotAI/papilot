@@ -1,14 +1,41 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { MathPlugins } from './math-plugins.ts';
+import type { HighlightSpan } from './markdown-highlight.ts';
 import { t, useLanguage } from './i18n.ts';
 import { Icon } from './icons.tsx';
 import { copyText } from './owner-window.ts';
-import { highlightCode, isHighlightableLanguage } from './markdown-highlight.ts';
 import { MarkdownMermaidBlock } from './markdown-mermaid.tsx';
 import { MarkdownTable } from './markdown-table.tsx';
 import './markdown-rich.css';
+
+type HighlightModule = typeof import('./markdown-highlight.ts');
+let loadedHighlight: HighlightModule | null = null;
+let loadingHighlight: Promise<HighlightModule> | null = null;
+
+function useCodeHighlighter(wanted: boolean): HighlightModule | null {
+  const [mod, setMod] = useState<HighlightModule | null>(loadedHighlight);
+  useEffect(() => {
+    if (!wanted || mod) return;
+    let live = true;
+    loadingHighlight ??= import('./markdown-highlight.ts').then(
+      module => (loadedHighlight = module),
+      error => {
+        loadingHighlight = null;
+        throw error;
+      },
+    );
+    void loadingHighlight.then(
+      value => { if (live) setMod(value); },
+      () => { /* Keep plain code if the highlight chunk fails to load. */ },
+    );
+    return () => { live = false; };
+  }, [wanted, mod]);
+  return wanted ? mod : null;
+}
+
+const MarkdownStreamingContext = createContext(false);
 
 // Host paths are references, not routes on the Papilot web server. Clicking
 // copies the path, including line numbers, even over Tailscale HTTP.
@@ -61,8 +88,8 @@ function extractCodeLanguage(node: ReactNode): string {
 
 let lastCodeCopyAnnouncement = '';
 
-function HighlightedCode({ code, language }: { code: string; language: string }) {
-  const spans = useMemo(() => highlightCode(code, language), [code, language]);
+function HighlightedCode({ code, language, highlight }: { code: string; language: string; highlight: (code: string, language: string) => readonly HighlightSpan[] }) {
+  const spans = useMemo(() => highlight(code, language), [code, language, highlight]);
   return (
     <code className={language ? `language-${language}` : undefined}>
       {spans.map((span, index) =>
@@ -75,16 +102,20 @@ function HighlightedCode({ code, language }: { code: string; language: string })
 function CodeBlock({ children }: { children?: ReactNode }) {
   // The reply around it is memoized, so its labels follow language switches.
   useLanguage();
+  const streaming = useContext(MarkdownStreamingContext);
   const rawText = extractNodeText(children);
   const trimmedCode = codeBlockText(rawText);
   const hasCode = trimmedCode.length > 0;
   const language = extractCodeLanguage(children);
+  const isMermaid = hasCode && language.toLowerCase() === 'mermaid';
   const preRef = useRef<HTMLPreElement>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [announcement, setAnnouncement] = useState('');
   const [wrapped, setWrapped] = useState(false);
+
+  const highlighter = useCodeHighlighter(hasCode && Boolean(language) && !isMermaid);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -94,11 +125,13 @@ function CodeBlock({ children }: { children?: ReactNode }) {
     };
   }, []);
 
-  const canHighlight = hasCode && isHighlightableLanguage(language);
-  const renderedCode = canHighlight ? <HighlightedCode code={rawText} language={language}/> : children;
+  const canHighlight = Boolean(highlighter && hasCode && highlighter.isHighlightableLanguage(language));
+  const renderedCode = canHighlight && highlighter
+    ? <HighlightedCode code={rawText} language={language} highlight={highlighter.highlightCode}/>
+    : children;
 
-  if (hasCode && language.toLowerCase() === 'mermaid') {
-    return <MarkdownMermaidBlock code={trimmedCode} renderedCode={renderedCode}/>;
+  if (isMermaid) {
+    return <MarkdownMermaidBlock code={trimmedCode} renderedCode={renderedCode} streaming={streaming}/>;
   }
 
   async function copy(button: HTMLButtonElement) {
@@ -201,12 +234,13 @@ const plainPlugins = [remarkGfm];
 
 // Renders agent replies. Raw HTML stays text, only web and mail links open,
 // and mathematics is typeset once KaTeX has loaded (until then it shows as written).
-export const MarkdownView = memo(function MarkdownView({ text, math }: { text: string; math?: MathPlugins | null }) {
+export const MarkdownView = memo(function MarkdownView({ text, math, streaming = false }: { text: string; math?: MathPlugins | null; streaming?: boolean }) {
   const remarkPlugins = useMemo(() => math?.remark ? [remarkGfm, ...math.remark] : plainPlugins, [math]);
-  return <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={math?.rehype} urlTransform={urlTransform} components={components}>{math ? normalizeMath(text) : text}</ReactMarkdown>;
+  const content = <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={math?.rehype} urlTransform={urlTransform} components={components}>{math ? normalizeMath(text) : text}</ReactMarkdown>;
+  return streaming ? <MarkdownStreamingContext.Provider value={true}>{content}</MarkdownStreamingContext.Provider> : content;
 });
 
 // Parsing is the costly part, so a reply renders again only when its text changes.
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
-  return <MarkdownView text={text} math={useMath(hasMath(text))}/>;
+export const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  return <MarkdownView text={text} math={useMath(hasMath(text))} streaming={streaming}/>;
 });

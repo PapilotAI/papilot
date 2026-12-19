@@ -1,6 +1,9 @@
 .composer-attachments,.message-file-attachments{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:0;padding:0;min-width:0;white-space:normal}
 .composer-attachments{padding:8px 8px 0;max-height:min(220px,28svh);overflow:auto;overscroll-behavior:contain}
 .message-attachments{display:flex;flex-direction:column;gap:8px;margin-top:8px;min-width:0;white-space:normal}
+.message-attachments:first-child,.message-attachments-standalone{margin-top:0}
+.message-media-standalone,.message-media-above{display:flex;flex-direction:column;max-width:100%}
+.message-media-above{margin-bottom:4px}
 .message-file-attachments>li{max-width:100%;min-width:0}
 .attachment{display:flex;align-items:center;gap:8px;min-width:0;max-width:100%;width:240px;padding:6px 4px 6px 6px;border:1px solid var(--line);border-radius:8px;font:12px/1.45 var(--sans);color:var(--text);text-decoration:none;background:var(--bg)}
 .attachment-icon{width:32px;height:32px;display:flex;align-items:center;justify-content:center;flex-shrink:0;border-radius:5px;background:var(--bg-muted);color:var(--text-2)}
@@ -25,15 +28,25 @@ a.attachment:hover{border-color:var(--line-hover);background:var(--bg-muted)}
 .message-image-gallery[data-layout="grid"]{grid-template-columns:repeat(2,1fr);grid-auto-rows:112px}
 
 .attachment.attachment-image-tile{position:relative;display:block;width:100%;height:100%;max-width:100%;padding:0;border:0;border-radius:0;overflow:hidden;background:var(--raised);cursor:zoom-in}
-.message-image-gallery[data-layout="single"] .attachment.attachment-image-tile{width:auto;height:auto;border-radius:var(--r-lg)}
+.message-image-gallery[data-layout="single"] .attachment.attachment-image-tile{display:flex;align-items:center;justify-content:center;width:auto;height:auto;min-width:24px;min-height:24px;border-radius:var(--r-lg)}
 .message-image-gallery[data-layout="single"] .attachment.attachment-image-tile::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;box-shadow:inset 0 0 0 1px var(--line-strong)}
 .attachment.attachment-image-tile[data-span-rows="2"]{grid-row:span 2}
 .attachment.attachment-image-tile[data-span-cols="2"]{grid-column:span 2}
 .attachment.attachment-image-tile:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;z-index:1}
 .attachment.attachment-image-tile img{display:block;width:100%;height:100%;object-fit:cover;transition:transform .16s var(--ease)}
 .attachment.attachment-image-tile:hover img{transform:scale(1.015)}
-.message-image-gallery[data-layout="single"] .attachment.attachment-image-tile img{width:auto;height:auto;max-width:min(360px,100%);max-height:220px;min-width:48px;min-height:48px;object-fit:contain}
+.message-image-gallery[data-layout="single"] .attachment.attachment-image-tile img{width:auto;height:auto;max-width:min(360px,100%);max-height:220px;object-fit:contain}
 .attachment-image-placeholder{display:flex;align-items:center;justify-content:center;width:100%;height:100%;min-height:96px;padding:8px 12px;font-size:11px;color:var(--text-3);text-align:center}
+
+/* Tighten inner corners where standalone media pairs with the user text bubble below */
+.message-attachments-above .message-image-gallery,
+.message-attachments-above .message-image-gallery[data-layout="single"] .attachment.attachment-image-tile{border-bottom-left-radius:var(--r-sm)}
+.message.user.message-has-media-above .message-body{border-top-left-radius:var(--r-sm)}
+.message.user.message-has-media-above:has(>.message-author) .message-media-above,
+.message.user.message-media-only:has(>.message-author) .message-media-standalone{align-items:flex-end}
+.message.user.message-has-media-above:has(>.message-author) .message-attachments-above .message-image-gallery,
+.message.user.message-has-media-above:has(>.message-author) .message-attachments-above .message-image-gallery[data-layout="single"] .attachment.attachment-image-tile{border-bottom-left-radius:var(--r-lg);border-bottom-right-radius:var(--r-sm)}
+.message.user.message-has-media-above:has(>.message-author) .message-body{border-top-left-radius:var(--r-md);border-top-right-radius:var(--r-sm)}
 
 /* Fold toggle for > 4 non-image file attachments */
 .message-attachments-fold{display:flex;align-items:center}

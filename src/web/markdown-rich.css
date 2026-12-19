@@ -245,11 +245,24 @@
   flex-direction: column;
 }
 
+.markdown-mermaid-error-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px 2px 12px;
+}
+
 .markdown-mermaid-fallback .markdown-mermaid-error-caption {
-  margin: 6px 12px 2px;
+  margin: 0;
   font-size: 11.5px;
   line-height: 1.45;
   color: var(--red);
+}
+
+.markdown-mermaid-retry {
+  flex-shrink: 0;
+  color: var(--text-2);
 }
 
 .markdown-mermaid-search-source {

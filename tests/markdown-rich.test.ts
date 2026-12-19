@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   escapeHtml,
   escapeLatexText,
+  extractTableData,
   serializeTableToCsv,
   serializeTableToHtml,
   serializeTableToLatex,
@@ -85,6 +86,162 @@ test('serializeTableToLatex emits \\multicolumn for spanned cells', () => {
   assert.ok(tex.includes('\\multicolumn{2}{c}{Metrics}'));
 });
 
+interface MockNode {
+  nodeType: number;
+  textContent: string;
+}
+
+interface MockElement extends MockNode {
+  tagName: string;
+  attrs: Record<string, string>;
+  classes: Set<string>;
+  childNodes: MockNode[];
+  children: MockElement[];
+  style: { textAlign?: string };
+  classList: { contains: (name: string) => boolean };
+  getAttribute: (name: string) => string | null;
+  querySelector: (selector: string) => MockElement | null;
+}
+
+function mockText(text: string): MockNode {
+  return { nodeType: 3, textContent: text };
+}
+
+function mockEl(tag: string, attrs: Record<string, string> = {}, ...kids: Array<MockNode | string>): MockElement {
+  const childNodes: MockNode[] = kids.map(kid => (typeof kid === 'string' ? mockText(kid) : kid));
+  const children = childNodes.filter((n): n is MockElement => n.nodeType === 1);
+  const classes = new Set((attrs.class ?? '').split(/\s+/).filter(Boolean));
+  const element: MockElement = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    attrs,
+    classes,
+    childNodes,
+    children,
+    style: { textAlign: attrs.textAlign },
+    classList: { contains: name => classes.has(name) },
+    getAttribute: name => (name in attrs ? attrs[name] : null),
+    get textContent() {
+      return childNodes.map(node => node.textContent).join('');
+    },
+    querySelector(selector: string) {
+      const matchAttr = /^([a-z0-9-]+)\[([^=\]]+)="([^"]+)"\]$/i.exec(selector);
+      const walk = (el: MockElement): MockElement | null => {
+        for (const child of el.children) {
+          if (matchAttr) {
+            const [, tagSel, attrName, attrVal] = matchAttr;
+            if (child.tagName === tagSel.toUpperCase() && child.getAttribute(attrName) === attrVal) {
+              return child;
+            }
+          }
+          const nested = walk(child);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      return walk(element);
+    },
+  };
+  return element;
+}
+
+function mockKatex(tex: string): MockElement {
+  return mockEl(
+    'span',
+    { class: 'katex' },
+    mockEl('span', { class: 'katex-mathml' }, mockEl('annotation', { encoding: 'application/x-tex' }, tex)),
+    mockEl('span', { class: 'katex-html', 'aria-hidden': 'true' }, tex),
+  );
+}
+
+test('DOM table export preserves math pipes, links, inline code, emphasis, <br>, and rowSpan in Markdown and LaTeX', () => {
+  const domTable = mockEl(
+    'table',
+    {},
+    mockEl(
+      'thead',
+      {},
+      mockEl(
+        'tr',
+        {},
+        mockEl('th', { align: 'left' }, 'Group'),
+        mockEl('th', { align: 'center' }, 'Formula & Ref'),
+        mockEl('th', { align: 'right' }, 'Notes'),
+      ),
+    ),
+    mockEl(
+      'tbody',
+      {},
+      mockEl(
+        'tr',
+        {},
+        mockEl('td', { rowspan: '2', align: 'left' }, mockEl('strong', {}, 'Core'), ' ', mockEl('em', {}, 'v1')),
+        mockEl('td', { align: 'center' }, mockKatex('|x| + |y|'), ' | ', mockEl('a', { href: 'https://example.com/spec' }, 'Spec')),
+        mockEl('td', { align: 'right' }, mockEl('code', {}, 'a|b'), mockEl('br'), mockEl('del', {}, 'old')),
+      ),
+      mockEl(
+        'tr',
+        {},
+        mockEl('td', { align: 'center' }, mockEl('code', {}, 'x`y')),
+        mockEl('td', { align: 'right' }, 'ok'),
+      ),
+    ),
+  );
+
+  const data = extractTableData(domTable as unknown as Element);
+  assert.equal(data.body.length, 2);
+
+  const md = serializeTableToMarkdown(domTable as unknown as Element);
+  assert.equal(md, [
+    '| Group | Formula & Ref | Notes |',
+    '| :--- | :---: | ---: |',
+    '| **Core** *v1* | $|x| + |y|$ \\| [Spec](https://example.com/spec) | `a\\|b`<br>~~old~~ |',
+    '|  | ``x`y`` | ok |',
+  ].join('\n'));
+
+  const tex = serializeTableToLatex(domTable as unknown as Element);
+  assert.equal(tex, [
+    '\\begin{tabular}{lcr}',
+    '\\toprule',
+    'Group & Formula \\& Ref & Notes \\\\',
+    '\\midrule',
+    'Core v1 & $|x| + |y|$ | Spec & a|b old \\\\',
+    ' & x`y & ok \\\\',
+    '\\bottomrule',
+    '\\end{tabular}',
+  ].join('\n'));
+});
+
+test('serializeTableToLatex preserves alignment with combined rowSpan and colSpan', () => {
+  const complex: TableData = {
+    alignments: ['left', 'center', 'right'],
+    headers: [[
+      { text: 'Group', header: true, align: 'left', colSpan: 1, rowSpan: 1 },
+      { text: 'Pair', header: true, align: 'center', colSpan: 2, rowSpan: 1 },
+    ]],
+    body: [
+      [
+        { text: 'SpanA', header: false, align: 'left', colSpan: 1, rowSpan: 2 },
+        { text: 'Wide', header: false, align: 'center', colSpan: 2, rowSpan: 1 },
+      ],
+      [
+        { text: 'Left', header: false, align: 'center', colSpan: 1, rowSpan: 1 },
+        { text: 'Right', header: false, align: 'right', colSpan: 1, rowSpan: 1 },
+      ],
+    ],
+  };
+  assert.equal(serializeTableToLatex(complex), [
+    '\\begin{tabular}{lcr}',
+    '\\toprule',
+    'Group & \\multicolumn{2}{c}{Pair} \\\\',
+    '\\midrule',
+    'SpanA & \\multicolumn{2}{c}{Wide} \\\\',
+    ' & Left & Right \\\\',
+    '\\bottomrule',
+    '\\end{tabular}',
+  ].join('\n'));
+});
+
 test('serializeTableToCsv quotes commas, quotes, newlines, and edge spaces per RFC 4180', () => {
   const csv = serializeTableToCsv(sampleTable);
   assert.equal(csv, [
@@ -143,13 +300,21 @@ test('highlightCode preserves exact text verbatim and tokenizes supported langua
     ['markdown', '# Heading\n\nUse `code` and $x^2$.'],
   ];
 
-  for (const [language, code] of samples) {
-    assert.equal(isHighlightableLanguage(language), true, `Expected ${language} to be highlightable`);
-    const spans = highlightCode(code, language);
-    const reconstructed = spans.map(span => span.text).join('');
-    assert.equal(reconstructed, code, `Verbatim text mismatch for ${language}`);
-    assert.ok(spans.some(span => Boolean(span.className)), `Expected highlighted tokens for ${language}`);
+  const warnings: unknown[][] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args);
+  try {
+    for (const [language, code] of samples) {
+      assert.equal(isHighlightableLanguage(language), true, `Expected ${language} to be highlightable`);
+      const spans = highlightCode(code, language);
+      const reconstructed = spans.map(span => span.text).join('');
+      assert.equal(reconstructed, code, `Verbatim text mismatch for ${language}`);
+      assert.ok(spans.some(span => Boolean(span.className)), `Expected highlighted tokens for ${language}`);
+    }
+  } finally {
+    console.warn = origWarn;
   }
+  assert.deepEqual(warnings, [], 'Highlighting should not emit console warnings (e.g., unknown JSON property tag)');
 
   assert.equal(isHighlightableLanguage('unknown-lang-xyz'), false);
   const plain = highlightCode('plain text', 'unknown-lang-xyz');

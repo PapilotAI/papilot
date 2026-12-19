@@ -5,7 +5,7 @@ import { AttachmentDraft, attachmentDrafts as drafts, type UploadAttachment } fr
 import { browserStorage } from './storage.ts';
 import { Icon } from './icons.tsx';
 import { t, tn, useLanguage } from './i18n.ts';
-import { openImageLightbox } from './image-lightbox.tsx';
+import { openImageLightbox, useLightboxScope } from './image-lightbox.tsx';
 import {
   FILE_CARDS_FOLD_AT,
   imageCollageLayout,
@@ -56,14 +56,21 @@ export function DraftAttachments({ draft, upload, discard, disabled }: { draft: 
 function MessageImageGallery({ images }: { images: readonly Attachment[] }) {
   useLanguage();
   const resolveLink = useResourceLink();
-  const resolvedUrlsRef = useRef(new Map<string, string>());
+  const taskId = useLightboxScope();
+  const galleryRef = useRef<HTMLDivElement>(null);
   const layout = imageCollageLayout(images.length);
   const oddGrid = images.length > 3 && images.length % 2 === 1;
 
-  const openAt = (index: number) => {
+  const openAt = (index: number, ownerDocument: Document) => {
+    const resolvedById = new Map<string, string>();
+    galleryRef.current?.querySelectorAll<HTMLElement>('[data-attachment-id]').forEach(tile => {
+      const id = tile.dataset.attachmentId;
+      const src = tile.querySelector('img')?.getAttribute('src');
+      if (id && src) resolvedById.set(id, src);
+    });
     const items = images.map(file => {
       const route = attachmentUrl(file);
-      const src = resolvedUrlsRef.current.get(file.id) || resolveLink(route);
+      const src = resolvedById.get(file.id) || resolveLink(route);
       return {
         src,
         name: file.name,
@@ -71,11 +78,11 @@ function MessageImageGallery({ images }: { images: readonly Attachment[] }) {
         downloadUrl: resolveLink(route),
       };
     });
-    openImageLightbox({ images: items, index });
+    openImageLightbox({ images: items, index, ownerDocument, taskId });
   };
 
   return (
-    <div className="message-image-gallery" data-layout={layout} role="group" aria-label={t('Image attachments')}>
+    <div ref={galleryRef} className="message-image-gallery" data-layout={layout} role="group" aria-label={t('Image attachments')}>
       {images.map((file, index) => {
         const isTallFirst = layout === 'trio' && index === 0;
         const isWideLast = oddGrid && index === images.length - 1;
@@ -84,19 +91,17 @@ function MessageImageGallery({ images }: { images: readonly Attachment[] }) {
             key={file.id}
             type="button"
             className="attachment attachment-image-tile"
+            data-attachment-id={file.id}
             data-span-rows={isTallFirst ? '2' : undefined}
             data-span-cols={isWideLast ? '2' : undefined}
             aria-label={t('Preview {name}', { name: file.name })}
             title={file.name}
-            onClick={() => openAt(index)}
+            onClick={event => openAt(index, event.currentTarget.ownerDocument)}
           >
             <Resource route={attachmentUrl(file)}>
-              {url => {
-                if (url) resolvedUrlsRef.current.set(file.id, url);
-                return url
-                  ? <img src={url} alt={file.name} loading="lazy" decoding="async"/>
-                  : <span className="attachment-image-placeholder">{file.name}</span>;
-              }}
+              {url => url
+                ? <img src={url} alt={file.name} loading="lazy" decoding="async"/>
+                : <span className="attachment-image-placeholder">{file.name}</span>}
             </Resource>
           </button>
         );
@@ -105,15 +110,26 @@ function MessageImageGallery({ images }: { images: readonly Attachment[] }) {
   );
 }
 
-export function MessageAttachments({ files }: { files?: Attachment[] }) {
+export function MessageAttachments({
+  files,
+  standalone = false,
+  aboveBubble = false,
+}: {
+  files?: Attachment[];
+  standalone?: boolean;
+  aboveBubble?: boolean;
+}) {
   useLanguage();
   const [expanded, setExpanded] = useState(false);
   if (!files?.length) return null;
   const { images, others } = partitionAttachments(files);
   const { shown, hiddenCount, foldable } = visibleFileAttachments(others, expanded);
+  const className = 'message-attachments'
+    + (standalone ? ' message-attachments-standalone' : '')
+    + (aboveBubble ? ' message-attachments-above' : '');
 
   return (
-    <div className="message-attachments" aria-label={t('Attachments')}>
+    <div className={className} aria-label={t('Attachments')}>
       {images.length > 0 && <MessageImageGallery images={images}/>}
       {others.length > 0 && (
         <ul className="message-file-attachments">

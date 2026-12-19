@@ -1,17 +1,29 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import type { DiagramType, MathResolver } from 'pele/lazy';
 import { Icon } from './icons.tsx';
 import { t, useLanguage } from './i18n.ts';
 import { copyText } from './owner-window.ts';
-import { openImageLightbox } from './image-lightbox.tsx';
+import { openImageLightbox, useLightboxScope } from './image-lightbox.tsx';
 
 type PeleModule = typeof import('pele/lazy');
 type DomPurifyFactory = typeof import('dompurify').default;
+type DomPurifyInstance = ReturnType<DomPurifyFactory>;
 
 let pelePromise: Promise<PeleModule> | null = null;
 let purifyFactoryPromise: Promise<DomPurifyFactory> | null = null;
 let mathResolverPromise: Promise<MathResolver | null> | null = null;
 const loadedTypes = new Map<DiagramType, Promise<boolean>>();
+const purifyCache = new WeakMap<Window, DomPurifyInstance>();
+
+function getPurifier(createPurify: DomPurifyFactory, view: Window & typeof globalThis): DomPurifyInstance {
+  let purifier = purifyCache.get(view);
+  if (!purifier) {
+    purifier = createPurify(view);
+    purifyCache.set(view, purifier);
+  }
+  return purifier;
+}
 
 function loadPele(): Promise<PeleModule> {
   pelePromise ??= import('pele/lazy').catch(error => {
@@ -132,12 +144,15 @@ const CODE_COPY_RESET_MS = 1600;
 const CODE_COPY_FAILED_RESET_MS = 2200;
 let lastMermaidCopyAnnouncement = '';
 
-export function MarkdownMermaidBlock({ code, renderedCode }: { code: string; renderedCode: ReactNode }) {
+export function MarkdownMermaidBlock({ code, renderedCode, streaming = false }: { code: string; renderedCode: ReactNode; streaming?: boolean }) {
   useLanguage();
+  const taskId = useLightboxScope();
   const [showCode, setShowCode] = useState(false);
   const [wrapped, setWrapped] = useState(false);
   const [renderState, setRenderState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [canRetry, setCanRetry] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [announcement, setAnnouncement] = useState('');
 
@@ -154,22 +169,27 @@ export function MarkdownMermaidBlock({ code, renderedCode }: { code: string; ren
     };
   }, []);
 
-  // Chat Find can match inside the hidden Mermaid source fold; switch to code view when revealed.
+  const effectiveShowCode = showCode || streaming;
+
+  // Chat Find can match inside the hidden Mermaid source fold; switch synchronously to code view when revealed.
   useEffect(() => {
     const fold = foldRef.current;
     if (!fold) return;
-    const onReveal = () => setShowCode(true);
+    const onReveal = () => {
+      flushSync(() => setShowCode(true));
+    };
     fold.addEventListener('chat-find-reveal', onReveal);
     return () => fold.removeEventListener('chat-find-reveal', onReveal);
-  }, [showCode]);
+  }, [effectiveShowCode, renderState]);
 
   const trimmed = code.trim();
 
   useEffect(() => {
-    if (showCode) return;
+    if (effectiveShowCode) return;
     if (!trimmed) {
       setRenderState('error');
       setRenderError(t('The diagram is empty.'));
+      setCanRetry(false);
       return;
     }
 
@@ -177,8 +197,10 @@ export function MarkdownMermaidBlock({ code, renderedCode }: { code: string; ren
     let mountedDiagram: { destroy: () => void } | null = null;
     setRenderState('loading');
     setRenderError(null);
+    setCanRetry(false);
 
     void (async () => {
+      let loadingChunk = true;
       try {
         const [pele, createPurify] = await Promise.all([loadPele(), loadDomPurify()]);
         if (cancelled) return;
@@ -186,22 +208,26 @@ export function MarkdownMermaidBlock({ code, renderedCode }: { code: string; ren
         if (!type) {
           setRenderState('error');
           setRenderError(t('Unsupported or invalid Mermaid syntax.'));
+          setCanRetry(false);
           return;
         }
         const loaded = await loadDiagramChunk(pele, type);
         if (cancelled) return;
         if (!loaded) {
+          loadedTypes.delete(type);
           setRenderState('error');
           setRenderError(t('The diagram renderer could not load this diagram type.'));
+          setCanRetry(true);
           return;
         }
+        loadingChunk = false;
         const hasMathExpr = trimmed.includes('$$');
         const math = hasMathExpr ? await loadMathResolver() : null;
         if (cancelled) return;
         const host = diagramHostRef.current;
         if (!host) return;
         const view = host.ownerDocument.defaultView ?? window;
-        const purifier = createPurify(view);
+        const purifier = getPurifier(createPurify, view);
 
         const sanitize = (svg: string): Node => {
           const doc = host.ownerDocument;
@@ -236,17 +262,20 @@ export function MarkdownMermaidBlock({ code, renderedCode }: { code: string; ren
             if (cancelled) return;
             setRenderState('ready');
             setRenderError(null);
+            setCanRetry(false);
           },
           onError: error => {
             if (cancelled) return;
             setRenderState('error');
             setRenderError(error instanceof Error ? error.message : t('Unable to render diagram.'));
+            setCanRetry(false);
           },
         });
       } catch (error) {
         if (cancelled) return;
         setRenderState('error');
         setRenderError(error instanceof Error ? error.message : t('Unable to render diagram.'));
+        setCanRetry(loadingChunk);
       }
     })();
 
@@ -254,7 +283,7 @@ export function MarkdownMermaidBlock({ code, renderedCode }: { code: string; ren
       cancelled = true;
       mountedDiagram?.destroy();
     };
-  }, [trimmed, showCode]);
+  }, [trimmed, effectiveShowCode, retryCount]);
 
   async function copy(button: HTMLButtonElement) {
     if (!code) return;
@@ -282,6 +311,8 @@ export function MarkdownMermaidBlock({ code, renderedCode }: { code: string; ren
       images: [{ src: url, name: 'diagram.svg', mimeType: 'image/svg+xml' }],
       index: 0,
       ownsUrls: [url],
+      ownerDocument: svg.ownerDocument,
+      taskId,
     });
   }
 
@@ -289,19 +320,19 @@ export function MarkdownMermaidBlock({ code, renderedCode }: { code: string; ren
   const copyIcon = copyStatus === 'copied' ? 'check' : copyStatus === 'failed' ? 'alert' : 'copy';
   const toggleLabel = showCode ? t('Show diagram') : t('Show code');
   const wrapLabel = wrapped ? t('Disable line wrap') : t('Wrap lines');
-  const showingDiagramSurface = !showCode && renderState !== 'error';
+  const showingDiagramSurface = !effectiveShowCode && renderState !== 'error';
 
   return (
     <div
       className="markdown-code markdown-mermaid"
       data-language="mermaid"
-      data-view={showCode ? 'code' : renderState === 'error' ? 'error' : 'diagram'}
+      data-view={effectiveShowCode ? 'code' : renderState === 'error' ? 'error' : 'diagram'}
       data-wrap={wrapped ? 'true' : 'false'}
     >
       <div className="markdown-code-actions">
         <span className="markdown-code-lang">mermaid</span>
         <div className="markdown-code-buttons" role="toolbar" aria-label={t('Diagram actions')}>
-          {showCode && (
+          {effectiveShowCode && (
             <button
               type="button"
               className="markdown-code-btn"
@@ -313,7 +344,7 @@ export function MarkdownMermaidBlock({ code, renderedCode }: { code: string; ren
               <Icon name="wrapText" size={13}/>
             </button>
           )}
-          {(showCode || renderState !== 'error') && (
+          {!streaming && (showCode || renderState !== 'error') && (
             <button
               type="button"
               className="markdown-code-btn markdown-mermaid-toggle"
@@ -353,17 +384,29 @@ export function MarkdownMermaidBlock({ code, renderedCode }: { code: string; ren
         </div>
       </div>
 
-      {showCode ? (
+      {effectiveShowCode ? (
         <pre tabIndex={0}>{renderedCode}</pre>
       ) : (
         <>
           {renderState === 'error' && (
             <div className="markdown-mermaid-fallback">
-              <p className="markdown-mermaid-error-caption" role="status">
-                {renderError
-                  ? t('Unable to render diagram: {error}', { error: renderError })
-                  : t('Unable to render diagram.')}
-              </p>
+              <div className="markdown-mermaid-error-bar">
+                <p className="markdown-mermaid-error-caption" role="status">
+                  {renderError
+                    ? t('Unable to render diagram: {error}', { error: renderError })
+                    : t('Unable to render diagram.')}
+                </p>
+                {canRetry && (
+                  <button
+                    type="button"
+                    className="markdown-code-btn markdown-mermaid-retry"
+                    onClick={() => setRetryCount(count => count + 1)}
+                  >
+                    <Icon name="refresh" size={13}/>
+                    <span>{t('Retry')}</span>
+                  </button>
+                )}
+              </div>
               <pre tabIndex={0}>{renderedCode}</pre>
             </div>
           )}

@@ -11,7 +11,7 @@ import { agentLabel, defaultOfferedModel, offeredAgents } from './agent-choice.t
 import { AgentPicker } from './agent-picker.tsx';
 import { BrandIcon } from './brand-icon.tsx';
 import { AttachmentDraft, type UploadAttachment } from './attachment-draft.ts';
-import { DraftAttachments, MessageAttachments, useAttachmentDraft } from './attachments.tsx';
+import { DraftAttachments, MessageAttachments, partitionAttachments, useAttachmentDraft } from './attachments.tsx';
 import { BrowserResourceDraft } from './browser-resource-draft.ts';
 import { DraftBrowserResources, MessageBrowserResources, useBrowserResourceDraft } from './browser-resources.tsx';
 import { CollaborationDispatchCard } from './collaboration-dispatch.tsx';
@@ -25,7 +25,7 @@ import { ContextMeter } from './context-meter.tsx';
 import { ChangeSummary, FileDiffs } from './file-changes.tsx';
 import { errorText, locale, t, tn, useLanguage } from './i18n.ts';
 import { Icon } from './icons.tsx';
-import { ImageLightboxHost } from './image-lightbox.tsx';
+import { ImageLightboxHost, ImageLightboxScopeProvider } from './image-lightbox.tsx';
 import { Markdown } from './markdown.tsx';
 import { ManualTurnCard, type ManualExecutorPreview } from './manual-turn-card.tsx';
 import { SubmittedNoteContent } from './note-content.tsx';
@@ -360,7 +360,7 @@ export function createConversation(api: ConversationApi) {
     const speaker = sender.mine ? 'You' : sender.name;
     const notes = item.meta?.notes || readNotesInstructions(item.text);
     if (notes) return <NotesMessage item={item} notes={notes} onRevealChat={onRevealChat}/>;
-    const { skill, feedback, sendsFeedback, build } = item.meta || {};
+    const { skill, feedback, sendsFeedback, build, attachments, browserResources } = item.meta || {};
     // Papilot sent the agent a build its own edits broke.
     if (build) return <article className="message user notes-message build-message" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={t('Papilot sent the build error to {agent}, {time}', { agent, time: time(item.createdAt) })}><div className="message-body" title={time(item.createdAt)}>
       <div className="sent-notes-head"><Icon name="alert" size={14}/>{t('Build failed · sent to {agent}', { agent })}</div>
@@ -370,12 +370,28 @@ export function createConversation(api: ConversationApi) {
       <div className="sent-notes-head"><Icon name="paper" size={14}/>{t('Review feedback')}</div>
       {feedback && <FeedbackDetails feedback={feedback}/>}
     </div></article>;
-    return <article className="message user" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={senderLabel(sender, item.createdAt)}><SenderName sender={sender}/><div className="message-body" title={time(item.createdAt)}>
-      {skill && <SkillChip skill={skill}/>}{skill && item.text ? '\n' : ''}{item.text}
-      <MessageBrowserResources resources={item.meta?.browserResources}/>
-      <MessageAttachments files={item.meta?.attachments}/>
-      {feedback && <details className="feedback-attachment"><summary><Icon name="paper" size={13}/>{t('With review feedback')}</summary><FeedbackDetails feedback={feedback}/></details>}
-    </div></article>;
+    const { images, others } = partitionAttachments(attachments ?? []);
+    const hasBubbleContent = Boolean(item.text?.trim() || skill || feedback || browserResources?.length || others.length);
+    const mediaOnly = images.length > 0 && !hasBubbleContent;
+    const mediaAboveText = images.length > 0 && hasBubbleContent;
+    if (mediaOnly) {
+      return <article className="message user message-media-only" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={senderLabel(sender, item.createdAt)}>
+        <SenderName sender={sender}/>
+        <div className="message-media-standalone" title={time(item.createdAt)}>
+          <MessageAttachments files={images} standalone/>
+        </div>
+      </article>;
+    }
+    return <article className={'message user' + (mediaAboveText ? ' message-has-media-above' : '')} data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={senderLabel(sender, item.createdAt)}>
+      <SenderName sender={sender}/>
+      {mediaAboveText && <div className="message-media-above" title={time(item.createdAt)}><MessageAttachments files={images} standalone aboveBubble/></div>}
+      <div className="message-body" title={time(item.createdAt)}>
+        {skill && <SkillChip skill={skill}/>}{skill && item.text ? '\n' : ''}{item.text}
+        <MessageBrowserResources resources={browserResources}/>
+        <MessageAttachments files={others}/>
+        {feedback && <details className="feedback-attachment"><summary><Icon name="paper" size={13}/>{t('With review feedback')}</summary><FeedbackDetails feedback={feedback}/></details>}
+      </div>
+    </article>;
   }
 
   // Memoized: polling and typing re-render the thread, and unchanged items can skip it.
@@ -408,7 +424,7 @@ export function createConversation(api: ConversationApi) {
     if (item.type === 'user') return <UserMessage item={item} agent={agent} onRevealChat={onRevealChat}/>;
     if (item.type === 'assistant') {
       const speaker = item.meta?.advisor || agent;
-      return <article className="message assistant" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={`${speaker}, ${time(item.createdAt)}`}>{item.meta?.advisor && <div className="message-author"><BrandIcon name="chatgpt" size={14}/>{item.meta.advisor}</div>}<div className="message-body markdown"><Markdown text={item.text}/></div><div className="message-actions"><CopyButton text={item.text}/><time dateTime={new Date(item.createdAt).toISOString()}>{time(item.createdAt)}</time></div></article>;
+      return <article className="message assistant" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={`${speaker}, ${time(item.createdAt)}`}>{item.meta?.advisor && <div className="message-author"><BrandIcon name="chatgpt" size={14}/>{item.meta.advisor}</div>}<div className="message-body markdown"><Markdown text={item.text} streaming={item.status === 'inProgress'}/></div><div className="message-actions"><CopyButton text={item.text}/><time dateTime={new Date(item.createdAt).toISOString()}>{time(item.createdAt)}</time></div></article>;
     }
     const files = item.type === 'files' ? editedFiles(item, root) : [];
     const label = toolLabel(item, root);
@@ -425,7 +441,7 @@ export function createConversation(api: ConversationApi) {
     const row = <details className={'tool-item ' + state} data-kind={item.type === 'tool' ? item.tool?.kind || 'tool' : item.type} data-workflow={wfKind || undefined}><summary><Icon name={toolIcon(item)} size={14}/><span className="tool-label">{label}{note && <span className="tool-note">{note}</span>}</span>{state === 'running' ? <span className="spinner" aria-label={t('Running')}/> : state && <span className="tool-status">{item.status === 'declined' ? t('Declined') : state === 'stopped' ? t('Stopped') : t('Failed')}</span>}</summary>
       {item.type === 'files' ? <FileDiffs changes={item.changes} files={files}/> : detail && <pre>{detail}</pre>}
       {steps?.length && depth < 3 ? <div className="tool-group-items worker-steps">{steps.map(step => step.type === 'assistant'
-        ? <div key={step.id} className="worker-message markdown"><Markdown text={step.text}/></div>
+        ? <div key={step.id} className="worker-message markdown"><Markdown text={step.text} streaming={step.status === 'inProgress'}/></div>
         : <TimelineEntry key={step.id} item={step} agent={agent} root={root} pages={false} steps={allSteps?.get(step.id)} allSteps={allSteps?.get(step.id)?.some(child => allSteps.has(child.id)) ? allSteps : undefined} depth={depth + 1}/>)}</div> : null}
       {isWorkflowRow && item.changes?.length ? <FileDiffs changes={item.changes} files={item.changes.map(change => change.path)}/> : null}
       {stoppable && state === 'running' && <StopWorker item={item}/>}
@@ -489,6 +505,7 @@ export function createConversation(api: ConversationApi) {
     const searchInputRef = useRef<HTMLInputElement>(null);
     const searchMatchesRef = useRef<ChatSearchMatch[]>([]);
     const searchIndexRef = useRef(0); searchIndexRef.current = searchIndex;
+    const searchQueryRef = useRef(''); searchQueryRef.current = searchQuery;
     const searchOpenRef = useRef(false); searchOpenRef.current = searchOpen;
     const lastSearchQueryRef = useRef('');
     const returnFocusRef = useRef<HTMLElement | null>(null);
@@ -496,6 +513,7 @@ export function createConversation(api: ConversationApi) {
     const draggingSelectionRef = useRef(false);
     const flashTimerRef = useRef<number | null>(null);
     const flashArticleRef = useRef<HTMLElement | null>(null);
+    const revealFrameRef = useRef<number | null>(null);
     // A chat the author scrolled back through opens at the same place; one that
     // was following the latest messages opens at the end, as before.
     const place = 'chat:' + task.id, back = useRef(readPlace<number>(place));
@@ -738,22 +756,64 @@ export function createConversation(api: ConversationApi) {
     }, [clearSearchFallbackMarks, highlightOwner]);
 
     const jumpToSearchMatch = useCallback((index: number, scroll = true) => {
-      const matches = searchMatchesRef.current;
+      if (revealFrameRef.current !== null) {
+        viewOf(threadRef.current).cancelAnimationFrame(revealFrameRef.current);
+        revealFrameRef.current = null;
+      }
+      let matches = searchMatchesRef.current;
       if (!matches.length) {
         setSearchIndex(0);
         applySearchHighlights([], 0);
         return;
       }
-      const wrapped = ((index % matches.length) + matches.length) % matches.length;
-      setSearchIndex(wrapped);
-      const target = matches[wrapped];
+      let wrapped = ((index % matches.length) + matches.length) % matches.length;
+      let target = matches[wrapped];
       if (scroll) {
         back.current = undefined;
         shouldFollow.current = false;
         setFollowing(false);
-        revealDetailsForRange(target.range);
+        if (revealDetailsForRange(target.range) && threadRef.current && searchQueryRef.current.trim()) {
+          const nextMatches = findThreadMatches(threadRef.current, searchQueryRef.current);
+          searchMatchesRef.current = nextMatches;
+          setSearchTotal(nextMatches.length);
+          matches = nextMatches;
+          if (!matches.length) {
+            setSearchIndex(0);
+            applySearchHighlights([], 0);
+            return;
+          }
+          wrapped = ((wrapped % matches.length) + matches.length) % matches.length;
+          target = matches[wrapped];
+          // If reveal ran inside a React effect where flushSync defers commit, refresh once the revealed <pre> mounts.
+          const startNode = target.range.startContainer;
+          const startEl = startNode.nodeType === 1 ? (startNode as Element) : startNode.parentElement;
+          if (startEl?.closest('[data-chat-find-fold]')) {
+            const targetIndex = wrapped;
+            const queryAtJump = searchQueryRef.current;
+            const view = viewOf(threadRef.current);
+            revealFrameRef.current = view.requestAnimationFrame(() => {
+              revealFrameRef.current = null;
+              const threadEl = threadRef.current;
+              if (!threadEl || !searchOpenRef.current || searchQueryRef.current !== queryAtJump) return;
+              const refreshed = findThreadMatches(threadEl, queryAtJump);
+              searchMatchesRef.current = refreshed;
+              setSearchTotal(refreshed.length);
+              if (!refreshed.length) {
+                setSearchIndex(0);
+                applySearchHighlights([], 0);
+                return;
+              }
+              const idx = ((targetIndex % refreshed.length) + refreshed.length) % refreshed.length;
+              const nextTarget = refreshed[idx];
+              setSearchIndex(idx);
+              if (scroller.current) scrollRangeIntoView(scroller.current, nextTarget.range, nextTarget.element);
+              applySearchHighlights(refreshed, idx);
+            });
+          }
+        }
         if (scroller.current) scrollRangeIntoView(scroller.current, target.range, target.element);
       }
+      setSearchIndex(wrapped);
       applySearchHighlights(matches, wrapped);
     }, [applySearchHighlights]);
 
@@ -774,6 +834,10 @@ export function createConversation(api: ConversationApi) {
     }, []);
 
     const closeSearch = useCallback(() => {
+      if (revealFrameRef.current !== null) {
+        viewOf(threadRef.current).cancelAnimationFrame(revealFrameRef.current);
+        revealFrameRef.current = null;
+      }
       setSearchOpen(false);
       setSearchQuery('');
       setSearchTotal(0);
@@ -958,6 +1022,7 @@ export function createConversation(api: ConversationApi) {
       const threadEl = threadRef.current;
       return () => {
         if (flashTimerRef.current !== null) viewOf(threadEl).clearTimeout(flashTimerRef.current);
+        if (revealFrameRef.current !== null) viewOf(threadEl).cancelAnimationFrame(revealFrameRef.current);
         clearChatHighlights(threadEl, highlightOwner);
       };
     }, [highlightOwner]);
@@ -1095,7 +1160,7 @@ export function createConversation(api: ConversationApi) {
       ? { id: editingQueued.skill.id, name: editingQueued.skill.name, ...(editingQueued.skill.icon ? { icon: editingQueued.skill.icon } : {}), description: '', hint: '', source: 'builtin' }
       : null;
     // The chat's tab, among the side panels' (panel-groups.tsx), names it.
-    return <section ref={panelRef} id={primary ? 'conversation-panel' : undefined} className="activity-panel" aria-label={t('{agent} conversation', { agent: agentName(task) })}>
+    return <ImageLightboxScopeProvider taskId={task.id}><section ref={panelRef} id={primary ? 'conversation-panel' : undefined} className="activity-panel" aria-label={t('{agent} conversation', { agent: agentName(task) })}>
       <div ref={historyRef} className={hasMinimap ? 'conversation-history has-minimap' : 'conversation-history'}>
         {searchOpen && <ChatFind inputRef={searchInputRef} query={searchQuery} matches={{ current: searchTotal ? searchIndex + 1 : 0, total: searchTotal }} onQuery={setSearchQuery} onNext={previous => jumpToSearchMatch(searchIndex + (previous ? -1 : 1))} onClose={closeSearch}/>}
         <div className="messages" ref={scroller} onWheel={clearJumpingUp} onPointerDown={clearJumpingUp} onScroll={() => { if (scroller.current && back.current === undefined) { const el = scroller.current; const nearEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 90; if (jumpingUpRef.current) { if (!nearEnd) clearJumpingUp(); else return; } shouldFollow.current = nearEnd; setFollowing(nearEnd); savePlace(place, nearEnd ? undefined : Math.round(el.scrollTop)); } }}><div ref={threadRef} className="thread">
@@ -1217,8 +1282,8 @@ export function createConversation(api: ConversationApi) {
           </div>}/>
         {hint && <p className="composer-hint" role="status">{hint}</p>}
       </div>
-      {primary && <ImageLightboxHost/>}
-    </section>;
+      <ImageLightboxHost ownerTaskId={task.id} ownerRef={panelRef} primary={primary}/>
+    </section></ImageLightboxScopeProvider>;
   }
 
   return { Activity, Composer };

@@ -6,7 +6,7 @@ import Fastify from 'fastify';
 import staticFiles from '@fastify/static';
 import { chromium, expect } from './playwright.mjs';
 
-const SCREENSHOT_DIR = process.env.WS2_SCREENSHOT_DIR || path.resolve('test-results/ws2');
+const SCREENSHOT_DIR = path.resolve(process.env.PAPILOT_SCREENSHOT_DIR || 'test-results');
 fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
 fs.mkdirSync('test-results', { recursive: true });
 
@@ -36,6 +36,10 @@ const tableAndCodeMarkdown = [
   '',
   '```latex',
   longLatexLine,
+  '```',
+  '',
+  '```json',
+  '{"model": "papilot", "accuracy": 97.1, "verified": true}',
   '```',
 ].join('\n');
 
@@ -85,6 +89,7 @@ const snapshot = {
 };
 
 const singleImageFile = { id: 'img-single', projectId: 'paper', name: 'loss-curve.png', size: 24_800, mime: 'image/png' };
+const bannerImageFile = { id: 'img-banner', projectId: 'paper', name: 'panoramic-banner.png', size: 12_400, mime: 'image/png' };
 const collageImages = [
   { id: 'img-1', projectId: 'paper', name: 'figure-1-overview.png', size: 42_100, mime: 'image/png' },
   { id: 'img-2', projectId: 'paper', name: 'figure-2-ablation.png', size: 31_400, mime: 'image/png' },
@@ -137,6 +142,14 @@ const items = [
     text: 'Here are the three updated figures and manuscript source files.',
     createdAt: 1793935600000,
     meta: { attachments: [...collageImages, ...extraFiles] },
+  },
+  {
+    id: 'user-media-only',
+    taskId: task.id,
+    type: 'user',
+    text: '',
+    createdAt: 1793935605000,
+    meta: { attachments: [bannerImageFile] },
   },
 ];
 
@@ -216,14 +229,21 @@ async function placeChatFull(page) {
 }
 
 const errors = [];
+const warnings = [];
 
 try {
   const context = await browser.newContext({ locale: 'en-US', colorScheme: 'light', viewport: { width: 1280, height: 860 } });
   const page = await context.newPage();
   page.on('pageerror', error => errors.push(`pageerror: ${error.message}`));
+  page.on('console', msg => {
+    if (msg.type() === 'warning' || msg.type() === 'error') {
+      warnings.push(`${msg.type()}: ${msg.text()}`);
+    }
+  });
 
   const imageBytes = new Map([
     ['img-single', await makeChartPng(page, { width: 520, height: 300, bg: '#f8fafc', accent: '#1b4ed8', title: 'Training Loss Curve', bars: [0.92, 0.76, 0.58, 0.44, 0.31, 0.22, 0.16] })],
+    ['img-banner', await makeChartPng(page, { width: 640, height: 100, bg: '#eef2ff', accent: '#1b4ed8', title: 'Wide Banner', bars: [0.6, 0.85, 0.7, 0.95, 0.5, 0.8] })],
     ['img-1', await makeChartPng(page, { width: 640, height: 480, bg: '#f5f7ff', accent: '#1b4ed8', title: 'Figure 1: Architecture', bars: [0.45, 0.68, 0.85, 0.94] })],
     ['img-2', await makeChartPng(page, { width: 480, height: 320, bg: '#f0fdf4', accent: '#15803d', title: 'Figure 2: Ablation', bars: [0.55, 0.72, 0.88, 0.96] })],
     ['img-3', await makeChartPng(page, { width: 480, height: 320, bg: '#fdf4ff', accent: '#7c3aed', title: 'Figure 3: Latency', bars: [0.84, 0.62, 0.39, 0.24] })],
@@ -263,12 +283,14 @@ try {
   await expect(tableWrap).toBeVisible();
   await tableWrap.scrollIntoViewIfNeeded();
 
-  // Verify syntax highlighting tokens exist in Python and LaTeX code blocks.
+  // Verify syntax highlighting tokens exist in Python, LaTeX, and JSON code blocks.
   const pythonBlock = page.locator('.markdown-code[data-language="python"]').first();
   await expect(pythonBlock.locator('code .tok-kw').first()).toBeVisible();
   await expect(pythonBlock.locator('code .tok-cmt').first()).toBeVisible();
   const latexBlock = page.locator('.markdown-code[data-language="latex"]').first();
   await expect(latexBlock.locator('code .tok-type').first()).toBeVisible();
+  const jsonBlock = page.locator('.markdown-code[data-language="json"]').first();
+  await expect(jsonBlock.locator('code .tok-prop').first()).toBeVisible();
 
   // Verify horizontal overflow on long LaTeX block disappears when Wrap lines is toggled.
   const overflowBefore = await latexBlock.evaluate(el => {
@@ -370,14 +392,53 @@ try {
   await page.keyboard.press('Escape');
   await expect(lightbox).toBeHidden();
 
-  // 3. Inline Image Thumbnails / Collage + File Folding + Lightbox Navigation & Zoom
-  const singleGallery = page.locator('.message[data-item-id="user-table"] .message-image-gallery');
+  // Verify Chat Find reveals hidden Mermaid diagram source synchronously and highlights visible code.
+  const modKey = process.platform === 'darwin' ? 'Meta' : 'Control';
+  await page.locator('#conversation-panel textarea').click();
+  await page.keyboard.press(`${modKey}+f`);
+  const findInput = page.locator('.chat-find input');
+  await expect(findInput).toBeVisible();
+  await findInput.fill('LaTeX Compiler');
+  await expect(validMermaid).toHaveAttribute('data-view', 'code');
+  await expect(validMermaid.locator('pre')).toContainText('LaTeX Compiler');
+  await expect.poll(() => page.evaluate(() => {
+    const hl = CSS.highlights?.get('chat-search-current');
+    if (!hl || hl.size === 0) return false;
+    for (const range of hl) {
+      if (range.startContainer.isConnected && range.startContainer.parentElement?.closest('.markdown-mermaid pre')) {
+        return true;
+      }
+    }
+    return false;
+  })).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.chat-find')).toHaveCount(0);
+  await toggleBtn.click();
+  await expect(validMermaid).toHaveAttribute('data-view', 'diagram');
+  await expect(validMermaid.locator('.markdown-mermaid-svg-host svg')).toBeVisible({ timeout: 10_000 });
+
+  // 3. Inline Image Thumbnails / Collage + Standalone Media + File Folding + Lightbox Navigation & Zoom
+  const userTableMsg = page.locator('.message[data-item-id="user-table"]');
+  await expect(userTableMsg).toHaveClass(/message-has-media-above/);
+  const singleGallery = userTableMsg.locator('.message-media-above .message-image-gallery');
   await expect(singleGallery).toHaveAttribute('data-layout', 'single');
   await expect(singleGallery.locator('.attachment-image-tile')).toHaveCount(1);
 
+  const mediaOnlyMsg = page.locator('.message[data-item-id="user-media-only"]');
+  await expect(mediaOnlyMsg).toHaveClass(/message-media-only/);
+  await expect(mediaOnlyMsg.locator('.message-body')).toHaveCount(0);
+  const bannerImg = mediaOnlyMsg.locator('.message-media-standalone .attachment-image-tile img');
+  await expect(bannerImg).toBeVisible();
+  const bannerAspect = await bannerImg.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return r.width / r.height;
+  });
+  assert.ok(Math.abs(bannerAspect - 6.4) < 0.25, `Panoramic banner should keep natural 6.4:1 aspect ratio, got ${bannerAspect}`);
+
   const collageMessage = page.locator('.message[data-item-id="user-collage"]');
+  await expect(collageMessage).toHaveClass(/message-has-media-above/);
   await collageMessage.scrollIntoViewIfNeeded();
-  const trioGallery = collageMessage.locator('.message-image-gallery');
+  const trioGallery = collageMessage.locator('.message-media-above .message-image-gallery');
   await expect(trioGallery).toHaveAttribute('data-layout', 'trio');
   await expect(trioGallery.locator('.attachment-image-tile')).toHaveCount(3);
   await expect(trioGallery.locator('.attachment-image-tile').first()).toHaveAttribute('data-span-rows', '2');
@@ -423,16 +484,25 @@ try {
   await page.keyboard.press('ArrowLeft');
   await expect(lightbox.locator('.image-lightbox-name')).toHaveText('figure-1-overview.png');
 
-  // Zoom in -> screenshot -> Reset zoom -> Escape close
+  // Zoom in -> screenshot -> Enter/Space toggle on viewport -> Reset zoom -> Backdrop click close
   await lightbox.getByRole('button', { name: 'Zoom in' }).click();
   await expect(lightbox.locator('.image-lightbox-zoom-label')).toHaveText('150%');
   await page.screenshot({ animations: 'disabled', path: path.join(SCREENSHOT_DIR, 'ws2-lightbox-open-dark.png') });
+  const viewport = lightbox.locator('.image-lightbox-viewport');
+  await viewport.focus();
+  await page.keyboard.press('Enter');
+  await expect(lightbox.locator('.image-lightbox-zoom-label')).toHaveText('100%');
+  await page.keyboard.press('Space');
+  await expect(lightbox.locator('.image-lightbox-zoom-label')).toHaveText('200%');
   await lightbox.getByRole('button', { name: 'Reset zoom' }).click();
   await expect(lightbox.locator('.image-lightbox-zoom-label')).toHaveText('100%');
-  await page.keyboard.press('Escape');
+  await lightbox.click({ position: { x: 10, y: 10 } });
   await expect(lightbox).toBeHidden();
 
   assert.deepEqual(errors, []);
+  const highlightWarnings = warnings.filter(msg => msg.includes('Unknown highlighting tag'));
+  assert.deepEqual(highlightWarnings, [], `Unexpected syntax highlighting warnings: ${highlightWarnings.join('; ')}`);
+  assert.deepEqual(warnings, [], `Unexpected console warnings/errors: ${warnings.join('; ')}`);
   await context.close();
   console.log('PASS: rich markdown (table copy menu, syntax highlight, line wrap, mermaid + fallback, image collage + folding + lightbox) verified.');
 } finally {
