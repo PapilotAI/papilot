@@ -3,16 +3,16 @@ import { Icon } from '../icons.tsx';
 import { markText, NoteQuote } from '../note-content.tsx';
 import { t } from '../i18n.ts';
 import { bodyLengthMessage, bodyTooLong } from './comment-model.ts';
-import type { CommentConflict, ViewerComment } from './storage.ts';
+import type { ViewerComment } from './storage.ts';
 import { SharedWithPapilotLink } from './state-screen.tsx';
 
 export type CommentsLoadState = 'loading' | 'ready' | 'error';
 
 /**
- * An edit in progress: the draft, its message, and the revision and text it began from. The viewer keeps
- * these per share, so an edit survives its card or the whole panel leaving and coming back.
+ * An edit in progress: the draft and its message. The viewer keeps these per share, so an edit (such as one
+ * whose save was refused) survives its card or the whole panel leaving and coming back.
  */
-export type CommentEdit = { draft: string; error: string; base: number; start: string };
+export type CommentEdit = { draft: string; error: string };
 
 function CommentCard({
   comment,
@@ -20,13 +20,10 @@ function CommentCard({
   active,
   editable,
   readOnly,
-  conflict,
   onSelect,
   onEdit,
   onDelete,
   onRetry,
-  onReapplyConflict,
-  onKeepServerConflict,
   edits,
 }: {
   comment: ViewerComment;
@@ -34,36 +31,28 @@ function CommentCard({
   active: boolean;
   editable: boolean;
   readOnly: boolean;
-  conflict?: CommentConflict;
   onSelect: () => void;
   /** Throws when the edit was not saved; the editor then keeps it with the message. */
-  onEdit: (body: string, baseRevision: number, startBody: string) => void;
+  onEdit: (body: string) => void;
   onDelete: () => void;
   onRetry: () => void;
-  onReapplyConflict: () => void;
-  onKeepServerConflict: () => void;
   edits: Map<string, CommentEdit>;
 }) {
-  const kept = edits.get(comment.clientId);
-  const [editing, setEditing] = useState(Boolean(kept));
-  const [draft, setDraft] = useState(kept?.draft ?? comment.body);
-  const [editError, setEditError] = useState(kept?.error ?? '');
-  // The revision the edit builds on, kept from when editing began.
-  const [baseRevision, setBaseRevision] = useState(kept?.base ?? comment.revision);
-  const [startBody, setStartBody] = useState(kept?.start ?? comment.body);
-
-  useEffect(() => {
-    if (editing) edits.set(comment.clientId, { draft, error: editError, base: baseRevision, start: startBody });
+  const [edit, setEdit] = useState<CommentEdit | null>(() => edits.get(comment.clientId) ?? null);
+  // The share-level map changes in the same step as the card, so an edit that ended stays ended even if
+  // the card unmounts before rendering again.
+  const putEdit = (next: CommentEdit | null) => {
+    if (next) edits.set(comment.clientId, next);
     else edits.delete(comment.clientId);
-  }, [edits, comment.clientId, editing, draft, editError, baseRevision, startBody]);
+    setEdit(next);
+  };
+  const editing = edit !== null;
+  const draft = edit?.draft ?? comment.body;
+  const editError = edit?.error ?? '';
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const textareaId = useId();
   const errorId = useId();
   const deleting = comment.kind === 'delete';
-
-  useEffect(() => {
-    if (!editing) setDraft(comment.body);
-  }, [comment.body, editing]);
 
   useEffect(() => {
     if (!editing || !textareaRef.current) return;
@@ -80,18 +69,7 @@ function CommentCard({
   }, [draft, editing]);
 
   function startEdit() {
-    if (!editable) return;
-    setBaseRevision(comment.revision);
-    setStartBody(comment.body);
-    setDraft(comment.body);
-    setEditError('');
-    setEditing(true);
-  }
-
-  function cancelEdit() {
-    setEditing(false);
-    setEditError('');
-    setDraft(comment.body);
+    if (editable) putEdit({ draft: comment.body, error: '' });
   }
 
   function submitEdit() {
@@ -99,21 +77,20 @@ function CommentCard({
     if (!deleting && !trimmed) return;
     // Keep the draft and say how to fix it rather than shortening the reviewer's text.
     if (bodyTooLong(trimmed)) {
-      setEditError(bodyLengthMessage());
+      putEdit({ draft, error: bodyLengthMessage() });
       textareaRef.current?.focus();
       return;
     }
     if (trimmed !== comment.body) {
       try {
-        onEdit(trimmed, baseRevision, startBody);
+        onEdit(trimmed);
       } catch (error) {
-        setEditError(error instanceof Error ? error.message : String(error));
+        putEdit({ draft, error: error instanceof Error ? error.message : String(error) });
         textareaRef.current?.focus();
         return;
       }
     }
-    setEditing(false);
-    setEditError('');
+    putEdit(null);
   }
 
   const displayBody = deleting
@@ -122,7 +99,7 @@ function CommentCard({
 
   return (
     <li
-      className={'share-comment-item' + (active ? ' active' : '') + (conflict ? ' has-conflict' : '')}
+      className={'share-comment-item' + (active ? ' active' : '')}
       data-comment={comment.clientId}
     >
       <div className="share-comment-head">
@@ -135,7 +112,7 @@ function CommentCard({
           <span className="share-comment-num" data-kind={comment.kind ?? undefined}>{number}</span>
           <span className="share-comment-page">{t('Page {n}', { n: comment.page + 1 })}</span>
         </button>
-        {editable && !editing && !conflict && (
+        {editable && !editing && (
           <div className="share-comment-tools">
             <button
               type="button"
@@ -186,13 +163,13 @@ function CommentCard({
             aria-invalid={editError ? 'true' : undefined}
             aria-describedby={editError ? errorId : undefined}
             onChange={event => {
-              setDraft(event.target.value);
-              if (editError && !bodyTooLong(event.target.value)) setEditError('');
+              const value = event.target.value;
+              putEdit({ draft: value, error: editError && !bodyTooLong(value) ? '' : editError });
             }}
             onKeyDown={event => {
               if (event.key === 'Escape') {
                 event.preventDefault();
-                cancelEdit();
+                putEdit(null);
                 return;
               }
               // IME-safe Enter-to-submit (MWG ime-safe-enter-submit: guard isComposing and Safari keyCode 229).
@@ -213,7 +190,7 @@ function CommentCard({
             <button
               type="button"
               className="button secondary compact"
-              onClick={cancelEdit}
+              onClick={() => putEdit(null)}
             >
               {t('Cancel')}
             </button>
@@ -230,7 +207,7 @@ function CommentCard({
         <p className="share-comment-body" data-kind={comment.kind ?? undefined}>{displayBody}</p>
       )}
 
-      {comment.pending && !conflict && (
+      {comment.pending && (
         <div className={'share-comment-sync' + (comment.failedError ? ' failed' : '')} role="status">
           {comment.failedError ? (
             <>
@@ -247,42 +224,6 @@ function CommentCard({
         </div>
       )}
 
-      {conflict && (
-        <div className="share-conflict-box" role="alert">
-          <div className="share-conflict-head">
-            <Icon name="alert" size={14}/>
-            <strong>{t('This comment was updated elsewhere.')}</strong>
-          </div>
-          <div className="share-conflict-compare">
-            <div>
-              <span className="share-conflict-label">{t('Server version')}</span>
-              <p>{conflict.serverComment.body || markText({ kind: conflict.serverComment.kind ?? undefined, comment: '' })}</p>
-            </div>
-            {conflict.attemptedOp !== 'delete' && conflict.attemptedBody !== undefined && (
-              <div>
-                <span className="share-conflict-label">{t('Your version')}</span>
-                <p>{conflict.attemptedBody || markText({ kind: comment.kind ?? undefined, comment: '' })}</p>
-              </div>
-            )}
-          </div>
-          {!readOnly && <div className="share-conflict-actions">
-            <button
-              type="button"
-              className="button primary compact"
-              onClick={onReapplyConflict}
-            >
-              {conflict.attemptedOp === 'delete' ? t('Delete anyway') : t('Reapply my edit')}
-            </button>
-            <button
-              type="button"
-              className="button secondary compact"
-              onClick={onKeepServerConflict}
-            >
-              {t('Keep server version')}
-            </button>
-          </div>}
-        </div>
-      )}
     </li>
   );
 }
@@ -296,7 +237,6 @@ export function CommentsPanel({
   acceptingComments,
   readOnly,
   participantName,
-  conflicts,
   loadState,
   onReload,
   showClose,
@@ -305,8 +245,6 @@ export function CommentsPanel({
   onEdit,
   onDelete,
   onRetry,
-  onReapplyConflict,
-  onKeepServerConflict,
   onRename,
   onClose,
   edits,
@@ -319,18 +257,15 @@ export function CommentsPanel({
   acceptingComments: boolean;
   readOnly: boolean;
   participantName: string | null;
-  conflicts: Record<string, CommentConflict>;
   loadState: CommentsLoadState;
   onReload: () => void;
   showClose: boolean;
   onSelectCurrent: (comment: ViewerComment) => void;
   onSelectEarlier: (comment: ViewerComment) => void;
-  onEdit: (comment: ViewerComment, body: string, baseRevision: number, startBody: string) => void;
+  onEdit: (comment: ViewerComment, body: string) => void;
   edits: Map<string, CommentEdit>;
   onDelete: (comment: ViewerComment) => void;
   onRetry: (clientId: string) => void;
-  onReapplyConflict: (conflict: CommentConflict) => void;
-  onKeepServerConflict: (clientId: string) => void;
   onRename: () => void;
   onClose: () => void;
 }) {
@@ -401,17 +336,11 @@ export function CommentsPanel({
                     active={activeId === comment.clientId && viewingSnapshotId === latestSnapshotId}
                     editable={editable}
                     readOnly={readOnly}
-                    conflict={conflicts[comment.clientId]}
                     onSelect={() => onSelectCurrent(comment)}
                     edits={edits}
-                    onEdit={(body, base, start) => onEdit(comment, body, base, start)}
+                    onEdit={body => onEdit(comment, body)}
                     onDelete={() => onDelete(comment)}
                     onRetry={() => onRetry(comment.clientId)}
-                    onReapplyConflict={() => {
-                      const conflict = conflicts[comment.clientId];
-                      if (conflict) onReapplyConflict(conflict);
-                    }}
-                    onKeepServerConflict={() => onKeepServerConflict(comment.clientId)}
                   />
                 ))}
               </ol>
@@ -429,17 +358,11 @@ export function CommentsPanel({
                       active={activeId === comment.clientId && viewingSnapshotId === comment.snapshotId}
                       editable={editable}
                       readOnly={readOnly}
-                      conflict={conflicts[comment.clientId]}
                       onSelect={() => onSelectEarlier(comment)}
                       edits={edits}
-                      onEdit={(body, base, start) => onEdit(comment, body, base, start)}
+                      onEdit={body => onEdit(comment, body)}
                       onDelete={() => onDelete(comment)}
                       onRetry={() => onRetry(comment.clientId)}
-                      onReapplyConflict={() => {
-                        const conflict = conflicts[comment.clientId];
-                        if (conflict) onReapplyConflict(conflict);
-                      }}
-                      onKeepServerConflict={() => onKeepServerConflict(comment.clientId)}
                     />
                   ))}
                 </ol>

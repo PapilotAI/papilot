@@ -39,19 +39,16 @@ import {
   addComment,
   deleteIntent,
   editIntent,
-  keepMine,
   loadPreferredName,
   markCreateSent,
   mergeServerAndOutbox,
   nextRequest,
-  outboxConflicts,
   outboxKeyPrefix,
   participantStorageKey,
   retryEntry,
   settleConflict,
   settleFailed,
   settleSaved,
-  type CommentConflict,
   type Outbox,
   type OutboxEntry,
   type OutboxRequest,
@@ -191,9 +188,8 @@ export function ShareApp() {
   const [nameBusy, setNameBusy] = useState(false);
   const [nameError, setNameError] = useState('');
   const pendingJoinRef = useRef<PendingJoin | null>(null);
-  // Whether a note card on the PDF is being written, and the revision of each comment when it began.
+  // Whether a note card on the PDF is being written.
   const [pdfEditing, setPdfEditing] = useState(false);
-  const pdfEditBaseRef = useRef(new Map<string, { revision: number; body: string }>());
   // Edits in progress in the comments panel, kept for the share so closing the panel loses none.
   const commentEditsRef = useRef(new Map<string, CommentEdit>());
 
@@ -411,6 +407,7 @@ export function ShareApp() {
             continue;
           }
           if (error.code === 'revision_conflict' && error.current) {
+            // The newer revision is the reviewer's own save from another tab: rebase and send again.
             const serverCurrent = error.current;
             recordServerComment(clientId, serverCurrent);
             if (!applyEntry(generation, clientId, latest => settleConflict(latest, serverCurrent))) return;
@@ -675,7 +672,6 @@ export function ShareApp() {
   const canCommentOnCurrentPdf = commentsOpenHere && !readOnly;
 
   const allComments = useMemo(() => mergeServerAndOutbox(serverComments, outbox), [serverComments, outbox]);
-  const conflicts = useMemo(() => outboxConflicts(outbox), [outbox]);
 
   const currentVersionComments = useMemo(
     () => allComments.filter(comment => comment.snapshotId === latestSnapshotId),
@@ -743,18 +739,12 @@ export function ShareApp() {
     });
   }, [saveNewComment, takePendingJoin]);
 
-  /**
-   * `baseRevision` and `startBody`: the comment's revision and text when the reviewer began editing it.
-   * While the comment still shows that text, the edit builds on its current revision, which includes the
-   * reviewer's own saves that landed meanwhile. Once it shows other text, the edit builds on the revision
-   * it began from (1 for a comment whose create was unconfirmed), so the newer version meets a conflict.
-   */
-  const handleEditComment = useCallback((comment: ViewerComment, nextBody: string, baseRevision = comment.revision, startBody = comment.body) => {
+  /** The reviewer's latest save wins: it is sent on the latest revision this tab knows, and a 409 rebases it. */
+  const handleEditComment = useCallback((comment: ViewerComment, nextBody: string) => {
     if (bodyTooLong(nextBody)) throw new Error(bodyLengthMessage());
     const body = normalizeBody(nextBody);
-    const current = allCommentsRef.current.find(item => item.clientId === comment.clientId) ?? comment;
-    const base = current.body === startBody ? current.revision : (baseRevision || 1);
-    applyChange(comment.clientId, entry => editIntent(entry, comment.clientId, body, base));
+    const serverRevision = serverCommentsRef.current.find(item => item.clientId === comment.clientId)?.revision ?? comment.revision;
+    applyChange(comment.clientId, entry => editIntent(entry, comment.clientId, body, serverRevision));
     void flush();
   }, [applyChange, flush]);
 
@@ -908,23 +898,6 @@ export function ShareApp() {
     else void loadComments();
   }, [applyEntry, flush, loadComments]);
 
-  const handleReapplyConflict = useCallback((conflict: CommentConflict) => {
-    applyEntry(generationRef.current, conflict.clientId, keepMine);
-    void flush();
-  }, [applyEntry, flush]);
-
-  const handleKeepServerConflict = useCallback((clientId: string) => {
-    applyEntry(generationRef.current, clientId, () => null);
-  }, [applyEntry]);
-
-  const allCommentsRef = useRef(allComments);
-  allCommentsRef.current = allComments;
-  // Stable, so a note card reports only when its editing starts or ends.
-  const handlePdfEditing = useCallback((editing: boolean) => {
-    if (editing) pdfEditBaseRef.current = new Map(allCommentsRef.current.map(comment => [comment.clientId, { revision: comment.revision, body: comment.body }]));
-    setPdfEditing(editing);
-  }, []);
-
   // A read-only tab keeps the note card being written, so its text stays visible after a refused save.
   const noteActions = useMemo<PdfNoteActions | undefined>(() => {
     if (!commentsOpenHere || (readOnly && !pdfEditing)) return undefined;
@@ -952,15 +925,14 @@ export function ShareApp() {
       },
       edit: async (note: Annotation, nextComment: string) => {
         const match = allComments.find(item => item.clientId === note.id);
-        const began = pdfEditBaseRef.current.get(note.id);
-        if (match) handleEditComment(match, nextComment, began?.revision ?? match.revision, began?.body ?? match.body);
+        if (match) handleEditComment(match, nextComment);
       },
-      onEditing: handlePdfEditing,
+      onEditing: setPdfEditing,
       onBusy: () => {},
       disabled: false,
       saveLabel: t('Save comment'),
     };
-  }, [allComments, commentsOpenHere, pdfEditing, readOnly, saveNewComment, handleDeleteComment, handleEditComment, handlePdfEditing]);
+  }, [allComments, commentsOpenHere, pdfEditing, readOnly, saveNewComment, handleDeleteComment, handleEditComment]);
 
   const handleSubmitPastedToken = useCallback((nextToken: string) => {
     setHashToken(nextToken);
@@ -989,13 +961,12 @@ export function ShareApp() {
   }
 
   const entries = Object.values(outbox);
-  const conflictCount = Object.keys(conflicts).length;
-  const pendingCount = entries.length - conflictCount;
+  const pendingCount = entries.length;
   // Saves that wait for a comment list to confirm the reviewer count as failed once that list failed.
   const reviewerBlocked = reviewerStatus === 'unknown' || (reviewerStatus === 'unchecked' && commentsLoad === 'error');
   const failedCount = entries.filter(entry => Boolean(entry.error)).length + (reviewerBlocked ? pendingCount : 0);
   // A read-only tab sends and retries nothing; its notice says what to do instead.
-  const showSyncStatus = !readOnly && (flushing || pendingCount > 0 || failedCount > 0 || conflictCount > 0 || offline);
+  const showSyncStatus = !readOnly && (flushing || pendingCount > 0 || failedCount > 0 || offline);
   const totalCommentsCount = currentVersionComments.length + earlierVersionComments.length;
 
   const commentsPanelNode = (
@@ -1008,7 +979,6 @@ export function ShareApp() {
       acceptingComments={share.acceptingComments}
       readOnly={readOnly}
       participantName={participant?.displayName ?? null}
-      conflicts={conflicts}
       loadState={commentsLoad}
       onReload={() => void loadComments()}
       showClose={narrow || sidebarOpen}
@@ -1018,8 +988,6 @@ export function ShareApp() {
       edits={commentEditsRef.current}
       onDelete={handleDeleteComment}
       onRetry={handleRetryComment}
-      onReapplyConflict={handleReapplyConflict}
-      onKeepServerConflict={handleKeepServerConflict}
       onRename={() => {
         setNameError('');
         setNameDialogMode('rename');
@@ -1047,15 +1015,10 @@ export function ShareApp() {
         <div className="share-header-controls">
           {showSyncStatus && (
             <div
-              className={'share-sync-pill' + (conflictCount > 0 || failedCount > 0 ? ' warning' : '')}
+              className={'share-sync-pill' + (failedCount > 0 ? ' warning' : '')}
               role="status"
             >
-              {conflictCount > 0 ? (
-                <>
-                  <Icon name="alert" size={14}/>
-                  <span>{tn(conflictCount, '{n} conflict to resolve', '{n} conflicts to resolve')}</span>
-                </>
-              ) : offline && pendingCount > 0 ? (
+              {offline && pendingCount > 0 ? (
                 <>
                   <Icon name="alert" size={14}/>
                   <span>{t('Offline — retrying…')}</span>
@@ -1110,7 +1073,7 @@ export function ShareApp() {
             <Icon name="notes" size={16}/>
             <span className="share-comments-toggle-label">{t('Comments')}</span>
             <span className="share-comments-toggle-count">{totalCommentsCount}</span>
-            {(conflictCount > 0 || failedCount > 0) && <span className="share-alert-dot" aria-hidden="true"/>}
+            {failedCount > 0 && <span className="share-alert-dot" aria-hidden="true"/>}
           </button>
         </div>
       </header>

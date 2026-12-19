@@ -108,7 +108,7 @@ html, body, #root {
   flex-shrink: 0;
 }
 
-/* Sync status pill (rendered only while pending/failed/offline/conflict) */
+/* Sync status pill (rendered only while pending/failed/offline) */
 .share-sync-pill {
   display: inline-flex;
   align-items: center;
@@ -413,10 +413,6 @@ html, body, #root {
   box-shadow: 0 0 0 1px var(--accent-line);
 }
 
-.share-comment-item.has-conflict {
-  border-color: var(--amber-line);
-}
-
 .share-comment-head {
   display: flex;
   align-items: center;
@@ -590,55 +586,6 @@ html, body, #root {
 
 .share-comment-sync.failed {
   color: var(--amber-text);
-}
-
-/* 409 Conflict box */
-.share-conflict-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: var(--r);
-  border: 1px solid var(--amber-line);
-  background: var(--amber-soft);
-  color: var(--text);
-  font-size: 12px;
-}
-
-.share-conflict-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--amber-text);
-}
-
-.share-conflict-compare {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.share-conflict-compare p {
-  margin: 2px 0 0;
-  padding: 5px 8px;
-  border-radius: var(--r-sm);
-  background: var(--raised);
-  border: 1px solid var(--line);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.share-conflict-label {
-  display: block;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-2);
-}
-
-.share-conflict-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 
 .share-comments-footer {

@@ -10,11 +10,15 @@ export interface StoredParticipant {
   displayName: string;
 }
 
-// One outbox entry per comment (clientId): the server state the reviewer's
-// change builds on and the reviewer's latest intent for that comment. The app
-// sends at most one request per comment, derived from the entry, and when a
-// request settles it reconciles the entry against the intent as it is then
-// (which may have changed meanwhile) instead of clearing it.
+// One outbox entry per comment (clientId): the latest server revision the
+// viewer knows and the reviewer's latest intent for that comment. The app sends
+// at most one request per comment, derived from the entry, and when a request
+// settles it reconciles the entry against the intent as it is then (which may
+// have changed meanwhile) instead of clearing it.
+//
+// Only the reviewer can change their comments, and only from this browser, so
+// a newer server revision is always their own save from another tab: the
+// latest save wins, and a stale revision is rebased rather than shown.
 export type CommentIntent = { op: 'save'; body: string } | { op: 'delete' };
 
 export interface OutboxEntry {
@@ -26,8 +30,6 @@ export interface OutboxEntry {
   /** The create may have reached the server, so retries resend this exact payload. */
   createSent?: boolean;
   intent: CommentIntent;
-  /** Server version from a 409, shown until the reviewer chooses. Blocks sending. */
-  conflict?: ShareGuestComment;
   error?: string;
   /** A failure that retrying the same request will not fix; waits for the reviewer. */
   paused?: boolean;
@@ -41,13 +43,6 @@ export type OutboxRequest =
   | { op: 'create'; payload: ShareGuestCommentCreate }
   | { op: 'edit'; body: string; baseRevision: number }
   | { op: 'delete'; revision: number };
-
-export interface CommentConflict {
-  clientId: string;
-  attemptedOp: 'edit' | 'delete';
-  attemptedBody?: string;
-  serverComment: ShareGuestComment;
-}
 
 export interface ViewerComment extends ShareGuestComment {
   pending?: 'create' | 'edit' | 'delete';
@@ -158,7 +153,9 @@ function parseEntry(raw: string | null, clientId: string): OutboxEntry | null {
     const validIntent = intent?.op === 'delete' || (intent?.op === 'save' && typeof intent.body === 'string');
     if (!entry || entry.clientId !== clientId || typeof entry.revision !== 'number' || !validIntent) return null;
     if (entry.revision === 0 && !entry.create) return null;
-    return entry as OutboxEntry;
+    // Earlier builds stopped an entry at a 409 with `conflict`; it is sent like any other now.
+    const { conflict: _conflict, ...rest } = entry as OutboxEntry & { conflict?: unknown };
+    return rest as OutboxEntry;
   } catch {
     return null;
   }
@@ -255,22 +252,21 @@ export function addComment(clientId: string, payload: ShareGuestCommentCreate, n
 }
 
 /**
- * `baseRevision` is the server revision the reviewer's text was written against.
- * An entry confirmed past it is lowered to it, so the server answers with a
- * conflict instead of the stale text replacing a newer version. Returns null
- * when there is nothing to edit: no entry and no confirmed revision.
+ * Records the reviewer's new text. Without an entry, the edit is sent on
+ * `serverRevision`, the comment's latest known revision; a comment with none
+ * known exists on the server only if its create was confirmed elsewhere, so
+ * its first revision (1) stands in, and a 409 rebases it.
  */
 export function editIntent(
   entry: OutboxEntry | undefined,
   clientId: string,
   body: string,
-  baseRevision: number,
+  serverRevision: number,
   now = new Date().toISOString(),
-): OutboxEntry | null {
-  if (!entry) return baseRevision > 0 ? { clientId, revision: baseRevision, intent: { op: 'save', body }, createdAt: now, updatedAt: now } : null;
+): OutboxEntry {
+  if (!entry) return { clientId, revision: Math.max(serverRevision, 1), intent: { op: 'save', body }, createdAt: now, updatedAt: now };
   const create = entry.create && !entry.createSent ? { ...entry.create, body } : entry.create;
-  const revision = Math.min(entry.revision, baseRevision || entry.revision);
-  return { ...entry, revision, create, intent: { op: 'save', body }, error: undefined, paused: undefined, updatedAt: now };
+  return { ...entry, create, intent: { op: 'save', body }, error: undefined, paused: undefined, updatedAt: now };
 }
 
 /** Returns null when the comment never reached the server, so nothing needs sending. */
@@ -289,15 +285,9 @@ export function retryEntry(entry: OutboxEntry | undefined): OutboxEntry | null {
   return entry ? { ...entry, error: undefined, paused: undefined } : null;
 }
 
-/** Reapply the reviewer's intent on top of the server version shown in the conflict. */
-export function keepMine(entry: OutboxEntry | undefined): OutboxEntry | null {
-  if (!entry?.conflict) return entry ?? null;
-  return { ...entry, revision: Math.max(entry.revision, entry.conflict.revision), conflict: undefined, error: undefined, paused: undefined };
-}
-
 /** The request that moves the comment toward the intent, or null while it waits for the reviewer. */
 export function nextRequest(entry: OutboxEntry): OutboxRequest | null {
-  if (entry.conflict || entry.paused) return null;
+  if (entry.paused) return null;
   if (entry.revision === 0) return entry.create ? { op: 'create', payload: entry.create } : null;
   if (entry.intent.op === 'delete') return { op: 'delete', revision: entry.revision };
   return { op: 'edit', body: entry.intent.body, baseRevision: entry.revision };
@@ -317,16 +307,19 @@ export function settleSaved(entry: OutboxEntry | undefined, saved: ShareGuestCom
   if (!entry) return null;
   // A late answer older than the confirmed revision says nothing about what the server has now.
   if (saved.revision < entry.revision) return entry;
-  if (entry.intent.op === 'save' && entry.intent.body === saved.body && !entry.conflict) return null;
+  if (entry.intent.op === 'save' && entry.intent.body === saved.body) return null;
   return confirmed(entry, Math.max(entry.revision, saved.revision));
 }
 
-/** 409 revision_conflict: keep the latest intent and show it against the server version. */
+/**
+ * 409 revision_conflict: the newer revision is the reviewer's own save from another tab, so the
+ * latest intent is rebased onto it and sent again; done if the server already has that text.
+ */
 export function settleConflict(entry: OutboxEntry | undefined, current: ShareGuestComment): OutboxEntry | null {
   if (!entry) return null;
   if (current.revision < entry.revision) return entry;
   if (entry.intent.op === 'save' && entry.intent.body === current.body) return null;
-  return { ...confirmed(entry, current.revision), conflict: current };
+  return confirmed(entry, current.revision);
 }
 
 export function settleFailed(
@@ -343,20 +336,6 @@ export function settleFailed(
   return { ...entry, error: failure.error, paused: failure.paused };
 }
 
-export function outboxConflicts(outbox: Outbox): Record<string, CommentConflict> {
-  const conflicts: Record<string, CommentConflict> = {};
-  for (const entry of Object.values(outbox)) {
-    if (!entry.conflict) continue;
-    conflicts[entry.clientId] = {
-      clientId: entry.clientId,
-      attemptedOp: entry.intent.op === 'delete' ? 'delete' : 'edit',
-      ...(entry.intent.op === 'save' ? { attemptedBody: entry.intent.body } : {}),
-      serverComment: entry.conflict,
-    };
-  }
-  return conflicts;
-}
-
 export function mergeServerAndOutbox(serverComments: ShareGuestComment[], outbox: Outbox): ViewerComment[] {
   const merged: ViewerComment[] = [];
   const seen = new Set<string>();
@@ -364,7 +343,7 @@ export function mergeServerAndOutbox(serverComments: ShareGuestComment[], outbox
   for (const comment of serverComments) {
     seen.add(comment.clientId);
     const entry = outbox[comment.clientId];
-    if (!entry || entry.conflict) {
+    if (!entry) {
       merged.push(comment);
     } else if (entry.intent.op === 'delete') {
       // A pending delete hides the comment unless it failed for good.
@@ -374,11 +353,6 @@ export function mergeServerAndOutbox(serverComments: ShareGuestComment[], outbox
       const revision = Math.max(comment.revision, entry.revision);
       merged.push({ ...comment, body: entry.intent.body, revision, updatedAt: entry.updatedAt, pending: 'edit', failedError: entry.error, paused: entry.paused });
     }
-  }
-
-  // A conflict stays shown with its choices even when the comment list no longer has the comment.
-  for (const entry of Object.values(outbox)) {
-    if (entry.conflict && !seen.has(entry.clientId)) merged.push(entry.conflict);
   }
 
   const unconfirmed = Object.values(outbox)

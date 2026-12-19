@@ -119,6 +119,8 @@ function createMockShareState() {
       comments: new Map(), // clientId -> record
       failNextWrite: false,
       forceConflictClientId: null,
+      // revision_conflict answers sent; the viewer rebases and resends each one without asking.
+      revisionConflicts: 0,
       failCommentsList: false,
       failView: false,
       failPdf: false,
@@ -246,6 +248,12 @@ async function startMockShareServer(state) {
       return null;
     }
     return participant;
+  }
+
+  function revisionConflict(share, reply, existing) {
+    share.revisionConflicts += 1;
+    const { participantId: _p, deletedAt: _d, ...current } = existing;
+    return reply.code(409).send({ error: 'Revision conflict', code: 'revision_conflict', current });
   }
 
   async function passWriteGate(share, request) {
@@ -379,8 +387,7 @@ async function startMockShareServer(state) {
         existing.updatedAt = new Date().toISOString();
       }
       if (existing.revision !== body.baseRevision) {
-        const { participantId: _p, deletedAt: _d, ...current } = existing;
-        return reply.code(409).send({ error: 'Revision conflict', code: 'revision_conflict', current });
+        return revisionConflict(share, reply, existing);
       }
       existing.body = String(body.body ?? '');
       existing.revision += 1;
@@ -394,7 +401,7 @@ async function startMockShareServer(state) {
       const same = existing.snapshotId === body.snapshotId && existing.body === body.body && existing.page === body.page;
       const { participantId: _p, deletedAt: _d, ...current } = existing;
       if (same) return current;
-      return reply.code(409).send({ error: 'Revision conflict', code: 'revision_conflict', current });
+      return revisionConflict(share, reply, existing);
     }
 
     if (body.snapshotId !== share.latestSnapshotId) {
@@ -436,10 +443,7 @@ async function startMockShareServer(state) {
     if (existing?.deletedAt) return reply.code(204).send();
     if (!existing) return reply.code(404).send({ error: 'Comment not found', code: 'not_found' });
     const rev = Number(request.query?.revision);
-    if (existing.revision !== rev) {
-      const { participantId: _p, deletedAt: _d, ...current } = existing;
-      return reply.code(409).send({ error: 'Revision conflict', code: 'revision_conflict', current });
-    }
+    if (existing.revision !== rev) return revisionConflict(share, reply, existing);
     existing.revision += 1;
     existing.deletedAt = new Date().toISOString();
     return reply.code(204).send();
@@ -657,7 +661,7 @@ const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHA
 try {
   // 1. Desktop light-mode core flow: missing token -> paste link -> PDF render -> name prompt ->
   //    text comment -> point comment -> delete mark -> edit -> delete -> reload persistence ->
-  //    offline retry -> 409 conflict -> earlier version.
+  //    offline retry -> 409 rebased silently (latest save wins) -> earlier version.
   const desktopContext = await browser.newContext({
     viewport: { width: 1440, height: 900 },
     colorScheme: 'light',
@@ -775,23 +779,18 @@ try {
   await expect(page.locator('.share-sync-pill')).toHaveCount(0);
   assert.deepEqual(await storedOutbox(page, 'shr_active01'), []);
 
-  // 1i. 409 revision_conflict: trigger conflict on edit -> show server version -> reapply!
+  // 1i. 409 revision_conflict: a newer revision can only be the reviewer's own save from another tab, so the
+  //     viewer rebases the edit onto it and sends it again without asking. The latest save wins.
   const firstClientId = await page.locator('.share-comment-item').first().getAttribute('data-comment');
   activeShare.forceConflictClientId = firstClientId;
-  await page.locator('.share-comment-item').first().getByRole('button', { name: 'Edit comment' }).click();
-  await page.locator('.share-comment-item').first().locator('textarea.share-comment-textarea').fill('My conflicting edit');
-  await page.locator('.share-comment-item').first().getByRole('button', { name: 'Save comment' }).click();
-
-  const conflictBox = page.locator('.share-conflict-box');
-  await expect(conflictBox).toBeVisible();
-  await expect(conflictBox).toContainText('Server updated version from another tab');
-  await expect(conflictBox).toContainText('My conflicting edit');
-  await page.screenshot({ path: path.join(SCREENSHOT_DIR, '06-conflict-409-desktop-light.png'), animations: 'disabled' });
-
-  await conflictBox.getByRole('button', { name: 'Reapply my edit' }).click();
-  await expect(conflictBox).toHaveCount(0);
+  await editCard(page.locator('.share-comment-item').first(), 'My latest edit');
+  await expect.poll(() => activeShare.comments.get(firstClientId)?.body).toBe('My latest edit');
+  assert.equal(activeShare.revisionConflicts, 1, 'the edit met a 409 and was resent on the newer revision');
   await expect(page.locator('.share-sync-pill')).toHaveCount(0);
-  await expect(page.locator('.share-comment-item').first()).toContainText('My conflicting edit');
+  await expect(page.locator('.share-comment-item').first()).toContainText('My latest edit');
+  await expect(page.locator('.share-comment-item [role="alert"]')).toHaveCount(0);
+  assert.deepEqual(await storedOutbox(page, 'shr_active01'), []);
+  await page.screenshot({ path: path.join(SCREENSHOT_DIR, '06-latest-save-after-409-desktop-light.png'), animations: 'disabled' });
 
   // 1j. Earlier version: seed a comment on snp_v1, reload, verify "On an earlier version" & read-only switch!
   const participantEntry = [...activeShare.participants.values()][0];
@@ -936,17 +935,18 @@ try {
     await mobilePage.mouse.click(15, 420);
     await expect(drawer).toBeHidden();
 
-    // A 409 in the drawer shows both versions until the reviewer chooses.
+    // A 409 in the drawer is rebased and resent: the phone edit wins without a prompt.
     activeShare.forceConflictClientId = firstClientId;
+    const conflictsBefore = activeShare.revisionConflicts;
     await mobilePage.locator('.share-comments-toggle').click();
     const mobileCard = drawer.locator('.share-comment-item').first();
-    await mobileCard.getByRole('button', { name: 'Edit comment' }).click();
-    await mobileCard.locator('textarea').fill(`Phone edit in ${scheme}`);
-    await mobileCard.getByRole('button', { name: 'Save comment' }).click();
-    await expect(drawer.locator('.share-conflict-box')).toContainText(`Phone edit in ${scheme}`);
-    await mobilePage.screenshot({ path: path.join(SCREENSHOT_DIR, `21-mobile-conflict-${scheme}.png`), animations: 'disabled' });
-    await drawer.getByRole('button', { name: 'Keep server version' }).click();
-    await expect(drawer.locator('.share-conflict-box')).toHaveCount(0);
+    await editCard(mobileCard, `Phone edit in ${scheme}`);
+    await expect.poll(() => activeShare.comments.get(firstClientId)?.body).toBe(`Phone edit in ${scheme}`);
+    assert.equal(activeShare.revisionConflicts, conflictsBefore + 1);
+    await expect(mobileCard).toContainText(`Phone edit in ${scheme}`);
+    await expect(mobileCard.locator('[role="alert"]')).toHaveCount(0);
+    await expect(mobilePage.locator('.share-sync-pill')).toHaveCount(0);
+    await mobilePage.screenshot({ path: path.join(SCREENSHOT_DIR, `21-mobile-latest-save-${scheme}.png`), animations: 'disabled' });
     await drawer.getByRole('button', { name: 'Close comments' }).click();
 
     // A failed comment load shows a retry in the drawer.
@@ -1043,8 +1043,9 @@ try {
     await editCard.getByRole('button', { name: 'Cancel' }).click();
     assert.equal(liveComments(share, reviewer)[0].body, 'Edit two');
 
-    // 5e. A 409 for an older edit shows the newest edit, and survives a reload until resolved.
+    // 5e. A 409 for an older edit rebases the newest edit and sends it; nothing asks the reviewer.
     share.forceConflictClientId = '11111111-1111-4111-8111-111111111111';
+    const conflictsBefore = share.revisionConflicts;
     release = holdWrites(share);
     await editCard.getByRole('button', { name: 'Edit comment' }).click();
     await editCard.locator('textarea').fill('Older draft');
@@ -1055,22 +1056,19 @@ try {
     await editCard.locator('textarea').fill('Newest draft');
     await editCard.getByRole('button', { name: 'Save comment' }).click();
     release();
-    const conflictBox = outboxPage.locator('.share-conflict-box');
-    await expect(conflictBox).toBeVisible();
-    await expect(conflictBox).toContainText('Server updated version from another tab');
-    await expect(conflictBox).toContainText('Newest draft');
-    await expect(conflictBox).not.toContainText('Older draft');
-    await outboxPage.screenshot({ path: path.join(SCREENSHOT_DIR, '18-conflict-latest-edit-desktop-light.png'), animations: 'disabled' });
-    await outboxPage.reload({ waitUntil: 'networkidle' });
-    await expect(conflictBox).toBeVisible();
-    await expect(conflictBox).toContainText('Newest draft');
-    await outboxPage.getByRole('button', { name: 'Switch to dark theme' }).click();
-    await outboxPage.screenshot({ path: path.join(SCREENSHOT_DIR, '19-conflict-after-reload-desktop-dark.png'), animations: 'disabled' });
-    await outboxPage.getByRole('button', { name: 'Switch to light theme' }).click();
-    await conflictBox.getByRole('button', { name: 'Reapply my edit' }).click();
-    await expect(conflictBox).toHaveCount(0);
     await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Newest draft');
     await expect.poll(() => storedOutbox(outboxPage, share.shareId)).toEqual([]);
+    assert.equal(share.revisionConflicts, conflictsBefore + 1, 'the older draft met a 409');
+    assert.equal(share.writes.filter(write => write.body?.body === 'Older draft').length, 1, 'the older draft is not resent');
+    await expect(outboxPage.locator('.share-sync-pill')).toHaveCount(0);
+    await expect(editCard).toContainText('Newest draft');
+    await expect(editCard.locator('[role="alert"]')).toHaveCount(0);
+    await outboxPage.screenshot({ path: path.join(SCREENSHOT_DIR, '18-latest-edit-after-409-desktop-light.png'), animations: 'disabled' });
+    await outboxPage.reload({ waitUntil: 'networkidle' });
+    await expect(editCard).toContainText('Newest draft');
+    await outboxPage.getByRole('button', { name: 'Switch to dark theme' }).click();
+    await outboxPage.screenshot({ path: path.join(SCREENSHOT_DIR, '19-latest-edit-after-reload-desktop-dark.png'), animations: 'disabled' });
+    await outboxPage.getByRole('button', { name: 'Switch to light theme' }).click();
 
     // 5f. A failed comment load is an error with a retry, not an empty review, and reconnecting reloads it.
     share.failCommentsList = true;
@@ -1383,8 +1381,8 @@ try {
     await context.close();
   }
 
-  // 12. An edit begun before another tab saved a newer version meets a conflict instead of overwriting it,
-  //     and a tab whose edit storage refuses keeps the text in its editor and stops writing.
+  // 12. An edit begun before another tab saved a newer version is saved over it: both are the reviewer's,
+  //     and the latest save wins. A tab whose edit storage refuses keeps the text in its editor and stops writing.
   {
     const share = addPaper('tok_stale_paper_1234567', 'shr_stale01', 'Stale Edit Paper');
     const reviewer = seedParticipant(share, 'Stale Reviewer');
@@ -1405,14 +1403,15 @@ try {
     await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
     await tabA.waitForTimeout(300);
     await cardA.getByRole('button', { name: 'Save comment' }).click();
-    const conflict = cardA.locator('.share-conflict-box');
-    await expect(conflict).toContainText('Text from tab B');
-    await expect(conflict).toContainText('Text from tab A');
-    assert.ok(share.writes.some(write => write.body?.body === 'Text from tab A' && write.body?.baseRevision === 1), 'the edit is sent on the revision it began from');
-    assert.equal(liveComments(share, reviewer)[0].body, 'Text from tab B');
-    await conflict.getByRole('button', { name: 'Reapply my edit' }).click();
     await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Text from tab A');
-    await expect(tabB.locator('.share-conflict-box')).toHaveCount(0);
+    assert.equal(liveComments(share, reviewer)[0].revision, 3, 'saved on top of tab B\'s revision');
+    await expect(cardA).toContainText('Text from tab A');
+    await expect(tabB.locator('.share-comment-item').first()).toContainText('Text from tab A');
+    for (const tab of [tabA, tabB]) {
+      await expect(tab.locator('.share-comment-item [role="alert"]')).toHaveCount(0);
+      await expect(tab.locator('.share-sync-pill')).toHaveCount(0);
+    }
+    await expect.poll(() => storedOutbox(tabA, share.shareId)).toEqual([]);
 
     // Storage refuses tab A's next edit: the editor keeps it with the reason, and tab B sends from then on.
     const writesBefore = share.writes.length;
@@ -1684,37 +1683,62 @@ try {
     await context.close();
   }
 
-  // 20. An edit begun while the comment's create was still unconfirmed meets a conflict when another tab
-  //     saved a newer version meanwhile, instead of overwriting it.
+  // 20. A tab that began editing a comment while its create was unconfirmed saves later than the sending tab,
+  //     which meanwhile confirmed the create, saved revision 2 and queued another edit offline. The later save
+  //     replaces the queued one and is sent on revision 2: the latest save wins, with no prompt and no error.
   {
     const share = addPaper('tok_early_paper_1234567', 'shr_early01', 'Early Edit Paper');
     const reviewer = seedParticipant(share, 'Early Reviewer');
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
     await rememberParticipant(context, share, reviewer);
+    // Lets the test take a tab offline without failing any request.
+    await context.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'onLine', { get: () => !window.__offline, configurable: true });
+    });
     const tabA = await context.newPage();
     const tabB = await context.newPage();
     const monitorA = await attachMonitors(tabA);
     const monitorB = await attachMonitors(tabB);
+    // Tab A opens first and sends.
     await openShare(tabA, 'tok_early_paper_1234567');
     await openShare(tabB, 'tok_early_paper_1234567');
     const release = holdWrites(share);
     await addPointComment(tabA, 'Created in tab A', 0.3);
     await expect.poll(() => share.heldWrites).toBe(1);
-    const cardA = tabA.locator('.share-comment-item').first();
-    await cardA.getByRole('button', { name: 'Edit comment' }).click();
-    await cardA.locator('textarea').fill('Stale text from tab A');
-    release();
-    await expect.poll(() => liveComments(share, reviewer)[0]?.revision).toBe(1);
     const cardB = tabB.locator('.share-comment-item').first();
     await expect(cardB).toContainText('Created in tab A');
-    await editCard(cardB, 'Saved by tab B');
+    await cardB.getByRole('button', { name: 'Edit comment' }).click();
+    await cardB.locator('textarea').fill('Later save from tab B');
+    // Tab B's comment lists arrive late, so it hears of tab A's saves well after they land.
+    await tabB.route(url => url.pathname === '/api/s/comments', async route => {
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      await route.continue();
+    });
+    release();
+    await expect.poll(() => liveComments(share, reviewer)[0]?.revision).toBe(1);
+    const cardA = tabA.locator('.share-comment-item').first();
+    await editCard(cardA, 'Saved by tab A');
     await expect.poll(() => liveComments(share, reviewer)[0]?.revision).toBe(2);
-    await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
-    await cardA.getByRole('button', { name: 'Save comment' }).click();
-    const conflict = cardA.locator('.share-conflict-box');
-    await expect(conflict).toContainText('Saved by tab B');
-    await expect(conflict).toContainText('Stale text from tab A');
-    assert.equal(liveComments(share, reviewer)[0].body, 'Saved by tab B');
+    await tabA.evaluate(() => { window.__offline = true; window.dispatchEvent(new Event('offline')); });
+    await editCard(cardA, 'Queued offline in tab A');
+    await expect.poll(async () => (await storedOutbox(tabA, share.shareId)).join()).toContain('Queued offline in tab A');
+    await expect(tabB.locator('.share-comment-item textarea')).toHaveValue('Later save from tab B', { timeout: 10_000 });
+    await tabB.locator('.share-comment-item').first().getByRole('button', { name: 'Save comment' }).click();
+    await expect.poll(async () => (await storedOutbox(tabA, share.shareId)).join()).toContain('Later save from tab B');
+    await tabA.evaluate(() => { window.__offline = false; window.dispatchEvent(new Event('online')); });
+    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Later save from tab B');
+    assert.equal(liveComments(share, reviewer)[0].revision, 3, 'saved on top of revision 2');
+    assert.ok(!share.writes.some(write => write.body?.body === 'Queued offline in tab A'), 'the replaced intent is never sent');
+    await expect.poll(() => storedOutbox(tabA, share.shareId)).toEqual([]);
+    for (const tab of [tabA, tabB]) {
+      await expect(tab.locator('.share-comment-item').first()).toContainText('Later save from tab B', { timeout: 10_000 });
+      await expect(tab.locator('.share-comment-item [role="alert"]')).toHaveCount(0);
+      await expect(tab.locator('.share-sync-pill')).toHaveCount(0);
+    }
+    // Tab B's late lists, some requested before the last save, settle on it too.
+    await tabB.waitForTimeout(3500);
+    await expect(cardB).toContainText('Later save from tab B');
+    await tabB.screenshot({ path: path.join(SCREENSHOT_DIR, '31-latest-save-wins-desktop-light.png'), animations: 'disabled' });
     await monitorA.assertClean('early-edit-a');
     await monitorB.assertClean('early-edit-b');
     await context.close();
@@ -1753,8 +1777,9 @@ try {
     await context.close();
   }
 
-  // 22. A second edit begun while the reviewer's first edit was still saving builds on it once it lands:
-  //     no conflict with the reviewer's own text.
+  // 22. The reviewer's own saves never stop a later edit. A second edit begun while the first was still saving
+  //     builds on it once it lands; and a tab whose comment list is late, so it sends on an old revision, is
+  //     rebased onto the newer one without a prompt.
   {
     const share = addPaper('tok_own_edit_paper_1234', 'shr_ownedit01', 'Own Edit Paper');
     const reviewer = seedParticipant(share, 'Own Edit Reviewer');
@@ -1775,8 +1800,42 @@ try {
     await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Second text');
     await card.getByRole('button', { name: 'Save comment' }).click();
     await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Third text');
-    await expect(page.locator('.share-conflict-box')).toHaveCount(0);
+    await expect(card.locator('[role="alert"]')).toHaveCount(0);
+    await expect(page.locator('.share-sync-pill')).toHaveCount(0);
+
+    // Tab A sends; tab B's comment lists arrive late. B saves, A confirms it as the next revision, and B's
+    // next edit goes out on the revision its stale list has: one 409, rebased, and B's text lands.
+    const tabB = await context.newPage();
+    const monitorB = await attachMonitors(tabB);
+    await openShare(tabB, 'tok_own_edit_paper_1234');
+    await tabB.route(url => url.pathname === '/api/s/comments', async route => {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      await route.continue();
+    });
+    const cardB = tabB.locator('.share-comment-item').first();
+    const before = liveComments(share, reviewer)[0].revision;
+    const releaseB = holdWrites(share);
+    await editCard(cardB, 'Fourth text from tab B');
+    await expect.poll(() => share.heldWrites).toBe(1);
+    await cardB.getByRole('button', { name: 'Edit comment' }).click();
+    await cardB.locator('textarea').fill('Fifth text from tab B');
+    const conflictsBefore = share.revisionConflicts;
+    releaseB();
+    await expect.poll(() => liveComments(share, reviewer)[0]?.revision).toBe(before + 1);
+    await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
+    await cardB.getByRole('button', { name: 'Save comment' }).click();
+    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Fifth text from tab B');
+    assert.equal(share.revisionConflicts, conflictsBefore + 1, 'sent on the stale revision once, then rebased');
+    await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
+    for (const tab of [page, tabB]) {
+      await expect(tab.locator('.share-comment-item').first()).toContainText('Fifth text from tab B', { timeout: 10_000 });
+      await expect(tab.locator('.share-comment-item [role="alert"]')).toHaveCount(0);
+      await expect(tab.locator('.share-comment-item textarea')).toHaveCount(0);
+      await expect(tab.locator('dialog[open]')).toHaveCount(0);
+      await expect(tab.locator('.share-sync-pill')).toHaveCount(0);
+    }
     await monitor.assertClean('own-edit');
+    await monitorB.assertClean('own-edit-b');
     await context.close();
   }
 
@@ -1802,13 +1861,84 @@ try {
     await context.close();
   }
 
+  // 24. A saved or cancelled edit never comes back in an editor, even when its card unmounts in the same render.
+  {
+    const share = addPaper('tok_saved_edit_paper_12', 'shr_savededit01', 'Saved Edit Paper');
+    const reviewer = seedParticipant(share, 'Saved Edit Reviewer');
+    const seededId = '88888888-8888-4888-8888-888888888888';
+    seedComment(share, reviewer, seededId, 'Seeded body');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const page = await context.newPage();
+    // Lets the test take this tab offline without failing any request.
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'onLine', { get: () => !window.__offline, configurable: true });
+    });
+    const monitor = await attachMonitors(page);
+    await openShare(page, 'tok_saved_edit_paper_12');
+    const items = page.locator('.share-comment-item');
+
+    // 24a. The card leaves the list as its save is applied: this tab shows an unsent draft that another tab
+    //      already confirmed and removed from storage, before this tab hears of it (a page gets no storage
+    //      event for its own writes, so the test removes the entry here). The save becomes an edit of the
+    //      confirmed comment, which this tab's list does not have yet, so the card unmounts in that render.
+    await page.evaluate(() => { window.__offline = true; });
+    await addPointComment(page, 'Draft confirmed elsewhere', 0.5);
+    await expect(items).toHaveCount(2);
+    const draftId = await items.nth(1).getAttribute('data-comment');
+    seedComment(share, reviewer, draftId, 'Draft confirmed elsewhere');
+    await page.evaluate(key => localStorage.removeItem(key), outboxKey(share, reviewer, draftId));
+    await editCard(items.nth(1), 'Saved as its card left');
+    await expect(items).toHaveCount(1);
+    await page.evaluate(() => {
+      window.__offline = false;
+      window.dispatchEvent(new Event('online'));
+      // The other tab's late storage event.
+      window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    });
+    await expect.poll(() => share.comments.get(draftId)?.body, { message: 'the save is sent, not lost' }).toBe('Saved as its card left');
+    await expect(items).toHaveCount(2);
+    await expect(items.nth(1)).toContainText('Saved as its card left');
+    await expect(page.locator('.share-comment-item textarea')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Close comments' }).click();
+    await page.getByRole('button', { name: 'Show comments' }).click();
+    await expect(items.nth(1)).toContainText('Saved as its card left');
+    await expect(page.locator('.share-comment-item textarea')).toHaveCount(0);
+
+    // 24b. Saving or cancelling and closing the panel in one task, then reopening it, shows no editor.
+    const card = items.first();
+    const clickThenClose = button => page.evaluate(name => {
+      const editor = document.querySelector('.share-comment-item');
+      [...editor.querySelectorAll('button')].find(item => item.textContent.trim() === name).click();
+      document.querySelector('button[aria-label="Close comments"]').click();
+    }, button);
+    await card.getByRole('button', { name: 'Edit comment' }).click();
+    await card.locator('textarea').fill('Saved as the panel closed');
+    await clickThenClose('Save comment');
+    await expect(items).toHaveCount(0);
+    await expect.poll(() => share.comments.get(seededId)?.body).toBe('Saved as the panel closed');
+    await page.getByRole('button', { name: 'Show comments' }).click();
+    await expect(card).toContainText('Saved as the panel closed');
+    await expect(card.locator('textarea')).toHaveCount(0);
+    await card.getByRole('button', { name: 'Edit comment' }).click();
+    await card.locator('textarea').fill('Cancelled as the panel closed');
+    await clickThenClose('Cancel');
+    await page.getByRole('button', { name: 'Show comments' }).click();
+    await expect(card).toContainText('Saved as the panel closed');
+    await expect(page.locator('.share-comment-item textarea')).toHaveCount(0);
+    assert.equal(share.comments.get(seededId).body, 'Saved as the panel closed');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '32-saved-edits-after-reopen-desktop-light.png'), animations: 'disabled' });
+    await monitor.assertClean('saved-edit');
+    await context.close();
+  }
+
   // Assert no link token EVER appeared in any query string.
   for (const qs of seenQueryStrings) {
     assert.ok(!qs.includes('tok_'), `Link token must never appear in query string: ${qs}`);
     assert.ok(!qs.includes('ptok_'), `Participant token must never appear in query string: ${qs}`);
   }
 
-  console.log('PASS: Share reviewer viewer verified across desktop/mobile, light/dark, CJK/embedded fonts, offline retry, 409 conflict, earlier version, all states, and zero CSP violations');
+  console.log('PASS: Share reviewer viewer verified across desktop/mobile, light/dark, CJK/embedded fonts, offline retry, 409 rebase (latest save wins), earlier version, all states, and zero CSP violations');
 } finally {
   await browser.close();
   await app.close();
