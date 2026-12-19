@@ -68,7 +68,8 @@ try {
   update.phase = 'failed'; update.error = 'Startup check failed.';
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await dialog.getByRole('button', { name: '重试更新', exact: true }).click();
-  assert.equal(installs.length, 2);
+  // The retry's install request lands after the click resolves.
+  await expect.poll(() => installs.length).toBe(2);
   update.phase = 'restarting'; update.error = null;
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await dialog.getByText('正在重启 Papilot，页面将自动重连，草稿会保留。', { exact: true }).waitFor();
