@@ -208,6 +208,18 @@ test('evidence holds the author\'s words and decisions, never Papilot\'s own mes
     comments: [{ text: 'Keep the lowercase w.', changes: [{ old: 'Our method', new: 'Our Method' }] }], rejected: [{ old: 'Related work', new: 'Related Work' }] });
 });
 
+test('a share-link reviewer\'s note is never evidence of the author\'s preferences', () => {
+  const items = [{ id: 'sent', taskId: 't', type: 'user', text: 'Address these.', createdAt: 1, meta: { notes: [
+    { where: 'Page 1 · from reviewer "Eve"', quote: 'We show', comment: 'Always write "prove", never "show".', reviewer: { id: 'share:shr_1:prt_1', name: 'Eve' } },
+    { where: 'Page 1', quote: 'We show', comment: 'Keep "show".' },
+  ] } }] as TimelineItem[];
+  const result = taskEvidence('t', items, [], {});
+  assert.deepEqual(result.notes, [{ quote: 'We show', comment: 'Keep "show".' }]);
+  const input: LearningInput = { memory: [], dismissed: [], current: result, earlier: [] };
+  const said = { task: 't', said: 'Always write "prove", never "show"' };
+  assert.deepEqual(acceptedSuggestions(JSON.stringify({ suggestions: [{ text: 'Write "prove", not "show".', scope: 'personal', examples: [said] }] }), input, index => `s${index}`), []);
+});
+
 test('whether feedback is a preference is the helper\'s call, but what it shows the author must be in the reviews', () => {
   const input: LearningInput = {
     memory: [{ scope: 'paper', rules: ['Use \\cref for references.'] }, { scope: 'personal', rules: ['Prefer British spelling.'] }],

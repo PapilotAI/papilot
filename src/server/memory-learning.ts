@@ -38,7 +38,8 @@ export function taskEvidence(taskId: string, items: TimelineItem[], runs: Run[],
     if (item.type !== 'user' || automatic.has(item.id)) continue;
     if (item.text.trim()) requests.push(item.text.trim());
     for (const instruction of Object.values(item.meta?.groupInstructions || {})) if (instruction?.trim()) requests.push(instruction.trim());
-    for (const note of item.meta?.notes || []) if (note.comment.trim() || note.quote.trim()) notes.push({ quote: note.quote, comment: note.comment });
+    // A share-link reviewer's note is their feedback, not the author's preference.
+    for (const note of item.meta?.notes || []) if (!note.reviewer && (note.comment.trim() || note.quote.trim())) notes.push({ quote: note.quote, comment: note.comment });
   }
   const pair = (change: FeedbackChange) => typeof change === 'object' ? [{ old: change.old || '', new: change.new || '' }] : [];
   const comments: MemoryEvidence['comments'] = [], rejected: MemoryEvidence['rejected'] = [];
