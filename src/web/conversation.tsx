@@ -65,6 +65,7 @@ import {
   UserMessageActions,
   UserMessageIntentMarker,
 } from './message-actions.tsx';
+import { ActivityShimmer, VisitWatermarkDivider, WorkGroupDurationLabel, WorkingStatus, useTaskVisitWatermark } from './work-telemetry.tsx';
 export const agentName = (task: Task) => agentLabel(task.agent || 'codex') || 'Codex';
 export const workingAgentName = (task: Task) => task.manualTurn?.executor?.agent ? agentLabel(task.manualTurn.executor.agent) : agentName(task);
 export const ACTIVE = ['running', 'waiting_input', 'queued'];
@@ -472,7 +473,7 @@ export function createConversation(api: ConversationApi) {
     return <div className="worker-stop"><button type="button" className="button secondary compact" aria-description={item.text} disabled={busy} onClick={() => void stop()}>{t('Stop worker')}</button>{error && <p className="inline-error" role="alert">{error}</p>}</div>;
   }
 
-  const TimelineEntry = memo(function TimelineEntry({ item, agent, root, pages = true, steps, allSteps, depth = 0, onRevealChat, groupedWithPrevious, groupedWithNext, continuesSteer, isLatestAssistant = false, editDisabled = false, onEditMessage, canReply = false, onReplyToResponse, canFork = false, onForkFromResponse }: { item: TimelineItem; agent: string; root: string; pages?: boolean; steps?: TimelineItem[]; allSteps?: Map<string, TimelineItem[]>; depth?: number; onRevealChat?: (note: NoteSummary) => void; groupedWithPrevious?: boolean; groupedWithNext?: boolean; continuesSteer?: boolean; isLatestAssistant?: boolean; editDisabled?: boolean; onEditMessage?: (item: TimelineItem) => void; canReply?: boolean; onReplyToResponse?: (item: TimelineItem, speaker: string) => void; canFork?: boolean; onForkFromResponse?: (item: TimelineItem) => Promise<void> | void }) {
+  const TimelineEntry = memo(function TimelineEntry({ item, agent, root, pages = true, steps, allSteps, nextAssistantCreatedAt, standalone = false, depth = 0, onRevealChat, groupedWithPrevious, groupedWithNext, continuesSteer, isLatestAssistant = false, editDisabled = false, onEditMessage, canReply = false, onReplyToResponse, canFork = false, onForkFromResponse }: { item: TimelineItem; agent: string; root: string; pages?: boolean; steps?: TimelineItem[]; allSteps?: Map<string, TimelineItem[]>; nextAssistantCreatedAt?: number; standalone?: boolean; depth?: number; onRevealChat?: (note: NoteSummary) => void; groupedWithPrevious?: boolean; groupedWithNext?: boolean; continuesSteer?: boolean; isLatestAssistant?: boolean; editDisabled?: boolean; onEditMessage?: (item: TimelineItem) => void; canReply?: boolean; onReplyToResponse?: (item: TimelineItem, speaker: string) => void; canFork?: boolean; onForkFromResponse?: (item: TimelineItem) => Promise<void> | void }) {
     // Memoized, so it follows a language change itself rather than through App.
     useLanguage();
     if (PlaygroundProgress && item.type === 'demo-progress') return <Suspense fallback={null}><PlaygroundProgress item={item}/></Suspense>;
@@ -493,7 +494,9 @@ export function createConversation(api: ConversationApi) {
     const wfKind = workflowKind(item);
     const isWorkflowRow = wfKind === 'workflow_delegate' || wfKind === 'workflow_race' || wfKind === 'workflow_racer';
     const stoppable = wfKind === 'workflow_delegate' || wfKind === 'workflow_racer';
-    const row = <details className={'tool-item ' + state} data-kind={item.type === 'tool' ? item.tool?.kind || 'tool' : item.type} data-workflow={wfKind || undefined}><summary><Icon name={toolIcon(item)} size={14}/><span className="tool-label">{label}{note && <span className="tool-note">{note}</span>}</span>{state === 'running' ? <span className="spinner" aria-label={t('Running')}/> : state && <span className="tool-status">{item.status === 'declined' ? t('Declined') : state === 'stopped' ? t('Stopped') : t('Failed')}</span>}</summary>
+    const stepMap = steps?.length ? (allSteps ?? new Map([[item.id, steps]])) : undefined;
+    const showDuration = Boolean(steps?.length || (depth === 0 && standalone && state !== 'running'));
+    const row = <details className={'tool-item ' + state} data-kind={item.type === 'tool' ? item.tool?.kind || 'tool' : item.type} data-workflow={wfKind || undefined}><summary><Icon name={toolIcon(item)} size={14}/><span className={state === 'running' ? 'tool-label has-shimmer' : 'tool-label'}>{state === 'running' ? <ActivityShimmer active>{label}</ActivityShimmer> : label}{note && <span className="tool-note">{note}</span>}</span>{showDuration ? <WorkGroupDurationLabel items={[item]} nextAssistantCreatedAt={nextAssistantCreatedAt} allSteps={stepMap}/> : null}{state === 'running' ? <span className="spinner" aria-label={t('Running')}/> : state && <span className="tool-status">{item.status === 'declined' ? t('Declined') : state === 'stopped' ? t('Stopped') : t('Failed')}</span>}</summary>
       {item.type === 'files' ? <FileDiffs changes={item.changes} files={files}/> : detail && <pre>{detail}</pre>}
       {steps?.length && depth < 3 ? <div className="tool-group-items worker-steps">{steps.map(step => step.type === 'assistant'
         ? <div key={step.id} className="worker-message markdown"><Markdown text={step.text} streaming={step.status === 'inProgress'}/></div>
@@ -505,12 +508,12 @@ export function createConversation(api: ConversationApi) {
   });
 
   // Consecutive commands, edits and tool calls fold into one line that opens to the list.
-  function ToolGroup({ items, agent, root, steps }: { items: TimelineItem[]; agent: string; root: string; steps: Map<string, TimelineItem[]> }) {
+  function ToolGroup({ items, agent, root, steps, nextAssistantCreatedAt }: { items: TimelineItem[]; agent: string; root: string; steps: Map<string, TimelineItem[]>; nextAssistantCreatedAt?: number }) {
     // The thread reuses its elements, so the summary follows a language change itself.
     useLanguage();
     const summary = toolSummary(items, item => editedFiles(item, root));
     const running = items.some(item => toolState(item) === 'running'), failed = items.filter(item => toolState(item) === 'failed').length;
-    return <><details className="tool-group"><summary><Icon name={summary.icon} size={14}/><span className="tool-group-label">{summary.text}</span>{running ? <span className="spinner" aria-label={t('Running')}/> : failed ? <span className="tool-status">{t('{n} failed', { n: failed })}</span> : null}<Icon name="chevronDown" size={13}/></summary>
+    return <><details className="tool-group"><summary><Icon name={summary.icon} size={14}/><span className="tool-group-label">{running ? <ActivityShimmer active>{summary.text}</ActivityShimmer> : summary.text}</span><WorkGroupDurationLabel items={items} nextAssistantCreatedAt={nextAssistantCreatedAt} allSteps={steps}/>{running ? <span className="spinner" aria-label={t('Running')}/> : failed ? <span className="tool-status">{t('{n} failed', { n: failed })}</span> : null}<Icon name="chevronDown" size={13}/></summary>
       <div className="tool-group-items">{items.map(item => {
         const childSteps = steps.get(item.id);
         const hasNested = Boolean(childSteps?.some(child => steps.has(child.id)));
@@ -576,6 +579,7 @@ export function createConversation(api: ConversationApi) {
     const jumpingUpRef = useRef(false);
     const jumpTimerRef = useRef<number | null>(null);
     const [following, setFollowing] = useState(back.current === undefined);
+    const { unreadBoundaryId, settleAndDismiss } = useTaskVisitWatermark({ taskId: task.id, taskUpdatedAt: task.updatedAt, items, loading, nearBottom: following, panelRef });
     // A hidden chat (the Review tab on a phone) has no size yet; it goes back when shown.
     const settled = useRef(false); settled.current = !loading && items.length > 0;
     function goBack() {
@@ -758,6 +762,7 @@ export function createConversation(api: ConversationApi) {
         try {
           if (composer.text.trim()) onInteract?.();
           if (await composer.submit('draft', message => api('/tasks/' + task.id + '/manual-reply', { reply: message.text, requestKey: message.requestKey, ...(executorPayload ? { executor: executorPayload } : {}) }))) {
+            settleAndDismiss();
             shouldFollow.current = true;
             refresh();
           }
@@ -777,6 +782,7 @@ export function createConversation(api: ConversationApi) {
       try {
         let sentText = '';
         if (await composer.submit(source, message => { sentText = message.text; return api('/tasks/' + task.id + '/messages', message); }, skill?.id, attached.map(file => file.id), submitted.notes.map(reviewNoteSummary), submitted.instructions, resourceInputs, dispatch)) {
+          settleAndDismiss();
           if (source === 'draft' && sentText) composerHistory.record(sentText);
           reviewNotes.clear(submitted); files.draft.clear(attached); browserResources.draft.clear(capturedResources); shouldFollow.current = true;
           if (skill) setSkill(current => current === skill ? null : current);
@@ -1291,6 +1297,17 @@ export function createConversation(api: ConversationApi) {
             if (all[i][0].type === 'user') { turnUserId = all[i][0].id; break; }
           }
         }
+        const next = all[index + 1];
+        const nextItem = next?.[0];
+        const isSingleMessage = entry.length === 1 && (entry[0].type === 'user' || entry[0].type === 'assistant' || (isPlayground && entry[0].type === 'demo-progress'));
+        const entryTurn = turnOf(entry[entry.length - 1]);
+        const nextAssistantCreatedAt =
+          !isSingleMessage &&
+          nextItem &&
+          nextItem.type === 'assistant' &&
+          (!entryTurn || !turnOf(nextItem) || turnOf(nextItem) === entryTurn)
+            ? nextItem.createdAt
+            : undefined;
         const shown = hasDispatch
           ? <Fragment key={entry[0].id}>
               <CollaborationDispatchCard
@@ -1306,7 +1323,7 @@ export function createConversation(api: ConversationApi) {
               <PageStrip items={entry}/>
             </Fragment>
           : entry.length > 1
-            ? <ToolGroup key={entry[0].id} items={entry} agent={agent} root={root} steps={steps}/>
+            ? <ToolGroup key={entry[0].id} items={entry} agent={agent} root={root} steps={steps} nextAssistantCreatedAt={nextAssistantCreatedAt}/>
             : <TimelineEntry
                 key={entry[0].id}
                 item={entry[0]}
@@ -1314,6 +1331,8 @@ export function createConversation(api: ConversationApi) {
                 root={root}
                 steps={childSteps}
                 allSteps={hasNested ? steps : undefined}
+                nextAssistantCreatedAt={nextAssistantCreatedAt}
+                standalone={!isSingleMessage}
                 onRevealChat={revealChatTarget}
                 groupedWithPrevious={flags.groupedWithPrevious}
                 groupedWithNext={flags.groupedWithNext}
@@ -1326,13 +1345,16 @@ export function createConversation(api: ConversationApi) {
                 canFork={canForkTask}
                 onForkFromResponse={handleForkFromResponse}
               />;
+        const withDivider = unreadBoundaryId && entry.length === 1 && entry[0].id === unreadBoundaryId
+          ? [<VisitWatermarkDivider key={`visit-watermark:${entry[0].id}`}/>, shown]
+          : [shown];
         // A finished turn that changed files ends with where it changed the paper.
-        const turn = turnOf(entry[0]), next = all[index + 1];
-        if (!turn || (next && (next[0].type !== 'user' && turnOf(next[0]) === turn)) || (!next && active)) return [shown];
+        const turn = turnOf(entry[0]);
+        if (!turn || (next && (next[0].type !== 'user' && turnOf(next[0]) === turn)) || (!next && active)) return withDivider;
         const edits = all.filter(other => turnOf(other[0]) === turn).flat().filter(item => (item.type === 'files' || (item.type === 'tool' && (item.text.startsWith('workflow_delegate') || item.text.startsWith('workflow_race')))) && item.changes?.length);
-        return edits.length ? [shown, <ChangeSummary key={turn + ':changes'} items={edits}/>] : [shown];
+        return edits.length ? [...withDivider, <ChangeSummary key={turn + ':changes'} items={edits}/>] : withDivider;
       });
-    }, [items, review, agent, root, active, revealChatTarget, editDisabled, handleBeginEditMessage, canAnnotateChat, handleReplyToResponse, canForkTask, handleForkFromResponse]);
+    }, [items, review, agent, root, active, revealChatTarget, unreadBoundaryId, editDisabled, handleBeginEditMessage, canAnnotateChat, handleReplyToResponse, canForkTask, handleForkFromResponse]);
     const showStopOnly = active && !awaitingManual && !hasSendableContent && !editingQueued && !sending;
     const showStopBesideSubmit = active && !awaitingManual && !showStopOnly && (pausing || (!hasComposerDraft && !editingQueued && !sending && Boolean(feedbackCount)));
     const submitIcon = editingQueued ? 'check' : dispatchMode === 'queue' ? 'listPlus' : dispatchMode === 'steer' ? 'cornerUpRight' : 'arrowUp';
@@ -1382,7 +1404,7 @@ export function createConversation(api: ConversationApi) {
         {thread}
         {awaitingManual && <ManualTurnCard key={task.manualTurn!.runId} taskId={task.id} runId={task.manualTurn!.runId} api={api} refreshKey={manualRefreshKey} onExecutor={setManualExecutor}/>}
         {requests.map(r => <RequestCard key={r.id} request={r} agent={activeAgent} answerDrafts={answerDrafts} onDone={refresh} onInteract={onInteract}/>)}
-        {task.status === 'running' && <div className="working"><span className="working-dots"><i/><i/><i/></span>{t('{agent} is working on this task', { agent: activeAgent })}</div>}
+        {task.status === 'running' && <WorkingStatus agent={activeAgent} items={items} task={task} root={root}/>}
         {!awaitingManual && (
           <QueuedRunsControl
             queuedRuns={queuedRuns}

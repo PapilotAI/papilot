@@ -160,7 +160,7 @@ export function resolveTextOffset(
   return start !== undefined && lastCharPos !== undefined ? { start, end: lastCharPos + 1 } : null;
 }
 
-const SKIP_SELECTOR = '.message-actions, .markdown-code-actions, .markdown-table-actions, .markdown-mermaid-canvas, .user-message-collapse-footer, .user-message-intent, .katex-mathml, .working, .spinner, script, style, noscript, [hidden]';
+const SKIP_SELECTOR = '.message-actions, .markdown-code-actions, .markdown-table-actions, .markdown-mermaid-canvas, .user-message-collapse-footer, .user-message-intent, .work-shimmer-overlay, .visit-watermark-divider, .katex-mathml, .working, .spinner, script, style, noscript, [hidden]';
 const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, tr, summary, .message-body, .tool-item, .tool-group, .worker-message, .restart-link, .task-error, .conversation-error';
 
 function shouldSkipTextNode(node: Text): boolean {
