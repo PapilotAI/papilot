@@ -1487,13 +1487,20 @@ export async function buildApp(options: AppOptions) {
     const returnedNotes = new Map<string, number>();
     if (b.notes !== undefined) {
       if (!Array.isArray(b.notes) || !b.notes.length || feedback) throw new Error('Select valid review notes.');
+      const hasChatReplyContext = Boolean(skill || (typeof b.text === 'string' && b.text.trim()));
       reviewNotes = b.notes.map((note: any) => {
         if (!note || typeof note !== 'object') throw new Error('Select valid review notes.');
         if (note.group !== undefined && !isNoteGroup(note.group)) throw new Error('Invalid annotation group.');
         if (note.kind !== undefined && !isMarkKind(note.kind)) throw new Error('Invalid kind of mark.');
         // Review marks carry the same actions and quick-note labels as manuscript annotations.
         const stamp = note.stamp === undefined ? '' : string(note.stamp, 'Quick note name', 40).replace(/[·\n]/g, ' ').trim();
-        const comment = note.group || note.kind === 'delete' ? optional(note.comment, 'Note') : string(note.comment, 'Note');
+        const paper = note.paper === undefined ? undefined : notePaper(note.paper, task.review?.round || 0);
+        const chat = note.chat === undefined ? undefined : noteChat(note.chat);
+        if (paper && chat) throw new Error('Invalid note location.');
+        const quote = chat ? string(note.quote, 'Chat excerpt') : optional(note.quote, 'PDF text');
+        const comment = chat
+          ? (hasChatReplyContext ? optional(note.comment, 'Note') : string(note.comment, 'Note'))
+          : (note.group || note.kind === 'delete' ? optional(note.comment, 'Note') : string(note.comment, 'Note'));
         let noteId = note.id, groupInstruction: string | undefined;
         if (note.returnedFrom) {
           const original = string(note.returnedFrom.original, 'Note ID', 100);
@@ -1510,10 +1517,7 @@ export async function buildApp(options: AppOptions) {
           if (!source || !Array.isArray(source.lines) || source.lines.length !== 2 || !source.lines.every((line: unknown) => Number.isSafeInteger(line) && Number(line) >= 1) || source.lines[1] < source.lines[0]) throw new Error('Invalid note location.');
           return { file: string(source.file, 'Source file', 4096), lines: source.lines as [number, number] };
         });
-        const paper = note.paper === undefined ? undefined : notePaper(note.paper, task.review?.round || 0);
-        const chat = note.chat === undefined ? undefined : noteChat(note.chat);
-        if (paper && chat) throw new Error('Invalid note location.');
-        return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote: optional(note.quote, 'PDF text'), comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
+        return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote, comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
       });
     }
     const enqueueOrigin = workspace.enqueueContext(task.id);
