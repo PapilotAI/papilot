@@ -16,7 +16,8 @@ export interface StoredParticipant {
 // per comment, derived from the entry, and when a request settles it reconciles
 // the entry against the intent as it is then (which may have changed meanwhile)
 // instead of clearing it. Saves from different tabs meet at the server, where
-// the latest save wins: a stale revision is rebased rather than shown.
+// the latest save wins: a stale revision is rebased rather than shown. An entry
+// older than an intent the server already confirmed to any tab is dropped.
 export type CommentIntent = { op: 'save'; body: string } | { op: 'delete' };
 
 export interface OutboxEntry {
@@ -44,9 +45,6 @@ export interface QueuedEntry extends OutboxEntry {
 export type Outbox = Record<string, OutboxEntry>;
 export type Queue = Record<string, QueuedEntry>;
 
-/** The entry shown for a comment: the newest queued in this browser. Only this tab's own (`mine`) shows its errors. */
-export type VisibleEntry = QueuedEntry & { mine: boolean };
-
 export type OutboxRequest =
   | { op: 'create'; payload: ShareGuestCommentCreate }
   | { op: 'edit'; body: string; baseRevision: number }
@@ -70,11 +68,14 @@ export const knownParticipantKey = (shareId: string, participantId: string) => `
 /** A tab's queue, and the name of the Web Lock its writer holds. Each entry has its own key below it. */
 export const queueName = (shareId: string, queueId: string) => `${SHARE_STORAGE_PREFIX}queue:${shareId}:${queueId}`;
 export const queueEntryKey = (shareId: string, queueId: string, clientId: string) => `${queueName(shareId, queueId)}:${clientId}`;
-/** Earlier builds kept one outbox per participant that every tab shared; each is read as a queue left by a closed tab. */
-export const legacyOutboxKey = (shareId: string, participantId: string, clientId: string) => `${SHARE_STORAGE_PREFIX}outbox:${shareId}:${participantId}:${clientId}`;
-export const legacyQueueId = (participantId: string) => `legacy-${participantId}`;
-/** Marks a queue written without Web Locks: no tab can tell whether its writer is still open, so none adopts it. */
-export const UNLOCKED_QUEUE_PREFIX = 'nolock-';
+/**
+ * The newest intent time (`updatedAt`) of a comment that the server confirmed to any tab of this browser. Every tab
+ * shares one clock, so a queued entry not newer than it was superseded by a confirmed save and is never sent.
+ */
+export const confirmedKey = (shareId: string, clientId: string) => `${SHARE_STORAGE_PREFIX}confirmed:${shareId}:${clientId}`;
+
+/** Why a tab does not write: storage refused a write, or the browser gives it no Web Lock for its queue. */
+export type ReadOnlyReason = 'storage' | 'locks';
 
 let storageProbe: boolean | null = null;
 
@@ -161,7 +162,6 @@ function parseParticipant(raw: string | null): StoredParticipant | null {
       parsed.participantId &&
       parsed.participantToken
     ) {
-      // Fields an earlier build stored besides these (such as `nameUpdatedAt`) are dropped.
       return { participantId: parsed.participantId, participantToken: parsed.participantToken, displayName: parsed.displayName };
     }
   } catch {
@@ -174,8 +174,7 @@ export function loadPreferredName(): string {
   return readStorage(NAME_STORAGE_KEY)?.trim() ?? '';
 }
 
-/** `participantId` comes from the key for an earlier build's outbox entry, which did not store it. */
-function parseEntry(raw: string | null, clientId: string, participantId?: string): QueuedEntry | null {
+function parseEntry(raw: string | null, clientId: string): QueuedEntry | null {
   if (!raw) return null;
   let entry: Partial<QueuedEntry> | null;
   try {
@@ -187,32 +186,22 @@ function parseEntry(raw: string | null, clientId: string, participantId?: string
   const validIntent = intent?.op === 'delete' || (intent?.op === 'save' && typeof intent.body === 'string');
   if (!entry || entry.clientId !== clientId || typeof entry.revision !== 'number' || typeof entry.updatedAt !== 'string' || !validIntent) return null;
   if (entry.revision === 0 && !entry.create) return null;
-  const owner = participantId ?? entry.participantId;
-  if (typeof owner !== 'string' || !owner) return null;
-  // Earlier builds stopped an entry at a 409 with `conflict`; it is sent like any other now.
-  const { conflict: _conflict, ...rest } = entry as QueuedEntry & { conflict?: unknown };
-  return { ...rest, participantId: owner };
+  if (typeof entry.participantId !== 'string' || !entry.participantId) return null;
+  return entry as QueuedEntry;
 }
 
-/** Splits `<queue or participant id>:<clientId>`; neither contains a colon. */
-function splitKey(rest: string): [string, string] {
+/** Where a key stores a queued entry of the share (`<queueId>:<clientId>`, neither with a colon), if it does. */
+function locateEntry(shareId: string, key: string): { queueId: string; clientId: string } | null {
+  const prefix = `${SHARE_STORAGE_PREFIX}queue:${shareId}:`;
+  if (!key.startsWith(prefix)) return null;
+  const rest = key.slice(prefix.length);
   const at = rest.indexOf(':');
-  return at > 0 && at < rest.length - 1 ? [rest.slice(0, at), rest.slice(at + 1)] : ['', ''];
+  return at > 0 && at < rest.length - 1 ? { queueId: rest.slice(0, at), clientId: rest.slice(at + 1) } : null;
 }
 
-/** Where a key stores a queued entry of the share, if it does. */
-function locateEntry(shareId: string, key: string): { queueId: string; clientId: string; participantId?: string } | null {
-  const queuePrefix = `${SHARE_STORAGE_PREFIX}queue:${shareId}:`;
-  const legacyPrefix = `${SHARE_STORAGE_PREFIX}outbox:${shareId}:`;
-  if (key.startsWith(queuePrefix)) {
-    const [queueId, clientId] = splitKey(key.slice(queuePrefix.length));
-    return queueId ? { queueId, clientId } : null;
-  }
-  if (key.startsWith(legacyPrefix)) {
-    const [participantId, clientId] = splitKey(key.slice(legacyPrefix.length));
-    return participantId ? { queueId: legacyQueueId(participantId), clientId, participantId } : null;
-  }
-  return null;
+/** When the server last confirmed an intent for the comment in this browser, or '' if never. */
+function confirmedAt(shareId: string, clientId: string): string {
+  return readStorage(confirmedKey(shareId, clientId)) ?? '';
 }
 
 interface StoredEntry {
@@ -230,17 +219,23 @@ function merge(newer: QueuedEntry, older: OutboxEntry | undefined): QueuedEntry 
 // Shares whose storage refused a write in this tab; they stay read-only until the page reloads.
 const readOnlyShares = new Set<string>();
 
+/** Whether a confirmed save superseded an entry: its intent is not newer than the newest one the server confirmed. */
+export function superseded(entry: Pick<OutboxEntry, 'updatedAt'>, confirmed: string): boolean {
+  return Boolean(confirmed) && entry.updatedAt <= confirmed;
+}
+
 /**
  * One tab's view of a share's reviewers and queues. The tab writes only its own queue (`queue`), while it holds
- * the queue's Web Lock or the browser has none (`ready`), writing every change through. Every other queue
- * (`others`) belongs to another open tab, or was left by a closed one until a tab takes its lock and adopts it.
- * When storage refuses a write, the change is not applied and the store turns read-only for the page's life: it
- * holds no queue, shows what is stored and leaves its former queue to be adopted.
+ * the queue's Web Lock (`ready`), writing every change through. Every other queue (`others`) belongs to another
+ * open tab, or was left by a closed one until a tab takes its lock and adopts it. An entry that a confirmed save
+ * superseded is neither shown, built on, adopted nor sent. When storage refuses a write, or the browser gives the
+ * tab no lock, the store is read-only for the page's life: it holds no queue, shows what is stored and leaves its
+ * former queue to be adopted.
  */
 export class ShareStore {
   readonly shareId: string;
-  queueId: string;
-  readOnly: boolean;
+  readonly queueId: string;
+  readOnly: ReadOnlyReason | null;
   /** Whether this tab writes its queue. */
   ready = false;
   /** The current reviewer: the one stored last. */
@@ -249,7 +244,7 @@ export class ShareStore {
   participants = new Map<string, StoredParticipant>();
   queue: Queue = {};
   others = new Map<string, StoredEntry[]>();
-  /** The newest entry for each comment in the other queues. */
+  /** The newest entry for each comment in the other queues that was not superseded when they were read. */
   private elsewhere: Queue = {};
 
   constructor(shareId: string, queueId: string) {
@@ -257,14 +252,20 @@ export class ShareStore {
     this.queueId = queueId;
     // Read before probing, so a full storage still shows the reviewer and their comments.
     this.reload();
-    this.readOnly = readOnlyShares.has(shareId) || !isLocalStorageAvailable();
+    this.readOnly = readOnlyShares.has(shareId) || !isLocalStorageAvailable() ? 'storage' : null;
   }
 
-  /** Whether a storage key belongs to this share's reviewers or queues. */
+  /** Whether a storage key belongs to this share's reviewers, queues or confirmed saves. */
   owns(key: string): boolean {
     return key === participantStorageKey(this.shareId)
       || key.startsWith(`${SHARE_STORAGE_PREFIX}participant:${this.shareId}:`)
+      || key.startsWith(`${SHARE_STORAGE_PREFIX}confirmed:${this.shareId}:`)
       || locateEntry(this.shareId, key) !== null;
+  }
+
+  /** Whether a confirmed save in any tab of this browser superseded the entry. */
+  superseded(entry: OutboxEntry): boolean {
+    return superseded(entry, confirmedAt(this.shareId, entry.clientId));
   }
 
   /** Reads the reviewers and every other queue from storage; this tab's own queue is the one in memory. */
@@ -281,9 +282,11 @@ export class ShareStore {
       }
       const place = locateEntry(this.shareId, key);
       if (!place || (this.ready && place.queueId === this.queueId)) continue;
-      const entry = parseEntry(readStorage(key), place.clientId, place.participantId);
+      const entry = parseEntry(readStorage(key), place.clientId);
       if (!entry) continue;
+      // Superseded entries stay listed, so the tab that adopts their queue removes them.
       others.set(place.queueId, [...(others.get(place.queueId) ?? []), { entry, key }]);
+      if (this.superseded(entry)) continue;
       const newest = elsewhere[entry.clientId];
       if (!newest || entry.updatedAt > newest.updatedAt) elsewhere[entry.clientId] = entry;
     }
@@ -294,31 +297,31 @@ export class ShareStore {
     if (this.participant) this.participants.set(this.participant.participantId, this.participant);
   }
 
-  /**
-   * Starts writing this tab's queue. `locks`: the tab holds the queue's Web Lock, so queues left by closed tabs can
-   * be adopted. Without them the queue is marked as written without a lock, and an earlier build's outbox moves
-   * into it. Returns false for a read-only store.
-   */
-  start(locks: boolean): boolean {
+  /** Starts writing this tab's queue once the tab holds its Web Lock. Returns false for a read-only store. */
+  start(): boolean {
     if (this.readOnly) return false;
-    if (!locks) this.queueId = UNLOCKED_QUEUE_PREFIX + this.queueId;
     this.ready = true;
     this.reload();
-    for (const queueId of locks ? [] : [...this.others.keys()]) {
-      if (queueId.startsWith('legacy-') && !this.adopt(queueId)) return false;
-    }
     return true;
   }
 
-  /** Queues another tab wrote that this tab may adopt once their writer's lock frees; only a tab with Web Locks adopts. */
+  /** The browser gives this tab no Web Lock for its queue, so the tab never writes: it shows what is stored. */
+  lockless(): void {
+    this.readOnly ??= 'locks';
+    this.ready = false;
+    this.queue = {};
+    this.reload();
+  }
+
+  /** Queues another tab wrote, which this tab adopts once their writer's lock frees. */
   adoptable(): string[] {
-    const locked = (queueId: string) => !queueId.startsWith(UNLOCKED_QUEUE_PREFIX);
-    return this.ready && locked(this.queueId) ? [...this.others.keys()].filter(locked) : [];
+    return this.ready ? [...this.others.keys()] : [];
   }
 
   /**
-   * Moves a queue whose lock this tab now holds into this tab's queue, keeping each comment's newest intent, so
-   * only this tab writes or sends its entries from now on. Returns false when storage refused a write.
+   * Moves a queue whose lock this tab now holds into this tab's queue, keeping each comment's newest intent and
+   * dropping what a confirmed save superseded, so only this tab writes or sends its entries from now on. Returns
+   * false when storage refused a write.
    */
   adopt(queueId: string): boolean {
     if (!this.ready || this.readOnly || queueId === this.queueId) return false;
@@ -329,6 +332,15 @@ export class ShareStore {
       if (!removeStorage(key)) return this.refuse();
     }
     this.reload();
+    return this.dropSuperseded();
+  }
+
+  /** Removes this tab's entries that a confirmed save in another tab superseded. Returns false when storage refused it. */
+  dropSuperseded(): boolean {
+    if (!this.ready) return true;
+    for (const entry of Object.values(this.queue)) {
+      if (this.superseded(entry) && !this.write(entry.clientId, null)) return false;
+    }
     return true;
   }
 
@@ -338,20 +350,23 @@ export class ShareStore {
    * as sent: deleting the comment is sent rather than dropped, and an edit follows the identical create.
    */
   latest(clientId: string): QueuedEntry | undefined {
-    const own = this.queue[clientId];
-    const newest = this.elsewhere[clientId];
+    const current = (entry: QueuedEntry | undefined) => (entry && !this.superseded(entry) ? entry : undefined);
+    const own = current(this.queue[clientId]);
+    const newest = current(this.elsewhere[clientId]);
     if (!newest) return own;
     const merged = own && own.updatedAt >= newest.updatedAt ? merge(own, newest) : merge(newest, own);
     return merged.create ? { ...merged, createSent: true } : merged;
   }
 
   /** The entry shown for each comment: the newest queued in this browser. Another tab's errors are its own to show. */
-  visible(): Record<string, VisibleEntry> {
-    const shown: Record<string, VisibleEntry> = {};
-    for (const entry of Object.values(this.elsewhere)) shown[entry.clientId] = { ...entry, error: undefined, paused: undefined, mine: false };
+  visible(): Queue {
+    const shown: Queue = {};
+    for (const entry of Object.values(this.elsewhere)) {
+      if (!this.superseded(entry)) shown[entry.clientId] = { ...entry, error: undefined, paused: undefined };
+    }
     for (const entry of Object.values(this.queue)) {
       const current = shown[entry.clientId];
-      if (!current || entry.updatedAt >= current.updatedAt) shown[entry.clientId] = { ...entry, mine: true };
+      if (!this.superseded(entry) && (!current || entry.updatedAt >= current.updatedAt)) shown[entry.clientId] = entry;
     }
     return shown;
   }
@@ -366,8 +381,14 @@ export class ShareStore {
     return true;
   }
 
+  /** Records that the server confirmed an intent from `updatedAt`, keeping only the newest. */
+  private confirm(clientId: string, updatedAt: string): boolean {
+    if (updatedAt <= confirmedAt(this.shareId, clientId)) return true;
+    return writeStorage(confirmedKey(this.shareId, clientId), updatedAt) || this.refuse();
+  }
+
   private refuse(): false {
-    this.readOnly = true;
+    this.readOnly = 'storage';
     this.ready = false;
     readOnlyShares.add(this.shareId);
     this.queue = {};
@@ -378,18 +399,27 @@ export class ShareStore {
   /**
    * Applies a transition to one comment's entry and writes the result to this tab's queue. A reviewer's change
    * passes the participant a new entry is written for, and builds on `latest`; a server answer applies to this
-   * tab's own entry. Returns false, changing nothing, while the tab does not write its queue or when storage
-   * refused the write.
+   * tab's own entry, and one that ends the entry records its intent as confirmed (the server has it, or the comment
+   * is gone). Returns false, changing nothing, while the tab does not write its queue or when storage refused the
+   * write.
    */
   apply(clientId: string, transition: (entry: QueuedEntry | undefined) => OutboxEntry | null, participantId?: string): boolean {
     if (!this.ready) return false;
     const base = participantId ? this.latest(clientId) : this.queue[clientId];
     let next = transition(base);
     const owner = base?.participantId ?? participantId;
-    if (!next) return this.queue[clientId] ? this.write(clientId, null) : true;
+    if (!next) {
+      if (!this.queue[clientId]) return true;
+      if (!participantId && base && !this.confirm(clientId, base.updatedAt)) return false;
+      return this.write(clientId, null);
+    }
     if (!owner) return false;
-    // A reviewer's change is the newest intent for the comment, even if the clock went back.
-    if (participantId && base && next.updatedAt <= base.updatedAt) next = { ...next, updatedAt: new Date(Date.parse(base.updatedAt) + 1).toISOString() };
+    // A reviewer's change is the newest intent for the comment, newer than any confirmed one, even if the clock went back.
+    if (participantId) {
+      const confirmed = confirmedAt(this.shareId, clientId);
+      const floor = base && base.updatedAt > confirmed ? base.updatedAt : confirmed;
+      if (floor && next.updatedAt <= floor) next = { ...next, updatedAt: new Date(Date.parse(floor) + 1).toISOString() };
+    }
     return this.write(clientId, { ...next, participantId: owner });
   }
 

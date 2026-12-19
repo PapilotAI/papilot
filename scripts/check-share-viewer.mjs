@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import staticFiles from '@fastify/static';
-import { chromium, expect } from './playwright.mjs';
+import { afterRender, chromium, expect } from './playwright.mjs';
 import { dragPdfText } from './pdf-selection-fixture.mjs';
 import { SHARE_HEADER_LINK, SHARE_HEADER_PARTICIPANT } from '../src/share-contract.ts';
 
@@ -501,10 +501,25 @@ async function attachMonitors(page) {
   };
 }
 
-// Queued entries the viewer keeps in localStorage for a share, in every tab's queue (and an earlier build's outbox).
-const storedOutbox = (page, shareId) => page.evaluate(prefixes => Object.keys(localStorage)
-  .filter(key => prefixes.some(prefix => key.startsWith(prefix)))
-  .map(key => localStorage.getItem(key)), [`papilot-share:queue:${shareId}:`, `papilot-share:outbox:${shareId}:`]);
+// Queued entries the viewer keeps in localStorage for a share, in every tab's queue.
+const storedOutbox = (page, shareId) => page.evaluate(prefix => Object.keys(localStorage)
+  .filter(key => key.startsWith(prefix))
+  .map(key => localStorage.getItem(key)), `papilot-share:queue:${shareId}:`);
+
+// Waits until every queue of the share belongs to an open tab: each queue in storage has its Web Lock held, and
+// every lock request still waiting is for a held queue lock. A queue a closed tab left has then been adopted by the
+// one tab granted its lock, and every other tab that waited for that lock has been granted it and let it go.
+const queuesSettled = (page, shareId) => expect.poll(() => page.evaluate(async id => {
+  const prefix = `papilot-share:queue:${id}:`;
+  const { held = [], pending = [] } = await navigator.locks.query();
+  const heldQueues = new Set(held.map(lock => lock.name).filter(name => name.startsWith(prefix)));
+  const storedQueues = Object.keys(localStorage).filter(key => key.startsWith(prefix)).map(key => key.slice(0, key.lastIndexOf(':')));
+  return storedQueues.every(name => heldQueues.has(name)) && pending.every(lock => !lock.name.startsWith(prefix) || heldQueues.has(lock.name));
+}, shareId), { message: 'every queue of the share belongs to an open tab' }).toBe(true);
+
+// The share's queue locks held now, one per tab that writes its queue.
+const heldQueueLocks = (page, shareId) => page.evaluate(async prefix => (await navigator.locks.query()).held
+  .map(lock => lock.name).filter(name => name.startsWith(prefix)).sort(), `papilot-share:queue:${shareId}:`);
 
 function holdWrites(share) {
   let release;
@@ -541,9 +556,8 @@ function rotateLink(oldToken, newToken) {
   return share;
 }
 
-// A queue entry left by a tab that has closed, and an earlier build's shared outbox entry.
+// A queue entry left by a tab that has closed.
 const closedQueueKey = (share, clientId, queueId = 'closed-tab') => `papilot-share:queue:${share.shareId}:${queueId}:${clientId}`;
-const legacyOutboxKey = (share, participant, clientId) => `papilot-share:outbox:${share.shareId}:${participant.participantId}:${clientId}`;
 function queuedCreate(share, participant, clientId, body, at = '2026-12-18T02:00:00.000Z') {
   return {
     clientId,
@@ -579,6 +593,7 @@ async function seedStorage(page, entries) {
 }
 
 const STORAGE_FULL = "This browser can't save your comments right now. Free up storage and reload to keep commenting.";
+const NO_LOCKS = "This browser can't save comments here. You can still read the paper and your comments.";
 
 // Holds this tab's comment list requests until released. With `answer`, each held list is answered with
 // `answer(list)` as the server would have answered it on arrival, standing in for a list that lags a save.
@@ -1571,24 +1586,50 @@ try {
     await context.close();
   }
 
-  // 14. A lock request the browser rejects leaves this tab writing and sending its own queue, adopting none.
+  // 14. Without a Web Lock for its queue (the browser rejects the request, or has no Web Locks) a tab cannot tell
+  //     whether it is the only writer, so it saves nothing: it shows the paper and every comment read-only, says
+  //     why, and leaves a queue a closed tab left for a tab that can save.
   {
     const share = addPaper('tok_nolock_paper_123456', 'shr_nolock01', 'Rejected Lock Paper');
     const reviewer = seedParticipant(share, 'Lock Reviewer');
-    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
-    await rememberParticipant(context, share, reviewer);
-    await context.addInitScript(() => {
-      LockManager.prototype.request = () => Promise.reject(new DOMException('Locks are blocked', 'SecurityError'));
-    });
-    const page = await context.newPage();
-    const monitor = await attachMonitors(page);
-    await openShare(page, 'tok_nolock_paper_123456');
-    await expect(page.locator('.pdf-rail')).toHaveCount(1);
-    await addPointComment(page, 'Saved without a lock', 0.3);
-    await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).join(' | ')).toBe('Saved without a lock');
-    await expect(page.locator('.share-sync-pill')).toHaveCount(0);
-    await monitor.assertClean('rejected-lock');
-    await context.close();
+    const seededId = '14141414-1414-4141-8141-141414141414';
+    const queuedId = '14141414-1414-4141-8141-151515151515';
+    seedComment(share, reviewer, seededId, 'Saved before');
+    const blockers = {
+      rejected: () => { LockManager.prototype.request = () => Promise.reject(new DOMException('Locks are blocked', 'SecurityError')); },
+      missing: () => { Object.defineProperty(Navigator.prototype, 'locks', { configurable: true, get: () => undefined }); },
+    };
+    for (const [variant, block] of Object.entries(blockers)) {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+      await rememberParticipant(context, share, reviewer);
+      await rememberQueuedEntry(context, share, queuedCreate(share, reviewer, queuedId, 'Left by a closed tab'));
+      await context.addInitScript(block);
+      const page = await context.newPage();
+      const monitor = await attachMonitors(page);
+      await openShare(page, 'tok_nolock_paper_123456');
+      await expect(page.locator('.share-banner', { hasText: NO_LOCKS })).toBeVisible();
+      await expect(page.locator('.share-comment-item')).toContainText(['Saved before', 'Left by a closed tab']);
+      await expect(page.locator('.share-comment-item').getByRole('button', { name: 'Edit comment' })).toHaveCount(0);
+      await expect(page.locator('.pdf-rail button[aria-label="Sticky note"]')).toHaveCount(0);
+      await expect(page.locator('.share-sync-pill')).toHaveCount(0);
+      await settleRequests(page);
+      assert.equal(share.writes.length, 0, `${variant}: a tab without a lock sends nothing`);
+      assert.equal((await storedOutbox(page, share.shareId)).length, 1, `${variant}: the closed tab's queue is kept`);
+      assert.equal(await page.evaluate(prefix => Object.keys(localStorage).filter(key => key.startsWith(prefix)).length, `papilot-share:queue:${share.shareId}:`), 1, `${variant}: no queue of its own`);
+      if (variant === 'rejected') {
+        await page.screenshot({ path: path.join(SCREENSHOT_DIR, '36-no-locks-desktop-light.png'), animations: 'disabled' });
+        await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+        await page.screenshot({ path: path.join(SCREENSHOT_DIR, '36-no-locks-desktop-dark.png'), animations: 'disabled' });
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expect(page.locator('.share-sidebar')).toHaveCount(0);
+        await afterRender(page);
+        await page.screenshot({ path: path.join(SCREENSHOT_DIR, '37-no-locks-phone-dark.png'), animations: 'disabled' });
+        await page.getByRole('button', { name: 'Switch to light theme' }).click();
+        await page.screenshot({ path: path.join(SCREENSHOT_DIR, '37-no-locks-phone-light.png'), animations: 'disabled' });
+      }
+      await monitor.assertClean(`no-locks-${variant}`);
+      await context.close();
+    }
   }
 
   // 15. A late link check for a rename leaves the next paper's name dialog alone.
@@ -1782,7 +1823,7 @@ try {
     await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).sort().join(' | ')).toBe('Edited while offline | Queued while offline');
     await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
     await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
-    await settleRequests(tabB);
+    await queuesSettled(tabB, share.shareId);
     assert.equal(share.writes.length, 2, 'tab B sends each entry once');
     await monitorB.assertClean('offline-close');
     await context.close();
@@ -1811,8 +1852,7 @@ try {
     const release = holdWrites(share);
     await tabA.close();
     await expect.poll(() => share.heldWrites, { message: 'one tab adopts and sends it' }).toBe(1);
-    await settleRequests(tabB);
-    await settleRequests(tabC);
+    await queuesSettled(tabB, share.shareId);
     assert.equal(share.heldWrites, 1, 'the other tab does not send it too');
     release();
     await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).join(' | ')).toBe('Left by a closed tab');
@@ -1821,8 +1861,7 @@ try {
       await expect(tab.locator('.share-comment-item')).toHaveCount(1);
       await expect(tab.locator('.share-sync-pill')).toHaveCount(0);
     }
-    await settleRequests(tabB);
-    await settleRequests(tabC);
+    await queuesSettled(tabB, share.shareId);
     assert.equal(share.writes.length, 1, 'sent once');
 
     // A queue left before any tab was open is adopted by one of two tabs opening at once.
@@ -1838,8 +1877,7 @@ try {
     const tabE = await context.newPage();
     await Promise.all([openShare(tabD, 'tok_orphan_paper_123456', 'load'), openShare(tabE, 'tok_orphan_paper_123456', 'load')]);
     await expect.poll(() => share.heldWrites).toBe(1);
-    await settleRequests(tabD);
-    await settleRequests(tabE);
+    await queuesSettled(tabD, share.shareId);
     assert.equal(share.heldWrites, 1, 'only one of them sends it');
     releaseAgain();
     await expect.poll(() => liveComments(share, reviewer).length).toBe(2);
@@ -2214,15 +2252,15 @@ try {
   // 27. A tab adopts a queue written for a reviewer it never saw join, and confirms that reviewer with the server
   //     before sending. Tab B's storage events are held, so it learns that tab A joined only after A has closed.
   {
-    const share = addPaper('tok_promote_paper_1234567', 'shr_promote01', 'Adopted Reviewer Paper');
+    const share = addPaper('tok_adopt_reviewer_12345', 'shr_adoptreviewer01', 'Adopted Reviewer Paper');
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
     const tabA = await context.newPage();
     const tabB = await context.newPage();
     await allowHoldingStorageEvents(tabB);
     const monitorA = await attachMonitors(tabA);
     const monitorB = await attachMonitors(tabB);
-    await openShare(tabA, 'tok_promote_paper_1234567');
-    await openShare(tabB, 'tok_promote_paper_1234567');
+    await openShare(tabA, 'tok_adopt_reviewer_12345');
+    await openShare(tabB, 'tok_adopt_reviewer_12345');
     await tabB.evaluate(() => window.__holdStorageEvents());
 
     // Tab A's create never leaves the browser: it closes with the comment still unsaved.
@@ -2234,7 +2272,7 @@ try {
     await expect.poll(() => tabAWrites.held.arrived).toBe(1);
     const [joined] = share.participants.values();
     await expect(tabB.locator('.share-comment-item'), 'tab B has not seen the comment').toHaveCount(0);
-    await monitorA.assertClean('promotion-a');
+    await monitorA.assertClean('adopted-reviewer-a');
     await tabA.close();
 
     await tabB.evaluate(() => window.__releaseStorageEvents());
@@ -2243,46 +2281,7 @@ try {
     await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
     await expect(tabB.locator('.share-name-chip')).toContainText('Joined in tab A');
     assert.equal(share.writes.length, 1, 'sent once, by tab B');
-    await monitorB.assertClean('promotion-b');
-    await context.close();
-  }
-
-  // 28. An earlier build's shared outbox is migrated on first load: a tab adopts it as a queue left by a closed tab
-  //     and sends its entries once, even with two tabs opening at once.
-  {
-    const share = addPaper('tok_legacy_paper_123456', 'shr_legacy01', 'Earlier Build Paper');
-    const reviewer = seedParticipant(share, 'Earlier Build Reviewer');
-    const seededId = '28282828-2828-4282-8282-282828282828';
-    const createdId = '28282828-2828-4282-8282-292929292929';
-    seedComment(share, reviewer, seededId, 'Seeded body');
-    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
-    const page = await context.newPage();
-    const monitor = await attachMonitors(page);
-    const at = '2026-12-18T06:00:00.000Z';
-    const { participantId: _owner, ...legacyCreate } = queuedCreate(share, reviewer, createdId, 'Unsaved by an earlier build');
-    await seedStorage(page, [
-      [`papilot-share:${share.shareId}`, { ...reviewer, nameUpdatedAt: at }],
-      [legacyOutboxKey(share, reviewer, seededId), { clientId: seededId, revision: 1, intent: { op: 'save', body: 'Edited by an earlier build' }, createdAt: at, updatedAt: at, conflict: { revision: 1 } }],
-      [legacyOutboxKey(share, reviewer, createdId), legacyCreate],
-    ]);
-    const release = holdWrites(share);
-    const other = await context.newPage();
-    await Promise.all([openShare(page, 'tok_legacy_paper_123456', 'load'), openShare(other, 'tok_legacy_paper_123456', 'load')]);
-    await expect.poll(() => share.heldWrites).toBe(1);
-    await settleRequests(page);
-    await settleRequests(other);
-    assert.equal(share.heldWrites, 1, 'one tab sends the migrated entries, one at a time');
-    await expect(page.locator('.share-comment-item')).toContainText(['Edited by an earlier build', 'Unsaved by an earlier build']);
-    release();
-    await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).sort().join(' | '))
-      .toBe('Edited by an earlier build | Unsaved by an earlier build');
-    await expect.poll(() => storedOutbox(page, share.shareId)).toEqual([]);
-    await settleRequests(page);
-    await settleRequests(other);
-    assert.equal(share.writes.length, 2, 'each migrated entry is sent once');
-    await expect(page.locator('.share-name-chip')).toContainText('Earlier Build Reviewer');
-    await expect(page.locator('.share-sync-pill')).toHaveCount(0);
-    await monitor.assertClean('legacy-migration');
+    await monitorB.assertClean('adopted-reviewer-b');
     await context.close();
   }
 
@@ -2383,13 +2382,118 @@ try {
     await context.close();
   }
 
+  // 31. A tab adopts a queue left by a closed tab after a newer edit of the same comment has saved: the older entry
+  //     is dropped, never sent over the newer text. Tab A's edit never leaves its browser, and tab A does not see
+  //     tab B's save before it closes, so only adoption can drop it.
+  {
+    const share = addPaper('tok_superseded_paper_1234', 'shr_superseded01', 'Superseded Entry Paper');
+    const reviewer = seedParticipant(share, 'Superseded Reviewer');
+    const seededId = '31313131-3131-4313-8313-313131313131';
+    seedComment(share, reviewer, seededId, 'Seeded body');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const tabA = await context.newPage();
+    const tabB = await context.newPage();
+    await allowHoldingStorageEvents(tabA);
+    const monitorB = await attachMonitors(tabB);
+    await openShare(tabA, 'tok_superseded_paper_1234');
+    await openShare(tabB, 'tok_superseded_paper_1234');
+    const seeded = tab => tab.locator(`.share-comment-item[data-comment="${seededId}"]`);
+    const tabAWrites = await holdTabWrites(tabA);
+    await editCard(seeded(tabA), 'Older edit from tab A');
+    await expect.poll(() => tabAWrites.held.arrived).toBe(1);
+    await expect(seeded(tabB)).toContainText('Older edit from tab A');
+    await tabA.evaluate(() => window.__holdStorageEvents());
+
+    await editCard(seeded(tabB), 'Final');
+    await expect.poll(() => share.comments.get(seededId).body).toBe('Final');
+    await expect(seeded(tabB)).toContainText('Final');
+    await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
+    assert.equal((await storedOutbox(tabB, share.shareId)).length, 1, 'tab A\'s older entry is still queued');
+    await tabA.close();
+
+    await queuesSettled(tabB, share.shareId);
+    await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
+    assert.equal(share.comments.get(seededId).body, 'Final');
+    assert.equal(share.comments.get(seededId).revision, 2);
+    assert.equal(share.writes.length, 1, 'only tab B\'s save is sent');
+    await expect(seeded(tabB)).toContainText('Final');
+    await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
+    await monitorB.assertClean('superseded-adoption');
+    await context.close();
+  }
+
+  // 32. A page the browser keeps in its back/forward cache lets its queue go: another tab adopts and sends it. Back
+  //     again, the page starts a new queue under a new lock and keeps saving. Playwright turns the cache off by
+  //     default, so this runs in a browser launched with it on, and checks that the page really was cached.
+  {
+    const cachingBrowser = await chromium.launch({
+      channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome',
+      headless: true,
+      ignoreDefaultArgs: ['--disable-back-forward-cache'],
+    });
+    try {
+      const share = addPaper('tok_bfcache_paper_123456', 'shr_bfcache01', 'Back Forward Cache Paper');
+      const reviewer = seedParticipant(share, 'Cached Reviewer');
+      const seededId = '32323232-3232-4323-8323-323232323232';
+      seedComment(share, reviewer, seededId, 'Seeded body');
+      const context = await cachingBrowser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+      await rememberParticipant(context, share, reviewer);
+      await context.addInitScript(() => {
+        window.__pageTransitions = [];
+        for (const type of ['pagehide', 'pageshow']) window.addEventListener(type, event => window.__pageTransitions.push(`${type}:${event.persisted}`));
+      });
+      const tabA = await context.newPage();
+      const tabB = await context.newPage();
+      const monitorB = await attachMonitors(tabB);
+      await openShare(tabA, 'tok_bfcache_paper_123456');
+      await openShare(tabB, 'tok_bfcache_paper_123456');
+      const seeded = tab => tab.locator(`.share-comment-item[data-comment="${seededId}"]`);
+      await expect.poll(() => heldQueueLocks(tabB, share.shareId).then(names => names.length)).toBe(2);
+      const before = await heldQueueLocks(tabB, share.shareId);
+
+      // Tab A's save fails for now and stays in its queue.
+      share.failNextWrite = true;
+      await editCard(seeded(tabA), 'Edited before leaving');
+      await expect(tabA.locator('.share-sync-pill')).toContainText('Save failed');
+      await expect(seeded(tabB)).toContainText('Edited before leaving');
+
+      // The mock server runs in this process, so every write counted from here on succeeds.
+      await tabA.goto(`${origin}/s/elsewhere`);
+      const failedWrites = share.writes.length;
+      share.failNextWrite = false;
+      await expect.poll(() => share.comments.get(seededId).body, { message: 'tab B adopts the cached tab\'s queue and sends it' }).toBe('Edited before leaving');
+      await queuesSettled(tabB, share.shareId);
+      await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
+      assert.equal((await heldQueueLocks(tabB, share.shareId)).length, 1, 'the cached tab holds no lock');
+      await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
+
+      await tabA.goBack({ waitUntil: 'commit' });
+      await expect.poll(() => tabA.evaluate(() => window.__pageTransitions.join(' '))).toBe('pageshow:false pagehide:true pageshow:true');
+      await expect.poll(() => heldQueueLocks(tabB, share.shareId).then(names => names.length), { message: 'tab A starts a new queue' }).toBe(2);
+      const after = await heldQueueLocks(tabB, share.shareId);
+      assert.equal(after.filter(name => before.includes(name)).length, 1, 'tab A\'s new queue is not its old one');
+      await expect(seeded(tabA)).toContainText('Edited before leaving');
+      await editCard(seeded(tabA), 'Edited after coming back');
+      await expect.poll(() => share.comments.get(seededId).body).toBe('Edited after coming back');
+      await expect(seeded(tabB)).toContainText('Edited after coming back');
+      await queuesSettled(tabB, share.shareId);
+      assert.equal(share.writes.length - failedWrites, 2, 'each edit is sent once when writes succeed');
+      await expect(tabA.locator('.share-sync-pill')).toHaveCount(0);
+      await monitorB.assertClean('back-forward-cache');
+      await context.close();
+    } finally {
+      await cachingBrowser.close();
+    }
+  }
+
   // Assert no link token EVER appeared in any query string.
   for (const qs of seenQueryStrings) {
     assert.ok(!qs.includes('tok_'), `Link token must never appear in query string: ${qs}`);
     assert.ok(!qs.includes('ptok_'), `Participant token must never appear in query string: ${qs}`);
   }
 
-  console.log('PASS: Share reviewer viewer verified across desktop/mobile, light/dark, CJK/embedded fonts, offline retry, 409 rebase (latest save wins), independent tabs with per-tab queues, adoption of closed tabs\' queues, concurrent joins, earlier-build migration, earlier version, all states, and zero CSP violations');
+  console.log('PASS: Share reviewer viewer verified across desktop/mobile, light/dark, CJK/embedded fonts, offline retry, 409 rebase (latest save wins), independent tabs with per-tab queues, adoption of closed tabs\' queues, concurrent joins, superseded entries, back/forward cache, no Web Locks, earlier version, all states, and zero CSP violations');
 } finally {
   await browser.close();
   await app.close();

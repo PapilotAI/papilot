@@ -52,10 +52,10 @@ import {
   type OutboxRequest,
   type Queue,
   type QueuedEntry,
+  type ReadOnlyReason,
   type ServerComment,
   type StoredParticipant,
   type ViewerComment,
-  type VisibleEntry,
 } from './storage.ts';
 import { useShareTheme } from './theme.ts';
 import { clearHashToken, readTokenFromHash, setHashToken } from './token.ts';
@@ -83,6 +83,9 @@ interface PendingDraftCreate {
 type PendingJoin = { draft: PendingDraftCreate; done: (error?: Error) => void };
 
 const storageFullMessage = () => t("This browser can't save your comments right now. Free up storage and reload to keep commenting.");
+const readOnlyMessage = (reason: ReadOnlyReason) => (reason === 'locks'
+  ? t("This browser can't save comments here. You can still read the paper and your comments.")
+  : storageFullMessage());
 
 function friendlyWriteError(error: ShareApiError): string {
   switch (error.code) {
@@ -162,10 +165,11 @@ export function ShareApp() {
   const commentsLoadRef = useRef<CommentsLoadState>('ready');
   // This tab's queue, and the entry shown for each comment from every queue in this browser.
   const [queue, setQueue] = useState<Queue>({});
-  const [visible, setVisible] = useState<Record<string, VisibleEntry>>({});
-  // Whether this tab writes its queue (it holds the queue's lock), and whether storage refused a write: read-only until the page reloads.
+  const [visible, setVisible] = useState<Queue>({});
+  // Whether this tab writes its queue (it holds the queue's lock), and why it cannot (storage refused a write, or
+  // the browser gives it no lock): read-only until the page reloads.
   const [ready, setReady] = useState(false);
-  const [readOnly, setReadOnly] = useState(false);
+  const [readOnly, setReadOnly] = useState<ReadOnlyReason | null>(null);
   // Whether the server confirmed each reviewer in this visit (a comment list loaded for them, or they joined or
   // renamed). Their saves wait until it has: with the link working, a 404 then means only "that comment is gone".
   // 'unknown' (the link works but the reviewer does not) waits for the reviewer to retry.
@@ -234,7 +238,7 @@ export function ShareApp() {
     setQueue(next?.queue ?? {});
     setVisible(next?.visible() ?? {});
     setReady(Boolean(next?.ready));
-    setReadOnly(Boolean(next?.readOnly));
+    setReadOnly(next?.readOnly ?? null);
   }, []);
   const putReviewerChecks = useCallback((update: (checks: Map<string, 'known' | 'unknown'>) => void) => {
     const next = new Map(reviewerChecksRef.current);
@@ -261,6 +265,14 @@ export function ShareApp() {
     if (retryTimerRef.current !== undefined) window.clearTimeout(retryTimerRef.current);
     retryTimerRef.current = undefined;
   }, []);
+
+  /** Stops sending: the send loop ends, no retry is scheduled, and answers to requests already sent are ignored. */
+  const stopSending = useCallback(() => {
+    generationRef.current += 1;
+    clearRetryTimer();
+    flushRunRef.current = null;
+    setFlushing(false);
+  }, [clearRetryTimer]);
 
   // Track responsive breakpoint for docked sidebar vs modal mobile drawer.
   useEffect(() => {
@@ -372,6 +384,11 @@ export function ShareApp() {
         const entry = Object.values(store.queue).find(sendable);
         if (!entry) break;
         const { clientId, participantId } = entry;
+        // A confirmed save in another tab superseded the entry: it is dropped, never sent.
+        if (store.superseded(entry)) {
+          if (!applyEntry(generation, clientId, () => null)) return;
+          continue;
+        }
         const participantToken = store.participants.get(participantId)!.participantToken;
         const request = nextRequest(entry) as OutboxRequest;
         if (request.op === 'create' && !entry.createSent) {
@@ -527,20 +544,19 @@ export function ShareApp() {
   flushRef.current = flush;
 
   // A tab writes its queue only while it holds the queue's Web Lock, and waits for the lock of every other queue
-  // in storage. That lock frees when its tab closes, leaves the paper or turns read-only, and the one tab granted
-  // it adopts the queue and sends its entries. Without Web Locks, or when the browser refuses the lock, the tab
-  // writes and sends only its own queue and adopts none.
+  // in storage. That lock frees when its tab closes, leaves the paper, turns read-only or is hidden in the
+  // back/forward cache, and the one tab granted it adopts the queue and sends its entries. Without Web Locks, or
+  // when the browser refuses the lock, the tab cannot tell whether it is the only writer, so it saves nothing.
   useEffect(() => {
     const store = activeStore;
     if (!store || readOnly) return;
-    const begin = (locks: boolean) => {
-      store.start(locks);
+    const lockless = () => {
+      store.lockless();
       syncStore();
-      void flushRef.current();
     };
     const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
     if (!locks?.request) {
-      begin(false);
+      lockless();
       return;
     }
     const controller = new AbortController();
@@ -563,19 +579,45 @@ export function ShareApp() {
     };
     locks.request(queueName(store.shareId, store.queueId), { signal }, () => {
       if (signal.aborted) return undefined;
-      begin(true);
+      store.start();
+      syncStore();
       watchQueuesRef.current = watch;
       watch();
+      void flushRef.current();
       return new Promise<void>(resolve => { release = resolve; });
     }).catch(() => {
-      if (!signal.aborted && !store.ready) begin(false);
+      if (!signal.aborted) lockless();
     });
-    return () => {
+    const stop = () => {
       controller.abort();
       release();
       watchQueuesRef.current = null;
     };
-  }, [activeStore, readOnly, syncStore]);
+    // A page the browser keeps in its back/forward cache stays alive but hidden: it stops sending and lets every
+    // lock go, so another tab adopts its queue. Shown again, it starts over with a new queue (see 'pageshow').
+    const onPageHide = () => {
+      stop();
+      stopSending();
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      stop();
+    };
+  }, [activeStore, readOnly, stopSending, syncStore]);
+
+  // Back from the back/forward cache, a tab opens a new queue and waits for its lock; the queue it wrote before is
+  // adopted like any closed tab's once its lock is free. The comments may have changed meanwhile.
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      const store = storeRef.current;
+      if (!event.persisted || !store || !shareRef.current) return;
+      syncStore(new ShareStore(store.shareId, newClientId()));
+      void loadComments();
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, [loadComments, syncStore]);
 
   // Retry saves and reload the comments, which may have changed meanwhile, as soon as the browser is back online.
   useEffect(() => {
@@ -602,6 +644,8 @@ export function ShareApp() {
       const store = storeRef.current;
       if (!store || !shareRef.current || (event.key !== null && !store.owns(event.key))) return;
       store.reload();
+      // Another tab's confirmed save may have superseded entries of this tab's queue.
+      store.dropSuperseded();
       syncStore();
       watchQueuesRef.current?.();
       void loadComments();
@@ -805,13 +849,15 @@ export function ShareApp() {
     // An answer after the paper changed is still stored (the reviewer exists on the server), but changes nothing shown.
     const current = () => generation === generationRef.current;
     const renaming = nameDialogMode === 'rename' ? store.participant : null;
-    // Storage refused a write: the reviewer's name is not changed, and a waiting comment goes back to its composer.
+    // The tab cannot write (storage refused a write, or it has no lock): the reviewer's name is not changed, and a
+    // waiting comment goes back to its composer.
     const refused = () => {
       syncStore();
+      const message = readOnlyMessage(store.readOnly ?? 'storage');
       const pending = takePendingJoin();
-      if (!pending) return setNameError(storageFullMessage());
+      if (!pending) return setNameError(message);
       setNameDialogMode(null);
-      pending.done(new Error(storageFullMessage()));
+      pending.done(new Error(message));
     };
     if (store.readOnly) return refused();
     const request = {};
@@ -1168,7 +1214,7 @@ export function ShareApp() {
       {readOnly && (
         <div className="share-banner warning" role="status">
           <Icon name="alert" size={14}/>
-          <span>{storageFullMessage()}</span>
+          <span>{readOnlyMessage(readOnly)}</span>
         </div>
       )}
 
