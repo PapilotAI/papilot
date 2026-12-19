@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom';
 import { t } from './i18n.ts';
 import { Icon } from './icons.tsx';
 import { noteLocation } from './note-location.ts';
+import { quotedReviewers } from '../notes.ts';
 import type { MarkKind, NoteSummary } from '../shared.ts';
 
 // A delete mark's text says what happens to the marked passage.
@@ -23,6 +24,9 @@ export function NoteBody({ children }: { children: ReactNode }) {
 export function SubmittedNoteContent({ note, index, children }: { note: NoteSummary; index: number; children?: ReactNode }) {
   const speaker = note.chat ? (note.chat.speaker === 'You' ? t('You') : note.chat.speaker) : '';
   const source = note.chat ? 'chat' : 'document';
+  // Text a reviewer wrote names them, so quoting it again in Chat keeps it theirs:
+  // a reviewer note's comment, and a chat excerpt that quoted a reviewer's comment.
+  const quoting = note.chat ? quotedReviewers(note) : [];
   return <>
     <div className="sent-note-excerpt" data-source={source}>
       <div className="sent-note-heading" data-source={source}>
@@ -34,10 +38,9 @@ export function SubmittedNoteContent({ note, index, children }: { note: NoteSumm
         </span>
         {children}
       </div>
-      {note.quote ? <blockquote data-kind={note.kind} data-source={source}>{note.quote}</blockquote> : <span className="sent-note-region">{t('Marked region')}</span>}
+      {note.quote ? <blockquote data-kind={note.kind} data-source={source} data-reviewers={quoting.length ? JSON.stringify(quoting) : undefined}>{note.quote}</blockquote> : <span className="sent-note-region">{t('Marked region')}</span>}
     </div>
-    {/* The location already names a reviewer; their comment says whose words it is, so quoting it in Chat keeps them theirs. */}
-    {(note.comment || note.kind === 'delete' || note.stamp) && <p data-reviewer={note.reviewer?.name}>{note.stamp && <span className="pdf-note-stamp"><Icon name="spark" size={12}/>{note.stamp}</span>}{markText(note)}</p>}
+    {(note.comment || note.kind === 'delete' || note.stamp) && <p data-reviewers={note.reviewer ? JSON.stringify([note.reviewer.name]) : undefined}>{note.stamp && <span className="pdf-note-stamp"><Icon name="spark" size={12}/>{note.stamp}</span>}{markText(note)}</p>}
   </>;
 }
 

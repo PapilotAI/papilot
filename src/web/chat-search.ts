@@ -365,6 +365,16 @@ export function isAtBoundaryStart(boundary: Element, endContainer: Node, endOffs
 
 /** Reads the current text selection inside `thread` if it lies within a single
  *  user or assistant message body and returns its quote + exact offsets. */
+// The reviewers whose words a text node is: note-content marks their comments and the excerpts that quote them.
+function reviewersOf(node: Text): string[] {
+  const value = node.parentElement?.closest<HTMLElement>('[data-reviewers]')?.dataset.reviewers;
+  if (!value) return [];
+  try {
+    const names: unknown = JSON.parse(value);
+    return Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string') : [];
+  } catch { return []; }
+}
+
 export function readMessageSelection(thread: HTMLElement): ChatSelection | null {
   const doc = thread.ownerDocument;
   const selection = doc.getSelection();
@@ -434,8 +444,7 @@ export function readMessageSelection(thread: HTMLElement): ChatSelection | null 
       endOffset = pos + localEnd;
       const piece = node.data.slice(localStart, localEnd);
       rawText += piece;
-      const reviewer = piece.trim() ? node.parentElement?.closest<HTMLElement>('[data-reviewer]')?.dataset.reviewer : undefined;
-      if (reviewer && !reviewers.includes(reviewer)) reviewers.push(reviewer);
+      if (piece.trim()) for (const reviewer of reviewersOf(node)) if (!reviewers.includes(reviewer)) reviewers.push(reviewer);
     }
     pos += len;
   }

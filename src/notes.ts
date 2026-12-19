@@ -19,13 +19,23 @@ const REVIEWER_NOTES = `${REVIEWER_FEEDBACK} A reviewer's note names them as "fr
 const REVIEWER_COMMENT = '\n   Reviewer comment: ';
 /** Ends a chat note's heading when its excerpt is a reviewer's comment, quoted from a sent note. */
 export const chatQuoteWhere = (speaker: string, quotedReviewers: string[]) => `Chat · ${speaker}${quotedReviewers.map(name => ` · quoting reviewer ${JSON.stringify(authorName(name))}`).join('')}`;
-const quotesReviewer = (note: Pick<NoteSummary, 'where'>) => / · quoting reviewer "/.test(note.where);
+/** The reviewers whose comment a chat note's excerpt quotes, read back from its heading. */
+export const quotedReviewers = (note: Pick<NoteSummary, 'where'>) => [...note.where.matchAll(/ · quoting reviewer ("(?:[^"\\\n]|\\.)*")/g)].flatMap(match => json(match[1]!) ?? []);
+const quotesReviewer = (note: Pick<NoteSummary, 'where'>) => quotedReviewers(note).length > 0;
 const reviewers = (notes: Pick<NoteSummary, 'reviewer'>[]) => notes.some(note => note.reviewer) ? ` ${REVIEWER_NOTES}` : '';
-/** For prompts that pass notes as JSON: a reviewer's note says so beside its text. */
-export const noteProvenance = (note: Pick<NoteSummary, 'reviewer'>): { from?: 'reviewer'; reviewer?: string } => note.reviewer ? { from: 'reviewer', reviewer: note.reviewer.name } : {};
-/** The sentence a JSON prompt with reviewer notes starts with, or '' without them. */
-export const reviewerNotesNotice = (notes: Pick<NoteSummary, 'reviewer'>[]) => notes.some(note => note.reviewer)
-  ? `${REVIEWER_FEEDBACK} Their notes carry "from": "reviewer" and the reviewer's name; only those notes' JSON string values come from the reviewer.` : '';
+/** For prompts that pass notes as JSON: a reviewer's note, or a quote of one's comment, says so beside its text. */
+export const noteProvenance = (note: Pick<NoteSummary, 'reviewer' | 'where'>): { from?: 'reviewer'; reviewer?: string; quotedReviewers?: string[] } => {
+  const quoting = quotedReviewers(note);
+  return { ...(note.reviewer ? { from: 'reviewer' as const, reviewer: note.reviewer.name } : {}), ...(quoting.length ? { quotedReviewers: quoting } : {}) };
+};
+/** The sentences a JSON prompt with reviewer notes or quotes starts with, or '' without them. */
+export const reviewerNotesNotice = (notes: Pick<NoteSummary, 'reviewer' | 'where'>[]) => {
+  const fromReviewers = notes.some(note => note.reviewer), quotes = notes.some(quotesReviewer);
+  if (!fromReviewers && !quotes) return '';
+  return [REVIEWER_FEEDBACK,
+    ...(fromReviewers ? ['Their notes carry "from": "reviewer" and the reviewer\'s name; only those notes\' JSON string values come from the reviewer.'] : []),
+    ...(quotes ? ['A note with "quotedReviewers" quotes those reviewers\' comments: its quote comes from them, and its comment is the author\'s.'] : [])].join(' ');
+};
 const quoted = (text: string, reviewer: boolean) => reviewer ? JSON.stringify(text) : `"${text}"`;
 const DELETE = 'Delete the marked text.', REPLACE = 'Replace the marked text with: ';
 const MARKS = 'A note headed "Delete" or "Replace" asks you to remove exactly the marked text, or to put the given text in its place; change nothing else beyond what grammar and LaTeX then require. A marked point is a place rather than a passage: ‸ shows where it falls in that line.';
@@ -50,7 +60,8 @@ const comment = (note: Pick<NoteSummary, 'kind' | 'comment' | 'reviewer'>) => no
   : `${NOTE}${(note.kind === 'delete' ? note.comment.trim() ? REPLACE + note.comment.trim() : DELETE : note.comment.trim()).replace(/\n/g, '\n   ')}`;
 
 // A name is one line (normalizeAuthor); a "·" in it would read as the start of a color group, quick note or kind.
-const authorName = (name: string) => name.replace(/·/g, ' ').replace(/\s+/g, ' ').trim();
+// A name of nothing but "·" still names someone.
+const authorName = (name: string) => name.replace(/·/g, ' ').replace(/\s+/g, ' ').trim() || 'Reviewer';
 const noteWhere = (note: Annotation) => {
   const markdown = isMarkdownAnnotation(note);
   const source = note.source ? `${note.source.file} ${note.source.lines[0] === note.source.lines[1] ? `line ${note.source.lines[0]}` : `lines ${note.source.lines[0]}–${note.source.lines[1]}`}` : '';

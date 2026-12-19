@@ -440,7 +440,7 @@ try {
   const reviewerChat = reviewerPage.locator('.activity-panel').first();
   const sentReviewerCard = reviewerChat.locator('.message[data-item-id="u-reviewer"]');
   await expect(sentReviewerCard.locator('.sent-note-location')).toContainText('from reviewer "Ada Lovelace"');
-  await expect(sentReviewerCard.locator('[data-reviewer="Ada Lovelace"]')).toHaveText('Cite the matching lower bound here.');
+  await expect(sentReviewerCard.locator('[data-reviewers]')).toHaveText('Cite the matching lower bound here.');
   await selectSubstringInMessage(reviewerPage, 'u-reviewer', 'matching lower bound');
   await reviewerChat.locator('.chat-annotate-pill').click();
   await selectSubstringInMessage(reviewerPage, 'u-reviewer', 'fast algorithm');
@@ -460,6 +460,15 @@ try {
     ['Chat · You · quoting reviewer "Ada Lovelace"', 'matching lower bound', 'Agree, add the citation.', 'You'],
     ['Chat · You', 'fast algorithm', 'Name the algorithm.', 'You'],
   ]);
+  // Quoting that excerpt again from the sent message still names the reviewer.
+  const resent = reviewerChat.locator('.message[data-item-id="u-sent-1"]');
+  await expect(resent.locator('blockquote[data-reviewers]')).toHaveText('matching lower bound');
+  await selectSubstringInMessage(reviewerPage, 'u-sent-1', 'lower bound');
+  await reviewerChat.locator('.chat-annotate-pill').click();
+  await reviewerChat.locator('.review-draft-note textarea').first().fill('Still open.');
+  await reviewerChat.getByRole('button', { name: 'Send instructions' }).click();
+  await expect.poll(() => reviewerMessages.length).toBe(2);
+  assert.deepEqual(reviewerMessages[1].notes.map(note => [note.where, note.quote]), [['Chat · You · quoting reviewer "Ada Lovelace"', 'lower bound']]);
   await reviewerPage.close();
 
   // === 3. Mobile viewport (390x844) verification ===
