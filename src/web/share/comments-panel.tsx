@@ -55,6 +55,11 @@ function CommentCard({
   const errorId = useId();
   const deleting = comment.kind === 'delete';
 
+  // A draft the reviewer has not changed follows the comment when it changes elsewhere, so it never saves the old text.
+  useEffect(() => {
+    if (edit && edit.draft === edit.base && comment.body !== edit.base) putEdit({ ...edit, base: comment.body, draft: comment.body });
+  });
+
   useEffect(() => {
     if (!editing || !textareaRef.current) return;
     const el = textareaRef.current;
@@ -82,9 +87,9 @@ function CommentCard({
       textareaRef.current?.focus();
       return;
     }
-    // A save is skipped only when neither the reviewer nor the shown text changed: the shown text may
-    // briefly lag what was saved, so it alone never decides that there is nothing to send.
-    if (trimmed !== base || trimmed !== comment.body) {
+    // Only a change from the text the edit began from is sent: the shown text may lag what was saved or
+    // change in another tab, so it alone never decides what to send.
+    if (trimmed !== base) {
       try {
         onEdit(trimmed);
       } catch (error) {

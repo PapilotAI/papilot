@@ -125,9 +125,6 @@ function createMockShareState() {
       failView: false,
       failPdf: false,
       pdfGate: null,
-      // Holds the next comment list, computed when it arrives, until released.
-      listGate: null,
-      heldLists: 0,
       // Holds guest writes until released, so a test can act while a save is in flight.
       writeGate: null,
       heldWrites: 0,
@@ -346,13 +343,6 @@ async function startMockShareServer(state) {
     const comments = [...share.comments.values()]
       .filter(c => c.participantId === participant.participantId && !c.deletedAt)
       .map(({ participantId: _p, deletedAt: _d, ...rest }) => rest);
-    const gate = share.listGate;
-    if (gate) {
-      share.listGate = null;
-      share.heldLists += 1;
-      await gate;
-      share.heldLists -= 1;
-    }
     return { comments, next: null };
   });
 
@@ -525,13 +515,6 @@ function holdWrites(share) {
   };
 }
 
-// Holds the next comment list request: it answers with the list as it was when it arrived.
-function holdNextList(share) {
-  let release;
-  share.listGate = new Promise(resolve => { release = resolve; });
-  return () => release();
-}
-
 function holdPdf(share) {
   let release;
   share.pdfGate = new Promise(resolve => { release = resolve; });
@@ -591,7 +574,7 @@ const editingElsewhere = page => page.locator('.share-banner', { hasText: EDITIN
 async function holdLists(page, answer) {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
-  const held = { arrived: 0, answered: 0 };
+  const held = { arrived: 0 };
   let holding = true;
   await page.route(url => url.pathname === '/api/s/comments', async route => {
     if (!holding) return route.continue();
@@ -600,7 +583,6 @@ async function holdLists(page, answer) {
     await gate;
     if (response) await route.fulfill({ response, json: answer(await response.json()) });
     else await route.continue();
-    held.answered += 1;
   });
   return {
     held,
@@ -609,6 +591,75 @@ async function holdLists(page, answer) {
       release();
     },
   };
+}
+
+// Holds this tab's comment writes in the browser until released, so the tab sends nothing more meanwhile.
+async function holdTabWrites(page) {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const held = { arrived: 0 };
+  await page.route(url => url.pathname.startsWith('/api/s/comments/'), async route => {
+    held.arrived += 1;
+    await gate;
+    await route.continue();
+  });
+  return { held, release };
+}
+
+// Lets a test hold when this tab learns about its editor lock: `__holdLockLoss` holds a rejection (the lock is
+// stolen at once, as always, but the page only learns of it when released: the interval in which the new editor
+// has loaded storage and the old one still writes), and `__holdLockGrant` holds a granted lock's callback.
+async function allowHoldingLocks(page) {
+  await page.addInitScript(() => {
+    const request = LockManager.prototype.request;
+    const gates = {};
+    const hold = kind => () => {
+      let release;
+      gates[kind] = new Promise(resolve => { release = resolve; });
+      window[`__release${kind}`] = () => {
+        gates[kind] = null;
+        release();
+      };
+    };
+    window.__holdLockLoss = hold('LockLoss');
+    window.__holdLockGrant = hold('LockGrant');
+    LockManager.prototype.request = function (name, options, callback) {
+      const granted = async lock => {
+        if (lock && gates.LockGrant) await gates.LockGrant;
+        return callback(lock);
+      };
+      return request.call(this, name, options, granted).catch(async error => {
+        if (gates.LockLoss) await gates.LockLoss;
+        throw error;
+      });
+    };
+  });
+}
+
+// Lets a test hold the storage events this tab's viewer receives, as a busy tab receives them late.
+async function allowHoldingStorageEvents(page) {
+  await page.addInitScript(() => {
+    const add = window.addEventListener;
+    const remove = window.removeEventListener;
+    const wrappers = new WeakMap();
+    const queue = [];
+    let holding = false;
+    window.__holdStorageEvents = () => { holding = true; };
+    window.__releaseStorageEvents = () => {
+      holding = false;
+      for (const run of queue.splice(0)) run();
+    };
+    const wrap = listener => {
+      if (!wrappers.has(listener)) wrappers.set(listener, event => (holding ? queue.push(() => listener(event)) : listener(event)));
+      return wrappers.get(listener);
+    };
+    window.addEventListener = function (type, listener, options) {
+      return add.call(this, type, type === 'storage' ? wrap(listener) : listener, options);
+    };
+    window.removeEventListener = function (type, listener, options) {
+      return remove.call(this, type, type === 'storage' ? wrap(listener) : listener, options);
+    };
+  });
 }
 
 // Counts the comment writes a tab sends.
@@ -1134,9 +1185,11 @@ try {
     await expect.poll(() => share.heldWrites).toBe(1);
     await outboxPage.evaluate(() => { window.location.hash = '#tok_other_paper_1234567'; });
     await expect(outboxPage.locator('.share-header h1')).toHaveText('Other Paper');
+    const lateAnswer = outboxPage.waitForResponse(response => response.url().includes('/api/s/comments/'));
     release();
+    await lateAnswer;
     await expect.poll(() => liveComments(share, reviewer).length).toBe(2);
-    await outboxPage.waitForTimeout(300);
+    await settleRequests(outboxPage);
     await expect(outboxPage.locator('.share-comment-item')).toHaveCount(0);
     await expect(outboxPage.locator('.note-point')).toHaveCount(0);
     assert.equal(other.writes.length, 0);
@@ -1316,8 +1369,10 @@ try {
     await expect.poll(() => share.heldWrites).toBe(1);
     releasePdf();
     await expect(page.getByRole('heading', { name: 'Could not load this paper' })).toBeVisible();
+    const droppedAnswer = page.waitForResponse(response => response.url().includes('/api/s/comments/'));
     releaseWrites();
-    await page.waitForTimeout(1000);
+    await droppedAnswer;
+    await settleRequests(page);
     assert.equal(share.writes.length, 1, 'the save is not sent again while the paper is closed');
     share.failPdf = false;
     await page.getByRole('button', { name: 'Try again' }).click();
@@ -1428,11 +1483,10 @@ try {
     const queuedLive = () => liveComments(share, reviewer).some(comment => comment.clientId === queuedId);
     const linkGone = page.getByRole('heading', { name: 'Link not found' });
     await expect.poll(async () => queuedLive() || await linkGone.isVisible()).toBe(true);
-    await page.waitForTimeout(300);
-    assert.ok(views >= 2, 'the 404 was checked against the link');
+    await expect.poll(() => views, { message: 'the 404 was checked against the link' }).toBeGreaterThanOrEqual(2);
+    await expect.poll(async () => (await storedOutbox(page, share.shareId)).some(entry => entry.includes(missingId)), { message: 'the missing comment is dropped' }).toBe(false);
     assert.ok(await page.evaluate(key => localStorage.getItem(key), `papilot-share:${share.shareId}`), 'the reviewer is kept');
     const stored = await storedOutbox(page, share.shareId);
-    assert.ok(!stored.some(entry => entry.includes(missingId)), 'the missing comment is dropped');
     assert.ok(queuedLive() || stored.some(entry => entry.includes(queuedId)), 'the queued comment is saved or kept');
     share.onView = undefined;
     const next = await context.newPage();
@@ -1555,9 +1609,10 @@ try {
     await page.evaluate(() => { window.location.hash = '#tok_late_two_123456789'; });
     await expect(page.locator('.share-header h1')).toHaveText('Late Check Two');
     await page.getByRole('button', { name: 'Change your name' }).click();
+    const lateCheck = page.waitForResponse(response => response.url().endsWith('/api/s/share'));
     releaseView();
-    await expect.poll(() => state.heldViews).toBe(0);
-    await page.waitForTimeout(300);
+    await lateCheck;
+    await settleRequests(page);
     await expect(dialog).toBeVisible();
     await dialog.getByLabel('Name').fill('Second Renamed Later');
     await dialog.getByRole('button', { name: 'Save name' }).click();
@@ -1600,7 +1655,7 @@ try {
     await addPointComment(page, 'Waiting for the reviewer', 0.5);
     const pill = page.locator('.share-sync-pill');
     await expect(pill).toContainText('Save failed');
-    await page.waitForTimeout(300);
+    await settleRequests(page);
     assert.equal(share.writes.filter(write => write.method === 'PUT').length, 0, 'nothing is sent meanwhile');
 
     // A reload keeps the reviewer and the queued comment, and shows the same recoverable error.
@@ -1665,7 +1720,7 @@ try {
     await expect(page.locator('.share-banner', { hasText: STORAGE_FULL })).toBeVisible();
     await expect(page.locator('.share-comment-item').getByRole('button', { name: 'Edit comment' })).toHaveCount(0);
     await expect(page.locator('.share-sync-pill')).toHaveCount(0);
-    await page.waitForTimeout(300);
+    await settleRequests(page);
     assert.equal(share.writes.length, 0, 'a read-only tab sends nothing');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '30-storage-full-desktop-light.png'), animations: 'disabled' });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -1700,7 +1755,7 @@ try {
     release();
     await expect(page.getByRole('heading', { name: 'Link not found' })).toBeVisible();
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
-    await page.waitForTimeout(500);
+    await settleRequests(page);
     assert.equal(commentWrites, 1, 'nothing is sent after the paper ended');
     assert.equal((await storedOutbox(page, share.shareId)).length, 1, 'the unsaved edit is kept');
     await monitor.assertClean('ended-online');
@@ -1926,6 +1981,252 @@ try {
     assert.equal(share.comments.get(seededId).body, 'Saved as the panel closed');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '32-saved-edits-after-reopen-desktop-light.png'), animations: 'disabled' });
     await monitor.assertClean('saved-edit');
+    await context.close();
+  }
+
+  // 24. The steal window. "Use here" steals the lock at once, but the old editor learns of it only from a task, so
+  //     tab A can still write storage after tab B has loaded it. Tab A's lock rejection is held in the page, which
+  //     makes that interval deterministic: B resends the create it loaded, A then stores newer text, and B, settling
+  //     from memory, removes A's entry. Once A learns it lost editing it posts what it held to B, which sends it.
+  {
+    const share = addPaper('tok_steal_paper_12345678', 'shr_steal01', 'Steal Window Paper');
+    const reviewer = seedParticipant(share, 'Steal Reviewer');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const tabA = await context.newPage();
+    const tabB = await context.newPage();
+    await allowHoldingLocks(tabA);
+    const monitorA = await attachMonitors(tabA);
+    const monitorB = await attachMonitors(tabB);
+    await openShare(tabA, 'tok_steal_paper_12345678');
+    await openShare(tabB, 'tok_steal_paper_12345678');
+    await expect(editingElsewhere(tabB)).toBeVisible();
+    const bodies = () => liveComments(share, reviewer).map(comment => comment.body);
+
+    // Tab A's own requests stay in the browser, so it sends nothing more until it learns it lost editing.
+    const tabAWrites = await holdTabWrites(tabA);
+    await addPointComment(tabA, 'First text', 0.3);
+    await expect.poll(() => tabAWrites.held.arrived).toBe(1);
+    await tabA.evaluate(() => window.__holdLockLoss());
+    const releaseServer = holdWrites(share);
+    await tabB.getByRole('button', { name: 'Use here' }).click();
+    await expect.poll(() => share.heldWrites, { message: 'tab B resends the create it loaded' }).toBe(1);
+    await expect(editingElsewhere(tabA), 'tab A has not learned it lost editing').toHaveCount(0);
+    await editCard(tabA.locator('.share-comment-item').first(), 'Latest text');
+    await expect.poll(async () => (await storedOutbox(tabA, share.shareId)).join('')).toContain('Latest text');
+    releaseServer();
+    await expect.poll(() => storedOutbox(tabB, share.shareId), { message: 'tab B removed the entry holding A\'s newer text' }).toEqual([]);
+    assert.deepEqual(bodies(), ['First text']);
+
+    await tabA.evaluate(() => window.__releaseLockLoss());
+    await expect(editingElsewhere(tabA)).toBeVisible();
+    await expect.poll(bodies, { message: 'tab B sends what tab A held' }).toEqual(['Latest text']);
+    await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
+    await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
+    await expect(tabB.locator('.share-comment-item [role="alert"]')).toHaveCount(0);
+    await expect(tabB.locator('.share-comment-item')).toContainText(['Latest text']);
+    await expect(tabA.locator('.share-comment-item')).toContainText(['Latest text']);
+
+    // Tab A's request from before still lands; its answer changes nothing.
+    const lateAnswer = tabA.waitForResponse(response => response.url().includes('/api/s/comments/'));
+    tabAWrites.release();
+    await lateAnswer;
+    await settleRequests(tabA);
+    await settleRequests(tabB);
+    assert.deepEqual(bodies(), ['Latest text']);
+    assert.deepEqual(await storedOutbox(tabB, share.shareId), []);
+    await monitorA.assertClean('steal-window-a');
+    await monitorB.assertClean('steal-window-b');
+    await context.close();
+  }
+
+  // 25. An editor the reviewer opened but did not change never saves. Its draft follows the comment when another tab
+  //     saves it, so when editing comes back and the editor closes or is saved, the newer text stays.
+  {
+    const share = addPaper('tok_untouched_paper_1234', 'shr_untouched01', 'Untouched Editor Paper');
+    const reviewer = seedParticipant(share, 'Untouched Reviewer');
+    const seededId = '77777777-7777-4777-8777-777777777777';
+    seedComment(share, reviewer, seededId, 'Original body');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const tabA = await context.newPage();
+    const monitorA = await attachMonitors(tabA);
+    await openShare(tabA, 'tok_untouched_paper_1234');
+    const seeded = tab => tab.locator(`.share-comment-item[data-comment="${seededId}"]`);
+    const stored = () => share.comments.get(seededId);
+    const takeOver = async () => {
+      const tab = await context.newPage();
+      await openShare(tab, 'tok_untouched_paper_1234');
+      await tab.getByRole('button', { name: 'Use here' }).click();
+      await expect(editingElsewhere(tabA)).toBeVisible();
+      return tab;
+    };
+
+    // 25a. The comment's note card on the PDF.
+    await tabA.locator(`.note-tag[data-note="${seededId}"]`).click();
+    const noteCard = tabA.locator('.pdf-note-card');
+    await noteCard.locator('.pdf-note-text').click();
+    const noteInput = noteCard.locator('.pdf-note-input');
+    await expect(noteInput).toHaveValue('Original body');
+    let tabB = await takeOver();
+    await editCard(seeded(tabB), 'Saved in tab B');
+    await expect.poll(() => stored().body).toBe('Saved in tab B');
+    await expect(noteInput, 'the untouched draft follows the saved text').toHaveValue('Saved in tab B');
+    await tabB.close();
+    await expect(editingElsewhere(tabA)).toHaveCount(0);
+    let writes = share.writes.length;
+    await tabA.locator('.share-header h1').click();
+    await expect(noteInput).toHaveCount(0);
+    await settleRequests(tabA);
+    assert.equal(share.writes.length, writes, 'closing the untouched note card sends nothing');
+    assert.equal(stored().body, 'Saved in tab B');
+    assert.equal(stored().revision, 2);
+
+    // 25b. The comment's editor in the comments panel.
+    await seeded(tabA).getByRole('button', { name: 'Edit comment' }).click();
+    const panelInput = seeded(tabA).locator('textarea');
+    await expect(panelInput).toHaveValue('Saved in tab B');
+    tabB = await takeOver();
+    await expect(seeded(tabA).getByRole('button', { name: 'Save comment' })).toBeDisabled();
+    await editCard(seeded(tabB), 'Saved in tab C');
+    await expect.poll(() => stored().body).toBe('Saved in tab C');
+    await expect(panelInput, 'the untouched draft follows the saved text').toHaveValue('Saved in tab C');
+    await tabB.close();
+    await expect(editingElsewhere(tabA)).toHaveCount(0);
+    writes = share.writes.length;
+    await seeded(tabA).getByRole('button', { name: 'Save comment' }).click();
+    await expect(panelInput).toHaveCount(0);
+    await settleRequests(tabA);
+    assert.equal(share.writes.length, writes, 'saving the untouched editor sends nothing');
+    assert.equal(stored().body, 'Saved in tab C');
+    assert.equal(stored().revision, 3);
+    await expect(seeded(tabA)).toContainText('Saved in tab C');
+    await monitorA.assertClean('untouched-editors');
+    await context.close();
+  }
+
+  // 26. A tab that becomes the editor confirms the reviewer it finds before sending, even one it never saw arrive.
+  //     Tab B's storage events are held, so it learns that tab A joined only when A closes and B becomes the
+  //     editor, and the events that reach it afterwards are ignored by an editor.
+  {
+    const share = addPaper('tok_promote_paper_1234567', 'shr_promote01', 'Promotion Paper');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    const tabA = await context.newPage();
+    const tabB = await context.newPage();
+    await allowHoldingStorageEvents(tabB);
+    const monitorA = await attachMonitors(tabA);
+    const monitorB = await attachMonitors(tabB);
+    await openShare(tabA, 'tok_promote_paper_1234567');
+    await openShare(tabB, 'tok_promote_paper_1234567');
+    await expect(editingElsewhere(tabB)).toBeVisible();
+    await tabB.evaluate(() => window.__holdStorageEvents());
+
+    // Tab A's create never leaves the browser: it closes with the comment still unsaved.
+    const tabAWrites = await holdTabWrites(tabA);
+    await addPointComment(tabA, 'Written right after joining', 0.3);
+    const nameDialog = tabA.locator('dialog.share-dialog[open]');
+    await nameDialog.getByLabel('Name').fill('Joined in tab A');
+    await nameDialog.getByRole('button', { name: 'Continue' }).click();
+    await expect.poll(() => tabAWrites.held.arrived).toBe(1);
+    const [joined] = share.participants.values();
+    await expect(tabB.locator('.share-comment-item'), 'tab B has not seen the comment').toHaveCount(0);
+    await monitorA.assertClean('promotion-a');
+    await tabA.close();
+
+    await expect(editingElsewhere(tabB)).toHaveCount(0);
+    await tabB.evaluate(() => window.__releaseStorageEvents());
+    await expect.poll(() => liveComments(share, joined).map(comment => comment.body), { message: 'tab B sends the comment' }).toEqual(['Written right after joining']);
+    await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
+    await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
+    await expect(tabB.locator('.share-name-chip')).toContainText('Joined in tab A');
+    assert.equal(share.writes.length, 1, 'sent once, by tab B');
+    await monitorB.assertClean('promotion-b');
+    await context.close();
+  }
+
+  // 27. A rename the server confirms after its tab stopped editing still holds: the editor adopts the name, and the
+  //     name dialog is never left busy with a request that is no longer its own.
+  {
+    const share = addPaper('tok_rename_handoff_12345', 'shr_renamehand01', 'Rename Handoff Paper');
+    const reviewer = seedParticipant(share, 'Name Before');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const tabA = await context.newPage();
+    const tabB = await context.newPage();
+    await allowHoldingLocks(tabB);
+    const monitorA = await attachMonitors(tabA);
+    const monitorB = await attachMonitors(tabB);
+    await openShare(tabA, 'tok_rename_handoff_12345');
+    await openShare(tabB, 'tok_rename_handoff_12345');
+    const rename = async (tab, name) => {
+      const dialog = tab.locator('dialog.share-dialog[open]');
+      await tab.getByRole('button', { name: 'Change your name' }).click();
+      await dialog.getByLabel('Name').fill(name);
+      await dialog.getByRole('button', { name: 'Save name' }).click();
+      return dialog;
+    };
+    const storedName = tab => tab.evaluate(key => JSON.parse(localStorage.getItem(key)).displayName, `papilot-share:${share.shareId}`);
+    const shownName = async name => {
+      await expect(tabA.locator('.share-name-chip')).toContainText(name);
+      await expect(tabB.locator('.share-name-chip')).toContainText(name);
+      assert.equal(await storedName(tabA), name);
+      assert.equal([...share.participants.values()][0].displayName, name);
+    };
+
+    // 27a. Tab B takes over while tab A's rename is held, and the name lands once B edits: B adopts it.
+    let release = holdWrites(share);
+    await rename(tabA, 'Renamed While Away');
+    await expect.poll(() => share.heldWrites).toBe(1);
+    await tabB.getByRole('button', { name: 'Use here' }).click();
+    await expect(editingElsewhere(tabA)).toBeVisible();
+    await expect(editingElsewhere(tabB)).toHaveCount(0);
+    await expect(tabA.locator('dialog.share-dialog[open]')).toHaveCount(0);
+    release();
+    await shownName('Renamed While Away');
+
+    // 27b. Tab A renames, and the name lands before tab B learns that it took over (its lock callback is held):
+    //      B keeps the name and adopts it once it edits.
+    await tabA.getByRole('button', { name: 'Use here' }).click();
+    await expect(editingElsewhere(tabB)).toBeVisible();
+    await expect(editingElsewhere(tabA)).toHaveCount(0);
+    release = holdWrites(share);
+    await rename(tabA, 'Renamed Before The Lock');
+    await expect.poll(() => share.heldWrites).toBe(1);
+    // A channel opened after the viewer's own receives each message after it, so it shows when the viewer has it.
+    await tabB.evaluate(shareId => {
+      window.__editorMessages = 0;
+      new BroadcastChannel(`papilot-share:editor:${shareId}`).onmessage = () => { window.__editorMessages += 1; };
+    }, share.shareId);
+    await tabB.evaluate(() => window.__holdLockGrant());
+    await tabB.getByRole('button', { name: 'Use here' }).click();
+    await expect(editingElsewhere(tabA), 'tab A lost the lock').toBeVisible();
+    await expect(editingElsewhere(tabB), 'tab B has not learned that it holds the lock').toBeVisible();
+    release();
+    await expect.poll(() => tabB.evaluate(() => window.__editorMessages), { message: 'tab B received the confirmed name' }).toBe(1);
+    await expect(tabB.locator('.share-name-chip')).toContainText('Renamed While Away');
+    await tabB.evaluate(() => window.__releaseLockGrant());
+    await expect(editingElsewhere(tabB)).toHaveCount(0);
+    await shownName('Renamed Before The Lock');
+
+    // 27c. Editing moves away and back while tab B's rename is held: the dialog opens ready, and the name lands.
+    release = holdWrites(share);
+    await rename(tabB, 'Renamed Across Handoffs');
+    await expect.poll(() => share.heldWrites).toBe(1);
+    await tabA.getByRole('button', { name: 'Use here' }).click();
+    await expect(editingElsewhere(tabB)).toBeVisible();
+    await tabB.getByRole('button', { name: 'Use here' }).click();
+    await expect(editingElsewhere(tabA)).toBeVisible();
+    await tabB.getByRole('button', { name: 'Change your name' }).click();
+    const dialog = tabB.locator('dialog.share-dialog[open]');
+    await expect(dialog.getByRole('button', { name: 'Save name' })).toBeEnabled();
+    await expect(dialog.getByLabel('Name')).toBeEnabled();
+    release();
+    await shownName('Renamed Across Handoffs');
+    await expect(dialog, 'the late answer leaves the open dialog alone').toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Save name' })).toBeEnabled();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await monitorA.assertClean('rename-handoff-a');
+    await monitorB.assertClean('rename-handoff-b');
     await context.close();
   }
 

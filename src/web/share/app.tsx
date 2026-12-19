@@ -44,11 +44,14 @@ import {
   mergeServerAndOutbox,
   nextRequest,
   outboxKeyPrefix,
+  parseEditorMessage,
   participantStorageKey,
   retryEntry,
   settleConflict,
   settleFailed,
   settleSaved,
+  type EditorMessage,
+  type NameConfirmed,
   type Outbox,
   type OutboxEntry,
   type OutboxRequest,
@@ -65,6 +68,10 @@ const NARROW_QUERY = '(max-width: 900px)';
 const FIRST_RETRY_MS = 2000;
 
 type ReviewerStatus = 'unchecked' | 'known' | 'unknown';
+// What the server said about a reviewer; it says nothing about any other reviewer.
+type ReviewerCheck = { participantId: string; status: 'known' | 'unknown' };
+const reviewerStatusOf = (check: ReviewerCheck | null, participant: StoredParticipant | null | undefined): ReviewerStatus =>
+  participant && check?.participantId === participant.participantId ? check.status : 'unchecked';
 // Whether this tab is the share's editor: the one tab per share in this browser that changes the
 // reviewer's comments. 'waiting' tabs show them read-only and become the editor when it closes.
 type EditorRole = 'pending' | 'editor' | 'waiting';
@@ -167,13 +174,17 @@ export function ShareApp() {
   const editorTermRef = useRef(0);
   // Asks for the editor role from another tab ("Use here"); set while this tab waits for it.
   const takeOverRef = useRef<(() => void) | null>(null);
-  // Whether the server has confirmed the reviewer in this generation (a comment
-  // list loaded, or they joined or renamed). Saves wait until it has: with the
-  // link working, a 404 for a save reads as "that comment is gone", which is only
-  // true for a reviewer the server knows. 'unknown' (not expected: the link works
-  // but the reviewer does not) waits for the reviewer to retry.
-  const [reviewerStatus, setReviewerStatus] = useState<ReviewerStatus>('unchecked');
-  const reviewerStatusRef = useRef<ReviewerStatus>('unchecked');
+  // Talks to the share's other tabs in this browser while it is open here (null without BroadcastChannel).
+  const editorChannelRef = useRef<{ shareId: string; channel: BroadcastChannel } | null>(null);
+  // The latest name confirmed elsewhere that reached this tab before it learned it is the editor.
+  const pendingNameRef = useRef<NameConfirmed | null>(null);
+  // Whether the server has confirmed the stored reviewer in this generation (a
+  // comment list loaded for them, or they joined or renamed). Saves wait until it
+  // has: with the link working, a 404 for a save reads as "that comment is gone",
+  // which is only true for a reviewer the server knows. 'unknown' (not expected:
+  // the link works but the reviewer does not) waits for the reviewer to retry.
+  const [reviewerCheck, setReviewerCheck] = useState<ReviewerCheck | null>(null);
+  const reviewerCheckRef = useRef<ReviewerCheck | null>(null);
 
   const [notice, setNotice] = useState('');
   const [staleSnapshot, setStaleSnapshot] = useState(false);
@@ -196,6 +207,8 @@ export function ShareApp() {
 
   const [nameDialogMode, setNameDialogMode] = useState<'join' | 'rename' | null>(null);
   const [nameBusy, setNameBusy] = useState(false);
+  // The name dialog's request in flight; the dialog shows only its own request as busy.
+  const nameRequestRef = useRef<object | null>(null);
   const [nameError, setNameError] = useState('');
   const pendingJoinRef = useRef<PendingJoin | null>(null);
   // Whether a note card on the PDF is being written.
@@ -232,10 +245,12 @@ export function ShareApp() {
     setOutbox(next?.outbox ?? {});
     setReadOnly(Boolean(next?.readOnly));
   }, []);
-  const putReviewerStatus = useCallback((next: ReviewerStatus) => {
-    reviewerStatusRef.current = next;
-    setReviewerStatus(next);
+  const putReviewerCheck = useCallback((next: ReviewerCheck | null) => {
+    reviewerCheckRef.current = next;
+    setReviewerCheck(next);
   }, []);
+  const reviewerKnown = useCallback((participant: StoredParticipant | null | undefined) =>
+    reviewerStatusOf(reviewerCheckRef.current, participant) === 'known', []);
   const putServerComments = useCallback((update: (current: ShareGuestComment[]) => ShareGuestComment[]) => {
     const next = update(serverCommentsRef.current);
     serverCommentsRef.current = next;
@@ -312,10 +327,10 @@ export function ShareApp() {
     setScreen(next);
     putShare(null);
     syncStore(null);
-    putReviewerStatus('unchecked');
+    putReviewerCheck(null);
     takePendingJoin()?.done(new Error(''));
     setActivePdfBytes(null);
-  }, [clearRetryTimer, putReviewerStatus, putShare, syncStore, takePendingJoin]);
+  }, [clearRetryTimer, putReviewerCheck, putShare, syncStore, takePendingJoin]);
 
   // Stored participants and outboxes are kept: after a link is replaced the
   // reviewer continues from the new link with the same identity and drafts.
@@ -348,7 +363,7 @@ export function ShareApp() {
     const term = editorTermRef.current;
     const currentToken = tokenRef.current;
     const store = storeRef.current;
-    if (flushRunRef.current || !currentToken || !shareRef.current || !store?.participant || !store.editing || reviewerStatusRef.current !== 'known') return;
+    if (flushRunRef.current || !currentToken || !shareRef.current || !store?.participant || !store.editing || !reviewerKnown(store.participant)) return;
     const sendable = (entry: OutboxEntry) => Boolean(nextRequest(entry));
     if (!Object.values(store.outbox).some(sendable)) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -366,7 +381,7 @@ export function ShareApp() {
     try {
       for (;;) {
         const currentParticipant = store.participant;
-        if (!current() || !currentParticipant || !store.editing || reviewerStatusRef.current !== 'known') return;
+        if (!current() || !currentParticipant || !store.editing || !reviewerKnown(currentParticipant)) return;
         const entry = Object.values(store.outbox).find(sendable);
         if (!entry) break;
         const request = nextRequest(entry) as OutboxRequest;
@@ -452,7 +467,7 @@ export function ShareApp() {
         void flush();
       }, delay);
     }
-  }, [applyEntry, clearRetryTimer, handleTerminalError, linkStillValid, putShare, recordServerComment]);
+  }, [applyEntry, clearRetryTimer, handleTerminalError, linkStillValid, putShare, recordServerComment, reviewerKnown]);
 
   const loadCommentsOnce = useCallback(async (generation: number) => {
     const currentToken = tokenRef.current;
@@ -463,13 +478,14 @@ export function ShareApp() {
     listLoadsRef.current.add(answers);
     try {
       const comments = await listAllComments(currentToken, currentParticipant.participantToken);
-      if (generation !== generationRef.current) return;
+      // A list for a reviewer this tab no longer shows is dropped; whatever changed the reviewer loads theirs.
+      if (generation !== generationRef.current || storeRef.current?.participant?.participantId !== currentParticipant.participantId) return;
       let next = comments;
       for (const [clientId, comment] of answers) next = applyServerComment(next, clientId, comment);
       putServerComments(() => next);
       putCommentsLoad('ready');
-      if (reviewerStatusRef.current !== 'known') {
-        putReviewerStatus('known');
+      if (!reviewerKnown(currentParticipant)) {
+        putReviewerCheck({ participantId: currentParticipant.participantId, status: 'known' });
         void flush();
       }
     } catch (error) {
@@ -481,7 +497,7 @@ export function ShareApp() {
       if (error instanceof ShareApiError && error.code === 'not_found') {
         try {
           if (!await linkStillValid(generation, currentToken)) return;
-          putReviewerStatus('unknown');
+          putReviewerCheck({ participantId: currentParticipant.participantId, status: 'unknown' });
         } catch {
           // The check failed (offline): show the load error with its retry.
         }
@@ -490,7 +506,7 @@ export function ShareApp() {
     } finally {
       listLoadsRef.current.delete(answers);
     }
-  }, [flush, handleTerminalError, linkStillValid, putCommentsLoad, putReviewerStatus, putServerComments]);
+  }, [flush, handleTerminalError, linkStillValid, putCommentsLoad, putReviewerCheck, putServerComments, reviewerKnown]);
 
   // Loads run one at a time, so an older list can never replace a newer one;
   // requests made during a load collapse into one more load after it.
@@ -513,10 +529,24 @@ export function ShareApp() {
     }
   }, [loadCommentsOnce]);
 
+  /** Posts to the share's other tabs in this browser; without BroadcastChannel nothing is posted. */
+  const postEditorMessage = useCallback((shareId: string, message: EditorMessage) => {
+    const open = editorChannelRef.current;
+    if (open?.shareId === shareId) {
+      open.channel.postMessage(message);
+    } else if (typeof BroadcastChannel === 'function') {
+      const channel = new BroadcastChannel(`${SHARE_STORAGE_PREFIX}editor:${shareId}`);
+      channel.postMessage(message);
+      channel.close();
+    }
+  }, []);
+
   /**
    * Makes this tab the share's editor or takes the role away. The editor loads
    * the reviewer and outbox from storage, sends, and is the only tab that writes
    * them; any other tab stops at once, drops what it was sending and follows storage.
+   * A tab another tab took over posts what it held to that tab, since the new
+   * editor may have loaded storage before this tab's last writes.
    */
   const putEditorRole = useCallback((next: EditorRole) => {
     if (editorRoleRef.current === next) return;
@@ -528,19 +558,61 @@ export function ShareApp() {
     setFlushing(false);
     const store = storeRef.current;
     if (store) {
-      store.editing = next === 'editor' && !store.readOnly;
-      store.reload();
+      if (next === 'editor') {
+        const name = pendingNameRef.current;
+        pendingNameRef.current = null;
+        if (store.startEditing() && name) store.adoptName(name.participantId, name.displayName, name.at);
+      } else {
+        const handoff = store.stopEditing();
+        if (handoff && next === 'waiting') postEditorMessage(store.shareId, handoff);
+      }
       syncStore();
     }
     if (next === 'editor') {
       backoffMsRef.current = FIRST_RETRY_MS;
+      // Saves wait until the server confirms the reviewer this tab now edits for.
+      if (store?.editing && store.participant && !reviewerKnown(store.participant)) void loadComments();
       void flush();
-    } else if (next === 'waiting') {
+      return;
+    }
+    // The name dialog's request no longer belongs to it.
+    nameRequestRef.current = null;
+    setNameBusy(false);
+    if (next === 'waiting') {
       // Another tab took over: a new comment waiting for the reviewer's name goes back to its composer.
       setNameDialogMode(null);
       takePendingJoin()?.done(new Error(t('Could not save')));
     }
-  }, [clearRetryTimer, flush, syncStore, takePendingJoin]);
+  }, [clearRetryTimer, flush, loadComments, postEditorMessage, reviewerKnown, syncStore, takePendingJoin]);
+
+  /**
+   * The editor merges what the tab it took over held, and adopts names the server confirmed after the
+   * tab that asked stopped editing. A stolen lock reaches the new editor as a task too, so a name may
+   * arrive first; a waiting tab keeps the latest one for when it becomes the editor. A handoff that
+   * arrives first is not needed: the new editor then loads storage after the old one's last write.
+   */
+  const receiveEditorMessage = useCallback((data: unknown) => {
+    const store = storeRef.current;
+    const message = parseEditorMessage(data);
+    if (!store || !message) return;
+    if (message.type === 'name') {
+      if (!store.editing) {
+        if (message.at > (pendingNameRef.current?.at ?? '')) pendingNameRef.current = message;
+        return;
+      }
+      store.adoptName(message.participantId, message.displayName, message.at);
+      syncStore();
+      return;
+    }
+    if (!store.editing) return;
+    const merged = store.mergeHandoff(message);
+    syncStore();
+    if (!merged) return;
+    if (store.participant && !reviewerKnown(store.participant)) void loadComments();
+    void flush();
+  }, [flush, loadComments, reviewerKnown, syncStore]);
+  const receiveEditorMessageRef = useRef(receiveEditorMessage);
+  receiveEditorMessageRef.current = receiveEditorMessage;
   const putEditorRoleRef = useRef(putEditorRole);
   putEditorRoleRef.current = putEditorRole;
 
@@ -560,6 +632,11 @@ export function ShareApp() {
       return () => putRole('pending');
     }
     const name = `${SHARE_STORAGE_PREFIX}editor:${editorShareId}`;
+    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(name) : null;
+    if (channel) {
+      channel.onmessage = event => receiveEditorMessageRef.current(event.data);
+      editorChannelRef.current = { shareId: editorShareId, channel };
+    }
     let disposed = false;
     let queued: AbortController | null = null;
     // This tab's request that holds the lock, if any.
@@ -604,6 +681,9 @@ export function ShareApp() {
       queued?.abort();
       held?.release();
       putRole('pending');
+      if (editorChannelRef.current?.channel === channel) editorChannelRef.current = null;
+      channel?.close();
+      pendingNameRef.current = null;
     };
   }, [editorShareId]);
 
@@ -651,7 +731,7 @@ export function ShareApp() {
     setFlushing(false);
     putShare(null);
     syncStore(null);
-    putReviewerStatus('unchecked');
+    putReviewerCheck(null);
     putServerComments(() => []);
     putCommentsLoad('ready');
     setActivePdfBytes(null);
@@ -664,6 +744,7 @@ export function ShareApp() {
     setSection(-1);
     setDrawerOpen(false);
     setNameDialogMode(null);
+    nameRequestRef.current = null;
     setNameBusy(false);
     setNameError('');
     takePendingJoin()?.done(new Error(''));
@@ -709,7 +790,7 @@ export function ShareApp() {
     });
 
     return () => controller.abort();
-  }, [token, reloadTick, clearRetryTimer, endShare, handleTerminalError, loadComments, putCommentsLoad, putReviewerStatus, putServerComments, putShare, syncStore, takePendingJoin]);
+  }, [token, reloadTick, clearRetryTimer, endShare, handleTerminalError, loadComments, putCommentsLoad, putReviewerCheck, putServerComments, putShare, syncStore, takePendingJoin]);
 
   useEffect(() => clearRetryTimer, [clearRetryTimer]);
 
@@ -816,13 +897,25 @@ export function ShareApp() {
     return true;
   }, [applyEntry, flush]);
 
+  // A rename the server confirmed after this tab stopped editing still holds: the share's editor adopts the
+  // name, and other tabs follow what it stores. A later confirmed name is never replaced by an earlier one.
+  const confirmName = useCallback((shareId: string, participantId: string, displayName: string, at: string) => {
+    const store = storeRef.current;
+    if (store?.shareId === shareId && store.editing) {
+      store.adoptName(participantId, displayName, at);
+      syncStore();
+    } else {
+      postEditorMessage(shareId, { type: 'name', participantId, displayName, at });
+    }
+  }, [postEditorMessage, syncStore]);
+
   const handleNameSubmit = useCallback(async (displayName: string) => {
     const generation = generationRef.current;
     const currentToken = tokenRef.current;
     const term = editorTermRef.current;
     const store = storeRef.current;
     if (!currentToken || !store) return;
-    // Answers that arrive after this tab stopped being the editor change nothing.
+    // Answers that arrive after this tab stopped being the editor change nothing here.
     const current = () => generation === generationRef.current && term === editorTermRef.current;
     const renaming = nameDialogMode === 'rename' ? store.participant : null;
     // Storage refused a write: the reviewer's name is not changed, and a waiting comment goes back to its composer.
@@ -834,17 +927,24 @@ export function ShareApp() {
       pending.done(new Error(storageFullMessage()));
     };
     if (store.readOnly) return refused();
+    const request = {};
+    nameRequestRef.current = request;
     setNameBusy(true);
     setNameError('');
     try {
       if (renaming) {
         const updated = await renameParticipant(currentToken, renaming.participantToken, displayName);
-        if (!current() || !store.participant) return;
-        if (!store.setParticipant({ ...store.participant, displayName: updated.displayName })) return refused();
+        const at = new Date().toISOString();
+        if (!current()) {
+          confirmName(store.shareId, renaming.participantId, updated.displayName, at);
+          return;
+        }
+        if (!store.participant) return;
+        if (!store.setParticipant({ ...store.participant, displayName: updated.displayName, nameUpdatedAt: at })) return refused();
         syncStore();
         setNameDialogMode(null);
-        if (reviewerStatusRef.current !== 'known') {
-          putReviewerStatus('known');
+        if (!reviewerKnown(store.participant)) {
+          putReviewerCheck({ participantId: store.participant.participantId, status: 'known' });
           void flush();
         }
         return;
@@ -852,8 +952,9 @@ export function ShareApp() {
       if (!store.participant) {
         const created = await createParticipant(currentToken, displayName);
         if (!current()) return;
-        if (!store.setParticipant({ participantId: created.participantId, participantToken: created.participantToken, displayName: created.displayName })) return refused();
-        putReviewerStatus('known');
+        const participant = { participantId: created.participantId, participantToken: created.participantToken, displayName: created.displayName, nameUpdatedAt: new Date().toISOString() };
+        if (!store.setParticipant(participant)) return refused();
+        putReviewerCheck({ participantId: participant.participantId, status: 'known' });
       }
       syncStore();
       setNameDialogMode(null);
@@ -879,7 +980,7 @@ export function ShareApp() {
       if (error.code === 'not_found' && renaming) {
         try {
           if (!await linkStillValid(generation, currentToken) || !current()) return;
-          putReviewerStatus('unknown');
+          putReviewerCheck({ participantId: renaming.participantId, status: 'unknown' });
           putCommentsLoad('error');
         } catch (checkError) {
           if (!current()) return;
@@ -893,9 +994,12 @@ export function ShareApp() {
       if (failure.code === 'closed') putShare(shareRef.current ? { ...shareRef.current, acceptingComments: false } : null);
       setNameError(nameErrorMessage(failure));
     } finally {
-      if (generation === generationRef.current) setNameBusy(false);
+      if (nameRequestRef.current === request) {
+        nameRequestRef.current = null;
+        setNameBusy(false);
+      }
     }
-  }, [saveNewComment, flush, handleTerminalError, linkStillValid, loadComments, nameDialogMode, putCommentsLoad, putReviewerStatus, putShare, syncStore, takePendingJoin]);
+  }, [confirmName, saveNewComment, flush, handleTerminalError, linkStillValid, loadComments, nameDialogMode, putCommentsLoad, putReviewerCheck, putShare, reviewerKnown, syncStore, takePendingJoin]);
 
   const openSnapshot = useCallback(async (snapshotId: string, reveal?: { page: number; rect: Rect }) => {
     const generation = generationRef.current;
@@ -950,9 +1054,9 @@ export function ShareApp() {
     const ids = clientId ? [clientId] : Object.keys(storeRef.current?.outbox ?? {});
     for (const id of ids) applyEntry(generationRef.current, id, retryEntry);
     // Sending starts once a comment list shows the server knows the reviewer.
-    if (reviewerStatusRef.current === 'known') void flush();
+    if (reviewerKnown(storeRef.current?.participant)) void flush();
     else void loadComments();
-  }, [applyEntry, flush, loadComments]);
+  }, [applyEntry, flush, loadComments, reviewerKnown]);
 
   // A read-only tab keeps the note card being written, so its text stays visible after a refused save.
   const noteActions = useMemo<PdfNoteActions | undefined>(() => {
@@ -1018,6 +1122,7 @@ export function ShareApp() {
 
   const entries = Object.values(outbox);
   const pendingCount = entries.length;
+  const reviewerStatus = reviewerStatusOf(reviewerCheck, participant);
   // Saves that wait for a comment list to confirm the reviewer count as failed once that list failed.
   const reviewerBlocked = reviewerStatus === 'unknown' || (reviewerStatus === 'unchecked' && commentsLoad === 'error');
   // A read-only tab sends and retries nothing; its notice says what to do instead.

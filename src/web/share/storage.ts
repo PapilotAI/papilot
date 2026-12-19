@@ -8,6 +8,8 @@ export interface StoredParticipant {
   participantId: string;
   participantToken: string;
   displayName: string;
+  /** When the server last confirmed `displayName`; the latest confirmed name wins across tabs. */
+  nameUpdatedAt?: string;
 }
 
 // One outbox entry per comment (clientId): the latest server revision the
@@ -56,6 +58,8 @@ export const participantStorageKey = (shareId: string) => `${SHARE_STORAGE_PREFI
 // Each comment's entry has its own key, so a write stores only what changed.
 export const outboxKeyPrefix = (shareId: string, participantId: string) => `${SHARE_STORAGE_PREFIX}outbox:${shareId}:${participantId}:`;
 export const outboxStorageKey = (shareId: string, participantId: string, clientId: string) => outboxKeyPrefix(shareId, participantId) + clientId;
+// Counts the share's editor terms in this browser: each tab that becomes the editor stores the next one.
+export const editorTermStorageKey = (shareId: string) => `${SHARE_STORAGE_PREFIX}term:${shareId}`;
 
 let storageProbe: boolean | null = null;
 
@@ -117,45 +121,55 @@ export function removeStorage(key: string): boolean {
   return false;
 }
 
+function validParticipant(value: unknown): StoredParticipant | null {
+  const parsed = value as Partial<StoredParticipant> | null;
+  if (
+    typeof parsed?.participantId === 'string' &&
+    typeof parsed?.participantToken === 'string' &&
+    typeof parsed?.displayName === 'string' &&
+    parsed.participantId &&
+    parsed.participantToken
+  ) {
+    return {
+      participantId: parsed.participantId,
+      participantToken: parsed.participantToken,
+      displayName: parsed.displayName,
+      ...(typeof parsed.nameUpdatedAt === 'string' ? { nameUpdatedAt: parsed.nameUpdatedAt } : {}),
+    };
+  }
+  return null;
+}
+
 function loadParticipant(shareId: string): StoredParticipant | null {
   const raw = readStorage(participantStorageKey(shareId));
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<StoredParticipant>;
-    if (
-      typeof parsed?.participantId === 'string' &&
-      typeof parsed?.participantToken === 'string' &&
-      typeof parsed?.displayName === 'string' &&
-      parsed.participantId &&
-      parsed.participantToken
-    ) {
-      return {
-        participantId: parsed.participantId,
-        participantToken: parsed.participantToken,
-        displayName: parsed.displayName,
-      };
-    }
+    return validParticipant(JSON.parse(raw));
   } catch {
     // Corrupt entry is ignored.
+    return null;
   }
-  return null;
 }
 
 export function loadPreferredName(): string {
   return readStorage(NAME_STORAGE_KEY)?.trim() ?? '';
 }
 
+function validEntry(value: unknown, clientId: string): OutboxEntry | null {
+  const entry = value as Partial<OutboxEntry> | null;
+  const intent = entry?.intent;
+  const validIntent = intent?.op === 'delete' || (intent?.op === 'save' && typeof intent.body === 'string');
+  if (!entry || entry.clientId !== clientId || typeof entry.revision !== 'number' || typeof entry.updatedAt !== 'string' || !validIntent) return null;
+  if (entry.revision === 0 && !entry.create) return null;
+  // Earlier builds stopped an entry at a 409 with `conflict`; it is sent like any other now.
+  const { conflict: _conflict, ...rest } = entry as OutboxEntry & { conflict?: unknown };
+  return rest as OutboxEntry;
+}
+
 function parseEntry(raw: string | null, clientId: string): OutboxEntry | null {
   if (!raw) return null;
   try {
-    const entry = JSON.parse(raw) as Partial<OutboxEntry> | null;
-    const intent = entry?.intent;
-    const validIntent = intent?.op === 'delete' || (intent?.op === 'save' && typeof intent.body === 'string');
-    if (!entry || entry.clientId !== clientId || typeof entry.revision !== 'number' || !validIntent) return null;
-    if (entry.revision === 0 && !entry.create) return null;
-    // Earlier builds stopped an entry at a 409 with `conflict`; it is sent like any other now.
-    const { conflict: _conflict, ...rest } = entry as OutboxEntry & { conflict?: unknown };
-    return rest as OutboxEntry;
+    return validEntry(JSON.parse(raw), clientId);
   } catch {
     return null;
   }
@@ -183,6 +197,49 @@ function loadOutbox(shareId: string, participantId: string): Outbox {
 const readOnlyShares = new Set<string>();
 
 /**
+ * What a tab held when another tab took editing from it. A stolen Web Lock only reaches the old editor
+ * as a task, so the new editor may already have loaded storage while the old one was still writing to
+ * it; the old editor posts this instead of writing more, and only its direct successor (`from` is the
+ * term before its own) merges it.
+ */
+export interface EditorHandoff {
+  type: 'handoff';
+  from: number;
+  participant: StoredParticipant;
+  outbox: Outbox;
+}
+
+/** A rename the server confirmed after the tab that asked for it stopped editing; the editor adopts the name. */
+export interface NameConfirmed {
+  type: 'name';
+  participantId: string;
+  displayName: string;
+  at: string;
+}
+
+export type EditorMessage = EditorHandoff | NameConfirmed;
+
+/** Reads a message from another tab of this browser, or null when it is not one. */
+export function parseEditorMessage(value: unknown): EditorMessage | null {
+  const message = value as { type?: unknown; from?: unknown; participant?: unknown; outbox?: unknown; participantId?: unknown; displayName?: unknown; at?: unknown } | null;
+  if (message?.type === 'name') {
+    const { participantId, displayName, at } = message;
+    return typeof participantId === 'string' && typeof displayName === 'string' && typeof at === 'string'
+      ? { type: 'name', participantId, displayName, at }
+      : null;
+  }
+  if (message?.type !== 'handoff' || typeof message.from !== 'number' || !message.outbox || typeof message.outbox !== 'object') return null;
+  const participant = validParticipant(message.participant);
+  if (!participant) return null;
+  const outbox: Outbox = {};
+  for (const [clientId, raw] of Object.entries(message.outbox as Record<string, unknown>)) {
+    const entry = validEntry(raw, clientId);
+    if (entry) outbox[clientId] = entry;
+  }
+  return { type: 'handoff', from: message.from, participant, outbox };
+}
+
+/**
  * One tab's view of a share's reviewer and outbox. Only the editor tab
  * (`editing`) changes them: it loads them from storage when it becomes the
  * editor, keeps them in memory and writes every change through to storage.
@@ -195,8 +252,14 @@ export class ShareStore {
   readonly shareId: string;
   readOnly: boolean;
   editing = false;
+  /** This tab's editor term while it edits. */
+  term = 0;
   participant: StoredParticipant | null = null;
   outbox: Outbox = {};
+  // Whether this term set the reviewer, which the next editor may have loaded before it.
+  private participantChanged = false;
+  // Entries this tab finished, by comment, with the time of the reviewer's change they carried.
+  private readonly finished = new Map<string, string>();
 
   constructor(shareId: string) {
     this.shareId = shareId;
@@ -219,13 +282,70 @@ export class ShareStore {
     return false;
   }
 
+  /** Makes this tab the editor: it stores the next editor term and loads what is stored. Returns false when storage refused. */
+  startEditing(): boolean {
+    if (this.readOnly) return false;
+    const key = editorTermStorageKey(this.shareId);
+    const term = (Number(readStorage(key)) || 0) + 1;
+    if (!writeStorage(key, String(term))) return this.refuse();
+    this.editing = true;
+    this.term = term;
+    this.participantChanged = false;
+    this.reload();
+    return true;
+  }
+
+  /**
+   * Stops editing because another tab took over, and returns what this tab held for that tab to merge,
+   * or null when it holds nothing the new editor could have missed. Writes nothing.
+   */
+  stopEditing(): EditorHandoff | null {
+    const { participant, outbox } = this;
+    const handoff = this.editing && participant && (this.participantChanged || Object.keys(outbox).length > 0)
+      ? { type: 'handoff' as const, from: this.term, participant, outbox }
+      : null;
+    this.editing = false;
+    this.reload();
+    return handoff;
+  }
+
   /** Returns false, changing nothing, outside the editor tab or when storage refused the write. */
   setParticipant(participant: StoredParticipant): boolean {
     if (!this.editing) return false;
     if (this.readOnly || !writeStorage(participantStorageKey(this.shareId), JSON.stringify(participant))) return this.refuse();
     writeStorage(NAME_STORAGE_KEY, participant.displayName);
     this.participant = participant;
+    this.participantChanged = true;
     return true;
+  }
+
+  /** Adopts a name the server confirmed at `at` unless this reviewer's name was confirmed later. */
+  adoptName(participantId: string, displayName: string, at: string): boolean {
+    const participant = this.participant;
+    if (!this.editing || participant?.participantId !== participantId || at <= (participant.nameUpdatedAt ?? '')) return false;
+    return this.setParticipant({ ...participant, displayName, nameUpdatedAt: at });
+  }
+
+  /**
+   * Merges what the previous editor held when this tab took over, writing the result through: the reviewer
+   * if this tab had none (or a later confirmed name), and each comment's entry that carries a newer change
+   * than this tab's own copy, or than the copy this tab already finished. Entries already finished on the
+   * server are sent again and converge. Returns whether it adopted the reviewer, or null when it ignored
+   * the message (not from the previous term, another reviewer) or storage refused.
+   */
+  mergeHandoff(handoff: EditorHandoff): { participant: boolean } | null {
+    if (!this.editing || handoff.from !== this.term - 1) return null;
+    const theirs = handoff.participant;
+    const mine = this.participant;
+    if (mine && mine.participantId !== theirs.participantId) return null;
+    if (!mine && !this.setParticipant(theirs)) return null;
+    if (mine && (theirs.nameUpdatedAt ?? '') > (mine.nameUpdatedAt ?? '') && !this.setParticipant({ ...mine, displayName: theirs.displayName, nameUpdatedAt: theirs.nameUpdatedAt })) return null;
+    for (const entry of Object.values(handoff.outbox)) {
+      const own = this.outbox[entry.clientId];
+      const newer = entry.updatedAt > (own?.updatedAt ?? this.finished.get(entry.clientId) ?? '');
+      if (newer && !this.apply(entry.clientId, () => adoptEntry(own, entry))) return null;
+    }
+    return { participant: !mine };
   }
 
   /**
@@ -237,14 +357,21 @@ export class ShareStore {
     if (!participant || !this.editing) return false;
     if (this.readOnly) return this.refuse();
     const key = outboxStorageKey(this.shareId, participant.participantId, clientId);
-    const next = transition(this.outbox[clientId]);
+    const previous = this.outbox[clientId];
+    const next = transition(previous);
     if (!(next ? writeStorage(key, JSON.stringify(next)) : removeStorage(key))) return this.refuse();
     const outbox = { ...this.outbox };
     if (next) outbox[clientId] = next;
     else delete outbox[clientId];
+    if (!next && previous) this.finished.set(clientId, previous.updatedAt);
     this.outbox = outbox;
     return true;
   }
+}
+
+/** Another tab's newer entry for a comment, keeping the later revision this tab confirmed meanwhile. */
+export function adoptEntry(own: OutboxEntry | undefined, theirs: OutboxEntry): OutboxEntry {
+  return own && own.revision > theirs.revision ? confirmed(theirs, own.revision) : theirs;
 }
 
 // Pure transitions. Reviewer actions change the intent; settle* functions apply a

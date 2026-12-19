@@ -20,12 +20,14 @@ import {
   mergeServerAndOutbox,
   nextRequest,
   outboxStorageKey,
+  parseEditorMessage,
   participantStorageKey,
   resetStorageProbeForTests,
   retryEntry,
   settleConflict,
   settleFailed,
   settleSaved,
+  type EditorHandoff,
   type Outbox,
   type OutboxEntry,
 } from '../src/web/share/storage.ts';
@@ -355,6 +357,93 @@ test('an entry an earlier build stopped at a conflict still loads and sends', ()
   assert.deepEqual(nextRequest(conflict(entry, serverComment('cli-o', 3, 'Theirs'))!), { op: 'edit', body: 'Mine', baseRevision: 3 });
   assert.equal(tab.apply('cli-o', retryEntry), true);
   assert.equal('conflict' in JSON.parse(backing.get(outboxStorageKey('shr_old', 'prt_1', 'cli-o'))!), false, 'and not written back');
+}));
+
+// What a tab posts to the share's other tabs, as they receive it.
+const received = (handoff: EditorHandoff | null) => parseEditorMessage(structuredClone(handoff)) as EditorHandoff;
+const at = (second: number) => `2026-01-01T00:00:${String(second).padStart(2, '0')}.000Z`;
+
+test('the next editor merges what the tab it took over still wrote, and later copies change nothing', () => withStorage(({ backing }) => {
+  const tabA = new ShareStore('shr_h');
+  assert.equal(tabA.startEditing(), true);
+  tabA.setParticipant(reviewer);
+  tabA.apply('cli-1', () => sent(addComment('cli-1', payload, at(1))));
+
+  // Tab B takes over and loads storage; tab A, not yet told, still writes.
+  const tabB = new ShareStore('shr_h');
+  assert.equal(tabB.startEditing(), true);
+  assert.equal(tabB.term, tabA.term + 1, 'each editor stores the next term');
+  tabA.apply('cli-1', entry => edit(entry, 'cli-1', 'Latest text', 0, at(2)));
+  tabA.apply('cli-2', () => addComment('cli-2', { ...payload, body: 'Second' }, at(3)));
+  // B's create lands, and B settles its own copy, which removes the stored entry holding A's newer text.
+  assert.equal(tabB.apply('cli-1', entry => settleSaved(entry, serverComment('cli-1', 1, payload.body))), true);
+  assert.equal(backing.has(outboxStorageKey('shr_h', 'prt_1', 'cli-1')), false);
+
+  // Tab A learns it lost editing: it writes nothing more and hands B what it held.
+  const handoff = tabA.stopEditing();
+  assert.equal(tabA.editing, false);
+  assert.equal(tabA.apply('cli-1', () => null), false);
+  assert.deepEqual(tabB.mergeHandoff(received(handoff)), { participant: false });
+  assert.deepEqual(tabB.outbox['cli-1'].intent, { op: 'save', body: 'Latest text' });
+  assert.deepEqual(nextRequest(tabB.outbox['cli-1']), { op: 'create', payload }, 'the finished create is sent again and converges');
+  assert.deepEqual(JSON.parse(backing.get(outboxStorageKey('shr_h', 'prt_1', 'cli-2'))!).intent, { op: 'save', body: 'Second' }, 'written through');
+
+  // A late copy of the message cannot bring back what B finished or replace what B changed since.
+  tabB.apply('cli-1', () => null);
+  tabB.apply('cli-2', entry => edit(entry, 'cli-2', 'Newer in B', 0, at(4)));
+  assert.deepEqual(tabB.mergeHandoff(received(handoff)), { participant: false });
+  assert.equal(tabB.outbox['cli-1'], undefined);
+  assert.deepEqual(tabB.outbox['cli-2'].intent, { op: 'save', body: 'Newer in B' });
+  // B's own copy that confirmed a later revision keeps it when it adopts newer text.
+  tabB.apply('cli-2', entry => settleConflict(entry, nextRequest(entry!)!, serverComment('cli-2', 3, 'Elsewhere'), 'Could not save'));
+  const newer = received({ ...handoff!, outbox: { 'cli-2': { ...handoff!.outbox['cli-2'], intent: { op: 'save', body: 'Newest' }, updatedAt: at(5) } } });
+  tabB.mergeHandoff(newer);
+  assert.deepEqual(nextRequest(tabB.outbox['cli-2']), { op: 'edit', body: 'Newest', baseRevision: 3 });
+
+  // Only the direct successor merges: a message from an older term is ignored, and so is one sent to a tab that does not edit.
+  const tabC = new ShareStore('shr_h');
+  assert.equal(tabC.mergeHandoff(newer), null);
+  tabC.startEditing();
+  assert.equal(tabC.mergeHandoff(newer), null);
+  assert.equal(tabC.outbox['cli-2'].intent.op === 'save' && tabC.outbox['cli-2'].intent.body, 'Newest', 'it loaded what B stored');
+  assert.equal(parseEditorMessage({ type: 'handoff', from: 1, participant: {}, outbox: {} }), null);
+}));
+
+test('a reviewer a tab joined as after the next editor loaded moves with the handoff', () => withStorage(({ backing }) => {
+  const tabA = new ShareStore('shr_j');
+  tabA.startEditing();
+  const tabB = new ShareStore('shr_j');
+  tabB.startEditing();
+  assert.equal(tabB.participant, null);
+  tabA.setParticipant(reviewer);
+  tabA.apply('cli-j', () => addComment('cli-j', payload, at(1)));
+  assert.deepEqual(tabB.mergeHandoff(received(tabA.stopEditing())), { participant: true });
+  assert.equal((tabB.participant as { participantId: string } | null)?.participantId, 'prt_1');
+  assert.ok(tabB.outbox['cli-j']);
+  assert.ok(backing.has(outboxStorageKey('shr_j', 'prt_1', 'cli-j')));
+  // A tab that holds no entries and did not change the reviewer posts nothing.
+  backing.set(participantStorageKey('shr_k'), JSON.stringify(reviewer));
+  const tabC = new ShareStore('shr_k');
+  tabC.startEditing();
+  assert.equal(tabC.stopEditing(), null);
+  // Entries of another reviewer are not merged.
+  const other = new ShareStore('shr_j');
+  other.startEditing();
+  const theirs = received({ type: 'handoff', from: other.term - 1, participant: { ...reviewer, participantId: 'prt_2', participantToken: 'ptok_2' }, outbox: {} });
+  assert.equal(other.mergeHandoff(theirs), null);
+}));
+
+test('the latest name the server confirmed wins, whichever tab learns of it', () => withStorage(() => {
+  const tab = new ShareStore('shr_n');
+  tab.startEditing();
+  tab.setParticipant({ ...reviewer, nameUpdatedAt: at(2) });
+  assert.equal(tab.adoptName('prt_1', 'Earlier rename', at(1)), false);
+  assert.equal(tab.adoptName('prt_2', 'Someone else', at(3)), false);
+  assert.equal(tab.adoptName('prt_1', 'Later rename', at(3)), true);
+  assert.equal(new ShareStore('shr_n').participant?.displayName, 'Later rename');
+  const reader = new ShareStore('shr_n');
+  assert.equal(reader.adoptName('prt_1', 'Not the editor', at(4)), false);
+  assert.deepEqual(parseEditorMessage({ type: 'name', participantId: 'prt_1', displayName: 'X', at: at(5) }), { type: 'name', participantId: 'prt_1', displayName: 'X', at: at(5) });
 }));
 
 test('an edit is sent on the latest revision the viewer knows', () => {
