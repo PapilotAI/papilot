@@ -1580,7 +1580,7 @@ export const PdfView = forwardRef<PdfHandle, {
         {editing.point ? <div className="note-point draft" style={center(editing.rect)}/> : (editing.rects.length ? editing.rects : [editing.rect]).map((rect, index) => <div key={index} className={(editing.rects.length ? 'note-mark' : 'note-box') + ' draft'} style={percent(rect)}/>)}
         <PdfNoteCard anchorLayer={isCropped(crop) ? layer : undefined} actionPoint={editing.actionPoint} controller={noteCard} note={{ rect: editing.rect, comment: '', ...(editing.point ? { kind: 'point' as const } : {}) }} number={notes.length + 1} index={0} total={1} selected={false} busy={noteLocked} error={noteError}
           draft={newNoteDraft} onDraftChange={value => setNewNoteDraft(value ?? '')} onDismiss={closeNewNote} onClose={closeNewNote}
-          onEditing={props.noteActions?.onEditing} onSave={saveNewNote}/>
+          saveLabel={props.noteActions?.saveLabel} onEditing={props.noteActions?.onEditing} onSave={saveNewNote}/>
       </>}
     </Fragment>, layer, `layer-${number}`))}
   </div>;
