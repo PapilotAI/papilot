@@ -898,6 +898,10 @@ test('chat annotation validation accepts valid spans and rejects invalid offsets
     for (const [payload, expectedError] of [
       [{ requestKey: 'empty-chat-alone', text: '', notes: [emptyChat] }, 'Note is required.'],
       [{ requestKey: 'empty-chat-spaces', text: '   ', notes: [emptyChat] }, 'Note is required.'],
+      [{ requestKey: 'empty-chat-grouped', text: '', notes: [{ ...emptyChat, group: 'yellow' }] }, 'Note is required.'],
+      [{ requestKey: 'empty-chat-delete', text: '', notes: [{ ...emptyChat, kind: 'delete' }] }, 'Note is required.'],
+      [{ requestKey: 'empty-chat-missing-quote', text: 'Explain this.', notes: [{ ...emptyChat, quote: '' }] }, 'Chat excerpt is required.'],
+      [{ requestKey: 'empty-chat-whitespace-quote', text: 'Explain this.', notes: [{ ...emptyChat, quote: '   ' }] }, 'Chat excerpt is required.'],
       [{ requestKey: 'empty-chat-unknown-skill', text: '', skill: 'does-not-exist', notes: [emptyChat] }, 'The skill "does-not-exist" is not available for this paper.'],
       [{ requestKey: 'empty-pdf-with-text', text: 'Tighten this paragraph.', notes: [emptyPdf] }, 'Note is required.'],
     ] as const) {

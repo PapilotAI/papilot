@@ -51,16 +51,18 @@ export function ReviewDraftCards({ task, feedbackCount, onReveal, onRevealChat, 
     });
     return () => view.cancelAnimationFrame(id);
   }, [state.editing]);
+  const count = state.notes.length;
+  const visible = count > 0 || feedbackCount > 0;
   useEffect(() => {
     const root = box.current;
-    if (!expanded || !root) return;
+    if (!expanded || !visible || !root) return;
     const view = viewOf(root) as Window & typeof globalThis;
     if (typeof view.CSS?.supports === 'function' && view.CSS.supports('field-sizing', 'content')) return;
     root.querySelectorAll<HTMLTextAreaElement>('textarea[data-note-id]').forEach(syncNoteHeight);
-  }, [expanded, state.notes]);
+  }, [expanded, visible, state.notes]);
   useEffect(() => {
     const root = box.current;
-    if (!expanded || !root) return;
+    if (!expanded || !visible || !root) return;
     const view = viewOf(root) as Window & typeof globalThis;
     if (typeof view.CSS?.supports === 'function' && view.CSS.supports('field-sizing', 'content')) return;
     if (typeof view.ResizeObserver !== 'function') return;
@@ -72,9 +74,8 @@ export function ReviewDraftCards({ task, feedbackCount, onReveal, onRevealChat, 
     });
     observer.observe(root);
     return () => observer.disconnect();
-  }, [expanded]);
-  if (!state.notes.length && !feedbackCount) return null;
-  const count = state.notes.length;
+  }, [expanded, visible]);
+  if (!visible) return null;
   const allChat = count > 0 && !feedbackCount && state.notes.every(note => Boolean(note.chat));
   const heading = allChat ? t('Chat annotations') : t('Review feedback');
   return <div className="review-draft" ref={box} aria-label={heading}>

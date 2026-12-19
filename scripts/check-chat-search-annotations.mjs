@@ -402,6 +402,33 @@ try {
   await page.emulateMedia({ colorScheme: 'light' });
   await page.close();
 
+  // 2g. Without CSS `field-sizing: content`, adding the first quote to an initially
+  // empty composer still attaches the ResizeObserver fallback and resizes on width changes.
+  const fallbackPage = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 840 } });
+  fallbackPage.on('pageerror', error => errors.push(`fallback: ${error.message}`));
+  await fallbackPage.addInitScript(() => {
+    const orig = CSS.supports.bind(CSS);
+    CSS.supports = (prop, ...rest) => (prop === 'field-sizing' ? false : orig(prop, ...rest));
+  });
+  await setupRoutes(fallbackPage, makeItems(), []);
+  await fallbackPage.goto(origin);
+  const fallbackChat = fallbackPage.locator('.activity-panel').first();
+  await expect(fallbackChat.locator('[data-item-id="a2"]')).toBeVisible();
+  await expect(fallbackChat.locator('.review-draft')).toHaveCount(0);
+  await selectSubstringInMessage(fallbackPage, 'a2', 'appendix notation now match Section 2');
+  await fallbackChat.locator('.chat-annotate-pill').click();
+  const fallbackArea = fallbackChat.locator('.review-draft-note textarea').first();
+  await expect(fallbackArea).toBeVisible();
+  await fallbackArea.fill('Please verify that every symbol and assumption constant in Section 2 matches the appendix table cleanly.');
+  const initialHeight = await fallbackArea.evaluate(el => parseFloat(el.style.height));
+  assert.ok(initialHeight > 30, `expected JS fallback inline height for wrapped note, got ${initialHeight}`);
+  await fallbackPage.setViewportSize({ width: 760, height: 840 });
+  await expect.poll(() => fallbackArea.evaluate(el => parseFloat(el.style.height))).toBeLessThan(initialHeight);
+  const widenedHeight = await fallbackArea.evaluate(el => parseFloat(el.style.height));
+  await fallbackPage.setViewportSize({ width: 1280, height: 840 });
+  await expect.poll(() => fallbackArea.evaluate(el => parseFloat(el.style.height))).toBeGreaterThan(widenedHeight);
+  await fallbackPage.close();
+
   // === 3. Mobile viewport (390x844) verification ===
   const mobile = await browser.newPage({ locale: 'en-US', viewport: { width: 390, height: 844 }, hasTouch: true });
   mobile.on('pageerror', error => errors.push(`mobile: ${error.message}`));
