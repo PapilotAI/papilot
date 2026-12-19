@@ -182,6 +182,7 @@ export interface StashRestoreResult {
   readonly restored: ComposerStashEntry | null;
   readonly swapped: boolean;
   readonly swappedEntry: ComposerStashEntry | null;
+  readonly failed?: boolean;
 }
 
 export class ComposerStashStore {
@@ -227,10 +228,14 @@ export class ComposerStashStore {
       if (next.length === 0) {
         this.storage.removeItem(this.key);
       } else {
-        this.storage.setItem(
-          this.key,
-          JSON.stringify({ version: STASH_SCHEMA_VERSION, entries: next }),
-        );
+        const serialized = JSON.stringify({ version: STASH_SCHEMA_VERSION, entries: next });
+        // Verify durable localStorage write when backed by browserStorage so a
+        // QuotaExceededError never silently degrades into a volatile fallback map
+        // and tricks the caller into clearing the durable composer draft.
+        if (this.storage === browserStorage && typeof globalThis.localStorage !== 'undefined') {
+          globalThis.localStorage.setItem(this.key, serialized);
+        }
+        this.storage.setItem(this.key, serialized);
       }
       this.entries = next;
       this.snapshot = { entries: this.entries };
@@ -300,7 +305,15 @@ export class ComposerStashStore {
         next = [swappedEntry, ...next];
       }
     }
-    this.persist(next);
+    const ok = this.persist(next);
+    if (!ok) {
+      return {
+        restored: null,
+        swapped: false,
+        swappedEntry: null,
+        failed: true,
+      };
+    }
     return {
       restored: target,
       swapped: swappedEntry !== null,
@@ -318,6 +331,12 @@ export class ComposerStashStore {
 }
 
 export const composerStashStores = new Map<string, ComposerStashStore>();
+
+export function clearTaskStashStorage(taskId: string) {
+  const key = `papilot:draft:stash:${taskId}`;
+  composerStashStores.delete(key);
+  browserStorage.removeItem(key);
+}
 
 export function getComposerStashStore(key: string): ComposerStashStore {
   let store = composerStashStores.get(key);

@@ -44,7 +44,7 @@
 /* Opt into compositor-only shimmer strictly when motion is allowed and forced colors are off. */
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .work-shimmer[data-shimmer="active"] .work-shimmer-overlay {
-    --work-shimmer-width: 4.5rem;
+    --work-shimmer-width: 72px;
     display: block;
     position: absolute;
     inset-block: 0;
@@ -57,11 +57,11 @@
     -webkit-mask-image: linear-gradient(
       to right,
       transparent 0,
-      rgb(0 0 0 / 12%) 0.675rem,
-      rgb(0 0 0 / 55%) 1.575rem,
-      black 2.25rem,
-      rgb(0 0 0 / 55%) 2.925rem,
-      rgb(0 0 0 / 12%) 3.825rem,
+      rgb(0 0 0 / 12%) 11px,
+      rgb(0 0 0 / 55%) 25px,
+      black 36px,
+      rgb(0 0 0 / 55%) 47px,
+      rgb(0 0 0 / 12%) 61px,
       transparent var(--work-shimmer-width),
       transparent 100%
     );
@@ -69,11 +69,11 @@
     mask-image: linear-gradient(
       to right,
       transparent 0,
-      rgb(0 0 0 / 12%) 0.675rem,
-      rgb(0 0 0 / 55%) 1.575rem,
-      black 2.25rem,
-      rgb(0 0 0 / 55%) 2.925rem,
-      rgb(0 0 0 / 12%) 3.825rem,
+      rgb(0 0 0 / 12%) 11px,
+      rgb(0 0 0 / 55%) 25px,
+      black 36px,
+      rgb(0 0 0 / 55%) 47px,
+      rgb(0 0 0 / 12%) 61px,
       transparent var(--work-shimmer-width),
       transparent 100%
     );

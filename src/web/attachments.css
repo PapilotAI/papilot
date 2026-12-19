@@ -22,7 +22,7 @@ a.attachment:hover{border-color:var(--line-hover);background:var(--bg-muted)}
 /* Inline image thumbnails & T3-style collage inside chat messages */
 .message-image-gallery{display:grid;max-width:100%;overflow:hidden;border-radius:var(--r-lg)}
 .message-image-gallery[data-layout="single"]{display:inline-flex;width:fit-content;max-width:min(360px,100%);background:var(--bg)}
-.message-image-gallery[data-layout="pair"],.message-image-gallery[data-layout="trio"],.message-image-gallery[data-layout="grid"]{width:min(340px,100%);gap:2px;background:var(--line);border:1px solid var(--line)}
+.message-image-gallery[data-layout="pair"],.message-image-gallery[data-layout="trio"],.message-image-gallery[data-layout="grid"]{width:340px;max-width:100%;gap:2px;background:var(--line);border:1px solid var(--line)}
 .message-image-gallery[data-layout="pair"]{grid-template-columns:repeat(2,1fr);grid-auto-rows:156px}
 .message-image-gallery[data-layout="trio"]{grid-template-columns:3fr 2fr;grid-auto-rows:92px}
 .message-image-gallery[data-layout="grid"]{grid-template-columns:repeat(2,1fr);grid-auto-rows:112px}
@@ -39,8 +39,10 @@ a.attachment:hover{border-color:var(--line-hover);background:var(--bg-muted)}
 .attachment-image-placeholder{display:flex;align-items:center;justify-content:center;width:100%;height:100%;min-height:96px;padding:8px 12px;font-size:11px;color:var(--text-3);text-align:center}
 
 /* Tighten inner corners where standalone media pairs with right-aligned user text bubble below (T3 parity) */
-.message.user .message-media-standalone,
-.message.user .message-media-above{align-items:flex-end;max-width:min(80%,608px)}
+.message.user.message-media-only .user-message-bubble-wrap{display:flex;flex-direction:column;align-items:flex-end}
+.message.user .message-media-standalone{align-items:flex-end;max-width:100%}
+.message.user .message-media-above{align-items:flex-end;max-width:80%}
+.message.user .message-attachments-standalone{align-items:flex-end}
 .message.user.message-has-media-above .message-attachments-above .message-image-gallery,
 .message.user.message-has-media-above .message-attachments-above .message-image-gallery[data-layout="single"] .attachment.attachment-image-tile{border-bottom-right-radius:var(--r)}
 .message.user.message-has-media-above .message-body{border-top-right-radius:var(--r)}
@@ -57,5 +59,5 @@ a.attachment:hover{border-color:var(--line-hover);background:var(--bg-muted)}
 .message-attachments-toggle:hover{background:var(--bg-hover);color:var(--text);border-color:var(--line-hover)}
 .message-attachments-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
-@media(max-width:680px){.attachment .icon-button{width:36px;height:44px}.attachment{width:260px;font-size:13px}.message-attachments-toggle{min-height:36px}}
+@media(max-width:680px){.attachment .icon-button{width:36px;height:44px}.attachment{width:260px;font-size:13px}.message-attachments-toggle{min-height:36px}.message.user .message-media-above{max-width:90%}}
 @media(prefers-reduced-motion:reduce){.attachment.attachment-image-tile img{transition:none}.attachment.attachment-image-tile:hover img{transform:none}}

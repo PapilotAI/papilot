@@ -49,11 +49,22 @@ const LATEX_ESCAPES: Record<string, string> = {
   '}': '\\}',
   '~': '\\textasciitilde{}',
   '^': '\\textasciicircum{}',
+  '→': '$\\rightarrow$',
+  '←': '$\\leftarrow$',
+  '↔': '$\\leftrightarrow$',
+  '≤': '$\\le$',
+  '≥': '$\\ge$',
+  '≠': '$\\neq$',
+  '±': '$\\pm$',
+  '×': '$\\times$',
+  '≈': '$\\approx$',
+  '∞': '$\\infty$',
+  '✓': '\\checkmark{}',
 };
 
-/** Escapes special LaTeX characters in plain prose for tabular cells. */
+/** Escapes special LaTeX characters and common academic Unicode symbols for tabular cells. */
 export function escapeLatexText(value: string): string {
-  return value.replace(/[\\&%$#_{}~^]/g, ch => LATEX_ESCAPES[ch] ?? ch);
+  return value.replace(/[\\&%$#_{}~^→←↔≤≥≠±×≈∞✓]/g, ch => LATEX_ESCAPES[ch] ?? ch);
 }
 
 export function escapeHtml(value: string): string {
@@ -154,7 +165,8 @@ function collectCellParts(node: Node, plain: string[], markdown: string[], latex
       const codeText = element.textContent ?? '';
       plain.push(codeText);
       markdown.push(formatMarkdownInlineCode(codeText));
-      latex.push(escapeLatexText(codeText));
+      const escapedCode = escapeLatexText(codeText);
+      latex.push(escapedCode.trim() ? `\\texttt{${escapedCode}}` : escapedCode);
       continue;
     }
     if (tag === 'A') {
@@ -179,7 +191,14 @@ function collectCellParts(node: Node, plain: string[], markdown: string[], latex
       const subLatex: string[] = [];
       collectCellParts(element, subPlain, subMd, subLatex);
       plain.push(...subPlain);
-      latex.push(...subLatex);
+      const innerLatex = subLatex.join('');
+      if (innerLatex.trim()) {
+        if (tag === 'STRONG' || tag === 'B') latex.push(`\\textbf{${innerLatex}}`);
+        else if (tag === 'EM' || tag === 'I') latex.push(`\\emph{${innerLatex}}`);
+        else latex.push(innerLatex);
+      } else {
+        latex.push(innerLatex);
+      }
       const innerMd = subMd.join('');
       const marker = tag === 'STRONG' || tag === 'B' ? '**' : tag === 'EM' || tag === 'I' ? '*' : '~~';
       markdown.push(innerMd.trim() ? `${marker}${innerMd}${marker}` : innerMd);

@@ -156,6 +156,31 @@ test('ComposerStashStore syncs from storage before mutating so concurrent tabs n
   );
 });
 
+test('ComposerStashStore.restore reports failure without mutating state when storage.setItem throws', () => {
+  const storage = memoryStorage();
+  let seq = 0;
+  let clock = 1_000;
+  let failWrites = false;
+  const flakyStorage: StashStorage = {
+    getItem: key => storage.getItem(key),
+    setItem: (key, value) => {
+      if (failWrites) throw new Error('QuotaExceededError');
+      storage.setItem(key, value);
+    },
+    removeItem: key => storage.removeItem(key),
+  };
+  const store = new ComposerStashStore('papilot:draft:stash:quota', flakyStorage, () => `q-${++seq}`, () => (clock += 100));
+  const saved = store.stash({ text: 'Saved draft' });
+  assert.equal(saved.written, true);
+
+  failWrites = true;
+  const failed = store.restore(saved.entry!.id, { text: 'Huge unsent draft' });
+  assert.equal(failed.restored, null);
+  assert.equal(failed.failed, true);
+  assert.equal(store.getSnapshot().entries.length, 1);
+  assert.equal(store.getSnapshot().entries[0].text, 'Saved draft');
+});
+
 test('stashEntrySnippet and isStashShortcut handle edge cases and non-Latin keyboards', () => {
   assert.equal(stashEntrySnippet({ text: '  Line 1\n\nLine 2  ' }), 'Line 1 Line 2');
   const longText = 'word '.repeat(30);
@@ -289,8 +314,9 @@ test('pasted-long-text detects threshold, formats metadata, serializes on submit
   assert.equal(formatPastedSize(3277), '3.2 KB');
   assert.equal(formatPastedSize(24 * 1024), '24 KB');
 
-  // Shift+Mod+V bypass shortcut.
+  // Shift+Mod+V (and macOS Option+Shift+Cmd+V) bypass shortcut.
   assert.equal(isPasteAsPlainTextShortcut({ key: 'V', code: 'KeyV', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }, true), true);
+  assert.equal(isPasteAsPlainTextShortcut({ key: '◊', code: 'KeyV', metaKey: true, ctrlKey: false, altKey: true, shiftKey: true }, true), true);
   assert.equal(isPasteAsPlainTextShortcut({ key: 'V', code: 'KeyV', metaKey: false, ctrlKey: true, altKey: false, shiftKey: true }, false), true);
   assert.equal(isPasteAsPlainTextShortcut({ key: 'v', code: 'KeyV', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }, true), false);
 

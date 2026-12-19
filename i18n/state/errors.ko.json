@@ -39,11 +39,6 @@
     "textHash": "2ebd36143ec8b44faef28c4c6c31447a8499ba3d9e812a2b460426feab41e251",
     "model": "gemini-4-argon-medium"
   },
-  "AI review accepts review instructions only. Start an editing task to send notes, skills or attachments.": {
-    "revision": "5ce5dd5163ec56d2dbd8ce96b976b3a7a39a6c843e60e06412bfed91c41d8d99",
-    "textHash": "7c8665633832789419e41dc1b15c89fa2be1e26910efa09b50c25bf454db7372",
-    "model": "gemini-4-argon-medium"
-  },
   "AI review creates PDF notes only. It cannot publish manuscript changes.": {
     "revision": "9dcb5824694985edd57dc10bde15fafb8e874ec8f9e572d2abf28fd57cf3dd5f",
     "textHash": "be9548e0d415ecd1acb3d2f655a73fa7ff15c1a0bdfddb216c6bb19c94708750",
@@ -62,11 +57,6 @@
   "AI review uses manuscript PDF notes, not change decisions.": {
     "revision": "1dda64581d209aae99a83ad9666475761dbcde63052d0c3fbed420a6299e9a27",
     "textHash": "3ae48d47490d446e24e9b93116068038d14f5c9ee699bf3c9e1ee455891ac1a1",
-    "model": "gemini-4-argon-medium"
-  },
-  "AI review uses the manuscript PDF. Start a separate editing task to send notes or attachments.": {
-    "revision": "07e8b31f630e407883c0d4545a4c4485847edf22aa58ad9eccf506086cf387eb",
-    "textHash": "bdf9a8f173af2e20eb9bc02f475574bc8e58842db4487230ec9d875760717b1a",
     "model": "gemini-4-argon-medium"
   },
   "Accepted changes are already in the manuscript.": {
@@ -1426,11 +1416,6 @@
   "Select valid review notes.": {
     "revision": "c6107fd00146ff6f16860643204298428b5dc547689df8d1ebfda3871af8c49f",
     "textHash": "f40898eb6c212a198b7e5ed5d27ffaf86a28750ced6283c3548e6dd1ac074e0b",
-    "model": "gemini-4-argon-medium"
-  },
-  "Send attachments with a message, separately from review feedback.": {
-    "revision": "874ef44c8ae99ce595dbeaf415b9478ffcf27acc39f932e5ad3723926b32d167",
-    "textHash": "d63caa8b9e3baa00f1413cd3c4a12345cc94027509f28a6e163800f79ca4a05c",
     "model": "gemini-4-argon-medium"
   },
   "Send collaboration settings to update.": {

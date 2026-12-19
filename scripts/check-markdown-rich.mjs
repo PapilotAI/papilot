@@ -443,6 +443,21 @@ try {
   await expect(trioGallery.locator('.attachment-image-tile')).toHaveCount(3);
   await expect(trioGallery.locator('.attachment-image-tile').first()).toHaveAttribute('data-span-rows', '2');
 
+  // Verify standalone media and collage right-align cleanly with right-aligned user bubbles.
+  const alignCheck = await page.evaluate(() => {
+    const collageRow = document.querySelector('.message[data-item-id="user-collage"]');
+    const mediaOnlyRow = document.querySelector('.message[data-item-id="user-media-only"]');
+    const collageGallery = collageRow?.querySelector('.message-media-above .message-image-gallery')?.getBoundingClientRect();
+    const collageBubble = collageRow?.querySelector('.message-body')?.getBoundingClientRect();
+    const standaloneGallery = mediaOnlyRow?.querySelector('.message-media-standalone .message-image-gallery')?.getBoundingClientRect();
+    return {
+      collageDelta: collageGallery && collageBubble ? Math.abs(collageGallery.right - collageBubble.right) : 999,
+      standaloneDelta: standaloneGallery && collageBubble ? Math.abs(standaloneGallery.right - collageBubble.right) : 999,
+    };
+  });
+  assert.ok(alignCheck.collageDelta <= 2, `Collage right edge should align with user bubble: ${JSON.stringify(alignCheck)}`);
+  assert.ok(alignCheck.standaloneDelta <= 2, `Standalone media right edge should align with user bubble: ${JSON.stringify(alignCheck)}`);
+
   // Verify non-image files > 4 fold to 3 + "Show 2 more" toggle.
   const fileLinks = collageMessage.locator('.message-file-attachments a.attachment');
   await expect(fileLinks).toHaveCount(3);
@@ -463,10 +478,10 @@ try {
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
-  await page.locator('.message[data-item-id="markdown-rich-task:turn1:msg1:0"]').scrollIntoViewIfNeeded();
+  await tableWrap.evaluate(el => el.scrollIntoView({ block: 'start' }));
   await page.screenshot({ animations: 'disabled', path: path.join(SCREENSHOT_DIR, 'ws2-table-and-code-dark.png') });
 
-  await page.locator('.message[data-item-id="markdown-rich-task:turn2:msg2:0"]').scrollIntoViewIfNeeded();
+  await page.locator('.message[data-item-id="markdown-rich-task:turn2:msg2:0"]').evaluate(el => el.scrollIntoView({ block: 'start' }));
   await page.screenshot({ animations: 'disabled', path: path.join(SCREENSHOT_DIR, 'ws2-mermaid-diagram-dark.png') });
 
   // Open 3-image collage in Lightbox in dark mode, test keyboard nav, zoom, and Escape close.

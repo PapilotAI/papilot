@@ -56,21 +56,23 @@ const TALL_MULTILINE_DRAFT = [
 ].join('\n');
 
 function buildLongItems(taskId) {
+  const baseNow = Date.now();
   const items = [];
   for (let i = 1; i <= 14; i++) {
+    const start = baseNow - (15 - i) * 120_000;
     items.push({
       id: `u-${i}`,
       taskId,
       type: 'user',
       text: `Revision pass ${i}: check the notation, proofs, and figure captions in Section ${i} and verify every cross-reference.`,
-      createdAt: 10_000 + i * 2000,
+      createdAt: start,
     });
     items.push({
       id: `a-${i}`,
       taskId,
       type: 'assistant',
       text: `Completed revision pass ${i} in \`sections/sec${i}.tex\`. Verified equation references, tightened the exposition, and aligned the notation across the proof steps and appendix lemmas so the transitions read cleanly.`,
-      createdAt: 11_000 + i * 2000,
+      createdAt: start + 35_000,
     });
   }
   return items;
@@ -351,15 +353,30 @@ try {
   await expect(textarea).toHaveValue('Refactor this LaTeX proof for clarity:');
 
   // Capture pasted chip light screenshot.
-  await panel.screenshot({ path: path.join(SCREENSHOT_DIR, 'ws4-pasted-chip-light.png') });
+  await panel.screenshot({ animations: 'disabled', path: path.join(SCREENSHOT_DIR, 'ws4-pasted-chip-light.png') });
 
-  // Preview chip in native <dialog>, edit text, save via Mod+Enter, verify focus restores to chip trigger!
+  // Preview chip in native <dialog>, verify pasting inside dialog editor does NOT create a second outer chip,
+  // verify backdrop click light-dismiss works on Chrome/Electron, then edit & save via Mod+Enter!
   const previewTrigger = pastedChip.locator('[data-pasted-preview]');
   await previewTrigger.click();
   const dialog = page.locator('dialog.pasted-dialog-backdrop');
   await expect(dialog).toBeVisible();
   const dialogEditor = dialog.locator('textarea.pasted-dialog-editor');
   await expect(dialogEditor).toHaveValue(INDENTED_LATEX);
+
+  // Paste 40-line block inside dialog editor: must NOT bubble to outer composer form to add another chip.
+  const dialogPasteNotPrevented = await dispatchPaste(dialogEditor, LATEX_40_LINES);
+  assert.equal(dialogPasteNotPrevented, true, 'Paste inside PastedTextDialog editor must not be intercepted by outer composer');
+  await expect(pastedChip).toHaveCount(1);
+
+  // Light-dismiss by clicking the outer backdrop corner outside the dialog card.
+  await dialog.click({ position: { x: 8, y: 8 } });
+  await expect(dialog).toHaveCount(0);
+  await expect(previewTrigger).toBeFocused();
+
+  // Re-open, edit text, save via Mod+Enter, verify focus restores to chip trigger!
+  await previewTrigger.click();
+  await expect(dialog).toBeVisible();
   const EDITED_LATEX = `${INDENTED_LATEX}\n% Edited in dialog`;
   await dialogEditor.fill(EDITED_LATEX);
   await dialogEditor.press(`${MOD}+Enter`);

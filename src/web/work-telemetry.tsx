@@ -331,6 +331,7 @@ export function useTaskVisitWatermark({
   items,
   loading,
   nearBottom,
+  suppressSettle = false,
   panelRef,
 }: {
   taskId: string;
@@ -338,6 +339,7 @@ export function useTaskVisitWatermark({
   items: readonly TelemetryTimelineItem[];
   loading: boolean;
   nearBottom: boolean;
+  suppressSettle?: boolean;
   panelRef: React.RefObject<HTMLElement | null>;
 }) {
   const [visitState, setVisitState] = useState<{ taskId: string; snapshot: TaskVisitRecord | null }>(
@@ -359,15 +361,23 @@ export function useTaskVisitWatermark({
     const doc = panel?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
     if (!doc) return;
     const win = viewOf(panel);
-    const sync = () => setViewed(doc.visibilityState === 'visible' && doc.hasFocus());
+    const isPanelShown = () => {
+      const el = panelRef.current;
+      return Boolean(el && el.isConnected && el.clientHeight > 0 && el.offsetParent !== null);
+    };
+    const sync = () => setViewed(doc.visibilityState === 'visible' && doc.hasFocus() && isPanelShown());
     sync();
     doc.addEventListener('visibilitychange', sync);
     win.addEventListener('focus', sync);
     win.addEventListener('blur', sync);
+    const ResizeObs = (win as typeof window).ResizeObserver;
+    const observer = panel && typeof ResizeObs === 'function' ? new ResizeObs(sync) : null;
+    if (panel && observer) observer.observe(panel);
     return () => {
       doc.removeEventListener('visibilitychange', sync);
       win.removeEventListener('focus', sync);
       win.removeEventListener('blur', sync);
+      observer?.disconnect();
     };
   }, [panelRef, taskId]);
 
@@ -395,7 +405,7 @@ export function useTaskVisitWatermark({
   );
 
   useEffect(() => {
-    if (!viewed || !nearBottom || loading || items.length === 0 || cacheLagging) return;
+    if (!viewed || !nearBottom || suppressSettle || loading || items.length === 0 || cacheLagging) return;
     persistCurrentVisit();
     // If the view opened already caught up (no unread boundary), clear the initial
     // snapshot so subsequent live replies arriving while actively viewing do not
@@ -406,7 +416,7 @@ export function useTaskVisitWatermark({
         current.taskId === taskId && current.snapshot === null ? current : { taskId, snapshot: null },
       );
     }
-  }, [viewed, nearBottom, loading, items, unreadBoundaryId, cacheLagging, taskId, persistCurrentVisit]);
+  }, [viewed, nearBottom, suppressSettle, loading, items, unreadBoundaryId, cacheLagging, taskId, persistCurrentVisit]);
 
   const settleAndDismiss = useCallback(() => {
     const settled = buildSettledTaskVisit(items, Date.now()) ?? { visitedAt: Date.now() };

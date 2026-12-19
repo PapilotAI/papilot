@@ -1,5 +1,4 @@
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { flushSync } from 'react-dom';
 import type { TimelineItem, UserMessageIntent } from '../shared.ts';
 import { locale, t, useLanguage } from './i18n.ts';
 import { Icon } from './icons.tsx';
@@ -21,8 +20,9 @@ export function DayAwareTime({ timestamp, className }: { timestamp: number; clas
     locale: activeLocale,
     formatYesterday: clock => t('Yesterday {time}', { time: clock }),
   });
+  if (!shortLabel) return null;
   const fullLabel = formatFullTimestampTooltip(timestamp, { locale: activeLocale });
-  const iso = Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : undefined;
+  const iso = Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp).toISOString() : undefined;
   return (
     <time
       className={className ? `msg-timestamp ${className}` : 'msg-timestamp'}
@@ -298,7 +298,7 @@ export function CollapsibleUserMessageBody({
     const fold = foldRef.current;
     if (!fold) return;
     const onReveal = () => {
-      flushSync(() => setExpanded(true));
+      setExpanded(true);
     };
     fold.addEventListener(REVEAL_COLLAPSED_EVENT, onReveal);
     return () => fold.removeEventListener(REVEAL_COLLAPSED_EVENT, onReveal);
@@ -434,7 +434,7 @@ export function EditMessageDialog({
         </button>
       </div>
       <p id={descId} className="edit-message-dialog-desc">
-        {t('Load this prompt into the composer to resend, or branch a new task from before this message.')}
+        {t('Reuse this prompt in the composer (any current draft is stashed, attachments and notes are not copied), or fork a new task on a fresh manuscript copy with earlier history.')}
       </p>
       {preview && (
         <blockquote className="edit-message-dialog-preview">{preview}</blockquote>

@@ -59,7 +59,7 @@ function isVKey(event: { readonly key: string; readonly code?: string }): boolea
   return /^[a-z]$/.test(key) ? key === 'v' : event.code === 'KeyV';
 }
 
-/** Cmd+Shift+V (macOS) or Ctrl+Shift+V (other platforms) bypasses auto-chipping. */
+/** Cmd+Shift+V or Option+Shift+Cmd+V (macOS) / Ctrl+Shift+V (other platforms) bypasses auto-chipping. */
 export function isPasteAsPlainTextShortcut(
   event: {
     readonly key: string;
@@ -74,8 +74,7 @@ export function isPasteAsPlainTextShortcut(
   return (
     isVKey(event) &&
     event.shiftKey &&
-    !event.altKey &&
-    (macPlatform ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)
+    (macPlatform ? event.metaKey && !event.ctrlKey : !event.altKey && event.ctrlKey && !event.metaKey)
   );
 }
 
@@ -270,4 +269,10 @@ export function getPastedTextDraft(key: string): PastedTextDraft {
     pastedTextDrafts.set(key, draft);
   }
   return draft;
+}
+
+export function clearTaskPastedStorage(taskId: string) {
+  const key = `papilot:draft:pasted:${taskId}`;
+  pastedTextDrafts.delete(key);
+  browserStorage.removeItem(key);
 }

@@ -129,7 +129,7 @@ export interface Task {
   manualExecutor?: { agent: AgentId; model: string | null; effort?: string | null } | null;
   // Papilot 0.13 and earlier switched agents by replaying a task's original
   // request in a new task; forked tasks also link to the task they branched from.
-  restart?: { taskId: string; kind?: 'restart' | 'fork'; draftAttachments?: Attachment[] };
+  restart?: { taskId: string; kind?: 'restart' | 'fork'; forkPoint?: { itemId?: string; beforeItemId?: string }; draftAttachments?: Attachment[] };
   // The agent's session has not seen the task's earlier conversation, as
   // after switching agents; its next turn is given it.
   handoff?: boolean;

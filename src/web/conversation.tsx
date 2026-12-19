@@ -325,7 +325,7 @@ export function createConversation(api: ConversationApi) {
           }
           return;
         }
-        if (pasted && !readOnly) {
+        if (pasted && !readOnly && event.target === input.current) {
           const plainText = event.clipboardData.getData('text/plain');
           const bypass = Date.now() <= pasteAsPlainTextUntil.current;
           pasteAsPlainTextUntil.current = 0;
@@ -692,7 +692,7 @@ export function createConversation(api: ConversationApi) {
     const jumpingUpRef = useRef(false);
     const jumpTimerRef = useRef<number | null>(null);
     const [following, setFollowing] = useState(back.current === undefined);
-    const { unreadBoundaryId, settleAndDismiss } = useTaskVisitWatermark({ taskId: task.id, taskUpdatedAt: task.updatedAt, items, loading, nearBottom: following, panelRef });
+    const { unreadBoundaryId, settleAndDismiss } = useTaskVisitWatermark({ taskId: task.id, taskUpdatedAt: task.updatedAt, items, loading, nearBottom: following, suppressSettle: Boolean(targetMessageId), panelRef });
     // A hidden chat (the Review tab on a phone) has no size yet; it goes back when shown.
     const settled = useRef(false); settled.current = !loading && items.length > 0;
     function goBack() {
@@ -735,7 +735,8 @@ export function createConversation(api: ConversationApi) {
       observer.observe(scroller.current); return () => observer.disconnect();
     }, []);
     const feedbackCount = task.mode === 'review' ? 0 : pendingReviewFeedback(task.review);
-    const readyReview = reviewSubmission(notes, draft, skill?.id);
+    const combinedDraftText = useMemo(() => joinDraftWithPastedText(draft, pasted.chunks), [draft, pasted.chunks]);
+    const readyReview = reviewSubmission(notes, combinedDraftText, skill?.id);
     const emptyNotes = notes.notes.length - readyReview.notes.length;
     const manualRefreshKey = `${manualSettingsVersion}:${AGENT_IDS.map(id => `${id}:${runtimes[id]?.connected ? 1 : 0}${runtimes[id]?.authenticated ? 1 : 0}${runtimes[id]?.hidden ? 1 : 0}`).join(',')}`;
     const active = ACTIVE.includes(task.status), blocked = ['uncertain', 'deleting'].includes(task.status);
@@ -798,7 +799,7 @@ export function createConversation(api: ConversationApi) {
     const hasStashableDraft = allowPowerComposer && hasStashableContent({ text: draft, skillId: skill?.id, pasted: pasted.chunks });
     const tallDraft = allowPowerComposer && isTallComposerDraft({ text: draft, textareaHeight, pastedCount: pasted.chunks.length });
     const composerCollapsed = shouldAutoCollapseComposer({
-      tallDraft,
+      tallDraft: tallDraft && notes.notes.length === 0 && feedbackCount === 0,
       scrolledUp: scrolledUpForCollapse,
       focused: composerFocused,
       manuallyExpanded,
@@ -888,12 +889,21 @@ export function createConversation(api: ConversationApi) {
     }, []);
     function restoreStashedDraft(entry: ComposerStashEntry) {
       if (!allowPowerComposer || sending || blocked) return;
+      // Preserve a skill-only stash entry if that skill is currently unavailable.
+      if (entry.skillId && !entry.text.trim() && !(entry.pasted?.length) && !skills.some(item => item.id === entry.skillId)) {
+        reportError(t('Could not stash this draft.'));
+        return;
+      }
       const currentPasted = pasted.draft.getSnapshot().chunks;
       const currentPayload = { text: composer.text, skillId: skill?.id, pasted: currentPasted };
-      const { restored, swapped } = stash.store.restore(
+      const { restored, swapped, failed } = stash.store.restore(
         entry.id,
         hasStashableContent(currentPayload) ? currentPayload : undefined,
       );
+      if (failed) {
+        reportError(t('Could not stash this draft.'));
+        return;
+      }
       if (!restored) return;
       composer.edit(restored.text);
       pasted.draft.replaceAll(restored.pasted ?? []);
@@ -1004,9 +1014,10 @@ export function createConversation(api: ConversationApi) {
         } catch (e) { reportError(e); }
         return;
       }
-      const submitted = reviewSubmission(reviewNotes.getSnapshot(), composer.text, skill?.id), submittedPasted = pasted.draft.getSnapshot().chunks, attached = files.draft.getSnapshot().files, capturedResources = browserResources.draft.getSnapshot().resources, resourceInputs = browserResources.draft.toInputs();
+      const submittedPasted = pasted.draft.getSnapshot().chunks, attached = files.draft.getSnapshot().files, capturedResources = browserResources.draft.getSnapshot().resources, resourceInputs = browserResources.draft.toInputs();
       const pastedJoined = joinDraftWithPastedText('', submittedPasted);
       const pastedPart = pastedJoined.trim() ? pastedJoined.trimEnd() : '';
+      const submitted = reviewSubmission(reviewNotes.getSnapshot(), joinDraftWithPastedText(composer.text, submittedPasted), skill?.id);
       const combinedInstructions = [pastedPart, submitted.instructions.trim()].filter(Boolean).join('\n\n');
       const source = !composer.text.trim() && !submittedPasted.length && !skill && !attached.length && !capturedResources.length && !submitted.notes.length && !submitted.instructions.trim() && feedbackCount ? 'feedback' : 'draft';
       const resolvedMode = resolveComposerDispatchMode({
@@ -1072,43 +1083,28 @@ export function createConversation(api: ConversationApi) {
         shouldFollow.current = false;
         setFollowing(false);
         if (revealDetailsForRange(target.range) && threadRef.current && searchQueryRef.current.trim()) {
-          const nextMatches = findThreadMatches(threadRef.current, searchQueryRef.current);
-          searchMatchesRef.current = nextMatches;
-          setSearchTotal(nextMatches.length);
-          matches = nextMatches;
-          if (!matches.length) {
-            setSearchIndex(0);
-            applySearchHighlights([], 0);
-            return;
-          }
-          wrapped = ((wrapped % matches.length) + matches.length) % matches.length;
-          target = matches[wrapped];
-          // If reveal ran inside a React effect where flushSync defers commit, refresh once the revealed <pre> mounts.
-          const startNode = target.range.startContainer;
-          const startEl = startNode.nodeType === 1 ? (startNode as Element) : startNode.parentElement;
-          if (startEl?.closest('[data-chat-find-fold]')) {
-            const targetIndex = wrapped;
-            const queryAtJump = searchQueryRef.current;
-            const view = viewOf(threadRef.current);
-            revealFrameRef.current = view.requestAnimationFrame(() => {
-              revealFrameRef.current = null;
-              const threadEl = threadRef.current;
-              if (!threadEl || !searchOpenRef.current || searchQueryRef.current !== queryAtJump) return;
-              const refreshed = findThreadMatches(threadEl, queryAtJump);
-              searchMatchesRef.current = refreshed;
-              setSearchTotal(refreshed.length);
-              if (!refreshed.length) {
-                setSearchIndex(0);
-                applySearchHighlights([], 0);
-                return;
-              }
-              const idx = ((targetIndex % refreshed.length) + refreshed.length) % refreshed.length;
-              const nextTarget = refreshed[idx];
-              setSearchIndex(idx);
-              if (scroller.current) scrollRangeIntoView(scroller.current, nextTarget.range, nextTarget.element);
-              applySearchHighlights(refreshed, idx);
-            });
-          }
+          const targetIndex = wrapped;
+          const queryAtJump = searchQueryRef.current;
+          const view = viewOf(threadRef.current);
+          // Re-measure after React commits expanded folds (both Mermaid source & collapsed user bubbles).
+          revealFrameRef.current = view.requestAnimationFrame(() => {
+            revealFrameRef.current = null;
+            const threadEl = threadRef.current;
+            if (!threadEl || !searchOpenRef.current || searchQueryRef.current !== queryAtJump) return;
+            const refreshed = findThreadMatches(threadEl, queryAtJump);
+            searchMatchesRef.current = refreshed;
+            setSearchTotal(refreshed.length);
+            if (!refreshed.length) {
+              setSearchIndex(0);
+              applySearchHighlights([], 0);
+              return;
+            }
+            const idx = ((targetIndex % refreshed.length) + refreshed.length) % refreshed.length;
+            const nextTarget = refreshed[idx];
+            setSearchIndex(idx);
+            if (scroller.current) scrollRangeIntoView(scroller.current, nextTarget.range, nextTarget.element);
+            applySearchHighlights(refreshed, idx);
+          });
         }
         if (scroller.current) scrollRangeIntoView(scroller.current, target.range, target.element);
       }
@@ -1335,6 +1331,42 @@ export function createConversation(api: ConversationApi) {
       setEditForkError('');
     }, [task.id]);
 
+    const latestCallbacksRef = useRef({
+      onInteract,
+      onForkedTask,
+      onOpenTask,
+      refresh,
+      reportError,
+      onTargetMessageHandled,
+    });
+    latestCallbacksRef.current = {
+      onInteract,
+      onForkedTask,
+      onOpenTask,
+      refresh,
+      reportError,
+      onTargetMessageHandled,
+    };
+    const activeTaskIdRef = useRef(task.id);
+    activeTaskIdRef.current = task.id;
+    const mountedRef = useRef(true);
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => { mountedRef.current = false; };
+    }, []);
+    const forkRequestIdsRef = useRef(new Map<string, string>());
+    useEffect(() => { forkRequestIdsRef.current.clear(); }, [task.id]);
+    const stableForkId = (key: string) => {
+      let id = forkRequestIdsRef.current.get(key);
+      if (!id) {
+        id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `fork-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+        forkRequestIdsRef.current.set(key, id);
+      }
+      return id;
+    };
+
     const handleReplyToResponse = useCallback((item: TimelineItem, speaker: string) => {
       const threadEl = threadRef.current;
       let renderedPlainText: string | undefined;
@@ -1349,26 +1381,33 @@ export function createConversation(api: ConversationApi) {
       const mark = buildReplyToResponseMark(item, speaker, renderedPlainText);
       if (!mark) return;
       reviewNotes.add(mark, true);
-      onInteract?.();
-    }, [onInteract, reviewNotes]);
+      latestCallbacksRef.current.onInteract?.();
+    }, [reviewNotes]);
 
     const canForkTask = !isPlayground && !blocked && !task.preparation && task.mode !== 'citations' && task.mode !== 'review';
     const editDisabled = isRunning || blocked || Boolean(task.preparation) || awaitingManual;
 
     const handleForkFromResponse = useCallback(async (item: TimelineItem) => {
       if (!canForkTask) return;
-      onInteract?.();
+      const sourceTaskId = task.id;
+      const forkKey = `item:${item.id}`;
+      latestCallbacksRef.current.onInteract?.();
       try {
         const forked = await api<Task>(
-          `/tasks/${encodeURIComponent(task.id)}/fork`,
-          buildForkRequestPayload({ itemId: item.id, taskTitle: task.title }),
+          `/tasks/${encodeURIComponent(sourceTaskId)}/fork`,
+          buildForkRequestPayload({ itemId: item.id, taskTitle: task.title, id: stableForkId(forkKey) }),
         );
-        if (onForkedTask) onForkedTask(forked);
-        else { refresh(); onOpenTask(forked.id); }
+        forkRequestIdsRef.current.delete(forkKey);
+        if (!mountedRef.current || activeTaskIdRef.current !== sourceTaskId) {
+          latestCallbacksRef.current.refresh();
+          return;
+        }
+        if (latestCallbacksRef.current.onForkedTask) latestCallbacksRef.current.onForkedTask(forked);
+        else { latestCallbacksRef.current.refresh(); latestCallbacksRef.current.onOpenTask(forked.id); }
       } catch (e) {
-        reportError(e);
+        latestCallbacksRef.current.reportError(e);
       }
-    }, [canForkTask, onForkedTask, onInteract, onOpenTask, refresh, reportError, task.id, task.title]);
+    }, [canForkTask, task.id, task.title]);
 
     const handleBeginEditMessage = useCallback((item: TimelineItem) => {
       if (editDisabled) return;
@@ -1384,6 +1423,15 @@ export function createConversation(api: ConversationApi) {
         editingVersionRef.current++;
         setEditingQueued(null);
         setEditingDraftText('');
+      } else {
+        // Automatically preserve any unsent draft or pasted chips in Stash so
+        // reusing an earlier prompt never silently destroys author work.
+        const currentPasted = pasted.draft.getSnapshot().chunks;
+        const currentPayload = { text: composer.text, skillId: skill?.id, pasted: currentPasted };
+        if (hasStashableContent(currentPayload) && (composer.text !== text || currentPasted.length > 0)) {
+          const stashed = stash.store.stash(currentPayload);
+          if (stashed.written) setStashPulseKey(key => key + 1);
+        }
       }
       composer.edit(text);
       pasted.draft.clear();
@@ -1392,35 +1440,42 @@ export function createConversation(api: ConversationApi) {
       setStashMenuAnchor(null);
       setEditingMessageItem(null);
       setEditForkError('');
-      onInteract?.();
+      latestCallbacksRef.current.onInteract?.();
       viewOf(input.current).requestAnimationFrame(() => {
         const area = input.current;
         if (!area) return;
         area.focus({ preventScroll: true });
         area.setSelectionRange(area.value.length, area.value.length);
       });
-    }, [composer, editingMessageItem, editingQueued, onInteract, pasted.draft, skills]);
+    }, [composer, editingMessageItem, editingQueued, pasted.draft, skill?.id, skills, stash.store]);
 
     const handleForkBeforeMessage = useCallback(async () => {
       const item = editingMessageItem;
       if (!item || !canForkTask || forkingFromEdit) return;
+      const sourceTaskId = task.id;
+      const forkKey = `before:${item.id}`;
       const prefill = extractEditableUserPrompt(item);
       setForkingFromEdit(true);
       setEditForkError('');
       try {
         const forked = await api<Task>(
-          `/tasks/${encodeURIComponent(task.id)}/fork`,
-          buildForkRequestPayload({ beforeItemId: item.id, taskTitle: task.title }),
+          `/tasks/${encodeURIComponent(sourceTaskId)}/fork`,
+          buildForkRequestPayload({ beforeItemId: item.id, taskTitle: task.title, id: stableForkId(forkKey) }),
         );
+        forkRequestIdsRef.current.delete(forkKey);
+        if (!mountedRef.current || activeTaskIdRef.current !== sourceTaskId) {
+          latestCallbacksRef.current.refresh();
+          return;
+        }
         setEditingMessageItem(null);
-        if (onForkedTask) onForkedTask(forked, prefill);
-        else { refresh(); onOpenTask(forked.id); }
+        if (latestCallbacksRef.current.onForkedTask) latestCallbacksRef.current.onForkedTask(forked, prefill);
+        else { latestCallbacksRef.current.refresh(); latestCallbacksRef.current.onOpenTask(forked.id); }
       } catch (e) {
-        setEditForkError(errorText(e instanceof Error ? e.message : String(e)));
+        if (mountedRef.current) setEditForkError(errorText(e instanceof Error ? e.message : String(e)));
       } finally {
-        setForkingFromEdit(false);
+        if (mountedRef.current) setForkingFromEdit(false);
       }
-    }, [canForkTask, editingMessageItem, forkingFromEdit, onForkedTask, onOpenTask, refresh, task.id, task.title]);
+    }, [canForkTask, editingMessageItem, forkingFromEdit, task.id, task.title]);
 
     // Deep-link `#task=<taskId>&msg=<itemId>` scroll and highlight pulse.
     useEffect(() => {
@@ -1431,7 +1486,7 @@ export function createConversation(api: ConversationApi) {
       const article = Array.from(threadEl.querySelectorAll<HTMLElement>('.message[data-item-id]'))
         .find(el => el.dataset.itemId === targetMessageId) ?? null;
       if (!article) {
-        onTargetMessageHandled?.();
+        latestCallbacksRef.current.onTargetMessageHandled?.();
         return;
       }
       back.current = undefined;
@@ -1456,8 +1511,8 @@ export function createConversation(api: ConversationApi) {
           flashArticleRef.current = null;
         }
       }, 1500);
-      onTargetMessageHandled?.();
-    }, [targetMessageId, targetMessageSeq, items, loading, onTargetMessageHandled]);
+      latestCallbacksRef.current.onTargetMessageHandled?.();
+    }, [targetMessageId, targetMessageSeq, items, loading]);
 
     const annotateSelection = useCallback((sel: ChatSelection) => {
       reviewNotes.add({
@@ -1658,7 +1713,7 @@ export function createConversation(api: ConversationApi) {
     return <ImageLightboxScopeProvider taskId={task.id}><section ref={panelRef} id={primary ? 'conversation-panel' : undefined} className="activity-panel" aria-label={t('{agent} conversation', { agent: agentName(task) })}>
       <div ref={historyRef} className={hasMinimap ? 'conversation-history has-minimap' : 'conversation-history'}>
         {searchOpen && <ChatFind inputRef={searchInputRef} query={searchQuery} matches={{ current: searchTotal ? searchIndex + 1 : 0, total: searchTotal }} onQuery={setSearchQuery} onNext={previous => jumpToSearchMatch(searchIndex + (previous ? -1 : 1))} onClose={closeSearch}/>}
-        <div className="messages" ref={scroller} onWheel={clearJumpingUp} onPointerDown={clearJumpingUp} onScroll={() => { if (scroller.current && back.current === undefined) { const el = scroller.current; const distFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight); const nearEnd = distFromBottom < 90; if (jumpingUpRef.current) { if (!nearEnd) clearJumpingUp(); else return; } shouldFollow.current = nearEnd; setFollowing(nearEnd); setScrolledUpForCollapse(distFromBottom >= COLLAPSE_MIN_SCROLL_UP_PX); if (nearEnd) setManuallyExpanded(false); savePlace(place, nearEnd ? undefined : Math.round(el.scrollTop)); } }}><div ref={threadRef} className="thread">
+        <div className="messages" ref={scroller} onWheel={clearJumpingUp} onPointerDown={clearJumpingUp} onScroll={() => { if (scroller.current && back.current === undefined) { const el = scroller.current; const distFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight); const nearEnd = distFromBottom < 140; if (jumpingUpRef.current) { if (!nearEnd) clearJumpingUp(); else return; } shouldFollow.current = nearEnd; setFollowing(nearEnd); setScrolledUpForCollapse(distFromBottom >= COLLAPSE_MIN_SCROLL_UP_PX); if (nearEnd) setManuallyExpanded(false); savePlace(place, nearEnd ? undefined : Math.round(el.scrollTop)); } }}><div ref={threadRef} className="thread">
         {loading && <p className="muted" role="status">{t('Loading conversation…')}</p>}
         {loadError && <div className="conversation-error" role="alert"><p>{loadError}</p><button className="button secondary compact" onClick={retry}>{t('Retry conversation')}</button></div>}
         {relatedTasks.map(related => {

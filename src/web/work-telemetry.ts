@@ -94,11 +94,22 @@ export function deriveActiveTurnStartMs(
   items: readonly TelemetryTimelineItem[],
   task: Pick<Task, 'updatedAt' | 'createdAt'>,
 ): number | null {
+  // Skip mid-turn steer messages so steering an active turn does not reset the elapsed timer to 0s.
   let lastUserIndex = -1;
   for (let i = items.length - 1; i >= 0; i--) {
-    if (items[i]!.type === 'user') {
-      lastUserIndex = i;
-      break;
+    const item = items[i]!;
+    if (item.type !== 'user') continue;
+    const intent = item.meta?.intent;
+    if (intent === 'steer' || intent === 'promoted_queued_to_steer') continue;
+    lastUserIndex = i;
+    break;
+  }
+  if (lastUserIndex === -1) {
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i]!.type === 'user') {
+        lastUserIndex = i;
+        break;
+      }
     }
   }
 

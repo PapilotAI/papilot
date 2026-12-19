@@ -426,7 +426,10 @@ try {
   await expect(panel.locator('.review-draft')).toBeVisible();
   await expect(panel.locator('.review-draft blockquote')).toContainText('Updated the Figure 2 caption punctuation');
 
-  // H. Edit from here dialog -> Edit in composer restores prompt + skill, then editing skill-less message clears stale skill!
+  // H. Edit from here dialog -> Edit in composer auto-stashes any unsent draft, restores prompt + skill,
+  //    then editing skill-less message clears stale skill!
+  const composerInput = panel.locator('form.composer > textarea');
+  await composerInput.fill('Unsent draft that must be auto-stashed before editing');
   await earlierUser.scrollIntoViewIfNeeded();
   await earlierUser.hover();
   await earlierUser.locator('.user-actions-below [data-msg-action="edit"]').click();
@@ -434,10 +437,10 @@ try {
   await expect(editDialog).toBeVisible();
   await editDialog.locator('[data-edit-dialog-action="composer"]').click();
   await expect(editDialog).toBeHidden();
-  const composerInput = panel.locator('form.composer > textarea');
   await expect(composerInput).toHaveValue('Tighten the opening paragraph of Section 4 so the main benchmark finding comes first.');
   await expect(panel.locator('form.composer .composer-skill .skill-chip')).toContainText('Polish');
   await expect(composerInput).toBeFocused();
+  await expect(panel.locator('[data-prompt-stash-badge="true"]')).toContainText('1');
 
   await grouped2.scrollIntoViewIfNeeded();
   await grouped2.hover();
@@ -449,10 +452,17 @@ try {
   await expect(panel.locator('form.composer .composer-skill .skill-chip')).toHaveCount(0);
 
   // I. Deep-link `#task=ws1-task-main&msg=u-earlier` scrolls to and flashes that exact message,
+  //    clears the URL hash via history.replaceState so reload & re-click work,
   //    and nonexistent `#msg=` / `#task=` hashes clear cleanly without trapping task switching!
   await lastAssistant.scrollIntoViewIfNeeded();
   await page.evaluate(() => { window.location.hash = '#task=ws1-task-main&msg=u-earlier'; });
   await expect(earlierUser).toHaveAttribute('data-chat-reveal', 'true');
+  await expect.poll(() => page.evaluate(() => window.location.hash)).toBe('');
+
+  // Re-clicking the exact same deep-link hash works immediately because the previous hash was cleared!
+  await page.evaluate(() => { window.location.hash = '#task=ws1-task-main&msg=u-earlier'; });
+  await expect(earlierUser).toHaveAttribute('data-chat-reveal', 'true');
+  await expect.poll(() => page.evaluate(() => window.location.hash)).toBe('');
 
   // Nonexistent message ID must clear cleanly and NOT trap navigation away to another task
   await page.evaluate(() => { window.location.hash = '#task=ws1-task-main&msg=does-not-exist-999'; });
@@ -484,9 +494,9 @@ try {
     localStorage.setItem('papilot:language', 'zh-Hans');
     window.dispatchEvent(new StorageEvent('storage', { key: 'papilot:language', newValue: 'zh-Hans' }));
   });
-  await expect(panel.locator('.restart-link')).toContainText('分支自');
+  await expect(panel.locator('.restart-link')).toContainText('派生自');
   await expect(panel.locator('.message.assistant').last().locator('[data-msg-action="reply"]')).toHaveAccessibleName('回复此回答');
-  await expect(panel.locator('.message.assistant').last().locator('[data-msg-action="fork"]')).toHaveAccessibleName('从此回答分支');
+  await expect(panel.locator('.message.assistant').last().locator('[data-msg-action="fork"]')).toHaveAccessibleName('从此回答派生');
   await desktopContext.close();
 
   // 2. Mobile viewport (390px, touch): actions always visible below bubble (no floating overlap), >=36px touch targets!

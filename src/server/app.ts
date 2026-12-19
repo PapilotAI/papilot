@@ -1182,8 +1182,8 @@ export async function buildApp(options: AppOptions) {
   app.post<{ Params: { id: string } }>('/api/tasks/:id/retry', task, request => workspace.retryTurn(request.params.id));
   app.post<{ Params: { id: string } }>('/api/tasks/:id/fork', task, async request => {
     const b = (request.body || {}) as any;
-    const itemId = b.itemId === undefined ? undefined : string(b.itemId, 'Message ID', 128);
-    const beforeItemId = b.beforeItemId === undefined ? undefined : string(b.beforeItemId, 'Message ID', 128);
+    const itemId = b.itemId === undefined ? undefined : string(b.itemId, 'Message ID', 256);
+    const beforeItemId = b.beforeItemId === undefined ? undefined : string(b.beforeItemId, 'Message ID', 256);
     if (itemId && beforeItemId) throw Object.assign(new Error('Specify either itemId or beforeItemId, not both.'), { statusCode: 400 });
     const title = b.title === undefined ? undefined : optional(b.title, 'Task title', 120);
     const id = b.id === undefined ? undefined : string(b.id, 'Task ID', 64);

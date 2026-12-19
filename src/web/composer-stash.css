@@ -42,7 +42,7 @@
 }
 
 :root[data-theme="dark"] .composer-stash-badge {
-  border-color: color-mix(in srgb, #ffffff 8%, transparent);
+  border-color: var(--line);
   background: var(--raised);
 }
 
@@ -74,7 +74,7 @@
 }
 
 :root[data-theme="dark"] .composer-stash-count {
-  background: rgb(255 255 255 / 8%);
+  background: var(--bg-hover);
 }
 
 @keyframes composer-stash-pulse-a {
@@ -109,8 +109,8 @@
 
 /* --- Draft Stash Drawer (docked above composer card) --- */
 .composer-stash-menu {
-  margin: 0 10px -10px;
-  padding: 4px 4px 14px;
+  margin: 0 10px -12px;
+  padding: 4px 4px 18px;
   border: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
   border-bottom: 0;
   border-radius: 14px 14px 0 0;
@@ -122,7 +122,7 @@
 }
 
 :root[data-theme="dark"] .composer-stash-menu {
-  border-color: color-mix(in srgb, #ffffff 8%, transparent);
+  border-color: var(--line);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%);
 }
 
@@ -464,8 +464,8 @@ form.composer.is-collapsed > :not(.composer-collapsed-bar) {
 }
 
 :root[data-theme="dark"] .pasted-chip {
-  border-color: rgb(255 255 255 / 9%);
-  background: rgb(255 255 255 / 4%);
+  border-color: var(--line);
+  background: var(--bg-muted);
 }
 
 .pasted-chip:hover {

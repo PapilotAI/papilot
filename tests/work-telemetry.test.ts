@@ -108,6 +108,19 @@ describe('deriveActiveTurnStartMs', () => {
     );
   });
 
+  it('ignores mid-turn steer user messages so steering does not reset the elapsed timer to 0s', () => {
+    const items = [
+      makeItem({ id: 'u1', type: 'user', createdAt: base }),
+      makeItem({ id: 'task-1:t1:cmd1', type: 'command', status: 'completed', text: 'pdflatex main.tex', createdAt: base + 10_000 }),
+      makeItem({ id: 'u-steer', type: 'user', createdAt: base + 25_000, meta: { intent: 'steer' } }),
+      makeItem({ id: 'task-1:t1:cmd2', type: 'command', status: 'inProgress', text: 'biber main', createdAt: base + 27_000 }),
+    ];
+    assert.equal(
+      deriveActiveTurnStartMs(items, { createdAt: base - 1000, updatedAt: base + 30_000 }),
+      base,
+    );
+  });
+
   it('falls back to task.updatedAt when timeline has no items', () => {
     assert.equal(
       deriveActiveTurnStartMs([], { createdAt: base, updatedAt: base + 4_000 }),
@@ -294,6 +307,18 @@ describe('visit watermark boundary & persistence', () => {
     assert.equal(isTimelineLaggingVisitSnapshot(cachedItems, snapshot, t0 + 8_000), false);
     assert.equal(isTimelineLaggingVisitSnapshot(items, snapshot, t0 + 35_000), false);
     assert.equal(isTimelineLaggingVisitSnapshot(cachedItems, null, t0 + 35_000), false);
+  });
+
+  it('excludes nested child assistant items (parent set) from top-level unread boundary', () => {
+    const nestedItems = [
+      makeItem({ id: 'u1', type: 'user', text: 'Run delegation', createdAt: t0 }),
+      makeItem({ id: 'a1', type: 'assistant', text: 'Starting.', createdAt: t0 + 5_000 }),
+      makeItem({ id: 'worker-1', type: 'tool', status: 'completed', text: 'delegate', createdAt: t0 + 20_000 }),
+      makeItem({ id: 'worker-a1', type: 'assistant', text: 'Nested subagent note', createdAt: t0 + 25_000, parent: 'worker-1' }),
+      makeItem({ id: 'a2', type: 'assistant', text: 'Top-level summary.', createdAt: t0 + 35_000 }),
+    ];
+    const priorVisit = { visitedAt: t0 + 10_000, lastSeenItemId: 'a1' };
+    assert.equal(deriveUnreadBoundaryItemId(nestedItems, priorVisit), 'a2');
   });
 
   it('returns null when there is no prior seen history before the assistant message', () => {

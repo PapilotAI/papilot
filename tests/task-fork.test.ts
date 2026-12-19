@@ -197,7 +197,7 @@ test('POST /api/tasks/:id/fork slices items & runs by itemId, remaps valid paren
     const forked = res.json() as Task;
     assert.equal(forked.id, forkId);
     assert.equal(forked.title, 'Branch from turn 1');
-    assert.deepEqual(forked.restart, { taskId: f.baseTask.id, kind: 'fork' });
+    assert.deepEqual(forked.restart, { taskId: f.baseTask.id, kind: 'fork', forkPoint: { itemId: `${f.baseTask.id}:t1:a1` } });
     assert.equal(forked.handoff, true);
 
     await flushTurns();
@@ -220,9 +220,9 @@ test('POST /api/tasks/:id/fork slices items & runs by itemId, remaps valid paren
     const orphanItem = forkedItems.find(i => i.text === 'orphan')!;
     assert.equal(orphanItem.parent, undefined);
 
-    // inProgress assistant status is normalized to completed.
+    // inProgress assistant status is normalized to interrupted (matching store.settleSteps).
     const assistantItem = forkedItems.find(i => i.type === 'assistant')!;
-    assert.equal(assistantItem.status, 'completed');
+    assert.equal(assistantItem.status, 'interrupted');
     assert.equal(assistantItem.text, 'First assistant answer.');
 
     // Only turn 1 run is cloned (turn 2 excluded).
@@ -264,7 +264,7 @@ test('POST /api/tasks/:id/fork supports beforeItemId slicing and omits handoff w
     assert.equal(f.store.items('forked-before-t2-01').length, 5);
     assert.equal(f.store.runs().filter(r => r.taskId === 'forked-before-t2-01').length, 1);
 
-    // Fork strictly before the very first item -> empty history, no handoff
+    // Fork strictly before the very first item -> empty history, no handoff, cleared instructions
     const beforeT1 = await f.app.inject({
       method: 'POST',
       url: `/api/tasks/${f.baseTask.id}/fork`,
@@ -273,6 +273,7 @@ test('POST /api/tasks/:id/fork supports beforeItemId slicing and omits handoff w
     });
     assert.equal(beforeT1.statusCode, 200);
     assert.equal(beforeT1.json().handoff, undefined);
+    assert.equal(beforeT1.json().instructions, '');
     assert.equal(f.store.items('forked-before-t1-01').length, 0);
     assert.equal(f.store.runs().filter(r => r.taskId === 'forked-before-t1-01').length, 0);
   } finally {
@@ -367,6 +368,15 @@ test('POST /api/tasks/:id/fork enforces idempotency and rejects invalid/conflict
     assert.equal(retry.statusCode, 200);
     assert.equal(retry.json().id, idempotentId);
 
+    // 409 when reusing the same fork ID with a different forkPoint
+    const conflictForkPoint = await f.app.inject({
+      method: 'POST',
+      url: `/api/tasks/${f.baseTask.id}/fork`,
+      headers: f.headers,
+      payload: { beforeItemId: 'run-2', id: idempotentId },
+    });
+    assert.equal(conflictForkPoint.statusCode, 409);
+
     // 409 when reusing an existing task ID that belongs to a different source task (same project)
     f.store.saveTask({ ...f.baseTask, id: 'other-source-00001', name: 'p-other' });
     const conflictDifferentSource = await f.app.inject({
@@ -404,6 +414,137 @@ test('POST /api/tasks/:id/fork enforces idempotency and rejects invalid/conflict
       payload: { id: 'paper2-task-000001' },
     });
     assert.equal(conflictOtherProject.statusCode, 409);
+
+    // 409 when reusing a previously deleted task ID
+    f.store.saveTask({ ...f.baseTask, id: 'deleted-task-id-0001', name: 'p-deleted' });
+    f.store.deleteTask('deleted-task-id-0001');
+    const conflictDeleted = await f.app.inject({
+      method: 'POST',
+      url: `/api/tasks/${f.baseTask.id}/fork`,
+      headers: f.headers,
+      payload: { id: 'deleted-task-id-0001' },
+    });
+    assert.equal(conflictDeleted.statusCode, 409);
+  } finally {
+    await f.close();
+  }
+});
+
+test('forkTask clones attachments independently, remaps note chat itemIds, strips source worktree diffs/pages, normalizes uncertain runs, and uses distinct engine names', async () => {
+  const f = await createForkFixture();
+  try {
+    const pngHeader = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+    const att = await f.workspace.attachments.upload('paper-1', 'plot.png', pngHeader);
+    f.workspace.attachments.claim('paper-1', [att.id], f.baseTask.id);
+    const browserImg = await f.workspace.attachments.upload('paper-1', 'snap.png', pngHeader);
+    f.workspace.attachments.claim('paper-1', [browserImg.id], f.baseTask.id);
+
+    const browserResource = {
+      id: 'br-1',
+      kind: 'figure' as const,
+      title: 'Snap',
+      url: 'https://example.com/fig',
+      host: 'example.com',
+      image: browserImg,
+      capturedAt: 1000,
+    };
+
+    const r1: Run = {
+      id: 'run-uncertain',
+      taskId: f.baseTask.id,
+      requestKey: 'rk-u',
+      turnId: 't1',
+      prompt: 'Inspect the figure',
+      status: 'uncertain',
+      reviewRound: 3,
+      noteRounds: { 1: 2 },
+      noteLinks: [{ note: 1, edits: [{ file: 'main.tex', text: 'hello' }] }],
+      attachments: [att],
+      meta: {
+        attachments: [att],
+        browserResources: [browserResource],
+      },
+      createdAt: 1000,
+      startedAt: 1010,
+      finishedAt: null,
+    };
+    f.store.saveRun(r1);
+    f.store.saveItem({
+      id: 'run-uncertain',
+      taskId: f.baseTask.id,
+      type: 'user',
+      text: 'Inspect the figure',
+      createdAt: 1000,
+      meta: {
+        attachments: [att],
+        browserResources: [browserResource],
+      },
+    });
+    f.store.saveItem({
+      id: `${f.baseTask.id}:t1:a1`,
+      taskId: f.baseTask.id,
+      type: 'assistant',
+      status: 'completed',
+      text: 'Analyzed plot.',
+      createdAt: 1200,
+    });
+    f.store.saveItem({
+      id: `${f.baseTask.id}:t1:files`,
+      taskId: f.baseTask.id,
+      type: 'files',
+      status: 'completed',
+      text: 'main.tex',
+      changes: [{ path: 'main.tex', diff: '+hello', added: 1, removed: 0 }],
+      pages: [{ index: 1, label: '1', file: 'page1.png' }],
+      createdAt: 1300,
+    });
+    f.store.saveItem({
+      id: 'run-note',
+      taskId: f.baseTask.id,
+      type: 'user',
+      text: 'Follow up on reply',
+      createdAt: 1400,
+      meta: {
+        notes: [{ where: 'Chat - Codex', quote: 'Analyzed plot.', comment: 'Expand', chat: { itemId: `${f.baseTask.id}:t1:a1`, speaker: 'Codex', createdAt: 1200 } }],
+      },
+    });
+
+    // Two forks whose task IDs differ only in case must get distinct engine worktree names.
+    const forkA = await f.workspace.forkTask(f.baseTask.id, { id: 'CaseForkTaskId-0001' });
+    const forkB = await f.workspace.forkTask(f.baseTask.id, { id: 'caseforktaskid-0001' });
+    assert.notEqual(forkA.name.toLowerCase(), forkB.name.toLowerCase());
+
+    const itemsA = f.store.items(forkA.id);
+    const clonedAssistant = itemsA.find(i => i.type === 'assistant')!;
+    const clonedFiles = itemsA.find(i => i.type === 'files')!;
+    assert.equal(clonedFiles.changes, undefined, 'Source worktree changes must not appear in fresh-worktree fork');
+    assert.equal(clonedFiles.pages, undefined, 'Source worktree pages must not appear in fresh-worktree fork');
+
+    const clonedNoteItem = itemsA.find(i => i.meta?.notes?.length)!;
+    assert.equal(clonedNoteItem.meta!.notes![0].chat?.itemId, clonedAssistant.id);
+
+    const clonedUser = itemsA.find(i => i.meta?.attachments?.length)!;
+    const clonedAtt = clonedUser.meta!.attachments![0];
+    const clonedSnap = clonedUser.meta!.browserResources![0].image!;
+    assert.notEqual(clonedAtt.id, att.id);
+    assert.notEqual(clonedSnap.id, browserImg.id);
+
+    // Deleting source task's attachments must leave the fork's cloned attachments readable on disk.
+    f.workspace.attachments.removeTask(f.baseTask.id);
+    assert.throws(() => f.workspace.attachments.get('paper-1', att.id));
+    assert.equal(f.workspace.attachments.get('paper-1', clonedAtt.id).id, clonedAtt.id);
+    assert.equal(f.workspace.attachments.get('paper-1', clonedSnap.id).id, clonedSnap.id);
+    assert.equal(fs.existsSync(f.workspace.attachments.path(clonedAtt)), true);
+    assert.equal(fs.existsSync(f.workspace.attachments.path(clonedSnap)), true);
+
+    // Uncertain run is normalized to interrupted and operational review fields are stripped.
+    const runsA = f.store.runs().filter(r => r.taskId === forkA.id);
+    assert.equal(runsA.length, 1);
+    assert.equal(runsA[0].status, 'interrupted');
+    assert.equal(runsA[0].reviewRound, undefined);
+    assert.equal(runsA[0].noteRounds, undefined);
+    assert.equal(runsA[0].noteLinks, undefined);
+    assert.equal(runsA[0].attachments?.[0].id, clonedAtt.id);
   } finally {
     await f.close();
   }

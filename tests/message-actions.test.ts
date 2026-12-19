@@ -70,8 +70,12 @@ test('formatDayAwareTimestamp formats today, yesterday, same-year, and prior-yea
   });
   assert.equal(priorYear, '11/4/2025 2:15 PM');
 
-  // Invalid timestamp
+  // Invalid / non-positive timestamps return empty string
   assert.equal(formatDayAwareTimestamp(Number.NaN), '');
+  assert.equal(formatDayAwareTimestamp(0), '');
+  assert.equal(formatDayAwareTimestamp(-1000), '');
+  assert.equal(formatFullTimestampTooltip(0), '');
+  assert.equal(formatFullTimestampTooltip(-5), '');
 });
 
 test('formatFullTimestampTooltip produces full date and time with ordinal in English and no middle dots', () => {

@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { t, tn } from './i18n.ts';
+import { t, tn, useLanguage } from './i18n.ts';
 import { Icon } from './icons.tsx';
 import {
   getPastedTextDraft,
@@ -47,6 +47,7 @@ function PastedTextDialog({
   onRemove: () => void;
   onClose: () => void;
 }) {
+  useLanguage();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const cardRef = useRef<HTMLElement>(null);
   const titleId = useId();
@@ -59,8 +60,9 @@ function PastedTextDialog({
     if (!dialog) return;
     if (!dialog.open) dialog.showModal();
 
-    // Progressive enhancement fallback when <dialog closedby="any"> is unsupported (e.g. Safari).
-    const supportsClosedBy = typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype;
+    // Always attach outside-card pointerdown/pointerup light-dismiss because
+    // .modal-backdrop fills the viewport so clicks outside the card hit <dialog>,
+    // not ::backdrop (meaning native closedby="any" never sees them on Chrome/Electron).
     let pressedOutside = false;
     const isOutsideCard = (event: PointerEvent) => {
       const card = cardRef.current;
@@ -80,15 +82,11 @@ function PastedTextDialog({
       if (pressedOutside && isOutsideCard(event)) dialog.close();
       pressedOutside = false;
     };
-    if (!supportsClosedBy) {
-      dialog.addEventListener('pointerdown', onPointerDown);
-      dialog.addEventListener('pointerup', onPointerUp);
-    }
+    dialog.addEventListener('pointerdown', onPointerDown);
+    dialog.addEventListener('pointerup', onPointerUp);
     return () => {
-      if (!supportsClosedBy) {
-        dialog.removeEventListener('pointerdown', onPointerDown);
-        dialog.removeEventListener('pointerup', onPointerUp);
-      }
+      dialog.removeEventListener('pointerdown', onPointerDown);
+      dialog.removeEventListener('pointerup', onPointerUp);
       if (dialog.open) dialog.close();
     };
   }, []);
@@ -198,6 +196,7 @@ export function PastedTextChips({
   onInline: (chunk: PastedTextChunk) => void;
   onAfterMutate?: () => void;
 }) {
+  useLanguage();
   const { chunks } = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const returnFocusRef = useRef<HTMLButtonElement | null>(null);

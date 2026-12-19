@@ -3787,11 +3787,6 @@
     "textHash": "21d2df29573b798a830b32542c7797ba2f7e3ba1dff39c7656cc2247d8b48608",
     "model": "gemini-4-argon-medium"
   },
-  "Load this prompt into the composer to resend, or branch a new task from before this message.": {
-    "revision": "e5d8fbaefae33de974d2da0e95acdcf5fd1a915d9d5bdf901de6a61d54e1d146",
-    "textHash": "c09f07ee026ed143e7a1adf4de0f23a057848a121f4c044e2c9c7fb677faa655",
-    "model": "gemini-4-neon"
-  },
   "Loading PDF review…": {
     "revision": "6cbd30c9baf4d9e9764a54449cf1c1a833320b7e8721b0bc52919a0cd40b4a4c",
     "textHash": "45e5ba6e5c75b74fa3070d50f688d86791332511e769e48ba78fb6d775757320",
@@ -6210,6 +6205,11 @@
     "revision": "fd58c1d875801c75b36d0426e14127fbdf678ffc62c86b8f025ec9cd7e58fd76",
     "textHash": "ee4f5f3ba352e171b154bd6474fa5d6369dd3e2ab02b74a84c6e6f7cfc8f81b2",
     "model": "gemini-4-argon-medium"
+  },
+  "Reuse this prompt in the composer (any current draft is stashed, attachments and notes are not copied), or fork a new task on a fresh manuscript copy with earlier history.": {
+    "revision": "7faf27331fe2fd8075678d4a432beb2e12215779a267228d114cd256ad998d90",
+    "textHash": "9f67306953111c4dc738323b7578bd4af4701154018ca23c29c8e4c3cb08d03c",
+    "model": "gemini-4-neon"
   },
   "Review": {
     "revision": "5ee95a752bc9ee9748fc309ab62bfda075e1f9f3e1859ae0e5207d429fd4572c",

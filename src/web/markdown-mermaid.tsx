@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { flushSync } from 'react-dom';
 import type { DiagramType, MathResolver } from 'pele/lazy';
 import { Icon } from './icons.tsx';
 import { t, useLanguage } from './i18n.ts';
@@ -176,7 +175,7 @@ export function MarkdownMermaidBlock({ code, renderedCode, streaming = false }: 
     const fold = foldRef.current;
     if (!fold) return;
     const onReveal = () => {
-      flushSync(() => setShowCode(true));
+      setShowCode(true);
     };
     fold.addEventListener('chat-find-reveal', onReveal);
     return () => fold.removeEventListener('chat-find-reveal', onReveal);

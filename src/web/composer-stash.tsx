@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { Skill } from '../shared.ts';
-import { locale, t, tn } from './i18n.ts';
+import { locale, t, tn, useLanguage } from './i18n.ts';
 import { Icon } from './icons.tsx';
 import { viewOf } from './owner-window.ts';
 import { storageKey } from './storage.ts';
@@ -91,6 +91,7 @@ export const ComposerStashBadge = memo(function ComposerStashBadge({
   pulseKey: number;
   onToggleMenu: () => void;
 }) {
+  useLanguage();
   if (count === 0) return null;
   const pulsed = pulseKey > 0;
   return (
@@ -147,6 +148,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu({
   onDelete: (entry: ComposerStashEntry) => void;
   onClose: () => void;
 }) {
+  useLanguage();
   const drawerRef = useRef<HTMLDivElement>(null);
   const focusBeforeOpenRef = useRef<HTMLElement | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(entries[0]?.id ?? null);

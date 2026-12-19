@@ -1496,23 +1496,34 @@ export class Workspace extends EventEmitter {
     return this.store.task(taskId);
   }
   // Forks a task from a specific message (inclusive via itemId, or strictly
-  // before beforeItemId), preserving conversation context via handoff on a fresh
-  // worktree so the original task remains untouched.
+  // before beforeItemId), preserving inert conversation history via handoff on
+  // a fresh worktree while cloning inherited attachments independently so the
+  // original task remains completely decoupled.
   async forkTask(taskId: string, options: { itemId?: string; beforeItemId?: string; title?: string; id?: string } = {}): Promise<Task> {
     if (options.itemId && options.beforeItemId) {
       throw Object.assign(new Error('Specify either itemId or beforeItemId, not both.'), { statusCode: 400 });
     }
     const newId = options.id || randomUUID();
     if (!/^[\w-]{16,64}$/.test(newId)) throw Object.assign(new Error('Invalid task ID.'), { statusCode: 400 });
+    const forkPoint = options.beforeItemId
+      ? { beforeItemId: options.beforeItemId }
+      : options.itemId
+        ? { itemId: options.itemId }
+        : undefined;
     const created = this.store.transaction(() => {
       const source = this.store.task(taskId);
       if (source.status === 'deleting') throw Object.assign(new Error('This task is being deleted.'), { statusCode: 409 });
       if (source.preparation) throw Object.assign(new Error('Wait for this task to finish preparing before forking.'), { statusCode: 409 });
       if (source.mode === 'citations') throw Object.assign(new Error('Citation check tasks cannot be forked.'), { statusCode: 400 });
       if (source.mode === 'review') throw Object.assign(new Error('AI review tasks cannot be forked.'), { statusCode: 400 });
+      if (this.store.taskDeleted(newId)) {
+        throw Object.assign(new Error('This task ID is already in use.'), { statusCode: 409 });
+      }
       const existing = this.store.findTask(newId);
       if (existing) {
-        if (existing.projectId !== source.projectId || existing.restart?.taskId !== taskId || existing.restart?.kind !== 'fork') {
+        const sameForkPoint = (existing.restart?.forkPoint?.itemId ?? undefined) === (forkPoint?.itemId ?? undefined)
+          && (existing.restart?.forkPoint?.beforeItemId ?? undefined) === (forkPoint?.beforeItemId ?? undefined);
+        if (existing.projectId !== source.projectId || existing.restart?.taskId !== taskId || existing.restart?.kind !== 'fork' || !sameForkPoint) {
           throw Object.assign(new Error('This task ID is already in use.'), { statusCode: 409 });
         }
         return existing;
@@ -1545,9 +1556,70 @@ export class Workspace extends EventEmitter {
       const keptRuns = slicedItems.length === 0
         ? []
         : sourceRuns.filter(run => !excludedUserIds.has(run.id) && (keptSourceItemIds.has(run.id) || (run.startedAt ?? run.createdAt) <= lastKeptTime));
+
+      // Collect and independently clone all attachments referenced in the kept slice
+      // so deleting the source task never removes files still shown in the fork.
+      const referencedAttachmentIds: string[] = [];
+      for (const item of slicedItems) {
+        for (const file of item.meta?.attachments ?? []) referencedAttachmentIds.push(file.id);
+        for (const res of item.meta?.browserResources ?? []) {
+          if (res.image?.id) referencedAttachmentIds.push(res.image.id);
+        }
+      }
+      for (const run of keptRuns) {
+        for (const file of run.attachments ?? []) referencedAttachmentIds.push(file.id);
+        for (const file of run.meta?.attachments ?? []) referencedAttachmentIds.push(file.id);
+        for (const res of run.meta?.browserResources ?? []) {
+          if (res.image?.id) referencedAttachmentIds.push(res.image.id);
+        }
+      }
+      const clonedAttachments = this.attachments.cloneForTask(source.projectId, referencedAttachmentIds, newId);
+      const remapMeta = (meta: MessageMeta | undefined): MessageMeta | undefined => {
+        if (!meta) return undefined;
+        const next: MessageMeta = { ...meta };
+        if (meta.attachments) {
+          const mappedFiles = meta.attachments.map(file => clonedAttachments.get(file.id)).filter((file): file is Attachment => Boolean(file));
+          if (mappedFiles.length) next.attachments = mappedFiles;
+          else delete next.attachments;
+        }
+        if (meta.browserResources) {
+          next.browserResources = meta.browserResources.map(res => {
+            if (!res.image) return res;
+            const mappedImg = clonedAttachments.get(res.image.id);
+            if (mappedImg) return { ...res, image: mappedImg };
+            const { image: _dropped, ...restRes } = res;
+            return restRes;
+          });
+        }
+        if (meta.notes) {
+          next.notes = meta.notes.map(note => {
+            if (!note.chat) return note;
+            const mappedTarget = idMap.get(note.chat.itemId);
+            if (mappedTarget) return { ...note, chat: { ...note.chat, itemId: mappedTarget } };
+            const { chat: _droppedChat, ...restNote } = note;
+            return restNote;
+          });
+        }
+        return next;
+      };
+
+      // Generate an independent engine worktree name verified unique in the project
+      // so case-sensitive task IDs can never collide onto the same engine worktree.
+      const existingNames = new Set(this.store.tasks().filter(t => t.projectId === source.projectId).map(t => t.name.toLowerCase()));
+      let name = '';
+      do {
+        name = 'p-' + randomUUID().replace(/-/g, '').slice(0, 24);
+      } while (existingNames.has(name));
+
+      // Derive instructions strictly from retained user history so an empty fork
+      // never sends a discarded original instruction in developerInstructions.
+      const firstRetainedUser = slicedItems.find(item => item.type === 'user');
+      const retainedInstructions = firstRetainedUser
+        ? (firstRetainedUser.meta?.request?.trim() || firstRetainedUser.text || '').trim()
+        : '';
+
       const now = Date.now();
       const title = (options.title?.trim() || `${source.title} (fork)`).slice(0, 120);
-      const name = 'p-' + newId.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 48);
       const forked: Task = {
         id: newId,
         projectId: source.projectId,
@@ -1555,7 +1627,7 @@ export class Workspace extends EventEmitter {
         name,
         title,
         titleSource: 'manual',
-        instructions: source.instructions,
+        instructions: retainedInstructions,
         permissions: source.permissions,
         worktree: '',
         deferred: true,
@@ -1565,7 +1637,7 @@ export class Workspace extends EventEmitter {
         model: source.model,
         effort: source.effort ?? null,
         ...(source.serviceTier ? { serviceTier: source.serviceTier } : {}),
-        restart: { taskId: source.id, kind: 'fork' },
+        restart: { taskId: source.id, kind: 'fork', ...(forkPoint ? { forkPoint } : {}) },
         ...(keptRuns.length > 0 ? { handoff: true } : {}),
         status: 'preparing',
         preparation: {},
@@ -1577,24 +1649,51 @@ export class Workspace extends EventEmitter {
       };
       this.store.saveTask(forked);
       for (const item of slicedItems) {
-        const { parent, ...rest } = item;
+        // Strip source-worktree-bound artifacts (pages PNGs & file diffs/changes)
+        // that do not exist in the forked task's fresh manuscript copy.
+        const { parent, pages: _pages, changes: _changes, meta, ...rest } = item;
         const mappedParent = parent ? idMap.get(parent) : undefined;
+        const mappedMeta = remapMeta(meta);
         const cloned: TimelineItem = {
           ...rest,
           id: idMap.get(item.id)!,
           taskId: newId,
+          ...(mappedMeta ? { meta: mappedMeta } : {}),
           ...(mappedParent ? { parent: mappedParent } : {}),
-          ...(item.status === 'inProgress' ? { status: 'completed' } : {}),
+          ...(item.status === 'inProgress' ? { status: 'interrupted' } : {}),
         };
         this.store.saveItem(cloned);
       }
       keptRuns.forEach((run, index) => {
+        // Normalize inherited runs into inert historical records so review rounds,
+        // note links, workflow audits, or uncertain states never affect the fork.
+        const {
+          workflowAudit: _wa,
+          attemptId: _aid,
+          turnId: _tid,
+          reviewRound: _rr,
+          noteRounds: _nr,
+          noteOptionsRequested: _nor,
+          noteOptions: _no,
+          noteLinksRequested: _nlr,
+          noteLinks: _nl,
+          feedbackCursor: _fc,
+          feedbackAfter: _fa,
+          feedbackBasePrompt: _fbp,
+          attachments: runAttachments,
+          meta: runMeta,
+          ...restRun
+        } = run;
+        const mappedRunFiles = runAttachments?.map(file => clonedAttachments.get(file.id)).filter((file): file is Attachment => Boolean(file));
+        const mappedRunMeta = remapMeta(runMeta);
         const clonedRun: Run = {
-          ...run,
+          ...restRun,
           id: idMap.get(run.id) ?? randomUUID(),
           taskId: newId,
           requestKey: `fork-${newId}-${index}`,
-          status: run.status === 'running' ? 'interrupted' : run.status,
+          ...(mappedRunFiles?.length ? { attachments: mappedRunFiles } : {}),
+          ...(mappedRunMeta ? { meta: mappedRunMeta } : {}),
+          status: run.status === 'running' || run.status === 'uncertain' ? 'interrupted' : run.status,
           finishedAt: run.finishedAt ?? now,
         };
         this.store.saveRun(clonedRun);

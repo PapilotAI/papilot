@@ -1,6 +1,6 @@
 import { memo, type ReactNode } from 'react';
 import type { Skill } from '../shared.ts';
-import { t, tn } from './i18n.ts';
+import { t, tn, useLanguage } from './i18n.ts';
 import { Icon } from './icons.tsx';
 
 export const COLLAPSE_MIN_TEXTAREA_HEIGHT_PX = 110;
@@ -75,6 +75,7 @@ export const CollapsedComposerPromptPreview = memo(function CollapsedComposerPro
   onExpand: () => void;
   action?: ReactNode;
 }) {
+  useLanguage();
   const preview = collapsedDraftPreviewText(text);
 
   return (

@@ -31,12 +31,29 @@ interface CalendarDay {
   index: number;
 }
 
+const DATE_TIME_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+const MAX_FORMATTER_CACHE = 64;
+
+function getDateTimeFormatter(locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = `${locale ?? ''}|${JSON.stringify(options)}`;
+  let formatter = DATE_TIME_FORMATTER_CACHE.get(key);
+  if (!formatter) {
+    if (DATE_TIME_FORMATTER_CACHE.size >= MAX_FORMATTER_CACHE) {
+      const oldest = DATE_TIME_FORMATTER_CACHE.keys().next().value;
+      if (oldest !== undefined) DATE_TIME_FORMATTER_CACHE.delete(oldest);
+    }
+    formatter = new Intl.DateTimeFormat(locale, options);
+    DATE_TIME_FORMATTER_CACHE.set(key, formatter);
+  }
+  return formatter;
+}
+
 function calendarDay(date: Date, timeZone?: string): CalendarDay {
   if (!timeZone) {
     const year = date.getFullYear();
     return { year, index: Date.UTC(year, date.getMonth(), date.getDate()) / 86_400_000 };
   }
-  const parts = new Intl.DateTimeFormat('en-US', {
+  const parts = getDateTimeFormatter('en-US', {
     timeZone,
     year: 'numeric',
     month: 'numeric',
@@ -55,7 +72,7 @@ function formatClockTime(date: Date, locale?: string, timeZone?: string, hour12?
     ...(hour12 !== undefined ? { hour12 } : {}),
     ...(timeZone ? { timeZone } : {}),
   };
-  return new Intl.DateTimeFormat(locale, options).format(date);
+  return getDateTimeFormatter(locale, options).format(date);
 }
 
 function ordinalSuffix(day: number): string {
@@ -79,7 +96,7 @@ export function formatDayAwareTimestamp(
   timestampMs: number,
   options: TimestampFormatOptions = {},
 ): string {
-  if (!Number.isFinite(timestampMs)) return '';
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return '';
   const date = new Date(timestampMs);
   if (Number.isNaN(date.getTime())) return '';
   const { nowMs = Date.now(), locale, timeZone, hour12, formatYesterday } = options;
@@ -92,7 +109,7 @@ export function formatDayAwareTimestamp(
   if (dayDiff === 1) {
     return formatYesterday ? formatYesterday(time) : `Yesterday ${time}`;
   }
-  const dateText = new Intl.DateTimeFormat(locale, {
+  const dateText = getDateTimeFormatter(locale, {
     month: 'numeric',
     day: 'numeric',
     ...(messageDay.year === today.year ? {} : { year: 'numeric' }),
@@ -106,13 +123,13 @@ export function formatFullTimestampTooltip(
   timestampMs: number,
   options: Pick<TimestampFormatOptions, 'locale' | 'timeZone' | 'hour12'> = {},
 ): string {
-  if (!Number.isFinite(timestampMs)) return '';
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return '';
   const date = new Date(timestampMs);
   if (Number.isNaN(date.getTime())) return '';
   const { locale = 'en', timeZone, hour12 } = options;
   const time = formatClockTime(date, locale, timeZone, hour12);
   if (/^en(?:-|$)/i.test(locale)) {
-    const parts = new Intl.DateTimeFormat('en-US', {
+    const parts = getDateTimeFormatter('en-US', {
       day: 'numeric',
       month: 'long',
       year: 'numeric',
@@ -123,7 +140,7 @@ export function formatFullTimestampTooltip(
     const year = parts.find(p => p.type === 'year')?.value || '';
     return `${time}, ${day}${ordinalSuffix(day)} ${month} ${year}`;
   }
-  const longDate = new Intl.DateTimeFormat(locale, {
+  const longDate = getDateTimeFormatter(locale, {
     day: 'numeric',
     month: 'long',
     year: 'numeric',
@@ -314,10 +331,12 @@ export function buildForkRequestPayload(options: {
   itemId?: string;
   beforeItemId?: string;
   taskTitle?: string;
-}): { itemId?: string; beforeItemId?: string; title?: string } {
-  const payload: { itemId?: string; beforeItemId?: string; title?: string } = {};
+  id?: string;
+}): { itemId?: string; beforeItemId?: string; title?: string; id?: string } {
+  const payload: { itemId?: string; beforeItemId?: string; title?: string; id?: string } = {};
   if (options.beforeItemId) payload.beforeItemId = options.beforeItemId;
   else if (options.itemId) payload.itemId = options.itemId;
+  if (options.id) payload.id = options.id;
   const trimmedTitle = options.taskTitle?.trim();
   if (trimmedTitle) {
     const suffix = ' (fork)';

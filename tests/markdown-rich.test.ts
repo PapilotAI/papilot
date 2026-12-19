@@ -64,8 +64,8 @@ test('serializeTableToLatex produces booktabs tabular, escapes special chars, an
   ].join('\n'));
 
   assert.equal(
-    escapeLatexText('\\ & % $ # _ { } ~ ^'),
-    '\\textbackslash{} \\& \\% \\$ \\# \\_ \\{ \\} \\textasciitilde{} \\textasciicircum{}',
+    escapeLatexText('\\ & % $ # _ { } ~ ^ → ≤ ± × ✓'),
+    '\\textbackslash{} \\& \\% \\$ \\# \\_ \\{ \\} \\textasciitilde{} \\textasciicircum{} $\\rightarrow$ $\\le$ $\\pm$ $\\times$ \\checkmark{}',
   );
 });
 
@@ -205,8 +205,8 @@ test('DOM table export preserves math pipes, links, inline code, emphasis, <br>,
     '\\toprule',
     'Group & Formula \\& Ref & Notes \\\\',
     '\\midrule',
-    'Core v1 & $|x| + |y|$ | Spec & a|b old \\\\',
-    ' & x`y & ok \\\\',
+    '\\textbf{Core} \\emph{v1} & $|x| + |y|$ | Spec & \\texttt{a|b} old \\\\',
+    ' & \\texttt{x`y} & ok \\\\',
     '\\bottomrule',
     '\\end{tabular}',
   ].join('\n'));

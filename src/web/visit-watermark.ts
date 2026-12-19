@@ -151,8 +151,10 @@ export function isTimelineLaggingVisitSnapshot(
 }
 
 /**
- * Returns the ID of the first unread assistant message that arrived after `visitSnapshot`
- * when the conversation already had prior seen history; otherwise returns `null`.
+ * Returns the ID of the first unread top-level assistant message that arrived
+ * after `visitSnapshot` when the conversation already had prior seen history;
+ * otherwise returns `null`. Nested collaboration worker steps are excluded so
+ * they never hide or misplace the top-level divider.
  */
 export function deriveUnreadBoundaryItemId(
   items: readonly TimelineItem[],
@@ -160,7 +162,10 @@ export function deriveUnreadBoundaryItemId(
 ): string | null {
   if (!visitSnapshot || !isValidTimestamp(visitSnapshot.visitedAt)) return null;
 
-  const visible = items.filter(item => item.type !== 'reviewOutput');
+  const allIds = new Set(items.map(item => item.id));
+  const visible = items.filter(
+    item => item.type !== 'reviewOutput' && !(item.parent && allIds.has(item.parent)),
+  );
   if (visible.length < 2) return null;
 
   const seenIdx = visitSnapshot.lastSeenItemId
@@ -187,4 +192,8 @@ export function deriveUnreadBoundaryItemId(
   }
 
   return null;
+}
+
+export function clearTaskVisitStorage(taskId: string) {
+  browserStorage.removeItem(visitStorageKey(taskId));
 }
