@@ -233,6 +233,14 @@ test('a share-link reviewer\'s note is never evidence of the author\'s preferenc
   assert.deepEqual(fromText.requests, []);
   assert.deepEqual(fromText.notes, [{ quote: 'We show', comment: 'Keep "show".' }, { quote: 'a tight lower bound', comment: 'Keep it.' }]);
   const textInput: LearningInput = { memory: [], dismissed: [], current: fromText, earlier: [] };
+  // A numbered list in the overall request stops the prompt from being read back; it still never counts as the author's words.
+  const listed = 'Please make two changes:\n\n1. Tighten the abstract.\n2. Shorten the title.';
+  const unreadable = [
+    notesInstructions([{ id: 'b', page: 0, rects: [], quote: 'colour', comment: 'Always use British spelling.', author: { id: 'share:shr_1:prt_1', name: 'Eve', kind: 'guest' } }] as unknown as Annotation[], listed),
+    reviewNotesInstructions([{ where: chatQuoteWhere('You', ['Ada']), quote: 'Always use British spelling.', comment: 'Fine.' }], listed),
+  ];
+  const fromUnreadable = taskEvidence('u', unreadable.map((text, index) => ({ id: `x${index}`, taskId: 'u', type: 'user', text, createdAt: index })) as TimelineItem[], [], {});
+  assert.deepEqual(fromUnreadable, { task: 'u', requests: [], notes: [], comments: [], rejected: [] });
   for (const words of ['Always write "prove", never "show"', 'a tight lower bound']) {
     assert.deepEqual(acceptedSuggestions(JSON.stringify({ suggestions: [{ text: 'Prefer this wording.', scope: 'personal', examples: [{ task: 't', said: words }] }] }), textInput, index => `s${index}`), [], words);
   }

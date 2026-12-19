@@ -120,8 +120,11 @@ export function notesInstructions(notes: Annotation[], request = '', groupInstru
 const CONTEXT_LINE = /^ {3}(?:Section: |Color group instruction: |(?:Before-revision|Compiled) LaTeX source |Marked lines on the page |Page image: )/;
 
 // The notes in a message written by notesInstructions, or null for any other message.
+/** Whether a message is a prompt Papilot wrote from notes, even one readNotesInstructions cannot read back. */
+export const isNotesPrompt = (text: string) => text.startsWith(PREAMBLE) || text.startsWith(MARKDOWN_PREAMBLE) || text.startsWith(CHAT_PREAMBLE);
+
 export function readNotesInstructions(text: string): NoteSummary[] | null {
-  if (!text.startsWith(PREAMBLE) && !text.startsWith(MARKDOWN_PREAMBLE) && !text.startsWith(CHAT_PREAMBLE)) return null;
+  if (!isNotesPrompt(text)) return null;
   const notes: NoteSummary[] = [];
   for (const block of text.split(/\n\n(?=\d+\. )/).slice(1)) {
     const head = block.match(/^\d+\. (.*)\n/);
