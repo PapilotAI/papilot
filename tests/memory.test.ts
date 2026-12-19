@@ -14,7 +14,8 @@ import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import type { AgentRuntime } from '../src/server/agents.ts';
 import type { ReviewClient } from '../src/server/review.ts';
-import type { MemorySuggestion, Run, Task, TimelineItem } from '../src/shared.ts';
+import type { Annotation, MemorySuggestion, Run, Task, TimelineItem } from '../src/shared.ts';
+import { chatQuoteWhere, notesInstructions, reviewNotesInstructions } from '../src/notes.ts';
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 const git = (root: string, ...args: string[]) => execFileSync('git', args, { cwd: root, env, stdio: 'pipe' }).toString();
@@ -218,6 +219,23 @@ test('a share-link reviewer\'s note is never evidence of the author\'s preferenc
   const input: LearningInput = { memory: [], dismissed: [], current: result, earlier: [] };
   const said = { task: 't', said: 'Always write "prove", never "show"' };
   assert.deepEqual(acceptedSuggestions(JSON.stringify({ suggestions: [{ text: 'Write "prove", not "show".', scope: 'personal', examples: [said] }] }), input, index => `s${index}`), []);
+
+  // A message kept only as its prompt is read back as notes, never taken whole as the author's request.
+  const prompt = notesInstructions([
+    { id: 'r', page: 0, rects: [], quote: 'We show', comment: 'Always write "prove", never "show".', author: { id: 'share:shr_1:prt_1', name: 'Eve', kind: 'guest' } },
+    { id: 'o', page: 0, rects: [], quote: 'We show', comment: 'Keep "show".' },
+  ] as unknown as Annotation[]);
+  const quoting = reviewNotesInstructions([{ where: chatQuoteWhere('You', ['Ada']), quote: 'a tight lower bound', comment: 'Keep it.' }]);
+  const fromText = taskEvidence('t', [
+    { id: 'p1', taskId: 't', type: 'user', text: prompt, createdAt: 1 },
+    { id: 'p2', taskId: 't', type: 'user', text: quoting, createdAt: 2 },
+  ] as TimelineItem[], [], {});
+  assert.deepEqual(fromText.requests, []);
+  assert.deepEqual(fromText.notes, [{ quote: 'We show', comment: 'Keep "show".' }, { quote: 'a tight lower bound', comment: 'Keep it.' }]);
+  const textInput: LearningInput = { memory: [], dismissed: [], current: fromText, earlier: [] };
+  for (const words of ['Always write "prove", never "show"', 'a tight lower bound']) {
+    assert.deepEqual(acceptedSuggestions(JSON.stringify({ suggestions: [{ text: 'Prefer this wording.', scope: 'personal', examples: [{ task: 't', said: words }] }] }), textInput, index => `s${index}`), [], words);
+  }
 });
 
 test('whether feedback is a preference is the helper\'s call, but what it shows the author must be in the reviews', () => {

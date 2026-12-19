@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { MemoryExample, MemoryScope, MemorySuggestion, Run, TimelineItem } from '../shared.ts';
 import { memoryRule, ruleKey } from './memory.ts';
+import { readNotesInstructions } from '../notes.ts';
 
 // What a task's author wrote and decided, rebuilt whole from the timeline and
 // the review engine's feedback, which already leaves out undone decisions.
@@ -36,10 +37,14 @@ export function taskEvidence(taskId: string, items: TimelineItem[], runs: Run[],
   const requests: string[] = [], notes: MemoryEvidence['notes'] = [];
   for (const item of items) {
     if (item.type !== 'user' || automatic.has(item.id)) continue;
-    if (item.text.trim()) requests.push(item.text.trim());
+    // A note message without its notes saved is the prompt Papilot wrote from
+    // them: read the notes back rather than take the prompt, with any reviewer's
+    // words in it, as the author's request.
+    const sent = item.meta?.notes || readNotesInstructions(item.text);
+    if (item.text.trim() && (item.meta?.notes || !sent)) requests.push(item.text.trim());
     for (const instruction of Object.values(item.meta?.groupInstructions || {})) if (instruction?.trim()) requests.push(instruction.trim());
     // A share-link reviewer's note is their feedback, not the author's preference.
-    for (const note of item.meta?.notes || []) if (!note.reviewer && (note.comment.trim() || note.quote.trim())) notes.push({ quote: note.quote, comment: note.comment });
+    for (const note of sent || []) if (!note.reviewer && (note.comment.trim() || note.quote.trim())) notes.push({ quote: note.quote, comment: note.comment });
   }
   const pair = (change: FeedbackChange) => typeof change === 'object' ? [{ old: change.old || '', new: change.new || '' }] : [];
   const comments: MemoryEvidence['comments'] = [], rejected: MemoryEvidence['rejected'] = [];
