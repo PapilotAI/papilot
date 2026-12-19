@@ -23,6 +23,7 @@ import type { AgentRuntime } from '../src/server/agents.ts';
 import type { ReviewClient } from '../src/server/review.ts';
 import { AGENT_IDS, type Annotation, type Task } from '../src/shared.ts';
 import { summarizeNotes } from '../src/notes.ts';
+import { taskEvidence } from '../src/server/memory-learning.ts';
 
 const PUBLIC = 'https://mini.example.ts.net:8443';
 const LOCAL = { host: '127.0.0.1:7274' };
@@ -1167,6 +1168,37 @@ test('return unresolved task annotations without changing the original submissio
       payload: { text: '', requestKey: 'wrong-conversation', notes: [{ ...summarizeNotes([copy])[0], returnedFrom: { original: copy.id, createdAt: followup.createdAt } }] } });
     assert.equal(crossTask.statusCode, 400);
     assert.equal(f.store.annotation(projectId, followup.id).taskId, undefined);
+  } finally { await f.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a reviewer\'s note returned and sent again stays theirs in the prompt, the timeline and memory learning', async () => {
+  const f = await fixture(), root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-return-guest-'));
+  try {
+    const taskId = 'thesis-task', projectId = 'thesis';
+    f.store.saveProject({ ...f.store.project(projectId), path: root });
+    fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\n\\begin{document}Text\\end{document}');
+    f.manuscripts.document = async () => 'main.tex';
+    f.manuscripts.state = async () => ({ git: { branch: 'main', upstream: null, ahead: 0, behind: 0, files: [], head: null }, build: { key: 'latest', status: 'ready', current: true } });
+    f.manuscripts.reanchor = async (_id, _root, notes) => notes;
+    f.manuscripts.noteSections = async () => ({ sections: [], contexts: {}, unplaced: 0 });
+    f.store.updateTask(taskId, { document: 'main.tex', review: { state: 'reviewing', round: 1, counts: {} } });
+    const eve = { id: 'share:shr_1:prt_1', name: 'Eve', kind: 'guest' as const };
+    const guest = f.store.saveAnnotation({ id: 'guest', taskId, projectId, key: 'before', page: 0, rect: [0.1, 0.2, 0.4, 0.3], quote: 'We show', comment: 'Always write "prove".', source: null, createdAt: 1, author: eve });
+    f.store.saveItem({ id: 'submitted', taskId, type: 'user', createdAt: 1, text: '', meta: { notes: summarizeNotes([guest]) } });
+    f.review.get = async (route: string) => (route.includes('/rounds/') ? { round: 1, sections: [], units: [], loose: [] } : route.includes('/feedback') ? { feedback: [], cursor: 0 } : { decisions: {} }) as any;
+    const returned = await f.local.inject({ method: 'POST', url: `/api/tasks/${taskId}/notes/guest/return`, headers: f.as, payload: {} });
+    assert.equal(returned.statusCode, 200, returned.body);
+    const copy = returned.json() as Annotation;
+    assert.deepEqual(copy.author, eve);
+    // The client's summary claims nothing about who wrote it; the stored copy decides.
+    const sent = await f.local.inject({ method: 'POST', url: `/api/tasks/${taskId}/messages`, headers: f.as,
+      payload: { text: '', requestKey: 'resend-guest', notes: [{ where: 'Page 1', quote: 'We show', comment: 'Always write "prove".', returnedFrom: { original: 'guest', createdAt: copy.createdAt } }] } });
+    assert.equal(sent.statusCode, 200, sent.body);
+    assert.match(sent.json().prompt, /1\. Page 1 · from reviewer "Eve"\n {3}PDF text: "We show"\n {3}Reviewer comment: "Always write \\"prove\\"\."/);
+    const meta = f.store.items(taskId).at(-1)?.meta?.notes?.[0];
+    assert.deepEqual(meta?.reviewer, { id: eve.id, name: 'Eve' });
+    assert.equal(meta?.where, 'Page 1 · from reviewer "Eve"');
+    assert.deepEqual(taskEvidence(taskId, f.store.items(taskId), [], {}).notes, []);
   } finally { await f.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 

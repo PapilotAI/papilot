@@ -82,6 +82,7 @@ import { BuildPins } from './shares/pins.ts';
 import { ShareService } from './shares/service.ts';
 import { registerShareRoutes, shareDevelopmentUrl } from './shares/routes.ts';
 import type { ShareClient } from './shares/client.ts';
+import { summarizeNotes } from '../notes.ts';
 
 const importsByWorkspace = new WeakMap<Workspace, PaperImports>();
 const overleafByWorkspace = new WeakMap<Workspace, OverleafService>();
@@ -1529,7 +1530,7 @@ export async function buildApp(options: AppOptions) {
         const comment = chat
           ? (hasChatReplyContext ? optional(note.comment, 'Note') : string(note.comment, 'Note'))
           : (note.group || note.kind === 'delete' ? optional(note.comment, 'Note') : string(note.comment, 'Note'));
-        let noteId = note.id, groupInstruction: string | undefined;
+        let noteId = note.id, groupInstruction: string | undefined, reviewer: Pick<NoteSummary, 'reviewer' | 'where'> | undefined;
         if (note.returnedFrom) {
           const original = string(note.returnedFrom.original, 'Note ID', 100);
           if (!Number.isSafeInteger(note.returnedFrom.createdAt)) throw new Error('Select valid review notes.');
@@ -1537,6 +1538,10 @@ export async function buildApp(options: AppOptions) {
           const copy = store.findAnnotation(task.projectId, noteId);
           if (!copy) throw new Error('Select valid review notes.');
           groupInstruction = copy.groupInstruction;
+          // Who wrote a returned note comes from its stored copy, never the
+          // client: a reviewer's note stays theirs when it is sent again.
+          const own = summarizeNotes([copy])[0]!;
+          if (own.reviewer) reviewer = { reviewer: own.reviewer, where: own.where };
           returnedNotes.set(noteId, note.returnedFrom.createdAt);
         }
         const anchor = note.anchor;
@@ -1545,7 +1550,7 @@ export async function buildApp(options: AppOptions) {
           if (!source || !Array.isArray(source.lines) || source.lines.length !== 2 || !source.lines.every((line: unknown) => Number.isSafeInteger(line) && Number(line) >= 1) || source.lines[1] < source.lines[0]) throw new Error('Invalid note location.');
           return { file: string(source.file, 'Source file', 4096), lines: source.lines as [number, number] };
         });
-        return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote, comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
+        return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), ...reviewer, quote, comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
       });
     }
     const enqueueOrigin = workspace.enqueueContext(task.id);
