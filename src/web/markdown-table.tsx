@@ -55,7 +55,7 @@ async function writePngClipboard(table: HTMLTableElement, from: HTMLElement): Pr
   }
 }
 
-export function MarkdownTable({ children, ...props }: ComponentProps<'table'>) {
+export function MarkdownTable({ children, node: _node, ...props }: ComponentProps<'table'> & { node?: unknown }) {
   useLanguage();
   const containerRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

@@ -1559,21 +1559,39 @@ export class Workspace extends EventEmitter {
 
       // Collect and independently clone all attachments referenced in the kept slice
       // so deleting the source task never removes files still shown in the fork.
-      const referencedAttachmentIds: string[] = [];
+      const sourceAttachmentsById = new Map<string, Attachment>();
+      const registerAttachment = (file: Attachment | undefined) => {
+        if (file?.id && !sourceAttachmentsById.has(file.id)) sourceAttachmentsById.set(file.id, file);
+      };
       for (const item of slicedItems) {
-        for (const file of item.meta?.attachments ?? []) referencedAttachmentIds.push(file.id);
-        for (const res of item.meta?.browserResources ?? []) {
-          if (res.image?.id) referencedAttachmentIds.push(res.image.id);
-        }
+        for (const file of item.meta?.attachments ?? []) registerAttachment(file);
+        for (const res of item.meta?.browserResources ?? []) registerAttachment(res.image);
       }
       for (const run of keptRuns) {
-        for (const file of run.attachments ?? []) referencedAttachmentIds.push(file.id);
-        for (const file of run.meta?.attachments ?? []) referencedAttachmentIds.push(file.id);
-        for (const res of run.meta?.browserResources ?? []) {
-          if (res.image?.id) referencedAttachmentIds.push(res.image.id);
-        }
+        for (const file of run.attachments ?? []) registerAttachment(file);
+        for (const file of run.meta?.attachments ?? []) registerAttachment(file);
+        for (const res of run.meta?.browserResources ?? []) registerAttachment(res.image);
       }
-      const clonedAttachments = this.attachments.cloneForTask(source.projectId, referencedAttachmentIds, newId);
+      const clonedAttachments = this.attachments.cloneForTask(source.projectId, [...sourceAttachmentsById.keys()], newId);
+      const promptPathPairs: Array<[string, string]> = [];
+      for (const [sourceId, clonedFile] of clonedAttachments) {
+        const sourceFile = sourceAttachmentsById.get(sourceId);
+        if (!sourceFile) continue;
+        const srcPath = this.attachments.path(sourceFile);
+        const dstPath = this.attachments.path(clonedFile);
+        if (srcPath === dstPath) continue;
+        promptPathPairs.push([srcPath, dstPath]);
+        const srcJson = JSON.stringify(srcPath).slice(1, -1);
+        const dstJson = JSON.stringify(dstPath).slice(1, -1);
+        if (srcJson !== srcPath) promptPathPairs.push([srcJson, dstJson]);
+      }
+      const remapPromptPaths = (text: string): string => {
+        let out = text;
+        for (const [from, to] of promptPathPairs) {
+          if (out.includes(from)) out = out.replaceAll(from, to);
+        }
+        return out;
+      };
       const remapMeta = (meta: MessageMeta | undefined): MessageMeta | undefined => {
         if (!meta) return undefined;
         const next: MessageMeta = { ...meta };
@@ -1688,6 +1706,7 @@ export class Workspace extends EventEmitter {
         const mappedRunMeta = remapMeta(runMeta);
         const clonedRun: Run = {
           ...restRun,
+          prompt: remapPromptPaths(restRun.prompt),
           id: idMap.get(run.id) ?? randomUUID(),
           taskId: newId,
           requestKey: `fork-${newId}-${index}`,

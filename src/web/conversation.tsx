@@ -1430,7 +1430,15 @@ export function createConversation(api: ConversationApi) {
         const currentPayload = { text: composer.text, skillId: skill?.id, pasted: currentPasted };
         if (hasStashableContent(currentPayload) && (composer.text !== text || currentPasted.length > 0)) {
           const stashed = stash.store.stash(currentPayload);
-          if (stashed.written) setStashPulseKey(key => key + 1);
+          if (!stashed.written) {
+            const msg = stashed.full
+              ? t('Stash is full ({max} drafts). Restore or delete one to make room.', { max: MAX_STASH_ENTRIES })
+              : t('Could not stash this draft.');
+            setEditForkError(msg);
+            reportError(msg);
+            return;
+          }
+          setStashPulseKey(key => key + 1);
         }
       }
       composer.edit(text);
@@ -1447,7 +1455,7 @@ export function createConversation(api: ConversationApi) {
         area.focus({ preventScroll: true });
         area.setSelectionRange(area.value.length, area.value.length);
       });
-    }, [composer, editingMessageItem, editingQueued, pasted.draft, skill?.id, skills, stash.store]);
+    }, [composer, editingMessageItem, editingQueued, pasted.draft, reportError, skill?.id, skills, stash.store]);
 
     const handleForkBeforeMessage = useCallback(async () => {
       const item = editingMessageItem;

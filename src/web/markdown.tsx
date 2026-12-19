@@ -8,7 +8,6 @@ import { Icon } from './icons.tsx';
 import { copyText } from './owner-window.ts';
 import { MarkdownMermaidBlock } from './markdown-mermaid.tsx';
 import { MarkdownTable } from './markdown-table.tsx';
-import './markdown-rich.css';
 
 type HighlightModule = typeof import('./markdown-highlight.ts');
 let loadedHighlight: HighlightModule | null = null;

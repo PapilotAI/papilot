@@ -121,6 +121,7 @@ import { markOnboardingSeen, readOnboardingSeen, resolveFirstRunOnboarding } fro
 import { setPresence } from './overleaf-presence.ts';
 import type { OutlineItem, PdfHandle, PdfHistoryActions, Rect } from './pdf-view.tsx';
 import './style.css';
+import './markdown-rich.css';
 import './note-controls.css';
 import './document-view.css';
 import './connect/connect.css';

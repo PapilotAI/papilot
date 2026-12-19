@@ -449,12 +449,14 @@ test('forkTask clones attachments independently, remaps note chat itemIds, strip
       capturedAt: 1000,
     };
 
+    const srcAttPath = f.workspace.attachments.path(att);
+    const srcSnapPath = f.workspace.attachments.path(browserImg);
     const r1: Run = {
       id: 'run-uncertain',
       taskId: f.baseTask.id,
       requestKey: 'rk-u',
       turnId: 't1',
-      prompt: 'Inspect the figure',
+      prompt: `Inspect the figure${f.workspace.attachments.prompt([att])}\nSnapshot: ${srcSnapPath}`,
       status: 'uncertain',
       reviewRound: 3,
       noteRounds: { 1: 2 },
@@ -537,7 +539,8 @@ test('forkTask clones attachments independently, remaps note chat itemIds, strip
     assert.equal(fs.existsSync(f.workspace.attachments.path(clonedAtt)), true);
     assert.equal(fs.existsSync(f.workspace.attachments.path(clonedSnap)), true);
 
-    // Uncertain run is normalized to interrupted and operational review fields are stripped.
+    // Uncertain run is normalized to interrupted, operational review fields are stripped,
+    // and embedded source attachment/browser paths in run.prompt are remapped to the cloned files.
     const runsA = f.store.runs().filter(r => r.taskId === forkA.id);
     assert.equal(runsA.length, 1);
     assert.equal(runsA[0].status, 'interrupted');
@@ -545,6 +548,12 @@ test('forkTask clones attachments independently, remaps note chat itemIds, strip
     assert.equal(runsA[0].noteRounds, undefined);
     assert.equal(runsA[0].noteLinks, undefined);
     assert.equal(runsA[0].attachments?.[0].id, clonedAtt.id);
+    const clonedAttPath = f.workspace.attachments.path(clonedAtt);
+    const clonedSnapPath = f.workspace.attachments.path(clonedSnap);
+    assert.ok(!runsA[0].prompt.includes(srcAttPath), 'Cloned run.prompt must not keep deleted source attachment path');
+    assert.ok(!runsA[0].prompt.includes(srcSnapPath), 'Cloned run.prompt must not keep deleted source browser image path');
+    assert.ok(runsA[0].prompt.includes(clonedAttPath), 'Cloned run.prompt must reference cloned attachment path');
+    assert.ok(runsA[0].prompt.includes(clonedSnapPath), 'Cloned run.prompt must reference cloned browser image path');
   } finally {
     await f.close();
   }
