@@ -1386,7 +1386,10 @@ export function createConversation(api: ConversationApi) {
         setEditingDraftText('');
       }
       composer.edit(text);
+      pasted.draft.clear();
       setSkill(skillId ? (skills.find(candidate => candidate.id === skillId) ?? null) : null);
+      setManuallyExpanded(true);
+      setStashMenuAnchor(null);
       setEditingMessageItem(null);
       setEditForkError('');
       onInteract?.();
@@ -1396,7 +1399,7 @@ export function createConversation(api: ConversationApi) {
         area.focus({ preventScroll: true });
         area.setSelectionRange(area.value.length, area.value.length);
       });
-    }, [composer, editingMessageItem, editingQueued, onInteract, skills]);
+    }, [composer, editingMessageItem, editingQueued, onInteract, pasted.draft, skills]);
 
     const handleForkBeforeMessage = useCallback(async () => {
       const item = editingMessageItem;
