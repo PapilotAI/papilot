@@ -26,6 +26,8 @@ export interface PdfNoteActions {
   onBusy: (busy: boolean) => void;
   disabled: boolean;
   copy?: (note: Annotation) => Promise<void>;
+  /** Names the popover's send button where a note is saved rather than added to a task. */
+  saveLabel?: string;
 }
 
 function usePdfNotePosition(card: RefObject<HTMLElement | null>, rect: Annotation['rect'], preferredWidth = 280, enabled = true, anchorLayer?: HTMLElement, actionPoint?: { x: number; y: number }) {
@@ -101,10 +103,10 @@ export function NoteAttachButton({ number, ai = false, selected, disabled, desti
 // The popover's main action sends the note to the task, like the chat
 // composer's own send button; a note already there offers × to take it back out.
 // Lists use the quiet form: the arrow without its blue disc until hovered.
-function NoteSendButton({ number, ai, selected, disabled, busy, quiet = false, onClick }: {
-  number: number; ai: boolean; selected: boolean; disabled: boolean; busy: boolean; quiet?: boolean; onClick: () => void;
+function NoteSendButton({ number, ai, selected, disabled, busy, quiet = false, label, onClick }: {
+  number: number; ai: boolean; selected: boolean; disabled: boolean; busy: boolean; quiet?: boolean; label?: string; onClick: () => void;
 }) {
-  return <button type="button" className={'note-send' + (quiet ? ' quiet' : '')} aria-label={ai ? t('Include suggestion {n} in this task', { n: number }) : t('Include note {n} in this task', { n: number })} aria-pressed={selected} title={selected ? ai ? t('Remove suggestion {n} from task', { n: number }) : t('Remove note {n} from task', { n: number }) : t('Quote in chat')} disabled={disabled} onClick={onClick}>
+  return <button type="button" className={'note-send' + (quiet ? ' quiet' : '')} aria-label={label ?? (ai ? t('Include suggestion {n} in this task', { n: number }) : t('Include note {n} in this task', { n: number }))} aria-pressed={label ? undefined : selected} title={label ?? (selected ? ai ? t('Remove suggestion {n} from task', { n: number }) : t('Remove note {n} from task', { n: number }) : t('Quote in chat'))} disabled={disabled} onClick={onClick}>
     {busy ? <span className="spinner light"/> : selected ? <Icon name="close" size={12}/> : <Icon name="arrowRight" size={15}/>}
   </button>;
 }
@@ -121,8 +123,9 @@ export function TaskRemoveButton({ number, ai, disabled, onClick }: { number: nu
 // The PDF popover and reading list share the editor and actions. Floating cards
 // also follow their text anchor and close when the reader clicks elsewhere.
 export interface PdfNoteHandle { save: () => Promise<boolean> }
-export function PdfNoteCard({ controller, note, number, index, total, selected, busy, error, draft, onDraftChange, onToggle, onDismiss, onClose, onPrevious, onNext, onSave, onGroupChange, onEditing, destination, inline = false, inTask = false, header, children, anchorLayer, actionPoint }: {
+export function PdfNoteCard({ controller, note, number, index, total, selected, busy, error, draft, onDraftChange, onToggle, onDismiss, onClose, onPrevious, onNext, onSave, onGroupChange, onEditing, destination, saveLabel, inline = false, inTask = false, header, children, anchorLayer, actionPoint }: {
   controller?: Ref<PdfNoteHandle>;
+  saveLabel?: string;
   onGroupChange?: (group: NoteGroup | null) => void;
   /** Cropped pages clip their marks; the card floats above them in the scroll host. */
   anchorLayer?: HTMLElement;
@@ -227,7 +230,7 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
   useLayoutEffect(() => { if (!inline && (!input.current || input.current.disabled)) card.current?.focus({ preventScroll: true }); }, [inline, note.id]);
 
   const deleteButton = <button type="button" className="icon-button pdf-note-delete" aria-label={ai ? t('Ignore suggestion {n}', { n: number }) : t('Delete note {n}', { n: number })} title={ai ? t('Ignore') : t('Delete note')} disabled={busy} onClick={onDismiss}><Icon name="trash" size={14}/></button>;
-  const sendButton = send && <NoteSendButton number={number} ai={ai} selected={selected} busy={busy} disabled={busy || typeless.sending || (editing && !draft.trim() && !commentOptional)} onClick={() => void save('quote')}/>;
+  const sendButton = send && <NoteSendButton number={number} ai={ai} selected={selected} busy={busy} label={saveLabel} disabled={busy || typeless.sending || (editing && !draft.trim() && !commentOptional)} onClick={() => void save('quote')}/>;
   const shown = deleting ? markText(note) : note.comment || (note.group ? t('Highlighted in {group}', { group: groupName(note.group) }) : '');
 
   // Inline cards name a reviewer in their own header.

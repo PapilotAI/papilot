@@ -42,12 +42,12 @@ function markLabel(note: Annotation, label: number) {
 // The hover text: a color group's name stands for its notes, a reviewer's name leads theirs.
 export function tagTitle(note: Annotation) {
   const author = noteReviewer(note), text = note.group ? t('Annotation groups') : note.comment;
-  return author ? [author.name, text].filter(Boolean).join(' · ') : text;
+  return author ? [author.name, text].filter(Boolean).join('\n') : text;
 }
 
 export function tagLabel(note: Annotation, label: number) {
   const author = noteReviewer(note);
-  return author ? `${markLabel(note, label)} · ${t('from {name}', { name: author.name })}` : markLabel(note, label);
+  return author ? `${markLabel(note, label)} (${t('from {name}', { name: author.name })})` : markLabel(note, label);
 }
 
 export function flightStatus(mark: InFlightMark) {

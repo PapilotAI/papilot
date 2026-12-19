@@ -89,8 +89,8 @@ try {
       await expect(tag('mine').locator('.note-author-avatar')).toHaveCount(0);
       await expect(tag('mine')).not.toHaveAttribute('data-author');
       await expect(tag('ada')).toHaveText('AL2');
-      await expect(tag('ada')).toHaveAttribute('aria-label', 'Note 2: The claim in this sentence needs a citation. · from Ada Lovelace');
-      await expect(tag('ada')).toHaveAttribute('title', 'Ada Lovelace · The claim in this sentence needs a citation.');
+      await expect(tag('ada')).toHaveAttribute('aria-label', 'Note 2: The claim in this sentence needs a citation. (from Ada Lovelace)');
+      await expect(tag('ada')).toHaveAttribute('title', 'Ada Lovelace\nThe claim in this sentence needs a citation.');
       const [owner, reviewer] = await Promise.all([tag('mine').boundingBox(), tag('ada').boundingBox()]);
       assert.ok(reviewer.width > owner.width + 10, 'the reviewer tag makes room for the initials');
 

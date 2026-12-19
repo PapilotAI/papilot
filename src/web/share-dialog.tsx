@@ -203,7 +203,7 @@ export function ShareDialog({ projectId, document, buildKey, buildReady, default
         <ul className="share-ended">
           {elsewhere.map(share => <li key={share.shareId}>
             <span className="share-ended-title">{share.title}</span>
-            <span className="share-meta">{share.document} · {t('Link works until {date}', { date: dateText(share.expiresAt) })}</span>
+            <span className="share-meta share-facts"><span>{share.document}</span><span>{t('Link works until {date}', { date: dateText(share.expiresAt) })}</span></span>
           </li>)}
         </ul>
       </section>}
@@ -213,7 +213,7 @@ export function ShareDialog({ projectId, document, buildKey, buildReady, default
         <ul className="share-ended">
           {ended.map(share => <li key={share.shareId}>
             <span className="share-ended-title">{share.title}</span>
-            <span className="share-meta">{share.status === 'expired' ? t('Expired {date}', { date: dateText(share.expiresAt) }) : t('Stopped')} · {tn(share.commentCount, '{n} comment', '{n} comments')}</span>
+            <span className="share-meta share-facts"><span>{share.status === 'expired' ? t('Expired {date}', { date: dateText(share.expiresAt) }) : t('Stopped')}</span><span>{tn(share.commentCount, '{n} comment', '{n} comments')}</span></span>
             {share.lastError && share.pullable && <span className="inline-error">{errorText(share.lastError)}</span>}
           </li>)}
         </ul>
@@ -269,10 +269,10 @@ function ActiveShare({ share, buildKey, buildReady, busy, error, confirm, onConf
       </>
       : <p className="share-note">{t('Send the link once the PDF is uploaded.')}</p>}
 
-    <p className="share-meta">
-      {share.latest ? t('Version {n} shared {date}', { n: share.latest.version, date: dateText(share.latest.publishedAt) }) : t('No version shared yet')}
-      {' · '}{t('Link works until {date}', { date: dateText(share.expiresAt) })}
-      {!share.acceptingComments && <>{' · '}{t('Not accepting comments')}</>}
+    <p className="share-meta share-facts">
+      <span>{share.latest ? t('Version {n} shared {date}', { n: share.latest.version, date: dateText(share.latest.publishedAt) }) : t('No version shared yet')}</span>
+      <span>{t('Link works until {date}', { date: dateText(share.expiresAt) })}</span>
+      {!share.acceptingComments && <span>{t('Not accepting comments')}</span>}
     </p>
 
     {(share.publishing || offer) && <div className="share-publish">

@@ -299,7 +299,7 @@ try {
       await shot('confirm-stop');
       await dialog.getByRole('button', { name: 'Stop sharing' }).click();
       const earlier = dialog.getByRole('region', { name: 'Earlier links' });
-      await expect(earlier).toContainText('Stopped · 2 comments');
+      await expect(earlier.locator('.share-facts').first()).toHaveText(/^Stopped\s*2 comments$/);
       await expect(dialog.getByRole('button', { name: 'Create link' })).toBeVisible();
       assert.equal(share.status, 'revoked');
       await shot('ended');

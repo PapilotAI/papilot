@@ -1524,6 +1524,7 @@ export const PdfView = forwardRef<PdfHandle, {
           finally { setNoteBusy(false); }
         } : undefined}
         destination={props.noteActions.copy ? 'manuscript' : undefined}
+        saveLabel={props.noteActions.saveLabel}
         onToggle={() => props.noteActions!.copy ? void copyNote(activeNote.note) : props.noteActions!.toggle(activeNote.note)} onDismiss={() => void dismissNote(activeNote.note)} onClose={closeNote}
         onEditing={props.noteActions.onEditing} onSave={async (comment, action) => {
           setNoteBusy(true); setNoteError('');

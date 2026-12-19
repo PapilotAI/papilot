@@ -217,7 +217,7 @@ export function ShareApp() {
   // Keep document title unique and descriptive.
   useEffect(() => {
     if (share?.title) {
-      document.title = `${share.title} · Papilot`;
+      document.title = `${share.title} — Papilot`;
     } else {
       document.title = 'Papilot';
     }
@@ -829,6 +829,7 @@ export function ShareApp() {
       onEditing: () => {},
       onBusy: () => {},
       disabled: false,
+      saveLabel: t('Save comment'),
     };
   }, [allComments, canCommentOnCurrentPdf, enqueueAndFlushCreate, handleDeleteComment, handleEditComment]);
 

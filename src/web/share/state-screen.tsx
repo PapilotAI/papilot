@@ -137,7 +137,7 @@ export function ShareStateScreen({
             {state.title && (
               <p className="share-state-meta">
                 <strong>{state.title}</strong>
-                {state.authorName && <> · {t('Shared by {author}', { author: state.authorName })}</>}
+                {state.authorName && <span>{t('Shared by {author}', { author: state.authorName })}</span>}
               </p>
             )}
             <p className="share-state-copy">
