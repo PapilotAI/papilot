@@ -551,8 +551,9 @@ test('forkTask clones attachments independently, remaps note chat itemIds, strip
     const clonedAttPath = f.workspace.attachments.path(clonedAtt);
     const clonedSnapPath = f.workspace.attachments.path(clonedSnap);
     assert.ok(!runsA[0].prompt.includes(srcAttPath), 'Cloned run.prompt must not keep deleted source attachment path');
+    assert.ok(!runsA[0].prompt.includes(JSON.stringify(srcAttPath)), 'Cloned run.prompt must not keep JSON-encoded source attachment path');
     assert.ok(!runsA[0].prompt.includes(srcSnapPath), 'Cloned run.prompt must not keep deleted source browser image path');
-    assert.ok(runsA[0].prompt.includes(clonedAttPath), 'Cloned run.prompt must reference cloned attachment path');
+    assert.ok(runsA[0].prompt.includes(JSON.stringify(clonedAttPath)), 'Cloned run.prompt must reference JSON-encoded cloned attachment path');
     assert.ok(runsA[0].prompt.includes(clonedSnapPath), 'Cloned run.prompt must reference cloned browser image path');
   } finally {
     await f.close();
