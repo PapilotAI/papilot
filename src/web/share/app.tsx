@@ -65,6 +65,9 @@ const NARROW_QUERY = '(max-width: 900px)';
 const FIRST_RETRY_MS = 2000;
 
 type ReviewerStatus = 'unchecked' | 'known' | 'unknown';
+// Whether this tab is the share's editor: the one tab per share in this browser that changes the
+// reviewer's comments. 'waiting' tabs show them read-only and become the editor when it closes.
+type EditorRole = 'pending' | 'editor' | 'waiting';
 
 interface PendingDraftCreate {
   snapshotId: string;
@@ -156,7 +159,14 @@ export function ShareApp() {
   const [commentsLoad, setCommentsLoad] = useState<CommentsLoadState>('ready');
   const commentsLoadRef = useRef<CommentsLoadState>('ready');
   const [outbox, setOutbox] = useState<Outbox>({});
+  // Storage refused a write: read-only until the page reloads.
   const [readOnly, setReadOnly] = useState(false);
+  const [editorRole, setEditorRole] = useState<EditorRole>('pending');
+  const editorRoleRef = useRef<EditorRole>('pending');
+  // Changes whenever this tab becomes or stops being the editor; work started under an earlier value is dropped.
+  const editorTermRef = useRef(0);
+  // Asks for the editor role from another tab ("Use here"); set while this tab waits for it.
+  const takeOverRef = useRef<(() => void) | null>(null);
   // Whether the server has confirmed the reviewer in this generation (a comment
   // list loaded, or they joined or renamed). Saves wait until it has: with the
   // link working, a 404 for a save reads as "that comment is gone", which is only
@@ -195,9 +205,8 @@ export function ShareApp() {
 
   const pdfRef = useRef<PdfHandle>(null);
   const pendingRevealRef = useRef<{ snapshotId: string; page: number; rect: Rect } | null>(null);
-  const flushGenerationRef = useRef<number | null>(null);
-  // One tab per share and reviewer sends the outbox (see the sender effect); the others watch storage.
-  const senderRef = useRef(false);
+  // The send loop running now, if any; cleared when the paper or the editor role changes.
+  const flushRunRef = useRef<object | null>(null);
   // The comment list load in flight; a load asked for meanwhile runs once it finishes.
   const commentsLoadingRef = useRef<{ generation: number; again: boolean } | null>(null);
   // Server answers received while a comment list is loading, applied on top of that list.
@@ -285,7 +294,7 @@ export function ShareApp() {
 
   /** Applies a reviewer's change. Throws when storage refused it, so a composer keeps the text and says why. */
   const applyChange = useCallback((clientId: string, transition: (entry: OutboxEntry | undefined) => OutboxEntry | null) => {
-    if (!applyEntry(generationRef.current, clientId, transition) && storeRef.current?.readOnly) throw new Error(t('Could not save'));
+    if (!applyEntry(generationRef.current, clientId, transition) && !storeRef.current?.editing) throw new Error(t('Could not save'));
   }, [applyEntry]);
 
   const takePendingJoin = useCallback(() => {
@@ -298,7 +307,7 @@ export function ShareApp() {
   const endShare = useCallback((next: ShareScreenState) => {
     generationRef.current += 1;
     clearRetryTimer();
-    flushGenerationRef.current = null;
+    flushRunRef.current = null;
     setFlushing(false);
     setScreen(next);
     putShare(null);
@@ -329,43 +338,41 @@ export function ShareApp() {
     return false;
   }, [handleTerminalError]);
 
-  // The sender tab sends one request at a time, each derived from a comment's
+  // The editor tab sends one request at a time, each derived from a comment's
   // outbox entry, and reconciles the entry with the answer. Exits as soon as the
-  // generation changes or an answer can no longer be stored, so a request is
-  // never sent again for a paper that has gone or from a read-only tab.
+  // generation changes, the tab stops being the editor or an answer can no
+  // longer be stored, so a request is never sent again for a paper that has gone
+  // or from a read-only tab, and a late answer there changes nothing.
   const flush = useCallback(async () => {
     const generation = generationRef.current;
+    const term = editorTermRef.current;
     const currentToken = tokenRef.current;
     const store = storeRef.current;
-    if (flushGenerationRef.current === generation || !currentToken || !shareRef.current || !store?.participant || store.readOnly || reviewerStatusRef.current !== 'known') return;
-    const sendable = (entry: OutboxEntry) => senderRef.current && Boolean(nextRequest(entry));
+    if (flushRunRef.current || !currentToken || !shareRef.current || !store?.participant || !store.editing || reviewerStatusRef.current !== 'known') return;
+    const sendable = (entry: OutboxEntry) => Boolean(nextRequest(entry));
     if (!Object.values(store.outbox).some(sendable)) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setOffline(true);
       return;
     }
 
-    flushGenerationRef.current = generation;
+    const run = {};
+    flushRunRef.current = run;
     setFlushing(true);
     clearRetryTimer();
     let scheduleRetry = false;
-    const current = () => generation === generationRef.current;
+    const current = () => generation === generationRef.current && term === editorTermRef.current;
 
     try {
       for (;;) {
         const currentParticipant = store.participant;
-        if (!current() || !currentParticipant || store.readOnly || reviewerStatusRef.current !== 'known') return;
-        // Storage, not this tab's copy, says what to send: another tab may have changed or removed the entry
-        // before its storage event reached this one.
-        store.reload();
-        syncStore();
+        if (!current() || !currentParticipant || !store.editing || reviewerStatusRef.current !== 'known') return;
         const entry = Object.values(store.outbox).find(sendable);
         if (!entry) break;
         const request = nextRequest(entry) as OutboxRequest;
         const { clientId } = entry;
         if (request.op === 'create' && !entry.createSent) {
           if (!applyEntry(generation, clientId, markCreateSent)) return;
-          if (!store.outbox[clientId]) continue;
         }
 
         try {
@@ -393,6 +400,7 @@ export function ShareApp() {
             // only this comment is gone, which is as final as a tombstone.
             try {
               if (!await linkStillValid(generation, currentToken)) return;
+              if (!current()) return;
               gone = true;
             } catch (checkError) {
               if (!current()) return;
@@ -407,10 +415,10 @@ export function ShareApp() {
             continue;
           }
           if (error.code === 'revision_conflict' && error.current) {
-            // The newer revision is the reviewer's own save from another tab: rebase and send again.
+            // The newer revision is the reviewer's own earlier save: rebase and send again.
             const serverCurrent = error.current;
             recordServerComment(clientId, serverCurrent);
-            if (!applyEntry(generation, clientId, latest => settleConflict(latest, serverCurrent))) return;
+            if (!applyEntry(generation, clientId, latest => settleConflict(latest, request, serverCurrent, t('Could not save')))) return;
             continue;
           }
           if (error.code === 'closed') putShare(shareRef.current ? { ...shareRef.current, acceptingComments: false } : null);
@@ -430,8 +438,8 @@ export function ShareApp() {
         }
       }
     } finally {
-      if (flushGenerationRef.current === generation) {
-        flushGenerationRef.current = null;
+      if (flushRunRef.current === run) {
+        flushRunRef.current = null;
         setFlushing(false);
       }
     }
@@ -444,7 +452,7 @@ export function ShareApp() {
         void flush();
       }, delay);
     }
-  }, [applyEntry, clearRetryTimer, handleTerminalError, linkStillValid, putShare, recordServerComment, syncStore]);
+  }, [applyEntry, clearRetryTimer, handleTerminalError, linkStillValid, putShare, recordServerComment]);
 
   const loadCommentsOnce = useCallback(async (generation: number) => {
     const currentToken = tokenRef.current;
@@ -505,48 +513,107 @@ export function ShareApp() {
     }
   }, [loadCommentsOnce]);
 
-  // The sender role for the stored outbox: with Web Locks exactly one tab per
-  // share and reviewer holds it, and when that tab closes, leaves the paper or
-  // turns read-only the next tab takes over and sends whatever is still
-  // pending in storage. Without Web Locks, or when the lock request fails, every
-  // tab sends; settlement re-reads storage and ignores late answers, so the
-  // outcome is the same with more requests.
-  const senderKey = share && participant && !readOnly ? `${share.shareId}:${participant.participantId}` : '';
-  useEffect(() => {
-    if (!senderKey) return;
-    const send = () => {
-      senderRef.current = true;
+  /**
+   * Makes this tab the share's editor or takes the role away. The editor loads
+   * the reviewer and outbox from storage, sends, and is the only tab that writes
+   * them; any other tab stops at once, drops what it was sending and follows storage.
+   */
+  const putEditorRole = useCallback((next: EditorRole) => {
+    if (editorRoleRef.current === next) return;
+    editorRoleRef.current = next;
+    editorTermRef.current += 1;
+    setEditorRole(next);
+    clearRetryTimer();
+    flushRunRef.current = null;
+    setFlushing(false);
+    const store = storeRef.current;
+    if (store) {
+      store.editing = next === 'editor' && !store.readOnly;
+      store.reload();
+      syncStore();
+    }
+    if (next === 'editor') {
+      backoffMsRef.current = FIRST_RETRY_MS;
       void flush();
-    };
+    } else if (next === 'waiting') {
+      // Another tab took over: a new comment waiting for the reviewer's name goes back to its composer.
+      setNameDialogMode(null);
+      takePendingJoin()?.done(new Error(t('Could not save')));
+    }
+  }, [clearRetryTimer, flush, syncStore, takePendingJoin]);
+  const putEditorRoleRef = useRef(putEditorRole);
+  putEditorRoleRef.current = putEditorRole;
+
+  // One tab per share in this browser is the editor: it holds this Web Lock for
+  // as long as it shows the share and can write storage. Other tabs wait in the
+  // lock's queue, so the next one becomes the editor when it closes, and "Use
+  // here" steals the lock. A tab whose lock is stolen is read-only at once and
+  // waits in line again. Without Web Locks, or when the browser refuses the
+  // lock, the tab acts as the only one.
+  const editorShareId = share && !readOnly ? share.shareId : '';
+  useEffect(() => {
+    if (!editorShareId) return;
+    const putRole = (next: EditorRole) => putEditorRoleRef.current(next);
     const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
     if (!locks?.request) {
-      send();
-      return () => {
-        senderRef.current = false;
-      };
+      putRole('editor');
+      return () => putRole('pending');
     }
-    const controller = new AbortController();
-    locks.request(`${SHARE_STORAGE_PREFIX}sender:${senderKey}`, { signal: controller.signal }, () => new Promise<void>(release => {
-      if (controller.signal.aborted) return release();
-      controller.signal.addEventListener('abort', () => release(), { once: true });
-      send();
-    })).catch(() => {
-      // Only this tab giving up the lock means another tab sends; any other failure falls back to sending here.
-      if (!controller.signal.aborted) send();
-    });
-    return () => {
-      senderRef.current = false;
-      controller.abort();
+    const name = `${SHARE_STORAGE_PREFIX}editor:${editorShareId}`;
+    let disposed = false;
+    let queued: AbortController | null = null;
+    // This tab's request that holds the lock, if any.
+    let held: { release: () => void } | null = null;
+    const request = (options: LockOptions) => {
+      const ticket = { release: () => {} };
+      locks.request(name, options, lock => {
+        if (!lock || disposed) return undefined;
+        held = ticket;
+        putRole('editor');
+        return new Promise<void>(resolve => { ticket.release = resolve; });
+      }).then(() => {
+        // `ifAvailable` found another tab holding the lock: wait in line.
+        if (held !== ticket && !disposed) wait();
+      }, () => {
+        if (disposed || options.signal?.aborted) return;
+        if (held === ticket) {
+          // Another tab took over: this one is read-only from now on, back in line.
+          held = null;
+          ticket.release();
+          wait();
+        } else if (!held) {
+          putRole('editor');
+        }
+      });
     };
-  }, [senderKey, flush]);
+    const wait = () => {
+      putRole('waiting');
+      queued = new AbortController();
+      request({ signal: queued.signal });
+    };
+    takeOverRef.current = () => {
+      if (held) return;
+      queued?.abort();
+      queued = null;
+      request({ steal: true });
+    };
+    request({ ifAvailable: true });
+    return () => {
+      disposed = true;
+      takeOverRef.current = null;
+      queued?.abort();
+      held?.release();
+      putRole('pending');
+    };
+  }, [editorShareId]);
 
-  // Retry saves and a failed comment load as soon as the browser is back online.
+  // Retry saves and reload the comments, which may have changed meanwhile, as soon as the browser is back online.
   useEffect(() => {
     const onOnline = () => {
       setOffline(false);
       backoffMsRef.current = FIRST_RETRY_MS;
       if (!shareRef.current) return;
-      if (commentsLoadRef.current === 'error') void loadComments();
+      if (storeRef.current?.participant) void loadComments();
       void flush();
     };
     const onOffline = () => setOffline(true);
@@ -558,31 +625,21 @@ export function ShareApp() {
     };
   }, [flush, loadComments]);
 
-  // Other tabs on the same share write their own entries; pick them up, and the
-  // comments they confirmed, so every tab shows the same review. The sender
-  // also sends what other tabs asked for.
+  // A tab that is not the editor follows what the editor stores, and the
+  // comments it confirmed, so every tab shows the same review.
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       const store = storeRef.current;
-      if (!store || !shareRef.current) return;
-      const known = store.participant;
-      if (known) {
-        if (event.key !== null && !event.key.startsWith(outboxKeyPrefix(store.shareId, known.participantId))) return;
-        store.reload();
-        syncStore();
-        void flush();
-        void loadComments();
-        return;
-      }
-      if (event.key !== null && event.key !== participantStorageKey(store.shareId)) return;
+      if (!store || !shareRef.current || store.editing) return;
+      const outboxPrefix = store.participant ? outboxKeyPrefix(store.shareId, store.participant.participantId) : null;
+      if (event.key !== null && event.key !== participantStorageKey(store.shareId) && !(outboxPrefix && event.key.startsWith(outboxPrefix))) return;
       store.reload();
-      if (!store.participant) return;
       syncStore();
-      void loadComments();
+      if (store.participant) void loadComments();
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [flush, loadComments, syncStore]);
+  }, [loadComments, syncStore]);
 
   // Load the share for the current token. A new token or reload resets all
   // reviewer state first, so nothing from the previous paper can show.
@@ -590,7 +647,7 @@ export function ShareApp() {
     const generation = ++generationRef.current;
     commentEditsRef.current = new Map();
     clearRetryTimer();
-    flushGenerationRef.current = null;
+    flushRunRef.current = null;
     setFlushing(false);
     putShare(null);
     syncStore(null);
@@ -669,7 +726,9 @@ export function ShareApp() {
   const latestSnapshotId = share?.snapshot?.snapshotId ?? '';
   const viewingEarlier = Boolean(share?.snapshot && viewingSnapshotId && viewingSnapshotId !== latestSnapshotId);
   const commentsOpenHere = Boolean(share?.acceptingComments && !viewingEarlier);
-  const canCommentOnCurrentPdf = commentsOpenHere && !readOnly;
+  // Only the editor tab, with storage that accepts writes, changes comments; other tabs show them read-only.
+  const canWrite = editorRole === 'editor' && !readOnly;
+  const canCommentOnCurrentPdf = commentsOpenHere && canWrite;
 
   const allComments = useMemo(() => mergeServerAndOutbox(serverComments, outbox), [serverComments, outbox]);
 
@@ -720,7 +779,7 @@ export function ShareApp() {
     if (!currentShare?.snapshot || !currentShare.acceptingComments) return;
     // Throwing keeps the composer open with its draft and shows the message.
     if (bodyTooLong(comment)) throw new Error(bodyLengthMessage());
-    if (storeRef.current?.readOnly) throw new Error(t('Could not save'));
+    if (!storeRef.current?.editing) throw new Error(t('Could not save'));
     const draft: PendingDraftCreate = {
       snapshotId: options?.key || currentShare.snapshot.snapshotId,
       page,
@@ -760,9 +819,11 @@ export function ShareApp() {
   const handleNameSubmit = useCallback(async (displayName: string) => {
     const generation = generationRef.current;
     const currentToken = tokenRef.current;
+    const term = editorTermRef.current;
     const store = storeRef.current;
     if (!currentToken || !store) return;
-    const current = () => generation === generationRef.current;
+    // Answers that arrive after this tab stopped being the editor change nothing.
+    const current = () => generation === generationRef.current && term === editorTermRef.current;
     const renaming = nameDialogMode === 'rename' ? store.participant : null;
     // Storage refused a write: the reviewer's name is not changed, and a waiting comment goes back to its composer.
     const refused = () => {
@@ -788,16 +849,11 @@ export function ShareApp() {
         }
         return;
       }
-      // Another tab may have joined meanwhile; reuse its participant so both tabs edit the same comments.
-      store.reload();
       if (!store.participant) {
         const created = await createParticipant(currentToken, displayName);
         if (!current()) return;
-        store.reload();
-        if (!store.participant) {
-          if (!store.setParticipant({ participantId: created.participantId, participantToken: created.participantToken, displayName: created.displayName })) return refused();
-          putReviewerStatus('known');
-        }
+        if (!store.setParticipant({ participantId: created.participantId, participantToken: created.participantToken, displayName: created.displayName })) return refused();
+        putReviewerStatus('known');
       }
       syncStore();
       setNameDialogMode(null);
@@ -822,7 +878,7 @@ export function ShareApp() {
       let failure = error;
       if (error.code === 'not_found' && renaming) {
         try {
-          if (!await linkStillValid(generation, currentToken)) return;
+          if (!await linkStillValid(generation, currentToken) || !current()) return;
           putReviewerStatus('unknown');
           putCommentsLoad('error');
         } catch (checkError) {
@@ -837,7 +893,7 @@ export function ShareApp() {
       if (failure.code === 'closed') putShare(shareRef.current ? { ...shareRef.current, acceptingComments: false } : null);
       setNameError(nameErrorMessage(failure));
     } finally {
-      if (current()) setNameBusy(false);
+      if (generation === generationRef.current) setNameBusy(false);
     }
   }, [saveNewComment, flush, handleTerminalError, linkStillValid, loadComments, nameDialogMode, putCommentsLoad, putReviewerStatus, putShare, syncStore, takePendingJoin]);
 
@@ -900,14 +956,14 @@ export function ShareApp() {
 
   // A read-only tab keeps the note card being written, so its text stays visible after a refused save.
   const noteActions = useMemo<PdfNoteActions | undefined>(() => {
-    if (!commentsOpenHere || (readOnly && !pdfEditing)) return undefined;
+    if (!commentsOpenHere || (!canWrite && !pdfEditing)) return undefined;
     return {
       // Returning true keeps Enter saving edits in place on existing PDF note popovers.
       has: () => true,
       toggle: () => {},
       remove: async (note: Annotation) => {
         const match = allComments.find(item => item.clientId === note.id);
-        if (match && !handleDeleteComment(match) && storeRef.current?.readOnly) throw new Error(t('Could not save'));
+        if (match && !handleDeleteComment(match) && !storeRef.current?.editing) throw new Error(t('Could not save'));
       },
       restore: async (note: Annotation) => {
         const currentShare = shareRef.current;
@@ -932,7 +988,7 @@ export function ShareApp() {
       disabled: false,
       saveLabel: t('Save comment'),
     };
-  }, [allComments, commentsOpenHere, pdfEditing, readOnly, saveNewComment, handleDeleteComment, handleEditComment]);
+  }, [allComments, canWrite, commentsOpenHere, pdfEditing, saveNewComment, handleDeleteComment, handleEditComment]);
 
   const handleSubmitPastedToken = useCallback((nextToken: string) => {
     setHashToken(nextToken);
@@ -964,9 +1020,9 @@ export function ShareApp() {
   const pendingCount = entries.length;
   // Saves that wait for a comment list to confirm the reviewer count as failed once that list failed.
   const reviewerBlocked = reviewerStatus === 'unknown' || (reviewerStatus === 'unchecked' && commentsLoad === 'error');
-  const failedCount = entries.filter(entry => Boolean(entry.error)).length + (reviewerBlocked ? pendingCount : 0);
   // A read-only tab sends and retries nothing; its notice says what to do instead.
-  const showSyncStatus = !readOnly && (flushing || pendingCount > 0 || failedCount > 0 || offline);
+  const failedCount = canWrite ? entries.filter(entry => Boolean(entry.error)).length + (reviewerBlocked ? pendingCount : 0) : 0;
+  const showSyncStatus = canWrite && (flushing || pendingCount > 0 || failedCount > 0 || offline);
   const totalCommentsCount = currentVersionComments.length + earlierVersionComments.length;
 
   const commentsPanelNode = (
@@ -977,7 +1033,7 @@ export function ShareApp() {
       viewingSnapshotId={viewingSnapshotId}
       latestSnapshotId={latestSnapshotId}
       acceptingComments={share.acceptingComments}
-      readOnly={readOnly}
+      readOnly={!canWrite}
       participantName={participant?.displayName ?? null}
       loadState={commentsLoad}
       onReload={() => void loadComments()}
@@ -1116,10 +1172,18 @@ export function ShareApp() {
         </div>
       )}
 
-      {readOnly && (
+      {readOnly ? (
         <div className="share-banner warning" role="status">
           <Icon name="alert" size={14}/>
           <span>{storageFullMessage()}</span>
+        </div>
+      ) : editorRole === 'waiting' && (
+        <div className="share-banner" role="status">
+          <Icon name="info" size={14}/>
+          <span>{t('Your comments are open in another tab.')}</span>
+          <button type="button" className="button secondary compact" onClick={() => takeOverRef.current?.()}>
+            {t('Use here')}
+          </button>
         </div>
       )}
 

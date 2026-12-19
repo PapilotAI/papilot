@@ -9,10 +9,10 @@ import { SharedWithPapilotLink } from './state-screen.tsx';
 export type CommentsLoadState = 'loading' | 'ready' | 'error';
 
 /**
- * An edit in progress: the draft and its message. The viewer keeps these per share, so an edit (such as one
- * whose save was refused) survives its card or the whole panel leaving and coming back.
+ * An edit in progress: the text it started from, the draft and its message. The viewer keeps these per share,
+ * so an edit (such as one whose save was refused) survives its card or the whole panel leaving and coming back.
  */
-export type CommentEdit = { draft: string; error: string };
+export type CommentEdit = { base: string; draft: string; error: string };
 
 function CommentCard({
   comment,
@@ -48,6 +48,7 @@ function CommentCard({
   };
   const editing = edit !== null;
   const draft = edit?.draft ?? comment.body;
+  const base = edit?.base ?? comment.body;
   const editError = edit?.error ?? '';
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const textareaId = useId();
@@ -69,7 +70,7 @@ function CommentCard({
   }, [draft, editing]);
 
   function startEdit() {
-    if (editable) putEdit({ draft: comment.body, error: '' });
+    if (editable) putEdit({ base: comment.body, draft: comment.body, error: '' });
   }
 
   function submitEdit() {
@@ -77,15 +78,17 @@ function CommentCard({
     if (!deleting && !trimmed) return;
     // Keep the draft and say how to fix it rather than shortening the reviewer's text.
     if (bodyTooLong(trimmed)) {
-      putEdit({ draft, error: bodyLengthMessage() });
+      putEdit({ base, draft, error: bodyLengthMessage() });
       textareaRef.current?.focus();
       return;
     }
-    if (trimmed !== comment.body) {
+    // A save is skipped only when neither the reviewer nor the shown text changed: the shown text may
+    // briefly lag what was saved, so it alone never decides that there is nothing to send.
+    if (trimmed !== base || trimmed !== comment.body) {
       try {
         onEdit(trimmed);
       } catch (error) {
-        putEdit({ draft, error: error instanceof Error ? error.message : String(error) });
+        putEdit({ base, draft, error: error instanceof Error ? error.message : String(error) });
         textareaRef.current?.focus();
         return;
       }
@@ -164,7 +167,7 @@ function CommentCard({
             aria-describedby={editError ? errorId : undefined}
             onChange={event => {
               const value = event.target.value;
-              putEdit({ draft: value, error: editError && !bodyTooLong(value) ? '' : editError });
+              putEdit({ base, draft: value, error: editError && !bodyTooLong(value) ? '' : editError });
             }}
             onKeyDown={event => {
               if (event.key === 'Escape') {

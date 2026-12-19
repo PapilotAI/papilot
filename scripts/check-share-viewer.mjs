@@ -583,6 +583,45 @@ async function seedStorage(page, entries) {
 const outboxKey = (share, participant, clientId) => `papilot-share:outbox:${share.shareId}:${participant.participantId}:${clientId}`;
 
 const STORAGE_FULL = "This browser can't save your comments right now. Free up storage and reload to keep commenting.";
+const EDITING_ELSEWHERE = 'Your comments are open in another tab.';
+const editingElsewhere = page => page.locator('.share-banner', { hasText: EDITING_ELSEWHERE });
+
+// Holds this tab's comment list requests until released. With `answer`, each held list is answered with
+// `answer(list)` as the server would have answered it on arrival, standing in for a list that lags a save.
+async function holdLists(page, answer) {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const held = { arrived: 0, answered: 0 };
+  let holding = true;
+  await page.route(url => url.pathname === '/api/s/comments', async route => {
+    if (!holding) return route.continue();
+    held.arrived += 1;
+    const response = answer ? await route.fetch() : null;
+    await gate;
+    if (response) await route.fulfill({ response, json: answer(await response.json()) });
+    else await route.continue();
+    held.answered += 1;
+  });
+  return {
+    held,
+    release: () => {
+      holding = false;
+      release();
+    },
+  };
+}
+
+// Counts the comment writes a tab sends.
+function countWrites(page) {
+  const counter = { writes: 0 };
+  page.on('request', request => {
+    if (request.url().includes('/api/s/comments/') && request.method() !== 'GET') counter.writes += 1;
+  });
+  return counter;
+}
+
+// Waits until every request the tab started before this call has been reported.
+const settleRequests = page => page.evaluate(() => fetch('/s/settle').then(response => response.text()));
 
 // Makes this tab's storage refuse writes whose value contains `text`, as a full storage does.
 const refuseStorageWrites = (page, text) => page.evaluate(refused => {
@@ -1119,7 +1158,8 @@ try {
     await context.close();
   }
 
-  // 6. Two tabs on one browser profile keep each other's offline comments.
+  // 6. Only one tab per share edits. A second tab shows the review read-only with a notice and follows the
+  //    editor's saves; "Use here" moves editing there, and the old tab stops sending at once.
   {
     const share = addPaper('tok_tabs_paper_12345678', 'shr_tabs01', 'Two Tabs Paper');
     const reviewer = seedParticipant(share, 'Tab Reviewer');
@@ -1128,28 +1168,69 @@ try {
     const tabA = await context.newPage();
     const tabB = await context.newPage();
     const monitorA = await attachMonitors(tabA);
+    const monitorB = await attachMonitors(tabB);
+    const sentA = countWrites(tabA);
     await openShare(tabA, 'tok_tabs_paper_12345678');
     await openShare(tabB, 'tok_tabs_paper_12345678');
-    share.failNextWrite = true;
+    await expect(editingElsewhere(tabB)).toBeVisible();
+    await expect(editingElsewhere(tabA)).toHaveCount(0);
+    await expect(tabB.locator('.pdf-rail')).toHaveCount(0);
+    await expect(tabB.getByRole('button', { name: 'Change your name' })).toBeDisabled();
+    await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
+
+    // 6a. The waiting tab follows the editor's new comments and edits.
     await addPointComment(tabA, 'Written in tab A', 0.2);
-    await addPointComment(tabB, 'Written in tab B', 0.4);
-    // Each tab sees the other's pending comment.
-    await expect(tabA.locator('.share-comment-item')).toHaveCount(2);
-    await expect(tabB.locator('.share-comment-item')).toHaveCount(2);
-    assert.equal((await storedOutbox(tabA, share.shareId)).length, 2, 'both offline comments are stored');
-    await monitorA.assertClean('two-tabs');
-    await tabA.close();
-    await tabB.close();
+    await expect(tabB.locator('.share-comment-item')).toContainText(['Written in tab A']);
+    await expect(tabB.locator('.share-comment-item').getByRole('button', { name: 'Edit comment' })).toHaveCount(0);
+    await editCard(tabA.locator('.share-comment-item').first(), 'Edited in tab A');
+    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Edited in tab A');
+    await expect(tabB.locator('.share-comment-item').first()).toContainText('Edited in tab A');
+    await expect(tabB.locator('.share-comment-sync')).toHaveCount(0);
+    await tabB.screenshot({ path: path.join(SCREENSHOT_DIR, '33-editing-elsewhere-desktop-light.png'), animations: 'disabled' });
+    await tabB.getByRole('button', { name: 'Switch to dark theme' }).click();
+    await tabB.screenshot({ path: path.join(SCREENSHOT_DIR, '33-editing-elsewhere-desktop-dark.png'), animations: 'disabled' });
+    await tabB.setViewportSize({ width: 390, height: 844 });
+    await expect(editingElsewhere(tabB)).toBeVisible();
+    await expect(tabB.locator('.note-tag')).toBeVisible();
+    await tabB.screenshot({ path: path.join(SCREENSHOT_DIR, '34-editing-elsewhere-phone-dark.png'), animations: 'disabled' });
+    await tabB.getByRole('button', { name: 'Switch to light theme' }).click();
+    await tabB.screenshot({ path: path.join(SCREENSHOT_DIR, '34-editing-elsewhere-phone-light.png'), animations: 'disabled' });
+    await tabB.setViewportSize({ width: 1280, height: 860 });
+
+    // 6b. A save tab A could not send yet moves with editing: tab B sends it, and tab A sends nothing more.
+    share.failNextWrite = true;
+    await addPointComment(tabA, 'Queued in tab A', 0.4);
+    await expect(tabA.locator('.share-sync-pill')).toContainText('Save failed');
     share.failNextWrite = false;
-    const tabC = await context.newPage();
-    await openShare(tabC, 'tok_tabs_paper_12345678');
-    await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).sort().join(' | ')).toBe('Written in tab A | Written in tab B');
-    await expect(tabC.locator('.share-comment-item')).toHaveCount(2);
+    await tabB.getByRole('button', { name: 'Use here' }).click();
+    await expect(editingElsewhere(tabA)).toBeVisible();
+    await expect(editingElsewhere(tabB)).toHaveCount(0);
+    await expect(tabA.locator('.pdf-rail')).toHaveCount(0);
+    await expect(tabA.locator('.share-sync-pill')).toHaveCount(0);
+    await expect(tabB.locator('.pdf-rail')).toHaveCount(1);
+    await settleRequests(tabA);
+    const sentByA = sentA.writes;
+    await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).join(' | ')).toBe('Edited in tab A | Queued in tab A');
+    await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
+    await tabA.evaluate(() => window.dispatchEvent(new Event('online')));
+    await settleRequests(tabA);
+    assert.equal(sentA.writes, sentByA, 'tab A sends nothing once tab B edits');
+
+    // 6c. Tab A now follows tab B, and can take editing back.
+    await editCard(tabB.locator('.share-comment-item').first(), 'Edited in tab B');
+    await expect(tabA.locator('.share-comment-item').first()).toContainText('Edited in tab B');
+    await tabA.getByRole('button', { name: 'Use here' }).click();
+    await expect(editingElsewhere(tabB)).toBeVisible();
+    await editCard(tabA.locator('.share-comment-item').first(), 'Edited in tab A again');
+    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Edited in tab A again');
+    await expect(tabB.locator('.share-comment-item').first()).toContainText('Edited in tab A again');
+    await monitorA.assertClean('two-tabs-a');
+    await monitorB.assertClean('two-tabs-b');
     await context.close();
   }
 
-  // 7. Several tabs of one reviewer: one tab sends, the others watch storage, and
-  //    nothing is lost when the sending tab closes or the author replaces the link.
+  // 7. Closing the editor makes the waiting tab the editor, and it resends the save that was in flight.
+  //    After the author replaces the link, a tab on the new link takes over and the old tab learns of it.
   {
     const share = addPaper('tok_handoff_paper_1234', 'shr_handoff01', 'Handoff Paper');
     const reviewer = seedParticipant(share, 'Handoff Reviewer');
@@ -1160,71 +1241,53 @@ try {
     const monitorB = await attachMonitors(tabB);
     await openShare(tabA, 'tok_handoff_paper_1234');
     await openShare(tabB, 'tok_handoff_paper_1234');
+    await expect(editingElsewhere(tabB)).toBeVisible();
 
-    // 7a. Closing the tab whose save is in flight hands the pending comment to the other tab.
-    let release = holdWrites(share);
+    const release = holdWrites(share);
     await addPointComment(tabA, 'Saved after its tab closed', 0.2);
     await expect.poll(() => share.heldWrites).toBe(1);
     await expect(tabB.locator('.share-comment-item')).toHaveCount(1);
-    assert.equal(share.writes.length, 1, 'only one tab sends');
     await tabA.close();
+    await expect(editingElsewhere(tabB)).toHaveCount(0);
+    await expect(tabB.locator('.pdf-rail')).toHaveCount(1);
     await expect.poll(() => share.writes.length, { message: 'tab B resends the identical create' }).toBe(2);
     release();
     await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).join(' | ')).toBe('Saved after its tab closed');
     await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
     await expect(tabB.locator('.share-comment-item')).toHaveCount(1);
 
-    // 7b. A comment list that was requested before a save and answered after it never replaces a newer list.
-    const tabC = await context.newPage();
-    const monitorC = await attachMonitors(tabC);
-    await openShare(tabC, 'tok_handoff_paper_1234');
-    await expect(tabC.locator('.share-comment-item')).toHaveCount(1);
-    release = holdWrites(share);
-    const releaseList = holdNextList(share);
-    await addPointComment(tabB, 'Confirmed while an older list was loading', 0.4);
+    // 7b. The old link keeps the reviewer's identity and unsaved comments for the new one.
+    const releaseWrites = holdWrites(share);
+    await addPointComment(tabB, 'Unsaved when the link changed', 0.6);
     await expect.poll(() => share.heldWrites).toBe(1);
-    await expect.poll(() => share.heldLists, { message: "tab C's list from before the save is held" }).toBe(1);
-    release();
-    await expect.poll(() => liveComments(share, reviewer).length).toBe(2);
-    await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
-    releaseList();
-    await expect(tabC.locator('.share-comment-item')).toHaveCount(2);
-    await tabC.waitForTimeout(500);
-    await expect(tabC.locator('.share-comment-item')).toHaveCount(2);
-
-    // 7c. After the author replaces the link, old tabs show that the link was replaced and keep the
-    //     reviewer's identity and unsaved comments for the new link.
-    share.failNextWrite = true;
-    await addPointComment(tabC, 'Unsaved when the link changed', 0.6);
-    await expect.poll(async () => (await storedOutbox(tabC, share.shareId)).length).toBe(1);
     rotateLink('tok_handoff_paper_1234', 'tok_handoff_new_123456');
     const tabD = await context.newPage();
     const monitorD = await attachMonitors(tabD);
     await openShare(tabD, 'tok_handoff_new_123456');
-    await expect(tabD.locator('.share-comment-item')).toHaveCount(3);
-    // A new comment in the new tab is a storage change the old tabs react to.
+    await expect(tabD.locator('.share-comment-item')).toHaveCount(2);
+    await expect(editingElsewhere(tabD)).toBeVisible();
+    await tabD.getByRole('button', { name: 'Use here' }).click();
+    await expect.poll(() => share.heldWrites, { message: 'tab D resends the create on the new link' }).toBe(2);
+    // Tab B follows what tab D stores, and finds that its link was replaced.
     await addPointComment(tabD, 'Written from the new link', 0.3);
-    for (const oldTab of [tabB, tabC]) {
-      await expect(oldTab.getByRole('heading', { name: 'Link not found' })).toBeVisible();
-      await expect(oldTab.locator('.share-state-copy')).toHaveText('This share link is invalid or was replaced by the author.');
-    }
+    await expect(tabB.getByRole('heading', { name: 'Link not found' })).toBeVisible();
+    await expect(tabB.locator('.share-state-copy')).toHaveText('This share link is invalid or was replaced by the author.');
     assert.ok(await tabD.evaluate(key => localStorage.getItem(key), `papilot-share:${share.shareId}`), 'the reviewer is still remembered');
     assert.equal((await storedOutbox(tabD, share.shareId)).length, 2, 'unsaved comments are kept');
     await expect(tabD.locator('.share-name-chip')).toContainText('Handoff Reviewer');
     await tabB.screenshot({ path: path.join(SCREENSHOT_DIR, '24-link-replaced-desktop-light.png'), animations: 'disabled' });
     await tabB.getByRole('button', { name: 'Switch to dark theme' }).click();
     await tabB.screenshot({ path: path.join(SCREENSHOT_DIR, '24-link-replaced-desktop-dark.png'), animations: 'disabled' });
-    await tabC.setViewportSize({ width: 390, height: 844 });
-    await tabC.screenshot({ path: path.join(SCREENSHOT_DIR, '25-link-replaced-phone-dark.png'), animations: 'disabled' });
-    await tabC.getByRole('button', { name: 'Switch to light theme' }).click();
-    await tabC.screenshot({ path: path.join(SCREENSHOT_DIR, '25-link-replaced-phone-light.png'), animations: 'disabled' });
-    share.failNextWrite = false;
-    await expect.poll(() => liveComments(share, reviewer).length, { timeout: 20_000 }).toBe(4);
-    await expect(tabD.locator('.share-sync-pill')).toHaveCount(0, { timeout: 10_000 });
-    await expect(tabD.locator('.share-comment-item')).toHaveCount(4);
+    await tabB.setViewportSize({ width: 390, height: 844 });
+    await tabB.screenshot({ path: path.join(SCREENSHOT_DIR, '25-link-replaced-phone-dark.png'), animations: 'disabled' });
+    await tabB.getByRole('button', { name: 'Switch to light theme' }).click();
+    await tabB.screenshot({ path: path.join(SCREENSHOT_DIR, '25-link-replaced-phone-light.png'), animations: 'disabled' });
+    releaseWrites();
+    await expect.poll(() => liveComments(share, reviewer).length).toBe(3);
+    await expect(tabD.locator('.share-sync-pill')).toHaveCount(0);
+    await expect(tabD.locator('.share-comment-item')).toHaveCount(3);
 
     await monitorB.assertClean('tabs-handoff-b');
-    await monitorC.assertClean('tabs-handoff-c');
     await monitorD.assertClean('tabs-handoff-d');
     await context.close();
   }
@@ -1381,11 +1444,11 @@ try {
     await context.close();
   }
 
-  // 12. An edit begun before another tab saved a newer version is saved over it: both are the reviewer's,
-  //     and the latest save wins. A tab whose edit storage refuses keeps the text in its editor and stops writing.
+  // 12. When storage refuses the editor's write, that tab keeps the text in its editor and turns read-only with
+  //     the storage notice, not the other-tab one, and the waiting tab becomes the editor.
   {
-    const share = addPaper('tok_stale_paper_1234567', 'shr_stale01', 'Stale Edit Paper');
-    const reviewer = seedParticipant(share, 'Stale Reviewer');
+    const share = addPaper('tok_stale_paper_1234567', 'shr_stale01', 'Refused Edit Paper');
+    const reviewer = seedParticipant(share, 'Refused Reviewer');
     seedComment(share, reviewer, '66666666-6666-4666-8666-666666666666', 'Seeded body');
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
     await rememberParticipant(context, share, reviewer);
@@ -1393,47 +1456,34 @@ try {
     const tabB = await context.newPage();
     const monitorA = await attachMonitors(tabA);
     const monitorB = await attachMonitors(tabB);
+    const sentA = countWrites(tabA);
     await openShare(tabA, 'tok_stale_paper_1234567');
     await openShare(tabB, 'tok_stale_paper_1234567');
+    await expect(editingElsewhere(tabB)).toBeVisible();
     const cardA = tabA.locator('.share-comment-item').first();
-    await cardA.getByRole('button', { name: 'Edit comment' }).click();
-    await cardA.locator('textarea').fill('Text from tab A');
-    await editCard(tabB.locator('.share-comment-item').first(), 'Text from tab B');
-    await expect.poll(() => liveComments(share, reviewer)[0]?.revision).toBe(2);
-    await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
-    await tabA.waitForTimeout(300);
-    await cardA.getByRole('button', { name: 'Save comment' }).click();
-    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Text from tab A');
-    assert.equal(liveComments(share, reviewer)[0].revision, 3, 'saved on top of tab B\'s revision');
-    await expect(cardA).toContainText('Text from tab A');
-    await expect(tabB.locator('.share-comment-item').first()).toContainText('Text from tab A');
-    for (const tab of [tabA, tabB]) {
-      await expect(tab.locator('.share-comment-item [role="alert"]')).toHaveCount(0);
-      await expect(tab.locator('.share-sync-pill')).toHaveCount(0);
-    }
-    await expect.poll(() => storedOutbox(tabA, share.shareId)).toEqual([]);
-
-    // Storage refuses tab A's next edit: the editor keeps it with the reason, and tab B sends from then on.
-    const writesBefore = share.writes.length;
     await refuseStorageWrites(tabA, 'Refused text');
     await editCard(cardA, 'Refused text from tab A');
     await expect(cardA.locator('textarea')).toHaveValue('Refused text from tab A');
     await expect(cardA.getByRole('alert')).toHaveText('Could not save');
     await expect(cardA.getByRole('button', { name: 'Save comment' })).toBeDisabled();
     await expect(tabA.locator('.share-banner', { hasText: STORAGE_FULL })).toBeVisible();
-    await cardA.getByRole('button', { name: 'Cancel' }).click();
-    await expect(cardA.getByRole('button', { name: 'Edit comment' })).toHaveCount(0);
+    await expect(editingElsewhere(tabA)).toHaveCount(0);
+    await expect(tabA.getByRole('button', { name: 'Use here' })).toHaveCount(0);
+    await expect(editingElsewhere(tabB)).toHaveCount(0);
     await editCard(tabB.locator('.share-comment-item').first(), 'Saved by tab B');
     await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Saved by tab B');
+    await cardA.getByRole('button', { name: 'Cancel' }).click();
     await expect(cardA).toContainText('Saved by tab B');
-    assert.equal(share.writes.length, writesBefore + 1, 'only tab B sends');
-    await monitorA.assertClean('stale-edit-a');
-    await monitorB.assertClean('stale-edit-b');
+    await expect(cardA.getByRole('button', { name: 'Edit comment' })).toHaveCount(0);
+    await settleRequests(tabA);
+    assert.equal(sentA.writes, 0, 'only tab B sends');
+    await monitorA.assertClean('refused-edit-a');
+    await monitorB.assertClean('refused-edit-b');
     await context.close();
   }
 
-  // 13. When storage refuses the "create sent" marker, that tab turns read-only without sending and another
-  //     tab takes over, so deleting the comment there while the create is in flight deletes it on the server.
+  // 13. When storage refuses the "create sent" marker, the editor turns read-only without sending and the waiting
+  //     tab becomes the editor, so deleting the comment there while the create is in flight deletes it on the server.
   {
     const share = addPaper('tok_marker_paper_123456', 'shr_marker01', 'Create Marker Paper');
     const reviewer = seedParticipant(share, 'Marker Reviewer');
@@ -1444,11 +1494,13 @@ try {
     const monitorB = await attachMonitors(tabB);
     await openShare(tabA, 'tok_marker_paper_123456');
     await openShare(tabB, 'tok_marker_paper_123456');
+    await expect(editingElsewhere(tabB)).toBeVisible();
     const release = holdWrites(share);
     await refuseStorageWrites(tabA, '"createSent":true');
     await addPointComment(tabA, 'Deleted from the other tab', 0.3);
     await expect.poll(() => share.heldWrites, { message: 'tab B sends the create' }).toBe(1);
     await expect(tabA.locator('.share-banner', { hasText: STORAGE_FULL })).toBeVisible();
+    await expect(editingElsewhere(tabB)).toHaveCount(0);
     const itemsB = tabB.locator('.share-comment-item');
     await expect(itemsB).toHaveCount(1);
     await itemsB.first().getByRole('button', { name: 'Delete comment' }).click();
@@ -1463,7 +1515,7 @@ try {
     await context.close();
   }
 
-  // 14. A lock request the browser rejects falls back to sending from this tab.
+  // 14. A lock request the browser rejects leaves this tab editing, as the only tab.
   {
     const share = addPaper('tok_nolock_paper_123456', 'shr_nolock01', 'Rejected Lock Paper');
     const reviewer = seedParticipant(share, 'Lock Reviewer');
@@ -1475,6 +1527,7 @@ try {
     const page = await context.newPage();
     const monitor = await attachMonitors(page);
     await openShare(page, 'tok_nolock_paper_123456');
+    await expect(editingElsewhere(page)).toHaveCount(0);
     await addPointComment(page, 'Saved without a lock', 0.3);
     await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).join(' | ')).toBe('Saved without a lock');
     await expect(page.locator('.share-sync-pill')).toHaveCount(0);
@@ -1654,98 +1707,74 @@ try {
     await context.close();
   }
 
-  // 19. A draft another tab deleted is not sent, even before this tab hears of it. A page gets no storage event
-  //     for its own writes, so removing the entry from this tab stands in for that tab's event not having arrived.
+  // 19. A request a tab sent before another tab took over may still land. The new editor resends it from storage,
+  //     and the rules converge: an identical create is answered with the comment, an edit the server already
+  //     has ends at its 409, and a delete meets the tombstone. Nothing is lost or duplicated.
   {
-    const share = addPaper('tok_unseen_paper_123456', 'shr_unseen01', 'Unseen Delete Paper');
-    const reviewer = seedParticipant(share, 'Unseen Reviewer');
+    const share = addPaper('tok_takeover_paper_1234', 'shr_takeover01', 'Takeover Paper');
+    const reviewer = seedParticipant(share, 'Takeover Reviewer');
+    const seededId = '99999999-9999-4999-8999-999999999999';
+    seedComment(share, reviewer, seededId, 'Seeded body');
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
     await rememberParticipant(context, share, reviewer);
-    const page = await context.newPage();
-    // Lets the test take this tab offline without failing any request.
-    await page.addInitScript(() => {
-      Object.defineProperty(Navigator.prototype, 'onLine', { get: () => !window.__offline, configurable: true });
-    });
-    const monitor = await attachMonitors(page);
-    await openShare(page, 'tok_unseen_paper_123456');
-    await page.evaluate(() => { window.__offline = true; });
-    await addPointComment(page, 'Draft deleted in another tab', 0.3);
-    await expect.poll(() => storedOutbox(page, share.shareId).then(entries => entries.length)).toBe(1);
-    await page.evaluate(prefix => {
-      for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key);
-      window.__offline = false;
-      window.dispatchEvent(new Event('online'));
-    }, `papilot-share:outbox:${share.shareId}:`);
-    await page.waitForTimeout(800);
-    assert.equal(share.writes.length, 0, 'the deleted draft is not sent');
-    assert.deepEqual(liveComments(share, reviewer), []);
-    await monitor.assertClean('unseen-delete');
-    await context.close();
-  }
-
-  // 20. A tab that began editing a comment while its create was unconfirmed saves later than the sending tab,
-  //     which meanwhile confirmed the create, saved revision 2 and queued another edit offline. The later save
-  //     replaces the queued one and is sent on revision 2: the latest save wins, with no prompt and no error.
-  {
-    const share = addPaper('tok_early_paper_1234567', 'shr_early01', 'Early Edit Paper');
-    const reviewer = seedParticipant(share, 'Early Reviewer');
-    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
-    await rememberParticipant(context, share, reviewer);
-    // Lets the test take a tab offline without failing any request.
-    await context.addInitScript(() => {
-      Object.defineProperty(Navigator.prototype, 'onLine', { get: () => !window.__offline, configurable: true });
-    });
     const tabA = await context.newPage();
     const tabB = await context.newPage();
     const monitorA = await attachMonitors(tabA);
     const monitorB = await attachMonitors(tabB);
-    // Tab A opens first and sends.
-    await openShare(tabA, 'tok_early_paper_1234567');
-    await openShare(tabB, 'tok_early_paper_1234567');
-    const release = holdWrites(share);
-    await addPointComment(tabA, 'Created in tab A', 0.3);
-    await expect.poll(() => share.heldWrites).toBe(1);
-    const cardB = tabB.locator('.share-comment-item').first();
-    await expect(cardB).toContainText('Created in tab A');
-    await cardB.getByRole('button', { name: 'Edit comment' }).click();
-    await cardB.locator('textarea').fill('Later save from tab B');
-    // Tab B's comment lists arrive late, so it hears of tab A's saves well after they land.
-    await tabB.route(url => url.pathname === '/api/s/comments', async route => {
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      await route.continue();
-    });
-    release();
-    await expect.poll(() => liveComments(share, reviewer)[0]?.revision).toBe(1);
-    const cardA = tabA.locator('.share-comment-item').first();
-    await editCard(cardA, 'Saved by tab A');
-    await expect.poll(() => liveComments(share, reviewer)[0]?.revision).toBe(2);
-    await tabA.evaluate(() => { window.__offline = true; window.dispatchEvent(new Event('offline')); });
-    await editCard(cardA, 'Queued offline in tab A');
-    await expect.poll(async () => (await storedOutbox(tabA, share.shareId)).join()).toContain('Queued offline in tab A');
-    await expect(tabB.locator('.share-comment-item textarea')).toHaveValue('Later save from tab B', { timeout: 10_000 });
-    await tabB.locator('.share-comment-item').first().getByRole('button', { name: 'Save comment' }).click();
-    await expect.poll(async () => (await storedOutbox(tabA, share.shareId)).join()).toContain('Later save from tab B');
-    await tabA.evaluate(() => { window.__offline = false; window.dispatchEvent(new Event('online')); });
-    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Later save from tab B');
-    assert.equal(liveComments(share, reviewer)[0].revision, 3, 'saved on top of revision 2');
-    assert.ok(!share.writes.some(write => write.body?.body === 'Queued offline in tab A'), 'the replaced intent is never sent');
-    await expect.poll(() => storedOutbox(tabA, share.shareId)).toEqual([]);
-    for (const tab of [tabA, tabB]) {
-      await expect(tab.locator('.share-comment-item').first()).toContainText('Later save from tab B', { timeout: 10_000 });
+    await openShare(tabA, 'tok_takeover_paper_1234');
+    await openShare(tabB, 'tok_takeover_paper_1234');
+    const seeded = tab => tab.locator(`.share-comment-item[data-comment="${seededId}"]`);
+    const bodies = () => liveComments(share, reviewer).map(comment => comment.body).sort().join(' | ');
+    const settled = async tab => {
+      await expect.poll(() => storedOutbox(tab, share.shareId)).toEqual([]);
       await expect(tab.locator('.share-comment-item [role="alert"]')).toHaveCount(0);
       await expect(tab.locator('.share-sync-pill')).toHaveCount(0);
-    }
-    // Tab B's late lists, some requested before the last save, settle on it too.
-    await tabB.waitForTimeout(3500);
-    await expect(cardB).toContainText('Later save from tab B');
-    await tabB.screenshot({ path: path.join(SCREENSHOT_DIR, '31-latest-save-wins-desktop-light.png'), animations: 'disabled' });
-    await monitorA.assertClean('early-edit-a');
-    await monitorB.assertClean('early-edit-b');
+    };
+
+    // 19a. A create in flight.
+    let release = holdWrites(share);
+    await addPointComment(tabA, 'Created before the takeover', 0.3);
+    await expect.poll(() => share.heldWrites).toBe(1);
+    await tabB.getByRole('button', { name: 'Use here' }).click();
+    await expect.poll(() => share.heldWrites, { message: 'tab B resends the create' }).toBe(2);
+    release();
+    await expect.poll(bodies).toBe('Created before the takeover | Seeded body');
+    await settled(tabB);
+    assert.equal(liveComments(share, reviewer).length, 2, 'one comment, not two');
+
+    // 19b. An edit in flight.
+    release = holdWrites(share);
+    await editCard(seeded(tabB), 'Edited before the takeover');
+    await expect.poll(() => share.heldWrites).toBe(1);
+    await tabA.getByRole('button', { name: 'Use here' }).click();
+    await expect.poll(() => share.heldWrites, { message: 'tab A resends the edit' }).toBe(2);
+    const conflictsBefore = share.revisionConflicts;
+    release();
+    await expect.poll(() => share.comments.get(seededId).body).toBe('Edited before the takeover');
+    await settled(tabA);
+    assert.equal(share.comments.get(seededId).revision, 2, 'saved once');
+    assert.equal(share.revisionConflicts, conflictsBefore + 1, 'the second copy ended at its 409');
+    await expect(seeded(tabA)).toContainText('Edited before the takeover');
+
+    // 19c. A delete in flight.
+    release = holdWrites(share);
+    await seeded(tabA).getByRole('button', { name: 'Delete comment' }).click();
+    await expect.poll(() => share.heldWrites).toBe(1);
+    await tabB.getByRole('button', { name: 'Use here' }).click();
+    await expect.poll(() => share.heldWrites, { message: 'tab B resends the delete' }).toBe(2);
+    release();
+    await expect.poll(bodies).toBe('Created before the takeover');
+    await settled(tabB);
+    await expect(tabB.locator('.share-comment-item')).toContainText(['Created before the takeover']);
+    await expect(tabA.locator('.share-comment-item')).toHaveCount(1);
+    await monitorA.assertClean('takeover-a');
+    await monitorB.assertClean('takeover-b');
     await context.close();
   }
 
-  // 21. Text an editor kept after storage refused it survives the comment leaving the list and coming back,
-  //     as when another tab confirms the comment before this tab's list has it.
+  // 20. A comment that leaves this tab's list and comes back keeps the text its editor kept after storage refused
+  //     it: storage refuses tab A's edit, the waiting tab B becomes the editor and confirms the comment, and
+  //     tab A's next list is held, so the comment is briefly gone from tab A.
   {
     const share = addPaper('tok_remount_paper_12345', 'shr_remount01', 'Remount Paper');
     const reviewer = seedParticipant(share, 'Remount Reviewer');
@@ -1760,26 +1789,27 @@ try {
     const release = holdWrites(share);
     await addPointComment(tabA, 'Pending from tab A', 0.3);
     await expect.poll(() => share.heldWrites).toBe(1);
-    const cardB = tabB.locator('.share-comment-item').first();
-    await refuseStorageWrites(tabB, 'Refused in tab B');
-    await editCard(cardB, 'Refused in tab B, kept to copy');
-    await expect(cardB.getByRole('alert')).toHaveText('Could not save');
-    // Tab B's next comment list arrives late, after the create it shows has been confirmed.
-    await tabB.route(url => url.pathname === '/api/s/comments', async route => {
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      await route.continue();
-    });
+    const cardA = tabA.locator('.share-comment-item').first();
+    await refuseStorageWrites(tabA, 'Refused in tab A');
+    await editCard(cardA, 'Refused in tab A, kept to copy');
+    await expect(cardA.getByRole('alert')).toHaveText('Could not save');
+    await expect.poll(() => share.heldWrites, { message: 'tab B resends the create' }).toBe(2);
+    const listsA = await holdLists(tabA);
     release();
     await expect.poll(() => liveComments(share, reviewer)[0]?.revision).toBe(1);
-    await expect(tabB.locator('.share-comment-item textarea')).toHaveValue('Refused in tab B, kept to copy', { timeout: 10_000 });
+    await expect(tabA.locator('.share-comment-item')).toHaveCount(0);
+    await expect.poll(() => listsA.held.arrived).toBeGreaterThan(0);
+    listsA.release();
+    await expect(tabA.locator('.share-comment-item textarea')).toHaveValue('Refused in tab A, kept to copy');
+    await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
     await monitorA.assertClean('remount-a');
     await monitorB.assertClean('remount-b');
     await context.close();
   }
 
-  // 22. The reviewer's own saves never stop a later edit. A second edit begun while the first was still saving
-  //     builds on it once it lands; and a tab whose comment list is late, so it sends on an old revision, is
-  //     rebased onto the newer one without a prompt.
+  // 21. The reviewer's own saves never stop a later edit: a second edit begun while the first was still saving
+  //     builds on it once it lands. A comment list that lags never swallows a save: an edit back to text the
+  //     list still shows is sent, and a delete right after the create is confirmed deletes the comment.
   {
     const share = addPaper('tok_own_edit_paper_1234', 'shr_ownedit01', 'Own Edit Paper');
     const reviewer = seedParticipant(share, 'Own Edit Reviewer');
@@ -1788,7 +1818,7 @@ try {
     const page = await context.newPage();
     const monitor = await attachMonitors(page);
     await openShare(page, 'tok_own_edit_paper_1234');
-    const release = holdWrites(share);
+    let release = holdWrites(share);
     await addPointComment(page, 'First text', 0.3);
     await expect.poll(() => share.heldWrites).toBe(1);
     const card = page.locator('.share-comment-item').first();
@@ -1803,43 +1833,42 @@ try {
     await expect(card.locator('[role="alert"]')).toHaveCount(0);
     await expect(page.locator('.share-sync-pill')).toHaveCount(0);
 
-    // Tab A sends; tab B's comment lists arrive late. B saves, A confirms it as the next revision, and B's
-    // next edit goes out on the revision its stale list has: one 409, rebased, and B's text lands.
-    const tabB = await context.newPage();
-    const monitorB = await attachMonitors(tabB);
-    await openShare(tabB, 'tok_own_edit_paper_1234');
-    await tabB.route(url => url.pathname === '/api/s/comments', async route => {
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      await route.continue();
-    });
-    const cardB = tabB.locator('.share-comment-item').first();
-    const before = liveComments(share, reviewer)[0].revision;
-    const releaseB = holdWrites(share);
-    await editCard(cardB, 'Fourth text from tab B');
+    // 21a. The reviewer edits "Third text" back to "Second text" while a lagging list shows "Second text" again.
+    const clientId = await card.getAttribute('data-comment');
+    await card.getByRole('button', { name: 'Edit comment' }).click();
+    await card.locator('textarea').fill('Second text');
+    const lagging = await holdLists(page, list => ({
+      ...list,
+      comments: list.comments.map(comment => (comment.clientId === clientId ? { ...comment, body: 'Second text', revision: 2 } : comment)),
+    }));
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect.poll(() => lagging.held.arrived).toBe(1);
+    lagging.release();
+    await expect(page.locator(`.note-tag[data-note="${clientId}"]`)).toHaveAttribute('title', 'Second text');
+    await card.getByRole('button', { name: 'Save comment' }).click();
+    await expect.poll(() => liveComments(share, reviewer)[0]?.body, { message: 'the save is sent' }).toBe('Second text');
+    await expect.poll(() => storedOutbox(page, share.shareId)).toEqual([]);
+    await expect(card).toContainText('Second text');
+    await expect(card.locator('[role="alert"]')).toHaveCount(0);
+
+    // 21b. Deleting a comment right after its create is confirmed deletes it on the server.
+    share.writes.length = 0;
+    release = holdWrites(share);
+    await addPointComment(page, 'Deleted once confirmed', 0.6);
     await expect.poll(() => share.heldWrites).toBe(1);
-    await cardB.getByRole('button', { name: 'Edit comment' }).click();
-    await cardB.locator('textarea').fill('Fifth text from tab B');
-    const conflictsBefore = share.revisionConflicts;
-    releaseB();
-    await expect.poll(() => liveComments(share, reviewer)[0]?.revision).toBe(before + 1);
-    await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
-    await cardB.getByRole('button', { name: 'Save comment' }).click();
-    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe('Fifth text from tab B');
-    assert.equal(share.revisionConflicts, conflictsBefore + 1, 'sent on the stale revision once, then rebased');
-    await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
-    for (const tab of [page, tabB]) {
-      await expect(tab.locator('.share-comment-item').first()).toContainText('Fifth text from tab B', { timeout: 10_000 });
-      await expect(tab.locator('.share-comment-item [role="alert"]')).toHaveCount(0);
-      await expect(tab.locator('.share-comment-item textarea')).toHaveCount(0);
-      await expect(tab.locator('dialog[open]')).toHaveCount(0);
-      await expect(tab.locator('.share-sync-pill')).toHaveCount(0);
-    }
+    release();
+    await expect.poll(() => liveComments(share, reviewer).some(comment => comment.body === 'Deleted once confirmed')).toBe(true);
+    await expect(page.locator('.share-sync-pill')).toHaveCount(0);
+    await page.locator('.share-comment-item', { hasText: 'Deleted once confirmed' }).getByRole('button', { name: 'Delete comment' }).click();
+    await expect.poll(() => share.writes.map(write => `${write.method} ${write.query?.revision ?? ''}`.trim()).join(' | ')).toBe('PUT | DELETE 1');
+    await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).join(' | ')).toBe('Second text');
+    await expect.poll(() => storedOutbox(page, share.shareId)).toEqual([]);
+    await expect(page.locator('.share-comment-item')).toHaveCount(1);
     await monitor.assertClean('own-edit');
-    await monitorB.assertClean('own-edit-b');
     await context.close();
   }
 
-  // 23. Text an editor kept after storage refused it survives closing and reopening the comments panel.
+  // 22. Text an editor kept after storage refused it survives closing and reopening the comments panel.
   {
     const share = addPaper('tok_panel_paper_1234567', 'shr_panel01', 'Panel Reopen Paper');
     const reviewer = seedParticipant(share, 'Panel Reviewer');
@@ -1861,7 +1890,7 @@ try {
     await context.close();
   }
 
-  // 24. A saved or cancelled edit never comes back in an editor, even when its card unmounts in the same render.
+  // 23. A saved or cancelled edit never comes back in an editor, even when the panel closes in the same task.
   {
     const share = addPaper('tok_saved_edit_paper_12', 'shr_savededit01', 'Saved Edit Paper');
     const reviewer = seedParticipant(share, 'Saved Edit Reviewer');
@@ -1870,42 +1899,10 @@ try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
     await rememberParticipant(context, share, reviewer);
     const page = await context.newPage();
-    // Lets the test take this tab offline without failing any request.
-    await page.addInitScript(() => {
-      Object.defineProperty(Navigator.prototype, 'onLine', { get: () => !window.__offline, configurable: true });
-    });
     const monitor = await attachMonitors(page);
     await openShare(page, 'tok_saved_edit_paper_12');
     const items = page.locator('.share-comment-item');
 
-    // 24a. The card leaves the list as its save is applied: this tab shows an unsent draft that another tab
-    //      already confirmed and removed from storage, before this tab hears of it (a page gets no storage
-    //      event for its own writes, so the test removes the entry here). The save becomes an edit of the
-    //      confirmed comment, which this tab's list does not have yet, so the card unmounts in that render.
-    await page.evaluate(() => { window.__offline = true; });
-    await addPointComment(page, 'Draft confirmed elsewhere', 0.5);
-    await expect(items).toHaveCount(2);
-    const draftId = await items.nth(1).getAttribute('data-comment');
-    seedComment(share, reviewer, draftId, 'Draft confirmed elsewhere');
-    await page.evaluate(key => localStorage.removeItem(key), outboxKey(share, reviewer, draftId));
-    await editCard(items.nth(1), 'Saved as its card left');
-    await expect(items).toHaveCount(1);
-    await page.evaluate(() => {
-      window.__offline = false;
-      window.dispatchEvent(new Event('online'));
-      // The other tab's late storage event.
-      window.dispatchEvent(new StorageEvent('storage', { key: null }));
-    });
-    await expect.poll(() => share.comments.get(draftId)?.body, { message: 'the save is sent, not lost' }).toBe('Saved as its card left');
-    await expect(items).toHaveCount(2);
-    await expect(items.nth(1)).toContainText('Saved as its card left');
-    await expect(page.locator('.share-comment-item textarea')).toHaveCount(0);
-    await page.getByRole('button', { name: 'Close comments' }).click();
-    await page.getByRole('button', { name: 'Show comments' }).click();
-    await expect(items.nth(1)).toContainText('Saved as its card left');
-    await expect(page.locator('.share-comment-item textarea')).toHaveCount(0);
-
-    // 24b. Saving or cancelling and closing the panel in one task, then reopening it, shows no editor.
     const card = items.first();
     const clickThenClose = button => page.evaluate(name => {
       const editor = document.querySelector('.share-comment-item');
@@ -1938,7 +1935,7 @@ try {
     assert.ok(!qs.includes('ptok_'), `Participant token must never appear in query string: ${qs}`);
   }
 
-  console.log('PASS: Share reviewer viewer verified across desktop/mobile, light/dark, CJK/embedded fonts, offline retry, 409 rebase (latest save wins), earlier version, all states, and zero CSP violations');
+  console.log('PASS: Share reviewer viewer verified across desktop/mobile, light/dark, CJK/embedded fonts, offline retry, 409 rebase (latest save wins), one editor tab per share with takeover, earlier version, all states, and zero CSP violations');
 } finally {
   await browser.close();
   await app.close();

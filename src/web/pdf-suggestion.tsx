@@ -140,6 +140,11 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
   const card = useRef<HTMLElement>(null), saving = useRef<Promise<boolean> | null>(null);
   const text = useRef<HTMLParagraphElement>(null), input = useRef<HTMLTextAreaElement>(null);
   const editing = draft !== null, ai = Boolean(note.aiReview);
+  // The text an edit began from. The note shown may change while it is open, so a draft that matches
+  // it but not this text is still the reader's change and is saved.
+  const editBase = useRef<string | null>(null);
+  if (!editing) editBase.current = null;
+  else editBase.current ??= note.comment;
   const editable = !ai || Boolean(onGroupChange);
   // A delete mark's text is an optional replacement; clearing it goes back to deleting.
   const deleting = note.kind === 'delete';
@@ -179,7 +184,7 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
       // to fly there; taking one out keeps it open for the copy to land on.
       const adding = action === 'quote' && !destination && !selected;
       const flight = action === 'quote' && !destination && !inTask && card.current ? adding ? noteToTask(card.current) : note.id ? noteFromTask(note.id, card.current) : null : null;
-      if (editing && (comment || '') !== note.comment) {
+      if (editing && ((comment || '') !== note.comment || (comment || '') !== editBase.current)) {
         if (!await onSave(comment || '', action)) return false;
       } else if (action === 'quote') onToggle?.();
       flight?.();

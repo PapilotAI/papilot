@@ -74,6 +74,8 @@ function serverComment(clientId: string, revision: number, body: string, extra: 
 
 const sent = (entry: OutboxEntry) => markCreateSent(entry)!;
 const edit = editIntent;
+// A 409 for the request the entry sends now.
+const conflict = (entry: OutboxEntry | undefined, current: ShareGuestComment) => settleConflict(entry, nextRequest(entry!)!, current, 'Could not save');
 
 test('a comment that never reached the server changes and cancels locally', () => {
   let entry: OutboxEntry | null = addComment('cli-1', payload, '2026-01-01T00:00:00Z');
@@ -131,7 +133,7 @@ test('a 409 rebases the latest intent onto the newer revision and sends it again
   const first = edit(undefined, 'cli-1', 'First edit', 3);
   const second = edit(first, 'cli-1', 'Second edit', 3);
   // Revision 5 is the reviewer's own save from another tab of this browser.
-  const rebased = settleConflict(second, serverComment('cli-1', 5, 'Saved in another tab'))!;
+  const rebased = conflict(second, serverComment('cli-1', 5, 'Saved in another tab'))!;
   assert.equal(rebased.revision, 5);
   assert.deepEqual(rebased.intent, { op: 'save', body: 'Second edit' }, 'the intent is kept');
   assert.equal(rebased.error, undefined);
@@ -140,23 +142,51 @@ test('a 409 rebases the latest intent onto the newer revision and sends it again
 
   // A create that meets an existing comment is rebased the same way, then sends its latest text as an edit.
   const creating = edit(sent(addComment('cli-2', payload)), 'cli-2', 'Later text', 0);
-  const created = settleConflict(creating, serverComment('cli-2', 2, 'Saved in another tab'))!;
+  const created = conflict(creating, serverComment('cli-2', 2, 'Saved in another tab'))!;
   assert.equal(created.create, undefined);
   assert.deepEqual(nextRequest(created), { op: 'edit', body: 'Later text', baseRevision: 2 });
 });
 
 test('an intent the server already has settles a 409 as done', () => {
   const editing = edit(undefined, 'cli-1', 'Same text', 3);
-  assert.equal(settleConflict(editing, serverComment('cli-1', 4, 'Same text')), null);
-  assert.equal(settleConflict(sent(addComment('cli-2', payload)), serverComment('cli-2', 1, payload.body)), null);
+  assert.equal(conflict(editing, serverComment('cli-1', 4, 'Same text')), null);
+  assert.equal(conflict(sent(addComment('cli-2', payload)), serverComment('cli-2', 1, payload.body)), null);
 });
 
 test('a delete that meets a newer revision is resent on it', () => {
   const deleting = deleteIntent(undefined, 'cli-1', 2)!;
   assert.deepEqual(nextRequest(deleting), { op: 'delete', revision: 2 });
-  const rebased = settleConflict(deleting, serverComment('cli-1', 3, 'Edited in another tab'))!;
+  const rebased = conflict(deleting, serverComment('cli-1', 3, 'Edited in another tab'))!;
   assert.deepEqual(rebased.intent, { op: 'delete' });
   assert.deepEqual(nextRequest(rebased), { op: 'delete', revision: 3 });
+});
+
+test('deleting a comment whose create was just confirmed is sent, never dropped', () => {
+  // The create settled (no entry left) before this view's list had the comment, so its revision reads 0.
+  const deleting = deleteIntent(undefined, 'cli-1', 0)!;
+  assert.deepEqual(nextRequest(deleting), { op: 'delete', revision: 1 });
+  assert.deepEqual(deleting.create, undefined);
+  // A 409 then rebases it onto the comment's real revision.
+  assert.deepEqual(nextRequest(conflict(deleting, serverComment('cli-1', 2, 'Edited'))!), { op: 'delete', revision: 2 });
+});
+
+test('a 409 that is not newer than the request pauses the entry instead of repeating it', () => {
+  // Stored revision 2, server at 1: resending would meet the same 409 forever.
+  const editing = edit(undefined, 'cli-1', 'Mine', 2);
+  const paused = conflict(editing, serverComment('cli-1', 1, 'Server'))!;
+  assert.equal(paused.paused, true);
+  assert.equal(paused.error, 'Could not save');
+  assert.equal(paused.revision, 2);
+  assert.equal(nextRequest(paused), null, 'nothing is sent until the reviewer retries');
+  assert.deepEqual(nextRequest(retryEntry(paused)!), { op: 'edit', body: 'Mine', baseRevision: 2 });
+  // The same holds for a delete, and for a 409 at the request's own revision.
+  assert.equal(conflict(deleteIntent(undefined, 'cli-2', 3)!, serverComment('cli-2', 3, 'Server'))!.paused, true);
+
+  // A late answer to an older request never pauses newer work.
+  const atThree = settleSaved(edit(undefined, 'cli-3', 'Newer', 2), serverComment('cli-3', 3, 'Older'))!;
+  const olderRequest = { op: 'edit', body: 'Older', baseRevision: 2 } as const;
+  assert.equal(settleConflict(atThree, olderRequest, serverComment('cli-3', 2, 'Older'), 'Could not save'), atThree);
+  assert.deepEqual(nextRequest(atThree), { op: 'edit', body: 'Newer', baseRevision: 3 });
 });
 
 test('the latest save wins over a tab whose view is stale', () => {
@@ -166,18 +196,18 @@ test('the latest save wins over a tab whose view is stale', () => {
   const fromB = edit(queued, 'cli-1', 'B', 0);
   assert.deepEqual(nextRequest(fromB), { op: 'edit', body: 'B', baseRevision: 2 });
   // Had A sent "A3" first (revision 3), B's save is rebased onto it and still wins.
-  assert.deepEqual(nextRequest(settleConflict(fromB, serverComment('cli-1', 3, 'A3'))!), { op: 'edit', body: 'B', baseRevision: 3 });
+  assert.deepEqual(nextRequest(conflict(fromB, serverComment('cli-1', 3, 'A3'))!), { op: 'edit', body: 'B', baseRevision: 3 });
 
   // B's storage notifications came late, so B found no entry and knows no revision: it sends on revision 1, which a 409 rebases.
   const blind = edit(undefined, 'cli-2', 'B', 0);
   assert.deepEqual(nextRequest(blind), { op: 'edit', body: 'B', baseRevision: 1 });
-  assert.deepEqual(nextRequest(settleConflict(blind, serverComment('cli-2', 2, 'A2'))!), { op: 'edit', body: 'B', baseRevision: 2 });
+  assert.deepEqual(nextRequest(conflict(blind, serverComment('cli-2', 2, 'A2'))!), { op: 'edit', body: 'B', baseRevision: 2 });
 });
 
 test('a stale comment list costs one rebase, never a prompt', () => {
   // B's list still has revision 1 after A confirmed B's own edit as revision 2: B's next edit goes on 1.
   const next = edit(undefined, 'cli-1', 'Third thought', 1);
-  const rebased = settleConflict(next, serverComment('cli-1', 2, 'Second thought'))!;
+  const rebased = conflict(next, serverComment('cli-1', 2, 'Second thought'))!;
   assert.deepEqual(nextRequest(rebased), { op: 'edit', body: 'Third thought', baseRevision: 2 });
   assert.equal(settleSaved(rebased, serverComment('cli-1', 3, 'Third thought')), null);
 });
@@ -224,36 +254,44 @@ function withStorage(run: (storage: { backing: Map<string, string>; refuse: (tes
 
 const reviewer = { participantId: 'prt_1', participantToken: 'ptok_1', displayName: 'Ada' };
 
-test('stored entries are independent per comment and re-read before each write', () => withStorage(() => {
-  // Two tabs, each with a stale view of the outbox, save different comments.
-  const tabA = new ShareStore('shr_1');
-  tabA.setParticipant(reviewer);
-  const tabB = new ShareStore('shr_1');
-  assert.equal(tabB.participant?.participantId, 'prt_1', 'the second tab finds the stored reviewer');
-  tabA.apply('cli-a', () => addComment('cli-a', payload));
-  tabB.apply('cli-b', () => addComment('cli-b', { ...payload, body: 'Other tab' }));
-  assert.deepEqual(Object.keys(new ShareStore('shr_1').outbox).sort(), ['cli-a', 'cli-b']);
+test('only the editor tab writes the outbox; it keeps it in memory and writes it through', () => withStorage(({ backing }) => {
+  const editor = new ShareStore('shr_1');
+  editor.editing = true;
+  assert.equal(editor.setParticipant(reviewer), true);
+  const reader = new ShareStore('shr_1');
+  assert.equal(reader.participant?.participantId, 'prt_1', 'another tab finds the stored reviewer');
 
-  // A transition sees what another tab last wrote for the same comment.
-  tabB.apply('cli-a', entry => edit(entry, 'cli-a', 'Edited in tab two', 0));
+  // A tab that is not the editor changes nothing, and is not read-only for it.
+  assert.equal(reader.apply('cli-r', () => addComment('cli-r', payload)), false);
+  assert.equal(reader.setParticipant({ ...reviewer, displayName: 'Other' }), false);
+  assert.equal(reader.readOnly, false);
+  assert.equal(backing.has(outboxStorageKey('shr_1', 'prt_1', 'cli-r')), false);
+
+  // The editor writes each comment's entry under its own key, and readers see it on reload.
+  assert.equal(editor.apply('cli-a', () => addComment('cli-a', payload)), true);
+  assert.equal(editor.apply('cli-b', () => addComment('cli-b', { ...payload, body: 'Second' })), true);
+  reader.reload();
+  assert.deepEqual(Object.keys(reader.outbox).sort(), ['cli-a', 'cli-b']);
+
+  // Transitions build on the editor's own entry, never on a copy re-read from storage.
+  backing.set(outboxStorageKey('shr_1', 'prt_1', 'cli-a'), JSON.stringify(edit(undefined, 'cli-a', 'Stray write', 1)));
   const seen: Array<OutboxEntry | undefined> = [];
-  tabA.apply('cli-a', entry => {
+  editor.apply('cli-a', entry => {
     seen.push(entry);
     return entry ?? null;
   });
-  assert.deepEqual(seen[0]?.intent, { op: 'save', body: 'Edited in tab two' });
+  assert.deepEqual(seen[0]?.intent, { op: 'save', body: payload.body });
+  assert.deepEqual(JSON.parse(backing.get(outboxStorageKey('shr_1', 'prt_1', 'cli-a'))!).intent, { op: 'save', body: payload.body });
 
-  tabA.apply('cli-c', () => edit(undefined, 'cli-c', 'Mine', 1));
-
-  // Other shares are separate, and a finished entry is removed.
+  // A new editor starts from what is stored; other shares are separate, and a finished entry is removed.
   assert.equal(new ShareStore('shr_2').participant, null);
-  tabA.apply('cli-b', () => null);
-  assert.deepEqual(Object.keys(new ShareStore('shr_1').outbox).sort(), ['cli-a', 'cli-c']);
-  assert.equal(tabA.readOnly || tabB.readOnly, false);
+  editor.apply('cli-b', () => null);
+  assert.deepEqual(Object.keys(new ShareStore('shr_1').outbox), ['cli-a']);
 }));
 
 test('a write storage refuses is not applied and leaves the share read-only for the page', () => withStorage(({ backing, refuse }) => {
   const tabA = new ShareStore('shr_q');
+  tabA.editing = true;
   tabA.setParticipant(reviewer);
   const tabB = new ShareStore('shr_q');
   assert.equal(tabA.apply('cli-q', () => addComment('cli-q', payload)), true);
@@ -263,6 +301,7 @@ test('a write storage refuses is not applied and leaves the share read-only for 
   refuse(value => value.includes('A newer'));
   assert.equal(tabA.apply('cli-q', entry => edit(entry, 'cli-q', 'A newer', 0)), false);
   assert.equal(tabA.readOnly, true);
+  assert.equal(tabA.editing, false, 'it stops being the editor');
   assert.equal(backing.get(outboxStorageKey('shr_q', 'prt_1', 'cli-q')), stored);
   assert.deepEqual(tabA.outbox['cli-q'].intent, { op: 'save', body: payload.body }, 'the tab shows what is stored');
 
@@ -273,8 +312,10 @@ test('a write storage refuses is not applied and leaves the share read-only for 
   assert.equal(tabA.setParticipant({ ...reviewer, displayName: 'Renamed' }), false);
   assert.equal(new ShareStore('shr_q').readOnly, true, 'the share stays read-only until the page reloads');
 
-  // A read-only tab still follows what other tabs store; they keep writing.
+  // A read-only tab still follows what the next editor stores.
   assert.equal(tabB.readOnly, false);
+  tabB.editing = true;
+  tabB.reload();
   assert.equal(tabB.apply('cli-q', entry => edit(entry, 'cli-q', 'B text', 0)), true);
   tabA.reload();
   assert.deepEqual(tabA.outbox['cli-q'].intent, { op: 'save', body: 'B text' });
@@ -295,6 +336,7 @@ test('a full storage still shows the stored reviewer and comments, read-only', (
 
   // A new reviewer is not kept when storage refuses it.
   const fresh = new ShareStore('shr_new');
+  fresh.editing = true;
   assert.equal(fresh.setParticipant(reviewer), false);
   assert.equal(fresh.participant, null);
   assert.equal(backing.has(participantStorageKey('shr_new')), false);
@@ -305,11 +347,12 @@ test('an entry an earlier build stopped at a conflict still loads and sends', ()
   const stored = { ...edit(undefined, 'cli-o', 'Mine', 2, '2026-01-01T00:00:00Z'), conflict: serverComment('cli-o', 3, 'Theirs') };
   backing.set(outboxStorageKey('shr_old', 'prt_1', 'cli-o'), JSON.stringify(stored));
   const tab = new ShareStore('shr_old');
+  tab.editing = true;
   const entry = tab.outbox['cli-o'];
   assert.equal('conflict' in entry, false, 'the old field is dropped');
   assert.deepEqual(nextRequest(entry), { op: 'edit', body: 'Mine', baseRevision: 2 });
   // Its 409 then rebases it like any other entry.
-  assert.deepEqual(nextRequest(settleConflict(entry, serverComment('cli-o', 3, 'Theirs'))!), { op: 'edit', body: 'Mine', baseRevision: 3 });
+  assert.deepEqual(nextRequest(conflict(entry, serverComment('cli-o', 3, 'Theirs'))!), { op: 'edit', body: 'Mine', baseRevision: 3 });
   assert.equal(tab.apply('cli-o', retryEntry), true);
   assert.equal('conflict' in JSON.parse(backing.get(outboxStorageKey('shr_old', 'prt_1', 'cli-o'))!), false, 'and not written back');
 }));
@@ -336,13 +379,14 @@ test('a late answer older than the confirmed revision never settles newer work',
 
   // The body matches the late answer, but the server is at revision 2, so the edit must still be sent.
   const late = serverComment('cli-1', 1, payload.body);
+  const createRequest = { op: 'create', payload } as const;
   assert.equal(settleSaved(atTwo, late), atTwo);
-  assert.equal(settleConflict(atTwo, late), atTwo);
-  assert.deepEqual(nextRequest(settleConflict(atTwo, late)!), { op: 'edit', body: payload.body, baseRevision: 2 });
+  assert.equal(settleConflict(atTwo, createRequest, late, 'Could not save'), atTwo);
+  assert.deepEqual(nextRequest(settleConflict(atTwo, createRequest, late, 'Could not save')!), { op: 'edit', body: payload.body, baseRevision: 2 });
 
   // An answer at or after the confirmed revision still settles as before.
   assert.equal(settleSaved(atTwo, serverComment('cli-1', 3, payload.body)), null);
-  assert.equal(settleConflict(atTwo, serverComment('cli-1', 2, payload.body)), null);
+  assert.equal(conflict(atTwo, serverComment('cli-1', 3, payload.body)), null);
 });
 
 test('mergeServerAndOutbox overlays the latest intent of each comment', () => {
@@ -359,7 +403,7 @@ test('mergeServerAndOutbox overlays the latest intent of each comment', () => {
     'cli-3': addComment('cli-3', { ...payload, kind: 'point', page: 2, rects: [], body: 'Offline point' }, '2026-01-01T00:06:00Z'),
     'cli-4': settleFailed(deleteIntent(undefined, 'cli-4', 1)!, { op: 'delete', revision: 1 }, { error: 'Closed', paused: true, rejected: false })!,
     // Rebased after a 409: the reviewer's text is shown and sent again.
-    'cli-5': settleConflict(edit(undefined, 'cli-5', 'Mine', 2), serverComment('cli-5', 3, 'Saved in another tab'))!,
+    'cli-5': conflict(edit(undefined, 'cli-5', 'Mine', 2), serverComment('cli-5', 3, 'Saved in another tab'))!,
     'cli-6': deleteIntent(sent(addComment('cli-6', payload)), 'cli-6', 0)!,
     // Confirmed at revision 4 by another tab while this list still has revision 3.
     'cli-8': settleSaved(edit(undefined, 'cli-8', 'Newest', 3), serverComment('cli-8', 4, 'Confirmed'))!,

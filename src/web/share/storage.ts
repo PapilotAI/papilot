@@ -16,9 +16,9 @@ export interface StoredParticipant {
 // settles it reconciles the entry against the intent as it is then (which may
 // have changed meanwhile) instead of clearing it.
 //
-// Only the reviewer can change their comments, and only from this browser, so
-// a newer server revision is always their own save from another tab: the
-// latest save wins, and a stale revision is rebased rather than shown.
+// Only one tab per share in a browser, the editor tab, changes the outbox, so a
+// newer server revision is the reviewer's own save from a tab that edited
+// earlier: the latest save wins, and a stale revision is rebased rather than shown.
 export type CommentIntent = { op: 'save'; body: string } | { op: 'delete' };
 
 export interface OutboxEntry {
@@ -53,7 +53,7 @@ export interface ViewerComment extends ShareGuestComment {
 export const NAME_STORAGE_KEY = `${SHARE_STORAGE_PREFIX}name`;
 export const THEME_STORAGE_KEY = `${SHARE_STORAGE_PREFIX}theme`;
 export const participantStorageKey = (shareId: string) => `${SHARE_STORAGE_PREFIX}${shareId}`;
-// Each comment's entry has its own key, so tabs writing different comments never overwrite each other.
+// Each comment's entry has its own key, so a write stores only what changed.
 export const outboxKeyPrefix = (shareId: string, participantId: string) => `${SHARE_STORAGE_PREFIX}outbox:${shareId}:${participantId}:`;
 export const outboxStorageKey = (shareId: string, participantId: string, clientId: string) => outboxKeyPrefix(shareId, participantId) + clientId;
 
@@ -183,15 +183,18 @@ function loadOutbox(shareId: string, participantId: string): Outbox {
 const readOnlyShares = new Set<string>();
 
 /**
- * One tab's view of a share's reviewer and outbox, which every tab shares
- * through localStorage. Storage is required for writing: when it refuses a
- * write, the change is not applied and the store turns read-only for the rest
- * of the page's life. A read-only store still reads what is stored, but holds
- * no state of its own, so nothing it shows can differ from storage.
+ * One tab's view of a share's reviewer and outbox. Only the editor tab
+ * (`editing`) changes them: it loads them from storage when it becomes the
+ * editor, keeps them in memory and writes every change through to storage.
+ * Other tabs only read what the editor stored. Storage is required for writing:
+ * when it refuses a write, the change is not applied and the store turns
+ * read-only for the rest of the page's life. A read-only store still reads what
+ * is stored, but holds no state of its own, so nothing it shows can differ from storage.
  */
 export class ShareStore {
   readonly shareId: string;
   readOnly: boolean;
+  editing = false;
   participant: StoredParticipant | null = null;
   outbox: Outbox = {};
 
@@ -202,39 +205,39 @@ export class ShareStore {
     this.readOnly = readOnlyShares.has(shareId) || !isLocalStorageAvailable();
   }
 
-  /** Picks up what other tabs stored. */
+  /** Reads what is stored: the editor tab's latest writes. */
   reload(): void {
-    this.participant ??= loadParticipant(this.shareId);
+    this.participant = loadParticipant(this.shareId) ?? this.participant;
     this.outbox = this.participant ? loadOutbox(this.shareId, this.participant.participantId) : {};
   }
 
   private refuse(): false {
     this.readOnly = true;
+    this.editing = false;
     readOnlyShares.add(this.shareId);
     this.reload();
     return false;
   }
 
-  /** Returns false, changing nothing, when storage refused the write. */
+  /** Returns false, changing nothing, outside the editor tab or when storage refused the write. */
   setParticipant(participant: StoredParticipant): boolean {
+    if (!this.editing) return false;
     if (this.readOnly || !writeStorage(participantStorageKey(this.shareId), JSON.stringify(participant))) return this.refuse();
     writeStorage(NAME_STORAGE_KEY, participant.displayName);
-    const joined = participant.participantId !== this.participant?.participantId;
     this.participant = participant;
-    if (joined) this.outbox = loadOutbox(this.shareId, participant.participantId);
     return true;
   }
 
   /**
-   * Applies a transition to one comment's entry, re-read from storage first so another tab's newer write is not lost.
-   * Returns false, changing nothing, without a reviewer or when storage refused the write.
+   * Applies a transition to one comment's entry and writes the result through to storage.
+   * Returns false, changing nothing, without a reviewer, outside the editor tab or when storage refused the write.
    */
   apply(clientId: string, transition: (entry: OutboxEntry | undefined) => OutboxEntry | null): boolean {
     const participant = this.participant;
-    if (!participant) return false;
+    if (!participant || !this.editing) return false;
     if (this.readOnly) return this.refuse();
     const key = outboxStorageKey(this.shareId, participant.participantId, clientId);
-    const next = transition(parseEntry(readStorage(key), clientId) ?? undefined);
+    const next = transition(this.outbox[clientId]);
     if (!(next ? writeStorage(key, JSON.stringify(next)) : removeStorage(key))) return this.refuse();
     const outbox = { ...this.outbox };
     if (next) outbox[clientId] = next;
@@ -254,8 +257,8 @@ export function addComment(clientId: string, payload: ShareGuestCommentCreate, n
 /**
  * Records the reviewer's new text. Without an entry, the edit is sent on
  * `serverRevision`, the comment's latest known revision; a comment with none
- * known exists on the server only if its create was confirmed elsewhere, so
- * its first revision (1) stands in, and a 409 rebases it.
+ * known exists on the server only if its create was just confirmed, so its
+ * first revision (1) stands in, and a 409 rebases it.
  */
 export function editIntent(
   entry: OutboxEntry | undefined,
@@ -269,14 +272,14 @@ export function editIntent(
   return { ...entry, create, intent: { op: 'save', body }, error: undefined, paused: undefined, updatedAt: now };
 }
 
-/** Returns null when the comment never reached the server, so nothing needs sending. */
+/** Returns null when the comment never reached the server, so nothing needs sending. Without an entry, like `editIntent`. */
 export function deleteIntent(
   entry: OutboxEntry | undefined,
   clientId: string,
   serverRevision: number,
   now = new Date().toISOString(),
 ): OutboxEntry | null {
-  if (!entry) return { clientId, revision: serverRevision, intent: { op: 'delete' }, createdAt: now, updatedAt: now };
+  if (!entry) return { clientId, revision: Math.max(serverRevision, 1), intent: { op: 'delete' }, createdAt: now, updatedAt: now };
   if (entry.revision === 0 && !entry.createSent) return null;
   return { ...entry, intent: { op: 'delete' }, error: undefined, paused: undefined, updatedAt: now };
 }
@@ -311,13 +314,28 @@ export function settleSaved(entry: OutboxEntry | undefined, saved: ShareGuestCom
   return confirmed(entry, Math.max(entry.revision, saved.revision));
 }
 
+/** The revision a request was based on; a create has none (0). */
+export function requestRevision(request: OutboxRequest): number {
+  if (request.op === 'create') return 0;
+  return request.op === 'edit' ? request.baseRevision : request.revision;
+}
+
 /**
- * 409 revision_conflict: the newer revision is the reviewer's own save from another tab, so the
- * latest intent is rebased onto it and sent again; done if the server already has that text.
+ * 409 revision_conflict for `request`: the newer revision is the reviewer's own earlier save, so the
+ * latest intent is rebased onto it and sent again; done if the server already has that text. A
+ * conflict that is not newer than the request's revision would only repeat, so it pauses the entry
+ * with `error` until the reviewer retries. An answer to a request older than the entry changes nothing.
  */
-export function settleConflict(entry: OutboxEntry | undefined, current: ShareGuestComment): OutboxEntry | null {
+export function settleConflict(
+  entry: OutboxEntry | undefined,
+  request: OutboxRequest,
+  current: ShareGuestComment,
+  error: string,
+): OutboxEntry | null {
   if (!entry) return null;
-  if (current.revision < entry.revision) return entry;
+  const base = requestRevision(request);
+  if (base < entry.revision) return entry;
+  if (current.revision <= base) return { ...entry, error, paused: true };
   if (entry.intent.op === 'save' && entry.intent.body === current.body) return null;
   return confirmed(entry, current.revision);
 }
