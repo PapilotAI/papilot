@@ -36,7 +36,8 @@ export function SubmittedNoteContent({ note, index, children }: { note: NoteSumm
       </div>
       {note.quote ? <blockquote data-kind={note.kind} data-source={source}>{note.quote}</blockquote> : <span className="sent-note-region">{t('Marked region')}</span>}
     </div>
-    {(note.comment || note.kind === 'delete' || note.stamp) && <p>{note.stamp && <span className="pdf-note-stamp"><Icon name="spark" size={12}/>{note.stamp}</span>}{markText(note)}</p>}
+    {/* The location already names a reviewer; their comment says whose words it is, so quoting it in Chat keeps them theirs. */}
+    {(note.comment || note.kind === 'delete' || note.stamp) && <p data-reviewer={note.reviewer?.name}>{note.stamp && <span className="pdf-note-stamp"><Icon name="spark" size={12}/>{note.stamp}</span>}{markText(note)}</p>}
   </>;
 }
 

@@ -26,6 +26,8 @@ export interface ChatSelection {
   startOffset: number;
   endOffset: number;
   range: Range;
+  /** Share-link reviewers whose comment text the selection covers, in order. */
+  reviewers: string[];
 }
 
 /** Case-insensitive non-overlapping substring matches within `text`, mapped
@@ -406,6 +408,7 @@ export function readMessageSelection(thread: HTMLElement): ChatSelection | null 
   let startOffset = -1;
   let endOffset = -1;
   let rawText = '';
+  const reviewers: string[] = [];
 
   for (const node of nodes) {
     const len = node.data.length;
@@ -429,7 +432,10 @@ export function readMessageSelection(thread: HTMLElement): ChatSelection | null 
     if (localEnd > localStart) {
       if (startOffset === -1) startOffset = pos + localStart;
       endOffset = pos + localEnd;
-      rawText += node.data.slice(localStart, localEnd);
+      const piece = node.data.slice(localStart, localEnd);
+      rawText += piece;
+      const reviewer = piece.trim() ? node.parentElement?.closest<HTMLElement>('[data-reviewer]')?.dataset.reviewer : undefined;
+      if (reviewer && !reviewers.includes(reviewer)) reviewers.push(reviewer);
     }
     pos += len;
   }
@@ -457,6 +463,7 @@ export function readMessageSelection(thread: HTMLElement): ChatSelection | null 
     startOffset: trimmedStart,
     endOffset: trimmedEnd,
     range,
+    reviewers,
   };
 }
 

@@ -3,7 +3,7 @@ import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayou
 import '../../engine/src/web/legacy-storage.ts';
 import { aiReviewSummary, isFeedbackPrompt } from '../conversation.ts';
 import { noteGroups } from '../note-groups.ts';
-import { readNotesInstructions, type NoteSummary } from '../notes.ts';
+import { chatQuoteWhere, readNotesInstructions, type NoteSummary } from '../notes.ts';
 import { AGENT_IDS, isManualAgent } from '../shared.ts';
 import type { AgentId, Attachment, Author, FeedbackSummary, FollowUpBehavior, PendingRequest, QueuedRunSummary, RuntimeStatus, Skill, Task, TimelineItem } from '../shared.ts';
 import type { ApiMethod } from './api.ts';
@@ -1527,7 +1527,8 @@ export function createConversation(api: ConversationApi) {
       reviewNotes.add({
         strip: `chat:${sel.itemId}`,
         round: 0,
-        where: `Chat · ${sel.speaker}`,
+        // Quoting a reviewer's comment from a sent note keeps it theirs, not the sender's.
+        where: chatQuoteWhere(sel.speaker, sel.reviewers),
         quote: sel.quote,
         rects: [],
         region: false,

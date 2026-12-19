@@ -429,6 +429,39 @@ try {
   await expect.poll(() => fallbackArea.evaluate(el => parseFloat(el.style.height))).toBeGreaterThan(widenedHeight);
   await fallbackPage.close();
 
+  // 2h. Quoting a share-link reviewer's comment from a sent note keeps it
+  // theirs; quoting the note's PDF text does not.
+  const reviewerPage = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 840 } });
+  reviewerPage.on('pageerror', error => errors.push(`reviewer: ${error.message}`));
+  const reviewerMessages = [];
+  const reviewerNote = { where: 'Page 1 · from reviewer "Ada Lovelace"', quote: 'fast algorithm', comment: 'Cite the matching lower bound here.', reviewer: { id: 'participant-ada', name: 'Ada Lovelace' } };
+  await setupRoutes(reviewerPage, [...makeItems(), { id: 'u-reviewer', taskId: task.id, type: 'user', text: 'Address the reviewer notes.', meta: { notes: [reviewerNote] }, createdAt: 6000 }], reviewerMessages);
+  await reviewerPage.goto(origin);
+  const reviewerChat = reviewerPage.locator('.activity-panel').first();
+  const sentReviewerCard = reviewerChat.locator('.message[data-item-id="u-reviewer"]');
+  await expect(sentReviewerCard.locator('.sent-note-location')).toContainText('from reviewer "Ada Lovelace"');
+  await expect(sentReviewerCard.locator('[data-reviewer="Ada Lovelace"]')).toHaveText('Cite the matching lower bound here.');
+  await selectSubstringInMessage(reviewerPage, 'u-reviewer', 'matching lower bound');
+  await reviewerChat.locator('.chat-annotate-pill').click();
+  await selectSubstringInMessage(reviewerPage, 'u-reviewer', 'fast algorithm');
+  await reviewerChat.locator('.chat-annotate-pill').click();
+  await expect(reviewerChat.locator('.review-draft-note')).toHaveCount(2);
+  await sentReviewerCard.scrollIntoViewIfNeeded();
+  await settledSnap(reviewerPage, 'chat-reviewer-quote-light.png');
+  await reviewerPage.emulateMedia({ colorScheme: 'dark' });
+  await expect(reviewerPage.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await settledSnap(reviewerPage, 'chat-reviewer-quote-dark.png');
+  await reviewerPage.emulateMedia({ colorScheme: 'light' });
+  await reviewerChat.locator('.review-draft-note textarea').nth(0).fill('Agree, add the citation.');
+  await reviewerChat.locator('.review-draft-note textarea').nth(1).fill('Name the algorithm.');
+  await reviewerChat.getByRole('button', { name: 'Send instructions' }).click();
+  await expect.poll(() => reviewerMessages.length).toBe(1);
+  assert.deepEqual(reviewerMessages[0].notes.map(note => [note.where, note.quote, note.comment, note.chat.speaker]), [
+    ['Chat · You · quoting reviewer "Ada Lovelace"', 'matching lower bound', 'Agree, add the citation.', 'You'],
+    ['Chat · You', 'fast algorithm', 'Name the algorithm.', 'You'],
+  ]);
+  await reviewerPage.close();
+
   // === 3. Mobile viewport (390x844) verification ===
   const mobile = await browser.newPage({ locale: 'en-US', viewport: { width: 390, height: 844 }, hasTouch: true });
   mobile.on('pageerror', error => errors.push(`mobile: ${error.message}`));

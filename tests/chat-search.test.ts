@@ -4,7 +4,7 @@ import { findTextMatches, isAtBoundaryStart, mapMatchesToSegments, resolveTextOf
 import { clearChatHighlights, setChatHighlights } from '../src/web/chat-highlights.ts';
 import { chatOwnsFind, markFindRegion, pdfOwnsFind, resolveFindRegion, trackFindScope } from '../src/web/find-scope.ts';
 import { ReviewDraft, reviewNoteSummary, reviewSubmission, type ReviewMark } from '../src/web/review-draft.ts';
-import { readNotesInstructions, reviewNotesInstructions } from '../src/notes.ts';
+import { chatQuoteWhere, readNotesInstructions, REVIEWER_FEEDBACK, reviewNotesInstructions } from '../src/notes.ts';
 
 const storage = () => {
   const values = new Map<string, string>();
@@ -151,6 +151,19 @@ test('ReviewDraft supports multiple chat annotations mixed with PDF notes across
   const withSkillReply = reviewSubmission(quickDraft.getSnapshot(), '', 'polish');
   assert.equal(withSkillReply.notes.length, 1);
   assert.equal(withSkillReply.notes[0].quote, chatMark1.quote);
+});
+
+test('a chat quote of a reviewer comment names the reviewer and marks it as feedback', () => {
+  const where = chatQuoteWhere('You', ['Ada · Lovelace']);
+  assert.equal(where, 'Chat · You · quoting reviewer "Ada Lovelace"');
+  assert.equal(chatQuoteWhere('You', []), 'Chat · You');
+  const quoting = { where, quote: 'Cite the lower bound.', comment: 'Agree.', chat: { itemId: 'u9', speaker: 'You', createdAt: 9, startOffset: 0, endOffset: 21 } };
+  const own = { where: 'Chat · Codex', quote: 'We dropped Lemma 3.', comment: 'Restore it.', chat: { itemId: 'a1', speaker: 'Codex', createdAt: 10, startOffset: 0, endOffset: 19 } };
+  const prompt = reviewNotesInstructions([quoting, own]);
+  assert.ok(prompt.includes(REVIEWER_FEEDBACK));
+  assert.match(prompt, /^1\. Chat · You · quoting reviewer "Ada Lovelace"$/m);
+  assert.deepEqual(readNotesInstructions(prompt)?.map(note => note.where), [where, 'Chat · Codex']);
+  assert.ok(!reviewNotesInstructions([own]).includes(REVIEWER_FEEDBACK));
 });
 
 test('reviewNotesInstructions serializes chat-only and mixed notes and round-trips through readNotesInstructions', () => {
