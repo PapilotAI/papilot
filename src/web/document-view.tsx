@@ -15,7 +15,7 @@ import { GroupAction, groupName, groupStyle } from './note-groups.tsx';
 import { flightStatus, tagLabel, tagSpots, tagTitle, type Rect } from './note-marks.ts';
 import { noteReviewer } from '../note-authors.ts';
 import { NoteAuthorAvatar } from './note-author.tsx';
-import { PdfNoteCard, type PdfNoteActions, type PdfNoteHandle } from './pdf-suggestion.tsx';
+import { PdfNoteCard, type NoteDraft, type PdfNoteActions, type PdfNoteHandle } from './pdf-suggestion.tsx';
 import { PdfToolRail, TOOL_KEYS, type PdfTool } from './pdf-tool-rail.tsx';
 import { loadStamps, useStamps, type Stamp } from './stamps.ts';
 import { StampWheel } from './stamp-wheel.tsx';
@@ -199,7 +199,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
   const [selection, setSelection] = useState<SelectionDraft | null>(null);
   const [editing, setEditing] = useState<(SelectionDraft & { actionPoint?: { x: number; y: number } }) | null>(null);
   const [newNoteDraft, setNewNoteDraft] = useState('');
-  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, NoteDraft>>({});
   const [noteBusy, setNoteBusy] = useState(false), [noteError, setNoteError] = useState('');
   const [dismissedNote, setDismissedNote] = useState<Annotation | null>(null);
   const [flashId, setFlashId] = useState('');
@@ -659,7 +659,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
               {editing && <>
                 {editing.rects.map((rect, index) => <div key={`draft:${index}`} className="note-mark draft" style={percent(rect)}/>)}
                 <PdfNoteCard controller={noteCard} actionPoint={editing.actionPoint} note={{ rect: editing.rect, comment: '' }} number={notes.length + 1} index={0} total={1} selected={false} busy={noteLocked} error={noteError}
-                  draft={newNoteDraft} onDraftChange={value => setNewNoteDraft(value ?? '')} onDismiss={() => { setEditing(null); scroll.current?.focus({ preventScroll: true }); }} onClose={restore => { if (!restore) dismissedAt.current = performance.now(); setEditing(null); if (restore) scroll.current?.focus({ preventScroll: true }); }}
+                  draft={{ text: newNoteDraft, base: '' }} onDraftChange={value => setNewNoteDraft(value?.text ?? '')} onDismiss={() => { setEditing(null); scroll.current?.focus({ preventScroll: true }); }} onClose={restore => { if (!restore) dismissedAt.current = performance.now(); setEditing(null); if (restore) scroll.current?.focus({ preventScroll: true }); }}
                   onEditing={noteActions?.onEditing} onSave={saveNewNote}/>
               </>}
             </div>

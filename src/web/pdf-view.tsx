@@ -26,7 +26,7 @@ import { readPlace, savePlace } from './places.ts';
 import { mergeLines } from './note-geometry.ts';
 import { touchSelection } from './touch-select.ts';
 import { t } from './i18n.ts';
-import { PdfNoteCard, type PdfNoteActions, type PdfNoteHandle } from './pdf-suggestion.tsx';
+import { PdfNoteCard, type NoteDraft, type PdfNoteActions, type PdfNoteHandle } from './pdf-suggestion.tsx';
 import { cMapData } from '../../engine/src/web/pdf-cmaps.ts';
 import { cropDocument, cropLayerStyle, fullPageViewport, isCropped, originalPageRect, readPdfCrop, savePdfCrop, type PdfCrop } from './pdf-crop.ts';
 import { PdfCropDialog } from './pdf-crop-dialog.tsx';
@@ -399,7 +399,7 @@ export const PdfView = forwardRef<PdfHandle, {
   const origin = useRef<{ page: number; x: number; y: number; box: DOMRect } | null>(null);
   const [noteBusy, setNoteBusy] = useState(false), [noteError, setNoteError] = useState('');
   // Keep drafts available when a save fails or a blank edit is closed.
-  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, NoteDraft>>({});
   const [newNoteDraft, setNewNoteDraft] = useState('');
   const draftText = useRef(newNoteDraft); draftText.current = newNoteDraft;
   const noteCard = useRef<PdfNoteHandle>(null);
@@ -1579,7 +1579,7 @@ export const PdfView = forwardRef<PdfHandle, {
       {editing?.page === number - 1 && <>
         {editing.point ? <div className="note-point draft" style={center(editing.rect)}/> : (editing.rects.length ? editing.rects : [editing.rect]).map((rect, index) => <div key={index} className={(editing.rects.length ? 'note-mark' : 'note-box') + ' draft'} style={percent(rect)}/>)}
         <PdfNoteCard anchorLayer={isCropped(crop) ? layer : undefined} actionPoint={editing.actionPoint} controller={noteCard} note={{ rect: editing.rect, comment: '', ...(editing.point ? { kind: 'point' as const } : {}) }} number={notes.length + 1} index={0} total={1} selected={false} busy={noteLocked} error={noteError}
-          draft={newNoteDraft} onDraftChange={value => setNewNoteDraft(value ?? '')} onDismiss={closeNewNote} onClose={closeNewNote}
+          draft={{ text: newNoteDraft, base: '' }} onDraftChange={value => setNewNoteDraft(value?.text ?? '')} onDismiss={closeNewNote} onClose={closeNewNote}
           saveLabel={props.noteActions?.saveLabel} onEditing={props.noteActions?.onEditing} onSave={saveNewNote}/>
       </>}
     </Fragment>, layer, `layer-${number}`))}

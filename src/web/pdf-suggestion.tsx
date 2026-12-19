@@ -120,6 +120,15 @@ export function TaskRemoveButton({ number, ai, disabled, onClick }: { number: nu
   return <button type="button" className="icon-button task-note-remove" aria-label={label} title={label} disabled={disabled} onClick={onClick}><Icon name="close" size={14}/></button>;
 }
 
+/**
+ * An edit in progress: the reader's text and the note text the edit began from. Only a draft that differs from
+ * its base is the reader's change and is saved: the note shown may change while the editor is open, and it alone
+ * never decides what to send. The card's owner keeps both together, so a card that leaves and comes back still
+ * tells an untouched draft from a changed one.
+ */
+export interface NoteDraft { text: string; base: string }
+export const noteDraft = (comment: string): NoteDraft => ({ text: comment, base: comment });
+
 // The PDF popover and reading list share the editor and actions. Floating cards
 // also follow their text anchor and close when the reader clicks elsewhere.
 export interface PdfNoteHandle { save: () => Promise<boolean> }
@@ -133,23 +142,17 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
   actionPoint?: { x: number; y: number };
   destination?: 'manuscript'; inline?: boolean; inTask?: boolean; header?: ReactNode; children?: ReactNode;
   note: Pick<Annotation, 'rect' | 'comment' | 'group' | 'aiReview' | 'kind' | 'stamp'> & Partial<Pick<Annotation, 'author'>> & { id?: string }; number: number; index: number; total: number; selected: boolean; busy: boolean; error: string;
-  draft: string | null; onDraftChange: (draft: string | null) => void;
+  draft: NoteDraft | null; onDraftChange: (draft: NoteDraft | null) => void;
   onToggle?: () => void; onDismiss: () => void; onClose?: (restoreFocus?: boolean) => void; onPrevious?: () => void; onNext?: () => void;
   onSave: (comment: string, action: 'keep' | 'close' | 'quote') => Promise<boolean>; onEditing?: (editing: boolean) => void;
 }) {
   const card = useRef<HTMLElement>(null), saving = useRef<Promise<boolean> | null>(null);
   const text = useRef<HTMLParagraphElement>(null), input = useRef<HTMLTextAreaElement>(null);
   const editing = draft !== null, ai = Boolean(note.aiReview);
-  // The text an edit began from. Only a draft that differs from it is the reader's change and is saved:
-  // the note shown may change while the editor is open, and it alone never decides what to send.
-  const editBase = useRef<string | null>(null);
-  if (!editing) editBase.current = null;
-  else editBase.current ??= note.comment;
   // A draft the reader has not changed follows the note when it changes elsewhere, so it never saves the old text.
   useLayoutEffect(() => {
-    if (draft === null || editBase.current === null || note.comment === editBase.current || draft !== editBase.current) return;
-    editBase.current = note.comment;
-    onDraftChange(note.comment);
+    if (draft === null || draft.text !== draft.base || note.comment === draft.base) return;
+    onDraftChange(noteDraft(note.comment));
   }, [note.comment, draft, onDraftChange]);
   const editable = !ai || Boolean(onGroupChange);
   // A delete mark's text is an optional replacement; clearing it goes back to deleting.
@@ -161,7 +164,7 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
   const compose = !inline && !note.id, send = !inline && !destination;
   const typeless = useTypelessNote(input, compose && editing && !busy);
   const pointerAction = compose && typeless.enabled ? actionPoint : undefined;
-  const pointerConfirm = Boolean(draft?.trim());
+  const pointerConfirm = Boolean(draft?.text.trim());
   useEffect(() => { onEditing?.(editing); return () => onEditing?.(false); }, [editing, onEditing]);
   // Focus goes back to the text in the commit that shows it again. A frame
   // later is not enough: after a save the draft clears from a promise, and
@@ -173,7 +176,7 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
     text.current?.focus({ preventScroll: true });
   });
   function finish() { onDraftChange(null); refocus.current = true; }
-  function edit() { if (!busy) onDraftChange(note.comment); }
+  function edit() { if (!busy) onDraftChange(noteDraft(note.comment)); }
   function close(restoreFocus = true) {
     if (inline) { onDraftChange(null); if (restoreFocus) refocus.current = true; }
     else onClose?.(restoreFocus);
@@ -183,14 +186,14 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
     if (saving.current) return saving.current;
     if (busy) return false;
     const pending = (async () => {
-      const comment = draft?.trim();
+      const comment = draft?.text.trim();
       // A group highlight and a deletion mark can stand on their own.
       if (editing && !comment && !commentOptional) { if (action === 'close') close(restoreFocus); return true; }
       // Adding a note to the task closes its popover, so the card itself seems
       // to fly there; taking one out keeps it open for the copy to land on.
       const adding = action === 'quote' && !destination && !selected;
       const flight = action === 'quote' && !destination && !inTask && card.current ? adding ? noteToTask(card.current) : note.id ? noteFromTask(note.id, card.current) : null : null;
-      if (editing && (comment || '') !== editBase.current) {
+      if (editing && (comment || '') !== draft.base) {
         if (!await onSave(comment || '', action)) return false;
       } else if (action === 'quote') onToggle?.();
       flight?.();
@@ -233,7 +236,7 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
   useLayoutEffect(() => {
     const element = input.current;
     if (element) { element.style.height = '0'; element.style.height = `${element.scrollHeight}px`; }
-  }, [draft]);
+  }, [draft?.text]);
   usePdfNotePosition(card, note.rect, note.aiReview ? 330 : 280, !inline, anchorLayer, pointerAction);
   // Enter in the popover sends, like the arrow; a note already in the chat
   // just saves, and the library keeps Enter for saving edits in place.
@@ -241,7 +244,7 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
   useLayoutEffect(() => { if (!inline && (!input.current || input.current.disabled)) card.current?.focus({ preventScroll: true }); }, [inline, note.id]);
 
   const deleteButton = <button type="button" className="icon-button pdf-note-delete" aria-label={ai ? t('Ignore suggestion {n}', { n: number }) : t('Delete note {n}', { n: number })} title={ai ? t('Ignore') : t('Delete note')} disabled={busy} onClick={onDismiss}><Icon name="trash" size={14}/></button>;
-  const sendButton = send && <NoteSendButton number={number} ai={ai} selected={selected} busy={busy} label={saveLabel} disabled={busy || typeless.sending || (editing && !draft.trim() && !commentOptional)} onClick={() => void save('quote')}/>;
+  const sendButton = send && <NoteSendButton number={number} ai={ai} selected={selected} busy={busy} label={saveLabel} disabled={busy || typeless.sending || (editing && !draft.text.trim() && !commentOptional)} onClick={() => void save('quote')}/>;
   const shown = deleting ? markText(note) : note.comment || (note.group ? t('Highlighted in {group}', { group: groupName(note.group) }) : '');
 
   // Inline cards name a reviewer in their own header.
@@ -249,13 +252,13 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
   const content = <section ref={card} className={'pdf-note-card ' + (ai ? 'pdf-suggestion' : 'pdf-personal-note') + (inline ? ' pdf-note-inline' : '') + (compose ? ' pdf-note-compose' : '') + (pointerAction ? ' pdf-note-pointer' : '')} role={inline ? 'group' : 'dialog'} aria-modal={inline ? undefined : false} aria-label={ai ? t('AI suggestion {n}', { n: number }) : t('PDF note {n}', { n: number })} tabIndex={inline ? undefined : -1}>
     {header}
     <div className="pdf-note-content"><div className="pdf-suggestion-body">{note.stamp && <span className="pdf-note-stamp"><Icon name="spark" size={12}/>{note.stamp}</span>}{editing ?
-      <textarea ref={input} id={typeless.inputId} className="pdf-note-input" aria-label={deleting ? t('Replacement for mark {n}', { n: number }) : t('Edit note {n}', { n: number })} placeholder={deleting ? t('Replace with… (leave empty to delete)') : t('Write a note…')} value={draft} rows={1} readOnly={busy} onChange={event => onDraftChange(event.target.value)} onKeyDown={event => { if (sendsMessage(event.nativeEvent, window.matchMedia('(pointer: coarse)').matches)) { event.preventDefault(); void save(enterAction); } }}/>
+      <textarea ref={input} id={typeless.inputId} className="pdf-note-input" aria-label={deleting ? t('Replacement for mark {n}', { n: number }) : t('Edit note {n}', { n: number })} placeholder={deleting ? t('Replace with… (leave empty to delete)') : t('Write a note…')} value={draft.text} rows={1} readOnly={busy} onChange={event => onDraftChange({ ...draft, text: event.target.value })} onKeyDown={event => { if (sendsMessage(event.nativeEvent, window.matchMedia('(pointer: coarse)').matches)) { event.preventDefault(); void save(enterAction); } }}/>
       : !editable ? <p>{note.comment}</p> : <p ref={text} className="pdf-note-text note-edit-trigger" role="button" tabIndex={busy ? -1 : 0} aria-disabled={busy} aria-label={t('Edit note {n}: {comment}', { n: number, comment: shown })} title={deleting ? t('Give a replacement') : t('Edit note')} onClick={() => {
         const selection = viewOf(text.current).getSelection();
         if (selection && !selection.isCollapsed && text.current?.contains(selection.anchorNode)) return;
         edit();
       }} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); edit(); } }} data-kind={note.kind}>{shown}</p>}
-    </div>{compose ? <div className="pdf-note-compose-tools">{(!pointerAction || pointerConfirm) && typeless.button}{draft?.trim() && deleteButton}{!pointerAction && sendButton}</div> : !inline && (ai || !send) && <button type="button" className="icon-button pdf-note-close" aria-label={ai ? t('Close suggestion') : t('Close note')} title={ai ? t('Close suggestion') : t('Close note')} disabled={busy} onClick={() => void save('close')}>{busy ? <span className="spinner"/> : <Icon name="close" size={14}/>}</button>}</div>
+    </div>{compose ? <div className="pdf-note-compose-tools">{(!pointerAction || pointerConfirm) && typeless.button}{draft?.text.trim() && deleteButton}{!pointerAction && sendButton}</div> : !inline && (ai || !send) && <button type="button" className="icon-button pdf-note-close" aria-label={ai ? t('Close suggestion') : t('Close note')} title={ai ? t('Close suggestion') : t('Close note')} disabled={busy} onClick={() => void save('close')}>{busy ? <span className="spinner"/> : <Icon name="close" size={14}/>}</button>}</div>
     {pointerAction && <div className="pdf-note-pointer-action" onClickCapture={event => { if (event.detail > 1) event.stopPropagation(); }}>{pointerConfirm ? sendButton : typeless.button}</div>}
     {typeless.hint}
     {children}
@@ -271,8 +274,8 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
       {editable && !editing && <NoteEditButton number={number} disabled={busy} onEdit={edit}/>}
       {deleteButton}
       {/* In the task every note is included, so its card only offers × to take it out. */}
-      {inTask ? <TaskRemoveButton number={number} ai={ai} disabled={busy || (editing && !draft.trim() && !commentOptional)} onClick={() => void save('quote')}/>
-        : send ? sendButton : <NoteAttachButton number={number} ai={ai} selected={selected} disabled={busy || (editing && !draft.trim() && !commentOptional)} destination={destination} onClick={() => {
+      {inTask ? <TaskRemoveButton number={number} ai={ai} disabled={busy || (editing && !draft.text.trim() && !commentOptional)} onClick={() => void save('quote')}/>
+        : send ? sendButton : <NoteAttachButton number={number} ai={ai} selected={selected} disabled={busy || (editing && !draft.text.trim() && !commentOptional)} destination={destination} onClick={() => {
         // Keep keyboard navigation available while this button becomes disabled.
         if (destination && !inline) card.current?.focus({ preventScroll: true });
         void save('quote');

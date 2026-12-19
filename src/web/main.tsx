@@ -15,7 +15,7 @@ import { ClearAnnotationsDialog } from './clear-annotations-dialog.tsx';
 import { ShareDialog } from './share-dialog.tsx';
 import { useGroupInstructions, type GroupDraftChange } from './group-instructions.ts';
 import { markText, NoteQuote } from './note-content.tsx';
-import { NoteAttachButton, NoteEditButton, PdfNoteCard, TaskRemoveButton, type PdfNoteActions } from './pdf-suggestion.tsx';
+import { NoteAttachButton, NoteEditButton, PdfNoteCard, TaskRemoveButton, noteDraft, type NoteDraft, type PdfNoteActions } from './pdf-suggestion.tsx';
 import { StrictMode, Suspense, lazy, useCallback, type ComponentProps, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
@@ -600,7 +600,7 @@ function pdfNoteActions(actions: NoteActions): PdfNoteActions {
 // My notes and the task's notes edit in place the same way: one draft per
 // note, saved with Enter, Escape or a click elsewhere; errors stay beside it.
 function useNoteCards(notes: Annotation[] | undefined, actions: NoteActions, onEditing?: (editing: boolean) => void, projectId?: string) {
-  const [drafts, setDrafts] = useState<Record<string, { note: Annotation; value: string }>>({});
+  const [drafts, setDrafts] = useState<Record<string, { note: Annotation; value: NoteDraft }>>({});
   const draftValues = useRef(drafts);
   const [lastDismissed, setDismissed] = useState<Annotation | null>(null);
   const pending = useRef(new Map<string, { note: Annotation; promise: Promise<boolean> }>());
@@ -629,10 +629,10 @@ function useNoteCards(notes: Annotation[] | undefined, actions: NoteActions, onE
     const panel = button.closest('.notes-panel, .task-notes-panel');
     if (panel) editingRow.current = { id: note.id, panel };
     clearError(note.id);
-    draft(note.id, note.comment);
+    draft(note.id, noteDraft(note.comment));
   }
   const clearError = (id: string) => setErrors(current => { const next = { ...current }; delete next[id]; return next; });
-  function draft(id: string, value: string | null) {
+  function draft(id: string, value: NoteDraft | null) {
     const next = { ...draftValues.current };
     if (value === null) delete next[id];
     else {
@@ -662,8 +662,9 @@ function useNoteCards(notes: Annotation[] | undefined, actions: NoteActions, onE
     if (actions.sending || (await Promise.all([...pending.current.values()].filter(entry => included(entry.note)).map(entry => entry.promise))).some(saved => !saved)) return false;
     for (const [id, entry] of Object.entries(draftValues.current)) {
       if (!included(entry.note)) continue;
-      const note = notes?.find(note => note.id === id) || entry.note, comment = entry.value.trim();
-      if (comment !== note.comment && (comment || note.group || note.kind === 'delete')) { if (!await save(note, comment)) return false; }
+      const note = notes?.find(note => note.id === id) || entry.note, comment = entry.value.text.trim();
+      // Like the card, only a change from the text the edit began from is saved.
+      if (comment !== entry.value.base && (comment || note.group || note.kind === 'delete')) { if (!await save(note, comment)) return false; }
       else draft(id, null);
     }
     return true;
