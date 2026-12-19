@@ -67,7 +67,7 @@ import { Universe } from './universe.ts';
 import { DATA, pageViewDir } from './paths.ts';
 import { registerAiReviewRoutes } from './ai-review-routes.ts';
 import { resolveReviewPdf } from './ai-review.ts';
-import { detectLatex, detectPhitex } from './latex-installation.ts';
+import { detectLatex, detectPhitex, detectTypst } from './latex-installation.ts';
 import { readCompiler, writeCompiler } from '../../engine/src/core/config.ts';
 import { clearSystemRequirementsCache, systemRequirements } from './system-requirements.ts';
 import { ManagedGitInstaller, type ManagedGitInstallResult } from './managed-git.ts';
@@ -237,6 +237,7 @@ export interface AppOptions {
   prepareDemo?: () => Promise<void>;
   diagnostics?: Diagnostics;
   latexInstallation?: typeof detectLatex;
+  typstInstallation?: typeof detectTypst;
   phitexVersion?: typeof detectPhitex;
   systemRequirements?: typeof systemRequirements;
   gitInstaller?: Pick<ManagedGitInstaller, 'supported' | 'installing' | 'install'> & Partial<Pick<ManagedGitInstaller, 'status' | 'progress' | 'inspect' | 'switchSource' | 'remove' | 'cancel'>>;
@@ -612,11 +613,16 @@ export async function buildApp(options: AppOptions) {
   // Detection starts host processes. All tabs and personal remote connections
   // share one budget and one in-flight probe; polling other routes is unaffected.
   await app.register(async latex => {
-    await latex.register(rateLimit, { max: 5, timeWindow: 10000, keyGenerator: () => 'latex-installation' });
+    await latex.register(rateLimit, { max: 5, timeWindow: 10000, keyGenerator: request => request.routeOptions.url || 'latex-installation' });
     let probe: ReturnType<typeof detectLatex> | undefined;
     latex.get('/api/runtime/latex', () => {
       probe ??= (options.latexInstallation || detectLatex)().finally(() => { probe = undefined; });
       return probe;
+    });
+    let typstProbe: ReturnType<typeof detectTypst> | undefined;
+    latex.get('/api/runtime/typst', () => {
+      typstProbe ??= (options.typstInstallation || detectTypst)().finally(() => { typstProbe = undefined; });
+      return typstProbe;
     });
     // The experimental PhiTeX compiler, for every paper on this host.
     let phitex: ReturnType<typeof detectPhitex> | undefined;
