@@ -84,6 +84,7 @@ export function isLocalStorageAvailable(): boolean {
 
 export function resetStorageProbeForTests(): void {
   storageProbe = null;
+  readOnlyShares.clear();
 }
 
 export function readStorage(key: string): string | null {
@@ -181,53 +182,68 @@ function loadOutbox(shareId: string, participantId: string): Outbox {
   return outbox;
 }
 
+// Shares whose storage refused a write in this tab; they stay read-only until the page reloads.
+const readOnlyShares = new Set<string>();
+
 /**
- * One tab's reviewer and outbox for a share. It shares them with the other tabs
- * through localStorage until storage refuses a write. Then it detaches: it keeps
- * its reviewer and outbox in this tab's memory and never reads, writes or
- * removes that share's stored entries again, so a write it could not make can
- * never be undone, or undo another tab's newer write, behind its back. Other
- * tabs keep using storage; the server's revision checks settle what both send.
+ * One tab's view of a share's reviewer and outbox, which every tab shares
+ * through localStorage. Storage is required for writing: when it refuses a
+ * write, the change is not applied and the store turns read-only for the rest
+ * of the page's life. A read-only store still reads what is stored, but holds
+ * no state of its own, so nothing it shows can differ from storage.
  */
 export class ShareStore {
   readonly shareId: string;
-  detached = !isLocalStorageAvailable();
+  readOnly: boolean;
   participant: StoredParticipant | null = null;
   outbox: Outbox = {};
 
   constructor(shareId: string) {
     this.shareId = shareId;
+    // Read before probing, so a full storage still shows the reviewer and their comments.
     this.reload();
+    this.readOnly = readOnlyShares.has(shareId) || !isLocalStorageAvailable();
   }
 
-  /** Picks up what other tabs stored. A detached store keeps its own copy. */
+  /** Picks up what other tabs stored. */
   reload(): void {
-    if (this.detached) return;
     this.participant ??= loadParticipant(this.shareId);
     this.outbox = this.participant ? loadOutbox(this.shareId, this.participant.participantId) : {};
   }
 
-  setParticipant(participant: StoredParticipant): void {
-    const joined = participant.participantId !== this.participant?.participantId;
-    this.participant = participant;
-    writeStorage(NAME_STORAGE_KEY, participant.displayName);
-    if (this.detached) return;
-    if (!writeStorage(participantStorageKey(this.shareId), JSON.stringify(participant))) this.detached = true;
-    else if (joined) this.outbox = loadOutbox(this.shareId, participant.participantId);
+  private refuse(): false {
+    this.readOnly = true;
+    readOnlyShares.add(this.shareId);
+    this.reload();
+    return false;
   }
 
-  /** Applies a transition to one comment's entry, re-read from storage first so another tab's newer write is not lost. */
-  apply(clientId: string, transition: (entry: OutboxEntry | undefined) => OutboxEntry | null): OutboxEntry | null {
+  /** Returns false, changing nothing, when storage refused the write. */
+  setParticipant(participant: StoredParticipant): boolean {
+    if (this.readOnly || !writeStorage(participantStorageKey(this.shareId), JSON.stringify(participant))) return this.refuse();
+    writeStorage(NAME_STORAGE_KEY, participant.displayName);
+    const joined = participant.participantId !== this.participant?.participantId;
+    this.participant = participant;
+    if (joined) this.outbox = loadOutbox(this.shareId, participant.participantId);
+    return true;
+  }
+
+  /**
+   * Applies a transition to one comment's entry, re-read from storage first so another tab's newer write is not lost.
+   * Returns false, changing nothing, without a reviewer or when storage refused the write.
+   */
+  apply(clientId: string, transition: (entry: OutboxEntry | undefined) => OutboxEntry | null): boolean {
     const participant = this.participant;
-    if (!participant) return null;
+    if (!participant) return false;
+    if (this.readOnly) return this.refuse();
     const key = outboxStorageKey(this.shareId, participant.participantId, clientId);
-    const next = transition(this.detached ? this.outbox[clientId] : parseEntry(readStorage(key), clientId) ?? undefined);
-    if (!this.detached && !(next ? writeStorage(key, JSON.stringify(next)) : removeStorage(key))) this.detached = true;
+    const next = transition(parseEntry(readStorage(key), clientId) ?? undefined);
+    if (!(next ? writeStorage(key, JSON.stringify(next)) : removeStorage(key))) return this.refuse();
     const outbox = { ...this.outbox };
     if (next) outbox[clientId] = next;
     else delete outbox[clientId];
     this.outbox = outbox;
-    return next;
+    return true;
   }
 }
 
@@ -238,16 +254,23 @@ export function addComment(clientId: string, payload: ShareGuestCommentCreate, n
   return { clientId, revision: 0, create: payload, intent: { op: 'save', body: payload.body }, createdAt: now, updatedAt: now };
 }
 
+/**
+ * `baseRevision` is the server revision the reviewer's text was written against.
+ * An entry confirmed past it is lowered to it, so the server answers with a
+ * conflict instead of the stale text replacing a newer version. Returns null
+ * when there is nothing to edit: no entry and no confirmed revision.
+ */
 export function editIntent(
   entry: OutboxEntry | undefined,
   clientId: string,
   body: string,
-  serverRevision: number,
+  baseRevision: number,
   now = new Date().toISOString(),
-): OutboxEntry {
-  if (!entry) return { clientId, revision: serverRevision, intent: { op: 'save', body }, createdAt: now, updatedAt: now };
+): OutboxEntry | null {
+  if (!entry) return baseRevision > 0 ? { clientId, revision: baseRevision, intent: { op: 'save', body }, createdAt: now, updatedAt: now } : null;
   const create = entry.create && !entry.createSent ? { ...entry.create, body } : entry.create;
-  return { ...entry, create, intent: { op: 'save', body }, error: undefined, paused: undefined, updatedAt: now };
+  const revision = Math.min(entry.revision, baseRevision || entry.revision);
+  return { ...entry, revision, create, intent: { op: 'save', body }, error: undefined, paused: undefined, updatedAt: now };
 }
 
 /** Returns null when the comment never reached the server, so nothing needs sending. */
@@ -347,8 +370,15 @@ export function mergeServerAndOutbox(serverComments: ShareGuestComment[], outbox
       // A pending delete hides the comment unless it failed for good.
       if (entry.paused && entry.error) merged.push({ ...comment, pending: 'delete', failedError: entry.error, paused: true });
     } else {
-      merged.push({ ...comment, body: entry.intent.body, updatedAt: entry.updatedAt, pending: 'edit', failedError: entry.error, paused: entry.paused });
+      // The text shown builds on the entry's confirmed revision, which a stale comment list may not have yet.
+      const revision = Math.max(comment.revision, entry.revision);
+      merged.push({ ...comment, body: entry.intent.body, revision, updatedAt: entry.updatedAt, pending: 'edit', failedError: entry.error, paused: entry.paused });
     }
+  }
+
+  // A conflict stays shown with its choices even when the comment list no longer has the comment.
+  for (const entry of Object.values(outbox)) {
+    if (entry.conflict && !seen.has(entry.clientId)) merged.push(entry.conflict);
   }
 
   const unconfirmed = Object.values(outbox)

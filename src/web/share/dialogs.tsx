@@ -19,7 +19,6 @@ export function NameDialog({
   open,
   mode,
   initialName,
-  storageAvailable,
   busy,
   error,
   onSubmit,
@@ -28,7 +27,6 @@ export function NameDialog({
   open: boolean;
   mode: 'join' | 'rename';
   initialName: string;
-  storageAvailable: boolean;
   busy: boolean;
   error: string;
   onSubmit: (displayName: string) => Promise<void>;
@@ -136,9 +134,7 @@ export function NameDialog({
         <div className="share-field">
           <label htmlFor={inputId}>{t('Name')}</label>
           <p id={hintId} className="share-field-hint">
-            {storageAvailable
-              ? t('Your comments can be edited later from this browser.')
-              : t('Browser storage is unavailable, so comments cannot be edited later.')}
+            {t('Your comments can be edited later from this browser.')}
           </p>
           <input
             ref={inputRef}
