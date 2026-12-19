@@ -1,4 +1,4 @@
-import { Resource, ResourceLink, useResourceLink } from './resources.tsx';
+import { Resource, ResourceLink, useHasExternalResourceLink, useResourceLink } from './resources.tsx';
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Attachment } from '../shared.ts';
 import { AttachmentDraft, attachmentDrafts as drafts, type UploadAttachment } from './attachment-draft.ts';
@@ -56,6 +56,7 @@ export function DraftAttachments({ draft, upload, discard, disabled }: { draft: 
 function MessageImageGallery({ images }: { images: readonly Attachment[] }) {
   useLanguage();
   const resolveLink = useResourceLink();
+  const useExternalLink = useHasExternalResourceLink();
   const taskId = useLightboxScope();
   const galleryRef = useRef<HTMLDivElement>(null);
   const layout = imageCollageLayout(images.length);
@@ -86,6 +87,29 @@ function MessageImageGallery({ images }: { images: readonly Attachment[] }) {
       {images.map((file, index) => {
         const isTallFirst = layout === 'trio' && index === 0;
         const isWideLast = oddGrid && index === images.length - 1;
+        const content = (
+          <Resource route={attachmentUrl(file)}>
+            {url => url
+              ? <img src={url} alt={file.name} loading="lazy" decoding="async"/>
+              : <span className="attachment-image-placeholder">{file.name}</span>}
+          </Resource>
+        );
+        if (useExternalLink) {
+          return (
+            <ResourceLink
+              key={file.id}
+              route={attachmentUrl(file)}
+              className="attachment attachment-image-tile"
+              data-attachment-id={file.id}
+              data-span-rows={isTallFirst ? '2' : undefined}
+              data-span-cols={isWideLast ? '2' : undefined}
+              aria-label={t('Open attachment {name}', { name: file.name })}
+              title={t('Open attachment {name}', { name: file.name })}
+            >
+              {content}
+            </ResourceLink>
+          );
+        }
         return (
           <button
             key={file.id}
@@ -98,11 +122,7 @@ function MessageImageGallery({ images }: { images: readonly Attachment[] }) {
             title={file.name}
             onClick={event => openAt(index, event.currentTarget.ownerDocument)}
           >
-            <Resource route={attachmentUrl(file)}>
-              {url => url
-                ? <img src={url} alt={file.name} loading="lazy" decoding="async"/>
-                : <span className="attachment-image-placeholder">{file.name}</span>}
-            </Resource>
+            {content}
           </button>
         );
       })}

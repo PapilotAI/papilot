@@ -28,6 +28,8 @@ a.attachment:hover{border-color:var(--line-hover);background:var(--bg-muted)}
 .message-image-gallery[data-layout="grid"]{grid-template-columns:repeat(2,1fr);grid-auto-rows:112px}
 
 .attachment.attachment-image-tile{position:relative;display:block;width:100%;height:100%;max-width:100%;padding:0;border:0;border-radius:0;overflow:hidden;background:var(--raised);cursor:zoom-in}
+a.attachment.attachment-image-tile{cursor:pointer}
+a.attachment.attachment-image-tile:hover{background:var(--raised)}
 .message-image-gallery[data-layout="single"] .attachment.attachment-image-tile{display:flex;align-items:center;justify-content:center;width:auto;height:auto;min-width:24px;min-height:24px;border-radius:var(--r-lg)}
 .message-image-gallery[data-layout="single"] .attachment.attachment-image-tile::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;box-shadow:inset 0 0 0 1px var(--line-strong)}
 .attachment.attachment-image-tile[data-span-rows="2"]{grid-row:span 2}
