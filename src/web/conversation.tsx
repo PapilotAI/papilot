@@ -17,10 +17,10 @@ import { DraftBrowserResources, MessageBrowserResources, useBrowserResourceDraft
 import { CollaborationDispatchCard } from './collaboration-dispatch.tsx';
 import { ComposerDraft, INITIAL_PROMPT_HISTORY_STATE, isCaretOnFirstLine, isCaretOnLastLine, isImeComposing, isInteractiveComposerTarget, pendingReviewFeedback, resetPromptHistory, resolveComposerEscapeAction, sendsMessage, stepPromptHistory, type PromptHistoryState } from './composer.ts';
 import './composer.css';
-import { CollapsedComposerPromptPreview, isTallComposerDraft, shouldAutoCollapseComposer } from './composer-collapse.tsx';
+import { COLLAPSE_MIN_SCROLL_UP_PX, CollapsedComposerPromptPreview, isTallComposerDraft, shouldAutoCollapseComposer } from './composer-collapse.tsx';
 import { inlinePastedChunkIntoDraft, isPasteAsPlainTextShortcut, joinDraftWithPastedText, shouldChipPastedText, type PastedTextDraft } from './composer-pasted.ts';
 import { PastedTextChips, usePastedTextDraft } from './composer-pasted.tsx';
-import { hasStashableContent, isStashShortcut, type ComposerStashEntry } from './composer-stash.ts';
+import { MAX_STASH_ENTRIES, hasStashableContent, isStashShortcut, type ComposerStashEntry } from './composer-stash.ts';
 import { ComposerStashBadge, ComposerStashMenu, useComposerStash } from './composer-stash.tsx';
 import { isAlternateDispatchModifier, isAlternateSubmitKey, isMacPlatform, resolveComposerDispatchMode, useAlternateModifier, useFollowUpBehavior } from './composer-dispatch.ts';
 import { loadSendKeyPreference, useSendKeyPreference } from './send-key-preferences.ts';
@@ -77,7 +77,7 @@ export function createConversation(api: ConversationApi) {
   // Enter (see sendsMessage), and keeps its actions inside the same surface.
   // With skills, "/" opens the skill menu; the chosen skill sits above the text
   // as a chip, the text becomes optional, and Backspace in an empty box removes it.
-  function Composer({ label, value, placeholder, onChange, onSubmit, readOnly, autoFocus, inputRef, formRef: externalFormRef, footer, action, large, skills, skill, onSkill, attachments, browserResources, upload, filesDisabled, imageHint, reviewContent, history, editingQueued, onCancelEdit, onEditLatestQueued, onSteerHeadQueued, pasted, collapsed, collapsedContent, onTextareaHeight, onFocusChange, onStashShortcut }: { reviewContent?: React.ReactNode; editingQueued?: boolean; onCancelEdit?: () => void; onEditLatestQueued?: () => boolean; onSteerHeadQueued?: () => boolean; label: string; value: string; placeholder: string; onChange: (value: string, fromHistory?: boolean) => void; onSubmit: (options?: { alternate?: boolean }) => void; readOnly?: boolean; autoFocus?: boolean; inputRef?: React.RefObject<HTMLTextAreaElement | null>; formRef?: React.RefObject<HTMLFormElement | null>; footer: React.ReactNode | ((attach: () => void) => React.ReactNode); action: React.ReactNode; attachments?: AttachmentDraft; browserResources?: BrowserResourceDraft; upload?: UploadAttachment; filesDisabled?: boolean; imageHint?: boolean; large?: boolean; skills?: Skill[]; skill?: Skill | null; onSkill?: (skill: Skill | null) => void; history?: () => readonly string[]; pasted?: PastedTextDraft; collapsed?: boolean; collapsedContent?: React.ReactNode; onTextareaHeight?: (height: number) => void; onFocusChange?: (focused: boolean) => void; onStashShortcut?: () => void }) {
+  function Composer({ label, value, placeholder, onChange, onSubmit, readOnly, autoFocus, inputRef, formRef: externalFormRef, footer, action, large, skills, skill, onSkill, attachments, browserResources, upload, filesDisabled, imageHint, reviewContent, history, editingQueued, onCancelEdit, onEditLatestQueued, onSteerHeadQueued, pasted, collapsed, collapsedContent, onTextareaHeight, onFocusChange, onSkillMenuOpenChange }: { reviewContent?: React.ReactNode; editingQueued?: boolean; onCancelEdit?: () => void; onEditLatestQueued?: () => boolean; onSteerHeadQueued?: () => boolean; label: string; value: string; placeholder: string; onChange: (value: string, fromHistory?: boolean) => void; onSubmit: (options?: { alternate?: boolean }) => void; readOnly?: boolean; autoFocus?: boolean; inputRef?: React.RefObject<HTMLTextAreaElement | null>; formRef?: React.RefObject<HTMLFormElement | null>; footer: React.ReactNode | ((attach: () => void) => React.ReactNode); action: React.ReactNode; attachments?: AttachmentDraft; browserResources?: BrowserResourceDraft; upload?: UploadAttachment; filesDisabled?: boolean; imageHint?: boolean; large?: boolean; skills?: Skill[]; skill?: Skill | null; onSkill?: (skill: Skill | null) => void; history?: () => readonly string[]; pasted?: PastedTextDraft; collapsed?: boolean; collapsedContent?: React.ReactNode; onTextareaHeight?: (height: number) => void; onFocusChange?: (focused: boolean) => void; onSkillMenuOpenChange?: (open: boolean) => void }) {
     const internalFormRef = useRef<HTMLFormElement>(null), formRef = externalFormRef || internalFormRef;
     const fallback = useRef<HTMLTextAreaElement>(null), input = inputRef || fallback;
     const fileInput = useRef<HTMLInputElement>(null), dragDepth = useRef(0), pasteAsPlainTextUntil = useRef(0);
@@ -90,6 +90,31 @@ export function createConversation(api: ConversationApi) {
     const query = skills?.length && onSkill && !readOnly ? skillQuery(value) : null;
     const open = query !== null && dismissed !== value, matches = open ? matchSkills(skills!, query) : [];
     useEffect(() => setActive(0), [query]);
+    useEffect(() => { onSkillMenuOpenChange?.(open); }, [open, onSkillMenuOpenChange]);
+    useEffect(() => {
+      if (!pasted || readOnly) {
+        pasteAsPlainTextUntil.current = 0;
+        return;
+      }
+      const form = formRef.current;
+      if (!form) return;
+      const view = viewOf(form);
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (isImeComposing(event)) return;
+        const target = event.target as Node | null;
+        if (!target || !form.contains(target)) return;
+        if (isPasteAsPlainTextShortcut(event, isMacPlatform())) {
+          pasteAsPlainTextUntil.current = Date.now() + 1000;
+        }
+      };
+      const onBlur = () => { pasteAsPlainTextUntil.current = 0; };
+      view.addEventListener('keydown', onKeyDown, true);
+      view.addEventListener('blur', onBlur);
+      return () => {
+        view.removeEventListener('keydown', onKeyDown, true);
+        view.removeEventListener('blur', onBlur);
+      };
+    }, [pasted, readOnly, formRef]);
     const hasHistory = Boolean(history);
     useEffect(() => { if (!hasHistory) historyState.current = resetPromptHistory(); }, [hasHistory]);
     useEffect(() => {
@@ -204,15 +229,6 @@ export function createConversation(api: ConversationApi) {
     }
     function keyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
       const composing = isImeComposing(e.nativeEvent);
-      if (!composing && isPasteAsPlainTextShortcut(e.nativeEvent, isMacPlatform())) {
-        pasteAsPlainTextUntil.current = Date.now() + 1000;
-      }
-      if (!composing && !readOnly && onStashShortcut && isStashShortcut(e.nativeEvent)) {
-        e.preventDefault();
-        e.stopPropagation();
-        onStashShortcut();
-        return;
-      }
       if (e.key === 'Escape') {
         const escapeAction = resolveComposerEscapeAction({
           composing,
@@ -531,22 +547,40 @@ export function createConversation(api: ConversationApi) {
     const browserResources = useBrowserResourceDraft(`papilot:browser-resources:task:${task.id}`);
     const pasted = usePastedTextDraft(`papilot:draft:pasted:${task.id}`);
     const stash = useComposerStash(`papilot:draft:stash:${task.id}`);
-    const [stashMenuOpen, setStashMenuOpen] = useState(false);
+    const [skillMenuOpen, setSkillMenuOpen] = useState(false);
+    const [stashMenuAnchor, setStashMenuAnchor] = useState<{
+      readonly draft: string;
+      readonly skillMenuOpen: boolean;
+    } | null>(null);
     const [stashPulseKey, setStashPulseKey] = useState(0);
-    const [scrollDistanceFromBottom, setScrollDistanceFromBottom] = useState(0);
+    const [scrolledUpForCollapse, setScrolledUpForCollapse] = useState(false);
     const [textareaHeight, setTextareaHeight] = useState(0);
     const [composerFocused, setComposerFocused] = useState(false);
     const [manuallyExpanded, setManuallyExpanded] = useState(false);
     useEffect(() => {
-      setStashMenuOpen(false);
-      setScrollDistanceFromBottom(0);
+      setSkillMenuOpen(false);
+      setStashMenuAnchor(null);
+      setScrolledUpForCollapse(false);
       setTextareaHeight(0);
       setComposerFocused(false);
       setManuallyExpanded(false);
     }, [task.id]);
+    // Match T3 useComposerStash: auto-close the stash drawer whenever the draft changes or "/" skill menu opens.
+    if (stashMenuAnchor !== null) {
+      if (stashMenuAnchor.draft !== draft) {
+        setStashMenuAnchor(null);
+      } else if (stashMenuAnchor.skillMenuOpen !== skillMenuOpen) {
+        setStashMenuAnchor(skillMenuOpen ? null : { draft, skillMenuOpen });
+      }
+    }
+    const stashMenuOpen =
+      stashMenuAnchor !== null &&
+      stashMenuAnchor.draft === draft &&
+      !(stashMenuAnchor.skillMenuOpen !== skillMenuOpen && skillMenuOpen) &&
+      stash.entries.length > 0;
     useEffect(() => {
-      if (stashMenuOpen && stash.entries.length === 0) setStashMenuOpen(false);
-    }, [stashMenuOpen, stash.entries.length]);
+      if (stashMenuAnchor !== null && stash.entries.length === 0) setStashMenuAnchor(null);
+    }, [stashMenuAnchor, stash.entries.length]);
     const [skill, setSkill] = useState<Skill | null>(() => skills.find(item => item.id === browserStorage.getItem('papilot:draft-skill:' + task.id)) || null);
     const restoringSkill = useRef(browserStorage.getItem('papilot:draft-skill:' + task.id));
     useEffect(() => {
@@ -600,7 +634,7 @@ export function createConversation(api: ConversationApi) {
       }
     }
     useEffect(() => clearJumpingUp, [task.id]);
-    function latest() { clearJumpingUp(); back.current = undefined; shouldFollow.current = true; setFollowing(true); setScrollDistanceFromBottom(0); setManuallyExpanded(false); if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight; }
+    function latest() { clearJumpingUp(); back.current = undefined; shouldFollow.current = true; setFollowing(true); setScrolledUpForCollapse(false); setManuallyExpanded(false); if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight; }
     const awaitingManual = task.status === 'waiting_input' && task.manualTurn?.status === 'awaiting_reply';
     const [manualExecutor, setManualExecutor] = useState<ManualExecutorPreview | null | undefined>(undefined);
     const [manualOverride, setManualOverride] = useState<{ agent: AgentId; model: string; effort: string } | null>(null);
@@ -687,7 +721,7 @@ export function createConversation(api: ConversationApi) {
     const tallDraft = allowPowerComposer && isTallComposerDraft({ text: draft, textareaHeight, pastedCount: pasted.chunks.length });
     const composerCollapsed = shouldAutoCollapseComposer({
       tallDraft,
-      scrollDistanceFromBottom,
+      scrolledUp: scrolledUpForCollapse,
       focused: composerFocused,
       manuallyExpanded,
       stashMenuOpen,
@@ -703,24 +737,77 @@ export function createConversation(api: ConversationApi) {
         el.setSelectionRange(el.value.length, el.value.length);
       });
     }, []);
+    const closeStashMenu = useCallback(() => setStashMenuAnchor(null), []);
     function stashCurrentDraft() {
       if (!allowPowerComposer || sending || blocked) return;
       const currentPasted = pasted.draft.getSnapshot().chunks;
       const payload = { text: composer.text, skillId: skill?.id, pasted: currentPasted };
       if (!hasStashableContent(payload)) {
-        if (stash.entries.length > 0) setStashMenuOpen(open => !open);
+        if (stash.entries.length > 0) {
+          setStashMenuAnchor(current => (current === null ? { draft: composer.text, skillMenuOpen } : null));
+        }
         return;
       }
       const res = stash.store.stash(payload);
-      if (!res.written) return;
+      if (res.full) {
+        reportError(t('Stash is full ({max} drafts). Restore or delete one to make room.', { max: MAX_STASH_ENTRIES }));
+        return;
+      }
+      if (!res.written) {
+        reportError(t('Could not stash this draft.'));
+        return;
+      }
       composer.edit('');
       pasted.draft.clear();
       if (skill) setSkill(null);
-      setStashMenuOpen(false);
+      setStashMenuAnchor(null);
       setManuallyExpanded(false);
       setStashPulseKey(key => key + 1);
       viewOf(input.current).requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
     }
+    const stashShortcutRef = useRef({
+      allowPowerComposer,
+      sending,
+      blocked,
+      primary,
+      stashCurrentDraft,
+    });
+    stashShortcutRef.current = {
+      allowPowerComposer,
+      sending,
+      blocked,
+      primary,
+      stashCurrentDraft,
+    };
+    useEffect(() => {
+      const panel = panelRef.current;
+      if (!panel) return;
+      const view = viewOf(panel);
+      const doc = panel.ownerDocument;
+      const onKeyDown = (event: KeyboardEvent) => {
+        const current = stashShortcutRef.current;
+        if (!current.allowPowerComposer || current.sending || current.blocked) return;
+        if (event.defaultPrevented || isImeComposing(event) || !isStashShortcut(event)) return;
+        const target = event.target as Element | null;
+        if (!target) return;
+        if (doc.querySelector('dialog[open]') || target.closest?.('dialog[open], [role="dialog"], [role="alertdialog"]')) return;
+        const inPanel = panel.contains(target);
+        const onBody = current.primary && (target === doc.body || target === doc.documentElement);
+        if (!inPanel && !onBody) return;
+        if (
+          inPanel &&
+          target.closest?.('input, textarea, select, [contenteditable="true"]') &&
+          !composerFormRef.current?.contains(target)
+        ) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) current.stashCurrentDraft();
+      };
+      view.addEventListener('keydown', onKeyDown, true);
+      return () => view.removeEventListener('keydown', onKeyDown, true);
+    }, []);
     function restoreStashedDraft(entry: ComposerStashEntry) {
       if (!allowPowerComposer || sending || blocked) return;
       const currentPasted = pasted.draft.getSnapshot().chunks;
@@ -737,7 +824,7 @@ export function createConversation(api: ConversationApi) {
       } else if (skill) {
         setSkill(null);
       }
-      setStashMenuOpen(false);
+      setStashMenuAnchor(null);
       setManuallyExpanded(true);
       if (swapped) setStashPulseKey(key => key + 1);
       viewOf(input.current).requestAnimationFrame(() => {
@@ -749,7 +836,7 @@ export function createConversation(api: ConversationApi) {
     }
     function deleteStashedDraft(entry: ComposerStashEntry) {
       stash.store.remove(entry.id);
-      if (!stash.store.getSnapshot().entries.length) setStashMenuOpen(false);
+      if (!stash.store.getSnapshot().entries.length) setStashMenuAnchor(null);
     }
     const hasComposerDraft = awaitingManual
       ? Boolean(draft.trim())
@@ -840,7 +927,8 @@ export function createConversation(api: ConversationApi) {
       }
       const submitted = reviewSubmission(reviewNotes.getSnapshot(), composer.text, skill?.id), submittedPasted = pasted.draft.getSnapshot().chunks, attached = files.draft.getSnapshot().files, capturedResources = browserResources.draft.getSnapshot().resources, resourceInputs = browserResources.draft.toInputs();
       const pastedJoined = joinDraftWithPastedText('', submittedPasted);
-      const combinedInstructions = [pastedJoined, submitted.instructions.trim()].filter(Boolean).join('\n\n');
+      const pastedPart = pastedJoined.trim() ? pastedJoined.trimEnd() : '';
+      const combinedInstructions = [pastedPart, submitted.instructions.trim()].filter(Boolean).join('\n\n');
       const source = !composer.text.trim() && !submittedPasted.length && !skill && !attached.length && !capturedResources.length && !submitted.notes.length && !submitted.instructions.trim() && feedbackCount ? 'feedback' : 'draft';
       const resolvedMode = resolveComposerDispatchMode({
         running: isRunning,
@@ -1170,7 +1258,7 @@ export function createConversation(api: ConversationApi) {
       }
       shouldFollow.current = nearEnd;
       setFollowing(nearEnd);
-      setScrollDistanceFromBottom(distFromBottom);
+      setScrolledUpForCollapse(distFromBottom >= COLLAPSE_MIN_SCROLL_UP_PX);
       if (nearEnd) setManuallyExpanded(false);
       savePlace(place, nearEnd ? undefined : Math.round(nextTop));
       box.scrollTo({ top: nextTop, behavior: reduced ? 'instant' : 'smooth' });
@@ -1246,11 +1334,35 @@ export function createConversation(api: ConversationApi) {
     const editingSkill: Skill | null = editingQueued?.skill
       ? { id: editingQueued.skill.id, name: editingQueued.skill.name, ...(editingQueued.skill.icon ? { icon: editingQueued.skill.icon } : {}), description: '', hint: '', source: 'builtin' }
       : null;
+    const primaryComposerAction = showStopOnly ? (
+      <button type="button" className="send-button stop stop-active" aria-label={t('Pause task')} title={t('Pause {agent}', { agent: activeAgent })} disabled={pausing} aria-busy={pausing} onPointerDown={preventPointerFocus} onClick={pause}><Icon name="stop" size={18}/></button>
+    ) : (
+      <>
+        <button
+          aria-label={submitAriaLabel}
+          title={submitTitle}
+          data-dispatch-mode={editingQueued ? 'edit' : dispatchMode}
+          disabled={editingQueued ? (!canSend || savingQueuedEdit || blocked) : (!canSend || (!awaitingManual && (files.blocked || browserResources.blocked)) || sending || savingModel || savingPermissions || blocked || Boolean(task.preparation))}
+          className="send-button"
+          type="submit"
+          onPointerDown={preventPointerFocus}
+          onClick={event => {
+            event.preventDefault();
+            void submit({ alternate: isAlternateDispatchModifier(event.nativeEvent, isMac) });
+          }}
+        >
+          <Icon name={submitIcon} size={editingQueued || isRunning ? 15 : 18}/>
+        </button>
+        {showStopBesideSubmit && (
+          <button type="button" className="send-button stop stop-active" aria-label={t('Pause task')} title={t('Pause {agent}', { agent: activeAgent })} disabled={pausing} aria-busy={pausing} onPointerDown={preventPointerFocus} onClick={pause}><Icon name="stop" size={18}/></button>
+        )}
+      </>
+    );
     // The chat's tab, among the side panels' (panel-groups.tsx), names it.
     return <section ref={panelRef} id={primary ? 'conversation-panel' : undefined} className="activity-panel" aria-label={t('{agent} conversation', { agent: agentName(task) })}>
       <div ref={historyRef} className={hasMinimap ? 'conversation-history has-minimap' : 'conversation-history'}>
         {searchOpen && <ChatFind inputRef={searchInputRef} query={searchQuery} matches={{ current: searchTotal ? searchIndex + 1 : 0, total: searchTotal }} onQuery={setSearchQuery} onNext={previous => jumpToSearchMatch(searchIndex + (previous ? -1 : 1))} onClose={closeSearch}/>}
-        <div className="messages" ref={scroller} onWheel={clearJumpingUp} onPointerDown={clearJumpingUp} onScroll={() => { if (scroller.current && back.current === undefined) { const el = scroller.current; const distFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight); const nearEnd = distFromBottom < 90; if (jumpingUpRef.current) { if (!nearEnd) clearJumpingUp(); else return; } shouldFollow.current = nearEnd; setFollowing(nearEnd); setScrollDistanceFromBottom(distFromBottom); if (nearEnd) setManuallyExpanded(false); savePlace(place, nearEnd ? undefined : Math.round(el.scrollTop)); } }}><div ref={threadRef} className="thread">
+        <div className="messages" ref={scroller} onWheel={clearJumpingUp} onPointerDown={clearJumpingUp} onScroll={() => { if (scroller.current && back.current === undefined) { const el = scroller.current; const distFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight); const nearEnd = distFromBottom < 90; if (jumpingUpRef.current) { if (!nearEnd) clearJumpingUp(); else return; } shouldFollow.current = nearEnd; setFollowing(nearEnd); setScrolledUpForCollapse(distFromBottom >= COLLAPSE_MIN_SCROLL_UP_PX); if (nearEnd) setManuallyExpanded(false); savePlace(place, nearEnd ? undefined : Math.round(el.scrollTop)); } }}><div ref={threadRef} className="thread">
         {loading && <p className="muted" role="status">{t('Loading conversation…')}</p>}
         {loadError && <div className="conversation-error" role="alert"><p>{loadError}</p><button className="button secondary compact" onClick={retry}>{t('Retry conversation')}</button></div>}
         {relatedTasks.map(related => <p className="restart-link" key={related.id}>{related.id === task.restart?.taskId ? t('Restarted from') : t('Replacement task')}: <button type="button" onClick={() => onOpenTask(related.id)}>{related.title}</button></p>)}
@@ -1293,7 +1405,7 @@ export function createConversation(api: ConversationApi) {
               inputRef={input}
               onRestore={restoreStashedDraft}
               onDelete={deleteStashedDraft}
-              onClose={() => setStashMenuOpen(false)}
+              onClose={closeStashMenu}
             />
           ) : (
             <ComposerStashBadge
@@ -1301,7 +1413,7 @@ export function createConversation(api: ConversationApi) {
               menuOpen={false}
               menuId={stashMenuId}
               pulseKey={stashPulseKey}
-              onToggleMenu={() => setStashMenuOpen(true)}
+              onToggleMenu={() => setStashMenuAnchor({ draft, skillMenuOpen })}
             />
           )
         )}
@@ -1320,11 +1432,12 @@ export function createConversation(api: ConversationApi) {
               pastedCount={pasted.chunks.length}
               attachmentCount={files.files.length}
               onExpand={expandCollapsedComposer}
+              action={primaryComposerAction}
             />
           ) : undefined}
           onTextareaHeight={setTextareaHeight}
           onFocusChange={setComposerFocused}
-          onStashShortcut={allowPowerComposer ? stashCurrentDraft : undefined}
+          onSkillMenuOpenChange={setSkillMenuOpen}
           reviewContent={editingQueued ? (editingQueued.attachments?.length ? <MessageAttachments files={editingQueued.attachments}/> : undefined) : awaitingManual ? undefined : <ReviewDraftCards task={task} feedbackCount={feedbackCount} onReveal={onRevealQuote} onRevealChat={revealChatTarget} onInteract={onInteract}/>}
           attachments={task.mode === 'review' || awaitingManual || editingQueued ? undefined : files.draft}
           browserResources={task.mode === 'review' || awaitingManual || editingQueued ? undefined : browserResources.draft}
@@ -1394,30 +1507,7 @@ export function createConversation(api: ConversationApi) {
               </button>
             )}
             <ContextMeter usage={task.context}/>
-            {showStopOnly ? (
-              <button type="button" className="send-button stop stop-active" aria-label={t('Pause task')} title={t('Pause {agent}', { agent: activeAgent })} disabled={pausing} aria-busy={pausing} onPointerDown={preventPointerFocus} onClick={pause}><Icon name="stop" size={18}/></button>
-            ) : (
-              <>
-                <button
-                  aria-label={submitAriaLabel}
-                  title={submitTitle}
-                  data-dispatch-mode={editingQueued ? 'edit' : dispatchMode}
-                  disabled={editingQueued ? (!canSend || savingQueuedEdit || blocked) : (!canSend || (!awaitingManual && (files.blocked || browserResources.blocked)) || sending || savingModel || savingPermissions || blocked || Boolean(task.preparation))}
-                  className="send-button"
-                  type="submit"
-                  onPointerDown={preventPointerFocus}
-                  onClick={event => {
-                    event.preventDefault();
-                    void submit({ alternate: isAlternateDispatchModifier(event.nativeEvent, isMac) });
-                  }}
-                >
-                  <Icon name={submitIcon} size={editingQueued || isRunning ? 15 : 18}/>
-                </button>
-                {showStopBesideSubmit && (
-                  <button type="button" className="send-button stop stop-active" aria-label={t('Pause task')} title={t('Pause {agent}', { agent: activeAgent })} disabled={pausing} aria-busy={pausing} onPointerDown={preventPointerFocus} onClick={pause}><Icon name="stop" size={18}/></button>
-                )}
-              </>
-            )}
+            {!composerCollapsed && primaryComposerAction}
           </div>}/>
         </div>
         {hint && <p className="composer-hint" role="status">{hint}</p>}

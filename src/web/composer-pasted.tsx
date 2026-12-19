@@ -23,6 +23,15 @@ function pastedChipLabel(lines: number, sizeLabel: string): string {
   );
 }
 
+function pastedChipCompactTitle(lines: number, sizeLabel: string): string {
+  return tn(
+    lines,
+    '{n} line, {size}',
+    '{n} lines, {size}',
+    { size: sizeLabel },
+  );
+}
+
 function PastedTextDialog({
   chunk,
   disabled,
@@ -113,6 +122,21 @@ function PastedTextDialog({
           spellCheck={false}
           autoFocus
           onChange={event => setText(event.target.value)}
+          onKeyDown={event => {
+            if (
+              event.key === 'Enter' &&
+              (event.metaKey || event.ctrlKey) &&
+              !event.shiftKey &&
+              !event.altKey &&
+              !event.nativeEvent.isComposing &&
+              event.nativeEvent.keyCode !== 229
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!disabled && dirty) onSave(text);
+              dialogRef.current?.close();
+            }
+          }}
         />
         <div className="button-row pasted-dialog-actions">
           <button
@@ -176,6 +200,8 @@ export function PastedTextChips({
 }) {
   const { chunks } = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const returnFocusRef = useRef<HTMLButtonElement | null>(null);
+  const closeActionRef = useRef<'inline' | 'remove' | null>(null);
   const previewChunk = previewId ? chunks.find(chunk => chunk.id === previewId) ?? null : null;
 
   if (!chunks.length) return null;
@@ -186,6 +212,7 @@ export function PastedTextChips({
         {chunks.map(chunk => {
           const summary = pastedChunkSummary(chunk);
           const label = pastedChipLabel(summary.lines, summary.sizeLabel);
+          const compactTitle = pastedChipCompactTitle(summary.lines, summary.sizeLabel);
           return (
             <li key={chunk.id} className="pasted-chip" data-pasted-chip={chunk.id}>
               <button
@@ -194,13 +221,17 @@ export function PastedTextChips({
                 data-pasted-preview={chunk.id}
                 aria-label={t('Preview {label}', { label })}
                 title={summary.preview ? `${label}\n${summary.preview}` : label}
-                onClick={() => setPreviewId(chunk.id)}
+                onClick={event => {
+                  returnFocusRef.current = event.currentTarget;
+                  closeActionRef.current = null;
+                  setPreviewId(chunk.id);
+                }}
               >
                 <span className="pasted-chip-icon" aria-hidden="true">
                   <Icon name="paper" size={14} />
                 </span>
                 <span className="pasted-chip-copy">
-                  <span className="pasted-chip-title">{label}</span>
+                  <span className="pasted-chip-title">{compactTitle}</span>
                   {summary.preview && (
                     <span className="pasted-chip-snippet">{summary.preview}</span>
                   )}
@@ -209,17 +240,18 @@ export function PastedTextChips({
               <div className="pasted-chip-actions">
                 <button
                   type="button"
-                  className="pasted-chip-inline"
+                  className="icon-button pasted-chip-inline"
                   data-pasted-inline={chunk.id}
                   disabled={disabled}
                   title={t('Expand into composer')}
                   aria-label={t('Inline {label}', { label })}
+                  onPointerDown={event => event.preventDefault()}
                   onClick={() => {
                     draft.remove(chunk.id);
                     onInline(chunk);
                   }}
                 >
-                  {t('Inline')}
+                  <Icon name="lineBreak" size={13} />
                 </button>
                 <button
                   type="button"
@@ -246,17 +278,34 @@ export function PastedTextChips({
           chunk={previewChunk}
           disabled={disabled}
           onSave={nextText => {
+            if (!nextText.trim()) closeActionRef.current = 'remove';
             draft.update(previewChunk.id, nextText);
           }}
           onInline={nextText => {
+            closeActionRef.current = 'inline';
             draft.remove(previewChunk.id);
             onInline({ ...previewChunk, text: nextText });
           }}
           onRemove={() => {
+            closeActionRef.current = 'remove';
             draft.remove(previewChunk.id);
-            onAfterMutate?.();
           }}
-          onClose={() => setPreviewId(null)}
+          onClose={() => {
+            setPreviewId(null);
+            const action = closeActionRef.current;
+            closeActionRef.current = null;
+            const trigger = returnFocusRef.current;
+            returnFocusRef.current = null;
+            if (action === 'remove') {
+              onAfterMutate?.();
+            } else if (action !== 'inline') {
+              if (trigger?.isConnected) {
+                trigger.focus({ preventScroll: true });
+              } else {
+                onAfterMutate?.();
+              }
+            }
+          }}
         />
       )}
     </>

@@ -6,8 +6,9 @@ import Fastify from 'fastify';
 import staticFiles from '@fastify/static';
 import { chromium, expect } from './playwright.mjs';
 
-const SCREENSHOT_DIR = '/Users/chen/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/76b7ac8e-8ef9-479d-b598-152974e98a1d/scratch/screenshots/ws4';
+const SCREENSHOT_DIR = process.env.PAPILOT_SCREENSHOT_DIR || 'test-results';
 fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 
 const server = Fastify();
 await server.register(staticFiles, { root: path.resolve(process.env.PAPILOT_WEB_DIST || 'dist') });
@@ -149,11 +150,11 @@ function createFixture() {
 }
 
 async function dispatchPaste(textarea, plainText) {
-  await textarea.evaluate((el, text) => {
+  return await textarea.evaluate((el, text) => {
     const dt = new DataTransfer();
     dt.setData('text/plain', text);
     const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
-    el.dispatchEvent(ev);
+    return el.dispatchEvent(ev);
   }, plainText);
 }
 
@@ -196,10 +197,12 @@ try {
   await expect(textarea).toHaveValue('');
   await expect(stashBadge).toContainText('2');
 
-  // Open stash menu and capture light screenshot.
+  // Open stash menu and capture light screenshot (move pointer off rows so only keyboard-highlighted row 0 is active).
   await stashBadge.click();
   await expect(stashDrawer).toBeVisible();
   await expect(stashDrawer.locator('[data-stash-entry]')).toHaveCount(2);
+  await expect(stashDrawer.locator('.composer-stash-row.is-highlighted')).toHaveCount(1);
+  await expect(stashDrawer.locator('.composer-stash-restore-pill')).toHaveCount(0);
   await panel.screenshot({ path: path.join(SCREENSHOT_DIR, 'ws4-stash-menu-light.png') });
 
   // Escape closes stash menu and restores focus to textarea.
@@ -207,19 +210,39 @@ try {
   await expect(stashDrawer).toHaveCount(0);
   await expect(textarea).toBeFocused();
 
-  // Type a third draft, open stash menu, restore older entry -> swaps current draft into stash!
-  await textarea.fill('Quick unrelated question about Appendix C.');
+  // Keyboard nav: ArrowDown highlights 2nd entry, Enter restores it cleanly.
+  await stashBadge.click();
+  await expect(stashDrawer).toBeVisible();
+  await expect(stashDrawer.locator('[data-stash-entry]').nth(0)).toHaveAttribute('data-highlighted', 'true');
+  await page.keyboard.press('ArrowDown');
+  await expect(stashDrawer.locator('[data-stash-entry]').nth(1)).toHaveAttribute('data-highlighted', 'true');
+  await expect(stashDrawer.locator('.composer-stash-row.is-highlighted')).toHaveCount(1);
+  await page.keyboard.press('Enter');
+  await expect(stashDrawer).toHaveCount(0);
+  await expect(textarea).toHaveValue('Rewrite Theorem 2 using tighter Lipschitz assumptions.');
+  await expect(stashBadge).toContainText('1');
+
+  // Re-stash current draft, open menu, and verify typing in textarea auto-closes stash menu!
+  await textarea.press('Alt+Shift+KeyS');
+  await expect(stashBadge).toContainText('2');
+  await stashBadge.click();
+  await expect(stashDrawer).toBeVisible();
+  await textarea.focus();
+  await page.keyboard.type('Quick unrelated question about Appendix C.');
+  await expect(stashDrawer).toHaveCount(0);
+
+  // Open stash menu with active draft, restore older entry -> swaps current draft into stash!
   await stashBadge.click();
   await expect(stashDrawer).toBeVisible();
   await stashDrawer.locator('[data-stash-restore]').nth(1).click();
   await expect(stashDrawer).toHaveCount(0);
-  await expect(textarea).toHaveValue('Rewrite Theorem 2 using tighter Lipschitz assumptions.');
+  await expect(textarea).toHaveValue('Compare Table 3 ablations against the baseline runtime.');
   await expect(stashBadge).toContainText('2');
 
-  // Verify the swapped draft was saved at the top of the stash, then delete one entry.
+  // Verify the swapped draft was saved at the top of the stash, then delete it via Mod+Backspace!
   await stashBadge.click();
   await expect(stashDrawer.locator('[data-stash-entry]').first()).toContainText('Quick unrelated question about Appendix C.');
-  await stashDrawer.locator('[data-stash-delete]').first().click();
+  await page.keyboard.press(`${MOD}+Backspace`);
   await expect(stashDrawer.locator('[data-stash-entry]')).toHaveCount(1);
   await page.keyboard.press('Escape');
   await expect(stashDrawer).toHaveCount(0);
@@ -244,21 +267,40 @@ try {
   assert.ok(scrollMetrics.scrollHeight - scrollMetrics.clientHeight > 300, `Expected scrollable thread, got ${JSON.stringify(scrollMetrics)}`);
 
   const collapsedPreview = composer.locator('[data-collapsed-composer-preview="true"]');
+  const collapsedSend = composer.locator('.composer-collapsed-actions .send-button[type="submit"]');
   await expect(composer).toHaveClass(/is-collapsed/);
   await expect(collapsedPreview).toBeVisible();
   await expect(collapsedPreview).toContainText('Please revise Section 4.2');
-  await expect(collapsedPreview).toContainText('Expand');
+  await expect(collapsedPreview).toHaveAttribute('aria-label', 'Expand composer');
+  await expect(collapsedSend).toBeVisible();
+
+  // Focusing collapsed preview (e.g. via Tab) must NOT hijack focus by auto-expanding.
+  await collapsedPreview.focus();
+  await expect(collapsedPreview).toBeFocused();
+  await expect(composer).toHaveClass(/is-collapsed/);
+  await collapsedPreview.blur();
 
   // Capture collapsed composer light screenshot.
   await panel.screenshot({ path: path.join(SCREENSHOT_DIR, 'ws4-collapsed-composer-light.png') });
 
-  // Clicking collapsed preview immediately expands and focuses textarea.
+  // Clicking "Latest messages" while collapsed expands the composer automatically.
+  await panel.locator('button.jump-latest').click();
+  await expect(composer).not.toHaveClass(/is-collapsed/);
+  await expect(collapsedPreview).toHaveCount(0);
+
+  // Scroll up again (blurred) -> collapses, then click collapsed preview -> expands and focuses textarea.
+  await textarea.blur();
+  await messagesScroller.evaluate(el => {
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event('scroll'));
+  });
+  await expect(composer).toHaveClass(/is-collapsed/);
   await collapsedPreview.click();
   await expect(composer).not.toHaveClass(/is-collapsed/);
   await expect(collapsedPreview).toHaveCount(0);
   await expect(textarea).toBeFocused();
 
-  // Scroll back to bottom then scroll up again (blurred) -> collapses again, then scroll to bottom -> auto-expands!
+  // Scroll back to bottom (resets manual expand), then scroll up again (blurred) -> collapses, then Alt+Shift+S stashes even while collapsed!
   await messagesScroller.evaluate(el => {
     el.scrollTop = el.scrollHeight;
     el.dispatchEvent(new Event('scroll'));
@@ -269,54 +311,81 @@ try {
     el.dispatchEvent(new Event('scroll'));
   });
   await expect(composer).toHaveClass(/is-collapsed/);
+  await page.keyboard.press('Alt+Shift+KeyS');
+  await expect(textarea).toHaveValue('');
+  await expect(composer).not.toHaveClass(/is-collapsed/);
+  await expect(stashBadge).toContainText('2');
+
+  // Scroll back to bottom before pasted-text tests.
   await messagesScroller.evaluate(el => {
     el.scrollTop = el.scrollHeight;
     el.dispatchEvent(new Event('scroll'));
   });
-  await expect(composer).not.toHaveClass(/is-collapsed/);
-  await textarea.fill('');
+  await expect(panel.locator('button.jump-latest')).toHaveCount(0);
 
   // --- Feature 3: Pasted-Long-Text Auto-Chip ---
   await textarea.focus();
   await textarea.fill('Refactor this LaTeX proof for clarity:');
-  await dispatchPaste(textarea, LATEX_40_LINES);
 
+  // Shift+Mod+V bypasses auto-chipping (event is NOT defaultPrevented, no chip created).
+  await page.keyboard.press(`${MOD}+Shift+KeyV`);
+  const bypassNotPrevented = await dispatchPaste(textarea, LATEX_40_LINES);
+  assert.equal(bypassNotPrevented, true, 'Shift+Mod+V must bypass auto-chipping so plain paste passes through');
   const pastedChip = composer.locator('[data-pasted-chip]');
+  await expect(pastedChip).toHaveCount(0);
+
+  // Normal paste of 40-line LaTeX block creates compact auto-chip (event IS defaultPrevented).
+  const INDENTED_LATEX = `    ${LATEX_40_LINES}`;
+  const normalNotPrevented = await dispatchPaste(textarea, INDENTED_LATEX);
+  assert.equal(normalNotPrevented, false, 'Long paste without bypass must be intercepted into a chip');
+
   await expect(pastedChip).toHaveCount(1);
-  const chipText = await pastedChip.first().innerText();
-  assert.ok(chipText.includes('Pasted text (40 lines,'), `Expected compact pasted chip label, got: ${chipText}`);
-  assert.equal(chipText.includes('·'), false, `Pasted chip must NOT contain middle dots: ${chipText}`);
+  const chipTitle = pastedChip.locator('.pasted-chip-title');
+  const chipTitleText = await chipTitle.innerText();
+  assert.ok(chipTitleText.includes('40 lines,') && chipTitleText.includes('KB'), `Expected unclipped compact chip title, got: ${chipTitleText}`);
+  assert.equal(chipTitleText.includes('·'), false, `Pasted chip must NOT contain middle dots: ${chipTitleText}`);
+  const titleClipped = await chipTitle.evaluate(el => el.scrollWidth > el.clientWidth + 1);
+  assert.equal(titleClipped, false, `Pasted chip title must not clip size unit in split pane: ${chipTitleText}`);
+  await expect(pastedChip.locator('[data-pasted-preview]')).toHaveAttribute('aria-label', /Pasted text \(40 lines,/);
   // Textarea should keep only the short instruction, not the 40 pasted lines.
   await expect(textarea).toHaveValue('Refactor this LaTeX proof for clarity:');
 
   // Capture pasted chip light screenshot.
   await panel.screenshot({ path: path.join(SCREENSHOT_DIR, 'ws4-pasted-chip-light.png') });
 
-  // Preview chip in native <dialog>, confirm content, close via Close button.
-  await pastedChip.locator('[data-pasted-preview]').click();
+  // Preview chip in native <dialog>, edit text, save via Mod+Enter, verify focus restores to chip trigger!
+  const previewTrigger = pastedChip.locator('[data-pasted-preview]');
+  await previewTrigger.click();
   const dialog = page.locator('dialog.pasted-dialog-backdrop');
   await expect(dialog).toBeVisible();
   const dialogEditor = dialog.locator('textarea.pasted-dialog-editor');
-  await expect(dialogEditor).toHaveValue(LATEX_40_LINES);
-  await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+  await expect(dialogEditor).toHaveValue(INDENTED_LATEX);
+  const EDITED_LATEX = `${INDENTED_LATEX}\n% Edited in dialog`;
+  await dialogEditor.fill(EDITED_LATEX);
+  await dialogEditor.press(`${MOD}+Enter`);
   await expect(dialog).toHaveCount(0);
+  await expect(previewTrigger).toBeFocused();
 
-  // Submit sends full combined text transparently and clears both textarea and chip!
+  // Submit sends edited text transparently with leading indentation preserved and clears textarea + chip!
   await composer.locator('.send-button[type="submit"]').click();
   await expect.poll(() => lightFixture.messages.length).toBe(1);
   assert.equal(
     lightFixture.messages[0].text,
-    `Refactor this LaTeX proof for clarity:\n\n${LATEX_40_LINES}`,
+    `Refactor this LaTeX proof for clarity:\n\n${EDITED_LATEX}`,
   );
   await expect(textarea).toHaveValue('');
   await expect(pastedChip).toHaveCount(0);
 
-  // Test Inline button expands chip back into textarea and removes chip.
+  // Test Inline button inserts at the caret position without stealing textarea focus!
+  await textarea.focus();
+  await textarea.fill('Before After');
+  await textarea.evaluate(el => { el.setSelectionRange(7, 7); });
   await dispatchPaste(textarea, LATEX_40_LINES);
   await expect(pastedChip).toHaveCount(1);
   await pastedChip.locator('[data-pasted-inline]').click();
   await expect(pastedChip).toHaveCount(0);
-  await expect(textarea).toHaveValue(LATEX_40_LINES);
+  await expect(textarea).toHaveValue(`Before \n${LATEX_40_LINES}\nAfter`);
+  await expect(textarea).toBeFocused();
 
   await page.close();
 
@@ -357,6 +426,13 @@ try {
   await expect(darkComposer).toHaveClass(/is-collapsed/);
   await darkPanel.screenshot({ path: path.join(SCREENSHOT_DIR, 'ws4-collapsed-composer-dark.png') });
   await darkComposer.locator('[data-collapsed-composer-preview="true"]').click();
+
+  // Scroll back to bottom before capturing dark pasted chip screenshot.
+  await darkScroller.evaluate(el => {
+    el.scrollTop = el.scrollHeight;
+    el.dispatchEvent(new Event('scroll'));
+  });
+  await expect(darkPanel.locator('button.jump-latest')).toHaveCount(0);
 
   // Dark pasted chip screenshot
   await darkTextarea.fill('Check the notation in this proof:');
@@ -401,6 +477,17 @@ try {
 
   const overflowX = await mobilePage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
   assert.equal(overflowX, false, 'Mobile view must not overflow horizontally with stash badge and pasted chip');
+
+  // Verify mobile touch targets are >= 36px.
+  for (const [label, locator] of [
+    ['stash badge', mobilePanel.locator('[data-prompt-stash-badge="true"]')],
+    ['pasted inline button', mobileComposer.locator('[data-pasted-inline]')],
+    ['pasted remove button', mobileComposer.locator('[data-pasted-remove]')],
+  ]) {
+    const box = await locator.boundingBox();
+    assert.ok(box && box.height >= 36, `Expected mobile ${label} height >= 36px, got ${JSON.stringify(box)}`);
+  }
+
   await mobilePage.waitForTimeout(200);
   await mobilePage.screenshot({ path: path.join(SCREENSHOT_DIR, 'ws4-mobile-light.png') });
   await mobileContext.close();

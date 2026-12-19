@@ -189,13 +189,21 @@ export class ComposerStashStore {
   private listeners = new Set<() => void>();
   private snapshot: { readonly entries: readonly ComposerStashEntry[] };
 
+  private readStorage(): string | null {
+    try {
+      return this.storage.getItem(this.key);
+    } catch {
+      return null;
+    }
+  }
+
   constructor(
     private readonly key: string,
     private readonly storage: StashStorage = browserStorage,
     private readonly newId: () => string = defaultNewId,
     private readonly now: () => number = () => Date.now(),
   ) {
-    this.entries = readStoredEntries(storage.getItem(key));
+    this.entries = readStoredEntries(this.readStorage());
     this.snapshot = { entries: this.entries };
   }
 
@@ -207,7 +215,7 @@ export class ComposerStashStore {
   getSnapshot = () => this.snapshot;
 
   syncFromStorage() {
-    const next = readStoredEntries(this.storage.getItem(this.key));
+    const next = readStoredEntries(this.readStorage());
     if (JSON.stringify(next) === JSON.stringify(this.entries)) return;
     this.entries = next;
     this.snapshot = { entries: this.entries };
@@ -237,6 +245,7 @@ export class ComposerStashStore {
     if (!hasStashableContent(payload)) {
       return { written: false, full: false, deduplicated: false, entry: null };
     }
+    this.syncFromStorage();
     const normalized = normalizePayload(payload);
     const sig = stashPayloadSignature(normalized);
     const existingIdx = this.entries.findIndex(item => stashPayloadSignature(item) === sig);
@@ -264,6 +273,7 @@ export class ComposerStashStore {
   }
 
   restore(id: string, currentDraft?: ComposerStashPayload): StashRestoreResult {
+    this.syncFromStorage();
     const target = this.entries.find(item => item.id === id) ?? null;
     if (!target) {
       return { restored: null, swapped: false, swappedEntry: null };
@@ -299,6 +309,7 @@ export class ComposerStashStore {
   }
 
   remove(id: string): ComposerStashEntry | null {
+    this.syncFromStorage();
     const target = this.entries.find(item => item.id === id) ?? null;
     if (!target) return null;
     this.persist(this.entries.filter(item => item.id !== id));

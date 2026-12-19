@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ComposerDraft,
+  type Message,
+} from '../src/web/composer.ts';
+import {
   ComposerStashStore,
   MAX_STASH_ENTRIES,
   hasStashableContent,
@@ -118,6 +122,40 @@ test('ComposerStashStore supports CRUD, dedup, swap-on-restore, cap, and persist
   assert.equal(capStore.getSnapshot().entries.length, MAX_STASH_ENTRIES);
 });
 
+test('ComposerStashStore syncs from storage before mutating so concurrent tabs never clobber each other', () => {
+  const storage = memoryStorage();
+  let seq = 0;
+  let clock = 1_000;
+  const tabA = new ComposerStashStore('papilot:draft:stash:sync', storage, () => `a-${++seq}`, () => (clock += 100));
+  const tabB = new ComposerStashStore('papilot:draft:stash:sync', storage, () => `b-${++seq}`, () => (clock += 100));
+
+  const a1 = tabA.stash({ text: 'From tab A' });
+  assert.equal(a1.written, true);
+  // Tab B still has an empty in-memory cache; stashing in Tab B must keep Tab A's entry.
+  const b1 = tabB.stash({ text: 'From tab B' });
+  assert.equal(b1.written, true);
+  assert.deepEqual(
+    tabB.getSnapshot().entries.map(item => item.text),
+    ['From tab B', 'From tab A'],
+  );
+
+  // Tab A still only saw [a1]; restoring a1 must preserve b1 from Tab B.
+  const restored = tabA.restore(a1.entry!.id, { text: 'Swapped in tab A' });
+  assert.equal(restored.restored?.text, 'From tab A');
+  assert.deepEqual(
+    tabA.getSnapshot().entries.map(item => item.text),
+    ['Swapped in tab A', 'From tab B'],
+  );
+
+  // Tab B removes b1; Tab A's swapped entry must remain intact.
+  const removed = tabB.remove(b1.entry!.id);
+  assert.equal(removed?.id, b1.entry!.id);
+  assert.deepEqual(
+    tabB.getSnapshot().entries.map(item => item.text),
+    ['Swapped in tab A'],
+  );
+});
+
 test('stashEntrySnippet and isStashShortcut handle edge cases and non-Latin keyboards', () => {
   assert.equal(stashEntrySnippet({ text: '  Line 1\n\nLine 2  ' }), 'Line 1 Line 2');
   const longText = 'word '.repeat(30);
@@ -149,7 +187,25 @@ test('auto-collapse triggers only for tall unfocused drafts when scrolled signif
   );
   assert.equal(COLLAPSE_MIN_LINES, 4);
 
-  // Collapses when tall, unfocused, not manually expanded, and scrolled >= 160px up.
+  // Collapses when tall, unfocused, not manually expanded, and scrolled >= 160px up (both boolean and distance forms).
+  assert.equal(
+    shouldAutoCollapseComposer({
+      tallDraft: true,
+      scrolledUp: true,
+      focused: false,
+      manuallyExpanded: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldAutoCollapseComposer({
+      tallDraft: true,
+      scrolledUp: false,
+      focused: false,
+      manuallyExpanded: false,
+    }),
+    false,
+  );
   assert.equal(
     shouldAutoCollapseComposer({
       tallDraft: true,
@@ -280,4 +336,37 @@ test('pasted-long-text detects threshold, formats metadata, serializes on submit
   reloaded.remove(c2.id);
   assert.equal(reloaded.getSnapshot().chunks.length, 0);
   assert.equal(storage.getItem('papilot:draft:pasted:t1'), null);
+});
+
+test('ComposerDraft.submit preserves leading indentation of pasted instructions', async () => {
+  const storage = memoryStorage();
+  let seq = 0;
+  const draft = new ComposerDraft('papilot:draft:indent', storage, () => `req-${++seq}`);
+  const sent: Message[] = [];
+
+  // Indented pasted block without typed draft preserves leading spaces while trimming trailing spaces.
+  const indented = '    def solve(x):\n        return x + 1   ';
+  const ok1 = await draft.submit(
+    'draft',
+    async message => { sent.push(message); },
+    undefined,
+    [],
+    [],
+    indented,
+  );
+  assert.equal(ok1, true);
+  assert.equal(sent[0].text, '    def solve(x):\n        return x + 1');
+
+  // Typed draft + indented pasted block also preserves leading indentation of the pasted chunk.
+  draft.edit('Explain this function:');
+  const ok2 = await draft.submit(
+    'draft',
+    async message => { sent.push(message); },
+    undefined,
+    [],
+    [],
+    '\t\\begin{aligned}\n\t  a &= b\n\t\\end{aligned}\n',
+  );
+  assert.equal(ok2, true);
+  assert.equal(sent[1].text, 'Explain this function:\n\n\t\\begin{aligned}\n\t  a &= b\n\t\\end{aligned}');
 });
