@@ -1,6 +1,6 @@
 # Share links for install-free review
 
-Status: design for implementation (Phase 0 + Phase 1), revised after review. Phase 2 items are listed at the end and are out of scope.
+Status: Phase 0 and Phase 1 are implemented. Phase 2 items are listed at the end and are out of scope.
 
 ## Problem and behavior
 
