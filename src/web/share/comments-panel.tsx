@@ -8,6 +8,9 @@ import { SharedWithPapilotLink } from './state-screen.tsx';
 
 export type CommentsLoadState = 'loading' | 'ready' | 'error';
 
+/** An edit in progress, kept by the panel so it survives the card leaving and rejoining the list. */
+type EditState = { draft: string; error: string; base: number };
+
 function CommentCard({
   comment,
   number,
@@ -21,6 +24,7 @@ function CommentCard({
   onRetry,
   onReapplyConflict,
   onKeepServerConflict,
+  edits,
 }: {
   comment: ViewerComment;
   number: number;
@@ -35,12 +39,19 @@ function CommentCard({
   onRetry: () => void;
   onReapplyConflict: () => void;
   onKeepServerConflict: () => void;
+  edits: Map<string, EditState>;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(comment.body);
-  const [editError, setEditError] = useState('');
+  const kept = edits.get(comment.clientId);
+  const [editing, setEditing] = useState(Boolean(kept));
+  const [draft, setDraft] = useState(kept?.draft ?? comment.body);
+  const [editError, setEditError] = useState(kept?.error ?? '');
   // The revision the edit builds on, kept from when editing began.
-  const [baseRevision, setBaseRevision] = useState(comment.revision);
+  const [baseRevision, setBaseRevision] = useState(kept?.base ?? comment.revision);
+
+  useEffect(() => {
+    if (editing) edits.set(comment.clientId, { draft, error: editError, base: baseRevision });
+    else edits.delete(comment.clientId);
+  }, [edits, comment.clientId, editing, draft, editError, baseRevision]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const textareaId = useId();
   const errorId = useId();
@@ -204,7 +215,7 @@ function CommentCard({
             <button
               type="submit"
               className="button primary compact"
-              disabled={!deleting && !draft.trim()}
+              disabled={readOnly || (!deleting && !draft.trim())}
             >
               {t('Save comment')}
             </button>
@@ -318,6 +329,7 @@ export function CommentsPanel({
 }) {
   const totalCount = currentComments.length + earlierComments.length;
   const editable = acceptingComments && !readOnly;
+  const edits = useRef(new Map<string, EditState>()).current;
 
   return (
     <div className="share-comments-panel">
@@ -385,6 +397,7 @@ export function CommentsPanel({
                     readOnly={readOnly}
                     conflict={conflicts[comment.clientId]}
                     onSelect={() => onSelectCurrent(comment)}
+                    edits={edits}
                     onEdit={(body, base) => onEdit(comment, body, base)}
                     onDelete={() => onDelete(comment)}
                     onRetry={() => onRetry(comment.clientId)}
@@ -412,6 +425,7 @@ export function CommentsPanel({
                       readOnly={readOnly}
                       conflict={conflicts[comment.clientId]}
                       onSelect={() => onSelectEarlier(comment)}
+                      edits={edits}
                       onEdit={(body, base) => onEdit(comment, body, base)}
                       onDelete={() => onDelete(comment)}
                       onRetry={() => onRetry(comment.clientId)}

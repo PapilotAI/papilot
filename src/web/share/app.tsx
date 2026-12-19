@@ -287,7 +287,7 @@ export function ShareApp() {
 
   /** Applies a reviewer's change. Throws when storage refused it, so a composer keeps the text and says why. */
   const applyChange = useCallback((clientId: string, transition: (entry: OutboxEntry | undefined) => OutboxEntry | null) => {
-    if (!applyEntry(generationRef.current, clientId, transition) && storeRef.current?.readOnly) throw new Error(storageFullMessage());
+    if (!applyEntry(generationRef.current, clientId, transition) && storeRef.current?.readOnly) throw new Error(t('Could not save'));
   }, [applyEntry]);
 
   const takePendingJoin = useCallback(() => {
@@ -357,11 +357,18 @@ export function ShareApp() {
       for (;;) {
         const currentParticipant = store.participant;
         if (!current() || !currentParticipant || store.readOnly || reviewerStatusRef.current !== 'known') return;
+        // Storage, not this tab's copy, says what to send: another tab may have changed or removed the entry
+        // before its storage event reached this one.
+        store.reload();
+        syncStore();
         const entry = Object.values(store.outbox).find(sendable);
         if (!entry) break;
         const request = nextRequest(entry) as OutboxRequest;
         const { clientId } = entry;
-        if (request.op === 'create' && !entry.createSent && !applyEntry(generation, clientId, markCreateSent)) return;
+        if (request.op === 'create' && !entry.createSent) {
+          if (!applyEntry(generation, clientId, markCreateSent)) return;
+          if (!store.outbox[clientId]) continue;
+        }
 
         try {
           const saved = await sendRequest(currentToken, currentParticipant.participantToken, clientId, request);
@@ -438,7 +445,7 @@ export function ShareApp() {
         void flush();
       }, delay);
     }
-  }, [applyEntry, clearRetryTimer, handleTerminalError, linkStillValid, putShare, recordServerComment]);
+  }, [applyEntry, clearRetryTimer, handleTerminalError, linkStillValid, putShare, recordServerComment, syncStore]);
 
   const loadCommentsOnce = useCallback(async (generation: number) => {
     const currentToken = tokenRef.current;
@@ -714,7 +721,7 @@ export function ShareApp() {
     if (!currentShare?.snapshot || !currentShare.acceptingComments) return;
     // Throwing keeps the composer open with its draft and shows the message.
     if (bodyTooLong(comment)) throw new Error(bodyLengthMessage());
-    if (storeRef.current?.readOnly) throw new Error(storageFullMessage());
+    if (storeRef.current?.readOnly) throw new Error(t('Could not save'));
     const draft: PendingDraftCreate = {
       snapshotId: options?.key || currentShare.snapshot.snapshotId,
       page,
@@ -737,8 +744,9 @@ export function ShareApp() {
   const handleEditComment = useCallback((comment: ViewerComment, nextBody: string, baseRevision = comment.revision) => {
     if (bodyTooLong(nextBody)) throw new Error(bodyLengthMessage());
     const body = normalizeBody(nextBody);
-    // An edit begun on a comment the server had not confirmed yet builds on whatever it has confirmed since.
-    const base = baseRevision || (serverCommentsRef.current.find(item => item.clientId === comment.clientId)?.revision ?? 0);
+    // An edit begun on a comment the server had not confirmed yet builds on its creation, which is always
+    // revision 1, so an edit saved meanwhile from another tab meets a conflict.
+    const base = baseRevision || 1;
     applyChange(comment.clientId, entry => editIntent(entry, comment.clientId, body, base));
     void flush();
   }, [applyChange, flush]);
@@ -919,7 +927,7 @@ export function ShareApp() {
       toggle: () => {},
       remove: async (note: Annotation) => {
         const match = allComments.find(item => item.clientId === note.id);
-        if (match && !handleDeleteComment(match) && storeRef.current?.readOnly) throw new Error(storageFullMessage());
+        if (match && !handleDeleteComment(match) && storeRef.current?.readOnly) throw new Error(t('Could not save'));
       },
       restore: async (note: Annotation) => {
         const currentShare = shareRef.current;
