@@ -138,6 +138,8 @@ try {
   await page.reload();
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await expect(settingsDialog.getByRole('button', { name: '检查更新', exact: true })).toBeVisible();
+  // The loading card has the same button; read the settings once they have loaded.
+  await expect(settingsDialog.locator('.update-loading')).toHaveCount(0);
   assert.equal(await channel.count(), 0, 'The development desktop app runs its checkout');
   assert.equal(await settingsDialog.getByText(/npm/).count(), 0);
   await settingsDialog.getByRole('button', { name: '关闭', exact: true }).click();
