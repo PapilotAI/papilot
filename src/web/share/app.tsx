@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ShareGuestComment, ShareGuestView } from '../../share-contract.ts';
+import { SHARE_STORAGE_PREFIX, type ShareGuestComment, type ShareGuestView } from '../../share-contract.ts';
 import type { Annotation, MarkKind } from '../../shared.ts';
 import { Icon } from '../icons.tsx';
 import { t, tn, useLanguage } from '../i18n.ts';
@@ -7,8 +7,10 @@ import type { OutlineItem, PdfHandle, PdfTool, Rect } from '../pdf-view.tsx';
 import type { PdfNoteActions } from '../pdf-suggestion.tsx';
 import {
   ShareApiError,
+  type ShareApiErrorCode,
   createParticipant,
   deleteComment,
+  diagnoseNotFound,
   fetchShareView,
   fetchSnapshotPdf,
   isRetryableError,
@@ -38,7 +40,9 @@ import {
   clearParticipant,
   deleteIntent,
   editIntent,
+  hasUnsavedStorage,
   isLocalStorageAvailable,
+  isUnsaved,
   keepMine,
   loadOutbox,
   loadParticipant,
@@ -48,6 +52,7 @@ import {
   nextRequest,
   outboxConflicts,
   outboxKeyPrefix,
+  outboxStorageKey,
   participantStorageKey,
   retryEntry,
   saveParticipant,
@@ -159,6 +164,7 @@ export function ShareApp() {
   const [staleSnapshot, setStaleSnapshot] = useState(false);
   const [offline, setOffline] = useState(() => typeof navigator !== 'undefined' && navigator.onLine === false);
   const [flushing, setFlushing] = useState(false);
+  const [storageFailed, setStorageFailed] = useState(false);
 
   const pdfCacheRef = useRef<Map<string, Uint8Array>>(new Map());
   const [viewingSnapshotId, setViewingSnapshotId] = useState<string>('');
@@ -182,6 +188,10 @@ export function ShareApp() {
   const pdfRef = useRef<PdfHandle>(null);
   const pendingRevealRef = useRef<{ snapshotId: string; page: number; rect: Rect } | null>(null);
   const flushGenerationRef = useRef<number | null>(null);
+  // One tab per share and reviewer sends the outbox (see the sender effect); the others watch storage.
+  const senderRef = useRef(false);
+  // The comment list load in flight; a load asked for meanwhile runs once it finishes.
+  const commentsLoadingRef = useRef<{ generation: number; again: boolean } | null>(null);
   // Server answers received while a comment list is loading, applied on top of that list.
   const listLoadsRef = useRef(new Set<Map<string, ShareGuestComment | null>>());
   const retryTimerRef = useRef<number | undefined>(undefined);
@@ -249,32 +259,78 @@ export function ShareApp() {
     document.title = share?.title ? `${share.title} — Papilot` : 'Papilot';
   }, [share?.title]);
 
-  /** Applies a transition to one comment's stored entry and mirrors the result, unless the generation moved on. */
+  /**
+   * Applies a transition to one comment's stored entry and mirrors the result.
+   * Returns false, changing nothing, once the generation has moved on.
+   */
   const applyEntry = useCallback((generation: number, clientId: string, transition: (entry: OutboxEntry | undefined) => OutboxEntry | null) => {
     const currentShare = shareRef.current;
     const currentParticipant = participantRef.current;
-    if (generation !== generationRef.current || !currentShare || !currentParticipant) return;
+    if (generation !== generationRef.current || !currentShare || !currentParticipant) return false;
     const next = updateStoredEntry(currentShare.shareId, currentParticipant.participantId, clientId, transition);
     const copy = { ...outboxRef.current };
     if (next) copy[clientId] = next;
     else delete copy[clientId];
     putOutbox(copy);
+    setStorageFailed(hasUnsavedStorage());
+    return true;
   }, [putOutbox]);
 
-  const handleTerminalError = useCallback((error: ShareApiError) => {
-    if (error.code === 'revoked') setScreen({ kind: 'revoked' });
-    else if (error.code === 'expired') setScreen({ kind: 'expired' });
-    else setScreen({ kind: 'invalid' });
+  /** Leaves the paper for a full-page screen and drops every request still in flight for it. */
+  const endShare = useCallback((next: ShareScreenState) => {
+    generationRef.current += 1;
+    clearRetryTimer();
+    flushGenerationRef.current = null;
+    setFlushing(false);
+    setScreen(next);
     putShare(null);
     setActivePdfBytes(null);
-  }, [putShare]);
+  }, [clearRetryTimer, putShare]);
 
-  const loadComments = useCallback(async () => {
-    const generation = generationRef.current;
+  // Stored participants and outboxes are kept: after a link is replaced the
+  // reviewer continues from the new link with the same identity and drafts.
+  const handleTerminalError = useCallback((code: ShareApiErrorCode) => {
+    endShare(code === 'revoked' || code === 'expired' ? { kind: code } : { kind: 'invalid' });
+  }, [endShare]);
+
+  const forgetParticipant = useCallback((shareId: string, participantId: string) => {
+    clearParticipant(shareId);
+    clearOutbox(shareId, participantId);
+    putParticipant(null);
+    putOutbox({});
+    putServerComments(() => []);
+    putCommentsLoad('ready');
+  }, [putCommentsLoad, putOutbox, putParticipant, putServerComments]);
+
+  /**
+   * Handles not_found on a participant request. Returns 'resource' when only the
+   * comment is missing, 'unknown' when the cause could not be checked, and
+   * 'handled' when the link or participant is gone (or the generation moved on).
+   */
+  const resolveNotFound = useCallback(async (generation: number, linkToken: string, shareId: string, participant: StoredParticipant) => {
+    let cause: Awaited<ReturnType<typeof diagnoseNotFound>>;
+    try {
+      cause = await diagnoseNotFound(linkToken, participant.participantToken);
+    } catch (error) {
+      if (generation !== generationRef.current) return 'handled';
+      if (error instanceof ShareApiError && isTerminalAccessError(error.code)) {
+        handleTerminalError(error.code);
+        return 'handled';
+      }
+      return 'unknown';
+    }
+    if (generation !== generationRef.current) return 'handled';
+    if (cause === 'link') handleTerminalError('not_found');
+    else if (cause === 'participant') forgetParticipant(shareId, participant.participantId);
+    else return 'resource';
+    return 'handled';
+  }, [forgetParticipant, handleTerminalError]);
+
+  const loadCommentsOnce = useCallback(async (generation: number) => {
     const currentToken = tokenRef.current;
     const currentShare = shareRef.current;
     const currentParticipant = participantRef.current;
-    if (!currentToken || !currentShare || !currentParticipant) return;
+    if (generation !== generationRef.current || !currentToken || !currentShare || !currentParticipant) return;
     if (commentsLoadRef.current !== 'ready' || serverCommentsRef.current.length === 0) putCommentsLoad('loading');
     const answers = new Map<string, ShareGuestComment | null>();
     listLoadsRef.current.add(answers);
@@ -288,32 +344,51 @@ export function ShareApp() {
     } catch (error) {
       if (generation !== generationRef.current) return;
       if (error instanceof ShareApiError && (error.code === 'revoked' || error.code === 'expired')) {
-        handleTerminalError(error);
+        handleTerminalError(error.code);
         return;
       }
-      if (error instanceof ShareApiError && error.code === 'not_found') {
-        // The share loaded, so the participant token is no longer recognized.
-        clearParticipant(currentShare.shareId);
-        clearOutbox(currentShare.shareId, currentParticipant.participantId);
-        putParticipant(null);
-        putOutbox({});
-        putServerComments(() => []);
-        putCommentsLoad('ready');
-        return;
-      }
-      putCommentsLoad('error');
+      if (error instanceof ShareApiError && error.code === 'not_found'
+        && await resolveNotFound(generation, currentToken, currentShare.shareId, currentParticipant) === 'handled') return;
+      if (generation === generationRef.current) putCommentsLoad('error');
     } finally {
       listLoadsRef.current.delete(answers);
     }
-  }, [handleTerminalError, putCommentsLoad, putOutbox, putParticipant, putServerComments]);
+  }, [handleTerminalError, putCommentsLoad, putServerComments, resolveNotFound]);
+
+  // Loads run one at a time, so an older list can never replace a newer one;
+  // requests made during a load collapse into one more load after it.
+  const loadComments = useCallback(async () => {
+    const generation = generationRef.current;
+    const running = commentsLoadingRef.current;
+    if (running?.generation === generation) {
+      running.again = true;
+      return;
+    }
+    const load = { generation, again: true };
+    commentsLoadingRef.current = load;
+    try {
+      while (load.again && generation === generationRef.current) {
+        load.again = false;
+        await loadCommentsOnce(generation);
+      }
+    } finally {
+      if (commentsLoadingRef.current === load) commentsLoadingRef.current = null;
+    }
+  }, [loadCommentsOnce]);
 
   // Sends one request at a time, each derived from a comment's outbox entry, and
-  // reconciles the entry with the answer. Exits as soon as the generation changes.
+  // reconciles the entry with the answer. Only the sender tab sends; another tab
+  // sends just the entries storage refused, which no other tab can see. Exits as
+  // soon as the generation changes or an answer can no longer be applied, so a
+  // request is never sent again for a paper that has gone.
   const flush = useCallback(async () => {
     const generation = generationRef.current;
     const currentToken = tokenRef.current;
-    if (flushGenerationRef.current === generation || !currentToken || !shareRef.current || !participantRef.current) return;
-    if (!Object.values(outboxRef.current).some(nextRequest)) return;
+    const currentShare = shareRef.current;
+    if (flushGenerationRef.current === generation || !currentToken || !currentShare || !participantRef.current) return;
+    const sendable = (entry: OutboxEntry) => Boolean(nextRequest(entry)) && (senderRef.current
+      || isUnsaved(outboxStorageKey(currentShare.shareId, participantRef.current?.participantId ?? '', entry.clientId)));
+    if (!Object.values(outboxRef.current).some(sendable)) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setOffline(true);
       return;
@@ -329,11 +404,11 @@ export function ShareApp() {
       for (;;) {
         const currentParticipant = participantRef.current;
         if (!current() || !currentParticipant) return;
-        const entry = Object.values(outboxRef.current).find(nextRequest);
+        const entry = Object.values(outboxRef.current).find(sendable);
         if (!entry) break;
         const request = nextRequest(entry) as OutboxRequest;
         const { clientId } = entry;
-        if (request.op === 'create' && !entry.createSent) applyEntry(generation, clientId, markCreateSent);
+        if (request.op === 'create' && !entry.createSent && !applyEntry(generation, clientId, markCreateSent)) return;
 
         try {
           const saved = await sendRequest(currentToken, currentParticipant.participantToken, clientId, request);
@@ -341,39 +416,47 @@ export function ShareApp() {
           setOffline(false);
           backoffMsRef.current = FIRST_RETRY_MS;
           recordServerComment(clientId, saved);
-          applyEntry(generation, clientId, latest => (saved ? settleSaved(latest, saved) : null));
+          if (!applyEntry(generation, clientId, latest => (saved ? settleSaved(latest, saved) : null))) return;
         } catch (error) {
           if (!current()) return;
           if (!(error instanceof ShareApiError)) {
-            applyEntry(generation, clientId, latest => settleFailed(latest, request, { error: t('Could not save'), paused: false, rejected: false }));
+            if (!applyEntry(generation, clientId, latest => settleFailed(latest, request, { error: t('Could not save'), paused: false, rejected: false }))) return;
             scheduleRetry = true;
             break;
           }
-          if (isTerminalAccessError(error.code)) {
-            handleTerminalError(error);
+          if (error.code === 'revoked' || error.code === 'expired') {
+            handleTerminalError(error.code);
             return;
           }
-          if (error.code === 'deleted') {
+          let gone = error.code === 'deleted';
+          if (error.code === 'not_found') {
+            const cause = await resolveNotFound(generation, currentToken, currentShare.shareId, currentParticipant);
+            if (cause === 'handled' || !current()) return;
+            // Only the comment is missing (removed on the server), which is as final as a tombstone.
+            gone = cause === 'resource';
+          }
+          if (gone) {
             // Tombstones are terminal: whatever the reviewer intended, the comment is gone.
             recordServerComment(clientId, null);
-            applyEntry(generation, clientId, () => null);
+            if (!applyEntry(generation, clientId, () => null)) return;
             if (request.op !== 'delete') setNotice(t('This comment was already deleted.'));
             continue;
           }
           if (error.code === 'revision_conflict' && error.current) {
             const serverCurrent = error.current;
             recordServerComment(clientId, serverCurrent);
-            applyEntry(generation, clientId, latest => settleConflict(latest, serverCurrent));
+            if (!applyEntry(generation, clientId, latest => settleConflict(latest, serverCurrent))) return;
             continue;
           }
           if (error.code === 'closed') putShare(shareRef.current ? { ...shareRef.current, acceptingComments: false } : null);
           if (error.code === 'stale_snapshot') setStaleSnapshot(true);
-          const retryable = isRetryableError(error);
-          applyEntry(generation, clientId, latest => settleFailed(latest, request, {
+          // A not_found whose cause could not be checked (offline) is retried like any network failure.
+          const retryable = isRetryableError(error) || error.code === 'not_found';
+          if (!applyEntry(generation, clientId, latest => settleFailed(latest, request, {
             error: friendlyWriteError(error),
             paused: !retryable,
             rejected: rejectedCodes.has(error.code),
-          }));
+          }))) return;
           if (retryable) {
             if (error.code === 'network') setOffline(true);
             scheduleRetry = true;
@@ -388,7 +471,7 @@ export function ShareApp() {
       }
     }
 
-    if (scheduleRetry && current() && Object.values(outboxRef.current).some(nextRequest)) {
+    if (scheduleRetry && current() && Object.values(outboxRef.current).some(sendable)) {
       const delay = backoffMsRef.current;
       backoffMsRef.current = Math.min(30_000, backoffMsRef.current * 2);
       retryTimerRef.current = window.setTimeout(() => {
@@ -396,7 +479,38 @@ export function ShareApp() {
         void flush();
       }, delay);
     }
-  }, [applyEntry, clearRetryTimer, handleTerminalError, putShare, recordServerComment]);
+  }, [applyEntry, clearRetryTimer, handleTerminalError, putShare, recordServerComment, resolveNotFound]);
+
+  // The sender role: with Web Locks exactly one tab per share and reviewer holds
+  // it, and when that tab closes or leaves the paper the next tab takes over
+  // and sends whatever is still pending in storage. Without Web Locks every tab
+  // sends; settlement re-reads storage and ignores late answers, so the outcome
+  // is the same with more requests.
+  const senderKey = share && participant ? `${share.shareId}:${participant.participantId}` : '';
+  useEffect(() => {
+    if (!senderKey) return;
+    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+    if (!locks?.request) {
+      senderRef.current = true;
+      void flush();
+      return () => {
+        senderRef.current = false;
+      };
+    }
+    const controller = new AbortController();
+    locks.request(`${SHARE_STORAGE_PREFIX}sender:${senderKey}`, { signal: controller.signal }, () => new Promise<void>(release => {
+      if (controller.signal.aborted) return release();
+      controller.signal.addEventListener('abort', () => release(), { once: true });
+      senderRef.current = true;
+      void flush();
+    })).catch(() => {
+      // Aborted before the lock was granted.
+    });
+    return () => {
+      senderRef.current = false;
+      controller.abort();
+    };
+  }, [senderKey, flush]);
 
   // Retry saves and a failed comment load as soon as the browser is back online.
   useEffect(() => {
@@ -416,7 +530,8 @@ export function ShareApp() {
   }, [flush, loadComments]);
 
   // Other tabs on the same share write their own entries; pick them up, and the
-  // comments they confirmed, so every tab shows the same review.
+  // comments they confirmed, so every tab shows the same review. The sender
+  // also sends what other tabs asked for.
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       const currentShare = shareRef.current;
@@ -433,10 +548,11 @@ export function ShareApp() {
       if (event.key !== null && !event.key.startsWith(outboxKeyPrefix(currentShare.shareId, currentParticipant.participantId))) return;
       putOutbox(loadOutbox(currentShare.shareId, currentParticipant.participantId));
       void loadComments();
+      void flush();
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [loadComments, putOutbox, putParticipant]);
+  }, [flush, loadComments, putOutbox, putParticipant]);
 
   // Load the share for the current token. A new token or reload resets all
   // reviewer state first, so nothing from the previous paper can show.
@@ -460,6 +576,8 @@ export function ShareApp() {
     setSection(-1);
     setDrawerOpen(false);
     setNameDialogMode(null);
+    setNameBusy(false);
+    setNameError('');
     pendingCreateRef.current = null;
     pendingRevealRef.current = null;
     if (!token) {
@@ -487,10 +605,7 @@ export function ShareApp() {
       putShare(view);
       putParticipant(storedParticipant);
       putOutbox(storedParticipant ? loadOutbox(view.shareId, storedParticipant.participantId) : {});
-      if (storedParticipant) {
-        void loadComments();
-        void flush();
-      }
+      if (storedParticipant) void loadComments();
 
       const snapshotId = view.snapshot.snapshotId;
       const bytes = pdfCacheRef.current.get(snapshotId) ?? await fetchSnapshotPdf(token, snapshotId, controller.signal);
@@ -500,16 +615,13 @@ export function ShareApp() {
       setActivePdfBytes(bytes);
     })().catch(error => {
       if (!current() || (error instanceof DOMException && error.name === 'AbortError')) return;
-      putShare(null);
-      if (error instanceof ShareApiError && isTerminalAccessError(error.code)) {
-        handleTerminalError(error);
-        return;
-      }
-      setScreen({ kind: 'error', message: loadErrorMessage(error) });
+      // Saves already in flight for this paper are dropped, never resent, until it opens again.
+      if (error instanceof ShareApiError && isTerminalAccessError(error.code)) handleTerminalError(error.code);
+      else endShare({ kind: 'error', message: loadErrorMessage(error) });
     });
 
     return () => controller.abort();
-  }, [token, reloadTick, clearRetryTimer, flush, handleTerminalError, loadComments, putCommentsLoad, putOutbox, putParticipant, putServerComments, putShare]);
+  }, [token, reloadTick, clearRetryTimer, endShare, handleTerminalError, loadComments, putCommentsLoad, putOutbox, putParticipant, putServerComments, putShare]);
 
   useEffect(() => clearRetryTimer, [clearRetryTimer]);
 
@@ -624,6 +736,7 @@ export function ShareApp() {
         const nextParticipant: StoredParticipant = { ...participantRef.current, displayName: updated.displayName };
         putParticipant(nextParticipant);
         saveParticipant(currentShare.shareId, nextParticipant);
+        setStorageFailed(hasUnsavedStorage());
         setNameDialogMode(null);
         return;
       }
@@ -638,6 +751,7 @@ export function ShareApp() {
           displayName: created.displayName,
         };
         saveParticipant(currentShare.shareId, nextParticipant);
+        setStorageFailed(hasUnsavedStorage());
       }
       putParticipant(nextParticipant);
       putOutbox(loadOutbox(currentShare.shareId, nextParticipant.participantId));
@@ -650,9 +764,15 @@ export function ShareApp() {
     } catch (error) {
       if (generation !== generationRef.current) return;
       if (error instanceof ShareApiError) {
+        const renaming = participantRef.current;
+        if (error.code === 'not_found' && renaming
+          && await resolveNotFound(generation, currentToken, currentShare.shareId, renaming) === 'handled') {
+          setNameDialogMode(null);
+          return;
+        }
         if (isTerminalAccessError(error.code)) {
           setNameDialogMode(null);
-          handleTerminalError(error);
+          handleTerminalError(error.code);
           return;
         }
         if (error.code === 'closed') putShare(shareRef.current ? { ...shareRef.current, acceptingComments: false } : null);
@@ -663,7 +783,7 @@ export function ShareApp() {
     } finally {
       if (generation === generationRef.current) setNameBusy(false);
     }
-  }, [saveNewComment, flush, handleTerminalError, loadComments, nameDialogMode, putOutbox, putParticipant, putShare]);
+  }, [saveNewComment, flush, handleTerminalError, loadComments, nameDialogMode, putOutbox, putParticipant, putShare, resolveNotFound]);
 
   const openSnapshot = useCallback(async (snapshotId: string, reveal?: { page: number; rect: Rect }) => {
     const generation = generationRef.current;
@@ -692,7 +812,7 @@ export function ShareApp() {
       if (generation !== generationRef.current) return;
       pendingRevealRef.current = null;
       if (error instanceof ShareApiError && isTerminalAccessError(error.code)) {
-        handleTerminalError(error);
+        handleTerminalError(error.code);
         return;
       }
       setNotice(loadErrorMessage(error));
@@ -950,7 +1070,7 @@ export function ShareApp() {
         </div>
       )}
 
-      {!storageAvailable && (
+      {(!storageAvailable || storageFailed) && (
         <div className="share-banner" role="status">
           <Icon name="info" size={14}/>
           <span>{t('Browser storage is unavailable. You can comment in this session, but you will not be able to edit comments later.')}</span>

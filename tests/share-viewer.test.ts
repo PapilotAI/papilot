@@ -16,8 +16,12 @@ import {
   deleteIntent,
   editIntent,
   keepMine,
+  hasUnsavedStorage,
+  isUnsaved,
   loadOutbox,
   markCreateSent,
+  outboxStorageKey,
+  readStorage,
   mergeServerAndOutbox,
   nextRequest,
   outboxConflicts,
@@ -197,6 +201,74 @@ test('stored entries are independent per comment and re-read before each write',
   updateStoredEntry('shr_1', 'prt_1', 'cli-b', () => null);
   assert.deepEqual(Object.keys(loadOutbox('shr_1', 'prt_1')).sort(), ['cli-a', 'cli-c']);
   resetStorageProbeForTests();
+});
+
+test('a late answer older than the confirmed revision never settles newer work', () => {
+  // Tab A's create (revision 1) is answered late. Meanwhile revision 2 was
+  // confirmed and the reviewer queued an edit back to the original text.
+  const confirmedTwo = settleSaved(editIntent(sent(addComment('cli-1', payload)), 'cli-1', 'Second', 0), serverComment('cli-1', 1, payload.body))!;
+  const atTwo = settleSaved(editIntent(confirmedTwo, 'cli-1', payload.body, 1), serverComment('cli-1', 2, 'Second'))!;
+  assert.equal(atTwo.revision, 2);
+  assert.deepEqual(nextRequest(atTwo), { op: 'edit', body: payload.body, baseRevision: 2 });
+
+  // The body matches the late answer, but the server is at revision 2, so the edit must still be sent.
+  const late = serverComment('cli-1', 1, payload.body);
+  assert.equal(settleSaved(atTwo, late), atTwo);
+  assert.equal(settleConflict(atTwo, late), atTwo);
+  assert.deepEqual(nextRequest(settleConflict(atTwo, late)!), { op: 'edit', body: payload.body, baseRevision: 2 });
+
+  // An answer at or after the confirmed revision still settles as before.
+  assert.equal(settleSaved(atTwo, serverComment('cli-1', 3, payload.body)), null);
+  assert.equal(settleConflict(atTwo, serverComment('cli-1', 2, payload.body)), null);
+});
+
+test('a write storage refuses stays authoritative in the tab until it persists', () => {
+  resetStorageProbeForTests();
+  const backing = new Map<string, string>();
+  let quota = Infinity;
+  const localStorage = {
+    get length() { return backing.size; },
+    key: (index: number) => [...backing.keys()][index] ?? null,
+    getItem: (key: string) => backing.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      if (value.length > quota) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      backing.set(key, value);
+    },
+    removeItem: (key: string) => { backing.delete(key); },
+  };
+  const globals = globalThis as { window?: unknown };
+  const previousWindow = globals.window;
+  globals.window = { localStorage };
+  try {
+    const key = outboxStorageKey('shr_q', 'prt_q', 'cli-q');
+    updateStoredEntry('shr_q', 'prt_q', 'cli-q', () => editIntent(undefined, 'cli-q', 'Short', 1));
+    assert.equal(isUnsaved(key), false);
+
+    // A longer edit does not fit; the tab keeps showing and settling it rather than the older stored text.
+    quota = backing.get(key)!.length + 10;
+    const longer = 'A much longer edit that no longer fits in browser storage';
+    updateStoredEntry('shr_q', 'prt_q', 'cli-q', entry => editIntent(entry, 'cli-q', longer, 1));
+    assert.match(backing.get(key)!, /"Short"/, 'storage still holds the older text');
+    assert.deepEqual(loadOutbox('shr_q', 'prt_q')['cli-q'].intent, { op: 'save', body: longer });
+    const seen: string[] = [];
+    updateStoredEntry('shr_q', 'prt_q', 'cli-q', entry => {
+      if (entry?.intent.op === 'save') seen.push(entry.intent.body);
+      return entry ?? null;
+    });
+    assert.deepEqual(seen, [longer], 'settlement re-reads the tab copy');
+    assert.equal(isUnsaved(key), true);
+    assert.equal(hasUnsavedStorage(), true);
+
+    // Once a write succeeds, storage holds it and the tab copy is dropped.
+    quota = Infinity;
+    updateStoredEntry('shr_q', 'prt_q', 'cli-q', entry => settleSaved(entry, serverComment('cli-q', 2, 'Short')));
+    assert.equal(isUnsaved(key), false);
+    assert.equal(hasUnsavedStorage(), false);
+    assert.match(readStorage(key)!, /much longer edit/);
+  } finally {
+    globals.window = previousWindow;
+    resetStorageProbeForTests();
+  }
 });
 
 test('mergeServerAndOutbox overlays the latest intent of each comment', () => {

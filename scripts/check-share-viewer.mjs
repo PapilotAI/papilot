@@ -121,6 +121,11 @@ function createMockShareState() {
       forceConflictClientId: null,
       failCommentsList: false,
       failView: false,
+      failPdf: false,
+      pdfGate: null,
+      // Holds the next comment list, computed when it arrives, until released.
+      listGate: null,
+      heldLists: 0,
       // Holds guest writes until released, so a test can act while a save is in flight.
       writeGate: null,
       heldWrites: 0,
@@ -274,6 +279,8 @@ async function startMockShareServer(state) {
   app.get('/api/s/snapshots/:snapshotId/pdf', async (request, reply) => {
     const share = authenticateLink(request, reply);
     if (!share) return;
+    if (share.pdfGate) await share.pdfGate;
+    if (share.failPdf) return reply.code(503).send({ error: 'Temporary outage', code: 'rate_limited' });
     const snap = share.snapshots[request.params.snapshotId];
     if (!snap) return reply.code(404).send({ error: 'Snapshot not found', code: 'not_found' });
     reply
@@ -304,6 +311,7 @@ async function startMockShareServer(state) {
     const participant = authenticateParticipant(request, reply, share);
     if (!participant) return;
     if (!share.acceptingComments) return reply.code(403).send({ error: 'Comments are closed', code: 'closed' });
+    await passWriteGate(share, request);
     const displayName = String(request.body?.displayName || '').trim();
     if (!displayName) return reply.code(400).send({ error: 'Display name required', code: 'invalid_request' });
     participant.displayName = displayName;
@@ -320,6 +328,13 @@ async function startMockShareServer(state) {
     const comments = [...share.comments.values()]
       .filter(c => c.participantId === participant.participantId && !c.deletedAt)
       .map(({ participantId: _p, deletedAt: _d, ...rest }) => rest);
+    const gate = share.listGate;
+    if (gate) {
+      share.listGate = null;
+      share.heldLists += 1;
+      await gate;
+      share.heldLists -= 1;
+    }
     return { comments, next: null };
   });
 
@@ -494,6 +509,37 @@ function holdWrites(share) {
     share.writeGate = null;
     release();
   };
+}
+
+// Holds the next comment list request: it answers with the list as it was when it arrived.
+function holdNextList(share) {
+  let release;
+  share.listGate = new Promise(resolve => { release = resolve; });
+  return () => release();
+}
+
+function holdPdf(share) {
+  let release;
+  share.pdfGate = new Promise(resolve => { release = resolve; });
+  return () => {
+    share.pdfGate = null;
+    release();
+  };
+}
+
+// The author replaces the link: the old token stops working at once.
+function rotateLink(oldToken, newToken) {
+  const share = state.shares.get(oldToken);
+  state.shares.delete(oldToken);
+  state.shares.set(newToken, share);
+  return share;
+}
+
+// Seeds a stored outbox entry, as if an earlier visit left a comment unsaved.
+async function rememberOutboxEntry(context, share, participant, entry) {
+  await context.addInitScript(([key, value]) => {
+    if (!localStorage.getItem(key)) localStorage.setItem(key, value);
+  }, [`papilot-share:outbox:${share.shareId}:${participant.participantId}:${entry.clientId}`, JSON.stringify(entry)]);
 }
 
 function seedParticipant(share, displayName) {
@@ -1055,6 +1101,205 @@ try {
     await openShare(tabC, 'tok_tabs_paper_12345678');
     await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).sort().join(' | ')).toBe('Written in tab A | Written in tab B');
     await expect(tabC.locator('.share-comment-item')).toHaveCount(2);
+    await context.close();
+  }
+
+  // 7. Several tabs of one reviewer: one tab sends, the others watch storage, and
+  //    nothing is lost when the sending tab closes or the author replaces the link.
+  {
+    const share = addPaper('tok_handoff_paper_1234', 'shr_handoff01', 'Handoff Paper');
+    const reviewer = seedParticipant(share, 'Handoff Reviewer');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const tabA = await context.newPage();
+    const tabB = await context.newPage();
+    const monitorB = await attachMonitors(tabB);
+    await openShare(tabA, 'tok_handoff_paper_1234');
+    await openShare(tabB, 'tok_handoff_paper_1234');
+
+    // 7a. Closing the tab whose save is in flight hands the pending comment to the other tab.
+    let release = holdWrites(share);
+    await addPointComment(tabA, 'Saved after its tab closed', 0.2);
+    await expect.poll(() => share.heldWrites).toBe(1);
+    await expect(tabB.locator('.share-comment-item')).toHaveCount(1);
+    assert.equal(share.writes.length, 1, 'only one tab sends');
+    await tabA.close();
+    await expect.poll(() => share.writes.length, { message: 'tab B resends the identical create' }).toBe(2);
+    release();
+    await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).join(' | ')).toBe('Saved after its tab closed');
+    await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
+    await expect(tabB.locator('.share-comment-item')).toHaveCount(1);
+
+    // 7b. A comment list that was requested before a save and answered after it never replaces a newer list.
+    const tabC = await context.newPage();
+    const monitorC = await attachMonitors(tabC);
+    await openShare(tabC, 'tok_handoff_paper_1234');
+    await expect(tabC.locator('.share-comment-item')).toHaveCount(1);
+    release = holdWrites(share);
+    const releaseList = holdNextList(share);
+    await addPointComment(tabB, 'Confirmed while an older list was loading', 0.4);
+    await expect.poll(() => share.heldWrites).toBe(1);
+    await expect.poll(() => share.heldLists, { message: "tab C's list from before the save is held" }).toBe(1);
+    release();
+    await expect.poll(() => liveComments(share, reviewer).length).toBe(2);
+    await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
+    releaseList();
+    await expect(tabC.locator('.share-comment-item')).toHaveCount(2);
+    await tabC.waitForTimeout(500);
+    await expect(tabC.locator('.share-comment-item')).toHaveCount(2);
+
+    // 7c. After the author replaces the link, old tabs show that the link was replaced and keep the
+    //     reviewer's identity and unsaved comments for the new link.
+    share.failNextWrite = true;
+    await addPointComment(tabC, 'Unsaved when the link changed', 0.6);
+    await expect.poll(async () => (await storedOutbox(tabC, share.shareId)).length).toBe(1);
+    rotateLink('tok_handoff_paper_1234', 'tok_handoff_new_123456');
+    const tabD = await context.newPage();
+    const monitorD = await attachMonitors(tabD);
+    await openShare(tabD, 'tok_handoff_new_123456');
+    await expect(tabD.locator('.share-comment-item')).toHaveCount(3);
+    // A new comment in the new tab is a storage change the old tabs react to.
+    await addPointComment(tabD, 'Written from the new link', 0.3);
+    for (const oldTab of [tabB, tabC]) {
+      await expect(oldTab.getByRole('heading', { name: 'Link not found' })).toBeVisible();
+      await expect(oldTab.locator('.share-state-copy')).toHaveText('This share link is invalid or was replaced by the author.');
+    }
+    assert.ok(await tabD.evaluate(key => localStorage.getItem(key), `papilot-share:${share.shareId}`), 'the reviewer is still remembered');
+    assert.equal((await storedOutbox(tabD, share.shareId)).length, 2, 'unsaved comments are kept');
+    await expect(tabD.locator('.share-name-chip')).toContainText('Handoff Reviewer');
+    await tabB.screenshot({ path: path.join(SCREENSHOT_DIR, '24-link-replaced-desktop-light.png'), animations: 'disabled' });
+    await tabB.getByRole('button', { name: 'Switch to dark theme' }).click();
+    await tabB.screenshot({ path: path.join(SCREENSHOT_DIR, '24-link-replaced-desktop-dark.png'), animations: 'disabled' });
+    await tabC.setViewportSize({ width: 390, height: 844 });
+    await tabC.screenshot({ path: path.join(SCREENSHOT_DIR, '25-link-replaced-phone-dark.png'), animations: 'disabled' });
+    await tabC.getByRole('button', { name: 'Switch to light theme' }).click();
+    await tabC.screenshot({ path: path.join(SCREENSHOT_DIR, '25-link-replaced-phone-light.png'), animations: 'disabled' });
+    share.failNextWrite = false;
+    await expect.poll(() => liveComments(share, reviewer).length, { timeout: 20_000 }).toBe(4);
+    await expect(tabD.locator('.share-sync-pill')).toHaveCount(0, { timeout: 10_000 });
+    await expect(tabD.locator('.share-comment-item')).toHaveCount(4);
+
+    // 7d. A participant the server no longer knows is forgotten, so the reviewer can join again.
+    share.participants.delete(reviewer.participantToken);
+    await tabD.reload({ waitUntil: 'networkidle' });
+    await expect(tabD.locator('.share-name-chip')).toHaveCount(0);
+    await expect(tabD.locator('.share-comment-item')).toHaveCount(0);
+    assert.equal(await tabD.evaluate(key => localStorage.getItem(key), `papilot-share:${share.shareId}`), null);
+
+    await monitorB.assertClean('tabs-handoff-b');
+    await monitorC.assertClean('tabs-handoff-c');
+    await monitorD.assertClean('tabs-handoff-d');
+    await context.close();
+  }
+
+  // 8. A paper that fails to open drops the save in flight instead of sending it again and again.
+  {
+    const share = addPaper('tok_pdf_fail_paper_123', 'shr_pdffail01', 'PDF Failure Paper');
+    const reviewer = seedParticipant(share, 'PDF Reviewer');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const clientId = '22222222-2222-4222-8222-222222222222';
+    await rememberOutboxEntry(context, share, reviewer, {
+      clientId,
+      revision: 0,
+      create: { snapshotId: share.latestSnapshotId, kind: 'point', page: 0, rect: [0.2, 0.3, 0.2, 0.3], rects: [], quote: '', body: 'Left unsaved' },
+      intent: { op: 'save', body: 'Left unsaved' },
+      createdAt: '2026-12-18T02:00:00.000Z',
+      updatedAt: '2026-12-18T02:00:00.000Z',
+    });
+    share.failPdf = true;
+    const releasePdf = holdPdf(share);
+    const releaseWrites = holdWrites(share);
+    const page = await context.newPage();
+    const monitor = await attachMonitors(page);
+    await page.goto(`${origin}/s/#tok_pdf_fail_paper_123`);
+    await expect.poll(() => share.heldWrites).toBe(1);
+    releasePdf();
+    await expect(page.getByRole('heading', { name: 'Could not load this paper' })).toBeVisible();
+    releaseWrites();
+    await page.waitForTimeout(1000);
+    assert.equal(share.writes.length, 1, 'the save is not sent again while the paper is closed');
+    share.failPdf = false;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.locator('.share-comment-item')).toHaveCount(1);
+    await expect(page.locator('.share-sync-pill')).toHaveCount(0);
+    assert.deepEqual(liveComments(share, reviewer).map(comment => comment.body), ['Left unsaved']);
+    await monitor.assertClean('pdf-failure');
+    await context.close();
+  }
+
+  // 9. Switching links during a rename leaves the next paper's name dialog usable.
+  {
+    const first = addPaper('tok_rename_one_1234567', 'shr_rename01', 'Rename Paper One');
+    const second = addPaper('tok_rename_two_1234567', 'shr_rename02', 'Rename Paper Two');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, first, seedParticipant(first, 'First Name'));
+    await rememberParticipant(context, second, seedParticipant(second, 'Second Name'));
+    const page = await context.newPage();
+    const monitor = await attachMonitors(page);
+    await openShare(page, 'tok_rename_one_1234567');
+    const release = holdWrites(first);
+    const dialog = page.locator('dialog[open]');
+    await page.getByRole('button', { name: 'Change your name' }).click();
+    await dialog.getByLabel('Name').fill('Renamed while switching');
+    await dialog.getByRole('button', { name: 'Save name' }).click();
+    await expect(dialog.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+    await page.evaluate(() => { window.location.hash = '#tok_rename_two_1234567'; });
+    await expect(page.locator('.share-header h1')).toHaveText('Rename Paper Two');
+    await page.getByRole('button', { name: 'Change your name' }).click();
+    await expect(dialog.getByRole('button', { name: 'Save name' })).toBeEnabled();
+    release();
+    await dialog.getByLabel('Name').fill('Second Renamed');
+    await dialog.getByRole('button', { name: 'Save name' }).click();
+    await expect(page.locator('.share-name-chip')).toContainText('Second Renamed');
+    await monitor.assertClean('rename-switch');
+    await context.close();
+  }
+
+  // 10. An edit that browser storage refuses stays shown and is saved, with a storage warning meanwhile.
+  {
+    const share = addPaper('tok_quota_paper_123456', 'shr_quota01', 'Storage Full Paper');
+    const reviewer = seedParticipant(share, 'Quota Reviewer');
+    seedComment(share, reviewer, '33333333-3333-4333-8333-333333333333', 'Seeded body');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const page = await context.newPage();
+    const monitor = await attachMonitors(page);
+    await openShare(page, 'tok_quota_paper_123456');
+    const card = page.locator('.share-comment-item').first();
+    const release = holdWrites(share);
+    await card.getByRole('button', { name: 'Edit comment' }).click();
+    await card.locator('textarea').fill('Short edit');
+    await card.getByRole('button', { name: 'Save comment' }).click();
+    await expect.poll(() => share.heldWrites).toBe(1);
+    // Storage refuses the longer text, as it does when full.
+    await page.evaluate(() => {
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (String(value).includes('longer edit')) throw new DOMException('Storage is full', 'QuotaExceededError');
+        return setItem.call(this, key, value);
+      };
+    });
+    const longer = 'A longer edit that browser storage refused';
+    await card.getByRole('button', { name: 'Edit comment' }).click();
+    await card.locator('textarea').fill(longer);
+    await card.getByRole('button', { name: 'Save comment' }).click();
+    const storageBanner = page.locator('.share-banner', { hasText: 'Browser storage is unavailable.' });
+    await expect(storageBanner).toBeVisible();
+    await expect(card).toContainText(longer);
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '26-storage-refused-desktop-light.png'), animations: 'disabled' });
+    await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '26-storage-refused-desktop-dark.png'), animations: 'disabled' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(storageBanner).toBeVisible();
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '27-storage-refused-phone-dark.png'), animations: 'disabled' });
+    await page.getByRole('button', { name: 'Switch to light theme' }).click();
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '27-storage-refused-phone-light.png'), animations: 'disabled' });
+    release();
+    await expect.poll(() => liveComments(share, reviewer)[0]?.body).toBe(longer);
+    await expect(storageBanner).toHaveCount(0);
+    await expect(page.locator('.share-sync-pill')).toHaveCount(0);
+    await monitor.assertClean('storage-refused');
     await context.close();
   }
 

@@ -89,15 +89,28 @@ export function resetStorageProbeForTests(): void {
 }
 
 export function readStorage(key: string): string | null {
+  // A value this tab could not persist stays authoritative here until a later write succeeds.
+  const unsaved = memoryStore.get(key);
+  if (unsaved !== undefined) return unsaved;
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const value = window.localStorage.getItem(key);
       if (value !== null) return value;
     }
   } catch {
-    // Fall back to tab memory when storage is unavailable.
+    // Blocked storage reads as empty.
   }
-  return memoryStore.get(key) ?? null;
+  return null;
+}
+
+/** Whether a value written in this tab is held only in tab memory because storage refused it. */
+export function isUnsaved(key: string): boolean {
+  return memoryStore.has(key);
+}
+
+/** Whether any value written in this tab is held only in tab memory. */
+export function hasUnsavedStorage(): boolean {
+  return memoryStore.size > 0;
 }
 
 export function writeStorage(key: string, value: string): boolean {
@@ -283,6 +296,8 @@ function confirmed(entry: OutboxEntry, revision: number): OutboxEntry {
 /** A create or edit succeeded; done only if the reviewer still wants exactly what the server now has. */
 export function settleSaved(entry: OutboxEntry | undefined, saved: ShareGuestComment): OutboxEntry | null {
   if (!entry) return null;
+  // A late answer older than the confirmed revision says nothing about what the server has now.
+  if (saved.revision < entry.revision) return entry;
   if (entry.intent.op === 'save' && entry.intent.body === saved.body && !entry.conflict) return null;
   return confirmed(entry, Math.max(entry.revision, saved.revision));
 }
@@ -290,6 +305,7 @@ export function settleSaved(entry: OutboxEntry | undefined, saved: ShareGuestCom
 /** 409 revision_conflict: keep the latest intent and show it against the server version. */
 export function settleConflict(entry: OutboxEntry | undefined, current: ShareGuestComment): OutboxEntry | null {
   if (!entry) return null;
+  if (current.revision < entry.revision) return entry;
   if (entry.intent.op === 'save' && entry.intent.body === current.body) return null;
   return { ...confirmed(entry, current.revision), conflict: current };
 }
