@@ -1487,6 +1487,39 @@ try {
     await context.close();
   }
 
+  // 9b. A join answered after the link in the tab was replaced by a new link to the same share: the new opening
+  //     reads the reviewer from storage, so its next comment is saved without asking for a name again.
+  {
+    const share = addPaper('tok_join_rotate_12345678', 'shr_joinrotate01', 'Join Across Link Paper');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    const page = await context.newPage();
+    const monitor = await attachMonitors(page);
+    await openShare(page, 'tok_join_rotate_12345678');
+    const release = holdJoins(share);
+    await addPointComment(page, 'Waiting across the new link', 0.3);
+    const dialog = page.locator('dialog.share-dialog[open]');
+    await dialog.getByLabel('Name').fill('Rotating Reviewer');
+    await dialog.getByRole('button', { name: 'Continue' }).click();
+    await expect.poll(() => share.heldJoins).toBe(1);
+    rotateLink('tok_join_rotate_12345678', 'tok_join_rotate_new_12345');
+    await page.evaluate(() => { window.location.hash = '#tok_join_rotate_new_12345'; });
+    await expect(page.locator('.pdf-container .textLayer span').first()).toBeVisible({ timeout: 20_000 });
+    await expect(dialog).toHaveCount(0);
+    const joinsAnswered = () => state.answered.filter(answer => answer === 'POST /api/s/participants').length;
+    const answered = joinsAnswered();
+    release();
+    await expect.poll(joinsAnswered).toBe(answered + 1);
+    await expect(page.locator('.share-name-chip')).toContainText('Rotating Reviewer');
+    await addPointComment(page, 'Saved without asking again', 0.5);
+    await expect.poll(() => [...share.comments.values()].map(comment => comment.body)).toEqual(['Saved without asking again']);
+    await expect(page.locator('dialog.share-dialog[open]')).toHaveCount(0);
+    await expect(page.locator('.share-sync-pill')).toHaveCount(0);
+    assert.equal(share.joins, 1, 'joined once');
+    assert.equal(share.participants.size, 1);
+    await monitor.assertClean('join-across-link');
+    await context.close();
+  }
+
   // 10. A new comment that browser storage refuses is not saved: its composer keeps the text with the reason,
   //     and the tab turns read-only.
   {
@@ -2443,6 +2476,97 @@ try {
     await context.close();
   }
 
+  // 19f. A comment deleted in another tab never stays editable where the comment list fails to load: the deletion
+  //      removes it at once, whatever the list says. An edit or delete begun before the tab hears of the deletion is
+  //      not applied and the tab says the comment was already deleted, instead of dropping the change silently.
+  //      Tab A's storage events are held for the second part. A list that lags the deletion never brings it back.
+  {
+    const share = addPaper('tok_deleted_failing_list1', 'shr_delfail01', 'Deleted While Lists Fail Paper');
+    const reviewer = seedParticipant(share, 'Failing List Reviewer');
+    const ids = ['19f19f19-19f1-419f-819f-19f19f19f101', '19f19f19-19f1-419f-819f-19f19f19f102', '19f19f19-19f1-419f-819f-19f19f19f103', '19f19f19-19f1-419f-819f-19f19f19f104'];
+    for (const [index, id] of ids.entries()) seedComment(share, reviewer, id, `Seeded body ${index + 1}`);
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const tabA = await context.newPage();
+    const tabB = await context.newPage();
+    await allowHoldingStorageEvents(tabA);
+    const monitorA = await attachMonitors(tabA);
+    const monitorB = await attachMonitors(tabB);
+    await openShare(tabA, 'tok_deleted_failing_list1');
+    await openShare(tabB, 'tok_deleted_failing_list1');
+    const card = (tab, id) => tab.locator(`.share-comment-item[data-comment="${id}"]`);
+    const deleted = id => expect.poll(() => share.comments.get(id).deletedAt).toBeTruthy();
+    const notice = tabA.locator('.share-banner', { hasText: 'This comment was already deleted.' });
+    await expect(tabA.locator('.share-comment-item')).toHaveCount(4);
+    share.failCommentsList = true;
+
+    // 19f-a. Tab A hears of the deletion, and its comment list fails.
+    await card(tabB, ids[0]).getByRole('button', { name: 'Delete comment' }).click();
+    await deleted(ids[0]);
+    await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
+    // Tab B's delete is no longer pending anywhere, so only the deletion keeps the comment out of tab A's list.
+    await expect(tabA.locator('.share-sync-pill')).toHaveCount(0);
+    await expect(tabA.locator('.share-comments-error')).toContainText('Could not load your comments.');
+    await expect(card(tabA, ids[0]), 'the deleted comment leaves the list that failed to load').toHaveCount(0);
+    await expect(tabA.locator('.share-comment-item')).toHaveCount(3);
+
+    // 19f-b. Tab A has not heard of the deletion yet when it edits or deletes the comment.
+    await tabA.evaluate(() => window.__holdStorageEvents());
+    for (const id of ids.slice(1, 3)) {
+      await card(tabB, id).getByRole('button', { name: 'Delete comment' }).click();
+      await deleted(id);
+    }
+    await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
+    const writes = share.writes.length;
+    await expect(card(tabA, ids[1])).toContainText('Seeded body 2');
+    await editCard(card(tabA, ids[1]), 'Edited after the delete');
+    await expect(notice).toBeVisible();
+    await expect(card(tabA, ids[1])).toHaveCount(0);
+    await tabA.screenshot({ path: path.join(SCREENSHOT_DIR, '38-edit-deleted-comment-desktop-light.png'), animations: 'disabled' });
+    await notice.getByRole('button', { name: 'Close' }).click();
+    await expect(notice).toHaveCount(0);
+    await card(tabA, ids[2]).getByRole('button', { name: 'Delete comment' }).click();
+    await expect(notice).toBeVisible();
+    await expect(card(tabA, ids[2])).toHaveCount(0);
+    await settleRequests(tabA);
+    assert.equal(share.writes.length, writes, 'tab A sends nothing for comments already deleted');
+    assert.deepEqual(await storedOutbox(tabA, share.shareId), []);
+    await tabA.evaluate(() => window.__releaseStorageEvents());
+    await settleRequests(tabA);
+    await expect(tabA.locator('.share-comments-error')).toBeVisible();
+    await expect(tabA.locator('.share-comment-item')).toHaveCount(1);
+
+    // 19f-c. Tab A's lists lag the deletion: each still has the comment, and the first is answered only after the
+    //        deletion reached tab A.
+    share.failCommentsList = false;
+    const stale = (({ participantId: _p, deletedAt: _d, ...rest }) => rest)(share.comments.get(ids[3]));
+    let answerList;
+    const firstList = new Promise(resolve => { answerList = resolve; });
+    const lists = { arrived: 0 };
+    await tabA.route(url => url.pathname === '/api/s/comments', async route => {
+      lists.arrived += 1;
+      const response = await route.fetch();
+      await firstList;
+      const list = await response.json();
+      await route.fulfill({ response, json: { ...list, comments: [...list.comments.filter(comment => comment.clientId !== ids[3]), stale] } });
+    });
+    await tabA.locator('.share-comments-error').getByRole('button', { name: 'Try again' }).click();
+    await expect.poll(() => lists.arrived).toBe(1);
+    await card(tabB, ids[3]).getByRole('button', { name: 'Delete comment' }).click();
+    await deleted(ids[3]);
+    await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
+    await expect(tabA.locator('.share-sync-pill')).toHaveCount(0);
+    await expect(card(tabA, ids[3])).toHaveCount(0);
+    answerList();
+    await expect(tabA.locator('.share-comments-error')).toHaveCount(0);
+    await expect.poll(() => lists.arrived, { message: 'the deletion reloads the list again' }).toBeGreaterThanOrEqual(2);
+    await settleRequests(tabA);
+    await expect(tabA.locator('.share-comment-item'), 'a lagging list does not bring the deleted comment back').toHaveCount(0);
+    await monitorA.assertClean('deleted-failing-list-a');
+    await monitorB.assertClean('deleted-failing-list-b');
+    await context.close();
+  }
+
   // 30. An editor that leaves and comes back still tells an untouched draft from a changed one, so it never saves
   //     the text it began from over a newer save.
   {
@@ -2696,6 +2820,46 @@ try {
         assert.equal(paper.joins, 1, 'joined once');
         assert.equal(paper.participants.size, 1);
         await monitor.assertClean('bfcache-join-late');
+        await cached.close();
+      }
+
+      // 32e. The join is answered while the page is away and closes the name dialog once the page is back, but the
+      //      browser then refuses the page its new lock: the comment that waited for the name goes back to its
+      //      composer with the read-only notice. The lock request waits until the test rejects it.
+      {
+        const paper = addPaper('tok_bfcache_join_nolock1', 'shr_bfjoinnolock01', 'Join Without Lock Paper');
+        const cached = await cachedContext();
+        await cached.addInitScript(() => {
+          const request = LockManager.prototype.request;
+          LockManager.prototype.request = function (...args) {
+            if (!window.__refuseLocks) return request.apply(this, args);
+            return new Promise((_, reject) => { window.__rejectLock = () => reject(new DOMException('Locks are blocked', 'SecurityError')); });
+          };
+        });
+        const tab = await cached.newPage();
+        const monitor = await attachMonitors(tab);
+        await openShare(tab, 'tok_bfcache_join_nolock1');
+        const release = holdJoins(paper);
+        const dialog = await startJoin(tab, 'Lockless Reviewer', 'Waiting without a lock');
+        await expect.poll(() => paper.heldJoins).toBe(1);
+        await tab.evaluate(() => { window.__refuseLocks = true; });
+        const answered = joinsAnswered();
+        await tab.goto(`${origin}/s/elsewhere`);
+        release();
+        await expect.poll(joinsAnswered).toBe(answered + 1);
+        await tab.goBack({ waitUntil: 'commit' });
+        await cameBackFromCache(tab);
+        await expect.poll(() => tab.evaluate(() => typeof window.__rejectLock), { message: 'the page asks for its new lock' }).toBe('function');
+        await expect(dialog).toHaveCount(0);
+        await tab.evaluate(() => window.__rejectLock());
+        const composer = tab.locator('.pdf-note-card.pdf-note-compose');
+        await expect(composer.locator('.pdf-note-input')).toHaveValue('Waiting without a lock');
+        await expect(composer).toContainText(NO_LOCKS);
+        await expect(tab.locator('.share-banner', { hasText: NO_LOCKS })).toBeVisible();
+        await settleRequests(tab);
+        assert.equal(paper.comments.size, 0, 'nothing is saved');
+        assert.deepEqual(await storedOutbox(tab, paper.shareId), []);
+        await monitor.assertClean('bfcache-join-no-lock');
         await cached.close();
       }
 

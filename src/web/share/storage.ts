@@ -276,6 +276,11 @@ export class ShareStore {
     return readStorage(deletedKey(this.shareId, clientId)) !== null;
   }
 
+  /** The server's comments without those any tab of this browser saw deleted: deletion is terminal, whatever a list says. */
+  withoutDeleted<T extends { clientId: string }>(comments: T[]): T[] {
+    return comments.some(comment => this.deleted(comment.clientId)) ? comments.filter(comment => !this.deleted(comment.clientId)) : comments;
+  }
+
   /** Whether a confirmed save or the comment's deletion, seen by any tab of this browser, superseded the entry. */
   superseded(entry: OutboxEntry): boolean {
     return this.deleted(entry.clientId) || superseded(entry, confirmedAt(this.shareId, entry.clientId));

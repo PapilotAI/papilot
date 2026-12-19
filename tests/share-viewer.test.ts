@@ -442,6 +442,17 @@ test('a deleted comment supersedes every entry for it in every tab, whatever its
   assert.equal(new ShareStore('shr_del', 'qc').owns(deletedKey('shr_del', 'cli-1')), true, 'other tabs hear of it through storage events');
 }));
 
+test('a comment any tab saw deleted is left out of every comment list, whatever the server listed', () => withStorage(() => {
+  const tabA = tab('shr_list', 'qa');
+  const tabB = tab('shr_list', 'qb');
+  const listed = [serverComment('cli-1', 1, 'Kept'), serverComment('cli-2', 1, 'Deleted in tab B')];
+  assert.equal(tabA.withoutDeleted(listed), listed, 'a list without deleted comments is kept as it is');
+  assert.equal(tabB.gone('cli-2'), true);
+  assert.deepEqual(tabA.withoutDeleted(listed).map(comment => comment.clientId), ['cli-1'], 'a list that predates the deletion does not show it');
+  assert.deepEqual(new ShareStore('shr_list', 'qc').withoutDeleted(listed).map(comment => comment.clientId), ['cli-1'], 'a read-only tab leaves it out too');
+  assert.equal(new ShareStore('shr_other', 'qd').withoutDeleted(listed).length, 2, 'other shares are separate');
+}));
+
 test('a tab the browser gives no Web Lock never writes, but shows what is stored', () => withStorage(({ backing }) => {
   const tabA = tab('shr_nl', 'qa');
   tabA.saveParticipant(reviewer, true);
