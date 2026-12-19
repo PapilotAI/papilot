@@ -148,8 +148,9 @@ export function ShareApp() {
   const [screen, setScreen] = useState<ShareScreenState>(() => (readTokenFromHash(window.location.hash) ? { kind: 'loading' } : { kind: 'missing_token' }));
   const [reloadTick, setReloadTick] = useState(0);
 
-  // Every token change or reload opens the paper again; PDF loads from an earlier opening are dropped, and so is
-  // reviewer and comment work from an earlier opening when it completes.
+  // Every token change or reload opens the paper again (`paperRef`); PDF loads and reviewer answers from an earlier
+  // opening are dropped. Comment work belongs to a generation of this tab's queue (`generationRef`), which also ends
+  // when the page is hidden in the back/forward cache, so answers to requests sent before are ignored.
   const paperRef = useRef(0);
   const generationRef = useRef(0);
 
@@ -216,6 +217,8 @@ export function ShareApp() {
   const listLoadsRef = useRef(new Set<Map<string, ServerComment | null>>());
   // Starts waiting for the locks of queues other tabs wrote, once this tab writes its own.
   const watchQueuesRef = useRef<(() => void) | null>(null);
+  // Saves a comment waiting for the reviewer's name once the paper has a reviewer and this tab writes its queue.
+  const resumeJoinRef = useRef<() => void>(() => {});
   const retryTimerRef = useRef<number | undefined>(undefined);
   const backoffMsRef = useRef(FIRST_RETRY_MS);
   const tokenRef = useRef<string | null>(token);
@@ -312,6 +315,15 @@ export function ShareApp() {
     return applied;
   }, [syncStore]);
   const applyEntry = useCallback((generation: number, clientId: string, transition: (entry: OutboxEntry | undefined) => OutboxEntry | null) => applyTo(clientId, transition, undefined, generation), [applyTo]);
+  /** The server says the comment is gone: it leaves the list, and every tab drops its entries (see `ShareStore.gone`). */
+  const applyGone = useCallback((generation: number, clientId: string) => {
+    const store = storeRef.current;
+    if (generation !== generationRef.current || !store) return false;
+    recordServerComment(clientId, null);
+    const applied = store.gone(clientId);
+    syncStore();
+    return applied;
+  }, [recordServerComment, syncStore]);
 
   const takePendingJoin = useCallback(() => {
     const pending = pendingJoinRef.current;
@@ -377,6 +389,14 @@ export function ShareApp() {
     let scheduleRetry = false;
     // A tab that stopped writing its queue (storage refused a write) ignores late answers: its queue is another tab's now.
     const current = () => generation === generationRef.current && store.ready;
+    // What the server answered about a comment shows in the list, unless a confirmed save or the comment's deletion
+    // seen meanwhile superseded the request: the answer may then be older than the server's comment, and showing
+    // it could bring back a deleted comment. A deleted comment stays gone; otherwise the storage event that carried
+    // the newer confirmed save reloads the list.
+    const recordAnswer = (sent: QueuedEntry, comment: ShareGuestComment) => {
+      if (!store.superseded(sent)) recordServerComment(sent.clientId, { ...comment, participantId: sent.participantId });
+      else if (store.deleted(sent.clientId)) recordServerComment(sent.clientId, null);
+    };
 
     try {
       for (;;) {
@@ -400,8 +420,13 @@ export function ShareApp() {
           if (!current()) return;
           setOffline(false);
           backoffMsRef.current = FIRST_RETRY_MS;
-          recordServerComment(clientId, saved && { ...saved, participantId });
-          if (!applyEntry(generation, clientId, latest => (saved ? settleSaved(latest, saved) : null))) return;
+          if (!saved) {
+            // The delete landed: the comment is gone for good.
+            if (!applyGone(generation, clientId)) return;
+            continue;
+          }
+          recordAnswer(entry, saved);
+          if (!applyEntry(generation, clientId, latest => settleSaved(latest, saved))) return;
         } catch (caught) {
           if (!current()) return;
           if (!(caught instanceof ShareApiError)) {
@@ -429,15 +454,14 @@ export function ShareApp() {
           }
           if (gone) {
             // Tombstones are terminal: whatever the reviewer intended, the comment is gone.
-            recordServerComment(clientId, null);
-            if (!applyEntry(generation, clientId, () => null)) return;
+            if (!applyGone(generation, clientId)) return;
             if (request.op !== 'delete') setNotice(t('This comment was already deleted.'));
             continue;
           }
           if (error.code === 'revision_conflict' && error.current) {
             // The newer revision is the reviewer's own save from another tab: rebase and send again.
             const serverCurrent = error.current;
-            recordServerComment(clientId, { ...serverCurrent, participantId });
+            recordAnswer(entry, serverCurrent);
             if (!applyEntry(generation, clientId, latest => settleConflict(latest, request, serverCurrent, t('Could not save')))) return;
             continue;
           }
@@ -472,7 +496,7 @@ export function ShareApp() {
         void flush();
       }, delay);
     }
-  }, [applyEntry, clearRetryTimer, handleTerminalError, linkStillValid, putShare, recordServerComment, reviewerKnown]);
+  }, [applyEntry, applyGone, clearRetryTimer, handleTerminalError, linkStillValid, putShare, recordServerComment, reviewerKnown]);
 
   // Lists the comments of every reviewer this browser joined the share as.
   const loadCommentsOnce = useCallback(async (generation: number) => {
@@ -583,6 +607,7 @@ export function ShareApp() {
       syncStore();
       watchQueuesRef.current = watch;
       watch();
+      resumeJoinRef.current();
       void flushRef.current();
       return new Promise<void>(resolve => { release = resolve; });
     }).catch(() => {
@@ -647,6 +672,8 @@ export function ShareApp() {
       // Another tab's confirmed save may have superseded entries of this tab's queue.
       store.dropSuperseded();
       syncStore();
+      // Another tab may have joined the share meanwhile.
+      resumeJoinRef.current();
       watchQueuesRef.current?.();
       void loadComments();
     };
@@ -782,6 +809,24 @@ export function ShareApp() {
     void flush();
   }, [applyTo, flush]);
 
+  // Once the paper has a reviewer (this tab's join landed, or another tab joined), the name dialog asking to join
+  // closes, and the comment waiting for it is saved as that reviewer as soon as this tab writes its queue.
+  const resumeJoin = useCallback(() => {
+    const store = storeRef.current;
+    if (!store?.participant) return;
+    setNameDialogMode(mode => (mode === 'join' ? null : mode));
+    if (!store.ready) return;
+    const pending = takePendingJoin();
+    if (!pending) return;
+    try {
+      saveNewComment(pending.draft);
+      pending.done();
+    } catch (error) {
+      pending.done(error instanceof Error ? error : new Error(String(error)));
+    }
+  }, [saveNewComment, takePendingJoin]);
+  resumeJoinRef.current = resumeJoin;
+
   const handlePdfCreate = useCallback(async (
     page: number,
     rect: Rect,
@@ -842,24 +887,33 @@ export function ShareApp() {
   }, [applyTo, commentOwner, flush]);
 
   const handleNameSubmit = useCallback(async (displayName: string) => {
-    const generation = generationRef.current;
+    const paper = paperRef.current;
     const currentToken = tokenRef.current;
     const store = storeRef.current;
-    if (!currentToken || !store) return;
-    // An answer after the paper changed is still stored (the reviewer exists on the server), but changes nothing shown.
-    const current = () => generation === generationRef.current;
+    // One name request at a time: a second join never starts while one is in flight for this paper.
+    if (!currentToken || !store || nameRequestRef.current) return;
+    // A participant answer belongs to the paper, not to one generation of this tab's queue: it lands in the paper's
+    // store as it is when the answer comes, which is a new one if the page came back from the back/forward cache
+    // meanwhile. Once the paper changed, the reviewer is still stored (the server has them) but nothing shown changes.
+    const current = () => paper === paperRef.current;
+    const target = () => (current() && storeRef.current) || store;
     const renaming = nameDialogMode === 'rename' ? store.participant : null;
+    const confirmReviewer = (participantId: string) => {
+      if (reviewerKnown(participantId)) return;
+      putReviewerChecks(checks => checks.set(participantId, 'known'));
+      void flush();
+    };
     // The tab cannot write (storage refused a write, or it has no lock): the reviewer's name is not changed, and a
     // waiting comment goes back to its composer.
-    const refused = () => {
+    const refused = (refusing: ShareStore) => {
       syncStore();
-      const message = readOnlyMessage(store.readOnly ?? 'storage');
+      const message = readOnlyMessage(refusing.readOnly ?? 'storage');
       const pending = takePendingJoin();
       if (!pending) return setNameError(message);
       setNameDialogMode(null);
       pending.done(new Error(message));
     };
-    if (store.readOnly) return refused();
+    if (store.readOnly) return refused(store);
     const request = {};
     nameRequestRef.current = request;
     setNameBusy(true);
@@ -868,40 +922,30 @@ export function ShareApp() {
       if (renaming) {
         // No endpoint reports the name the server kept, so when tabs rename at once the latest answer wins here.
         const updated = await renameParticipant(currentToken, renaming.participantToken, displayName);
-        const stored = store.saveParticipant({ ...renaming, displayName: updated.displayName }, false);
+        const into = target();
+        const stored = into.saveParticipant({ ...renaming, displayName: updated.displayName }, false);
         if (!current()) return;
-        if (!stored) return refused();
+        if (!stored) return refused(into);
         syncStore();
         setNameDialogMode(null);
-        if (!reviewerKnown(renaming.participantId)) {
-          putReviewerChecks(checks => checks.set(renaming.participantId, 'known'));
-          void flush();
-        }
+        confirmReviewer(renaming.participantId);
         return;
       }
+      // A reviewer this paper already has (another tab joined meanwhile) is not joined again.
       if (!store.participant) {
         // Another tab may join at the same moment: both reviewers are kept, and the one stored last is current.
         const created = await createParticipant(currentToken, displayName);
         const participant = { participantId: created.participantId, participantToken: created.participantToken, displayName: created.displayName };
-        const stored = store.saveParticipant(participant, true);
+        const into = target();
+        const stored = into.saveParticipant(participant, true);
         if (!current()) return;
-        if (!stored) return refused();
-        putReviewerChecks(checks => checks.set(participant.participantId, 'known'));
+        if (!stored) return refused(into);
+        confirmReviewer(participant.participantId);
       }
       syncStore();
-      setNameDialogMode(null);
       void loadComments();
-      const pending = takePendingJoin();
-      if (!pending) {
-        void flush();
-        return;
-      }
-      try {
-        saveNewComment(pending.draft);
-        pending.done();
-      } catch (error) {
-        pending.done(error instanceof Error ? error : new Error(String(error)));
-      }
+      resumeJoin();
+      void flush();
     } catch (error) {
       if (!current()) return;
       if (!(error instanceof ShareApiError)) {
@@ -911,7 +955,7 @@ export function ShareApp() {
       let failure = error;
       if (error.code === 'not_found' && renaming) {
         try {
-          if (!await linkStillValid(generation, currentToken) || !current()) return;
+          if (!await linkStillValid(generationRef.current, currentToken) || !current()) return;
           putReviewerChecks(checks => checks.set(renaming.participantId, 'unknown'));
           putCommentsLoad('error');
         } catch (checkError) {
@@ -931,7 +975,7 @@ export function ShareApp() {
         setNameBusy(false);
       }
     }
-  }, [saveNewComment, flush, handleTerminalError, linkStillValid, loadComments, nameDialogMode, putCommentsLoad, putReviewerChecks, putShare, reviewerKnown, syncStore, takePendingJoin]);
+  }, [flush, handleTerminalError, linkStillValid, loadComments, nameDialogMode, putCommentsLoad, putReviewerChecks, putShare, resumeJoin, reviewerKnown, syncStore, takePendingJoin]);
 
   const openSnapshot = useCallback(async (snapshotId: string, reveal?: { page: number; rect: Rect }) => {
     const paper = paperRef.current;

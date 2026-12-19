@@ -17,7 +17,8 @@ export interface StoredParticipant {
 // the entry against the intent as it is then (which may have changed meanwhile)
 // instead of clearing it. Saves from different tabs meet at the server, where
 // the latest save wins: a stale revision is rebased rather than shown. An entry
-// older than an intent the server already confirmed to any tab is dropped.
+// older than an intent the server already confirmed to any tab, or for a comment
+// the server deleted, is dropped.
 export type CommentIntent = { op: 'save'; body: string } | { op: 'delete' };
 
 export interface OutboxEntry {
@@ -73,6 +74,12 @@ export const queueEntryKey = (shareId: string, queueId: string, clientId: string
  * shares one clock, so a queued entry not newer than it was superseded by a confirmed save and is never sent.
  */
 export const confirmedKey = (shareId: string, clientId: string) => `${SHARE_STORAGE_PREFIX}confirmed:${shareId}:${clientId}`;
+/**
+ * Set once the server said the comment is gone (a delete confirmed, `deleted`, or a 404 for it while the link works).
+ * Deletion is terminal, so it supersedes every entry for the comment. It is only ever written, never changed, so no
+ * tab can lose it.
+ */
+export const deletedKey = (shareId: string, clientId: string) => `${SHARE_STORAGE_PREFIX}deleted:${shareId}:${clientId}`;
 
 /** Why a tab does not write: storage refused a write, or the browser gives it no Web Lock for its queue. */
 export type ReadOnlyReason = 'storage' | 'locks';
@@ -227,10 +234,10 @@ export function superseded(entry: Pick<OutboxEntry, 'updatedAt'>, confirmed: str
 /**
  * One tab's view of a share's reviewers and queues. The tab writes only its own queue (`queue`), while it holds
  * the queue's Web Lock (`ready`), writing every change through. Every other queue (`others`) belongs to another
- * open tab, or was left by a closed one until a tab takes its lock and adopts it. An entry that a confirmed save
- * superseded is neither shown, built on, adopted nor sent. When storage refuses a write, or the browser gives the
- * tab no lock, the store is read-only for the page's life: it holds no queue, shows what is stored and leaves its
- * former queue to be adopted.
+ * open tab, or was left by a closed one until a tab takes its lock and adopts it. An entry that a confirmed save or
+ * the comment's deletion superseded is neither shown, built on, adopted nor sent. When storage refuses a write, or
+ * the browser gives the tab no lock, the store is read-only for the page's life: it holds no queue, shows what is
+ * stored and leaves its former queue to be adopted.
  */
 export class ShareStore {
   readonly shareId: string;
@@ -255,17 +262,23 @@ export class ShareStore {
     this.readOnly = readOnlyShares.has(shareId) || !isLocalStorageAvailable() ? 'storage' : null;
   }
 
-  /** Whether a storage key belongs to this share's reviewers, queues or confirmed saves. */
+  /** Whether a storage key belongs to this share's reviewers, queues, confirmed saves or deleted comments. */
   owns(key: string): boolean {
     return key === participantStorageKey(this.shareId)
       || key.startsWith(`${SHARE_STORAGE_PREFIX}participant:${this.shareId}:`)
       || key.startsWith(`${SHARE_STORAGE_PREFIX}confirmed:${this.shareId}:`)
+      || key.startsWith(`${SHARE_STORAGE_PREFIX}deleted:${this.shareId}:`)
       || locateEntry(this.shareId, key) !== null;
   }
 
-  /** Whether a confirmed save in any tab of this browser superseded the entry. */
+  /** Whether the server told any tab of this browser that the comment is gone. */
+  deleted(clientId: string): boolean {
+    return readStorage(deletedKey(this.shareId, clientId)) !== null;
+  }
+
+  /** Whether a confirmed save or the comment's deletion, seen by any tab of this browser, superseded the entry. */
   superseded(entry: OutboxEntry): boolean {
-    return superseded(entry, confirmedAt(this.shareId, entry.clientId));
+    return this.deleted(entry.clientId) || superseded(entry, confirmedAt(this.shareId, entry.clientId));
   }
 
   /** Reads the reviewers and every other queue from storage; this tab's own queue is the one in memory. */
@@ -335,7 +348,7 @@ export class ShareStore {
     return this.dropSuperseded();
   }
 
-  /** Removes this tab's entries that a confirmed save in another tab superseded. Returns false when storage refused it. */
+  /** Removes this tab's entries that a confirmed save or deletion seen in another tab superseded. Returns false when storage refused it. */
   dropSuperseded(): boolean {
     if (!this.ready) return true;
     for (const entry of Object.values(this.queue)) {
@@ -399,8 +412,8 @@ export class ShareStore {
   /**
    * Applies a transition to one comment's entry and writes the result to this tab's queue. A reviewer's change
    * passes the participant a new entry is written for, and builds on `latest`; a server answer applies to this
-   * tab's own entry, and one that ends the entry records its intent as confirmed (the server has it, or the comment
-   * is gone). Returns false, changing nothing, while the tab does not write its queue or when storage refused the
+   * tab's own entry, and one that ends the entry records its intent as confirmed (the server has it; a comment the
+   * server says is gone ends with `gone` instead). Returns false, changing nothing, while the tab does not write its queue or when storage refused the
    * write.
    */
   apply(clientId: string, transition: (entry: QueuedEntry | undefined) => OutboxEntry | null, participantId?: string): boolean {
@@ -424,12 +437,23 @@ export class ShareStore {
   }
 
   /**
+   * The server said the comment is gone: records that for every tab and drops this tab's entry, whatever it intended.
+   * Returns false, changing nothing, while the tab does not write its queue or when storage refused the write.
+   */
+  gone(clientId: string): boolean {
+    if (!this.ready) return false;
+    if (!writeStorage(deletedKey(this.shareId, clientId), '1')) return this.refuse();
+    return !this.queue[clientId] || this.write(clientId, null);
+  }
+
+  /**
    * Stores a reviewer this tab joined as (`current`) or renamed. They are kept for good under their own key, and
-   * become the current reviewer when they join or already are. Returns false, changing nothing, while the tab
-   * does not write or when storage refused the write.
+   * become the current reviewer when they join or already are. The server already has them, so they are stored
+   * even before the tab holds its queue's lock (a page back from the back/forward cache waits for a new one).
+   * Returns false, changing nothing, once the tab is read-only or when storage refused the write.
    */
   saveParticipant(participant: StoredParticipant, current: boolean): boolean {
-    if (!this.ready) return false;
+    if (this.readOnly) return false;
     const value = JSON.stringify(participant);
     if (!writeStorage(knownParticipantKey(this.shareId, participant.participantId), value)) return this.refuse();
     const makeCurrent = current || this.participant?.participantId === participant.participantId;

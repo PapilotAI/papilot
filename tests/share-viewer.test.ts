@@ -18,6 +18,7 @@ import {
   editIntent,
   markCreateSent,
   confirmedKey,
+  deletedKey,
   mergeServerAndOutbox,
   knownParticipantKey,
   nextRequest,
@@ -268,14 +269,15 @@ function tab(shareId: string, queueId: string) {
 
 test('each tab writes only its own queue, one key per comment, for the reviewer it was written for', () => withStorage(({ backing }) => {
   const tabA = new ShareStore('shr_1', 'qa');
-  // Before it holds its queue's lock, a tab writes nothing.
-  assert.equal(tabA.saveParticipant(reviewer, true), false);
+  // Before it holds its queue's lock, a tab writes no queue entry.
   assert.equal(tabA.apply('cli-a', () => addComment('cli-a', payload), 'prt_1'), false);
   assert.equal(backing.size, 0);
-  assert.equal(tabA.start(), true);
+  // A reviewer the server created is stored even then, as when a join lands while a page back from the
+  // back/forward cache waits for its new lock.
   assert.equal(tabA.saveParticipant(reviewer, true), true);
   assert.deepEqual(JSON.parse(backing.get(participantStorageKey('shr_1'))!), reviewer);
   assert.deepEqual(JSON.parse(backing.get(knownParticipantKey('shr_1', 'prt_1'))!), reviewer);
+  assert.equal(tabA.start(), true);
 
   assert.equal(tabA.apply('cli-a', () => addComment('cli-a', payload, at(1)), 'prt_1'), true);
   assert.equal(stored(backing, queueEntryKey('shr_1', 'qa', 'cli-a')).participantId, 'prt_1');
@@ -413,6 +415,31 @@ test('a confirmed save supersedes older entries in every tab: they are not shown
   tabB.apply('cli-3', entry => settleSaved(entry, serverComment('cli-3', 2, 'Saved from B')));
   tabC.apply('cli-3', entry => settleSaved(entry, serverComment('cli-3', 3, 'Sent from C')));
   assert.equal(backing.get(confirmedKey('shr_cf', 'cli-3')), at(6), 'only the newest confirmed time is kept');
+}));
+
+test('a deleted comment supersedes every entry for it in every tab, whatever its time', () => withStorage(({ backing }) => {
+  const tabA = tab('shr_del', 'qa');
+  tabA.saveParticipant(reviewer, true);
+  // Tab A's edit is newer than tab B's delete, but the delete reached the server last.
+  const tabB = tab('shr_del', 'qb');
+  tabB.apply('cli-1', () => deleteIntent(undefined, 'cli-1', 1, at(1)), 'prt_1');
+  tabA.apply('cli-1', () => editIntent(undefined, 'cli-1', 'Newer edit', 1, at(2)), 'prt_1');
+  const sentByA = tabA.queue['cli-1'];
+  assert.equal(tabB.gone('cli-1'), true);
+  assert.equal('cli-1' in tabB.queue, false, 'tab B\'s entry is done');
+  assert.equal(backing.has(deletedKey('shr_del', 'cli-1')), true, 'every tab can read that the comment is gone');
+  assert.equal(tabA.deleted('cli-1'), true);
+  assert.equal(tabA.superseded(sentByA), true, 'tab A\'s newer edit is superseded too, so its late answer is not shown');
+  assert.equal(tabA.visible()['cli-1'], undefined);
+  assert.equal(tabA.latest('cli-1'), undefined);
+  assert.equal(tabA.dropSuperseded(), true);
+  assert.equal(backing.has(queueEntryKey('shr_del', 'qa', 'cli-1')), false);
+
+  // A late confirmation of the edit afterwards never clears the deletion.
+  tabA.apply('cli-1', () => editIntent(undefined, 'cli-1', 'Late', 1, at(3)), 'prt_1');
+  tabA.apply('cli-1', entry => settleSaved(entry, serverComment('cli-1', 2, 'Late')));
+  assert.equal(tabA.deleted('cli-1'), true);
+  assert.equal(new ShareStore('shr_del', 'qc').owns(deletedKey('shr_del', 'cli-1')), true, 'other tabs hear of it through storage events');
 }));
 
 test('a tab the browser gives no Web Lock never writes, but shows what is stored', () => withStorage(({ backing }) => {

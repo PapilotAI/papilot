@@ -129,6 +129,10 @@ function createMockShareState() {
       writeGate: null,
       heldWrites: 0,
       writes: [],
+      // Holds new participants until released, so a test can act while a join is in flight.
+      joinGate: null,
+      heldJoins: 0,
+      joins: 0,
     });
   };
 
@@ -194,6 +198,8 @@ function createMockShareState() {
     // GET /share requests held per link token, so a test can answer a link check late.
     viewGates: new Map(),
     heldViews: 0,
+    // `METHOD path` of every guest API answer the server has finished sending.
+    answered: [],
     nextCommentId: () => `cmt_${String(commentSeq++).padStart(6, '0')}`,
     nextParticipantId: () => `prt_${String(participantSeq++).padStart(6, '0')}`,
     nextParticipantToken: () => `ptok_${participantSeq}_${Math.random().toString(36).slice(2)}`,
@@ -209,6 +215,9 @@ async function startMockShareServer(state) {
     if (request.url.includes('?')) seenQueryStrings.push(request.url);
     if (request.url.endsWith('.bcmap')) fetchedBcmaps.push(request.url);
     applyShareHeaders(reply, false);
+  });
+  app.addHook('onResponse', async request => {
+    if (request.url.startsWith('/api/')) state.answered.push(`${request.method} ${request.url.split('?')[0]}`);
   });
 
   function authenticateLink(request, reply) {
@@ -311,6 +320,12 @@ async function startMockShareServer(state) {
     const share = authenticateLink(request, reply);
     if (!share) return;
     if (!share.acceptingComments) return reply.code(403).send({ error: 'Comments are closed', code: 'closed' });
+    share.joins += 1;
+    if (share.joinGate) {
+      share.heldJoins += 1;
+      await share.joinGate;
+      share.heldJoins -= 1;
+    }
     const displayName = String(request.body?.displayName || '').trim();
     if (!displayName) return reply.code(400).send({ error: 'Display name required', code: 'invalid_request' });
     const participantId = state.nextParticipantId();
@@ -506,9 +521,9 @@ const storedOutbox = (page, shareId) => page.evaluate(prefix => Object.keys(loca
   .filter(key => key.startsWith(prefix))
   .map(key => localStorage.getItem(key)), `papilot-share:queue:${shareId}:`);
 
-// Waits until every queue of the share belongs to an open tab: each queue in storage has its Web Lock held, and
-// every lock request still waiting is for a held queue lock. A queue a closed tab left has then been adopted by the
-// one tab granted its lock, and every other tab that waited for that lock has been granted it and let it go.
+// Waits until every queue of the share in storage has its Web Lock held, and every lock request still waiting is
+// for a held queue lock. A tab adopting a queue holds that queue's lock while it moves the entries, so this does not
+// show that an adoption finished; `queueAdopted` waits for one queue's adoption.
 const queuesSettled = (page, shareId) => expect.poll(() => page.evaluate(async id => {
   const prefix = `papilot-share:queue:${id}:`;
   const { held = [], pending = [] } = await navigator.locks.query();
@@ -516,6 +531,23 @@ const queuesSettled = (page, shareId) => expect.poll(() => page.evaluate(async i
   const storedQueues = Object.keys(localStorage).filter(key => key.startsWith(prefix)).map(key => key.slice(0, key.lastIndexOf(':')));
   return storedQueues.every(name => heldQueues.has(name)) && pending.every(lock => !lock.name.startsWith(prefix) || heldQueues.has(lock.name));
 }, shareId), { message: 'every queue of the share belongs to an open tab' }).toBe(true);
+
+// The name of the one queue of the share with entries in storage now, before the tab that wrote them leaves.
+async function queueWithEntries(page, shareId) {
+  const names = await page.evaluate(prefix => [...new Set(Object.keys(localStorage)
+    .filter(key => key.startsWith(prefix))
+    .map(key => key.slice(0, key.lastIndexOf(':'))))], `papilot-share:queue:${shareId}:`);
+  assert.equal(names.length, 1, `one queue has entries: ${names.join(', ')}`);
+  return names[0];
+}
+
+// Waits until a queue a tab left is adopted for good: its keys are gone, and no tab holds or waits for its lock, so
+// the tab granted it has finished moving its entries, and every other tab that waited for it has been granted it
+// and let it go without sending anything.
+const queueAdopted = (page, name) => expect.poll(() => page.evaluate(async queue => {
+  const { held = [], pending = [] } = await navigator.locks.query();
+  return !Object.keys(localStorage).some(key => key.startsWith(`${queue}:`)) && ![...held, ...pending].some(lock => lock.name === queue);
+}, name), { message: `${name} is adopted` }).toBe(true);
 
 // The share's queue locks held now, one per tab that writes its queue.
 const heldQueueLocks = (page, shareId) => page.evaluate(async prefix => (await navigator.locks.query()).held
@@ -526,6 +558,15 @@ function holdWrites(share) {
   share.writeGate = new Promise(resolve => { release = resolve; });
   return () => {
     share.writeGate = null;
+    release();
+  };
+}
+
+function holdJoins(share) {
+  let release;
+  share.joinGate = new Promise(resolve => { release = resolve; });
+  return () => {
+    share.joinGate = null;
     release();
   };
 }
@@ -628,6 +669,21 @@ async function holdTabWrites(page) {
     held.arrived += 1;
     await gate;
     await route.continue();
+  });
+  return { held, release };
+}
+
+// Holds the answers to this tab's comment writes in the browser until released. The server applies each write at
+// once; only its answer reaches the tab late.
+async function holdTabAnswers(page) {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const held = { answered: 0 };
+  await page.route(url => url.pathname.startsWith('/api/s/comments/'), async route => {
+    const response = await route.fetch();
+    held.answered += 1;
+    await gate;
+    await route.fulfill({ response });
   });
   return { held, release };
 }
@@ -1819,11 +1875,12 @@ try {
     await expect.poll(async () => (await storedOutbox(tabA, share.shareId)).length).toBe(2);
     await expect(tabB.locator('.share-comment-item')).toContainText(['Edited while offline', 'Queued while offline']);
     assert.equal(share.writes.length, 0);
+    const orphan = await queueWithEntries(tabA, share.shareId);
     await tabA.close();
     await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).sort().join(' | ')).toBe('Edited while offline | Queued while offline');
     await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
     await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
-    await queuesSettled(tabB, share.shareId);
+    await queueAdopted(tabB, orphan);
     assert.equal(share.writes.length, 2, 'tab B sends each entry once');
     await monitorB.assertClean('offline-close');
     await context.close();
@@ -1850,9 +1907,10 @@ try {
     await expect(tabB.locator('.share-comment-item')).toHaveCount(1);
     await expect(tabC.locator('.share-comment-item')).toHaveCount(1);
     const release = holdWrites(share);
+    const orphan = await queueWithEntries(tabA, share.shareId);
     await tabA.close();
     await expect.poll(() => share.heldWrites, { message: 'one tab adopts and sends it' }).toBe(1);
-    await queuesSettled(tabB, share.shareId);
+    await queueAdopted(tabB, orphan);
     assert.equal(share.heldWrites, 1, 'the other tab does not send it too');
     release();
     await expect.poll(() => liveComments(share, reviewer).map(comment => comment.body).join(' | ')).toBe('Left by a closed tab');
@@ -1861,7 +1919,7 @@ try {
       await expect(tab.locator('.share-comment-item')).toHaveCount(1);
       await expect(tab.locator('.share-sync-pill')).toHaveCount(0);
     }
-    await queuesSettled(tabB, share.shareId);
+    await queueAdopted(tabB, orphan);
     assert.equal(share.writes.length, 1, 'sent once');
 
     // A queue left before any tab was open is adopted by one of two tabs opening at once.
@@ -1877,7 +1935,7 @@ try {
     const tabE = await context.newPage();
     await Promise.all([openShare(tabD, 'tok_orphan_paper_123456', 'load'), openShare(tabE, 'tok_orphan_paper_123456', 'load')]);
     await expect.poll(() => share.heldWrites).toBe(1);
-    await queuesSettled(tabD, share.shareId);
+    await queueAdopted(tabD, `papilot-share:queue:${share.shareId}:closed-tab`);
     assert.equal(share.heldWrites, 1, 'only one of them sends it');
     releaseAgain();
     await expect.poll(() => liveComments(share, reviewer).length).toBe(2);
@@ -1923,6 +1981,80 @@ try {
     await tabB.screenshot({ path: path.join(SCREENSHOT_DIR, '35-deleted-in-other-tab-desktop-light.png'), animations: 'disabled' });
     await monitorA.assertClean('delete-edit-a');
     await monitorB.assertClean('delete-edit-b');
+    await context.close();
+  }
+
+  // 19d. A late answer never brings back a deleted comment: the server applies tab A's edit, but its answer reaches
+  //      tab A only after tab B deleted the comment, which both tabs already show as gone.
+  {
+    const share = addPaper('tok_late_answer_1234567', 'shr_lateanswer01', 'Late Answer Paper');
+    const reviewer = seedParticipant(share, 'Late Answer Reviewer');
+    const seededId = '19d19d19-19d1-419d-819d-19d19d19d19d';
+    seedComment(share, reviewer, seededId, 'Seeded body');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const tabA = await context.newPage();
+    const tabB = await context.newPage();
+    const monitorA = await attachMonitors(tabA);
+    const monitorB = await attachMonitors(tabB);
+    await openShare(tabA, 'tok_late_answer_1234567');
+    await openShare(tabB, 'tok_late_answer_1234567');
+    const seeded = tab => tab.locator(`.share-comment-item[data-comment="${seededId}"]`);
+    const answers = await holdTabAnswers(tabA);
+    await editCard(seeded(tabA), 'Edit answered late');
+    await expect.poll(() => answers.held.answered).toBe(1);
+    assert.equal(share.comments.get(seededId).body, 'Edit answered late', 'the server has the edit');
+    await expect(seeded(tabB)).toContainText('Edit answered late');
+    await seeded(tabB).getByRole('button', { name: 'Delete comment' }).click();
+    await expect.poll(() => share.comments.get(seededId).deletedAt).toBeTruthy();
+    for (const tab of [tabA, tabB]) await expect(tab.locator('.share-comment-item')).toHaveCount(0);
+    await expect(tabA.locator('.share-sync-pill'), 'tab A still waits for its answer').toHaveCount(1);
+    answers.release();
+    await expect(tabA.locator('.share-sync-pill')).toHaveCount(0);
+    assert.equal(await tabA.locator('.share-comment-item').count(), 0, 'the late answer does not bring the comment back');
+    await expect.poll(() => storedOutbox(tabA, share.shareId)).toEqual([]);
+    await monitorA.assertClean('late-answer-a');
+    await monitorB.assertClean('late-answer-b');
+    await context.close();
+  }
+
+  // 19e. The same when tab B's delete is older than tab A's edit but reaches the server after it: only the comment's
+  //      deletion, not the time of the save confirmed last, tells tab A its answer is stale. Tab B's delete is held
+  //      in its browser, and tab A does not see it before it edits.
+  {
+    const share = addPaper('tok_late_tombstone_12345', 'shr_latetomb01', 'Late Tombstone Paper');
+    const reviewer = seedParticipant(share, 'Late Tombstone Reviewer');
+    const seededId = '19e19e19-19e1-419e-819e-19e19e19e19e';
+    seedComment(share, reviewer, seededId, 'Seeded body');
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+    await rememberParticipant(context, share, reviewer);
+    const tabA = await context.newPage();
+    const tabB = await context.newPage();
+    await allowHoldingStorageEvents(tabA);
+    const monitorA = await attachMonitors(tabA);
+    const monitorB = await attachMonitors(tabB);
+    await openShare(tabA, 'tok_late_tombstone_12345');
+    await openShare(tabB, 'tok_late_tombstone_12345');
+    const seeded = tab => tab.locator(`.share-comment-item[data-comment="${seededId}"]`);
+    await tabA.evaluate(() => window.__holdStorageEvents());
+    const deletes = await holdTabWrites(tabB);
+    await seeded(tabB).getByRole('button', { name: 'Delete comment' }).click();
+    await expect.poll(() => deletes.held.arrived).toBe(1);
+    const answers = await holdTabAnswers(tabA);
+    await editCard(seeded(tabA), 'Newer edit answered late');
+    await expect.poll(() => answers.held.answered).toBe(1);
+    assert.equal(share.comments.get(seededId).body, 'Newer edit answered late');
+    deletes.release();
+    await expect.poll(() => share.comments.get(seededId).deletedAt).toBeTruthy();
+    await tabA.evaluate(() => window.__releaseStorageEvents());
+    for (const tab of [tabA, tabB]) await expect(tab.locator('.share-comment-item')).toHaveCount(0);
+    await expect(tabA.locator('.share-sync-pill'), 'tab A still waits for its answer').toHaveCount(1);
+    answers.release();
+    await expect(tabA.locator('.share-sync-pill')).toHaveCount(0);
+    assert.equal(await tabA.locator('.share-comment-item').count(), 0, 'the late answer does not bring the comment back');
+    await expect.poll(() => storedOutbox(tabA, share.shareId)).toEqual([]);
+    await monitorA.assertClean('late-tombstone-a');
+    await monitorB.assertClean('late-tombstone-b');
     await context.close();
   }
 
@@ -2410,9 +2542,10 @@ try {
     await expect(seeded(tabB)).toContainText('Final');
     await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
     assert.equal((await storedOutbox(tabB, share.shareId)).length, 1, 'tab A\'s older entry is still queued');
+    const orphan = await queueWithEntries(tabA, share.shareId);
     await tabA.close();
 
-    await queuesSettled(tabB, share.shareId);
+    await queueAdopted(tabB, orphan);
     await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
     assert.equal(share.comments.get(seededId).body, 'Final');
     assert.equal(share.comments.get(seededId).revision, 2);
@@ -2459,11 +2592,12 @@ try {
       await expect(seeded(tabB)).toContainText('Edited before leaving');
 
       // The mock server runs in this process, so every write counted from here on succeeds.
+      const cachedQueue = await queueWithEntries(tabA, share.shareId);
       await tabA.goto(`${origin}/s/elsewhere`);
       const failedWrites = share.writes.length;
       share.failNextWrite = false;
       await expect.poll(() => share.comments.get(seededId).body, { message: 'tab B adopts the cached tab\'s queue and sends it' }).toBe('Edited before leaving');
-      await queuesSettled(tabB, share.shareId);
+      await queueAdopted(tabB, cachedQueue);
       await expect.poll(() => storedOutbox(tabB, share.shareId)).toEqual([]);
       assert.equal((await heldQueueLocks(tabB, share.shareId)).length, 1, 'the cached tab holds no lock');
       await expect(tabB.locator('.share-sync-pill')).toHaveCount(0);
@@ -2482,6 +2616,119 @@ try {
       await expect(tabA.locator('.share-sync-pill')).toHaveCount(0);
       await monitorB.assertClean('back-forward-cache');
       await context.close();
+
+      // 32b–32d. A join or rename answered while the page is in the back/forward cache still belongs to the paper:
+      //          the page back from the cache, with its new queue, stores the reviewer or name, closes the name
+      //          dialog and saves the comment that waited for it. Each request is held on the server until released.
+      const cachedContext = async () => {
+        const cached = await cachingBrowser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'light', locale: 'en-US' });
+        await cached.addInitScript(() => {
+          window.__pageTransitions = [];
+          for (const type of ['pagehide', 'pageshow']) window.addEventListener(type, event => window.__pageTransitions.push(`${type}:${event.persisted}`));
+        });
+        return cached;
+      };
+      const cameBackFromCache = page => expect.poll(() => page.evaluate(() => window.__pageTransitions.join(' ')), { message: 'the page came back from the back/forward cache' })
+        .toBe('pageshow:false pagehide:true pageshow:true');
+      const answers = request => state.answered.filter(answer => answer === request).length;
+      const joinsAnswered = () => answers('POST /api/s/participants');
+      const startJoin = async (page, name, body) => {
+        await addPointComment(page, body, 0.3);
+        const dialog = page.locator('dialog.share-dialog[open]');
+        await dialog.getByLabel('Name').fill(name);
+        await dialog.getByRole('button', { name: 'Continue' }).click();
+        await expect(dialog.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+        return dialog;
+      };
+
+      // 32b. The join is answered while the page is away.
+      {
+        const paper = addPaper('tok_bfcache_join_early_12', 'shr_bfjoinearly01', 'Join Answered Away Paper');
+        const cached = await cachedContext();
+        const tab = await cached.newPage();
+        const monitor = await attachMonitors(tab);
+        await openShare(tab, 'tok_bfcache_join_early_12');
+        const release = holdJoins(paper);
+        const dialog = await startJoin(tab, 'Away Reviewer', 'Waiting for my name');
+        await expect.poll(() => paper.heldJoins).toBe(1);
+        const answered = joinsAnswered();
+        await tab.goto(`${origin}/s/elsewhere`);
+        release();
+        await expect.poll(joinsAnswered).toBe(answered + 1);
+        await tab.goBack({ waitUntil: 'commit' });
+        await cameBackFromCache(tab);
+        await expect(dialog).toHaveCount(0);
+        await expect.poll(() => [...paper.comments.values()].map(comment => comment.body)).toEqual(['Waiting for my name']);
+        await expect(tab.locator('.share-comment-item')).toContainText(['Waiting for my name']);
+        await expect(tab.locator('.share-name-chip')).toContainText('Away Reviewer');
+        await expect(tab.locator('.share-sync-pill')).toHaveCount(0);
+        await expect.poll(() => storedOutbox(tab, paper.shareId)).toEqual([]);
+        assert.equal(paper.joins, 1, 'joined once');
+        assert.equal(paper.participants.size, 1);
+        await monitor.assertClean('bfcache-join-early');
+        await cached.close();
+      }
+
+      // 32c. The page comes back before the join is answered, and the reviewer presses Continue again.
+      {
+        const paper = addPaper('tok_bfcache_join_late_123', 'shr_bfjoinlate01', 'Join Answered Back Paper');
+        const cached = await cachedContext();
+        const tab = await cached.newPage();
+        const monitor = await attachMonitors(tab);
+        await openShare(tab, 'tok_bfcache_join_late_123');
+        const release = holdJoins(paper);
+        const dialog = await startJoin(tab, 'Returning Reviewer', 'Saved after coming back');
+        await expect.poll(() => paper.heldJoins).toBe(1);
+        await tab.goto(`${origin}/s/elsewhere`);
+        await tab.goBack({ waitUntil: 'commit' });
+        await cameBackFromCache(tab);
+        await expect.poll(() => heldQueueLocks(tab, paper.shareId).then(names => names.length), { message: 'the page writes a new queue' }).toBe(1);
+        await expect(dialog.getByRole('button', { name: 'Saving…' }), 'the join in flight is still shown').toBeDisabled();
+        await dialog.locator('form').evaluate(form => form.requestSubmit());
+        release();
+        await expect(dialog).toHaveCount(0);
+        await expect.poll(() => [...paper.comments.values()].map(comment => comment.body)).toEqual(['Saved after coming back']);
+        await expect(tab.locator('.share-name-chip')).toContainText('Returning Reviewer');
+        await expect(tab.locator('.share-sync-pill')).toHaveCount(0);
+        await addPointComment(tab, 'A second comment', 0.5);
+        await expect.poll(() => paper.comments.size).toBe(2);
+        await expect(tab.locator('dialog.share-dialog[open]')).toHaveCount(0);
+        assert.equal(paper.joins, 1, 'joined once');
+        assert.equal(paper.participants.size, 1);
+        await monitor.assertClean('bfcache-join-late');
+        await cached.close();
+      }
+
+      // 32d. A rename answered while the page is away shows the new name once the page is back.
+      {
+        const paper = addPaper('tok_bfcache_rename_12345', 'shr_bfrename01', 'Rename Answered Away Paper');
+        const renamer = seedParticipant(paper, 'Old Name');
+        const cached = await cachedContext();
+        await rememberParticipant(cached, paper, renamer);
+        const tab = await cached.newPage();
+        const monitor = await attachMonitors(tab);
+        await openShare(tab, 'tok_bfcache_rename_12345');
+        await expect(tab.locator('.share-name-chip')).toContainText('Old Name');
+        const release = holdWrites(paper);
+        const dialog = tab.locator('dialog.share-dialog[open]');
+        await tab.getByRole('button', { name: 'Change your name' }).click();
+        await dialog.getByLabel('Name').fill('New Name');
+        await dialog.getByRole('button', { name: 'Save name' }).click();
+        await expect.poll(() => paper.heldWrites).toBe(1);
+        const renamed = answers('PATCH /api/s/participants/me');
+        await tab.goto(`${origin}/s/elsewhere`);
+        release();
+        await expect.poll(() => answers('PATCH /api/s/participants/me')).toBe(renamed + 1);
+        assert.equal(paper.participants.get(renamer.participantToken).displayName, 'New Name');
+        await tab.goBack({ waitUntil: 'commit' });
+        await cameBackFromCache(tab);
+        await expect(dialog).toHaveCount(0);
+        await expect(tab.locator('.share-name-chip')).toContainText('New Name');
+        const storedName = await tab.evaluate(key => JSON.parse(localStorage.getItem(key)).displayName, `papilot-share:${paper.shareId}`);
+        assert.equal(storedName, 'New Name');
+        await monitor.assertClean('bfcache-rename');
+        await cached.close();
+      }
     } finally {
       await cachingBrowser.close();
     }
@@ -2493,7 +2740,7 @@ try {
     assert.ok(!qs.includes('ptok_'), `Participant token must never appear in query string: ${qs}`);
   }
 
-  console.log('PASS: Share reviewer viewer verified across desktop/mobile, light/dark, CJK/embedded fonts, offline retry, 409 rebase (latest save wins), independent tabs with per-tab queues, adoption of closed tabs\' queues, concurrent joins, superseded entries, back/forward cache, no Web Locks, earlier version, all states, and zero CSP violations');
+  console.log('PASS: Share reviewer viewer verified across desktop/mobile, light/dark, CJK/embedded fonts, offline retry, 409 rebase (latest save wins), independent tabs with per-tab queues, adoption of closed tabs\' queues, concurrent joins, superseded entries, late answers after a delete, back/forward cache (also during a join or rename), no Web Locks, earlier version, all states, and zero CSP violations');
 } finally {
   await browser.close();
   await app.close();
