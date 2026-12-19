@@ -100,6 +100,10 @@
     white-space: nowrap;
     color: var(--text);
   }
+
+  .work-shimmer[data-shimmer="active"] .work-shimmer-aligned[data-shimmer-text]::before {
+    content: attr(data-shimmer-text);
+  }
 }
 
 /* Upgraded .working telemetry bar: calm step shimmer + tabular monospace elapsed timer. */

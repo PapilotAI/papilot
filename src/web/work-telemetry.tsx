@@ -182,6 +182,8 @@ export function ActivityShimmer({
     return <span className={className}>{children}</span>;
   }
 
+  const shimmerText = typeof children === 'string' || typeof children === 'number' ? String(children) : null;
+
   return (
     <span
       ref={ref}
@@ -191,7 +193,12 @@ export function ActivityShimmer({
       <span className="work-shimmer-base">{children}</span>
       <span className="work-shimmer-overlay" aria-hidden="true">
         <span className="work-shimmer-counter">
-          <span className="work-shimmer-aligned">{children}</span>
+          <span
+            className="work-shimmer-aligned"
+            data-shimmer-text={shimmerText ?? undefined}
+          >
+            {shimmerText === null ? children : null}
+          </span>
         </span>
       </span>
     </span>
