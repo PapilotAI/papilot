@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { authorHue, authorInitials, contrastOn, noteAuthorKey, noteAuthors, noteReviewer, OWNER_AUTHOR_KEY } from '../src/note-authors.ts';
-import { authorText, chatQuoteWhere, messageNotes, noteAttribution, notesInstructions, promptReviewers, quotedReviewers, readNotesInstructions, reviewNotesInstructions, summarizeNotes } from '../src/notes.ts';
+import { authorText, chatQuoteWhere, messageNotes, noteAttribution, notesInstructions, promptReviewers, quotedReviewers, readNotesInstructions, REVIEWER_FEEDBACK, reviewNotesInstructions, summarizeNotes } from '../src/notes.ts';
 import { workflowNotes, workflowRequests } from '../src/server/collaboration.ts';
 import { buildRouterPrompt, deterministicFallbackPlan, parseRouterPlan, promptNote, type NoteCluster } from '../src/server/collaboration-plan.ts';
 import { buildJudgePrompt, buildPatchWorkerPrompt } from '../src/server/collaboration-race.ts';
@@ -267,4 +267,15 @@ test('a note copied out of a prompt keeps who wrote it', () => {
   assert.equal(noteAttribution({ where: 'Page 1 · from reviewer "Eve"', reviewer: { name: 'Eve' } }), 'from reviewer "Eve"');
   assert.equal(noteAttribution({ where: chatQuoteWhere('You', ['Ada', 'Eve']) }), 'quoting reviewer "Ada", quoting reviewer "Eve"');
   assert.equal(noteAttribution({ where: 'Page 1' }), '');
+});
+
+test('a returned reviewer note sent again gets the reviewer guidance and reads back with a source location after the reviewer', () => {
+  const returned = { where: 'Page 1 · from reviewer "Eve" · main.tex lines 1–2', quote: 'colour', comment: 'Always use British spelling.', reviewer: { id: 'share:shr_1:prt_1', name: 'Eve' } };
+  const prompt = reviewNotesInstructions([returned]);
+  assert.ok(prompt.includes(REVIEWER_FEEDBACK));
+  assert.match(prompt, /A reviewer's note names them as "from reviewer"/);
+  assert.match(prompt, /Reviewer comment: "Always use British spelling\."/);
+  assert.deepEqual(readNotesInstructions(prompt), [{ reviewer: { name: 'Eve' }, where: returned.where, quote: 'colour', comment: 'Always use British spelling.' }]);
+  const own = reviewNotesInstructions([{ where: 'Page 1 · main.tex lines 1–2', quote: 'colour', comment: 'Fine.' }]);
+  assert.ok(!own.includes(REVIEWER_FEEDBACK), 'the author\'s own notes get no reviewer guidance');
 });
