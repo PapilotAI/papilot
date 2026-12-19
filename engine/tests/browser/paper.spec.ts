@@ -2091,7 +2091,23 @@ test("side-by-side fit page handles a deleted cover page and a taller Before pag
     });
     await page.goto("/?task=tighten-design");
     await expect.poll(() => page.locator(".paper-page canvas").count()).toBeGreaterThan(0);
-    await page.getByRole("button", { name: "Side by side", exact: true }).click();
+    // Scroll midway down stacked page 1, switch to fit-page side by side, then
+    // immediately switch back and verify the original PDF line is preserved.
+    await page.evaluate(() => {
+      (window as unknown as { latestReader?: { capture?: () => { page: number; left: number; top: number } | null } }).latestReader = undefined;
+      window.addEventListener("papilot:review:pdf-reader-state", (event) => {
+        const detail = (event as CustomEvent<{ capture?: () => { page: number; left: number; top: number } | null } | null>).detail;
+        if (detail) (window as unknown as { latestReader?: typeof detail }).latestReader = detail;
+      });
+      window.dispatchEvent(new CustomEvent("papilot:review:pdf-reader-command", { detail: { type: "state" } }));
+      window.dispatchEvent(new CustomEvent("papilot:review:pdf-reader-command", { detail: { type: "jump", page: 1, left: 0, top: 320 } }));
+    });
+    const beforeTop = await expect
+      .poll(() => page.evaluate(() => (window as unknown as { latestReader?: { capture?: () => { page: number; left: number; top: number } | null } }).latestReader?.capture?.()?.top ?? 999))
+      .toBeLessThan(400)
+      .then(() => page.evaluate(() => (window as unknown as { latestReader?: { capture?: () => { page: number; left: number; top: number } | null } }).latestReader!.capture!()!.top));
+    const toggle = page.getByRole("button", { name: "Side by side", exact: true });
+    await toggle.click();
     const rows = page.locator(".compare-row");
     await expect(rows).toHaveCount(2);
     // Row 0 is the deleted cover paired with a blank page; row 1 pairs the
@@ -2109,6 +2125,14 @@ test("side-by-side fit page handles a deleted cover page and a taller Before pag
           && box.left >= viewport.left - 1 && box.right <= viewport.right + 1;
       });
     })).toBe(true);
+    await toggle.click();
+    await expect(page.locator(".paper-page")).toHaveCount(1);
+    await expect.poll(() => page.evaluate(() => {
+      const top = (window as unknown as { latestReader?: { capture?: () => { page: number; left: number; top: number } | null } }).latestReader?.capture?.()?.top ?? 999;
+      return Math.abs(top - 320);
+    })).toBeLessThan(20);
+    const afterTop = await page.evaluate(() => (window as unknown as { latestReader?: { capture?: () => { page: number; left: number; top: number } | null } }).latestReader!.capture!()!.top);
+    expect(Math.abs(afterTop - beforeTop)).toBeLessThan(15);
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }

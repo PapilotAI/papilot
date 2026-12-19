@@ -186,9 +186,14 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     return { page: place.page + 1, left: place.x ?? 0, top: Math.max(0, place.height - place.y) };
   };
   state.capture = capturePosition;
+  let handedSpot: { page: number; y: number; x?: number | null; scrollTop: number } | null = null;
   const mark = () => {
     const place = currentSpot();
     if (!place) return;
+    if (handedSpot && handedSpot.page === place.page) {
+      spot = { pdf: pdf.fingerprints[0] ?? '', round: roundOf(key), page: handedSpot.page, y: handedSpot.y, x: handedSpot.x ?? place.x };
+      return;
+    }
     spot = { pdf: pdf.fingerprints[0] ?? '', round: roundOf(key), page: place.page, y: place.y, x: place.x };
   };
   const update = () => {
@@ -320,6 +325,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
   const goTo = (page: number, y: number | null = null, x: number | null = null) => {
     const number = Math.max(1, Math.min(pdf.numPages, page)), element = pages()[number - 1];
     if (!element) return;
+    handedSpot = null;
     activeColumn = x !== null ? { page: number - 1, x } : null;
     state = { ...state, page: number };
     if (state.zoom.value === 'page-fit') resize();
@@ -366,9 +372,11 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     }
     state = { ...state, zoom: { ...state.zoom, scale } };
     if (keep) goBack(keep);
+    if (handedSpot) handedSpot.scrollTop = root.scrollTop;
     initialized = true; position = capture(); update();
   };
   const zoom = (value: string, origin?: [number, number]) => {
+    handedSpot = null;
     // Anchor the actual slice under the fingers: a whole review page also
     // contains controls whose height does not scale with its PDF content.
     const hit = origin && document.elementFromPoint(...origin)?.closest<HTMLElement>('.paper-slice,.pdf-strip,[data-reading-anchor],[data-reader-page]');
@@ -398,6 +406,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     else if (action.type === 'closeFind') search.close();
   };
   const scroll = () => {
+    if (handedSpot && Math.abs(root.scrollTop - handedSpot.scrollTop) > 1) handedSpot = null;
     position = capture();
     cancelAnimationFrame(tick); tick = requestAnimationFrame(update);
     clearTimeout(timer); timer = setTimeout(persist, 150);
@@ -429,6 +438,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const col = target?.closest<HTMLElement>('.paper-column');
     const pageEl = col?.closest<HTMLElement>('[data-reader-page]');
     if (col && pageEl && col.dataset.colLeft !== undefined) {
+      handedSpot = null;
       activeColumn = { page: Number(pageEl.dataset.readerPage), x: Number(col.dataset.colLeft) };
       mark();
     }
@@ -445,6 +455,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
           root.scrollTop = destination(target, null);
         }
         root.scrollLeft = 0;
+        handedSpot = { page: handed.page, y: handed.y, x: handed.x, scrollTop: root.scrollTop };
       } else {
         const handedY = Number(element.dataset.pdfHeight) - handed.y;
         const handedLeft = destinationLeft(element, handedY, handed.x ?? null);
