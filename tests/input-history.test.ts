@@ -244,9 +244,11 @@ test('taskPromptHistory keeps only the author’s typed prompts', () => {
     { ...base, id: 'u4', type: 'user', text: '', meta: { sendsFeedback: true } },
     { ...base, id: 'u5', type: 'user', text: reviewInstructions },
     { ...base, id: 'u6', type: 'user', text: notesInstructions([{ id: 'n1', projectId: 'p1', key: 'k1', page: 0, rect: [0, 0, 0.1, 0.1], quote: 'quote', comment: 'Fix typo', source: null, createdAt: 1 }]) },
-    { ...base, id: 'u7', type: 'user', text: 'Focus on section 2', meta: { notes: [{ where: 'Page 2', quote: 'foo', comment: 'bar' }] } },
+    { ...base, id: 'u7', type: 'user', text: 'Focus on section 2', meta: { notes: [{ where: 'Page 2', quote: 'foo', comment: 'bar' }], request: 'Focus on section 2' } },
     { ...base, id: 'u8', type: 'user', text: mergeReviewPrompt },
     { ...base, id: 'u9', type: 'user', text: '   ' },
+    // An older notes prompt that cannot be read back, with a reviewer's comment in it.
+    { ...base, id: 'u10', type: 'user', text: 'Revise the manuscript according to these notes the author marked on the compiled PDF. Follow both the overall request and the notes.\n\nOverall request:\nPlease:\n\n1. Tighten.\n\n1. Page 1 · from reviewer "Eve"\n   PDF text: "We show"\n   Reviewer comment: "Always say prove."' },
   ];
   assert.deepEqual(taskPromptHistory(items), ['Polish the abstract', 'Focus on section 2']);
 });

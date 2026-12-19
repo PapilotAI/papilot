@@ -29,12 +29,14 @@ export function SubmittedNoteContent({ note, index, children }: { note: NoteSumm
   // Such an excerpt may mix their words with others', so any part of it names them.
   // Messages read back from their text have no chat place, only the "Chat ·" heading.
   const quoting = source === 'chat' || /^Chat (?:·|-) /i.test(note.where) ? quotedReviewers(note) : [];
+  // The location names a reviewer too, in their note's heading or the one quoting them.
+  const named = [...(note.reviewer ? [note.reviewer.name] : []), ...quoting];
   return <>
     <div className="sent-note-excerpt" data-source={source}>
       <div className="sent-note-heading" data-source={source}>
         <span className="sent-note-where">
           <span className="sent-note-number" aria-hidden="true">{index + 1}</span>
-          <span className="sent-note-location">{note.chat
+          <span className="sent-note-location" data-reviewers={named.length ? JSON.stringify(named) : undefined}>{note.chat
             ? <><span className="sent-note-source">{t('Chat')}</span><span className="sent-note-speaker">{speaker}</span></>
             : noteLocation(note.where)}</span>
         </span>

@@ -682,7 +682,7 @@ test('one task carries PDF notes, a skill and the overall request; retries leave
     assert.deepEqual(item.meta?.skill, { id: 'polish', name: 'Polish' });
     assert.deepEqual(item.meta?.notes, [{ id: note.id, where: 'Page 1 · main.tex lines 10–12', quote: note.quote, comment: note.comment, anchor: { sources: [{ file: 'main.tex', lines: [10, 12] }] } }]);
     assert.match(run.prompt, /<skill name="Polish">/);
-    assert.match(run.prompt, /Overall request:\nKeep all technical terms\./);
+    assert.match(run.prompt, /Overall request:\n {3}Keep all technical terms\./);
     assert.match(run.prompt, /Original source\./);
     assert.match(run.prompt, /Note: Shorten this\./);
     assert.equal(f.store.annotations('thesis')[0].taskId, payload.id);

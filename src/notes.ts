@@ -47,6 +47,9 @@ const marks = (notes: Pick<NoteSummary, 'kind'>[], markdown = false) => notes.so
 const heading = (note: NoteSummary) => `${note.where}${note.group ? ` · Color group: ${GROUP_NAMES[note.group]}` : ''}${note.stamp ? ` · Quick note: ${note.stamp}` : ''}${note.kind === 'delete' ? note.comment.trim() ? ' · Replace' : ' · Delete' : ''}`;
 const isChatSummary = (note: Pick<NoteSummary, 'chat' | 'where'>) => Boolean(note.chat) || /^Chat (?:·|-) /i.test(note.where);
 const indentContinuation = (value: string) => value.replace(/\n/g, '\n    ');
+// The overall request's later lines are indented, so a numbered list in it
+// cannot pass for the notes that follow and the message still reads back.
+const overall = (request: string) => request.trim().replace(/\n/g, '\n   ');
 const indentContext = (line: string) => `   ${indentContinuation(line)}`;
 const marked = (note: Pick<NoteSummary, 'kind' | 'quote'> & Partial<Pick<NoteSummary, 'chat' | 'where' | 'reviewer'>>, markdown = false) => {
   const reviewer = Boolean(note.reviewer);
@@ -90,9 +93,9 @@ export function reviewNotesInstructions(notes: NoteSummary[], request = '') {
   const hasChat = notes.some(isChatSummary);
   const items = notes.map((note, index) => `${index + 1}. ${heading(note)}\n${note.context?.length ? note.context.map(line => `${indentContext(line)}\n`).join('') : ''}${marked(note)}${comment(note)}`);
   if (allChat) {
-    return `${CHAT_PREAMBLE} ${NOTE_INTENT}${notes.some(quotesReviewer) ? ` ${REVIEWER_FEEDBACK}` : ''}${request.trim() ? ` Overall request: ${request.trim()}\n\n` : ''}\n\n${items.join('\n\n')}`;
+    return `${CHAT_PREAMBLE} ${NOTE_INTENT}${notes.some(quotesReviewer) ? ` ${REVIEWER_FEEDBACK}` : ''}${request.trim() ? ` Overall request: ${overall(request)}\n\n` : ''}\n\n${items.join('\n\n')}`;
   }
-  return `${PREAMBLE} ${NOTE_INTENT}${notes.some(note => note.group) ? ` ${GROUP_INSTRUCTIONS}` : ''}${marks(notes)}${request.trim() ? ` Overall request: ${request.trim()}\n\n` : ''} These notes refer to the displayed review round and its Before, After or Unchanged text. Region coordinates are percentages of the displayed PDF strip (left, top, right, bottom); any quoted text for a region is nearby context. If an edit is requested, read the current source before changing it. Preserve accepted changes and do not reintroduce rejected edits unless a note explicitly asks for it.${notes.some(note => note.paper && !note.paper.noImage) ? ' A note on a "PDF page" was made on the paper as the author read it rather than on a review strip; its attached page image shows where.' : ''}${hasChat ? ' A note headed "Chat · …" quotes an earlier message in this conversation rather than the PDF.' : ''}${notes.some(quotesReviewer) ? ` ${REVIEWER_FEEDBACK}` : ''}\n\n${items.join('\n\n')}`;
+  return `${PREAMBLE} ${NOTE_INTENT}${notes.some(note => note.group) ? ` ${GROUP_INSTRUCTIONS}` : ''}${marks(notes)}${request.trim() ? ` Overall request: ${overall(request)}\n\n` : ''} These notes refer to the displayed review round and its Before, After or Unchanged text. Region coordinates are percentages of the displayed PDF strip (left, top, right, bottom); any quoted text for a region is nearby context. If an edit is requested, read the current source before changing it. Preserve accepted changes and do not reintroduce rejected edits unless a note explicitly asks for it.${notes.some(note => note.paper && !note.paper.noImage) ? ' A note on a "PDF page" was made on the paper as the author read it rather than on a review strip; its attached page image shows where.' : ''}${hasChat ? ' A note headed "Chat · …" quotes an earlier message in this conversation rather than the PDF.' : ''}${notes.some(quotesReviewer) ? ` ${REVIEWER_FEEDBACK}` : ''}\n\n${items.join('\n\n')}`;
 }
 
 export function notesInstructions(notes: Annotation[], request = '', groupInstructions: GroupInstructions = {}) {
@@ -108,7 +111,7 @@ export function notesInstructions(notes: Annotation[], request = '', groupInstru
     const source = note.source?.excerpt ? [sourceLabel, `   ${fence}${lang}`, ...note.source.excerpt.split('\n').map(line => '   ' + line), `   ${fence}`] : [];
     return [`${index + 1}. ${heading({ ...note, where })}`, ...(note.context || []).map(indentContext), ...source, marked({ ...note, reviewer }, markdown), comment({ ...note, reviewer }).slice(1)].join('\n');
   });
-  const scope = request.trim() ? ` Follow both the overall request and the notes.\n\nOverall request:\n${request.trim()}` : '';
+  const scope = request.trim() ? ` Follow both the overall request and the notes.\n\nOverall request:\n   ${overall(request)}` : '';
   const groups = NOTE_GROUPS.filter(group => groupInstructions[group]?.trim() && notes.some(note => note.group && canonicalGroup(note.group) === group));
   const directions = groups.length ? `\n\nInstructions for color groups (apply only to the attached locations in that group):\n${groups.map(group => `${GROUP_NAMES[group]}:\n   ${groupInstructions[group]!.trim().replace(/\n/g, '\n   ')}`).join('\n')}` : '';
   const lead = markdown
@@ -188,6 +191,21 @@ export function readNotesInstructions(text: string): NoteSummary[] | null {
   }
   return notes.length ? notes : null;
 }
+
+// A user message as the timeline keeps it: its text, and the notes and overall request sent with them.
+type SentMessage = { text: string; meta?: { notes?: NoteSummary[]; request?: string } };
+/** The notes a message carries, with who wrote them: saved with it, or read back from the prompt Papilot wrote from them. */
+export const messageNotes = (message: SentMessage): NoteSummary[] => message.meta?.notes?.length ? message.meta.notes : readNotesInstructions(message.text) ?? [];
+/** The author's own words in a message: the overall request sent with notes, or the text of any other message. A prompt Papilot wrote from notes is never the author's words, even one that cannot be read back. */
+export const authorText = (message: SentMessage) => (message.meta?.notes?.length ? message.meta.request ?? '' : isNotesPrompt(message.text) ? '' : message.text).trim();
+/** The reviewers a prompt Papilot wrote from notes names in its headings, for one that cannot be read back as notes. */
+export const promptReviewers = (text: string) => isNotesPrompt(text)
+  ? [...new Set([...text.matchAll(/(?:from|quoting) reviewer ("(?:[^"\\\n]|\\.)*")/g)].flatMap(match => json(match[1]!) ?? []))] : [];
+/** Who a note's text comes from when it is not only the author's, in the prompt headings' words, for text outside a prompt such as a copied note. */
+export const noteAttribution = (note: Pick<NoteSummary, 'reviewer' | 'where'>) => {
+  const { reviewer, quotedReviewers: quoting = [] } = noteProvenance(note);
+  return [...(reviewer ? [`from reviewer ${JSON.stringify(reviewer)}`] : []), ...quoting.map(name => `quoting reviewer ${JSON.stringify(name)}`)].join(', ');
+};
 
 // One JSON string, or null when the text is anything else.
 function json(text: string): string | null {

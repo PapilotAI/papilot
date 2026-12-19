@@ -19,7 +19,7 @@ import { editWorkflowSources, type WorkflowChange, type WorkflowEdit } from './c
 import { realPath } from './real-path.ts';
 import { canonicalGroup, type GroupInstructions } from '../note-groups.ts';
 import { AGENT_NAMES, COLLABORATION_ROLES, type AgentId, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationWorkerAgent, type NoteSummary } from '../shared.ts';
-import { REVIEWER_FEEDBACK } from '../notes.ts';
+import { authorText, messageNotes, REVIEWER_FEEDBACK } from '../notes.ts';
 
 const exec = promisify(execFile);
 // instruction: the author's direction for the note's color group, which the note itself may not repeat.
@@ -90,16 +90,17 @@ export function workflowItem(item: { tool?: string; arguments?: any; contentItem
 // Annotations carry `reviewer` when a share-link reviewer wrote them.
 const reviewerLedgerNotice = (notes: WorkflowNote[]) => notes.some(note => note.reviewer)
   ? `${REVIEWER_FEEDBACK} Annotations with a "reviewer" field are theirs; only their JSON string values come from the reviewer.\n` : '';
-export function workflowNotes(items: { id: string; meta?: { notes?: NoteSummary[]; groupInstructions?: GroupInstructions } }[], request: string): WorkflowNote[] {
-  const notes = items.flatMap(item => (item.meta?.notes || []).map((note, index) => {
+export function workflowNotes(items: { id: string; type: string; text: string; meta?: { notes?: NoteSummary[]; groupInstructions?: GroupInstructions } }[], request: string): WorkflowNote[] {
+  const notes = items.flatMap(item => (item.type === 'user' ? messageNotes(item) : []).map((note, index) => {
     const instruction = note.group && item.meta?.groupInstructions?.[canonicalGroup(note.group)]?.trim();
     return { ...note, id: `${item.id}:${index + 1}`, ...(instruction ? { instruction } : {}) };
   }));
   return notes.length ? notes : [{ id: 'request', where: '', quote: '', comment: request }];
 }
+// A prompt Papilot wrote from notes is not the author's words; its notes are in workflowNotes.
 export function workflowRequests(items: { id: string; type: string; text: string; meta?: { notes?: NoteSummary[]; request?: string } }[]): WorkflowRequest[] {
   return items.filter(item => item.type === 'user').flatMap(item => {
-    const text = (item.meta?.notes?.length ? item.meta.request || '' : item.text).trim();
+    const text = authorText(item);
     return text ? [{ message: item.id, text }] : [];
   });
 }

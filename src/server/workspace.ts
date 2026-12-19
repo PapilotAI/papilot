@@ -51,7 +51,7 @@ import { LANGUAGES } from '../../engine/src/locales.ts';
 import { taskCaptionFrom, taskCaptionInstructions } from '../task-caption.ts';
 import { preparedNoteOptionsInstructions, readPreparedNoteOptions, savePreparedNoteOptions, prepareNoteComparisons } from './prepared-note-options.ts';
 import { assistantSummary, mergeDeclaredNoteLinks, noteLinksInstructions, readDeclaredNoteLinks } from './note-links.ts';
-import { notesInstructions, reviewNotesInstructions, summarizeNotes } from '../notes.ts';
+import { authorText, isNotesPrompt, messageNotes, notesInstructions, reviewNotesInstructions, summarizeNotes } from '../notes.ts';
 import { canonicalGroup, groupsWithoutInstructions, parseGroupInstructions, type GroupInstructions } from '../note-groups.ts';
 import { commitChanges, gitCommit, gitRemote, gitStatus, mergeConflicts, mergeInProgress, recentCommitSubjects } from './manuscript.ts';
 import { Memory, memoryDigest, memoryUpdate } from './memory.ts';
@@ -518,18 +518,22 @@ export class Workspace extends EventEmitter {
         if (!run) return null;
         const items = this.store.items(task.id);
         const userItem = items.find(item => item.id === run.id);
+        // A prompt Papilot wrote from notes is never the author's words; its notes keep who wrote them.
+        const notes = userItem ? messageNotes(userItem) : [];
         const prior = items
-          .filter(item => item.id !== run.id && (item.type === 'user' || item.type === 'assistant') && item.text?.trim())
+          .filter(item => item.id !== run.id && (item.type === 'user' || item.type === 'assistant'))
+          .map(item => ({ type: item.type, text: item.type === 'user' ? authorText(item) : item.text?.trim() || '' }))
+          .filter(item => item.text)
           .slice(-4)
-          .map(item => `${item.type === 'user' ? 'Author' : 'Assistant'}: ${item.text.trim().slice(0, 600)}`)
+          .map(item => `${item.type === 'user' ? 'Author' : 'Assistant'}: ${item.text.slice(0, 600)}`)
           .join('\n\n');
         return {
           taskId: task.id,
           runId: run.id,
           worktree: task.worktree,
-          notes: userItem?.meta?.notes || [],
+          notes,
           groupInstructions: userItem?.meta?.groupInstructions,
-          request: userItem?.meta?.request || (userItem?.meta?.notes?.length ? '' : userItem?.text || run.prompt),
+          request: (userItem && authorText(userItem)) || (notes.length || isNotesPrompt(run.prompt) ? '' : run.prompt),
           history: prior,
           memory: this.memoryPrompt(task),
           resolved: this.collaborationResolved(),
@@ -1633,7 +1637,7 @@ export class Workspace extends EventEmitter {
       // never sends a discarded original instruction in developerInstructions.
       const firstRetainedUser = slicedItems.find(item => item.type === 'user');
       const retainedInstructions = firstRetainedUser
-        ? (firstRetainedUser.meta?.request?.trim() || firstRetainedUser.text || '').trim()
+        ? authorText(firstRetainedUser)
         : '';
 
       const now = Date.now();
@@ -4229,7 +4233,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const { id, model, effort } = this.quick({ agent: this.agentOf(task), model: task.model || undefined }, 'generate a task title');
     const items = this.store.items(taskId), first = items.find(item => item.type === 'user');
     const outcome = items.findLast(item => item.type === 'assistant' && item.text);
-    const prompt = JSON.stringify({ request: first?.text || '', taskContext: task.instructions, existingOutcome: outcome?.text || '' });
+    const prompt = JSON.stringify({ request: first ? authorText(first) : '', taskContext: task.instructions, existingOutcome: outcome?.text || '' });
     const revision = task.titleRevision || 0;
     this.store.updateTask(taskId, { titleGeneration: 'pending' });
     const written = this.oneOff(id, { cwd: this.store.project(task.projectId).path, sandbox: 'read-only', instructions: taskCaptionInstructions, prompt, model, effort, timeout: 45000, what: 'generate a task title', projectId: task.projectId, taskId }).then(reply => {

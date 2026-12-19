@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readNotesInstructions, reviewNotesInstructions } from '../src/notes.ts';
+import { chatQuoteWhere, notesInstructions, readNotesInstructions, reviewNotesInstructions } from '../src/notes.ts';
+import type { Annotation } from '../src/shared.ts';
 import type { TimelineItem } from '../src/shared.ts';
 import {
   COLLAPSE_ENTER_THRESHOLD_PX,
@@ -288,4 +289,25 @@ test('extractEditableUserPrompt, extractUserCopyText, and buildForkRequestPayloa
     buildForkRequestPayload({ beforeItemId: 'user-2', taskTitle: 'Revise section 2 (fork)' }),
     { beforeItemId: 'user-2', title: 'Revise section 2 (fork)' },
   );
+});
+
+test('a prompt Papilot wrote from notes is never editable as the author\'s text, and copied notes keep who wrote them', () => {
+  const eve = { id: 'share:shr_1:prt_1', name: 'Eve', kind: 'guest' as const };
+  const listed = 'Please:\n\n1. Tighten the abstract.\n2. Shorten the title.';
+  const prompt = notesInstructions([{ id: 'r', projectId: 'p', key: 'k', page: 0, rect: [0, 0, 1, 1], quote: 'We show', comment: 'Say "prove".', createdAt: 1, author: eve }] as Annotation[], listed);
+  // Prompts written before the overall request was indented cannot be read back.
+  const unreadable = prompt.replace(/Overall request:\n {3}[^]*?(?=\n\n1\. Page)/, `Overall request:\n${listed}`);
+  assert.equal(readNotesInstructions(unreadable), null);
+  for (const text of [prompt, unreadable]) assert.deepEqual(extractEditableUserPrompt({ text }), { text: '', skillId: null });
+
+  const notes = [
+    { where: 'Page 1 · from reviewer "Eve"', quote: 'We show', comment: 'Say "prove".\nAlso cite me.', reviewer: { name: 'Eve' } },
+    { where: chatQuoteWhere('You', ['Eve']), quote: 'Say "prove".', comment: 'Agreed.' },
+    { where: 'Page 2', quote: 'Our method', comment: 'Shorten.' },
+  ];
+  assert.equal(extractUserCopyText({ text: '', meta: { notes } }), [
+    'from reviewer "Eve": "We show": "Say \\"prove\\".\\nAlso cite me."',
+    'quoting reviewer "Eve": "Say \\"prove\\".": Agreed.',
+    'Our method: Shorten.',
+  ].join('\n'));
 });
