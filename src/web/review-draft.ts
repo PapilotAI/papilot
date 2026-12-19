@@ -171,10 +171,12 @@ export const reviewNoteSummary = (note: ReviewNote): NoteSummary => ({
   ...(note.chat ? { chat: note.chat } : {}),
 });
 
-// Unwritten individual PDF comments remain drafts. A chat quote or color group's
-// shared direction can be submitted with a main composer message or skill.
+// Unwritten individual PDF comments remain drafts. A chat quote without an
+// inline comment can be submitted when paired with main composer text or a
+// skill, while color-group instructions only apply to grouped marks.
 export function reviewSubmission(draft: Snapshot, text = '', skill?: string): Snapshot {
   const directedGroups = new Set(draft.notes.filter(note => note.group && note.comment.trim()).map(note => canonicalGroup(note.group!)));
-  const shared = Boolean(text.trim() || draft.instructions.trim() || skill);
-  return { ...draft, notes: draft.notes.filter(note => note.kind === 'delete' || note.comment.trim() || note.returned?.groupInstruction || (note.chat && shared) || (note.group && (shared || directedGroups.has(canonicalGroup(note.group))))) };
+  const chatShared = Boolean(text.trim() || skill);
+  const groupShared = Boolean(chatShared || draft.instructions.trim());
+  return { ...draft, notes: draft.notes.filter(note => note.kind === 'delete' || note.comment.trim() || note.returned?.groupInstruction || (note.chat && chatShared) || (note.group && (groupShared || directedGroups.has(canonicalGroup(note.group))))) };
 }

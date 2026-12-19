@@ -52,14 +52,32 @@ export function ReviewDraftCards({ task, feedbackCount, onReveal, onRevealChat, 
     return () => view.cancelAnimationFrame(id);
   }, [state.editing]);
   useEffect(() => {
-    if (!expanded) return;
-    box.current?.querySelectorAll<HTMLTextAreaElement>('textarea[data-note-id]').forEach(syncNoteHeight);
+    const root = box.current;
+    if (!expanded || !root) return;
+    const view = viewOf(root) as Window & typeof globalThis;
+    if (typeof view.CSS?.supports === 'function' && view.CSS.supports('field-sizing', 'content')) return;
+    root.querySelectorAll<HTMLTextAreaElement>('textarea[data-note-id]').forEach(syncNoteHeight);
   }, [expanded, state.notes]);
+  useEffect(() => {
+    const root = box.current;
+    if (!expanded || !root) return;
+    const view = viewOf(root) as Window & typeof globalThis;
+    if (typeof view.CSS?.supports === 'function' && view.CSS.supports('field-sizing', 'content')) return;
+    if (typeof view.ResizeObserver !== 'function') return;
+    let lastWidth = root.clientWidth;
+    const observer = new view.ResizeObserver(() => {
+      if (root.clientWidth === lastWidth) return;
+      lastWidth = root.clientWidth;
+      root.querySelectorAll<HTMLTextAreaElement>('textarea[data-note-id]').forEach(syncNoteHeight);
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [expanded]);
   if (!state.notes.length && !feedbackCount) return null;
   const count = state.notes.length;
   const allChat = count > 0 && !feedbackCount && state.notes.every(note => Boolean(note.chat));
   const heading = allChat ? t('Chat annotations') : t('Review feedback');
-  return <div className="review-draft" ref={box} aria-label={heading} data-kind={allChat ? 'chat' : 'review'} data-single={count === 1 && !feedbackCount ? 'true' : undefined}>
+  return <div className="review-draft" ref={box} aria-label={heading}>
     <button type="button" className="review-draft-heading" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
       <Icon name={allChat ? 'quote' : 'chat'} size={13}/>
       <strong>{heading}</strong>

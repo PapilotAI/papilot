@@ -426,7 +426,7 @@ export function createConversation(api: ConversationApi) {
     const intent = resolveUserMessageIntent(item);
     const copyableText = extractUserCopyText(item);
     const canEdit = Boolean(onEditMessage && (item.meta?.request?.trim() || item.meta?.skill?.id));
-    return <article className="message user notes-message" data-note-kind={allChat ? 'chat' : hasChat ? 'mixed' : 'document'} data-single={notes.length === 1 ? 'true' : undefined} data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} data-grouped-prev={groupedWithPrevious ? 'true' : undefined} data-grouped-next={groupedWithNext ? 'true' : undefined} aria-label={senderLabel(sender, item.createdAt)}>
+    return <article className="message user notes-message" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} data-grouped-prev={groupedWithPrevious ? 'true' : undefined} data-grouped-next={groupedWithNext ? 'true' : undefined} aria-label={senderLabel(sender, item.createdAt)}>
       <SenderName sender={sender}/>
       {intent && !continuesSteer && <UserMessageIntentMarker intent={intent.intent} unread={intent.unread}/>}
       <div className="user-message-bubble-wrap">

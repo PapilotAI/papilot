@@ -1896,8 +1896,12 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
 .task-notes-panel .group-locations{max-height:none;overflow:visible;padding:0 8px 6px}
 /* Keep crisp PDF pin badges matching the manuscript markers in light and dark modes. */
 .task-notes-panel .note-number{min-width:20px;height:20px;padding:0 5px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-family:var(--sans);font-size:11px;font-weight:600;opacity:1}
+:root[data-theme="dark"] .task-notes-panel .note-number{color:var(--accent-hover)}
 .task-notes-panel .note-number:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 20%,transparent);color:var(--accent)}
-.task-notes-panel .pdf-note-inline .pdf-suggestion-body p,.task-notes-panel .pdf-note-inline .pdf-note-input{font-size:12.5px;line-height:1.5;color:var(--text)}
+:root[data-theme="dark"] .task-notes-panel .note-number:hover:not(:disabled){color:var(--accent-hover)}
+.task-notes-panel .pdf-note-inline .pdf-suggestion-body p,.task-notes-panel .pdf-note-inline .pdf-note-input{line-height:1.5;color:var(--text)}
+@media(pointer:fine){.task-notes-panel .pdf-note-inline .pdf-suggestion-body p,.task-notes-panel .pdf-note-inline .pdf-note-input{font-size:12.5px}}
+@media(pointer:coarse){.task-notes-panel .pdf-note-inline .pdf-note-input{font-size:16px}}
 .task-notes-panel .note-placement-warning{font-size:11px;color:var(--amber-text)}
 /* Keep edit/delete actions softly visible at rest (never hidden), brightening on
    hover or focus, while assigned color group dots stay at full opacity. */

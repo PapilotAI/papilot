@@ -890,6 +890,52 @@ test('chat annotation validation accepts valid spans and rejects invalid offsets
       { where: 'Chat · You', quote: 'Check Lemma 1', comment: 'Verify edge case.', id: 'c2', chat: validChatNoOffsets },
     ]);
     assert.match(accepted.json().prompt, /Chat excerpt: "Theorem 2 proof"/);
+
+    // Uncommented chat quotes are accepted only when paired with main request text or a valid skill,
+    // while standalone empty chat quotes and ordinary ungrouped PDF notes stay rejected.
+    const emptyChat = { id: 'c3', where: 'Chat · Codex', quote: 'Theorem 2 proof', comment: '', chat: validChat };
+    const emptyPdf = { id: 'p1', where: 'Round 1 · Before', quote: 'Original text.', comment: '' };
+    for (const [payload, expectedError] of [
+      [{ requestKey: 'empty-chat-alone', text: '', notes: [emptyChat] }, 'Note is required.'],
+      [{ requestKey: 'empty-chat-spaces', text: '   ', notes: [emptyChat] }, 'Note is required.'],
+      [{ requestKey: 'empty-chat-unknown-skill', text: '', skill: 'does-not-exist', notes: [emptyChat] }, 'The skill "does-not-exist" is not available for this paper.'],
+      [{ requestKey: 'empty-pdf-with-text', text: 'Tighten this paragraph.', notes: [emptyPdf] }, 'Note is required.'],
+    ] as const) {
+      const rejected = await f.local.inject({ method: 'POST', url: '/api/tasks/thesis-task/messages', headers: f.as, payload });
+      assert.equal(rejected.statusCode, 400, JSON.stringify({ payload, response: rejected.json() }));
+      assert.equal(rejected.json().error, expectedError);
+    }
+
+    const withMainText = await f.local.inject({
+      method: 'POST',
+      url: '/api/tasks/thesis-task/messages',
+      headers: f.as,
+      payload: { requestKey: 'empty-chat-with-text', text: 'Can you also compare with Polyak step sizes?', notes: [emptyChat] },
+    });
+    assert.equal(withMainText.statusCode, 200, withMainText.body);
+    assert.match(withMainText.json().prompt, /Overall request: Can you also compare with Polyak step sizes\?/);
+    assert.match(withMainText.json().prompt, /Chat excerpt: "Theorem 2 proof"/);
+
+    const withPastedText = await f.local.inject({
+      method: 'POST',
+      url: '/api/tasks/thesis-task/messages',
+      headers: f.as,
+      payload: { requestKey: 'empty-chat-with-pasted', text: 'Pasted excerpt line 1\nPasted excerpt line 2', notes: [emptyChat] },
+    });
+    assert.equal(withPastedText.statusCode, 200, withPastedText.body);
+    assert.match(withPastedText.json().prompt, /Overall request: Pasted excerpt line 1/);
+
+    const skillsRes = await f.local.inject({ method: 'GET', url: '/api/projects/thesis/skills', headers: f.as });
+    assert.equal(skillsRes.statusCode, 200, skillsRes.body);
+    const skillId = skillsRes.json().skills.find((item: { output?: string }) => item.output !== 'annotations')?.id;
+    assert.ok(skillId, 'expected at least one non-annotation builtin skill');
+    const withSkill = await f.local.inject({
+      method: 'POST',
+      url: '/api/tasks/thesis-task/messages',
+      headers: f.as,
+      payload: { requestKey: 'empty-chat-with-skill', text: '', skill: skillId, notes: [emptyChat] },
+    });
+    assert.equal(withSkill.statusCode, 200, withSkill.body);
   } finally { await f.close(); }
 });
 

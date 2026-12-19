@@ -207,6 +207,10 @@
   color: var(--accent);
 }
 
+:root[data-theme="dark"] .review-draft-note[data-version="chat"] .review-draft-side {
+  color: var(--accent-hover);
+}
+
 .review-draft-page {
   color: var(--text-2);
   font-weight: 500;
@@ -367,12 +371,12 @@
 
   .review-draft-remove {
     opacity: 1;
-    min-inline-size: 34px;
-    min-block-size: 34px;
+    min-inline-size: 36px;
+    min-block-size: 36px;
   }
 
   .review-draft-jump {
-    min-block-size: 32px;
+    min-block-size: 36px;
     font-size: 12px;
   }
 }
@@ -408,6 +412,16 @@
   .review-draft-note blockquote {
     border: 1px solid CanvasText;
     box-shadow: none;
+  }
+
+  .review-draft-note:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+
+  .composer .review-draft textarea:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
   }
 
   .review-draft-note blockquote::before {
