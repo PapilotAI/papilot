@@ -135,7 +135,7 @@ const INTERACTIVE_COMPOSER_SELECTOR = [
   '[role="menuitemradio"]', '[role="menuitemcheckbox"]', '[role="option"]', '[role="listbox"]',
   '[role="tablist"]', '[role="tab"]', '[role="radiogroup"]', '[role="radio"]',
   '[contenteditable="true"]',
-  '.review-draft', '.composer-attachments', '.message-attachments', '.browser-resources', '.browser-resource-card', '.skill-chip',
+  '.review-draft', '.composer-attachments', '.composer-pasted-chips', '.composer-collapsed-preview', '.composer-stash-bar', '.composer-stash-menu', '.message-attachments', '.browser-resources', '.browser-resource-card', '.skill-chip',
   '.attachment-error', '.attachment-agent-hint',
   '.agent-picker-panel', '.task-permissions-menu', '.context-panel', '.action-menu',
 ].join(', ');
