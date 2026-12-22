@@ -1071,4 +1071,10 @@ export const zhCN: Record<string, string> = {
   'Showing an earlier version while the reading view updates.': '阅读视图更新中，当前显示的是旧版本。',
   'The HTML reading view could not be built.': 'HTML 阅读视图构建失败。',
   'Updating the HTML reading view…': '正在更新 HTML 阅读视图…', 'Try building again': '重新构建', 'This part of the HTML view cannot be annotated yet. Switch to PDF to mark it.': 'HTML 视图的这一部分还不能批注，请切到 PDF 标记。', 'Notes are being sent; wait a moment and try again.': '笔记正在发送，请稍等再试。',
+  "The marked words are an approximate match in the HTML view.": "标记的词句只是 HTML 视图中的近似匹配。",
+  "The marked words were not found in this passage; the whole passage is marked instead.": "没有在这段中找到标记的词句，改为标记整段。",
+  "This note is anchored approximately in the HTML view.": "这条批注在 HTML 视图中的位置是近似的。",
+  "This note is not located in the HTML view; use the PDF to find it.": "这条批注未能在 HTML 视图里定位，请在 PDF 中查找。",
+  "This quote appears in more than one passage; showing one possible location. Use the PDF to confirm.": "这段引文在多处出现，当前显示其中一个可能的位置，请在 PDF 中确认。",
+  "This quote appears more than once in this passage; its exact words are not highlighted. Use the PDF to distinguish them.": "这段引文在本段出现多次，未高亮具体词句，请在 PDF 中区分。",
 };
