@@ -59,10 +59,19 @@ export function withEolOf(data: Buffer, like: Buffer | null): Buffer {
  *  line endings: only endings are dropped, so line numbers stay the same. */
 export const comparableLines = (lines: string[]) => lines.map((line) => line.replace(/\r?\n?$/, ""));
 export const sameLines = (a: string[], b: string[]) => a.length === b.length && a.every((line, index) => line === b[index]);
+/** The dominant line ending of a string, as `eolInfo` decides it for bytes. */
+function styleOf(text: string) {
+  let lf = 0, crlf = 0;
+  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) {
+    lf++;
+    if (text[at - 1] === "\r") crlf++;
+  }
+  return lf === 0 ? null : crlf * 2 >= lf ? "\r\n" : "\n";
+}
 /** `text` with the line endings of `like`, the text it is matched in or written into. */
 export function textWithEolOf(text: string, like: string) {
   const plain = text.replace(/\r\n/g, "\n");
-  return like.includes("\r\n") && eolInfo(Buffer.from(like)).style === "\r\n" ? plain.replace(/\n/g, "\r\n") : plain;
+  return like.includes("\r\n") && styleOf(like) === "\r\n" ? plain.replace(/\n/g, "\r\n") : plain;
 }
 /** `text` without the CR of each CRLF, and where a position in it falls in
  *  `text`: a position before an LF that had a CR falls before that CR. Only
@@ -80,17 +89,30 @@ function lfView(text: string) {
     },
   };
 }
-/** Occurrences of `find` in `text`, compared without the CR of each CRLF,
- *  stopping at the second. A trailing CR in `find` is the CR of a CRLF that
- *  the passage stops before, so it matches only where `text` has one there. */
+/** Where `needle`, with LF line breaks, matches `text` from `start`, taking
+ *  CRLF for LF: the end of the match in `text`, or -1. */
+function matchFrom(text: string, start: number, needle: string) {
+  let k = start;
+  for (let j = 0; j < needle.length; j++) {
+    if (needle[j] === "\n" && text[k] === "\r" && text[k + 1] === "\n") k += 2;
+    else if (text[k] === needle[j]) k++;
+    else return -1;
+  }
+  return k;
+}
+/** Occurrences of `find` in `text`, compared without the CR of each CRLF and
+ *  read in place, stopping at the second. A trailing CR in `find` is the CR
+ *  of a CRLF that the passage stops before, so it matches only there. */
 function occurrences(text: string, find: string) {
-  const view = lfView(text), lf = find.replace(/\r\n/g, "\n"), crlfAfter = lf.endsWith("\r"), needle = crlfAfter ? lf.slice(0, -1) : lf;
+  const lf = find.replace(/\r\n/g, "\n"), crlfAfter = lf.endsWith("\r"), needle = crlfAfter ? lf.slice(0, -1) : lf;
   const found: { start: number; end: number }[] = [];
-  if (needle)
-    for (let index = view.plain.indexOf(needle); index >= 0 && found.length < 2; index = view.plain.indexOf(needle, index + 1)) {
-      const start = view.at(index), end = view.at(index + needle.length);
-      if (!crlfAfter || text.startsWith("\r\n", end)) found.push({ start, end });
-    }
+  if (!needle) return found;
+  // Candidates are where its first line occurs, or each line break when it starts with one.
+  const head = needle.split("\n", 1)[0], next = (from: number) => text.indexOf(head || "\n", from);
+  for (let at = next(0); at >= 0 && found.length < 2; at = next(at + 1)) {
+    const start = !head && text[at - 1] === "\r" ? at - 1 : at, end = matchFrom(text, start, needle);
+    if (end >= 0 && (!crlfAfter || text.startsWith("\r\n", end))) found.push({ start, end });
+  }
   return found;
 }
 /** Where `find`, from a model or another file that may use other line
@@ -107,7 +129,7 @@ export function eolMatch(text: string, find: string, replace = "") {
   if (found.length !== 1) return { find, replace: textWithEolOf(replace, text), at };
   const passage = text.slice(found[0].start, found[0].end), local = lfView(passage);
   const target = replace.replace(/\r\n/g, "\n").replace(/\r$/, "");
-  const style = eolInfo(Buffer.from(passage)).style ?? eolInfo(Buffer.from(text)).style ?? "\n";
+  const style = styleOf(passage) ?? styleOf(text) ?? "\n";
   let result = passage;
   for (const [, i, j, x, y] of textEdits(local.plain, target).sort((p, q) => q[1] - p[1]))
     result = result.slice(0, local.at(i)) + target.slice(x, y).replace(/\n/g, style) + result.slice(local.at(j));
