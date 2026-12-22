@@ -6,7 +6,7 @@ import { noteAnchor, readNotesInstructions } from '../notes.ts';
 import { entrySpans, isHayagrivaText, parseBibliography, type BibEntry } from '../../engine/src/core/bib-parse.ts';
 import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
-import { eolMatch, textWithEolOf } from '../../engine/src/core/eol.ts';
+import { eolMatch } from '../../engine/src/core/eol.ts';
 import { taskRoute, type ReviewClient } from './review.ts';
 import { refineBibReplaceOp, sameLineBibEntryRanges } from './note-links.ts';
 import type { Op } from '../../engine/src/types.ts';
@@ -1700,15 +1700,14 @@ export function matchOptionEdits(
       if (!inFile.length) { optionValid = false; break; }
       const fullSource = proposedFiles?.get(file);
       // The agent read the file on disk, which may differ from the round's Git
-      // text in line endings: match the whole file in any line endings, and
-      // excerpts in those of the changes' text, where it has any.
-      const context = inFile.map(unit => [unit.new_context?.text, unit.old_context?.text, unit.new_text].join('')).join('');
-      const matched = fullSource !== undefined ? eolMatch(fullSource, given, proposed)
-        : context.includes('\n') ? { find: textWithEolOf(given, context), replace: textWithEolOf(proposed, context), at: [] }
-        : { find: given, replace: proposed, at: [] };
-      const { find, replace } = matched, diffs = textEdits(find, replace);
+      // text in line endings: the file and each excerpt are matched with eolMatch,
+      // and `find`, `replace` and `diffs` are those of the single match.
+      let find = given, replace = proposed, diffs = textEdits(find, replace);
+      const use = (match: { find: string; replace: string }) => { ({ find, replace } = match); diffs = textEdits(find, replace); };
       if (fullSource !== undefined) {
+        const matched = eolMatch(fullSource, given, proposed);
         if (matched.at.length !== 1) { optionValid = false; break; }
+        use(matched);
         const at = matched.at[0];
         if (!diffs.length) continue;
         const unitHits: string[] = [];
@@ -1734,17 +1733,21 @@ export function matchOptionEdits(
       }
       // Deduplicate occurrences across overlapping bounded source excerpts by exact proposed file offset.
       const hitsByFilePos = new Map<number, { members: { id: string; span: [number, number] }[]; pos: number }[]>();
+      let hit: { find: string; replace: string } | undefined;
       for (const group of contextGroups.values()) {
-        for (let pos = group.text.indexOf(find); pos >= 0; pos = group.text.indexOf(find, pos + 1)) {
+        const matched = eolMatch(group.text, given, proposed);
+        for (const pos of matched.at) {
           const filePos = group.proposedStart + pos;
           let list = hitsByFilePos.get(filePos);
           if (!list) { list = []; hitsByFilePos.set(filePos, list); }
           list.push({ members: group.members, pos });
+          hit ??= matched;
           if (hitsByFilePos.size > 1) break;
         }
         if (hitsByFilePos.size > 1) break;
       }
       if (hitsByFilePos.size === 1) {
+        use(hit!);
         // Validate unique `find` even for no-op patches (`find === replace`), matching `preparedOptionEdits`.
         if (!diffs.length) continue;
         const [[filePos, occurrences]] = [...hitsByFilePos.entries()];
@@ -1792,11 +1795,9 @@ export function matchOptionEdits(
         continue;
       }
       if (hitsByFilePos.size === 0 && contextless.length) {
-        const directHits = contextless.filter(unit => {
-          const first = unit.new_text.indexOf(find);
-          return first >= 0 && unit.new_text.indexOf(find, first + 1) < 0;
-        });
+        const directHits = contextless.filter(unit => eolMatch(unit.new_text, given, proposed).at.length === 1);
         if (directHits.length === 1) {
+          use(eolMatch(directHits[0].new_text, given, proposed));
           if (diffs.length) optionMatched.add(directHits[0].id);
           continue;
         }
