@@ -99,6 +99,9 @@ export class Reconciliations {
       const [ranges, sections] = selectedRanges(outline.nodes, resolveSections(outline.nodes, scope.sections.map(section => section.id.replace(/^label:/, ""))));
       scope = { ranges, sections, paths: Object.keys(ranges).sort() };
     }
+    // Checking took a while: write nothing unless every file is still as read.
+    if (writes.some(write => !same(readBytes(write.path), write.current)))
+      throw new Error("The task changed while preparing its merge review. Keep those edits and retry after reviewing them.");
     for (const write of writes) {
       // Where Git converts the file's line endings, its text takes the file's.
       const next = after[write.file];

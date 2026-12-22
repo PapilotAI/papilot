@@ -4,6 +4,7 @@
 // copies, task worktrees) and from disk or editors. Comparisons between the
 // two ignore line endings, and text written to a file takes that file's.
 import { same } from "./files.ts";
+import { textEdits } from "./text-edits.ts";
 
 /** LF and CRLF counts and the dominant line ending; null without line breaks. */
 export function eolInfo(data: Buffer) {
@@ -63,25 +64,39 @@ export function textWithEolOf(text: string, like: string) {
   const plain = text.replace(/\r\n/g, "\n");
   return like.includes("\r\n") && eolInfo(Buffer.from(like)).style === "\r\n" ? plain.replace(/\n/g, "\r\n") : plain;
 }
+/** `text` without the CR of each CRLF, and where a position in it falls in
+ *  `text`: a position before an LF that had a CR falls before that CR. */
+function lfView(text: string) {
+  let plain = "";
+  const ends: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "\r" && text[i + 1] === "\n") continue;
+    plain += text[i];
+    ends.push(i + 1);
+  }
+  return { plain, at: (position: number) => (position ? ends[position - 1] : 0) };
+}
 /** Where `find`, from a model or another file that may use other line
- *  endings, occurs in `text`, counting it as given, with CRLF and with LF,
- *  and never splitting a CRLF pair: someone who read the file without its CRs
- *  cannot tell those forms apart. `at` lists the occurrences, stopping at the
- *  second, which makes the match ambiguous. With one, `find` is the form that
- *  occurs and `replace` takes its line endings, or `text`'s when it has none. */
+ *  endings, occurs in `text`. Both are compared without the CR of each CRLF,
+ *  as someone who read the file without its CRs sees them, so passages that
+ *  differ only in line endings, even within themselves, count alike, and no
+ *  match splits a CRLF pair. `at` lists the occurrences in `text`, stopping
+ *  at the second, which makes the match ambiguous. With one, `find` is the
+ *  passage as it is in `text`, and `replace` is that passage with only the
+ *  changed text replaced: unchanged text keeps its line endings and new text
+ *  takes the passage's, or `text`'s where the passage has none. */
 export function eolMatch(text: string, find: string, replace = "") {
-  const plain = find.replace(/\r\n/g, "\n"), forms = [...new Set([find, plain.replace(/\n/g, "\r\n"), plain])];
-  const splits = (at: number, form: string) =>
-    (form.startsWith("\n") && text[at - 1] === "\r") || (form.endsWith("\r") && text[at + form.length] === "\n");
-  const found: { at: number; form: string }[] = [];
-  if (find)
-    for (const form of forms)
-      for (let index = text.indexOf(form); index >= 0 && found.length < 2; index = text.indexOf(form, index + 1))
-        if (!splits(index, form) && !found.some((match) => match.at === index)) found.push({ at: index, form });
-  const form = found.length === 1 ? found[0].form : find;
-  const style = form.includes("\r\n") ? "\r\n" : form.includes("\n") ? "\n" : null;
-  const replacement = style && found.length === 1 ? replace.replace(/\r\n/g, "\n").replace(/\n/g, style) : textWithEolOf(replace, text);
-  return { find: form, replace: replacement, at: found.map((match) => match.at) };
+  const view = lfView(text), needle = find.replace(/\r\n/g, "\n"), found: number[] = [];
+  if (needle)
+    for (let index = view.plain.indexOf(needle); index >= 0 && found.length < 2; index = view.plain.indexOf(needle, index + 1)) found.push(index);
+  const at = found.map(view.at);
+  if (found.length !== 1) return { find, replace: textWithEolOf(replace, text), at };
+  const passage = text.slice(at[0], view.at(found[0] + needle.length)), local = lfView(passage), target = replace.replace(/\r\n/g, "\n");
+  const style = eolInfo(Buffer.from(passage)).style ?? eolInfo(Buffer.from(text)).style ?? "\n";
+  let result = passage;
+  for (const [, i, j, x, y] of textEdits(local.plain, target).sort((p, q) => q[1] - p[1]))
+    result = result.slice(0, local.at(i)) + target.slice(x, y).replace(/\n/g, style) + result.slice(local.at(j));
+  return { find: passage, replace: result, at };
 }
 /** Whether `text` holds `part`, as given or in other line endings. */
 export const includesText = (text: string, part: string) => eolMatch(text, part).at.length > 0;

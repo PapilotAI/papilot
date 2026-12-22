@@ -185,6 +185,10 @@ test('the writer reads, edits and replaces a CRLF file in its own line endings',
   fs.writeFileSync(file, mixed);
   await assert.rejects(call(tools, 'edit_file', { path: 'sections/windows.tex', edits: [{ old_text: 'Same text.\nNext.', new_text: 'Changed.' }] }), /more than once/);
   assert.equal(fs.readFileSync(file, 'utf8'), mixed);
+  const twins = 'A\r\nB\nC\nA\nB\nC\n';
+  fs.writeFileSync(file, twins);
+  await assert.rejects(call(tools, 'edit_file', { path: 'sections/windows.tex', edits: [{ old_text: 'A\nB\nC', new_text: 'Changed.' }] }), /more than once/);
+  assert.equal(fs.readFileSync(file, 'utf8'), twins);
 });
 
 test('changing data asks first, a declined change is not made, and commands need chore mode', async () => {

@@ -33,6 +33,10 @@ it("matches a model's find text in a file with other line endings", () => {
   expect(eolMatch("a\nb\nc\r\na\r\nb\r\n", "a\r\nb").at).toHaveLength(2);
   expect(eolMatch("a\na\na\na\n", "a").at, "counting stops once the match is ambiguous").toHaveLength(2);
   expect(eolMatch("abc", "").at, "an empty find matches nothing").toEqual([]);
+  // A passage that mixes line endings within itself still looks like its LF twin.
+  expect(eolMatch("A\r\nB\nC\nA\nB\nC", "A\nB\nC").at).toEqual([0, 7]);
+  const inner = "Intro.\nA\r\nB\nC\nEnd.\n";
+  expect(eolMatch(inner, "A\nB\nC", "A\nB2\nC")).toEqual({ find: "A\r\nB\nC", replace: "A\r\nB2\nC", at: [7] });
   expect(eolMatch("a b", "c").at).toEqual([]);
   expect(eolMatch("a\r\nb\r\n", "a", "a\nc").replace, "single-line text takes the file's line endings").toBe("a\r\nc");
   expect(includesText("a\r\nb\r\n", "a\nb")).toBe(true);
