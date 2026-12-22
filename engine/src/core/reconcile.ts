@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { App } from "../server.ts";
 import { REFS, merge3Async } from "./git.ts";
 import { readBytes, same, writeOrDelete } from "./files.ts";
+import { sameText, withEolOf } from "./eol.ts";
 import { safePath } from "./review.ts";
 import { GENERATED, revisionReaderAsync } from "./tasks.ts";
 import { buildOutline, resolveSections, selectedRanges } from "./outline.ts";
@@ -74,10 +75,12 @@ export class Reconciliations {
     const app = this.app, task = app.tasks.get(name);
     const files = await app.repo.changedFilesAsync(data.worktreeBefore, data.reviewBase);
     const [before, after] = await Promise.all([app.repo.blobsAsync(data.worktreeBefore, files), app.repo.blobsAsync(data.reviewBase, files)]);
-    const writes = files.map(file => ({ file, path: safePath(task.worktree, file) }));
+    const writes = files.map(file => ({ file, path: safePath(task.worktree, file), current: null as Buffer | null }));
     for (const write of writes) {
-      const current = readBytes(write.path);
-      if (!same(current, before[write.file]) && !same(current, after[write.file]))
+      // Snapshots hold Git's stored text, which may differ from the worktree
+      // in line endings alone (see eol.ts).
+      const current = write.current = readBytes(write.path);
+      if (!sameText(current, before[write.file]) && !sameText(current, after[write.file]))
         throw new Error("The task changed while preparing its merge review. Keep those edits and retry after reviewing them.");
     }
     let scope = task.scope;
@@ -88,7 +91,12 @@ export class Reconciliations {
       const [ranges, sections] = selectedRanges(outline.nodes, resolveSections(outline.nodes, scope.sections.map(section => section.id.replace(/^label:/, ""))));
       scope = { ranges, sections, paths: Object.keys(ranges).sort() };
     }
-    for (const write of writes) writeOrDelete(write.path, after[write.file]);
+    for (const write of writes) {
+      // Git's text takes the worktree file's line endings only where the two
+      // differ in line endings alone.
+      const next = after[write.file], exact = same(write.current, before[write.file]) || same(write.current, after[write.file]);
+      writeOrDelete(write.path, next && !exact ? withEolOf(next, write.current) : next);
+    }
     await app.repo.updateRefAsync(`${REFS}${name}/base`, data.reviewBase);
     await app.repo.updateRefAsync(`${REFS}${name}/accepted`, data.reviewBase);
     app.store.transaction(() => {

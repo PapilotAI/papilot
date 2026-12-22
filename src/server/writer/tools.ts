@@ -11,6 +11,7 @@ import type { ToolDefinition } from '@mariozechner/pi-coding-agent';
 import { decide, isProse, isText, resolveInside, resolveReadPath, SKIP_DIRS, toolError, type Action, type WriterMode } from './policy.ts';
 import { documentFiles, parseHayagriva } from '../../../engine/src/core/bib.ts';
 import { detectMain, formatOf, loadProject } from '../../../engine/src/core/config.ts';
+import { eolMatch, textWithEolOf } from '../../../engine/src/core/eol.ts';
 import { TYPST_REF_RE, insideSpan, typstBalanced, typstCallLabelTarget, typstLabels, typstMathSpans, typstScan } from '../../../engine/src/core/markup.ts';
 import { argumentsOf, definitions, documentStart, eachNode, lineAt, literal, parseTex, project, projectTypst, simpleMacros } from './plain-text.ts';
 import { compiledPaper } from './build-map.ts';
@@ -220,7 +221,7 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
         return { content: [{ type: 'text', text: `${rel}:` }, { type: 'image', data: fs.readFileSync(abs).toString('base64'), mimeType: image }], details: { path: rel } };
       }
       if (!isText(rel) && hasNullBytePrefix(abs)) throw toolError(`${rel} is a binary file.`);
-      const lines = fs.readFileSync(abs, 'utf8').split('\n');
+      const lines = fs.readFileSync(abs, 'utf8').split(/\r?\n/);
       const last = Math.min(lines.length, end || lines.length, start + MAX_LINES - 1);
       if (start > lines.length) return text(`${rel} has only ${lines.length} lines.`);
       const more = last < (end || lines.length) ? `\n… continue with start_line ${last + 1} (the file has ${lines.length} lines).` : '';
@@ -400,10 +401,12 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
       const before = fs.readFileSync(abs, 'utf8');
       let after = before;
       for (const [index, change] of edits.entries()) {
-        const at = after.indexOf(change.old_text);
+        // read_file shows lines without CR, and the model writes LF: match and write in the file's line endings.
+        const { find, replace } = eolMatch(after, change.old_text, change.new_text);
+        const at = after.indexOf(find);
         if (at < 0) throw toolError(`Edit ${index + 1}: old_text was not found in ${rel}. Read the file again; it may have changed.`);
-        if (after.indexOf(change.old_text, at + 1) >= 0) throw toolError(`Edit ${index + 1}: old_text occurs more than once in ${rel}. Include more surrounding text.`);
-        after = after.slice(0, at) + change.new_text + after.slice(at + change.old_text.length);
+        if (after.indexOf(find, at + 1) >= 0) throw toolError(`Edit ${index + 1}: old_text occurs more than once in ${rel}. Include more surrounding text.`);
+        after = after.slice(0, at) + replace + after.slice(at + find.length);
       }
       if (after === before) return text(`No change to ${rel}.`);
       await permit(host, 'edit', rel, { kind: 'file', title: `Edit ${rel}`, path: rel }, signal);
@@ -426,9 +429,11 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
       await permit(host, exists ? 'overwrite' : 'create', rel, { kind: 'file', title: `${exists ? 'Replace' : 'Create'} ${rel}`, path: rel }, signal);
       if (resolveInside(cwd, file).abs !== abs) throw toolError(`${rel} changed while waiting for approval. Retry the write.`);
       const before = exists ? fs.readFileSync(abs, 'utf8') : '';
+      // A replaced file keeps its line endings.
+      const written = exists ? textWithEolOf(content, before) : content;
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, content);
-      const patch = createTwoFilesPatch(rel, rel, before, content, '', '', { context: 2 }).split('\n').slice(2).join('\n');
+      fs.writeFileSync(abs, written);
+      const patch = createTwoFilesPatch(rel, rel, before, written, '', '', { context: 2 }).split('\n').slice(2).join('\n');
       return text(`${exists ? 'Replaced' : 'Created'} ${rel} (${content.split('\n').length} lines).`, { path: rel, changed: true, diff: patch });
     },
   });

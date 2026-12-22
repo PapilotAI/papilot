@@ -6,6 +6,7 @@ import { noteAnchor, readNotesInstructions } from '../notes.ts';
 import { entrySpans, isHayagrivaText, parseBibliography, type BibEntry } from '../../engine/src/core/bib-parse.ts';
 import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
+import { eolMatch } from '../../engine/src/core/eol.ts';
 import { taskRoute, type ReviewClient } from './review.ts';
 import { refineBibReplaceOp, sameLineBibEntryRanges } from './note-links.ts';
 import type { Op } from '../../engine/src/types.ts';
@@ -1536,13 +1537,15 @@ export function preparedOptionEdits(option: PreparedNoteOptions['options'][numbe
   for (const patch of option.edits) {
     const source = files.get(patch.file);
     if (source === undefined) throw new Error('The option targets an unrelated source file.');
-    const at = source.indexOf(patch.find);
-    if (at < 0 || source.indexOf(patch.find, at + 1) >= 0) throw new Error('The option source is missing or ambiguous.');
-    for (const [, i, j, x, y] of textEdits(patch.find, patch.replace)) {
+    // The agent read the file on disk, which may differ from the round's Git text in line endings.
+    const { find, replace } = eolMatch(source, patch.find, patch.replace);
+    const at = source.indexOf(find);
+    if (at < 0 || source.indexOf(find, at + 1) >= 0) throw new Error('The option source is missing or ambiguous.');
+    for (const [, i, j, x, y] of textEdits(find, replace)) {
       const start = at + i, end = at + j;
       const edits = changes.get(patch.file) || [];
       if (edits.some(edit => start <= edit.end && edit.start <= end)) throw new Error('The option has overlapping patches.');
-      edits.push({ start, end, text: patch.replace.slice(x, y) });
+      edits.push({ start, end, text: replace.slice(x, y) });
       changes.set(patch.file, edits);
     }
   }
@@ -1690,14 +1693,18 @@ export function matchOptionEdits(
     for (const edit of option.edits) {
       // Match `preparedOptionEdits` exact file-path lookup (do not normalize `./` prefixes).
       const file = typeof edit.file === 'string' ? edit.file : '';
-      const find = typeof edit.find === 'string' ? edit.find : '';
-      const replace = typeof edit.replace === 'string' ? edit.replace : '';
-      if (!file || !find.trim() || replace.includes('\0')) { optionValid = false; break; }
+      const given = typeof edit.find === 'string' ? edit.find : '';
+      const proposed = typeof edit.replace === 'string' ? edit.replace : '';
+      if (!file || !given.trim() || proposed.includes('\0')) { optionValid = false; break; }
       if (unreadableFiles?.has(file)) { optionValid = false; break; }
       const inFile = changed.filter(unit => unit.file === file);
       if (!inFile.length) { optionValid = false; break; }
-      const diffs = textEdits(find, replace);
       const fullSource = proposedFiles?.get(file);
+      // The agent read the file on disk, which may differ from the round's Git
+      // text in line endings: match in the Git text's, where it has any.
+      const gitText = fullSource ?? inFile.map(unit => [unit.new_context?.text, unit.old_context?.text, unit.new_text].join('')).join('');
+      const { find, replace } = gitText.includes('\n') ? eolMatch(gitText, given, proposed) : { find: given, replace: proposed };
+      const diffs = textEdits(find, replace);
       if (fullSource !== undefined) {
         const at = fullSource.indexOf(find);
         if (at < 0 || fullSource.indexOf(find, at + 1) >= 0) { optionValid = false; break; }

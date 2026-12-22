@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DATA, ENGINE } from './paths.ts';
+import { sameText, withEolOf } from '../../engine/src/core/eol.ts';
 import { mergeInProgress, workingTree } from './manuscript.ts';
 import { ignorePattern } from '../commit.ts';
 import { checker, confirmations, engine as referenceEngine } from './references.ts';
@@ -466,10 +467,14 @@ export class Changes {
         const headMode = head[file] === null ? null : repo.mode(snapshot.before, file);
         if (headMode && headMode !== '100644' && headMode !== '100755') throw new Error(`${file} is not a regular file, so it cannot be reverted here.`);
         const disk = readBytes(absolute);
-        if (!same(disk, work[file])) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
+        // The snapshot has Git's stored text, which may differ from disk in line endings alone.
+        if (!sameText(disk, work[file])) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
         const next = head[file] !== null && !whole ? revertUnits(head[file], work[file], part) : null;
         if (head[file] !== null && !whole && next === null) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
-        return { file, part, whole, absolute, next };
+        // Only where Git's text differs from disk in line endings alone does
+        // the reverted text take the file's; otherwise it is Git's exactly.
+        const normalized = !same(disk, work[file]);
+        return { file, part, whole, absolute, normalized, next: next && normalized ? withEolOf(next, disk) : next };
       });
       const applied: Revert['files'] = [];
       try {
@@ -479,7 +484,7 @@ export class Changes {
           const stat = fs.lstatSync(item.absolute, { throwIfNoEntry: false });
           if (stat && !stat.isFile()) throw new Error(`${item.file} is not a regular file, so it cannot be reverted here.`);
           const disk = readBytes(item.absolute);
-          if (!same(disk, work[item.file])) throw conflict(`${item.file} changed on disk since this comparison. Wait for it to update.`);
+          if (!sameText(disk, work[item.file])) throw conflict(`${item.file} changed on disk since this comparison. Wait for it to update.`);
           const record: Revert['files'][number] = {
             path: item.file,
             disk,
@@ -490,7 +495,11 @@ export class Changes {
           };
           applied.push(record);
           if (head[item.file] === null) { repo.run(['rm', '--cached', '-q', '--ignore-unmatch', '--', item.file]); fs.rmSync(item.absolute, { force: true }); }
-          else if (item.whole) repo.run(['checkout', 'HEAD', '--', item.file]);
+          else if (item.whole) {
+            repo.run(['checkout', 'HEAD', '--', item.file]);
+            const restored = item.normalized && readBytes(item.absolute), text = restored && withEolOf(restored, disk);
+            if (text && restored && !text.equals(restored)) fs.writeFileSync(item.absolute, text);
+          }
           else { fs.writeFileSync(item.absolute, item.next!); unstage(item.file, item.part); }
           record.written = readBytes(item.absolute);
           record.indexAfter = entry(item.file);

@@ -2606,6 +2606,21 @@ test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-conta
   }
 });
 
+test('matchOptionEdits matches a multi-line find copied from a CRLF file against the round\'s LF text', () => {
+  const before = 'Intro.\nThe model is slow.\nIt is bad.\nEnd.\n';
+  const after = 'Intro.\nThe model is fast.\nIt is good.\nEnd.\n';
+  const repo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? before : after) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const units = diffUnits(repo, 'old', 'new').map(u => ({ ...u, old_context: { text: before, start: 0 } }));
+  const round: NoteRound = { round: 1, units, sections: [], loose: units.map(u => ({ kind: 'change', units: [u.id] })) };
+  const option = (file?: string) => matchOptionEdits([{
+    note: 1,
+    current: { label: 'Initial', reason: '' },
+    options: [{ label: 'Quick', reason: 'Shorter.', edits: [{ file: 'main.tex', find: 'The model is fast.\r\nIt is good.', replace: 'The model is quick.\r\nIt is good.' }] }],
+  }], 1, round, undefined, file === undefined ? undefined : new Map([['main.tex', file]]));
+  assert.ok(option().size > 0, 'matched in the changes\' text');
+  assert.ok(option(after).size > 0, 'matched in the whole proposed file');
+});
+
 test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptions maps carried units by unique hash', async () => {
   const before = 'The model is slow. The baseline is bad.\n';
   const after = 'The model is efficient. The baseline is efficient.\n';

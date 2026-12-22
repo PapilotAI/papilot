@@ -82,6 +82,29 @@ test('conflicts become a review of only overlapping passages, preserving clean e
   } finally { await disk.close(); }
 });
 
+test('a merge review is prepared in a task worktree checked out with CRLF over LF stored text', async () => {
+  // `.gitattributes` `eol=crlf` checks text out with CRLF, as Windows does for
+  // `text=auto`, while Git and every snapshot keep it with LF.
+  const disk = new Fixture();
+  disk.write('.gitattributes', '*.tex text eol=crlf\n');
+  disk.repo.run(['add', '.']); disk.repo.run(['commit', '-qm', 'Line endings']);
+  for (const file of [METHOD, 'paper/main.tex']) { disk.write(file, ''); disk.repo.run(['checkout', '--', file]); }
+  assert.match(disk.read(METHOD), /\r\n/);
+  const app = disk.app();
+  try {
+    const task = app.tasks.create('crlf-merge', 'Review', [], ['paper'], true);
+    assert.match(disk.read(METHOD, task.worktree), /\r\n/, 'the task worktree has CRLF too');
+    disk.edit(task, METHOD, 'Method sentence 2.', 'Accepted conflicting statement.');
+    await decide(app, task.name);
+    disk.write(METHOD, disk.read(METHOD).replace('Method sentence 2.', 'Latest manuscript statement.'));
+    const result = await app.delivery.apply(task.name);
+    assert.deepEqual(result.reconciliation?.files, [METHOD]);
+    const prepared = disk.read(METHOD, task.worktree);
+    assert.match(prepared, /Latest manuscript statement/);
+    assert.doesNotMatch(prepared, /[^\r]\n/, 'the prepared file keeps CRLF');
+  } finally { await disk.close(); }
+});
+
 test('rejecting a merge suggestion preserves the latest manuscript, including when nothing remains to apply', async () => {
   const disk = new Fixture(), app = disk.app();
   try {
