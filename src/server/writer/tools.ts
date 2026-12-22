@@ -204,7 +204,7 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
         const others = spans.slice(1).map(span => `${span.file}:${span.start}-${span.end}`);
         file = spans[0].file; start = params.start_line || spans[0].start; end = params.end_line || spans[0].end;
         if (others.length && !params.start_line) {
-          const lines = fs.readFileSync(resolveInside(cwd, file).abs, 'utf8').split('\n'), last = Math.min(end, start + MAX_LINES - 1);
+          const lines = fs.readFileSync(resolveInside(cwd, file).abs, 'utf8').split(/\r?\n/), last = Math.min(end, start + MAX_LINES - 1);
           return text(`${file}:${start}-${last}\n${numbered(lines.slice(start - 1, last), start)}\n\nThis section continues in ${others.join(', ')}; read those with path, start_line and end_line.`);
         }
       }

@@ -37,6 +37,8 @@ it("matches a model's find text in a file with other line endings", () => {
   expect(eolMatch("A\r\nB\nC\nA\nB\nC", "A\nB\nC").at).toEqual([0, 7]);
   const inner = "Intro.\nA\r\nB\nC\nEnd.\n";
   expect(eolMatch(inner, "A\nB\nC", "A\nB2\nC")).toEqual({ find: "A\r\nB\nC", replace: "A\r\nB2\nC", at: [7] });
+  // Lines copied with their CR, as an older read showed them, still match.
+  expect(eolMatch("Other.\r\nSome.\r\nEnd.\r\n", "Other.\r\nSome.\r", "Other.\r\nNew.\r")).toEqual({ find: "Other.\r\nSome.", replace: "Other.\r\nNew.", at: [0] });
   expect(eolMatch("a b", "c").at).toEqual([]);
   expect(eolMatch("a\r\nb\r\n", "a", "a\nc").replace, "single-line text takes the file's line endings").toBe("a\r\nc");
   expect(includesText("a\r\nb\r\n", "a\nb")).toBe(true);

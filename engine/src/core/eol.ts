@@ -86,12 +86,14 @@ function lfView(text: string) {
  *  changed text replaced: unchanged text keeps its line endings and new text
  *  takes the passage's, or `text`'s where the passage has none. */
 export function eolMatch(text: string, find: string, replace = "") {
-  const view = lfView(text), needle = find.replace(/\r\n/g, "\n"), found: number[] = [];
+  // A trailing CR is the CR of a CRLF that the passage stops before.
+  const lf = (value: string) => value.replace(/\r\n/g, "\n").replace(/\r$/, "");
+  const view = lfView(text), needle = lf(find), found: number[] = [];
   if (needle)
     for (let index = view.plain.indexOf(needle); index >= 0 && found.length < 2; index = view.plain.indexOf(needle, index + 1)) found.push(index);
   const at = found.map(view.at);
   if (found.length !== 1) return { find, replace: textWithEolOf(replace, text), at };
-  const passage = text.slice(at[0], view.at(found[0] + needle.length)), local = lfView(passage), target = replace.replace(/\r\n/g, "\n");
+  const passage = text.slice(at[0], view.at(found[0] + needle.length)), local = lfView(passage), target = lf(replace);
   const style = eolInfo(Buffer.from(passage)).style ?? eolInfo(Buffer.from(text)).style ?? "\n";
   let result = passage;
   for (const [, i, j, x, y] of textEdits(local.plain, target).sort((p, q) => q[1] - p[1]))
