@@ -41,6 +41,7 @@ it("matches a model's find text in a file with other line endings", () => {
   expect(eolMatch("Sample size = 10\r\n", "Sample size = 1\r", "Sample size = 2\r").at).toEqual([]);
   expect(includesText("Sample size = 10\r\n", "Sample size = 1\r")).toBe(false);
   expect(includesText("Sample size = 1\r\n", "Sample size = 1\r")).toBe(true);
+  expect(eolMatch("Intro.\nSome.\nEnd.\n", "Intro.\r\nSome.\r", "Intro.\r\nNew.\r")).toEqual({ find: "Intro.\nSome.", replace: "Intro.\nNew.", at: [0] });
   // Lines copied with the CR of their CRLF still match.
   expect(eolMatch("Other.\r\nSome.\r\nEnd.\r\n", "Other.\r\nSome.\r", "Other.\r\nNew.\r")).toEqual({ find: "Other.\r\nSome.", replace: "Other.\r\nNew.", at: [0] });
   expect(eolMatch("a b", "c").at).toEqual([]);

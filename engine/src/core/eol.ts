@@ -102,7 +102,7 @@ function matchFrom(text: string, start: number, needle: string) {
 }
 /** Occurrences of `find` in `text`, compared without the CR of each CRLF and
  *  read in place, stopping at the second. A trailing CR in `find` is the CR
- *  of a CRLF that the passage stops before, so it matches only there. */
+ *  of a CRLF that the passage stops before, so it matches only at a line end. */
 function occurrences(text: string, find: string) {
   const lf = find.replace(/\r\n/g, "\n"), crlfAfter = lf.endsWith("\r"), needle = crlfAfter ? lf.slice(0, -1) : lf;
   const found: { start: number; end: number }[] = [];
@@ -111,7 +111,7 @@ function occurrences(text: string, find: string) {
   const head = needle.split("\n", 1)[0], next = (from: number) => text.indexOf(head || "\n", from);
   for (let at = next(0); at >= 0 && found.length < 2; at = next(at + 1)) {
     const start = !head && text[at - 1] === "\r" ? at - 1 : at, end = matchFrom(text, start, needle);
-    if (end >= 0 && (!crlfAfter || text.startsWith("\r\n", end))) found.push({ start, end });
+    if (end >= 0 && (!crlfAfter || text[end] === "\n" || text.startsWith("\r\n", end))) found.push({ start, end });
   }
   return found;
 }
