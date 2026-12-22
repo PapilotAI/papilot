@@ -301,6 +301,8 @@ test('evidence rejects path escapes, symlinks and stale text', () => {
     fs.writeFileSync(path.join(f.root, 'windows.tex'), 'First line.\r\nSecond line.\r\n');
     assert.equal(sourceEvidence(f.root, [{ file: 'windows.tex', quote: 'First line.\nSecond line.' }]).length, 1);
     assert.throws(() => sourceEvidence(f.root, [{ file: 'windows.tex', quote: 'First line.\nThird line.' }]), /no longer matches/);
+    fs.writeFileSync(path.join(f.root, 'sample.tex'), 'Sample size = 10\r\n');
+    assert.throws(() => sourceEvidence(f.root, [{ file: 'sample.tex', quote: 'Sample size = 1\r' }]), /no longer matches/);
   } finally { f.close(); fs.rmSync(outside, { recursive: true, force: true }); }
 });
 test('audit enforces exact coverage and independent verification, including unresolved notes', async () => {

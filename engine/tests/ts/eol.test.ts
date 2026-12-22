@@ -37,6 +37,10 @@ it("matches a model's find text in a file with other line endings", () => {
   expect(eolMatch("A\r\nB\nC\nA\nB\nC", "A\nB\nC").at).toEqual([0, 7]);
   const inner = "Intro.\nA\r\nB\nC\nEnd.\n";
   expect(eolMatch(inner, "A\nB\nC", "A\nB2\nC")).toEqual({ find: "A\r\nB\nC", replace: "A\r\nB2\nC", at: [7] });
+  // A trailing CR is the CR of a CRLF only at a line end.
+  expect(eolMatch("Sample size = 10\r\n", "Sample size = 1\r", "Sample size = 2\r").at).toEqual([]);
+  expect(includesText("Sample size = 10\r\n", "Sample size = 1\r")).toBe(false);
+  expect(includesText("Sample size = 1\r\n", "Sample size = 1\r")).toBe(true);
   // Lines copied with the CR of their CRLF still match.
   expect(eolMatch("Other.\r\nSome.\r\nEnd.\r\n", "Other.\r\nSome.\r", "Other.\r\nNew.\r")).toEqual({ find: "Other.\r\nSome.", replace: "Other.\r\nNew.", at: [0] });
   expect(eolMatch("a b", "c").at).toEqual([]);

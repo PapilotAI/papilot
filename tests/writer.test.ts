@@ -189,6 +189,10 @@ test('the writer reads, edits and replaces a CRLF file in its own line endings',
   fs.writeFileSync(file, twins);
   await assert.rejects(call(tools, 'edit_file', { path: 'sections/windows.tex', edits: [{ old_text: 'A\nB\nC', new_text: 'Changed.' }] }), /more than once/);
   assert.equal(fs.readFileSync(file, 'utf8'), twins);
+  // A trailing CR stands for a line end, not part of a longer line.
+  fs.writeFileSync(file, 'Sample size = 10\r\n');
+  await assert.rejects(call(tools, 'edit_file', { path: 'sections/windows.tex', edits: [{ old_text: 'Sample size = 1\r', new_text: 'Sample size = 2\r' }] }), /not found/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Sample size = 10\r\n');
 });
 
 test('changing data asks first, a declined change is not made, and commands need chore mode', async () => {

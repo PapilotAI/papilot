@@ -65,16 +65,33 @@ export function textWithEolOf(text: string, like: string) {
   return like.includes("\r\n") && eolInfo(Buffer.from(like)).style === "\r\n" ? plain.replace(/\n/g, "\r\n") : plain;
 }
 /** `text` without the CR of each CRLF, and where a position in it falls in
- *  `text`: a position before an LF that had a CR falls before that CR. */
+ *  `text`: a position before an LF that had a CR falls before that CR. Only
+ *  the CRLF line breaks are recorded, and text without any is used as it is. */
 function lfView(text: string) {
-  let plain = "";
-  const ends: number[] = [];
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === "\r" && text[i + 1] === "\n") continue;
-    plain += text[i];
-    ends.push(i + 1);
-  }
-  return { plain, at: (position: number) => (position ? ends[position - 1] : 0) };
+  if (!text.includes("\r\n")) return { plain: text, at: (position: number) => position };
+  const breaks: number[] = []; // positions in `plain` of the LFs that had a CR
+  const plain = text.replace(/\r\n/g, (_, offset: number) => (breaks.push(offset - breaks.length), "\n"));
+  return {
+    plain,
+    at: (position: number) => {
+      let low = 0, high = breaks.length;
+      while (low < high) { const mid = (low + high) >> 1; if (breaks[mid] < position) low = mid + 1; else high = mid; }
+      return position + low;
+    },
+  };
+}
+/** Occurrences of `find` in `text`, compared without the CR of each CRLF,
+ *  stopping at the second. A trailing CR in `find` is the CR of a CRLF that
+ *  the passage stops before, so it matches only where `text` has one there. */
+function occurrences(text: string, find: string) {
+  const view = lfView(text), lf = find.replace(/\r\n/g, "\n"), crlfAfter = lf.endsWith("\r"), needle = crlfAfter ? lf.slice(0, -1) : lf;
+  const found: { start: number; end: number }[] = [];
+  if (needle)
+    for (let index = view.plain.indexOf(needle); index >= 0 && found.length < 2; index = view.plain.indexOf(needle, index + 1)) {
+      const start = view.at(index), end = view.at(index + needle.length);
+      if (!crlfAfter || text.startsWith("\r\n", end)) found.push({ start, end });
+    }
+  return found;
 }
 /** Where `find`, from a model or another file that may use other line
  *  endings, occurs in `text`. Both are compared without the CR of each CRLF,
@@ -86,14 +103,10 @@ function lfView(text: string) {
  *  changed text replaced: unchanged text keeps its line endings and new text
  *  takes the passage's, or `text`'s where the passage has none. */
 export function eolMatch(text: string, find: string, replace = "") {
-  // A trailing CR is the CR of a CRLF that the passage stops before.
-  const lf = (value: string) => value.replace(/\r\n/g, "\n").replace(/\r$/, "");
-  const view = lfView(text), needle = lf(find), found: number[] = [];
-  if (needle)
-    for (let index = view.plain.indexOf(needle); index >= 0 && found.length < 2; index = view.plain.indexOf(needle, index + 1)) found.push(index);
-  const at = found.map(view.at);
+  const found = occurrences(text, find), at = found.map((match) => match.start);
   if (found.length !== 1) return { find, replace: textWithEolOf(replace, text), at };
-  const passage = text.slice(at[0], view.at(found[0] + needle.length)), local = lfView(passage), target = lf(replace);
+  const passage = text.slice(found[0].start, found[0].end), local = lfView(passage);
+  const target = replace.replace(/\r\n/g, "\n").replace(/\r$/, "");
   const style = eolInfo(Buffer.from(passage)).style ?? eolInfo(Buffer.from(text)).style ?? "\n";
   let result = passage;
   for (const [, i, j, x, y] of textEdits(local.plain, target).sort((p, q) => q[1] - p[1]))
@@ -101,4 +114,4 @@ export function eolMatch(text: string, find: string, replace = "") {
   return { find: passage, replace: result, at };
 }
 /** Whether `text` holds `part`, as given or in other line endings. */
-export const includesText = (text: string, part: string) => eolMatch(text, part).at.length > 0;
+export const includesText = (text: string, part: string) => occurrences(text, part).length > 0;
