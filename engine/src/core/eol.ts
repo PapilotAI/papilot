@@ -64,23 +64,24 @@ export function textWithEolOf(text: string, like: string) {
   return like.includes("\r\n") && eolInfo(Buffer.from(like)).style === "\r\n" ? plain.replace(/\n/g, "\r\n") : plain;
 }
 /** Where `find`, from a model or another file that may use other line
- *  endings, occurs in `text`: as given, else with CRLF, else with LF, never
- *  splitting a CRLF pair. `at` lists its occurrences in the first form that
- *  occurs; `replace` takes that form's line endings, or `text`'s when `find`
- *  has none. Callers treat one occurrence as a match and more as ambiguous. */
+ *  endings, occurs in `text`, counting it as given, with CRLF and with LF,
+ *  and never splitting a CRLF pair: someone who read the file without its CRs
+ *  cannot tell those forms apart. `at` lists the occurrences, stopping at the
+ *  second, which makes the match ambiguous. With one, `find` is the form that
+ *  occurs and `replace` takes its line endings, or `text`'s when it has none. */
 export function eolMatch(text: string, find: string, replace = "") {
   const plain = find.replace(/\r\n/g, "\n"), forms = [...new Set([find, plain.replace(/\n/g, "\r\n"), plain])];
   const splits = (at: number, form: string) =>
     (form.startsWith("\n") && text[at - 1] === "\r") || (form.endsWith("\r") && text[at + form.length] === "\n");
-  for (const form of forms) {
-    const at: number[] = [];
-    for (let index = text.indexOf(form); index >= 0; index = text.indexOf(form, index + 1)) if (!splits(index, form)) at.push(index);
-    if (!at.length) continue;
-    const style = form.includes("\r\n") ? "\r\n" : form.includes("\n") ? "\n" : null;
-    const replacement = style ? replace.replace(/\r\n/g, "\n").replace(/\n/g, style) : textWithEolOf(replace, text);
-    return { find: form, replace: replacement, at };
-  }
-  return { find, replace: textWithEolOf(replace, text), at: [] as number[] };
+  const found: { at: number; form: string }[] = [];
+  if (find)
+    for (const form of forms)
+      for (let index = text.indexOf(form); index >= 0 && found.length < 2; index = text.indexOf(form, index + 1))
+        if (!splits(index, form) && !found.some((match) => match.at === index)) found.push({ at: index, form });
+  const form = found.length === 1 ? found[0].form : find;
+  const style = form.includes("\r\n") ? "\r\n" : form.includes("\n") ? "\n" : null;
+  const replacement = style && found.length === 1 ? replace.replace(/\r\n/g, "\n").replace(/\n/g, style) : textWithEolOf(replace, text);
+  return { find: form, replace: replacement, at: found.map((match) => match.at) };
 }
 /** Whether `text` holds `part`, as given or in other line endings. */
 export const includesText = (text: string, part: string) => eolMatch(text, part).at.length > 0;

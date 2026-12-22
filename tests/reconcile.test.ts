@@ -142,6 +142,27 @@ test('a second overlapping manuscript edit requires a fresh review instead of ov
   } finally { await disk.close(); }
 });
 
+test('recovering a merge review refuses a line-ending change Git tracks in the task worktree', async () => {
+  const disk = new Fixture(), app = disk.app();
+  try {
+    const task = app.tasks.create('recover-eol', 'Review', [], ['paper'], true);
+    disk.edit(task, METHOD, 'Method sentence 2.', 'Accepted proposal.');
+    await decide(app, task.name);
+    disk.write(METHOD, disk.read(METHOD).replace('Method sentence 2.', 'Latest statement.'));
+    const update = app.repo.updateRefAsync.bind(app.repo);
+    app.repo.updateRefAsync = async (ref, value) => { if (ref.endsWith('/accepted')) throw new Error('Simulated interruption'); await update(ref, value); };
+    await assert.rejects(async () => app.delivery.apply(task.name), /Simulated interruption/);
+    // Without line-ending rules, converting the worktree file to CRLF is a change Git sees.
+    const converted = disk.read(METHOD, task.worktree).replace(/\n/g, '\r\n');
+    disk.write(METHOD, converted, task.worktree);
+    const merge = app.reconciliation.get(task.name)!;
+    app.repo.updateRefAsync = update;
+    await assert.rejects(async () => app.reconciliation.prepare(task.name, merge), /task changed while preparing/);
+    assert.equal(disk.read(METHOD, task.worktree), converted);
+    assert.equal(app.reconciliation.get(task.name)?.ready, false);
+  } finally { await disk.close(); }
+});
+
 test('preparation recovers after interruption without writing the manuscript or losing the accepted proposal', async () => {
   const disk = new Fixture(), app = disk.app();
   try {

@@ -28,6 +28,11 @@ it("matches a model's find text in a file with other line endings", () => {
   const crlf = "Intro.\r\n\\section{B}\r\n";
   expect(eolMatch(crlf, "\n\\section{B}", "\nNew.\n\n\\section{B}")).toEqual({ find: "\r\n\\section{B}", replace: "\r\nNew.\r\n\r\n\\section{B}", at: [6] });
   expect(eolMatch("a\nb\na\nb\n", "a\nb").at, "each occurrence counts").toEqual([0, 4]);
+  // Passages that differ only in line endings look the same to a reader without CRs: ambiguous.
+  expect(eolMatch("a\nb\nc\r\na\r\nb\r\n", "a\nb").at).toHaveLength(2);
+  expect(eolMatch("a\nb\nc\r\na\r\nb\r\n", "a\r\nb").at).toHaveLength(2);
+  expect(eolMatch("a\na\na\na\n", "a").at, "counting stops once the match is ambiguous").toHaveLength(2);
+  expect(eolMatch("abc", "").at, "an empty find matches nothing").toEqual([]);
   expect(eolMatch("a b", "c").at).toEqual([]);
   expect(eolMatch("a\r\nb\r\n", "a", "a\nc").replace, "single-line text takes the file's line endings").toBe("a\r\nc");
   expect(includesText("a\r\nb\r\n", "a\nb")).toBe(true);

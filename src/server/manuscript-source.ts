@@ -9,7 +9,7 @@ import type { SourceFile, SourcePlace, SourceSave } from '../shared.ts';
 import type { Manuscripts } from './manuscript.ts';
 import type { PassageRequest } from './build-problems.ts';
 import { relativeInside } from './note-location.ts';
-import { comparableLines, sameLines } from '../../engine/src/core/eol.ts';
+import { comparableLines, sameLines, sameText } from '../../engine/src/core/eol.ts';
 
 // Manual LaTeX edits from the manuscript PDF. A click names a passage of the
 // compiled snapshot; the author edits its file as it is now, beside the file's
@@ -208,8 +208,8 @@ export async function placeCompiledSource(reader: { placePassage(request: Passag
   if (worktree) {
     const { safePath } = await engine();
     const [saved, compiled] = await Promise.all([fs.promises.readFile(safePath(worktree, name)), fs.promises.readFile(safePath(build.root, relative))]);
-    const lines = (data: Buffer) => comparableLines(data.toString('utf8').split('\n'));
-    if (!saved.equals(compiled) && !sameLines(lines(saved), lines(compiled))) return { place: null, stale: true };
+    // The build compiled Git's text, which may differ from the worktree in line endings alone.
+    if (!sameText(saved, compiled)) return { place: null, stale: true };
   }
   // A long passage asks SyncTeX about a sample of its lines.
   const count = to - from, asked = Math.min(count, 6), lines = [...new Set(Array.from({ length: asked }, (_, index) => from + 1 + Math.round(index * (count - 1) / Math.max(1, asked - 1))))];
