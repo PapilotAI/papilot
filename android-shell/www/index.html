@@ -185,7 +185,7 @@
     <input id="f-name" type="text" placeholder="例如：家里电脑" data-i18n-ph="namePh" autocomplete="off">
     <label for="f-url" data-i18n="address">地址</label>
     <input id="f-url" class="mono" type="url" inputmode="url" autocomplete="url"
-           autocapitalize="none" spellcheck="false" placeholder="192.168.1.20:7275">
+           autocapitalize="none" spellcheck="false" placeholder="192.0.2.10:7275">
     <div class="result" id="test-result" role="status"></div>
     <div class="row">
       <button class="btn ghost" id="test-btn" type="button" data-i18n="test">测试连接</button>
@@ -245,7 +245,7 @@
       never: '尚未连接', justNow: '刚刚连接过', minAgo: '{n} 分钟前连接',
       hourAgo: '{n} 小时前连接', dayAgo: '{n} 天前连接',
       badAddr: '地址格式不对',
-      badAddrDetail: '例如 192.168.1.20:7275，或 https://… 的 Connect 地址。',
+      badAddrDetail: '例如 192.0.2.10:7275，或 https://… 的 Connect 地址。',
       testing: '正在测试连接…', testOk: '连接成功',
       testOkDetail: 'Papilot v{v} · 延迟 {ms}ms，可以保存了。',
       testFail: '连不上这台服务器',
@@ -276,7 +276,7 @@
       never: 'Never connected', justNow: 'Connected just now', minAgo: 'Connected {n} min ago',
       hourAgo: 'Connected {n} h ago', dayAgo: 'Connected {n} d ago',
       badAddr: 'That address does not look right',
-      badAddrDetail: 'For example 192.168.1.20:7275, or an https:// Connect address.',
+      badAddrDetail: 'For example 192.0.2.10:7275, or an https:// Connect address.',
       testing: 'Testing connection…', testOk: 'Connection works',
       testOkDetail: 'Papilot v{v} · {ms} ms. You can save it now.',
       testFail: 'Cannot reach this server',
@@ -335,10 +335,20 @@
     return list;
   }
   function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list)); } catch (e) { /* ignore */ } }
-  function register(srv) {
+  function bridgeSend(message) {
     try {
-      if (window.PapilotShell && PapilotShell.registerServer) PapilotShell.registerServer(srv.url);
+      if (window.PapilotShell && typeof PapilotShell.postMessage === 'function') {
+        PapilotShell.postMessage(JSON.stringify(message));
+        return true;
+      }
     } catch (e) { /* not running in the Android shell */ }
+    return false;
+  }
+  function syncServers() {
+    bridgeSend({
+      type: 'syncServers',
+      urls: servers.map(function (srv) { return srv.url; })
+    });
   }
   var servers = load();
 
@@ -349,7 +359,10 @@
     try {
       var url = new URL(value);
       if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !url.hostname) return '';
-      return url.href.replace(/\/$/, '');
+      if (url.username || url.password) return '';
+      if (url.pathname !== '/' && url.pathname !== '') return '';
+      if (url.search || url.hash) return '';
+      return url.protocol + '//' + url.host;
     } catch (e) { return ''; }
   }
   function ago(ts) {
@@ -371,7 +384,7 @@
 
   function render() {
     $('count').textContent = servers.length ? fmt(t.count, { n: servers.length }) : '';
-    servers.forEach(register);
+    syncServers();
     serversEl.innerHTML = '';
     if (!servers.length) {
       serversEl.innerHTML = '<div class="empty">' + ICONS.empty + t.empty + '</div>';
@@ -448,6 +461,28 @@
     if (r.reason === 'http') return fmt(t.reasonHttp, { status: r.status });
     return t.reasonFail;
   }
+  /* Always render server-controlled strings with textContent; never build HTML
+     from health responses, server names, URLs, or error messages. */
+  function showResult(kind, icon, title, detail) {
+    resultEl.className = 'result ' + kind + ' show';
+    resultEl.textContent = '';
+    if (icon === 'spin') {
+      var spin = document.createElement('div');
+      spin.className = 'spin';
+      resultEl.appendChild(spin);
+    } else if (icon) {
+      resultEl.innerHTML = icon;
+    }
+    var box = document.createElement('div');
+    var strong = document.createElement('b');
+    strong.textContent = title || '';
+    box.appendChild(strong);
+    var span = document.createElement('span');
+    span.className = 'detail';
+    span.textContent = detail || '';
+    box.appendChild(span);
+    resultEl.appendChild(box);
+  }
 
   /* ---- add / edit form ---- */
   function openForm(srv) {
@@ -459,7 +494,7 @@
     $('delete-btn').hidden = !srv;
     $('save-btn').disabled = true;
     $('save-btn').textContent = srv ? t.save : t.saveConnect;
-    resultEl.className = 'result'; resultEl.innerHTML = '';
+    resultEl.className = 'result'; resultEl.textContent = '';
     addPanel.hidden = false;
     addPanel.scrollIntoView({ behavior: 'smooth', block: 'center' });
     if (!srv) setTimeout(function () { $('f-url').focus(); }, 250);
@@ -481,13 +516,11 @@
   $('test-btn').addEventListener('click', function () {
     var url = normalize($('f-url').value);
     if (!url) {
-      resultEl.className = 'result err show';
-      resultEl.innerHTML = ICONS.bad + '<div><b>' + t.badAddr + '</b><span class="detail">' + t.badAddrDetail + '</span></div>';
+      showResult('err', ICONS.bad, t.badAddr, t.badAddrDetail);
       return;
     }
     $('f-url').value = url;
-    resultEl.className = 'result busy show';
-    resultEl.innerHTML = '<div class="spin"></div><div><b>' + t.testing + '</b><span class="detail">' + url + '</span></div>';
+    showResult('busy', 'spin', t.testing, url);
     $('test-btn').disabled = true;
     checkHealth(url, 8000).then(function (r) {
       $('test-btn').disabled = false;
@@ -495,18 +528,14 @@
         testedUrl = url; failedUrl = '';
         $('save-btn').disabled = false;
         $('save-btn').textContent = editingId ? t.save : t.saveConnect;
-        resultEl.className = 'result ok show';
-        resultEl.innerHTML = ICONS.ok + '<div><b>' + t.testOk + '</b><span class="detail">' +
-          fmt(t.testOkDetail, { v: r.version, ms: r.ms }) + '</span></div>';
+        showResult('ok', ICONS.ok, t.testOk, fmt(t.testOkDetail, { v: r.version, ms: r.ms }));
       } else {
         // A failed probe must not block saving: the server may simply be
         // off right now, or unreachable from this network.
         testedUrl = ''; failedUrl = url;
         $('save-btn').disabled = false;
         $('save-btn').textContent = t.saveAnyway;
-        resultEl.className = 'result err show';
-        resultEl.innerHTML = ICONS.bad + '<div><b>' + t.testFail + '</b><span class="detail">' +
-          reasonText(r, url) + ' ' + t.testFailAnyway + '</span></div>';
+        showResult('err', ICONS.bad, t.testFail, reasonText(r, url) + ' ' + t.testFailAnyway);
       }
     });
   });
@@ -525,7 +554,6 @@
       else { srv = { id: 's' + Date.now(), name: name, url: url, lastUsed: 0 }; servers.push(srv); }
     }
     save(servers);
-    if (srv) register(srv);
     closeForm(); render();
     if (srv && verified) connect(srv);
   });
@@ -564,7 +592,7 @@
   });
   $('ov-retry').addEventListener('click', function () { if (connecting) connect(connecting); });
   function navigate(srv) {
-    srv.lastUsed = Date.now(); save(servers); register(srv);
+    srv.lastUsed = Date.now(); save(servers);
     try { localStorage.setItem(OLD_KEY, srv.url); sessionStorage.setItem(OLD_KEY + '.launched', '1'); } catch (e) { /* ignore */ }
     // Cache-bust the shell navigation: a WebView that cached an older
     // index.html would keep loading that build's assets after a server

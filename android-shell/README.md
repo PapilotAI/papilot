@@ -3,7 +3,7 @@
 A Capacitor shell that loads a remote Papilot server in a fullscreen Android
 WebView. The Papilot frontend is **not** bundled into the APK: the only web
 assets in the app are the launcher page in `www/`, where the user enters the
-server address (for example `http://192.168.1.20:7275` on a private
+server address (for example `http://192.0.2.10:7275` on a private
 network; remembered in `localStorage`, auto-connected on later launches).
 No server is prefilled: the list starts empty and only holds addresses the
 user added. The launcher follows the system language (Chinese or English),
@@ -16,11 +16,12 @@ Layout:
 - `../android/` — the Capacitor Android project (`ai.papilot.app`, minSdk 26).
   `MainActivity` adds fullscreen, the back key (WebView history, then an
   exit / change-server dialog), and downloads (http/https via
-  `DownloadManager`, `blob:` via a small JS bridge). The bridge only honours
-  calls while the WebView shows a server the user saved in the launcher
-  (the launcher registers those origins; remote pages cannot register
-  themselves), so other pages the WebView may navigate to cannot write
-  files through it. File picking comes from Capacitor's
+  `DownloadManager`, `blob:` via a WebMessage bridge). The WebMessage bridge
+  validates the calling frame's actual origin and main-frame flag: only the
+  launcher may replace the native server whitelist (and editing, deletion,
+  or reset revokes old entries), and only the main frame of a registered
+  server may save downloads. Blob decoding streams on a background worker
+  with a size cap and failure cleanup. File picking comes from Capacitor's
   `BridgeWebChromeClient`.
 - `../capacitor.config.json` — app id/name, `webDir`, cleartext and
   `allowNavigation: ["*"]` so the WebView may navigate to the user's server
@@ -34,9 +35,11 @@ Layout:
 
 ## Build in CI / distribution
 
-`.github/workflows/android.yml` (Actions → Android → Run workflow) builds
-the APK on a GitHub runner and uploads it as the `papilot-android-apk`
-workflow artifact; it does not publish a release. For a distributable APK,
+`.github/workflows/android.yml` runs on pull requests touching the shell and
+on pushes to `main`, and can also be started manually (Actions → Android →
+Run workflow). It runs the Android unit tests, builds the debug APK on a
+GitHub runner, and uploads it as the `papilot-android-apk` workflow
+artifact; it does not publish a release. For a distributable APK,
 set the repository secrets `PAPILOT_KEYSTORE_BASE64` (the fixed keystore,
 base64-encoded), `PAPILOT_KEYSTORE_PASSWORD`, and optionally
 `PAPILOT_KEY_ALIAS`; the workflow then signs with that key. Without the
@@ -52,13 +55,15 @@ The app version lives in two places that must stay in sync:
 
 ## Build locally (debug APK)
 
-Requires JDK 21 and the Android SDK (platform 37.0, build-tools 37.0.0):
+Requires Node.js 24+ (Capacitor CLI), JDK 21, and the Android SDK
+(platform 37.0, build-tools 37.0.0):
 
 ```sh
 npm --prefix android-shell ci
 npm --prefix android-shell run sync   # copies www/ + config into android/
 cd android
-./gradlew assembleDebug               # app/build/outputs/apk/debug/app-debug.apk
+./gradlew --no-daemon testDebugUnitTest assembleDebug
+# APK: app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Distributed APKs must be signed with the fixed Papilot key, not the
