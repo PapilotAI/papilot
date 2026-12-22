@@ -6,7 +6,7 @@ import { noteAnchor, readNotesInstructions } from '../notes.ts';
 import { entrySpans, isHayagrivaText, parseBibliography, type BibEntry } from '../../engine/src/core/bib-parse.ts';
 import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
-import { eolMatch } from '../../engine/src/core/eol.ts';
+import { eolMatch, textWithEolOf } from '../../engine/src/core/eol.ts';
 import { taskRoute, type ReviewClient } from './review.ts';
 import { refineBibReplaceOp, sameLineBibEntryRanges } from './note-links.ts';
 import type { Op } from '../../engine/src/types.ts';
@@ -1538,9 +1538,8 @@ export function preparedOptionEdits(option: PreparedNoteOptions['options'][numbe
     const source = files.get(patch.file);
     if (source === undefined) throw new Error('The option targets an unrelated source file.');
     // The agent read the file on disk, which may differ from the round's Git text in line endings.
-    const { find, replace } = eolMatch(source, patch.find, patch.replace);
-    const at = source.indexOf(find);
-    if (at < 0 || source.indexOf(find, at + 1) >= 0) throw new Error('The option source is missing or ambiguous.');
+    const { find, replace, at: places } = eolMatch(source, patch.find, patch.replace), at = places[0];
+    if (places.length !== 1) throw new Error('The option source is missing or ambiguous.');
     for (const [, i, j, x, y] of textEdits(find, replace)) {
       const start = at + i, end = at + j;
       const edits = changes.get(patch.file) || [];
@@ -1701,13 +1700,16 @@ export function matchOptionEdits(
       if (!inFile.length) { optionValid = false; break; }
       const fullSource = proposedFiles?.get(file);
       // The agent read the file on disk, which may differ from the round's Git
-      // text in line endings: match in the Git text's, where it has any.
-      const gitText = fullSource ?? inFile.map(unit => [unit.new_context?.text, unit.old_context?.text, unit.new_text].join('')).join('');
-      const { find, replace } = gitText.includes('\n') ? eolMatch(gitText, given, proposed) : { find: given, replace: proposed };
-      const diffs = textEdits(find, replace);
+      // text in line endings: match the whole file in any line endings, and
+      // excerpts in those of the changes' text, where it has any.
+      const context = inFile.map(unit => [unit.new_context?.text, unit.old_context?.text, unit.new_text].join('')).join('');
+      const matched = fullSource !== undefined ? eolMatch(fullSource, given, proposed)
+        : context.includes('\n') ? { find: textWithEolOf(given, context), replace: textWithEolOf(proposed, context), at: [] }
+        : { find: given, replace: proposed, at: [] };
+      const { find, replace } = matched, diffs = textEdits(find, replace);
       if (fullSource !== undefined) {
-        const at = fullSource.indexOf(find);
-        if (at < 0 || fullSource.indexOf(find, at + 1) >= 0) { optionValid = false; break; }
+        if (matched.at.length !== 1) { optionValid = false; break; }
+        const at = matched.at[0];
         if (!diffs.length) continue;
         const unitHits: string[] = [];
         for (const unit of inFile) {

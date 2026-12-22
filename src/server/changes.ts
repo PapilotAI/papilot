@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -457,6 +458,15 @@ export class Changes {
       if (next.join('') !== lines(index[file]).join('')) writeIndex(file, next);
     };
     const revert: Revert = { id: randomUUID(), files: [], signatures: units.map(signature) };
+    // The file on disk is the one compared when its bytes are the snapshot's,
+    // or when Git, under the repository's own line-ending rules for it, would
+    // store it as the snapshot's text; then the two differ in line endings alone.
+    const onDisk = (file: string, absolute: string, disk: Buffer | null): 'exact' | 'normalized' | null => {
+      if (same(disk, work[file])) return 'exact';
+      if (!sameText(disk, work[file])) return null;
+      const stored = execFileSync('git', ['hash-object', '--path', file, '--', absolute], { cwd: root }).toString().trim();
+      return stored === repo.text(['rev-parse', `${snapshot.after}:${file}`]) ? 'normalized' : null;
+    };
     if (action === 'revert') {
       // Validate and compute every file's revert before mutating disk or the index.
       const planned = files.map(file => {
@@ -468,12 +478,13 @@ export class Changes {
         if (headMode && headMode !== '100644' && headMode !== '100755') throw new Error(`${file} is not a regular file, so it cannot be reverted here.`);
         const disk = readBytes(absolute);
         // The snapshot has Git's stored text, which may differ from disk in line endings alone.
-        if (!sameText(disk, work[file])) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
+        const state = onDisk(file, absolute, disk);
+        if (!state) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
         const next = head[file] !== null && !whole ? revertUnits(head[file], work[file], part) : null;
         if (head[file] !== null && !whole && next === null) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
-        // Only where Git's text differs from disk in line endings alone does
-        // the reverted text take the file's; otherwise it is Git's exactly.
-        const normalized = !same(disk, work[file]);
+        // Where Git converts this file's line endings, the reverted text takes
+        // the file's; otherwise it is Git's exactly.
+        const normalized = state === 'normalized';
         return { file, part, whole, absolute, normalized, next: next && normalized ? withEolOf(next, disk) : next };
       });
       const applied: Revert['files'] = [];
@@ -484,7 +495,7 @@ export class Changes {
           const stat = fs.lstatSync(item.absolute, { throwIfNoEntry: false });
           if (stat && !stat.isFile()) throw new Error(`${item.file} is not a regular file, so it cannot be reverted here.`);
           const disk = readBytes(item.absolute);
-          if (!sameText(disk, work[item.file])) throw conflict(`${item.file} changed on disk since this comparison. Wait for it to update.`);
+          if (!onDisk(item.file, item.absolute, disk)) throw conflict(`${item.file} changed on disk since this comparison. Wait for it to update.`);
           const record: Revert['files'][number] = {
             path: item.file,
             disk,

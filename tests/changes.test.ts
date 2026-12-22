@@ -310,6 +310,20 @@ test('without line-ending rules, reverting a file saved with CRLF restores the c
     const units = changes.detail('p', page.latest).units;
     await changes.act('p', root, 'token', 'revert', page.latest, units.map((u: any) => u.id));
     assert.equal(fs.readFileSync(file, 'utf8'), head);
+
+    // Line endings changed after the comparison are a change Git sees, not a conversion.
+    fs.writeFileSync(file, head.replace('short', 'brief'));
+    let edited: any[] = [];
+    for (let tries = 0; tries < 240 && !edited.length; tries++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      page = await changes.state('p', root, 'token');
+      if (page.state === 'reviewing') edited = changes.detail('p', page.latest).units.filter((u: any) => u.new_text === 'brief');
+    }
+    assert.equal(edited.length, 1);
+    const saved = head.replace('short', 'brief').replace(/\n/g, '\r\n');
+    fs.writeFileSync(file, saved);
+    await assert.rejects(changes.act('p', root, 'token', 'revert', page.latest, edited.map((u: any) => u.id)), /changed/);
+    assert.equal(fs.readFileSync(file, 'utf8'), saved);
   } finally {
     for (let tries = 0; changes.busyForUpdate && tries < 240; tries++) await new Promise(resolve => setTimeout(resolve, 50));
     fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(state, { recursive: true, force: true });

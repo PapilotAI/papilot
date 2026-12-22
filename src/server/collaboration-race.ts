@@ -75,10 +75,9 @@ export function applyPatchesToBase(base: Record<string, string>, edits: PatchEdi
     if (!Object.hasOwn(next, edit.file)) throw new Error(`Unknown source file: ${edit.file}`);
     const current = next[edit.file];
     // A model may emit other line endings than the file's (see eol.ts).
-    const { find, replace } = eolMatch(current, edit.find, edit.replace);
-    const first = current.indexOf(find);
-    if (first < 0) throw new Error(`Patch find text not found in ${edit.file}.`);
-    if (current.indexOf(find, first + 1) >= 0) throw new Error(`Patch find text is ambiguous in ${edit.file}.`);
+    const { find, replace, at } = eolMatch(current, edit.find, edit.replace), first = at[0];
+    if (!at.length) throw new Error(`Patch find text not found in ${edit.file}.`);
+    if (at.length > 1) throw new Error(`Patch find text is ambiguous in ${edit.file}.`);
     next[edit.file] = current.slice(0, first) + replace + current.slice(first + find.length);
   }
   return next;

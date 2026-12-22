@@ -402,10 +402,9 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
       let after = before;
       for (const [index, change] of edits.entries()) {
         // read_file shows lines without CR, and the model writes LF: match and write in the file's line endings.
-        const { find, replace } = eolMatch(after, change.old_text, change.new_text);
-        const at = after.indexOf(find);
-        if (at < 0) throw toolError(`Edit ${index + 1}: old_text was not found in ${rel}. Read the file again; it may have changed.`);
-        if (after.indexOf(find, at + 1) >= 0) throw toolError(`Edit ${index + 1}: old_text occurs more than once in ${rel}. Include more surrounding text.`);
+        const { find, replace, at: places } = eolMatch(after, change.old_text, change.new_text), at = places[0];
+        if (!places.length) throw toolError(`Edit ${index + 1}: old_text was not found in ${rel}. Read the file again; it may have changed.`);
+        if (places.length > 1) throw toolError(`Edit ${index + 1}: old_text occurs more than once in ${rel}. Include more surrounding text.`);
         after = after.slice(0, at) + replace + after.slice(at + find.length);
       }
       if (after === before) return text(`No change to ${rel}.`);

@@ -63,11 +63,24 @@ export function textWithEolOf(text: string, like: string) {
   const plain = text.replace(/\r\n/g, "\n");
   return like.includes("\r\n") && eolInfo(Buffer.from(like)).style === "\r\n" ? plain.replace(/\n/g, "\r\n") : plain;
 }
-/** A find/replace pair for `text`, from a model or another file that may use
- *  other line endings: `find` as given when `text` holds it, else in `text`'s
- *  line endings; `replace` always in `text`'s line endings. */
+/** Where `find`, from a model or another file that may use other line
+ *  endings, occurs in `text`: as given, else with CRLF, else with LF, never
+ *  splitting a CRLF pair. `at` lists its occurrences in the first form that
+ *  occurs; `replace` takes that form's line endings, or `text`'s when `find`
+ *  has none. Callers treat one occurrence as a match and more as ambiguous. */
 export function eolMatch(text: string, find: string, replace = "") {
-  return { find: text.includes(find) ? find : textWithEolOf(find, text), replace: textWithEolOf(replace, text) };
+  const plain = find.replace(/\r\n/g, "\n"), forms = [...new Set([find, plain.replace(/\n/g, "\r\n"), plain])];
+  const splits = (at: number, form: string) =>
+    (form.startsWith("\n") && text[at - 1] === "\r") || (form.endsWith("\r") && text[at + form.length] === "\n");
+  for (const form of forms) {
+    const at: number[] = [];
+    for (let index = text.indexOf(form); index >= 0; index = text.indexOf(form, index + 1)) if (!splits(index, form)) at.push(index);
+    if (!at.length) continue;
+    const style = form.includes("\r\n") ? "\r\n" : form.includes("\n") ? "\n" : null;
+    const replacement = style ? replace.replace(/\r\n/g, "\n").replace(/\n/g, style) : textWithEolOf(replace, text);
+    return { find: form, replace: replacement, at };
+  }
+  return { find, replace: textWithEolOf(replace, text), at: [] as number[] };
 }
-/** Whether `text` holds `part`, as given or in `text`'s line endings. */
-export const includesText = (text: string, part: string) => text.includes(eolMatch(text, part).find);
+/** Whether `text` holds `part`, as given or in other line endings. */
+export const includesText = (text: string, part: string) => eolMatch(text, part).at.length > 0;

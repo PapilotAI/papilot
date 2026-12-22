@@ -18,9 +18,18 @@ it("writes text in the line endings of the file it replaces", () => {
 });
 
 it("matches a model's find text in a file with other line endings", () => {
-  expect(eolMatch("a\r\nb\r\n", "a\nb", "a\nc")).toEqual({ find: "a\r\nb", replace: "a\r\nc" });
-  expect(eolMatch("a\nb\n", "a\r\nb", "c\r\n")).toEqual({ find: "a\nb", replace: "c\n" });
-  expect(eolMatch("a\r\nb\nc\n", "a\r\nb", "x").find, "text found as given is kept").toBe("a\r\nb");
+  expect(eolMatch("a\r\nb\r\n", "a\nb", "a\nc")).toEqual({ find: "a\r\nb", replace: "a\r\nc", at: [0] });
+  expect(eolMatch("a\nb\n", "a\r\nb", "c\r\n")).toEqual({ find: "a\nb", replace: "c\n", at: [0] });
+  // A CRLF passage in a mostly LF file is found, and its replacement keeps the passage's CRLF.
+  const mixed = "one\ntwo\nthree\nfour\nx\r\ny\r\nfive\n";
+  expect(eolMatch(mixed, "x\ny", "x\nz")).toEqual({ find: "x\r\ny", replace: "x\r\nz", at: [mixed.indexOf("x")] });
+  expect(eolMatch(mixed, "x\r\ny", "x\r\nz").replace, "text found as given keeps its line endings").toBe("x\r\nz");
+  // A find that starts with LF never matches the LF half of a CRLF pair.
+  const crlf = "Intro.\r\n\\section{B}\r\n";
+  expect(eolMatch(crlf, "\n\\section{B}", "\nNew.\n\n\\section{B}")).toEqual({ find: "\r\n\\section{B}", replace: "\r\nNew.\r\n\r\n\\section{B}", at: [6] });
+  expect(eolMatch("a\nb\na\nb\n", "a\nb").at, "each occurrence counts").toEqual([0, 4]);
+  expect(eolMatch("a b", "c").at).toEqual([]);
+  expect(eolMatch("a\r\nb\r\n", "a", "a\nc").replace, "single-line text takes the file's line endings").toBe("a\r\nc");
   expect(includesText("a\r\nb\r\n", "a\nb")).toBe(true);
   expect(includesText("a\r\nb\r\n", "a\nc")).toBe(false);
 });
