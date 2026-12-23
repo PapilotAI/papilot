@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { SynctexIndex } from '../../engine/src/render/synctex.ts';
+import { comparableLines, sameLines } from '../../engine/src/core/eol.ts';
 
 type Rect = [number, number, number, number];
 
@@ -254,9 +255,9 @@ export async function locateMark(
   const working = request.working && path.join(request.working, ...file.split('/'));
   if (working && !samePath(working, found.input)) {
     if (!fs.existsSync(working)) return { quote, source: null, compiled };
-    const now = fs.readFileSync(working, 'utf8').split('\n');
-    if (now.length !== source.length || now.some((line, index) => line !== source[index])) {
-      const ops = opcodesWithin(source, now, 1000);
+    const before = comparableLines(source), now = comparableLines(fs.readFileSync(working, 'utf8').split('\n'));
+    if (!sameLines(before, now)) {
+      const ops = opcodesWithin(before, now, 1000);
       // A timed-out comparison cannot establish current source coordinates.
       const followed = ops && followLines(ops, lines);
       return { quote, source: followed && { file, lines: followed, excerpt: sourceExcerpt(working, followed) }, compiled };
