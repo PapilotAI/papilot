@@ -7,6 +7,8 @@ import { CMapData } from "./FullPaper.tsx";
 import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, locator, scope, type PagePair, type PlacedChange } from "./paper.ts";
 import { fullPaperReader } from "./full-paper-reader.ts";
 
+const INDEX_CONCURRENCY = 4;
+
 // Both versions of the paper, whole, side by side: the old version's pages
 // on the left and the new version's on the right, paired page by page, with
 // a blank page where one version has pages the other has not. Each change is
@@ -17,21 +19,64 @@ import { fullPaperReader } from "./full-paper-reader.ts";
 // change, with its number; a click there, or on the change on either page,
 // selects it and opens its decisions.
 // Each page has its own size: an appendix may be landscape.
-interface Doc { pdf: PDFDocumentProxy; width: number; height: number; labels: string[] | null; words: string[][]; sizes: { width: number; height: number }[] }
+interface Doc { pdf: PDFDocumentProxy; width: number; height: number; labels: string[] | null; words: (string[] | null)[]; sizes: { width: number; height: number }[] }
 type Side = "before" | "after";
 // A change's crops on one page, in PDF points.
 interface Placed { index: number; strip: Strip; page: number }
 
+// Open a version's PDF: its page sizes and labels, without extracting any
+// page's words. The words are indexed in the background, in priority order,
+// so the first paint of the pages is not blocked by full-page text extraction.
 async function open(url: string, tasks: ReturnType<typeof pdfjs.getDocument>[], resource?: (url: string) => Promise<string>): Promise<Doc> {
   const task = pdfjs.getDocument({ url: resource ? await resource(url) : url, enableXfa: false, BinaryDataFactory: CMapData });
   tasks.push(task);
   const pdf = await task.promise, first = (await pdf.getPage(1)).getViewport({ scale: 1 });
-  // Each page's words, to pair the two versions' pages by what they say.
-  const pages = await Promise.all(Array.from({ length: pdf.numPages }, async (_, index) => {
-    const page = await pdf.getPage(index + 1), { width, height } = page.getViewport({ scale: 1 }), content = await page.getTextContent();
-    return { size: { width, height }, words: content.items.flatMap((item) => "str" in item ? item.str.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [] : []) };
+  const labels = await pdf.getPageLabels().catch(() => null);
+  // Page sizes need no text extraction, so they are taken at once.
+  const sizes: { width: number; height: number }[] = new Array(pdf.numPages);
+  await Promise.all(Array.from({ length: pdf.numPages }, async (_, index) => {
+    const page = await pdf.getPage(index + 1), { width, height } = page.getViewport({ scale: 1 });
+    sizes[index] = { width, height };
   }));
-  return { pdf, width: first.width, height: first.height, labels: await pdf.getPageLabels().catch(() => null), words: pages.map((page) => page.words), sizes: pages.map((page) => page.size) };
+  return { pdf, width: first.width, height: first.height, labels, sizes, words: new Array(pdf.numPages).fill(null) };
+}
+
+// Extract one page's words.
+async function indexPage(doc: Doc, index: number): Promise<void> {
+  const page = await doc.pdf.getPage(index + 1);
+  const content = await page.getTextContent();
+  doc.words[index] = content.items.flatMap((item) => "str" in item ? item.str.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [] : []);
+}
+
+// The pages whose words a version's change strips sit on, then the rest, in
+// ascending order. Those strips' words are needed first so a modification's
+// text is ready as soon as it is shown.
+function indexOrder(doc: Doc, changes: PlacedChange[], side: Side): number[] {
+  const find = locator(doc.pdf.numPages, doc.labels);
+  const priority = new Set<number>();
+  for (const { block } of changes) {
+    if (block.identical) continue;
+    for (const strip of block[side]) {
+      if (strip.top === undefined) continue;
+      const page = find(strip);
+      if (page >= 0) priority.add(page);
+    }
+  }
+  return [...priority].sort((a, b) => a - b).concat(Array.from({ length: doc.pdf.numPages }, (_, i) => i).filter((i) => !priority.has(i)));
+}
+
+// Index each version's page words in the background: priority pages first,
+// then the rest, in bounded batches. `onProgress` bumps the view so the
+// pairing recomputes as words arrive (progressive pairing).
+async function indexDoc(doc: Doc, changes: PlacedChange[], side: Side, onProgress: () => void): Promise<void> {
+  const order = indexOrder(doc, changes, side);
+  for (let start = 0; start < order.length; start += INDEX_CONCURRENCY) {
+    const batch = order.slice(start, start + INDEX_CONCURRENCY);
+    await Promise.all(batch.map(async (index) => {
+      await indexPage(doc, index);
+      onProgress();
+    }));
+  }
 }
 
 function place(doc: Doc, changes: PlacedChange[], side: Side): Placed[] {
@@ -93,6 +138,17 @@ function layout(docs: { before: Doc; after: Doc }, changes: PlacedChange[], pair
   return { old, next, oldLines, newLines };
 }
 
+// Style helper mirroring PdfStrip's non-detailed preview for a strip's text
+// line, so the modification's body text shows in the compare mark.
+function stripLineStyle(line: { rect: [number, number, number, number] }, image: Strip): { left: string; top: string; fontSize: string } {
+  const [x0, y0, , y1] = line.rect, height = Math.max(y1 - y0, 0.1);
+  return {
+    left: `${(100 * x0) / image.width}%`,
+    top: `${(100 * y0) / image.height}%`,
+    fontSize: `${(100 * height) / image.width}cqw`,
+  };
+}
+
 export function ComparePages({ active, restorePlace = true, before, after, resource, files, changes, current, states, controls, onSelect, onDeselected, scrollRoot, readingPlace, onReady, onUnavailable }: {
   /** False while the full paper is shown: both PDFs stay loaded, their pages
    *  are not rendered. */
@@ -132,11 +188,11 @@ export function ComparePages({ active, restorePlace = true, before, after, resou
   // for the next change when they were open.
   useEffect(() => { setDeselected(false); setPanel((open) => open === null ? null : current); }, [current]);
   const deselect = () => { setPanel(null); setDeselected(true); };
-  const shown = deselected ? -1 : current;
   const told = useRef(onDeselected); told.current = onDeselected;
   useEffect(() => { told.current?.(active && deselected); }, [active, deselected]);
   useEffect(() => () => told.current?.(false), []);
   useEffect(() => {
+    const shown = deselected ? -1 : current;
     if (shown < 0 || !active) return;
     // Only a click on the pages away from any change deselects: the bar,
     // the change map and dialogs keep the change.
@@ -152,8 +208,13 @@ export function ComparePages({ active, restorePlace = true, before, after, resou
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", escape);
     return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
-  }, [shown, active]);
-  const choose = (index: number) => { onSelect(index); setDeselected(false); setPanel(index); };
+  }, [deselected, active, current]);
+  // Pairing is confirmed only once every page of both versions has been
+  // indexed; until then the placement of marks/bars is not trustworthy, so
+  // review operations (selecting a change) are forbidden.
+  const complete = Boolean(docs && docs.before.words.every((words) => words !== null) && docs.after.words.every((words) => words !== null));
+  const shown = deselected ? -1 : current;
+  const choose = (index: number) => { if (!complete) return; onSelect(index); setDeselected(false); setPanel(index); };
   // Nothing loads until the view is shown: a review that stays stacked never
   // compiles or opens the old version.
   const [wanted, setWanted] = useState(active);
@@ -169,6 +230,16 @@ export function ComparePages({ active, restorePlace = true, before, after, resou
     );
     return () => { live = false; tasks.forEach((task) => void task.destroy()); };
   }, [before, after, resource, wanted]);
+  // Index the words in the background, in priority order with bounded
+  // concurrency, so the pages can paint before the index is complete.
+  useEffect(() => {
+    if (!docs) return;
+    let live = true;
+    const beforeDoc = docs.before, afterDoc = docs.after;
+    void indexDoc(beforeDoc, changes, "before", () => live && setDocs((prev) => (prev ? { ...prev } : prev)));
+    void indexDoc(afterDoc, changes, "after", () => live && setDocs((prev) => (prev ? { ...prev } : prev)));
+    return () => { live = false; };
+  }, [docs, changes]);
   useEffect(() => { if (docs && active) return paint(box.current!, docs, scrollRoot.current); }, [docs, scrollRoot, active]);
   // The workspace's page, outline, zoom and find controls read the new
   // version's pages, as in the full paper; fit to width fits both versions.
@@ -179,14 +250,25 @@ export function ComparePages({ active, restorePlace = true, before, after, resou
     return () => reader.dispose();
   }, [docs, readingPlace, scrollRoot, active, restorePlace]);
   // The pages are paired once per pair of PDFs, and the changes placed once
-  // per round: a click re-renders the view without either.
-  const pairs = useMemo(() => docs && alignPages(docs.before.words, docs.after.words), [docs]);
+  // per round: a click re-renders the view without either. Pages whose words
+  // are not indexed yet count as empty, so the pairing is recomputed (and
+  // refined) as the index progresses.
+  const wordsOf = (doc: Doc) => doc.words.map((words) => words ?? []);
+  const pairs = useMemo(() => docs && alignPages(wordsOf(docs.before), wordsOf(docs.after)), [docs]);
   const marks = useMemo(() => docs && pairs && layout(docs, changes, pairs), [docs, changes, pairs]);
+  // Provisional pairing (page i with page i) lets the page grid paint before
+  // the real pairing is confirmed.
+  const provisionalPairs: PagePair[] | null = docs
+    ? Array.from({ length: Math.max(docs.before.sizes.length, docs.after.sizes.length) }, (_, i) => [i < docs.before.sizes.length ? i : null, i < docs.after.sizes.length ? i : null])
+    : null;
+  const effectivePairs = pairs ?? provisionalPairs;
   if (!active) return null;
   if (error) return <p className="empty" role="alert">{error}</p>;
   // Not the full paper's loading status: the review stays shown meanwhile.
   if (!docs) return <div className="compare-status" role="status"><div className="pulse" /><span>{t("Opening both versions…")}</span></div>;
-  const { old, next, oldLines, newLines } = marks!, rows = pairs!;
+  if (!effectivePairs) return <div className="compare-status" role="status"><div className="pulse" /><span>{t("Opening both versions…")}</span></div>;
+  const { old, next, oldLines, newLines } = marks ?? { old: [] as Placed[], next: [] as Placed[], oldLines: new Map<number, Extent>(), newLines: new Map<number, Extent>() };
+  const rows = effectivePairs;
   const page = (side: Side, doc: Doc, number: number | null, placed: Placed[]) => {
     if (number === null) return <div className="compare-page compare-blank" style={{ aspectRatio: `${doc.width} / ${doc.height}` }} aria-hidden="true" />;
     const { width, height } = doc.sizes[number];
@@ -207,6 +289,21 @@ export function ComparePages({ active, restorePlace = true, before, after, resou
             }}
             onClick={() => choose(index)}>
             {strip.src && <img src={files + strip.src} alt="" draggable={false} />}
+            {strip.text?.length ? (
+              <div className="pdf-text compare-strip-text" aria-hidden="true">
+                {strip.text.map((line, i) => {
+                  const chars = line.chars ?? [];
+                  const xs = chars.map((c) => c.rect);
+                  const x0 = xs.length ? Math.min(...xs.map((r) => r[0])) : 0;
+                  const y0 = xs.length ? Math.min(...xs.map((r) => r[1])) : 0;
+                  const x1 = xs.length ? Math.max(...xs.map((r) => r[2])) : strip.width;
+                  const y1 = xs.length ? Math.max(...xs.map((r) => r[3])) : strip.height;
+                  const rect: [number, number, number, number] = [x0, y0, x1, y1];
+                  const style = stripLineStyle({ rect }, strip);
+                  return <span key={i} className="pdf-line-preview compare-strip-line" style={style}>{line.text}</span>;
+                })}
+              </div>
+            ) : null}
             {(() => {
               // A light shade over exactly the change's lines.
               const [x0, y0, x1, y1] = scope(strip);
@@ -245,10 +342,15 @@ export function ComparePages({ active, restorePlace = true, before, after, resou
   );
   return (
     <div className="compare" ref={box}>
+      {!complete && (
+        <div className="compare-status" role="status" style={{ position: "absolute", top: 0, left: 0, right: 0, zIndex: 10 }}>
+          <div className="pulse" /><span>{t("Pairing pages…")}</span>
+        </div>
+      )}
       {rows.map(([b, a], i) => (
         <div className="compare-row" key={`${b}:${a}:${i}`}>
           {page("before", docs.before, b, old)}
-          {gutter(b, a)}
+          {marks ? gutter(b, a) : <div className="compare-gutter" />}
           {page("after", docs.after, a, next)}
         </div>
       ))}
