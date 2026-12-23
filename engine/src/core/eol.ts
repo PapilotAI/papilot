@@ -107,11 +107,17 @@ function occurrences(text: string, find: string) {
   const lf = find.replace(/\r\n/g, "\n"), crlfAfter = lf.endsWith("\r"), needle = crlfAfter ? lf.slice(0, -1) : lf;
   const found: { start: number; end: number }[] = [];
   if (!needle) return found;
+  const lineEnd = (end: number) => !crlfAfter || text[end] === "\n" || text.startsWith("\r\n", end);
+  if (!text.includes("\r\n")) {
+    for (let at = text.indexOf(needle); at >= 0 && found.length < 2; at = text.indexOf(needle, at + 1))
+      if (lineEnd(at + needle.length)) found.push({ start: at, end: at + needle.length });
+    return found;
+  }
   // Candidates are where its first line occurs, or each line break when it starts with one.
   const head = needle.split("\n", 1)[0], next = (from: number) => text.indexOf(head || "\n", from);
   for (let at = next(0); at >= 0 && found.length < 2; at = next(at + 1)) {
     const start = !head && text[at - 1] === "\r" ? at - 1 : at, end = matchFrom(text, start, needle);
-    if (end >= 0 && (!crlfAfter || text[end] === "\n" || text.startsWith("\r\n", end))) found.push({ start, end });
+    if (end >= 0 && lineEnd(end)) found.push({ start, end });
   }
   return found;
 }
