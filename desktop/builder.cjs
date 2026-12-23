@@ -1,3 +1,5 @@
+const { appImageDesktopEntry, finalizeAppImages } = require('../scripts/desktop-appimage.mjs');
+
 module.exports = {
   appId: 'ai.papilot.desktop',
   productName: 'Papilot',
@@ -37,6 +39,11 @@ module.exports = {
     icon: 'desktop/assets/icon.png', maintainer: 'Cui Chen <i@cuichen.cc>', syncDesktopName: true,
     synopsis: 'A workspace for your papers',
   },
+  appImage: {
+    // electron-builder sets X-AppImage-Version automatically from package.json.
+    desktop: { entry: appImageDesktopEntry() },
+  },
+  afterAllArtifactBuild: (buildResult) => finalizeAppImages(buildResult.artifactPaths),
   deb: {
     fpm: ['--provides', 'papilot', require('node:path').join(__dirname, 'package-managed') + '=/opt/Papilot/resources/package-managed'],
     depends: ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'libasound2', 'libgbm1', 'git'],
