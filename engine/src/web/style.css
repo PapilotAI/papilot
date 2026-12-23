@@ -2416,11 +2416,13 @@ body {
   opacity: 0.5;
 }
 /* A change's own comparison crop, with its red or green words, laid over
-   the page where it prints. */
+   the page where it prints. The mark is the size container for its strip's
+   text, so the text is sized by the strip's width as in .pdf-strip. */
 .compare-mark {
   position: absolute;
   z-index: 1;
   cursor: pointer;
+  container-type: inline-size;
   background: var(--pdf-page, var(--bg));
 }
 .compare-mark > img {
