@@ -89,36 +89,17 @@ function lfView(text: string) {
     },
   };
 }
-/** Where `needle`, with LF line breaks, matches `text` from `start`, taking
- *  CRLF for LF: the end of the match in `text`, or -1. */
-function matchFrom(text: string, start: number, needle: string) {
-  let k = start;
-  for (let j = 0; j < needle.length; j++) {
-    if (needle[j] === "\n" && text[k] === "\r" && text[k + 1] === "\n") k += 2;
-    else if (text[k] === needle[j]) k++;
-    else return -1;
-  }
-  return k;
-}
-/** Occurrences of `find` in `text`, compared without the CR of each CRLF and
- *  read in place, stopping at the second. A trailing CR in `find` is the CR
- *  of a CRLF that the passage stops before, so it matches only at a line end. */
+/** Occurrences of `find` in `text`, compared without the CR of each CRLF,
+ *  stopping at the second. A trailing CR in `find` is the CR of a CRLF that
+ *  the passage stops before, so it matches only at a line end. */
 function occurrences(text: string, find: string) {
   const lf = find.replace(/\r\n/g, "\n"), crlfAfter = lf.endsWith("\r"), needle = crlfAfter ? lf.slice(0, -1) : lf;
-  const found: { start: number; end: number }[] = [];
-  if (!needle) return found;
-  const lineEnd = (end: number) => !crlfAfter || text[end] === "\n" || text.startsWith("\r\n", end);
-  if (!text.includes("\r\n")) {
-    for (let at = text.indexOf(needle); at >= 0 && found.length < 2; at = text.indexOf(needle, at + 1))
-      if (lineEnd(at + needle.length)) found.push({ start: at, end: at + needle.length });
-    return found;
-  }
-  // Candidates are where its first line occurs, or each line break when it starts with one.
-  const head = needle.split("\n", 1)[0], next = (from: number) => text.indexOf(head || "\n", from);
-  for (let at = next(0); at >= 0 && found.length < 2; at = next(at + 1)) {
-    const start = !head && text[at - 1] === "\r" ? at - 1 : at, end = matchFrom(text, start, needle);
-    if (end >= 0 && lineEnd(end)) found.push({ start, end });
-  }
+  const view = lfView(text), found: { start: number; end: number }[] = [];
+  if (needle)
+    for (let at = view.plain.indexOf(needle); at >= 0 && found.length < 2; at = view.plain.indexOf(needle, at + 1)) {
+      const start = view.at(at), end = view.at(at + needle.length);
+      if (!crlfAfter || text[end] === "\n" || text.startsWith("\r\n", end)) found.push({ start, end });
+    }
   return found;
 }
 /** Where `find`, from a model or another file that may use other line
