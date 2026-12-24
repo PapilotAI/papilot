@@ -121,7 +121,8 @@ async function clone(file: string, target: string) {
 }
 // Removes a failed or cancelled build. On Windows, a source it shares with a
 // build still running cannot lose its name yet: what remains, without a
-// result, is never taken for a finished build and goes when the cache is pruned.
+// result, is never taken for a finished build, a later attempt of the same
+// build compiles beside it, and it goes when the cache is pruned.
 async function removeBuild(folder: string) {
   await fs.promises.rm(folder, { recursive: true, force: true }).catch(() => undefined);
 }
@@ -1088,8 +1089,12 @@ export class Builder {
       await removeBuild(folder);
       throw new Cancelled();
     };
-    await fs.promises.rm(folder, { recursive: true, force: true });
-    const source = path.join(folder, "src");
+    // An earlier attempt's sources that Windows will not delete yet, while a
+    // build that shares them has them open, stay behind until this build is
+    // pruned: this attempt exports into a folder of its own.
+    await fs.promises.rm(path.join(folder, "result.json"), { force: true });
+    await removeBuild(folder);
+    const source = path.join(folder, fs.existsSync(path.join(folder, "src")) ? "src-" + randomUUID().slice(0, 8) : "src");
     const base = start && start !== "author" ? start.info : null;
     // The build this one continues from is in use: pruning keeps it.
     if (base) {
