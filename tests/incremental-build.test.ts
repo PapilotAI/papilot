@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { Repo } from '../engine/src/core/git.ts';
-import { Builder, auxiliaryBuildError } from '../engine/src/core/build.ts';
+import { Builder, auxiliaryBuildError, pinBuilds, pruneBuildCache } from '../engine/src/core/build.ts';
 import { loadProject } from '../engine/src/core/config.ts';
 import { App } from '../engine/src/server.ts';
 import { view } from '../engine/src/core/view.ts';
@@ -60,6 +60,115 @@ test('working tree snapshots reuse index state and match a fresh snapshot withou
     assert.equal(await workingTree(f.root), second, 'An unreadable saved index falls back to a fresh snapshot');
     assert.deepEqual(fs.readFileSync(path.join(f.root, '.git/index')), index);
   } finally { f.close(); }
+});
+
+test('an unchanged working tree is snapshot without writing its saved index again', async () => {
+  const f = fixture();
+  try {
+    fs.mkdirSync(path.join(f.root, '.papilot'));
+    fs.writeFileSync(path.join(f.root, 'main.tex'), 'Committed.\n');
+    fs.writeFileSync(path.join(f.root, '.papilot/memory.md'), 'Committed memory.\n');
+    f.repo.run(['add', '.']); f.repo.run(['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Fixture']);
+    const saved = path.join(f.root, '.git/papilot/working-index'), first = await workingTree(f.root);
+    const stamp = () => { const stat = fs.statSync(saved); return [stat.ino, stat.mtimeMs]; };
+    // Past the instant Git could not tell an edit from its own write.
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    await workingTree(f.root);
+    const before = stamp();
+    assert.equal(await workingTree(f.root), first);
+    assert.deepEqual(stamp(), before, 'Polling an unchanged manuscript writes nothing');
+    fs.writeFileSync(path.join(f.root, '.papilot/memory.md'), 'Edited memory.\n');
+    assert.equal(await workingTree(f.root), first, 'Shared memory keeps its committed copy');
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    await workingTree(f.root);
+    const dirty = stamp();
+    for (let i = 0; i < 3; i++) assert.equal(await workingTree(f.root), first);
+    assert.deepEqual(stamp(), dirty, 'Uncommitted shared memory writes nothing either');
+    fs.writeFileSync(path.join(f.root, 'main.tex'), 'Edited.\n');
+    const edited = await workingTree(f.root);
+    assert.notEqual(edited, first);
+    assert.equal(f.repo.blob(edited, 'main.tex')?.toString(), 'Edited.\n');
+    assert.equal(f.repo.blob(edited, '.papilot/memory.md')?.toString(), 'Committed memory.\n');
+    // Snapshots asked for at once take turns on the saved index.
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    await workingTree(f.root);
+    const stamped = stamp();
+    assert.deepEqual(await Promise.all([workingTree(f.root), workingTree(f.root), workingTree(f.root)]), [edited, edited, edited]);
+    assert.equal(stamp()[0], stamped[0], 'No snapshot fell back to a fresh index');
+    fs.writeFileSync(saved + '.lock', '');
+    fs.utimesSync(saved + '.lock', new Date(0), new Date(0));
+    assert.equal(await workingTree(f.root), edited, 'A lock left by a stopped Git process falls back to a fresh snapshot');
+    assert.ok(!fs.existsSync(saved + '.lock'));
+    assert.equal(await workingTree(f.root), edited);
+  } finally { f.close(); }
+});
+
+test('a build whose result pruning set aside is not read', async () => {
+  const f = fixture();
+  try {
+    fs.writeFileSync(path.join(f.root, '.git/papilot/settings.json'), JSON.stringify({ main: 'paper.md' }));
+    fs.writeFileSync(path.join(f.root, 'paper.md'), '# Paper\n');
+    const builder = new Builder(loadProject(f.root), f.repo), built = await builder.build(await workingTree(f.root));
+    const result = path.join(path.dirname(built.root), 'result.json');
+    fs.renameSync(result, result + '.pruning');
+    assert.equal(await builder.completed(built.key), null);
+    fs.renameSync(result + '.pruning', result);
+    assert.equal((await builder.completed(built.key))?.key, built.key);
+  } finally { f.close(); }
+});
+
+test('pruning the build cache keeps pinned builds and recent failure logs', async t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-prune-')), cache = path.join(base, 'cache/builds'), logs = path.join(base, 'logs');
+  try {
+    const old = new Date(0);
+    for (const key of ['pinned', 'unused', 'kept']) {
+      fs.mkdirSync(path.join(cache, key, 'src'), { recursive: true });
+      fs.utimesSync(path.join(cache, key), old, old);
+    }
+    // Failed builds leave only their log.
+    fs.mkdirSync(logs);
+    fs.writeFileSync(path.join(logs, 'failed-long-ago.log'), 'Old failure.');
+    fs.utimesSync(path.join(logs, 'failed-long-ago.log'), old, old);
+    fs.writeFileSync(path.join(logs, 'failed-now.log'), 'Current failure.');
+    fs.mkdirSync(path.join(cache, 'noted', 'src'), { recursive: true });
+    fs.utimesSync(path.join(cache, 'noted'), old, old);
+    await pinBuilds(cache, ['pinned']);
+    await pinBuilds(cache, ['noted'], 'preview');
+    await pruneBuildCache(cache, new Set(['kept']));
+    assert.deepEqual(fs.readdirSync(cache).filter(name => !name.endsWith('.json')).sort(), ['kept', 'noted', 'pinned'], 'Every owner\'s pins are kept');
+    assert.deepEqual(fs.readdirSync(logs), ['failed-now.log']);
+    // A reader that marks a result used after pruning found it old, just
+    // before pruning sets it aside, keeps the build and its result.
+    const result = path.join(cache, 'kept', 'result.json');
+    fs.writeFileSync(result, '{}');
+    for (const file of [result, path.join(cache, 'kept')]) fs.utimesSync(file, old, old);
+    const rename = fs.promises.rename;
+    t.mock.method(fs.promises, 'rename', async (from: string, to: string) => {
+      if (from === result) fs.utimesSync(result, new Date(), new Date());
+      return rename(from, to);
+    });
+    await pruneBuildCache(cache, new Set(['noted', 'pinned']));
+    assert.ok(fs.existsSync(result), 'A build read meanwhile is kept');
+    t.mock.restoreAll();
+    // A result that cannot be set aside may still be read.
+    for (const file of [result, path.join(cache, 'kept')]) fs.utimesSync(file, old, old);
+    t.mock.method(fs.promises, 'rename', async () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); });
+    await pruneBuildCache(cache, new Set(['noted', 'pinned']));
+    assert.ok(fs.existsSync(result), 'A build whose result is held open is kept');
+    t.mock.restoreAll();
+    // So is one whose last use cannot be read once set aside.
+    const stat = fs.promises.stat;
+    t.mock.method(fs.promises, 'stat', async (file: string) => {
+      if (file.endsWith('.pruning')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      return stat(file);
+    });
+    await pruneBuildCache(cache, new Set(['noted', 'pinned']));
+    assert.ok(fs.existsSync(result), 'A build whose last use is unknown is kept');
+    t.mock.restoreAll();
+    for (const file of [result, path.join(cache, 'kept')]) fs.utimesSync(file, old, old);
+    await pruneBuildCache(cache, new Set(['noted', 'pinned']));
+    assert.equal(fs.existsSync(path.join(cache, 'kept')), false, 'An unread one goes');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
 test('builds export every file and continue like latexmk in the same folder; stale auxiliary state falls back to a clean build', { skip: !tex && 'needs latexmk and pdflatex', timeout: 180000 }, async () => {
@@ -359,7 +468,7 @@ test('manual refresh pointers survive recent eviction, concurrent refreshes and 
     // remove it while an older review keeps the superseded original PDF.
     await builder.build(snapshot('Other newest 1'));
     await builder.build(snapshot('Other newest 2'));
-    for (const built of concurrent) fs.utimesSync(path.dirname(built.root), new Date(0), new Date(0));
+    for (const built of concurrent) for (const file of [path.dirname(built.root), path.join(path.dirname(built.root), 'result.json')]) fs.utimesSync(file, new Date(0), new Date(0));
     await builder.prune(new Set([first.key]), 0);
     assert.ok(!fs.existsSync(preferred.pdf));
     assert.ok(fs.existsSync(first.pdf));

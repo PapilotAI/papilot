@@ -198,6 +198,37 @@ it("schedules distinct tasks concurrently but serializes the same task", async (
   ]);
   expect(peak).toBe(2);
 });
+it("pins the builds of open tasks' rounds for every process that prunes the cache", async () => {
+  await app.ready;
+  expect(JSON.parse(fs.readFileSync(path.join(app.state, "cache/builds/pinned.json"), "utf8")), "Recorded when the engine starts").toEqual([]);
+  for (const name of ["open", "closed"]) {
+    app.tasks.create(name);
+    app.store.execute(
+      "INSERT INTO rounds(task,number,before,after,units,summary,created) VALUES(?,1,'a','b','[]',?,0)",
+      name,
+      JSON.stringify({ warnings: [], targets: [], builds: [`${name}-before`, `${name}-after`] }),
+    );
+  }
+  app.store.execute("UPDATE tasks SET closed=1 WHERE name='closed'");
+  await app.publisher.pruneCache();
+  expect(JSON.parse(fs.readFileSync(path.join(app.state, "cache/builds/pinned.json"), "utf8"))).toEqual(["open-after", "open-before"]);
+});
+it("removes an expired build of a task once the task is closed", async () => {
+  await app.ready;
+  app.tasks.create("closing");
+  app.store.execute(
+    "INSERT INTO rounds(task,number,before,after,units,summary,created) VALUES('closing',1,'a','b','[]',?,0)",
+    JSON.stringify({ warnings: [], targets: [], builds: ["0123456789abcdef0123456789abcdef"] }),
+  );
+  const folder = path.join(app.state, "cache/builds/0123456789abcdef0123456789abcdef");
+  fs.mkdirSync(path.join(folder, "src"), { recursive: true });
+  fs.utimesSync(folder, new Date(0), new Date(0));
+  await app.publisher.pruneCache();
+  expect(fs.existsSync(folder), "Kept while the task is open").toBe(true);
+  app.store.execute("UPDATE tasks SET closed=1 WHERE name='closing'");
+  await app.publisher.pruneCache();
+  expect(fs.existsSync(folder), "Removed by the first cleanup after closing").toBe(false);
+});
 it("waits for cache cleanup before starting newly queued builds", async () => {
   app.tasks.create("a");
   let finish!: () => void;
@@ -209,6 +240,8 @@ it("waits for cache cleanup before starting newly queued builds", async () => {
     .mockResolvedValue({ outcome: "empty" });
   const cleaning = app.publisher.pruneCache();
   app.publisher.submit("a");
+  // Cleanup records the pins first, then prunes.
+  await vi.waitFor(() => expect(finish).toBeDefined());
   await sleep(10);
   expect(publish).not.toHaveBeenCalled();
   app.publisher.stop();

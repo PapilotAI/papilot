@@ -1162,6 +1162,8 @@ export class Workspace extends EventEmitter {
   /** Runs a citation check task with its model; app.ts connects the library. */
   runCitationCheck?: (task: Task) => void;
   forgetCitationCheck?: (task: Task) => void;
+  /** Removes what an AI review kept outside its worktree, such as its PDF. */
+  forgetReview?: (task: Task) => Promise<void>;
   /** A citation check is a task of its own: no worktree or conversation,
    * only the run of the model the author chose over the paper's citations
    * and its uncited sentences. */
@@ -4528,6 +4530,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       this.reviewCopies.delete(taskId); this.announced.delete(taskId);
       this.attachments.removeTask(taskId);
       fs.rmSync(pageViewDir(taskId), { recursive: true, force: true });
+      if (task.mode === 'review') await this.forgetReview?.(task).catch(error => console.error('AI review cleanup:', error));
       this.store.deleteTask(taskId);
       return { ok: true };
     } catch (error) {
