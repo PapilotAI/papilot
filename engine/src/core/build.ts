@@ -998,12 +998,17 @@ export class Builder {
       return result;
     });
   }
-  // A completed build in this folder, whose PDF is still there.
+  // A completed build in this folder, whose PDF is still there. Reading it
+  // marks its result used; pruning sets the result aside before it removes
+  // a build and keeps one marked meanwhile (pruneBuildCache), so a build is
+  // either read and kept, or already gone.
   private async finished(folder: string) {
     try {
-      const cached = JSON.parse(await fs.promises.readFile(path.join(folder, "result.json"), "utf8")) as BuildInfo;
+      const file = path.join(folder, "result.json"),
+        cached = JSON.parse(await fs.promises.readFile(file, "utf8")) as BuildInfo;
       await fs.promises.access(cached.pdf);
       const time = new Date();
+      await fs.promises.utimes(file, time, time);
       await fs.promises.utimes(folder, time, time).catch(() => undefined);
       return cached;
     } catch {
@@ -1084,12 +1089,9 @@ export class Builder {
     };
     await fs.promises.rm(folder, { recursive: true, force: true });
     const source = path.join(folder, "src");
-    const base = start && start !== "author" ? start.info : null;
-    // The build this one continues from is in use: pruning keeps it.
-    if (base) {
-      const time = new Date();
-      await fs.promises.utimes(path.dirname(base.root), time, time).catch(() => undefined);
-    }
+    // The build this one continues from is marked used, so pruning keeps
+    // it; one pruned meanwhile is not continued from.
+    const base = start && start !== "author" && await this.finished(path.dirname(start.info.root)) ? start.info : null;
     await this.repo.export(rev, p.source_dir, source, base ? { root: base.root, tree: base.tree } : undefined);
     if (signal?.aborted) return abandon();
     const cwd = path.join(
@@ -1734,10 +1736,12 @@ export class Builder {
   }
 }
 
-/** Records the builds that open review rounds compare, so that every caller
- *  of pruneBuildCache keeps them, also one that cannot see the review store. */
-export async function pinBuilds(cache: string, keys: Iterable<string>) {
-  await writeJsonAsync(path.join(cache, "pinned.json"), [...new Set(keys)].sort());
+/** Records the builds an owner still uses, such as the review engine's open
+ *  rounds (`pinned.json`) or the notes and comparisons of the manuscript
+ *  preview (`pinned-preview.json`), so that every caller of pruneBuildCache
+ *  keeps them, also one that cannot see that owner's state. */
+export async function pinBuilds(cache: string, keys: Iterable<string>, owner?: string) {
+  await writeJsonAsync(path.join(cache, owner ? `pinned-${owner}.json` : "pinned.json"), [...new Set(keys)].sort());
 }
 
 /** Cache cleanup is shared across documents and needs no compilation settings. */
@@ -1752,11 +1756,15 @@ export async function pruneBuildCache(cache: string, keep: Set<string>, maxAge =
           list = Array.isArray(value) ? value : [value];
         for (const item of list.slice(0, 2)) if (typeof (item as Recent)?.key === "string") kept.add((item as Recent).key);
       }
-    const pinned = readJson<unknown>(path.join(cache, "pinned.json"), []);
-    if (Array.isArray(pinned)) for (const key of pinned) if (typeof key === "string") kept.add(key);
+    for (const entry of entries)
+      if (entry.isFile() && /^pinned(?:-[a-z]+)?\.json$/.test(entry.name)) {
+        const pinned = readJson<unknown>(path.join(cache, entry.name), []);
+        if (Array.isArray(pinned)) for (const key of pinned) if (typeof key === "string") kept.add(key);
+      }
+    // Unused since the folder changed and its result was last read.
     const unused = async (folder: string) => {
-      const stat = await fs.promises.stat(folder).catch(() => null);
-      return stat !== null && now() - stat.mtimeMs / 1000 > maxAge;
+      const [stat, result] = await Promise.all([folder, path.join(folder, "result.json")].map((file) => fs.promises.stat(file).catch(() => null)));
+      return stat !== null && now() - Math.max(stat.mtimeMs, result?.mtimeMs ?? 0) / 1000 > maxAge;
     };
     for (const entry of entries) {
       const folder = path.join(cache, entry.name);
@@ -1768,8 +1776,19 @@ export async function pruneBuildCache(cache: string, keep: Set<string>, maxAge =
       // once it is days old again, and without its result it is never taken
       // for a finished build.
       await withLock(path.join(cache, entry.name + ".lock"), async () => {
+        // A reader marks the result it reads used (Builder.finished). Once
+        // set aside, no reader takes it; one that marked it after this
+        // check began keeps the build. (Two seconds cover coarse clocks.)
+        const since = Date.now() - 2000;
         if (!(await unused(folder))) return;
-        await fs.promises.rm(path.join(folder, "result.json"), { force: true });
+        const result = path.join(folder, "result.json"), aside = result + ".pruning";
+        // A result that cannot be set aside may still be read: keep the
+        // build. Without one, the folder is no finished build.
+        const moved = await fs.promises.rename(result, aside).then(() => true, (error) => error.code === "ENOENT" ? false : null);
+        if (moved === null) return;
+        // So is one whose last use cannot be read.
+        if (moved && ((await fs.promises.stat(aside).catch(() => null))?.mtimeMs ?? Infinity) >= since)
+          return fs.promises.rename(aside, result);
         await fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 3 }).catch((error) => console.error("Build cache cleanup:", error.message));
       });
       await fs.promises.rm(path.join(cache, entry.name + ".lock"), { force: true });

@@ -606,6 +606,8 @@ async function gitAction(root: string, args: string[], timeout = 60_000) {
 // Git rewrites the private index, under its own lock, only when it changed,
 // so an unchanged manuscript writes nothing. Snapshots of one repository take
 // turns: one that found the index locked would rehash every file.
+// The shared memory of the paper and of any paper in a subfolder.
+const SHARED_MEMORY = `**/${MEMORY_PATHS.shared}`;
 const snapshotting = new Map<string, Promise<string>>();
 export function workingTree(root: string): Promise<string> {
   const key = gitDir(root) || path.resolve(root);
@@ -620,12 +622,13 @@ async function snapshotTree(root: string) {
     const env = { GIT_INDEX_FILE: index };
     if (seed !== index && !(seed && await copyIndex(seed, index))) { await fs.promises.rm(index, { force: true }); await git(root, ['read-tree', 'HEAD'], env).catch(() => git(root, ['read-tree', '--empty'], env)); }
     // Writing memory is not part of the paper: the snapshot keeps the
-    // committed copy, so saving a shared preference compiles nothing. Adding
-    // an edited copy only to reset it would rewrite the index on every poll,
-    // and so does resetting when nothing differs: ask first.
-    await git(root, ['add', '-A', '--', '.', `:(exclude)${MEMORY_PATHS.shared}`], env);
-    if (await git(root, ['diff-index', '--cached', '--quiet', 'HEAD', '--', MEMORY_PATHS.shared], env).then(() => false, () => true))
-      await git(root, ['reset', '-q', 'HEAD', '--', MEMORY_PATHS.shared], env).catch(() => undefined);
+    // committed copy, so saving a shared preference compiles nothing. Git
+    // never stages it here, and a seed that had it staged is reset once:
+    // resetting rewrites the index even when nothing differs. (Only a glob
+    // leaves it out without failing where .papilot/ is ignored.)
+    await git(root, ['add', '-A', '--', ':/', `:(top,exclude,glob)${SHARED_MEMORY}`], env);
+    if (await git(root, ['diff-index', '--cached', '--quiet', 'HEAD', '--', `:(top,glob)${SHARED_MEMORY}`], env).then(() => false, () => true))
+      await git(root, ['reset', '-q', 'HEAD', '--', `:(top,glob)${SHARED_MEMORY}`], env).catch(() => undefined);
     return (await git(root, ['write-tree'], env)).trim();
   };
   if (saved) try {
@@ -676,7 +679,7 @@ async function pageSizes(PdfDocument: typeof import('../../engine/src/render/pdf
 }
 
 async function engine() {
-  const [{ Builder, BuildError, reprioritize, pruneBuildCache }, { Repo, gitBinary, stateOf }, config, { PdfDocument }, { encodePng }, { opcodesWithin }] = await Promise.all([
+  const [{ Builder, BuildError, reprioritize, pinBuilds, pruneBuildCache }, { Repo, gitBinary, stateOf }, config, { PdfDocument }, { encodePng }, { opcodesWithin }] = await Promise.all([
     import(pathToFileURL(path.join(ENGINE, 'src/core/build.ts')).href) as Promise<typeof import('../../engine/src/core/build.ts')>,
     import(pathToFileURL(path.join(ENGINE, 'src/core/git.ts')).href) as Promise<typeof import('../../engine/src/core/git.ts')>,
     import(pathToFileURL(path.join(ENGINE, 'src/core/config.ts')).href) as Promise<typeof import('../../engine/src/core/config.ts')>,
@@ -684,7 +687,7 @@ async function engine() {
     import(pathToFileURL(path.join(ENGINE, 'src/render/pdfium.ts')).href) as Promise<typeof import('../../engine/src/render/pdfium.ts')>,
     import(pathToFileURL(path.join(ENGINE, 'src/core/diff.ts')).href) as Promise<{ opcodesWithin: (a: string[], b: string[], timeout: number) => LineOp[] | null }>,
   ]);
-  return { config, loadProject: config.loadProject, Builder, BuildError, reprioritize, pruneBuildCache, Repo, gitBinary, stateOf, PdfDocument, encodePng, opcodesWithin };
+  return { config, loadProject: config.loadProject, Builder, BuildError, reprioritize, pinBuilds, pruneBuildCache, Repo, gitBinary, stateOf, PdfDocument, encodePng, opcodesWithin };
 }
 
 // Every word on a page with its exact place, for the PDF view's selection
@@ -1228,9 +1231,11 @@ export class Manuscripts extends EventEmitter {
         && this.hasTasks?.(projectId) !== false) return;
       const keep = new Set<string>(), notes = new Set(this.noteKeys?.(projectId) ?? []);
       // A version shown only for comparison is remembered by its PDF alone.
+      // The build is named by its folder below cache/builds, however the
+      // path is spelled (a link such as /var, or a short Windows name).
       for (const { root, pdf } of this.shown.values()) {
-        const folder = path.relative(cache, root ?? pdf).split(path.sep)[0];
-        if (folder && folder !== '..' && !path.isAbsolute(folder)) keep.add(folder);
+        const parts = path.resolve(root ?? pdf).split(path.sep), at = parts.lastIndexOf('builds');
+        if (at > 0 && parts[at - 1] === 'cache' && parts[at + 1]) keep.add(parts[at + 1]);
       }
       if (notes.size)
         for (const entry of await fs.promises.readdir(cache, { withFileTypes: true }).catch(() => [])) {
@@ -1240,7 +1245,10 @@ export class Manuscripts extends EventEmitter {
             if (notes.has(previewKey(saved.key, saved.pdf, saved.root)) || notes.has(legacyPreviewKey(saved.key, saved.pdf))) keep.add(entry.name);
           } catch { /* Not a finished build. */ }
         }
-      await (await engine()).pruneBuildCache(cache, keep);
+      // Recorded for the review engine's cleanup too.
+      const { pinBuilds, pruneBuildCache } = await engine();
+      await pinBuilds(cache, keep, 'preview');
+      await pruneBuildCache(cache, keep);
     })().catch(error => console.error('Build cache cleanup:', error))
       .finally(() => this.pruning.delete(cache));
   }

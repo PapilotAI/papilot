@@ -1219,8 +1219,10 @@ export class Publisher {
         .all<{ name: string }>("SELECT name FROM tasks WHERE closed IS NULL")
         .map((t) => t.name),
     );
+    // Pinned first: pruning also keeps what the previous pins name, such as
+    // the builds of a task that was just closed.
     const keep = this.roundBuilds();
-    this.pruning = Promise.all([this.pinRounds(), pruneBuildCache(path.join(this.app.state, "cache/builds"), keep), this.pruneRenders(openTasks)]).then(() => undefined);
+    this.pruning = this.pinRounds().then(() => Promise.all([pruneBuildCache(path.join(this.app.state, "cache/builds"), keep), this.pruneRenders(openTasks)])).then(() => undefined);
     try {
       await this.pruning;
     } catch (error) {
