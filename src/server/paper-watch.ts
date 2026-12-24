@@ -77,37 +77,39 @@ const skipped = (relative: string) => relative.startsWith('.git/') && relative !
  * Node's recursive watch watches every file instead: an editor that saves by
  * replacing a file leaves that watch on the old file, so later saves go
  * unreported, and the tree is read synchronously when it starts. A folder's
- * watcher reports what happens to its entries, replacements included; a
- * folder replaced by another of the same name, as a checkout does, gets a
- * new watcher. Files are reported by path relative to the root, with forward
+ * watcher reports what happens to its entries, replacements included. A
+ * folder its parent reports on gets a new watcher: a checkout may remove it
+ * and make another of the same name, which on Linux can even reuse its
+ * inode, and the old watcher would hear nothing more. The check that the
+ * same event starts sees any write made meanwhile. Files are reported by path relative to the root, with forward
  * slashes. The root's watcher starts at once, so failing to watch throws.
  */
 export function watchFolders(root: string, watch: Watch, listener: (file: string | null) => void, ignoredFolder: (relative: string) => boolean = () => false): Watcher {
   // A folder looked at again while its last look runs, as when a checkout
   // removes and remakes it, is looked at once more when that look ends.
-  const watched = new Map<string, { watcher: Watcher; inode: number }>(), adding = new Set<string>(), again = new Set<string>(), events = new EventEmitter();
+  const watched = new Map<string, Watcher>(), adding = new Set<string>(), again = new Set<string>(), events = new EventEmitter();
   let closed = false;
   const close = (watcher: Watcher) => { try { watcher.close(); } catch { /* Already closed. */ } };
   const remove = (relative: string) => {
-    for (const [folder, entry] of watched) if (folder === relative || folder.startsWith(relative + '/')) { watched.delete(folder); close(entry.watcher); }
+    for (const [folder, watcher] of watched) if (folder === relative || folder.startsWith(relative + '/')) { watched.delete(folder); close(watcher); }
   };
-  const start = (relative: string, inode: number) => {
+  const start = (relative: string) => {
     const folder = relative ? path.join(root, relative) : root;
     const watcher = watch(folder, { recursive: false }, (_event, name) => {
       const file = name === null ? null : (relative ? relative + '/' : '') + String(name);
       // A folder made or replaced is watched in turn; one removed stops.
-      if (file !== null) void add(file);
+      if (file !== null) void add(file, true);
       listener(file);
     });
     watcher.on('error', error => { if (!relative) events.emit('error', error); else remove(relative); });
-    watched.set(relative, { watcher, inode });
+    watched.set(relative, watcher);
     return folder;
   };
   const walk = async (relative: string, folder: string) => {
     const entries = await fs.promises.readdir(folder, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) if (entry.isDirectory()) await add((relative ? relative + '/' : '') + entry.name);
   };
-  const add = async (relative: string) => {
+  const add = async (relative: string, replace = false) => {
     if (closed || skipped(relative) || ignoredFolder(relative)) return;
     if (adding.has(relative)) { again.add(relative); return; }
     adding.add(relative);
@@ -115,21 +117,21 @@ export function watchFolders(root: string, watch: Watch, listener: (file: string
       const stat = await fs.promises.lstat(path.join(root, relative)).catch(() => null);
       if (closed) return;
       if (!stat?.isDirectory()) { remove(relative); return; }
-      if (watched.get(relative)?.inode === stat.ino) return;
+      if (watched.has(relative) && !replace) return;
       remove(relative);
-      try { await walk(relative, start(relative, stat.ino)); }
+      try { await walk(relative, start(relative)); }
       catch (error) { if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code || '')) throw error; }
     } catch (error) { if (!closed) events.emit('error', error); }
     finally {
       adding.delete(relative);
-      if (again.delete(relative)) void add(relative);
+      if (again.delete(relative)) void add(relative, true);
     }
   };
-  const folder = start('', fs.statSync(root).ino);
+  const folder = start('');
   void walk('', folder);
   return {
     on(event: string, handler: (...args: any[]) => void) { events.on(event, handler); return this as unknown as fs.FSWatcher; },
-    close() { closed = true; for (const entry of watched.values()) close(entry.watcher); watched.clear(); },
+    close() { closed = true; for (const watcher of watched.values()) close(watcher); watched.clear(); },
   } as Watcher;
 }
 
