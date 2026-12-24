@@ -119,13 +119,6 @@ async function clone(file: string, target: string) {
   await fs.promises.mkdir(path.dirname(target), { recursive: true });
   await fs.promises.copyFile(file, target, fs.constants.COPYFILE_FICLONE);
 }
-// Removes a failed or cancelled build. On Windows, a source it shares with a
-// build still running cannot lose its name yet: what remains, without a
-// result, is never taken for a finished build, a later attempt of the same
-// build compiles beside it, and it goes when the cache is pruned.
-async function removeBuild(folder: string) {
-  await fs.promises.rm(folder, { recursive: true, force: true }).catch(() => undefined);
-}
 // Every file below a folder, read without blocking the event loop.
 async function filesIn(root: string): Promise<string[]> {
   let items: fs.Dirent[];
@@ -1086,25 +1079,18 @@ export class Builder {
     // A cancelled build leaves nothing behind: no result, log or folder, so
     // that no later build continues from it or shows it.
     const abandon = async () => {
-      await removeBuild(folder);
+      await fs.promises.rm(folder, { recursive: true, force: true });
       throw new Cancelled();
     };
-    // An earlier attempt's sources that Windows will not delete yet, while a
-    // build that shares them has them open, stay behind until this build is
-    // pruned: this attempt exports into a folder of its own.
-    await fs.promises.rm(path.join(folder, "result.json"), { force: true });
-    await removeBuild(folder);
-    const source = path.join(folder, fs.existsSync(path.join(folder, "src")) ? "src-" + randomUUID().slice(0, 8) : "src");
+    await fs.promises.rm(folder, { recursive: true, force: true });
+    const source = path.join(folder, "src");
     const base = start && start !== "author" ? start.info : null;
     // The build this one continues from is in use: pruning keeps it.
     if (base) {
       const time = new Date();
       await fs.promises.utimes(path.dirname(base.root), time, time).catch(() => undefined);
     }
-    // Where the compiler writes, relative to the exported folder.
-    const docDir = path.posix.relative(p.source_dir || ".", p.doc_dir || "."),
-      written = ["build", ...tikzDirectories].map((directory) => path.posix.join(docDir, directory.split(path.sep).join("/")));
-    await this.repo.export(rev, p.source_dir, source, base ? { root: base.root, tree: base.tree } : undefined, written);
+    await this.repo.export(rev, p.source_dir, source, base ? { root: base.root, tree: base.tree } : undefined);
     if (signal?.aborted) return abandon();
     const cwd = path.join(
         source,
@@ -1374,7 +1360,7 @@ export class Builder {
         ]),
       );
       const tail = transcriptText.split("\n").slice(-25);
-      await removeBuild(folder);
+      await fs.promises.rm(folder, { recursive: true, force: true });
       throw new BuildError(
         failure?.message.includes("ENOENT")
           ? "latexmk was not found. Install TeX Live or MacTeX."
@@ -1428,7 +1414,7 @@ export class Builder {
       deps = path.join(folder, "typst-deps.json"),
       transcript = path.join(folder, "typst.log");
     const abandon = async () => {
-      await removeBuild(folder);
+      await fs.promises.rm(folder, { recursive: true, force: true });
       throw new Cancelled();
     };
     // Output tracked in Git is not this build's.
@@ -1484,7 +1470,7 @@ export class Builder {
       const kept = path.join(p.state, "logs", key + ".log"), errors = diagnostics("error");
       await fs.promises.mkdir(path.dirname(kept), { recursive: true });
       await fs.promises.writeFile(kept, output);
-      await removeBuild(folder);
+      await fs.promises.rm(folder, { recursive: true, force: true });
       throw new BuildError(
         failure?.message.includes("ENOENT") ? TYPST_MISSING : "Typst failed to compile.",
         errors.length ? errors : lines.filter(Boolean).slice(-25),
@@ -1547,7 +1533,7 @@ export class Builder {
       texLog = path.join(out, job + ".log"),
       transcript = path.join(folder, "phitex.log");
     const abandon = async () => {
-      await removeBuild(folder);
+      await fs.promises.rm(folder, { recursive: true, force: true });
       throw new Cancelled();
     };
     // Output tracked in Git is not this build's.
@@ -1653,7 +1639,7 @@ export class Builder {
           ...(logBytes.length ? [Buffer.from("\n\n--- TeX log ---\n", "utf8"), logBytes] : []),
         ]),
       );
-      await removeBuild(folder);
+      await fs.promises.rm(folder, { recursive: true, force: true });
       throw new BuildError(
         failure?.message.includes("ENOENT") ? PHITEX_MISSING : "LaTeX failed to compile.",
         details.length ? details : transcriptText.split("\n").slice(-25),
@@ -1777,10 +1763,10 @@ export async function pruneBuildCache(cache: string, keep: Set<string>, maxAge =
       if (!entry.isDirectory() || entry.name.endsWith(".lock") || kept.has(entry.name)) continue;
       if (!(await unused(folder))) continue;
       // A build of the same key may have recompiled this folder while the
-      // lock was held: check again before removing it.
-      // On Windows, a file another build shares and holds open cannot lose
-      // its name here yet: what remains goes once it is days old again, and
-      // without its result it is never taken for a finished build.
+      // lock was held: check again before removing it. On Windows, a file
+      // another program holds open cannot be removed yet: what remains goes
+      // once it is days old again, and without its result it is never taken
+      // for a finished build.
       await withLock(path.join(cache, entry.name + ".lock"), async () => {
         if (!(await unused(folder))) return;
         await fs.promises.rm(path.join(folder, "result.json"), { force: true });

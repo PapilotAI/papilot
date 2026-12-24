@@ -98,26 +98,6 @@ test('an unchanged working tree is snapshot without writing its saved index agai
   } finally { f.close(); }
 });
 
-test('a build compiles beside files of an earlier attempt that could not be deleted', { skip: (process.platform === 'win32' || process.getuid?.() === 0) && 'makes files undeletable with POSIX permissions' }, async () => {
-  const f = fixture();
-  try {
-    fs.writeFileSync(path.join(f.root, '.git/papilot/settings.json'), JSON.stringify({ main: 'paper.md' }));
-    fs.writeFileSync(path.join(f.root, 'paper.md'), '# Paper\n\nOnly draft.\n');
-    const tree = await workingTree(f.root), builder = new Builder(loadProject(f.root), f.repo);
-    const first = await builder.build(tree);
-    // As on Windows while another build that shares them has them open.
-    fs.rmSync(path.join(path.dirname(first.root), 'result.json'));
-    fs.chmodSync(first.root, 0o555);
-    try {
-      const second = await new Builder(loadProject(f.root), f.repo).build(tree);
-      assert.equal(second.key, first.key);
-      assert.notEqual(second.root, first.root, 'The retry exports into a folder of its own');
-      assert.equal(fs.readFileSync(path.join(second.root, 'paper.md'), 'utf8'), '# Paper\n\nOnly draft.\n');
-      assert.equal((await new Builder(loadProject(f.root), f.repo).build(tree)).root, second.root, 'The retry is the finished build');
-    } finally { fs.chmodSync(first.root, 0o755); }
-  } finally { f.close(); }
-});
-
 test('pruning the build cache keeps pinned builds and recent failure logs', async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-prune-')), cache = path.join(base, 'cache/builds'), logs = path.join(base, 'logs');
   try {
