@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { Repo } from '../engine/src/core/git.ts';
-import { Builder, auxiliaryBuildError } from '../engine/src/core/build.ts';
+import { Builder, auxiliaryBuildError, pinBuilds, pruneBuildCache } from '../engine/src/core/build.ts';
 import { loadProject } from '../engine/src/core/config.ts';
 import { App } from '../engine/src/server.ts';
 import { view } from '../engine/src/core/view.ts';
@@ -60,6 +60,56 @@ test('working tree snapshots reuse index state and match a fresh snapshot withou
     assert.equal(await workingTree(f.root), second, 'An unreadable saved index falls back to a fresh snapshot');
     assert.deepEqual(fs.readFileSync(path.join(f.root, '.git/index')), index);
   } finally { f.close(); }
+});
+
+test('an unchanged working tree is snapshot without writing its saved index again', async () => {
+  const f = fixture();
+  try {
+    fs.mkdirSync(path.join(f.root, '.papilot'));
+    fs.writeFileSync(path.join(f.root, 'main.tex'), 'Committed.\n');
+    fs.writeFileSync(path.join(f.root, '.papilot/memory.md'), 'Committed memory.\n');
+    f.repo.run(['add', '.']); f.repo.run(['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Fixture']);
+    const saved = path.join(f.root, '.git/papilot/working-index'), first = await workingTree(f.root);
+    const stamp = () => { const stat = fs.statSync(saved); return [stat.ino, stat.mtimeMs]; };
+    // Past the instant Git could not tell an edit from its own write.
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    await workingTree(f.root);
+    const before = stamp();
+    assert.equal(await workingTree(f.root), first);
+    assert.deepEqual(stamp(), before, 'Polling an unchanged manuscript writes nothing');
+    fs.writeFileSync(path.join(f.root, '.papilot/memory.md'), 'Edited memory.\n');
+    assert.equal(await workingTree(f.root), first, 'Shared memory keeps its committed copy');
+    fs.writeFileSync(path.join(f.root, 'main.tex'), 'Edited.\n');
+    const edited = await workingTree(f.root);
+    assert.notEqual(edited, first);
+    assert.equal(f.repo.blob(edited, 'main.tex')?.toString(), 'Edited.\n');
+    assert.equal(f.repo.blob(edited, '.papilot/memory.md')?.toString(), 'Committed memory.\n');
+    fs.writeFileSync(saved + '.lock', '');
+    fs.utimesSync(saved + '.lock', new Date(0), new Date(0));
+    assert.equal(await workingTree(f.root), edited, 'A lock left by a stopped Git process falls back to a fresh snapshot');
+    assert.ok(!fs.existsSync(saved + '.lock'));
+    assert.equal(await workingTree(f.root), edited);
+  } finally { f.close(); }
+});
+
+test('pruning the build cache keeps pinned builds and recent failure logs', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-prune-')), cache = path.join(base, 'cache/builds'), logs = path.join(base, 'logs');
+  try {
+    const old = new Date(0);
+    for (const key of ['pinned', 'unused', 'kept']) {
+      fs.mkdirSync(path.join(cache, key, 'src'), { recursive: true });
+      fs.utimesSync(path.join(cache, key), old, old);
+    }
+    // Failed builds leave only their log.
+    fs.mkdirSync(logs);
+    fs.writeFileSync(path.join(logs, 'failed-long-ago.log'), 'Old failure.');
+    fs.utimesSync(path.join(logs, 'failed-long-ago.log'), old, old);
+    fs.writeFileSync(path.join(logs, 'failed-now.log'), 'Current failure.');
+    await pinBuilds(cache, ['pinned']);
+    await pruneBuildCache(cache, new Set(['kept']));
+    assert.deepEqual(fs.readdirSync(cache).filter(name => !name.endsWith('.json')).sort(), ['kept', 'pinned']);
+    assert.deepEqual(fs.readdirSync(logs), ['failed-now.log']);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
 test('builds export every file and continue like latexmk in the same folder; stale auxiliary state falls back to a clean build', { skip: !tex && 'needs latexmk and pdflatex', timeout: 180000 }, async () => {

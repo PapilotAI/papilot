@@ -1085,7 +1085,10 @@ export class Builder {
     await fs.promises.rm(folder, { recursive: true, force: true });
     const source = path.join(folder, "src");
     const base = start && start !== "author" ? start.info : null;
-    await this.repo.export(rev, p.source_dir, source, base ? { root: base.root, tree: base.tree } : undefined);
+    // Where the compiler writes, relative to the exported folder.
+    const docDir = path.posix.relative(p.source_dir || ".", p.doc_dir || "."),
+      written = ["build", ...tikzDirectories].map((directory) => path.posix.join(docDir, directory.split(path.sep).join("/")));
+    await this.repo.export(rev, p.source_dir, source, base ? { root: base.root, tree: base.tree } : undefined, written);
     if (signal?.aborted) return abandon();
     const cwd = path.join(
         source,
@@ -1729,6 +1732,12 @@ export class Builder {
   }
 }
 
+/** Records the builds that open review rounds compare, so that every caller
+ *  of pruneBuildCache keeps them, also one that cannot see the review store. */
+export async function pinBuilds(cache: string, keys: Iterable<string>) {
+  await writeJsonAsync(path.join(cache, "pinned.json"), [...new Set(keys)].sort());
+}
+
 /** Cache cleanup is shared across documents and needs no compilation settings. */
 export async function pruneBuildCache(cache: string, keep: Set<string>, maxAge = 3 * 86400) {
     let entries: fs.Dirent[];
@@ -1741,13 +1750,34 @@ export async function pruneBuildCache(cache: string, keep: Set<string>, maxAge =
           list = Array.isArray(value) ? value : [value];
         for (const item of list.slice(0, 2)) if (typeof (item as Recent)?.key === "string") kept.add((item as Recent).key);
       }
+    const pinned = readJson<unknown>(path.join(cache, "pinned.json"), []);
+    if (Array.isArray(pinned)) for (const key of pinned) if (typeof key === "string") kept.add(key);
+    const unused = async (folder: string) => {
+      const stat = await fs.promises.stat(folder).catch(() => null);
+      return stat !== null && now() - stat.mtimeMs / 1000 > maxAge;
+    };
     for (const entry of entries) {
       const folder = path.join(cache, entry.name);
       if (!entry.isDirectory() || entry.name.endsWith(".lock") || kept.has(entry.name)) continue;
-      const stat = await fs.promises.stat(folder).catch(() => null);
-      if (!stat || now() - stat.mtimeMs / 1000 <= maxAge) continue;
-      await withLock(path.join(cache, entry.name + ".lock"), () => fs.promises.rm(folder, { recursive: true, force: true }));
+      if (!(await unused(folder))) continue;
+      // A build of the same key may have recompiled this folder while the
+      // lock was held: check again before removing it.
+      // On Windows, a file another build shares and holds open cannot lose
+      // its name here yet: what remains goes once it is days old again, and
+      // without its result it is never taken for a finished build.
+      await withLock(path.join(cache, entry.name + ".lock"), async () => {
+        if (!(await unused(folder))) return;
+        await fs.promises.rm(path.join(folder, "result.json"), { force: true });
+        await fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 3 }).catch((error) => console.error("Build cache cleanup:", error.message));
+      });
       await fs.promises.rm(path.join(cache, entry.name + ".lock"), { force: true });
+    }
+    // The log kept of each failed build, whose folder is gone, goes with the
+    // builds of its time.
+    const logs = path.join(path.dirname(path.dirname(cache)), "logs");
+    for (const name of await fs.promises.readdir(logs).catch(() => [] as string[])) {
+      const file = path.join(logs, name), stat = await fs.promises.stat(file).catch(() => null);
+      if (stat?.isFile() && now() - stat.mtimeMs / 1000 > maxAge) await fs.promises.rm(file, { force: true });
     }
     // Keep a missing refresh's pointer while its superseded output exists:
     // readers must rebuild, not silently fall back to that older PDF.

@@ -36,6 +36,42 @@ test('switching to another document stops the speculative build of the one befor
   }
 });
 
+test('a manuscript build removes build folders unused for days, except those pinned or on screen', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-prune-builds-')), root = path.join(base, 'paper');
+  const manuscripts = new Manuscripts(), git = (...args: string[]) => execFileSync('git', args, { cwd: root });
+  const settled = async () => {
+    for (let attempt = 0; attempt < 300; attempt++) {
+      const { build } = await manuscripts.state('paper', root);
+      if (build.status !== 'building') return build;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error('Compilation did not finish');
+  };
+  try {
+    fs.mkdirSync(root);
+    fs.writeFileSync(path.join(root, 'paper.md'), '# Paper\n\nFirst draft.\n');
+    git('init', '-q'); git('add', '.'); git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Paper');
+    fs.mkdirSync(path.join(root, '.git/papilot'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.git/papilot/settings.json'), JSON.stringify({ main: 'paper.md' }));
+    const first = await settled();
+    assert.equal(first.status, 'ready', first.error);
+    const cache = path.join(root, '.git/papilot/cache/builds'), old = new Date(0);
+    const shown = fs.readdirSync(cache).filter(name => fs.statSync(path.join(cache, name)).isDirectory());
+    for (const name of ['abandoned', 'reviewed']) fs.mkdirSync(path.join(cache, name, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(cache, 'pinned.json'), JSON.stringify(['reviewed']));
+    for (const name of [...shown, 'abandoned', 'reviewed']) fs.utimesSync(path.join(cache, name), old, old);
+    fs.writeFileSync(path.join(root, 'paper.md'), '# Paper\n\nSecond draft.\n');
+    assert.equal((await settled()).status, 'ready');
+    for (let attempt = 0; attempt < 100 && fs.existsSync(path.join(cache, 'abandoned')); attempt++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(fs.existsSync(path.join(cache, 'abandoned')), false);
+    assert.ok(fs.existsSync(path.join(cache, 'reviewed')), 'Builds of open review rounds stay');
+    for (const name of shown) assert.ok(fs.existsSync(path.join(cache, name)), 'The PDF the view may still show stays');
+  } finally {
+    manuscripts.forgetProject('paper');
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('manual compilation runs TeX again on unchanged sources and preserves the last PDF on failure', { skip: !latexmk && 'needs latexmk and pdflatex', timeout: 60000 }, async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-recompile-'));
   const root = path.join(base, 'paper'), bin = path.join(base, 'bin');

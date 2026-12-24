@@ -73,6 +73,8 @@ test('an export from an earlier one reads only changed files from Git and never 
     fs.mkdirSync(path.join(f.root, 'paper/figures'), { recursive: true });
     fs.writeFileSync(path.join(f.root, 'paper/main.tex'), 'First draft.\n');
     fs.writeFileSync(path.join(f.root, 'paper/figures/plot.pdf'), Buffer.alloc(4096, 7));
+    fs.mkdirSync(path.join(f.root, 'paper/figures/external'));
+    fs.writeFileSync(path.join(f.root, 'paper/figures/external/picture.pdf'), Buffer.alloc(4096, 9));
     fs.writeFileSync(path.join(f.root, 'paper/notes.tex'), 'Rewritten by a tool.\n');
     fs.writeFileSync(path.join(f.root, 'paper/removed.tex'), 'Removed later.\n');
     fs.writeFileSync(path.join(f.root, 'paper/run.sh'), '#!/bin/sh\n', { mode: 0o755 });
@@ -88,8 +90,8 @@ test('an export from an earlier one reads only changed files from Git and never 
     fs.writeFileSync(path.join(f.root, 'paper/added.tex'), 'New section.\n');
     fs.rmSync(path.join(f.root, 'paper/current.tex')); fs.symlinkSync('added.tex', path.join(f.root, 'paper/current.tex'));
     f.commit();
-    const second = path.join(f.base, 'second');
-    await f.repo.export('HEAD', 'paper', second, { root: first, tree: before });
+    const second = path.join(f.base, 'second'), written = ['build', 'figures/external'];
+    await f.repo.export('HEAD', 'paper', second, { root: first, tree: before }, written);
     // Only this tree's files remain: generated files and removed sources are gone.
     assert.deepEqual(fs.readdirSync(second).filter(name => name !== 'build').sort(), ['added.tex', 'current.tex', 'figures', 'main.tex', 'notes.tex', 'run.sh']);
     assert.equal(fs.existsSync(path.join(second, 'build/main.aux')), false);
@@ -100,8 +102,37 @@ test('an export from an earlier one reads only changed files from Git and never 
     assert.equal(fs.readFileSync(path.join(second, 'notes.tex'), 'utf8'), 'Rewritten by a tool.\n');
     assert.deepEqual(fs.readFileSync(path.join(second, 'figures/plot.pdf')), Buffer.alloc(4096, 7));
     assert.equal(fs.statSync(path.join(second, 'run.sh')).mode & 0o777, 0o755);
-    // The copies are independent: changing the new export leaves the old one intact.
-    fs.writeFileSync(path.join(second, 'figures/plot.pdf'), 'changed');
-    assert.deepEqual(fs.readFileSync(path.join(first, 'figures/plot.pdf')), Buffer.alloc(4096, 7));
+    // Where the compiler writes, files are copies: rewriting one in place,
+    // as TeX does, leaves the earlier export intact.
+    fs.writeFileSync(path.join(second, 'figures/external/picture.pdf'), 'regenerated');
+    assert.deepEqual(fs.readFileSync(path.join(first, 'figures/external/picture.pdf')), Buffer.alloc(4096, 9));
+  } finally { f.close(); }
+});
+
+test('an export into an existing folder shares unchanged sources with the earlier one instead of writing them again', async () => {
+  const f = fixture();
+  try {
+    fs.mkdirSync(path.join(f.root, 'figures/external'), { recursive: true });
+    fs.writeFileSync(path.join(f.root, 'main.tex'), 'First draft.\n');
+    fs.writeFileSync(path.join(f.root, 'figures/plot.pdf'), Buffer.alloc(1 << 20, 7));
+    fs.writeFileSync(path.join(f.root, 'figures/external/picture.pdf'), Buffer.alloc(4096, 9));
+    f.commit();
+    const first = path.join(f.base, 'first'), before = f.repo.treeId('HEAD', '');
+    await f.repo.export('HEAD', '', first);
+    fs.writeFileSync(path.join(f.root, 'main.tex'), 'Second draft.\n');
+    f.commit();
+    // An existing destination is filled file by file, on every platform.
+    const second = path.join(f.base, 'second');
+    fs.mkdirSync(second);
+    await f.repo.export('HEAD', '', second, { root: first, tree: before }, ['build', 'figures/external']);
+    assert.equal(fs.readFileSync(path.join(second, 'main.tex'), 'utf8'), 'Second draft.\n');
+    assert.equal(fs.readFileSync(path.join(first, 'main.tex'), 'utf8'), 'First draft.\n');
+    assert.deepEqual(fs.readFileSync(path.join(second, 'figures/plot.pdf')), Buffer.alloc(1 << 20, 7));
+    const shared = fs.statSync(path.join(second, 'figures/plot.pdf')), original = fs.statSync(path.join(first, 'figures/plot.pdf'));
+    // A hard link is the same file; a clone (APFS, Btrfs, XFS) shares its blocks.
+    if (shared.ino === original.ino) assert.equal(shared.nlink, 2);
+    assert.notEqual(fs.statSync(path.join(second, 'figures/external/picture.pdf')).ino, fs.statSync(path.join(first, 'figures/external/picture.pdf')).ino);
+    fs.writeFileSync(path.join(second, 'figures/external/picture.pdf'), 'regenerated');
+    assert.deepEqual(fs.readFileSync(path.join(first, 'figures/external/picture.pdf')), Buffer.alloc(4096, 9));
   } finally { f.close(); }
 });

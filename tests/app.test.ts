@@ -1801,6 +1801,11 @@ test('continuing after moving a paper recovers the archived review PDF before op
     assert.deepEqual((await get('/pdf')).rawPayload, original);
     assert.ok((await get('/words?page=0')).json().words.length > 0);
     assert.equal(await new Manuscripts().savedReviewPdf(moved, 'thesis-task'), relocated);
+    // Deleting the review takes its copy along; a review never deleted keeps it.
+    const other = await f.manuscripts.preserveReviewPdf(moved, 'other-task', path.resolve('tests/fixtures/outline.pdf'));
+    await f.manuscripts.forgetReviewPdf(moved, 'other-task');
+    assert.equal(fs.existsSync(path.dirname(other)), false);
+    assert.equal(await f.manuscripts.savedReviewPdf(moved, 'thesis-task'), relocated);
     f.manuscripts.placeReviewNote = async (_id, target, note, source) => {
       assert.equal(target, moved); assert.equal(source, relocated);
       return { ...note, key: 'current-main' };

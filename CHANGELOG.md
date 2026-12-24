@@ -7,6 +7,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 ### Fixed
 
 - Fix CRLF source files on Windows (`core.autocrlf` or `.gitattributes` line-ending rules) being treated as changed throughout: PDF-to-source lookup and note placement now find the exact line instead of the whole file, and reverting a change, editing a review change in source, preparing a merge review, prepared alternatives and Papilot Writer edits no longer fail or turn CRLF files into LF. ([#520](https://github.com/PapilotAI/papilot/issues/520))
+- Fix heavy disk writes and an ever-growing build cache while editing, most of all on Windows: each manuscript build now shares the paper's unchanged files with the previous build (hard links on NTFS and ext4, copy-on-write clones on APFS, Btrfs and XFS) instead of copying every file and figure again; builds unused for three days are now removed after ordinary manuscript builds too, not only during reviews; an unchanged manuscript no longer rewrites Papilot's private Git index every few seconds; and deleting an AI review removes the PDF copy it kept. ([#530](https://github.com/PapilotAI/papilot/issues/530))
 
 ### Changed
 

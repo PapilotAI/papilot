@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { ROOT, codeVersion } from "../runtime.ts";
-import { pruneBuildCache, Builder, BuildError, auxiliaryBuildError, auxiliaryDiagnostics, buildDate, reprioritize, type BuildPriority } from "./build.ts";
+import { pinBuilds, pruneBuildCache, Builder, BuildError, auxiliaryBuildError, auxiliaryDiagnostics, buildDate, reprioritize, type BuildPriority } from "./build.ts";
 import { diffUnitsAsync, scopeViolationsAsync, withHashesAsync, withUnits } from "./changes.ts";
 import { provisional, roundFolder, writeProvisional } from "./carry.ts";
 import { buildWorkers, readSettings, isFigure, signature } from "./config.ts";
@@ -1093,6 +1093,8 @@ export class Publisher {
           round.number,
         );
       });
+      // The cache keeps them anyway until they are days old.
+      await this.pinRounds().catch((error) => console.error("Build cache pins:", error));
     } finally {
       fs.rmSync(output, { recursive: true, force: true });
     }
@@ -1188,6 +1190,21 @@ export class Publisher {
       await this.removeRenderIfUnheld(entry.name);
     }
   }
+  /** The builds of open tasks' rounds. */
+  private roundBuilds() {
+    return new Set(
+      this.app.store
+        .all<Pick<Round, "summary">>(
+          "SELECT summary FROM rounds JOIN tasks ON rounds.task=tasks.name WHERE tasks.closed IS NULL",
+        )
+        .flatMap((r) => r.summary.builds ?? []),
+    );
+  }
+  /** Records them beside the build cache, which the manuscript preview
+   *  prunes too. */
+  pinRounds(keep = this.roundBuilds()) {
+    return pinBuilds(path.join(this.app.state, "cache/builds"), keep);
+  }
   async pruneCache() {
     if (this.pruning) return this.pruning;
     if (this.busy()) return;
@@ -1196,14 +1213,8 @@ export class Publisher {
         .all<{ name: string }>("SELECT name FROM tasks WHERE closed IS NULL")
         .map((t) => t.name),
     );
-    const keep = new Set(
-      this.app.store
-        .all<Pick<Round, "summary">>(
-          "SELECT summary FROM rounds JOIN tasks ON rounds.task=tasks.name WHERE tasks.closed IS NULL",
-        )
-        .flatMap((r) => r.summary.builds ?? []),
-    );
-    this.pruning = Promise.all([pruneBuildCache(path.join(this.app.state, "cache/builds"), keep), this.pruneRenders(openTasks)]).then(() => undefined);
+    const keep = this.roundBuilds();
+    this.pruning = Promise.all([this.pinRounds(keep), pruneBuildCache(path.join(this.app.state, "cache/builds"), keep), this.pruneRenders(openTasks)]).then(() => undefined);
     try {
       await this.pruning;
     } catch (error) {

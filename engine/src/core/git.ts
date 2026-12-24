@@ -464,10 +464,16 @@ export class Repo {
     }
   }
   // Write a revision's files under destination. Given an earlier export of
-  // another tree, files with the same Git object are cloned from it
-  // (copy-on-write where the file system supports it), so only changed files
-  // are read from Git.
-  async export(rev: string, folder: string, destination: string, base?: { root: string; tree: string }) {
+  // another tree, files with the same Git object are taken from it, so only
+  // changed files are read from Git and written. Each build exports the whole
+  // paper, figures included, so a copy of every file would write it all again:
+  // they are cloned where the file system can (copy-on-write: APFS, Btrfs,
+  // XFS), otherwise hard-linked (NTFS, ext4), and copied only where neither
+  // works. The compiler writes only into the folders in `written`
+  // (its output folder and those of TikZ's external pictures), never into
+  // the other sources, so a shared file is never written to; files below
+  // `written` are always copied, since a compiler rewrites them in place.
+  async export(rev: string, folder: string, destination: string, base?: { root: string; tree: string }, written: string[] = []) {
     const previous = new Map<string, string>();
     const [before, after] = await Promise.all([base ? this.entriesAsync(base.tree) : [], this.entriesAsync(rev, folder)]);
     for (const entry of before) previous.set(entry.file, entry.mode + " " + entry.oid);
@@ -505,6 +511,20 @@ export class Repo {
       if (!folders.has(directory)) { folders.add(directory); await fs.promises.mkdir(directory, { recursive: true }); }
     }
     // Unchanged files come from the earlier export, a batch at a time.
+    const rewritten = written.map(prefix => path.posix.normalize(prefix).replace(/\/+$/, "") + "/");
+    let canClone = true, canLink = true;
+    const share = async (source: string, target: string, relative: string) => {
+      // Node cannot force a clone on macOS, but clones on APFS when asked to.
+      if (process.platform === "darwin") return fs.promises.copyFile(source, target, fs.constants.COPYFILE_FICLONE);
+      if (canClone)
+        try { return await fs.promises.copyFile(source, target, fs.constants.COPYFILE_FICLONE_FORCE); }
+        catch { canClone = false; await fs.promises.rm(target, { force: true }); }
+      if (canLink && !rewritten.some(prefix => prefix === "./" || relative.startsWith(prefix)))
+        try { return await fs.promises.link(source, target); }
+        // Too many links to one file (1023 on NTFS) needs a copy of only that file.
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "EMLINK") canLink = false; }
+      await fs.promises.copyFile(source, target);
+    };
     const reuse = async (entry: (typeof wanted)[number]) => {
       const { relative, target } = entry;
       if (entry.mode !== "120000" && previous.get(relative) === entry.mode + " " + entry.oid) {
@@ -513,14 +533,14 @@ export class Repo {
           // A compiler may have rewritten a file in the earlier export.
           const stat = await fs.promises.lstat(source);
           if (stat.isFile() && stat.size === entry.size) {
-            if (!cloned) await fs.promises.copyFile(source, target, fs.constants.COPYFILE_FICLONE);
+            if (!cloned) await share(source, target, relative);
             if ((stat.mode & 0o777) !== (entry.mode === "100755" ? 0o755 : 0o644)) await fs.promises.chmod(target, entry.mode === "100755" ? 0o755 : 0o644);
             return;
           }
         } catch { /* Read this file from Git. */ }
       }
-      // A cloned link or rewritten file is replaced, never written through.
-      if (cloned) await fs.promises.rm(target, { force: true });
+      // A cloned or shared file, or a link, is replaced, never written through.
+      await fs.promises.rm(target, { force: true });
       stale.add(entry);
     };
     for (let at = 0; at < wanted.length; at += 64) await Promise.all(wanted.slice(at, at + 64).map(reuse));

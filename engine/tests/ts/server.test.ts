@@ -198,6 +198,19 @@ it("schedules distinct tasks concurrently but serializes the same task", async (
   ]);
   expect(peak).toBe(2);
 });
+it("pins the builds of open tasks' rounds for every process that prunes the cache", async () => {
+  for (const name of ["open", "closed"]) {
+    app.tasks.create(name);
+    app.store.execute(
+      "INSERT INTO rounds(task,number,before,after,units,summary,created) VALUES(?,1,'a','b','[]',?,0)",
+      name,
+      JSON.stringify({ warnings: [], targets: [], builds: [`${name}-before`, `${name}-after`] }),
+    );
+  }
+  app.store.execute("UPDATE tasks SET closed=1 WHERE name='closed'");
+  await app.publisher.pruneCache();
+  expect(JSON.parse(fs.readFileSync(path.join(app.state, "cache/builds/pinned.json"), "utf8"))).toEqual(["open-after", "open-before"]);
+});
 it("waits for cache cleanup before starting newly queued builds", async () => {
   app.tasks.create("a");
   let finish!: () => void;
