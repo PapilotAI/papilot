@@ -284,6 +284,8 @@ export async function buildApp(options: AppOptions) {
   // A task's document as the store has it now: a running turn may have
   // started before the paper first switched documents and stamped it.
   const taskDocument = (task: Task) => store.findTask(task.id)?.document ?? task.document;
+  manuscripts.hasTasks = id => store.tasks().some(task => task.projectId === id && task.mode !== 'citations');
+  manuscripts.noteKeys = id => store.annotations(id).map(note => note.key);
   workspace.forgetReview = async task => manuscripts.forgetReviewPdf(store.project(task.projectId).path, task.id);
   workspace.prepareReview = (task, worktree) => manuscripts.captureReview(store.project(task.projectId).path, worktree, task.id, task.document);
   workspace.resolveReviewPdf = (task, snapshot) => resolveReviewPdf(store, manuscripts, task, snapshot);

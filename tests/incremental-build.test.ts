@@ -84,6 +84,12 @@ test('an unchanged working tree is snapshot without writing its saved index agai
     assert.notEqual(edited, first);
     assert.equal(f.repo.blob(edited, 'main.tex')?.toString(), 'Edited.\n');
     assert.equal(f.repo.blob(edited, '.papilot/memory.md')?.toString(), 'Committed memory.\n');
+    // Snapshots asked for at once take turns on the saved index.
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    await workingTree(f.root);
+    const stamped = stamp();
+    assert.deepEqual(await Promise.all([workingTree(f.root), workingTree(f.root), workingTree(f.root)]), [edited, edited, edited]);
+    assert.equal(stamp()[0], stamped[0], 'No snapshot fell back to a fresh index');
     fs.writeFileSync(saved + '.lock', '');
     fs.utimesSync(saved + '.lock', new Date(0), new Date(0));
     assert.equal(await workingTree(f.root), edited, 'A lock left by a stopped Git process falls back to a fresh snapshot');

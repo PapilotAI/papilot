@@ -1133,6 +1133,8 @@ export class Publisher {
    *  refs a restart between a round's ref and its insert left behind. */
   async recover() {
     const app = this.app;
+    // The manuscript preview prunes the build cache too, keeping these.
+    await this.pinRounds().catch((error) => console.error("Build cache pins:", error));
     for (const task of app.tasks.list()) {
       const rounds = app.store.all<Pick<Round, "number" | "after">>("SELECT number,after FROM rounds WHERE task=?", task.name),
         refs = new Map(
@@ -1201,9 +1203,13 @@ export class Publisher {
     );
   }
   /** Records them beside the build cache, which the manuscript preview
-   *  prunes too. */
-  pinRounds(keep = this.roundBuilds()) {
-    return pinBuilds(path.join(this.app.state, "cache/builds"), keep);
+   *  prunes too. Records take turns, each read when its turn comes, so an
+   *  older list never replaces a newer one. */
+  private pinning: Promise<void> = Promise.resolve();
+  pinRounds() {
+    const pin = this.pinning.catch(() => undefined).then(() => pinBuilds(path.join(this.app.state, "cache/builds"), this.roundBuilds()));
+    this.pinning = pin;
+    return pin;
   }
   async pruneCache() {
     if (this.pruning) return this.pruning;
@@ -1214,7 +1220,7 @@ export class Publisher {
         .map((t) => t.name),
     );
     const keep = this.roundBuilds();
-    this.pruning = Promise.all([this.pinRounds(keep), pruneBuildCache(path.join(this.app.state, "cache/builds"), keep), this.pruneRenders(openTasks)]).then(() => undefined);
+    this.pruning = Promise.all([this.pinRounds(), pruneBuildCache(path.join(this.app.state, "cache/builds"), keep), this.pruneRenders(openTasks)]).then(() => undefined);
     try {
       await this.pruning;
     } catch (error) {

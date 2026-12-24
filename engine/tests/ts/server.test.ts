@@ -199,6 +199,8 @@ it("schedules distinct tasks concurrently but serializes the same task", async (
   expect(peak).toBe(2);
 });
 it("pins the builds of open tasks' rounds for every process that prunes the cache", async () => {
+  await app.ready;
+  expect(JSON.parse(fs.readFileSync(path.join(app.state, "cache/builds/pinned.json"), "utf8")), "Recorded when the engine starts").toEqual([]);
   for (const name of ["open", "closed"]) {
     app.tasks.create(name);
     app.store.execute(

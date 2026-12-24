@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Manuscripts, workingTree } from '../src/server/manuscript.ts';
+import { Manuscripts, previewKey, workingTree } from '../src/server/manuscript.ts';
 import { PdfDocument, containsCenter } from '../engine/src/render/pdf.ts';
 import { locateMark } from '../src/server/note-location.ts';
 import type { Annotation } from '../src/shared.ts';
@@ -57,14 +57,37 @@ test('a manuscript build removes build folders unused for days, except those pin
     assert.equal(first.status, 'ready', first.error);
     const cache = path.join(root, '.git/papilot/cache/builds'), old = new Date(0);
     const shown = fs.readdirSync(cache).filter(name => fs.statSync(path.join(cache, name)).isDirectory());
+    // A note that could not follow an edit stays on the PDF it was made on.
+    const noted = path.join(cache, 'noted');
+    fs.mkdirSync(path.join(noted, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(noted, 'result.json'), JSON.stringify({ key: 'noted', pdf: path.join(noted, 'src/paper.md'), root: path.join(noted, 'src') }));
+    manuscripts.noteKeys = () => [previewKey('noted', path.join(noted, 'src/paper.md'), path.join(noted, 'src'))];
+    for (const name of ['abandoned', 'reviewed', 'compared']) fs.mkdirSync(path.join(cache, name, 'src'), { recursive: true });
+    // A version shown for comparison is remembered by its PDF alone.
+    (manuscripts as unknown as { remember(id: string, key: string, pdf: string): void }).remember(JSON.stringify(['paper', root, 'v1']), 'compared', path.join(fs.realpathSync(cache), 'compared/src/paper.pdf'));
+    const age = () => { for (const name of [...shown, 'abandoned', 'reviewed', 'noted', 'compared']) fs.utimesSync(path.join(cache, name), old, old); };
+    const edit = async (text: string) => {
+      fs.writeFileSync(path.join(root, 'paper.md'), `# Paper\n\n${text}\n`);
+      assert.equal((await settled()).status, 'ready');
+      await new Promise(resolve => setTimeout(resolve, 200));
+    };
+    // Before the review engine has recorded its rounds' builds, only it
+    // prunes them, while the paper has tasks.
+    fs.writeFileSync(path.join(root, '.git/papilot/state.sqlite3'), '');
+    manuscripts.hasTasks = () => true;
+    age(); await edit('Second draft.');
+    assert.ok(fs.existsSync(path.join(cache, 'abandoned')), 'Nothing is pruned before the review engine records its builds');
+    manuscripts.hasTasks = () => false;
+    age(); await edit('Third draft.');
+    assert.equal(fs.existsSync(path.join(cache, 'abandoned')), false, 'Without tasks, no review round needs a build');
     for (const name of ['abandoned', 'reviewed']) fs.mkdirSync(path.join(cache, name, 'src'), { recursive: true });
     fs.writeFileSync(path.join(cache, 'pinned.json'), JSON.stringify(['reviewed']));
-    for (const name of [...shown, 'abandoned', 'reviewed']) fs.utimesSync(path.join(cache, name), old, old);
-    fs.writeFileSync(path.join(root, 'paper.md'), '# Paper\n\nSecond draft.\n');
-    assert.equal((await settled()).status, 'ready');
-    for (let attempt = 0; attempt < 100 && fs.existsSync(path.join(cache, 'abandoned')); attempt++) await new Promise(resolve => setTimeout(resolve, 20));
+    manuscripts.hasTasks = () => true;
+    age(); await edit('Fourth draft.');
     assert.equal(fs.existsSync(path.join(cache, 'abandoned')), false);
     assert.ok(fs.existsSync(path.join(cache, 'reviewed')), 'Builds of open review rounds stay');
+    assert.ok(fs.existsSync(noted), 'The PDF an unplaced note is on stays');
+    assert.ok(fs.existsSync(path.join(cache, 'compared')), 'The older version a comparison shows stays');
     for (const name of shown) assert.ok(fs.existsSync(path.join(cache, name)), 'The PDF the view may still show stays');
   } finally {
     manuscripts.forgetProject('paper');
