@@ -34,7 +34,8 @@ import { evidenceMarks, pdfText, suggestionMarks } from './evidence-marks.ts';
 import type { ReviewSnapshot } from './ai-review.ts';
 import type { Library } from './library.ts';
 import { plain } from '../../engine/src/core/verify.ts';
-import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFinishMerge, gitIgnore, gitRemote, gitStage, gitStatus, gitSync } from './manuscript.ts';
+import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFinishMerge, gitIgnore, gitRemote, gitStage, gitStatus, gitSync, ignoredPaths } from './manuscript.ts';
+import { PaperWatch } from './paper-watch.ts';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion, versionHash } from './git-history.ts';
 import { ServerInputHistory } from './input-history.ts';
 import { locateSource, placeCompiledSource, placeSource, readFile, saveSource } from './manuscript-source.ts';
@@ -363,6 +364,19 @@ export async function buildApp(options: AppOptions) {
       void manuscripts.refresh(project.id, project.path).catch(() => undefined);
     } catch { /* The paper is gone. */ }
   };
+  // The folders of the papers that clients have open. Each read of the
+  // workspace state names the paper on screen; edits from other editors,
+  // Git or agents reach the views as a new revision in that state, and at
+  // once through the event stream where there is one.
+  const paperWatch = new PaperWatch({ check: (root, git) => manuscripts.observe(root, git), ignored: ignoredPaths });
+  manuscripts.watching = root => paperWatch.generation(root);
+  // A build started, showed a pass or ended, or notes changed: the event
+  // stream says so at once, and the workspace state carries this count for
+  // a view that reads the state instead.
+  let manuscriptRevision = 0;
+  const manuscriptChanged = () => { manuscriptRevision++; };
+  manuscripts.on('change', manuscriptChanged);
+  app.addHook('onClose', async () => { paperWatch.close(); manuscripts.watching = undefined; manuscripts.off('change', manuscriptChanged); });
   // Markdown documents open from a mirror kept in step with the author's file.
   const documentSync = new DocumentSync(refreshManuscript, id => serialGit.busyFor(id) || workspace.writingPaper(id));
   for (const paper of store.projects()) documentSync.watch(paper);
@@ -480,11 +494,14 @@ export async function buildApp(options: AppOptions) {
     }
     const annotations = store.annotations(id).filter(paperNote);
     // A cold section lookup must not hold up notes or their source locations.
-    // Ready assignments return immediately; pending ones arrive on the next poll.
-    const scope = state.build.key ? await Promise.race([
+    // Ready assignments return immediately; pending ones say so, and the view
+    // reads them again shortly.
+    const pending = Symbol('pending');
+    const looked = state.build.key ? await Promise.race([
       manuscripts.noteSections(session, state.build.key, annotations).catch(() => null),
-      new Promise<null>(resolve => setImmediate(resolve, null)),
+      new Promise<typeof pending>(resolve => setImmediate(resolve, pending)),
     ]) : null;
+    const scope = looked === pending ? null : looked;
     const inFlightTask = (note: Annotation) => {
       const task = note.taskId ? store.findTask(note.taskId) : undefined;
       return task?.projectId === id && task.status !== 'deleting' && !taskFinished(task) ? task : undefined;
@@ -498,7 +515,7 @@ export async function buildApp(options: AppOptions) {
       return current.deletedAt === undefined && task && current.taskId === note.taskId
         ? [{ note, taskId: task.id, title: task.title, status: task.status, ...(task.status === 'building' && task.review?.ready ? { ready: true as const } : {}) }] : [];
     });
-    return { ...state, document: scopeDocument.document, annotations, inFlightMarks, ...(scope ? { noteSections: scope.sections, unplacedSectionNotes: scope.unplaced, ...(scope.pageLayouts && Object.keys(scope.pageLayouts).length ? { notePageLayouts: scope.pageLayouts } : {}) } : {}) };
+    return { ...state, document: scopeDocument.document, annotations, inFlightMarks, ...(looked === pending ? { noteSectionsPending: true } : {}), ...(scope ? { noteSections: scope.sections, unplacedSectionNotes: scope.unplaced, ...(scope.pageLayouts && Object.keys(scope.pageLayouts).length ? { notePageLayouts: scope.pageLayouts } : {}) } : {}) };
   }
 
   app.get<{ Querystring: { busy?: string } }>('/api/health', request => {
@@ -633,8 +650,10 @@ export async function buildApp(options: AppOptions) {
     app.post('/api/updates/install', request => updates.install((request.body as any)?.version, local(request)));
     app.post('/api/updates/cancel', request => updates.cancel(local(request)));
   }
-  app.get('/api/state', async (request, reply) => {
+  app.get<{ Querystring: { paper?: string } }>('/api/state', async (request, reply) => {
     await options.prepareDemo?.();
+    const watched = request.query?.paper && store.findProject(request.query.paper);
+    if (watched) paperWatch.lease(watched.id, watched.path);
     // Check the backend environment (Linux when using WSL), again on each poll
     // so installing Git unlocks version management without a page reload.
     const host = resolveHostChrome(options.hostChrome, request.headers, request.raw.socket.remoteAddress);
@@ -651,6 +670,8 @@ export async function buildApp(options: AppOptions) {
       gitAvailable: Boolean(findExecutable('git')),
       browserBridge: isDesktopBrowserAvailable(),
       overleaf: overleaf.state(),
+      paperRevisions: paperWatch.revisions(),
+      manuscriptRevision,
       csrf: options.csrf,
     });
     // The app polls every second or two and most polls find nothing new: those
@@ -835,6 +856,9 @@ export async function buildApp(options: AppOptions) {
     overleaf.on('change', change);
     overleaf.on('presence', presence);
     manuscripts.on('change', paper);
+    // A paper's folder changed: the state read next carries its revision.
+    const files = () => reply.raw.write('event: paper\ndata: {}\n\n');
+    paperWatch.on('change', files);
     const heartbeat = setInterval(() => reply.raw.write(': heartbeat\n\n'), 15000);
     let sessionExpiryTimer: NodeJS.Timeout | undefined;
     let offSessionRevoked: (() => void) | undefined;
@@ -853,7 +877,7 @@ export async function buildApp(options: AppOptions) {
       eventStreams.delete(reply.raw);
       offSessionRevoked?.();
       if (sessionExpiryTimer) clearTimeout(sessionExpiryTimer);
-      clearInterval(heartbeat); if (timer) clearTimeout(timer); if (paperTimer) clearTimeout(paperTimer); if (presenceTimer) clearTimeout(presenceTimer); workspace.off('change', change); overleaf.off('change', change); overleaf.off('presence', presence); manuscripts.off('change', paper);
+      clearInterval(heartbeat); if (timer) clearTimeout(timer); if (paperTimer) clearTimeout(paperTimer); if (presenceTimer) clearTimeout(presenceTimer); workspace.off('change', change); overleaf.off('change', change); overleaf.off('presence', presence); manuscripts.off('change', paper); paperWatch.off('change', files);
     });
   });
   app.post('/api/reconnect', async () => { await workspace.connect(true); return workspace.snapshot().runtime; });
@@ -1122,6 +1146,7 @@ export async function buildApp(options: AppOptions) {
     manuscripts.forgetProject(id);
     changes.forgetProject(id);
     documentSync.unwatch(id);
+    paperWatch.forget(id);
   };
   app.post<{ Params: { id: string } }>('/api/projects/:id/path', async request => {
     requireMultiPaper();

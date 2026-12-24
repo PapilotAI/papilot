@@ -32,7 +32,10 @@ page.on('requestfailed', request => {
 const project = { id: 'git-paper', name: 'Example paper', path: '/tmp/git-paper', createdAt: 1 };
 const task = { id: 'git-task', projectId: project.id, title: 'Clarify the introduction', name: 'git-task', instructions: '', agent: 'claude', model: 'model', effort: 'high', status: 'idle', createdAt: 1, updatedAt: 1, review: null };
 const runtime = { connected: true, authenticated: true, models: [{ id: 'model', name: 'Model', isDefault: true, efforts: ['low', 'high'], defaultEffort: 'low', serviceTiers: ['priority'] }, { id: 'other-model', name: 'Other model', isDefault: false, efforts: ['low', 'high'], defaultEffort: 'high' }] };
-const snapshot = { version: 'test', csrf: 'fixture', projects: [project], tasks: [task], requests: [], runtime, runtimes: { codex: runtime, claude: { ...runtime } }, gitAvailable: true };
+const snapshot = { version: 'test', csrf: 'fixture', projects: [project], tasks: [task], requests: [], runtime, runtimes: { codex: runtime, claude: { ...runtime } }, gitAvailable: true, paperRevisions: {} };
+// The server watches the paper's folder and moves its revision when it changed.
+let paperRevision = 0;
+const folderChanged = () => { snapshot.paperRevisions = { [project.id]: ++paperRevision }; };
 const initialFiles = [{ path: 'main.tex', status: 'M', staged: false, unstaged: true, lines: [2, 4] }, { path: 'references.bib', status: '?', staged: false, unstaged: true }];
 const git = { branch: 'main', remote: true, upstream: 'origin/main', ahead: 1, behind: 0, head: { hash: 'abc1234', subject: 'Clarify the introduction', date: 1 }, files: structuredClone(initialFiles) };
 const actions = [], messageRequests = [], resolveRequests = [];
@@ -275,9 +278,17 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(details.locator('.git-diff-view')).toContainText('Updated on focus main.tex');
   await expect(message).toBeFocused();
-  diffText = 'Updated by polling';
-  await page.clock.fastForward(5100);
-  await expect(details.locator('.git-diff-view')).toContainText('Updated by polling main.tex');
+  // An idle folder is not read again, however long the diff stays open.
+  diffText = 'Updated elsewhere';
+  const idleDiffs = diffRequests, idleGit = gitRequests;
+  await page.clock.runFor(60_000);
+  assert.equal(diffRequests, idleDiffs, 'An unchanged folder sends no diff requests');
+  assert.equal(gitRequests, idleGit, 'An unchanged folder sends no Git requests');
+  await expect(details.locator('.git-diff-view')).toContainText('Updated on focus main.tex');
+  // An edit saved by another editor reaches the diff with the next state read.
+  folderChanged();
+  await page.clock.runFor(2600);
+  await expect(details.locator('.git-diff-view')).toContainText('Updated elsewhere main.tex');
   await expect(message).toBeFocused();
   // Slow requests are allowed to finish, without overlapping or being aborted
   // by a polling interval or repeated focus/visibility events.
@@ -660,6 +671,7 @@ try {
   await expect(merge.getByRole('button', { name: 'Codex is resolving…', exact: true })).toBeDisabled();
   assert.equal(resolveRequests.length, 2, 'Returning to Git must not offer a second resolve action');
   git.merging = { ...git.merging, conflicts: [] };
+  folderChanged();
   await page.clock.runFor(6000);
   await expect(merge.getByText('Merging: no conflicts left')).toBeVisible();
   await expect(merge.getByRole('button', { name: 'Codex is resolving…', exact: true })).toBeVisible();
@@ -671,10 +683,12 @@ try {
     { agent: 'codex', model: 'model', effort: 'high', serviceTier: 'priority' },
   ]);
   git.merging = null;
+  folderChanged();
   await page.clock.runFor(6000);
   await expect(merge.getByRole('button', { name: 'Commit merge', exact: true })).toHaveCount(0);
   await expect(page.getByText('Conflicts resolved. Read the diffs, then commit the merge.')).toHaveCount(0);
   git.merging = { conflicts: ['main.tex'], head: 'next-merge', message: 'Merge origin/main' };
+  folderChanged();
   await page.clock.runFor(6000);
   await expect(merge.getByLabel('Codex on the merge')).toHaveCount(0);
   await expect(merge.getByRole('button', { name: 'Resolve with Claude', exact: true })).toBeVisible();
