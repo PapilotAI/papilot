@@ -8,10 +8,10 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import * as pdfjs from "pdfjs-dist";
+import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from "pdfjs-dist";
 type TextContent = Awaited<ReturnType<PDFPageProxy["getTextContent"]>>;
-import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import worker from "./pdf-worker.ts?worker&url";
 import type { ChangeBlock, PageColumnLayout, Rect } from "../types.ts";
 import { t } from "./i18n.ts";
 import { blockReadableInCrop, carveContext, inferSpanning, inferTwoColumns, locator, minColumnHostWidth, pageReferences, paperPlan, resolvePageColumns, stripReadableInCrop, type Cut, type PageBand, type PlacedChange } from "./paper.ts";
