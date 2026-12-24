@@ -42,7 +42,7 @@ const actions = [], messageRequests = [], resolveRequests = [];
 let resolveGate, releaseResolution, resolveError;
 let messageError = null, messageGate = null;
 const note = { id: 'note-1', projectId: project.id, key: 'fixture', page: 0, rect: [72, 72, 200, 90], rects: [[72, 72, 200, 90]], source: null, quote: 'Fixture', comment: 'Original note', createdAt: 1 };
-let failNoteSave = false, noteSaveGate = null, releaseNoteSave = null, gitRequests = 0;
+let failNoteSave = false, noteSaveGate = null, releaseNoteSave = null, gitRequests = 0, localGitReads = 0;
 let stageGate = null, releaseStage = null, separateAnotherGit = false;
 const cleanGit = { branch: 'main', remote: false, upstream: null, ahead: 0, behind: 0, head: { hash: 'bbb2222', subject: 'Another paper init', date: 2 }, files: [] };
 let diffText = 'New', diffRequests = 0, diffGate = null, diffError = null;
@@ -50,6 +50,8 @@ const words = JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'u
 const handleApi = async route => {
   const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
   if (/\/git(?:\/|$)/.test(url.pathname)) gitRequests++;
+  // Reads of the local repository; fetching the remote stays periodic.
+  if (/\/git(?:\/|$)/.test(url.pathname) && !url.pathname.endsWith('/git/fetch')) localGitReads++;
   if (url.pathname.endsWith('/git/message') || url.pathname.endsWith('/commit-message')) {
     const body = route.request().postDataJSON(); messageRequests.push(body);
     if (messageGate) await messageGate;
@@ -280,10 +282,10 @@ try {
   await expect(message).toBeFocused();
   // An idle folder is not read again, however long the diff stays open.
   diffText = 'Updated elsewhere';
-  const idleDiffs = diffRequests, idleGit = gitRequests;
+  const idleDiffs = diffRequests, idleGit = localGitReads;
   await page.clock.runFor(60_000);
   assert.equal(diffRequests, idleDiffs, 'An unchanged folder sends no diff requests');
-  assert.equal(gitRequests, idleGit, 'An unchanged folder sends no Git requests');
+  assert.equal(localGitReads, idleGit, 'An unchanged folder sends no Git status, diff or overview requests');
   await expect(details.locator('.git-diff-view')).toContainText('Updated on focus main.tex');
   // An edit saved by another editor reaches the diff with the next state read.
   folderChanged();

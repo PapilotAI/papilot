@@ -195,7 +195,8 @@ test('closing the last client closes the watcher', async () => {
 // old one. Linux's per-file watches lose the file after the first such save,
 // so Papilot watches folders there; both ways must see every save.
 for (const perFolder of [false, true]) {
-  test(`saves that replace a file are seen every time (${perFolder ? 'per folder' : 'recursive'})`, async () => {
+  // Papilot never watches recursively on Linux, because of exactly this.
+  test(`saves that replace a file are seen every time (${perFolder ? 'per folder' : 'recursive'})`, { skip: !perFolder && process.platform === 'linux' && 'Node’s recursive watch on Linux loses replaced files' }, async () => {
     const repo = repository(), files: string[] = [];
     await settle();
     const watch = new PaperWatch({ check: async () => String(files.length), perFolder, debounceMs: 50, intervalMs: 50 });

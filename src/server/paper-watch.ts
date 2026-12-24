@@ -83,7 +83,9 @@ const skipped = (relative: string) => relative.startsWith('.git/') && relative !
  * slashes. The root's watcher starts at once, so failing to watch throws.
  */
 export function watchFolders(root: string, watch: Watch, listener: (file: string | null) => void, ignoredFolder: (relative: string) => boolean = () => false): Watcher {
-  const watched = new Map<string, { watcher: Watcher; inode: number }>(), adding = new Set<string>(), events = new EventEmitter();
+  // A folder looked at again while its last look runs, as when a checkout
+  // removes and remakes it, is looked at once more when that look ends.
+  const watched = new Map<string, { watcher: Watcher; inode: number }>(), adding = new Set<string>(), again = new Set<string>(), events = new EventEmitter();
   let closed = false;
   const close = (watcher: Watcher) => { try { watcher.close(); } catch { /* Already closed. */ } };
   const remove = (relative: string) => {
@@ -106,7 +108,8 @@ export function watchFolders(root: string, watch: Watch, listener: (file: string
     for (const entry of entries) if (entry.isDirectory()) await add((relative ? relative + '/' : '') + entry.name);
   };
   const add = async (relative: string) => {
-    if (closed || adding.has(relative) || skipped(relative) || ignoredFolder(relative)) return;
+    if (closed || skipped(relative) || ignoredFolder(relative)) return;
+    if (adding.has(relative)) { again.add(relative); return; }
     adding.add(relative);
     try {
       const stat = await fs.promises.lstat(path.join(root, relative)).catch(() => null);
@@ -117,7 +120,10 @@ export function watchFolders(root: string, watch: Watch, listener: (file: string
       try { await walk(relative, start(relative, stat.ino)); }
       catch (error) { if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code || '')) throw error; }
     } catch (error) { if (!closed) events.emit('error', error); }
-    finally { adding.delete(relative); }
+    finally {
+      adding.delete(relative);
+      if (again.delete(relative)) void add(relative);
+    }
   };
   const folder = start('', fs.statSync(root).ino);
   void walk('', folder);
