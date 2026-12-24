@@ -1220,18 +1220,18 @@ export class Manuscripts extends EventEmitter {
   noteKeys?: (projectId: string) => Iterable<string>;
   private pruneBuilds(cache: string, projectId: string) {
     if (this.pruning.has(cache)) return;
-    // The review engine records the builds its open rounds compare when it
-    // starts and after each round. Until then, only it prunes them.
-    if (!fs.existsSync(path.join(cache, 'pinned.json')) && fs.existsSync(path.join(path.dirname(path.dirname(cache)), 'state.sqlite3'))
-      && this.hasTasks?.(projectId) !== false) return;
     this.pruning.add(cache);
-    const keep = new Set<string>(), notes = new Set(this.noteKeys?.(projectId) ?? []);
-    // A version shown only for comparison is remembered by its PDF alone.
-    for (const { root, pdf } of this.shown.values()) {
-      const folder = path.relative(cache, root ?? pdf).split(path.sep)[0];
-      if (folder && folder !== '..' && !path.isAbsolute(folder)) keep.add(folder);
-    }
     void (async () => {
+      // The review engine records the builds its open rounds compare when it
+      // starts and after each round. Until then, only it prunes them.
+      if (!fs.existsSync(path.join(cache, 'pinned.json')) && fs.existsSync(path.join(path.dirname(path.dirname(cache)), 'state.sqlite3'))
+        && this.hasTasks?.(projectId) !== false) return;
+      const keep = new Set<string>(), notes = new Set(this.noteKeys?.(projectId) ?? []);
+      // A version shown only for comparison is remembered by its PDF alone.
+      for (const { root, pdf } of this.shown.values()) {
+        const folder = path.relative(cache, root ?? pdf).split(path.sep)[0];
+        if (folder && folder !== '..' && !path.isAbsolute(folder)) keep.add(folder);
+      }
       if (notes.size)
         for (const entry of await fs.promises.readdir(cache, { withFileTypes: true }).catch(() => [])) {
           if (!entry.isDirectory() || keep.has(entry.name)) continue;
