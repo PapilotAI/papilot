@@ -144,8 +144,8 @@ export function watchFolders(root: string, watch: Watch, listener: (file: string
         else if (!closed) events.emit('error', error);
       } finally {
         adding.delete(relative);
+        if (!closed && again.delete(relative)) await add(relative, true);
       }
-      if (again.delete(relative)) await add(relative, true);
     })();
     adding.set(relative, run);
     await run;
@@ -281,20 +281,50 @@ export class PaperWatch extends EventEmitter {
     let gitDir: string | null = null;
     try { if (fs.statSync(dot).isFile()) gitDir = path.resolve(root, fs.readFileSync(dot, 'utf8').replace(/^gitdir:\s*/, '').trim()); } catch { /* No repository yet. */ }
     if (gitDir) {
-      const own = this.watch(gitDir, { recursive: false }, (_event, file) => { if (file === null || gitState(String(file))) this.changed(projectId, paper, true); });
-      own.on('error', failed);
-      paper.watchers.push(own);
       // A linked worktree shares info/exclude in its common Git directory.
       let commonDir = gitDir;
       try { commonDir = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()); } catch { /* Standalone gitdir. */ }
       const infoDir = path.join(commonDir, 'info');
-      try {
-        if (fs.statSync(infoDir).isDirectory()) {
+      let infoWatcher: Watcher | undefined;
+      const closeInfo = () => {
+        if (!infoWatcher) return;
+        const index = paper.watchers.indexOf(infoWatcher);
+        if (index >= 0) paper.watchers.splice(index, 1);
+        try { infoWatcher.close(); } catch { /* Already closed. */ }
+        infoWatcher = undefined;
+      };
+      const watchInfo = (initial: boolean) => {
+        if (this.papers.get(projectId) !== paper || paper.poll) return;
+        let exists = false;
+        try { exists = fs.statSync(infoDir).isDirectory(); } catch { exists = false; }
+        closeInfo();
+        if (!exists) return;
+        try {
           const info = this.watch(infoDir, { recursive: false }, (_event, file) => { if (file === null || String(file) === 'exclude') this.changed(projectId, paper, true); });
-          info.on('error', error => { if (!vanished(error)) failed(error); });
+          info.on('error', error => { if (vanished(error)) closeInfo(); else failed(error); });
+          infoWatcher = info;
           paper.watchers.push(info);
+        } catch (error) {
+          if (vanished(error)) return;
+          if (initial) throw error;
+          failed(error);
         }
-      } catch { /* No info directory yet. */ }
+      };
+      const onCommon = (file: string | Buffer | null) => {
+        if (file === null || String(file) === 'info') { watchInfo(false); this.changed(projectId, paper, true); }
+      };
+      const own = this.watch(gitDir, { recursive: false }, (_event, file) => {
+        if (commonDir === gitDir && (file === null || String(file) === 'info')) onCommon(file);
+        else if (file === null || gitState(String(file))) this.changed(projectId, paper, true);
+      });
+      own.on('error', failed);
+      paper.watchers.push(own);
+      if (commonDir !== gitDir) {
+        const common = this.watch(commonDir, { recursive: false }, (_event, file) => onCommon(file));
+        common.on('error', failed);
+        paper.watchers.push(common);
+      }
+      watchInfo(true);
     }
   }
 

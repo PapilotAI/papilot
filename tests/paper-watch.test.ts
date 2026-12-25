@@ -667,3 +667,85 @@ test('a direct view read before a revert still announces the settled snapshot', 
     repo.close();
   }
 });
+
+test('a file replaced by a directory during lstat still gets watched', async () => {
+  const repo = repository();
+  const target = path.join(repo.root, 'chapters');
+  fs.writeFileSync(target, 'was a file\n');
+  const watchers = new Map<string, EventEmitter & { listener: (event: string, file: string | Buffer | null) => void; close(): void }>();
+  let releaseFirst!: () => void;
+  const holdFirst = new Promise<void>(resolve => { releaseFirst = resolve; });
+  const realLstat = fs.promises.lstat;
+  let calls = 0;
+  (fs.promises as any).lstat = async (p: fs.PathLike, options?: any) => {
+    if (String(p) === target && calls++ === 0) {
+      const stat = await realLstat.call(fs.promises, p, options);
+      await holdFirst;
+      return stat;
+    }
+    return realLstat.call(fs.promises, p, options);
+  };
+  const fakeWatch = (dir: string, _options: { recursive: boolean }, listener: (event: string, file: string | Buffer | null) => void) => {
+    const watcher = Object.assign(new EventEmitter(), { listener, close() { watchers.delete(dir); } });
+    watchers.set(dir, watcher);
+    return watcher as unknown as fs.FSWatcher;
+  };
+  const watch = new PaperWatch({ check: async () => 'ok', perFolder: true, watch: fakeWatch, debounceMs: 20, intervalMs: 20 });
+  try {
+    await watch.lease('paper', repo.root);
+    watchers.get(repo.root)!.listener('rename', 'chapters');
+    await until(() => calls === 1);
+    fs.rmSync(target);
+    fs.mkdirSync(path.join(target, 'part'), { recursive: true });
+    watchers.get(repo.root)!.listener('rename', 'chapters');
+    releaseFirst();
+    await until(() => watchers.has(path.join(target, 'part')));
+  } finally {
+    (fs.promises as any).lstat = realLstat;
+    watch.close();
+    repo.close();
+  }
+});
+
+test('linked worktrees fall back on info watch errors and watch info created later', async () => {
+  const repo = repository();
+  const worktree = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-wt-')));
+  fs.rmSync(worktree, { recursive: true, force: true });
+  repo.git('worktree', 'add', '-q', '-b', 'wt2', worktree);
+  const commonDir = path.join(repo.root, '.git');
+  const infoDir = path.join(commonDir, 'info');
+  fs.rmSync(infoDir, { recursive: true, force: true });
+  const watchers = new Map<string, EventEmitter & { listener: (event: string, file: string | Buffer | null) => void; close(): void }>();
+  let failInfo = false;
+  const fakeWatch = (dir: string, _options: { recursive: boolean }, listener: (event: string, file: string | Buffer | null) => void) => {
+    if (failInfo && dir === infoDir) throw Object.assign(new Error('limit'), { code: 'ENOSPC' });
+    const watcher = Object.assign(new EventEmitter(), { listener, close() { watchers.delete(dir); } });
+    watchers.set(dir, watcher);
+    return watcher as unknown as fs.FSWatcher;
+  };
+  let checks = 0;
+  const watch = new PaperWatch({ check: async () => String(++checks), perFolder: false, watch: fakeWatch, debounceMs: 20, intervalMs: 20, fallbackMs: 40, log: () => {} });
+  try {
+    await watch.lease('paper', worktree);
+    assert.ok(watchers.has(commonDir), 'common Git directory is watched when info is initially absent');
+    assert.ok(!watchers.has(infoDir));
+    fs.mkdirSync(infoDir, { recursive: true });
+    fs.writeFileSync(path.join(infoDir, 'exclude'), 'appendix.tex\n');
+    watchers.get(commonDir)!.listener('rename', 'info');
+    await until(() => watchers.has(infoDir) && checks >= 1);
+    const before = checks;
+    watchers.get(infoDir)!.listener('change', 'exclude');
+    await until(() => checks > before);
+    watch.forget('paper');
+    // A synchronous ENOSPC while attaching the shared info watcher triggers fallback polling.
+    failInfo = true;
+    await watch.lease('paper', worktree);
+    assert.equal(watch.generation(worktree), undefined);
+    const polled = checks;
+    await until(() => checks > polled);
+  } finally {
+    watch.close();
+    fs.rmSync(worktree, { recursive: true, force: true });
+    repo.close();
+  }
+});
