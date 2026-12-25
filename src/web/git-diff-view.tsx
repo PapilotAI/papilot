@@ -20,12 +20,12 @@ export function GitDiffView({ path, scopeLabel, revision, live = false, load, on
   const jumpTarget = useRef<number | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined, pending = false;
-    // Status and line counts can stay identical after an edit. Refresh mutable
-    // diffs directly, waiting for each request before scheduling the next one.
+    let pending = false;
+    // Status and line counts can stay identical after an edit: a live diff
+    // also reloads with the folder's revision, which `revision` includes, and
+    // on return to the window. One request runs at a time.
     const refresh = async () => {
       if (pending || controller.signal.aborted) return;
-      clearTimeout(timer);
       pending = true;
       try {
         const result = await load(path, controller.signal);
@@ -34,15 +34,8 @@ export function GitDiffView({ path, scopeLabel, revision, live = false, load, on
         if (!controller.signal.aborted) setError(error instanceof Error ? error.message : String(error));
       } finally {
         pending = false;
-        if (!controller.signal.aborted) {
-          setLoading(false);
-          if (live) timer = setTimeout(poll, 5000);
-        }
+        if (!controller.signal.aborted) setLoading(false);
       }
-    };
-    const poll = () => {
-      if (document.hidden) timer = setTimeout(poll, 5000);
-      else void refresh();
     };
     const resume = () => { if (!document.hidden) void refresh(); };
     setLoading(true); setError('');
@@ -52,7 +45,7 @@ export function GitDiffView({ path, scopeLabel, revision, live = false, load, on
       document.addEventListener('visibilitychange', resume);
     }
     return () => {
-      controller.abort(); clearTimeout(timer);
+      controller.abort();
       window.removeEventListener('focus', resume);
       document.removeEventListener('visibilitychange', resume);
     };

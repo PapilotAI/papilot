@@ -32,21 +32,27 @@ page.on('requestfailed', request => {
 const project = { id: 'git-paper', name: 'Example paper', path: '/tmp/git-paper', createdAt: 1 };
 const task = { id: 'git-task', projectId: project.id, title: 'Clarify the introduction', name: 'git-task', instructions: '', agent: 'claude', model: 'model', effort: 'high', status: 'idle', createdAt: 1, updatedAt: 1, review: null };
 const runtime = { connected: true, authenticated: true, models: [{ id: 'model', name: 'Model', isDefault: true, efforts: ['low', 'high'], defaultEffort: 'low', serviceTiers: ['priority'] }, { id: 'other-model', name: 'Other model', isDefault: false, efforts: ['low', 'high'], defaultEffort: 'high' }] };
-const snapshot = { version: 'test', csrf: 'fixture', projects: [project], tasks: [task], requests: [], runtime, runtimes: { codex: runtime, claude: { ...runtime } }, gitAvailable: true };
+const snapshot = { version: 'test', csrf: 'fixture', projects: [project], tasks: [task], requests: [], runtime, runtimes: { codex: runtime, claude: { ...runtime } }, gitAvailable: true, paperRevisions: {} };
+// The server watches the paper's folder and moves its revision when it changed.
+let paperRevision = 0;
+const folderChanged = () => { snapshot.paperRevisions = { [project.id]: ++paperRevision }; };
 const initialFiles = [{ path: 'main.tex', status: 'M', staged: false, unstaged: true, lines: [2, 4] }, { path: 'references.bib', status: '?', staged: false, unstaged: true }];
 const git = { branch: 'main', remote: true, upstream: 'origin/main', ahead: 1, behind: 0, head: { hash: 'abc1234', subject: 'Clarify the introduction', date: 1 }, files: structuredClone(initialFiles) };
 const actions = [], messageRequests = [], resolveRequests = [];
 let resolveGate, releaseResolution, resolveError;
 let messageError = null, messageGate = null;
 const note = { id: 'note-1', projectId: project.id, key: 'fixture', page: 0, rect: [72, 72, 200, 90], rects: [[72, 72, 200, 90]], source: null, quote: 'Fixture', comment: 'Original note', createdAt: 1 };
-let failNoteSave = false, noteSaveGate = null, releaseNoteSave = null, gitRequests = 0;
+let failNoteSave = false, noteSaveGate = null, releaseNoteSave = null, gitRequests = 0, localGitReads = 0;
 let stageGate = null, releaseStage = null, separateAnotherGit = false;
 const cleanGit = { branch: 'main', remote: false, upstream: null, ahead: 0, behind: 0, head: { hash: 'bbb2222', subject: 'Another paper init', date: 2 }, files: [] };
+let statusReads = 0, failStatus = false, holdOverview, releaseOverview;
 let diffText = 'New', diffRequests = 0, diffGate = null, diffError = null;
 const words = JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'));
 const handleApi = async route => {
   const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
   if (/\/git(?:\/|$)/.test(url.pathname)) gitRequests++;
+  // Reads of the local repository; fetching the remote stays periodic.
+  if (/\/git(?:\/|$)/.test(url.pathname) && !url.pathname.endsWith('/git/fetch')) localGitReads++;
   if (url.pathname.endsWith('/git/message') || url.pathname.endsWith('/commit-message')) {
     const body = route.request().postDataJSON(); messageRequests.push(body);
     if (messageGate) await messageGate;
@@ -69,7 +75,11 @@ const handleApi = async route => {
     if (failNoteSave) return route.fulfill({ status: 503, json: { error: 'Could not save note.' } });
     note.comment = route.request().postDataJSON().comment; return json(note);
   }
-  if (url.pathname.endsWith('/git')) return json(separateAnotherGit && url.pathname.includes('/without-conversation/') ? cleanGit : git);
+  if (url.pathname.endsWith('/git')) {
+    statusReads++;
+    if (failStatus) return route.fulfill({ status: 503, json: { error: 'Status unavailable' } });
+    return json(separateAnotherGit && url.pathname.includes('/without-conversation/') ? cleanGit : git);
+  }
   if (url.pathname.endsWith('/git/resolve')) {
     const choice = route.request().postDataJSON(); resolveRequests.push(choice);
     if (resolveGate) await resolveGate;
@@ -79,7 +89,11 @@ const handleApi = async route => {
   }
   if (url.pathname.endsWith('/git/fetch')) return json({ git });
   if (url.pathname.endsWith('/git/history')) return json({ versions: [], next: null });
-  if (url.pathname.endsWith('/git/overview')) return json({ worktrees: [{ path: project.path, current: true, branch: git.branch, head: git.head.hash, status: git }], commits: [{ ...git.head, parents: [], author: 'Author', refs: ['main'] }], truncated: false });
+  if (url.pathname.endsWith('/git/overview')) {
+    const head = { ...git.head };
+    if (holdOverview) { holdOverview = false; await new Promise(resolve => { releaseOverview = resolve; }); }
+    return json({ worktrees: [{ path: project.path, current: true, branch: git.branch, head: git.head.hash, status: git }], commits: [{ ...head, parents: [], author: 'Author', refs: ['main'] }], truncated: false });
+  }
   if (url.pathname.endsWith('/git/diff')) {
     const file = url.searchParams.get('path'), text = diffText;
     diffRequests++;
@@ -269,15 +283,36 @@ try {
   assert.equal(messageRequests.length, beforeMerge, 'A preserved reconciliation message needs no generation');
   Object.assign(task, { title: 'Clarify the introduction', status: 'idle', deferred: false, review: null, reconciliation: null });
   await openGit();
+  // Focus refreshes deliberately coalesce with any diff still loading.
+  await expect(details.locator('.git-diff-view')).toContainText('New main.tex');
   await message.fill('Keep this commit draft');
   // Same status and line counts must not leave an outdated working-tree diff.
   diffText = 'Updated on focus';
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(details.locator('.git-diff-view')).toContainText('Updated on focus main.tex');
   await expect(message).toBeFocused();
-  diffText = 'Updated by polling';
-  await page.clock.fastForward(5100);
-  await expect(details.locator('.git-diff-view')).toContainText('Updated by polling main.tex');
+  // An idle folder is not read again, however long the diff stays open.
+  diffText = 'Updated elsewhere';
+  const idleDiffs = diffRequests, idleGit = localGitReads;
+  await page.clock.runFor(60_000);
+  assert.equal(diffRequests, idleDiffs, 'An unchanged folder sends no diff requests');
+  assert.equal(localGitReads, idleGit, 'An unchanged folder sends no Git status, diff or overview requests');
+  await expect(details.locator('.git-diff-view')).toContainText('Updated on focus main.tex');
+  // An edit saved by another editor reaches the diff with the next state read.
+  folderChanged();
+  await page.clock.runFor(2600);
+  await expect(details.locator('.git-diff-view')).toContainText('Updated elsewhere main.tex');
+  // A single 503 must recover without another edit or focus change.
+  const beforeStatus = statusReads;
+  failStatus = true;
+  const unavailable = page.waitForResponse(response => response.url().endsWith('/git') && response.status() === 503);
+  folderChanged();
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await (await unavailable).finished(); await afterRender(page);
+  assert.equal(statusReads, beforeStatus + 1);
+  failStatus = false;
+  await page.clock.runFor(1100);
+  await expect.poll(() => statusReads).toBe(beforeStatus + 2);
   await expect(message).toBeFocused();
   // Slow requests are allowed to finish, without overlapping or being aborted
   // by a polling interval or repeated focus/visibility events.
@@ -326,7 +361,21 @@ try {
   await panel.getByRole('button', { name: 'references.bib', exact: true }).click();
   await expect(details.getByRole('region', { name: 'Changes in references.bib', exact: true })).toContainText('New references.bib');
   await details.locator('.git-detail-switcher').getByRole('button', { name: 'Version history', exact: true }).click();
-  await expect(details.locator('.git-graph-row')).toHaveCount(1);
+  const graph = details.locator('.git-graph-row');
+  await expect(graph).toHaveCount(1);
+  // A slow focus read must not overwrite a newer visibility refresh.
+  holdOverview = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect.poll(() => !!releaseOverview).toBe(true);
+  const subject = git.head.subject;
+  git.head.subject = 'Newer history';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(graph).toContainText('Newer history');
+  const stale = page.waitForResponse(response => response.url().endsWith('/git/overview'));
+  releaseOverview();
+  await (await stale).finished(); await afterRender(page);
+  await expect(graph).toContainText('Newer history');
+  git.head.subject = subject;
   await page.reload();
   await expect(workspace).toBeVisible();
   await expect(message).toHaveValue('Keep this commit draft');
@@ -660,6 +709,7 @@ try {
   await expect(merge.getByRole('button', { name: 'Codex is resolving…', exact: true })).toBeDisabled();
   assert.equal(resolveRequests.length, 2, 'Returning to Git must not offer a second resolve action');
   git.merging = { ...git.merging, conflicts: [] };
+  folderChanged();
   await page.clock.runFor(6000);
   await expect(merge.getByText('Merging: no conflicts left')).toBeVisible();
   await expect(merge.getByRole('button', { name: 'Codex is resolving…', exact: true })).toBeVisible();
@@ -671,10 +721,12 @@ try {
     { agent: 'codex', model: 'model', effort: 'high', serviceTier: 'priority' },
   ]);
   git.merging = null;
+  folderChanged();
   await page.clock.runFor(6000);
   await expect(merge.getByRole('button', { name: 'Commit merge', exact: true })).toHaveCount(0);
   await expect(page.getByText('Conflicts resolved. Read the diffs, then commit the merge.')).toHaveCount(0);
   git.merging = { conflicts: ['main.tex'], head: 'next-merge', message: 'Merge origin/main' };
+  folderChanged();
   await page.clock.runFor(6000);
   await expect(merge.getByLabel('Codex on the merge')).toHaveCount(0);
   await expect(merge.getByRole('button', { name: 'Resolve with Claude', exact: true })).toBeVisible();

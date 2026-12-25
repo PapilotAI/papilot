@@ -602,9 +602,10 @@ async function gitAction(root: string, args: string[], timeout = 60_000) {
 // uncommitted review changes. A private index records it as a Git tree
 // without touching the real index, branches or files. It starts from the
 // previous snapshot's index, or the repository's, so Git rehashes only files
-// whose size or modification time changed. The view asks every few seconds:
-// Git rewrites the private index, under its own lock, only when it changed,
-// so an unchanged manuscript writes nothing. Snapshots of one repository take
+// whose size or modification time changed. A snapshot is taken when the
+// folder's watcher saw writes or Papilot wrote itself: Git rewrites the
+// private index, under its own lock, only when it changed, so an unchanged
+// manuscript writes nothing. Snapshots of one repository take
 // turns: one that found the index locked would rehash every file.
 // The shared memory of the paper and of any paper in a subfolder.
 const SHARED_MEMORY = `**/${MEMORY_PATHS.shared}`;
@@ -651,6 +652,18 @@ async function snapshotTree(root: string) {
     }
     return tree;
   } finally { await fs.promises.rm(folder, { recursive: true, force: true }); }
+}
+/** The untracked files and folders (ending in a slash) that Git ignores. */
+export async function ignoredPaths(root: string) {
+  const paths = (await git(root, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'])).split('\0').filter(Boolean);
+  // ls-files also lists a folder when only its current contents are ignored.
+  // Check the folders together, without the slash that would match "dir/*".
+  const folders = paths.filter(file => file.endsWith('/')).map(file => file.slice(0, -1));
+  if (!folders.length) return paths;
+  const check = exec('git', ['check-ignore', '-z', '--stdin'], { cwd: root, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+  check.child.stdin?.on('error', () => {}).end(folders.join('\0') + '\0');
+  const ignored = new Set(await check.then(({ stdout }) => stdout.split('\0'), () => []));
+  return paths.filter(file => !file.endsWith('/') || ignored.has(file.slice(0, -1)));
 }
 // Copies an index and keeps its modification time, which Git compares with
 // each file's to catch edits made in the instant the index was written.
@@ -769,6 +782,13 @@ export class Manuscripts extends EventEmitter {
   // The manuscript as applying a task would write it, compiling: a newer
   // prediction cancels it.
   private speculation = new Map<string, AbortController>();
+  // The headings of each paper's latest Markdown build.
+  private markdownHeadings = new Map<string, { key: string; pdf: string; headings: SectionHeading[] }>();
+  // Each folder's latest snapshot, and where its watcher's count of changes
+  // stood when it began.
+  private known = new Map<string, { tree: string; generation?: number }>();
+  /** How many changes the folder's watcher has reported, when one watches it. */
+  watching?: (root: string) => number | undefined;
   // Every open event stream listens for builds.
   constructor() { super(); this.setMaxListeners(0); }
   private sessions = new Map<string, { projectId: string; document: string }>();
@@ -896,7 +916,7 @@ export class Manuscripts extends EventEmitter {
   forgetProject(id: string) {
     for (const key of [id, ...this.projectSessions(id)]) {
       this.builds.get(key)?.stop?.abort(); this.builds.delete(key); this.documents.delete(key); this.stale.delete(key);
-      this.speculation.get(key)?.abort(); this.speculation.delete(key); this.sessions.delete(key); this.roots.delete(key); this.viewed.delete(key);
+      this.speculation.get(key)?.abort(); this.speculation.delete(key); this.sessions.delete(key); this.roots.delete(key); this.viewed.delete(key); this.markdownHeadings.delete(key);
     }
   }
 
@@ -955,13 +975,20 @@ export class Manuscripts extends EventEmitter {
   // The working tree as a Git tree. Requests made while a snapshot runs share
   // the next one, which starts when it ends and so sees every edit made
   // before they asked.
-  private snapshot(root: string): Promise<string> {
+  // A view reading its manuscript (reuse) takes the last snapshot again while
+  // the folder's watcher has reported no change since it began; Papilot's own
+  // writes always take a new one, since their events may still be on the way.
+  private snapshot(root: string, reuse = false): Promise<string> {
+    const known = this.known.get(root), generation = reuse ? this.watching?.(root) : undefined;
+    if (known && generation !== undefined && known.generation === generation) return Promise.resolve(known.tree);
     const entry = this.snapshots.get(root);
     if (entry) return entry.next ??= entry.current.then(() => undefined, () => undefined).then(() => this.takeSnapshot(root));
     return this.takeSnapshot(root);
   }
   private takeSnapshot(root: string) {
+    const generation = this.watching?.(root);
     const current = workingTree(root);
+    void current.then(tree => { this.known.set(root, { tree, generation }); }, () => undefined);
     this.snapshots.set(root, { current });
     void current.then(() => undefined, () => undefined).then(() => {
       const entry = this.snapshots.get(root);
@@ -973,10 +1000,9 @@ export class Manuscripts extends EventEmitter {
   // The view polls every second and a half while a build runs; Git's status
   // costs a walk of the working tree, which competes with TeX, so it is
   // read again at most every few seconds then, and after Papilot's own writes.
-  // Between builds the view polls every five seconds to notice other editors:
-  // the status is read again when the working tree or Git's own state moved,
-  // and at least every half minute for what neither shows, such as a push
-  // from a terminal changing how far the branch is ahead.
+  // Between builds the view reads the manuscript when the folder changed: the
+  // status is read again when the working tree or Git's own state moved, and
+  // at least every half minute for what neither shows.
   private statuses = new Map<string, { at: number; value: Promise<GitStatus>; tree?: string; stamp?: string }>();
   private gitStatus(root: string, building: boolean, tree?: string) {
     const cached = this.statuses.get(root), age = cached ? Date.now() - cached.at : Infinity, stamp = building ? undefined : gitStamp(root);
@@ -1000,7 +1026,7 @@ export class Manuscripts extends EventEmitter {
     // Polling an in-flight build needs its status, not another source snapshot.
     // Once it finishes, the next read checks for edits made during compilation.
     // The snapshot comes first so an unchanged tree can reuse the last status.
-    let tree = building ? current.tree : await this.snapshot(root);
+    let tree = building ? current.tree : await this.snapshot(root, !rebuild);
     const status = await this.gitStatus(root, building, building ? undefined : tree);
     let build = this.builds.get(projectId);
     if (building && build?.status !== 'building') {
@@ -1012,6 +1038,16 @@ export class Manuscripts extends EventEmitter {
     if (!build || (build.status !== 'building' && (build.tree !== tree || rebuild))) build = this.start(projectId, root, tree, build, rebuild);
     const { status: state, key, pages, builtAt, failedAt, error, failureId } = build, document = key ? this.documentOf(projectId, key) : undefined;
     return { git: status, build: { status: state, key, ...(document ? { document } : {}), pages, builtAt, failedAt, error, failureId, tree: build.tree, current: build.tree === tree && state === 'ready', problems: build.problems && countProblems(build.problems), ...(state === 'building' && build.progress ? { progress: build.progress } : {}) } };
+  }
+
+  /** After the folder's watcher saw writes: one new snapshot, and what a
+   *  view would show of it, the working tree and Git's own state. `git` says
+   *  Git's files were written, which may move what neither shows, such as a
+   *  remote branch. Nothing compiles until a view asks. */
+  async observe(root: string, git: boolean) {
+    if (git) this.statuses.delete(root);
+    const tree = await this.snapshot(root);
+    return `${tree}\0${gitStamp(root)}`;
   }
 
   /** Compiles the working tree if it changed, without waiting for anyone to
@@ -1624,9 +1660,15 @@ export class Manuscripts extends EventEmitter {
   async noteSections(projectId: string, key: string, notes: Annotation[]): Promise<NoteSections> {
     const compiled = this.compiled(projectId, key);
     if (MARKDOWN_FILE.test(compiled.pdf)) {
+      // A build's rendered source never changes: each read after the first
+      // groups the notes at once instead of reading the file again.
+      const known = this.markdownHeadings.get(projectId);
+      if (known?.key === key && known.pdf === compiled.pdf) return groupSectionNotes(notes, key, known.headings);
       const file = this.documentOf(projectId, key) || path.basename(compiled.pdf);
       const lines = (await fs.promises.readFile(compiled.pdf, 'utf8')).replace(/\r\n?/g, '\n').split('\n');
-      return groupSectionNotes(notes, key, markdownHeadings(file, lines));
+      const headings = markdownHeadings(file, lines);
+      this.markdownHeadings.set(projectId, { key, pdf: compiled.pdf, headings });
+      return groupSectionNotes(notes, key, headings);
     }
     return this.pdfReader.sections(compiled, key, notes);
   }
