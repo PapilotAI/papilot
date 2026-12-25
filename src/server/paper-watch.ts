@@ -50,6 +50,7 @@ interface Paper {
   // What the views were last told the folder shows, and its revision.
   reported?: string;
   revision?: number;
+  unreportedRead: boolean;
 }
 
 // Git's own files that change what a snapshot or the Git panel shows. The
@@ -90,7 +91,7 @@ const skipped = (relative: string) => relative.startsWith('.git/') && relative !
 export function watchFolders(root: string, watch: Watch, listener: (file: string | null) => void, ignoredFolder: (relative: string) => boolean = () => false): Watcher {
   // A folder looked at again while its last look runs, as when a checkout
   // removes and remakes it, is looked at once more when that look ends.
-  const watched = new Map<string, Watcher>(), adding = new Set<string>(), again = new Set<string>(), events = new EventEmitter();
+  const watched = new Map<string, Watcher>(), adding = new Map<string, Promise<void>>(), again = new Set<string>(), events = new EventEmitter();
   let closed = false;
   const close = (watcher: Watcher) => { try { watcher.close(); } catch { /* Already closed. */ } };
   const remove = (relative: string) => {
@@ -115,33 +116,49 @@ export function watchFolders(root: string, watch: Watch, listener: (file: string
     const entries = await fs.promises.readdir(folder, { withFileTypes: true });
     for (const entry of entries) if (entry.isDirectory()) await add((relative ? relative + '/' : '') + entry.name);
   };
-  const add = async (relative: string, replace = false) => {
+  const add = async (relative: string, replace = false): Promise<void> => {
     if (closed || skipped(relative)) return;
     if (ignoredFolder(relative)) {
       // If an ignored folder was replaced, its old watch is no longer valid.
       if (replace && watched.has(relative)) remove(relative);
       return;
     }
-    if (adding.has(relative)) { again.add(relative); return; }
-    adding.add(relative);
-    try {
-      const folder = path.join(root, relative);
-      const stat = await fs.promises.lstat(folder);
-      if (closed) return;
-      if (!stat.isDirectory()) { remove(relative); return; }
-      if (!watched.has(relative) || replace) { remove(relative); start(relative); }
-      // A rescan must reach skipped descendants of already watched folders.
-      await walk(relative, folder);
-    } catch (error) {
-      if (vanished(error)) remove(relative);
-      else if (!closed) events.emit('error', error);
-    } finally {
-      adding.delete(relative);
-      if (again.delete(relative)) void add(relative, true);
+    const existing = adding.get(relative);
+    if (existing) {
+      if (replace) again.add(relative);
+      await existing;
+      while (adding.has(relative)) await adding.get(relative);
+      return;
     }
+    const run = (async () => {
+      try {
+        const folder = path.join(root, relative);
+        const stat = await fs.promises.lstat(folder);
+        if (closed) return;
+        if (!stat.isDirectory()) { remove(relative); return; }
+        if (!watched.has(relative) || replace) { remove(relative); start(relative); }
+        // A rescan must reach skipped descendants of already watched folders.
+        await walk(relative, folder);
+      } catch (error) {
+        if (vanished(error)) remove(relative);
+        else if (!closed) events.emit('error', error);
+      } finally {
+        adding.delete(relative);
+      }
+      if (again.delete(relative)) await add(relative, true);
+    })();
+    adding.set(relative, run);
+    await run;
   };
   const folder = start('');
-  const rescan = () => walk('', folder).catch(error => { if (!closed && !vanished(error)) events.emit('error', error); });
+  const rescan = async () => {
+    try {
+      await walk('', folder);
+      while (adding.size) await Promise.all([...adding.values()]);
+    } catch (error) {
+      if (!closed && !vanished(error)) events.emit('error', error);
+    }
+  };
   return {
     ready: rescan(), rescan,
     on(event: string, handler: (...args: any[]) => void) { events.on(event, handler); return this as unknown as fs.FSWatcher; },
@@ -187,7 +204,7 @@ export class PaperWatch extends EventEmitter {
     const known = this.papers.get(projectId);
     if (known?.root === root) { known.lease.refresh(); return known.ready; }
     if (known) this.forget(projectId);
-    const paper: Paper = { root, watchers: [], lease: setTimeout(() => this.forget(projectId), this.leaseMs), lastCheck: 0, tree: false, git: false, ignored: null, ignoreEpoch: 0 };
+    const paper: Paper = { root, watchers: [], lease: setTimeout(() => this.forget(projectId), this.leaseMs), lastCheck: 0, tree: false, git: false, ignored: null, ignoreEpoch: 0, unreportedRead: false };
     paper.lease.unref?.();
     this.papers.set(projectId, paper);
     const reason = unwatchable(root);
@@ -211,6 +228,13 @@ export class PaperWatch extends EventEmitter {
     });
     paper.ready = ready;
     return ready;
+  }
+
+  /** A view read the folder directly (e.g. on focus), so it may have seen an
+   *  intermediate disk state before a subsequent revert to `paper.reported`. */
+  observed(projectId: string) {
+    const paper = this.papers.get(projectId);
+    if (paper && paper.reported !== undefined) paper.unreportedRead = true;
   }
 
   /** Stops watching a paper, as when it is removed or moved. */
@@ -260,6 +284,17 @@ export class PaperWatch extends EventEmitter {
       const own = this.watch(gitDir, { recursive: false }, (_event, file) => { if (file === null || gitState(String(file))) this.changed(projectId, paper, true); });
       own.on('error', failed);
       paper.watchers.push(own);
+      // A linked worktree shares info/exclude in its common Git directory.
+      let commonDir = gitDir;
+      try { commonDir = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()); } catch { /* Standalone gitdir. */ }
+      const infoDir = path.join(commonDir, 'info');
+      try {
+        if (fs.statSync(infoDir).isDirectory()) {
+          const info = this.watch(infoDir, { recursive: false }, (_event, file) => { if (file === null || String(file) === 'exclude') this.changed(projectId, paper, true); });
+          info.on('error', error => { if (!vanished(error)) failed(error); });
+          paper.watchers.push(info);
+        }
+      } catch { /* No info directory yet. */ }
     }
   }
 
@@ -317,11 +352,15 @@ export class PaperWatch extends EventEmitter {
         // Compared with what views were last told, not with the latest
         // snapshot: Papilot's own writes take snapshots too, and the views
         // still need to hear of them.
-        if (git || shown === null || shown !== paper.reported) {
+        const forced = paper.unreportedRead;
+        paper.unreportedRead = false;
+        const changed = git || shown === null || shown !== paper.reported;
+        if (changed || forced) {
           paper.reported = shown ?? undefined;
           paper.revision = ++this.sequence;
           this.emit('change', projectId);
-        } else if (tree) this.listIgnored(paper);
+        }
+        if (!changed && tree) this.listIgnored(paper);
       })
       .catch(error => this.log(`Papilot could not report a change in ${paper.root}: ${describe(error)}`))
       .finally(() => {

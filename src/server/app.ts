@@ -481,6 +481,7 @@ export async function buildApp(options: AppOptions) {
     await options.prepareDemo?.();
     const root = store.project(id).path, session = manuscripts.session(id, document);
     await paperWatch.lease(id, root);
+    paperWatch.observed(id);
     const state = await manuscripts.state(session, root, rebuild);
     const scopeDocument = await paperNoteScope(id, session), { includes } = scopeDocument;
     const paperNote = (note: Annotation) => !note.taskId && includes(note);
@@ -1766,6 +1767,7 @@ export async function buildApp(options: AppOptions) {
   app.get<{ Params: { id: string } }>('/api/projects/:id/git', project(), async request => {
     const { id, path: root } = store.project(request.params.id);
     await paperWatch.lease(id, root);
+    paperWatch.observed(id);
     return gitStatus(root);
   });
   // The paper's library: every bibliography entry, its problems, its online

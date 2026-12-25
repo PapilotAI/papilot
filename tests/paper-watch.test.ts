@@ -546,3 +546,124 @@ for (const first of ['state', 'manuscript', 'git']) test(`the first ${first} rea
     await app.close(); workspace.close(); store.close(); repo.close();
   }
 });
+
+test('lease readiness waits for overlapping event-driven folder additions', async () => {
+  const repo = repository();
+  fs.mkdirSync(path.join(repo.root, 'chapters/part'), { recursive: true });
+  const watchers = new Map<string, EventEmitter & { listener: (event: string, file: string | Buffer | null) => void; close(): void }>();
+  let releaseChapters!: () => void;
+  const holdChapters = new Promise<void>(resolve => { releaseChapters = resolve; });
+  const realReaddir = fs.promises.readdir;
+  let held = false;
+  (fs.promises as any).readdir = async (target: fs.PathLike, options?: any) => {
+    if (!held && String(target) === path.join(repo.root, 'chapters')) { held = true; await holdChapters; }
+    return realReaddir.call(fs.promises, target, options);
+  };
+  const fakeWatch = (target: string, _options: { recursive: boolean }, listener: (event: string, file: string | Buffer | null) => void) => {
+    const watcher = Object.assign(new EventEmitter(), { listener, close() { watchers.delete(target); } });
+    watchers.set(target, watcher);
+    // Fire a concurrent parent event for chapters while the initial root walk runs.
+    if (target === repo.root) queueMicrotask(() => watcher.listener('rename', 'chapters'));
+    return watcher as unknown as fs.FSWatcher;
+  };
+  let checks = 0;
+  const watch = new PaperWatch({ check: async () => String(++checks), perFolder: true, watch: fakeWatch, debounceMs: 20, intervalMs: 20 });
+  try {
+    let settled = false;
+    const ready = Promise.resolve(watch.lease('paper', repo.root)).then(() => { settled = true; });
+    await until(() => held);
+    await sleep(30);
+    assert.equal(settled, false, 'lease stays pending until overlapping nested additions attach');
+    assert.equal(watch.generation(repo.root), undefined);
+    releaseChapters();
+    await ready;
+    assert.ok(watchers.has(path.join(repo.root, 'chapters/part')), 'nested watcher attached before ready resolves');
+    const before = watch.generation(repo.root);
+    assert.equal(typeof before, 'number');
+    watchers.get(path.join(repo.root, 'chapters/part'))!.listener('change', 'main.tex');
+    await until(() => checks === 1);
+    assert.notEqual(watch.generation(repo.root), before);
+  } finally {
+    (fs.promises as any).readdir = realReaddir;
+    watch.close();
+    repo.close();
+  }
+});
+
+test('linked worktrees invalidate cached ignore rules when shared info/exclude changes', async () => {
+  const repo = repository();
+  const worktree = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-wt-')));
+  fs.rmSync(worktree, { recursive: true, force: true });
+  repo.git('worktree', 'add', '-q', '-b', 'wt', worktree);
+  const excludeFile = path.join(repo.root, '.git/info/exclude');
+  fs.mkdirSync(path.dirname(excludeFile), { recursive: true });
+  fs.writeFileSync(excludeFile, 'appendix.tex\n');
+  fs.writeFileSync(path.join(worktree, 'appendix.tex'), 'Hidden.\n');
+  const watchers = new Map<string, EventEmitter & { listener: (event: string, file: string | Buffer | null) => void; close(): void }>();
+  const fakeWatch = (target: string, _options: { recursive: boolean }, listener: (event: string, file: string | Buffer | null) => void) => {
+    const watcher = Object.assign(new EventEmitter(), { listener, close() { watchers.delete(target); } });
+    watchers.set(target, watcher);
+    return watcher as unknown as fs.FSWatcher;
+  };
+  let checks = 0, listed = 0;
+  const watch = new PaperWatch({
+    check: async () => { checks++; return 'same'; },
+    ignored: async root => { const paths = await ignoredPaths(root); listed++; return paths; },
+    perFolder: false,
+    watch: fakeWatch,
+    debounceMs: 20,
+    intervalMs: 20,
+  });
+  try {
+    await watch.lease('paper', worktree);
+    assert.ok(watchers.has(path.dirname(excludeFile)), 'shared info directory is watched');
+    // First event reports initial state; second learns appendix.tex is ignored.
+    watchers.get(worktree)!.listener('change', 'appendix.tex');
+    await until(() => checks === 1);
+    watchers.get(worktree)!.listener('change', 'appendix.tex');
+    await until(() => checks === 2 && listed === 1);
+    // While ignored, edits to appendix.tex are skipped.
+    watchers.get(worktree)!.listener('change', 'appendix.tex');
+    await sleep(60);
+    assert.equal(checks, 2);
+    // Removing the exclusion rule in shared info/exclude invalidates the cache.
+    fs.writeFileSync(excludeFile, '');
+    watchers.get(path.dirname(excludeFile))!.listener('change', 'exclude');
+    await until(() => checks === 3);
+    watchers.get(worktree)!.listener('change', 'appendix.tex');
+    await until(() => checks === 4);
+  } finally {
+    watch.close();
+    fs.rmSync(worktree, { recursive: true, force: true });
+    repo.close();
+  }
+});
+
+test('a direct view read before a revert still announces the settled snapshot', async () => {
+  const repo = repository();
+  let state = 'A';
+  const watchers = new Map<string, EventEmitter & { listener: (event: string, file: string | Buffer | null) => void; close(): void }>();
+  const fakeWatch = (target: string, _options: { recursive: boolean }, listener: (event: string, file: string | Buffer | null) => void) => {
+    const watcher = Object.assign(new EventEmitter(), { listener, close() { watchers.delete(target); } });
+    watchers.set(target, watcher);
+    return watcher as unknown as fs.FSWatcher;
+  };
+  const changes: number[] = [];
+  const watch = new PaperWatch({ check: async () => state, perFolder: false, watch: fakeWatch, debounceMs: 50, intervalMs: 50 });
+  watch.on('change', id => changes.push(watch.revisions()[id]));
+  try {
+    await watch.lease('paper', repo.root);
+    watchers.get(repo.root)!.listener('change', 'main.tex');
+    await until(() => changes.length === 1);
+    // File changes to B, a focus read observes B directly, then file reverts to A before check runs.
+    state = 'B';
+    watchers.get(repo.root)!.listener('change', 'main.tex');
+    watch.observed('paper');
+    state = 'A';
+    await until(() => changes.length === 2);
+    assert.notEqual(changes[1], changes[0]);
+  } finally {
+    watch.close();
+    repo.close();
+  }
+});
