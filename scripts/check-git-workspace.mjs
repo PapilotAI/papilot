@@ -45,6 +45,7 @@ const note = { id: 'note-1', projectId: project.id, key: 'fixture', page: 0, rec
 let failNoteSave = false, noteSaveGate = null, releaseNoteSave = null, gitRequests = 0, localGitReads = 0;
 let stageGate = null, releaseStage = null, separateAnotherGit = false;
 const cleanGit = { branch: 'main', remote: false, upstream: null, ahead: 0, behind: 0, head: { hash: 'bbb2222', subject: 'Another paper init', date: 2 }, files: [] };
+let statusReads = 0, failStatus = false, holdOverview, releaseOverview;
 let diffText = 'New', diffRequests = 0, diffGate = null, diffError = null;
 const words = JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'));
 const handleApi = async route => {
@@ -74,7 +75,11 @@ const handleApi = async route => {
     if (failNoteSave) return route.fulfill({ status: 503, json: { error: 'Could not save note.' } });
     note.comment = route.request().postDataJSON().comment; return json(note);
   }
-  if (url.pathname.endsWith('/git')) return json(separateAnotherGit && url.pathname.includes('/without-conversation/') ? cleanGit : git);
+  if (url.pathname.endsWith('/git')) {
+    statusReads++;
+    if (failStatus) return route.fulfill({ status: 503, json: { error: 'Status unavailable' } });
+    return json(separateAnotherGit && url.pathname.includes('/without-conversation/') ? cleanGit : git);
+  }
   if (url.pathname.endsWith('/git/resolve')) {
     const choice = route.request().postDataJSON(); resolveRequests.push(choice);
     if (resolveGate) await resolveGate;
@@ -84,7 +89,11 @@ const handleApi = async route => {
   }
   if (url.pathname.endsWith('/git/fetch')) return json({ git });
   if (url.pathname.endsWith('/git/history')) return json({ versions: [], next: null });
-  if (url.pathname.endsWith('/git/overview')) return json({ worktrees: [{ path: project.path, current: true, branch: git.branch, head: git.head.hash, status: git }], commits: [{ ...git.head, parents: [], author: 'Author', refs: ['main'] }], truncated: false });
+  if (url.pathname.endsWith('/git/overview')) {
+    const head = { ...git.head };
+    if (holdOverview) { holdOverview = false; await new Promise(resolve => { releaseOverview = resolve; }); }
+    return json({ worktrees: [{ path: project.path, current: true, branch: git.branch, head: git.head.hash, status: git }], commits: [{ ...head, parents: [], author: 'Author', refs: ['main'] }], truncated: false });
+  }
   if (url.pathname.endsWith('/git/diff')) {
     const file = url.searchParams.get('path'), text = diffText;
     diffRequests++;
@@ -274,6 +283,8 @@ try {
   assert.equal(messageRequests.length, beforeMerge, 'A preserved reconciliation message needs no generation');
   Object.assign(task, { title: 'Clarify the introduction', status: 'idle', deferred: false, review: null, reconciliation: null });
   await openGit();
+  // Focus refreshes deliberately coalesce with any diff still loading.
+  await expect(details.locator('.git-diff-view')).toContainText('New main.tex');
   await message.fill('Keep this commit draft');
   // Same status and line counts must not leave an outdated working-tree diff.
   diffText = 'Updated on focus';
@@ -291,6 +302,17 @@ try {
   folderChanged();
   await page.clock.runFor(2600);
   await expect(details.locator('.git-diff-view')).toContainText('Updated elsewhere main.tex');
+  // A single 503 must recover without another edit or focus change.
+  const beforeStatus = statusReads;
+  failStatus = true;
+  const unavailable = page.waitForResponse(response => response.url().endsWith('/git') && response.status() === 503);
+  folderChanged();
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await (await unavailable).finished(); await afterRender(page);
+  assert.equal(statusReads, beforeStatus + 1);
+  failStatus = false;
+  await page.clock.runFor(1100);
+  await expect.poll(() => statusReads).toBe(beforeStatus + 2);
   await expect(message).toBeFocused();
   // Slow requests are allowed to finish, without overlapping or being aborted
   // by a polling interval or repeated focus/visibility events.
@@ -339,7 +361,21 @@ try {
   await panel.getByRole('button', { name: 'references.bib', exact: true }).click();
   await expect(details.getByRole('region', { name: 'Changes in references.bib', exact: true })).toContainText('New references.bib');
   await details.locator('.git-detail-switcher').getByRole('button', { name: 'Version history', exact: true }).click();
-  await expect(details.locator('.git-graph-row')).toHaveCount(1);
+  const graph = details.locator('.git-graph-row');
+  await expect(graph).toHaveCount(1);
+  // A slow focus read must not overwrite a newer visibility refresh.
+  holdOverview = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect.poll(() => !!releaseOverview).toBe(true);
+  const subject = git.head.subject;
+  git.head.subject = 'Newer history';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(graph).toContainText('Newer history');
+  const stale = page.waitForResponse(response => response.url().endsWith('/git/overview'));
+  releaseOverview();
+  await (await stale).finished(); await afterRender(page);
+  await expect(graph).toContainText('Newer history');
+  git.head.subject = subject;
   await page.reload();
   await expect(workspace).toBeVisible();
   await expect(message).toHaveValue('Keep this commit draft');

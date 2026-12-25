@@ -1456,9 +1456,14 @@ function App() {
         setActiveEnvironmentId(next.connect?.activeRemote?.environmentId || next.connect?.environmentId || '');
         setOfflineMutationsBlocked('');
         snapshotRef.current = next; if (Array.isArray(next.inputHistory)) composerHistory.sync(next.inputHistory, historyGen); setState(next); setConnectGate(null); setRemoteOffline(null); setOnline(true); setConnectionError('');
-        // A build started or ended, which a view without the event stream
-        // learns from the state.
-        if (previous && previous.manuscriptRevision !== next.manuscriptRevision) window.dispatchEvent(new Event('papilot:manuscript'));
+        // A text-only follow-up can resume a task whose marks were omitted
+        // from the last manuscript read, without moving either revision.
+        if (previous && currentProjectRef.current) {
+          const finished = new Set(previous.tasks.filter(task => task.projectId === currentProjectRef.current && taskFinished(task)).map(task => task.id));
+          if (finished.size && next.tasks.some(task => finished.has(task.id) && task.status !== 'deleting' && !taskFinished(task))) {
+            window.dispatchEvent(new Event('papilot:manuscript'));
+          }
+        }
         // Tell the author what changed while they were in another tab or app.
         if (previous && notifying() && (document.hidden || !document.hasFocus()) && !popoutFocused()) for (const alert of taskAlerts(previous, next, notificationState().events)) void notify(alert, id => { setSelected(id); setSidebar(false); setSettings(false); });
         for (const id of composers.current.keys()) if (!next.tasks.some(t => t.id === id)) { composers.current.delete(id); timelineCache.current.delete(id); browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); }
@@ -2220,15 +2225,16 @@ function App() {
   }, [loadManuscript]);
   const needsManuscript = manuscriptOpen || Boolean(comparing) || sourceBuilding || Boolean(task && (task.mode !== 'review' || task.preparation));
   const manuscriptBuilding = sourceBuilding || (manuscript.projectId === project?.id && manuscript.data?.build.status === 'building');
+  const [manuscriptRefresh, setManuscriptRefresh] = useState(0);
   useEffect(() => {
     if (!needsManuscript || !project) return;
-    const focus = () => void loadManuscript(project.id);
+    const focus = () => setManuscriptRefresh(value => value + 1);
     const shown = () => { if (!document.hidden) focus(); };
     window.addEventListener('focus', focus);
     document.addEventListener('visibilitychange', shown);
     window.addEventListener('papilot:manuscript', focus);
     return () => { ++manuscriptRequest.current; window.removeEventListener('focus', focus); document.removeEventListener('visibilitychange', shown); window.removeEventListener('papilot:manuscript', focus); };
-  }, [needsManuscript, project?.id, project?.path, loadManuscript]);
+  }, [needsManuscript, project?.id, project?.path]);
   // A compile in progress, including a manual retry or a source save made
   // from a task or pop-out window, is followed every second and a half.
   useEffect(() => {
@@ -2260,33 +2266,43 @@ function App() {
   // Read once on opening and once per revision. A manual compile defers the
   // read until its POST settles. Retry transient failures with bounded backoff.
   const pendingBuild = !!project && pendingManuscriptBuilds.has(project.id);
-  const seenRevision = useRef<{ projectId: string; path: string; revision?: number } | null>(null);
+  const revision = JSON.stringify([project?.id, project?.path, paperRevision, state?.manuscriptRevision, manuscriptRefresh]);
+  const seenRevision = useRef<string | null>(null);
   useEffect(() => {
     if (!needsManuscript || !project) { seenRevision.current = null; return; }
-    const seen = seenRevision.current;
-    if (seen?.projectId === project.id && seen.path === project.path && seen.revision === paperRevision) return;
+    if (seenRevision.current === revision) return;
     seenRevision.current = null;
     if (pendingBuild) return;
     let stopped = false, timer: ReturnType<typeof setTimeout>;
     const read = async (delay: number) => {
       const loaded = await loadManuscript(project.id);
       if (stopped) return;
-      if (loaded) seenRevision.current = { projectId: project.id, path: project.path, revision: paperRevision };
+      if (loaded) seenRevision.current = revision;
       else if (delay <= 4000) timer = setTimeout(() => void read(delay * 2), delay);
     };
     void read(1000);
     return () => { stopped = true; clearTimeout(timer); };
-  }, [paperRevision, needsManuscript, project?.id, project?.path, pendingBuild, loadManuscript]);
+  }, [revision, needsManuscript, pendingBuild, loadManuscript]);
   // Accepting a change updates the working tree, so the status reloads with
   // the tasks' reviews as well as when the folder changes.
   const reviewKey = (state?.tasks || []).filter(t => t.projectId === project?.id).map(t => `${t.review?.files?.join()}:${t.review?.counts?.accepted}`).join('|');
   useEffect(() => {
     if (!project || manuscriptOpen || !gitAvailable) return;
-    let live = true;
-    const load = () => void api<GitStatus>(`/projects/${project.id}/git`).then(status => { if (live) setGit({ projectId: project.id, status }); }).catch(() => undefined);
+    let request = 0, timer: ReturnType<typeof setTimeout>;
+    const read = async (delay: number) => {
+      const id = ++request;
+      clearTimeout(timer);
+      try {
+        const status = await api<GitStatus>(`/projects/${project.id}/git`);
+        if (id === request) setGit({ projectId: project.id, status });
+      } catch {
+        if (id === request && delay <= 4000) timer = setTimeout(() => void read(delay * 2), delay);
+      }
+    };
+    const load = () => void read(1000);
     load();
     window.addEventListener('focus', load);
-    return () => { live = false; window.removeEventListener('focus', load); };
+    return () => { ++request; clearTimeout(timer); window.removeEventListener('focus', load); };
   }, [project?.id, project?.path, manuscriptOpen, gitAvailable, reviewKey, paperRevision]);
   // A skill chosen for one paper may not exist on another.
   useEffect(() => setNewSkill(null), [project?.id, project?.path]);

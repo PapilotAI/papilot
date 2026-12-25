@@ -122,17 +122,27 @@ try {
   await page.locator('.pdf-toolbar').screenshot({ path: 'test-results/compile-ready.png' });
 
   // A transient failure retries the same revision, even with no further edits.
-  const refreshState = () => page.evaluate(() => window.dispatchEvent(new Event('online')));
-  const initialReads = reads;
-  failRead = true;
-  snapshot.paperRevisions = { paper: 1 };
-  await refreshState();
-  await check(compile, 'rgb(113, 113, 123)');
-  assert.equal(reads, initialReads + 1);
-  failRead = false;
-  await page.clock.runFor(1100);
-  await check(compile, green);
-  assert.equal(reads, initialReads + 2);
+  const refreshState = async () => {
+    const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/state');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await (await refreshed).finished();
+  };
+  const changes = [
+    () => { snapshot.paperRevisions = { paper: (snapshot.paperRevisions?.paper || 0) + 1 }; return refreshState(); },
+    () => { snapshot.manuscriptRevision = (snapshot.manuscriptRevision || 0) + 1; return refreshState(); },
+    () => page.evaluate(() => window.dispatchEvent(new Event('papilot:manuscript'))),
+  ];
+  for (const change of changes) {
+    const initialReads = reads;
+    failRead = true;
+    await change();
+    await check(compile, 'rgb(113, 113, 123)');
+    assert.equal(reads, initialReads + 1);
+    failRead = false;
+    await page.clock.runFor(1100);
+    await check(compile, green);
+    assert.equal(reads, initialReads + 2);
+  }
 
   // A stale read and repeated clicks cannot hide or duplicate a new compile.
   holdRead = true;
@@ -176,17 +186,17 @@ try {
   await check(compile, 'rgb(113, 113, 123)');
   await expect(compile).toHaveAttribute('title', /status unavailable/);
   // Even a failed manual POST must release a revision received during it.
-  holdNextBuild(); await compile.click();
-  await check(compile, blue, true);
-  const queued = reads;
-  snapshot.paperRevisions.paper++;
-  const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/state');
-  await refreshState(); await refreshed;
-  await page.clock.runFor(100);
-  assert.equal(reads, queued);
-  releaseBuild();
-  await check(compile, green);
-  assert.equal(reads, queued + 1);
+  for (const change of changes) {
+    holdNextBuild(); await compile.click();
+    await check(compile, blue, true);
+    const queued = reads;
+    await change();
+    await page.clock.runFor(100);
+    assert.equal(reads, queued);
+    releaseBuild();
+    await check(compile, green);
+    assert.equal(reads, queued + 1);
+  }
   failRequest = false; await compile.click();
   await check(compile, blue, true);
   Object.assign(build, { status: 'ready', current: true });

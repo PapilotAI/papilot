@@ -161,6 +161,91 @@ test('only Git metadata lock files are filtered', () => {
   } finally { watch.close(); repo.close(); }
 });
 
+test('a read during folder setup sees an edit made before the nested watcher starts', async t => {
+  const repo = repository(), manuscripts = new Manuscripts();
+  const chapters = path.join(repo.root, 'chapters'), readdir = fs.promises.readdir;
+  fs.mkdirSync(path.join(chapters, 'part'), { recursive: true });
+  repo.write('chapters/part/main.tex', 'Before');
+  let resume!: () => void;
+  t.mock.method(fs.promises, 'readdir', async (folder: string, options: { withFileTypes: true }) => {
+    if (folder === chapters) await new Promise<void>(resolve => { resume = resolve; });
+    return readdir(folder, options);
+  });
+  let checks = 0;
+  const watch = new PaperWatch({
+    perFolder: true, check: async () => String(++checks), debounceMs: 10,
+    watch: () => Object.assign(new EventEmitter(), { close() {} }) as fs.FSWatcher,
+  });
+  manuscripts.watching = root => watch.generation(root);
+  Object.assign(manuscripts, { start: (_id: string, _root: string, tree: string) => ({ tree, status: 'ready' }) });
+  try {
+    const ready = watch.lease('paper', repo.root);
+    await until(() => !!resume);
+    assert.equal(watch.generation(repo.root), undefined);
+    const before = await manuscripts.state('paper', repo.root);
+    assert.ok(ready);
+    assert.equal(watch.lease('paper', repo.root), ready, 'another read waits for the same walk');
+    const read = ready.then(() => manuscripts.state('paper', repo.root));
+    repo.write('chapters/part/main.tex', 'After');
+    resume();
+    await ready;
+    assert.equal(typeof watch.generation(repo.root), 'number');
+    assert.notEqual((await read).build.tree, before.build.tree);
+    assert.equal(checks, 0, 'setup itself never takes a snapshot');
+  } finally { resume?.(); watch.close(); repo.close(); }
+});
+
+for (const method of ['readdir', 'lstat'] as const) test(`a ${method} failure during folder setup starts polling`, async t => {
+  const repo = repository(), log: string[] = [];
+  let checks = 0;
+  const watch = new PaperWatch({ perFolder: true, check: async () => String(++checks), fallbackMs: 20, debounceMs: 10, log: message => log.push(message) });
+  try {
+    t.mock.method(fs.promises, method, async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); });
+    await watch.lease('paper', repo.root);
+    assert.match(log[0] || '', /EACCES/);
+    assert.equal(watch.generation(repo.root), undefined);
+    await until(() => checks > 0);
+  } finally { watch.close(); repo.close(); }
+});
+
+test('new ignore rules supersede pending listings and restore skipped nested watches', async () => {
+  const repo = repository(), listeners = new Map<string, (event: string, name: string) => void>(), checks: boolean[] = [];
+  let finish!: (files: string[]) => void, listings = 0;
+  const watch = new PaperWatch({
+    perFolder: true, intervalMs: 0, debounceMs: 5,
+    check: async (_root, git) => { checks.push(git); return 'same'; },
+    ignored: async () => ++listings === 1 ? new Promise<string[]>(resolve => { finish = resolve; }) : ['chapters/build/'],
+    watch: (target, _, listener) => {
+      listeners.set(path.relative(repo.root, target), listener);
+      return Object.assign(new EventEmitter(), { close() { listeners.delete(path.relative(repo.root, target)); } }) as fs.FSWatcher;
+    },
+  });
+  const report = (folder: string, name: string) => listeners.get(folder)!('change', name);
+  try {
+    fs.mkdirSync(path.join(repo.root, 'chapters'));
+    await watch.lease('paper', repo.root);
+    report('', 'main.tex'); await until(() => checks.length === 1);
+    report('', 'old.aux'); await until(() => !!finish);
+    report('', '.gitignore');
+    finish(['main.tex']);
+    await new Promise(resolve => setImmediate(resolve));
+    const before = watch.generation(repo.root);
+    report('', 'main.tex');
+    assert.notEqual(watch.generation(repo.root), before, 'a late ignore list cannot hide this edit');
+    await until(() => listings === 2);
+    const nested = path.join('chapters', 'build', 'part');
+    fs.mkdirSync(path.join(repo.root, nested), { recursive: true });
+    report('chapters', 'build');
+    assert.ok(!listeners.has(nested));
+    report(path.join('.git', 'info'), 'exclude');
+    await until(() => listeners.has(nested) && checks.length === 4);
+    assert.equal(checks.at(-1), true);
+    report(nested, 'main.tex');
+    await until(() => checks.length === 5);
+    assert.equal(checks.at(-1), false);
+  } finally { watch.close(); repo.close(); }
+});
+
 test('a vanished subfolder loses its watch, but other subfolder errors start polling', async () => {
   const repo = repository(), watchers = new Map<string, EventEmitter>();
   let checks = 0;
@@ -172,7 +257,7 @@ test('a vanished subfolder loses its watch, but other subfolder errors start pol
   try {
     const chapters = path.join(repo.root, 'chapters'), figures = path.join(repo.root, 'figures');
     fs.mkdirSync(chapters); fs.mkdirSync(figures);
-    watch.lease('paper', repo.root);
+    await watch.lease('paper', repo.root);
     await until(() => watchers.has(chapters) && watchers.has(figures));
     watchers.get(chapters)!.emit('error', Object.assign(new Error('gone'), { code: 'ENOENT' }));
     assert.ok(!watchers.has(chapters));
@@ -444,6 +529,7 @@ for (const first of ['state', 'manuscript', 'git']) test(`the first ${first} rea
       const response = await app.inject({ method: 'GET', url: '/api/projects/paper/' + first, headers });
       assert.equal(response.statusCode, 200, response.body);
     }
+    if (first === 'state') await until(() => manuscripts.watching?.(repo.root) !== undefined);
     const generation = manuscripts.watching?.(repo.root);
     assert.equal(typeof generation, 'number');
     repo.write('main.tex', 'Changed elsewhere.\n');

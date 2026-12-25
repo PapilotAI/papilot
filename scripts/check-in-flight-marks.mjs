@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import staticFiles from '@fastify/static';
-import { chromium, expect } from './playwright.mjs';
+import { afterRender, chromium, expect } from './playwright.mjs';
 import { readyRequirements } from './required-tools-fixture.mjs';
 
 const server = Fastify();
@@ -107,9 +107,16 @@ try {
   tasks[0].review.ready = false;
   await refreshTasks();
   await expect(tags.first()).toHaveAttribute('aria-label', /Updated task · Running$/);
+  assert.equal(manuscriptReads, reads, 'ordinary task updates do not reload the manuscript');
+  // A fresh read omits the finished task entirely. A text-only follow-up in
+  // another tab resumes it without changing the paper or its build.
+  manuscript.inFlightMarks = originalMarks.filter(mark => mark.taskId !== 'task-2');
+  await sync(); await expect.poll(() => manuscriptReads).toBe(reads + 1);
+  await afterRender(page);
+  manuscript.inFlightMarks = structuredClone(originalMarks);
   tasks.splice(0, tasks.length, ...original);
   await refreshTasks(); await expect(tags).toHaveCount(4);
-  assert.equal(manuscriptReads, reads, 'task updates do not reload the manuscript');
+  assert.equal(manuscriptReads, reads + 2, 'resuming a finished task restores its omitted mark');
   console.log('Checking responsive appearance');
   fs.mkdirSync('test-results/in-flight-marks', { recursive: true });
   for (const width of [1440, 390]) for (const colorScheme of ['light', 'dark']) {

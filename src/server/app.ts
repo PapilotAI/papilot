@@ -480,7 +480,7 @@ export async function buildApp(options: AppOptions) {
   async function manuscript(id: string, rebuild = false, document?: string) {
     await options.prepareDemo?.();
     const root = store.project(id).path, session = manuscripts.session(id, document);
-    paperWatch.lease(id, root);
+    await paperWatch.lease(id, root);
     const state = await manuscripts.state(session, root, rebuild);
     const scopeDocument = await paperNoteScope(id, session), { includes } = scopeDocument;
     const paperNote = (note: Annotation) => !note.taskId && includes(note);
@@ -1763,9 +1763,9 @@ export async function buildApp(options: AppOptions) {
     warmProjectReviews(request.params.id);
     return manuscript(request.params.id, false, await requestedDocument(request));
   });
-  app.get<{ Params: { id: string } }>('/api/projects/:id/git', project(), request => {
+  app.get<{ Params: { id: string } }>('/api/projects/:id/git', project(), async request => {
     const { id, path: root } = store.project(request.params.id);
-    paperWatch.lease(id, root);
+    await paperWatch.lease(id, root);
     return gitStatus(root);
   });
   // The paper's library: every bibliography entry, its problems, its online

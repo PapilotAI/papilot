@@ -49,20 +49,22 @@ export function GitRepository({ git, revision: paperRevision, load, tasks, onOpe
   const [selectedPath, setSelectedPath] = useState(''), [expandedPath, setExpandedPath] = useState('');
   const [graphOpen, toggleGraph] = usePane('graph', true), [treesOpen, toggleTrees] = usePane('worktrees', false);
   // Refresh after Git changes in this checkout or its folder, when a task's
-  // worktree may have moved, and on return to the window. Aborting old
-  // requests prevents stale overwrites.
+  // worktree may have moved, and on return to the window. Focus and
+  // visibility can both fire for one return. Only the latest read wins.
   const revision = JSON.stringify([git.head?.hash, git.branch, git.ahead, git.behind, git.files, git.merging, paperRevision, tasks.map(task => [task.id, task.status, task.worktree])]);
   useEffect(() => {
     const controller = new AbortController();
+    let request = 0;
     async function update() {
+      const id = ++request;
       setLoading(true);
       try {
         const result = await load(controller.signal);
-        if (!controller.signal.aborted) { setData(result); setError(''); }
+        if (id === request && !controller.signal.aborted) { setData(result); setError(''); }
       } catch (e) {
-        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
+        if (id === request && !controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (id === request && !controller.signal.aborted) setLoading(false);
       }
     }
     const resume = () => { if (!document.hidden) void update(); };

@@ -5,7 +5,7 @@ import path from 'node:path';
 
 type Listener = (event: string, file: string | Buffer | null) => void;
 type Watch = (target: string, options: { recursive: boolean }, listener: Listener) => fs.FSWatcher;
-type Watcher = Pick<fs.FSWatcher, 'close' | 'on'>;
+type Watcher = Pick<fs.FSWatcher, 'close' | 'on'> & { ready?: Promise<void>; rescan?: () => Promise<void> };
 
 export interface PaperWatchOptions {
   /** Takes one snapshot of the folder and returns what a view would show of
@@ -34,9 +34,10 @@ interface Paper {
   watchers: Watcher[];
   lease: NodeJS.Timeout;
   // Moves with every event that may change a snapshot, drawn from one
-  // sequence so that no two leases of a folder share a value; undefined while
-  // the paper is polled, since then nothing reports a change.
+  // sequence so that no two leases of a folder share a value. A walk in
+  // progress or a polled paper cannot guarantee a snapshot is still valid.
   generation?: number;
+  ready?: Promise<void>;
   timer?: NodeJS.Timeout;
   poll?: NodeJS.Timeout;
   running?: Promise<void>;
@@ -44,6 +45,7 @@ interface Paper {
   tree: boolean;
   git: boolean;
   ignored: { files: Set<string>; folders: string[] } | null;
+  ignoreEpoch: number;
   listing?: Promise<void>;
   // What the views were last told the folder shows, and its revision.
   reported?: string;
@@ -53,7 +55,7 @@ interface Paper {
 // Git's own files that change what a snapshot or the Git panel shows. The
 // rest of .git, such as objects written by a snapshot or Papilot's build
 // cache in .git/papilot, does not.
-const gitState = (file: string) => !file.endsWith('.lock') && /^(?:HEAD|index|packed-refs|FETCH_HEAD|MERGE_HEAD|refs\/.+)$/.test(file);
+const gitState = (file: string) => !file.endsWith('.lock') && /^(?:HEAD|index|packed-refs|FETCH_HEAD|MERGE_HEAD|info\/exclude|refs\/.+)$/.test(file);
 const vanished = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException | null | undefined)?.code || '');
 // statfs(2) magic numbers of network and FUSE file systems, whose changes
 // made elsewhere inotify never hears of.
@@ -70,8 +72,8 @@ export function unwatchable(root: string, platform = process.platform, wsl = Boo
   return null;
 }
 
-// In .git only the folder itself and refs say anything a view shows.
-const skipped = (relative: string) => relative.startsWith('.git/') && relative !== '.git/refs' && !relative.startsWith('.git/refs/');
+// In .git only the folder itself, info and refs say anything a view shows.
+const skipped = (relative: string) => relative.startsWith('.git/') && relative !== '.git/info' && relative !== '.git/refs' && !relative.startsWith('.git/refs/');
 
 /**
  * Watches a tree folder by folder, each with a watcher of its own. On Linux,
@@ -110,30 +112,38 @@ export function watchFolders(root: string, watch: Watch, listener: (file: string
     return folder;
   };
   const walk = async (relative: string, folder: string) => {
-    const entries = await fs.promises.readdir(folder, { withFileTypes: true }).catch(() => []);
+    const entries = await fs.promises.readdir(folder, { withFileTypes: true });
     for (const entry of entries) if (entry.isDirectory()) await add((relative ? relative + '/' : '') + entry.name);
   };
   const add = async (relative: string, replace = false) => {
-    if (closed || skipped(relative) || ignoredFolder(relative)) return;
+    if (closed || skipped(relative)) return;
+    if (ignoredFolder(relative)) {
+      // If an ignored folder was replaced, its old watch is no longer valid.
+      if (replace && watched.has(relative)) remove(relative);
+      return;
+    }
     if (adding.has(relative)) { again.add(relative); return; }
     adding.add(relative);
     try {
-      const stat = await fs.promises.lstat(path.join(root, relative)).catch(() => null);
+      const folder = path.join(root, relative);
+      const stat = await fs.promises.lstat(folder);
       if (closed) return;
-      if (!stat?.isDirectory()) { remove(relative); return; }
-      if (watched.has(relative) && !replace) return;
-      remove(relative);
-      try { await walk(relative, start(relative)); }
-      catch (error) { if (!vanished(error)) throw error; }
-    } catch (error) { if (!closed) events.emit('error', error); }
-    finally {
+      if (!stat.isDirectory()) { remove(relative); return; }
+      if (!watched.has(relative) || replace) { remove(relative); start(relative); }
+      // A rescan must reach skipped descendants of already watched folders.
+      await walk(relative, folder);
+    } catch (error) {
+      if (vanished(error)) remove(relative);
+      else if (!closed) events.emit('error', error);
+    } finally {
       adding.delete(relative);
       if (again.delete(relative)) void add(relative, true);
     }
   };
   const folder = start('');
-  void walk('', folder);
+  const rescan = () => walk('', folder).catch(error => { if (!closed && !vanished(error)) events.emit('error', error); });
   return {
+    ready: rescan(), rescan,
     on(event: string, handler: (...args: any[]) => void) { events.on(event, handler); return this as unknown as fs.FSWatcher; },
     close() { closed = true; for (const watcher of watched.values()) close(watcher); watched.clear(); },
   } as Watcher;
@@ -171,20 +181,36 @@ export class PaperWatch extends EventEmitter {
     this.log = options.log ?? (message => console.warn(message));
   }
 
-  /** A client has the paper open: watch it, or keep watching it. */
+  /** A client has the paper open. Reads of the folder await setup so no
+   *  edit can slip between their snapshot and the last watch being attached. */
   lease(projectId: string, root: string) {
     const known = this.papers.get(projectId);
-    if (known?.root === root) { known.lease.refresh(); return; }
+    if (known?.root === root) { known.lease.refresh(); return known.ready; }
     if (known) this.forget(projectId);
-    const paper: Paper = { root, watchers: [], lease: setTimeout(() => this.forget(projectId), this.leaseMs), lastCheck: 0, tree: false, git: false, ignored: null };
+    const paper: Paper = { root, watchers: [], lease: setTimeout(() => this.forget(projectId), this.leaseMs), lastCheck: 0, tree: false, git: false, ignored: null, ignoreEpoch: 0 };
     paper.lease.unref?.();
     this.papers.set(projectId, paper);
     const reason = unwatchable(root);
     if (reason) { this.fallBack(projectId, paper, reason); return; }
     try {
       this.open(projectId, paper);
+      const ready = paper.watchers[0].ready;
+      if (ready) return this.scanning(projectId, paper, ready);
       paper.generation = ++this.sequence;
     } catch (error) { this.fallBack(projectId, paper, describe(error)); }
+  }
+
+  private scanning(projectId: string, paper: Paper, scan: Promise<void>) {
+    paper.generation = undefined;
+    const ready = scan.then(() => {
+      if (paper.ready !== ready) return;
+      paper.ready = undefined;
+      if (this.papers.get(projectId) !== paper || paper.poll) return;
+      paper.generation = ++this.sequence;
+      if (paper.tree || paper.git) this.schedule(projectId, paper);
+    });
+    paper.ready = ready;
+    return ready;
   }
 
   /** Stops watching a paper, as when it is removed or moved. */
@@ -249,16 +275,23 @@ export class PaperWatch extends EventEmitter {
       if (gitState(file.slice(5))) this.changed(projectId, paper, true);
       return;
     }
-    if (file === '.gitignore' || file.endsWith('/.gitignore')) paper.ignored = null;
-    else if (this.isIgnored(paper, file)) return;
-    this.changed(projectId, paper, false);
+    const rules = file === '.gitignore' || file.endsWith('/.gitignore');
+    if (!rules && this.isIgnored(paper, file)) return;
+    this.changed(projectId, paper, false, rules);
   }
 
-  private changed(projectId: string, paper: Paper, git: boolean) {
+  private changed(projectId: string, paper: Paper, git: boolean, rules = false) {
     if (paper.generation !== undefined) paper.generation = ++this.sequence;
     // What Git ignores can change with Git's state, as with git add -f or
     // .git/info/exclude.
-    if (git) { paper.git = true; paper.ignored = null; } else paper.tree = true;
+    if (git || rules) {
+      paper.ignoreEpoch++;
+      const ignored = paper.ignored;
+      paper.ignored = null;
+      const rescan = paper.watchers[0]?.rescan;
+      if (ignored && rescan) this.scanning(projectId, paper, rescan());
+    }
+    if (git) paper.git = true; else paper.tree = true;
     this.schedule(projectId, paper);
   }
 
@@ -271,6 +304,7 @@ export class PaperWatch extends EventEmitter {
 
   private check(projectId: string, paper: Paper) {
     paper.timer = undefined;
+    if (paper.ready) return;
     const { git, tree } = paper;
     paper.git = paper.tree = false;
     paper.lastCheck = Date.now();
@@ -300,8 +334,10 @@ export class PaperWatch extends EventEmitter {
   // output of a build run in the folder by another editor. Learning which
   // those are now spares the next such write its snapshot.
   private listIgnored(paper: Paper) {
-    if (!this.options.ignored || paper.listing) return;
+    if (!this.options.ignored || paper.listing || paper.ready) return;
+    const epoch = paper.ignoreEpoch;
     paper.listing = this.options.ignored(paper.root).then(paths => {
+      if (epoch !== paper.ignoreEpoch) return;
       paper.ignored = { files: new Set(paths.filter(file => !file.endsWith('/'))), folders: paths.filter(file => file.endsWith('/')) };
     }, () => undefined).finally(() => { paper.listing = undefined; });
   }
@@ -309,6 +345,7 @@ export class PaperWatch extends EventEmitter {
   private fallBack(projectId: string, paper: Paper, reason: string) {
     for (const watcher of paper.watchers.splice(0)) { try { watcher.close(); } catch { /* Already closed. */ } }
     paper.generation = undefined;
+    paper.ready = undefined;
     const key = `${paper.root}\0${reason}`;
     if (!this.logged.has(key)) {
       this.logged.add(key);
