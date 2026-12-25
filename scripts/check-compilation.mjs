@@ -19,7 +19,7 @@ const snapshot = { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', n
 const git = { branch: 'main', files: [] };
 const build = { status: 'building', pages: [[612, 792], [612, 792]], current: false };
 const annotations = [];
-let posts = 0, reads = 0, releaseBuild, heldBuild, failRequest = false, holdRead = false, releaseRead;
+let posts = 0, reads = 0, releaseBuild, heldBuild, failRequest = false, failRead = false, holdRead = false, releaseRead;
 function holdNextBuild() { heldBuild = new Promise(resolve => { releaseBuild = resolve; }); }
 await page.route('**/api/**', async route => {
   const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
@@ -42,6 +42,7 @@ await page.route('**/api/**', async route => {
       Object.assign(build, { status: 'building', current: false, error: undefined });
     } else {
       reads++;
+      if (failRead) return route.fulfill({ status: 503, json: { error: 'Host unavailable.' } });
       if (holdRead) {
         holdRead = false; const previous = structuredClone(build);
         await new Promise(resolve => { releaseRead = resolve; });
@@ -63,6 +64,7 @@ await page.route('**/api/**', async route => {
 await page.route('**/review/**', route => route.fulfill({ contentType: 'text/html', body: '<html><head></head><body><div class="bar">Review</div><main id="paper">PDF comparison</main></body></html>' }));
 const compile = page.getByRole('button', { name: 'Recompile PDF', exact: true });
 async function check(button, color, busy = false) {
+  await page.mouse.move(0, 0); // Check the resting color, independent of the last click.
   await expect(button).toHaveCSS('color', color);
   await expect(button).toHaveAttribute('aria-busy', String(busy));
   if (busy) {
@@ -119,6 +121,19 @@ try {
   await check(compile, green);
   await page.locator('.pdf-toolbar').screenshot({ path: 'test-results/compile-ready.png' });
 
+  // A transient failure retries the same revision, even with no further edits.
+  const refreshState = () => page.evaluate(() => window.dispatchEvent(new Event('online')));
+  const initialReads = reads;
+  failRead = true;
+  snapshot.paperRevisions = { paper: 1 };
+  await refreshState();
+  await check(compile, 'rgb(113, 113, 123)');
+  assert.equal(reads, initialReads + 1);
+  failRead = false;
+  await page.clock.runFor(1100);
+  await check(compile, green);
+  assert.equal(reads, initialReads + 2);
+
   // A stale read and repeated clicks cannot hide or duplicate a new compile.
   holdRead = true;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
@@ -160,6 +175,18 @@ try {
   failRequest = true; await compile.click();
   await check(compile, 'rgb(113, 113, 123)');
   await expect(compile).toHaveAttribute('title', /status unavailable/);
+  // Even a failed manual POST must release a revision received during it.
+  holdNextBuild(); await compile.click();
+  await check(compile, blue, true);
+  const queued = reads;
+  snapshot.paperRevisions.paper++;
+  const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/state');
+  await refreshState(); await refreshed;
+  await page.clock.runFor(100);
+  assert.equal(reads, queued);
+  releaseBuild();
+  await check(compile, green);
+  assert.equal(reads, queued + 1);
   failRequest = false; await compile.click();
   await check(compile, blue, true);
   Object.assign(build, { status: 'ready', current: true });
@@ -218,7 +245,6 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await check(compare, red);
   task.status = 'reviewing'; task.review.job = { status: 'done', phase: 'building' };
-  await page.mouse.move(0, 0);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await check(compare, green);
   assert.deepEqual(errors, []);

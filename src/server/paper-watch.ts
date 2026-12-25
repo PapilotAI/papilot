@@ -53,7 +53,8 @@ interface Paper {
 // Git's own files that change what a snapshot or the Git panel shows. The
 // rest of .git, such as objects written by a snapshot or Papilot's build
 // cache in .git/papilot, does not.
-const GIT_STATE = /^(?:HEAD|index|packed-refs|FETCH_HEAD|MERGE_HEAD|refs\/.+)$/;
+const gitState = (file: string) => !file.endsWith('.lock') && /^(?:HEAD|index|packed-refs|FETCH_HEAD|MERGE_HEAD|refs\/.+)$/.test(file);
+const vanished = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException | null | undefined)?.code || '');
 // statfs(2) magic numbers of network and FUSE file systems, whose changes
 // made elsewhere inotify never hears of.
 const REMOTE_FILESYSTEMS = new Set([0x6969 /* NFS */, 0x517b /* SMB */, 0xff534d42 /* CIFS */, 0xfe534d42 /* SMB2 */, 0x01021997 /* 9P, WSL2's Windows drives */, 0x65735546 /* FUSE */]);
@@ -101,7 +102,10 @@ export function watchFolders(root: string, watch: Watch, listener: (file: string
       if (file !== null) void add(file, true);
       listener(file);
     });
-    watcher.on('error', error => { if (!relative) events.emit('error', error); else remove(relative); });
+    watcher.on('error', error => {
+      if (relative && vanished(error)) remove(relative);
+      else events.emit('error', error);
+    });
     watched.set(relative, watcher);
     return folder;
   };
@@ -120,7 +124,7 @@ export function watchFolders(root: string, watch: Watch, listener: (file: string
       if (watched.has(relative) && !replace) return;
       remove(relative);
       try { await walk(relative, start(relative)); }
-      catch (error) { if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code || '')) throw error; }
+      catch (error) { if (!vanished(error)) throw error; }
     } catch (error) { if (!closed) events.emit('error', error); }
     finally {
       adding.delete(relative);
@@ -227,7 +231,7 @@ export class PaperWatch extends EventEmitter {
     let gitDir: string | null = null;
     try { if (fs.statSync(dot).isFile()) gitDir = path.resolve(root, fs.readFileSync(dot, 'utf8').replace(/^gitdir:\s*/, '').trim()); } catch { /* No repository yet. */ }
     if (gitDir) {
-      const own = this.watch(gitDir, { recursive: false }, (_event, file) => { if (file === null || GIT_STATE.test(String(file))) this.changed(projectId, paper, true); });
+      const own = this.watch(gitDir, { recursive: false }, (_event, file) => { if (file === null || gitState(String(file))) this.changed(projectId, paper, true); });
       own.on('error', failed);
       paper.watchers.push(own);
     }
@@ -240,9 +244,9 @@ export class PaperWatch extends EventEmitter {
   private event(projectId: string, paper: Paper, file: string | null) {
     // Some platforms do not say which file changed.
     if (file === null) { this.changed(projectId, paper, true); return; }
-    if (file === '.git' || file.endsWith('.lock')) return;
+    if (file === '.git') return;
     if (file.startsWith('.git/')) {
-      if (GIT_STATE.test(file.slice(5))) this.changed(projectId, paper, true);
+      if (gitState(file.slice(5))) this.changed(projectId, paper, true);
       return;
     }
     if (file === '.gitignore' || file.endsWith('/.gitignore')) paper.ignored = null;

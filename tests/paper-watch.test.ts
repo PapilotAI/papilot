@@ -107,16 +107,80 @@ test('Git objects, Papilot state in .git and ignored output do not wake the watc
     // An ignored folder made later is learned the same way.
     fs.mkdirSync(path.join(repo.root, 'build'), { recursive: true });
     repo.write('build/out.log', 'log');
+    fs.mkdirSync(path.join(repo.root, 'chapters'));
+    repo.write('chapters/old.aux', 'aux');
     await until(() => checks.length === 2 && ignored.length === 2);
     await sleep(300);
     repo.write('build/out.log', 'log 2');
     repo.write('build/other.log', 'log');
     await sleep(500);
     assert.equal(checks.length, 2);
+    // A folder with only ignored files still accepts new source files.
+    repo.write('chapters/intro.tex', 'Introduction.');
+    await until(() => checks.length === 3);
+    assert.equal(checks[2], false);
     // Git's own state is still seen.
     repo.git('commit', '-q', '--allow-empty', '-m', 'Empty');
-    await until(() => checks.length === 3);
-    assert.equal(checks[2], true);
+    await until(() => checks.length === 4);
+    assert.equal(checks[3], true);
+  } finally { watch.close(); repo.close(); }
+});
+
+test('folders containing only ignored files still admit new manuscript sources', async () => {
+  const repo = repository();
+  try {
+    repo.git('config', 'core.excludesFile', '.git/info/exclude');
+    repo.write('.gitignore', '*.aux\nbuild/\nnode_modules/\ndrafts/*\n!drafts/*.tex\n');
+    for (const file of ['chapters/old.aux', 'chapters/part/old.aux', 'chapters/build/out.pdf', 'drafts/old.log', 'tools/node_modules/pkg/index.js']) {
+      fs.mkdirSync(path.dirname(path.join(repo.root, file)), { recursive: true });
+      repo.write(file, 'output');
+    }
+    const ignored = await ignoredPaths(repo.root);
+    assert.deepEqual(ignored.filter(file => file.endsWith('/')).sort(), ['chapters/build/', 'tools/node_modules/']);
+    assert.ok(ignored.includes('chapters/part/old.aux'));
+    // No match (check-ignore exits 1) still preserves individual files.
+    repo.write('.gitignore', '*.aux\n');
+    assert.deepEqual((await ignoredPaths(repo.root)).sort(), ['chapters/old.aux', 'chapters/part/old.aux']);
+  } finally { repo.close(); }
+});
+
+test('only Git metadata lock files are filtered', () => {
+  const repo = repository();
+  let report!: (event: string, file: string) => void;
+  const watch = new PaperWatch({ check: async () => '', perFolder: false, watch: (_root, _options, listener) => {
+    report = listener;
+    return Object.assign(new EventEmitter(), { close() {} }) as fs.FSWatcher;
+  } });
+  try {
+    watch.lease('paper', repo.root);
+    const before = watch.generation(repo.root);
+    report('rename', '.git/refs/heads/main.lock');
+    assert.equal(watch.generation(repo.root), before);
+    report('change', 'yarn.lock');
+    assert.notEqual(watch.generation(repo.root), before);
+  } finally { watch.close(); repo.close(); }
+});
+
+test('a vanished subfolder loses its watch, but other subfolder errors start polling', async () => {
+  const repo = repository(), watchers = new Map<string, EventEmitter>();
+  let checks = 0;
+  const watch = new PaperWatch({ check: async () => String(++checks), perFolder: true, fallbackMs: 50, debounceMs: 10, log: () => {}, watch: target => {
+    const watcher = Object.assign(new EventEmitter(), { close() { watchers.delete(target); } });
+    watchers.set(target, watcher);
+    return watcher as fs.FSWatcher;
+  } });
+  try {
+    const chapters = path.join(repo.root, 'chapters'), figures = path.join(repo.root, 'figures');
+    fs.mkdirSync(chapters); fs.mkdirSync(figures);
+    watch.lease('paper', repo.root);
+    await until(() => watchers.has(chapters) && watchers.has(figures));
+    watchers.get(chapters)!.emit('error', Object.assign(new Error('gone'), { code: 'ENOENT' }));
+    assert.ok(!watchers.has(chapters));
+    assert.equal(typeof watch.generation(repo.root), 'number');
+    watchers.get(figures)!.emit('error', Object.assign(new Error('limit'), { code: 'ENOSPC' }));
+    assert.equal(watch.generation(repo.root), undefined);
+    assert.equal(watchers.size, 0);
+    await until(() => checks > 0);
   } finally { watch.close(); repo.close(); }
 });
 
@@ -253,6 +317,20 @@ test('the views hear of a change even when Papilot snapshotted it first', async 
   } finally { watch.close(); repo.close(); }
 });
 
+test('manual recompile reads disk even when no watcher event arrived', async () => {
+  const repo = repository(), manuscripts = new Manuscripts();
+  manuscripts.watching = () => 1;
+  // Record the tree handed to the compiler without starting TeX.
+  Object.assign(manuscripts, { start: (_id: string, _root: string, tree: string) => ({ tree, status: 'ready' }) });
+  try {
+    const read = async (rebuild = false) => (await manuscripts.state('paper', repo.root, rebuild)).build.tree;
+    const first = await read();
+    repo.write('main.tex', 'An edit before the event.\n');
+    assert.equal(await read(), first);
+    assert.notEqual(await read(true), first);
+  } finally { repo.close(); }
+});
+
 test('a new lease never reuses a snapshot taken under an earlier one', async () => {
   const repo = repository(), manuscripts = new Manuscripts();
   const watch = new PaperWatch({ check: (root, git) => manuscripts.observe(root, git), leaseMs: 200 });
@@ -343,13 +421,13 @@ test('an idle paper runs no Git, and one external edit takes one snapshot', { sk
   }
 });
 
-test('the workspace state leases the paper on screen and carries its revision', async () => {
+for (const first of ['state', 'manuscript', 'git']) test(`the first ${first} read leases the paper before the next workspace state`, async () => {
   const repo = repository();
   const { Store } = await import('../src/server/store.ts');
   const { Workspace } = await import('../src/server/workspace.ts');
   const { buildApp, gitQueue } = await import('../src/server/app.ts');
   class Agent extends EventEmitter { ready = false; async request() { return {}; } start = async () => {}; respond() {} reject() {} close() {} }
-  const store = new Store(path.join(DATA, 'state.sqlite')), review = { url: 'http://unused', token: '', get: async () => ({ cursor: 0, feedback: [] }) as any, post: async () => ({}) as any };
+  const store = new Store(':memory:'), review = { url: 'http://unused', token: '', get: async () => ({ cursor: 0, feedback: [] }) as any, post: async () => ({}) as any };
   const workspace = new Workspace(store, new Agent() as any, async () => review, { claude: new Agent() as any, antigravity: new Agent() as any });
   store.saveProject({ id: 'paper', path: repo.root, name: 'Paper', createdAt: 1 });
   const manuscripts = new Manuscripts();
@@ -360,11 +438,19 @@ test('the workspace state leases the paper on screen and carries its revision', 
     assert.deepEqual((await state()).paperRevisions, {}, 'nothing is watched until a client shows a paper');
     assert.deepEqual((await state('?paper=unknown')).paperRevisions, {});
     await settle();
-    assert.deepEqual((await state('?paper=paper')).paperRevisions, {});
+    if (first === 'state') assert.deepEqual((await state('?paper=paper')).paperRevisions, {});
+    else {
+      Object.assign(manuscripts, { start: (_id: string, _root: string, tree: string) => ({ tree, status: 'ready' }) });
+      const response = await app.inject({ method: 'GET', url: '/api/projects/paper/' + first, headers });
+      assert.equal(response.statusCode, 200, response.body);
+    }
+    const generation = manuscripts.watching?.(repo.root);
+    assert.equal(typeof generation, 'number');
     repo.write('main.tex', 'Changed elsewhere.\n');
     let revisions: Record<string, number> = {};
     const end = Date.now() + 3000;
-    while (!revisions.paper && Date.now() < end) { await sleep(100); revisions = (await state('?paper=paper')).paperRevisions; }
+    while (!revisions.paper && Date.now() < end) { await sleep(100); revisions = (await state()).paperRevisions; }
+    assert.notEqual(manuscripts.watching?.(repo.root), generation);
     assert.equal(typeof revisions.paper, 'number', 'the edit moves the paper’s revision');
     // A build that starts or ends reaches a view without the event stream.
     const before = (await state('?paper=paper')).manuscriptRevision;

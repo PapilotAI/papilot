@@ -327,11 +327,7 @@ export async function buildApp(options: AppOptions) {
     record: (projectId, record, taskId) => recordFinding(store.project(projectId).path, record, papers(), taskId),
   };
   const paperTools = new PaperTools(store, manuscripts, id => workspace.annotationSending(id), paperLibraryAccess, { memory: () => workspace.memory, changed: projectId => refreshManuscript(projectId) });
-  workspace.paperTools = async (...args) => {
-    const result = await paperTools.call(...args);
-    if (['annotation_create', 'annotation_update', 'annotation_delete', 'annotation_restore'].includes(args[1])) manuscripts.emit('change');
-    return result;
-  };
+  workspace.paperTools = paperTools.call;
   // Default 4 MiB cap protects buffered JSON routes from unbounded RAM growth;
   // larger JSON endpoints set explicit per-route limits and file uploads stream.
   const app = Fastify({ logger: false, bodyLimit: 4 * 1024 * 1024 });
@@ -375,8 +371,15 @@ export async function buildApp(options: AppOptions) {
   // a view that reads the state instead.
   let manuscriptRevision = 0;
   const manuscriptChanged = () => { manuscriptRevision++; };
+  const onAnnotation = () => manuscripts.emit('change');
+  store.on('annotation', onAnnotation);
   manuscripts.on('change', manuscriptChanged);
-  app.addHook('onClose', async () => { paperWatch.close(); manuscripts.watching = undefined; manuscripts.off('change', manuscriptChanged); });
+  app.addHook('onClose', async () => {
+    paperWatch.close();
+    manuscripts.watching = undefined;
+    manuscripts.off('change', manuscriptChanged);
+    store.off('annotation', onAnnotation);
+  });
   // Markdown documents open from a mirror kept in step with the author's file.
   const documentSync = new DocumentSync(refreshManuscript, id => serialGit.busyFor(id) || workspace.writingPaper(id));
   for (const paper of store.projects()) documentSync.watch(paper);
@@ -477,6 +480,7 @@ export async function buildApp(options: AppOptions) {
   async function manuscript(id: string, rebuild = false, document?: string) {
     await options.prepareDemo?.();
     const root = store.project(id).path, session = manuscripts.session(id, document);
+    paperWatch.lease(id, root);
     const state = await manuscripts.state(session, root, rebuild);
     const scopeDocument = await paperNoteScope(id, session), { includes } = scopeDocument;
     const paperNote = (note: Annotation) => !note.taskId && includes(note);
@@ -490,7 +494,7 @@ export async function buildApp(options: AppOptions) {
       // PDF positions were being checked. Never restore or overwrite that work.
       if (current.deletedAt !== undefined || current.taskId || workspace.annotationSending(current.id) || current.key !== previous.key) continue;
       const document = manuscripts.documentOf(id, next.key);
-      store.saveAnnotation({ ...current, ...(document ? { document } : {}), key: next.key, page: next.page, rect: next.rect, rects: next.rects, source: next.source });
+      store.saveAnnotation({ ...current, ...(document ? { document } : {}), key: next.key, page: next.page, rect: next.rect, rects: next.rects, source: next.source }, false);
     }
     const annotations = store.annotations(id).filter(paperNote);
     // A cold section lookup must not hold up notes or their source locations.
@@ -1759,7 +1763,11 @@ export async function buildApp(options: AppOptions) {
     warmProjectReviews(request.params.id);
     return manuscript(request.params.id, false, await requestedDocument(request));
   });
-  app.get<{ Params: { id: string } }>('/api/projects/:id/git', project(), request => gitStatus(store.project(request.params.id).path));
+  app.get<{ Params: { id: string } }>('/api/projects/:id/git', project(), request => {
+    const { id, path: root } = store.project(request.params.id);
+    paperWatch.lease(id, root);
+    return gitStatus(root);
+  });
   // The paper's library: every bibliography entry, its problems, its online
   // check and its PDF. Online, missing PDFs are looked for; Zotero's are
   // used unless the author turned that off in Settings.
@@ -2172,7 +2180,7 @@ export async function buildApp(options: AppOptions) {
       // are on the one it compiled until now; the review engine marks its
       // tasks as it starts. A task prepared later takes the engine's record.
       store.transaction(() => {
-        for (const note of store.annotations(project.id, true)) if (!note.document) store.saveAnnotation({ ...note, document: previous });
+        for (const note of store.annotations(project.id, true)) if (!note.document) store.saveAnnotation({ ...note, document: previous }, false);
         for (const task of store.tasks()) if (task.projectId === project.id && !task.document) store.updateTask(task.id, { document: previous });
       });
       if (store.tasks().some(task => task.projectId === project.id)) await connectReview(project.path);
@@ -2344,24 +2352,21 @@ export async function buildApp(options: AppOptions) {
     const commit = typeof body.commit === 'string' && body.commit.trim() ? body.commit.trim().slice(0, 64) : undefined;
     const cached = manuscripts.cachedBuild(request.params.id, note.document);
     const buildKey = cached?.status === 'ready' ? cached.key : null;
-    const saved = store.saveAnnotation({
+    return store.saveAnnotation({
       ...note,
       resolution: { actor: 'user', at: Date.now(), buildKey, ...(commit ? { commit } : {}), ...(summary ? { note: summary } : {}) },
     });
-    manuscripts.emit('change');
-    return saved;
   });
   app.post<{ Params: { id: string; note: string } }>('/api/projects/:id/annotations/:note/unresolve', project(), request => {
     const note = editableAnnotation(request.params.id, request.params.note);
-    const saved = note.resolution ? store.saveAnnotation(clearResolution(note)) : note;
-    manuscripts.emit('change');
-    return saved;
+    return note.resolution ? store.saveAnnotation(clearResolution(note)) : note;
   });
   app.post<{ Params: { id: string; note: string } }>('/api/projects/:id/annotations/:note/delete', project(), request => {
     const note = store.annotation(request.params.id, request.params.note);
     if (isTaskReviewNote(note)) throw new Error('Manage this suggestion in its AI review task, or copy it to the manuscript first.');
     if (workspace.annotationSending(note.id)) throw new Error('This note is being sent. Wait for the task to finish creating.');
-    store.deleteAnnotation(request.params.id, request.params.note); return { ok: true };
+    store.deleteAnnotation(request.params.id, request.params.note);
+    return { ok: true };
   });
   app.post<{ Params: { id: string; note: string } }>('/api/projects/:id/annotations/:note/restore', project(), async request => {
     const note = store.annotation(request.params.id, request.params.note);

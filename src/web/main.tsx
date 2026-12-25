@@ -2206,6 +2206,7 @@ function App() {
         projectId,
         status: current.projectId === projectId && current.status && data.git && data.git.branch === undefined ? { ...current.status, ...data.git } : data.git,
       }));
+      return true;
     } catch (e) {
       if (request === manuscriptRequest.current && currentProjectRef.current === projectId) {
         setManuscript(current => ({ projectId, data: current.projectId === projectId ? current.data : null, read: current.projectId === projectId ? current.read : undefined, error: e instanceof Error ? e.message : String(e) }));
@@ -2221,7 +2222,6 @@ function App() {
   const manuscriptBuilding = sourceBuilding || (manuscript.projectId === project?.id && manuscript.data?.build.status === 'building');
   useEffect(() => {
     if (!needsManuscript || !project) return;
-    void loadManuscript(project.id);
     const focus = () => void loadManuscript(project.id);
     const shown = () => { if (!document.hidden) focus(); };
     window.addEventListener('focus', focus);
@@ -2257,13 +2257,26 @@ function App() {
     return () => window.removeEventListener('papilot:playground-change', changed);
   }, []);
   const paperRevision = isPlayground ? playgroundRevision : project ? state?.paperRevisions?.[project.id] : undefined;
-  // Opening a paper reads its manuscript already; only a later change reloads it.
-  const seenRevision = useRef({ projectId: project?.id, revision: paperRevision });
+  // Read once on opening and once per revision. A manual compile defers the
+  // read until its POST settles. Retry transient failures with bounded backoff.
+  const pendingBuild = !!project && pendingManuscriptBuilds.has(project.id);
+  const seenRevision = useRef<{ projectId: string; path: string; revision?: number } | null>(null);
   useEffect(() => {
+    if (!needsManuscript || !project) { seenRevision.current = null; return; }
     const seen = seenRevision.current;
-    seenRevision.current = { projectId: project?.id, revision: paperRevision };
-    if (seen.projectId === project?.id && seen.revision !== paperRevision && needsManuscript && project) void loadManuscript(project.id);
-  }, [paperRevision, needsManuscript, project?.id, loadManuscript]);
+    if (seen?.projectId === project.id && seen.path === project.path && seen.revision === paperRevision) return;
+    seenRevision.current = null;
+    if (pendingBuild) return;
+    let stopped = false, timer: ReturnType<typeof setTimeout>;
+    const read = async (delay: number) => {
+      const loaded = await loadManuscript(project.id);
+      if (stopped) return;
+      if (loaded) seenRevision.current = { projectId: project.id, path: project.path, revision: paperRevision };
+      else if (delay <= 4000) timer = setTimeout(() => void read(delay * 2), delay);
+    };
+    void read(1000);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [paperRevision, needsManuscript, project?.id, project?.path, pendingBuild, loadManuscript]);
   // Accepting a change updates the working tree, so the status reloads with
   // the tasks' reviews as well as when the folder changes.
   const reviewKey = (state?.tasks || []).filter(t => t.projectId === project?.id).map(t => `${t.review?.files?.join()}:${t.review?.counts?.accepted}`).join('|');
@@ -2359,7 +2372,19 @@ function App() {
   const [pendingComments, setPendingComments] = useState<Record<string, { comment: string; version: number }>>({});
   const savedNotes = manuscriptData.data?.annotations;
   const notes = useMemo(() => (savedNotes || []).map(note => pendingComments[note.id] ? { ...note, comment: pendingComments[note.id].comment } : note), [savedNotes, pendingComments]);
-  const shownManuscript = useMemo(() => manuscriptData.data && { ...manuscriptData.data, annotations: notes }, [manuscriptData.data, notes]);
+  // Positions come from the manuscript, but worktree tasks can change without
+  // touching the paper. Keep their labels and visibility live between reads.
+  const marks = manuscriptData.data?.inFlightMarks;
+  const inFlightMarks = useMemo(() => {
+    if (!marks?.length) return marks;
+    const byId = new Map(state?.tasks.map(task => [task.id, task]));
+    return marks.flatMap(mark => {
+      const task = byId.get(mark.taskId);
+      if (!task || task.projectId !== project?.id || task.status === 'deleting' || taskFinished(task)) return [];
+      return [{ ...mark, title: task.title, status: task.status, ready: task.status === 'building' && task.review?.ready ? true as const : undefined }];
+    });
+  }, [marks, state?.tasks, project?.id]);
+  const shownManuscript = useMemo(() => manuscriptData.data && { ...manuscriptData.data, annotations: notes, inFlightMarks }, [manuscriptData.data, notes, inFlightMarks]);
 
   const noteSelection = useNoteSelection(project?.id || '', notes);
   const groupDrafts = useGroupInstructions(project?.id || '');
@@ -2416,7 +2441,8 @@ function App() {
         const kind = options?.kind, stamp = options?.stamp, binding = options?.comparison, lines = options?.lines;
         const note = await api<Annotation>(`/projects/${project.id}/annotations`, { key, page, rect, ...(lines ? { lines, quote } : rects.length ? { rects, quote } : kind === 'point' ? { quote } : {}), comment, ...(group ? { group } : {}), ...(kind ? { kind } : {}), ...(stamp ? { stamp } : {}), ...(binding ? { comparisonTree: binding.currentTree, comparisonDocument: binding.document } : {}) });
         if (annotationHistory.current !== history) return;
-        withNotes(list => [...list, note]);
+        // Another read may already have picked up the note and its source.
+        withNotes(list => list.some(item => item.id === note.id) ? list : [...list, note]);
         // A note made on earlier pages appears on the current ones once placed there.
         if (note.key !== manuscriptData.data?.build.key) window.dispatchEvent(new Event('papilot:manuscript'));
         // Quick marks stay on the page without opening a card.

@@ -29,7 +29,7 @@ function note(id, wordIndex) {
 const originalMarks = tasks.map((task, i) => ({ note: { ...note(`sent-${i}`, 2 + i * 4), taskId: task.id }, taskId: task.id, title: task.title, status: task.status }));
 const draft = note('draft', 15);
 const manuscript = { annotations: [draft], inFlightMarks: structuredClone(originalMarks), git: { branch: 'main', files: [] }, build: { status: 'ready', key: 'pdf', current: true } };
-let brokenPdf = false;
+let brokenPdf = false, manuscriptReads = 0;
 const pdfRequests = [];
 await page.addInitScript(() => { localStorage.setItem('papilot:task', ''); localStorage.setItem('papilot:project', 'paper'); localStorage.setItem('papilot:language', 'en'); });
 const handleApi = async route => {
@@ -47,7 +47,7 @@ const handleApi = async route => {
   if (url.pathname.endsWith('/items')) return json({ items: [] });
   if (url.pathname.endsWith('/note-results')) return json({ notes: [] });
   if (url.pathname.endsWith('/git')) return json(manuscript.git);
-  if (url.pathname.endsWith('/manuscript')) return json(manuscript);
+  if (url.pathname.endsWith('/manuscript')) { manuscriptReads++; return json(manuscript); }
   if (url.pathname.endsWith('/manuscript/words')) return json(words[Number(url.searchParams.get('page'))]);
   if (url.pathname.endsWith('/manuscript.pdf') || url.pathname.endsWith('/pdf')) {
     if (url.searchParams.get('metadata') === '1') return json({ url: url.pathname + '?round=1&build=fixture' });
@@ -88,14 +88,28 @@ try {
   const bounds = await mark('sent-0').boundingBox();
   await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
   await opensTask(0);
-  // Paused/error states remain discoverable; status updates must not reload PDF.js.
+  // Only workspace state changes when an agent works in its own worktree.
   const canvas = await page.locator('.manuscript canvas').first().elementHandle();
+  const refreshTasks = () => page.evaluate(() => window.dispatchEvent(new Event('online')));
+  const reads = manuscriptReads, original = structuredClone(tasks);
   for (const [status, label] of [['waiting_input', 'Needs your reply'], ['interrupted', 'Paused'], ['failed', 'Needs attention'], ['reviewing', 'Ready for review']]) {
-    manuscript.inFlightMarks[0].status = status; tasks[0].status = status; tasks[0].updatedAt++;
-    await sync(); await expect(tags.nth(0)).toHaveAttribute('aria-label', new RegExp(label + '$'));
+    tasks[0].status = status; tasks[0].updatedAt++;
+    await refreshTasks(); await expect(tags.nth(0)).toHaveAttribute('aria-label', new RegExp(label + '$'));
     assert.ok(await canvas.evaluate(el => el.isConnected));
   }
-  manuscript.inFlightMarks[0].status = 'running'; tasks[0].status = 'running'; await sync();
+  Object.assign(tasks[0], { title: 'Updated task', status: 'building', review: { state: 'building', round: 1, ready: true, counts: { pending: 1 } } });
+  tasks[1].status = 'deleting';
+  Object.assign(tasks[2], { status: 'reviewing', review: { state: 'done', round: null, counts: { pending: 0 } } });
+  tasks.pop();
+  await refreshTasks();
+  await expect(tags).toHaveCount(1);
+  await expect(tags.first()).toHaveAttribute('aria-label', /Updated task · Ready for review$/);
+  tasks[0].review.ready = false;
+  await refreshTasks();
+  await expect(tags.first()).toHaveAttribute('aria-label', /Updated task · Running$/);
+  tasks.splice(0, tasks.length, ...original);
+  await refreshTasks(); await expect(tags).toHaveCount(4);
+  assert.equal(manuscriptReads, reads, 'task updates do not reload the manuscript');
   console.log('Checking responsive appearance');
   fs.mkdirSync('test-results/in-flight-marks', { recursive: true });
   for (const width of [1440, 390]) for (const colorScheme of ['light', 'dark']) {

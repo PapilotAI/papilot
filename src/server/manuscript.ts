@@ -655,7 +655,15 @@ async function snapshotTree(root: string) {
 }
 /** The untracked files and folders (ending in a slash) that Git ignores. */
 export async function ignoredPaths(root: string) {
-  return (await git(root, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'])).split('\0').filter(Boolean);
+  const paths = (await git(root, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'])).split('\0').filter(Boolean);
+  // ls-files also lists a folder when only its current contents are ignored.
+  // Check the folders together, without the slash that would match "dir/*".
+  const folders = paths.filter(file => file.endsWith('/')).map(file => file.slice(0, -1));
+  if (!folders.length) return paths;
+  const check = exec('git', ['check-ignore', '-z', '--stdin'], { cwd: root, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+  check.child.stdin?.on('error', () => {}).end(folders.join('\0') + '\0');
+  const ignored = new Set(await check.then(({ stdout }) => stdout.split('\0'), () => []));
+  return paths.filter(file => !file.endsWith('/') || ignored.has(file.slice(0, -1)));
 }
 // Copies an index and keeps its modification time, which Git compares with
 // each file's to catch edits made in the instant the index was written.
@@ -1018,7 +1026,7 @@ export class Manuscripts extends EventEmitter {
     // Polling an in-flight build needs its status, not another source snapshot.
     // Once it finishes, the next read checks for edits made during compilation.
     // The snapshot comes first so an unchanged tree can reuse the last status.
-    let tree = building ? current.tree : await this.snapshot(root, true);
+    let tree = building ? current.tree : await this.snapshot(root, !rebuild);
     const status = await this.gitStatus(root, building, building ? undefined : tree);
     let build = this.builds.get(projectId);
     if (building && build?.status !== 'building') {
