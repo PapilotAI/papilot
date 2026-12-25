@@ -592,17 +592,20 @@ test('lease readiness waits for overlapping event-driven folder additions', asyn
 
 test('linked worktrees invalidate cached ignore rules when shared info/exclude changes', async () => {
   const repo = repository();
-  const worktree = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-wt-')));
-  fs.rmSync(worktree, { recursive: true, force: true });
-  repo.git('worktree', 'add', '-q', '-b', 'wt', worktree);
-  const excludeFile = path.join(repo.root, '.git/info/exclude');
-  fs.mkdirSync(path.dirname(excludeFile), { recursive: true });
+  const worktreeTemp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-wt-')));
+  fs.rmSync(worktreeTemp, { recursive: true, force: true });
+  repo.git('worktree', 'add', '-q', '-b', 'wt', worktreeTemp);
+  const worktree = fs.realpathSync.native(worktreeTemp);
+  const infoDir = path.join(fs.realpathSync.native(path.join(repo.root, '.git')), 'info');
+  const excludeFile = path.join(infoDir, 'exclude');
+  fs.mkdirSync(infoDir, { recursive: true });
   fs.writeFileSync(excludeFile, 'appendix.tex\n');
   fs.writeFileSync(path.join(worktree, 'appendix.tex'), 'Hidden.\n');
   const watchers = new Map<string, EventEmitter & { listener: (event: string, file: string | Buffer | null) => void; close(): void }>();
   const fakeWatch = (target: string, _options: { recursive: boolean }, listener: (event: string, file: string | Buffer | null) => void) => {
-    const watcher = Object.assign(new EventEmitter(), { listener, close() { watchers.delete(target); } });
-    watchers.set(target, watcher);
+    const key = fs.realpathSync.native(target);
+    const watcher = Object.assign(new EventEmitter(), { listener, close() { watchers.delete(key); } });
+    watchers.set(key, watcher);
     return watcher as unknown as fs.FSWatcher;
   };
   let checks = 0, listed = 0;
@@ -616,7 +619,7 @@ test('linked worktrees invalidate cached ignore rules when shared info/exclude c
   });
   try {
     await watch.lease('paper', worktree);
-    assert.ok(watchers.has(path.dirname(excludeFile)), 'shared info directory is watched');
+    assert.ok(watchers.has(infoDir), 'shared info directory is watched');
     // First event reports initial state; second learns appendix.tex is ignored.
     watchers.get(worktree)!.listener('change', 'appendix.tex');
     await until(() => checks === 1);
@@ -628,7 +631,7 @@ test('linked worktrees invalidate cached ignore rules when shared info/exclude c
     assert.equal(checks, 2);
     // Removing the exclusion rule in shared info/exclude invalidates the cache.
     fs.writeFileSync(excludeFile, '');
-    watchers.get(path.dirname(excludeFile))!.listener('change', 'exclude');
+    watchers.get(infoDir)!.listener('change', 'exclude');
     await until(() => checks === 3);
     watchers.get(worktree)!.listener('change', 'appendix.tex');
     await until(() => checks === 4);
@@ -709,18 +712,20 @@ test('a file replaced by a directory during lstat still gets watched', async () 
 
 test('linked worktrees fall back on info watch errors and watch info created later', async () => {
   const repo = repository();
-  const worktree = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-wt-')));
-  fs.rmSync(worktree, { recursive: true, force: true });
-  repo.git('worktree', 'add', '-q', '-b', 'wt2', worktree);
-  const commonDir = path.join(repo.root, '.git');
+  const worktreeTemp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-wt-')));
+  fs.rmSync(worktreeTemp, { recursive: true, force: true });
+  repo.git('worktree', 'add', '-q', '-b', 'wt2', worktreeTemp);
+  const worktree = fs.realpathSync.native(worktreeTemp);
+  const commonDir = fs.realpathSync.native(path.join(repo.root, '.git'));
   const infoDir = path.join(commonDir, 'info');
   fs.rmSync(infoDir, { recursive: true, force: true });
   const watchers = new Map<string, EventEmitter & { listener: (event: string, file: string | Buffer | null) => void; close(): void }>();
   let failInfo = false;
   const fakeWatch = (dir: string, _options: { recursive: boolean }, listener: (event: string, file: string | Buffer | null) => void) => {
-    if (failInfo && dir === infoDir) throw Object.assign(new Error('limit'), { code: 'ENOSPC' });
-    const watcher = Object.assign(new EventEmitter(), { listener, close() { watchers.delete(dir); } });
-    watchers.set(dir, watcher);
+    const key = fs.realpathSync.native(dir);
+    if (failInfo && key === infoDir) throw Object.assign(new Error('limit'), { code: 'ENOSPC' });
+    const watcher = Object.assign(new EventEmitter(), { listener, close() { watchers.delete(key); } });
+    watchers.set(key, watcher);
     return watcher as unknown as fs.FSWatcher;
   };
   let checks = 0;
