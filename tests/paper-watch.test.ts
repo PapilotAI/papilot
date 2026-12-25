@@ -609,9 +609,16 @@ test('linked worktrees invalidate cached ignore rules when shared info/exclude c
     return watcher as unknown as fs.FSWatcher;
   };
   let checks = 0, listed = 0;
+  let pendingList: Promise<unknown> = Promise.resolve();
   const watch = new PaperWatch({
     check: async () => { checks++; return 'same'; },
-    ignored: async root => { const paths = await ignoredPaths(root); listed++; return paths; },
+    ignored: async root => {
+      const p = ignoredPaths(root);
+      pendingList = p;
+      const paths = await p;
+      listed++;
+      return paths;
+    },
     perFolder: false,
     watch: fakeWatch,
     debounceMs: 20,
@@ -637,7 +644,8 @@ test('linked worktrees invalidate cached ignore rules when shared info/exclude c
     await until(() => checks === 4);
   } finally {
     watch.close();
-    fs.rmSync(worktree, { recursive: true, force: true });
+    await pendingList.catch(() => undefined);
+    fs.rmSync(worktree, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     repo.close();
   }
 });
@@ -750,7 +758,7 @@ test('linked worktrees fall back on info watch errors and watch info created lat
     await until(() => checks > polled);
   } finally {
     watch.close();
-    fs.rmSync(worktree, { recursive: true, force: true });
+    fs.rmSync(worktree, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     repo.close();
   }
 });
