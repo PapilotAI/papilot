@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { directoryLink, linkFile } from './fixtures/links.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -310,19 +311,24 @@ test('paperMap, paperOutline, Writer tools and libraryInputs work on multi-file 
 test('Writer and Library readers block symlink escapes outside the worktree, and add_reference supports declared Hayagriva YAML', async t => {
   const outside = folder(t, { 'secret.bib': '@article{leaked, title={Top Secret}, year={2025}}\n', 'secret.typ': '= Leaked Secret\n' });
   const root = folder(t, {
-    'main.typ': '= Intro\n#include "link.typ"\nSee @existing.\n#bibliography("refs.yml")\n',
+    'main.typ': '= Intro\n',
     'refs.yml': 'existing:\n  type: article\n  title: Existing Study\n  date: 2023\n',
     'config.yml': 'name: ci\non: push\n',
     'site.yml': 'site:\n  title: Documentation\n  theme: dark\n',
   });
-  fs.symlinkSync(path.join(outside, 'secret.typ'), path.join(root, 'link.typ'));
-  fs.symlinkSync(path.join(outside, 'secret.bib'), path.join(root, 'leak.bib'));
+  // Git for Windows follows junctions during add. Keep the external files
+  // out of the initial commit and select the document before adding links.
   await prepareRepository(root);
-
-  // Symlinked `#include "link.typ"` must not be read into outline or map.
+  fs.mkdirSync(path.join(root, '.git/papilot'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.git/papilot/settings.json'), JSON.stringify({ main: 'main.typ' }));
+  const linkedSource = linkFile(root, 'link.typ', path.join(outside, 'secret.typ'));
+  const linkedBib = linkFile(root, 'leak.bib', path.join(outside, 'secret.bib'));
+  fs.writeFileSync(path.join(root, 'main.typ'), `= Intro\n#include "${linkedSource}"\nSee @existing.\n#bibliography(("refs.yml", "${linkedBib}"))\n`);
+  // Linked sources and bibliography files must not escape the worktree.
   const map = await paperMap(root);
   assert.equal(map.outline.some(n => n.title === 'Leaked Secret'), false);
   const lib = await libraryInputs(root, false);
+  assert.ok(lib.result.entries.some(e => e.key === 'existing'));
   assert.equal(lib.result.entries.some(e => e.key === 'leaked'), false);
 
   // `add_reference` preserves concurrent edits made while a lookup is pending, and rejects undeclared YAML files (`site.yml`, `config.yml`).
@@ -430,13 +436,16 @@ test('compileTypstPreview honors source_dir/doc_dir, materializes safe in-root s
     'paper/main.typ': '#import "/template.typ": t\n#include "sections/body.typ"\n',
     'paper/template.typ': '#let t(body) = body\n',
     'paper/sections/body.typ': 'Hello.\n',
+    'paper/sections/helper.typ': '#let t(body) = body\n',
   });
-  fs.symlinkSync(path.join(root, 'paper/template.typ'), path.join(root, 'paper/template-link.typ'));
-  fs.symlinkSync(path.join(root, 'paper/sections'), path.join(root, 'paper/sections-link'));
-  fs.symlinkSync(path.join(outside, 'secret.typ'), path.join(root, 'paper/escape.typ'));
-  fs.symlinkSync(path.join(root, 'paper/missing.typ'), path.join(root, 'paper/dangling.typ'));
-  fs.symlinkSync(path.join(root, 'paper'), path.join(root, 'paper/self-cycle'));
+  // Set up the repository before introducing a cycle that Git may follow.
   await prepareRepository(root);
+  const paper = path.join(root, 'paper');
+  const templateLink = linkFile(paper, 'template-link.typ', path.join(paper, 'sections/helper.typ'));
+  fs.symlinkSync(path.join(paper, 'sections'), path.join(paper, 'sections-link'), directoryLink);
+  linkFile(paper, 'escape.typ', path.join(outside, 'secret.typ'));
+  fs.symlinkSync(path.join(paper, 'missing.typ'), path.join(paper, 'dangling.typ'), process.platform === 'win32' ? 'junction' : 'file');
+  fs.symlinkSync(paper, path.join(paper, 'self-cycle'), directoryLink);
   fs.mkdirSync(path.join(root, '.git/papilot'), { recursive: true });
   fs.writeFileSync(path.join(root, '.git/papilot/settings.json'), JSON.stringify({ main: 'paper/main.typ' }));
 
@@ -451,11 +460,12 @@ test('compileTypstPreview honors source_dir/doc_dir, materializes safe in-root s
   const overlay = await makeOverlay(path.join(root, 'paper'), 'sections/body.typ', 'Edited body.\n', new AbortController().signal);
   assert.ok(overlay);
   try {
-    assert.equal(fs.readFileSync(path.join(overlay!, 'template-link.typ'), 'utf8'), '#let t(body) = body\n');
+    assert.equal(fs.readFileSync(path.join(overlay!, templateLink), 'utf8'), '#let t(body) = body\n');
     assert.equal(fs.readFileSync(path.join(overlay!, 'sections-link/body.typ'), 'utf8'), 'Hello.\n');
     assert.equal(fs.readFileSync(path.join(overlay!, 'sections/body.typ'), 'utf8'), 'Edited body.\n');
     assert.equal(fs.existsSync(path.join(overlay!, 'escape.typ')), false);
     assert.equal(fs.existsSync(path.join(overlay!, 'dangling.typ')), false);
+    assert.equal(fs.existsSync(path.join(overlay!, 'self-cycle')), false);
   } finally {
     fs.rmSync(overlay!, { recursive: true, force: true });
   }

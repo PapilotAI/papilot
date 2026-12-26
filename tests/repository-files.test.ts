@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { linkFile } from './fixtures/links.ts';
 import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { Manuscripts } from '../src/server/manuscript.ts';
@@ -131,7 +132,8 @@ test('project files support streaming multipart uploads (single, folder, large, 
 
       // Replacing an existing executable script preserves its mode bits on POSIX.
       const scriptPath = path.join(f.repo, 'build.sh');
-      fs.writeFileSync(scriptPath, '#!/bin/sh\necho old\n', { mode: 0o755 });
+      fs.writeFileSync(scriptPath, '#!/bin/sh\necho old\n');
+      fs.chmodSync(scriptPath, 0o755);
       const scriptForm = new FormData();
       scriptForm.append('file', new Blob(['#!/bin/sh\necho new\n']), 'build.sh');
       const scriptRes = await fetch(`${f.url}/api/projects/paper/files/upload`, { method: 'POST', headers: f.headers, body: scriptForm });
@@ -202,10 +204,10 @@ test('project files support folder creation, rename, delete, raw preview/downloa
     fs.writeFileSync(path.join(f.repo, 'assets/fig.png'), PNG);
     fs.writeFileSync(path.join(f.repo, 'assets/plot.pdf'), PDF);
     fs.writeFileSync(path.join(f.repo, 'assets/data.bin'), Buffer.from([1, 2, 3, 4]));
-    fs.symlinkSync(path.join(f.repo, 'assets/fig.png'), path.join(f.repo, 'assets/in-repo-link.png'));
+    const internalLink = linkFile(f.repo, 'assets/in-repo-link.png', path.join(f.repo, 'assets/fig.png'));
     const external = path.join(f.dir, 'external.png');
     fs.writeFileSync(external, PNG);
-    fs.symlinkSync(external, path.join(f.repo, 'assets/linked.png'));
+    const externalLink = linkFile(f.repo, 'assets/linked.png', external);
     fs.symlinkSync(f.dir, path.join(f.repo, 'assets/ext-dir'), process.platform === 'win32' ? 'junction' : 'dir');
 
     const rawPng = await fetch(`${f.url}/api/projects/paper/files/raw?file=${encodeURIComponent('assets/fig.png')}`);
@@ -228,35 +230,35 @@ test('project files support folder creation, rename, delete, raw preview/downloa
     assert.equal(rawBin.headers.get('x-content-type-options'), 'nosniff');
     assert.match(rawBin.headers.get('content-security-policy') || '', /sandbox/);
 
-    const rawInRepoSymlink = await fetch(`${f.url}/api/projects/paper/files/raw?file=${encodeURIComponent('assets/in-repo-link.png')}`);
+    const rawInRepoSymlink = await fetch(`${f.url}/api/projects/paper/files/raw?file=${encodeURIComponent(internalLink)}`);
     assert.equal(rawInRepoSymlink.status, 200);
     assert.equal(rawInRepoSymlink.headers.get('content-type'), 'image/png');
-    assert.match(rawInRepoSymlink.headers.get('content-disposition') || '', /^inline;.*filename\*=UTF-8''in-repo-link\.png$/);
+    assert.equal(rawInRepoSymlink.headers.get('content-disposition'), `inline; filename="file"; filename*=UTF-8''${path.posix.basename(internalLink)}`);
     assert.deepEqual(Buffer.from(await rawInRepoSymlink.arrayBuffer()), PNG);
 
-    const rawInRepoSymlinkDownload = await fetch(`${f.url}/api/projects/paper/files/raw?file=${encodeURIComponent('assets/in-repo-link.png')}&download=1`);
+    const rawInRepoSymlinkDownload = await fetch(`${f.url}/api/projects/paper/files/raw?file=${encodeURIComponent(internalLink)}&download=1`);
     assert.equal(rawInRepoSymlinkDownload.status, 200);
-    assert.match(rawInRepoSymlinkDownload.headers.get('content-disposition') || '', /^attachment;.*filename\*=UTF-8''in-repo-link\.png$/);
+    assert.equal(rawInRepoSymlinkDownload.headers.get('content-disposition'), `attachment; filename="file"; filename*=UTF-8''${path.posix.basename(internalLink)}`);
     assert.equal(rawInRepoSymlinkDownload.headers.get('x-content-type-options'), 'nosniff');
     assert.match(rawInRepoSymlinkDownload.headers.get('content-security-policy') || '', /sandbox/);
 
     // Legitimate in-repo paths and symlink targets whose names start with ".." must not be mistaken for parent traversal.
     fs.mkdirSync(path.join(f.repo, '..figures'), { recursive: true });
     fs.writeFileSync(path.join(f.repo, '..figures/fig1.pdf'), PDF);
-    fs.symlinkSync(path.join('..figures', 'fig1.pdf'), path.join(f.repo, 'double.pdf'));
+    const doubleLink = linkFile(f.repo, 'double.pdf', path.join('..figures', 'fig1.pdf'));
     const rawDoubleDotDirect = await fetch(`${f.url}/api/projects/paper/files/raw?file=${encodeURIComponent('..figures/fig1.pdf')}`);
     assert.equal(rawDoubleDotDirect.status, 200);
     assert.equal(rawDoubleDotDirect.headers.get('content-type'), 'application/pdf');
     assert.match(rawDoubleDotDirect.headers.get('content-disposition') || '', /^inline;.*filename\*=UTF-8''fig1\.pdf$/);
     assert.deepEqual(Buffer.from(await rawDoubleDotDirect.arrayBuffer()), PDF);
 
-    const rawDoubleDotSymlink = await fetch(`${f.url}/api/projects/paper/files/raw?file=${encodeURIComponent('double.pdf')}`);
+    const rawDoubleDotSymlink = await fetch(`${f.url}/api/projects/paper/files/raw?file=${encodeURIComponent(doubleLink)}`);
     assert.equal(rawDoubleDotSymlink.status, 200);
     assert.equal(rawDoubleDotSymlink.headers.get('content-type'), 'application/pdf');
-    assert.match(rawDoubleDotSymlink.headers.get('content-disposition') || '', /^inline;.*filename\*=UTF-8''double\.pdf$/);
+    assert.equal(rawDoubleDotSymlink.headers.get('content-disposition'), `inline; filename="file"; filename*=UTF-8''${path.posix.basename(doubleLink)}`);
     assert.deepEqual(Buffer.from(await rawDoubleDotSymlink.arrayBuffer()), PDF);
 
-    const rawExternalSymlink = await fetch(`${f.url}/api/projects/paper/files/raw?file=${encodeURIComponent('assets/linked.png')}`);
+    const rawExternalSymlink = await fetch(`${f.url}/api/projects/paper/files/raw?file=${encodeURIComponent(externalLink)}`);
     assert.equal(rawExternalSymlink.status, 400);
     assert.match(((await rawExternalSymlink.json()) as { error?: string }).error || '', /paper folder/);
 
@@ -403,13 +405,12 @@ test('repository file guards block .git trailing-dot/space aliases, Windows trai
     const wtGitDir = path.join(worktree, 'wt-git-dir');
     fs.symlinkSync(path.join(repo, '.git'), wtGitDir, process.platform === 'win32' ? 'junction' : 'dir');
     assert.throws(() => readRepositoryRawFile(worktree, 'wt-git-dir/config'), /paper folder/);
-    const wtGitLink = path.join(worktree, 'wt-git-config');
-    fs.symlinkSync(path.join(repo, '.git', 'config'), wtGitLink);
-    assert.throws(() => readRepositoryRawFile(worktree, 'wt-git-config'), /paper folder/);
+    const wtGitLink = linkFile(worktree, 'wt-git-config', path.join(repo, '.git', 'config'));
+    assert.throws(() => readRepositoryRawFile(worktree, wtGitLink), /paper folder/);
     const externalSecret = path.join(dir, 'host-secret.txt');
     fs.writeFileSync(externalSecret, 'secret');
-    fs.symlinkSync(externalSecret, path.join(repo, 'leak.txt'));
-    assert.throws(() => readRepositoryRawFile(repo, 'leak.txt'), /paper folder/);
+    const leak = linkFile(repo, 'leak.txt', externalSecret);
+    assert.throws(() => readRepositoryRawFile(repo, leak), /paper folder/);
     fs.unlinkSync(path.join(repo, 'leak.txt'));
     // Symlink pointing directly to parent directory (`..`) is blocked, while deleting an external symlink inside a `..figures/` directory succeeds.
     const parentLink = path.join(repo, 'parent-dir');
@@ -418,8 +419,8 @@ test('repository file guards block .git trailing-dot/space aliases, Windows trai
     assert.throws(() => readRepositoryRawFile(repo, 'parent-dir'), /paper folder/);
     assert.equal(await deleteRepositoryEntry(repo, 'parent-dir'), 'parent-dir');
     fs.mkdirSync(path.join(repo, '..figures'), { recursive: true });
-    fs.symlinkSync(externalSecret, path.join(repo, '..figures', 'ext-link.txt'));
-    assert.throws(() => readRepositoryRawFile(repo, '..figures/ext-link.txt'), /paper folder/);
+    const extLink = linkFile(repo, '..figures/ext-link.txt', externalSecret);
+    assert.throws(() => readRepositoryRawFile(repo, extLink), /paper folder/);
     assert.equal(await deleteRepositoryEntry(repo, '..figures/ext-link.txt'), '..figures/ext-link.txt');
     assert.equal(fs.existsSync(externalSecret), true);
     fs.rmSync(path.join(repo, '..figures'), { recursive: true, force: true });

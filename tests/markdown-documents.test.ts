@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { linkFile } from './fixtures/links.ts';
 
 // Mirrors live in Papilot's data folder, which is read when the modules load.
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-markdown-data-'));
@@ -153,7 +154,7 @@ test('a document page renders local relative images through assetUrl and keeps r
   assert.doesNotMatch(html, /example\.com\/pic\.png/);
 });
 
-test('documentAssetPath resolves local images beside the original file and rejects traversal, symlinks and non-images', () => {
+test('documentAssetPath resolves local images beside the original file and rejects traversal, symlinks and non-images', t => {
   const f = folder();
   const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-outside-')));
   try {
@@ -166,8 +167,8 @@ test('documentAssetPath resolves local images beside the original file and rejec
     fs.writeFileSync(svg, '<svg xmlns="http://www.w3.org/2000/svg"/>');
     fs.writeFileSync(escaped, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     fs.writeFileSync(secretTxt, 'not an image');
-    fs.symlinkSync(escaped, path.join(f.root, 'escape.png'));
-    fs.symlinkSync(secretTxt, path.join(f.root, 'disguised.png'));
+    const escape = linkFile(f.root, 'escape.png', escaped);
+    const disguised = linkFile(f.root, 'disguised.png', secretTxt);
     const paper = { path: '/nonexistent/mirror', origin: f.file };
     assert.deepEqual(documentAssetPath(paper, 'essay.md', 'figures/chart.png'), { file: png, mime: 'image/png' });
     assert.deepEqual(documentAssetPath(paper, 'essay.md', './diagram.svg?v=1#top'), { file: svg, mime: 'image/svg+xml' });
@@ -175,8 +176,20 @@ test('documentAssetPath resolves local images beside the original file and rejec
     assert.equal(documentAssetPath(paper, 'essay.md', 'todo.txt'), null);
     assert.equal(documentAssetPath(paper, 'essay.md', 'essay.md'), null);
     assert.equal(documentAssetPath(paper, 'essay.md', '../secret.png'), null);
-    assert.equal(documentAssetPath(paper, 'essay.md', 'escape.png'), null);
-    assert.equal(documentAssetPath(paper, 'essay.md', 'disguised.png'), null);
+    assert.equal(documentAssetPath(paper, 'essay.md', escape), null);
+    assert.equal(documentAssetPath(paper, 'essay.md', disguised), null);
+    if (disguised !== 'disguised.png') {
+      // A junction keeps the leaf's extension. Also exercise the MIME check
+      // with a .png alias resolving to a real .txt on restricted Windows.
+      const realpath = fs.realpathSync, alias = path.join(f.root, 'disguised.png');
+      const resolve = t.mock.method(fs, 'realpathSync', (file: fs.PathLike) =>
+        realpath(file === alias ? path.join(f.root, disguised) : file));
+      try {
+        assert.equal(documentAssetPath(paper, 'essay.md', 'disguised.png'), null);
+        assert.ok(resolve.mock.calls.some(call => call.arguments[0] === alias && call.result === secretTxt));
+      }
+      finally { resolve.mock.restore(); }
+    }
     assert.equal(documentAssetPath(paper, 'essay.md', png), null);
     assert.equal(documentAssetPath(paper, 'essay.md', 'https://example.com/a.png'), null);
     assert.equal(documentAssetPath(paper, 'essay.md', 'data:image/png;base64,AA=='), null);

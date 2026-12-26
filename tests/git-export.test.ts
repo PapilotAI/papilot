@@ -48,7 +48,10 @@ test('exports a snapshot with a blob larger than 128 MiB without buffering it or
   } finally { f.close(); }
 });
 
-test('subdirectory exports preserve executable files and internal links, and reject escaping links', { skip: process.platform === 'win32' && 'file links need Windows Developer Mode' }, async () => {
+test('subdirectory exports preserve executable files and internal links, and reject escaping links', { skip: process.platform === 'win32' && 'file links need Windows Developer Mode' }, async t => {
+  // Creation modes in both the checkout and the export are subject to umask.
+  const previousMask = process.umask(0o022);
+  t.after(() => { process.umask(previousMask); });
   const f = fixture();
   try {
     fs.mkdirSync(path.join(f.root, 'paper'));
