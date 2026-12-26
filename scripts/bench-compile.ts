@@ -16,6 +16,7 @@ import { Builder } from '../engine/src/core/build.ts';
 import { loadProject, writeSettings } from '../engine/src/core/config.ts';
 import { Repo } from '../engine/src/core/git.ts';
 import { poolSlots } from '../engine/src/core/pool.ts';
+import { readingOrder, structuralSource } from '../engine/src/core/tex-source.ts';
 import { PdfDocument } from '../engine/src/render/pdf.ts';
 
 const execFileAsync = promisify(execFile);
@@ -60,7 +61,7 @@ function safeWriteInside(root: string, rel: string, content: string): void {
   fs.writeFileSync(realTarget, content);
 }
 
-function findEditableFile(paperRoot: string, docDir: string, mainBase: string, explicit?: string): string {
+function findEditableFile(paperRoot: string, main: string, explicit?: string): string {
   const realRoot = fs.realpathSync(paperRoot);
   const verify = (rel: string): string => {
     const target = path.resolve(realRoot, rel);
@@ -71,34 +72,23 @@ function findEditableFile(paperRoot: string, docDir: string, mainBase: string, e
     if (stat.isSymbolicLink() || !stat.isFile()) {
       throw new Error(`Editable file must be a regular file inside the paper copy: ${rel}`);
     }
-    return path.relative(realRoot, target);
+    return path.relative(realRoot, target).split(path.sep).join('/');
   };
   if (explicit) return verify(explicit);
-  const docPrefix = docDir && docDir !== '.' ? docDir : '';
-  const candidateRel = path.join(docPrefix, 'sections', '01-introduction.tex');
-  if (fs.existsSync(path.join(realRoot, candidateRel))) return verify(candidateRel);
-  const mainPath = path.join(realRoot, docPrefix, mainBase);
-  const mainText = fs.readFileSync(mainPath, 'utf8');
-  const match = mainText.match(/\\(?:input|include)\{([^}]+)\}/);
-  if (match) {
-    const rel = match[1].endsWith('.tex') ? match[1] : `${match[1]}.tex`;
-    const resolved = path.resolve(path.dirname(mainPath), rel);
-    if (isStrictlyInside(realRoot, resolved) && fs.existsSync(resolved)) {
-      return verify(path.relative(realRoot, resolved));
-    }
-  }
-  return verify(path.join(docPrefix, mainBase));
+  // Only edit inputs in the document body. A paper often inputs its
+  // preamble first, and a .fmt can skip those inputs entirely.
+  const { files } = readingOrder(file => {
+    const target = path.resolve(realRoot, file);
+    if (!isStrictlyInside(realRoot, target) || !fs.statSync(target, { throwIfNoEntry: false })?.isFile()) return null;
+    return fs.readFileSync(target, 'utf8');
+  }, main);
+  return verify([...files].find(file => file !== main && file.endsWith('.tex')) ?? main);
 }
 
 function injectProseEdit(content: string, marker: string): string {
-  // Fixed-length wording replacement keeps incremental edits single-pass across all modes.
-  if (content.includes('small decisions.')) {
-    return content.replace('small decisions.', `small choices (${marker}).`);
-  }
-  const snippet = `\n% bench-${marker}\nBenchmark iteration ${marker}.\n`;
-  const endDoc = content.lastIndexOf('\\end{document}');
-  if (endDoc >= 0) return content.slice(0, endDoc) + snippet + content.slice(endDoc);
-  return content + snippet;
+  const end = structuralSource(content).search(/\\(?:end\s*\{document\}|endinput\b)/);
+  const at = end < 0 ? content.length : end;
+  return content.slice(0, at) + `\n\\mbox{${marker}}.\n` + content.slice(at);
 }
 
 const INHERITED_GIT_ENV = [
@@ -193,7 +183,7 @@ interface JobMetric {
   jobIndex: number;
   wallMs: number;
   texRunMs?: number;
-  queueAndPrepMs?: number;
+  estimatedOverheadMs?: number;
   texPasses?: number;
 }
 
@@ -208,7 +198,7 @@ interface ModeResult {
   p95Ms: number;
   maxMs: number;
   meanTexRunMs?: number;
-  meanQueueAndPrepMs?: number;
+  meanEstimatedOverheadMs?: number;
   meanPasses?: number;
   eventLoopMaxLagMs?: number;
   jobs: JobMetric[];
@@ -224,7 +214,7 @@ function summarize(
   const walls = jobs.map(j => j.wallMs).sort((a, b) => a - b);
   const sum = walls.reduce((a, b) => a + b, 0);
   const texRuns = jobs.map(j => j.texRunMs).filter((v): v is number => typeof v === 'number');
-  const queues = jobs.map(j => j.queueAndPrepMs).filter((v): v is number => typeof v === 'number');
+  const overheads = jobs.map(j => j.estimatedOverheadMs).filter((v): v is number => typeof v === 'number');
   const passes = jobs.map(j => j.texPasses).filter((v): v is number => typeof v === 'number');
   return {
     mode,
@@ -237,7 +227,7 @@ function summarize(
     p95Ms: round1(percentile(walls, 95)),
     maxMs: round1(walls[walls.length - 1] ?? 0),
     ...(texRuns.length ? { meanTexRunMs: round1(texRuns.reduce((a, b) => a + b, 0) / texRuns.length) } : {}),
-    ...(queues.length ? { meanQueueAndPrepMs: round1(queues.reduce((a, b) => a + b, 0) / queues.length) } : {}),
+    ...(overheads.length ? { meanEstimatedOverheadMs: round1(overheads.reduce((a, b) => a + b, 0) / overheads.length) } : {}),
     ...(passes.length ? { meanPasses: Math.round((passes.reduce((a, b) => a + b, 0) / passes.length) * 100) / 100 } : {}),
     ...(eventLoopMaxLagMs !== undefined ? { eventLoopMaxLagMs: round1(eventLoopMaxLagMs) } : {}),
     jobs,
@@ -295,23 +285,34 @@ async function main() {
     const repoDir = path.join(tmpRoot, 'repo');
     copyMaterialized(paper, repoDir);
 
-    execFileSync('git', ['init', '-q'], { cwd: repoDir });
-    execFileSync('git', ['config', 'user.name', 'Papilot Bench'], { cwd: repoDir });
-    execFileSync('git', ['config', 'user.email', 'bench@papilot.ai'], { cwd: repoDir });
-    execFileSync('git', ['add', '-A'], { cwd: repoDir });
-    execFileSync('git', ['commit', '-qm', 'Baseline paper'], { cwd: repoDir });
+    const repo = new Repo(repoDir);
+    repo.run(['init', '-q']);
     if (sourceSettings) writeSettings(repoDir, sourceSettings);
 
-    const repo = new Repo(repoDir);
-    const project = { ...loadProject(repoDir), compiler: 'latexmk' as const };
+    // The standalone runs use -norc or invoke TeX directly. Keep the Builder
+    // on the same inputs even if a project rc file changes the search path.
+    const project = { ...loadProject(repoDir, { ignoreLatexmkrc: true }), compiler: 'latexmk' as const };
     const docDir = project.doc_dir || '';
     const mainBase = path.posix.basename(project.main);
     const jobName = path.posix.basename(mainBase, '.tex');
-    const editRel = findEditableFile(repoDir, docDir, mainBase, explicitFile);
-    const baseRev = repo.rev('HEAD');
-    const baseEditContent = fs.readFileSync(path.join(repoDir, editRel), 'utf8');
+    // A fresh index forgets which ignored files were tracked (e.g. PDF
+    // figures). Snapshot the materialized inputs once for every mode.
+    repo.run(['add', '--force', '--all']);
+    if (docDir) repo.run(['rm', '--cached', '-rq', '--ignore-unmatch', '--', path.posix.join(docDir, 'build')]);
+    const baseRev = repo.commitTree(repo.text(['write-tree']), null, 'Baseline paper');
+    const rawBaseDir = path.join(tmpRoot, 'raw-base');
+    await repo.export(baseRev, project.source_dir, path.join(rawBaseDir, project.source_dir));
+    const editRel = findEditableFile(rawBaseDir, project.main, explicitFile);
+    const baseEditContent = fs.readFileSync(path.join(rawBaseDir, editRel), 'utf8');
     const builder = new Builder(project, repo);
     const slots = poolSlots();
+
+    async function build(rev: string, force = false) {
+      const result = await builder.build(rev, ['full'], null, { force, priority: 'normal' });
+      // Builder can recover a preview PDF even after a compiler error.
+      if (result.errors?.length) throw new Error(`Papilot build reported errors:\n${result.errors.join('\n')}`);
+      return result;
+    }
 
     console.error(`[bench] Paper: ${paper} (docDir=${docDir || '.'}, main=${mainBase}, edit=${editRel}, engine=${project.engine})`);
     console.error(`[bench] Host: ${os.cpus().length} logical CPUs (${os.cpus()[0]?.model || 'unknown'}), Papilot pool SLOTS=${slots}`);
@@ -319,14 +320,12 @@ async function main() {
     // 1. Cold clean build via Papilot Builder (warms the baseline seed for incremental Builder runs)
     console.error('[bench] Running cold clean build (Papilot Builder)...');
     const coldStart = performance.now();
-    const seedBuild = await builder.build(baseRev, ['full'], null, { force: true });
+    const seedBuild = await build(baseRev, true);
     const coldWallMs = performance.now() - coldStart;
     const coldPasses = countTexPasses(path.join(path.dirname(seedBuild.root), 'latexmk.log'));
     console.error(`[bench] Cold build done: ${(coldWallMs / 1000).toFixed(2)}s (${coldPasses} TeX passes)`);
 
     // 2. Prepare a clean warmed baseline folder matching Builder's docDir
-    const rawBaseDir = path.join(tmpRoot, 'raw-base');
-    copyMaterialized(paper, rawBaseDir);
     const rawBaseCwd = docDir ? path.join(rawBaseDir, docDir) : rawBaseDir;
     fs.mkdirSync(path.join(rawBaseCwd, 'build'), { recursive: true });
     const engineFlag = { pdflatex: '-pdf', xelatex: '-xelatex', lualatex: '-lualatex' }[project.engine];
@@ -386,24 +385,23 @@ async function main() {
     const results: ModeResult[] = [];
     let editCounter = 0;
 
-    function makeDistinctRevs(count: number, tag: string): { rev: string; marker: string }[] {
-      const items: { rev: string; marker: string }[] = [];
-      for (let i = 0; i < count; i++) {
-        const marker = `${tag}-${i}-${++editCounter}`;
-        execFileSync('git', ['checkout', '-q', '-B', `bench-${marker}`, baseRev], { cwd: repoDir });
-        safeWriteInside(repoDir, editRel, injectProseEdit(baseEditContent, marker));
-        execFileSync('git', ['add', editRel], { cwd: repoDir });
-        execFileSync('git', ['commit', '-qm', `Bench edit ${marker}`], { cwd: repoDir });
-        items.push({ rev: repo.rev('HEAD'), marker });
-      }
-      execFileSync('git', ['checkout', '-q', baseRev], { cwd: repoDir });
-      return items;
-    }
-
     for (const n of concurrency) {
+      // Use the same edit for corresponding jobs in all four modes.
+      const items = Array.from({ length: n }, (_, i) => {
+        const marker = `b${n}-${i}-${++editCounter}`;
+        const content = injectProseEdit(baseEditContent, marker);
+        const rev = repo.commitWith(baseRev, { [editRel]: Buffer.from(content) }, `Bench edit ${marker}`);
+        return { rev, marker, content };
+      });
+      const prepareStandalone = (baseline: string, mode: string) => items.map(({ marker, content }, i) => {
+        const dir = path.join(tmpRoot, `${mode}-n${n}-${i}`);
+        cloneDir(baseline, dir);
+        safeWriteInside(dir, editRel, content);
+        return { dir, cwd: path.join(dir, docDir), marker };
+      });
+
       // Mode 1: Real Papilot Builder
       {
-        const items = makeDistinctRevs(n, `b${n}`);
         console.error(`[bench] N=${n} | papilot-builder (SLOTS=${slots})...`);
         lag.reset();
         const batchStart = performance.now();
@@ -411,7 +409,7 @@ async function main() {
         const jobs = await allOrSettle(
           items.map(async ({ rev, marker }, jobIndex): Promise<JobMetric> => {
             const t0 = performance.now();
-            const built = await builder.build(rev, ['full'], null, { priority: 'normal' });
+            const built = await build(rev);
             const wallMs = performance.now() - t0;
             const texRunMs = built.seconds * 1000;
             const passes = countTexPasses(path.join(path.dirname(built.root), 'latexmk.log'));
@@ -419,8 +417,9 @@ async function main() {
             return {
               jobIndex,
               wallMs: round1(wallMs),
-              texRunMs: round1(texRunMs),
-              queueAndPrepMs: round1(Math.max(0, wallMs - texRunMs)),
+              texRunMs,
+              // BuildInfo.seconds resolves only tenths of a second.
+              estimatedOverheadMs: Math.max(0, Math.round((wallMs - texRunMs) / 100) * 100),
               texPasses: passes,
             };
           }),
@@ -434,13 +433,7 @@ async function main() {
       // Mode 2: Unthrottled warm latexmk (all N parallel)
       {
         console.error(`[bench] N=${n} | latexmk-parallel...`);
-        const specs = Array.from({ length: n }, (_, i) => {
-          const dir = path.join(tmpRoot, `lmk-n${n}-${i}`);
-          const marker = `lmk${n}-${i}`;
-          cloneDir(rawBaseDir, dir);
-          safeWriteInside(dir, editRel, injectProseEdit(baseEditContent, marker));
-          return { dir, cwd: docDir ? path.join(dir, docDir) : dir, marker };
-        });
+        const specs = prepareStandalone(rawBaseDir, 'lmk');
         const batchStart = performance.now();
         const jobs = await allOrSettle(
           specs.map(async ({ cwd }, jobIndex): Promise<JobMetric> => {
@@ -464,13 +457,7 @@ async function main() {
       // Mode 3: Unthrottled direct 1-pass pdflatex/xelatex/lualatex
       {
         console.error(`[bench] N=${n} | ${project.engine}-direct...`);
-        const specs = Array.from({ length: n }, (_, i) => {
-          const dir = path.join(tmpRoot, `direct-n${n}-${i}`);
-          const marker = `dir${n}-${i}`;
-          cloneDir(rawBaseDir, dir);
-          safeWriteInside(dir, editRel, injectProseEdit(baseEditContent, marker));
-          return { dir, cwd: docDir ? path.join(dir, docDir) : dir, marker };
-        });
+        const specs = prepareStandalone(rawBaseDir, 'direct');
         const batchStart = performance.now();
         const jobs = await allOrSettle(
           specs.map(async ({ cwd }, jobIndex): Promise<JobMetric> => {
@@ -493,13 +480,7 @@ async function main() {
       // Mode 4: Unthrottled direct 1-pass pdflatex + precompiled preamble (.fmt)
       if (fmtAvailable) {
         console.error(`[bench] N=${n} | pdflatex-fmt...`);
-        const specs = Array.from({ length: n }, (_, i) => {
-          const dir = path.join(tmpRoot, `fmt-n${n}-${i}`);
-          const marker = `fmt${n}-${i}`;
-          cloneDir(fmtBaseDir, dir);
-          safeWriteInside(dir, editRel, injectProseEdit(baseEditContent, marker));
-          return { dir, cwd: docDir ? path.join(dir, docDir) : dir, marker };
-        });
+        const specs = prepareStandalone(fmtBaseDir, 'fmt');
         const batchStart = performance.now();
         const jobs = await allOrSettle(
           specs.map(async ({ cwd }, jobIndex): Promise<JobMetric> => {
@@ -570,7 +551,7 @@ async function main() {
       'P50(s)'.padStart(8),
       'Max(s)'.padStart(8),
       'TeX(s)'.padStart(8),
-      'Queue(s)'.padStart(9),
+      'Overhead(s)',
       'EL-Lag'.padStart(8),
     ].join('  ');
     console.log(header);
@@ -585,12 +566,13 @@ async function main() {
           `${r.throughputPerMin.toFixed(1)}/min`.padStart(12),
           (r.p50Ms / 1000).toFixed(2).padStart(8),
           (r.maxMs / 1000).toFixed(2).padStart(8),
-          (r.meanTexRunMs !== undefined ? (r.meanTexRunMs / 1000).toFixed(2) : '-').padStart(8),
-          (r.meanQueueAndPrepMs !== undefined ? (r.meanQueueAndPrepMs / 1000).toFixed(2) : '-').padStart(9),
+          (r.meanTexRunMs !== undefined ? (r.meanTexRunMs / 1000).toFixed(1) : '-').padStart(8),
+          (r.meanEstimatedOverheadMs !== undefined ? (r.meanEstimatedOverheadMs / 1000).toFixed(1) : '-').padStart(11),
           (r.eventLoopMaxLagMs !== undefined ? `${Math.round(r.eventLoopMaxLagMs)}ms` : '-').padStart(8),
         ].join('  '),
       );
     }
+    console.log('Estimated Builder overhead includes preparation, queueing and publishing. TeX time is rounded to 0.1 s.');
   } finally {
     lag.stop();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
