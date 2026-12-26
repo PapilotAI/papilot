@@ -4,6 +4,16 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Fixed
+
+- An idle Papilot with a paper open no longer runs Git and walks the paper folder every few seconds: the server now watches the open paper's folder and snapshots it only after files change (at most once every 5 s), and edits saved by another editor, `git pull` or an agent reach the PDF preview, the Git panel and the diff without waiting for the next 5-second poll.
+- Fix CRLF source files on Windows (`core.autocrlf` or `.gitattributes` line-ending rules) being treated as changed throughout: PDF-to-source lookup and note placement now find the exact line instead of the whole file, and reverting a change, editing a review change in source, preparing a merge review, prepared alternatives and Papilot Writer edits no longer fail or turn CRLF files into LF. ([#520](https://github.com/PapilotAI/papilot/issues/520))
+- Fix the build cache growing without limit while editing, and reduce idle disk writes: builds unused for three days, and the logs of failed builds, are now removed after ordinary manuscript builds too, not only during reviews, while builds that open reviews, unplaced notes and version comparisons still show are kept; an unchanged manuscript no longer rewrites Papilot's private Git index every few seconds; and deleting an AI review removes the PDF copy it kept. ([#530](https://github.com/PapilotAI/papilot/issues/530))
+
+### Changed
+
+- Refined chat quote bubbles, the composer quote shelf, the frosted selection capsule, theme-aware chat highlights, and New Task PDF annotation cards across light, dark OLED, and mobile layouts; chat quotes without inline comments can now be sent directly with a main composer reply or skill. ([#516](https://github.com/PapilotAI/papilot/pull/516))
+
 ## [0.18.0] - 2026-12-17
 
 Browse academic publishers inside Papilot Desktop with a **Built-in Browser**, **Academic Readers**, institutional Library PDF import, and webpage element picking; navigate everywhere with the global **Command Palette** (`⌘K` / `Ctrl+K`); unify the workspace under a cohesive design language with custom / VS Code themes, a conversation timeline minimap, and follow-up message **Queue / Steer**; export and round-trip standard ISO 32000 PDF annotations; speed up writing with LaTeX/Typst autocomplete, focus-scoped Chat Search & Annotations, CLI composer history, OpenAlex API keys, a redesigned agent/model picker with **Supervised** permissions, and true 1:1 two-column inline PDF reviews. See the [release notes](docs/releases/0.18.0/release-notes.md) for update instructions.

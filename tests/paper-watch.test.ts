@@ -1,0 +1,764 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+// Papilot's data stays out of the author's own folder.
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-watch-data-'));
+process.env.PAPILOT_DATA = DATA;
+test.after(() => fs.rmSync(DATA, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+const { PaperWatch, unwatchable } = await import('../src/server/paper-watch.ts');
+const { Manuscripts, ignoredPaths } = await import('../src/server/manuscript.ts');
+
+function repository() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-watch-')));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
+  git('init', '-q', '-b', 'main');
+  for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@localhost'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) git('config', key, value);
+  fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\\begin{document}One.\\end{document}\n');
+  fs.writeFileSync(path.join(root, '.gitignore'), '*.aux\nbuild/\n');
+  git('add', '.'); git('commit', '-qm', 'Initial');
+  return { root, git, write: (name: string, text: string) => fs.writeFileSync(path.join(root, name), text), close: () => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) };
+}
+
+// Waits until the condition holds, or fails after the timeout.
+async function until(condition: () => boolean, timeout = 5000) {
+  const end = Date.now() + timeout;
+  while (!condition()) {
+    if (Date.now() > end) throw new Error('Timed out waiting.');
+    await sleep(20);
+  }
+}
+
+// fs.watch can report the writes that set a fixture up a moment later;
+// a watcher starts once they are reported, or after a quiet second.
+async function settle() { await sleep(process.platform === 'darwin' ? 600 : 150); }
+
+test('an external write is checked once, after the debounce, and pushed once', async () => {
+  const repo = repository(), checks: { root: string; git: boolean; at: number }[] = [];
+  await settle();
+  const watch = new PaperWatch({ check: async (root, git) => { checks.push({ root, git, at: Date.now() }); return String(checks.length); }, debounceMs: 200, intervalMs: 5000 });
+  const changes: string[] = [];
+  watch.on('change', id => changes.push(id));
+  try {
+    watch.lease('paper', repo.root);
+    assert.equal(watch.size, 1);
+    const written = Date.now();
+    repo.write('main.tex', 'Two.\n');
+    await until(() => changes.length === 1);
+    assert.ok(checks[0].at - written >= 190, 'the burst is gathered before the snapshot');
+    assert.ok(checks[0].at - written < 1500, 'the change is seen within about a second');
+    assert.deepEqual(checks.map(check => [check.root, check.git]), [[repo.root, false]]);
+    assert.deepEqual(changes, ['paper']);
+    assert.equal(typeof watch.revisions().paper, 'number');
+    await sleep(600);
+    assert.equal(checks.length, 1, 'one write is one snapshot');
+  } finally { watch.close(); repo.close(); }
+});
+
+test('a burst of writes is one snapshot, and further writes wait for the interval', async () => {
+  const repo = repository(), checks: number[] = [];
+  await settle();
+  const watch = new PaperWatch({ check: async () => { checks.push(Date.now()); return String(checks.length); }, debounceMs: 200, intervalMs: 1200 });
+  try {
+    watch.lease('paper', repo.root);
+    for (let i = 0; i < 20; i++) { repo.write(`section-${i % 4}.tex`, `Edit ${i}.\n`); await sleep(5); }
+    await until(() => checks.length === 1);
+    await sleep(400);
+    assert.equal(checks.length, 1, 'the burst is one snapshot');
+    // A write soon after a snapshot waits until the interval since it passed.
+    repo.write('main.tex', 'Later.\n');
+    await until(() => checks.length === 2);
+    assert.ok(checks[1] - checks[0] >= 1150, `snapshots ${checks[1] - checks[0]} ms apart`);
+  } finally { watch.close(); repo.close(); }
+});
+
+test('Git objects, Papilot state in .git and ignored output do not wake the watcher', async () => {
+  const repo = repository(), checks: boolean[] = [];
+  const ignored: string[] = [];
+  await settle();
+  const watch = new PaperWatch({ check: async (_root, git) => { checks.push(git); return 'unchanged'; }, ignored: async root => { ignored.push(root); return ignoredPaths(root); }, debounceMs: 100, intervalMs: 200 });
+  try {
+    watch.lease('paper', repo.root);
+    // The first check tells the views what the folder shows.
+    repo.write('main.tex', 'Two.\n');
+    await until(() => checks.length === 1);
+    checks.length = 0;
+    await sleep(300);
+    fs.mkdirSync(path.join(repo.root, '.git/papilot/cache/builds/one'), { recursive: true });
+    fs.writeFileSync(path.join(repo.root, '.git/papilot/cache/builds/one/main.pdf'), 'pdf');
+    repo.git('hash-object', '-w', '--stdin');
+    await sleep(500);
+    assert.deepEqual(checks, [], 'writes inside .git that Git state does not show are ignored');
+    // The first write to an ignored file costs one snapshot, which changes
+    // nothing; Papilot then learns which files Git ignores.
+    const revision = watch.revisions().paper;
+    repo.write('main.aux', 'aux 1');
+    await until(() => checks.length === 1 && ignored.length === 1);
+    assert.equal(watch.revisions().paper, revision, 'a snapshot that shows nothing new is not pushed');
+    await sleep(300);
+    repo.write('main.aux', 'aux 2');
+    await sleep(500);
+    assert.equal(checks.length, 1, 'later writes to ignored files take no snapshot');
+    // An ignored folder made later is learned the same way.
+    fs.mkdirSync(path.join(repo.root, 'build'), { recursive: true });
+    repo.write('build/out.log', 'log');
+    fs.mkdirSync(path.join(repo.root, 'chapters'));
+    repo.write('chapters/old.aux', 'aux');
+    await until(() => checks.length === 2 && ignored.length === 2);
+    await sleep(300);
+    repo.write('build/out.log', 'log 2');
+    repo.write('build/other.log', 'log');
+    await sleep(500);
+    assert.equal(checks.length, 2);
+    // A folder with only ignored files still accepts new source files.
+    repo.write('chapters/intro.tex', 'Introduction.');
+    await until(() => checks.length === 3);
+    assert.equal(checks[2], false);
+    // Git's own state is still seen.
+    repo.git('commit', '-q', '--allow-empty', '-m', 'Empty');
+    await until(() => checks.length === 4);
+    assert.equal(checks[3], true);
+  } finally { watch.close(); repo.close(); }
+});
+
+test('folders containing only ignored files still admit new manuscript sources', async () => {
+  const repo = repository();
+  try {
+    repo.git('config', 'core.excludesFile', '.git/info/exclude');
+    repo.write('.gitignore', '*.aux\nbuild/\nnode_modules/\ndrafts/*\n!drafts/*.tex\n');
+    for (const file of ['chapters/old.aux', 'chapters/part/old.aux', 'chapters/build/out.pdf', 'drafts/old.log', 'tools/node_modules/pkg/index.js']) {
+      fs.mkdirSync(path.dirname(path.join(repo.root, file)), { recursive: true });
+      repo.write(file, 'output');
+    }
+    const ignored = await ignoredPaths(repo.root);
+    assert.deepEqual(ignored.filter(file => file.endsWith('/')).sort(), ['chapters/build/', 'tools/node_modules/']);
+    assert.ok(ignored.includes('chapters/part/old.aux'));
+    // No match (check-ignore exits 1) still preserves individual files.
+    repo.write('.gitignore', '*.aux\n');
+    assert.deepEqual((await ignoredPaths(repo.root)).sort(), ['chapters/old.aux', 'chapters/part/old.aux']);
+  } finally { repo.close(); }
+});
+
+test('only Git metadata lock files are filtered', () => {
+  const repo = repository();
+  let report!: (event: string, file: string) => void;
+  const watch = new PaperWatch({ check: async () => '', perFolder: false, watch: (_root, _options, listener) => {
+    report = listener;
+    return Object.assign(new EventEmitter(), { close() {} }) as fs.FSWatcher;
+  } });
+  try {
+    watch.lease('paper', repo.root);
+    const before = watch.generation(repo.root);
+    report('rename', '.git/refs/heads/main.lock');
+    assert.equal(watch.generation(repo.root), before);
+    report('change', 'yarn.lock');
+    assert.notEqual(watch.generation(repo.root), before);
+  } finally { watch.close(); repo.close(); }
+});
+
+test('a read during folder setup sees an edit made before the nested watcher starts', async t => {
+  const repo = repository(), manuscripts = new Manuscripts();
+  const chapters = path.join(repo.root, 'chapters'), readdir = fs.promises.readdir;
+  fs.mkdirSync(path.join(chapters, 'part'), { recursive: true });
+  repo.write('chapters/part/main.tex', 'Before');
+  let resume!: () => void;
+  t.mock.method(fs.promises, 'readdir', async (folder: string, options: { withFileTypes: true }) => {
+    if (folder === chapters) await new Promise<void>(resolve => { resume = resolve; });
+    return readdir(folder, options);
+  });
+  let checks = 0;
+  const watch = new PaperWatch({
+    perFolder: true, check: async () => String(++checks), debounceMs: 10,
+    watch: () => Object.assign(new EventEmitter(), { close() {} }) as fs.FSWatcher,
+  });
+  manuscripts.watching = root => watch.generation(root);
+  Object.assign(manuscripts, { start: (_id: string, _root: string, tree: string) => ({ tree, status: 'ready' }) });
+  try {
+    const ready = watch.lease('paper', repo.root);
+    await until(() => !!resume);
+    assert.equal(watch.generation(repo.root), undefined);
+    const before = await manuscripts.state('paper', repo.root);
+    assert.ok(ready);
+    assert.equal(watch.lease('paper', repo.root), ready, 'another read waits for the same walk');
+    const read = ready.then(() => manuscripts.state('paper', repo.root));
+    repo.write('chapters/part/main.tex', 'After');
+    resume();
+    await ready;
+    assert.equal(typeof watch.generation(repo.root), 'number');
+    assert.notEqual((await read).build.tree, before.build.tree);
+    assert.equal(checks, 0, 'setup itself never takes a snapshot');
+  } finally { resume?.(); watch.close(); repo.close(); }
+});
+
+for (const method of ['readdir', 'lstat'] as const) test(`a ${method} failure during folder setup starts polling`, async t => {
+  const repo = repository(), log: string[] = [];
+  let checks = 0;
+  const watch = new PaperWatch({ perFolder: true, check: async () => String(++checks), fallbackMs: 20, debounceMs: 10, log: message => log.push(message) });
+  try {
+    t.mock.method(fs.promises, method, async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); });
+    await watch.lease('paper', repo.root);
+    assert.match(log[0] || '', /EACCES/);
+    assert.equal(watch.generation(repo.root), undefined);
+    await until(() => checks > 0);
+  } finally { watch.close(); repo.close(); }
+});
+
+test('new ignore rules supersede pending listings and restore skipped nested watches', async () => {
+  const repo = repository(), listeners = new Map<string, (event: string, name: string) => void>(), checks: boolean[] = [];
+  let finish!: (files: string[]) => void, listings = 0;
+  const watch = new PaperWatch({
+    perFolder: true, intervalMs: 0, debounceMs: 5,
+    check: async (_root, git) => { checks.push(git); return 'same'; },
+    ignored: async () => ++listings === 1 ? new Promise<string[]>(resolve => { finish = resolve; }) : ['chapters/build/'],
+    watch: (target, _, listener) => {
+      listeners.set(path.relative(repo.root, target), listener);
+      return Object.assign(new EventEmitter(), { close() { listeners.delete(path.relative(repo.root, target)); } }) as fs.FSWatcher;
+    },
+  });
+  const report = (folder: string, name: string) => listeners.get(folder)!('change', name);
+  try {
+    fs.mkdirSync(path.join(repo.root, 'chapters'));
+    await watch.lease('paper', repo.root);
+    report('', 'main.tex'); await until(() => checks.length === 1);
+    report('', 'old.aux'); await until(() => !!finish);
+    report('', '.gitignore');
+    finish(['main.tex']);
+    await new Promise(resolve => setImmediate(resolve));
+    const before = watch.generation(repo.root);
+    report('', 'main.tex');
+    assert.notEqual(watch.generation(repo.root), before, 'a late ignore list cannot hide this edit');
+    await until(() => listings === 2);
+    const nested = path.join('chapters', 'build', 'part');
+    fs.mkdirSync(path.join(repo.root, nested), { recursive: true });
+    report('chapters', 'build');
+    assert.ok(!listeners.has(nested));
+    report(path.join('.git', 'info'), 'exclude');
+    await until(() => listeners.has(nested) && checks.length === 4);
+    assert.equal(checks.at(-1), true);
+    report(nested, 'main.tex');
+    await until(() => checks.length === 5);
+    assert.equal(checks.at(-1), false);
+  } finally { watch.close(); repo.close(); }
+});
+
+test('a vanished subfolder loses its watch, but other subfolder errors start polling', async () => {
+  const repo = repository(), watchers = new Map<string, EventEmitter>();
+  let checks = 0;
+  const watch = new PaperWatch({ check: async () => String(++checks), perFolder: true, fallbackMs: 50, debounceMs: 10, log: () => {}, watch: target => {
+    const watcher = Object.assign(new EventEmitter(), { close() { watchers.delete(target); } });
+    watchers.set(target, watcher);
+    return watcher as fs.FSWatcher;
+  } });
+  try {
+    const chapters = path.join(repo.root, 'chapters'), figures = path.join(repo.root, 'figures');
+    fs.mkdirSync(chapters); fs.mkdirSync(figures);
+    await watch.lease('paper', repo.root);
+    await until(() => watchers.has(chapters) && watchers.has(figures));
+    watchers.get(chapters)!.emit('error', Object.assign(new Error('gone'), { code: 'ENOENT' }));
+    assert.ok(!watchers.has(chapters));
+    assert.equal(typeof watch.generation(repo.root), 'number');
+    watchers.get(figures)!.emit('error', Object.assign(new Error('limit'), { code: 'ENOSPC' }));
+    assert.equal(watch.generation(repo.root), undefined);
+    assert.equal(watchers.size, 0);
+    await until(() => checks > 0);
+  } finally { watch.close(); repo.close(); }
+});
+
+test('a watcher that fails falls back to polling, and says so once', async () => {
+  const repo = repository(), checks: string[] = [], log: string[] = [];
+  const watcher = new EventEmitter() as EventEmitter & { close(): void };
+  let closed = 0;
+  watcher.close = () => { closed++; };
+  try {
+    // fs.watch throws, as on an unsupported file system.
+    // Watching folder by folder fails the same way, at once.
+    const perFolder = new PaperWatch({ check: async () => '', perFolder: true, watch: () => { throw Object.assign(new Error('no'), { code: 'ENOSPC' }); }, fallbackMs: 60_000, log: message => log.push(message) });
+    perFolder.lease('paper', repo.root);
+    assert.equal(perFolder.generation(repo.root), undefined, 'a folder whose watch failed is polled');
+    perFolder.close();
+    log.length = 0;
+    const throwing = new PaperWatch({ check: async root => { checks.push(root); return ''; }, perFolder: false, watch: () => { throw Object.assign(new Error('no'), { code: 'ENOSPC' }); }, fallbackMs: 150, debounceMs: 10, intervalMs: 10, log: message => log.push(message) });
+    throwing.lease('paper', repo.root);
+    assert.equal(throwing.generation(repo.root), undefined, 'a polled folder is never assumed unchanged');
+    await until(() => checks.length >= 2);
+    throwing.lease('paper', repo.root);
+    assert.equal(log.length, 1);
+    assert.match(log[0], /max_user_watches/);
+    throwing.close();
+    const settled = checks.length;
+    await sleep(300);
+    assert.equal(checks.length, settled, 'closing stops the poll');
+    // fs.watch fails later, as when inotify runs out.
+    checks.length = 0; log.length = 0;
+    const failing = new PaperWatch({ check: async root => { checks.push(root); return ''; }, perFolder: false, watch: () => watcher as unknown as fs.FSWatcher, fallbackMs: 150, debounceMs: 10, intervalMs: 10, log: message => log.push(message) });
+    failing.lease('paper', repo.root);
+    assert.equal(typeof failing.generation(repo.root), 'number');
+    watcher.emit('error', Object.assign(new Error('gone'), { code: 'EPERM' }));
+    assert.equal(closed, 1);
+    assert.equal(failing.generation(repo.root), undefined);
+    await until(() => checks.length >= 1);
+    assert.equal(log.length, 1);
+    failing.close();
+  } finally { repo.close(); }
+});
+
+test('folders whose changes are not reported are polled', () => {
+  assert.match(unwatchable('\\\\wsl$\\Ubuntu\\home\\paper', 'win32') || '', /WSL/);
+  assert.match(unwatchable('\\\\server\\share\\paper', 'win32') || '', /network share/);
+  assert.equal(unwatchable('C:\\papers\\one', 'win32'), null);
+  assert.match(unwatchable('/mnt/c/Users/me/paper', 'linux', true) || '', /Windows drive/);
+  assert.equal(unwatchable('/home/me/paper', 'darwin'), null);
+});
+
+test('closing the last client closes the watcher', async () => {
+  const repo = repository(), opened: string[] = [];
+  let closed = 0;
+  try {
+    const watch = new PaperWatch({
+      check: async () => '', leaseMs: 300, perFolder: false,
+      watch: (target, options, listener) => { opened.push(target); const watcher = fs.watch(target, options, listener); const close = watcher.close.bind(watcher); watcher.close = () => { closed++; close(); }; return watcher; },
+    });
+    // Several tabs and views renewing the same paper share one watcher.
+    for (let i = 0; i < 5; i++) { watch.lease('paper', repo.root); await sleep(100); }
+    assert.deepEqual(opened, [repo.root]);
+    assert.equal(watch.size, 1);
+    await sleep(500);
+    assert.equal(watch.size, 0, 'no renewal for the lease closes the watcher');
+    assert.equal(closed, 1);
+    assert.deepEqual(watch.revisions(), {});
+    // A removed or moved paper stops at once.
+    watch.lease('paper', repo.root);
+    watch.forget('paper');
+    assert.equal(watch.size, 0);
+    assert.equal(closed, 2);
+    watch.close();
+  } finally { repo.close(); }
+});
+
+// Editors such as Vim save by writing a new file and renaming it over the
+// old one. Linux's per-file watches lose the file after the first such save,
+// so Papilot watches folders there; both ways must see every save.
+for (const perFolder of [false, true]) {
+  // Papilot never watches recursively on Linux, because of exactly this.
+  test(`saves that replace a file are seen every time (${perFolder ? 'per folder' : 'recursive'})`, { skip: !perFolder && process.platform === 'linux' && 'Node’s recursive watch on Linux loses replaced files' }, async () => {
+    const repo = repository(), files: string[] = [];
+    await settle();
+    const watch = new PaperWatch({ check: async () => String(files.length), perFolder, debounceMs: 50, intervalMs: 50 });
+    watch.on('change', () => files.push('change'));
+    const replace = (name: string, text: string) => { const temporary = path.join(repo.root, `.${path.basename(name)}.swp`); fs.writeFileSync(temporary, text); fs.renameSync(temporary, path.join(repo.root, name)); };
+    try {
+      watch.lease('paper', repo.root);
+      await sleep(300);
+      for (let save = 1; save <= 3; save++) {
+        replace('main.tex', `Save ${save}.\n`);
+        await until(() => files.length === save);
+        await sleep(200);
+      }
+      // A folder made after watching began is watched as well.
+      fs.mkdirSync(path.join(repo.root, 'chapters'));
+      await until(() => files.length === 4);
+      await sleep(300);
+      fs.writeFileSync(path.join(repo.root, 'chapters/one.tex'), 'One.\n');
+      await until(() => files.length === 5);
+      await sleep(200);
+      replace('chapters/one.tex', 'One again.\n');
+      await until(() => files.length === 6);
+      await sleep(200);
+      // A checkout removes a folder and makes it again at once.
+      fs.rmSync(path.join(repo.root, 'chapters'), { recursive: true });
+      fs.mkdirSync(path.join(repo.root, 'chapters'));
+      fs.writeFileSync(path.join(repo.root, 'chapters/one.tex'), 'Checked out.\n');
+      await until(() => files.length === 7);
+      await sleep(400);
+      fs.writeFileSync(path.join(repo.root, 'chapters/one.tex'), 'Edited after the checkout.\n');
+      await until(() => files.length === 8);
+    } finally { watch.close(); repo.close(); }
+  });
+}
+
+test('the views hear of a change even when Papilot snapshotted it first', async () => {
+  const repo = repository(), manuscripts = new Manuscripts(), changes: string[] = [];
+  const watch = new PaperWatch({ check: (root, git) => manuscripts.observe(root, git), debounceMs: 200, intervalMs: 200 });
+  manuscripts.watching = root => watch.generation(root);
+  const snapshot = (reuse: boolean) => (manuscripts as unknown as { snapshot(root: string, reuse: boolean): Promise<string> }).snapshot(repo.root, reuse);
+  watch.on('change', id => changes.push(id));
+  try {
+    await settle();
+    watch.lease('paper', repo.root);
+    repo.write('main.tex', 'First.\n');
+    await until(() => changes.length === 1);
+    await sleep(300);
+    // Papilot writes and snapshots at once, as after applying a task or an
+    // Overleaf sync, before the watcher's check runs.
+    repo.write('main.tex', 'Written by Papilot.\n');
+    const written = await snapshot(false);
+    await until(() => changes.length === 2);
+    assert.equal(await snapshot(true), written);
+  } finally { watch.close(); repo.close(); }
+});
+
+test('manual recompile reads disk even when no watcher event arrived', async () => {
+  const repo = repository(), manuscripts = new Manuscripts();
+  manuscripts.watching = () => 1;
+  // Record the tree handed to the compiler without starting TeX.
+  Object.assign(manuscripts, { start: (_id: string, _root: string, tree: string) => ({ tree, status: 'ready' }) });
+  try {
+    const read = async (rebuild = false) => (await manuscripts.state('paper', repo.root, rebuild)).build.tree;
+    const first = await read();
+    repo.write('main.tex', 'An edit before the event.\n');
+    assert.equal(await read(), first);
+    assert.notEqual(await read(true), first);
+  } finally { repo.close(); }
+});
+
+test('a new lease never reuses a snapshot taken under an earlier one', async () => {
+  const repo = repository(), manuscripts = new Manuscripts();
+  const watch = new PaperWatch({ check: (root, git) => manuscripts.observe(root, git), leaseMs: 200 });
+  manuscripts.watching = root => watch.generation(root);
+  const snapshot = (reuse: boolean) => (manuscripts as unknown as { snapshot(root: string, reuse: boolean): Promise<string> }).snapshot(repo.root, reuse);
+  try {
+    await settle();
+    watch.lease('paper', repo.root);
+    const first = await snapshot(true);
+    assert.equal(await snapshot(true), first, 'an unchanged watched folder reuses its snapshot');
+    // The tab is hidden past its lease; meanwhile another editor saves.
+    await sleep(400);
+    assert.equal(watch.size, 0);
+    repo.write('main.tex', 'Edited while nobody watched.\n');
+    watch.lease('paper', repo.root);
+    assert.notEqual(await snapshot(true), first);
+  } finally { watch.close(); repo.close(); }
+});
+
+test('a Markdown build’s note sections are worked out once, so later reads have them at once', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-markdown-sections-')), rendered = path.join(folder, 'notes.md');
+  fs.writeFileSync(rendered, '# One\n\nText.\n\n## Two\n\nMore.\n');
+  const manuscripts = new Manuscripts() as any;
+  try {
+    manuscripts.remember('paper', 'md-key', rendered, folder, '', 'notes.md');
+    const first = await manuscripts.noteSections('paper', 'md-key', []);
+    assert.deepEqual(first.sections.map((section: { title: string }) => section.title), ['One', 'Two']);
+    // The manuscript read waits for the sections only until setImmediate.
+    const pending = Symbol('pending');
+    const again = await Promise.race([manuscripts.noteSections('paper', 'md-key', []), new Promise(resolve => setImmediate(resolve, pending))]);
+    assert.notEqual(again, pending, 'the sections are ready within the same read');
+  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+});
+
+// Counts the Git processes Papilot starts, through a wrapper first on PATH.
+// Windows finds git.exe without running a script, so this runs elsewhere.
+test('an idle paper runs no Git, and one external edit takes one snapshot', { skip: process.platform === 'win32' && 'needs a POSIX shell wrapper for git' }, async () => {
+  const repo = repository(), bin = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-git-shim-')), log = path.join(bin, 'calls.log');
+  const real = execFileSync('sh', ['-c', 'command -v git']).toString().trim();
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const calls = () => { try { return fs.readFileSync(log, 'utf8').split('\n').filter(Boolean); } catch { return []; } };
+  const PATH = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + PATH;
+  const manuscripts = new Manuscripts(), changes: string[] = [];
+  const watch = new PaperWatch({ check: (root, git) => manuscripts.observe(root, git), ignored: ignoredPaths, debounceMs: 200, intervalMs: 5000 });
+  manuscripts.watching = root => watch.generation(root);
+  watch.on('change', id => changes.push(id));
+  try {
+    // The view opened the paper: one snapshot, as before.
+    await manuscripts.observe(repo.root, false);
+    await settle();
+    watch.lease('paper', repo.root);
+    fs.rmSync(log, { force: true });
+    await sleep(1500);
+    assert.deepEqual(calls(), [], 'an idle paper starts no Git process');
+    assert.deepEqual(changes, []);
+
+    repo.write('main.tex', '\\documentclass{article}\\begin{document}Two.\\end{document}\n');
+    await until(() => changes.length === 1);
+    await sleep(800);
+    assert.deepEqual(changes, ['paper'], 'one push for one edit');
+    assert.equal(calls().filter(call => call === 'write-tree').length, 1, 'one snapshot for one edit');
+    assert.deepEqual(calls().filter(call => call.startsWith('status')), [], 'the status waits for a view to ask');
+
+    // The view reads the manuscript the push announced: the watcher's
+    // snapshot still shows the folder, so none is taken again.
+    fs.rmSync(log, { force: true });
+    const before = calls().length;
+    const tree = await (manuscripts as unknown as { snapshot(root: string, reuse: boolean): Promise<string> }).snapshot(repo.root, true);
+    assert.match(tree, /^[0-9a-f]{40,64}$/);
+    assert.equal(calls().length, before, 'the view reuses the watcher’s snapshot');
+
+    // Snapshotting writes objects and Papilot's own state under .git, which
+    // must not wake the watcher again.
+    await sleep(1500);
+    assert.deepEqual(calls(), []);
+    assert.deepEqual(changes, ['paper']);
+
+    // Saving a file with the same content changes nothing a view shows.
+    repo.write('main.tex', '\\documentclass{article}\\begin{document}Two.\\end{document}\n');
+    await sleep(5500);
+    assert.deepEqual(changes, ['paper'], 'an unchanged tree is not pushed');
+  } finally {
+    process.env.PATH = PATH;
+    watch.close();
+    fs.rmSync(bin, { recursive: true, force: true });
+    repo.close();
+  }
+});
+
+for (const first of ['state', 'manuscript', 'git']) test(`the first ${first} read leases the paper before the next workspace state`, async () => {
+  const repo = repository();
+  const { Store } = await import('../src/server/store.ts');
+  const { Workspace } = await import('../src/server/workspace.ts');
+  const { buildApp, gitQueue } = await import('../src/server/app.ts');
+  class Agent extends EventEmitter { ready = false; async request() { return {}; } start = async () => {}; respond() {} reject() {} close() {} }
+  const store = new Store(':memory:'), review = { url: 'http://unused', token: '', get: async () => ({ cursor: 0, feedback: [] }) as any, post: async () => ({}) as any };
+  const workspace = new Workspace(store, new Agent() as any, async () => review, { claude: new Agent() as any, antigravity: new Agent() as any });
+  store.saveProject({ id: 'paper', path: repo.root, name: 'Paper', createdAt: 1 });
+  const manuscripts = new Manuscripts();
+  const app = await buildApp({ listener: { kind: 'local', port: 7274, publicOrigin: '', owner: '' }, store, workspace, manuscripts, csrf: 'csrf', serialGit: gitQueue(), dist: null, version: 'test', connectReview: async () => review });
+  const headers = { host: '127.0.0.1:7274', origin: 'http://127.0.0.1:7274', 'x-papilot-token': 'csrf' };
+  const state = async (query = '') => (await app.inject({ method: 'GET', url: '/api/state' + query, headers })).json();
+  try {
+    assert.deepEqual((await state()).paperRevisions, {}, 'nothing is watched until a client shows a paper');
+    assert.deepEqual((await state('?paper=unknown')).paperRevisions, {});
+    await settle();
+    if (first === 'state') assert.deepEqual((await state('?paper=paper')).paperRevisions, {});
+    else {
+      Object.assign(manuscripts, { start: (_id: string, _root: string, tree: string) => ({ tree, status: 'ready' }) });
+      const response = await app.inject({ method: 'GET', url: '/api/projects/paper/' + first, headers });
+      assert.equal(response.statusCode, 200, response.body);
+    }
+    if (first === 'state') await until(() => manuscripts.watching?.(repo.root) !== undefined);
+    const generation = manuscripts.watching?.(repo.root);
+    assert.equal(typeof generation, 'number');
+    repo.write('main.tex', 'Changed elsewhere.\n');
+    let revisions: Record<string, number> = {};
+    const end = Date.now() + 3000;
+    while (!revisions.paper && Date.now() < end) { await sleep(100); revisions = (await state()).paperRevisions; }
+    assert.notEqual(manuscripts.watching?.(repo.root), generation);
+    assert.equal(typeof revisions.paper, 'number', 'the edit moves the paper’s revision');
+    // A build that starts or ends reaches a view without the event stream.
+    const before = (await state('?paper=paper')).manuscriptRevision;
+    manuscripts.emit('change', 'paper');
+    assert.equal((await state('?paper=paper')).manuscriptRevision, before + 1);
+  } finally {
+    await app.close(); workspace.close(); store.close(); repo.close();
+  }
+});
+
+test('lease readiness waits for overlapping event-driven folder additions', async () => {
+  const repo = repository();
+  fs.mkdirSync(path.join(repo.root, 'chapters/part'), { recursive: true });
+  const watchers = new Map<string, EventEmitter & { listener: (event: string, file: string | Buffer | null) => void; close(): void }>();
+  let releaseChapters!: () => void;
+  const holdChapters = new Promise<void>(resolve => { releaseChapters = resolve; });
+  const realReaddir = fs.promises.readdir;
+  let held = false;
+  (fs.promises as any).readdir = async (target: fs.PathLike, options?: any) => {
+    if (!held && String(target) === path.join(repo.root, 'chapters')) { held = true; await holdChapters; }
+    return realReaddir.call(fs.promises, target, options);
+  };
+  const fakeWatch = (target: string, _options: { recursive: boolean }, listener: (event: string, file: string | Buffer | null) => void) => {
+    const watcher = Object.assign(new EventEmitter(), { listener, close() { watchers.delete(target); } });
+    watchers.set(target, watcher);
+    // Fire a concurrent parent event for chapters while the initial root walk runs.
+    if (target === repo.root) queueMicrotask(() => watcher.listener('rename', 'chapters'));
+    return watcher as unknown as fs.FSWatcher;
+  };
+  let checks = 0;
+  const watch = new PaperWatch({ check: async () => String(++checks), perFolder: true, watch: fakeWatch, debounceMs: 20, intervalMs: 20 });
+  try {
+    let settled = false;
+    const ready = Promise.resolve(watch.lease('paper', repo.root)).then(() => { settled = true; });
+    await until(() => held);
+    await sleep(30);
+    assert.equal(settled, false, 'lease stays pending until overlapping nested additions attach');
+    assert.equal(watch.generation(repo.root), undefined);
+    releaseChapters();
+    await ready;
+    assert.ok(watchers.has(path.join(repo.root, 'chapters/part')), 'nested watcher attached before ready resolves');
+    const before = watch.generation(repo.root);
+    assert.equal(typeof before, 'number');
+    watchers.get(path.join(repo.root, 'chapters/part'))!.listener('change', 'main.tex');
+    await until(() => checks === 1);
+    assert.notEqual(watch.generation(repo.root), before);
+  } finally {
+    (fs.promises as any).readdir = realReaddir;
+    watch.close();
+    repo.close();
+  }
+});
+
+test('linked worktrees invalidate cached ignore rules when shared info/exclude changes', async () => {
+  const repo = repository();
+  const worktreeTemp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-wt-')));
+  fs.rmSync(worktreeTemp, { recursive: true, force: true });
+  repo.git('worktree', 'add', '-q', '-b', 'wt', worktreeTemp);
+  const worktree = fs.realpathSync.native(worktreeTemp);
+  const infoDir = path.join(fs.realpathSync.native(path.join(repo.root, '.git')), 'info');
+  const excludeFile = path.join(infoDir, 'exclude');
+  fs.mkdirSync(infoDir, { recursive: true });
+  fs.writeFileSync(excludeFile, 'appendix.tex\n');
+  fs.writeFileSync(path.join(worktree, 'appendix.tex'), 'Hidden.\n');
+  const watchers = new Map<string, EventEmitter & { listener: (event: string, file: string | Buffer | null) => void; close(): void }>();
+  const fakeWatch = (target: string, _options: { recursive: boolean }, listener: (event: string, file: string | Buffer | null) => void) => {
+    const key = fs.realpathSync.native(target);
+    const watcher = Object.assign(new EventEmitter(), { listener, close() { watchers.delete(key); } });
+    watchers.set(key, watcher);
+    return watcher as unknown as fs.FSWatcher;
+  };
+  let checks = 0, listed = 0;
+  let pendingList: Promise<unknown> = Promise.resolve();
+  const watch = new PaperWatch({
+    check: async () => { checks++; return 'same'; },
+    ignored: async root => {
+      const p = ignoredPaths(root);
+      pendingList = p;
+      const paths = await p;
+      listed++;
+      return paths;
+    },
+    perFolder: false,
+    watch: fakeWatch,
+    debounceMs: 20,
+    intervalMs: 20,
+  });
+  try {
+    await watch.lease('paper', worktree);
+    assert.ok(watchers.has(infoDir), 'shared info directory is watched');
+    // First event reports initial state; second learns appendix.tex is ignored.
+    watchers.get(worktree)!.listener('change', 'appendix.tex');
+    await until(() => checks === 1);
+    watchers.get(worktree)!.listener('change', 'appendix.tex');
+    await until(() => checks === 2 && listed === 1);
+    // While ignored, edits to appendix.tex are skipped.
+    watchers.get(worktree)!.listener('change', 'appendix.tex');
+    await sleep(60);
+    assert.equal(checks, 2);
+    // Removing the exclusion rule in shared info/exclude invalidates the cache.
+    fs.writeFileSync(excludeFile, '');
+    watchers.get(infoDir)!.listener('change', 'exclude');
+    await until(() => checks === 3);
+    watchers.get(worktree)!.listener('change', 'appendix.tex');
+    await until(() => checks === 4);
+  } finally {
+    watch.close();
+    await pendingList.catch(() => undefined);
+    fs.rmSync(worktree, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    repo.close();
+  }
+});
+
+test('a direct view read before a revert still announces the settled snapshot', async () => {
+  const repo = repository();
+  let state = 'A';
+  const watchers = new Map<string, EventEmitter & { listener: (event: string, file: string | Buffer | null) => void; close(): void }>();
+  const fakeWatch = (target: string, _options: { recursive: boolean }, listener: (event: string, file: string | Buffer | null) => void) => {
+    const watcher = Object.assign(new EventEmitter(), { listener, close() { watchers.delete(target); } });
+    watchers.set(target, watcher);
+    return watcher as unknown as fs.FSWatcher;
+  };
+  const changes: number[] = [];
+  const watch = new PaperWatch({ check: async () => state, perFolder: false, watch: fakeWatch, debounceMs: 50, intervalMs: 50 });
+  watch.on('change', id => changes.push(watch.revisions()[id]));
+  try {
+    await watch.lease('paper', repo.root);
+    watchers.get(repo.root)!.listener('change', 'main.tex');
+    await until(() => changes.length === 1);
+    // File changes to B, a focus read observes B directly, then file reverts to A before check runs.
+    state = 'B';
+    watchers.get(repo.root)!.listener('change', 'main.tex');
+    watch.observed('paper');
+    state = 'A';
+    await until(() => changes.length === 2);
+    assert.notEqual(changes[1], changes[0]);
+  } finally {
+    watch.close();
+    repo.close();
+  }
+});
+
+test('a file replaced by a directory during lstat still gets watched', async () => {
+  const repo = repository();
+  const target = path.join(repo.root, 'chapters');
+  fs.writeFileSync(target, 'was a file\n');
+  const watchers = new Map<string, EventEmitter & { listener: (event: string, file: string | Buffer | null) => void; close(): void }>();
+  let releaseFirst!: () => void;
+  const holdFirst = new Promise<void>(resolve => { releaseFirst = resolve; });
+  const realLstat = fs.promises.lstat;
+  let calls = 0;
+  (fs.promises as any).lstat = async (p: fs.PathLike, options?: any) => {
+    if (String(p) === target && calls++ === 0) {
+      const stat = await realLstat.call(fs.promises, p, options);
+      await holdFirst;
+      return stat;
+    }
+    return realLstat.call(fs.promises, p, options);
+  };
+  const fakeWatch = (dir: string, _options: { recursive: boolean }, listener: (event: string, file: string | Buffer | null) => void) => {
+    const watcher = Object.assign(new EventEmitter(), { listener, close() { watchers.delete(dir); } });
+    watchers.set(dir, watcher);
+    return watcher as unknown as fs.FSWatcher;
+  };
+  const watch = new PaperWatch({ check: async () => 'ok', perFolder: true, watch: fakeWatch, debounceMs: 20, intervalMs: 20 });
+  try {
+    await watch.lease('paper', repo.root);
+    watchers.get(repo.root)!.listener('rename', 'chapters');
+    await until(() => calls === 1);
+    fs.rmSync(target);
+    fs.mkdirSync(path.join(target, 'part'), { recursive: true });
+    watchers.get(repo.root)!.listener('rename', 'chapters');
+    releaseFirst();
+    await until(() => watchers.has(path.join(target, 'part')));
+  } finally {
+    (fs.promises as any).lstat = realLstat;
+    watch.close();
+    repo.close();
+  }
+});
+
+test('linked worktrees fall back on info watch errors and watch info created later', async () => {
+  const repo = repository();
+  const worktreeTemp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-wt-')));
+  fs.rmSync(worktreeTemp, { recursive: true, force: true });
+  repo.git('worktree', 'add', '-q', '-b', 'wt2', worktreeTemp);
+  const worktree = fs.realpathSync.native(worktreeTemp);
+  const commonDir = fs.realpathSync.native(path.join(repo.root, '.git'));
+  const infoDir = path.join(commonDir, 'info');
+  fs.rmSync(infoDir, { recursive: true, force: true });
+  const watchers = new Map<string, EventEmitter & { listener: (event: string, file: string | Buffer | null) => void; close(): void }>();
+  let failInfo = false;
+  const fakeWatch = (dir: string, _options: { recursive: boolean }, listener: (event: string, file: string | Buffer | null) => void) => {
+    const key = fs.realpathSync.native(dir);
+    if (failInfo && key === infoDir) throw Object.assign(new Error('limit'), { code: 'ENOSPC' });
+    const watcher = Object.assign(new EventEmitter(), { listener, close() { watchers.delete(key); } });
+    watchers.set(key, watcher);
+    return watcher as unknown as fs.FSWatcher;
+  };
+  let checks = 0;
+  const watch = new PaperWatch({ check: async () => String(++checks), perFolder: false, watch: fakeWatch, debounceMs: 20, intervalMs: 20, fallbackMs: 40, log: () => {} });
+  try {
+    await watch.lease('paper', worktree);
+    assert.ok(watchers.has(commonDir), 'common Git directory is watched when info is initially absent');
+    assert.ok(!watchers.has(infoDir));
+    fs.mkdirSync(infoDir, { recursive: true });
+    fs.writeFileSync(path.join(infoDir, 'exclude'), 'appendix.tex\n');
+    watchers.get(commonDir)!.listener('rename', 'info');
+    await until(() => watchers.has(infoDir) && checks >= 1);
+    const before = checks;
+    watchers.get(infoDir)!.listener('change', 'exclude');
+    await until(() => checks > before);
+    watch.forget('paper');
+    // A synchronous ENOSPC while attaching the shared info watcher triggers fallback polling.
+    failInfo = true;
+    await watch.lease('paper', worktree);
+    assert.equal(watch.generation(worktree), undefined);
+    const polled = checks;
+    await until(() => checks > polled);
+  } finally {
+    watch.close();
+    fs.rmSync(worktree, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    repo.close();
+  }
+});

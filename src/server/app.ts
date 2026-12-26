@@ -34,7 +34,8 @@ import { evidenceMarks, pdfText, suggestionMarks } from './evidence-marks.ts';
 import type { ReviewSnapshot } from './ai-review.ts';
 import type { Library } from './library.ts';
 import { plain } from '../../engine/src/core/verify.ts';
-import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFinishMerge, gitIgnore, gitRemote, gitStage, gitStatus, gitSync } from './manuscript.ts';
+import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFinishMerge, gitIgnore, gitRemote, gitStage, gitStatus, gitSync, ignoredPaths } from './manuscript.ts';
+import { PaperWatch } from './paper-watch.ts';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion, versionHash } from './git-history.ts';
 import { ServerInputHistory } from './input-history.ts';
 import { locateSource, placeCompiledSource, placeSource, readFile, saveSource } from './manuscript-source.ts';
@@ -67,7 +68,7 @@ import { Universe } from './universe.ts';
 import { DATA, pageViewDir } from './paths.ts';
 import { registerAiReviewRoutes } from './ai-review-routes.ts';
 import { resolveReviewPdf } from './ai-review.ts';
-import { detectLatex, detectPhitex } from './latex-installation.ts';
+import { detectLatex, detectPhitex, detectTypst } from './latex-installation.ts';
 import { readCompiler, writeCompiler } from '../../engine/src/core/config.ts';
 import { clearSystemRequirementsCache, systemRequirements } from './system-requirements.ts';
 import { ManagedGitInstaller, type ManagedGitInstallResult } from './managed-git.ts';
@@ -233,6 +234,7 @@ export interface AppOptions {
   prepareDemo?: () => Promise<void>;
   diagnostics?: Diagnostics;
   latexInstallation?: typeof detectLatex;
+  typstInstallation?: typeof detectTypst;
   phitexVersion?: typeof detectPhitex;
   systemRequirements?: typeof systemRequirements;
   gitInstaller?: Pick<ManagedGitInstaller, 'supported' | 'installing' | 'install'> & Partial<Pick<ManagedGitInstaller, 'status' | 'progress' | 'inspect' | 'switchSource' | 'remove' | 'cancel'>>;
@@ -283,6 +285,9 @@ export async function buildApp(options: AppOptions) {
   // A task's document as the store has it now: a running turn may have
   // started before the paper first switched documents and stamped it.
   const taskDocument = (task: Task) => store.findTask(task.id)?.document ?? task.document;
+  manuscripts.hasTasks = id => store.tasks().some(task => task.projectId === id && task.mode !== 'citations');
+  manuscripts.noteKeys = id => store.annotations(id).map(note => note.key);
+  workspace.forgetReview = async task => manuscripts.forgetReviewPdf(store.project(task.projectId).path, task.id);
   workspace.prepareReview = (task, worktree) => manuscripts.captureReview(store.project(task.projectId).path, worktree, task.id, task.document);
   workspace.resolveReviewPdf = (task, snapshot) => resolveReviewPdf(store, manuscripts, task, snapshot);
   workspace.sourcePages = (task, file, lines) => manuscripts.sourcePages(task.projectId, file, lines, taskDocument(task));
@@ -322,11 +327,7 @@ export async function buildApp(options: AppOptions) {
     record: (projectId, record, taskId) => recordFinding(store.project(projectId).path, record, papers(), taskId),
   };
   const paperTools = new PaperTools(store, manuscripts, id => workspace.annotationSending(id), paperLibraryAccess, { memory: () => workspace.memory, changed: projectId => refreshManuscript(projectId) });
-  workspace.paperTools = async (...args) => {
-    const result = await paperTools.call(...args);
-    if (['annotation_create', 'annotation_update', 'annotation_delete', 'annotation_restore'].includes(args[1])) manuscripts.emit('change');
-    return result;
-  };
+  workspace.paperTools = paperTools.call;
   // Default 4 MiB cap protects buffered JSON routes from unbounded RAM growth;
   // larger JSON endpoints set explicit per-route limits and file uploads stream.
   const app = Fastify({ logger: false, bodyLimit: 4 * 1024 * 1024 });
@@ -359,6 +360,26 @@ export async function buildApp(options: AppOptions) {
       void manuscripts.refresh(project.id, project.path).catch(() => undefined);
     } catch { /* The paper is gone. */ }
   };
+  // The folders of the papers that clients have open. Each read of the
+  // workspace state names the paper on screen; edits from other editors,
+  // Git or agents reach the views as a new revision in that state, and at
+  // once through the event stream where there is one.
+  const paperWatch = new PaperWatch({ check: (root, git) => manuscripts.observe(root, git), ignored: ignoredPaths });
+  manuscripts.watching = root => paperWatch.generation(root);
+  // A build started, showed a pass or ended, or notes changed: the event
+  // stream says so at once, and the workspace state carries this count for
+  // a view that reads the state instead.
+  let manuscriptRevision = 0;
+  const manuscriptChanged = () => { manuscriptRevision++; };
+  const onAnnotation = () => manuscripts.emit('change');
+  store.on('annotation', onAnnotation);
+  manuscripts.on('change', manuscriptChanged);
+  app.addHook('onClose', async () => {
+    paperWatch.close();
+    manuscripts.watching = undefined;
+    manuscripts.off('change', manuscriptChanged);
+    store.off('annotation', onAnnotation);
+  });
   // Markdown documents open from a mirror kept in step with the author's file.
   const documentSync = new DocumentSync(refreshManuscript, id => serialGit.busyFor(id) || workspace.writingPaper(id));
   for (const paper of store.projects()) documentSync.watch(paper);
@@ -459,6 +480,8 @@ export async function buildApp(options: AppOptions) {
   async function manuscript(id: string, rebuild = false, document?: string) {
     await options.prepareDemo?.();
     const root = store.project(id).path, session = manuscripts.session(id, document);
+    await paperWatch.lease(id, root);
+    paperWatch.observed(id);
     const state = await manuscripts.state(session, root, rebuild);
     const scopeDocument = await paperNoteScope(id, session), { includes } = scopeDocument;
     const paperNote = (note: Annotation) => !note.taskId && includes(note);
@@ -472,15 +495,18 @@ export async function buildApp(options: AppOptions) {
       // PDF positions were being checked. Never restore or overwrite that work.
       if (current.deletedAt !== undefined || current.taskId || workspace.annotationSending(current.id) || current.key !== previous.key) continue;
       const document = manuscripts.documentOf(id, next.key);
-      store.saveAnnotation({ ...current, ...(document ? { document } : {}), key: next.key, page: next.page, rect: next.rect, rects: next.rects, source: next.source });
+      store.saveAnnotation({ ...current, ...(document ? { document } : {}), key: next.key, page: next.page, rect: next.rect, rects: next.rects, source: next.source }, false);
     }
     const annotations = store.annotations(id).filter(paperNote);
     // A cold section lookup must not hold up notes or their source locations.
-    // Ready assignments return immediately; pending ones arrive on the next poll.
-    const scope = state.build.key ? await Promise.race([
+    // Ready assignments return immediately; pending ones say so, and the view
+    // reads them again shortly.
+    const pending = Symbol('pending');
+    const looked = state.build.key ? await Promise.race([
       manuscripts.noteSections(session, state.build.key, annotations).catch(() => null),
-      new Promise<null>(resolve => setImmediate(resolve, null)),
+      new Promise<typeof pending>(resolve => setImmediate(resolve, pending)),
     ]) : null;
+    const scope = looked === pending ? null : looked;
     const inFlightTask = (note: Annotation) => {
       const task = note.taskId ? store.findTask(note.taskId) : undefined;
       return task?.projectId === id && task.status !== 'deleting' && !taskFinished(task) ? task : undefined;
@@ -494,7 +520,7 @@ export async function buildApp(options: AppOptions) {
       return current.deletedAt === undefined && task && current.taskId === note.taskId
         ? [{ note, taskId: task.id, title: task.title, status: task.status, ...(task.status === 'building' && task.review?.ready ? { ready: true as const } : {}) }] : [];
     });
-    return { ...state, document: scopeDocument.document, annotations, inFlightMarks, ...(scope ? { noteSections: scope.sections, unplacedSectionNotes: scope.unplaced, ...(scope.pageLayouts && Object.keys(scope.pageLayouts).length ? { notePageLayouts: scope.pageLayouts } : {}) } : {}) };
+    return { ...state, document: scopeDocument.document, annotations, inFlightMarks, ...(looked === pending ? { noteSectionsPending: true } : {}), ...(scope ? { noteSections: scope.sections, unplacedSectionNotes: scope.unplaced, ...(scope.pageLayouts && Object.keys(scope.pageLayouts).length ? { notePageLayouts: scope.pageLayouts } : {}) } : {}) };
   }
 
   app.get<{ Querystring: { busy?: string } }>('/api/health', request => {
@@ -586,11 +612,16 @@ export async function buildApp(options: AppOptions) {
   // Detection starts host processes. All tabs and personal remote connections
   // share one budget and one in-flight probe; polling other routes is unaffected.
   await app.register(async latex => {
-    await latex.register(rateLimit, { max: 5, timeWindow: 10000, keyGenerator: () => 'latex-installation' });
+    await latex.register(rateLimit, { max: 5, timeWindow: 10000, keyGenerator: request => request.routeOptions.url || 'latex-installation' });
     let probe: ReturnType<typeof detectLatex> | undefined;
     latex.get('/api/runtime/latex', () => {
       probe ??= (options.latexInstallation || detectLatex)().finally(() => { probe = undefined; });
       return probe;
+    });
+    let typstProbe: ReturnType<typeof detectTypst> | undefined;
+    latex.get('/api/runtime/typst', () => {
+      typstProbe ??= (options.typstInstallation || detectTypst)().finally(() => { typstProbe = undefined; });
+      return typstProbe;
     });
     // The experimental PhiTeX compiler, for every paper on this host.
     let phitex: ReturnType<typeof detectPhitex> | undefined;
@@ -624,8 +655,10 @@ export async function buildApp(options: AppOptions) {
     app.post('/api/updates/install', request => updates.install((request.body as any)?.version, local(request)));
     app.post('/api/updates/cancel', request => updates.cancel(local(request)));
   }
-  app.get('/api/state', async (request, reply) => {
+  app.get<{ Querystring: { paper?: string } }>('/api/state', async (request, reply) => {
     await options.prepareDemo?.();
+    const watched = request.query?.paper && store.findProject(request.query.paper);
+    if (watched) paperWatch.lease(watched.id, watched.path);
     // Check the backend environment (Linux when using WSL), again on each poll
     // so installing Git unlocks version management without a page reload.
     const host = resolveHostChrome(options.hostChrome, request.headers, request.raw.socket.remoteAddress);
@@ -642,6 +675,8 @@ export async function buildApp(options: AppOptions) {
       gitAvailable: Boolean(findExecutable('git')),
       browserBridge: isDesktopBrowserAvailable(),
       overleaf: overleaf.state(),
+      paperRevisions: paperWatch.revisions(),
+      manuscriptRevision,
       csrf: options.csrf,
     });
     // The app polls every second or two and most polls find nothing new: those
@@ -826,6 +861,9 @@ export async function buildApp(options: AppOptions) {
     overleaf.on('change', change);
     overleaf.on('presence', presence);
     manuscripts.on('change', paper);
+    // A paper's folder changed: the state read next carries its revision.
+    const files = () => reply.raw.write('event: paper\ndata: {}\n\n');
+    paperWatch.on('change', files);
     const heartbeat = setInterval(() => reply.raw.write(': heartbeat\n\n'), 15000);
     let sessionExpiryTimer: NodeJS.Timeout | undefined;
     let offSessionRevoked: (() => void) | undefined;
@@ -844,7 +882,7 @@ export async function buildApp(options: AppOptions) {
       eventStreams.delete(reply.raw);
       offSessionRevoked?.();
       if (sessionExpiryTimer) clearTimeout(sessionExpiryTimer);
-      clearInterval(heartbeat); if (timer) clearTimeout(timer); if (paperTimer) clearTimeout(paperTimer); if (presenceTimer) clearTimeout(presenceTimer); workspace.off('change', change); overleaf.off('change', change); overleaf.off('presence', presence); manuscripts.off('change', paper);
+      clearInterval(heartbeat); if (timer) clearTimeout(timer); if (paperTimer) clearTimeout(paperTimer); if (presenceTimer) clearTimeout(presenceTimer); workspace.off('change', change); overleaf.off('change', change); overleaf.off('presence', presence); manuscripts.off('change', paper); paperWatch.off('change', files);
     });
   });
   app.post('/api/reconnect', async () => { await workspace.connect(true); return workspace.snapshot().runtime; });
@@ -1113,6 +1151,7 @@ export async function buildApp(options: AppOptions) {
     manuscripts.forgetProject(id);
     changes.forgetProject(id);
     documentSync.unwatch(id);
+    paperWatch.forget(id);
   };
   app.post<{ Params: { id: string } }>('/api/projects/:id/path', async request => {
     requireMultiPaper();
@@ -1174,6 +1213,15 @@ export async function buildApp(options: AppOptions) {
   // Retry for a task whose preparation failed; it answers at once as well.
   app.post<{ Params: { id: string } }>('/api/tasks/:id/prepare', task, request => workspace.retryTask(request.params.id));
   app.post<{ Params: { id: string } }>('/api/tasks/:id/retry', task, request => workspace.retryTurn(request.params.id));
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/fork', task, async request => {
+    const b = (request.body || {}) as any;
+    const itemId = b.itemId === undefined ? undefined : string(b.itemId, 'Message ID', 256);
+    const beforeItemId = b.beforeItemId === undefined ? undefined : string(b.beforeItemId, 'Message ID', 256);
+    if (itemId && beforeItemId) throw Object.assign(new Error('Specify either itemId or beforeItemId, not both.'), { statusCode: 400 });
+    const title = b.title === undefined ? undefined : optional(b.title, 'Task title', 120);
+    const id = b.id === undefined ? undefined : string(b.id, 'Task ID', 64);
+    return workspace.forkTask(request.params.id, { itemId, beforeItemId, title, id });
+  });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/agent', task, request => {
     const body = (request.body || {}) as any;
     if (!isAgentId(body.agent)) throw new Error('Choose a valid destination agent.');
@@ -1472,13 +1520,20 @@ export async function buildApp(options: AppOptions) {
     const returnedNotes = new Map<string, number>();
     if (b.notes !== undefined) {
       if (!Array.isArray(b.notes) || !b.notes.length || feedback) throw new Error('Select valid review notes.');
+      const hasChatReplyContext = Boolean(skill || (typeof b.text === 'string' && b.text.trim()));
       reviewNotes = b.notes.map((note: any) => {
         if (!note || typeof note !== 'object') throw new Error('Select valid review notes.');
         if (note.group !== undefined && !isNoteGroup(note.group)) throw new Error('Invalid annotation group.');
         if (note.kind !== undefined && !isMarkKind(note.kind)) throw new Error('Invalid kind of mark.');
         // Review marks carry the same actions and quick-note labels as manuscript annotations.
         const stamp = note.stamp === undefined ? '' : string(note.stamp, 'Quick note name', 40).replace(/[·\n]/g, ' ').trim();
-        const comment = note.group || note.kind === 'delete' ? optional(note.comment, 'Note') : string(note.comment, 'Note');
+        const paper = note.paper === undefined ? undefined : notePaper(note.paper, task.review?.round || 0);
+        const chat = note.chat === undefined ? undefined : noteChat(note.chat);
+        if (paper && chat) throw new Error('Invalid note location.');
+        const quote = chat ? string(note.quote, 'Chat excerpt') : optional(note.quote, 'PDF text');
+        const comment = chat
+          ? (hasChatReplyContext ? optional(note.comment, 'Note') : string(note.comment, 'Note'))
+          : (note.group || note.kind === 'delete' ? optional(note.comment, 'Note') : string(note.comment, 'Note'));
         let noteId = note.id, groupInstruction: string | undefined;
         if (note.returnedFrom) {
           const original = string(note.returnedFrom.original, 'Note ID', 100);
@@ -1495,10 +1550,7 @@ export async function buildApp(options: AppOptions) {
           if (!source || !Array.isArray(source.lines) || source.lines.length !== 2 || !source.lines.every((line: unknown) => Number.isSafeInteger(line) && Number(line) >= 1) || source.lines[1] < source.lines[0]) throw new Error('Invalid note location.');
           return { file: string(source.file, 'Source file', 4096), lines: source.lines as [number, number] };
         });
-        const paper = note.paper === undefined ? undefined : notePaper(note.paper, task.review?.round || 0);
-        const chat = note.chat === undefined ? undefined : noteChat(note.chat);
-        if (paper && chat) throw new Error('Invalid note location.');
-        return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote: optional(note.quote, 'PDF text'), comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
+        return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote, comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
       });
     }
     const enqueueOrigin = workspace.enqueueContext(task.id);
@@ -1712,7 +1764,12 @@ export async function buildApp(options: AppOptions) {
     warmProjectReviews(request.params.id);
     return manuscript(request.params.id, false, await requestedDocument(request));
   });
-  app.get<{ Params: { id: string } }>('/api/projects/:id/git', project(), request => gitStatus(store.project(request.params.id).path));
+  app.get<{ Params: { id: string } }>('/api/projects/:id/git', project(), async request => {
+    const { id, path: root } = store.project(request.params.id);
+    await paperWatch.lease(id, root);
+    paperWatch.observed(id);
+    return gitStatus(root);
+  });
   // The paper's library: every bibliography entry, its problems, its online
   // check and its PDF. Online, missing PDFs are looked for; Zotero's are
   // used unless the author turned that off in Settings.
@@ -2125,7 +2182,7 @@ export async function buildApp(options: AppOptions) {
       // are on the one it compiled until now; the review engine marks its
       // tasks as it starts. A task prepared later takes the engine's record.
       store.transaction(() => {
-        for (const note of store.annotations(project.id, true)) if (!note.document) store.saveAnnotation({ ...note, document: previous });
+        for (const note of store.annotations(project.id, true)) if (!note.document) store.saveAnnotation({ ...note, document: previous }, false);
         for (const task of store.tasks()) if (task.projectId === project.id && !task.document) store.updateTask(task.id, { document: previous });
       });
       if (store.tasks().some(task => task.projectId === project.id)) await connectReview(project.path);
@@ -2297,24 +2354,21 @@ export async function buildApp(options: AppOptions) {
     const commit = typeof body.commit === 'string' && body.commit.trim() ? body.commit.trim().slice(0, 64) : undefined;
     const cached = manuscripts.cachedBuild(request.params.id, note.document);
     const buildKey = cached?.status === 'ready' ? cached.key : null;
-    const saved = store.saveAnnotation({
+    return store.saveAnnotation({
       ...note,
       resolution: { actor: 'user', at: Date.now(), buildKey, ...(commit ? { commit } : {}), ...(summary ? { note: summary } : {}) },
     });
-    manuscripts.emit('change');
-    return saved;
   });
   app.post<{ Params: { id: string; note: string } }>('/api/projects/:id/annotations/:note/unresolve', project(), request => {
     const note = editableAnnotation(request.params.id, request.params.note);
-    const saved = note.resolution ? store.saveAnnotation(clearResolution(note)) : note;
-    manuscripts.emit('change');
-    return saved;
+    return note.resolution ? store.saveAnnotation(clearResolution(note)) : note;
   });
   app.post<{ Params: { id: string; note: string } }>('/api/projects/:id/annotations/:note/delete', project(), request => {
     const note = store.annotation(request.params.id, request.params.note);
     if (isTaskReviewNote(note)) throw new Error('Manage this suggestion in its AI review task, or copy it to the manuscript first.');
     if (workspace.annotationSending(note.id)) throw new Error('This note is being sent. Wait for the task to finish creating.');
-    store.deleteAnnotation(request.params.id, request.params.note); return { ok: true };
+    store.deleteAnnotation(request.params.id, request.params.note);
+    return { ok: true };
   });
   app.post<{ Params: { id: string; note: string } }>('/api/projects/:id/annotations/:note/restore', project(), async request => {
     const note = store.annotation(request.params.id, request.params.note);

@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DATA, ENGINE } from './paths.ts';
+import { sameText, withEolOf } from '../../engine/src/core/eol.ts';
 import { mergeInProgress, workingTree } from './manuscript.ts';
 import { ignorePattern } from '../commit.ts';
 import { checker, confirmations, engine as referenceEngine } from './references.ts';
@@ -456,6 +458,15 @@ export class Changes {
       if (next.join('') !== lines(index[file]).join('')) writeIndex(file, next);
     };
     const revert: Revert = { id: randomUUID(), files: [], signatures: units.map(signature) };
+    // The file on disk is the one compared when its bytes are the snapshot's,
+    // or when Git, under the repository's own line-ending rules for it, would
+    // store it as the snapshot's text; then the two differ in line endings alone.
+    const onDisk = (file: string, absolute: string, disk: Buffer | null): 'exact' | 'normalized' | null => {
+      if (same(disk, work[file])) return 'exact';
+      if (!sameText(disk, work[file])) return null;
+      const stored = execFileSync('git', ['hash-object', '--path', file, '--', absolute], { cwd: root }).toString().trim();
+      return stored === repo.text(['rev-parse', `${snapshot.after}:${file}`]) ? 'normalized' : null;
+    };
     if (action === 'revert') {
       // Validate and compute every file's revert before mutating disk or the index.
       const planned = files.map(file => {
@@ -466,10 +477,15 @@ export class Changes {
         const headMode = head[file] === null ? null : repo.mode(snapshot.before, file);
         if (headMode && headMode !== '100644' && headMode !== '100755') throw new Error(`${file} is not a regular file, so it cannot be reverted here.`);
         const disk = readBytes(absolute);
-        if (!same(disk, work[file])) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
+        // The snapshot has Git's stored text, which may differ from disk in line endings alone.
+        const state = onDisk(file, absolute, disk);
+        if (!state) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
         const next = head[file] !== null && !whole ? revertUnits(head[file], work[file], part) : null;
         if (head[file] !== null && !whole && next === null) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
-        return { file, part, whole, absolute, next };
+        // Where Git converts this file's line endings, the reverted text takes
+        // the file's; otherwise it is Git's exactly.
+        const normalized = state === 'normalized';
+        return { file, part, whole, absolute, normalized, next: next && normalized ? withEolOf(next, disk) : next };
       });
       const applied: Revert['files'] = [];
       try {
@@ -479,7 +495,7 @@ export class Changes {
           const stat = fs.lstatSync(item.absolute, { throwIfNoEntry: false });
           if (stat && !stat.isFile()) throw new Error(`${item.file} is not a regular file, so it cannot be reverted here.`);
           const disk = readBytes(item.absolute);
-          if (!same(disk, work[item.file])) throw conflict(`${item.file} changed on disk since this comparison. Wait for it to update.`);
+          if (!onDisk(item.file, item.absolute, disk)) throw conflict(`${item.file} changed on disk since this comparison. Wait for it to update.`);
           const record: Revert['files'][number] = {
             path: item.file,
             disk,
@@ -490,7 +506,11 @@ export class Changes {
           };
           applied.push(record);
           if (head[item.file] === null) { repo.run(['rm', '--cached', '-q', '--ignore-unmatch', '--', item.file]); fs.rmSync(item.absolute, { force: true }); }
-          else if (item.whole) repo.run(['checkout', 'HEAD', '--', item.file]);
+          else if (item.whole) {
+            repo.run(['checkout', 'HEAD', '--', item.file]);
+            const restored = item.normalized && readBytes(item.absolute), text = restored && withEolOf(restored, disk);
+            if (text && restored && !text.equals(restored)) fs.writeFileSync(item.absolute, text);
+          }
           else { fs.writeFileSync(item.absolute, item.next!); unstage(item.file, item.part); }
           record.written = readBytes(item.absolute);
           record.indexAfter = entry(item.file);

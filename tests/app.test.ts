@@ -55,6 +55,12 @@ async function fixture(latexInstallation: AppOptions['latexInstallation'] = asyn
 
 }
 
+function countManuscriptChanges(manuscripts: Manuscripts) {
+  let changes = 0;
+  manuscripts.on('change', () => changes++);
+  return () => changes;
+}
+
 test('closing the app ends an open workspace event stream', async () => {
   const f = await fixture();
   const controller = new AbortController();
@@ -424,6 +430,32 @@ test('concurrent LaTeX detections share a probe and failures allow another attem
   } finally { fail(new Error('Test complete')); await Promise.allSettled(responses); await f.close(); }
 });
 
+test('concurrent Typst detections share a probe and rate-limit independently of LaTeX', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  let typstProbes = 0, release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const f = await fixture(
+    async () => ({ distribution: 'MacTeX', version: '2026', path: '/usr/local/texlive/2026' }),
+    {},
+    { typstInstallation: async () => { typstProbes++; await gate; return { version: '0.15.1', path: '/opt/homebrew/bin/typst' }; } },
+  );
+  const responses = Array.from({ length: 5 }, () => f.local.inject({ url: '/api/runtime/typst', headers: LOCAL }).then(reply => reply));
+  try {
+    assert.equal((await f.local.inject({ url: '/api/runtime/typst', headers: LOCAL })).statusCode, 429);
+    // Exhausting /api/runtime/typst must not consume /api/runtime/latex's rate-limit budget.
+    assert.equal((await f.local.inject({ url: '/api/runtime/latex', headers: LOCAL })).statusCode, 200);
+    assert.equal(typstProbes, 1);
+    release();
+    for (const reply of await Promise.all(responses)) {
+      assert.equal(reply.statusCode, 200);
+      assert.deepEqual(reply.json(), { version: '0.15.1', path: '/opt/homebrew/bin/typst' });
+    }
+    t.mock.timers.tick(10001);
+    assert.equal((await f.local.inject({ url: '/api/runtime/typst', headers: LOCAL })).statusCode, 200);
+    assert.equal(typstProbes, 2);
+  } finally { release(); await Promise.allSettled(responses); await f.close(); }
+});
+
 test('diagnostics require CSRF and resolve only registered paper IDs', async () => {
   const f = await fixture();
   try {
@@ -439,6 +471,20 @@ test('diagnostics require CSRF and resolve only registered paper IDs', async () 
     assert.deepEqual(f.diagnosticRequests, [{ repo: '/unused/thesis', port: 7274 }]);
     assert.equal((await f.local.inject({ ...request, headers, payload: {} })).statusCode, 200);
     assert.deepEqual(f.diagnosticRequests[1], { repo: undefined, port: 7274 });
+  } finally { await f.close(); }
+});
+
+test('reading a manuscript saves reanchored positions without announcing another change', async () => {
+  const f = await fixture();
+  try {
+    f.store.saveAnnotation({ id: 'note', projectId: 'thesis', key: 'old', page: 0, rect: [0, 0, 1, 1], comment: 'Fix', quote: '', source: null, createdAt: 1 });
+    f.manuscripts.state = async () => ({ git: { branch: 'main', upstream: null, ahead: 0, behind: 0, files: [], head: null }, build: { key: 'new', status: 'ready', current: true } });
+    f.manuscripts.reanchor = async (_id, _root, notes) => notes.map(note => ({ ...note, key: 'new', page: 2 }));
+    const changes = countManuscriptChanges(f.manuscripts);
+    const response = await f.local.inject({ url: '/api/projects/thesis/manuscript', headers: LOCAL });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(f.store.annotation('thesis', 'note').key, 'new');
+    assert.equal(changes(), 0);
   } finally { await f.close(); }
 });
 
@@ -678,10 +724,12 @@ test('annotation subsets go to separate agents while unselected notes keep their
   try {
     const notes: Annotation[] = ['first', 'second', 'kimi-note', 'later'].map((id, index) => ({ id, projectId: 'thesis', key: 'pdf', page: index, rect: [0.1, 0.2, 0.4, 0.3], quote: `Original text ${id}`, comment: `Revise ${id}.`, source: null, group: 'yellow', createdAt: index + 1 }));
     notes.forEach(note => f.store.saveAnnotation(note));
+    const changes = countManuscriptChanges(f.manuscripts);
     for (const [index, agent] of ['codex', 'claude', 'kimi'].entries()) {
       const id = `subset-note-task-${index}`, payload = { id, projectId: 'thesis', title: 'Revise one annotation', instructions: '', agent, annotations: [notes[index].id] };
       const response = await f.local.inject({ method: 'POST', url: '/api/tasks', headers: f.as, payload });
       assert.equal(response.statusCode, 200, response.body);
+      assert.equal(changes(), index + 1, 'attaching a note refreshes in-flight marks');
       assert.equal(response.json().agent, agent);
       assert.deepEqual(f.store.items(id)[0].meta?.notes?.map(note => note.id), [notes[index].id]);
       assert.deepEqual(f.store.annotations('thesis').filter(note => !note.taskId), notes.slice(index + 1));
@@ -864,6 +912,56 @@ test('chat annotation validation accepts valid spans and rejects invalid offsets
       { where: 'Chat · You', quote: 'Check Lemma 1', comment: 'Verify edge case.', id: 'c2', chat: validChatNoOffsets },
     ]);
     assert.match(accepted.json().prompt, /Chat excerpt: "Theorem 2 proof"/);
+
+    // Uncommented chat quotes are accepted only when paired with main request text or a valid skill,
+    // while standalone empty chat quotes and ordinary ungrouped PDF notes stay rejected.
+    const emptyChat = { id: 'c3', where: 'Chat · Codex', quote: 'Theorem 2 proof', comment: '', chat: validChat };
+    const emptyPdf = { id: 'p1', where: 'Round 1 · Before', quote: 'Original text.', comment: '' };
+    for (const [payload, expectedError] of [
+      [{ requestKey: 'empty-chat-alone', text: '', notes: [emptyChat] }, 'Note is required.'],
+      [{ requestKey: 'empty-chat-spaces', text: '   ', notes: [emptyChat] }, 'Note is required.'],
+      [{ requestKey: 'empty-chat-grouped', text: '', notes: [{ ...emptyChat, group: 'yellow' }] }, 'Note is required.'],
+      [{ requestKey: 'empty-chat-delete', text: '', notes: [{ ...emptyChat, kind: 'delete' }] }, 'Note is required.'],
+      [{ requestKey: 'empty-chat-missing-quote', text: 'Explain this.', notes: [{ ...emptyChat, quote: '' }] }, 'Chat excerpt is required.'],
+      [{ requestKey: 'empty-chat-whitespace-quote', text: 'Explain this.', notes: [{ ...emptyChat, quote: '   ' }] }, 'Chat excerpt is required.'],
+      [{ requestKey: 'empty-chat-unknown-skill', text: '', skill: 'does-not-exist', notes: [emptyChat] }, 'The skill "does-not-exist" is not available for this paper.'],
+      [{ requestKey: 'empty-pdf-with-text', text: 'Tighten this paragraph.', notes: [emptyPdf] }, 'Note is required.'],
+    ] as const) {
+      const rejected = await f.local.inject({ method: 'POST', url: '/api/tasks/thesis-task/messages', headers: f.as, payload });
+      assert.equal(rejected.statusCode, 400, JSON.stringify({ payload, response: rejected.json() }));
+      assert.equal(rejected.json().error, expectedError);
+    }
+
+    const withMainText = await f.local.inject({
+      method: 'POST',
+      url: '/api/tasks/thesis-task/messages',
+      headers: f.as,
+      payload: { requestKey: 'empty-chat-with-text', text: 'Can you also compare with Polyak step sizes?', notes: [emptyChat] },
+    });
+    assert.equal(withMainText.statusCode, 200, withMainText.body);
+    assert.match(withMainText.json().prompt, /Overall request: Can you also compare with Polyak step sizes\?/);
+    assert.match(withMainText.json().prompt, /Chat excerpt: "Theorem 2 proof"/);
+
+    const withPastedText = await f.local.inject({
+      method: 'POST',
+      url: '/api/tasks/thesis-task/messages',
+      headers: f.as,
+      payload: { requestKey: 'empty-chat-with-pasted', text: 'Pasted excerpt line 1\nPasted excerpt line 2', notes: [emptyChat] },
+    });
+    assert.equal(withPastedText.statusCode, 200, withPastedText.body);
+    assert.match(withPastedText.json().prompt, /Overall request: Pasted excerpt line 1/);
+
+    const skillsRes = await f.local.inject({ method: 'GET', url: '/api/projects/thesis/skills', headers: f.as });
+    assert.equal(skillsRes.statusCode, 200, skillsRes.body);
+    const skillId = skillsRes.json().skills.find((item: { output?: string }) => item.output !== 'annotations')?.id;
+    assert.ok(skillId, 'expected at least one non-annotation builtin skill');
+    const withSkill = await f.local.inject({
+      method: 'POST',
+      url: '/api/tasks/thesis-task/messages',
+      headers: f.as,
+      payload: { requestKey: 'empty-chat-with-skill', text: '', skill: skillId, notes: [emptyChat] },
+    });
+    assert.equal(withSkill.statusCode, 200, withSkill.body);
   } finally { await f.close(); }
 });
 
@@ -946,7 +1044,9 @@ test('return unresolved task annotations without changing the original submissio
     assert.ok((await results()).json().notes.every((note: any) => note.returned === undefined));
     f.store.updateTask(taskId, { status: 'reviewing', preparation: undefined });
     const oldItems = f.store.items(taskId), oldTask = f.store.task(taskId);
+    const changes = countManuscriptChanges(f.manuscripts);
     const [first, repeat] = await Promise.all([returns('rejected'), returns('rejected')]);
+    assert.equal(changes(), 1, 'only the first return creates a copy');
     assert.equal(await count(), 2, 'Concurrent returns count the new copy once');
     assert.equal(first.statusCode, 200, first.body);
     assert.deepEqual(repeat.json(), first.json());
@@ -1007,10 +1107,12 @@ test('return unresolved task annotations without changing the original submissio
     const edited = await f.local.inject({ method: 'POST', url: '/api/projects/thesis/annotations/' + returned.id, headers: f.as, payload: { comment: 'Keep my edited note.' } });
     assert.equal(edited.statusCode, 200, edited.body);
     assert.equal((await undoReturn('unsent', returned.createdAt)).statusCode, 400);
+    const beforeUndo = changes();
     const undone = await undoReturn('rejected', returned.createdAt);
     assert.equal(undone.statusCode, 200, undone.body);
     assert.deepEqual(undone.json(), { returned: false, removed: returned.id });
     assert.deepEqual((await undoReturn('rejected', returned.createdAt)).json(), undone.json());
+    assert.equal(changes() - beforeUndo, 1, 'undo and its retry remove the copy once');
     assert.deepEqual((await results()).json().notes.map((result: any) => result.returned), [false, false, true]);
     assert.deepEqual((await get(manuscript)).json().annotations.map((note: Annotation) => note.id), ['unsent', unplaced.id]);
 
@@ -1184,6 +1286,7 @@ test('this host and the tailnet keep working as before, and refuse Funnel traffi
 
 test('a note is saved at once while SyncTeX finds its source', async () => {
   const f = await fixture();
+  const changes = countManuscriptChanges(f.manuscripts);
   let release!: () => void;
   const lookup = new Promise<void>(resolve => { release = resolve; });
   f.manuscripts.locate = async () => { await lookup; return { quote: 'Located text', source: { file: 'main.tex', lines: [7, 8], excerpt: undefined } }; };
@@ -1193,12 +1296,107 @@ test('a note is saved at once while SyncTeX finds its source', async () => {
     assert.equal(created.statusCode, 200, created.body);
     assert.equal(created.json().source, null);
     assert.equal(created.json().quote, 'Selected text');
+    assert.equal(changes(), 1, 'the new note refreshes section assignments');
     release();
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(changes(), 2, 'the delayed source reaches open views');
     const stored = f.store.annotation('thesis', created.json().id);
     assert.deepEqual(stored.source, { file: 'main.tex', lines: [7, 8] });
     assert.equal(stored.quote, 'Located text');
     assert.equal(stored.comment, 'Tighten this.');
+  } finally { await f.close(); }
+});
+
+test('annotation transactions notify only after commit and discard rolled-back changes', async () => {
+  const f = await fixture();
+  try {
+    const note: Annotation = { id: 'note', projectId: 'thesis', key: 'pdf', page: 0, rect: [0, 0, 1, 1], comment: 'Original', quote: '', source: null, createdAt: 1 };
+    const changes = countManuscriptChanges(f.manuscripts);
+    f.manuscripts.on('change', () => assert.equal(f.store.db.isTransaction, false));
+    const fail = () => f.store.transaction(() => {
+      f.store.saveAnnotation(note);
+      throw new Error('cancel');
+    });
+    assert.throws(fail, /cancel/);
+    f.store.transaction(() => { assert.throws(fail, /cancel/); });
+    assert.equal(changes(), 0);
+    assert.equal(f.store.findAnnotation('thesis', note.id), undefined);
+    f.store.transaction(() => {
+      f.store.transaction(() => f.store.saveAnnotation(note));
+      f.store.saveAnnotation({ ...note, id: 'another' });
+      assert.equal(changes(), 0);
+    });
+    assert.equal(changes(), 1);
+    await f.local.close();
+    f.store.deleteAnnotation('thesis', note.id);
+    assert.equal(changes(), 1, 'closing the app disconnects the store listener');
+  } finally { await f.close(); }
+});
+
+test('queueing and releasing multiple task notes each refresh the manuscript once', async () => {
+  const f = await fixture();
+  try {
+    const taskId = 'thesis-task';
+    f.store.updateTask(taskId, { status: 'running' });
+    const notes = ['first', 'second'].map(id => f.store.saveAnnotation({
+      id, projectId: 'thesis', key: 'pdf', page: 0, rect: [0, 0, 1, 1], comment: 'Edit', quote: '', source: null, createdAt: 1,
+    }));
+    const changes = countManuscriptChanges(f.manuscripts);
+    const run = await f.workspace.enqueue(taskId, 'Revise', 'queued-notes', false, { notes });
+    assert.equal(changes(), 1);
+    assert.ok(f.store.annotations('thesis').every(note => note.taskId === taskId));
+    f.workspace.deleteQueuedRun(taskId, run.id);
+    assert.equal(changes(), 2);
+    assert.deepEqual(f.store.annotations('thesis'), notes);
+  } finally { await f.close(); }
+});
+
+test('agent annotations refresh the manuscript on creation and again when SyncTeX finishes', async () => {
+  const f = await fixture(), lookup = gate();
+  try {
+    f.manuscripts.state = async () => ({ git: { branch: 'main', upstream: null, ahead: 0, behind: 0, files: [], head: null }, build: { key: 'pdf', status: 'ready', current: true } });
+    f.manuscripts.pdf = () => '/unused.pdf';
+    f.manuscripts.snapshotPdf = async () => ({ key: 'pdf', lines: [{ id: 'p1-l1', page: 0, text: 'Passage', rect: [0, 0, 1, 1] }] });
+    f.manuscripts.locate = async () => { await lookup.opened; return { quote: 'Passage', source: { file: 'main.tex', lines: [7, 8] } }; };
+    const changes = countManuscriptChanges(f.manuscripts);
+    const create = () => f.workspace.paperTools!(f.store.task('thesis-task'), 'annotation_create',
+      { key: 'pdf', start: 'p1-l1', end: 'p1-l1', comment: 'Explain', requestId: 'agent-note' }, () => true);
+    await create();
+    assert.equal(changes(), 1);
+    await create();
+    assert.equal(changes(), 1, 'a retry does not write a second note');
+    lookup.release();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.store.annotations('thesis')[0].source?.file, 'main.tex');
+    assert.equal(changes(), 2);
+  } finally { lookup.release(); await f.close(); }
+});
+
+test('annotation edits, grouping, deletion and undo notify manuscript views once per mutation', async () => {
+  const f = await fixture();
+  f.manuscripts.document = async () => undefined;
+  const changes = countManuscriptChanges(f.manuscripts);
+  const post = async (operation: string, payload: object, expected = 1) => {
+    const before = changes();
+    const response = await f.local.inject({ method: 'POST', url: '/api/projects/thesis/annotations/' + operation, headers: f.as, payload });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(changes() - before, expected, operation);
+  };
+  try {
+    f.store.saveAnnotation({ id: 'note', projectId: 'thesis', key: 'pdf', page: 0, rect: [0, 0, 1, 1], comment: 'Original', quote: '', source: null, createdAt: 1 });
+    await post('note', { comment: 'Edited' });
+    await post('note/resolve', {});
+    await post('note/unresolve', {});
+    await post('note/unresolve', {}, 0);
+    await post('note', { group: 'blue' });
+    await post('regroup', [{ id: 'note', createdAt: 1, from: { group: 'blue' }, group: 'green' }]);
+    await post('note/delete', {});
+    await post('note/restore', {});
+    const batch = { batch: 'first', document: null, ids: ['note'] };
+    await post('clear', batch);
+    await post('undo-clear', batch);
+    await post('clear', { ...batch, ids: ['missing'], batch: 'second' }, 0);
+    await post('undo-clear', { ...batch, ids: ['missing'], batch: 'second' }, 0);
   } finally { await f.close(); }
 });
 
@@ -1599,8 +1797,10 @@ test('AI review findings stay in their task and copy individually, once, into th
     assert.equal((await get('/api/tasks/grant-task/ai-review')).statusCode, 400);
     assert.equal((await post(base + '/other-task/copy')).statusCode, 400);
     assert.equal((await post('/api/projects/thesis/annotations/finding-1/delete')).statusCode, 400);
+    const changes = countManuscriptChanges(f.manuscripts);
     const [first, retry] = await Promise.all([post(base + '/finding-1/copy'), post(base + '/finding-1/copy')]);
     assert.equal(first.statusCode, 200, first.body); assert.equal(retry.statusCode, 200, retry.body);
+    assert.equal(changes(), 1, 'only the adopted manuscript copy triggers a refresh');
     const copy = first.json().copy;
     assert.equal(copy.id, retry.json().copy.id);
     assert.equal(f.store.task('thesis-task').aiReview?.revision, 1, 'copy changes the review revision only once, even with concurrent retries');
@@ -1621,6 +1821,9 @@ test('AI review findings stay in their task and copy individually, once, into th
     assert.equal((await get('/api/projects/thesis/manuscript')).json().annotations.length, 2);
     assert.equal((await post(base + '/finding-1/restore')).statusCode, 200);
     assert.equal(f.store.task('thesis-task').aiReview?.revision, 3);
+    assert.equal((await post(base + '/finding-2/delete')).statusCode, 200);
+    assert.equal((await post(base + '/finding-2/restore')).statusCode, 200);
+    assert.equal(changes(), 1, 'failed copies and deleting or restoring task findings stay local to the review');
     assert.deepEqual((await get(base + '/pdf')).rawPayload, originalPdf, 'review PDF never follows a main-manuscript rebuild');
     assert.deepEqual(fs.readFileSync(pdf), originalPdf);
     f.store.deleteTask('thesis-task');
@@ -1725,6 +1928,11 @@ test('continuing after moving a paper recovers the archived review PDF before op
     assert.deepEqual((await get('/pdf')).rawPayload, original);
     assert.ok((await get('/words?page=0')).json().words.length > 0);
     assert.equal(await new Manuscripts().savedReviewPdf(moved, 'thesis-task'), relocated);
+    // Deleting the review takes its copy along; a review never deleted keeps it.
+    const other = await f.manuscripts.preserveReviewPdf(moved, 'other-task', path.resolve('tests/fixtures/outline.pdf'));
+    await f.manuscripts.forgetReviewPdf(moved, 'other-task');
+    assert.equal(fs.existsSync(path.dirname(other)), false);
+    assert.equal(await f.manuscripts.savedReviewPdf(moved, 'thesis-task'), relocated);
     f.manuscripts.placeReviewNote = async (_id, target, note, source) => {
       assert.equal(target, moved); assert.equal(source, relocated);
       return { ...note, key: 'current-main' };

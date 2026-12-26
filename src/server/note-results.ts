@@ -6,6 +6,7 @@ import { noteAnchor, readNotesInstructions } from '../notes.ts';
 import { entrySpans, isHayagrivaText, parseBibliography, type BibEntry } from '../../engine/src/core/bib-parse.ts';
 import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
+import { eolMatch } from '../../engine/src/core/eol.ts';
 import { taskRoute, type ReviewClient } from './review.ts';
 import { refineBibReplaceOp, sameLineBibEntryRanges } from './note-links.ts';
 import type { Op } from '../../engine/src/types.ts';
@@ -1536,13 +1537,14 @@ export function preparedOptionEdits(option: PreparedNoteOptions['options'][numbe
   for (const patch of option.edits) {
     const source = files.get(patch.file);
     if (source === undefined) throw new Error('The option targets an unrelated source file.');
-    const at = source.indexOf(patch.find);
-    if (at < 0 || source.indexOf(patch.find, at + 1) >= 0) throw new Error('The option source is missing or ambiguous.');
-    for (const [, i, j, x, y] of textEdits(patch.find, patch.replace)) {
+    // The agent read the file on disk, which may differ from the round's Git text in line endings.
+    const { find, replace, at: places } = eolMatch(source, patch.find, patch.replace), at = places[0];
+    if (places.length !== 1) throw new Error('The option source is missing or ambiguous.');
+    for (const [, i, j, x, y] of textEdits(find, replace)) {
       const start = at + i, end = at + j;
       const edits = changes.get(patch.file) || [];
       if (edits.some(edit => start <= edit.end && edit.start <= end)) throw new Error('The option has overlapping patches.');
-      edits.push({ start, end, text: patch.replace.slice(x, y) });
+      edits.push({ start, end, text: replace.slice(x, y) });
       changes.set(patch.file, edits);
     }
   }
@@ -1690,17 +1692,23 @@ export function matchOptionEdits(
     for (const edit of option.edits) {
       // Match `preparedOptionEdits` exact file-path lookup (do not normalize `./` prefixes).
       const file = typeof edit.file === 'string' ? edit.file : '';
-      const find = typeof edit.find === 'string' ? edit.find : '';
-      const replace = typeof edit.replace === 'string' ? edit.replace : '';
-      if (!file || !find.trim() || replace.includes('\0')) { optionValid = false; break; }
+      const given = typeof edit.find === 'string' ? edit.find : '';
+      const proposed = typeof edit.replace === 'string' ? edit.replace : '';
+      if (!file || !given.trim() || proposed.includes('\0')) { optionValid = false; break; }
       if (unreadableFiles?.has(file)) { optionValid = false; break; }
       const inFile = changed.filter(unit => unit.file === file);
       if (!inFile.length) { optionValid = false; break; }
-      const diffs = textEdits(find, replace);
       const fullSource = proposedFiles?.get(file);
+      // The agent read the file on disk, which may differ from the round's Git
+      // text in line endings: the file and each excerpt are matched with eolMatch,
+      // and `find`, `replace` and `diffs` are those of the single match.
+      let find = given, replace = proposed, diffs = textEdits(find, replace);
+      const use = (match: { find: string; replace: string }) => { ({ find, replace } = match); diffs = textEdits(find, replace); };
       if (fullSource !== undefined) {
-        const at = fullSource.indexOf(find);
-        if (at < 0 || fullSource.indexOf(find, at + 1) >= 0) { optionValid = false; break; }
+        const matched = eolMatch(fullSource, given, proposed);
+        if (matched.at.length !== 1) { optionValid = false; break; }
+        use(matched);
+        const at = matched.at[0];
         if (!diffs.length) continue;
         const unitHits: string[] = [];
         for (const unit of inFile) {
@@ -1725,17 +1733,21 @@ export function matchOptionEdits(
       }
       // Deduplicate occurrences across overlapping bounded source excerpts by exact proposed file offset.
       const hitsByFilePos = new Map<number, { members: { id: string; span: [number, number] }[]; pos: number }[]>();
+      let hit: { find: string; replace: string } | undefined;
       for (const group of contextGroups.values()) {
-        for (let pos = group.text.indexOf(find); pos >= 0; pos = group.text.indexOf(find, pos + 1)) {
+        const matched = eolMatch(group.text, given, proposed);
+        for (const pos of matched.at) {
           const filePos = group.proposedStart + pos;
           let list = hitsByFilePos.get(filePos);
           if (!list) { list = []; hitsByFilePos.set(filePos, list); }
           list.push({ members: group.members, pos });
+          hit ??= matched;
           if (hitsByFilePos.size > 1) break;
         }
         if (hitsByFilePos.size > 1) break;
       }
       if (hitsByFilePos.size === 1) {
+        use(hit!);
         // Validate unique `find` even for no-op patches (`find === replace`), matching `preparedOptionEdits`.
         if (!diffs.length) continue;
         const [[filePos, occurrences]] = [...hitsByFilePos.entries()];
@@ -1783,11 +1795,9 @@ export function matchOptionEdits(
         continue;
       }
       if (hitsByFilePos.size === 0 && contextless.length) {
-        const directHits = contextless.filter(unit => {
-          const first = unit.new_text.indexOf(find);
-          return first >= 0 && unit.new_text.indexOf(find, first + 1) < 0;
-        });
+        const directHits = contextless.filter(unit => eolMatch(unit.new_text, given, proposed).at.length === 1);
         if (directHits.length === 1) {
+          use(eolMatch(directHits[0].new_text, given, proposed));
           if (diffs.length) optionMatched.add(directHits[0].id);
           continue;
         }

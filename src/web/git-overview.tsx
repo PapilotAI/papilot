@@ -43,31 +43,35 @@ export function GitPane({ title, count, actions, open, onToggle, className = '',
 }
 
 // Repository history and related task worktrees in the Git workspace.
-export function GitRepository({ git, load, tasks, onOpenTask, taskStatus, hosted = false }: { git: GitStatus; load: (signal: AbortSignal) => Promise<GitOverview>; tasks: Task[]; onOpenTask: (id: string) => void; taskStatus: (task: Task) => ReactNode; hosted?: boolean }) {
+export function GitRepository({ git, revision: paperRevision, load, tasks, onOpenTask, taskStatus, hosted = false }: { git: GitStatus; revision?: number; load: (signal: AbortSignal) => Promise<GitOverview>; tasks: Task[]; onOpenTask: (id: string) => void; taskStatus: (task: Task) => ReactNode; hosted?: boolean }) {
   const [data, setData] = useState<GitOverview | null>(null), [error, setError] = useState('');
   const [loading, setLoading] = useState(true), [refresh, setRefresh] = useState(0);
   const [selectedPath, setSelectedPath] = useState(''), [expandedPath, setExpandedPath] = useState('');
   const [graphOpen, toggleGraph] = usePane('graph', true), [treesOpen, toggleTrees] = usePane('worktrees', false);
-  // Refresh after local Git changes, and poll other worktrees even when this
-  // checkout stays unchanged. Aborting old requests prevents stale overwrites.
-  const revision = JSON.stringify([git.head?.hash, git.branch, git.ahead, git.behind, git.files, git.merging]);
+  // Refresh after Git changes in this checkout or its folder, when a task's
+  // worktree may have moved, and on return to the window. Focus and
+  // visibility can both fire for one return. Only the latest read wins.
+  const revision = JSON.stringify([git.head?.hash, git.branch, git.ahead, git.behind, git.files, git.merging, paperRevision, tasks.map(task => [task.id, task.status, task.worktree])]);
   useEffect(() => {
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
+    let request = 0;
     async function update() {
-      if (document.hidden) { timer = setTimeout(update, 10_000); return; }
+      const id = ++request;
       setLoading(true);
       try {
         const result = await load(controller.signal);
-        if (!controller.signal.aborted) { setData(result); setError(''); }
+        if (id === request && !controller.signal.aborted) { setData(result); setError(''); }
       } catch (e) {
-        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
+        if (id === request && !controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
       } finally {
-        if (!controller.signal.aborted) { setLoading(false); timer = setTimeout(update, 10_000); }
+        if (id === request && !controller.signal.aborted) setLoading(false);
       }
     }
+    const resume = () => { if (!document.hidden) void update(); };
     void update();
-    return () => { controller.abort(); clearTimeout(timer); };
+    window.addEventListener('focus', resume);
+    document.addEventListener('visibilitychange', resume);
+    return () => { controller.abort(); window.removeEventListener('focus', resume); document.removeEventListener('visibilitychange', resume); };
   }, [load, revision, refresh]);
   const worktrees = data?.worktrees || [];
   const taskById = new Map(tasks.map(task => [task.id, task]));

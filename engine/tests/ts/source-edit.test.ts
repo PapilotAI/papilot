@@ -247,3 +247,14 @@ it("omits reviewed inline overlays on CRLF files while preserving CRLF line endi
   await app.sourceEdits.saveFile(crlfTask.name, { id: "crlf-save", round: round.number, file: METHOD, revision: file.revision, text: "First line.\nSaved second line.\n" });
   expect(fs.readFileSync(path.join(crlfTask.worktree, METHOD), "utf8")).toBe("First line.\r\nSaved second line.\r\n");
 });
+it("edits a change in a worktree checked out with CRLF over the round's LF text", async () => {
+  // `.gitattributes` `text`/`eol` rules check text out with CRLF on Windows
+  // while Git keeps the round's text with LF.
+  const file = path.join(task.worktree, METHOD), lf = fs.readFileSync(file, "utf8");
+  fs.writeFileSync(file, lf.replace(/\n/g, "\r\n"));
+  const source = app.sourceEdits.read(task.name, 1, "c001");
+  expect(source.text).toBe("Agent wording.\r\n");
+  await app.sourceEdits.save(task.name, { id: "crlf-edit", round: 1, change: "c001", revision: source.revision, text: "My wording.\n" });
+  await app.publisher.join();
+  expect(fs.readFileSync(file, "utf8")).toBe(lf.replace("Agent wording.", "My wording.").replace(/\n/g, "\r\n"));
+});

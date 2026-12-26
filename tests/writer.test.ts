@@ -171,6 +171,30 @@ test('the paper tools find text, outline sections and edit LaTeX without asking'
   await assert.rejects(call(tools, 'edit_file', { path: 'main.tex', edits: [{ old_text: 'section', new_text: 'x' }] }), /more than once/);
 });
 
+test('the writer reads, edits and replaces a CRLF file in its own line endings', async () => {
+  const dir = paper(), h = host(dir), tools = writerTools(h), file = path.join(dir, 'sections/windows.tex');
+  fs.writeFileSync(file, 'First line.\r\nSecond line.\r\nThird line.\r\n');
+  assert.doesNotMatch(await call(tools, 'read_file', { path: 'sections/windows.tex' }), /\r/, 'lines are shown without CR');
+  // A model copies what it read, with LF line breaks.
+  await call(tools, 'edit_file', { path: 'sections/windows.tex', edits: [{ old_text: 'First line.\nSecond line.', new_text: 'First line.\nA new line.\nSecond line.' }] });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'First line.\r\nA new line.\r\nSecond line.\r\nThird line.\r\n');
+  await call(tools, 'write_file', { path: 'sections/windows.tex', content: 'Only line.\nLast line.\n' });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Only line.\r\nLast line.\r\n');
+  // Two passages that differ only in line endings look alike in read_file, so neither is edited.
+  const mixed = 'Same text.\nNext.\nOther.\r\nSame text.\r\nNext.\r\n';
+  fs.writeFileSync(file, mixed);
+  await assert.rejects(call(tools, 'edit_file', { path: 'sections/windows.tex', edits: [{ old_text: 'Same text.\nNext.', new_text: 'Changed.' }] }), /more than once/);
+  assert.equal(fs.readFileSync(file, 'utf8'), mixed);
+  const twins = 'A\r\nB\nC\nA\nB\nC\n';
+  fs.writeFileSync(file, twins);
+  await assert.rejects(call(tools, 'edit_file', { path: 'sections/windows.tex', edits: [{ old_text: 'A\nB\nC', new_text: 'Changed.' }] }), /more than once/);
+  assert.equal(fs.readFileSync(file, 'utf8'), twins);
+  // A trailing CR stands for a line end, not part of a longer line.
+  fs.writeFileSync(file, 'Sample size = 10\r\n');
+  await assert.rejects(call(tools, 'edit_file', { path: 'sections/windows.tex', edits: [{ old_text: 'Sample size = 1\r', new_text: 'Sample size = 2\r' }] }), /not found/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Sample size = 10\r\n');
+});
+
 test('changing data asks first, a declined change is not made, and commands need chore mode', async () => {
   const dir = paper(), declined = host(dir, { approve: async () => false });
   await assert.rejects(call(writerTools(declined), 'edit_file', { path: 'data.csv', edits: [{ old_text: '1,2', new_text: '1,3' }] }), /declined/);
