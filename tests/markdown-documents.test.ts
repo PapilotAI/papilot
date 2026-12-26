@@ -435,6 +435,11 @@ test('DocumentSync flushes pending mirror writes on stop and syncs before/after 
     });
     assert.equal(restoreConflict.statusCode, 409);
     assert.equal(fs.readFileSync(f.file, 'utf8'), external3);
+    assert.equal(fs.readFileSync(mirror, 'utf8'), external3);
+    // The conflict also refreshes the preview. Let it finish using the
+    // project's notes before closing the store and removing the mirror.
+    const preview = await manuscripts.runBuild('md-http', root, { wait: true });
+    assert.equal(preview?.status, 'ready', preview?.error ?? undefined);
   } finally {
     updates.close();
     if (app) await app.close();
