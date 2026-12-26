@@ -73,7 +73,14 @@ mkdir -p build && echo pdf > build/main.pdf
 kill $(cat "${gates}/child-$key") 2>/dev/null
 exit 0
 `, { mode: 0o755 });
-  fs.writeFileSync(path.join(bin, "xdvipdfmx"), `#!/bin/sh\necho $$ > "${gates}/xdvipdfmx"\nsleep 300\n`, { mode: 0o755 });
+  // Publish both PIDs only after the viewer has forked. Otherwise cancellation
+  // can race the fork on macOS and leave a sleeper holding the output pipes.
+  fs.writeFileSync(path.join(bin, "xdvipdfmx"), `#!/bin/sh
+sleep 300 &
+child=$!
+echo "$$ $child" > "${gates}/viewer.tmp" && mv "${gates}/viewer.tmp" "${gates}/xdvipdfmx"
+wait "$child"
+`, { mode: 0o755 });
   previousPath = process.env.PATH;
   previousPool = process.env.PAPILOT_TEX_POOL;
   previousSlots = process.env.PAPILOT_TEX_POOL_SLOTS;
@@ -229,11 +236,12 @@ it.skipIf(!posix)("stops the xdvipdfmx that shows a pass", async () => {
   fs.writeFileSync(path.join(gates, "preview"), "");
   const stop = new AbortController(), build = builder.build(revisions[0], ["full"], null, { signal: stop.signal, pass: () => undefined });
   await until(() => fs.existsSync(path.join(gates, "xdvipdfmx")));
-  const viewer = Number(fs.readFileSync(path.join(gates, "xdvipdfmx"), "utf8"));
+  const [viewer, child] = fs.readFileSync(path.join(gates, "xdvipdfmx"), "utf8").trim().split(" ").map(Number);
   expect(alive(viewer)).toBe(true);
+  expect(alive(child)).toBe(true);
   stop.abort();
   await expect(build).rejects.toBeInstanceOf(Cancelled);
-  await until(() => !alive(viewer));
+  await until(() => !alive(viewer) && !alive(child));
   await leftNothing(started()[0]);
 }, 30000);
 

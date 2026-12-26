@@ -636,9 +636,10 @@ function slowTeX(base: string) {
   fs.mkdirSync(bin, { recursive: true });
   const wrapper = (name: string, source: string) => writeNodeCommand(bin, name, source).split(path.sep).join('/');
   const slow = wrapper('pdflatex', `const args=process.argv.slice(2);if(args[0]!=='--version'){require('fs').appendFileSync(${JSON.stringify(runs)},'run\\n');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,600);}const r=require('child_process').spawnSync(${JSON.stringify(real)},args,{stdio:'inherit'});process.exit(r.status??1);`);
-  // Nix may prepend its own TeX to PATH; select the delayed compiler explicitly.
-  const command = `-pdflatex="${process.execPath.split(path.sep).join('/')}" "${slow}" %O %S`;
-  wrapper('latexmk', `const r=require('child_process').spawnSync(${JSON.stringify(latexmk)},[${JSON.stringify(command)},...process.argv.slice(2)],{stdio:'inherit'});process.exit(r.status??1);`);
+  // -usepretex resets the compiler, so select the delayed one afterwards
+  // and keep %P to pass the build's preamble along with the input file.
+  const command = `-pdflatex="${process.execPath.split(path.sep).join('/')}" "${slow}" %O %P`;
+  wrapper('latexmk', `const r=require('child_process').spawnSync(${JSON.stringify(latexmk)},[...process.argv.slice(2),${JSON.stringify(command)}],{stdio:'inherit'});process.exit(r.status??1);`);
   const previous = process.env.PATH;
   process.env.PATH = `${bin}${path.delimiter}${previous}`;
   return { runs: () => fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8').trim().split('\n').length : 0, restore: () => { process.env.PATH = previous; } };
