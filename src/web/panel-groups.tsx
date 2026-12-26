@@ -34,6 +34,8 @@ export interface PanelTab {
   icon: string | ReactNode;
   /** Beside the label, such as a count or a task's attention dot. */
   badge?: ReactNode;
+  /** Appears next to the tab strip while this tab is selected. */
+  action?: ReactNode;
   /** Unsaved: the close button shows a dot until hovered. */
   dirty?: boolean;
   onClose?: () => void;
@@ -863,6 +865,7 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
           {own.filter(id => !byId.get(id)!.pinned).map(tabFor)}
         </div>
       </div>
+      {byId.get(selected)?.action}
       {options.menu && <span className="dock-handle" onPointerDown={event => { event.stopPropagation(); startMove(event, { group: group.id }); }}
         // A drag ends without opening the menu.
         onClickCapture={event => { if (moved.current && event.detail > 0) { moved.current = false; event.preventDefault(); event.stopPropagation(); } }}>

@@ -38,7 +38,7 @@ import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFin
 import { PaperWatch } from './paper-watch.ts';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion, versionHash } from './git-history.ts';
 import { ServerInputHistory } from './input-history.ts';
-import { locateSource, placeCompiledSource, placeSource, readFile, saveSource } from './manuscript-source.ts';
+import { locateSource, placeCompiledSource, readFile, saveSource } from './manuscript-source.ts';
 import { sourceCompletions } from './manuscript-completions.ts';
 import { compileTypstPreview } from './typst-preview.ts';
 import { captureAnchor, resolveAnchors, isSourceAnchor } from './manuscript-anchors.ts';
@@ -2229,9 +2229,10 @@ export async function buildApp(options: AppOptions) {
       return { ...saved, source: authored(project.id, saved.source), tree: await manuscripts.written(project.id, project.path), at };
     })));
   });
-  app.get<{ Params: { id: string }; Querystring: { key?: string; file?: string; start?: string; end?: string; near?: string } }>('/api/projects/:id/manuscript/source/place', project(), request => {
+  app.get<{ Params: { id: string }; Querystring: { key?: string; file?: string; start?: string; end?: string; near?: string; revision?: string } }>('/api/projects/:id/manuscript/source/place', project(), request => {
     const project = store.project(request.params.id), q = request.query;
-    return placeSource(manuscripts, project.id, String(q.key || ''), q.file, q.start, q.end, q.near);
+    const build = manuscripts.compiled(project.id, String(q.key || ''));
+    return placeCompiledSource(manuscripts, build, q.file, q.start, q.end, q.near, undefined, q.revision ? project.path : undefined, q.revision);
   });
   app.get<{ Params: { id: string }; Querystring: { taskId?: string; document?: string } }>('/api/projects/:id/manuscript/completions', project(), async request => {
     const current = store.project(request.params.id);

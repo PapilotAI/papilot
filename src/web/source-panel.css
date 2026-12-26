@@ -45,7 +45,7 @@
 .tool-source .pdf-container .page{cursor:text}
 @media(prefers-reduced-motion:reduce){.add-source,.source-panel .cm-source-flash::after{animation:none}}
 /* One panel at a time on a phone, like New task. */
-@media(max-width:680px),(pointer:coarse){.source-panel-bar{display:flex}.source-panel-save,.source-panel-close{min-block-size:36px;min-inline-size:36px}}
+@media(max-width:680px),(pointer:coarse){.source-panel-bar{display:flex}.source-panel-save,.source-panel-close,.source-forward{min-block-size:36px;min-inline-size:36px}}
 @media(max-width:680px){.add-source{width:40px;height:40px}.source-panel-message,.source-panel-note,.source-panel-error,.source-panel-problems{font-size:13px}.source-panel-problem{min-height:36px}}
 
 /* The editor in a window of its own, to put on another display; its tab

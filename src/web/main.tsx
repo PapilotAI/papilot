@@ -22,7 +22,7 @@ import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ignorePattern } from '../commit.ts';
 import { effectiveServiceTier, modelServiceTier, normalizeFavoriteModels, AGENT_IDS, isAgentId, isManualAgent, isTaskReviewNote, taskFinished } from '../shared.ts';
-import type { ChatgptProSettings as ChatgptProSettingsState, FavoriteModel, PendingRequest, TaskCommitReview, CompilerChoice, LatexInstallation, TypstInstallation, OpenAlexStatus, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
+import type { ChatgptProSettings as ChatgptProSettingsState, FavoriteModel, PendingRequest, TaskCommitReview, CompilerChoice, LatexInstallation, TypstInstallation, OpenAlexStatus, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, SourcePlace, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
 import { SkillPicker, skillName } from './skills.tsx';
 import { reviewDraft, useReviewDraft, reviewSubmission } from './review-draft.ts';
 import { ComposerDraft, sendsMessage, taskTitle, pendingReviewFeedback } from './composer.ts';
@@ -924,8 +924,8 @@ function PreparingTask({ task }: { task: Task }) {
 
 type ManuscriptPanel = 'pdf' | 'task' | 'source';
 // What the page asks of the manuscript: saving its notes before leaving, and
-// showing a note on the PDF.
-type ManuscriptHandle = NotesHandle & { show: (note: Annotation) => void };
+// showing a note or a source location on the PDF.
+type ManuscriptHandle = NotesHandle & { show: (note: Annotation) => void; showSource: (place: SourcePlace) => void };
 // The manuscript's pages: its PDF, or its uncommitted changes. New task and
 // the source editor are panels beside it (panel-groups.tsx), which the page
 // owns so that they stay while a task is open.
@@ -971,7 +971,13 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
     if (docView.current && !await docView.current.save()) return false;
     if (notesPanel.current && !await notesPanel.current.save()) return false;
     return true;
-  }, show: note => void show(note) }));
+  }, show: note => void show(note), showSource: ({ page, rect }) => {
+    // From Changes the reader has to mount. On a phone it already
+    // exists, and queues the jump until its panel has a size again.
+    if (!pdf.current) flushSync(() => setMode('pdf'));
+    pdf.current?.showPlace(page, rect);
+    if (phone()) setView('pdf');
+  } }));
   async function closeReadingNotes() {
     if (readingNotes && notesPanel.current && !await notesPanel.current.save()) return false;
     setReadingNotes(false); return true;
@@ -2746,6 +2752,10 @@ function App() {
         requestAnimationFrame(open);
       });
     },
+    onShowInPdf: manuscriptOpen ? place => {
+      panels.setFilled(null);
+      manuscriptNavigationGuard.current?.showSource(place);
+    } : undefined,
     onLine: (file, line) => {
       if (manuscriptMode.current === 'changes') manuscriptReview.current?.select(file, line);
       else if (file === liveMarkdownFile) manuscriptDoc.current?.revealLine(line);
@@ -3342,7 +3352,7 @@ function App() {
     return item && item.projectId === project.id && item.mode !== 'citations' ? [item] : [];
   }) : [];
   const sourceTab = (edit: typeof manuscriptSource, id: string, title?: string): PanelTab[] => edit.tab && edit.panel ? [{
-    id, label: edit.tab.name, title: title || edit.tab.file || t('Edit source'), icon: 'toolSource', dirty: edit.tab.dirty || edit.tab.saving, onClose: edit.close, keep: true, popOut: edit.popOut, content: edit.panel,
+    id, label: edit.tab.name, title: title || edit.tab.file || t('Edit source'), icon: 'toolSource', dirty: edit.tab.dirty || edit.tab.saving, onClose: edit.close, keep: true, popOut: edit.popOut, action: edit.tab.action, content: edit.panel,
   }] : [];
   const isBrowserTabVisible = (tabId: string) => {
     if (!desktopBrowser || !panelsShown || mobile || panels.hidden) return false;

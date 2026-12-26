@@ -4,6 +4,10 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- Jump from the cursor or selection in the manuscript's LaTeX editor to the corresponding passage in the PDF with **Show LaTeX source in PDF** or `⌘⇧Enter` / `Ctrl+Shift+Enter`.
+
 ### Fixed
 
 - An idle Papilot with a paper open no longer runs Git and walks the paper folder every few seconds: the server now watches the open paper's folder and snapshots it only after files change (at most once every 5 s), and edits saved by another editor, `git pull` or an agent reach the PDF preview, the Git panel and the diff without waiting for the next 5-second poll.
