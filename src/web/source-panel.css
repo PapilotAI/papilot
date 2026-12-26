@@ -17,6 +17,12 @@
   .panel-tabs:has(+.source-forward) .panel-tab[data-pinned]>[role=tab]{padding-inline:4px}
   .panel-strip>.source-forward{width:24px}
 }
+/* At the minimum panel width the label is already hidden. Its icon
+   and the two tab buttons still fit side by side. */
+@container panel-tab (60px <= width <= 80px){
+  .panel-tabs:has(+.source-forward) .panel-tab-action{display:grid}
+  .panel-tabs:has(+.source-forward) .panel-tab>[role=tab]{padding-inline:2px;justify-content:center}
+}
 .source-panel-message{display:flex;align-items:center;justify-content:center;gap:8px;margin:0;padding:24px 16px;color:var(--text-3);font-size:12px;line-height:1.45;text-align:center}
 .source-panel-note{margin:0;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--bg);color:var(--amber-text);font-size:12px;line-height:1.45}
 .source-panel-error{margin:0;padding:8px 16px;border-top:1px solid var(--line);color:var(--danger);font-size:12px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
