@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { which } from "../../src/core/process.ts";
-import { Fixture } from "./helpers.ts";
+import { Fixture, writeNodeCommand } from "./helpers.ts";
 
 const latexmk = which("latexmk");
 it.skipIf(!latexmk || !which("pdflatex"))("agent writes compile and render the round ahead, and the round reuses both", async () => {
@@ -21,7 +21,11 @@ it.skipIf(!latexmk || !which("pdflatex"))("agent writes compile and render the r
     const bin = path.join(f.base, "bin"), calls = path.join(f.base, "calls");
     fs.mkdirSync(bin);
     // Count actual compiler invocations, including cache misses during publish.
-    fs.writeFileSync(path.join(bin, "latexmk"), `#!/bin/sh\nprintf '%s\\n' "$PWD" >> '${calls}'\nexec '${latexmk}' "$@"\n`, { mode: 0o755 });
+    writeNodeCommand(bin, "latexmk", `
+      require("node:fs").appendFileSync(${JSON.stringify(calls)}, process.cwd() + "\\n");
+      const result = require("node:child_process").spawnSync(${JSON.stringify(latexmk)}, process.argv.slice(2), { stdio: "inherit" });
+      process.exitCode = result.status ?? 1;
+    `);
     process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
     const app = f.app();
     await app.ready;

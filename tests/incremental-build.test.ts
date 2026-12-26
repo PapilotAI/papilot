@@ -103,6 +103,31 @@ test('an unchanged working tree is snapshot without writing its saved index agai
   } finally { f.close(); }
 });
 
+test('snapshots only write a tree when the staged manuscript changes', async () => {
+  const f = fixture(), trace = path.join(f.base, 'git-trace.json'), previous = process.env.GIT_TRACE2_EVENT;
+  try {
+    const main = path.join(f.root, 'main.tex');
+    fs.writeFileSync(main, 'Committed.\n');
+    f.repo.run(['add', '.']);
+    f.repo.run(['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Fixture']);
+    fs.writeFileSync(main, 'First draft.\n');
+    process.env.GIT_TRACE2_EVENT = trace;
+    const first = await workingTree(f.root);
+    assert.equal(await workingTree(f.root), first);
+    fs.writeFileSync(main, 'Revised draft.\n');
+    const second = await workingTree(f.root);
+    assert.notEqual(second, first);
+    assert.equal(await workingTree(f.root), second);
+    // Some Git versions replace the index even if write-tree produces the same bytes.
+    const events = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(events.filter(event => event.event === 'cmd_name' && event.name === 'write-tree').length, 2);
+  } finally {
+    if (previous === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = previous;
+    f.close();
+  }
+});
+
 test('a build whose result pruning set aside is not read', async () => {
   const f = fixture();
   try {

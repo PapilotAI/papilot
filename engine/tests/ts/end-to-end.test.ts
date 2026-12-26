@@ -8,7 +8,7 @@ import { more } from "../../src/core/publish.ts";
 import { applyUnits } from "../../src/core/changes.ts";
 import { which } from "../../src/core/process.ts";
 import { prepareDemo, applyDemo } from "../../examples/demo.ts";
-import { Fixture, METHOD } from "./helpers.ts";
+import { Fixture, METHOD, writeNodeCommand } from "./helpers.ts";
 import type { Strip } from "../../src/types.ts";
 const tex = Boolean(which("latexmk") && which("pdflatex"));
 it.skipIf(!tex).each([false, true])("renders text changes in a file loaded by import (nested input %s)", async (nested) => {
@@ -41,7 +41,7 @@ it.skipIf(!tex).each([false, true])("renders text changes in a file loaded by im
   }
 }, 120000);
 
-it.skipIf(!tex)(
+it(
   "retains shell-helper tracebacks in diagnostics and the saved build log",
   async () => {
     const f = new Fixture(),
@@ -50,19 +50,13 @@ it.skipIf(!tex)(
     try {
       const tools = path.join(f.base, "tools");
       fs.mkdirSync(tools);
-      fs.writeFileSync(
-        path.join(tools, "latexmk"),
-        `#!/bin/sh
-cat >&2 <<'FAILURE'
-Traceback (most recent call last):
+      const traceback = `Traceback (most recent call last):
   File "/tex/latexminted.py", line 372, in <module>
     main()
 TypeError: ArgParser.__init__() got an unexpected keyword argument 'color'
-FAILURE
-exit 1
-`,
-        { mode: 0o755 },
-      );
+`;
+      writeNodeCommand(tools, "pdflatex", 'console.log("pdfTeX 3.14 (fake)");');
+      writeNodeCommand(tools, "latexmk", `process.stderr.write(${JSON.stringify(traceback)}); process.exitCode = 1;`);
       process.env.PATH = tools + path.delimiter + previous;
       try {
         await new Builder(app.project, app.repo).build("HEAD");
