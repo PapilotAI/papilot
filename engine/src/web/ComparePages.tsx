@@ -397,7 +397,7 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
   );
   return (
     <div className="compare" ref={box} aria-busy={!complete}>
-      {!complete && <div className="compare-pairing" role="status">{t("Pairing pages…")}</div>}
+      {!complete && <div className="compare-pairing"><span role="status">{t("Pairing pages…")}</span></div>}
       {rows.map(([b, a], i) => (
         <div className="compare-row" key={`${b}:${a}:${i}`}>
           {page("before", docs.before, b, old)}
