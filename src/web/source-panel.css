@@ -10,6 +10,13 @@
 .source-panel-file{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 12.5px/1.35 var(--mono);color:var(--text)}
 .source-panel-save{flex:none;min-block-size:32px;padding-inline:12px}
 .source-panel-close{flex:none}
+/* Leave room for the editor's window button when the window controls
+   share the strip with the tabs, as on Windows at a larger zoom. */
+@container panel-strip (max-width:200px){
+  .panel-tabs:has(+.source-forward){padding-inline:0;gap:0}
+  .panel-tabs:has(+.source-forward) .panel-tab[data-pinned]>[role=tab]{padding-inline:4px}
+  .panel-strip>.source-forward{width:24px}
+}
 .source-panel-message{display:flex;align-items:center;justify-content:center;gap:8px;margin:0;padding:24px 16px;color:var(--text-3);font-size:12px;line-height:1.45;text-align:center}
 .source-panel-note{margin:0;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--bg);color:var(--amber-text);font-size:12px;line-height:1.45}
 .source-panel-error{margin:0;padding:8px 16px;border-top:1px solid var(--line);color:var(--danger);font-size:12px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
