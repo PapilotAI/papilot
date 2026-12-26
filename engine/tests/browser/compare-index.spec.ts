@@ -105,6 +105,17 @@ test("compare paints before pairing, cancels old work and unlocks only the right
     await expect(bar).toBeEnabled();
     expect(await pairs()).toEqual([["0", "0"], ["1", "-"], ["2", "1"], ["3", "2"]]);
     expect(await page.evaluate('opens.filter(url => url === "deleted").length')).toBe(1);
+    // Finishing a positional pairing must not discard a selectable page
+    // that is already on screen while the other document is indexing.
+    await page.evaluate('hold("pending"); draw({ before: "pending", after: "same" })');
+    await expect(bar).toBeDisabled();
+    const text = page.locator('.compare-page[data-side="after"] .textLayer').first();
+    await expect(text).toBeAttached();
+    const visible = await text.elementHandle();
+    await page.evaluate("releasepending()");
+    await expect(bar).toBeEnabled();
+    await expect(text).toBeAttached();
+    expect(await visible.evaluate(layer => layer.isConnected)).toBe(true);
     expect(errors).toEqual([]);
   } finally {
     await server.close();
