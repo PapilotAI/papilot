@@ -31,7 +31,9 @@ const routeApi = async route => {
   if (url.pathname.endsWith('/files')) return json({ document: null, files: [] });
   if (url.pathname.endsWith('/skills')) return json({ skills: [] });
   if (url.pathname.endsWith('/git')) return json(git);
-  if (url.pathname.endsWith('/manuscript')) return json({ git, build: { status: 'ready', key: 'pdf', pages: [[612, 792], [612, 792]] }, annotations: notes });
+  if (url.pathname.endsWith('/manuscript/html')) return json({ status: 'ready', key: 'html', document: 'main.tex' });
+  if (url.pathname.endsWith('/manuscript/html/content')) return route.fulfill({ contentType: 'text/html', body: '<p>Reading sample</p>' });
+  if (url.pathname.endsWith('/manuscript')) return json({ git, document: 'main.tex', build: { status: 'ready', key: 'pdf', pages: [[612, 792], [612, 792]] }, annotations: notes });
   if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
   if (url.pathname.endsWith('/manuscript/words')) return json(JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'))[Number(url.searchParams.get('page'))]);
   if (url.pathname.endsWith('/annotations')) {
@@ -109,6 +111,16 @@ async function clickMark(note) {
 try {
   await page.goto(origin);
   await page.locator('.page[data-page-number="1"] .textLayer span').first().waitFor();
+  // Native touch scrolling can cancel a drag without a pointerup.
+  await page.locator('.pdf-modes button[aria-label="HTML"]').click();
+  const body = page.frameLocator('.html-reading-frame').locator('body');
+  await expect(body).toContainText('Reading sample');
+  await page.locator('button[aria-label="Hand"]:visible').click();
+  await body.dispatchEvent('pointerdown', { pointerType: 'touch' });
+  await expect(body).toHaveClass(/papilot-hand/);
+  await body.dispatchEvent('pointercancel', { pointerType: 'touch' });
+  await expect(body).not.toHaveClass(/papilot-hand/);
+  await page.locator('.pdf-modes button[aria-label="PDF"]').click();
   await chooseGroup('Yellow');
   await selectText(0); await expect.poll(() => notes.length).toBe(1);
   await selectText(1); await expect.poll(() => notes.length).toBe(2);
