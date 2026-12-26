@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -435,6 +436,8 @@ it("scales poolSlots() with host parallelism and memory, and honors PAPILOT_TEX_
 
   process.env.PAPILOT_TEX_POOL_SLOTS = "4";
   expect(poolSlots()).toBe(4);
+  expect(poolSlots({ env: {}, cpus: 16, totalMemBytes: 8 * GiB })).toBe(2);
+  expect(poolSlots({ env: { PAPILOT_TEX_POOL_SLOTS: "1" } })).toBe(1);
   const four = [lease("normal"), lease("normal"), lease("normal"), lease("normal")];
   await Promise.all(four.map((l) => l.ready));
   expect(new Set(four.map((l) => l.slot))).toEqual(new Set([0, 1, 2, 3]));
@@ -460,12 +463,12 @@ it("does not let a lower-capacity waiter block a higher-capacity waiter from cla
   // A separate process pinned to 2 slots waits first on occupied slots 0..1.
   const narrowChild = spawn(
     process.execPath,
-    ["--import", "tsx", path.join(ENGINE, "tests/ts/pool-holder.ts"), "normal"],
+    ["--import", "tsx", path.join(ENGINE, "tests/ts/pool-holder.ts"), "normal", "--lease-only"],
     { cwd: ENGINE, env: { ...process.env, PAPILOT_TEX_POOL: dir, PAPILOT_TEX_POOL_SLOTS: "2" }, stdio: ["pipe", "pipe", "inherit"] },
   );
   children.push(narrowChild);
-  const narrowAcquired = new Promise<{ slot: number; pgid: number }>((resolve, reject) => {
-    createInterface({ input: narrowChild.stdout! }).once("line", (line) => resolve(JSON.parse(line) as { slot: number; pgid: number }));
+  const narrowAcquired = new Promise<{ slot: number }>((resolve, reject) => {
+    createInterface({ input: narrowChild.stdout! }).once("line", (line) => resolve(JSON.parse(line)));
     narrowChild.once("exit", () => reject(new Error("Narrow child exited before acquiring a slot.")));
   });
   await until(() => files(/^wait-/).length === 1);
@@ -486,9 +489,50 @@ it("does not let a lower-capacity waiter block a higher-capacity waiter from cla
 
   // Releasing slot `a` unblocks the 2-slot child on that exact slot.
   await a.release();
-  const held = await narrowAcquired;
-  groups.push(held.pgid);
-  expect(held.slot).toBe(a.slot);
+  expect((await narrowAcquired).slot).toBe(a.slot);
+  const exited = once(narrowChild, "exit");
+  narrowChild.stdin.end();
+  expect(await exited).toEqual([0, null]);
+});
+
+it.skipIf(!posix)("only borrows within the waiter's slot capacity", async () => {
+  const normal = lease("normal");
+  await normal.ready;
+  const group = compiler(normal);
+  const background = await holder("background");
+  // The cheaper lender must be visible before the narrow waiter chooses.
+  await until(() => JSON.parse(fs.readFileSync(path.join(dir, "slot-1.json"), "utf8")).pgid === background.pgid);
+
+  process.env.PAPILOT_TEX_POOL_SLOTS = "1";
+  const urgent = lease("foreground");
+  await urgent.ready;
+  expect([urgent.borrowed, urgent.slot]).toEqual([true, 0]);
+  expect(await stopped(group)).toBe(true);
+  expect(await running(background.pgid)).toBe(true);
+  await urgent.release();
+  await until(() => running(group));
+});
+
+it.skipIf(!posix)("lets a wider waiter borrow only slots outside an earlier legacy waiter's range", async () => {
+  process.env.PAPILOT_TEX_POOL_SLOTS = "3";
+  const low = lease("background"), busy = lease("foreground");
+  await Promise.all([low.ready, busy.ready]);
+  const lowGroup = compiler(low);
+  const high = lease("normal");
+  await high.ready;
+  const highGroup = compiler(high);
+  // The older waiter has first claim on the background run, but cannot
+  // use slot 2. The later waiter may borrow that normal run immediately.
+  const legacy = ghost("wait-00cafe00.json", { id: "00cafe00", pid: process.pid, priority: "foreground", since: 0 }, 0);
+  const urgent = lease("foreground");
+  await until(() => urgent.borrowed);
+  await urgent.ready;
+  expect(urgent.slot).toBe(2);
+  expect(fs.existsSync(legacy)).toBe(true);
+  expect(await running(lowGroup)).toBe(true);
+  expect(await stopped(highGroup)).toBe(true);
+  await urgent.release();
+  await until(() => running(highGroup));
 });
 
 it("treats legacy waiters without a slots field as 2-slot waiters so higher slots remain usable", async () => {

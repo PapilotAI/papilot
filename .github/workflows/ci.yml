@@ -580,6 +580,11 @@ jobs:
       - run: npm ci
       - run: npm run setup:review
       - run: npm --prefix vscode ci
+      # Linux and Windows run the full engine suite in their Node jobs.
+      # Exercise the worker's process groups and detached servers on macOS too.
+      - name: TeX pool, cancellation and review server reuse
+        if: runner.os == 'macOS'
+        run: npm --prefix engine test -- tests/ts/pool.test.ts tests/ts/cancel.test.ts tests/ts/environment.test.ts
       - name: Install TeX
         if: runner.os == 'Linux'
         uses: ./.github/actions/setup-tex

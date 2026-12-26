@@ -41,8 +41,8 @@ let connectOwnerLock: { release: () => void } | null = null;
 }
 
 // One TeX pool for this installation: the review engines this server starts
-// inherit the folder and normalized slot capacity.
-process.env.PAPILOT_TEX_POOL ||= path.join(DATA, 'tex-pool');
+// change their working directory to the paper, so pass an absolute path.
+process.env.PAPILOT_TEX_POOL = path.resolve(process.env.PAPILOT_TEX_POOL || path.join(DATA, 'tex-pool'));
 process.env.PAPILOT_TEX_POOL_SLOTS = String(poolSlots());
 // If the user previously downloaded Papilot's lightweight Git fallback and the
 // host still has no system Git, activate it before starting the runtime.

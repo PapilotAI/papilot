@@ -12,6 +12,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Changed
 
+- Papilot now chooses a shared limit of 2–6 simultaneous TeX compilations for previews and reviews based on CPU and memory. Set `PAPILOT_TEX_POOL_SLOTS` to override the limit (1–16). ([#512](https://github.com/PapilotAI/papilot/pull/512))
 - Refined chat quote bubbles, the composer quote shelf, the frosted selection capsule, theme-aware chat highlights, and New Task PDF annotation cards across light, dark OLED, and mobile layouts; chat quotes without inline comments can now be sent directly with a main composer reply or skill. ([#516](https://github.com/PapilotAI/papilot/pull/516))
 
 ## [0.18.0] - 2026-12-17

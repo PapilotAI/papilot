@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { connect, probe, serverHome, stop } from "../../src/client.ts";
 import { createServer } from "../../src/server.ts";
+import { poolSlots } from "../../src/core/pool.ts";
 import { environmentVersion } from "../../src/runtime.ts";
 import { Fixture } from "./helpers.ts";
 
@@ -15,6 +16,22 @@ it("fingerprints build settings without including unrelated credentials", () => 
   );
   expect(environmentVersion({ PATH: "/bin", TEXINPUTS: "one" })).not.toBe(
     environmentVersion({ PATH: "/bin", TEXINPUTS: "two" }),
+  );
+});
+
+it("fingerprints the effective TeX pool directory and slot count", () => {
+  const pool = { PAPILOT_TEX_POOL: "pool", PAPILOT_TEX_POOL_SLOTS: "4" };
+  expect(environmentVersion(pool)).not.toBe(
+    environmentVersion({ ...pool, PAPILOT_TEX_POOL: "other" }),
+  );
+  expect(environmentVersion(pool)).not.toBe(
+    environmentVersion({ ...pool, PAPILOT_TEX_POOL_SLOTS: "1" }),
+  );
+  expect(environmentVersion(pool)).toBe(
+    environmentVersion({ PAPILOT_TEX_POOL: path.resolve("pool"), PAPILOT_TEX_POOL_SLOTS: " 04 " }),
+  );
+  expect(environmentVersion({})).toBe(
+    environmentVersion({ PAPILOT_TEX_POOL: "", PAPILOT_TEX_POOL_SLOTS: String(poolSlots({ env: {} })) }),
   );
 });
 
@@ -47,16 +64,20 @@ it("recognizes repository aliases when probing a running review server", async (
   }
 });
 
-it("restarts an idle detached review server when its build environment changes", async () => {
+it.each([
+  ["TEXINPUTS", "/initial-tex-inputs:", "/changed-tex-inputs:"],
+  ["PAPILOT_TEX_POOL", "initial-pool", "changed-pool"],
+  ["PAPILOT_TEX_POOL_SLOTS", "4", "1"],
+])("restarts an idle detached review server when %s changes", async (key, before, after) => {
   const fixture = new Fixture(),
-    previous = process.env.TEXINPUTS;
+    previous = process.env[key];
   try {
-    process.env.TEXINPUTS = "/initial-tex-inputs:";
+    process.env[key] = before;
     const first = await connect(fixture.root);
     const initial = await first.get<{ pid: number; environment: string }>(
       "/api/info",
     );
-    process.env.TEXINPUTS = "/changed-tex-inputs:";
+    process.env[key] = after;
     // Inspecting status must not restart a server.
     const observed = await connect(fixture.root, false);
     expect((await observed!.get<{ pid: number }>("/api/info")).pid).toBe(
@@ -71,8 +92,8 @@ it("restarts an idle detached review server when its build environment changes",
     expect(updated.environment).not.toBe(initial.environment);
   } finally {
     await stop(fixture.root);
-    if (previous === undefined) delete process.env.TEXINPUTS;
-    else process.env.TEXINPUTS = previous;
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
     await fixture.close();
   }
 }, 60000);

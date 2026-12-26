@@ -15,8 +15,8 @@ const GIB = 1024 ** 3;
  *  engine it started: the manuscript preview, review rounds of several
  *  tasks, speculative builds and comparison rendering. Scales with host CPU
  *  count and total memory (2..6) and can be overridden via PAPILOT_TEX_POOL_SLOTS. */
-export function poolSlots(host?: { cpus?: number; totalMemBytes?: number }): number {
-  const raw = process.env.PAPILOT_TEX_POOL_SLOTS;
+export function poolSlots(host?: { cpus?: number; totalMemBytes?: number; env?: NodeJS.ProcessEnv }): number {
+  const raw = (host?.env ?? process.env).PAPILOT_TEX_POOL_SLOTS;
   if (raw !== undefined && /^\d+$/.test(raw.trim())) {
     const parsed = Number(raw.trim());
     if (parsed >= 1) return Math.min(MAX_SLOTS, parsed);
@@ -47,7 +47,7 @@ function settings() {
   }
   const dir = process.env.PAPILOT_TEX_POOL || own!,
     stale = Math.max(2000, Number(process.env.PAPILOT_TEX_POOL_STALE) || 20000);
-  return { dir, stale, update: Math.max(1000, Math.floor(stale / 4)) };
+  return { dir, slots: poolSlots(), stale, update: Math.max(1000, Math.floor(stale / 4)) };
 }
 const slotFile = (dir: string, slot: number) => path.join(dir, `slot-${slot}`);
 const infoFile = (dir: string, slot: number) => path.join(dir, `slot-${slot}.json`);
@@ -104,7 +104,7 @@ interface State {
   borrows: Map<number, Borrow>;
   waiters: Waiter[];
 }
-async function readState(dir: string, stale: number): Promise<State> {
+async function readState(dir: string, stale: number, slots: number): Promise<State> {
   const names = await fs.promises.readdir(dir).catch(() => [] as string[]),
     borrows = new Map<number, Borrow>(), waiters: Waiter[] = [], held: State["held"] = [], free: number[] = [];
   await Promise.all(names.map(async (name) => {
@@ -128,22 +128,13 @@ async function readState(dir: string, stale: number): Promise<State> {
       await fs.promises.rm(file, { force: true });
     }
   }));
-  const slots = poolSlots();
-  const slotIds = new Set<number>();
-  for (let slot = 0; slot < slots; slot++) slotIds.add(slot);
-  for (const name of names) {
-    const m = /^slot-(\d+)(?:\.json)?$/.exec(name);
-    if (m) {
-      const slot = Number(m[1]);
-      if (slot >= 0 && slot < MAX_SLOTS) slotIds.add(slot);
-    }
-  }
-  for (const slot of [...slotIds].sort((a, b) => a - b)) {
+  // A lease can neither claim nor borrow slots outside its own capacity.
+  for (let slot = 0; slot < slots; slot++) {
     const locked = await lockfile.check(slotFile(dir, slot), { stale, realpath: false }).catch(() => false);
     if (locked) {
       const holder = await readJson<Holder>(infoFile(dir, slot));
       held.push({ slot, holder: holder && alive(holder.pid) ? holder : null });
-    } else if (slot < slots && !borrows.has(slot)) free.push(slot);
+    } else if (!borrows.has(slot)) free.push(slot);
   }
   return { held, free, borrows, waiters };
 }
@@ -221,7 +212,7 @@ export class Lease {
   private write(work: () => Promise<unknown> | undefined) {
     this.writes = this.writes.then(work).catch(() => undefined);
   }
-  private waiter(): Waiter { return { id: this.id, pid: process.pid, priority: this.priority, since: this.since, slots: poolSlots() }; }
+  private waiter(): Waiter { return { id: this.id, pid: process.pid, priority: this.priority, since: this.since, slots: this.settings.slots }; }
   private describe() {
     this.write(() => {
       if (this.released) return;
@@ -236,7 +227,7 @@ export class Lease {
     for (const file of files) void touch(file).catch(() => undefined);
   }
   private async acquire() {
-    const { dir, stale, update } = this.settings;
+    const { dir, stale, slots, update } = this.settings;
     await fs.promises.mkdir(dir, { recursive: true });
     this.write(() => writeAtomic(this.waiterFile, this.waiter()));
     await this.writes;
@@ -247,15 +238,16 @@ export class Lease {
         if (this.released) throw new ProcessError("The build no longer needs to compile.");
         if (stopping()) throw new ProcessError("The review server is stopping.");
         this.update();
-        const state = await readState(dir, stale), mine = RANK[this.priority];
+        const state = await readState(dir, stale, slots), mine = RANK[this.priority];
         const ahead = (w: Waiter) =>
           w.id !== this.id &&
           (RANK[w.priority] > mine || (RANK[w.priority] === mine && (w.since < this.since || (w.since === this.since && w.id < this.id))));
-        // Someone who asked at a higher priority, or earlier at the same
-        // priority, goes first among waiters eligible for that slot. Legacy
-        // waiters omit `slots` and only ever compete for the historical 2 slots.
+        // Each waiter ahead of us has first claim on slots 0 through slots-1,
+        // whether free or lent. Legacy waiters can only use the first two.
+        let firstSlot = 0;
+        for (const w of state.waiters) if (ahead(w)) firstSlot = Math.max(firstSlot, w.slots ?? 2);
         for (const slot of state.free) {
-          if (state.waiters.some((w) => ahead(w) && (w.slots ?? 2) > slot)) continue;
+          if (slot < firstSlot) continue;
           await fs.promises.writeFile(slotFile(dir, slot), "", { flag: "a" });
           try {
             this.unlock = await lockfile.lock(slotFile(dir, slot), { stale, update, realpath: false, retries: 0, onCompromised: () => { /* Another process took over a lease that looked abandoned. */ } });
@@ -273,8 +265,7 @@ export class Lease {
           this.watch();
           return;
         }
-        const first = !state.waiters.some(ahead);
-        if (first && signals && this.priority !== "background" && await this.borrow(state)) { this.guard(); return; }
+        if (signals && this.priority !== "background" && await this.borrow(state, firstSlot)) { this.guard(); return; }
         await delay(40 + Math.random() * 80);
       }
     } finally {
@@ -284,10 +275,10 @@ export class Lease {
       await fs.promises.rm(this.waiterFile, { force: true });
     }
   }
-  private async borrow(state: State) {
+  private async borrow(state: State, firstSlot: number) {
     const { dir } = this.settings, mine = RANK[this.priority];
     const lenders = state.held
-      .filter(({ slot, holder }) => holder?.pgid && RANK[holder.priority] < mine && !state.borrows.has(slot))
+      .filter(({ slot, holder }) => slot >= firstSlot && holder?.pgid && RANK[holder.priority] < mine && !state.borrows.has(slot))
       .sort((a, b) => RANK[a.holder!.priority] - RANK[b.holder!.priority] || (b.holder!.since ?? 0) - (a.holder!.since ?? 0));
     for (const { slot, holder } of lenders) {
       if (!holder?.pgid) continue;
