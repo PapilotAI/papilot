@@ -1583,7 +1583,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Compile this paper first.": {
-    "revision": "1c136fb39ae682cb13d6d4e5d8837827e7db98b4e9f397c095fc6d0a4f2424bd",
+    "revision": "7da87f891912a9f6105ecf1d284ea29f685894a62cfef79dcf73ecd2e32b361f",
     "textHash": "3d719bab2a2db9fdec4959d70cbf8e140ea03623c7af3c2669d6b787cdd7b491",
     "model": "codex"
   },
@@ -4363,7 +4363,7 @@
     "model": "gemini-4-argon-medium"
   },
   "No PDF position was found for these lines.": {
-    "revision": "2b88e9d406039e39bf8b5dbe7863b4229d7d8b6255ad334e7b37a12db6f6ea0a",
+    "revision": "c6f0acf7cc4089bc12b1fedbaebffdcccab93c0dfcae6232bd42c11dab21da65",
     "textHash": "e1040ffcffda017b014e86c6936d6698da9ff3895d07fea84a28c9e2fc5ea68d",
     "model": "codex"
   },
@@ -6467,7 +6467,7 @@
     "model": "Gemini 4 Carbon (Medium)"
   },
   "Save this file before locating it in the compiled PDF.": {
-    "revision": "86a8a81d9de387bfb793e672a798eeffaf6325a6a72dba9f847572cad7d8528f",
+    "revision": "a4459dd562b58dc6d3651bc19ff2be710294e2ced7efbc45f7f216e31e1aab9d",
     "textHash": "12e45bf2c8485154b52f04c59d5c71cf454e26b51d4e0f1023984323604d7241",
     "model": "codex"
   },
@@ -6887,7 +6887,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Show LaTeX source in PDF": {
-    "revision": "74c0f74c25de2d00d613ccff452522ff3bdadef65d6affdd015185e04abb3ece",
+    "revision": "5a8ee021ac635787b3987b29db5942bc038d156890816926b3111fc302fd9c68",
     "textHash": "d95466dd8f4b7b20745803cd88e60062044d7ddbe2cae878ecf20edccab69230",
     "model": "codex"
   },
@@ -8607,7 +8607,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Wait for the PDF to compile.": {
-    "revision": "83384c58b87d99e1c30fcc7808003259c0eef5df4cc996cb4298418ed3f28f8d",
+    "revision": "19b4c9d4e38ff3838a8d39acdb7aaf2eb43f6dd28e8d15bd3fcfc1ac9de4f73c",
     "textHash": "69c2505099fc98a0ec906ba4430ebc86e04b788d72bf6a30a8402d3bd0d0f1eb",
     "model": "gemini-4-argon-medium"
   },

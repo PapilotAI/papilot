@@ -32,6 +32,7 @@ export type ChangeKind = 'added' | 'modified' | 'deleted';
 export interface SourceEditorOptions {
   parent: HTMLElement; label: string;
   onChange: () => void; onSave: () => void;
+  onShowInPdf?: () => boolean;
   /** Escape outside the search panel; returns whether it was used. */
   onEscape: () => boolean;
   /** The main cursor moved to another line (0-based) by the author. */
@@ -537,6 +538,7 @@ export class SourceCodeEditor {
       this.editable.of(EditorState.readOnly.of(false)), changeBars(base, options.onChangeBar), completionOriginField, focusField, flashField, this.review, authorsField, cursorsField, cursorsView,
       EditorView.contentAttributes.of({ 'aria-label': options.label, spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off' }),
       keymap.of([
+        { key: 'Mod-Shift-Enter', run: () => options.onShowInPdf?.() ?? false },
         { key: 'Mod-s', preventDefault: true, run: () => { options.onSave(); return true; } },
         { key: 'Mod-Enter', preventDefault: true, run: () => { options.onSave(); return true; } },
         ...searchKeymap, ...historyKeymap, indentWithTab, ...defaultKeymap,

@@ -164,6 +164,39 @@ try {
   await page.reload(); await expect(word('pelicans')).toBeVisible({ timeout: 60000 });
   await anchorButton.click(); await expect(anchorRow.locator('.pdf-anchor-page')).toHaveText('2');
   await anchors.press('Escape');
+
+  // From a file opened directly, jump to a cursor on page 1 and then a
+  // selection on page 2 without changing the manuscript.
+  const placeRoute = /\/manuscript\/source\/place\?/;
+  const locate = page.getByRole('button', { name: 'Show LaTeX source in PDF', exact: true });
+  const checkJump = async (action, start, end, number) => {
+    const [request] = await Promise.all([page.waitForRequest(placeRoute), action()]);
+    const range = new URL(request.url()).searchParams;
+    assert.ok(range.get('revision'), 'check the file revision against the PDF');
+    assert.deepEqual([range.get('file'), range.get('start'), range.get('end')], ['sections/intro.tex', String(start), String(end)]);
+    await expect(page.locator(`.page[data-page-number="${number}"] .problem-flash`)).toBeInViewport();
+  };
+  await fileMenu.click();
+  await files.getByRole('button', { name: 'intro.tex', exact: true }).click();
+  await panel.locator('.cm-line', { hasText: 'An opening paragraph' }).click();
+  await checkJump(() => locate.click(), 1, 2, 1);
+  await panel.locator('.cm-line', { hasText: 'A separate paragraph' }).click({ position: { x: 20, y: 8 } });
+  await page.keyboard.press('Shift+ArrowDown');
+  await checkJump(() => page.keyboard.press('ControlOrMeta+Shift+Enter'), 6, 8, 2);
+  assert.equal(fs.readFileSync(intro, 'utf8'), movedSource);
+  await shot('show-in-pdf');
+
+  // The phone's source toolbar must reopen the page to show the result.
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await panel.locator('.cm-line', { hasText: 'An opening paragraph' }).click();
+  await shot('locate-phone');
+  await checkJump(() => locate.click(), 1, 2, 1);
+  await shot('located-phone');
+  await page.setViewportSize(viewport);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await close.click();
+
   fs.writeFileSync(intro, movedSource.replace('A separate paragraph about pelicans.\nPelicans glide over the water.\n', ''));
   await manuscripts.written('paper', root); await compiled();
   await expect(page.locator('.pdf-anchor-row')).toContainText('Source unavailable', { timeout: 30000 });
@@ -182,7 +215,6 @@ try {
   // at the click without waiting for it, and the passage flashes once found.
   await rail.getByRole('button', { name: 'Edit source' }).click();
   await watchFlashes();
-  const placeRoute = /\/manuscript\/source\/place\?/;
   let releasePlace;
   const placeHeld = new Promise(resolve => { releasePlace = resolve; });
   await page.route(placeRoute, async route => { await placeHeld; await route.continue(); });
@@ -286,6 +318,9 @@ try {
   await expect(page.getByRole('button', { name: 'Save', exact: true }), 'unsaved changes show as a mark, not a Save button').toHaveCount(0);
   await expect(panel.getByRole('button', { name: 'Compare' }), 'comparing belongs to version management').toHaveCount(0);
   await shot('changed');
+  await field.press('ControlOrMeta+Shift+Enter');
+  await expect(page.getByText('Save this file before locating it in the compiled PDF.', { exact: true })).toBeVisible();
+  assert.equal(fs.readFileSync(intro, 'utf8'), ORIGINAL);
 
   // Saving writes the file without an agent; the PDF flashes the saved lines.
   const herons = ORIGINAL.replace('A separate paragraph about pelicans.\nPelicans glide over the water.', 'A separate paragraph about herons.\nHerons wade in the shallows.');
@@ -583,7 +618,7 @@ try {
   }
 
   assert.deepEqual(errors, []);
-  console.log('PASS: the source tool opens the clicked passage in an editor that marks its changes since the last commit, saves without an agent, flashes the saved lines in the new PDF and the editor, reports encoding and compile errors, refuses stale saves, keeps drafts, and follows the Changes view both ways');
+  console.log('PASS: the source tool locates saved lines and selections in the PDF, opens the clicked passage in an editor that marks its changes since the last commit, saves without an agent, flashes the saved lines in the new PDF and the editor, reports encoding and compile errors, refuses stale saves, keeps drafts, and follows the Changes view both ways');
 } catch (error) {
   if (errors.length) console.error('Page errors:', errors);
   await shot('failure').catch(() => {});

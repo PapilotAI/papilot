@@ -659,7 +659,7 @@ export const PdfView = forwardRef<PdfHandle, {
     },
     showPlace(page, rect, options) {
       const { url } = latest.current;
-      if (!pagesReady.current || shownRef.current.url !== url) { pendingPlace.current = { url, page, rect, ...options }; return; }
+      if (!pagesReady.current || !container.current?.clientHeight || shownRef.current.url !== url) { pendingPlace.current = { url, page, rect, ...options }; return; }
       historyApiRef.current.revealPlace(page, rect, options, true);
     },
   }), []);
@@ -811,14 +811,8 @@ export const PdfView = forwardRef<PdfHandle, {
       const { page, left, top } = returning; returning = undefined;
       if (page >= 1 && page <= viewer.pagesCount) viewer.scrollPageIntoView({ pageNumber: page, destArray: [null, { name: 'XYZ' }, left, top, null], allowNegativeOffset: !isCropped(cropRef.current) });
     };
-    bus.on('pagesinit', () => {
-      const keep = restore.current; restore.current = null;
-      if (!keep && !returning && !box.clientHeight && place) returning = readPlace(place);
-      viewer.currentScaleValue = pdfZoom(keep?.scale || returning?.scale || browserStorage.getItem(PDF_ZOOM_STORAGE));
-      if (keep) { returning = undefined; box.scrollTop = keep.top; box.scrollLeft = keep.left; }
-      else goBack();
-      pagesReady.current = true;
-      setAnchorsReady(true);
+    const showPendingPlace = () => {
+      if (!pagesReady.current || !box.clientHeight) return;
       const pending = pendingPlace.current;
       if (pending?.url !== latest.current.url) pendingPlace.current = null;
       else if (pending.url === shownRef.current.url) {
@@ -827,6 +821,16 @@ export const PdfView = forwardRef<PdfHandle, {
           if (pending.url === latest.current.url && !pendingPlace.current) historyApiRef.current.revealPlace(pending.page, pending.rect, { keep: pending.keep }, false);
         });
       }
+    };
+    bus.on('pagesinit', () => {
+      const keep = restore.current; restore.current = null;
+      if (!keep && !returning && !box.clientHeight && place) returning = readPlace(place);
+      viewer.currentScaleValue = pdfZoom(keep?.scale || returning?.scale || browserStorage.getItem(PDF_ZOOM_STORAGE));
+      if (keep) { returning = undefined; box.scrollTop = keep.top; box.scrollLeft = keep.left; }
+      else goBack();
+      pagesReady.current = true;
+      setAnchorsReady(true);
+      showPendingPlace();
     });
     bus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => { setPage(pageNumber); });
     // setDocument resets PDF.js's find controller on a crop or recompilation.
@@ -850,6 +854,9 @@ export const PdfView = forwardRef<PdfHandle, {
         const scale = viewer.currentScaleValue;
         if (scale === 'page-width' || scale === 'page-fit' || scale === 'page-height' || scale === 'auto') viewer.currentScaleValue = scale;
         goBack();
+        // A jump requested while the reader was hidden takes precedence
+        // over its restored scroll position, at the new scale.
+        showPendingPlace();
       });
     });
     resize.observe(box);
