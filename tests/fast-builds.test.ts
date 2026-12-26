@@ -25,7 +25,7 @@ import { Builder } from '../engine/src/core/build.ts';
 import { loadProject, saveBuildOverrides } from '../engine/src/core/config.ts';
 import { findCommand } from '../engine/src/core/platform.mjs';
 
-const { Fixture, METHOD, fakeRound } = await import(new URL('../engine/tests/ts/helpers.ts', import.meta.url).href);
+const { Fixture, METHOD, fakeRound, writeNodeCommand } = await import(new URL('../engine/tests/ts/helpers.ts', import.meta.url).href);
 const tex = (() => {
   try { execFileSync('latexmk', ['--version'], { stdio: 'ignore' }); execFileSync('pdflatex', ['--version'], { stdio: 'ignore' }); return true; }
   catch { return false; }
@@ -634,12 +634,7 @@ test('a delivery preview is exactly what applying the task writes, with pending 
 function slowTeX(base: string) {
   const bin = path.join(base, 'bin'), real = findCommand('pdflatex')!, latexmk = findCommand('latexmk')!, runs = path.join(base, 'runs');
   fs.mkdirSync(bin, { recursive: true });
-  const wrapper = (name: string, source: string) => {
-    const script = path.join(bin, name + '.cjs'); fs.writeFileSync(script, source);
-    if (process.platform === 'win32') fs.writeFileSync(path.join(bin, name + '.cmd'), `@echo off\r\n"${process.execPath}" "%~dp0\\${name}.cjs" %*\r\n`);
-    else fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
-    return script.split(path.sep).join('/');
-  };
+  const wrapper = (name: string, source: string) => writeNodeCommand(bin, name, source).split(path.sep).join('/');
   const slow = wrapper('pdflatex', `const args=process.argv.slice(2);if(args[0]!=='--version'){require('fs').appendFileSync(${JSON.stringify(runs)},'run\\n');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,600);}const r=require('child_process').spawnSync(${JSON.stringify(real)},args,{stdio:'inherit'});process.exit(r.status??1);`);
   // Nix may prepend its own TeX to PATH; select the delayed compiler explicitly.
   const command = `-pdflatex="${process.execPath.split(path.sep).join('/')}" "${slow}" %O %S`;
