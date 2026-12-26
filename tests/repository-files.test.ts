@@ -62,6 +62,10 @@ async function setup() {
   const updates = new Updates({ root: process.cwd(), data: dist, version: '9.9.9', port: 0, supported: false, busy: () => false, shutdown() {}, latest: async () => '9.9.9', install: async () => '' });
   const diagnostics = new Diagnostics(async () => ({ version: '9.9.9', ok: true, checks: [] }));
   const manuscripts = new Manuscripts();
+  // Observe refresh requests without leaving a TeX build running after the
+  // file API fixture closes its database and removes the paper.
+  const refreshes: string[] = [];
+  manuscripts.refresh = async id => { refreshes.push(id); };
   const listener = { kind: 'local' as const, port: 0, publicOrigin: 'https://remote.example.ts.net', owner: 'owner@example' };
   const app = await buildApp({
     store, workspace, updates, diagnostics,
@@ -81,7 +85,7 @@ async function setup() {
   const state = await (await fetch(url + '/api/state')).json() as { csrf: string };
   const headers = { origin: url, 'x-papilot-token': state.csrf };
   return {
-    dir, repo, app, url, headers,
+    dir, repo, app, url, headers, refreshes,
     async close() {
       updates.close();
       await app.close();
@@ -103,6 +107,7 @@ test('project files support streaming multipart uploads (single, folder, large, 
     form.append('file', new Blob(['ignored mac junk']), '.DS_Store');
     const uploaded = await fetch(`${f.url}/api/projects/paper/files/upload?dir=figures`, { method: 'POST', headers: f.headers, body: form });
     assert.equal(uploaded.status, 200);
+    assert.deepEqual(f.refreshes, ['paper']);
     const body = await uploaded.json() as { uploaded: string[]; files: { path: string }[]; folders: string[] };
     assert.deepEqual(body.uploaded, ['figures/arch.png', 'figures/plots/curve.pdf']);
     assert.ok(body.files.some(file => file.path === 'figures/arch.png'));
@@ -277,6 +282,7 @@ test('project files support folder creation, rename, delete, raw preview/downloa
     // Rename file, case-only rename, and rename/delete an external-target symlink entry safely (without deleting its external target).
     const renamed = await fetch(`${f.url}/api/projects/paper/files/rename`, { method: 'POST', headers: json, body: JSON.stringify({ from: 'assets/fig.png', to: 'figures/fig1.png' }) });
     assert.equal(renamed.status, 200);
+    assert.deepEqual(f.refreshes, ['paper']);
     assert.equal(fs.existsSync(path.join(f.repo, 'assets/fig.png')), false);
     assert.equal(fs.existsSync(path.join(f.repo, 'figures/fig1.png')), true);
     const caseRenamed = await fetch(`${f.url}/api/projects/paper/files/rename`, { method: 'POST', headers: json, body: JSON.stringify({ from: 'figures/fig1.png', to: 'figures/FIG1.png' }) });

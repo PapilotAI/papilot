@@ -2189,50 +2189,48 @@ test('after a restart, a build resumed for a decided task announces its selectio
   } finally { await f.close(); }
 });
 
-test('a review decision replies before the task summary is read again, and the next poll waits for that read', async () => {
+test('a review decision replies before the task summary is read again, and the next poll waits for that read', { timeout: 10000 }, async t => {
   const f = await fixture(), engine = await decisionEngine();
   f.review.url = engine.url;
-  const refreshes: { done: boolean; release: () => void }[] = [], reviewed: string[] = [];
-  f.workspace.refresh = async () => {
-    const entry = { done: false, release: () => {} };
-    refreshes.push(entry);
-    await new Promise<void>(resolve => { entry.release = resolve; });
-    entry.done = true;
-  };
+  const reads = [gate(), gate()], reviewed: string[] = [];
+  t.after(async () => {
+    for (const read of reads) read.release();
+    try { await f.close(); } finally { await engine.close(); }
+  });
+  let refreshes = 0;
+  f.workspace.refresh = async () => { await reads[refreshes++]?.opened; };
+  // Observe dispatch, since a premature request may still be in flight when
+  // the second summary starts. The original fetch still reaches the engine.
+  const requests = t.mock.method(globalThis, 'fetch');
+  const stateRequests = () => requests.mock.calls.filter(call => call.arguments[0] === engine.url + '/api/tasks/p-thesis-task/state').length;
   f.workspace.on('reviewed', (id: string) => reviewed.push(id));
   const headers = { ...LOCAL, 'x-review-token': 'review-token' }, base = '/review/thesis/api/tasks/p-thesis-task';
-  const settled = async <T>(work: Promise<T>) => {
-    let done = false;
-    void work.then(() => { done = true; }, () => { done = true; });
-    for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
-    return done;
-  };
-  try {
-    const decided = await f.local.inject({ method: 'POST', url: base + '/decide', headers, payload: { id: 'accept-1', action: 'accept', round: 1, changes: ['c001'] } });
-    assert.equal(decided.statusCode, 200, decided.body);
-    assert.equal(refreshes.length, 1, 'the summary is read again right after the reply');
-    assert.equal(refreshes[0].done, false, 'the reply did not wait for it');
-    assert.deepEqual(reviewed, []);
-    const poll = f.local.inject({ url: base + '/state', headers: LOCAL });
-    assert.equal(await settled(poll), false, 'the review page poll waits for the summary');
-    // The workspace shows every paper: one slow engine cannot hold it. The
-    // summary's update announces itself, so the workspace reads it then.
-    assert.equal(await settled(f.local.inject({ url: '/api/state', headers: LOCAL })), true, 'the workspace poll answers at once');
-    // A second decision meanwhile reads the summary once more, after the first read.
-    const second = await f.local.inject({ method: 'POST', url: base + '/decide', headers, payload: { id: 'comment-1', action: 'comment', round: 1, changes: ['c001'], body: 'Shorter.' } });
-    assert.equal(second.statusCode, 200, second.body);
-    assert.equal(refreshes.length, 1, 'one read at a time');
-    refreshes[0].release();
-    for (let i = 0; i < 20 && refreshes.length < 2; i++) await new Promise(resolve => setImmediate(resolve));
-    assert.equal(refreshes.length, 2);
-    assert.equal(await settled(poll), false, 'the poll waits for the read that covers both decisions');
-    refreshes[1].release();
-    assert.equal((await poll).statusCode, 200);
-    assert.deepEqual(reviewed, [], 'decisions refresh summaries without triggering speculative builds');
-    assert.deepEqual(engine.calls.map(call => call.method + ' ' + call.route), ['POST /api/tasks/p-thesis-task/decide', 'POST /api/tasks/p-thesis-task/decide', 'GET /api/tasks/p-thesis-task/state']);
-    // A poll with nothing to wait for answers at once.
-    assert.equal(await settled(f.local.inject({ url: base + '/state', headers: LOCAL })), true);
-  } finally { for (const entry of refreshes) entry.release(); await engine.close(); await f.close(); }
+  const decided = await f.local.inject({ method: 'POST', url: base + '/decide', headers, payload: { id: 'accept-1', action: 'accept', round: 1, changes: ['c001'] } });
+  assert.equal(decided.statusCode, 200, decided.body);
+  assert.equal(refreshes, 1, 'the summary is read again right after the reply');
+  assert.deepEqual(reviewed, []);
+  let polled = false;
+  const poll = f.local.inject({ url: base + '/state', headers: LOCAL }).then(response => { polled = true; return response; });
+  // The workspace shows every paper: one slow engine cannot hold it. The
+  // summary's update announces itself, so the workspace reads it then.
+  assert.equal((await f.local.inject({ url: '/api/state', headers: LOCAL })).statusCode, 200, 'the workspace poll answers while the summary is held');
+  assert.equal(polled, false, 'the review page poll waits for the summary');
+  // A second decision meanwhile reads the summary once more, after the first read.
+  const second = await f.local.inject({ method: 'POST', url: base + '/decide', headers, payload: { id: 'comment-1', action: 'comment', round: 1, changes: ['c001'], body: 'Shorter.' } });
+  assert.equal(second.statusCode, 200, second.body);
+  assert.equal(refreshes, 1, 'one read at a time');
+  reads[0].release();
+  await eventually(() => refreshes === 2);
+  assert.equal(polled, false, 'the poll waits for the read that covers both decisions');
+  assert.equal(stateRequests(), 0, 'the poll has not been sent to the engine');
+  reads[1].release();
+  assert.equal((await poll).statusCode, 200);
+  assert.deepEqual(reviewed, [], 'decisions refresh summaries without triggering speculative builds');
+  assert.deepEqual(engine.calls.map(call => call.method + ' ' + call.route), ['POST /api/tasks/p-thesis-task/decide', 'POST /api/tasks/p-thesis-task/decide', 'GET /api/tasks/p-thesis-task/state']);
+  // A poll with no pending summary can reach the engine without another release.
+  assert.equal((await f.local.inject({ url: base + '/state', headers: LOCAL })).statusCode, 200);
+  assert.equal(refreshes, 2);
+  assert.equal(stateRequests(), 2);
 });
 
 test('accepting and rejecting go ahead while the agent edits a deferred task; undoing an applied rejection and editing source wait', async () => {
