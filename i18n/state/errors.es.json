@@ -2706,9 +2706,9 @@
     "textHash": "a5280d07fda4f385e220b619242530127b3561b0e18c6b496d030ea627363aea",
     "model": "gemini-4-neon-medium"
   },
-  "You have reached the limit for share links. Stop sharing an older link and try again.": {
-    "revision": "64b42eff1f6974248362bda306a79d41eff5a2ad7de96d0391cd02a47313f6d3",
-    "textHash": "11ed076c83a99d5a7ea32a115a04389b72915e8e84b4a7af96d975fcaac31533",
+  "Your share links have reached the storage limit. Space is freed 30 days after a link ends.": {
+    "revision": "e9c319ad9da47560d27d07e54dbbe6046d108e31fe261186b768de44eefbd77f",
+    "textHash": "e66d9af2ddc6ea89ab6961da746b3bddaac62889ed79e2e07866e7d81fa01727",
     "model": "gemini-4-neon-medium"
   },
   "ZCode CLI could not be run. Install ZCode CLI 0.18.0 or newer, then select Reconnect.": {

@@ -51,6 +51,7 @@ import { makePgliteRelayDb } from "../persistence/pgliteTestDb.ts";
 import { pgliteTransaction } from "../persistence/pglite.ts";
 import { relayAccountDeletions } from "../persistence/schema.ts";
 import { accounts, ShareAccounts } from "../shares/accounts.ts";
+import { SHARE_LIMITS } from "../../../../src/share-contract.ts";
 import * as SettingsSync from "../accounts/SettingsSync.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 
@@ -174,11 +175,23 @@ describe("client compatibility", () => {
         yield* send("POST", 413, "", JSON.stringify({ title: "a", authorName: "a".repeat(121) }));
         for (const expiresInDays of [0, 91])
           yield* send("POST", 400, "", JSON.stringify({ title: "a", expiresInDays }));
-        yield* Effect.promise(() =>
-          db.execute(sql`insert into relay_shares
-        (id, owner_user_id, title, link_token_hash, author_key_hash, expires_at, purge_after)
-        select 'id'||i, 'user-1', 'x', 'hash'||i, 'y', now(), now() from generate_series(1,49) i`),
-        );
+        const { storedBytesPerAccount, pdfBytes } = SHARE_LIMITS;
+        const add = (name: string, rows: number, bytes: number | null, state: string, ends: string) =>
+          Effect.promise(() =>
+            db.execute(sql`insert into relay_shares
+        (id, owner_user_id, title, status, byte_size, link_token_hash, author_key_hash, expires_at, purge_after)
+        select ${name}||i, 'user-1', 'x', ${state}, ${bytes}::bigint, ${name}||i, 'y', now() + ${ends}::interval, now() + '60 days'
+        from generate_series(1, ${rows}::int) i`),
+          );
+        // The number of links does not matter, nor do ended ones that never got a PDF.
+        yield* add("small", 500, 1000, "active", "1 day");
+        yield* add("revoked", 100, null, "revoked", "1 day");
+        yield* add("expired", 100, null, "active", "-1 day");
+        yield* send("POST", 201);
+        // An ended share's PDF counts until it is purged. This one leaves room for exactly one more link.
+        const room = storedBytesPerAccount - 500 * 1000 - 3 * pdfBytes;
+        yield* add("ended", 1, room, "revoked", "1 day");
+        yield* send("POST", 201);
         expect((yield* send("POST", 429)).code).toBe("quota_exceeded");
         yield* Effect.promise(() =>
           db

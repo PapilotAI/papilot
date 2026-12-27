@@ -85,7 +85,9 @@ it("keeps links, PDFs and comments across restarts and gives each run a new deve
       );
       expect(saved.status).toBe(201);
 
-      for (let i = 1; i < SHARE_LIMITS.sharesPerAccount; i++)
+      // Each of these waits for its PDF, so it holds room for the largest one.
+      const { storedBytesPerAccount, pdfBytes } = SHARE_LIMITS;
+      for (let i = 0; i < Math.floor((storedBytesPerAccount - pdf.length) / pdfBytes); i++)
         expect((await first.fetch(create())).status).toBe(201);
       expect((await first.fetch(create())).status).toBe(429);
     } finally {

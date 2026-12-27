@@ -51,7 +51,7 @@ The server listens on `http://127.0.0.1:8791`. Use `PAPILOT_SHARE_PORT` to chang
 the port and `PAPILOT_SHARE_DATA` to choose a data directory (default
 `~/.papilot-share-dev`). PGlite migrations run on startup. The database and
 PDF files and existing links persist across restarts. Each run gets a new
-development owner, so the 50-share quota and rate limits reset. The server refuses
+development owner, so the storage quota and rate limits reset. The server refuses
 `NODE_ENV=production`. Use disposable papers and keep this port local.
 
 Start the local Papilot server with `PAPILOT_SHARE_DEV_URL=http://127.0.0.1:8791`

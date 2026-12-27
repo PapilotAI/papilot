@@ -79,7 +79,8 @@ export const SHARE_LIMITS = {
   rectsPerComment: 64,
   commentsPerParticipant: 2000,
   participantsPerShare: 200,
-  sharesPerAccount: 50,
+  /** PDFs an account keeps with the service, counting ended shares until they are purged. */
+  storedBytesPerAccount: 5 * 1024 ** 3,
   expiresInDays: { min: 1, max: 90, default: 30 },
   pageSize: 500,
   retentionDays: 30,

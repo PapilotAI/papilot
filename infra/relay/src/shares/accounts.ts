@@ -1,4 +1,4 @@
-import { count, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -63,11 +63,18 @@ export function accounts(transaction: Transaction, shareOrigin: string) {
           .from(relayAccountDeletions)
           .where(eq(relayAccountDeletions.userId, owner));
         if (deletion) return yield* new AccountPendingDeletion();
-        const [total] = yield* db
-          .select({ n: count() })
+        // A share still waiting for its PDF, as the new one will be, counts as the largest PDF allowed.
+        const [stored] = yield* db
+          .select({
+            bytes: sql`coalesce(sum(case
+              when ${shares.byteSize} is not null then ${shares.byteSize}
+              when ${shares.status} = 'active' and ${shares.expiresAt} > now() then ${limits.pdfBytes}
+              else 0 end), 0)`.mapWith(Number),
+          })
           .from(shares)
           .where(eq(shares.ownerUserId, owner));
-        if (total!.n >= limits.sharesPerAccount) return yield* fail("quota_exceeded");
+        if (stored!.bytes + limits.pdfBytes > limits.storedBytesPerAccount)
+          return yield* fail("quota_exceeded");
         const shareId = id("shr");
         const expiresAt = new Date(Date.now() + day * days);
         yield* db.insert(shares).values({

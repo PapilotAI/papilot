@@ -126,7 +126,7 @@ Each limit maps to a real constraint; exceeding one returns `413`/`429` with the
 | Limit | Value | Reason |
 | --- | --- | --- |
 | PDF size | 95 MiB | Workers request bodies are capped at 100 MB; one streamed `PUT` carries the file |
-| Shares per account (active, or revoked/expired but not yet purged) | 50 | Bounds retained R2 storage per account |
+| Stored PDFs per account (active shares, and ended ones until they are purged) | 5 GiB in total, any number of shares | Bounds retained R2 storage per account. A share waiting for its PDF counts as 95 MiB |
 | Participants per share | 200 | Bounds rows and abuse of one link |
 | Comments per participant per share | 2,000 | Bounds rows, pulls and abuse |
 | Comment body / quote / display name | 10,000 / 4,000 / 80 chars | Matches local note sizes; bounds rows |

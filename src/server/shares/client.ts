@@ -43,7 +43,7 @@ const MESSAGES: Partial<Record<string, { error: string }>> = {
   too_large: { error: 'This PDF is too large to share (the limit is 95 MB).' },
   not_pdf: { error: 'The file to share is not a PDF.' },
   hash_mismatch: { error: 'The PDF changed while it was uploading. Try again.' },
-  quota_exceeded: { error: 'You have reached the limit for share links. Stop sharing an older link and try again.' },
+  quota_exceeded: { error: 'Your share links have reached the storage limit. Space is freed 30 days after a link ends.' },
   rate_limited: { error: 'The share service is busy. Try again in a minute.' },
   upload_conflict: { error: 'This link already shares another PDF. Create a new link.' },
   account_pending_deletion: { error: 'You cannot create a share while your Papilot Connect account is pending deletion.' },
