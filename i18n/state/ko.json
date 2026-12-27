@@ -4942,6 +4942,11 @@
     "textHash": "ba730995444a789dbbab626b750b7aa428de957d5ca57ed51137c76989588bf8",
     "model": "gemini-4-argon-medium"
   },
+  "Open the other paper? Your unsaved text will be lost.": {
+    "revision": "ca8d7d461e85e6bf3d246efbeb72626ee142742be872ac130fd525e58bb10626",
+    "textHash": "6833c8eca56621a6659dda5c39239c958525c9582c91f898fe2a1dfdcec0db11",
+    "model": "gemini-4-neon-medium"
+  },
   "Open these shortcut settings.": {
     "revision": "55198f96522c0a9adef53e3fbd1e81f75f0966bc3abb4e215cd345bf496db551",
     "textHash": "7e9a6a4ab263b885cae8dd6f2db07853eb4029b34b00ab508546761239c607aa",
@@ -8895,6 +8900,11 @@
     "revision": "2a0ed9d9fa23d0d41984e778199524b1a0357c52c329ddb4f65a1c660cfd3f1a",
     "textHash": "38cb9b144692f91201daa501544dc4d8e0a71fe5b25d089002084ad461fa64f6",
     "model": "gemini-4-argon-medium"
+  },
+  "What you wrote was not saved. Copy it to keep it.": {
+    "revision": "5967e379189a21553454fb025354f5d41ecdd000b13bd4fd4e15a5d338d58846",
+    "textHash": "c63ee70737c7a85d53fb0ad110c2c59e3a8ae438ed1b807b25474d8664d28881",
+    "model": "gemini-4-neon-medium"
   },
   "When to use this lane": {
     "revision": "f5eb18aca63d40bdafcf403b08568c412ea57adf0a1dd254ae109bd5c7a1c1a9",

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
 import { SHARE_HEADER_LINK, SHARE_HEADER_PARTICIPANT, SHARE_LIMITS, type ShareGuestComment } from '../src/share-contract.ts';
-import { ShareApiError, deleteComment, errorFromResponse, fetchShare, linkState, listComments, putComment } from '../src/web/share/api.ts';
+import { ShareApiError, deleteComment, errorFromResponse, fetchPdf, fetchShare, linkState, listComments, putComment } from '../src/web/share/api.ts';
 import {
   bodyTooLong,
   characterCount,
@@ -318,6 +318,31 @@ test('requests carry the tokens in headers only, and a request without an answer
   assert.equal(requests[0].headers[SHARE_HEADER_PARTICIPANT], 'participant-token');
   assert.equal(SHARE_HEADER_PARTICIPANT in requests[2].headers, false, 'the link alone opens the share');
   for (const request of requests) assert.doesNotMatch(request.url, /token/, 'no token in a path or query');
+});
+
+test('a request that gets no answer in time fails as a network failure, except the PDF download', async t => {
+  // The time is up as soon as it is asked for, and the service never answers.
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => AbortSignal.abort(new DOMException('The operation timed out.', 'TimeoutError')));
+  const signals: (AbortSignal | undefined)[] = [];
+  setGlobal('fetch', {
+    value: (_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      const signal = init.signal ?? undefined;
+      signals.push(signal);
+      if (signal?.aborted) reject(signal.reason);
+      else signal?.addEventListener('abort', () => reject(signal.reason));
+    }),
+  });
+  await assert.rejects(putComment('link-token', 'participant-token', 'c1', markOf(comment('c1', 'Saved'))), { code: 'network', status: 0 });
+  await assert.rejects(listComments('link-token', 'participant-token'), { code: 'network', status: 0 });
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments), [[30_000], [30_000]]);
+
+  // The PDF takes as long as it takes, and still stops when the viewer leaves the paper.
+  const leaving = new AbortController();
+  const download = fetchPdf('link-token', leaving.signal);
+  assert.equal(timeout.mock.callCount(), 2);
+  assert.equal(signals[2], leaving.signal);
+  leaving.abort();
+  await assert.rejects(download, { name: 'AbortError' });
 });
 
 test('the link check tells a dead link from a failed check', async () => {

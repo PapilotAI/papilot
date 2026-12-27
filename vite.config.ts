@@ -3,13 +3,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import { licenseInfoPlugin } from './scripts/licenses.ts';
+import { licenseInfoPlugin, licenseNotices } from './scripts/licenses.ts';
 
 const repoRoot = fileURLToPath(new URL('.', import.meta.url));
 const shareFallbackDecoders = ['jbig2_nowasm_fallback.js', 'openjpeg_nowasm_fallback.js'];
 
 // Ship PDF.js's pure-JS JBIG2/OpenJPEG decoders alongside the share viewer so
-// scanned PDFs decode with useWasm: false under strict CSP (no 'wasm-unsafe-eval').
+// scanned PDFs decode with useWasm: false under strict CSP (no 'wasm-unsafe-eval'),
+// and the notices of what the viewer redistributes, which it has no page to list.
 function sharePdfAssets(): Plugin {
   const wasmDir = path.join(repoRoot, 'node_modules/pdfjs-dist/wasm');
   return {
@@ -18,6 +19,7 @@ function sharePdfAssets(): Plugin {
       for (const name of shareFallbackDecoders) {
         this.emitFile({ type: 'asset', fileName: `pdf-wasm/${name}`, source: fs.readFileSync(path.join(wasmDir, name)) });
       }
+      this.emitFile({ type: 'asset', fileName: 'licenses.txt', source: licenseNotices() });
     },
     configureServer(server) {
       server.middlewares.use((request, response, next) => {

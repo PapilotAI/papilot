@@ -65,6 +65,7 @@ const mime: Record<string, string> = {
   ".json": "application/json",
   ".jpg": "image/jpeg",
   ".webp": "image/webp",
+  ".txt": "text/plain; charset=utf-8",
 };
 const dist = resolve(import.meta.dirname, "../../../dist-share");
 async function asset(name: string) {

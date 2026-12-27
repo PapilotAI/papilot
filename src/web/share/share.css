@@ -184,8 +184,8 @@ html, body, #root {
   position: relative;
 }
 
-/* Existing PDF note popover: hide workspace-only "Quote in chat" button while keeping compose submit button */
-.share-app .pdf-personal-note:not(.pdf-note-compose) .note-send {
+/* A saved note's popover has no task to send to. Its send button is the save button while its text is edited. */
+.share-app .pdf-personal-note:not(.pdf-note-compose):not(:has(.pdf-note-input)) .note-send {
   display: none;
 }
 
@@ -516,6 +516,7 @@ html, body, #root {
   font-size: 12px;
 }
 
+.share-comment-tools [aria-disabled="true"],
 .share-comment-editor-actions [aria-disabled="true"],
 .share-dialog-actions [aria-disabled="true"] {
   opacity: .45;
@@ -778,6 +779,35 @@ html, body, #root {
   gap: 8px;
 }
 
+/* Text the reviewer could not save before the link stopped working. */
+.share-state-unsaved {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.share-state-unsaved p {
+  margin: 0;
+}
+
+.share-state-unsaved textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.share-state-card h1:focus {
+  outline: none;
+}
+
+.share-comments-title-group h2:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
 .share-paste-form {
   display: flex;
   flex-direction: column;
@@ -805,12 +835,17 @@ html, body, #root {
     min-height: 44px;
   }
 
-  .share-comment-tools .icon-button {
+  .share-comment-tools .icon-button,
+  .share-comments-head-actions .icon-button,
+  .share-header-controls .icon-button,
+  .share-state-topbar .icon-button {
     width: 36px;
     height: 36px;
   }
 
-  .share-comments-toggle {
+  .share-comments-toggle,
+  .share-name-chip,
+  .share-comment-editor-actions .button {
     min-height: 36px;
   }
 }

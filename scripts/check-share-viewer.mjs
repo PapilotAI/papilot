@@ -549,7 +549,7 @@ try {
     await card(page, struck).getByRole('button', { name: 'Delete comment' }).click();
     await expect.poll(() => share.held.write).toBe(1);
     await expect(card(page, struck).locator('.share-comment-status')).toHaveText('Deleting…');
-    await expect(card(page, struck).getByRole('button', { name: 'Delete comment' })).toHaveCount(0);
+    await expect(card(page, struck).getByRole('button', { name: 'Delete comment' })).toHaveAttribute('aria-disabled', 'true');
     release();
     await expect(items(page)).toHaveCount(4);
     assert.ok(struck.deletedAt);
@@ -682,6 +682,108 @@ try {
     await join(tabB, 'Ada K.');
     await expect(items(tabB).locator('.share-comment-body')).toHaveText(['On another paper']);
     await expect(tabB.locator('.share-comments-toggle-count')).toHaveText('1');
+    await context.close();
+  }
+
+  // 2b. Text that is not saved stays with the reviewer: a failed save stays on its own comment, another link asks
+  // first, and a share that ends shows the text where it can be copied. Keyboard focus stays in the comments panel.
+  {
+    const TOKEN = 'tok_unsaved_paper_123456';
+    const OTHER = 'tok_unsaved_other_123456';
+    const share = mock.addShare(TOKEN, 'shr_unsaved01', 'Unsaved Text Paper');
+    mock.addShare(OTHER, 'shr_unsaved02', 'Another Unsaved Paper');
+    const reviewer = mock.addReviewer(share, 'Ada');
+    const noteA = mock.addComment(share, reviewer, 'Note A', { rect: [0.3, 0.2, 0.3, 0.2] });
+    const noteB = mock.addComment(share, reviewer, 'Note B', { rect: [0.6, 0.35, 0.6, 0.35] });
+    const noteC = mock.addComment(share, reviewer, 'Note C', { rect: [0.4, 0.5, 0.4, 0.5] });
+    const context = await desktop();
+    await remember(context, share, reviewer);
+    const page = await openTab(context, 'unsaved text');
+    const asked = [];
+    let accept = false;
+    page.on('dialog', dialog => {
+      asked.push(`${dialog.type()}: ${dialog.message()}`);
+      void (accept ? dialog.accept() : dialog.dismiss());
+    });
+    await openPaper(page, TOKEN);
+    await expect(items(page)).toHaveCount(3);
+
+    // A note is rewritten in its popover, and the save fails as the reviewer clicks another comment. The note stays
+    // open with its text and the reason; the other comment is not selected and shows no failure.
+    await page.locator(`.note-tag[data-note="${noteA.clientId}"]`).click();
+    await page.locator('.pdf-note-card .pdf-note-text').click();
+    await page.locator('.pdf-note-card .pdf-note-input').fill('Note A rewritten in the popover');
+    share.failWrites = 1;
+    await card(page, noteB).locator('.share-comment-jump').click();
+    await expect(page.locator('.pdf-note-card [role="alert"]')).toHaveText('Could not save');
+    await expect(page.locator('.pdf-note-card .pdf-note-input')).toHaveValue('Note A rewritten in the popover');
+    await expect(card(page, noteA)).toHaveClass(/active/);
+    await expect(card(page, noteB)).not.toHaveClass(/active/);
+    assert.equal(noteA.body, 'Note A');
+    assert.equal(await leaveAsks(page), true, 'the failed edit is still unsaved');
+    await shot(page, '12-popover-save-failed');
+    // The popover's own button saves it, and then the other comment can be selected.
+    await page.locator('.pdf-note-card').getByRole('button', { name: 'Save comment' }).click();
+    await expect(card(page, noteA).locator('.share-comment-body')).toHaveText('Note A rewritten in the popover');
+    await card(page, noteB).locator('.share-comment-jump').click();
+    await expect(card(page, noteB)).toHaveClass(/active/);
+    await expect(page.locator('.pdf-note-card .pdf-note-text')).toHaveText('Note B');
+    assert.equal(await leaveAsks(page), false);
+
+    // By keyboard: saving an edit hands focus back to the Edit button; a delete that fails leaves it on Delete;
+    // a delete that works moves it to the card now in that place.
+    await card(page, noteB).getByRole('button', { name: 'Edit comment' }).focus();
+    await page.keyboard.press('Enter');
+    await card(page, noteB).locator('textarea').fill('Note B edited by keyboard');
+    await page.keyboard.press('Enter');
+    await expect(card(page, noteB).locator('.share-comment-body')).toHaveText('Note B edited by keyboard');
+    await expect(card(page, noteB).getByRole('button', { name: 'Edit comment' })).toBeFocused();
+    share.failWrites = 1;
+    await page.keyboard.press('Tab');
+    await expect(card(page, noteB).getByRole('button', { name: 'Delete comment' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(card(page, noteB).locator('[role="alert"]')).toHaveText('Could not delete');
+    await expect(card(page, noteB).getByRole('button', { name: 'Delete comment' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(items(page)).toHaveCount(2);
+    await expect(card(page, noteC).locator('.share-comment-jump')).toBeFocused();
+
+    // An edit in a card and a new note on the paper, neither saved. Another link in this tab asks first, and
+    // declining keeps the paper, the link and both texts.
+    await card(page, noteC).getByRole('button', { name: 'Edit comment' }).click();
+    await card(page, noteC).locator('textarea').fill('Note C, rewritten and not saved');
+    await writeNote(page, 'Ten minutes of careful typing', [0.7, 0.3]);
+    await page.evaluate(token => { location.hash = `#${token}`; }, OTHER);
+    await expect.poll(() => asked).toEqual(['confirm: Open the other paper? Your unsaved text will be lost.']);
+    await expect.poll(() => page.evaluate(() => location.hash)).toBe(`#${TOKEN}`);
+    await expect(page.locator('.share-header h1')).toHaveText('Unsaved Text Paper');
+    await expect(composer(page)).toHaveValue('Ten minutes of careful typing');
+    await expect(card(page, noteC).locator('textarea')).toHaveValue('Note C, rewritten and not saved');
+
+    // The share expires. Its screen replaces the paper, is announced by focus on its heading, and keeps both texts.
+    share.status = 'expired';
+    await refocus(page);
+    await expect(page.getByRole('heading', { name: 'This share link has expired' })).toBeFocused();
+    await expect(page.locator('.pdf-container')).toHaveCount(0);
+    await expect(page.locator('.share-state-unsaved')).toContainText('What you wrote was not saved. Copy it to keep it.');
+    await expect(page.locator('.share-state-unsaved textarea')).toHaveCount(2);
+    assert.deepEqual(await page.locator('.share-state-unsaved textarea').evaluateAll(fields => fields.map(field => field.value)),
+      ['Note C, rewritten and not saved', 'Ten minutes of careful typing']);
+    assert.equal(await leaveAsks(page), false, 'nothing is left to save');
+    assert.equal(noteC.body, 'Note C');
+    await shot(page, '13-expired-with-unsaved-text');
+
+    // With nothing unsaved another link opens without asking. Accepting the question opens the other link.
+    await page.evaluate(token => { location.hash = `#${token}`; }, OTHER);
+    await expect(page.locator('.share-header h1')).toHaveText('Another Unsaved Paper');
+    await paperShown(page);
+    assert.equal(asked.length, 1);
+    await writeNote(page, 'Typed on the other paper', [0.3, 0.2]);
+    accept = true;
+    await page.goBack();
+    await expect(page.getByRole('heading', { name: 'This share link has expired' })).toBeVisible();
+    assert.equal(asked.length, 2);
+    await expect(page.locator('.share-state-unsaved')).toHaveCount(0);
     await context.close();
   }
 
@@ -875,6 +977,17 @@ try {
     await page.touchscreen.tap(15, 420);
     await expect(drawer).toHaveCount(0);
 
+    // A saved note edited in its popover has a save button: on a phone Enter starts a new line.
+    await page.locator(`.note-tag[data-note="${first.clientId}"]`).tap();
+    await expect(page.locator('.pdf-note-card').getByRole('button', { name: 'Save comment' })).toHaveCount(0);
+    await page.locator('.pdf-note-card .pdf-note-text').tap();
+    await page.locator('.pdf-note-card .pdf-note-input').fill('Edited in the popover on a phone.');
+    await shot(page, `23b-phone-popover-edit-${scheme}`);
+    await page.locator('.pdf-note-card').getByRole('button', { name: 'Save comment' }).tap();
+    await expect(page.locator('.pdf-note-card .pdf-note-text')).toHaveText('Edited in the popover on a phone.');
+    assert.equal(first.body, 'Edited in the popover on a phone.');
+    await page.touchscreen.tap(15, 420);
+
     // A new comment by touch.
     await page.locator('.pdf-rail button[aria-label="Sticky note"]').tap();
     const box = await page.locator('.pdf-container .page[data-page-number="1"]').boundingBox();
@@ -883,7 +996,7 @@ try {
     await shot(page, `24-phone-composer-${scheme}`);
     await page.locator('.pdf-note-compose .note-send').tap();
     await expect(page.locator('.share-comments-toggle-count')).toHaveText('2');
-    assert.deepEqual(live(share).map(comment => comment.body), ['Tighten the introduction, edited on a phone.', 'Written on a phone.']);
+    assert.deepEqual(live(share).map(comment => comment.body), ['Edited in the popover on a phone.', 'Written on a phone.']);
 
     if (scheme === 'dark') {
       await page.goto(`${origin}/s/`, { waitUntil: 'networkidle' });

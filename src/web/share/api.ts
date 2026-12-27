@@ -50,13 +50,20 @@ interface RequestOptions {
   participantToken?: string;
   body?: unknown;
   signal?: AbortSignal;
+  /** False for the PDF, whose download takes as long as its size and the connection need. */
+  timeout?: boolean;
 }
+
+// A request that gets no answer in this time counts as failed, so the editor waiting on it can be used again.
+// Saving again repeats the same request, which the service answers alike whether or not the first one landed.
+const REQUEST_TIMEOUT_MS = 30_000;
 
 // The link and participant tokens travel in headers only: never in a path, a query or a cookie.
 async function request(url: string, options: RequestOptions): Promise<Response> {
   const headers: Record<string, string> = { [SHARE_HEADER_LINK]: options.linkToken };
   if (options.participantToken) headers[SHARE_HEADER_PARTICIPANT] = options.participantToken;
   if (options.body !== undefined) headers['Content-Type'] = 'application/json; charset=utf-8';
+  const signals = [...(options.signal ? [options.signal] : []), ...(options.timeout === false ? [] : [AbortSignal.timeout(REQUEST_TIMEOUT_MS)])];
   let response: Response;
   try {
     response = await fetch(url, {
@@ -65,9 +72,10 @@ async function request(url: string, options: RequestOptions): Promise<Response> 
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       credentials: 'omit',
       cache: 'no-store',
-      signal: options.signal,
+      signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
     });
   } catch (error) {
+    // The caller's own abort. A timeout is a TimeoutError, reported like any request that got no answer.
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     throw new ShareApiError(0, 'network', error instanceof Error ? error.message : 'Network error');
   }
@@ -76,7 +84,14 @@ async function request(url: string, options: RequestOptions): Promise<Response> 
 }
 
 async function requestJson<T>(url: string, options: RequestOptions): Promise<T> {
-  return await (await request(url, options)).json() as T;
+  const response = await request(url, options);
+  try {
+    return await response.json() as T;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    // The answer broke off or timed out part way: as good as none.
+    throw new ShareApiError(0, 'network', error instanceof Error ? error.message : 'Network error');
+  }
 }
 
 export function fetchShare(linkToken: string, signal?: AbortSignal): Promise<ShareGuestView> {
@@ -84,7 +99,7 @@ export function fetchShare(linkToken: string, signal?: AbortSignal): Promise<Sha
 }
 
 export async function fetchPdf(linkToken: string, signal?: AbortSignal): Promise<Uint8Array> {
-  return new Uint8Array(await (await request('/api/s/pdf', { linkToken, signal })).arrayBuffer());
+  return new Uint8Array(await (await request('/api/s/pdf', { linkToken, signal, timeout: false })).arrayBuffer());
 }
 
 /** What the link alone opens now. Any other failure (offline, a server error) is thrown: it says nothing about the link. */

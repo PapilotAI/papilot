@@ -70,12 +70,12 @@ function failureReason(error: unknown, doing: 'save' | 'delete' | 'name' | 'load
 
 const unstoredMessage = () => t("This browser is not keeping site data, so your comments can't be edited after you close this tab.");
 
-/** Whether the note being written on the PDF holds text that is not saved: a new note's, or an edit that changed `saved`. */
-function pdfNoteUnsaved(saved: string): boolean {
+/** The text of the note being written on the PDF when it is not saved: a new note's, or an edit that changed `saved`. */
+function pdfNoteUnsaved(saved: string): string {
   const input = document.querySelector<HTMLTextAreaElement>('.share-pdf-pane .pdf-note-input');
-  if (!input) return false;
+  if (!input) return '';
   const text = input.value.trim();
-  return input.closest('.pdf-note-compose') ? text !== '' : text !== saved;
+  return (input.closest('.pdf-note-compose') ? text !== '' : text !== saved) ? text : '';
 }
 
 export function ShareApp() {
@@ -142,9 +142,22 @@ export function ShareApp() {
     return () => media.removeEventListener('change', sync);
   }, []);
 
-  // A link pasted into the address bar opens like any other.
+  // Text the reviewer wrote that is not saved, read when something is about to replace the paper.
+  const unsavedTexts = useRef<() => string[]>(() => []);
+
+  // A link pasted into the address bar, or reached with Back, opens like any other. The browser does not ask before
+  // such a change as it does before leaving the page, so the viewer asks, and stays on the paper unless told to go.
   useEffect(() => {
-    const onHash = () => setToken(readTokenFromHash(window.location.hash));
+    const onHash = () => {
+      const next = readTokenFromHash(window.location.hash);
+      if (next === tokenRef.current) return;
+      if (unsavedTexts.current().length && !window.confirm(t('Open the other paper? Your unsaved text will be lost.'))) {
+        if (tokenRef.current) setHashToken(tokenRef.current);
+        else clearHashToken();
+        return;
+      }
+      setToken(next);
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -162,14 +175,21 @@ export function ShareApp() {
     waiting?.reject(new Error(''));
   }, []);
 
-  /** Leaves the paper for a full-page screen. Requests still in flight for it are dropped when they answer. */
+  /**
+   * Leaves the paper for a full-page screen. Requests still in flight for it are dropped when they answer. Text the
+   * reviewer had not saved goes to that screen, where it can still be copied.
+   */
   const endPaper = useCallback((next: ShareScreenState) => {
+    const unsaved = unsavedTexts.current();
     paperRef.current += 1;
     closeNameDialog();
     setShare(null);
     setPdf(null);
-    setScreen(next);
-  }, [closeNameDialog, setShare]);
+    setComments([]);
+    setBusy({});
+    setCards({});
+    setScreen(unsaved.length && (next.kind === 'invalid' || next.kind === 'revoked' || next.kind === 'expired') ? { ...next, unsaved } : next);
+  }, [closeNameDialog, setBusy, setCards, setComments, setShare]);
 
   /**
    * Settles a failed request. 'ended': the share stopped or expired, or the link stopped working, and its screen is
@@ -519,11 +539,21 @@ export function ShareApp() {
     }
   }, [removeComment, setCard, setCards]);
 
-  const handleSelect = useCallback((comment: ShareGuestComment) => {
-    setSelectedId(comment.clientId);
+  /**
+   * Selects a comment once the note open on the PDF is saved. One whose save fails stays open with its text and
+   * the reason, so a failure is never shown on another comment or left behind a closed card.
+   */
+  const select = useCallback(async (clientId: string) => {
+    if (clientId !== selectedRef.current && await pdfRef.current?.save() === false) return false;
+    setSelectedId(clientId);
+    return true;
+  }, []);
+
+  const handleSelect = useCallback(async (comment: ShareGuestComment) => {
+    if (!await select(comment.clientId)) return;
     setDrawerOpen(false);
     pdfRef.current?.showPlace(comment.page, comment.rect);
-  }, []);
+  }, [select]);
 
   const noteActions = useMemo<PdfNoteActions>(() => ({
     // The popover's main action saves the text; nothing here is sent to a task.
@@ -559,13 +589,17 @@ export function ShareApp() {
   // Leaving the page asks first while a save is in flight or an editor holds text that is not saved. The listener
   // exists only then; on the PDF it is there while a note is being written, and looks at that note's text.
   const shownCards = comments.flatMap(comment => cards[comment.clientId] ?? []);
-  const unsaved = Object.keys(busy).length > 0 || shownCards.some(card => card.edit && normalizeBody(card.edit.text) !== card.edit.base);
-  const selectedBody = useRef('');
-  selectedBody.current = comments.find(comment => comment.clientId === selectedId)?.body ?? '';
+  const edited = shownCards.flatMap(card => (card.edit && normalizeBody(card.edit.text) !== card.edit.base ? [card.edit.text] : []));
+  const unsaved = Object.keys(busy).length > 0 || edited.length > 0;
+  const selectedBody = comments.find(comment => comment.clientId === selectedId)?.body ?? '';
+  unsavedTexts.current = () => {
+    const note = pdfNoteUnsaved(selectedBody);
+    return note ? [...edited, note] : edited;
+  };
   useEffect(() => {
     if (!unsaved && !pdfEditing) return;
     const ask = (event: BeforeUnloadEvent) => {
-      if (unsaved || pdfNoteUnsaved(selectedBody.current)) event.preventDefault();
+      if (unsaved || unsavedTexts.current().length) event.preventDefault();
     };
     window.addEventListener('beforeunload', ask);
     return () => window.removeEventListener('beforeunload', ask);
@@ -678,7 +712,7 @@ export function ShareApp() {
               onOutline={setOutline}
               onSection={setSection}
               onCreate={handlePdfCreate}
-              onSelect={note => setSelectedId(note.id)}
+              onSelect={note => void select(note.id)}
               onDeselect={() => setSelectedId('')}
               noteActions={noteActions}
             />

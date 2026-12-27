@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import type { ShareGuestComment } from '../../share-contract.ts';
 import { Icon } from '../icons.tsx';
 import { markText, NoteQuote } from '../note-content.tsx';
@@ -44,6 +44,7 @@ function CommentCard({
   const edit = state?.edit;
   const error = state?.error ?? '';
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
   const textareaId = useId();
   const errorId = useId();
   const deleting = comment.kind === 'delete';
@@ -56,6 +57,13 @@ function CommentCard({
     if (!editing || !element) return;
     element.focus();
     element.setSelectionRange(element.value.length, element.value.length);
+  }, [editing]);
+
+  // An editor that closes, saved or cancelled, hands focus back to the button that opened it, unless it went elsewhere.
+  const wasEditing = useRef(editing);
+  useLayoutEffect(() => {
+    if (wasEditing.current && !editing && (!document.activeElement || document.activeElement === document.body)) editButtonRef.current?.focus();
+    wasEditing.current = editing;
   }, [editing]);
 
   useEffect(() => {
@@ -79,18 +87,28 @@ function CommentCard({
           <span className="share-comment-num" data-kind={comment.kind ?? undefined}>{number}</span>
           <span className="share-comment-page">{t('Page {n}', { n: comment.page + 1 })}</span>
         </button>
-        {!editing && !busy && (
+        {!editing && (
+          // aria-disabled keeps the buttons, and the focus one of them holds, in place while a request is in flight.
           <div className="share-comment-tools">
             <button
+              ref={editButtonRef}
               type="button"
               className="icon-button"
               aria-label={t('Edit comment')}
               title={t('Edit comment')}
-              onClick={() => onChange({ edit: { base: comment.body, text: comment.body } })}
+              aria-disabled={busy ? 'true' : undefined}
+              onClick={() => { if (!busy) onChange({ edit: { base: comment.body, text: comment.body } }); }}
             >
               <Icon name="pencil" size={14}/>
             </button>
-            <button type="button" className="icon-button share-comment-delete" aria-label={t('Delete comment')} title={t('Delete comment')} onClick={onDelete}>
+            <button
+              type="button"
+              className="icon-button share-comment-delete"
+              aria-label={t('Delete comment')}
+              title={t('Delete comment')}
+              aria-disabled={busy ? 'true' : undefined}
+              onClick={() => { if (!busy) onDelete(); }}
+            >
               <Icon name="trash" size={14}/>
             </button>
           </div>
@@ -216,11 +234,25 @@ export function CommentsPanel({
   onRename: () => void;
   onClose: () => void;
 }) {
+  const listRef = useRef<HTMLOListElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  // The card that holds focus, and its place in the list. When its comment is deleted, focus moves to the card now
+  // in that place, or to the panel's heading, rather than falling to the page.
+  const focusedRef = useRef<{ id: string; index: number } | null>(null);
+  useLayoutEffect(() => {
+    const held = focusedRef.current;
+    if (!held || comments.some(comment => comment.clientId === held.id)) return;
+    focusedRef.current = null;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const next = listRef.current?.querySelectorAll<HTMLElement>('.share-comment-jump')[Math.min(held.index, comments.length - 1)];
+    (next ?? titleRef.current)?.focus();
+  }, [comments]);
+
   return (
     <div className="share-comments-panel">
       <div className="share-comments-head">
         <div className="share-comments-title-group">
-          <h2>{t('Your comments')}</h2>
+          <h2 ref={titleRef} tabIndex={-1}>{t('Your comments')}</h2>
           <span className="share-comments-count">{comments.length}</span>
         </div>
         <div className="share-comments-head-actions">
@@ -251,7 +283,17 @@ export function CommentsPanel({
           </div>
         )}
         {comments.length > 0 ? (
-          <ol className="share-comment-list" role="list">
+          <ol
+            ref={listRef}
+            className="share-comment-list"
+            role="list"
+            onFocus={event => {
+              const id = (event.target as HTMLElement).closest<HTMLElement>('[data-comment]')?.dataset.comment;
+              focusedRef.current = id ? { id, index: comments.findIndex(comment => comment.clientId === id) } : null;
+            }}
+            // Focus that moves to another control leaves the list. An element that is removed names no next one.
+            onBlur={event => { if (event.relatedTarget) focusedRef.current = null; }}
+          >
             {comments.map((comment, index) => (
               <CommentCard
                 key={comment.clientId}

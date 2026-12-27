@@ -107,7 +107,7 @@ function NoteSendButton({ number, ai, selected, disabled, busy, quiet = false, l
   number: number; ai: boolean; selected: boolean; disabled: boolean; busy: boolean; quiet?: boolean; label?: string; onClick: () => void;
 }) {
   return <button type="button" className={'note-send' + (quiet ? ' quiet' : '')} aria-label={label ?? (ai ? t('Include suggestion {n} in this task', { n: number }) : t('Include note {n} in this task', { n: number }))} aria-pressed={label ? undefined : selected} title={label ?? (selected ? ai ? t('Remove suggestion {n} from task', { n: number }) : t('Remove note {n} from task', { n: number }) : t('Quote in chat'))} disabled={disabled} onClick={onClick}>
-    {busy ? <span className="spinner light"/> : selected ? <Icon name="close" size={12}/> : <Icon name="arrowRight" size={15}/>}
+    {busy ? <span className="spinner light"/> : selected && !label ? <Icon name="close" size={12}/> : <Icon name="arrowRight" size={15}/>}
   </button>;
 }
 

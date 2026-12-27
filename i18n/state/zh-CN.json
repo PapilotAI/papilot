@@ -1625,6 +1625,11 @@
     "textHash": "8f5435658eb2bdfa5fa287751d9d5a6316f276bc076c67de71326d153b87d7ad",
     "model": "gemini-4-argon-medium"
   },
+  "Open the other paper? Your unsaved text will be lost.": {
+    "revision": "b92562a50f4fe4c2570689980d674097d4aa0a35011bfec4f2d0dd6357b1a832",
+    "textHash": "cf9c816ae3fd7c0381bbe20910eed01d4123204b302dd669420d5392259bb022",
+    "model": "gemini-4-neon-medium"
+  },
   "Open this folder": {
     "revision": "21afbc8296d8415e9111b378c766841e6651426989aa8dd7de5218efd7b2f305",
     "textHash": "861176f2e6790a04bc9d368f620b4ca30d49e58b6c4f77d063916390f33ffb88",
@@ -2854,6 +2859,11 @@
     "revision": "abab9e4ea51527f15a6c9785db22511a02ad82756b79c5c1f82585b7b0606701",
     "textHash": "a86a4f4a2aaba59f0b275abdf1a608e110ecc853b0e8af164bbaa2c595e25b47",
     "model": "curated"
+  },
+  "What you wrote was not saved. Copy it to keep it.": {
+    "revision": "450619067792dd9ca50b23ce49f596757339e3cedc75b35c1f643f6e70aec9fa",
+    "textHash": "41677bd42affc48b5420389ad6a15de0a6675ef44e543474fe54a7cd4ef7bb06",
+    "model": "gemini-4-neon-medium"
   },
   "When a paper has a GitHub remote, push the task’s current files to a branch so ChatGPT Pro can read the full repository.": {
     "revision": "53f4fc22a6d5b18df2c70ae94b41d71976385636f28ae8339c5c74acb4816e84",

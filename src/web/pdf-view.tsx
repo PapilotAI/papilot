@@ -260,7 +260,7 @@ export function PdfThumbnail({ url, width, page: number = 1, marks, lazy }: { ur
   useEffect(() => {
     if (!visible) return;
     let cancelled = false, render: { cancel(): void } | undefined;
-    const task = pdfjs.getDocument({ url, enableXfa: false, useWasm: false, BinaryDataFactory: PdfBinaryData });
+    const task = pdfjs.getDocument({ url, enableXfa: false, BinaryDataFactory: PdfBinaryData });
     void (async () => {
       const page = await (await task.promise).getPage(number), element = canvas.current;
       if (cancelled || !element) return;
@@ -285,7 +285,7 @@ export const PdfView = forwardRef<PdfHandle, {
   url: string;
   /** Optional PDF bytes (keyed by `url`/`pdfKey`) for authenticated viewers that fetch with headers. */
   data?: ArrayBuffer | Uint8Array;
-  /** Whether PDF.js may instantiate WebAssembly image decoders (defaults to false for strict CSP). */
+  /** Whether PDF.js may instantiate WebAssembly; a viewer whose CSP forbids it passes false. Defaults to PDF.js's own choice. */
   useWasm?: boolean;
   /** Optional trailing-slash same-origin URL hosting PDF.js image decoder fallbacks. */
   wasmUrl?: string;
@@ -1110,7 +1110,7 @@ export const PdfView = forwardRef<PdfHandle, {
       task = pdfjs.getDocument({
         ...source,
         enableXfa: false,
-        useWasm: props.useWasm ?? false,
+        ...(props.useWasm === undefined ? {} : { useWasm: props.useWasm }),
         ...(props.wasmUrl ? { wasmUrl: props.wasmUrl } : {}),
         BinaryDataFactory: PdfBinaryData,
       });

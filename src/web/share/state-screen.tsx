@@ -1,18 +1,33 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Icon } from '../icons.tsx';
 import { PapilotMark } from '../papilot-mark.tsx';
 import { t } from '../i18n.ts';
 import { parseShareLinkInput } from './token.ts';
 import type { ShareResolvedTheme } from './theme.ts';
 
+/** `unsaved`: what the reviewer had written and not saved when the link stopped working. */
 export type ShareScreenState =
   | { kind: 'loading' }
   | { kind: 'missing_token' }
-  | { kind: 'invalid' }
+  | { kind: 'invalid'; unsaved?: string[] }
   | { kind: 'not_ready'; title: string; authorName: string | null }
-  | { kind: 'revoked' }
-  | { kind: 'expired' }
+  | { kind: 'revoked'; unsaved?: string[] }
+  | { kind: 'expired'; unsaved?: string[] }
   | { kind: 'error'; message: string };
+
+/** Text that can no longer be saved, kept on screen so it can be copied. */
+function UnsavedText({ texts }: { texts: string[] | undefined }) {
+  const labelId = useId();
+  if (!texts?.length) return null;
+  return (
+    <div className="share-state-unsaved">
+      <p id={labelId}>{t('What you wrote was not saved. Copy it to keep it.')}</p>
+      {texts.map((text, index) => (
+        <textarea key={index} className="share-input" readOnly rows={Math.min(8, text.split('\n').length + 1)} value={text} aria-labelledby={labelId} onFocus={event => event.currentTarget.select()}/>
+      ))}
+    </div>
+  );
+}
 
 export function SharedWithPapilotLink() {
   return (
@@ -49,6 +64,12 @@ export function ShareStateScreen({
   const inputRef = useRef<HTMLInputElement>(null);
   const [linkInput, setLinkInput] = useState('');
   const [linkError, setLinkError] = useState('');
+  // A screen that replaces the paper or the loading state is announced by moving focus to its heading. The form
+  // for pasting a link focuses its field instead.
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (state.kind !== 'missing_token') headingRef.current?.focus();
+  }, [state.kind]);
 
   function handlePasteSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -80,7 +101,7 @@ export function ShareStateScreen({
       </header>
       <main className="share-state-main">
         {state.kind === 'loading' ? (
-          <div className="share-state-loading">
+          <div className="share-state-loading" role="status">
             <span className="spinner large" aria-hidden="true"/>
             <p>{t('Opening shared paper…')}</p>
           </div>
@@ -133,7 +154,7 @@ export function ShareStateScreen({
             <div className="share-state-icon">
               <Icon name="clock" size={20}/>
             </div>
-            <h1 id="share-state-heading">{t('PDF not ready yet')}</h1>
+            <h1 id="share-state-heading" ref={headingRef} tabIndex={-1}>{t('PDF not ready yet')}</h1>
             {state.title && (
               <p className="share-state-meta">
                 <strong>{state.title}</strong>
@@ -154,30 +175,33 @@ export function ShareStateScreen({
             <div className="share-state-icon">
               <Icon name="lock" size={20}/>
             </div>
-            <h1 id="share-state-heading">{t('This share has ended')}</h1>
+            <h1 id="share-state-heading" ref={headingRef} tabIndex={-1}>{t('This share has ended')}</h1>
             <p className="share-state-copy">
               {t('The author stopped sharing this paper.')}
             </p>
+            <UnsavedText texts={state.unsaved}/>
           </section>
         ) : state.kind === 'expired' ? (
           <section className="share-state-card" aria-labelledby="share-state-heading">
             <div className="share-state-icon">
               <Icon name="clock" size={20}/>
             </div>
-            <h1 id="share-state-heading">{t('This share link has expired')}</h1>
+            <h1 id="share-state-heading" ref={headingRef} tabIndex={-1}>{t('This share link has expired')}</h1>
             <p className="share-state-copy">
               {t('Ask the author for a new link if you still need to review this paper.')}
             </p>
+            <UnsavedText texts={state.unsaved}/>
           </section>
         ) : state.kind === 'invalid' ? (
           <section className="share-state-card" aria-labelledby="share-state-heading">
             <div className="share-state-icon">
               <Icon name="alert" size={20}/>
             </div>
-            <h1 id="share-state-heading">{t('Link not found')}</h1>
+            <h1 id="share-state-heading" ref={headingRef} tabIndex={-1}>{t('Link not found')}</h1>
             <p className="share-state-copy">
               {t('Check that the whole link was copied, or ask the author for a new one.')}
             </p>
+            <UnsavedText texts={state.unsaved}/>
             <div className="share-state-actions">
               <button type="button" className="button secondary" onClick={onOpenPasteLink}>
                 {t('Paste a different link')}
@@ -189,7 +213,7 @@ export function ShareStateScreen({
             <div className="share-state-icon">
               <Icon name="alert" size={20}/>
             </div>
-            <h1 id="share-state-heading">{t('Could not load this paper')}</h1>
+            <h1 id="share-state-heading" ref={headingRef} tabIndex={-1}>{t('Could not load this paper')}</h1>
             <p className="share-state-copy" role="alert">{state.message}</p>
             <div className="share-state-actions">
               <button type="button" className="button primary" onClick={onRetry}>
