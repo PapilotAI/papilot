@@ -229,7 +229,8 @@ jobs:
 
   # Share links end to end against the real share service: infra/relay's
   # development server, a real LaTeX paper and the app's share routes. The
-  # test skips without its dependencies, so this job requires it to run.
+  # test skips without its dependencies, so this job requires it to run. The
+  # reviewer viewer is then built and driven in a browser.
   share:
     name: Share links end to end
     runs-on: ubuntu-latest
@@ -258,6 +259,23 @@ jobs:
         run: node --import tsx --test --test-timeout=600000 tests/share-e2e.test.ts
         env:
           PAPILOT_REQUIRE_SHARE_E2E: '1'
+      - name: Install browser for the reviewer viewer
+        if: ${{ !cancelled() }}
+        working-directory: engine
+        run: npx playwright install chromium
+      - name: Reviewer viewer
+        if: ${{ !cancelled() }}
+        run: npm run build:share && node --import tsx scripts/check-share-viewer.mjs
+        env:
+          PAPILOT_BROWSER_CHANNEL: chromium
+      - name: Keep reviewer viewer screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: share-viewer-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
   # Every other interface check, against the real built app with mocked or
   # real services, real LaTeX where a check compiles. Split across 3 parallel
