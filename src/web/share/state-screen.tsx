@@ -108,7 +108,7 @@ export function ShareStateScreen({
                 enterKeyHint="go"
                 required
                 autoFocus
-                placeholder="https://papilot.ai/s/#…"
+                placeholder="https://share.papilot.ai/s/#…"
                 value={linkInput}
                 aria-invalid={linkError ? 'true' : 'false'}
                 aria-describedby={linkError ? `${hintId} ${errorId}` : hintId}
@@ -176,7 +176,7 @@ export function ShareStateScreen({
             </div>
             <h1 id="share-state-heading">{t('Link not found')}</h1>
             <p className="share-state-copy">
-              {t('This share link is invalid or was replaced by the author.')}
+              {t('Check that the whole link was copied, or ask the author for a new one.')}
             </p>
             <div className="share-state-actions">
               <button type="button" className="button secondary" onClick={onOpenPasteLink}>

@@ -1,143 +1,96 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
+import type { ShareGuestComment } from '../../share-contract.ts';
 import { Icon } from '../icons.tsx';
 import { markText, NoteQuote } from '../note-content.tsx';
 import { t } from '../i18n.ts';
-import { bodyLengthMessage, bodyTooLong } from './comment-model.ts';
-import type { ViewerComment } from './storage.ts';
 import { SharedWithPapilotLink } from './state-screen.tsx';
 
 export type CommentsLoadState = 'loading' | 'ready' | 'error';
 
+/** The request in flight for a comment. */
+export type CommentBusy = 'saving' | 'deleting';
+
 /**
- * An edit in progress: the text it started from, the draft and its message. The viewer keeps these per share,
- * so an edit (such as one whose save was refused) survives its card or the whole panel leaving and coming back.
+ * What the panel holds for a comment besides the comment itself: an edit in progress (the text, and the comment
+ * text it began from) and why the last save or delete failed. The viewer keeps these, so an edit survives its
+ * card, or the whole panel, leaving the screen and coming back.
  */
-export type CommentEdit = { base: string; draft: string; error: string };
+export interface CardState {
+  edit?: { base: string; text: string };
+  error?: string;
+}
 
 function CommentCard({
   comment,
   number,
   active,
-  editable,
-  readOnly,
+  busy,
+  state,
   onSelect,
-  onEdit,
+  onChange,
+  onSave,
   onDelete,
-  onRetry,
-  edits,
 }: {
-  comment: ViewerComment;
+  comment: ShareGuestComment;
   number: number;
   active: boolean;
-  editable: boolean;
-  readOnly: boolean;
+  busy: CommentBusy | undefined;
+  state: CardState | undefined;
   onSelect: () => void;
-  /** Throws when the edit was not saved; the editor then keeps it with the message. */
-  onEdit: (body: string) => void;
+  onChange: (next: CardState | null) => void;
+  onSave: (edit: NonNullable<CardState['edit']>) => void;
   onDelete: () => void;
-  onRetry: () => void;
-  edits: Map<string, CommentEdit>;
 }) {
-  const [edit, setEdit] = useState<CommentEdit | null>(() => edits.get(comment.clientId) ?? null);
-  // The share-level map changes in the same step as the card, so an edit that ended stays ended even if
-  // the card unmounts before rendering again.
-  const putEdit = (next: CommentEdit | null) => {
-    if (next) edits.set(comment.clientId, next);
-    else edits.delete(comment.clientId);
-    setEdit(next);
-  };
-  const editing = edit !== null;
-  const draft = edit?.draft ?? comment.body;
-  const base = edit?.base ?? comment.body;
-  const editError = edit?.error ?? '';
+  const edit = state?.edit;
+  const error = state?.error ?? '';
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const textareaId = useId();
   const errorId = useId();
   const deleting = comment.kind === 'delete';
-
-  // A draft the reviewer has not changed follows the comment when it changes elsewhere, so it never saves the old text.
-  useEffect(() => {
-    if (edit && edit.draft === edit.base && comment.body !== edit.base) putEdit({ ...edit, base: comment.body, draft: comment.body });
-  });
+  const editing = edit !== undefined;
+  // A delete mark's text is an optional replacement; any other comment needs text.
+  const savable = Boolean(edit && (deleting || edit.text.trim()));
 
   useEffect(() => {
-    if (!editing || !textareaRef.current) return;
-    const el = textareaRef.current;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
+    const element = textareaRef.current;
+    if (!editing || !element) return;
+    element.focus();
+    element.setSelectionRange(element.value.length, element.value.length);
   }, [editing]);
 
   useEffect(() => {
-    const el = textareaRef.current;
-    if (!el || !editing) return;
-    el.style.height = '0';
-    el.style.height = `${Math.min(200, el.scrollHeight)}px`;
-  }, [draft, editing]);
+    const element = textareaRef.current;
+    if (!element) return;
+    element.style.height = '0';
+    element.style.height = `${Math.min(200, element.scrollHeight)}px`;
+  }, [edit?.text]);
 
-  function startEdit() {
-    if (editable) putEdit({ base: comment.body, draft: comment.body, error: '' });
+  function submit() {
+    // The request in flight settles first: a comment sends one at a time.
+    if (!edit || busy || !savable) return;
+    onSave(edit);
+    textareaRef.current?.focus();
   }
-
-  function submitEdit() {
-    const trimmed = draft.trim();
-    if (!deleting && !trimmed) return;
-    // Keep the draft and say how to fix it rather than shortening the reviewer's text.
-    if (bodyTooLong(trimmed)) {
-      putEdit({ base, draft, error: bodyLengthMessage() });
-      textareaRef.current?.focus();
-      return;
-    }
-    // Only a change from the text the edit began from is sent: the shown text may lag what was saved or
-    // change in another tab, so it alone never decides what to send.
-    if (trimmed !== base) {
-      try {
-        onEdit(trimmed);
-      } catch (error) {
-        putEdit({ base, draft, error: error instanceof Error ? error.message : String(error) });
-        textareaRef.current?.focus();
-        return;
-      }
-    }
-    putEdit(null);
-  }
-
-  const displayBody = deleting
-    ? markText({ kind: 'delete', comment: comment.body })
-    : comment.body;
 
   return (
-    <li
-      className={'share-comment-item' + (active ? ' active' : '')}
-      data-comment={comment.clientId}
-    >
+    <li className={'share-comment-item' + (active ? ' active' : '')} data-comment={comment.clientId} aria-busy={busy ? 'true' : undefined}>
       <div className="share-comment-head">
-        <button
-          type="button"
-          className="share-comment-jump"
-          onClick={onSelect}
-          aria-current={active ? 'true' : undefined}
-        >
+        <button type="button" className="share-comment-jump" onClick={onSelect} aria-current={active ? 'true' : undefined}>
           <span className="share-comment-num" data-kind={comment.kind ?? undefined}>{number}</span>
           <span className="share-comment-page">{t('Page {n}', { n: comment.page + 1 })}</span>
         </button>
-        {editable && !editing && (
+        {!editing && !busy && (
           <div className="share-comment-tools">
             <button
               type="button"
               className="icon-button"
               aria-label={t('Edit comment')}
               title={t('Edit comment')}
-              onClick={startEdit}
+              onClick={() => onChange({ edit: { base: comment.body, text: comment.body } })}
             >
               <Icon name="pencil" size={14}/>
             </button>
-            <button
-              type="button"
-              className="icon-button share-comment-delete"
-              aria-label={t('Delete comment')}
-              title={t('Delete comment')}
-              onClick={onDelete}
-            >
+            <button type="button" className="icon-button share-comment-delete" aria-label={t('Delete comment')} title={t('Delete comment')} onClick={onDelete}>
               <Icon name="trash" size={14}/>
             </button>
           </div>
@@ -150,12 +103,12 @@ function CommentCard({
           : <span className="share-comment-kind-label">{comment.kind === 'point' ? t('Sticky note') : t('Marked region')}</span>}
       </button>
 
-      {editing ? (
+      {edit ? (
         <form
           className="share-comment-editor"
           onSubmit={event => {
             event.preventDefault();
-            submitEdit();
+            submit();
           }}
         >
           <label htmlFor={textareaId} className="sr-only">
@@ -167,152 +120,123 @@ function CommentCard({
             className="share-comment-textarea"
             rows={2}
             placeholder={deleting ? t('Replacement text (leave empty to delete)') : t('Comment text')}
-            value={draft}
-            aria-invalid={editError ? 'true' : undefined}
-            aria-describedby={editError ? errorId : undefined}
-            onChange={event => {
-              const value = event.target.value;
-              putEdit({ base, draft: value, error: editError && !bodyTooLong(value) ? '' : editError });
-            }}
+            value={edit.text}
+            // Read-only, not disabled, while saving: the field keeps focus, and the text stays selectable.
+            readOnly={Boolean(busy)}
+            aria-invalid={error ? 'true' : 'false'}
+            aria-describedby={error ? errorId : undefined}
+            onChange={event => onChange({ edit: { base: edit.base, text: event.target.value } })}
             onKeyDown={event => {
               if (event.key === 'Escape') {
                 event.preventDefault();
-                putEdit(null);
+                if (!busy) onChange(null);
                 return;
               }
-              // IME-safe Enter-to-submit (MWG ime-safe-enter-submit: guard isComposing and Safari keyCode 229).
+              // Enter saves except while an IME composes: isComposing, and keyCode 229 for Safari.
               if (event.key === 'Enter' && !event.shiftKey && !window.matchMedia('(pointer: coarse)').matches) {
                 event.preventDefault();
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                submitEdit();
+                submit();
               }
             }}
           />
-          {editError && (
+          {error && (
             <p id={errorId} className="share-field-error" role="alert">
               <Icon name="alert" size={14}/>
-              <span>{editError}</span>
+              <span>{error}</span>
             </p>
           )}
           <div className="share-comment-editor-actions">
-            <button
-              type="button"
-              className="button secondary compact"
-              onClick={() => putEdit(null)}
-            >
+            {busy && (
+              <span className="share-comment-status">
+                <span className="spinner" aria-hidden="true"/>
+                {t('Saving…')}
+              </span>
+            )}
+            <button type="button" className="button secondary compact" aria-disabled={busy ? 'true' : undefined} onClick={() => { if (!busy) onChange(null); }}>
               {t('Cancel')}
             </button>
-            <button
-              type="submit"
-              className="button primary compact"
-              disabled={readOnly || (!deleting && !draft.trim())}
-            >
+            {/* aria-disabled keeps the button focusable while its request is in flight; submit() ignores it then. */}
+            <button type="submit" className="button primary compact" aria-disabled={busy || !savable ? 'true' : undefined}>
               {t('Save comment')}
             </button>
           </div>
         </form>
       ) : (
-        <p className="share-comment-body" data-kind={comment.kind ?? undefined}>{displayBody}</p>
-      )}
-
-      {comment.pending && (
-        <div className={'share-comment-sync' + (comment.failedError ? ' failed' : '')} role="status">
-          {comment.failedError ? (
-            <>
-              <Icon name="alert" size={13}/>
-              <span>{comment.failedError || t('Could not save')}</span>
-              {!readOnly && <button type="button" className="share-inline-action" onClick={onRetry}>{t('Retry')}</button>}
-            </>
-          ) : (
-            <>
-              {!readOnly && <span className="spinner" aria-hidden="true"/>}
-              <span>{t('Pending…')}</span>
-            </>
+        <>
+          <p className="share-comment-body" data-kind={comment.kind ?? undefined}>
+            {deleting ? markText({ kind: 'delete', comment: comment.body }) : comment.body}
+          </p>
+          {busy && (
+            <p className="share-comment-status">
+              <span className="spinner" aria-hidden="true"/>
+              {busy === 'deleting' ? t('Deleting…') : t('Saving…')}
+            </p>
           )}
-        </div>
+          {error && !busy && (
+            <p className="share-field-error" role="alert">
+              <Icon name="alert" size={14}/>
+              <span>{error}</span>
+            </p>
+          )}
+        </>
       )}
-
     </li>
   );
 }
 
 export function CommentsPanel({
-  currentComments,
-  earlierComments,
+  comments,
   activeId,
-  viewingSnapshotId,
-  latestSnapshotId,
-  acceptingComments,
-  readOnly,
-  participantName,
+  busy,
+  cards,
+  reviewerName,
   loadState,
+  notice,
   onReload,
-  showClose,
-  onSelectCurrent,
-  onSelectEarlier,
-  onEdit,
+  onSelect,
+  onCardChange,
+  onSave,
   onDelete,
-  onRetry,
   onRename,
   onClose,
-  edits,
 }: {
-  currentComments: ViewerComment[];
-  earlierComments: ViewerComment[];
+  comments: ShareGuestComment[];
   activeId: string;
-  viewingSnapshotId: string;
-  latestSnapshotId: string;
-  acceptingComments: boolean;
-  readOnly: boolean;
-  participantName: string | null;
+  busy: Record<string, CommentBusy>;
+  cards: Record<string, CardState>;
+  reviewerName: string | null;
   loadState: CommentsLoadState;
+  notice: ReactNode;
   onReload: () => void;
-  showClose: boolean;
-  onSelectCurrent: (comment: ViewerComment) => void;
-  onSelectEarlier: (comment: ViewerComment) => void;
-  onEdit: (comment: ViewerComment, body: string) => void;
-  edits: Map<string, CommentEdit>;
-  onDelete: (comment: ViewerComment) => void;
-  onRetry: (clientId: string) => void;
+  onSelect: (comment: ShareGuestComment) => void;
+  onCardChange: (clientId: string, next: CardState | null) => void;
+  onSave: (comment: ShareGuestComment, edit: NonNullable<CardState['edit']>) => void;
+  onDelete: (comment: ShareGuestComment) => void;
   onRename: () => void;
   onClose: () => void;
 }) {
-  const totalCount = currentComments.length + earlierComments.length;
-  const editable = acceptingComments && !readOnly;
-
   return (
     <div className="share-comments-panel">
       <div className="share-comments-head">
         <div className="share-comments-title-group">
           <h2>{t('Your comments')}</h2>
-          <span className="share-comments-count">{totalCount}</span>
+          <span className="share-comments-count">{comments.length}</span>
         </div>
         <div className="share-comments-head-actions">
-          {participantName && (
-            <button
-              type="button"
-              className="share-name-chip"
-              title={t('Change your name')}
-              aria-label={t('Change your name')}
-              disabled={readOnly}
-              onClick={onRename}
-            >
-              <span>{participantName}</span>
+          {reviewerName !== null && (
+            <button type="button" className="share-name-chip" title={t('Change your name')} aria-label={t('Change your name')} onClick={onRename}>
+              <span>{reviewerName}</span>
               <Icon name="pencil" size={12}/>
             </button>
           )}
-          {showClose && (
-            <button
-              type="button"
-              className="icon-button"
-              aria-label={t('Close comments')}
-              onClick={onClose}
-            >
-              <Icon name="close" size={16}/>
-            </button>
-          )}
+          <button type="button" className="icon-button" aria-label={t('Close comments')} onClick={onClose}>
+            <Icon name="close" size={16}/>
+          </button>
         </div>
       </div>
+
+      {notice}
 
       <div className="share-comments-scroll">
         {loadState === 'error' && (
@@ -326,57 +250,27 @@ export function CommentsPanel({
             </button>
           </div>
         )}
-        {totalCount === 0 ? (
-          loadState === 'error' ? null : (
-            <p className="share-comments-empty" role={loadState === 'loading' ? 'status' : undefined}>
-              {loadState === 'loading' ? t('Loading…') : editable ? t('Select text or use a marking tool to leave a comment.') : ''}
-            </p>
-          )
-        ) : (
-          <>
-            {currentComments.length > 0 && (
-              <ol className="share-comment-list" role="list">
-                {currentComments.map((comment, index) => (
-                  <CommentCard
-                    key={comment.clientId}
-                    comment={comment}
-                    number={index + 1}
-                    active={activeId === comment.clientId && viewingSnapshotId === latestSnapshotId}
-                    editable={editable}
-                    readOnly={readOnly}
-                    onSelect={() => onSelectCurrent(comment)}
-                    edits={edits}
-                    onEdit={body => onEdit(comment, body)}
-                    onDelete={() => onDelete(comment)}
-                    onRetry={() => onRetry(comment.clientId)}
-                  />
-                ))}
-              </ol>
-            )}
-
-            {earlierComments.length > 0 && (
-              <section className="share-earlier-section" aria-labelledby="share-earlier-heading">
-                <h3 id="share-earlier-heading">{t('On an earlier version')}</h3>
-                <ol className="share-comment-list" role="list">
-                  {earlierComments.map((comment, index) => (
-                    <CommentCard
-                      key={comment.clientId}
-                      comment={comment}
-                      number={index + 1}
-                      active={activeId === comment.clientId && viewingSnapshotId === comment.snapshotId}
-                      editable={editable}
-                      readOnly={readOnly}
-                      onSelect={() => onSelectEarlier(comment)}
-                      edits={edits}
-                      onEdit={body => onEdit(comment, body)}
-                      onDelete={() => onDelete(comment)}
-                      onRetry={() => onRetry(comment.clientId)}
-                    />
-                  ))}
-                </ol>
-              </section>
-            )}
-          </>
+        {comments.length > 0 ? (
+          <ol className="share-comment-list" role="list">
+            {comments.map((comment, index) => (
+              <CommentCard
+                key={comment.clientId}
+                comment={comment}
+                number={index + 1}
+                active={activeId === comment.clientId}
+                busy={busy[comment.clientId]}
+                state={cards[comment.clientId]}
+                onSelect={() => onSelect(comment)}
+                onChange={next => onCardChange(comment.clientId, next)}
+                onSave={edit => onSave(comment, edit)}
+                onDelete={() => onDelete(comment)}
+              />
+            ))}
+          </ol>
+        ) : loadState !== 'error' && (
+          <p className="share-comments-empty">
+            {loadState === 'loading' ? t('Loading…') : t('Select text or use a marking tool to leave a comment.')}
+          </p>
         )}
       </div>
 

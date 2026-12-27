@@ -10,15 +10,16 @@ function isOutsideRect(event: PointerEvent, dialog: HTMLDialogElement): boolean 
 }
 
 /**
- * Native modal <dialog> for collecting or updating the reviewer's display name.
- * Follows Modern Web Guidance: native showModal(), closedby="any" with Safari
- * pointerdown/pointerup light-dismiss fallback, :user-invalid validation synced
- * with aria-invalid/aria-describedby, and IME-safe submission.
+ * Native modal <dialog> that asks for the reviewer's display name, when they first comment or to change it.
+ * It opens with showModal() and closes on Esc, the back gesture, or a click outside (closedby="any", with a
+ * pointer fallback where that is missing). While its request is in flight it stays open, and the field is
+ * read-only rather than disabled, so focus stays in it for the answer.
  */
 export function NameDialog({
   open,
   mode,
   initialName,
+  hint,
   busy,
   error,
   onSubmit,
@@ -27,6 +28,8 @@ export function NameDialog({
   open: boolean;
   mode: 'join' | 'rename';
   initialName: string;
+  /** One line under the label about what the name is kept for; empty for none. */
+  hint: string;
   busy: boolean;
   error: string;
   onSubmit: (displayName: string) => Promise<void>;
@@ -85,7 +88,7 @@ export function NameDialog({
   }, [busy]);
 
   const activeError = validationError || error;
-  const describedBy = activeError ? `${hintId} ${errorId}` : hintId;
+  const describedBy = [hint && hintId, activeError && errorId].filter(Boolean).join(' ') || undefined;
 
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -133,9 +136,7 @@ export function NameDialog({
       <form className="share-dialog-form" onSubmit={handleSubmit} noValidate>
         <div className="share-field">
           <label htmlFor={inputId}>{t('Name')}</label>
-          <p id={hintId} className="share-field-hint">
-            {t('Your comments can be edited later from this browser.')}
-          </p>
+          {hint && <p id={hintId} className="share-field-hint">{hint}</p>}
           <input
             ref={inputRef}
             id={inputId}
@@ -147,7 +148,7 @@ export function NameDialog({
             maxLength={SHARE_LIMITS.displayNameChars}
             required
             autoFocus
-            disabled={busy}
+            readOnly={busy}
             value={name}
             aria-invalid={activeError ? 'true' : 'false'}
             aria-describedby={describedBy}
@@ -175,7 +176,8 @@ export function NameDialog({
           >
             {t('Cancel')}
           </button>
-          <button type="submit" className="button primary" disabled={busy}>
+          {/* aria-disabled keeps the button focusable while the request is in flight; handleSubmit ignores it then. */}
+          <button type="submit" className="button primary" aria-disabled={busy ? 'true' : undefined}>
             {busy ? t('Saving…') : mode === 'join' ? t('Continue') : t('Save name')}
           </button>
         </div>
@@ -185,9 +187,8 @@ export function NameDialog({
 }
 
 /**
- * Mobile comments drawer as a native modal <dialog> with closedby="any"
- * (MWG light-dismiss-a-dialog). The Safari fallback listens on the dialog
- * itself, so it attaches when the drawer mounts rather than with the app.
+ * The comments panel on narrow screens: a native modal <dialog> that slides over the paper and closes on a tap
+ * outside (closedby="any", with a pointer fallback where that is missing).
  */
 export function CommentsDrawer({
   open,

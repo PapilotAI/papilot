@@ -85,9 +85,6 @@ html, body, #root {
 }
 
 .share-header-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   min-width: 0;
   color: var(--text-3);
   font-size: 12px;
@@ -96,58 +93,11 @@ html, body, #root {
   text-overflow: ellipsis;
 }
 
-.share-version-meta {
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-}
-
 .share-header-controls {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-}
-
-/* Sync status pill (rendered only while pending/failed/offline) */
-.share-sync-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--r-pill);
-  border: 1px solid var(--line);
-  background: var(--bg-muted);
-  color: var(--text-2);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.share-sync-pill.warning {
-  border-color: var(--amber-line);
-  background: var(--amber-soft);
-  color: var(--amber-text);
-}
-
-.share-inline-action {
-  padding: 0 2px;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  font: 500 12px/1 var(--sans);
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.share-inline-action:hover {
-  color: var(--accent-hover);
-}
-
-.share-inline-action:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 3px;
 }
 
 .share-comments-toggle {
@@ -212,12 +162,6 @@ html, body, #root {
   color: var(--text-2);
   font-size: 12px;
   flex-shrink: 0;
-}
-
-.share-banner.warning {
-  background: var(--amber-soft);
-  border-bottom-color: var(--amber-line);
-  color: var(--amber-text);
 }
 
 .share-banner > span:first-of-type {
@@ -381,20 +325,6 @@ html, body, #root {
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.share-earlier-section {
-  margin-top: 18px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-}
-
-.share-earlier-section h3 {
-  margin: 0 0 8px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: .02em;
-  color: var(--text-3);
 }
 
 .share-comment-item {
@@ -575,17 +505,21 @@ html, body, #root {
   gap: 6px;
 }
 
-.share-comment-sync {
+/* Shown only while a comment's request is in flight. */
+.share-comment-status {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  margin: 0;
+  margin-inline-end: auto;
   color: var(--text-3);
+  font-size: 12px;
 }
 
-.share-comment-sync.failed {
-  color: var(--amber-text);
+.share-comment-editor-actions [aria-disabled="true"],
+.share-dialog-actions [aria-disabled="true"] {
+  opacity: .45;
+  cursor: default;
 }
 
 .share-comments-footer {
@@ -904,11 +838,5 @@ html, body, #root {
 
   .share-comments-toggle-label {
     display: none;
-  }
-
-  .share-sync-pill {
-    max-width: 150px;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 }
