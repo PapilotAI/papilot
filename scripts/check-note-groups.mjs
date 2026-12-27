@@ -407,6 +407,13 @@ try {
   await expect(pdfText).toBeVisible();
   await expect(readerFrame).toHaveCount(0);
   // A third retry that succeeds reaches the document through ordinary polling.
+  // The list rules latexml-oxide's LaTeXML.css ships: items do not wrap, and
+  // an item's first paragraph is an inline block beside its bullet.
+  const converterListCss = `.ltx_para{display:block}.ltx_itemize .ltx_item,.ltx_enumerate .ltx_item{display:list-item;white-space:nowrap}
+    li.ltx_item>.ltx_tag{display:inline-block;margin-left:-1.5em;min-width:1.5em;text-align:right}
+    .ltx_item .ltx_tag+.ltx_para{display:inline-block;vertical-align:top}.ltx_item .ltx_tag+.ltx_para .ltx_p{display:inline}
+    .ltx_p{text-indent:0em;white-space:normal}`;
+  const longSelection = Array.from({ length: 12 }, (_, index) => `Sentence ${index + 1} of a long selected passage keeps all of its words.`).join(' ');
   const stamp = (lines, extra = '') => `data-papilot-file="main.tex" data-papilot-lines="${lines}-${lines}" data-papilot-kind="para"${extra}`;
   htmlBody = `<h2 id="intro" data-papilot-file="main.tex" data-papilot-lines="3-3" data-papilot-kind="heading">Introduction</h2>
     <p id="short" ${stamp(3, ' data-papilot-precision="section"')}>Hi.</p>
@@ -417,7 +424,11 @@ try {
     <p id="results-text" ${stamp(30)}>Here we describe the complete results of the study and present data.</p>
     <ul><li id="item-one" ${stamp(40)}>First item about the apparatus.</li><li id="item-two" ${stamp(40)}>Second item about the calibration.</li></ul>
     <p id="buffer" ${stamp(50)}>Buffer at rest.</p><p id="acidity" ${stamp(50)}>Final pH stayed stable.</p>
-    <p id="cjk-one" ${stamp(60)}>第一段没有相关内容。</p><p id="cjk-two" ${stamp(60)}>第二段讨论模型的误差。</p>`;
+    <p id="cjk-one" ${stamp(60)}>第一段没有相关内容。</p><p id="cjk-two" ${stamp(60)}>第二段讨论模型的误差。</p>
+    <style>${converterListCss}</style>
+    <ul class="ltx_itemize"><li id="annotated-item" class="ltx_item" style="list-style-type:none;" ${stamp(70)}><span class="ltx_tag ltx_tag_item">•</span> <div class="ltx_para"><p class="ltx_p">A list item long enough to wrap onto another line on a phone and carry its note badge at the end.</p></div></li>
+      <li id="plain-item" class="ltx_item" style="list-style-type:none;" ${stamp(71)}><span class="ltx_tag ltx_tag_item">•</span> <div class="ltx_para"><p class="ltx_p">An item without a note that is also long enough to wrap onto another line on a phone screen.</p></div></li></ul>
+    <p id="long" ${stamp(80)}>${longSelection}</p>`;
   await htmlMode.click();
   await expect(failure).toContainText('fixture converter exploded');
   htmlState = retry => { if (retry) converts = true; return converts ? retry ? { status: 'building', document: 'main.tex' } : htmlReady : failed; };
@@ -471,13 +482,56 @@ try {
   const placed = (id, lines, quote) => ({ id, projectId: 'paper', key: 'pdf', page: 0, rect: [0, 0, 1, 0.001], quote, comment: 'Shared line.', anchorPrecision: 'exact', source: { file: 'main.tex', lines: [lines, lines] }, createdAt: 200 + lines });
   notes = [placed('second-paragraph', 21, 'own quote and anchor'), placed('heading-text', 30, 'complete results of the study'), placed('second-item', 40, 'Second item about the calibration.'),
     // A two-character selection still names its passage among those sharing the line.
-    placed('two-letters', 50, 'pH'), placed('two-characters', 60, '模型')];
+    placed('two-letters', 50, 'pH'), placed('two-characters', 60, '模型'), placed('list-item', 70, 'A list item long enough')];
   await page.reload();
   await htmlMode.click();
   for (const [id, note] of [['second', 'second-paragraph'], ['results-text', 'heading-text'], ['item-two', 'second-item'], ['acidity', 'two-letters'], ['cjk-two', 'two-characters']])
     await expect(reader.locator(`#${id}`)).toHaveAttribute('data-papilot-note-ids', note);
   for (const id of ['first', 'results', 'item-one', 'buffer', 'cjk-one']) await expect(reader.locator(`#${id}`)).not.toHaveAttribute('data-papilot-note-ids', /.+/);
   await page.screenshot({ path: 'test-results/html-reading-shared-lines.png', fullPage: true });
+  await pdfMode.click();
+  await expect(pdfText).toBeVisible();
+  // A selection longer than a derived quote's cap is stored whole, with offsets that cover it.
+  assert.ok(longSelection.length > 700);
+  await htmlMode.click();
+  await reader.locator('#long').evaluate(element => {
+    const range = element.ownerDocument.createRange(); range.selectNodeContents(element);
+    const selection = element.ownerDocument.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    element.ownerDocument.dispatchEvent(new Event('selectionchange'));
+  });
+  await page.getByRole('button', { name: 'Add note', exact: true }).click();
+  await sheet.getByRole('textbox').fill('Keep every selected sentence.');
+  posted.length = 0;
+  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => posted.length).toBe(1);
+  assert.equal(posted[0].quote, longSelection, 'the last selected sentences are not cut off');
+  assert.deepEqual([posted[0].textSpan.start, posted[0].textSpan.end], [0, longSelection.length]);
+  notes = notes.filter(note => note.quote !== longSelection);
+  // On a phone the note badge of a converted list item wraps with the
+  // item's text instead of widening the page past the screen.
+  const phone = await browser.newPage({ locale: 'en-US', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  phone.on('pageerror', error => errors.push(error.message));
+  await phone.route('**/api/**', routeApi);
+  await phone.goto(origin);
+  // The phone opens on the queued task; go to the paper itself.
+  await phone.getByRole('button', { name: 'Manuscript', exact: true }).click();
+  await phone.getByRole('group', { name: 'Manuscript view' }).getByRole('button', { name: 'PDF', exact: true }).click();
+  await phone.locator('.pdf-modes button[aria-label="HTML"]').click();
+  const phoneReader = phone.frameLocator('.html-reading-frame');
+  await expect(phoneReader.locator('#annotated-item')).toHaveAttribute('data-papilot-note-ids', 'list-item');
+  await phoneReader.locator('#annotated-item').scrollIntoViewIfNeeded();
+  for (const width of [430, 390, 360, 320]) {
+    await phone.setViewportSize({ width, height: 844 });
+    const [scroll, client, badgeRight] = await phoneReader.locator('#annotated-item').evaluate(item => {
+      const root = item.ownerDocument.documentElement;
+      // The badge is the item's ::after; the item's own box ends where its last line box does.
+      return [root.scrollWidth, root.clientWidth, Math.max(...[...item.getClientRects()].map(rect => rect.right))];
+    });
+    assert.ok(scroll <= client, `the reading column fits a ${width}px screen with an annotated list item (${scroll}/${client})`);
+    assert.ok(badgeRight <= client, `the annotated item stays inside a ${width}px screen (${badgeRight}/${client})`);
+  }
+  await phone.screenshot({ path: 'test-results/html-reading-list-badge-mobile.png' });
+  await phone.close();
   await pdfMode.click();
   await expect(pdfText).toBeVisible();
   // Notes still waiting for a place on the PDF are not PDF notes to export;
@@ -493,5 +547,5 @@ try {
   await expect(exportWithNotes).toBeEnabled();
   await page.keyboard.press('Escape');
   assert.deepEqual(errors, []);
-  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision and shared-line placement.');
+  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections and phone list badges.');
 } finally { await browser.close(); await server.close(); }

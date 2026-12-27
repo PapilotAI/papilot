@@ -132,6 +132,11 @@ mark.papilot-note-active{background:color-mix(in srgb,${accent} 48%,transparent)
 .papilot-note-math.papilot-note-approx{outline:1px dashed #d97706;outline-offset:1px}
 [data-papilot-notes]::after{content:attr(data-papilot-notes);display:inline-block;margin-left:.5em;padding:.05em .45em;
   border-radius:999px;background:${accent};color:#fff;font-size:.72em;font-weight:600;vertical-align:super;white-space:nowrap}
+/* A converted list item does not wrap, and its first paragraph is an inline
+   block that takes the full line once its text wraps, which pushes the badge
+   after it off the screen. Flowing that paragraph inline lets the badge wrap
+   with the item's last word; the bullet still stays with the first word. */
+.ltx_item[data-papilot-notes]>.ltx_tag+.ltx_para{display:inline}
 .papilot-changed{box-shadow:inset 3px 0 #d97706;padding-left:.45em}
 .papilot-annotated.papilot-changed{box-shadow:inset 3px 0 ${accent},inset 6px 0 #d97706;padding-left:.7em}
 .papilot-active{background:color-mix(in srgb,${accent} 22%,transparent)!important;outline:2px solid ${accent};outline-offset:2px}
@@ -203,6 +208,10 @@ function anchorOf(element: Element | null): HtmlAnchor | null {
   const precision = stamped.getAttribute('data-papilot-precision') === 'section' ? 'section' : 'exact';
   return { file, lines: [first, Math.max(first, Number(match[2] ?? match[1]))], kind: stamped.getAttribute('data-papilot-kind') || 'para', anchorPrecision: precision };
 }
+// The words the reader selected are the note: they feed edit and delete
+// instructions and PDF matching, so they are kept whole. Only a quote
+// Papilot derives from a block is capped.
+const selectedQuote = (selection: Selection | null | undefined) => selection?.toString().replace(/\s+/g, ' ').trim() || '';
 const quoteOf = (element: Element) => (element.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 500);
 // A sticky point's quote carries the words around the tap with ‸ where the
 // point falls, as the PDF point tool quotes its line.
@@ -300,11 +309,11 @@ function fallbackDraft(doc: Document, element: Element, quoteOverride?: string):
     quote = (key ? `[@${key}] ${body}` : body).slice(0, 500);
   } else if (element.closest(GENERATED)) {
     precision = 'generated';
-    quote = (quoteOverride || quoteOf(block)).slice(0, 500);
+    quote = quoteOverride || quoteOf(block);
   } else {
     precision = 'section';
     const image = element.closest('img');
-    quote = (quoteOverride || quoteOf(block) || (image as HTMLImageElement | null)?.alt || '').slice(0, 500);
+    quote = quoteOverride || quoteOf(block) || ((image as HTMLImageElement | null)?.alt || '').slice(0, 500);
   }
   if (!quote) quote = quoteOf(nearest);
   return { anchor: { ...anchor, anchorPrecision: precision }, quote, element: quoted };
@@ -813,14 +822,17 @@ function prepareDocument(doc: Document, size: number, wide: boolean, handlers: (
     let timer: ReturnType<typeof setTimeout> | undefined;
     const offerSelection = () => {
       if (frame()?.contentDocument !== doc) return;
-      const selection = doc.getSelection(), quote = selection?.toString().replace(/\s+/g, ' ').trim() || '';
+      const selection = doc.getSelection(), quote = selectedQuote(selection);
       const node = selection?.anchorNode;
-      const element = node instanceof Element ? node : node?.parentElement;
+      // The node belongs to the frame's realm, where the page's own Element
+      // is another class: a selection anchored on an element (a whole
+      // paragraph) must not be taken for text and anchored to its parent.
+      const element = node?.nodeType === 1 ? node as Element : node?.parentElement;
       const live = handlers().tool() !== 'region' && quote.length >= 2 && selection && !selection.isCollapsed;
       const anchor = live ? anchorOf(element ?? null) : null;
       // A selection in unstamped text offers the same note on a fallback
       // anchor; a bibliography selection quotes its whole entry.
-      const draft = live && !anchor && element ? fallbackDraft(doc, element, quote.slice(0, 500)) : null;
+      const draft = live && !anchor && element ? fallbackDraft(doc, element, quote) : null;
       if ((!anchor && !draft) || !selection) {
         handlers().onSelection(null);
         if (live && element && !draft) handlers().onUnanchored();
@@ -830,10 +842,10 @@ function prepareDocument(doc: Document, size: number, wide: boolean, handlers: (
       const rect = range.getBoundingClientRect();
       const box = frame()?.getBoundingClientRect();
       const host = draft?.element || element?.closest('[data-papilot-file][data-papilot-lines]') || undefined;
-      const finalQuote = anchor ? quote.slice(0, 500) : draft!.quote;
+      const finalQuote = anchor ? quote : draft!.quote;
       // Offsets only when the stored quote is the selection itself (a
       // bibliography selection quotes its whole entry instead).
-      const textSpan = host && finalQuote === quote.slice(0, 500) ? selectionSpan(host, range) : undefined;
+      const textSpan = host && finalQuote === quote ? selectionSpan(host, range) : undefined;
       handlers().onSelection({ anchor: anchor || draft!.anchor, quote: finalQuote,
         element: host, ...(textSpan ? { textSpan } : {}),
         x: (box?.left ?? 0) + rect.left + rect.width / 2, y: (box?.top ?? 0) + rect.top });
@@ -1014,21 +1026,21 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   // tool or number key pressed right after selecting still sees it.
   const currentSelection = useCallback((): SelectionOffer | null => {
     const doc = frame.current?.contentDocument, selection = doc?.getSelection();
-    const quote = selection?.toString().replace(/\s+/g, ' ').trim() || '';
+    const quote = selectedQuote(selection);
     if (!doc || !selection || selection.isCollapsed || !quote) return null;
     const node = selection.anchorNode;
     const element = node?.nodeType === 1 ? node as Element : node?.parentElement;
     const anchor = anchorOf(element ?? null);
     // Unstamped selections mark through the fallback tiers, as in the
     // frame's own selection offer.
-    const draft = !anchor && element ? fallbackDraft(doc, element, quote.slice(0, 500)) : null;
+    const draft = !anchor && element ? fallbackDraft(doc, element, quote) : null;
     if (!anchor && !draft) return null;
     const range = selection.getRangeAt(0);
     const rect = range.getBoundingClientRect();
     const box = frame.current?.getBoundingClientRect();
     const host = draft?.element || element?.closest('[data-papilot-file][data-papilot-lines]') || undefined;
-    const finalQuote = anchor ? quote.slice(0, 500) : draft!.quote;
-    const textSpan = host && finalQuote === quote.slice(0, 500) ? selectionSpan(host, range) : undefined;
+    const finalQuote = anchor ? quote : draft!.quote;
+    const textSpan = host && finalQuote === quote ? selectionSpan(host, range) : undefined;
     return { anchor: anchor || draft!.anchor, quote: finalQuote,
       element: host, ...(textSpan ? { textSpan } : {}),
       x: (box?.left ?? 0) + rect.left + rect.width / 2, y: (box?.top ?? 0) + rect.top };

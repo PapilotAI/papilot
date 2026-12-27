@@ -203,6 +203,13 @@ function foldWithMap(value: string): { text: string; map: number[] } {
   return { text, map };
 }
 
+/** Whether two texts are the same words up to case, accents, punctuation
+ *  and spacing. A shortened word ("model" cut to "mode") is another word. */
+function sameWords(a: string, b: string): boolean {
+  const left = foldWithMap(a).text.replace(/ /g, '');
+  return Boolean(left) && left === foldWithMap(b).text.replace(/ /g, '');
+}
+
 function foldedOccurrence(text: string, quote: string, span?: TextSpan): SpanMatch {
   const foldedText = foldWithMap(text), foldedQuote = foldWithMap(quote).text;
   if (foldedQuote.length < 2) return unplaced();
@@ -299,8 +306,12 @@ export function locateSpanMatch(text: string, quote: string, span?: TextSpan): S
     const slice = text.slice(span.start, span.end);
     const context = contextScore(text, span.start, span.end, span);
     const contextWanted = (span.before?.length || 0) + (span.after?.length || 0);
+    // Surrounding context can vouch for offsets whose text reads as the
+    // quote but is not written identically (case, accents, a PDF quote's
+    // hyphenation). It cannot vouch for other words: after an edit the
+    // old offsets hold whatever now sits between the same neighbours.
     if (slice === cleaned || cleaned.startsWith(slice) || slice.startsWith(cleaned)
-      || (contextWanted > 0 && context >= Math.min(contextWanted, 8))
+      || (contextWanted > 0 && context >= Math.min(contextWanted, 8) && sameWords(slice, cleaned))
       || (isPoint && slice.trim())) return { span: [span.start, span.end], precision: 'exact' };
   }
   if (isPoint) {

@@ -63,6 +63,31 @@ test('stored offsets win when they still validate', () => {
   assert.deepEqual(locateSpanMatch(text, 'ring', span), { span: [17, 21], precision: 'exact' });
 });
 
+test('context alone does not validate stored offsets that now hold other words', () => {
+  const original = 'The measured value is large and statistically significant.';
+  const normalized = buildNormalized([{ text: original }]);
+  const span = spanFromSelection(normalized, 0, 22, 0, 27)!;
+  assert.deepEqual([span.start, span.end, original.slice(span.start, span.end)], [22, 27, 'large']);
+  assert.deepEqual(locateSpanMatch(original, 'large', span), { span: [22, 27], precision: 'exact' });
+  // Words inserted before the quote: it moved, and the old offsets hold "very ".
+  assert.deepEqual(locateSpanMatch('The measured value is very large and statistically significant.', 'large', span),
+    { span: [27, 32], precision: 'exact' });
+  // The quote replaced, by a word of another length and of the same length:
+  // the neighbours still match, the words do not.
+  for (const edited of ['The measured value is tiny and statistically significant.', 'The measured value is small and statistically significant.'])
+    assert.deepEqual(locateSpanMatch(edited, 'large', span), { span: null, precision: 'unplaced' }, edited);
+  // A shortened word between the same neighbours is another word too.
+  for (const [quote, shortened] of [['model', 'mode'], ['rates', 'rate'], ['模型', '模']]) {
+    const before = `The measured value is ${quote} and statistically significant.`;
+    const selected = spanFromSelection(buildNormalized([{ text: before }]), 0, 22, 0, 22 + quote.length)!;
+    assert.equal(before.slice(selected.start, selected.end), quote);
+    assert.deepEqual(locateSpanMatch(before.replace(quote, shortened), quote, selected), { span: null, precision: 'unplaced' }, `${quote} -> ${shortened}`);
+  }
+  // The same words written differently still validate in place.
+  assert.deepEqual(locateSpanMatch('The measured value is Large and statistically significant.', 'large', span),
+    { span: [22, 27], precision: 'exact' });
+});
+
 test('drifted offsets re-anchor by quote and context, not first match', () => {
   const text = 'the ring and the ring again';
   // Offsets now point at "and " after an edit, but context names the
