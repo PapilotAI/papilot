@@ -1,10 +1,10 @@
 // Share for review in the real workspace: a real LaTeX build, the app's own
 // share routes and the fake share service in development mode. Drives the
-// dialog through the desktop's Connect sign-in, creating a link whose first
-// upload fails and is retried, reviewers commenting, another document's link,
-// reviewer edits to notes the author changed (applied, stale and sent), a
-// newer PDF, a sync error and stopping, at desktop and phone sizes in light
-// and dark themes.
+// dialog through the desktop's Connect sign-in, creating a link whose upload
+// fails and is retried, reviewers commenting, another document's link, a
+// reviewer's edit to a note the author changed, a newer PDF getting a link of
+// its own, a sync error and stopping, at desktop and phone sizes in light and
+// dark themes.
 //   node --import tsx scripts/check-share-dialog.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -130,7 +130,7 @@ try {
         return route.fulfill({ json: {} });
       });
       await page.route('**/api/projects/paper/shares', route => route.request().method() === 'GET'
-        ? route.fulfill({ json: { shares: [], available: true, development: false, deferred: [] } }) : route.fallback());
+        ? route.fulfill({ json: { shares: [], available: true, development: false } }) : route.fallback());
       await page.goto(paper.origin);
       await open();
       await expect(dialog.getByText('Sign in to Papilot Connect to create a review link.')).toBeVisible();
@@ -151,6 +151,8 @@ try {
       const title = dialog.getByLabel('Title reviewers see');
       await expect(title).toHaveValue('Methods for careful review');
       await dialog.getByLabel('Link works for').selectOption('7');
+      // Where the PDF and comments are kept is said before the link exists.
+      await expect(dialog.getByText(/stored on Papilot’s servers without end-to-end encryption/)).toBeVisible();
       await shot('create');
       let release;
       const held = new Promise(resolve => { release = resolve; });
@@ -165,48 +167,49 @@ try {
       await shot('creating');
       release();
       await page.unroute('**/api/projects/paper/shares');
-      await expect(dialog.getByText('Send the link once the PDF is uploaded.')).toBeVisible();
+      const firstLink = dialog.getByRole('group', { name: 'Methods for careful review' });
+      await expect(firstLink.getByText('The PDF has not finished uploading.')).toBeVisible();
       await expect(dialog.getByRole('button', { name: 'Copy link' })).toHaveCount(0);
       await expect(dialog.getByRole('alert')).toContainText('busy');
       await shot('upload-failed');
-      await dialog.getByRole('button', { name: 'Retry upload' }).click();
-      const link = dialog.getByLabel('Link', { exact: true });
-      await expect(link).toHaveValue(/^https:\/\/papilot\.ai\/s\/#/);
+      await firstLink.getByRole('button', { name: 'Retry upload' }).click();
+      const link = firstLink.getByLabel('Link', { exact: true });
+      await expect(link).toHaveValue(new RegExp(`^${paper.shares.origin}/s/#`));
       await expect(dialog.getByRole('alert')).toHaveCount(0);
       const linkUrl = await link.inputValue();
       const [share] = paper.shares.shares.values();
-      assert.equal(share.snapshots.filter(snapshot => snapshot.status === 'ready').length, 1, 'creating a link publishes the PDF shown');
+      assert.equal(share.pdf?.pageCount, 1, 'creating a link uploads the PDF shown');
       assert.ok(Date.parse(share.expiresAt) - Date.now() < 8 * 86_400_000, 'the chosen expiry reaches the service');
-      await dialog.getByRole('button', { name: 'Copy link' }).click();
-      await expect(dialog.getByRole('status')).toHaveText('Link copied');
+      await firstLink.getByRole('button', { name: 'Copy link' }).click();
+      await expect(firstLink.getByRole('status')).toHaveText('Link copied');
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), linkUrl);
-      await expect(dialog.getByText(/^Version 1 shared/)).toBeVisible();
+      await expect(firstLink.getByText(/^Shared /)).toBeVisible();
+      // The PDF shown is the one shared: nothing more to share.
+      await expect(dialog.getByRole('button', { name: 'Share current PDF' })).toHaveCount(0);
+      await expect(dialog.getByRole('button', { name: 'Create link' })).toHaveCount(0);
 
       // Reviewers comment in their browsers; checking brings their comments in as notes.
       const token = FakeShareServer.token(linkUrl);
       const ada = await new FakeReviewer(paper.shares, token).join('Ada Lovelace');
       const grace = await new FakeReviewer(paper.shares, token).join('Grace Hopper');
       const first = await ada.comment({ page: 0, rect: [0.2, 0.2, 0.5, 0.23], body: 'Say which reviewers you mean.' });
-      const second = await ada.comment({ page: 0, rect: [0.2, 0.3, 0.5, 0.33], body: 'This paragraph could be shorter.' });
-      const graceComment = await grace.comment({ page: 0, rect: [0.2, 0.4, 0.4, 0.42], body: 'Typo here.' });
-      await dialog.getByRole('button', { name: 'Check now' }).click();
-      const reviewers = dialog.getByRole('list', { name: 'Reviewers' });
+      await ada.comment({ page: 0, rect: [0.2, 0.3, 0.5, 0.33], body: 'This paragraph could be shorter.' });
+      await grace.comment({ page: 0, rect: [0.2, 0.4, 0.4, 0.42], body: 'Typo here.' });
+      await firstLink.getByRole('button', { name: 'Check now' }).click();
+      const reviewers = firstLink.getByRole('list', { name: 'Reviewers' });
       await expect(reviewers.getByRole('listitem')).toHaveCount(2);
       await expect(reviewers.getByRole('listitem').filter({ hasText: 'Ada Lovelace' })).toContainText('2 comments');
-      await expect(dialog.getByText(/^Checked for comments/)).toBeVisible();
+      await expect(firstLink.getByText(/^Checked for comments/)).toBeVisible();
       const imported = () => paper.runtime.store.annotations('paper').filter(note => note.share);
       assert.equal(imported().length, 3, 'each comment is a note');
       assert.equal(imported().find(note => note.comment === 'Typo here.')?.author?.name, 'Grace Hopper');
       await shot('active-reviewers');
-      await dialog.locator('summary').click();
-      await expect(dialog.getByLabel('Direct link', { exact: true })).toHaveValue(new RegExp(`^${paper.shares.origin}/s/#`));
-      await dialog.locator('summary').click();
 
       // Another document of the paper has its own link: named, never offered for copying here.
       await page.route('**/api/projects/paper/shares', async route => {
         if (route.request().method() !== 'GET') return route.fallback();
         const response = await route.fetch(), body = await response.json();
-        const other = { ...body.shares[0], shareId: 'shr_other', document: 'appendix/main.tex', title: 'Appendix draft', linkUrl: 'https://papilot.ai/s/#other', directLinkUrl: 'https://share.papilot.ai/s/#other' };
+        const other = { ...body.shares[0], shareId: 'shr_other', document: 'appendix/main.tex', title: 'Appendix draft', linkUrl: 'https://share.papilot.ai/s/#other' };
         await route.fulfill({ response, json: { ...body, shares: [...body.shares, other] } });
       });
       await page.keyboard.press('Escape');
@@ -218,90 +221,64 @@ try {
       await shot('other-documents');
       await page.unroute('**/api/projects/paper/shares');
 
-      // The author edits a reviewer's note; the reviewer's later edit waits for a decision.
-      const sync = () => page.evaluate(() => fetch('/api/projects/paper/shares/sync', { method: 'POST', headers: { 'content-type': 'application/json', 'x-papilot-token': 'share-ui-csrf' }, body: '{}' }).then(response => response.status));
+      // The author rewrites a reviewer's note; the reviewer's later edit
+      // arrives as a note of its own, and the author's text stays.
       const note = imported().find(item => item.share.commentId === first.body.commentId);
       paper.runtime.store.saveAnnotation({ ...note, comment: 'Say which reviewers you mean (done).' });
-      await ada.edit(first.clientId, 'Say which reviewers, and how many.', first.body.revision);
-      await dialog.getByRole('button', { name: 'Check now' }).click();
-      const changes = dialog.getByRole('region', { name: 'Reviewer changes to notes you edited' });
-      await expect(changes).toContainText('Say which reviewers, and how many.');
-      await shot('reviewer-change');
-      // Meanwhile the reviewer deletes that comment and a background pull brings the deletion.
-      await ada.remove(first.clientId, first.body.revision + 1);
-      assert.equal(await sync(), 200);
-      await changes.getByRole('button', { name: 'Use their text' }).click();
-      await expect(dialog.getByRole('alert').first()).toContainText('changed this note meanwhile');
-      await expect(changes).toContainText('The reviewer deleted a comment you changed.');
-      assert.equal(paper.runtime.store.findAnnotation('paper', note.id)?.comment, 'Say which reviewers you mean (done).', 'the stale decision changed nothing');
-      assert.equal(paper.runtime.store.findAnnotation('paper', note.id)?.deletedAt, undefined);
-      await shot('decision-stale');
-      await changes.getByRole('button', { name: 'Keep my note' }).click();
-      await expect(changes).toBeHidden();
-
-      // A note already sent to a task can only be kept.
-      const typo = imported().find(item => item.comment === 'Typo here.');
-      paper.runtime.store.saveAnnotation({ ...typo, taskId: 'task-sent' });
-      await grace.edit(graceComment.clientId, 'Typo: "teh".', graceComment.body.revision);
-      await dialog.getByRole('button', { name: 'Check now' }).click();
-      await expect(changes).toContainText('This note was sent to a task, so it stays as it is.');
-      const use = changes.getByRole('button', { name: 'Use their text' });
-      await expect(use).toHaveAttribute('aria-disabled', 'true');
-      // It stays focusable, with its reason as its description, and does nothing.
-      await use.focus();
-      await expect(use).toHaveAccessibleDescription('This note was sent to a task, so it stays as it is.');
-      await page.keyboard.press('Enter');
-      assert.equal(paper.runtime.store.findAnnotation('paper', typo.id)?.comment, 'Typo here.');
-      await shot('decision-sent');
-      await changes.getByRole('button', { name: 'Keep my note' }).click();
-      await expect(changes).toBeHidden();
-
-      // Applying a current change takes the reviewer's text.
-      const shorter = imported().find(item => item.share.commentId === second.body.commentId);
-      paper.runtime.store.saveAnnotation({ ...shorter, comment: 'This paragraph could be shorter. (agreed)' });
-      await ada.edit(second.clientId, 'Cut this paragraph by half.', second.body.revision);
-      await dialog.getByRole('button', { name: 'Check now' }).click();
-      await expect(changes).toContainText('Cut this paragraph by half.');
-      await changes.getByRole('button', { name: 'Use their text' }).click();
-      await expect(changes).toBeHidden();
-      assert.equal(paper.runtime.store.findAnnotation('paper', shorter.id)?.comment, 'Cut this paragraph by half.');
+      await ada.edit(first.clientId, 'Say which reviewers, and how many.');
+      await firstLink.getByRole('button', { name: 'Check now' }).click();
+      await expect.poll(() => imported().length).toBe(4);
+      assert.equal(paper.runtime.store.findAnnotation('paper', note.id)?.comment, 'Say which reviewers you mean (done).');
+      assert.ok(imported().some(item => item.comment === 'Say which reviewers, and how many.' && item.author?.name === 'Ada Lovelace'));
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
 
-      // A newer PDF: the dialog offers to publish it.
+      // A newer PDF gets a link of its own; the earlier link keeps its PDF.
       fs.appendFileSync(path.join(paper.root, 'paper/sections/intro.tex'), '\nA sentence added after sharing.\n');
       const newer = await paper.rebuild();
       await page.reload();
       await open();
-      const publish = dialog.getByRole('button', { name: 'Publish current PDF' });
-      await expect(publish).toBeVisible();
-      await shot('publish-available');
-      await publish.click();
-      await expect(dialog.getByText(/^Version 2 shared/)).toBeVisible();
-      await expect(publish).toBeHidden();
-      assert.equal(share.snapshots.at(-1).status, 'ready');
+      await expect(dialog.getByText('The PDF here is newer than the shared one.')).toBeVisible();
+      await shot('newer-pdf');
+      await dialog.getByRole('button', { name: 'Share current PDF' }).click();
+      await expect(dialog.getByRole('button', { name: 'Share current PDF' })).toHaveCount(0);
+      await dialog.getByLabel('Title reviewers see').fill('Second draft');
+      await shot('another-link');
+      await dialog.getByRole('button', { name: 'Create link' }).click();
+      const secondLink = dialog.getByRole('group', { name: 'Second draft' });
+      await expect(secondLink.getByLabel('Link', { exact: true })).toHaveValue(new RegExp(`^${paper.shares.origin}/s/#`));
+      await expect(dialog.getByRole('button', { name: 'Create link' })).toHaveCount(0);
+      const remote = [...paper.shares.shares.values()];
+      assert.equal(remote.length, 2);
+      assert.notEqual(remote[1].pdf.sha256, remote[0].pdf.sha256, 'the new link shares the newer PDF');
+      assert.notEqual(await secondLink.getByLabel('Link', { exact: true }).inputValue(), linkUrl);
       assert.ok(newer);
+      await shot('two-links');
 
-      // The service fails while checking: the error stays on the share until a check succeeds.
-      paper.shares.fault('GET', /\/changes$/, 'fail', { status: 503, times: 1 });
-      await dialog.getByRole('button', { name: 'Check now' }).click();
-      await expect(dialog.getByRole('alert').first()).toBeVisible();
+      // The service fails while checking: the error stays on the links until a check succeeds.
+      paper.shares.fault('GET', /\/changes$/, 'fail', { status: 503, times: 2 });
+      await firstLink.getByRole('button', { name: 'Check now' }).click();
+      await expect(firstLink.getByRole('alert')).toBeVisible();
       await shot('error');
-      await dialog.getByRole('button', { name: 'Check now' }).click();
+      await firstLink.getByRole('button', { name: 'Check now' }).click();
       await expect(dialog.getByRole('alert')).toHaveCount(0);
 
-      // Closing comments, then stopping sharing after a confirmation.
-      await dialog.getByRole('button', { name: 'Stop accepting comments' }).click();
-      await expect(dialog.getByRole('button', { name: 'Accept comments again' })).toBeVisible();
-      assert.equal(share.acceptingComments, false);
-      await dialog.getByRole('button', { name: 'Stop sharing' }).click();
-      await expect(dialog.getByText('Stop sharing “Methods for careful review”?')).toBeVisible();
+      // Stopping a link after a confirmation; the other keeps working.
+      await firstLink.getByRole('button', { name: 'Stop sharing' }).click();
+      const confirm = dialog.getByRole('group', { name: 'Stop sharing “Methods for careful review”?' });
+      await expect(confirm).toBeVisible();
       await shot('confirm-stop');
-      await dialog.getByRole('button', { name: 'Stop sharing' }).click();
+      await confirm.getByRole('button', { name: 'Stop sharing' }).click();
       const earlier = dialog.getByRole('region', { name: 'Earlier links' });
-      await expect(earlier.locator('.share-facts').first()).toHaveText(/^Stopped\s*2 comments$/);
-      await expect(dialog.getByRole('button', { name: 'Create link' })).toBeVisible();
+      await expect(earlier.locator('.share-facts').first()).toHaveText(/^Stopped\s*3 comments$/);
       assert.equal(share.status, 'revoked');
+      assert.equal(remote[1].status, 'active');
+      await expect(secondLink).toBeVisible();
+      await secondLink.getByRole('button', { name: 'Stop sharing' }).click();
+      await dialog.getByRole('group', { name: 'Stop sharing “Second draft”?' }).getByRole('button', { name: 'Stop sharing' }).click();
+      await expect(earlier.getByRole('listitem')).toHaveCount(2);
+      // With no link left, the form for a new one is back.
+      await expect(dialog.getByRole('button', { name: 'Create link' })).toBeVisible();
       await shot('ended');
 
       assert.deepEqual(errors, []);
