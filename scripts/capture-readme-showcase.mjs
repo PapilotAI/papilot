@@ -46,7 +46,7 @@ const layouts = [
   { suffix: '', width: 1200 },
   { suffix: '-compact', width: 430 },
 ];
-const browser = await chromium.launch();
+const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL });
 try {
   for (const locale of ['en', 'zh-CN']) for (const scheme of ['light', 'dark']) for (const layout of layouts) {
     const page = await browser.newPage({ viewport: { width: layout.width, height: 1000 }, deviceScaleFactor: 2, colorScheme: scheme, reducedMotion: 'reduce' });
@@ -83,7 +83,7 @@ try {
     .social .install{align-self:flex-start;height:54px;margin-top:36px;padding:0 24px}
     .social .install code{font-size:19px}
     .social .install .copy{display:none}
-    .social .app-window{position:absolute;left:700px;top:112px;width:940px;margin:0}
+    .social .app-window{position:absolute;left:640px;top:88px;width:980px;margin:0}
     .social .demo-box,.social .demo-note,.social .app-cursor{display:none}` });
   await page.evaluate(() => {
     const hero = document.querySelector('.hero-copy');

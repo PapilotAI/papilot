@@ -19,6 +19,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 - Desktop installers linked from papilot.ai, and packages from the APT repository, can now download from `cdn.papilot.ai` instead of GitHub, which is often unreachable from mainland China. Releases the CDN does not have still download from GitHub.
 - Papilot now chooses a shared limit of 2–6 simultaneous TeX compilations for previews and reviews based on CPU and memory. Set `PAPILOT_TEX_POOL_SLOTS` to override the limit (1–16). ([#512](https://github.com/PapilotAI/papilot/pull/512))
 - Refined chat quote bubbles, the composer quote shelf, the frosted selection capsule, theme-aware chat highlights, and New Task PDF annotation cards across light, dark OLED, and mobile layouts; chat quotes without inline comments can now be sent directly with a main composer reply or skill. ([#516](https://github.com/PapilotAI/papilot/pull/516))
+- Redraw the homepage's app windows, the README showcase and the social preview in the current interface: the page fills its pane under a toolbar with the way back to the manuscript, the page number and zoom; notes wait as cards in a new task; the model menu lists agents, models and thinking levels; and the phone keeps its tools below the Accept, Reject and Comment buttons.
 
 ## [0.18.0] - 2026-12-17
 
