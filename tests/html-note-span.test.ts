@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildNormalized, locateSpan, locateSpanMatch, piecesForSpan, spanFromCaret, spanFromSelection } from '../src/web/html-note-span.ts';
+import { buildNormalized, locateSpan, locateSpanMatch, piecesForSpan, spanFit, spanFromCaret, spanFromSelection } from '../src/web/html-note-span.ts';
 import { readTextSpan } from '../src/shared.ts';
 
 const segments = (...texts: string[]) => texts.map(text => ({ text }));
@@ -226,4 +226,14 @@ test('readTextSpan keeps well-formed spans and drops the rest', () => {
     assert.equal(readTextSpan(bad), undefined, JSON.stringify(bad));
   // Oversized context is dropped, the offsets stand.
   assert.deepEqual(readTextSpan({ start: 0, end: 4, before: 'x'.repeat(65) }), { start: 0, end: 4 });
+});
+
+test('stored context tells apart passages that carry the same words', () => {
+  // "sample" selected in the second of two list items written on one source line.
+  const span = { start: 7, end: 13, before: 'Second ', after: ' phrase.' };
+  const first = spanFit('First sample phrase.', 'sample', span), second = spanFit('Second sample phrase.', 'sample', span);
+  assert.ok(second > first, `${second} > ${first}`);
+  assert.equal(spanFit('No such word here.', 'sample', span), -1);
+  // Identical passages cannot be told apart.
+  assert.equal(spanFit('Second sample phrase.', 'sample', span), second);
 });

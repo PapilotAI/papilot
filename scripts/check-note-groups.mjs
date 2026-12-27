@@ -455,6 +455,7 @@ try {
     <style>.ltx_table{display:flex;flex-direction:column;align-items:center}.ltx_tabular{display:inline-table;border-collapse:collapse}.ltx_td{white-space:nowrap;padding:0 5px}</style>
     <figure class="ltx_table" id="wide-table"><table class="ltx_tabular"><tbody><tr>${Array.from({ length: 6 }, (_, index) => `<td class="ltx_td">Column ${index + 1} value</td>`).join('')}</tr></tbody></table></figure>
     <p id="long" ${stamp(80)}>${longSelection}</p>
+    <ul><li id="same-one" ${stamp(90)}>First sample phrase.</li><li id="same-two" ${stamp(90)}>Second sample phrase.</li></ul>
     <ul class="ltx_biblist"><li class="ltx_bibitem" id="bib.smith2020">${longEntry}</li></ul>`;
   await htmlMode.click();
   await expect(failure).toContainText('fixture converter exploded');
@@ -537,12 +538,22 @@ try {
   const placed = (id, lines, quote) => ({ id, projectId: 'paper', key: 'pdf', page: 0, rect: [0, 0, 1, 0.001], quote, comment: 'Shared line.', anchorPrecision: 'exact', source: { file: 'main.tex', lines: [lines, lines] }, createdAt: 200 + lines });
   notes = [placed('second-paragraph', 21, 'own quote and anchor'), placed('heading-text', 30, 'complete results of the study'), placed('second-item', 40, 'Second item about the calibration.'),
     // A two-character selection still names its passage among those sharing the line.
-    placed('two-letters', 50, 'pH'), placed('two-characters', 60, '模型'), { ...placed('list-item', 70, 'A list item long enough'), group: 'green' }];
+    placed('two-letters', 50, 'pH'), placed('two-characters', 60, '模型'), { ...placed('list-item', 70, 'A list item long enough'), group: 'green' },
+    // A word repeated in two passages written on one source line: the
+    // offsets and neighbouring text stored with the selection name the
+    // passage; without them the note is shown as ambiguous, not exact.
+    { ...placed('repeat-second', 90, 'sample'), textSpan: { start: 7, end: 13, before: 'Second ', after: ' phrase.' } }, placed('repeat-unknown', 90, 'sample')];
   await page.reload();
   await htmlMode.click();
   for (const [id, note] of [['second', 'second-paragraph'], ['results-text', 'heading-text'], ['item-two', 'second-item'], ['acidity', 'two-letters'], ['cjk-two', 'two-characters']])
     await expect(reader.locator(`#${id}`)).toHaveAttribute('data-papilot-note-ids', note);
   for (const id of ['first', 'results', 'item-one', 'buffer', 'cjk-one']) await expect(reader.locator(`#${id}`)).not.toHaveAttribute('data-papilot-note-ids', /.+/);
+  await expect(reader.locator('#same-two')).toHaveAttribute('data-papilot-note-ids', /(^| )repeat-second( |$)/);
+  await expect(reader.locator('#same-two mark[data-papilot-note-id="repeat-second"]')).toHaveText('sample');
+  await expect(reader.locator('#same-one')).not.toHaveAttribute('data-papilot-note-ids', /repeat-second/);
+  await expect(reader.locator('mark[data-papilot-note-id="repeat-unknown"]')).toHaveCount(0);
+  await expect(reader.locator('.papilot-note-tag[data-note="repeat-unknown"]')).toHaveAttribute('data-state', 'approximate');
+  await expect(reader.locator('.papilot-note-tag[data-note="repeat-second"]')).not.toHaveAttribute('data-state', 'approximate');
   // Each note has a tag in the page margin with its real number and its
   // group's colour, and the words it quotes carry that colour too.
   const tag = id => reader.locator(`.papilot-note-tag[data-note="${id}"]`);

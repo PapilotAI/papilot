@@ -357,6 +357,17 @@ export function locateSpanMatch(text: string, quote: string, span?: TextSpan): S
   return unplaced();
 }
 
+/** How well `text` carries a note's stored span, to tell apart passages
+ *  that all hold the quoted words: -1 when the words are not there,
+ *  otherwise how much of the stored context surrounds them where they
+ *  match, plus one when they sit at the stored offsets themselves. */
+export function spanFit(text: string, quote: string, span: TextSpan): number {
+  const match = locateSpanMatch(text, quote, span);
+  if (!match.span) return match.precision === 'ambiguous' ? 0 : -1;
+  const [start, end] = match.span;
+  return contextScore(text, start, end, span) + (start === span.start && end === span.end ? 1 : 0);
+}
+
 /** Compatibility wrapper: the matched range, or null when unplaced or
  *  ambiguous (use locateSpanMatch to tell those apart). */
 export function locateSpan(text: string, quote: string, span?: TextSpan): [number, number] | null {

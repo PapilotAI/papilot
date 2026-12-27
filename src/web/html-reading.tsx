@@ -5,7 +5,7 @@ import { errorText, t } from './i18n.ts';
 import { browserStorage, onBrowserStorageWrite } from './storage.ts';
 import { migrateHtmlAnchors, pdfAnchorsKey, readPdfAnchors, savePdfAnchors, type PdfAnchor } from './pdf-anchors.ts';
 import { findInSegments, type FindSegment } from './html-find.ts';
-import { clearWordMarks, DRAFT_MARK, elementText, locateSpanMatch, paintWordMarks, selectionSpan, spanFromCaret, type SpanMatchPrecision, type TextSpan, type WordNote } from './html-note-span.ts';
+import { clearWordMarks, DRAFT_MARK, elementText, locateSpanMatch, paintWordMarks, selectionSpan, spanFit, spanFromCaret, type SpanMatchPrecision, type TextSpan, type WordNote } from './html-note-span.ts';
 import { AGENT_NAMES, isTaskReviewNote, type Annotation, type EvidenceMark, type HtmlReadingState, type InFlightMark, type MarkKind } from '../shared.ts';
 import { CitedSentence, VerdictLabel, verdictName, type EvidenceActions } from './evidence-marks.tsx';
 import type { NoteGroup } from '../note-groups.ts';
@@ -386,7 +386,7 @@ function fallbackDraft(doc: Document, element: Element, quoteOverride?: string):
 //   2. the element whose text best matches the quote, stamped or not;
 //   3. the stamped passage nearest the source lines in the same file,
 //      so any note with a source is visible and tappable somewhere.
-type NoteLike = Pick<Annotation, 'quote' | 'source' | 'anchorPrecision'>;
+type NoteLike = Pick<Annotation, 'quote' | 'source' | 'anchorPrecision' | 'textSpan'>;
 interface Candidate { element: Element; anchor: HtmlAnchor | null; text: string; compact: string; order: number }
 const candidateCache = new WeakMap<Document, Candidate[]>();
 // Case, accents, punctuation and spacing differences (a PDF quote's
@@ -422,7 +422,7 @@ function candidatesFor(doc: Document): Candidate[] {
 }
 const lineGap = (a: [number, number], b: [number, number]) =>
   overlaps(a, b) ? 0 : Math.min(Math.abs(a[0] - b[1]), Math.abs(b[0] - a[1]));
-function overlapElement(note: NoteLike, candidates: Candidate[]): Element | null {
+function overlapElement(note: NoteLike, candidates: Candidate[]): NotePlacement | null {
   if (!note.source) return null;
   const hits = candidates.filter(candidate => candidate.anchor
     && sameFile(candidate.anchor.file, note.source!.file)
@@ -441,13 +441,30 @@ function overlapElement(note: NoteLike, candidates: Candidate[]): Element | null
   // shortest stays the pick.
   const first = pool[0]!;
   const tied = pool.filter(hit => hit.anchor!.lines[0] === first.anchor!.lines[0] && hit.anchor!.lines[1] === first.anchor!.lines[1]);
-  if (tied.length < 2) return first.element;
+  if (tied.length < 2) return { element: first.element, ambiguous: false };
   // Among passages the source already narrowed to, even a two-letter
   // selection names its passage when only one of them carries it; the
   // document-wide quote search stays stricter about short quotes.
   const quote = quoteCompact(note);
   const carrying = quote ? tied.filter(hit => hit.compact.includes(quote)) : [];
-  return carrying.length === 1 ? carrying[0]!.element : quoteElement(note, tied, false)?.element ?? first.element;
+  if (carrying.length === 1) return { element: carrying[0]!.element, ambiguous: false };
+  // Several of them carry the words (a word repeated in two list items on
+  // one line): the offsets and neighbouring text stored with the selection
+  // say which one it was made in. When those cannot tell either, the note
+  // is shown on one of them as ambiguous, not as an exact match.
+  if (carrying.length > 1 && note.textSpan) {
+    const fits = carrying.map(hit => ({ hit, fit: spanFit(elementText(hit.element).normalized.text, note.quote, note.textSpan!) }))
+      .sort((a, b) => b.fit - a.fit);
+    if (fits[0]!.fit > fits[1]!.fit) return { element: fits[0]!.hit.element, ambiguous: false };
+    return { element: fits[0]!.hit.element, ambiguous: true };
+  }
+  if (carrying.length > 1) {
+    // Without them, a passage that is the quote and nothing else is the one meant.
+    const whole = carrying.filter(hit => hit.compact === quote);
+    if (whole.length === 1) return { element: whole[0]!.element, ambiguous: false };
+    return { element: quoteElement(note, carrying, false)?.element ?? carrying[0]!.element, ambiguous: true };
+  }
+  return quoteElement(note, tied, false) ?? { element: first.element, ambiguous: false };
 }
 // A bibliography quote leads with its citation key and a sticky point's
 // with the tap marker; neither is in the element's text.
@@ -513,17 +530,19 @@ function elementForNoteDetailed(note: NoteLike, candidates: Candidate[]): NotePl
     // fallback when the quoted text is nowhere in this document.
     const quoted = quoteElement(note, candidates, true);
     if (quoted) return quoted;
-    const overlap = overlapElement(note, candidates) ?? nearestElement(note, candidates);
-    return overlap ? { element: overlap, ambiguous: false } : null;
+    const overlap = overlapElement(note, candidates);
+    if (overlap) return overlap;
+    const nearest = nearestElement(note, candidates);
+    return nearest ? { element: nearest, ambiguous: false } : null;
   }
   const overlap = overlapElement(note, candidates);
   if (overlap) {
     // A container-only overlap (nothing stamped inside it overlaps too)
     // must not hide a passage the quote names exactly, as with the
     // title heading stamped from \title under a \maketitle anchor.
-    const containerOnly = [...overlap.querySelectorAll('[data-papilot-file][data-papilot-lines]')].length > 0;
-    if (!containerOnly) return { element: overlap, ambiguous: false };
-    return quoteElement(note, candidates, false) ?? { element: overlap, ambiguous: false };
+    const containerOnly = [...overlap.element.querySelectorAll('[data-papilot-file][data-papilot-lines]')].length > 0;
+    if (!containerOnly) return overlap;
+    return quoteElement(note, candidates, false) ?? overlap;
   }
   const quoted = quoteElement(note, candidates, false);
   if (quoted) return quoted;
@@ -1480,7 +1499,10 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       const wordNotes: WordNote[] = [...placed,
         ...extras.map((entry, index) => ({ id: `local-${index}`, quote: entry.quote,
           textSpan: entry.textSpan, kind: entry.kind, group: entry.group }))];
-      const wordPaint = wordNotes.length ? paintWordMarks(element, wordNotes, activeId)
+      // A note shown on one of several possible passages fills it as an
+      // uncertain place: highlighting its words there would read as exact.
+      const certain = wordNotes.filter(note => !ambiguousNotes.has(note.id));
+      const wordPaint = wordNotes.length ? paintWordMarks(element, certain, activeId)
         : { painted: new Set<string>(), match: new Map<string, SpanMatchPrecision>() };
       const painted = wordPaint.painted;
       if (painted.size) wordMarksChanged = true;
