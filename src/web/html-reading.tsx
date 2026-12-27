@@ -1196,7 +1196,6 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   zoomRef.current = setZoom;
   const [draft, setDraft] = useState<Draft | null>(null);
   const [comment, setComment] = useState('');
-  const [composer, setComposer] = useState(false);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [saveError, setSaveError] = useState('');
@@ -1310,7 +1309,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   const showCard = useCallback((next: Draft, compose: boolean) => {
     const show = () => {
       setDraft(compose ? { ...next, opened: ++draftSeq.current } : next);
-      setComment(''); setComposer(false); setSaveError(''); setOffer(null);
+      setComment(''); setSaveError(''); setOffer(null);
       if (compose) setSuggestionId('');
     };
     if (cardState.current.open) void cardState.current.settle('close').then(settled => { if (settled) show(); });
@@ -1702,7 +1701,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
 
   // Closing the card deselects the note it showed, as closing the PDF card does.
   const closeDraft = useCallback(() => {
-    setDraft(null); setComment(''); setComposer(false); setSaveError(''); setEditingNote(null);
+    setDraft(null); setComment(''); setSaveError(''); setEditingNote(null);
     const { active: selected, openIds } = marksRef.current;
     if (selected && openIds.includes(selected)) onDeselect?.();
   }, [onDeselect]);
@@ -2148,13 +2147,15 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     card.style.visibility = 'visible';
   };
   useLayoutEffect(() => { placeCard.current(); });
-  // A card that only lists notes takes focus itself (a note being written
-  // gives it to its text), so the keyboard and a screen reader start in it.
+  // The card is hidden until placed, so focus the draft only after placement.
+  // Opening an existing note focuses the card without raising the keyboard.
   useLayoutEffect(() => {
     const card = cardEl.current;
-    if (card && !draft?.opened && !card.contains(document.activeElement)) card.focus({ preventScroll: true });
+    if (!card || card.contains(document.activeElement)) return;
+    const target = draft?.opened ? card.querySelector<HTMLTextAreaElement>('.html-reading-input') : card;
+    target?.focus({ preventScroll: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openKey, Boolean(draft), Boolean(suggestion)]);
+  }, [openKey, draft?.opened, Boolean(draft), Boolean(suggestion)]);
   const cardOpen = Boolean(draft || suggestion), panelOpen = showCards || Boolean(evidenceOpen);
   const outside = useRef<() => void>(() => {});
   outside.current = handlersRef.current.onOutside;
@@ -2869,20 +2870,12 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   // a status line), however many rows that takes.
   const panelAt = rootRef.current && frame.current
     ? { top: frame.current.getBoundingClientRect().top - rootRef.current.getBoundingClientRect().top + 8 } : undefined;
-  // A card on existing notes keeps the new-note editor behind "Add note";
-  // a note being written, or text already typed, shows it.
-  const composing = Boolean(draft?.opened) || composer || Boolean(comment.trim());
   const viewInPdf = draft && onViewInPdf && <button type="button" className="icon-button" aria-label={t('View in PDF')} title={t('View in PDF')} disabled={saving || Boolean(busyNote)}
     onClick={() => {
       // The note chosen before the card closes: its own tag was the one selected.
       const anchor = draft.anchor, chosen = draftNotes.find(note => note.id === active) ?? (draftNotes.length === 1 ? draftNotes[0] : undefined);
       void settleSheet('close').then(saved => { if (saved) onViewInPdf(anchor, chosen?.id); });
     }}><Icon name="pdf" size={15}/></button>;
-  const cardActions = <>
-    {viewInPdf}
-    {onAnnotate && <button type="button" className="icon-button" aria-label={t('Add note')} title={t('Add note')} disabled={sheetLocked}
-      onClick={() => setComposer(true)}><Icon name="plus" size={15}/></button>}
-  </>;
   const findButton = (className: string) => <PdfFindButton className={className} open={findOpen} label={t('Search')} onClick={() => { if (findOpen) closeFind(); else openFind(); }}/>;
 
   const status = state?.status;
@@ -3092,11 +3085,11 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
             <div className="pdf-suggestion-body">{noteBody(note)}</div>
             {noteMatchHint(note) && <small className="html-reading-note-match">{noteMatchHint(note)}</small>}
             {/* One note keeps the card's own actions on its row, as the PDF card has a single row. */}
-            {noteTools(note, draftNotes.length === 1 && !composing ? cardActions : undefined)}
+            {noteTools(note, draftNotes.length === 1 && !draft.opened ? viewInPdf : undefined)}
           </div>
         </li>)}</ul>}
-      {composing ? <div className="pdf-note-content html-note-compose">
-        <HtmlNoteInput key={draft.opened ?? 'notes'} value={comment} focus={Boolean(draft.opened) || composer} disabled={sheetLocked || saving || Boolean(busyNote)} pendingRef={typelessPending}
+      {draft.opened ? <div className="pdf-note-content html-note-compose">
+        <HtmlNoteInput key={draft.opened} value={comment} disabled={sheetLocked || saving || Boolean(busyNote)} pendingRef={typelessPending}
           onChange={setComment} onEnter={() => void settleSheet('quote')} onEscape={() => void settleSheet('close')}/>
         <div className="pdf-note-compose-tools html-reading-sheet-actions">
           {viewInPdf}
@@ -3107,7 +3100,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
             disabled={!comment.trim() || saving || sheetLocked} onClick={() => void settleSheet('quote')}>
             {saving ? <span className="spinner light"/> : <Icon name="arrowRight" size={15}/>}</button>
         </div>
-      </div> : draftNotes.length !== 1 && <div className="pdf-note-tools html-reading-sheet-actions">{cardActions}</div>}
+      </div> : draftNotes.length !== 1 && viewInPdf && <div className="pdf-note-tools html-reading-sheet-actions">{viewInPdf}</div>}
       {saveError && <p className="inline-error" role="alert">{saveError}</p>}
     </section>}
     {suggestion && <section ref={cardEl} className="pdf-note-card pdf-suggestion html-note-card" role="dialog" aria-modal={false} aria-label={t('AI suggestions')} tabIndex={-1}>
@@ -3222,8 +3215,8 @@ const GrowingTextarea = forwardRef<HTMLTextAreaElement, React.TextareaHTMLAttrib
 // the note in the task (Shift+Enter, or Enter on a touch keyboard, adds a
 // line); Escape saves and closes, discarding empty text. It takes the
 // keyboard only for a note being written, not when a card just lists notes.
-function HtmlNoteInput({ value, disabled, focus, pendingRef, onChange, onEnter, onEscape }: {
-  value: string; disabled: boolean; focus: boolean;
+function HtmlNoteInput({ value, disabled, pendingRef, onChange, onEnter, onEscape }: {
+  value: string; disabled: boolean;
   pendingRef: { current: { current: boolean } | null };
   onChange: (value: string) => void; onEnter: () => void; onEscape: () => void;
 }) {
@@ -3235,7 +3228,7 @@ function HtmlNoteInput({ value, disabled, focus, pendingRef, onChange, onEnter, 
   }, [pendingRef, typeless.pending]);
   return <>
     <div className="pdf-suggestion-body">
-      <GrowingTextarea ref={input} id={typeless.inputId} className="pdf-note-input html-reading-input" autoFocus={focus} value={value}
+      <GrowingTextarea ref={input} id={typeless.inputId} className="pdf-note-input html-reading-input" value={value}
         readOnly={disabled} placeholder={t('Add a comment…')} aria-label={t('Add a comment…')}
         onChange={event => onChange(event.target.value)}
         onKeyDown={event => {

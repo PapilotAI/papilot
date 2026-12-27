@@ -688,16 +688,26 @@ try {
   const editBox = sheet.getByRole('textbox', { name: /^Edit note \d+$/ }), newBox = sheet.locator('.html-reading-input');
   const editButton = id => noteRow(id).getByRole('button', { name: /^Edit note \d+$/ });
   const startEdit = (id, text) => editButton(id).click().then(() => editBox.fill(text));
-  // A card on existing notes keeps the new-note editor behind "Add note".
-  const addNote = sheet.getByRole('button', { name: 'Add note', exact: true });
+  // As in PDF, start another note by selecting text in the same passage.
+  const startNote = async () => {
+    await expect(tag('second-paragraph-b')).toBeVisible();
+    await reader.locator('#second').selectText();
+    await page.getByRole('button', { name: 'Add note', exact: true }).click();
+    await expect(newBox).toBeFocused();
+  };
+  const checkNoteCard = async card => {
+    await expect(card.getByRole('button', { name: 'View in PDF', exact: true })).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Add note', exact: true })).toHaveCount(0);
+    await expect(card.locator('.html-reading-input')).toHaveCount(0);
+  };
   const comment = id => notes.find(note => note.id === id).comment;
   await openNotes();
   await expect(sheet.locator('.html-reading-existing li')).toHaveCount(2);
-  await expect(newBox).toHaveCount(0);
+  await checkNoteCard(sheet);
   await expect(sheet.locator('.html-reading-existing .note-tag')).toHaveText(['1', String(notes.length)]);
   for (const row of [0, 1]) await expect(sheet.locator('.html-reading-existing li').nth(row).getByRole('button', { name: /^Delete note/ })).toHaveCount(1);
-  // The new note is left blank: "View in PDF" still saves the edit, waits
-  // while it is running, and stays with the text when it fails.
+  await page.screenshot({ path: 'test-results/html-reading-notes.png', fullPage: true, animations: 'disabled' });
+  // "View in PDF" waits for the edit to save and keeps the text on failure.
   edits.length = 0; posted.length = 0;
   await startEdit('second-paragraph', 'Edited text that must not be lost.');
   let releaseEdit; editHold = new Promise(resolve => { releaseEdit = resolve; }); editFails = true;
@@ -718,9 +728,8 @@ try {
   // An edit and a new note together: the edit goes first, and a failure of
   // either keeps both texts without sending the other twice.
   await htmlMode.click();
-  await openNotes();
+  await startNote();
   await startEdit('second-paragraph-b', 'Second edit beside a new note.');
-  await addNote.click();
   await newBox.fill('New note beside an edit.');
   edits.length = 0; editFails = true;
   await viewInPdf.click();
@@ -744,7 +753,7 @@ try {
   // Starting another edit saves the open one; Cancel on the edit or on the
   // sheet still discards.
   await htmlMode.click();
-  await openNotes();
+  await startNote();
   edits.length = 0;
   await startEdit('second-paragraph', 'Saved by starting another edit.');
   await editButton('second-paragraph-b').click();
@@ -754,7 +763,6 @@ try {
   await sheet.locator('.html-reading-note-edit').getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(editBox).toHaveCount(0);
   await startEdit('second-paragraph-b', 'Discarded by the sheet\'s Cancel.');
-  await addNote.click();
   await sheet.locator('.html-reading-sheet-actions').getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(sheet).toHaveCount(0);
   assert.deepEqual([edits.length, comment('second-paragraph-b')], [1, 'Second edit beside a new note.'], 'Cancel sends nothing');
@@ -865,9 +873,8 @@ try {
   await expect(readerFrame).toHaveCount(0);
   assert.deepEqual([edits.length, comment('second-paragraph')], [outs.length + 1, 'Kept through every way out.']);
   await htmlMode.click();
-  await openNotes();
-  await addNote.click();
-  await newBox.fill('A new note saved by the palette.');
+  await startNote();
+  await page.keyboard.type('A new note saved by the palette.');
   await palette('Open Library');
   await expect(page.locator('.library-link')).toHaveAttribute('aria-current', 'page');
   await expect(readerFrame).toHaveCount(0);
@@ -1109,6 +1116,11 @@ try {
     await phoneReader.locator('#annotated-item').scrollIntoViewIfNeeded();
   }
   await phone.screenshot({ path: 'test-results/html-reading-list-badge-mobile.png' });
+  await phoneReader.locator('.papilot-note-tag[data-note="list-item"]').tap();
+  const phoneCard = phone.getByRole('dialog', { name: 'Annotate', exact: true });
+  await expect(phoneCard.locator('.html-reading-existing li')).toHaveCount(1);
+  await checkNoteCard(phoneCard);
+  await phone.screenshot({ path: 'test-results/html-reading-note-mobile.png', animations: 'disabled' });
   await phone.close();
   await pdfMode.click();
   await expect(pdfText).toBeVisible();
