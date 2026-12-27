@@ -129,15 +129,17 @@ function hangingBaseline(
   return [origin[0] + ux * shift, origin[1] + uy * shift];
 }
 
-/** How far apart the baselines of two glyphs are, across the reading
- *  direction `[ux, uy]`. TeX centres only the operators and delimiters it
- *  builds itself: a hanging glyph set as an ordinary character stands on its
- *  origin, level with its neighbours, and shares their line. */
+/** How far apart the baselines of two glyphs that follow one another are,
+ *  across the reading direction `[ux, uy]`. TeX centres only the operators and
+ *  delimiters it builds itself: a hanging glyph set as an ordinary character
+ *  stands on its origin, level with its neighbours, and shares their line.
+ *  This holds for neighbours only: where the boxes of two lines touch, the
+ *  baseline of the upper line is level with a glyph hanging in the lower. */
 function baselineGap(a: Glyph, b: Glyph, ux: number, uy: number) {
   const across = (p: [number, number]) => ux * p[1] - uy * p[0],
     level = Math.abs(across(a.origin) - across(b.origin));
-  // Level to within rounding only: the baseline of the line above may pass a
-  // tenth of an em over the origin of a centred glyph.
+  // Level to within rounding only: the line above often passes a tenth of an
+  // em over the origin of a centred glyph.
   return level <= Math.max(a.size, b.size) * 0.02
     ? 0
     : Math.abs(across(a.baseline) - across(b.baseline));
@@ -1500,7 +1502,7 @@ function extract(
       minPos: number;
       maxPos: number;
       em: number;
-      base: Glyph;
+      basePt: [number, number];
       stepSign: number;
     }
     const infos: (RunSpanInfo | null)[] = prepared.map((r, idx) => {
@@ -1511,7 +1513,7 @@ function extract(
         em = 0,
         firstPos: number | undefined,
         lastPos: number | undefined,
-        base: Glyph | undefined;
+        basePt: [number, number] | undefined;
       for (let i = lo; i <= hi; i++) {
         if (!r.shapes[i] || !r.run[i].text.trim()) continue;
         const c = r.run[i],
@@ -1521,18 +1523,18 @@ function extract(
         if (c.size > em) em = c.size;
         if (firstPos === undefined) {
           firstPos = pos;
-          base = c;
+          basePt = c.baseline;
         }
         lastPos = pos;
       }
-      if (firstPos === undefined || !base) return null;
+      if (firstPos === undefined || !basePt) return null;
       const stepSign =
         lastPos! < firstPos - 0.01
           ? -1
           : lastPos! > firstPos + 0.01
             ? 1
             : 0;
-      return { idx, lo, hi, minPos, maxPos, em, base, stepSign };
+      return { idx, lo, hi, minPos, maxPos, em, basePt, stepSign };
     });
     const parent = prepared.map((_, i) => i);
     const find = (x: number): number =>
@@ -1549,11 +1551,10 @@ function extract(
       for (let j = i + 1; j < prepared.length; j++) {
         const b = infos[j];
         if (!b || !sameDir(prepared[i], prepared[j])) continue;
-        if (
-          baselineGap(a.base, b.base, dux, duy) >
-          Math.max(a.em, b.em) * 0.55
-        )
-          continue;
+        const dx = b.basePt[0] - a.basePt[0],
+          dy = b.basePt[1] - a.basePt[1],
+          perp = Math.abs(-duy * dx + dux * dy);
+        if (perp > Math.max(a.em, b.em) * 0.55) continue;
         const encloses =
           (a.minPos < b.minPos - 0.01 && b.minPos < a.maxPos - 0.01) ||
           (b.minPos < a.minPos - 0.01 && a.minPos < b.maxPos - 0.01);

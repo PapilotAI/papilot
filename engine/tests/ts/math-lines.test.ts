@@ -51,9 +51,23 @@ ${Array.from({ length: SLOTS }, (_, n) => page(first, String.raw`x ${centred ? S
 \end{document}
 `;
 
+// Lines set with nothing between their boxes. The first has no descender, so
+// its baseline is level with the origin of the integral that hangs from the
+// top of the second.
+const FLAT = "Observation: the measured result remains flat";
+const touch = String.raw`\documentclass{article}
+\pagestyle{empty}
+\begin{document}
+\lineskip=0pt
+\noindent ${FLAT}\\
+the variance $a \displaystyle\int b$ remains bounded\\
+for every workload we tried.
+\end{document}
+`;
+
 describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
   let folder: string;
-  let before: PdfDocument, after: PdfDocument, slotsBefore: PdfDocument, slotsAfter: PdfDocument, standing: PdfDocument;
+  let before: PdfDocument, after: PdfDocument, slotsBefore: PdfDocument, slotsAfter: PdfDocument, standing: PdfDocument, touching: PdfDocument;
   beforeAll(() => {
     folder = fs.mkdtempSync(path.join(os.tmpdir(), "papilot-math-"));
     const compile = (name: string, text: string) => {
@@ -66,6 +80,7 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
     slotsBefore = compile("slots-before", slots(OLD));
     slotsAfter = compile("slots-after", slots(NEW));
     standing = compile("standing", slots(OLD, false));
+    touching = compile("touching", touch);
   });
   afterAll(() => {
     before?.close();
@@ -73,6 +88,7 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
     slotsBefore?.close();
     slotsAfter?.close();
     standing?.close();
+    touching?.close();
     fs.rmSync(folder, { recursive: true, force: true });
   });
 
@@ -145,13 +161,21 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
   });
 
   it("handles text that runs up the page", () => {
-    // The last page turns the first page's text a quarter: it reads the same,
-    // whichever character pdflatex names the sum by.
-    for (const document of [before, after]) {
-      const upright = document.page(0).lines.map(compact);
-      expect(upright.length).toBeGreaterThan(3);
-      expect(document.page(formulas.length).lines.map(compact)).toEqual(upright);
+    // The last page turns the first page's text a quarter. Its first line is
+    // whole, and the rest reads as it does upright, whichever character
+    // pdflatex names the sum by.
+    for (const [document, first] of [[before, OLD], [after, NEW]] as const) {
+      const lines = document.page(formulas.length).lines.map(compact);
+      expect(lines).toContain(first.replace(/\s/g, ""));
+      expect(lines).toEqual(document.page(0).lines.map(compact));
     }
+  });
+
+  it("keeps a line whole when its box touches a hanging glyph below", () => {
+    const lines = touching.page(0).lines.map((l) => l.text);
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe(FLAT);
+    expect(lines[1]).toMatch(/^the variance a.+b remains bounded$/s);
   });
 });
 
