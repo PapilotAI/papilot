@@ -216,7 +216,11 @@ interface FrameHandlers {
   onImage: (src: string, alt: string) => void;
   onTap: (tap: TapInfo) => void;
   onRegion: (draft: Draft, point: { x: number; y: number }) => void;
-  onSelection: (offer: SelectionOffer | null) => void;
+  /** The selection as it stands. `done` once the gesture that made it has
+   *  ended (the mouse button or Shift is up); `touch` while it is made on a
+   *  touch screen, where its handles can still be dragged; `preview` while
+   *  it is still being dragged out. Only `done` may be acted on by itself. */
+  onSelection: (offer: SelectionOffer | null, phase: 'preview' | 'done' | 'touch') => void;
   onUnanchored: () => void;
   onScroll: () => void;
   tool: () => PdfTool;
@@ -969,9 +973,13 @@ function prepareDocument(doc: Document, size: number, wide: boolean, handlers: (
     });
     // Selected text offers a note on the passage it sits in. The offer is
     // placed in the parent page, so the frame's offset is added here.
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A marking tool acts on a selection once, when the gesture that made
+    // it ends: a pause while dragging it out must not save the words so
+    // far, and the same selection is not handed over twice.
+    let timer: ReturnType<typeof setTimeout> | undefined, pressed = false, shift = false, touch = false, consumed = '';
     const offerSelection = () => {
       if (frame()?.contentDocument !== doc) return;
+      const phase = touch ? 'touch' : pressed || shift ? 'preview' : 'done';
       const selection = doc.getSelection(), quote = selectedQuote(selection);
       const node = selection?.anchorNode;
       // The node belongs to the frame's realm, where the page's own Element
@@ -983,9 +991,10 @@ function prepareDocument(doc: Document, size: number, wide: boolean, handlers: (
       // A selection in unstamped text offers the same note on a fallback
       // anchor; a bibliography selection quotes its whole entry.
       const draft = live && !anchor && element ? fallbackDraft(doc, element, quote) : null;
+      if (!live) consumed = '';
       if ((!anchor && !draft) || !selection) {
-        handlers().onSelection(null);
-        if (live && element && !draft) handlers().onUnanchored();
+        handlers().onSelection(null, phase);
+        if (live && element && !draft && phase !== 'preview') handlers().onUnanchored();
         return;
       }
       const range = selection.getRangeAt(0);
@@ -997,15 +1006,32 @@ function prepareDocument(doc: Document, size: number, wide: boolean, handlers: (
       // bibliography selection quotes its whole entry instead).
       const textSpan = host && finalQuote === quote ? selectionSpan(host, range) : undefined;
       const last = [...range.getClientRects()].filter(item => item.width > 0 && item.height > 0).at(-1) ?? rect;
-      handlers().onSelection({ anchor: anchor || draft!.anchor, quote: finalQuote,
+      const found = anchor || draft!.anchor;
+      const signature = [found.file, found.lines.join('-'), textSpan?.start, textSpan?.end, finalQuote].join('\n');
+      if (phase === 'done') { if (signature === consumed) return; consumed = signature; }
+      handlers().onSelection({ anchor: found, quote: finalQuote,
         element: host, ...(textSpan ? { textSpan } : {}),
         x: (box?.left ?? 0) + rect.left + rect.width / 2, y: (box?.top ?? 0) + rect.top,
-        end: { x: (box?.left ?? 0) + last.right, y: (box?.top ?? 0) + last.bottom } });
+        end: { x: (box?.left ?? 0) + last.right, y: (box?.top ?? 0) + last.bottom } }, phase);
     };
-    doc.addEventListener('selectionchange', () => { clearTimeout(timer); timer = setTimeout(offerSelection, 250); });
-    doc.addEventListener('touchend', () => { clearTimeout(timer); timer = setTimeout(offerSelection, 350); });
+    const schedule = (delay: number) => { clearTimeout(timer); timer = setTimeout(offerSelection, delay); };
+    doc.addEventListener('selectionchange', () => schedule(250));
+    doc.addEventListener('pointerdown', event => { touch = event.pointerType === 'touch'; pressed = !touch && event.button === 0; }, true);
+    const release = (event: PointerEvent) => { if (event.pointerType !== 'touch' && pressed) { pressed = false; schedule(0); } };
+    doc.addEventListener('pointerup', release, true);
+    doc.addEventListener('pointercancel', release, true);
+    // A button let go outside the frame never reports there; the next move without it does.
+    doc.addEventListener('pointermove', event => { if (pressed && event.buttons === 0) release(event); }, true);
+    // A selection extended from the keyboard is finished when Shift is let go.
+    doc.addEventListener('keydown', event => { if (event.key === 'Shift') { touch = false; shift = true; } }, true);
+    doc.addEventListener('keyup', event => { if (event.key === 'Shift' && shift) { shift = false; schedule(0); } }, true);
+    doc.addEventListener('touchstart', () => { touch = true; pressed = false; }, { capture: true, passive: true });
+    doc.addEventListener('touchend', () => schedule(350));
   }
 }
+
+/** The tools that act on a selection themselves, without the Annotate offer. */
+const markingTool = (tool: PdfTool) => tool === 'magic' || tool === 'delete' || tool === 'source' || tool === 'note' || tool === 'point';
 
 /** Whether the frame holds something other than the converted paper: an
  *  error answer (JSON from the server, or any response with an error
@@ -1355,13 +1381,15 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       if (toolRef.current === 'point') { mark({ ...tap, quote: tap.pointQuote || tap.quote }, 'point', tap); return; }
       mark(tap, toolRef.current, tap);
     },
-    onSelection: next => {
+    onSelection: (next, phase) => {
       if (!next || !onAnnotate || toolRef.current === 'hand' || spaceHandRef.current) { setOffer(null); return; }
-      const chosen = toolRef.current;
-      // A marking tool acts on the selection at once, as on the PDF;
-      // only Select leaves the Annotate offer floating over it.
-      if (chosen === 'magic' || chosen === 'delete' || chosen === 'source' || chosen === 'note' || chosen === 'point') { mark(next, chosen, next); setOffer(null); }
-      else setOffer(next);
+      // A marking tool acts on the selection once its gesture has ended,
+      // as on the PDF. On a touch screen the selection's handles can still
+      // be dragged, so the tool waits behind the floating button, where
+      // Select always leaves its Annotate offer.
+      if (!markingTool(toolRef.current) || phase === 'touch') setOffer(next);
+      else if (phase === 'done') { mark(next, toolRef.current, next); setOffer(null); }
+      else setOffer(null);
     },
     onUnanchored: () => setJumpNotice(t('This part of the HTML view cannot be annotated yet. Switch to PDF to mark it.')),
     onPeek: next => { clearTimeout(peekLeave.current); setPeek(next); },
@@ -2952,9 +2980,9 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
         const target = offer;
         clearFrameSelection();
         mark({ anchor: target.anchor, quote: target.quote, element: target.element, ...(target.textSpan ? { textSpan: target.textSpan } : {}) },
-          tool === 'point' ? 'point' : 'note', target);
+          markingTool(tool) ? tool : 'note', target);
       }}>
-      <Icon name="pencil" size={14}/><GroupAction group={group}/></button>}
+      {tool === 'delete' ? <><Icon name="trash" size={14}/>{t('Delete')}</> : <><Icon name="pencil" size={14}/><GroupAction group={group}/></>}</button>}
     {draft && <section ref={cardEl} className={'pdf-note-card pdf-personal-note html-note-card' + (draftNotes.length ? '' : ' pdf-note-compose')}
       role="dialog" aria-modal={false} aria-label={t('Annotate')} tabIndex={-1}>
       {draftNotes.length > 0 && <ul className="html-reading-existing">{draftNotes.map(note =>

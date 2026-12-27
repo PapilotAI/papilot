@@ -870,6 +870,57 @@ try {
   assert.equal(posted[0].quote, longSelection, 'the last selected sentences are not cut off');
   assert.deepEqual([posted[0].textSpan.start, posted[0].textSpan.end], [0, longSelection.length]);
   notes = notes.filter(note => note.quote !== longSelection);
+  // A marking tool acts on a dragged selection once, when the button is let
+  // go: a pause while dragging must not save the words so far, and what
+  // follows the release must not save the selection again.
+  await page.reload();
+  await htmlMode.click();
+  await expect(reader.locator('#results-text')).toBeVisible();
+  await htmlTools.getByRole('button', { name: 'Delete', exact: true }).click();
+  const selectWords = (to, kind) => reader.locator('#results-text').evaluate((element, [end, event]) => {
+    const doc = element.ownerDocument, range = doc.createRange(), view = doc.defaultView;
+    if (event) doc.body.dispatchEvent(new view.PointerEvent(event, { bubbles: true, pointerType: event.startsWith('touch') ? 'touch' : 'mouse', button: 0, buttons: 1 }));
+    range.setStart(element.firstChild, 0); range.setEnd(element.firstChild, end);
+    const selection = doc.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    doc.dispatchEvent(new Event('selectionchange'));
+  }, [to, kind]);
+  const fire = (type, init) => reader.locator('body').evaluate((body, [name, options]) => {
+    const view = body.ownerDocument.defaultView;
+    body.dispatchEvent(name.startsWith('pointer') ? new view.PointerEvent(name, { bubbles: true, ...options }) : new Event(name, { bubbles: true }));
+  }, [type, init]);
+  posted.length = 0;
+  await selectWords(7, 'pointerdown');
+  await page.waitForTimeout(450);
+  await selectWords(16);
+  await page.waitForTimeout(450);
+  assert.equal(posted.length, 0, 'nothing is saved while the selection is still being dragged out');
+  await fire('pointerup', { pointerType: 'mouse', button: 0 });
+  await expect.poll(() => posted.length).toBe(1);
+  assert.deepEqual([posted[0].kind, posted[0].quote], ['delete', 'Here we describe']);
+  await fire('touchend');
+  await fire('selectionchange');
+  await page.waitForTimeout(600);
+  assert.equal(posted.length, 1, 'the same selection is not saved again');
+  // On a touch screen the selection's handles can still be dragged, so the
+  // tool waits behind the floating button.
+  notes = notes.filter(note => note.kind !== 'delete');
+  await page.reload();
+  await htmlMode.click();
+  await htmlTools.getByRole('button', { name: 'Delete', exact: true }).click();
+  posted.length = 0;
+  await fire('pointerdown', { pointerType: 'touch', button: 0 });
+  await selectWords(7);
+  await page.waitForTimeout(450);
+  await selectWords(16);
+  await fire('touchend');
+  await page.waitForTimeout(600);
+  assert.equal(posted.length, 0, 'a touch selection is not saved by itself');
+  await page.locator('.html-reading-add').click();
+  await expect.poll(() => posted.length).toBe(1);
+  assert.deepEqual([posted[0].kind, posted[0].quote], ['delete', 'Here we describe']);
+  notes = notes.filter(note => note.kind !== 'delete');
+  await page.reload();
+  await htmlMode.click();
   // On a phone a note's tag sits in the page margin beside a converted list
   // item instead of widening the page past the screen, the header stays one
   // row, and a wide table scrolls in place from its first column even at
@@ -932,5 +983,5 @@ try {
   await expect(exportWithNotes).toBeEnabled();
   await page.keyboard.press('Escape');
   assert.deepEqual(errors, []);
-  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, margin tags, a document that fails to arrive or arrives slowly, phone layout and wide tables, pending edits, guarded ways out of the reader and View in PDF on the selected note.');
+  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, one save per finished selection, margin tags, a document that fails to arrive or arrives slowly, phone layout and wide tables, pending edits, guarded ways out of the reader and View in PDF on the selected note.');
 } finally { await browser.close(); await server.close(); }
