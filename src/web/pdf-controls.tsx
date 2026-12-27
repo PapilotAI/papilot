@@ -74,17 +74,19 @@ export function PdfPageControls({ page, pages, zoom, preparing, onPage, onZoom, 
   </>;
 }
 
-export function PdfFindButton({ open, onClick, disabled = false, className = 'icon-button' }: { open: boolean; onClick: () => void; disabled?: boolean; className?: string }) {
-  return <button type="button" className={className + (open ? ' active' : '')} aria-label={t('Find in PDF')} aria-pressed={open} title={t('Find (⌘F)')} disabled={disabled} onClick={onClick}><Icon name="search" size={16}/></button>;
+// The PDF names itself in its find controls; another view of the manuscript
+// (the HTML reading view) passes its own label.
+export function PdfFindButton({ open, onClick, disabled = false, className = 'icon-button', label = t('Find in PDF') }: { open: boolean; onClick: () => void; disabled?: boolean; className?: string; label?: string }) {
+  return <button type="button" className={className + (open ? ' active' : '')} aria-label={label} aria-pressed={open} title={t('Find (⌘F)')} disabled={disabled} onClick={onClick}><Icon name="search" size={16}/></button>;
 }
 
-export function PdfFind({ inputRef, query, matches, notFound, onQuery, onNext, onClose }: {
-  inputRef?: Ref<HTMLInputElement>; query: string; matches: { current: number; total: number }; notFound: boolean;
+export function PdfFind({ inputRef, query, matches, notFound, onQuery, onNext, onClose, label = t('Search the PDF'), placeholder = t('Find in PDF') }: {
+  inputRef?: Ref<HTMLInputElement>; query: string; matches: { current: number; total: number }; notFound: boolean; label?: string; placeholder?: string;
   onQuery: (query: string) => void; onNext: (previous: boolean) => void; onClose: () => void;
 }) {
   return <div className="pdf-find">
     <Icon name="search" size={15}/>
-    <input ref={inputRef} autoFocus aria-label={t('Search the PDF')} placeholder={t('Find in PDF')} value={query} onChange={e => onQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); onNext(e.shiftKey); } else if (e.key === 'Escape') { e.preventDefault(); onClose(); } }}/>
+    <input ref={inputRef} autoFocus aria-label={label} placeholder={placeholder} value={query} onChange={e => onQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); onNext(e.shiftKey); } else if (e.key === 'Escape') { e.preventDefault(); onClose(); } }}/>
     <span className="pdf-find-count" aria-live="polite">{query ? notFound ? t('No matches') : matches.total ? t('{current} of {total}', { current: matches.current, total: matches.total }) : '' : ''}</span>
     <button type="button" className="icon-button" aria-label={t('Previous match')} disabled={!matches.total} onClick={() => onNext(true)}><Icon name="chevronUp" size={16}/></button>
     <button type="button" className="icon-button" aria-label={t('Next match')} disabled={!matches.total} onClick={() => onNext(false)}><Icon name="chevronDown" size={16}/></button>

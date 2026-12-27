@@ -5,7 +5,7 @@ import { errorText, t } from './i18n.ts';
 import { browserStorage, onBrowserStorageWrite } from './storage.ts';
 import { migrateHtmlAnchors, pdfAnchorsKey, readPdfAnchors, savePdfAnchors, type PdfAnchor } from './pdf-anchors.ts';
 import { findInSegments, type FindSegment } from './html-find.ts';
-import { clearWordMarks, elementText, locateSpanMatch, paintWordMarks, selectionSpan, spanFromCaret, type SpanMatchPrecision, type TextSpan, type WordNote } from './html-note-span.ts';
+import { clearWordMarks, DRAFT_MARK, elementText, locateSpanMatch, paintWordMarks, selectionSpan, spanFromCaret, type SpanMatchPrecision, type TextSpan, type WordNote } from './html-note-span.ts';
 import { AGENT_NAMES, isTaskReviewNote, type Annotation, type EvidenceMark, type HtmlReadingState, type InFlightMark, type MarkKind } from '../shared.ts';
 import { CitedSentence, VerdictLabel, verdictName, type EvidenceActions } from './evidence-marks.tsx';
 import type { NoteGroup } from '../note-groups.ts';
@@ -17,9 +17,12 @@ import { pdfHistoryShortcutDirection } from './pdf-history.ts';
 import { isFindShortcut } from './find-scope.ts';
 import { StampWheel } from './stamp-wheel.tsx';
 import { changeCards, type HtmlChangeCard } from './html-change-cards.ts';
-import { groupName, GroupPicker } from './note-groups.tsx';
+import { GroupAction, groupName, GroupPicker, groupStyle } from './note-groups.tsx';
 import { markText } from './note-content.tsx';
-import { flightStatus } from './note-marks.ts';
+import { flightStatus, tagLabel, tagSpots, type Rect } from './note-marks.ts';
+import { NoteAttachButton, NoteEditButton } from './pdf-suggestion.tsx';
+import { ActionMenu } from './action-menu.tsx';
+import { canonicalGroup } from '../note-groups.ts';
 import { sendsMessage } from './composer.ts';
 import { useTypelessNote } from './typeless.tsx';
 import './html-reading.css';
@@ -48,7 +51,9 @@ interface Draft { anchor: HtmlAnchor; quote: string; kind?: MarkKind; opened?: n
   /** The element(s) tapped/selected/boxed, so the sheet lists the notes
    *  the unified matcher placed there (see elementForNote). */
   element?: Element; elements?: Element[]; noteIds?: string[] }
-interface SelectionOffer extends Draft { x: number; y: number }
+interface SelectionOffer extends Draft { x: number; y: number;
+  /** Where the selection ends, for the add-note action beside its last word. */
+  end?: { x: number; y: number } }
 export interface HtmlNoteOptions { group?: NoteGroup; stamp?: string; kind?: MarkKind; /** Include the new note in the task, like Enter in the PDF card. */ quote?: boolean; anchorPrecision?: AnchorPrecision; textSpan?: TextSpan }
 export interface HtmlNoteActions {
   edit: (note: Annotation, comment: string) => Promise<void>;
@@ -86,89 +91,124 @@ function savedSize(): number {
   return SIZES.includes(value) ? value : 100;
 }
 
-// Reading styles injected into the framed document: one centred column, the
-// reader's text size, sideways scrolling for wide material, and the workspace
-// theme's colours so the page matches the interface around it (including in
-// Safari, where an iframe's prefers-color-scheme follows the system, not the
-// embedding page). Paragraphs keep a papilot-para class so a later change can
-// anchor notes to them.
+// Reading styles injected into the framed document. The page is the same
+// sheet of paper on the grey canvas as the PDF and Markdown views, set in the
+// workspace's reading serif at the reader's text size, with sideways
+// scrolling for wide material. The frame cannot see the workspace's
+// stylesheet, so the design tokens the marks use are copied in by value
+// (which also keeps the theme right in Safari, where an iframe's
+// prefers-color-scheme follows the system, not the embedding page).
+// Paragraphs keep a papilot-para class so a later change can anchor notes
+// to them.
+const FRAME_TOKENS = ['--canvas', '--pdf-page', '--bg-muted', '--text', '--text-2', '--text-3', '--line', '--line-strong',
+  '--accent', '--accent-fg', '--red', '--red-fg', '--purple', '--purple-fg', '--amber', '--amber-text', '--green',
+  '--shadow-xs', '--serif', '--sans'];
 function readingStyle(): string {
   const root = getComputedStyle(document.documentElement);
   const dark = document.documentElement.dataset.theme === 'dark';
-  const page = root.getPropertyValue('--pdf-page').trim() || (dark ? '#292929' : '#ffffff');
-  const text = root.getPropertyValue('--text').trim() || (dark ? '#f0f0f0' : '#1e1e1e');
-  const accent = root.getPropertyValue('--accent').trim() || '#0b8af0';
-  const line = root.getPropertyValue('--line').trim() || (dark ? '#444444' : '#e6e6e6');
+  const tokens = FRAME_TOKENS.map(name => [name, root.getPropertyValue(name).trim()])
+    .filter(([, value]) => value).map(([name, value]) => `${name}:${value}`).join(';');
   return `
-:root{color-scheme:${dark ? 'dark' : 'light'}}
-html{background:${page}}
-body{max-width:var(--papilot-column,44rem);margin:0 auto;padding:1.25rem 1.1rem 4rem;background:${page};color:${text};
-  font-size:calc(1.0625rem * var(--papilot-reading-scale,1));line-height:1.65;overflow-wrap:break-word}
+:root{color-scheme:${dark ? 'dark' : 'light'};${tokens};--delete:var(--red);--stamp:var(--purple);
+  --find:${dark ? '#6b4f12' : '#fde68a'};--find-current:#f59e0b}
+html{background:var(--canvas)}
+body{position:relative;box-sizing:border-box;max-width:min(var(--papilot-column,820px),calc(100% - 32px));margin:20px auto 64px;padding:48px 56px;
+  background:var(--pdf-page);color:var(--text);box-shadow:0 0 0 1px rgb(0 0 0/.04),0 1px 3px rgb(0 0 0/.08);
+  font-family:var(--serif);font-size:calc(17px * var(--papilot-reading-scale,1));line-height:1.6;overflow-wrap:break-word}
+@media (max-width:680px){
+  html{background:var(--pdf-page)}
+  body{max-width:none;margin:0;padding:20px 16px 72px;box-shadow:none}
+  body.papilot-tagged{padding-inline:34px}
+}
 .ltx_page_main,.ltx_page_content,.ltx_document{max-width:100%!important;width:auto!important;margin-inline:auto}
-a{color:${accent}}
+/* The converter's own footer ("Generated by…") is not part of the paper. */
+.ltx_page_footer,.ltx_page_logo{display:none}
+h1,h2,h3{text-wrap:balance}
+a{color:var(--accent)}
 .ltx_tocentry a,.ltx_ref{text-decoration:none}
 img,svg,video{max-width:100%;height:auto}
 img{cursor:zoom-in${dark ? ';background:#fff;border-radius:4px' : ''}}
-.papilot-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:1em 0}
+/* A wide table scrolls inside its own box. The converter centres a float's
+   children in a flex column, where a child is as wide as its content unless
+   told otherwise: without the width limits the box would grow with its
+   table and hang off both edges, the left one out of reach. */
+.papilot-scroll{box-sizing:border-box;min-width:0;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;margin:1em 0}
 .papilot-scroll>table{margin:0 auto}
 table{border-collapse:collapse}
-th,td{border-color:${line}}
+th,td{border-color:var(--line)}
 .math.display,.katex-display,mjx-container[display="true"],.ltx_equation,.ltx_eqn_table{
   display:block;overflow-x:auto;overflow-y:hidden;padding:.35em 0;-webkit-overflow-scrolling:touch}
 pre{overflow-x:auto}
-[data-papilot-file][data-papilot-lines]{cursor:pointer;border-radius:4px}
-.ltx_bibitem,.ltx_toc li,[data-papilot-note-ids],[data-papilot-notes]{cursor:pointer}
-[data-papilot-file][data-papilot-lines]:active{background:color-mix(in srgb,${accent} 14%,transparent)}
-.papilot-annotated{background:color-mix(in srgb,${accent} 4%,transparent)}
-.papilot-annotated-element{box-shadow:inset 3px 0 ${accent};padding-left:.45em}
-.papilot-annotated-approximate{box-shadow:inset 3px 0 #d97706;padding-left:.45em}
-.papilot-annotated-ambiguous{box-shadow:inset 3px 0 #d97706;padding-left:.45em;background:color-mix(in srgb,#d97706 7%,transparent)}
-mark.papilot-note{background:color-mix(in srgb,${accent} 28%,transparent);color:inherit;padding:0;border-radius:2px;cursor:pointer}
-mark.papilot-note-group{background:color-mix(in srgb,#eab308 38%,transparent)}
-mark.papilot-note-delete{background:color-mix(in srgb,#dc2626 18%,transparent);text-decoration:line-through;text-decoration-thickness:2px}
-mark.papilot-note-point{background:transparent;box-shadow:inset 0 -2px ${accent};border-radius:0}
-mark.papilot-note-approx{background:color-mix(in srgb,#d97706 22%,transparent);border-bottom:1px dashed #d97706}
-mark.papilot-note-active{background:color-mix(in srgb,${accent} 48%,transparent);outline:2px solid ${accent};outline-offset:1px}
-.papilot-note-math{background:color-mix(in srgb,${accent} 28%,transparent);border-radius:2px;cursor:pointer}
-.papilot-note-math.papilot-note-delete{background:color-mix(in srgb,#dc2626 18%,transparent)}
-.papilot-note-math.papilot-note-approx{outline:1px dashed #d97706;outline-offset:1px}
-[data-papilot-notes]::after{content:attr(data-papilot-notes);display:inline-block;margin-left:.5em;padding:.05em .45em;
-  border-radius:999px;background:${accent};color:#fff;font-size:.72em;font-weight:600;vertical-align:super;white-space:nowrap}
-/* A converted list item does not wrap, and its first paragraph is an inline
-   block that takes the full line once its text wraps, which pushes the badge
-   after it off the screen. Flowing that paragraph inline lets the badge wrap
-   with the item's last word; the bullet still stays with the first word. */
-.ltx_item[data-papilot-notes]>.ltx_tag+.ltx_para{display:inline}
-.papilot-changed{box-shadow:inset 3px 0 #d97706;padding-left:.45em}
-.papilot-annotated.papilot-changed{box-shadow:inset 3px 0 ${accent},inset 6px 0 #d97706;padding-left:.7em}
-.papilot-active{background:color-mix(in srgb,${accent} 22%,transparent)!important;outline:2px solid ${accent};outline-offset:2px}
-mark.papilot-find{background:color-mix(in srgb,#eab308 45%,transparent);color:inherit;padding:0;border-radius:2px}
-mark.papilot-find-current{background:color-mix(in srgb,#f97316 60%,transparent);outline:2px solid #f97316}
-::highlight(papilot-find){background-color:color-mix(in srgb,#eab308 45%,transparent)}
-::highlight(papilot-find-current){background-color:color-mix(in srgb,#f97316 65%,transparent);text-decoration:underline 2px #f97316}
-.papilot-jump-target{outline:2px solid ${accent};outline-offset:3px;border-radius:4px}
-.papilot-inflight{box-shadow:inset 3px 0 #9333ea;padding-left:.45em}
-.papilot-deleted{text-decoration:line-through;text-decoration-thickness:2px}
+[data-papilot-file][data-papilot-lines]{cursor:pointer;border-radius:2px}
+.ltx_bibitem,.ltx_toc li,[data-papilot-note-ids]{cursor:pointer}
+[data-papilot-file][data-papilot-lines]:active{background:color-mix(in srgb,var(--accent) 10%,transparent)}
+/* Marks follow the PDF's: the marked words carry the highlight in their
+   group's color, and nothing here changes the text's layout. */
+mark.papilot-note{background:color-mix(in srgb,var(--note-color,var(--accent)) 18%,transparent);color:inherit;padding:0;border-radius:2px;cursor:pointer}
+mark.papilot-note-active{background:color-mix(in srgb,var(--note-color,var(--accent)) 32%,transparent)}
+mark.papilot-note-group{background:color-mix(in srgb,var(--note-color) 26%,transparent)}
+mark.papilot-note-group.papilot-note-active{background:color-mix(in srgb,var(--note-color) 42%,transparent)}
+mark.papilot-note-stamp{background:color-mix(in srgb,var(--stamp) 15%,transparent)}
+mark.papilot-note-stamp.papilot-note-active{background:color-mix(in srgb,var(--stamp) 28%,transparent)}
+mark.papilot-note-draft{background:color-mix(in srgb,var(--accent) 24%,transparent)}
+mark.papilot-note-delete{background:transparent;text-decoration-line:line-through;text-decoration-color:var(--delete);text-decoration-thickness:1.5px}
+mark.papilot-note-delete.papilot-note-active{text-decoration-thickness:2.5px}
+mark.papilot-note-point{background:transparent;box-shadow:inset 0 -2px var(--accent);border-radius:0}
+mark.papilot-note-approx{text-decoration-line:underline;text-decoration-style:dashed;text-decoration-color:var(--amber-text);text-decoration-thickness:1px;text-underline-offset:3px}
+.papilot-note-math{background:color-mix(in srgb,var(--note-color,var(--accent)) 18%,transparent);border-radius:2px;cursor:pointer}
+.papilot-note-math.papilot-note-active{background:color-mix(in srgb,var(--note-color,var(--accent)) 32%,transparent)}
+.papilot-note-math.papilot-note-delete{background:color-mix(in srgb,var(--delete) 16%,transparent)}
+.papilot-note-math.papilot-note-approx{outline:1px dashed var(--amber-text);outline-offset:1px}
+/* A note on a whole passage or a region fills it, as a region does on the PDF. */
+.papilot-annotated-element{background:color-mix(in srgb,var(--note-color,var(--accent)) 12%,transparent)}
+.papilot-annotated-element.papilot-annotated-approximate,.papilot-annotated-ambiguous{outline:1px dashed var(--amber-text);outline-offset:2px}
+.papilot-draft{background:color-mix(in srgb,var(--accent) 16%,transparent)}
+.papilot-changed{box-shadow:-9px 0 0 -6px var(--amber)}
+.papilot-active{background:color-mix(in srgb,var(--note-color,var(--accent)) 26%,transparent)!important}
+mark.papilot-find{background:var(--find);color:inherit;padding:0;border-radius:2px}
+mark.papilot-find-current{background:var(--find-current);color:#111}
+::highlight(papilot-find){background-color:var(--find)}
+::highlight(papilot-find-current){background-color:var(--find-current);color:#111;text-decoration:underline}
+.papilot-jump-target{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+.papilot-inflight{outline:1.5px dashed color-mix(in srgb,var(--accent) 60%,transparent);outline-offset:2px;background:color-mix(in srgb,var(--accent) 5%,transparent)}
+.papilot-deleted{text-decoration-line:line-through;text-decoration-color:var(--delete);text-decoration-thickness:1.5px}
 body.papilot-hand{cursor:grab;user-select:none}
 body.papilot-hand:active{cursor:grabbing}
 body.papilot-region{cursor:crosshair;touch-action:none;user-select:none;-webkit-user-select:none}
 body.papilot-region [data-papilot-file][data-papilot-lines]{cursor:crosshair}
-.papilot-region-box{position:fixed;z-index:9999;pointer-events:none;border:2px solid ${accent};border-radius:4px;background:color-mix(in srgb,${accent} 16%,transparent)}
-.papilot-inflight-tag{display:inline-block;margin-right:.5em;padding:.05em .45em;border:0;cursor:pointer;
-  border-radius:999px;background:#9333ea;color:#fff;font:inherit;font-size:.72em;font-weight:600;vertical-align:super;white-space:nowrap}
-.papilot-inflight-tag::before{content:attr(data-label)}
-.papilot-inflight-tag:focus-visible{outline:2px solid #9333ea;outline-offset:1px}
-@keyframes papilot-flash{0%,60%{background:color-mix(in srgb,#eab308 45%,transparent)}100%{background:transparent}}
-.papilot-flash{animation:papilot-flash 1.6s ease-out;border-radius:4px}
-@media (prefers-reduced-motion:reduce){.papilot-flash{animation:none;outline:2px solid #eab308;outline-offset:2px}}
-.papilot-evidence-tag{display:inline-flex;gap:2px;vertical-align:super;margin-left:.45em;padding:2px 3px;border:1px solid ${line};
-  border-radius:999px;background:${page};cursor:pointer}
-.papilot-evidence-tag>span{width:7px;height:7px;border-radius:50%;background:#888}
-.papilot-evidence-tag>[data-verdict=supported]{background:#16a34a}
-.papilot-evidence-tag>[data-verdict=partial]{background:#d97706}
-.papilot-evidence-tag>[data-verdict=unsupported]{background:#dc2626}
-.papilot-evidence-tag>[data-verdict=suggested]{background:${accent}}
-.papilot-evidence-tag:focus-visible{outline:2px solid ${accent};outline-offset:1px}
+.papilot-region-box{position:fixed;z-index:9999;pointer-events:none;border:1.5px solid var(--accent);border-radius:2px;background:color-mix(in srgb,var(--accent) 12%,transparent)}
+/* Number tags sit in the page margin beside their mark, over the text's
+   layout rather than in it. Their labels are generated content so the
+   passage's own text stays what the reader wrote. */
+.papilot-note-layer{position:absolute;inset:0;z-index:2;overflow:hidden;pointer-events:none;-webkit-user-select:none;user-select:none}
+.papilot-note-tag{position:absolute;transform:translateY(-50%);box-sizing:border-box;min-width:20px;height:20px;margin:0;padding:0 6px;border:0;border-radius:999px;
+  background:var(--note-color,var(--accent));color:var(--note-ink,var(--accent-fg));font:600 11px/20px var(--sans);text-align:center;
+  box-shadow:var(--shadow-xs);pointer-events:auto;cursor:pointer}
+.papilot-note-tag::before{content:attr(data-label)}
+.papilot-note-tag[data-kind=delete]{background:var(--delete);color:var(--red-fg)}
+.papilot-note-tag[data-stamp]:not([data-group]){background:var(--stamp);color:var(--purple-fg)}
+.papilot-note-tag[data-state=approximate]{outline:1.5px dashed var(--amber-text);outline-offset:2px}
+.papilot-note-tag[data-active]{outline:0;box-shadow:0 0 0 1.5px var(--pdf-page),0 0 0 3px var(--accent)}
+.papilot-note-tag:focus-visible,.papilot-flight-tag:focus-visible,.papilot-evidence-tag:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.papilot-flight-tag{position:absolute;transform:translateY(-50%);display:grid;place-items:center;width:24px;height:24px;margin:0;padding:0;border:0;border-radius:50%;
+  background:transparent;color:var(--accent);pointer-events:auto;cursor:pointer}
+.papilot-flight-tag::before{content:"";box-sizing:border-box;width:8px;height:8px;border:2px solid currentColor;border-radius:50%;background:var(--pdf-page);box-shadow:0 0 0 2px var(--pdf-page)}
+.papilot-flight-tag[data-status=reviewing]{color:var(--green)}
+.papilot-flight-tag[data-status=reviewing]::before{background:currentColor}
+.papilot-flight-tag:is([data-status=failed],[data-status=uncertain],[data-status=waiting_input],[data-status=interrupted]){color:var(--amber-text)}
+@media (hover:hover){.papilot-flight-tag:hover{background:var(--bg-muted)}}
+/* A finger gets a larger target than the 20px disc, kept clear of the tags stacked above and below. */
+@media (pointer:coarse){.papilot-note-tag::after,.papilot-flight-tag::after{content:"";position:absolute;inset:-2px -10px}}
+@keyframes papilot-flash{0%,60%{background:color-mix(in srgb,var(--accent) 28%,transparent)}100%{background:transparent}}
+.papilot-flash{animation:papilot-flash 1.6s ease-out;border-radius:2px}
+@media (prefers-reduced-motion:reduce){.papilot-flash{animation:none;outline:2px solid var(--accent);outline-offset:2px}}
+.papilot-evidence-tag{display:inline-flex;gap:2px;vertical-align:super;margin-left:.45em;padding:2px 3px;border:1px solid var(--line);
+  border-radius:999px;background:var(--pdf-page);cursor:pointer}
+.papilot-evidence-tag>span{width:7px;height:7px;border-radius:50%;background:var(--text-3)}
+.papilot-evidence-tag>[data-verdict=supported]{background:var(--green)}
+.papilot-evidence-tag>[data-verdict=partial]{background:var(--amber)}
+.papilot-evidence-tag>[data-verdict=unsupported]{background:var(--red)}
+.papilot-evidence-tag>[data-verdict=suggested]{background:var(--accent)}
 `;
 }
 
@@ -195,8 +235,14 @@ interface FrameHandlers {
   onPeekLeave: () => void;
   peekEnabled: () => boolean;
   onEvidence: (ids: string[]) => void;
-  /** The in-flight pill itself: open its task, as the PDF tag does. */
+  /** The in-flight tag itself: open its task, as the PDF tag does. */
   onInFlight: (taskId: string) => void;
+  /** A note's number tag in the margin: open that note. */
+  onNoteTag: (id: string) => void;
+  /** A click in the document that is not on a tag: an open card settles first. */
+  onOutside: () => void;
+  /** The document was resized or reflowed: tags and the open card follow. */
+  onLayout: () => void;
 }
 interface HtmlPlace { fraction: number; anchor?: HtmlAnchor; offset?: number }
 function anchorOf(element: Element | null): HtmlAnchor | null {
@@ -519,9 +565,95 @@ function notesAtElement(notes: Annotation[], assigned: Map<string, Element>, ele
   });
 }
 
+// --- Margin tags ---
+// A note's number sits in the page margin beside its mark, as on the PDF
+// and Markdown pages: placed over the document from the measured text, so
+// the text itself never reflows around it. An in-flight mark shows the same
+// status dot the PDF does.
+interface TagSpec {
+  key: string; element: Element;
+  /** The painted words' note id inside the element; without one the tag sits by the element's first line. */
+  markId?: string;
+  label: string; name: string; title?: string;
+  note?: Annotation; active?: boolean; open?: boolean; approximate?: boolean;
+  flight?: InFlightMark;
+}
+const marksOf = (element: Element, id: string) => [...element.querySelectorAll('mark.papilot-note,[data-papilot-note-mark]')]
+  .filter(mark => (mark as HTMLElement).dataset.papilotNoteId === id
+    || (mark.getAttribute('data-papilot-note-mark') || '').split(' ').includes(id));
+function tagAnchor(spec: TagSpec): DOMRect | null {
+  if (!spec.element.isConnected) return null;
+  const marked = spec.markId ? marksOf(spec.element, spec.markId)[0]?.getClientRects()[0] : undefined;
+  if (marked) return marked;
+  const rect = spec.element.getClientRects()[0];
+  if (!rect || (!rect.width && !rect.height)) return null;
+  // A whole-passage or region note: level with its first line, in the
+  // right margin, where the PDF puts a full-width mark's tag.
+  const line = Math.min(rect.height, parseFloat(getComputedStyle(spec.element).lineHeight) || 24);
+  return new DOMRect(rect.left + rect.width / 2 + 1, rect.top, Math.max(0, rect.width / 2 - 1), line);
+}
+function renderTags(doc: Document, specs: TagSpec[]) {
+  let layer = doc.getElementById('papilot-note-layer');
+  if (!layer) {
+    layer = doc.createElement('div');
+    layer.id = 'papilot-note-layer';
+    layer.className = 'papilot-note-layer';
+    doc.body.append(layer);
+  }
+  // A phone's margin is too narrow for a tag until the page makes room, as
+  // the Markdown page does.
+  doc.body.classList.toggle('papilot-tagged', specs.length > 0);
+  const box = layer.getBoundingClientRect();
+  const located = box.width && box.height ? specs.flatMap(spec => {
+    const rect = tagAnchor(spec);
+    return rect ? [{ spec, rect: [(rect.left - box.left) / box.width, (rect.top - box.top) / box.height,
+      (rect.right - box.left) / box.width, (rect.bottom - box.top) / box.height] as Rect }] : [];
+  }) : [];
+  const spots = tagSpots(located.map(({ rect }) => ({ rect })), box.height || 1);
+  const stale = new Map([...layer.children].map(child => [(child as HTMLElement).dataset.key || '', child as HTMLElement]));
+  located.forEach(({ spec }, index) => {
+    let tag = stale.get(spec.key);
+    stale.delete(spec.key);
+    if (!tag) {
+      tag = doc.createElement('button');
+      (tag as HTMLButtonElement).type = 'button';
+      tag.dataset.key = spec.key;
+      layer!.append(tag);
+    }
+    const spot = spots[index] as { left?: number; right?: number; top?: string };
+    tag.style.left = spot.left === undefined ? '' : `${spot.left}px`;
+    tag.style.right = spot.right === undefined ? '' : `${spot.right}px`;
+    tag.style.top = spot.top || '';
+    tag.setAttribute('aria-label', spec.name);
+    if (spec.title) tag.title = spec.title; else tag.removeAttribute('title');
+    const set = (name: string, value: string | undefined) => { if (value === undefined) tag!.removeAttribute(name); else tag!.setAttribute(name, value); };
+    if (spec.flight) {
+      tag.className = 'papilot-flight-tag';
+      tag.dataset.task = spec.flight.taskId;
+      set('data-status', spec.flight.ready ? 'reviewing' : spec.flight.status);
+      return;
+    }
+    const note = spec.note;
+    tag.className = 'papilot-note-tag';
+    tag.dataset.label = spec.label;
+    set('data-note', note?.id);
+    set('data-group', note?.group ? canonicalGroup(note.group) : undefined);
+    set('data-kind', note?.kind);
+    set('data-stamp', note?.stamp ? '' : undefined);
+    set('data-state', spec.approximate ? 'approximate' : undefined);
+    set('data-active', spec.active ? '' : undefined);
+    set('aria-expanded', note ? String(Boolean(spec.open)) : undefined);
+    const color = groupStyle(note?.group) as Record<string, string>;
+    for (const name of ['--note-color', '--note-ink']) {
+      if (color[name]) tag.style.setProperty(name, color[name]); else tag.style.removeProperty(name);
+    }
+  });
+  for (const tag of stale.values()) tag.remove();
+}
+
 function prepareDocument(doc: Document, size: number, wide: boolean, handlers: () => FrameHandlers, frame: () => HTMLIFrameElement | null) {
   doc.documentElement.style.setProperty('--papilot-reading-scale', String(size / 100));
-  doc.documentElement.style.setProperty('--papilot-column', wide ? 'none' : '44rem');
+  doc.documentElement.style.setProperty('--papilot-column', wide ? '100%' : '820px');
   let style = doc.getElementById('papilot-reading-style') as HTMLStyleElement | null;
   if (!style) {
     style = doc.createElement('style');
@@ -541,6 +673,14 @@ function prepareDocument(doc: Document, size: number, wide: boolean, handlers: (
   if (!doc.documentElement.dataset.papilotReading) {
     doc.documentElement.dataset.papilotReading = '1';
     doc.addEventListener('scroll', () => handlers().onScroll(), { passive: true });
+    // Margin tags are placed from measured text; text size, column width,
+    // late images and fonts all move it. The observer belongs to the
+    // frame's own window, which is the one that lays this document out.
+    const view = doc.defaultView as (Window & typeof globalThis) | null;
+    if (view) {
+      new view.ResizeObserver(() => handlers().onLayout()).observe(doc.body);
+      view.addEventListener('resize', () => handlers().onLayout());
+    }
     // Focus inside the frame must not lose the parent view's shortcuts:
     // every key is offered to the parent handler first, which decides
     // (tool keys, find, history, anchors, Space) and says whether the
@@ -703,14 +843,21 @@ function prepareDocument(doc: Document, size: number, wide: boolean, handlers: (
     });
     doc.addEventListener('click', event => {
       const target = event.target as Element;
-      // Only the pill opens the in-flight task; the rest of its passage
+      // Only the tag opens the in-flight task; the rest of its passage
       // stays clickable for the passage's own notes.
-      const flightTag = target.closest?.('.papilot-inflight-tag') as HTMLElement | null;
+      const flightTag = target.closest?.('.papilot-flight-tag') as HTMLElement | null;
       if (flightTag) {
         event.preventDefault(); event.stopPropagation();
         if (flightTag.dataset.task) handlers().onInFlight(flightTag.dataset.task);
         return;
       }
+      const noteTag = target.closest?.('.papilot-note-tag') as HTMLElement | null;
+      if (noteTag) {
+        event.preventDefault(); event.stopPropagation();
+        if (noteTag.dataset.note) handlers().onNoteTag(noteTag.dataset.note);
+        return;
+      }
+      handlers().onOutside();
       const evidenceTag = target.closest?.('.papilot-evidence-tag') as HTMLElement | null;
       if (evidenceTag) {
         event.preventDefault(); event.stopPropagation();
@@ -849,9 +996,11 @@ function prepareDocument(doc: Document, size: number, wide: boolean, handlers: (
       // Offsets only when the stored quote is the selection itself (a
       // bibliography selection quotes its whole entry instead).
       const textSpan = host && finalQuote === quote ? selectionSpan(host, range) : undefined;
+      const last = [...range.getClientRects()].filter(item => item.width > 0 && item.height > 0).at(-1) ?? rect;
       handlers().onSelection({ anchor: anchor || draft!.anchor, quote: finalQuote,
         element: host, ...(textSpan ? { textSpan } : {}),
-        x: (box?.left ?? 0) + rect.left + rect.width / 2, y: (box?.top ?? 0) + rect.top });
+        x: (box?.left ?? 0) + rect.left + rect.width / 2, y: (box?.top ?? 0) + rect.top,
+        end: { x: (box?.left ?? 0) + last.right, y: (box?.top ?? 0) + last.bottom } });
     };
     doc.addEventListener('selectionchange', () => { clearTimeout(timer); timer = setTimeout(offerSelection, 250); });
     doc.addEventListener('touchend', () => { clearTimeout(timer); timer = setTimeout(offerSelection, 350); });
@@ -913,6 +1062,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   zoomRef.current = setZoom;
   const [draft, setDraft] = useState<Draft | null>(null);
   const [comment, setComment] = useState('');
+  const [composer, setComposer] = useState(false);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [saveError, setSaveError] = useState('');
@@ -948,7 +1098,6 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   const sheetLocked = Boolean(markingDisabled || noteActions?.disabled);
   const [outline, setOutline] = useState<{ title: string; level: number; page: number; top: number | null; dest: unknown }[]>([]);
   const [section, setSection] = useState(-1);
-  const [progress, setProgress] = useState(0);
   const navStack = useRef<{ back: number[]; forward: number[] }>({ back: [], forward: [] });
   const [, setNavTick] = useState(0);
   const [findOpen, setFindOpen] = useState(false);
@@ -1007,12 +1156,23 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
         textSpan: draft.textSpan, kind: options?.kind ?? draft.kind, group: options?.group }]);
     } catch (error) { setMarkError(error instanceof Error ? error.message : String(error)); }
   }, [onAnnotate, shownKey]);
-  const openDraft = useCallback((next: Draft) => {
-    setDraft({ ...next, opened: ++draftSeq.current });
-    // An edit still open on another note stays pending: it is saved when
-    // this sheet settles, not dropped because a new note was started.
-    setComment(''); setSaveError(''); setOffer(null); setSuggestionId('');
+  // One card is open at a time. Before another opens, the open one settles:
+  // typed text and an open edit are saved first, and when that cannot
+  // happen (still saving, failed, locked) it stays with its text instead of
+  // being replaced. `compose` marks a note being written, which shows its
+  // draft mark and takes the keyboard; without it the card only lists the
+  // notes already there.
+  const cardState = useRef<{ open: boolean; settle: (action: 'quote' | 'close') => Promise<boolean> }>(null as never);
+  const showCard = useCallback((next: Draft, compose: boolean) => {
+    const show = () => {
+      setDraft(compose ? { ...next, opened: ++draftSeq.current } : next);
+      setComment(''); setComposer(false); setSaveError(''); setOffer(null);
+      if (compose) setSuggestionId('');
+    };
+    if (cardState.current.open) void cardState.current.settle('close').then(settled => { if (settled) show(); });
+    else show();
   }, []);
+  const openDraft = useCallback((next: Draft) => showCard(next, true), [showCard]);
   const mark = useCallback((draft: Draft, chosen: PdfTool, point?: { x: number; y: number }) => {
     if (!onAnnotate) return;
     if (markingDisabled) { setJumpNotice(t('Notes are being sent; wait a moment and try again.')); return; }
@@ -1106,6 +1266,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     cancelRestore: () => void;
   }>(null as never);
   const handlersRef = useRef<FrameHandlers>(null as unknown as FrameHandlers);
+  const layoutFrame = useRef(0), placeCard = useRef<() => void>(() => {});
   handlersRef.current = {
     onImage: (src, alt) => setZoom({ src, alt }),
     tool: () => spaceHandRef.current ? 'hand' : toolRef.current,
@@ -1125,9 +1286,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       setPeek(current => current ? null : current);
       const doc = frame.current?.contentDocument;
       if (!doc?.documentElement) return;
-      const el = doc.documentElement;
-      const max = el.scrollHeight - el.clientHeight;
-      setProgress(max > 0 ? Math.min(1, el.scrollTop / max) : 0);
+      placeCard.current();
       let current = -1;
       doc.querySelectorAll('h1,h2,h3,h4').forEach((heading, index) => {
         if (heading.getBoundingClientRect().top <= 80) current = index;
@@ -1161,16 +1320,18 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
         const saved = savedHere.some(entry => (entry.element && tap.element
           ? entry.element === tap.element
           : entry.key === anchorKey(tap.anchor) && (exact || entry.quote === tap.quote)));
-        if (placed.length) onSelectNote?.(placed[0]!); else onDeselect?.();
         if ((placed.length || saved) && onAnnotate) {
           const first = placed[0];
-          setDraft(unstampedBadged && first?.source
+          const show = () => showCard(unstampedBadged && first?.source
             ? { anchor: { file: first.source.file, lines: first.source.lines, kind: tap.anchor.kind,
                 anchorPrecision: first.anchorPrecision ?? tap.anchor.anchorPrecision },
               quote: first.quote, element: tap.element, noteIds: tap.noteIds }
-            : { anchor: tap.anchor, quote: tap.quote, element: tap.element, noteIds: tap.noteIds });
-          setComment(''); setSaveError(''); setOffer(null);
-        }
+            : { anchor: tap.anchor, quote: tap.quote, element: tap.element, noteIds: tap.noteIds }, false);
+          // The card that is closing deselects its own note; select the
+          // tapped one after it has.
+          if (cardState.current.open) void cardState.current.settle('close').then(settled => { if (settled) { if (first) onSelectNote?.(first); show(); } });
+          else { if (first) onSelectNote?.(first); else onDeselect?.(); show(); }
+        } else if (!cardState.current.open) onDeselect?.();
         return;
       }
       if (toolRef.current === 'point') { mark({ ...tap, quote: tap.pointQuote || tap.quote }, 'point', tap); return; }
@@ -1191,19 +1352,56 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     peekEnabled: () => toolRef.current === 'select' && !draft && !wheel,
     onEvidence: ids => { if (ids.length) setEvidenceOpen(ids); },
     onInFlight: taskId => onOpenTask?.(taskId),
+    onNoteTag: id => {
+      const note = notes.find(item => item.id === id), doc = frame.current?.contentDocument;
+      if (!note || !doc?.body) return;
+      const shown = (draft && draftNotes.some(item => item.id === id)) || suggestion?.id === id;
+      // The open note's own tag closes its card, as on the PDF.
+      if (shown && active === id) {
+        if (suggestion) closeSuggestion(); else void settleSheet('close');
+        return;
+      }
+      const open = () => {
+        onSelectNote?.(note);
+        if (note.aiReview) { setSuggestionId(note.id); return; }
+        const element = elementForNote(note, candidatesFor(doc));
+        const anchor = element && (element.matches('[data-papilot-file][data-papilot-lines]') ? anchorOf(element) : null);
+        if (!element || !onAnnotate || (!anchor && !note.source)) return;
+        showCard({ anchor: anchor ?? { file: note.source!.file, lines: note.source!.lines, kind: 'para', anchorPrecision: note.anchorPrecision ?? 'section' },
+          quote: anchor ? quoteOf(element) : note.quote, element, noteIds: [id] }, false);
+      };
+      if (cardState.current.open) void cardState.current.settle('close').then(settled => { if (settled) open(); });
+      else open();
+    },
+    onOutside: () => {
+      if (showCards) setShowCards(false);
+      if (evidenceOpen) setEvidenceOpen(null);
+      if (suggestion && !draft) closeSuggestion();
+      else if (draft) void settleSheet('close');
+    },
+    onLayout: () => {
+      cancelAnimationFrame(layoutFrame.current);
+      layoutFrame.current = requestAnimationFrame(() => { positionTags(); placeCard.current(); });
+    },
   };
-  const marksRef = useRef({ notes, savedHere, cards, active, inFlightMarks, evidence });
-  marksRef.current = { notes, savedHere, cards, active, inFlightMarks, evidence };
+  const marksRef = useRef({ notes, savedHere, cards, active, inFlightMarks, evidence, draft, openIds: [] as string[] });
+  marksRef.current = { ...marksRef.current, notes, savedHere, cards, active, inFlightMarks, evidence, draft };
+  const tagSpecs = useRef<TagSpec[]>([]);
+  const positionTags = useCallback(() => {
+    const doc = frame.current?.contentDocument;
+    if (doc?.body) renderTags(doc, tagSpecs.current);
+  }, []);
 
-  // Note counts and changed passages are stamped back onto the framed
-  // document. Where each note sits is the unified matcher's call
-  // (elementForNote): overlap, then quote, then nearest stamped passage,
-  // with bib/generated/section notes placed by quote first -- so a
-  // bibliography entry carries its badge even though it is unstamped.
+  // Notes and changed passages are painted back onto the framed document.
+  // Where each note sits is the unified matcher's call (elementForNote):
+  // overlap, then quote, then nearest stamped passage, with
+  // bib/generated/section notes placed by quote first -- so a bibliography
+  // entry carries its note even though it is unstamped.
   const syncMarks = useCallback(() => {
     const doc = frame.current?.contentDocument;
     if (!doc?.body) return;
-    const { notes: current, savedHere: local, cards: changed, active: activeId, inFlightMarks: flying, evidence: checked } = marksRef.current;
+    const { notes: current, savedHere: local, cards: changed, active: activeId, inFlightMarks: flying, evidence: checked,
+      draft: pending, openIds } = marksRef.current;
     // Word marks are repainted from scratch each sync: unwrap first so
     // removed notes leave nothing behind and marks never nest deeper
     // with every render.
@@ -1222,17 +1420,17 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       const element = elementForNote(mark.note, candidates);
       if (element && !flightByElement.has(element)) flightByElement.set(element, mark);
     }
-    const applyBadge = (element: Element, placed: Annotation[], anchor: HtmlAnchor | null) => {
+    const specs: TagSpec[] = [];
+    let unsaved = 0;
+    const applyNotes = (element: Element, placed: Annotation[], anchor: HtmlAnchor | null) => {
       const extras = local.filter(entry => (entry.element && doc.contains(entry.element)
         ? entry.element === element
         : anchor !== null && entry.key === anchorKey(anchor))
         && !placed.some(note => note.quote === entry.quote));
-      const count = placed.length + extras.length;
-      // The marked words themselves carry the highlight; the element
-      // keeps only the count badge and a faint wash. Notes that cannot
-      // be placed on words (region, whole passage, quote not found)
-      // keep the element bar, and an unplaced delete keeps its
-      // whole-element strikethrough.
+      // The marked words themselves carry the highlight, in their group's
+      // color. Notes that cannot be placed on words (region, whole
+      // passage, quote not found) fill the element instead, and an
+      // unplaced delete keeps its whole-element strikethrough.
       const wordNotes: WordNote[] = [...placed,
         ...extras.map((entry, index) => ({ id: `local-${index}`, quote: entry.quote,
           textSpan: entry.textSpan, kind: entry.kind, group: entry.group }))];
@@ -1240,50 +1438,49 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
         : { painted: new Set<string>(), match: new Map<string, SpanMatchPrecision>() };
       const painted = wordPaint.painted;
       if (painted.size) wordMarksChanged = true;
-      const elementLevel = wordNotes.some(note => !painted.has(note.id));
+      const whole = wordNotes.filter(note => !painted.has(note.id));
       const ambiguous = placed.some(note => ambiguousNotes.has(note.id))
         || wordNotes.some(note => wordPaint.match.get(note.id) === 'ambiguous');
-      const approximate = !ambiguous && (placed.some(note => note.anchorPrecision && note.anchorPrecision !== 'exact')
-        || wordNotes.some(note => {
-          const precision = wordPaint.match.get(note.id);
-          return precision === 'approximate' || precision === 'unplaced';
-        }));
-      element.classList.toggle('papilot-annotated', count > 0);
-      element.classList.toggle('papilot-annotated-element', elementLevel);
-      element.classList.toggle('papilot-annotated-approximate', approximate);
+      const uncertain = (note: WordNote) => {
+        const precision = wordPaint.match.get(note.id);
+        return precision === 'approximate' || precision === 'unplaced';
+      };
+      element.classList.toggle('papilot-annotated-element', whole.some(note => note.kind !== 'delete'));
+      element.classList.toggle('papilot-annotated-approximate', !ambiguous && whole.some(uncertain));
       element.classList.toggle('papilot-annotated-ambiguous', ambiguous);
-      if (count > 0) element.setAttribute('data-papilot-notes', `\u270e ${count}`);
-      else element.removeAttribute('data-papilot-notes');
+      const tint = whole.find(note => note.group && note.kind !== 'delete' && note.kind !== 'point')?.group;
+      const styled = element as HTMLElement;
+      if (tint) styled.style.setProperty('--note-color', groupStyle(tint)['--note-color' as keyof ReturnType<typeof groupStyle>] as string);
+      else styled.style?.removeProperty('--note-color');
       if (placed.length) element.setAttribute('data-papilot-note-ids',
         placed.map(note => encodeURIComponent(note.id)).join(' '));
       else element.removeAttribute('data-papilot-note-ids');
       element.classList.toggle('papilot-active',
         placed.some(note => note.id === activeId && !painted.has(note.id)));
-      element.classList.toggle('papilot-deleted',
-        wordNotes.some(note => note.kind === 'delete' && !painted.has(note.id)));
+      element.classList.toggle('papilot-deleted', whole.some(note => note.kind === 'delete'));
+      wordNotes.forEach((item, index) => {
+        const note = index < placed.length ? placed[index] : undefined;
+        const number = note ? current.findIndex(other => other.id === note.id) + 1 : current.length + ++unsaved;
+        specs.push({
+          key: note ? `note:${note.id}` : `unsaved:${unsaved}`, element, markId: painted.has(item.id) ? item.id : undefined,
+          label: String(number), name: note ? tagLabel(note, number) : String(number),
+          title: note ? note.group ? t('Annotation groups') : note.comment || undefined : undefined,
+          note, active: note?.id === activeId, open: Boolean(note && note.id === activeId && openIds.includes(note.id)),
+          approximate: Boolean(note && (ambiguousNotes.has(note.id) || uncertain(item) || wordPaint.match.get(item.id) === 'ambiguous'
+            || (note.anchorPrecision && note.anchorPrecision !== 'exact'))),
+        });
+      });
     };
     const applyFlight = (element: Element) => {
       const flight = flightByElement.get(element);
       element.classList.toggle('papilot-inflight', Boolean(flight));
-      // The pill is a real button so only it opens the task; its label is
-      // CSS content, keeping the passage's quoted text clean.
-      let pill = element.querySelector(':scope > .papilot-inflight-tag') as HTMLButtonElement | null;
-      if (!flight) { pill?.remove(); return; }
-      if (!pill) {
-        pill = doc.createElement('button');
-        pill.type = 'button';
-        pill.className = 'papilot-inflight-tag';
-        element.prepend(pill);
-      }
-      pill.dataset.task = flight.taskId;
-      pill.dataset.label = '\u25b6 ' + t('Review');
-      pill.title = `${flight.title} \u00b7 ${flightStatus(flight)}`;
-      pill.setAttribute('aria-label', `${t('Review')} \u00b7 ${flight.title} \u00b7 ${flightStatus(flight)}`);
+      if (flight) specs.push({ key: `flight:${flight.taskId}:${flight.note.id}`, element, label: '', flight,
+        name: `${t('Review')} \u00b7 ${flight.title} \u00b7 ${flightStatus(flight)}`, title: `${flight.title} \u00b7 ${flightStatus(flight)}` });
     };
     for (const element of doc.querySelectorAll('[data-papilot-file][data-papilot-lines]')) {
       const anchor = anchorOf(element);
       if (!anchor) continue;
-      applyBadge(element, byElement.get(element) || [], anchor);
+      applyNotes(element, byElement.get(element) || [], anchor);
       element.classList.toggle('papilot-changed',
         changed.some(card => card.file === anchor.file && overlaps(card.lines, anchor.lines)));
       applyFlight(element);
@@ -1317,23 +1514,36 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       }
     }
     // Unstamped elements the matcher placed notes on (bibliography
-    // entries, contents lines, the title block) get the same badge and
-    // highlight; ones it no longer places anything on are cleared.
+    // entries, contents lines, the title block) get the same marks and
+    // tags; ones it no longer places anything on are cleared.
     const unstamped = new Set<Element>([
       ...byElement.keys(), ...flightByElement.keys(),
       ...local.map(entry => entry.element).filter((element): element is Element => Boolean(element && doc.contains(element))),
-      ...doc.querySelectorAll('[data-papilot-note-ids],[data-papilot-notes],.papilot-inflight-tag'),
+      ...doc.querySelectorAll('[data-papilot-note-ids],.papilot-annotated-element,.papilot-deleted,.papilot-inflight'),
     ]);
     for (const element of unstamped) {
-      const target = element.classList.contains('papilot-inflight-tag') ? element.parentElement : element;
-      if (!target || target.matches('[data-papilot-file][data-papilot-lines]')) continue;
-      applyBadge(target, byElement.get(target) || [], null);
-      applyFlight(target);
+      if (element.matches('[data-papilot-file][data-papilot-lines]')) continue;
+      applyNotes(element, byElement.get(element) || [], null);
+      applyFlight(element);
     }
+    // The note being written marks its words (or its passage) like the
+    // PDF's draft mark, so the card beside it needs no quote of its own.
+    for (const element of doc.querySelectorAll('.papilot-draft')) element.classList.remove('papilot-draft');
+    if (pending?.opened) {
+      const targets = (pending.elements?.length ? pending.elements : pending.element ? [pending.element] : [])
+        .filter(element => doc.contains(element));
+      const words = targets.length === 1 && pending.textSpan
+        ? paintWordMarks(targets[0]!, [{ id: DRAFT_MARK, quote: pending.quote, textSpan: pending.textSpan, kind: pending.kind }], '').painted.size > 0
+        : false;
+      if (words) wordMarksChanged = true;
+      else for (const element of targets) element.classList.add('papilot-draft');
+    }
+    tagSpecs.current = specs;
+    renderTags(doc, specs);
     // Wrapping and unwrapping rebuilt text nodes the find cache points at.
     if (wordMarksChanged) findSegments.current = null;
   }, []);
-  useEffect(() => { syncMarks(); }, [notes, savedHere, cards, shownKey, active, inFlightMarks, evidence, syncMarks]);
+  useEffect(() => { syncMarks(); }, [notes, savedHere, cards, shownKey, active, inFlightMarks, evidence, draft, syncMarks]);
   // Local save badges retire once the note list carries the note, and a
   // deleted note's badge goes with it instead of haunting the passage.
   useEffect(() => {
@@ -1352,9 +1562,12 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   }, [loadDiffs]);
   useEffect(() => { void refreshCards(); }, [refreshCards, buildKey]);
 
+  // Closing the card deselects the note it showed, as closing the PDF card does.
   const closeDraft = useCallback(() => {
-    setDraft(null); setComment(''); setSaveError(''); setEditingNote(null);
-  }, []);
+    setDraft(null); setComment(''); setComposer(false); setSaveError(''); setEditingNote(null);
+    const { active: selected, openIds } = marksRef.current;
+    if (selected && openIds.includes(selected)) onDeselect?.();
+  }, [onDeselect]);
   // Enter saves and includes the note in the task ('quote'); Escape or a
   // click outside saves without including it ('close'). Empty text is
   // discarded either way, and a locked sheet keeps its text, as the PDF
@@ -1422,7 +1635,17 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   // The edit goes first and the new note only after it succeeded, so a
   // failure of either leaves its text open and a retry repeats nothing
   // that was already saved.
-  const settleSheet = async (action: 'quote' | 'close'): Promise<boolean> => await settleEdit() && saveDraft(action);
+  // Everything that closes the card asks at once (a click elsewhere and the
+  // navigation it starts, Escape, another note's tag), so they share one run.
+  const settling = useRef<Promise<boolean> | null>(null);
+  const settleSheet = (action: 'quote' | 'close'): Promise<boolean> => {
+    if (settling.current) return settling.current;
+    const run = (async () => await settleEdit() && saveDraft(action))();
+    settling.current = run;
+    const done = () => { if (settling.current === run) settling.current = null; };
+    run.then(done, done);
+    return run;
+  };
   const regroupNote = async (note: Annotation, next: NoteGroup | null) => {
     if (!noteActions || sheetLocked || busyNote) return;
     setBusyNote(note.id); setSaveError('');
@@ -1727,6 +1950,93 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     const close = () => { setSuggestionId(''); setEditingNote(null); onDeselect?.(); };
     void settleEdit().then(saved => { if (saved) close(); });
   };
+  // What the open card shows, for the tags (which one is expanded) and for
+  // whatever opens the next card (see showCard).
+  const openIds = draft ? draftNotes.map(note => note.id) : suggestion ? [suggestion.id] : [];
+  const openKey = openIds.join(' ');
+  marksRef.current.openIds = openIds;
+  cardState.current = {
+    open: Boolean(draft || suggestion),
+    settle: action => draft ? settleSheet(action) : settleEdit().then(saved => {
+      if (saved && suggestion) { setSuggestionId(''); setEditingNote(null); onDeselect?.(); }
+      return saved;
+    }),
+  };
+  useEffect(() => { syncMarks(); }, [openKey, syncMarks]);
+
+  // The card floats beside what it is about, like the PDF's: under the
+  // marked words (above when there is no room below), inside the reading
+  // area and clear of the phone's tool capsule and on-screen keyboard. The
+  // mark lives in the frame, so the place is measured, not anchored in CSS.
+  const cardEl = useRef<HTMLElement>(null);
+  placeCard.current = () => {
+    const card = cardEl.current, host = rootRef.current, view = frame.current?.getBoundingClientRect();
+    const doc = frame.current?.contentDocument;
+    if (!card || !host || !view || !doc?.body) return;
+    const origin = host.getBoundingClientRect(), viewport = window.visualViewport;
+    const left = view.left + 8, right = view.right - 8, top = view.top + 8;
+    const capsule = onAnnotate && window.matchMedia('(max-width: 680px)').matches ? 60 : 8;
+    const bottom = Math.max(top + 120, Math.min(view.bottom - capsule, viewport ? viewport.offsetTop + viewport.height - 8 : Infinity));
+    const width = Math.min(suggestion ? 330 : 300, right - left);
+    card.style.width = `${width}px`;
+    card.style.maxHeight = `${bottom - top}px`;
+    const height = card.getBoundingClientRect().height;
+    const shown = suggestion ?? (draft && !draft.opened ? draftNotes.find(note => note.id === active) ?? draftNotes[0] : undefined);
+    const element = shown ? elementForNote(shown, candidatesFor(doc))
+      : draft?.element && doc.contains(draft.element) ? draft.element : null;
+    const boxes = element ? [
+      ...marksOf(element, shown ? shown.id : DRAFT_MARK).flatMap(mark => [...mark.getClientRects()]),
+    ] : [];
+    if (element && !boxes.length) boxes.push(element.getBoundingClientRect());
+    let x = left + (right - left - width) / 2, y = bottom - height;
+    if (boxes.length) {
+      const anchor = { left: view.left + Math.min(...boxes.map(box => box.left)), top: view.top + Math.min(...boxes.map(box => box.top)),
+        bottom: view.top + Math.max(...boxes.map(box => box.bottom)) };
+      x = Math.max(left, Math.min(anchor.left, right - width));
+      const below = bottom - anchor.bottom, above = anchor.top - top;
+      y = below >= height + 10 || below >= above ? anchor.bottom + 10 : anchor.top - height - 10;
+      y = Math.max(top, Math.min(y, bottom - height));
+    }
+    card.style.left = `${x - origin.left}px`;
+    card.style.top = `${y - origin.top}px`;
+    card.style.visibility = 'visible';
+  };
+  useLayoutEffect(() => { placeCard.current(); });
+  // A card that only lists notes takes focus itself (a note being written
+  // gives it to its text), so the keyboard and a screen reader start in it.
+  useLayoutEffect(() => {
+    const card = cardEl.current;
+    if (card && !draft?.opened && !card.contains(document.activeElement)) card.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openKey, Boolean(draft), Boolean(suggestion)]);
+  const cardOpen = Boolean(draft || suggestion), panelOpen = showCards || Boolean(evidenceOpen);
+  const outside = useRef<() => void>(() => {});
+  outside.current = handlersRef.current.onOutside;
+  useEffect(() => {
+    if (!cardOpen && !panelOpen) return;
+    const place = () => placeCard.current();
+    // A click anywhere else in the workspace settles the card, as with the
+    // PDF's; clicks inside the frame arrive through its own listener.
+    const pointer = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      const path = event.composedPath();
+      if (path.some(node => node instanceof Element && node.matches('.html-note-card,.html-reading-panel,.html-reading-panel-trigger'))) return;
+      outside.current();
+    };
+    const observer = new ResizeObserver(place);
+    if (cardEl.current) observer.observe(cardEl.current);
+    window.addEventListener('resize', place);
+    window.visualViewport?.addEventListener('resize', place);
+    window.visualViewport?.addEventListener('scroll', place);
+    document.addEventListener('pointerdown', pointer, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', place);
+      window.visualViewport?.removeEventListener('resize', place);
+      window.visualViewport?.removeEventListener('scroll', place);
+      document.removeEventListener('pointerdown', pointer, true);
+    };
+  }, [cardOpen, panelOpen, openKey]);
   // Arrow keys step through suggestions while the card is open, as on the
   // PDF. A keyboard module elsewhere can drive the same navigation by
   // dispatching window CustomEvent('papilot:html-suggestion-nav',
@@ -1822,7 +2132,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       // Script/style text is not reading matter; a formula's TeX annotation
       // and KaTeX's visual duplicate would double-count its text, and the
       // evidence badges are interface, not manuscript.
-      if (!parent || parent.closest('script,style,noscript,textarea,annotation,.katex-html,.papilot-evidence-tag,.papilot-inflight-tag,mark.papilot-find'))
+      if (!parent || parent.closest('script,style,noscript,textarea,annotation,.katex-html,.papilot-evidence-tag,.papilot-note-layer,mark.papilot-find'))
         continue;
       nodes.push(node as Text);
       segments.push({ text: node.nodeValue || '', breakBefore: breakBefore && segments.length > 0 });
@@ -1992,6 +2302,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     save: async () => {
       // A failed, blocked or still-running save keeps its text open, and
       // the caller must not navigate away from it.
+      if (settling.current) return settling.current;
       if (!await settleEdit()) return false;
       return draft && comment.trim() ? saveDraft('close') : true;
     },
@@ -2322,23 +2633,18 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   // Text size and theme reach into the frame without reloading it.
   useEffect(() => {
     const doc = frame.current?.contentDocument;
-    doc?.documentElement.style.setProperty('--papilot-column', wide ? 'none' : '44rem');
+    doc?.documentElement?.style.setProperty('--papilot-column', wide ? '100%' : '820px');
   }, [wide, shownKey]);
   useEffect(() => {
     browserStorage.setItem(SIZE_KEY, String(size));
     const doc = frame.current?.contentDocument;
-    doc?.documentElement.style.setProperty('--papilot-reading-scale', String(size / 100));
+    doc?.documentElement?.style.setProperty('--papilot-reading-scale', String(size / 100));
   }, [size]);
   useEffect(() => {
     const observer = new MutationObserver(applyToFrame);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
     return () => observer.disconnect();
   }, [applyToFrame]);
-  const stepSize = (direction: 1 | -1) => {
-    const index = SIZES.indexOf(size);
-    setSize(SIZES[Math.min(SIZES.length - 1, Math.max(0, index + direction))]!);
-  };
-
   const noteText = (note: Annotation) => note.kind === 'delete' ? markText(note)
     : note.comment || (note.group ? t('Highlighted in {group}', { group: groupName(note.group) }) : note.quote);
   const noteMatchHint = (note: Annotation) => {
@@ -2360,30 +2666,72 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     if (note.anchorPrecision && note.anchorPrecision !== 'exact') return t('This note is anchored approximately in the HTML view.');
     return '';
   };
-  const noteEditForm = (note: Annotation) => editingNote?.id === note.id && <span className="html-reading-note-edit">
-    <textarea rows={2} autoFocus value={editingNote.value} readOnly={sheetLocked || busyNote === note.id}
-      aria-label={t('Edit')} placeholder={note.kind === 'delete' ? t('Replace with… (leave empty to delete)') : t('Write a note…')}
+  const editable = (note: Annotation) => Boolean(noteActions) && !isTaskReviewNote(note);
+  const startEdit = (note: Annotation) => {
+    if (sheetLocked || busyNote) return;
+    void settleEdit().then(settled => { if (settled) setEditingNote({ id: note.id, value: note.comment }); });
+  };
+  const noteEditForm = (note: Annotation) => editingNote?.id === note.id && <div className="html-reading-note-edit">
+    <GrowingTextarea className="pdf-note-input" autoFocus value={editingNote.value} readOnly={sheetLocked || busyNote === note.id}
+      aria-label={t('Edit note {n}', { n: noteNumber(note) })} placeholder={note.kind === 'delete' ? t('Replace with… (leave empty to delete)') : t('Write a note…')}
       onChange={event => setEditingNote({ id: note.id, value: event.target.value })}
       onKeyDown={event => {
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setEditingNote(null); }
         else if (sendsMessage(event.nativeEvent, window.matchMedia('(pointer: coarse)').matches)) { event.preventDefault(); void saveEdit(note, 'quote'); }
       }}/>
-    <button type="button" className="button ghost compact" onClick={() => setEditingNote(null)}>{t('Cancel')}</button>
-    <button type="button" className="button compact html-reading-save" disabled={sheetLocked || busyNote === note.id}
-      onClick={() => void saveEdit(note, 'keep')}>{t('Save')}</button>
-  </span>;
-  const noteTools = (note: Annotation) => noteActions && <span className="html-reading-note-actions">
-    {!isTaskReviewNote(note) && <GroupPicker forNote value={note.group ?? null} disabled={sheetLocked || busyNote === note.id || editingNote?.id === note.id}
+    <button type="button" className="icon-button" aria-label={t('Cancel')} title={t('Cancel')} onClick={() => setEditingNote(null)}><Icon name="close" size={14}/></button>
+    <button type="button" className="icon-button" aria-label={t('Save')} title={t('Save')} disabled={sheetLocked || busyNote === note.id}
+      onClick={() => void saveEdit(note, 'keep')}>{busyNote === note.id ? <span className="spinner"/> : <Icon name="check" size={14}/>}</button>
+  </div>;
+  // The same icon actions as the PDF note card: color, edit, delete, and the
+  // arrow that puts the note in the task.
+  const noteTools = (note: Annotation, lead?: ReactNode) => noteActions && <div className="pdf-note-tools">
+    {lead}
+    <span className="pdf-note-tools-space"/>
+    {editable(note) && <GroupPicker forNote value={note.group ?? null} disabled={sheetLocked || busyNote === note.id || editingNote?.id === note.id}
       onChange={next => void regroupNote(note, next)}/>}
-    <label><input type="checkbox" checked={noteActions.has(note)} disabled={sheetLocked}
-      onChange={() => noteActions.toggle(note)}/>{t('Select')}</label>
-    {!isTaskReviewNote(note) && <button type="button" className="note-link" disabled={sheetLocked || Boolean(busyNote)}
-      onClick={() => void settleEdit().then(settled => { if (settled) setEditingNote({ id: note.id, value: note.comment }); })}>{t('Edit')}</button>}
-    <button type="button" className="note-link" disabled={sheetLocked || Boolean(busyNote)}
-      onClick={() => void removeNote(note)}>{note.aiReview ? t('Ignore') : t('Delete')}</button>
-  </span>;
+    {editable(note) && editingNote?.id !== note.id && <NoteEditButton number={noteNumber(note)} disabled={sheetLocked || Boolean(busyNote)} onEdit={() => startEdit(note)}/>}
+    <button type="button" className="icon-button pdf-note-delete" disabled={sheetLocked || Boolean(busyNote)}
+      aria-label={note.aiReview ? t('Ignore suggestion {n}', { n: noteNumber(note) }) : t('Delete note {n}', { n: noteNumber(note) })}
+      title={note.aiReview ? t('Ignore') : t('Delete note')} onClick={() => void removeNote(note)}><Icon name="trash" size={14}/></button>
+    <NoteAttachButton number={noteNumber(note)} ai={Boolean(note.aiReview)} selected={noteActions.has(note)} disabled={sheetLocked} onClick={() => noteActions.toggle(note)}/>
+  </div>;
+  const noteBody = (note: Annotation) => editingNote?.id === note.id ? noteEditForm(note)
+    : editable(note) ? <p className="pdf-note-text note-edit-trigger" role="button" tabIndex={sheetLocked ? -1 : 0} aria-disabled={sheetLocked}
+        aria-label={t('Edit note {n}: {comment}', { n: noteNumber(note), comment: noteText(note) })} title={note.kind === 'delete' ? t('Give a replacement') : t('Edit note')}
+        onClick={event => { if (window.getSelection()?.isCollapsed === false && event.currentTarget.contains(window.getSelection()!.anchorNode)) return; startEdit(note); }}
+        onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); startEdit(note); } }}>{stampChip(note)}{noteText(note)}</p>
+      : <p>{stampChip(note)}{noteText(note)}</p>;
   const stampChip = (note: Annotation) => note.stamp &&
-    <span className="html-reading-stamp"><Icon name="spark" size={12}/>{note.stamp}</span>;
+    <span className="pdf-note-stamp"><Icon name="spark" size={12}/>{note.stamp}</span>;
+  const viewMenu = (className: string) => <ActionMenu label={t('Text size')} className={className} align={className === 'rail-tool' ? 'side' : 'end'} actions={[
+    ...SIZES.map(value => ({ id: `size-${value}`, label: `${value}%`, checked: size === value, select: () => setSize(value) })),
+    { id: 'width-standard', label: t('Standard'), checked: !wide, divider: true, select: () => setWide(false) },
+    { id: 'width-full', label: t('Full width'), checked: wide, select: () => setWide(true) },
+  ]}><Icon name="heading" size={16}/></ActionMenu>;
+  const coarse = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
+  // The button hangs below the end of the selection, and stays above the
+  // phone's tool capsule when the selection ends under it.
+  const offerAt = offer && rootRef.current ? (() => {
+    const origin = rootRef.current!.getBoundingClientRect(), end = offer.end ?? { x: offer.x, y: offer.y };
+    const below = (coarse ? 62 : 36) + (window.matchMedia('(max-width: 680px)').matches ? 68 : 8);
+    return { left: Math.min(Math.max(end.x - origin.left, 110), origin.width - 8), top: Math.max(Math.min(end.y - origin.top, origin.height - below), 8) };
+  })() : null;
+  // Panels open under whatever sits above the document (toolbar, find bar,
+  // a status line), however many rows that takes.
+  const panelAt = rootRef.current && frame.current
+    ? { top: frame.current.getBoundingClientRect().top - rootRef.current.getBoundingClientRect().top + 8 } : undefined;
+  // A card on existing notes keeps the new-note editor behind "Add note";
+  // a note being written, or text already typed, shows it.
+  const composing = Boolean(draft?.opened) || composer || Boolean(comment.trim());
+  const viewInPdf = draft && onViewInPdf && <button type="button" className="icon-button" aria-label={t('View in PDF')} title={t('View in PDF')} disabled={saving || Boolean(busyNote)}
+    onClick={() => { const anchor = draft.anchor; void settleSheet('close').then(saved => { if (saved) onViewInPdf(anchor); }); }}><Icon name="pdf" size={15}/></button>;
+  const cardActions = <>
+    {viewInPdf}
+    {onAnnotate && <button type="button" className="icon-button" aria-label={t('Add note')} title={t('Add note')} disabled={sheetLocked}
+      onClick={() => setComposer(true)}><Icon name="plus" size={15}/></button>}
+  </>;
+  const findButton = (className: string) => <PdfFindButton className={className} open={findOpen} label={t('Search')} onClick={() => { if (findOpen) closeFind(); else openFind(); }}/>;
 
   const status = state?.status;
   const blocked = status === 'failed' || status === 'unsupported' || status === 'unavailable' || Boolean(loadError && !shownKey);
@@ -2511,16 +2859,11 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       <PdfHistoryControls canBack={navStack.current.back.length > 0} canForward={navStack.current.forward.length > 0}
         onBack={() => travel('back')} onForward={() => travel('forward')}/>
       <div className="pdf-toolbar-spacer"/>
-      <span className="html-reading-progress" aria-hidden="true">{Math.round(progress * 100)}%</span>
-      <button type="button" className={'icon-button' + (wide ? ' active' : '')} aria-label={t('Fit width')} title={t('Fit width')} aria-pressed={wide} onClick={() => setWide(v => !v)}><Icon name="crop" size={16}/></button>
-      <PdfFindButton open={findOpen} onClick={() => { if (findOpen) closeFind(); else openFind(); }}/>
-      <div className="html-reading-size" role="group" aria-label={t('Text size')}>
-        <button type="button" aria-label={t('Smaller text')} title={t('Smaller text')} disabled={size === SIZES[0]} onClick={() => stepSize(-1)}>A−</button>
-        <button type="button" aria-label={t('Larger text')} title={t('Larger text')} disabled={size === SIZES[SIZES.length - 1]} onClick={() => stepSize(1)}>A+</button>
-      </div>
-      {onOpenChanges && cards.length > 0 && <button type="button" className="button ghost compact html-reading-changes"
-        onClick={() => { void refreshCards(); setShowCards(true); }}>
-        {t('Changes')}<span className="notes-count" aria-hidden="true">{cards.length}</span>
+      {/* With the tool rail, find and text size sit in it, as find and crop do on the PDF. */}
+      {!onAnnotate && <>{findButton('icon-button')}{viewMenu('icon-button')}</>}
+      {onOpenChanges && cards.length > 0 && <button type="button" className="pdf-suggestion-trigger html-reading-changes html-reading-panel-trigger" aria-label={t('Changes')} title={t('Changes')}
+        aria-pressed={showCards} onClick={() => { if (showCards) { setShowCards(false); return; } void refreshCards(); setShowCards(true); }}>
+        <Icon name="diff" size={15}/><span>{cards.length}</span>
       </button>}
       {suggestions.length > 0 && <button type="button" className="pdf-suggestion-trigger" aria-label={t('AI suggestions')} title={t('AI suggestions')}
         aria-pressed={Boolean(suggestion)} disabled={sheetLocked}
@@ -2532,7 +2875,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
         <Icon name="spark" size={15}/><span>{suggestions.length}</span></button>}
       {tools}
     </div>
-    {findOpen && <PdfFind inputRef={findInput} query={query}
+    {findOpen && <PdfFind inputRef={findInput} query={query} label={t('Search')} placeholder={t('Search')}
       matches={{ current: matches.length ? matchIndex + 1 : 0, total: matches.length }}
       notFound={query.trim().length >= 1 && !matches.length}
       onQuery={runFind} onNext={stepFind} onClose={closeFind}/>}
@@ -2547,7 +2890,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
         {onAnnotate && <PdfToolRail controller={railRef} tool={spaceHand ? 'hand' : tool} onTool={pickToolKey} group={group} onGroup={onGroupChange}
           disabled={markingDisabled} editing={Boolean(draft)} stamps={stamps} locked={locked} onLock={lockSlot}
           history={history} sourceTool={Boolean(onSource)}
-          anchors={anchorsRail}/>}
+          anchors={anchorsRail} readingTools={findButton('rail-tool')} endTools={viewMenu('rail-tool')}/>}
         <iframe ref={frame} className="html-reading-frame" title={t('HTML reading view')}
         sandbox="allow-same-origin"
         src={`/api/projects/${encodeURIComponent(projectId)}/manuscript/html/content?key=${encodeURIComponent(shownKey)}`}
@@ -2566,67 +2909,66 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
           <div className="placeholder-icon"><span className="spinner large"/></div>
           <h2 role="status">{t('Preparing the HTML reading view…')}</h2>
         </div>}
-    {offer && !draft && <button type="button" className="html-reading-offer"
-      style={{ left: Math.min(Math.max(offer.x, 56), window.innerWidth - 56), top: Math.max(offer.y - 44, 8) }}
-      onClick={() => openDraft({ anchor: offer.anchor, quote: offer.quote, element: offer.element,
-        ...(offer.textSpan ? { textSpan: offer.textSpan } : {}),
-        ...(tool === 'point' ? { kind: 'point' as const } : {}) })}>
-      {t('Add note')}</button>}
-    {(draft || showCards) && <div className="html-reading-scrim" aria-hidden="true"
-      onClick={() => { if (draft) void settleSheet('close'); else setShowCards(false); }}/>}
-    {draft && <section className="html-reading-sheet" role="dialog" aria-label={t('Annotate')}>
-      <blockquote className="html-reading-quote">{draft.quote}</blockquote>
-      {draftNotes.length > 0 && <div className="html-reading-existing">
-        <strong>{t('My notes')}</strong>
-        <ul>{draftNotes.map(note => <li key={note.id} className={note.id === active ? 'active' : undefined}>
-          <span className="html-reading-note-number" aria-hidden="true">{noteNumber(note)}</span>
-          {editingNote?.id === note.id ? noteEditForm(note)
-            : <><span className="html-reading-note-text">{stampChip(note)}{noteText(note)}
-              {noteMatchHint(note) && <small className="html-reading-note-match">{noteMatchHint(note)}</small>}</span>{noteTools(note)}</>}
-        </li>)}</ul>
-      </div>}
-      <HtmlNoteInput key={draft.opened} value={comment} disabled={sheetLocked || saving || Boolean(busyNote)} pendingRef={typelessPending}
-        onChange={setComment} onEnter={() => void settleSheet('quote')} onEscape={() => void settleSheet('close')}/>
+    {offer && offerAt && !draft && <button type="button" className={'add-note html-reading-add' + (coarse ? ' touch' : '')} style={offerAt}
+      onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()}
+      onClick={() => {
+        const target = offer;
+        clearFrameSelection();
+        mark({ anchor: target.anchor, quote: target.quote, element: target.element, ...(target.textSpan ? { textSpan: target.textSpan } : {}) },
+          tool === 'point' ? 'point' : 'note', target);
+      }}>
+      <Icon name="pencil" size={14}/><GroupAction group={group}/></button>}
+    {draft && <section ref={cardEl} className={'pdf-note-card pdf-personal-note html-note-card' + (draftNotes.length ? '' : ' pdf-note-compose')}
+      role="dialog" aria-modal={false} aria-label={t('Annotate')} tabIndex={-1}>
+      {draftNotes.length > 0 && <ul className="html-reading-existing">{draftNotes.map(note =>
+        <li key={note.id} className={note.id === active ? 'active' : undefined} style={groupStyle(note.group)}>
+          {draftNotes.length > 1 && <span className="note-tag" data-group={note.group ? canonicalGroup(note.group) : undefined} data-kind={note.kind}
+            data-stamp={note.stamp ? true : undefined} aria-hidden="true">{noteNumber(note)}</span>}
+          <div className="html-note-row">
+            <div className="pdf-suggestion-body">{noteBody(note)}</div>
+            {noteMatchHint(note) && <small className="html-reading-note-match">{noteMatchHint(note)}</small>}
+            {/* One note keeps the card's own actions on its row, as the PDF card has a single row. */}
+            {noteTools(note, draftNotes.length === 1 && !composing ? cardActions : undefined)}
+          </div>
+        </li>)}</ul>}
+      {composing ? <div className="pdf-note-content html-note-compose">
+        <HtmlNoteInput key={draft.opened ?? 'notes'} value={comment} focus={Boolean(draft.opened) || composer} disabled={sheetLocked || saving || Boolean(busyNote)} pendingRef={typelessPending}
+          onChange={setComment} onEnter={() => void settleSheet('quote')} onEscape={() => void settleSheet('close')}/>
+        <div className="pdf-note-compose-tools html-reading-sheet-actions">
+          {viewInPdf}
+          {/* Escape or a click elsewhere keeps what was typed; this discards it. */}
+          {(comment.trim() || editingNote) && <button type="button" className="icon-button" aria-label={t('Cancel')} title={t('Cancel')} disabled={saving}
+            onClick={closeDraft}><Icon name="close" size={14}/></button>}
+          <button type="button" className="note-send" aria-label={saving ? t('Saving…') : t('Save')} title={saving ? t('Saving…') : t('Save')}
+            disabled={!comment.trim() || saving || sheetLocked} onClick={() => void settleSheet('quote')}>
+            {saving ? <span className="spinner light"/> : <Icon name="arrowRight" size={15}/>}</button>
+        </div>
+      </div> : draftNotes.length !== 1 && <div className="pdf-note-tools html-reading-sheet-actions">{cardActions}</div>}
       {saveError && <p className="inline-error" role="alert">{saveError}</p>}
-      <div className="html-reading-sheet-actions">
-        {onViewInPdf && <button type="button" className="button ghost compact" disabled={saving || Boolean(busyNote)}
-          onClick={() => { const anchor = draft.anchor; void settleSheet('close').then(saved => { if (saved) onViewInPdf(anchor); }); }}>{t('View in PDF')}</button>}
-        <span className="pdf-toolbar-spacer"/>
-        <button type="button" className="button ghost compact" disabled={saving} onClick={closeDraft}>{t('Cancel')}</button>
-        <button type="button" className="button compact html-reading-save" disabled={!comment.trim() || saving || sheetLocked}
-          onClick={() => void settleSheet('quote')}>{saving ? t('Saving…') : t('Save')}</button>
-      </div>
     </section>}
-    {suggestion && <section className="html-reading-sheet html-reading-suggestion" role="dialog" aria-label={t('AI suggestions')}>
-      <div className="html-reading-suggestion-head">
-        <span className="html-reading-note-number" aria-hidden="true">{noteNumber(suggestion)}</span>
-        {suggestion.aiReview && <span className="html-reading-suggestion-agent">{AGENT_NAMES[suggestion.aiReview.agent]}</span>}
-        {stampChip(suggestion)}
-        <span className="pdf-toolbar-spacer"/>
-        <button type="button" className="icon-button" aria-label={t('Close')} title={t('Close')}
-          onClick={closeSuggestion}><Icon name="close" size={16}/></button>
+    {suggestion && <section ref={cardEl} className="pdf-note-card pdf-suggestion html-note-card" role="dialog" aria-modal={false} aria-label={t('AI suggestions')} tabIndex={-1}>
+      <div className="pdf-note-content">
+        <div className="pdf-suggestion-body">{noteBody(suggestion)}</div>
+        <button type="button" className="icon-button pdf-note-close" aria-label={t('Close suggestion')} title={t('Close suggestion')}
+          onClick={closeSuggestion}><Icon name="close" size={14}/></button>
       </div>
-      {suggestion.quote && <blockquote className="html-reading-quote">{suggestion.quote}</blockquote>}
-      {editingNote?.id === suggestion.id ? noteEditForm(suggestion)
-        : <p className="html-reading-suggestion-text">{noteText(suggestion)}</p>}
       {noteMatchHint(suggestion) && <p className="html-reading-note-match" role="status">{noteMatchHint(suggestion)}</p>}
       {saveError && <p className="inline-error" role="alert">{saveError}</p>}
-      <div className="html-reading-sheet-actions">
-        {noteTools(suggestion)}
-        <span className="pdf-toolbar-spacer"/>
-        {suggestions.length > 1 && <div className="html-reading-suggestion-nav">
+      {noteTools(suggestion, <>
+        {suggestion.aiReview && <span className="pdf-note-origin" title={t('AI suggestion')}>{AGENT_NAMES[suggestion.aiReview.agent]}</span>}
+        {suggestions.length > 1 && <div className="pdf-suggestion-navigation">
           <button type="button" className="icon-button" aria-label={t('Previous suggestion')} title={t('Previous suggestion (\u2190)')}
             aria-keyshortcuts="ArrowLeft" disabled={sheetLocked || suggestionIndex <= 0} onClick={() => stepSuggestion(-1)}><Icon name="chevronLeft" size={14}/></button>
           <span aria-label={t('{current} of {total}', { current: suggestionIndex + 1, total: suggestions.length })}>{suggestionIndex + 1}/{suggestions.length}</span>
           <button type="button" className="icon-button" aria-label={t('Next suggestion')} title={t('Next suggestion (\u2192)')}
             aria-keyshortcuts="ArrowRight" disabled={sheetLocked || suggestionIndex >= suggestions.length - 1} onClick={() => stepSuggestion(1)}><Icon name="chevronRight" size={14}/></button>
         </div>}
-      </div>
+      </>)}
     </section>}
-    {showCards && <section className="html-reading-sheet html-reading-cards" role="dialog" aria-label={t('Uncommitted changes')}>
+    {showCards && <section className="html-reading-panel html-reading-cards" style={panelAt} role="dialog" aria-modal={false} aria-label={t('Uncommitted changes')}>
       <div className="html-reading-cards-head">
         <strong>{t('Uncommitted changes')}</strong>
-        <button type="button" className="icon-button" aria-label={t('Close')} onClick={() => setShowCards(false)}><Icon name="close" size={16}/></button>
+        <button type="button" className="icon-button" aria-label={t('Close')} title={t('Close')} onClick={() => setShowCards(false)}><Icon name="close" size={14}/></button>
       </div>
       <div className="html-reading-card-list">
         {cards.map((card, index) => <article key={index} className="html-reading-card" role="button" tabIndex={0}
@@ -2637,9 +2979,8 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
           {card.after && <div className="html-reading-card-side after"><span>{t('After')}</span><p>{card.after}</p></div>}
         </article>)}
       </div>
-      <div className="html-reading-sheet-actions">
-        <span className="pdf-toolbar-spacer"/>
-        <button type="button" className="button compact html-reading-save"
+      <div className="html-reading-panel-actions">
+        <button type="button" className="button compact"
           onClick={() => { setShowCards(false); onOpenChanges?.(); }}>{t('Review in Changes')}</button>
       </div>
     </section>}
@@ -2652,8 +2993,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       {peek.body && <p>{peek.body}</p>}
     </div>}
     {evidenceOpen && evidenceShown.length > 0 && <>
-      <div className="html-reading-scrim" aria-hidden="true" onClick={() => setEvidenceOpen(null)}/>
-      <section className="html-reading-sheet html-reading-evidence" role="dialog"
+      <section className="html-reading-panel html-reading-evidence" style={panelAt} role="dialog" aria-modal={false}
         aria-label={t('Citation check: {verdicts}', { verdicts: evidenceShown.flatMap(mark => mark.suggestion
           ? [`${mark.suggestion.key} ${verdictName('suggested')}`]
           : mark.findings.map(finding => `${finding.key} ${verdictName(finding.verdict)}`)).join(', ') })}
@@ -2702,12 +3042,24 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
 });
 
 
+// A textarea that is one line until its text needs more, like the PDF card's.
+const GrowingTextarea = forwardRef<HTMLTextAreaElement, React.TextareaHTMLAttributes<HTMLTextAreaElement>>(function GrowingTextarea(props, ref) {
+  const own = useRef<HTMLTextAreaElement>(null);
+  useImperativeHandle(ref, () => own.current!);
+  useLayoutEffect(() => {
+    const element = own.current;
+    if (element) { element.style.height = '0'; element.style.height = `${element.scrollHeight}px`; }
+  }, [props.value]);
+  return <textarea ref={own} rows={1} {...props}/>;
+});
+
 // The new-note editor, remounted per draft so Typeless dictation starts the
 // same way it does for a fresh PDF compose card. Enter saves and includes
 // the note in the task (Shift+Enter, or Enter on a touch keyboard, adds a
-// line); Escape saves and closes, discarding empty text.
-function HtmlNoteInput({ value, disabled, pendingRef, onChange, onEnter, onEscape }: {
-  value: string; disabled: boolean;
+// line); Escape saves and closes, discarding empty text. It takes the
+// keyboard only for a note being written, not when a card just lists notes.
+function HtmlNoteInput({ value, disabled, focus, pendingRef, onChange, onEnter, onEscape }: {
+  value: string; disabled: boolean; focus: boolean;
   pendingRef: { current: { current: boolean } | null };
   onChange: (value: string) => void; onEnter: () => void; onEscape: () => void;
 }) {
@@ -2717,18 +3069,20 @@ function HtmlNoteInput({ value, disabled, pendingRef, onChange, onEnter, onEscap
     pendingRef.current = typeless.pending;
     return () => { if (pendingRef.current === typeless.pending) pendingRef.current = null; };
   }, [pendingRef, typeless.pending]);
-  return <div className="html-reading-input-row">
-    <textarea ref={input} id={typeless.inputId} className="html-reading-input" rows={3} autoFocus value={value}
-      readOnly={disabled} placeholder={t('Add a comment…')} aria-label={t('Add a comment…')}
-      onChange={event => onChange(event.target.value)}
-      onKeyDown={event => {
-        if (event.key === 'Escape') { event.preventDefault(); if (!typeless.pending.current) onEscape(); }
-        else if (sendsMessage(event.nativeEvent, window.matchMedia('(pointer: coarse)').matches)) {
-          event.preventDefault();
-          if (!typeless.pending.current && !typeless.sending) onEnter();
-        }
-      }}/>
+  return <>
+    <div className="pdf-suggestion-body">
+      <GrowingTextarea ref={input} id={typeless.inputId} className="pdf-note-input html-reading-input" autoFocus={focus} value={value}
+        readOnly={disabled} placeholder={t('Add a comment…')} aria-label={t('Add a comment…')}
+        onChange={event => onChange(event.target.value)}
+        onKeyDown={event => {
+          if (event.key === 'Escape') { event.preventDefault(); if (!typeless.pending.current) onEscape(); }
+          else if (sendsMessage(event.nativeEvent, window.matchMedia('(pointer: coarse)').matches)) {
+            event.preventDefault();
+            if (!typeless.pending.current && !typeless.sending) onEnter();
+          }
+        }}/>
+      {typeless.hint}
+    </div>
     {typeless.button}
-    {typeless.hint}
-  </div>;
+  </>;
 }

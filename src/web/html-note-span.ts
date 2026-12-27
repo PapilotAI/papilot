@@ -12,6 +12,7 @@
 // Everything here is pure text work; html-reading.tsx owns the DOM.
 
 import type { Annotation, TextSpan } from '../shared.ts';
+import { GROUP_COLORS, canonicalGroup } from '../note-groups.ts';
 
 export type { TextSpan };
 
@@ -402,7 +403,9 @@ export function selectionSpan(element: Element, range: Range): TextSpan | undefi
   if (startSegment < 0) return undefined;
   return spanFromSelection(normalized, startSegment, startOffset, endSegment, endOffset);
 }
-export type WordNote = Pick<Annotation, 'id' | 'quote' | 'textSpan' | 'kind' | 'group'>;
+export type WordNote = Pick<Annotation, 'id' | 'quote' | 'textSpan' | 'kind' | 'group' | 'stamp'>;
+/** The id of the note being written, painted like the PDF's draft mark. */
+export const DRAFT_MARK = 'papilot-draft';
 export interface WordPaintResult {
   /** Notes painted at word level. */
   painted: Set<string>;
@@ -438,14 +441,17 @@ export function paintWordMarks(element: Element, notes: WordNote[], activeId: st
     if (end - start >= normalized.text.length * 0.92) continue;
     result.match.set(note.id, located.precision);
     const pieces = piecesForSpan(normalized, start, end).reverse();
+    const color = note.group && note.kind !== 'point' && note.kind !== 'delete' ? GROUP_COLORS[canonicalGroup(note.group)] : '';
     let wrapped = false;
     for (const piece of pieces) {
       const node = nodes[piece.segment]!;
-      const formula = node.parentElement?.closest('math,svg');
+      const formula = node.parentElement?.closest('math,svg') as HTMLElement | SVGElement | null | undefined;
       if (formula) {
         formula.classList.add('papilot-note-math');
         if (note.kind === 'delete') formula.classList.add('papilot-note-delete');
         if (located.precision === 'approximate') formula.classList.add('papilot-note-approx');
+        if (note.id === activeId) formula.classList.add('papilot-note-active');
+        if (color) formula.style.setProperty('--note-color', color);
         const ids = (formula.getAttribute('data-papilot-note-mark') || '').split(' ').filter(Boolean);
         if (!ids.includes(note.id)) formula.setAttribute('data-papilot-note-mark', [...ids, note.id].join(' '));
         wrapped = true;
@@ -456,11 +462,13 @@ export function paintWordMarks(element: Element, notes: WordNote[], activeId: st
       if (piece.to - piece.from < (target.nodeValue || '').length) target.splitText(piece.to - piece.from);
       const mark = doc.createElement('mark');
       mark.className = 'papilot-note'
-        + (note.kind === 'delete' ? ' papilot-note-delete' : note.kind === 'point' ? ' papilot-note-point' : note.group ? ' papilot-note-group' : '')
+        + (note.id === DRAFT_MARK ? ' papilot-note-draft' : '')
+        + (note.kind === 'delete' ? ' papilot-note-delete' : note.kind === 'point' ? ' papilot-note-point' : note.group ? ' papilot-note-group' : note.stamp ? ' papilot-note-stamp' : '')
         + (located.precision === 'approximate' ? ' papilot-note-approx' : '')
         + (note.id === activeId ? ' papilot-note-active' : '');
       mark.dataset.papilotNoteId = note.id;
-      if (located.precision === 'approximate') mark.title = 'Approximate match';
+      // A group's color is its own, as on the PDF; a sticky point never takes it.
+      if (color) mark.style.setProperty('--note-color', color);
       target.replaceWith(mark);
       mark.append(target);
       wrapped = true;
@@ -478,7 +486,8 @@ export function clearWordMarks(doc: Document): boolean {
     cleared = true;
   }
   for (const formula of doc.querySelectorAll('.papilot-note-math')) {
-    formula.classList.remove('papilot-note-math', 'papilot-note-delete', 'papilot-note-approx');
+    formula.classList.remove('papilot-note-math', 'papilot-note-delete', 'papilot-note-approx', 'papilot-note-active');
+    (formula as HTMLElement).style.removeProperty('--note-color');
     formula.removeAttribute('data-papilot-note-mark');
     cleared = true;
   }

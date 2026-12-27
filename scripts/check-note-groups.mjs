@@ -11,6 +11,16 @@ import { summarizeNotes } from '../src/notes.ts';
 
 const server = Fastify();
 await server.register(staticFiles, { root: path.resolve('dist') });
+// A converted document that arrives slowly: the frame has a document with
+// no root element until the rest is sent.
+let slowHtml = null;
+server.get('/api/projects/paper/manuscript/html/content', async (request, reply) => {
+  reply.hijack();
+  reply.raw.writeHead(200, { 'Content-Type': 'text/html; charset=UTF-8' });
+  reply.raw.write('<!DOCTYPE html>\n');
+  await slowHtml;
+  reply.raw.end(htmlBody);
+});
 await server.listen({ host: '127.0.0.1', port: 0 });
 const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
 const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
@@ -46,6 +56,7 @@ const routeApi = async route => {
   if (url.pathname.endsWith('/manuscript/source/place')) return json({ place: null });
   if (url.pathname.endsWith('/library')) return json({ bibs: [], absent: [], missing: [], duplicates: [], similar: [], all_cited: false, checks: {}, pending: 0, confirmed: {}, uncited: 0, suggestions: [], entries: [], library: { pending: 0, entries: {} }, citations: [] });
   if (url.pathname.endsWith('/manuscript/completions')) return json({ bibliography: [], labels: [], macros: [], figures: [], texFiles: [] });
+  if (url.pathname.endsWith('/manuscript/html/content') && slowHtml) return route.continue();
   if (url.pathname.endsWith('/manuscript/html/content')) return route.fulfill({ contentType: 'text/html', body: htmlBody });
   if (url.pathname.endsWith('/manuscript')) return json({ git, document: 'main.tex', build: { status: 'ready', key: 'pdf', pages: [[612, 792], [612, 792]] }, annotations: notes });
   if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
@@ -436,6 +447,8 @@ try {
     <style>${converterListCss}</style>
     <ul class="ltx_itemize"><li id="annotated-item" class="ltx_item" style="list-style-type:none;" ${stamp(70)}><span class="ltx_tag ltx_tag_item">•</span> <div class="ltx_para"><p class="ltx_p">A list item long enough to wrap onto another line on a phone and carry its note badge at the end.</p></div></li>
       <li id="plain-item" class="ltx_item" style="list-style-type:none;" ${stamp(71)}><span class="ltx_tag ltx_tag_item">•</span> <div class="ltx_para"><p class="ltx_p">An item without a note that is also long enough to wrap onto another line on a phone screen.</p></div></li></ul>
+    <style>.ltx_table{display:flex;flex-direction:column;align-items:center}.ltx_tabular{display:inline-table;border-collapse:collapse}.ltx_td{white-space:nowrap;padding:0 5px}</style>
+    <figure class="ltx_table" id="wide-table"><table class="ltx_tabular"><tbody><tr>${Array.from({ length: 6 }, (_, index) => `<td class="ltx_td">Column ${index + 1} value</td>`).join('')}</tr></tbody></table></figure>
     <p id="long" ${stamp(80)}>${longSelection}</p>
     <ul class="ltx_biblist"><li class="ltx_bibitem" id="bib.smith2020">${longEntry}</li></ul>`;
   await htmlMode.click();
@@ -491,13 +504,54 @@ try {
   const placed = (id, lines, quote) => ({ id, projectId: 'paper', key: 'pdf', page: 0, rect: [0, 0, 1, 0.001], quote, comment: 'Shared line.', anchorPrecision: 'exact', source: { file: 'main.tex', lines: [lines, lines] }, createdAt: 200 + lines });
   notes = [placed('second-paragraph', 21, 'own quote and anchor'), placed('heading-text', 30, 'complete results of the study'), placed('second-item', 40, 'Second item about the calibration.'),
     // A two-character selection still names its passage among those sharing the line.
-    placed('two-letters', 50, 'pH'), placed('two-characters', 60, '模型'), placed('list-item', 70, 'A list item long enough')];
+    placed('two-letters', 50, 'pH'), placed('two-characters', 60, '模型'), { ...placed('list-item', 70, 'A list item long enough'), group: 'green' }];
   await page.reload();
   await htmlMode.click();
   for (const [id, note] of [['second', 'second-paragraph'], ['results-text', 'heading-text'], ['item-two', 'second-item'], ['acidity', 'two-letters'], ['cjk-two', 'two-characters']])
     await expect(reader.locator(`#${id}`)).toHaveAttribute('data-papilot-note-ids', note);
   for (const id of ['first', 'results', 'item-one', 'buffer', 'cjk-one']) await expect(reader.locator(`#${id}`)).not.toHaveAttribute('data-papilot-note-ids', /.+/);
+  // Each note has a tag in the page margin with its real number and its
+  // group's colour, and the words it quotes carry that colour too.
+  const tag = id => reader.locator(`.papilot-note-tag[data-note="${id}"]`);
+  for (const [index, note] of notes.entries()) await expect(tag(note.id)).toHaveAttribute('data-label', String(index + 1));
+  await expect(reader.locator('.papilot-note-tag')).toHaveCount(notes.length);
+  await expect(tag('list-item')).toHaveAttribute('data-group', 'green');
+  const fill = locator => locator.evaluate(element => getComputedStyle(element).backgroundColor);
+  assert.notEqual(await fill(tag('list-item')), await fill(tag('second-item')), 'a group note\'s tag has its group\'s colour');
+  assert.notEqual(await fill(reader.locator('mark[data-papilot-note-id="list-item"]').first()), await fill(reader.locator('mark[data-papilot-note-id="second-paragraph"]').first()), 'and so do its words');
+  const [tagLeft, tagRight, frameWidth] = await tag('list-item').evaluate(element => { const rect = element.getBoundingClientRect(); return [rect.left, rect.right, element.ownerDocument.documentElement.clientWidth]; });
+  assert.ok(tagLeft >= 0 && tagRight <= frameWidth, 'tags sit inside the page');
+  // The reader's own header: one row, no scroll percentage, and find that
+  // does not call the document a PDF.
+  const readerBar = page.locator('.html-reading .pdf-toolbar');
+  assert.ok((await readerBar.boundingBox()).height <= 48, 'the header is one row');
+  await expect(readerBar).not.toContainText('%');
+  await expect(page.locator('.html-reading').getByRole('button', { name: 'Find in PDF', exact: true })).toHaveCount(0);
+  await page.locator('.html-reading').getByRole('button', { name: 'Search', exact: true }).filter({ visible: true }).first().click();
+  await expect(page.getByRole('textbox', { name: 'Search', exact: true })).toBeVisible();
+  await expect(page.locator('.html-reading').getByPlaceholder('Find in PDF')).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await page.screenshot({ path: 'test-results/html-reading-shared-lines.png', fullPage: true });
+  // Changing the text size while a slow document is still arriving waits
+  // for it instead of reaching into a document that has no root yet.
+  await pdfMode.click();
+  await expect(pdfText).toBeVisible();
+  let sendHtml; slowHtml = new Promise(resolve => { sendHtml = resolve; });
+  await htmlMode.click();
+  await expect.poll(() => readerFrame.evaluate(frame => Boolean(frame.contentDocument && !frame.contentDocument.documentElement && frame.contentDocument.location.pathname.endsWith('/content')))).toBe(true);
+  const textSize = page.locator('.html-reading').getByRole('button', { name: 'Text size', exact: true }).filter({ visible: true }).first();
+  await textSize.click();
+  await page.getByRole('menuitemradio', { name: '110%', exact: true }).click();
+  await textSize.click();
+  await page.getByRole('menuitemradio', { name: 'Full width', exact: true }).click();
+  assert.deepEqual(errors, []);
+  sendHtml(); slowHtml = null;
+  await expect(reader.locator('#exact')).toBeVisible();
+  await expect.poll(() => reader.locator('html').evaluate(root => [root.style.getPropertyValue('--papilot-reading-scale'), root.style.getPropertyValue('--papilot-column')])).toEqual(['1.1', '100%']);
+  await textSize.click();
+  await page.getByRole('menuitemradio', { name: '100%', exact: true }).click();
+  await textSize.click();
+  await page.getByRole('menuitemradio', { name: 'Standard', exact: true }).click();
   await pdfMode.click();
   await expect(pdfText).toBeVisible();
   // An edit left open on an existing note is typed text too: leaving the
@@ -507,11 +561,17 @@ try {
   await htmlMode.click();
   const openNotes = async () => { await reader.locator('#second').click({ position: { x: 6, y: 6 } }); await expect(sheet).toBeVisible(); };
   const noteRow = id => sheet.locator('.html-reading-existing li').nth(notes.findIndex(note => note.id === id) < notes.findIndex(note => note.id === 'second-paragraph-b') ? 0 : 1);
-  const editBox = sheet.getByRole('textbox', { name: 'Edit', exact: true }), newBox = sheet.locator('.html-reading-input');
-  const startEdit = (id, text) => noteRow(id).getByRole('button', { name: 'Edit', exact: true }).click().then(() => editBox.fill(text));
+  const editBox = sheet.getByRole('textbox', { name: /^Edit note \d+$/ }), newBox = sheet.locator('.html-reading-input');
+  const editButton = id => noteRow(id).getByRole('button', { name: /^Edit note \d+$/ });
+  const startEdit = (id, text) => editButton(id).click().then(() => editBox.fill(text));
+  // A card on existing notes keeps the new-note editor behind "Add note".
+  const addNote = sheet.getByRole('button', { name: 'Add note', exact: true });
   const comment = id => notes.find(note => note.id === id).comment;
   await openNotes();
   await expect(sheet.locator('.html-reading-existing li')).toHaveCount(2);
+  await expect(newBox).toHaveCount(0);
+  await expect(sheet.locator('.html-reading-existing .note-tag')).toHaveText(['1', String(notes.length)]);
+  for (const row of [0, 1]) await expect(sheet.locator('.html-reading-existing li').nth(row).getByRole('button', { name: /^Delete note/ })).toHaveCount(1);
   // The new note is left blank: "View in PDF" still saves the edit, waits
   // while it is running, and stays with the text when it fails.
   edits.length = 0; posted.length = 0;
@@ -536,6 +596,7 @@ try {
   await htmlMode.click();
   await openNotes();
   await startEdit('second-paragraph-b', 'Second edit beside a new note.');
+  await addNote.click();
   await newBox.fill('New note beside an edit.');
   edits.length = 0; editFails = true;
   await viewInPdf.click();
@@ -562,13 +623,14 @@ try {
   await openNotes();
   edits.length = 0;
   await startEdit('second-paragraph', 'Saved by starting another edit.');
-  await noteRow('second-paragraph-b').getByRole('button', { name: 'Edit', exact: true }).click();
+  await editButton('second-paragraph-b').click();
   await expect(editBox).toHaveValue('Second edit beside a new note.');
   assert.deepEqual(edits, [{ id: 'second-paragraph', comment: 'Saved by starting another edit.' }]);
   await editBox.fill('Discarded by the edit\'s Cancel.');
   await sheet.locator('.html-reading-note-edit').getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(editBox).toHaveCount(0);
   await startEdit('second-paragraph-b', 'Discarded by the sheet\'s Cancel.');
+  await addNote.click();
   await sheet.locator('.html-reading-sheet-actions').getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(sheet).toHaveCount(0);
   assert.deepEqual([edits.length, comment('second-paragraph-b')], [1, 'Second edit beside a new note.'], 'Cancel sends nothing');
@@ -696,8 +758,10 @@ try {
   assert.equal(posted[0].quote, longSelection, 'the last selected sentences are not cut off');
   assert.deepEqual([posted[0].textSpan.start, posted[0].textSpan.end], [0, longSelection.length]);
   notes = notes.filter(note => note.quote !== longSelection);
-  // On a phone the note badge of a converted list item wraps with the
-  // item's text instead of widening the page past the screen.
+  // On a phone a note's tag sits in the page margin beside a converted list
+  // item instead of widening the page past the screen, the header stays one
+  // row, and a wide table scrolls in place from its first column even at
+  // the largest text size.
   const phone = await browser.newPage({ locale: 'en-US', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   phone.on('pageerror', error => errors.push(error.message));
   await phone.route('**/api/**', routeApi);
@@ -711,13 +775,33 @@ try {
   await phoneReader.locator('#annotated-item').scrollIntoViewIfNeeded();
   for (const width of [430, 390, 360, 320]) {
     await phone.setViewportSize({ width, height: 844 });
-    const [scroll, client, badgeRight] = await phoneReader.locator('#annotated-item').evaluate(item => {
-      const root = item.ownerDocument.documentElement;
-      // The badge is the item's ::after; the item's own box ends where its last line box does.
-      return [root.scrollWidth, root.clientWidth, Math.max(...[...item.getClientRects()].map(rect => rect.right))];
+    const fits = async size => {
+      const [scroll, client, itemRight, tagLeft, tagRight] = await phoneReader.locator('#annotated-item').evaluate(item => {
+        const root = item.ownerDocument.documentElement, tag = root.querySelector('.papilot-note-tag[data-note="list-item"]').getBoundingClientRect();
+        return [root.scrollWidth, root.clientWidth, Math.max(...[...item.getClientRects()].map(rect => rect.right)), tag.left, tag.right];
+      });
+      assert.ok(scroll <= client, `the reading column fits a ${width}px screen at ${size} (${scroll}/${client})`);
+      assert.ok(itemRight <= client, `the annotated item stays inside a ${width}px screen at ${size} (${itemRight}/${client})`);
+      assert.ok(tagLeft >= 0 && tagRight <= client, `its tag stays inside a ${width}px screen at ${size} (${tagLeft}-${tagRight}/${client})`);
+    };
+    await fits('100%');
+    assert.ok((await phone.locator('.html-reading .pdf-toolbar').boundingBox()).height <= 48, `the header is one row at ${width}px`);
+    if (width !== 390 && width !== 320) continue;
+    const phoneSize = phone.locator('.html-reading').getByRole('button', { name: 'Text size', exact: true }).filter({ visible: true }).first();
+    await phoneSize.click();
+    await phone.getByRole('menuitemradio', { name: '180%', exact: true }).click();
+    await fits('180%');
+    const [boxLeft, boxRight, tableLeft, tableWidth, boxWidth, client] = await phoneReader.locator('#wide-table .papilot-scroll').evaluate(box => {
+      box.scrollIntoView({ block: 'center' });
+      const rect = box.getBoundingClientRect();
+      return [rect.left, rect.right, box.firstElementChild.getBoundingClientRect().left, box.scrollWidth, box.clientWidth, box.ownerDocument.documentElement.clientWidth];
     });
-    assert.ok(scroll <= client, `the reading column fits a ${width}px screen with an annotated list item (${scroll}/${client})`);
-    assert.ok(badgeRight <= client, `the annotated item stays inside a ${width}px screen (${badgeRight}/${client})`);
+    assert.ok(tableWidth > boxWidth, `the table is wider than a ${width}px screen and scrolls in place (${tableWidth}/${boxWidth})`);
+    assert.ok(boxLeft >= 0 && boxRight <= client && tableLeft >= boxLeft, `its first column is reachable at ${width}px (${tableLeft}/${boxLeft}-${boxRight}/${client})`);
+    if (width === 390) await phone.screenshot({ path: 'test-results/html-reading-wide-table-mobile.png' });
+    await phoneSize.click();
+    await phone.getByRole('menuitemradio', { name: '100%', exact: true }).click();
+    await phoneReader.locator('#annotated-item').scrollIntoViewIfNeeded();
   }
   await phone.screenshot({ path: 'test-results/html-reading-list-badge-mobile.png' });
   await phone.close();
@@ -736,5 +820,5 @@ try {
   await expect(exportWithNotes).toBeEnabled();
   await page.keyboard.press('Escape');
   assert.deepEqual(errors, []);
-  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, phone list badges, pending edits and guarded sidebar exits.');
+  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, margin tags, a slow document, phone layout and wide tables, pending edits and guarded sidebar exits.');
 } finally { await browser.close(); await server.close(); }

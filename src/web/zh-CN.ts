@@ -1065,7 +1065,7 @@ export const zhCN: Record<string, string> = {
   'Back to PDF': '返回 PDF', 'Enlarged image': '放大的图片', 'HTML reading controls': 'HTML 阅读控件',
   'HTML reading is not available for this document.': '此文档无法使用 HTML 阅读。',
   'HTML reading is not supported for this document.': '此文档不支持 HTML 阅读。',
-  'HTML reading view': 'HTML 阅读视图', 'Larger text': '放大文字', 'Smaller text': '缩小文字',
+  'HTML reading view': 'HTML 阅读视图',
   'Preparing the HTML reading view…': '正在准备 HTML 阅读视图…',
   'Read as a single HTML column, made for phones': '以单栏 HTML 阅读，适合手机',
   'Showing an earlier version while the reading view updates.': '阅读视图更新中，当前显示的是旧版本。',
