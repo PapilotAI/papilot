@@ -145,9 +145,10 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          # Apps discover a release by its desktop.json, so it goes last: by
-          # then the installers and the update layer it names are uploaded.
-          gh release upload "$GITHUB_REF_NAME" release/desktop/*.dmg release/desktop/*.zip release/desktop/*.AppImage release/desktop/*.AppImage.zsync release/desktop/*.deb release/desktop/*.exe release/desktop/papilot-app-*.tgz --clobber
+          # gh uploads files in parallel. Publish update metadata only after
+          # the files it advertises are available, with desktop.json last.
+          gh release upload "$GITHUB_REF_NAME" release/desktop/*.dmg release/desktop/*.zip release/desktop/*.AppImage release/desktop/*.deb release/desktop/*.exe release/desktop/papilot-app-*.tgz --clobber
+          gh release upload "$GITHUB_REF_NAME" release/desktop/*.AppImage.zsync --clobber
           gh release upload "$GITHUB_REF_NAME" release/desktop/desktop.json --clobber
 
   aur:

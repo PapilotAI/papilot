@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { parse as parseYaml } from 'yaml';
 import {
   APPIMAGE_HOMEPAGE,
   APPIMAGE_UPDATE_URL,
@@ -187,6 +188,20 @@ test('appImageUpdateInfo derives the gh-releases-zsync pattern from Papilot AppI
     'gh-releases-zsync|PapilotAI|papilot|latest|Papilot-*-linux-arm64.AppImage.zsync',
   );
   assert.throws(() => appImageUpdateInfo('OtherApp-1.0.0.AppImage'), /Unexpected AppImage filename/);
+});
+
+test('the release publishes the AppImage before its zsync file and the desktop manifest last', () => {
+  const workflow = parseYaml(fs.readFileSync('.github/workflows/release.yml', 'utf8'));
+  const steps: { run?: string }[] = workflow.jobs.release.steps;
+  // gh uploads files within one command concurrently.
+  const uploads = steps.flatMap(step => step.run?.match(/^\s*gh release upload .+$/gm) ?? []);
+  const batch = (suffix: string) => uploads.findIndex(line => line.split(/\s+/).some(arg => arg.endsWith(suffix)));
+  const image = batch('.AppImage');
+  const zsync = batch('.AppImage.zsync');
+  const manifest = batch('/desktop.json');
+  assert.ok(image >= 0 && image < zsync, 'AppImage must finish uploading before zsync advertises it');
+  assert.ok(zsync < manifest);
+  assert.equal(manifest, uploads.length - 1);
 });
 
 test('ELF .upd_info embedding works across ELF64/ELF32 and preserves payload and file size', () => {
