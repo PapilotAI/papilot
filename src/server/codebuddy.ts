@@ -20,7 +20,7 @@ export class SessionAcpAgent extends EventEmitter implements AgentRuntime {
   private generation = 0;
   private probe: { client: AcpAgent; cwd: string } | null = null;
   private clients = new Map<AcpAgent, { cwd: string; retiring: boolean }>();
-  private sessions = new Map<string, { cwd: string; client: AcpAgent; params: any; running: boolean }>();
+  private sessions = new Map<string, { cwd: string; client: AcpAgent; params: any; running: boolean; permissions?: string }>();
   private turns = new Map<string, AcpAgent>();
   private approvals = new Map<string, AcpAgent>();
   private permissions: TaskPermissionOption[] = [];
@@ -30,6 +30,18 @@ export class SessionAcpAgent extends EventEmitter implements AgentRuntime {
   constructor(private profile: AcpProfile, private binary?: string, private launch: typeof spawnCommand = spawnCommand) { super(); }
   detect() { return new AcpAgent(this.profile, this.binary, this.launch).detect(); }
   permissionOptions() { return this.permissions; }
+  // Launch arguments fix some agents' permissions for the life of a process,
+  // so the task's choice selects the arguments its own process starts with.
+  private worker(permissions = 'workspace'): AcpProfile {
+    const fixed = this.profile.launchPermissions;
+    if (!fixed) return this.profile;
+    if (!Object.hasOwn(fixed, permissions)) throw new Error('This agent does not support the selected permissions.');
+    return { ...this.profile, args: [...this.profile.args, ...fixed[permissions].args] };
+  }
+  // The process already runs with the task's choice; its sessions know only their default.
+  private inner(params: any) {
+    return this.profile.launchPermissions && params.taskPermissions !== undefined ? { ...params, taskPermissions: 'workspace' } : params;
+  }
   async taskPermissionConfig(value: string) {
     if (!this.permissions.some(option => option.value === value)) throw new Error('This agent does not support the selected permissions.');
     return { thread: { taskPermissions: value }, turn: { taskPermissions: value } };
@@ -48,14 +60,15 @@ export class SessionAcpAgent extends EventEmitter implements AgentRuntime {
     await this.cleanupProbe();
     if (generation !== this.generation) throw new Error(`${this.profile.name} disconnected.`);
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), `papilot-${this.profile.id}-catalog-`));
-    const probe = new AcpAgent(this.profile, this.binary, this.launch, cwd);
+    const probe = new AcpAgent(this.worker(), this.binary, this.launch, cwd);
     this.probe = { client: probe, cwd };
     let catalog: any, account: any, permissions: TaskPermissionOption[];
     try {
       await probe.start();
       catalog = await probe.request('model/list');
       account = await probe.request('account/read');
-      permissions = probe.permissionOptions();
+      const fixed = this.profile.launchPermissions;
+      permissions = fixed ? Object.entries(fixed).map(([value, { label, detail }]) => ({ value, label, detail })) : probe.permissionOptions();
     } finally {
       await this.cleanupProbe();
     }
@@ -78,8 +91,8 @@ export class SessionAcpAgent extends EventEmitter implements AgentRuntime {
     if (this.probe === probe) this.probe = null;
   }
 
-  private client(cwd: string) {
-    const client = new AcpAgent(this.profile, this.binary, this.launch, cwd);
+  private client(cwd: string, permissions?: string) {
+    const client = new AcpAgent(this.worker(permissions), this.binary, this.launch, cwd);
     this.clients.set(client, { cwd, retiring: false });
     client.on('notification', message => {
       if (this.clients.get(client)?.retiring !== false) return;
@@ -133,13 +146,18 @@ export class SessionAcpAgent extends EventEmitter implements AgentRuntime {
       const known = id ? this.sessions.get(id) : undefined;
       if (known && !sameCwd(known.cwd, cwd)) throw new Error(`${this.profile.name} cannot move an active session to another working directory.`);
       if (known?.running) throw new Error('Pause the task before restoring its session.');
+      const permissions = this.profile.launchPermissions ? String(params.taskPermissions || 'workspace') : undefined;
+      // Refuse an unknown choice before any process is replaced, and remember the
+      // resolved one so a later restore launches with what this process ran with.
+      this.worker(permissions);
+      if (permissions) params = { ...params, taskPermissions: permissions };
       for (const [client, entry] of this.clients) if (entry.retiring && sameCwd(entry.cwd, cwd)) {
         await client.shutdown();
         connected();
         this.clients.delete(client);
       }
-      if (known?.client.ready) {
-        const result = await known.client.request(method, params);
+      if (known?.client.ready && known.permissions === permissions) {
+        const result = await known.client.request(method, this.inner(params));
         connected();
         known.params = { ...known.params, ...params, threadId: result.thread.id };
         return result;
@@ -149,15 +167,15 @@ export class SessionAcpAgent extends EventEmitter implements AgentRuntime {
         connected();
         this.forget(known.client);
       }
-      const client = this.client(cwd);
+      const client = this.client(cwd, permissions);
       try {
         if (id && known) client.inheritThread(id, known.client);
         await client.start();
         connected();
-        const result = await client.request(method, params);
+        const result = await client.request(method, this.inner(params));
         connected();
         if (this.sessions.has(result.thread.id)) throw new Error(`${this.profile.name} returned a duplicate session ID.`);
-        this.sessions.set(result.thread.id, { cwd, client, params: { ...params, threadId: result.thread.id }, running: false });
+        this.sessions.set(result.thread.id, { cwd, client, params: { ...params, threadId: result.thread.id }, running: false, permissions });
         return result;
       } catch (error) {
         this.forget(client);
@@ -165,7 +183,7 @@ export class SessionAcpAgent extends EventEmitter implements AgentRuntime {
         // Keep that worker, not the previously stopped one, so retries and
         // deletion wait for the process that actually needs to release it.
         if (id && !this.sessions.has(id)) this.sessions.set(id, {
-          cwd, client, params: { ...known?.params, ...params, threadId: id }, running: false,
+          cwd, client, params: { ...known?.params, ...params, threadId: id }, running: false, permissions,
         });
         throw error;
       }
@@ -180,7 +198,9 @@ export class SessionAcpAgent extends EventEmitter implements AgentRuntime {
         // also exit independently; restore that session before accepting a turn.
         const selection = { ...(params.model !== undefined ? { model: params.model } : {}),
           ...(params.taskPermissions !== undefined ? { taskPermissions: params.taskPermissions } : {}) };
-        if (!session.client.ready) {
+        // Changed launch permissions need another process, like one that has exited.
+        const relaunch = Boolean(this.profile.launchPermissions) && params.taskPermissions !== undefined && params.taskPermissions !== session.permissions;
+        if (!session.client.ready || relaunch) {
           await this.request('thread/resume', { ...session.params, ...selection });
           connected();
           session = this.sessions.get(String(params.threadId))!;
@@ -188,7 +208,7 @@ export class SessionAcpAgent extends EventEmitter implements AgentRuntime {
         session.params = { ...session.params, ...selection };
         session.running = true;
         try {
-          const result = await session.client.request(method, params);
+          const result = await session.client.request(method, this.inner(params));
           this.turns.set(result.turn.id, session.client);
           return result;
         } catch (error) { session.running = false; throw error; }

@@ -123,6 +123,7 @@ const snapshot = {
     qoder: missingRuntime,
     codebuddy: missingRuntime,
     workbuddy: missingRuntime,
+    omp: missingRuntime,
     zcode: missingRuntime,
   },
 };

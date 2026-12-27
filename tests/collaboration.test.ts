@@ -428,7 +428,7 @@ test('saved routes default to Auto (null) and accept any connected agent while r
 });
 test('all local ACP task agents are selectable and accepted as collaboration routes', () => {
   const ready: RuntimeStatus = { connected: true, authenticated: true, models: [], account: null, error: null };
-  for (const agent of ['qoder', 'codebuddy', 'workbuddy'] as const) {
+  for (const agent of ['qoder', 'codebuddy', 'workbuddy', 'omp'] as const) {
     const runtimes = { [agent]: ready }, offered = offeredAgents(runtimes);
     assert.deepEqual(offered, [agent]);
     assert.equal(chosenAgent(agent, offered, runtimes), agent);

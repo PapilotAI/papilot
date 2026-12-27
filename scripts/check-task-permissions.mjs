@@ -8,6 +8,7 @@ import { Codex } from '../src/server/codex.ts';
 import { ClaudeAgent, GlmAgent } from '../src/server/agents.ts';
 import { CursorAgent } from '../src/server/cursor.ts';
 import { ACP_PROFILES } from '../src/server/acp.ts';
+import { OMP_PROFILE } from '../src/server/omp.ts';
 import { WORKBUDDY_PROFILE } from '../src/server/workbuddy.ts';
 import { chromium, expect } from './playwright.mjs';
 
@@ -343,9 +344,10 @@ try {
   await page.screenshot({ animations: 'disabled', path: 'test-results/task-permissions-dark.png' });
   // Use the adapters' actual descriptions: unknown runtime copy must not turn
   // into an empty tooltip, accessible description, or selected-mode hint.
-  const profiles = [ACP_PROFILES.qoder, ACP_PROFILES.codebuddy, WORKBUDDY_PROFILE];
-  for (const profile of profiles) snapshot.runtimes[profile.id] = { ...runtime, permissionOptions:
-    Object.entries(profile.permissionModes).map(([mode, option]) => ({ ...option,
+  const profiles = [ACP_PROFILES.qoder, ACP_PROFILES.codebuddy, WORKBUDDY_PROFILE, OMP_PROFILE];
+  for (const profile of profiles) snapshot.runtimes[profile.id] = { ...runtime, permissionOptions: profile.launchPermissions
+    ? Object.entries(profile.launchPermissions).map(([value, option]) => ({ value, label: option.label, detail: option.detail }))
+    : Object.entries(profile.permissionModes).map(([mode, option]) => ({ ...option,
       value: mode === 'default' ? 'workspace' : option.value || (mode === 'yolo' ? 'full' : mode) })) };
   snapshot.tasks = [task];
   for (const [language, width, dark] of [['en', 1440, false], ['zh-CN', 390, true]]) {

@@ -46,7 +46,7 @@ try {
   for (const [width, dark, language] of [[1280, false, 'en'], [390, true, 'en'], [390, false, 'zh-CN']]) {
     const context = await browser.newContext({ locale: 'en-US', viewport: { width, height: 900 }, colorScheme: dark ? 'dark' : 'light', hasTouch: width < 600 });
     const state = { version: 'test', csrf: 'fixture', projects: [], tasks: [], requests: [], runtime: missing,
-      runtimes: { codex: missing, papilot: { ...missing, installed: true, connected: true }, qoder: missing, codebuddy: missing, workbuddy: missing, zcode: missing } };
+      runtimes: { codex: missing, papilot: { ...missing, installed: true, connected: true }, qoder: missing, codebuddy: missing, workbuddy: missing, zcode: missing, omp: missing } };
     await context.addInitScript(language => { localStorage.setItem('papilot:language', language); localStorage.setItem('papilot:setup-seen', '1'); }, language);
     await context.route('**/api/**', route => {
       const pathname = new URL(route.request().url()).pathname;
@@ -70,7 +70,7 @@ try {
     if (width < 600) await page.locator('.sidebar-toggle').click();
     await page.locator('.settings-link').click();
     await page.locator('[data-settings-page="agents"]').click();
-    for (const id of ['qoder', 'codebuddy', 'workbuddy', 'zcode']) {
+    for (const id of ['qoder', 'codebuddy', 'workbuddy', 'zcode', 'omp']) {
       const card = page.locator(`[data-agent="${id}"]`);
       await expect(card).toHaveAttribute('data-availability', 'missing');
       await expect(card.locator('.brand-icon')).toHaveAttribute('data-brand', id);
