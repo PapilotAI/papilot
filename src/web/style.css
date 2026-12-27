@@ -385,7 +385,8 @@ button.icon-button.compile-button-pill>svg.compile-ring{width:14px;height:14px;t
 .review-tools{margin-left:auto;min-height:var(--toolbar-height);max-width:100%;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px;padding:0 8px 0 0}
 .review-tools .icon-button{width:28px;height:28px}
 .review-tools [aria-pressed="true"]{background:var(--bg-active);color:var(--text)}
-.review-tools .commit-staged{height:24px;padding:0 8px;font-size:12px;border-radius:var(--r);gap:6px}
+/* Committing is what the Uncommitted view is for: a primary action, set apart from the page tools. */
+.review-tools .commit-staged{margin-inline:4px;padding:0 10px;gap:6px}
 /* The PDF / Changes switch leads both the PDF toolbar and the changes bar. */
 .pdf-modes{display:inline-grid;grid-template-columns:repeat(2,1fr);gap:2px;padding:2px;border:0;border-radius:var(--r-md);background:var(--bg-muted);flex-shrink:0}
 .pdf-modes>button{display:flex;align-items:center;justify-content:center;gap:5px;height:var(--control-height-sm);padding:0 9px;border-radius:var(--r);font-size:var(--text-sm);font-weight:500;color:var(--text-2);white-space:nowrap;transition:background-color .15s,color .15s,box-shadow .15s}

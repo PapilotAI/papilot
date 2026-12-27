@@ -1016,7 +1016,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   // Uncommitted commits every changed file; the Git panel chooses files.
   const uncommitted = Array.isArray(git?.files) && !git.merging ? git.files.map(file => file.path) : [];
   const reloadGit = () => void api<GitStatus>(`/projects/${project.id}/git`).then(onGit, () => undefined);
-  const commitButton = uncommitted.length > 0 && <button type="button" className="button ghost compact commit-staged" title={t('Commit all uncommitted changes')} onClick={() => setCommitting(true)}><Icon name="commit" size={14}/><span>{t('Commit…')}</span></button>;
+  const commitButton = uncommitted.length > 0 && <button type="button" className="button primary commit-staged" title={t('Commit all uncommitted changes')} onClick={() => setCommitting(true)}><Icon name="commit" size={14}/><span>{t('Commit…')}</span></button>;
   const [outline, setOutline] = useState<OutlineItem[]>([]), [section, setSection] = useState(-1);
   const switcher = <>{navigation}<ModeSwitch mode={mode} onMode={async value => { if (await closeReadingNotes()) setMode(value); }}/>
   </>;
