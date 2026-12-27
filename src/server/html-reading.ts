@@ -132,7 +132,7 @@ async function sourceFiles(root: string, document?: string): Promise<string[]> {
 export async function sourceFingerprint(root: string, document: string): Promise<string> {
   const hash = createHash('sha256');
   // The version also retires conversions an older completeness check let through.
-  hash.update(`html-reading-v8\0document\0${document}\0`);
+  hash.update(`html-reading-v9\0document\0${document}\0`);
   for (const file of await sourceFiles(root, document)) {
     const absolute = path.join(root, file);
     let stat: fs.Stats;
@@ -217,6 +217,9 @@ const fold = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[
 const plainLabel = (title: string) => /[\\${}~^_&%#]/.test(title) ? '' : fold(title);
 // What a converter may put before a title when it does not tag the number.
 const NUMBER_PREFIX = /^(?:appendix|section)?(?:\d+|[ivxlcdm]+|[a-z])?$/;
+// Title-block and page furniture: text from command arguments (\author,
+// \date, \keywords) or from the converter itself, never the body's prose.
+const FRONT_MATTER = /\bltx_(?:authors|creator|dates|subtitle|keywords|classification|page_header|page_footer|page_logo)\b/;
 
 /** Why converted HTML is not the whole manuscript, or null when it is: a
  *  body section per source heading, each plainly titled heading as often
@@ -229,12 +232,17 @@ function conversionGap(html: string, titles: string[], prose: boolean): string |
     && !node.attrs.some(attr => attr.name === 'hidden' || (attr.name === 'style'
       && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/i.test(attr.value))));
   const heading = (node: Node) => 'tagName' in node && /^h[1-6]$/.test(node.tagName);
-  const body = (node: Node): boolean => {
-    if (!visible(node) || heading(node)) return false;
+  const content = (skip: (node: Node) => boolean) => function has(node: Node): boolean {
+    if (!visible(node) || heading(node) || skip(node)) return false;
     if ('value' in node) return Boolean(node.value.trim());
     if ('tagName' in node && node.tagName === 'img') return node.attrs.some(a => a.name === 'src' && a.value !== '#');
-    return 'childNodes' in node && node.childNodes.some(body);
+    return 'childNodes' in node && node.childNodes.some(has);
   };
+  const body = content(() => false);
+  // Authors, dates, keywords and the page footer survive a conversion that
+  // dropped everything else, so they are not the source's prose.
+  const ownText = content(node => 'tagName' in node
+    && (node.tagName === 'footer' || node.attrs.some(a => a.name === 'class' && FRONT_MATTER.test(a.value))));
   // A heading's words, without the number the converter tagged.
   const text = (node: Node): string => 'value' in node ? node.value
     : 'tagName' in node && node.attrs.some(a => a.name === 'class' && /\bltx_tag\b/.test(a.value)) ? ''
@@ -271,15 +279,30 @@ function conversionGap(html: string, titles: string[], prose: boolean): string |
   // Section wrappers alone can be the same section twice with another
   // missing. Titles are compared once the converter is seen to print them as
   // written; a title TeX may change can stand for any heading.
-  const shown = (label: string) => sections.filter(title => title.endsWith(label) && NUMBER_PREFIX.test(title.slice(0, title.length - label.length))).length;
-  if (structured && labels.some(label => label && shown(label))) {
+  // Each heading counts for one source title: its own words when a source
+  // title is exactly that ("A Model" is not "Model" under appendix A),
+  // otherwise one title it ends with after an untagged number.
+  const written = new Map<string, number>(), shown = new Map<string, number>();
+  for (const label of labels) if (label) written.set(label, (written.get(label) ?? 0) + 1);
+  const count = (label: string) => shown.set(label, (shown.get(label) ?? 0) + 1);
+  const owed = (label: string) => written.get(label)! - (shown.get(label) ?? 0);
+  const numbered: string[][] = [];
+  for (const title of sections) {
+    if (written.has(title)) { count(title); continue; }
+    const fits = [...written.keys()].filter(label => title.endsWith(label) && NUMBER_PREFIX.test(title.slice(0, title.length - label.length)));
+    if (fits.length) numbered.push(fits);
+  }
+  // Headings with the fewest readings choose first; each takes the title
+  // still owed the most, the longest on a tie.
+  for (const fits of numbered.sort((a, b) => a.length - b.length))
+    count(fits.reduce((best, label) => owed(label) > owed(best) || (owed(label) === owed(best) && label.length > best.length) ? label : best));
+  if (structured && shown.size) {
     const changeable = labels.filter(label => !label).length;
-    const surplus = (label: string) => label ? shown(label) - labels.filter(other => other === label).length : 0;
-    const missing = labels.findIndex(label => surplus(label) < 0), repeated = labels.findIndex(label => surplus(label) > changeable);
+    const missing = labels.findIndex(label => label && owed(label) > 0), repeated = labels.findIndex(label => label && -owed(label) > changeable);
     if (missing >= 0) return `section "${titles[missing]}" is missing`;
     if (repeated >= 0) return `section "${titles[repeated]}" is repeated`;
   }
-  return prose && !body(document) ? 'nothing to read in the body' : null;
+  return prose && !ownText(document) ? 'nothing to read in the body' : null;
 }
 
 export function sanitizeHtml(html: string, assetUrl: (relpath: string) => string, anchors?: HtmlSourceIndex): string {

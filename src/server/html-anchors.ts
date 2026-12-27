@@ -90,12 +90,18 @@ export function sourceSectionTitles(root: string, document: string): string[] {
 /** Whether the body holds prose of its own, beyond commands and their
  *  arguments: such a manuscript cannot convert to a page with nothing to read. */
 export function sourceHasBodyText(root: string, document: string): boolean {
-  let text = bodySource(root, document), before: string;
-  do {
-    before = text;
-    text = text.replace(/\\[a-zA-Z@]+\*?(?:[ \t]*\[[^\][]*\]|[ \t]*\{[^{}]*\})*/g, ' ');
-  } while (text !== before);
-  return /\p{L}{3,}/u.test(text);
+  const text = bodySource(root, document), command = /\\[a-zA-Z@]+\*?/g, prose = /\p{L}{3,}/u;
+  let start = 0, match: RegExpExecArray | null;
+  while ((match = command.exec(text))) {
+    if (prose.test(text.slice(start, match.index))) return true;
+    // A title or author can contain commands of its own. Consume the
+    // balanced arguments together so their contents cannot look like prose.
+    start = command.lastIndex;
+    let group;
+    while ((group = readGroup(text, skipSpace(text, start)))) start = group.next;
+    command.lastIndex = start;
+  }
+  return prose.test(text.slice(start));
 }
 
 /** The manuscript flattened in reading order: \input/\include expanded in
@@ -284,6 +290,11 @@ interface TokenizerState {
   envStack: { name: string; mode: TokenizerState['mode'] }[];
 }
 
+function skipSpace(raw: string, at: number) {
+  while (raw[at] === ' ' || raw[at] === '\t') at++;
+  return at;
+}
+
 /** Reads one balanced {...} or [...] group at `at`, returning its inner
  *  text and the index past it, or null when `at` does not open a group. */
 function readGroup(raw: string, at: number): { inner: string; next: number } | null {
@@ -319,10 +330,6 @@ export function buildHtmlSourceIndex(root: string, document: string): HtmlSource
     else if (state.mode === 'math') emit(math, segment, value);
   };
 
-  const skipSpace = (raw: string, at: number) => {
-    while (raw[at] === ' ' || raw[at] === '\t') at++;
-    return at;
-  };
   const tokenize = (segment: Segment, raw: string, depth: number) => {
     let index = 0;
     while (index < raw.length) {
