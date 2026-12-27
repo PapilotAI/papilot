@@ -11,6 +11,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { REVIEW_LAYOUT_COMMAND, REVIEW_LAYOUT_STATE, type ReviewLayoutCommand, type ReviewLayoutState } from "./review-layout.ts";
 import type {
   ActionKind,
   ChangeBlock,
@@ -2952,6 +2953,25 @@ export function ReviewApp({
   }, [compare, detail?.round, paperView, compareUnavailable, chosenLayout]);
   const [compareOpened, setCompareOpened] = useState(false);
   useEffect(() => { if (compare) setCompareOpened(true); }, [compare]);
+  // The workspace may draw the side-by-side switch in its own toolbar.
+  // Counts claims: every claim, including one after the host remounts, is answered.
+  const [hostLayout, setHostLayout] = useState(0);
+  useEffect(() => {
+    const command = (event: Event) => {
+      const detail = (event as CustomEvent<ReviewLayoutCommand>).detail;
+      if (detail?.type === "claim") setHostLayout(value => value + 1);
+      else if (detail?.type === "compare") {
+        const next = detail.compare ? "side-by-side" : "stacked";
+        saveLayout(next);
+        setChosenLayout(next);
+      }
+    };
+    window.addEventListener(REVIEW_LAYOUT_COMMAND, command);
+    return () => window.removeEventListener(REVIEW_LAYOUT_COMMAND, command);
+  }, []);
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent<ReviewLayoutState>(REVIEW_LAYOUT_STATE, { detail: { available: canCompare, compare } }));
+  }, [canCompare, compare, hostLayout]);
   // What the author reads now compiles first: the page says which view it
   // shows while it is on screen.
   useEffect(() => {
@@ -3019,7 +3039,7 @@ export function ReviewApp({
         </div>
         {!phoneDock && navigation.length > 0 && (
           <div className="change-nav" role="group" aria-label={t("Change map")}>
-            <button
+            {navigation.length > 1 && <button
               type="button"
               className="ghost nav change-nav-prev"
               aria-label={t("Previous change")}
@@ -3031,20 +3051,21 @@ export function ReviewApp({
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="m15 18-6-6 6-6" />
               </svg>
-            </button>
+            </button>}
             <button
               type="button"
               className="ghost change-nav-position"
               title={t("Change {n}", { n: activeStop + 1 })}
               onClick={() => select(activeStop)}
             >
-              <span>
+              {/* One change has no position to show or steps to take. */}
+              {navigation.length > 1 ? <span>
                 <span className="change-nav-full">{t("Change {n}", { n: navPos })}</span>
                 <span className="change-nav-short" aria-hidden="true">{navPos}</span>
                 <span className="change-nav-total"> / {navigation.length}</span>
-              </span>
+              </span> : <span>{t("1 change")}</span>}
             </button>
-            <button
+            {navigation.length > 1 && <button
               type="button"
               className="ghost nav change-nav-next"
               aria-label={t("Next change")}
@@ -3056,7 +3077,7 @@ export function ReviewApp({
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="m9 18 6-6-6-6" />
               </svg>
-            </button>
+            </button>}
             {/* Side by side has no change cards: the current change's tasks show here. */}
             {compare && (() => { const origin = activeStop >= 0 ? originOf(stops[activeStop].units) : null; return origin && <OriginLabel origin={origin} />; })()}
           </div>
@@ -3173,7 +3194,7 @@ export function ReviewApp({
               {t("Undo revert")}
             </button>
           )}
-          {canCompare && (
+          {canCompare && !hostLayout && (
             <button
               type="button"
               className="ghost layout-toggle"

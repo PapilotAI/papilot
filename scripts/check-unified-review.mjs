@@ -325,7 +325,7 @@ try {
   await expect(fourthChip).toHaveAttribute('aria-pressed', 'true');
   const zoomChip = page.getByRole('combobox', { name: 'Zoom', exact: true });
   await expect(zoomChip).toHaveAttribute('data-value', 'page-width');
-  await viewer().locator('button.layout-toggle').click();
+  await page.locator('.review-host-bar button.layout-toggle').click();
   const multiSpot = viewer().locator('.compare-spot[data-stop="2"][data-units="third fourth"]');
   await expect(multiSpot).toBeVisible();
   await expect(zoomChip).toHaveAttribute('data-value', 'page-fit');

@@ -80,11 +80,12 @@ export function GitDiffView({ path, scopeLabel, revision, live = false, load, on
         <div className="git-diff-title" title={path}><strong>{path.slice(slash + 1)}</strong>{slash > 0 && <span>{path.slice(0, slash)}</span>}</div>
         {scopeLabel && <span className="git-diff-scope" title={scopeLabel}>{scopeLabel}</span>}
         {diff && <span className="git-diff-totals" aria-label={t('{added} lines added, {deleted} lines removed', { added: parsed.added, deleted: parsed.deleted })}><span className="add">+{parsed.added}</span><span className="del">−{parsed.deleted}</span></span>}
-        <div className="git-diff-navigation">
-          <span className="git-diff-position">{parsed.changes.length ? `${current + 1} / ${parsed.changes.length}` : ''}</span>
+        {/* A single change needs no position or steps. */}
+        {parsed.changes.length > 1 && <div className="git-diff-navigation">
+          <span className="git-diff-position">{`${current + 1} / ${parsed.changes.length}`}</span>
           <button type="button" className="icon-button" aria-label={t('Previous change')} title={t('Previous change')} disabled={!parsed.changes.length || current === 0} onClick={() => jump(current - 1)}><Icon name="arrowUp" size={15}/></button>
           <button type="button" className="icon-button" aria-label={t('Next change')} title={t('Next change')} disabled={!parsed.changes.length || current === parsed.changes.length - 1} onClick={() => jump(current + 1)}><Icon name="arrowDown" size={15}/></button>
-        </div>
+        </div>}
         {tools}
       </div>
     </div>

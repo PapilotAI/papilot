@@ -424,7 +424,9 @@ try {
   await side.locator('[data-tab="task-source"] .panel-tab-close').click();
 
   // Side-by-Side source button dispatches to the workspace editor without leaving Side-by-Side.
-  const sideBySide = viewer.getByRole('button', { name: 'Side by side', exact: true });
+  // The switch sits beside zoom in the PDF toolbar, and the viewer leaves its own out.
+  const sideBySide = page.locator('.review-host-bar').getByRole('button', { name: 'Side by side', exact: true });
+  await expect(viewer.getByRole('button', { name: 'Side by side', exact: true })).toHaveCount(0);
   await expect(sideBySide).toBeVisible();
   await sideBySide.click();
   await expect(sideBySide).toHaveAttribute('aria-pressed', 'true');

@@ -218,6 +218,7 @@ export const zhCN: Record<string, string> = {
 
   // Bibliography entries and their online checks
   Bibliography: "参考文献",
+  "1 change": "1 处改动",
   "From task: {title}": "来自任务：{title}",
   "From {n} task": "来自 {n} 个任务",
   "From {n} tasks": "来自 {n} 个任务",
