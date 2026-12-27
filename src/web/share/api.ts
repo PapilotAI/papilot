@@ -58,12 +58,25 @@ interface RequestOptions {
 // Saving again repeats the same request, which the service answers alike whether or not the first one landed.
 const REQUEST_TIMEOUT_MS = 30_000;
 
+/** A signal that aborts when the caller's does or when the time is up. AbortSignal.any does this, but Safari has it only from 17.4. */
+function requestSignal(options: RequestOptions): AbortSignal | undefined {
+  if (options.timeout === false) return options.signal;
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const caller = options.signal;
+  if (!caller) return timeout;
+  const either = new AbortController();
+  for (const signal of [caller, timeout]) {
+    if (signal.aborted) either.abort(signal.reason);
+    else signal.addEventListener('abort', () => either.abort(signal.reason), { once: true });
+  }
+  return either.signal;
+}
+
 // The link and participant tokens travel in headers only: never in a path, a query or a cookie.
 async function request(url: string, options: RequestOptions): Promise<Response> {
   const headers: Record<string, string> = { [SHARE_HEADER_LINK]: options.linkToken };
   if (options.participantToken) headers[SHARE_HEADER_PARTICIPANT] = options.participantToken;
   if (options.body !== undefined) headers['Content-Type'] = 'application/json; charset=utf-8';
-  const signals = [...(options.signal ? [options.signal] : []), ...(options.timeout === false ? [] : [AbortSignal.timeout(REQUEST_TIMEOUT_MS)])];
   let response: Response;
   try {
     response = await fetch(url, {
@@ -72,7 +85,7 @@ async function request(url: string, options: RequestOptions): Promise<Response> 
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       credentials: 'omit',
       cache: 'no-store',
-      signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
+      signal: requestSignal(options),
     });
   } catch (error) {
     // The caller's own abort. A timeout is a TimeoutError, reported like any request that got no answer.

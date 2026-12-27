@@ -336,11 +336,19 @@ test('a request that gets no answer in time fails as a network failure, except t
   await assert.rejects(listComments('link-token', 'participant-token'), { code: 'network', status: 0 });
   assert.deepEqual(timeout.mock.calls.map(call => call.arguments), [[30_000], [30_000]]);
 
+  // A request the viewer can also cancel stops for either reason: its own abort, or the time being up.
+  const opening = new AbortController();
+  await assert.rejects(fetchShare('link-token', opening.signal), { code: 'network', status: 0 });
+  timeout.mock.mockImplementation(() => new AbortController().signal);
+  const cancelled = fetchShare('link-token', opening.signal);
+  opening.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+
   // The PDF takes as long as it takes, and still stops when the viewer leaves the paper.
   const leaving = new AbortController();
   const download = fetchPdf('link-token', leaving.signal);
-  assert.equal(timeout.mock.callCount(), 2);
-  assert.equal(signals[2], leaving.signal);
+  assert.equal(timeout.mock.callCount(), 4);
+  assert.equal(signals[4], leaving.signal);
   leaving.abort();
   await assert.rejects(download, { name: 'AbortError' });
 });
