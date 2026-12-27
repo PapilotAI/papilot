@@ -972,7 +972,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   const [readingNotes, setReadingNotes] = useState(false);
   const [htmlLocate, setHtmlLocate] = useState<{ id: string; at: number } | null>(null);
   const htmlView = useRef<HtmlReadingHandle>(null);
-  useEffect(() => { if (notesRequest) { showMode('pdf'); setReadingNotes(true); } }, [notesRequest]);
+  useEffect(() => { if (notesRequest) showMode('pdf', () => setReadingNotes(true)); }, [notesRequest]);
   const returnedHandled = useRef('');
   useEffect(() => {
     if (!returnedPlace || returnedHandled.current === returnedPlace) return;
@@ -1016,10 +1016,19 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
     return undefined;
   }
   // The mode stays as the author left it when they come back to the paper.
-  const [mode, showMode] = useState<PdfMode>(() => {
+  const [mode, applyMode] = useState<PdfMode>(() => {
     const saved = !isPlayground && readPlace('mode:' + project.id);
     return saved === 'changes' || saved === 'html' ? saved : 'pdf';
   }), [committing, setCommitting] = useState(false);
+  // Text typed in the HTML reader exists only on screen until it is saved,
+  // so every way to another mode saves it first and stays, with the text
+  // and the error, when that fails. Without such text the mode changes at
+  // once.
+  const showMode = (value: PdfMode, then?: () => void) => {
+    const go = () => { applyMode(value); then?.(); };
+    if (value === 'html' || modeRef.current !== 'html' || !htmlView.current?.unsaved()) { go(); return; }
+    void htmlView.current.save().then(saved => { if (saved) go(); }, reportError);
+  };
   // HTML reading is built from LaTeX only; a document that stops being .tex
   // (or never was) falls back to the PDF. The manuscript's own document name
   // counts too: HTML stays readable when the PDF build itself failed.
@@ -1028,7 +1037,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   useEffect(() => { if (mode === 'html' && rootDocument && !latexDoc) showMode('pdf'); }, [mode, rootDocument, latexDoc]);
   const setMode = (value: PdfMode) => {
     if (isPlayground && value === 'changes') { window.dispatchEvent(new CustomEvent('papilot:playground-open', { detail: 'example-clarity' })); return; }
-    showMode(value); savePlace('mode:' + project.id, value); };
+    showMode(value, () => savePlace('mode:' + project.id, value)); };
   // The last build's problems sit beside Recompile and open only when asked;
   // in Changes, moving to a changed line in the editor shows its change.
   modeRef.current = mode;
@@ -1205,8 +1214,27 @@ function App() {
   });
   const messageLinkSeq = useRef(pendingMessageLink ? 1 : 0);
   const appliedMessageLinkSeq = useRef(0);
-  const [selected, setSelected] = useState(() => pendingMessageLink?.taskId || savedTask || '');
-  const [projectId, setProjectId] = useState(() => browserStorage.getItem('papilot:project') || '');
+  const [selected, applySelected] = useState(() => pendingMessageLink?.taskId || savedTask || '');
+  const [projectId, applyProjectId] = useState(() => browserStorage.getItem('papilot:project') || '');
+  // Text typed in the HTML reader exists only on screen until it is saved,
+  // so any change of project, task or page made while it holds such text
+  // saves it first and is dropped when the save fails: the reader stays
+  // with the text and the error. Changes made while that save runs follow
+  // it in order. Without such text every change applies at once.
+  const routeHold = useRef<(() => void)[] | null>(null);
+  const route = useRef(<T,>(current: () => T, apply: (value: T) => void) => (next: React.SetStateAction<T>) => {
+    const from = current(), value = typeof next === 'function' ? (next as (value: T) => T)(from) : next;
+    const step = () => apply(value);
+    if (routeHold.current) { routeHold.current.push(step); return; }
+    if (Object.is(value, from) || !manuscriptNavigationGuard.current?.readerUnsaved()) { step(); return; }
+    const steps = routeHold.current = [step];
+    const settle = (saved: boolean) => { routeHold.current = null; if (saved) steps.forEach(run => run()); };
+    saveNotesRef.current().then(settle, error => { settle(false); reportErrorRef.current(error); });
+  }).current;
+  const saveNotesRef = useRef<() => Promise<boolean>>(async () => true), reportErrorRef = useRef<(error: unknown) => void>(() => undefined);
+  const projectIdRef = useRef(projectId); projectIdRef.current = projectId;
+  const setSelected = useRef(route(() => selectedRef.current, applySelected)).current;
+  const setProjectId = useRef(route(() => projectIdRef.current, applyProjectId)).current;
   const [timeline, setTimeline] = useState<{ taskId: string; items: TimelineItem[] }>({ taskId: '', items: [] });
   const [itemsLoading, setItemsLoading] = useState(false);
   const [timelineError, setTimelineError] = useState({ taskId: '', message: '' });
@@ -1357,7 +1385,9 @@ function App() {
   };
   // Without a task, the main area shows the manuscript or a tool from the
   // sidebar's Tools menu, such as the reference check.
-  const [page, setPage] = useState<'manuscript' | 'library' | 'git'>(() => browserStorage.getItem('papilot:page') === 'git' ? 'git' : 'manuscript');
+  const [page, applyPage] = useState<'manuscript' | 'library' | 'git'>(() => browserStorage.getItem('papilot:page') === 'git' ? 'git' : 'manuscript');
+  const pageRef = useRef(page); pageRef.current = page;
+  const setPage = useRef(route(() => pageRef.current, applyPage)).current;
   useEffect(() => { browserStorage.setItem('papilot:page', page); }, [page]);
   const [region, setRegion] = useState(false);
   const [activeNote, setActiveNote] = useState('');
@@ -2273,6 +2303,7 @@ function App() {
   // save succeeds, so the click waits for the outcome and stays on failure.
   // That save is the one this click needed: it is not started again, since
   // nothing can be typed while it runs, and the last click names where to go.
+  saveNotesRef.current = saveManuscriptNotes; reportErrorRef.current = reportError;
   function leaveManuscriptFor(go: () => void) {
     const running = manuscriptSave.current;
     if (!manuscriptOpen || (running && !manuscriptNavigationGuard.current?.readerUnsaved())) { go(); return; }

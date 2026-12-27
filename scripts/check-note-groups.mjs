@@ -726,6 +726,48 @@ try {
   await page.locator('.manuscript-link').click();
   await page.reload();
   await htmlMode.click();
+  // Every other way out of the reader saves its text first as well, and
+  // stays with the text and the error when that fails: the mode switch by
+  // mouse and by keyboard, Changes, and the command palette's pages.
+  await openNotes();
+  await startEdit('second-paragraph', 'Kept through every way out.');
+  edits.length = 0; posted.length = 0; editFails = true;
+  const palette = async command => {
+    await page.keyboard.press('ControlOrMeta+k');
+    const dialog = page.locator('dialog[data-command-palette="true"]');
+    await dialog.locator('input').fill(command);
+    await expect(dialog.getByText(command, { exact: true }).first()).toBeVisible();
+    await page.keyboard.press('Enter');
+  };
+  const outs = [() => pdfMode.click(), () => pdfMode.press('Enter'), () => page.locator('.pdf-modes button[aria-label="Changes"]').click(),
+    () => palette('Open Library'), () => palette('Open My notes')];
+  for (const [index, out] of outs.entries()) {
+    await out();
+    await expect.poll(() => edits.length).toBe(index + 1);
+    await expect(sheet.getByRole('alert')).toContainText('refused to save this edit');
+    await expect(editBox).toHaveValue('Kept through every way out.');
+    await expect(readerFrame).toBeVisible();
+    await page.waitForTimeout(150);
+    assert.equal(edits.length, index + 1, 'each way out sends the edit once');
+  }
+  // The same ways out leave once the save goes through, sending it once.
+  editFails = false;
+  await pdfMode.press('Enter');
+  await expect(pdfText).toBeVisible();
+  await expect(readerFrame).toHaveCount(0);
+  assert.deepEqual([edits.length, comment('second-paragraph')], [outs.length + 1, 'Kept through every way out.']);
+  await htmlMode.click();
+  await openNotes();
+  await addNote.click();
+  await newBox.fill('A new note saved by the palette.');
+  await palette('Open Library');
+  await expect(page.locator('.library-link')).toHaveAttribute('aria-current', 'page');
+  await expect(readerFrame).toHaveCount(0);
+  assert.deepEqual([posted.length, notes.filter(note => note.comment === 'A new note saved by the palette.').length], [1, 1]);
+  notes = notes.filter(note => note.comment !== 'A new note saved by the palette.');
+  await page.locator('.manuscript-link').click();
+  await page.reload();
+  await htmlMode.click();
   // A long selection inside one long bibliography entry is stored whole
   // behind its citation key; a short one still quotes the entry.
   const entryText = await reader.locator('#bib\\.smith2020').evaluate(element => element.textContent);
@@ -836,5 +878,5 @@ try {
   await expect(exportWithNotes).toBeEnabled();
   await page.keyboard.press('Escape');
   assert.deepEqual(errors, []);
-  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, margin tags, a slow document, phone layout and wide tables, pending edits and guarded sidebar exits.');
+  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, margin tags, a slow document, phone layout and wide tables, pending edits, and guarded ways out of the reader.');
 } finally { await browser.close(); await server.close(); }
