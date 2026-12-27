@@ -91,7 +91,8 @@ Starting a task every ten minutes, each taking six, gives $A = 0.6$ and $C(2, A)
   const channel = process.env.PAPILOT_BROWSER_CHANNEL || 'chrome';
   browser = await chromium.launch({ channel, headless: true }).catch(() => chromium.launch({ headless: true }));
   const now = Date.UTC(2026, 10, 5, 12);
-  const runtime = { connected: true, authenticated: true, account: null, error: null, installed: true, models: [] };
+  const runtime = { connected: true, authenticated: true, account: null, error: null, installed: true,
+    models: [{ id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', isDefault: true, efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' }] };
   const task = { id: 'readme-task', projectId: 'paper', name: proposal.name, title: proposal.title, instructions: '', agent: 'codex', model: null,
     worktree: proposal.worktree, threadId: 'thread', turnId: null, status: 'reviewing', createdAt: now, updatedAt: now, feedbackCursor: 0, error: null,
     review: app.review.summary(proposal.name) };

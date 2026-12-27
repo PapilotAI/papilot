@@ -169,11 +169,6 @@
     "textHash": "13bd6e86a13953ee766a25f05e42657537877e498b506145a826164adaaf4a04",
     "model": "gemini-4-argon-medium"
   },
-  "Default model": {
-    "revision": "b86c5c378c88bd7908757b00117965a8d0d846c5123a8b9f377887530fa103da",
-    "textHash": "a1e90f7fdbbf8c0a404052490c2a430344137a9506b224b5ae1e26b0e6148fec",
-    "model": "gemini-4-argon-medium"
-  },
   "Discuss Papilot on GitHub": {
     "revision": "0365a3153312de88d5d6f190a95351955bc0bc4c8caf5c8d12043a98396df230",
     "textHash": "d01eb4811ed0c8ad70b1bc05b40336b229fa8631645c88b275fae380fac0bcf5",
@@ -399,11 +394,6 @@
     "textHash": "68568d0ba091a670f8455b6f44f75215ce281439ce4bea235eddaf82a2083ddb",
     "model": "gemini-4-argon-medium"
   },
-  "Pushed to the remote.": {
-    "revision": "443cad9a0ce593cab15abc3c0fd19d261e32354e2981f75b27ad5c0934e16473",
-    "textHash": "d4e8e6daa18373470002e31bc22b864f923e0b1b68e9a15044ede11f4f21c54d",
-    "model": "gemini-4-argon-high"
-  },
   "Read the guide": {
     "revision": "7114442d8b252c1cf0d1ad16355d7063a2d01025303ef46b1129f457d4ba1993",
     "textHash": "8c675439c2b2eac99e07b84d2ecca7bf9338d68c0e96b574978d34a2f8b56816",
@@ -518,11 +508,6 @@
     "revision": "42da14857843e7b5f495a8d233c2b3a63bc653ccccce916f2dfd001affcdff2c",
     "textHash": "2db7a84e6001c36f2fa30101ce6b7db3e755d33f4a65c7709b19a7829b8a4dc3",
     "model": "manual"
-  },
-  "The model menu below the chat: switching from Codex to Claude's Opus 5.5 keeps the conversation, and Claude answers the next request": {
-    "revision": "809081c997697c0278cda3bd273e73b4f7635789369825d2385d9c9c206f05fc",
-    "textHash": "f519946916765bf2308c8ba167fe71b26c20de0f917e1a7b4508c411d2f35213",
-    "model": "gemini-4-argon-high"
   },
   "The proof is by induction on <del><i>e</i></del>.": {
     "revision": "5a2de90fbce3ee5a1a688e74bfaa08c60760f7b698a81ee239b2ff0b8ac3e1ad",

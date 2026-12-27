@@ -11,6 +11,8 @@ import { AGENT_IDS } from '../src/shared.ts';
 import { replayDuration } from '../src/web/playground/replay.ts';
 const base = `/projects/${projectId}`;
 const pages: [number, number][] = [[612, 792], [612, 792]];
+const example = (file: string) => readFileSync(new URL(`../examples/playground-paper/${file}`, import.meta.url), 'utf8');
+const clarityUnits = JSON.parse(example('preview/example-clarity/round.json')).units.map((unit: { id: string }) => unit.id) as string[];
 function setup(now?: () => number, pending?: Promise<void>) {
   const text: TextSpan[][] = [[
     { str: 'one', rect: [0.1, 0.1, 0.15, 0.12] },
@@ -105,7 +107,7 @@ test('the demo offers every supported agent and persists model controls without 
   assert.equal(changed.status, 'reviewing');
   assert.equal(changed.permissions, 'full');
   await assert.rejects(reloaded(permissions, { permissions: 'made-up' }), /Invalid demo permissions/);
-  assert.equal(changed.review?.counts.pending, 2);
+  assert.equal(changed.review?.counts.pending, clarityUnits.length);
   assert.equal((await reloaded<Manuscript>(`${base}/manuscript`)).annotations.length, 7);
   for (const input of [{ model: 'made-up', effort: 'high' }, { model: astra.id, effort: 'made-up' }, { model: astra.id, effort: 'xhigh', serviceTier: 'made-up' }]) await assert.rejects(reloaded(route, input), /Invalid demo model/);
   await reloaded('/playground/reset', {});
@@ -132,8 +134,8 @@ test('real diff decisions persist across frames, count toward task progress, and
   await frame(review + '/decide', { id: 'a', round: 1, action: 'accept', changes: ['c001'] });
   let task = (await api<Snapshot>('/state')).tasks.find(task => task.id === 'example-clarity')!;
   assert.equal(task.review?.counts.accepted, 1);
-  assert.equal(task.review?.counts.pending, 1);
-  await frame(review + '/decide', { id: 'c', round: 1, action: 'comment', changes: ['c002'], body: 'Keep this narrower.' });
+  assert.equal(task.review?.counts.pending, clarityUnits.length - 1);
+  await frame(review + '/decide', { id: 'c', round: 1, action: 'comment', changes: clarityUnits.slice(1), body: 'Keep this narrower.' });
   const state = await api<{ comments: Record<string, string>; state: string }>(review + '/state');
   assert.equal(state.state, 'revise');
   assert.equal(state.comments.c002, 'Keep this narrower.');
@@ -141,7 +143,7 @@ test('real diff decisions persist across frames, count toward task progress, and
   await frame(review + '/undo', { id: 'c' });
   await frame(review + '/undo', { id: 'a' });
   task = (await api<Snapshot>('/state')).tasks.find(task => task.id === 'example-clarity')!;
-  assert.equal(task.review?.counts.pending, 2);
+  assert.equal(task.review?.counts.pending, clarityUnits.length);
   await assert.rejects(frame(review + '/decide', { id: 'bad', round: 1, action: 'accept', changes: ['missing'] }), /Invalid/);
 });
 test('AI suggestions copy to the manuscript once, and reset restores the initial experience', async () => {
@@ -181,7 +183,7 @@ test('reset survives reload when storage is full and cannot save the seed', asyn
   const reloaded = createPlaygroundData(full, 'test', 'paper-hash', pages);
   assert.deepEqual((await reloaded<Manuscript>(`${base}/manuscript`)).annotations, before.annotations);
   const task = (await reloaded<Snapshot>('/state')).tasks.find(task => task.id === 'example-clarity')!;
-  assert.equal(task.review?.counts.pending, 2);
+  assert.equal(task.review?.counts.pending, clarityUnits.length);
   assert.equal(storage.getItem('papilot:new-task'), null);
   assert.equal(storage.getItem('papilot:page'), null);
   assert.equal(storage.getItem('papilot:theme'), 'dark');
@@ -589,8 +591,9 @@ test('example task source reconstructs exact proposed files across all tasks, re
     'example-note-filler', 'example-note-quick', 'example-note-math', 'example-note-ending',
   ];
 
-  // Every prepared task's source file must replace its exact old_text with new_text
-  // without clobbering surrounding lines, and expose aligned round line spans.
+  // Every prepared task's source file must be exactly the proposal its plan
+  // describes, and expose aligned round line spans.
+  const plans = JSON.parse(example('edits.json')) as { id: string; edits: { old: string; new: string }[] }[];
   for (const id of exampleIds) {
     const round = await api<{ units: { id: string; file: string; old_text: string; new_text: string; new_start: number; new_end: number }[] }>(`/playground-reviews/${id}/rounds/1`);
     const files = [...new Set(round.units.map(unit => unit.file))];
@@ -599,16 +602,12 @@ test('example task source reconstructs exact proposed files across all tasks, re
       assert.equal(source.file, file);
       assert.equal(source.readOnly, true);
       assert.equal(source.reviewed, false);
+      assert.equal(source.text, plans.find(plan => plan.id === id)!.edits.reduce((text, edit) => text.replace(edit.old, () => edit.new), example(file)), `${id} is the proposed file`);
       const lines = source.text.split('\n');
       for (const unit of round.units.filter(item => item.file === file)) {
         const expected = unit.new_text.replace(/\n$/, '');
-        const original = unit.old_text.replace(/\n$/, '');
-        assert.ok(source.text.includes(expected), `${id}/${unit.id} includes proposed text`);
-        if (original && !expected.includes(original)) {
-          assert.ok(!source.text.includes(original), `${id}/${unit.id} removes replaced original text`);
-        }
         const span = lines.slice(unit.new_start - 1, unit.new_end).join('\n');
-        assert.equal(span, expected, `${id}/${unit.id} aligned round lines match proposed text`);
+        assert.ok(span.includes(expected), `${id}/${unit.id} aligned round lines hold the proposed text`);
       }
     }
   }

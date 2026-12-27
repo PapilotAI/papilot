@@ -20,7 +20,7 @@ export async function checkSiteTheme(browser, origin, watch = () => {}) {
       ['.review-change.current .review-head', dark ? 'rgba(52, 107, 241, 0.16)' : 'rgba(27, 78, 216, 0.1)'],
       ['.review-change:not(.current) .review-head', dark ? 'rgb(0, 0, 0)' : 'rgb(252, 252, 252)'],
       ['.draft-note', dark ? 'rgb(10, 10, 10)' : 'rgb(250, 250, 250)'],
-      ['.chat-bubble', dark ? 'rgba(255, 255, 255, 0.04)' : 'rgb(244, 244, 245)'],
+      ['.chat-bubble', dark ? 'rgb(35, 35, 35)' : 'rgb(235, 235, 237)'],
     ];
     for (const [selector, background] of surfaces) {
       const styles = await page.locator(selector).evaluateAll(nodes => nodes.map(el => {
