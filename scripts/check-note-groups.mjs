@@ -20,6 +20,11 @@ const snapshot = { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', n
 const git = { branch: 'main', files: [] };
 let notes = [], deleted = [], serial = 0;
 const requests = [], items = new Map();
+// The HTML reading fixture: its state per poll (told whether the poll asked
+// for a retry), its converted document, and a hold or failure for note saves.
+const htmlReady = { status: 'ready', key: 'html', document: 'main.tex' };
+let htmlState = () => htmlReady, htmlBody = '<p>Reading sample</p>', saveHold = null, saveFails = false;
+const htmlPolls = [], posted = [];
 const routeApi = async route => {
   const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
   if (url.pathname === '/api/updates') return route.fulfill({ json: { currentVersion: snapshot.version, latestVersion: null, phase: 'idle', checkedAt: 1, error: null, canUpdate: true } });
@@ -31,13 +36,23 @@ const routeApi = async route => {
   if (url.pathname.endsWith('/files')) return json({ document: null, files: [] });
   if (url.pathname.endsWith('/skills')) return json({ skills: [] });
   if (url.pathname.endsWith('/git')) return json(git);
-  if (url.pathname.endsWith('/manuscript/html')) return json({ status: 'ready', key: 'html', document: 'main.tex' });
-  if (url.pathname.endsWith('/manuscript/html/content')) return route.fulfill({ contentType: 'text/html', body: '<p>Reading sample</p>' });
+  if (url.pathname.endsWith('/manuscript/html')) {
+    const retry = url.searchParams.get('retry') === '1';
+    htmlPolls.push(retry); return json(htmlState(retry));
+  }
+  // "View in PDF" opens the PDF with the source at the passage's lines.
+  if (url.pathname.endsWith('/manuscript/source')) return json({ file: 'main.tex', revision: 'r1', text: Array.from({ length: 45 }, (_, line) => `Source line ${line + 1}.`).join('\n'), base: null, passage: [0, 0], focus: [0, 0], drifted: false });
+  if (url.pathname.endsWith('/manuscript/source/place')) return json({ place: null });
+  if (url.pathname.endsWith('/manuscript/completions')) return json({ bibliography: [], labels: [], macros: [], figures: [], texFiles: [] });
+  if (url.pathname.endsWith('/manuscript/html/content')) return route.fulfill({ contentType: 'text/html', body: htmlBody });
   if (url.pathname.endsWith('/manuscript')) return json({ git, document: 'main.tex', build: { status: 'ready', key: 'pdf', pages: [[612, 792], [612, 792]] }, annotations: notes });
   if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
   if (url.pathname.endsWith('/manuscript/words')) return json(JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'))[Number(url.searchParams.get('page'))]);
   if (url.pathname.endsWith('/annotations')) {
     const body = route.request().postDataJSON();
+    posted.push(body);
+    if (saveHold) await saveHold;
+    if (saveFails) return route.fulfill({ status: 500, json: { error: 'The fixture refused to save this note.' } });
     const note = { ...body, comment: body.comment || '', id: `mark-${++serial}`, projectId: 'paper', source: null, createdAt: serial };
     notes.push(note); return json(note);
   }
@@ -357,6 +372,126 @@ try {
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.screenshot({ path: 'test-results/note-groups-stamps-dark.png', fullPage: true });
   await page.emulateMedia({ colorScheme: 'light' });
+
+  // --- HTML reading: retry, failed saves, anchor precision, shared source lines ---
+  const pdfMode = page.locator('.pdf-modes button[aria-label="PDF"]'), htmlMode = page.locator('.pdf-modes button[aria-label="HTML"]');
+  const pdfText = page.locator('.page[data-page-number="1"] .textLayer span').first();
+  const readerFrame = page.locator('.html-reading-frame'), reader = page.frameLocator('.html-reading-frame');
+  notes = [];
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await pdfText.waitFor();
+  // A conversion that fails again at once. Each "Try building again" asks
+  // the server to retry exactly once; the polls that follow must not, or
+  // the server restarts the conversion forever and the failure never shows.
+  let converts = false;
+  const failed = { status: 'failed', document: 'main.tex', error: 'Converting to HTML failed.\nfixture converter exploded' };
+  htmlState = retry => converts ? htmlReady : retry ? { status: 'building', document: 'main.tex' } : failed;
+  htmlPolls.length = 0;
+  await htmlMode.click();
+  const tryAgain = page.getByRole('button', { name: 'Try building again', exact: true });
+  const failure = page.locator('.review-placeholder [role="alert"]');
+  await expect(failure).toContainText('fixture converter exploded');
+  assert.deepEqual(htmlPolls.filter(Boolean), [], 'opening the reader does not ask for a retry');
+  await tryAgain.click();
+  await expect(page.getByText('Preparing the HTML reading view…')).toBeVisible();
+  await expect(failure).toContainText('fixture converter exploded', { timeout: 10_000 });
+  await expect(tryAgain).toBeVisible();
+  assert.equal(htmlPolls.filter(Boolean).length, 1, 'one click retries once; the building polls after it do not');
+  await tryAgain.click();
+  await expect(page.getByText('Preparing the HTML reading view…')).toBeVisible();
+  await expect(failure).toContainText('fixture converter exploded', { timeout: 10_000 });
+  assert.equal(htmlPolls.filter(Boolean).length, 2, 'a later click retries again');
+  await page.screenshot({ path: 'test-results/html-reading-failed-retry.png', fullPage: true });
+  await page.getByRole('button', { name: 'Back to PDF', exact: true }).click();
+  await expect(pdfText).toBeVisible();
+  await expect(readerFrame).toHaveCount(0);
+  // A third retry that succeeds reaches the document through ordinary polling.
+  const stamp = (lines, extra = '') => `data-papilot-file="main.tex" data-papilot-lines="${lines}-${lines}" data-papilot-kind="para"${extra}`;
+  htmlBody = `<h2 id="intro" data-papilot-file="main.tex" data-papilot-lines="3-3" data-papilot-kind="heading">Introduction</h2>
+    <p id="short" ${stamp(3, ' data-papilot-precision="section"')}>Hi.</p>
+    <p id="exact" ${stamp(8)}>A paragraph long enough to anchor against the source text here.</p>
+    <p id="first" ${stamp(21)}>First short paragraph.</p>
+    <p id="second" ${stamp(21)}>The distinctive longer paragraph has its own quote and anchor.</p>
+    <h2 id="results" data-papilot-file="main.tex" data-papilot-lines="30-30" data-papilot-kind="heading">Results</h2>
+    <p id="results-text" ${stamp(30)}>Here we describe the complete results of the study and present data.</p>
+    <ul><li id="item-one" ${stamp(40)}>First item about the apparatus.</li><li id="item-two" ${stamp(40)}>Second item about the calibration.</li></ul>
+    <p id="buffer" ${stamp(50)}>Buffer at rest.</p><p id="acidity" ${stamp(50)}>Final pH stayed stable.</p>
+    <p id="cjk-one" ${stamp(60)}>第一段没有相关内容。</p><p id="cjk-two" ${stamp(60)}>第二段讨论模型的误差。</p>`;
+  await htmlMode.click();
+  await expect(failure).toContainText('fixture converter exploded');
+  htmlState = retry => { if (retry) converts = true; return converts ? retry ? { status: 'building', document: 'main.tex' } : htmlReady : failed; };
+  await tryAgain.click();
+  await expect(reader.locator('#exact')).toBeVisible({ timeout: 10_000 });
+  htmlState = () => htmlReady;
+
+  // A note whose save fails stays open with its text: "View in PDF" must
+  // not leave the reader while the save is running or after it failed.
+  const htmlTools = page.getByRole('toolbar', { name: 'Marking tools' }).filter({ visible: true });
+  const htmlNote = htmlTools.getByRole('button', { name: 'Note', exact: true });
+  // The reader starts on Select each time it opens; pick the note tool.
+  const tapWithNote = async id => {
+    if (await htmlNote.getAttribute('aria-pressed') !== 'true') await htmlNote.click();
+    await reader.locator(`#${id}`).click();
+  };
+  await tapWithNote('exact');
+  const sheet = page.getByRole('dialog', { name: 'Annotate', exact: true });
+  const viewInPdf = sheet.getByRole('button', { name: 'View in PDF', exact: true });
+  await sheet.getByRole('textbox').fill('Typed text that must survive a failed save.');
+  let release; saveHold = new Promise(resolve => { release = resolve; }); saveFails = true; posted.length = 0;
+  await viewInPdf.click();
+  await expect(viewInPdf).toBeDisabled();
+  await expect(sheet.getByRole('button', { name: 'Saving…', exact: true })).toBeDisabled();
+  await expect(readerFrame).toBeVisible();
+  release(); saveHold = null;
+  await expect(sheet.getByRole('alert')).toBeVisible();
+  await expect(viewInPdf).toBeEnabled();
+  await expect(readerFrame).toBeVisible();
+  await expect(sheet.getByRole('textbox')).toHaveValue('Typed text that must survive a failed save.');
+  assert.equal(notes.length, 0);
+  await page.screenshot({ path: 'test-results/html-reading-save-failed.png', fullPage: true });
+  saveFails = false;
+  await viewInPdf.click();
+  await expect(pdfText).toBeVisible();
+  await expect(readerFrame).toHaveCount(0);
+  assert.equal(notes.length, 1, 'the retried save stored the note before leaving');
+  assert.equal(posted.length, 2);
+  assert.equal(posted[1].comment, 'Typed text that must survive a failed save.');
+  assert.deepEqual([posted[1].source, posted[1].anchorPrecision], [{ file: 'main.tex', lines: [8, 8] }, 'exact'], 'a matched paragraph is its own exact source');
+  // A block stamped with its section heading's lines is section-level.
+  await htmlMode.click();
+  await tapWithNote('short');
+  await sheet.getByRole('textbox').fill('Short paragraph note.');
+  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => notes.length).toBe(2);
+  assert.deepEqual([posted[2].source, posted[2].anchorPrecision, posted[2].quote], [{ file: 'main.tex', lines: [3, 3] }, 'section', 'Hi.'],
+    'the heading lines are not the exact source of the paragraph that borrowed them');
+
+  // Passages sharing a source line are told apart by the quoted words.
+  const placed = (id, lines, quote) => ({ id, projectId: 'paper', key: 'pdf', page: 0, rect: [0, 0, 1, 0.001], quote, comment: 'Shared line.', anchorPrecision: 'exact', source: { file: 'main.tex', lines: [lines, lines] }, createdAt: 200 + lines });
+  notes = [placed('second-paragraph', 21, 'own quote and anchor'), placed('heading-text', 30, 'complete results of the study'), placed('second-item', 40, 'Second item about the calibration.'),
+    // A two-character selection still names its passage among those sharing the line.
+    placed('two-letters', 50, 'pH'), placed('two-characters', 60, '模型')];
+  await page.reload();
+  await htmlMode.click();
+  for (const [id, note] of [['second', 'second-paragraph'], ['results-text', 'heading-text'], ['item-two', 'second-item'], ['acidity', 'two-letters'], ['cjk-two', 'two-characters']])
+    await expect(reader.locator(`#${id}`)).toHaveAttribute('data-papilot-note-ids', note);
+  for (const id of ['first', 'results', 'item-one', 'buffer', 'cjk-one']) await expect(reader.locator(`#${id}`)).not.toHaveAttribute('data-papilot-note-ids', /.+/);
+  await page.screenshot({ path: 'test-results/html-reading-shared-lines.png', fullPage: true });
+  await pdfMode.click();
+  await expect(pdfText).toBeVisible();
+  // Notes still waiting for a place on the PDF are not PDF notes to export;
+  // a real mark on the first page is.
+  const exportWithNotes = page.getByRole('menuitem', { name: 'Export PDF with notes', exact: true });
+  await page.getByRole('button', { name: 'Share', exact: true }).click();
+  await expect(exportWithNotes).toBeDisabled();
+  await page.keyboard.press('Escape');
+  notes = [...notes, { ...notes[0], id: 'first-page-mark', rect: [0.12, 0.14, 0.45, 0.17], rects: [[0.12, 0.14, 0.45, 0.17]], source: null }];
+  await page.reload();
+  await pdfText.waitFor();
+  await page.getByRole('button', { name: 'Share', exact: true }).click();
+  await expect(exportWithNotes).toBeEnabled();
+  await page.keyboard.press('Escape');
   assert.deepEqual(errors, []);
-  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, and mobile marking.');
+  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision and shared-line placement.');
 } finally { await browser.close(); await server.close(); }

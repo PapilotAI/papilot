@@ -112,6 +112,19 @@ test('the bibliography command and PDF search fragments come from the quote and 
   write('appendix/reference.tex', 'A table. \\printbibliography\n');
   assert.deepEqual(await findBibliographyCommand(root), { file: 'main.tex', lines: [5, 5] },
     'the root document wins and a commented command does not count');
+  // biblatex prints with \printbibliography, which has no braced argument.
+  for (const [command, why] of [
+    ['\\printbibliography', 'a plain \\printbibliography'],
+    ['\\printbibliography[heading=bibintoc, title={References}]', 'an optional-argument \\printbibliography'],
+    ['\\begin{thebibliography}{9}', 'a manual bibliography'],
+    ['Text. \\bibliography {refs} % \\printbibliography', 'a classic command with a trailing comment'],
+  ]) {
+    write('main.tex', `\\documentclass{article}\n\\addbibresource{refs.bib}\n\\bibliographystyle{plain}\n\\begin{document}\nText.\n% \\printbibliography\n${command}\n\\end{document}\n`);
+    assert.deepEqual(await findBibliographyCommand(root), { file: 'main.tex', lines: [7, 7] }, why);
+  }
+  write('main.tex', '\\documentclass{article}\n\\bibliographystyle{plain}\n\\begin{document}\n% \\printbibliography\n\\printbibheading\nText 100\\% done.\n\\end{document}\n');
+  fs.rmSync(path.join(root, 'appendix'), { recursive: true });
+  assert.equal(await findBibliographyCommand(root), null, 'a style, a heading-only command and a comment print no bibliography');
   const fragments = bibQuoteFragments('[1] Adam Barth and Jane Doe. Longitudinal stiffness of segmental tunnel rings. Cited by: §12.1.');
   assert.equal(fragments[0], 'Longitudinal stiffness of segmental tunnel rings');
   assert.ok(fragments.every(fragment => !fragment.includes('Cited by')));

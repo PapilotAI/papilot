@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { HtmlReading, assetFile, resolveConverter, rewriteCssUrls, sanitizeHtml, sourceFingerprint } from '../src/server/html-reading.ts';
-import { buildHtmlSourceIndex, resolveAnnotationSource } from '../src/server/html-anchors.ts';
+import { buildHtmlSourceIndex, resolveAnnotationSource, sourceSectionTitles } from '../src/server/html-anchors.ts';
 
 // A stand-in for latexml-oxide: writes the same shape of output (HTML plus
 // css and an image beside it), or fails/sleeps when the source asks it to.
@@ -48,6 +48,14 @@ function fixture(t: { after: (fn: () => void) => void }) {
   const reading = new HtmlReading({ cacheRoot, env, converter: { command: process.execPath, args: [script] } });
   const runs = () => (fs.existsSync(countFile) ? fs.readFileSync(countFile, 'utf8').split('\n').filter(Boolean).length : 0);
   return { base, root, cacheRoot, script, env, reading, runs };
+}
+
+async function until(done: () => boolean) {
+  const deadline = Date.now() + 10_000;
+  while (!done()) {
+    if (Date.now() > deadline) assert.fail('timed out waiting');
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
 }
 
 async function untilState(reading: HtmlReading, root: string, document: string, status: string) {
@@ -589,4 +597,143 @@ test('an HTML note source is validated against the paper on disk', async t => {
     assert.throws(() => resolveAnnotationSource(root, { file: 'link.tex', lines: [1, 1] }),
       /not part of the paper/, 'a symlink out of the paper is refused');
   }
+});
+
+test('body text sharing a line with the document environment is counted and indexed', async t => {
+  const { root, reading, script } = fixture(t);
+  const main = path.join(root, 'main.tex');
+  const write = (lines: string[]) => fs.writeFileSync(main, lines.join('\n'));
+  // A whole manuscript on one line.
+  write(['\\documentclass{article}\\title{Boundary Paper}\\begin{document}\\section{Alpha}First body words here.\\section{Beta}Second body words here.\\end{document}Trailing junk ignored.']);
+  assert.deepEqual(sourceSectionTitles(root, 'main.tex'), ['Alpha', 'Beta']);
+  let text = buildHtmlSourceIndex(root, 'main.tex').text.text;
+  for (const kept of ['boundarypaper', 'alpha', 'firstbodywordshere', 'beta', 'secondbodywordshere']) assert.ok(text.includes(kept), kept);
+  assert.ok(!text.includes('trailingjunk') && !text.includes('article'), 'only the document environment is body');
+  // A heading right after \begin{document} and one right before \end{document}.
+  write(['\\documentclass{article}', '\\begin{document}\\section{Start} Opening words stay. % \\section{Commented}', 'Middle paragraph.',
+    '\\section{Finish}Closing words stay.\\end{document}', '\\section{After}']);
+  assert.deepEqual(sourceSectionTitles(root, 'main.tex'), ['Start', 'Finish']);
+  const index = buildHtmlSourceIndex(root, 'main.tex');
+  text = index.text.text;
+  for (const kept of ['openingwordsstay', 'middleparagraph', 'closingwordsstay']) assert.ok(text.includes(kept), kept);
+  assert.ok(!text.includes('commented') && !text.includes('after'));
+  assert.equal(index.text.lines[text.indexOf('openingwordsstay')], 2);
+  assert.equal(index.text.lines[text.indexOf('closingwordsstay')], 4);
+  // A subfile's own document environment keeps its boundary text too.
+  write(['\\documentclass{article}', '\\begin{document}', '\\subfile{part}', '\\section{Last}Final words.\\end{document}']);
+  fs.writeFileSync(path.join(root, 'part.tex'), '\\documentclass[main]{subfiles}\\begin{document}\\section{Part}Subfile words.\\end{document}Ignored tail.\n');
+  assert.deepEqual(sourceSectionTitles(root, 'main.tex'), ['Part', 'Last']);
+  text = buildHtmlSourceIndex(root, 'main.tex').text.text;
+  assert.ok(text.includes('subfilewords') && text.includes('finalwords') && !text.includes('ignoredtail'));
+  // Title-only HTML for such a manuscript is incomplete, not ready.
+  write(['\\documentclass{article}\\begin{document}\\section{Alpha}First.\\section{Beta}Second.\\end{document}']);
+  fs.rmSync(path.join(root, 'part.tex'));
+  fs.writeFileSync(script, "import fs from 'node:fs'; fs.writeFileSync(process.argv[3].slice(7), '<h1>Boundary Paper</h1>');");
+  const failed = await untilState(reading, root, 'main.tex', 'failed');
+  assert.match(failed.error ?? '', /incomplete.*0 of 2/);
+});
+
+// A converter that reads the source only after `gate-read` exists and
+// finishes only after `gate-finish` exists, so a test can edit between.
+const GATED_CONVERTER = `
+import fs from 'node:fs';
+import path from 'node:path';
+const base = process.env.FAKE_BASE;
+const dest = process.argv[3].replace(/^--dest=/, '');
+fs.appendFileSync(process.env.FAKE_COUNT, 'run\\n');
+const until = async name => { while (!fs.existsSync(path.join(base, name))) await new Promise(resolve => setTimeout(resolve, 10)); };
+await until('gate-read');
+const source = fs.readFileSync(process.argv[2], 'utf8');
+fs.writeFileSync(path.join(base, 'did-read'), '');
+await until('gate-finish');
+if (source.includes('FAILME')) { console.error('half-edited source'); process.exit(3); }
+fs.mkdirSync(path.dirname(dest), { recursive: true });
+fs.writeFileSync(dest, '<html><body><p>' + source.replace(/[^A-Za-z ]/g, ' ') + '</p></body></html>');
+`;
+
+for (const [name, edited] of [
+  ['a conversion that read sources edited and then restored is discarded and redone', 'Version B'],
+  ['a failure on sources edited and then restored is not held against the restored revision', 'Version B FAILME'],
+] as const) test(name, async t => {
+  const { base, root, cacheRoot, script, env, runs } = fixture(t);
+  const reading = new HtmlReading({ cacheRoot, env: { ...env, FAKE_BASE: base }, converter: { command: process.execPath, args: [script] } });
+  fs.writeFileSync(script, GATED_CONVERTER);
+  const main = path.join(root, 'main.tex');
+  const versionA = '\\documentclass{article}\\begin{document}Version A\\end{document}';
+  const save = (text: string, at: number) => { fs.writeFileSync(main, text); fs.utimesSync(main, at, at); };
+  save(versionA, 1_700_000_000);
+  const key = await sourceFingerprint(root, 'main.tex');
+  assert.equal((await reading.state('paper-1', root, 'main.tex')).status, 'building');
+  await until(() => runs() === 1);
+  // The author edits while the converter has not read the file yet…
+  save(versionA.replace('Version A', edited), 1_700_000_100);
+  fs.writeFileSync(path.join(base, 'gate-read'), '');
+  await until(() => fs.existsSync(path.join(base, 'did-read')));
+  // …and undoes the edit before the converter finishes.
+  save(versionA, 1_700_000_200);
+  assert.equal(await sourceFingerprint(root, 'main.tex'), key, 'the restored source has the fingerprint the conversion started from');
+  fs.writeFileSync(path.join(base, 'gate-finish'), '');
+  const ready = await untilState(reading, root, 'main.tex', 'ready');
+  assert.equal(ready.key, key);
+  assert.equal(runs(), 2, 'the mixed conversion was discarded and the restored source converted once');
+  const content = await reading.content('paper-1', key);
+  assert.match(content!.html, /Version A/);
+  assert.doesNotMatch(content!.html, /Version B/);
+  const leftovers = fs.readdirSync(cacheRoot).flatMap(dir => fs.readdirSync(path.join(cacheRoot, dir))).filter(entry => entry.startsWith('.tmp-'));
+  assert.deepEqual(leftovers, [], 'no staging directory outlives a discarded conversion');
+});
+
+test('a block that falls back to its section heading is stamped as section-level, not exact', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-html-precision-'));
+  try {
+    fs.writeFileSync(path.join(base, 'main.tex'), [
+      '\\documentclass{article}', '\\begin{document}', '\\section{Introduction}', '', '',
+      'Hi.', '', 'A paragraph long enough to anchor against the source text here.', '\\end{document}',
+    ].join('\n'));
+    const html = sanitizeHtml('<html><body><h2><span class="ltx_tag">1 </span>Introduction</h2>'
+      + '<p class="ltx_p" data-papilot-precision="exact">Hi.</p>'
+      + '<p class="ltx_p" data-papilot-precision="section">A paragraph long enough to anchor against the source text here.</p></body></html>',
+      value => value, buildHtmlSourceIndex(base, 'main.tex'));
+    assert.ok(html.includes('<h2 data-papilot-file="main.tex" data-papilot-lines="3-3" data-papilot-kind="heading">'), html);
+    assert.ok(html.includes('<p class="ltx_p" data-papilot-file="main.tex" data-papilot-lines="3-3" data-papilot-kind="para" data-papilot-precision="section">Hi.</p>'),
+      'the short paragraph borrows the heading lines and says so');
+    assert.ok(html.includes('<p class="ltx_p" data-papilot-file="main.tex" data-papilot-lines="8-8" data-papilot-kind="para">A paragraph'),
+      'a matched paragraph is exact, and a converter cannot claim a precision itself');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('ignored figures the converter reads refresh the conversion; ignored build output does not', async t => {
+  const { root, reading, script } = fixture(t);
+  try { execFileSync('git', ['-C', root, 'init', '-q'], { stdio: 'ignore' }); }
+  catch { t.skip('git is not available'); return; }
+  fs.writeFileSync(path.join(root, '.gitignore'), 'figures/\n*.pdf\nout/\n.cache/\nnode_modules/\n');
+  for (const dir of ['figures', 'out', '.cache', 'node_modules/pkg']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+  const main = '\\documentclass{article}\\begin{document}\\includegraphics{figures/test.png}\\includegraphics{figures/chart.pdf}\\end{document}';
+  fs.writeFileSync(path.join(root, 'main.tex'), main);
+  fs.writeFileSync(path.join(root, 'figures', 'test.png'), 'P'.repeat(733));
+  fs.writeFileSync(path.join(root, 'figures', 'chart.pdf'), 'vector chart');
+  // The converter copies the figure it was given, as latexml-oxide does.
+  fs.writeFileSync(script, `
+import fs from 'node:fs';
+import path from 'node:path';
+const dest = process.argv[3].replace(/^--dest=/, '');
+fs.mkdirSync(path.join(path.dirname(dest), 'figures'), { recursive: true });
+fs.copyFileSync('figures/test.png', path.join(path.dirname(dest), 'figures', 'test.png'));
+fs.writeFileSync(dest, '<html><body><img src="figures/test.png"></body></html>');
+`);
+  const first = await untilState(reading, root, 'main.tex', 'ready');
+  assert.equal((await reading.asset('paper-1', first.key!, 'figures/test.png'))!.body.length, 733);
+
+  // Build output and tool directories are ignored noise: the compiled paper
+  // beside its source or in an output directory, converted EPS, caches.
+  for (const noise of ['main.pdf', 'out/main.pdf', 'figures/plot-eps-converted-to.pdf', '.cache/thumb.png', 'node_modules/pkg/logo.png'])
+    fs.writeFileSync(path.join(root, noise), 'rebuilt output');
+  assert.equal(await sourceFingerprint(root, 'main.tex'), first.key, 'ignored build output does not retrigger conversion');
+
+  fs.writeFileSync(path.join(root, 'figures', 'test.png'), 'P'.repeat(1783));
+  const second = await untilState(reading, root, 'main.tex', 'ready');
+  assert.notEqual(second.key, first.key, 'a regenerated ignored figure is a new source revision');
+  assert.equal((await reading.asset('paper-1', second.key!, 'figures/test.png'))!.body.length, 1783);
+  fs.writeFileSync(path.join(root, 'figures', 'chart.pdf'), 'vector chart, redrawn');
+  assert.notEqual(await sourceFingerprint(root, 'main.tex'), second.key, 'an ignored PDF figure counts too');
 });

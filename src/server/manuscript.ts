@@ -384,7 +384,10 @@ export async function findBibliographyCommand(root: string): Promise<{ file: str
     const rootDocument = /\\documentclass\b/.test(text);
     text.split('\n').forEach((line, index) => {
       const printed = line.replace(/(^|[^\\])%.*$/, '$1');
-      if (/\\(?:bibliography|printbibliography)\s*(?:\[[^\]]*\])?\s*\{/.test(printed) || /\\begin\{thebibliography\}/.test(printed))
+      // \bibliography takes its databases in braces; biblatex's
+      // \printbibliography takes no mandatory argument, only optional keys.
+      if (/\\bibliography\s*(?:\[[^\]]*\])?\s*\{/.test(printed) || /\\printbibliography(?![a-zA-Z@])/.test(printed)
+        || /\\begin\{thebibliography\}/.test(printed))
         found.push({ file, line: index + 1, rootDocument });
     });
   }

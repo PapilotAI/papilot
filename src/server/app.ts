@@ -4,6 +4,7 @@ import { agentToolError } from './agent-tool-bridge.ts';
 import { desktopBrowserConfig, isDesktopBrowserAvailable, readDesktopBrowserDownload } from './writer/browser-client.ts';
 import { buildActivityReport, type ActivityEventRow } from './activity.ts';
 import { canonicalGroup, isNoteGroup, regroupAnnotation, sameAnnotationGroup } from '../note-groups.ts';
+import { hasPdfAnchor } from '../notes.ts';
 import { isCommitMessageLanguage, type CommitMessageLanguage } from '../commit.ts';
 import { AGENT_NAMES, isManualAgent, noteAlternativeRange, NOTE_ALTERNATIVE_RANGES, validLanes, validRacers, validRoute, validRoutes, taskFinished, type CollaborationRoute, type InFlightMark } from '../shared.ts';
 import Fastify from 'fastify';
@@ -464,7 +465,6 @@ export async function buildApp(options: AppOptions) {
   // `quote` (a bibliography, generated or section anchor keeps its kind);
   // it is never dropped, and completing it never overwrites an edit, a
   // deletion or a task submission that happened meanwhile.
-  const isFakeRect = (rect: Annotation['rect']) => rect[0] === 0 && rect[1] === 0 && rect[2] === 1 && rect[3] === 0.001;
   const keepsPrecision = (precision?: AnchorPrecision) =>
     precision === 'bib' || precision === 'generated' || precision === 'section';
   // A selection or sticky point carries a textSpan; whole-passage and
@@ -601,7 +601,7 @@ export async function buildApp(options: AppOptions) {
     for (const note of notes) {
       if (started >= 20) break;
       const missingSource = !note.source;
-      const fakePlace = Boolean(note.source) && note.page === 0 && isFakeRect(note.rect);
+      const fakePlace = Boolean(note.source) && !hasPdfAnchor(note);
       // A bibliography note saved before its entry was looked up still
       // points at the passage its HTML anchor was borrowed from, on the
       // PDF as well as in the source; it is completed like an unplaced
@@ -2786,7 +2786,9 @@ export async function buildApp(options: AppOptions) {
     const project = store.project(request.params.id), key = String(request.query.key || '');
     const includeResolved = request.query.includeResolved === '1';
     if (MARKDOWN_FILE.test(manuscripts.pdf(project.id, key))) throw Object.assign(new Error('This file is not a PDF.'), { statusCode: 404 });
-    const notes = store.annotations(project.id).filter(note => !note.taskId && !isTaskReviewNote(note) && note.key === key && (includeResolved || !note.resolution))
+    // A note still waiting for its place on the PDF has only the placeholder
+    // anchor, which is not a mark on page 1; the PDF view does not draw it either.
+    const notes = store.annotations(project.id).filter(note => !note.taskId && !isTaskReviewNote(note) && note.key === key && hasPdfAnchor(note) && (includeResolved || !note.resolution))
       .map(note => ({
         id: note.id,
         page: note.page,

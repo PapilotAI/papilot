@@ -22,7 +22,7 @@ import type { Codex } from '../src/server/codex.ts';
 import type { AgentRuntime } from '../src/server/agents.ts';
 import type { ReviewClient } from '../src/server/review.ts';
 import { AGENT_IDS, type Annotation, type Task } from '../src/shared.ts';
-import { summarizeNotes } from '../src/notes.ts';
+import { notesInstructions, summarizeNotes } from '../src/notes.ts';
 
 const PUBLIC = 'https://mini.example.ts.net:8443';
 const LOCAL = { host: '127.0.0.1:7274' };
@@ -2216,6 +2216,14 @@ test('the annotated PDF carries the paper\'s current notes and nothing else', as
     f.store.saveAnnotation({ ...note, id: 'sent', comment: 'Already sent to an agent.', taskId: 'thesis-task' });
     f.store.saveAnnotation({ ...note, id: 'finding', comment: 'An AI finding of a review task.', aiReview: { taskId: 'thesis-task', agent: 'codex' } });
     f.store.saveAnnotation({ ...note, id: 'deleted', comment: 'Deleted.', deletedAt: 2 });
+    // An HTML note still waiting for its place on the PDF holds only the
+    // placeholder anchor, which is not a mark across the top of page 1.
+    const unplaced = { ...note, id: 'unplaced', rect: [0, 0, 1, 0.001] as [number, number, number, number], comment: 'Waiting for a PDF place.', quote: '[1] A reference.', source: { file: 'refs.bib', lines: [3, 7] as [number, number] } };
+    f.store.saveAnnotation(unplaced);
+    assert.deepEqual(summarizeNotes([unplaced, { ...unplaced, rect: note.rect }, note, { ...unplaced, source: { file: 'notes.md', lines: [2, 2] } }]).map(item => item.where),
+      ['refs.bib lines 3–7', 'Page 1 · refs.bib lines 3–7', 'Page 1', 'notes.md line 2'], 'an unplaced source note names no page');
+    assert.doesNotMatch(notesInstructions([unplaced]), /Page 1/);
+    assert.match(notesInstructions([{ ...unplaced, rect: note.rect }]), /Page 1 · refs\.bib lines 3–7/);
     const response = await f.local.inject({ url: '/api/projects/thesis/manuscript/annotated.pdf?key=current', headers: f.as });
     assert.equal(response.statusCode, 200);
     assert.equal(response.headers['content-type'], 'application/pdf');
@@ -2237,7 +2245,8 @@ test('the annotated PDF carries the paper\'s current notes and nothing else', as
       { id: 'mine', comment: 'Trim the abstract.', author: undefined },
       { id: 'ada', comment: 'Lead with the contribution.', author: 'Ada' },
     ]);
-    for (const hidden of ['earlier build', 'Already sent', 'AI finding', 'Deleted.']) {
+    assert.deepEqual(extracted.map(item => [item.page, item.rect.map(value => Math.round(value * 100) / 100)]), [[0, note.rect], [0, note.rect]], 'real first-page marks are kept where they are');
+    for (const hidden of ['earlier build', 'Already sent', 'AI finding', 'Deleted.', 'Waiting for a PDF place.']) {
       assert.ok(extracted.every(item => !item.comment.includes(hidden)), hidden);
     }
     assert.equal((await f.local.inject({ url: '/api/projects/thesis/manuscript/annotated.pdf?key=stale', headers: f.as })).statusCode, 404);

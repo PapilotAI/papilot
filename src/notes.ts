@@ -23,10 +23,28 @@ const indentContext = (line: string) => `   ${indentContinuation(line)}`;
 const marked = (note: Pick<NoteSummary, 'kind' | 'quote'> & Partial<Pick<NoteSummary, 'chat' | 'where'>>, markdown = false) => note.kind === 'point' ? `${POINT}${note.quote}"` : note.quote ? isChatSummary({ chat: note.chat, where: note.where ?? '' }) ? `${CHAT_QUOTE}${indentContinuation(note.quote)}"` : `${markdown ? MARKDOWN_QUOTE : QUOTE}${note.quote}"` : REGION;
 const comment = (note: Pick<NoteSummary, 'kind' | 'comment'>) => (note.kind === 'delete' ? note.comment.trim() ? REPLACE + note.comment.trim() : DELETE : note.comment.trim()).replace(/\n/g, '\n   ');
 
+// A note made in the HTML reading view (or on a Markdown document) is stored
+// with a placeholder PDF anchor — page 0 and the full-width hairline
+// [0, 0, 1, 0.001] — until the server places it on the PDF as well. That
+// placeholder is not a place on page 1: the PDF view must not draw a mark,
+// a number tag or a card for it, the exported PDF must not carry it, a
+// summary must not call it page 1, and jumps must go to the source anchor
+// instead. A real anchor the server derived from the source (however
+// approximate) has ordinary geometry and is drawn like any PDF-made note,
+// under the same number the note list and the HTML view give it.
+export function hasPdfAnchor(note: Pick<Annotation, 'page' | 'rect' | 'rects'> & { anchorPrecision?: string }): boolean {
+  if (note.anchorPrecision === 'none') return false;
+  if (!Number.isInteger(note.page) || note.page < 0) return false;
+  if (note.rects?.length) return true;
+  const [left, top, right, bottom] = note.rect;
+  return !(note.page === 0 && left <= 0.001 && top <= 0.001 && right >= 0.999 && bottom <= 0.002);
+}
+
 const noteWhere = (note: Annotation) => {
-  const markdown = isMarkdownAnnotation(note);
   const source = note.source ? `${note.source.file} ${note.source.lines[0] === note.source.lines[1] ? `line ${note.source.lines[0]}` : `lines ${note.source.lines[0]}–${note.source.lines[1]}`}` : '';
-  return [markdown ? (source ? '' : 'Document') : `Page ${note.page + 1}`, source, note.author ? `from ${note.author.name}` : ''].filter(Boolean).join(' · ');
+  // A Markdown note, or a source note not yet placed on the PDF, has no page to name.
+  const paged = !isMarkdownAnnotation(note) && (hasPdfAnchor(note) || !source);
+  return [paged ? `Page ${note.page + 1}` : source ? '' : 'Document', source, note.author ? `from ${note.author.name}` : ''].filter(Boolean).join(' · ');
 };
 export const summarizeNotes = (notes: Annotation[]): NoteSummary[] => notes.map(note => ({ ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(note.stamp ? { stamp: note.stamp } : {}), ...(note.context?.length ? { context: note.context } : {}), id: note.id, where: noteWhere(note), quote: note.quote, comment: note.comment, anchor: { sources: note.source ? [{ file: note.source.file, lines: note.source.lines }] : [] } }));
 

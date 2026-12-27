@@ -28,6 +28,9 @@ const KEEP_BUILDS = 4;
 // binary on each poll would cost more than it saves, and a same-size,
 // same-mtime swap of a figure is the accepted blind spot.
 const CONTENT_EXTENSIONS = new Set(['.tex', '.bib', '.sty', '.cls', '.bst', '.bbl']);
+// Figures are often generated and Git-ignored, yet the converter reads and
+// copies them like any tracked one.
+const FIGURE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.pdf', '.eps', '.ps', '.svg', '.gif', '.webp', '.bmp', '.tif', '.tiff']);
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 const BUILD_ARTIFACT = /\.(?:aux|log|out|toc|lof|lot|fls|fdb_latexmk|synctex\.gz)$/i;
 const KEY_PATTERN = /^[a-f0-9]{32}$/;
@@ -71,21 +74,38 @@ export function resolveConverter(env: NodeJS.ProcessEnv = process.env): Resolved
   return { error: 'HTML reading needs the latexml-oxide converter, which was not found. Papilot Desktop bundles it on supported platforms; otherwise install latexml-oxide so `latexml_oxide` is on PATH, or set PAPILOT_LATEXML_OXIDE to its full path, then reopen the paper.' };
 }
 
+/** Whether an ignored figure-like file is something other than a figure:
+ *  a dependency or tool directory, or the compiled paper itself, which a
+ *  PDF build rewrites without changing anything the converter reads. */
+function ignoredNoise(file: string, known: Set<string>, document?: string): boolean {
+  const parts = file.split('/');
+  if (parts.slice(0, -1).some(part => part.startsWith('.') || SKIP_DIRS.has(part))) return true;
+  if (!/\.pdf$/i.test(file)) return false;
+  if (/-eps-converted-to\.pdf$/i.test(file)) return true;
+  const stem = file.slice(0, -4), name = parts[parts.length - 1].slice(0, -4);
+  // main.pdf beside main.tex, or the converted document's PDF in an output directory.
+  return known.has(`${stem}.tex`) || (document !== undefined && name === path.posix.basename(document).replace(/\.tex$/i, ''));
+}
+
 /** The files that can change the conversion: tracked files plus untracked
  *  ones Git does not ignore, so a new chapter or figure counts before it is
  *  committed. Falls back to walking the tree outside a Git repository. */
-async function sourceFiles(root: string): Promise<string[]> {
+async function sourceFiles(root: string, document?: string): Promise<string[]> {
   try {
     const out = await execCommand('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], { timeout: 30_000 });
     const files = out.split('\0').filter(Boolean);
     if (files.length) {
-      // Ignored files are usually build output, but a generated .bbl or a
-      // script-written table .tex is a real conversion input: include
-      // ignored text sources so editing one still refreshes the HTML.
+      // Ignored files are usually build output, but a generated .bbl, a
+      // script-written table .tex or a plotted figure is a real conversion
+      // input: include ignored text sources and figures so changing one
+      // still refreshes the HTML.
       try {
         const ignored = await execCommand('git', ['-C', root, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z'], { timeout: 30_000 });
-        for (const file of ignored.split('\0').filter(Boolean))
-          if (CONTENT_EXTENSIONS.has(path.extname(file).toLowerCase())) files.push(file);
+        const known = new Set(files);
+        for (const file of ignored.split('\0').filter(Boolean)) {
+          const extension = path.extname(file).toLowerCase();
+          if (CONTENT_EXTENSIONS.has(extension) || (FIGURE_EXTENSIONS.has(extension) && !ignoredNoise(file, known, document))) files.push(file);
+        }
       } catch { /* the tracked set alone still fingerprints */ }
       // Build artifacts never feed the conversion; the converter's own
       // .latexml.log lands beside the source, and fingerprinting it would
@@ -111,8 +131,8 @@ async function sourceFiles(root: string): Promise<string[]> {
  *  add/remove/resize/retime of another file, changes it. */
 export async function sourceFingerprint(root: string, document: string): Promise<string> {
   const hash = createHash('sha256');
-  hash.update(`html-reading-v6\0document\0${document}\0`);
-  for (const file of await sourceFiles(root)) {
+  hash.update(`html-reading-v7\0document\0${document}\0`);
+  for (const file of await sourceFiles(root, document)) {
     const absolute = path.join(root, file);
     let stat: fs.Stats;
     try { stat = await fs.promises.stat(absolute); } catch { continue; }
@@ -128,6 +148,24 @@ export async function sourceFingerprint(root: string, document: string): Promise
   // 128 bits is plenty to name one paper's conversions in a URL.
   return hash.digest('hex').slice(0, 32);
 }
+
+/** Every source file's size and modification time. The converter reads the
+ *  live paper, so a conversion is only known to be of one source revision
+ *  when this is the same before and after it: an edit that was undone again
+ *  restores the fingerprint but not the modification times. */
+async function sourceStamp(root: string, document: string): Promise<string> {
+  const hash = createHash('sha256');
+  for (const file of await sourceFiles(root, document)) {
+    let stat: fs.Stats;
+    try { stat = await fs.promises.stat(path.join(root, file)); } catch { continue; }
+    if (stat.isFile()) hash.update(`${file}\0${stat.size}\0${stat.mtimeMs}\0`);
+  }
+  return hash.digest('hex');
+}
+
+/** The sources changed while they were being converted, so the result is
+ *  of no single revision: neither a build nor a failure of the requested one. */
+class Superseded extends Error {}
 
 const DANGEROUS_URL = /^\s*(?:javascript|vbscript|data\s*:\s*text\/html)/i;
 const ABSOLUTE_URL = /^(?:[a-z][a-z\d+.-]*:|\/\/|\/|#)/i;
@@ -371,14 +409,21 @@ export class HtmlReading {
 
   private start(slot: string, projectId: string, root: string, document: string, key: string, converter: Converter) {
     const job: Job = { key, done: Promise.resolve() };
+    let superseded = false;
     job.done = this.convert(projectId, root, document, key, converter)
       .then(() => { if (this.failures.get(slot)?.key === key) this.failures.delete(slot); })
-      .catch((error: Error) => { this.failures.set(slot, { key, error: error.message, at: Date.now() }); })
+      .catch((error: Error) => {
+        // A conversion of sources that changed underneath it says nothing
+        // about this fingerprint: holding its failure would block the
+        // retry that follows.
+        if (error instanceof Superseded) superseded = true;
+        else this.failures.set(slot, { key, error: error.message, at: Date.now() });
+      })
       .finally(() => {
         if (this.jobs.get(slot) === job) this.jobs.delete(slot);
         // The sources moved on while converting; convert what is current
         // now rather than leaving the reader on a stale copy.
-        if (job.wanted && job.wanted !== key && !this.builds(projectId, document).some(build => build.key === job.wanted))
+        if (superseded || (job.wanted && job.wanted !== key && !this.builds(projectId, document).some(build => build.key === job.wanted)))
           void this.state(projectId, root, document).catch(() => undefined);
       });
     this.jobs.set(slot, job);
@@ -400,37 +445,54 @@ export class HtmlReading {
     await fs.promises.mkdir(dir, { recursive: true });
     const staging = path.join(dir, `.tmp-${key}-${randomUUID()}`);
     await fs.promises.mkdir(staging, { recursive: true });
+    let published = false;
+    try {
+      // The stamp is taken first and the fingerprint checked after it, so an
+      // unchanged stamp at the end means every source held this
+      // fingerprint's content for the whole conversion.
+      const stamp = await sourceStamp(root, document);
+      const unchanged = async () => await sourceStamp(root, document) === stamp;
+      if (await sourceFingerprint(root, document) !== key) throw new Superseded();
+      try {
+        await this.run(root, document, staging, converter);
+      } catch (error) {
+        // Half-edited sources can fail or truncate a conversion too.
+        if (!await unchanged()) throw new Superseded();
+        throw error;
+      }
+      if (!await unchanged()) throw new Superseded();
+      const meta: BuildMeta = { key, projectId, document, builtAt: Date.now() };
+      await fs.promises.writeFile(path.join(staging, 'meta.json'), JSON.stringify(meta));
+      try { await fs.promises.rename(staging, destination); published = true; }
+      catch {
+        // Another conversion of the same fingerprint landed first.
+        if (!fs.existsSync(path.join(destination, 'index.html'))) throw new Error('Storing the converted HTML failed.');
+      }
+    } finally {
+      if (!published) await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    }
+    this.prune(projectId, document);
+  }
+
+  /** Runs the converter into `staging` and checks the result is the whole
+   *  manuscript; throws with the reader-facing reason otherwise. */
+  private async run(root: string, document: string, staging: string, converter: Converter) {
     try {
       await execCommand(converter.command, [...(converter.args ?? []), `./${document}`, `--dest=${path.join(staging, 'index.html')}`, `--log=${devNull}`],
         { cwd: root, env: this.env, timeout: this.timeoutMs, killSignal: 'SIGTERM' });
     } catch (error) {
       const failure = error as Error & { stdout?: string; stderr?: string; timedOut?: boolean };
       const log = logTail([failure.stderr, failure.stdout].filter(Boolean).join('\n'));
-      await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => undefined);
       if (failure.timedOut) throw new Error(`Converting to HTML timed out after ${Math.round(this.timeoutMs / 1000)} seconds.${log ? `\n${log}` : ''}`);
       throw new Error(`Converting to HTML failed.${log ? `\n${log}` : ` ${failure.message}`}`);
     }
-    if (!fs.existsSync(path.join(staging, 'index.html'))) {
-      await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => undefined);
-      throw new Error('The converter finished without producing HTML.');
-    }
+    if (!fs.existsSync(path.join(staging, 'index.html'))) throw new Error('The converter finished without producing HTML.');
     const rawHtml = await fs.promises.readFile(path.join(staging, 'index.html'), 'utf8').catch(() => '');
     const titles = sourceSectionTitles(root, document);
     const expected = titles.length;
     const found = expected ? convertedSectionCount(rawHtml, titles) : 0;
-    if (!rawHtml.trim() || found < expected) {
-      await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    if (!rawHtml.trim() || found < expected)
       throw new Error(`HTML conversion is incomplete (${found} of ${expected} sections). Open the PDF to read the full document.`);
-    }
-    const meta: BuildMeta = { key, projectId, document, builtAt: Date.now() };
-    await fs.promises.writeFile(path.join(staging, 'meta.json'), JSON.stringify(meta));
-    try { await fs.promises.rename(staging, destination); }
-    catch {
-      // Another conversion of the same fingerprint landed first.
-      await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => undefined);
-      if (!fs.existsSync(path.join(destination, 'index.html'))) throw new Error('Storing the converted HTML failed.');
-    }
-    this.prune(projectId, document);
   }
 
   private prune(projectId: string, document: string) {

@@ -198,7 +198,10 @@ function anchorOf(element: Element | null): HtmlAnchor | null {
   const match = range && /^(\d+)(?:-(\d+))?$/.exec(range.trim());
   if (!stamped || !file || !match) return null;
   const first = Number(match[1]);
-  return { file, lines: [first, Math.max(first, Number(match[2] ?? match[1]))], kind: stamped.getAttribute('data-papilot-kind') || 'para', anchorPrecision: 'exact' };
+  // A block the server could not match carries its section heading's lines
+  // and says so; those lines are not the block's own source.
+  const precision = stamped.getAttribute('data-papilot-precision') === 'section' ? 'section' : 'exact';
+  return { file, lines: [first, Math.max(first, Number(match[2] ?? match[1]))], kind: stamped.getAttribute('data-papilot-kind') || 'para', anchorPrecision: precision };
 }
 const quoteOf = (element: Element) => (element.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 500);
 // A sticky point's quote carries the words around the tap with ‸ where the
@@ -370,15 +373,28 @@ function overlapElement(note: NoteLike, candidates: Candidate[]): Element | null
   pool.sort((a, b) => (a.anchor!.lines[1] - a.anchor!.lines[0]) - (b.anchor!.lines[1] - b.anchor!.lines[0])
     || Math.abs(a.anchor!.lines[0] - note.source!.lines[0]) - Math.abs(b.anchor!.lines[0] - note.source!.lines[0])
     || a.text.length - b.text.length || a.order - b.order);
-  return pool[0]!.element;
+  // Several passages can share the source lines: two paragraphs, a heading
+  // and its text, or list items written on one line. The source cannot
+  // tell them apart, so the quoted words do; without a usable quote the
+  // shortest stays the pick.
+  const first = pool[0]!;
+  const tied = pool.filter(hit => hit.anchor!.lines[0] === first.anchor!.lines[0] && hit.anchor!.lines[1] === first.anchor!.lines[1]);
+  if (tied.length < 2) return first.element;
+  // Among passages the source already narrowed to, even a two-letter
+  // selection names its passage when only one of them carries it; the
+  // document-wide quote search stays stricter about short quotes.
+  const quote = quoteCompact(note);
+  const carrying = quote ? tied.filter(hit => hit.compact.includes(quote)) : [];
+  return carrying.length === 1 ? carrying[0]!.element : quoteElement(note, tied, false)?.element ?? first.element;
 }
+// A bibliography quote leads with its citation key and a sticky point's
+// with the tap marker; neither is in the element's text.
+const quoteCompact = (note: NoteLike) =>
+  normalizeText((note.quote || '').replace(/^\[@[^\]]+\]\s*/, '').replace(/\u2038/g, ' ')).replace(/ /g, '');
 interface QuotePlacement { element: Element; ambiguous: boolean }
 interface NotePlacement { element: Element; ambiguous: boolean }
 function quoteElement(note: NoteLike, candidates: Candidate[], preferUnstamped: boolean): QuotePlacement | null {
-  // A bibliography quote leads with its citation key and a sticky point's
-  // with the tap marker; neither is in the element's text.
-  const quote = normalizeText((note.quote || '').replace(/^\[@[^\]]+\]\s*/, '').replace(/\u2038/g, ' '));
-  const compact = quote.replace(/ /g, '');
+  const compact = quoteCompact(note);
   if (compact.length < 4) return null;
   const scored: { candidate: Candidate; score: number; gap: number }[] = [];
   let best: Candidate | null = null, bestScore = 0, bestGap = Infinity;
@@ -589,9 +605,11 @@ function prepareDocument(doc: Document, size: number, wide: boolean, handlers: (
         return;
       }
       const first = anchors[0]!;
+      // A box that takes in a section-level block is not exact as a whole.
+      const base = anchors.find(item => item.anchorPrecision === 'section') ? { ...first, anchorPrecision: 'section' as const } : first;
       const anchor = anchors.every(item => item.file === first.file)
-        ? { ...first, lines: [Math.min(...anchors.map(item => item.lines[0])), Math.max(...anchors.map(item => item.lines[1]))] as [number, number] }
-        : first;
+        ? { ...base, lines: [Math.min(...anchors.map(item => item.lines[0])), Math.max(...anchors.map(item => item.lines[1]))] as [number, number] }
+        : base;
       const quote = leaf.map(element => quoteOf(element)).filter(Boolean).join(' ').slice(0, 500);
       handlers().onRegion({ anchor, quote, element: leaf[0], elements: leaf }, point);
     };
@@ -872,13 +890,13 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   const [size, setSize] = useState(savedSize);
   const [zoom, setZoom] = useState<{ src: string; alt: string } | null>(null);
   const [retry, setRetry] = useState(0);
+  const retryRequested = useRef(false);
   const frame = useRef<HTMLIFrameElement>(null);
   const sizeRef = useRef(size);
   sizeRef.current = size;
   const zoomRef = useRef(setZoom);
   zoomRef.current = setZoom;
   const [draft, setDraft] = useState<Draft | null>(null);
-  const draftRef = useRef<Draft | null>(null); draftRef.current = draft;
   const [comment, setComment] = useState('');
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -1317,13 +1335,16 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   // Enter saves and includes the note in the task ('quote'); Escape or a
   // click outside saves without including it ('close'). Empty text is
   // discarded either way, and a locked sheet keeps its text, as the PDF
-  // card does while busy.
-  const saveDraft = async (action: 'quote' | 'close') => {
+  // card does while busy. Resolves true only when no typed text is left
+  // unsaved (saved, or empty and discarded), so a caller about to leave the
+  // reader stays while a save is running, blocked or failed.
+  const saveDraft = async (action: 'quote' | 'close'): Promise<boolean> => {
+    if (!draft) return true;
     // Several Escape paths can reach here in one tick; save once.
-    if (!draft || !onAnnotate || savingRef.current || typelessPending.current?.current) return;
+    if (!onAnnotate || savingRef.current || typelessPending.current?.current) return false;
     const text = comment.trim();
-    if (!text) { closeDraft(); return; }
-    if (sheetLocked) return;
+    if (!text) { closeDraft(); return true; }
+    if (sheetLocked) return false;
     savingRef.current = true;
     setSaving(true); setSaveError('');
     try {
@@ -1334,25 +1355,29 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       setSavedHere(current => [...current, { key: anchorKey(draft.anchor), quote: draft.quote, element: draft.element,
         textSpan: draft.textSpan, kind: draft.kind }]);
       closeDraft();
+      return true;
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error));
+      return false;
     } finally { savingRef.current = false; setSaving(false); }
   };
   const noteNumber = (note: Annotation) => notes.findIndex(item => item.id === note.id) + 1;
   // Editing follows the PDF card: a delete mark's text is its replacement
   // (empty deletes), a group highlight can stand empty, and clearing any
   // other note discards the edit instead of saving an empty comment.
-  const saveEdit = async (note: Annotation, action: 'quote' | 'keep') => {
-    if (!noteActions || busyNote) return;
+  // Resolves true only when the edit is no longer open, as saveDraft does.
+  const saveEdit = async (note: Annotation, action: 'quote' | 'keep'): Promise<boolean> => {
+    if (!noteActions || busyNote) return false;
     const value = (editingNote?.id === note.id ? editingNote.value : note.comment).trim();
-    if (!value && note.kind !== 'delete' && !note.group) { setEditingNote(null); return; }
-    if (sheetLocked) return;
+    if (!value && note.kind !== 'delete' && !note.group) { setEditingNote(null); return true; }
+    if (sheetLocked) return false;
     setBusyNote(note.id); setSaveError('');
     try {
       await noteActions.edit(note, value);
       if (action === 'quote' && !noteActions.has(note)) noteActions.toggle(note);
       setEditingNote(null);
-    } catch (error) { setSaveError(error instanceof Error ? error.message : String(error)); }
+      return true;
+    } catch (error) { setSaveError(error instanceof Error ? error.message : String(error)); return false; }
     finally { setBusyNote(''); }
   };
   const regroupNote = async (note: Annotation, next: NoteGroup | null) => {
@@ -1405,7 +1430,11 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     let cancelled = false, timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       try {
-        const next = await load(retry > 0);
+        // An explicit retry overrides the server's failure hold once. Sent on
+        // every poll it would restart a conversion that fails again at once,
+        // so the reader would report building forever and hide the failure.
+        const next = await load(retryRequested.current);
+        retryRequested.current = false;
         if (cancelled) return;
         setLoadError('');
         setState(next);
@@ -1653,7 +1682,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   const closeSuggestion = () => {
     if (!suggestion) return;
     const close = () => { setSuggestionId(''); setEditingNote(null); onDeselect?.(); };
-    if (editingNote?.id === suggestion.id) void saveEdit(suggestion, 'keep').then(close);
+    if (editingNote?.id === suggestion.id) void saveEdit(suggestion, 'keep').then(saved => { if (saved) close(); });
     else close();
   };
   // Arrow keys step through suggestions while the card is open, as on the
@@ -1919,9 +1948,10 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   // scroll its passage into view and flash it, as showPlace does on the PDF.
   useImperativeHandle(ref, () => ({
     save: async () => {
-      if (editingNote && suggestion && editingNote.id === suggestion.id) await saveEdit(suggestion, 'keep');
-      if (draft && comment.trim()) { await saveDraft('close'); return !draftRef.current; }
-      return true;
+      // A failed, blocked or still-running save keeps its text open, and
+      // the caller must not navigate away from it.
+      if (editingNote && suggestion && editingNote.id === suggestion.id && !await saveEdit(suggestion, 'keep')) return false;
+      return draft && comment.trim() ? saveDraft('close') : true;
     },
     showSource: (file, line, end) => {
       const element = elementForSource(file, [line, Math.max(line, end ?? line)], true);
@@ -2485,7 +2515,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
           <h2>{blockedTitle}</h2>
           {(state?.error || loadError) && <p role="alert">{state?.error ? errorText(state.error) : loadError}</p>}
           <div className="html-reading-actions">
-            {status !== 'unsupported' && <button type="button" className="button" onClick={() => { setLoadError(''); setState(null); setRetry(value => value + 1); }}>{t('Try building again')}</button>}
+            {status !== 'unsupported' && <button type="button" className="button" onClick={() => { retryRequested.current = true; setLoadError(''); setState(null); setRetry(value => value + 1); }}>{t('Try building again')}</button>}
             <button type="button" className="button" onClick={onBackToPdf}>{t('Back to PDF')}</button>
           </div>
         </div>
@@ -2516,8 +2546,8 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
         onChange={setComment} onEnter={() => void saveDraft('quote')} onEscape={() => void saveDraft('close')}/>
       {saveError && <p className="inline-error" role="alert">{saveError}</p>}
       <div className="html-reading-sheet-actions">
-        {onViewInPdf && <button type="button" className="button ghost compact"
-          onClick={() => { const anchor = draft.anchor; void saveDraft('close').then(() => onViewInPdf(anchor)); }}>{t('View in PDF')}</button>}
+        {onViewInPdf && <button type="button" className="button ghost compact" disabled={saving}
+          onClick={() => { const anchor = draft.anchor; void saveDraft('close').then(saved => { if (saved) onViewInPdf(anchor); }); }}>{t('View in PDF')}</button>}
         <span className="pdf-toolbar-spacer"/>
         <button type="button" className="button ghost compact" disabled={saving} onClick={closeDraft}>{t('Cancel')}</button>
         <button type="button" className="button compact html-reading-save" disabled={!comment.trim() || saving || sheetLocked}

@@ -3138,7 +3138,7 @@ function App() {
   const comparisonRetryBusy = Boolean(task && (['running', 'waiting_input', 'queued', 'building', 'uncertain', 'deleting'].includes(task.status) || taskActionBusy));
   // Open or save the compiled PDF, or save it with the notes drawn on it;
   // for Markdown documents, print or save the rendered page as a PDF.
-  const pdfKey = manuscriptData.data?.build.key, hasNotes = Boolean(pdfKey && manuscriptData.data?.annotations.some(note => note.key === pdfKey));
+  const pdfKey = manuscriptData.data?.build.key, hasNotes = Boolean(pdfKey && manuscriptData.data?.annotations.some(note => note.key === pdfKey && hasPdfAnchor(note)));
   const markdownBuild = Boolean(shownManuscript?.build.document && isMarkdown(shownManuscript.build.document));
   const isMarkdownDoc = Boolean(project?.origin || markdownBuild);
   const isTypstDoc = Boolean(shownManuscript?.build.document && isTypst(shownManuscript.build.document));

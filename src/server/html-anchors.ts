@@ -121,10 +121,39 @@ function flatten(root: string, document: string, onBodyLine?: (line: string) => 
     let started = !(stack.length > 1 && inDocument
       && lines.some(line => /\\begin\s*\{document\}/.test(stripComment(line))));
     for (let index = 0; index < lines.length && !done; index++) {
-      const raw = lines[index], line = stripComment(raw), number = index + 1;
+      let raw = lines[index], line = stripComment(raw);
+      const number = index + 1;
+      // Text can share a line with \begin{document} or \end{document}, up
+      // to a whole manuscript on one line: only the part inside the
+      // document environment is body. stripComment keeps the prefix, so an
+      // index into `line` is the same index into `raw`.
+      const enterDocument = (begin: RegExpExecArray) => {
+        raw = raw.slice(begin.index + begin[0].length);
+        line = stripComment(raw);
+      };
       if (!started) {
-        if (/\\begin\s*\{document\}/.test(line)) started = true;
-        continue;
+        const begin = /\\begin\s*\{document\}/.exec(line);
+        if (!begin) continue;
+        started = true;
+        enterDocument(begin);
+        if (!line.trim()) continue;
+      }
+      if (!inDocument) {
+        const begin = /\\begin\s*\{document\}/.exec(line);
+        if (!begin) {
+          if (/\\(?:title|author|date)\b/.test(line)) { segments.push({ file: rel, line: number, raw }); continue; }
+          // Preamble includes still matter for macros and a title defined there.
+          for (const match of line.matchAll(INCLUDE)) {
+            const target = includeTarget(root, rel, match[1] ?? path.posix.join(match[2], match[3]));
+            if (target && !stack.includes(target)) expand(target, [...stack, target]);
+          }
+          continue;
+        }
+        const preamble = raw.slice(0, begin.index);
+        if (/\\(?:title|author|date)\b/.test(preamble)) segments.push({ file: rel, line: number, raw: preamble });
+        inDocument = true;
+        enterDocument(begin);
+        if (!line.trim()) continue;
       }
       if (literal) {
         segments.push({ file: rel, line: number, raw });
@@ -146,20 +175,21 @@ function flatten(root: string, document: string, onBodyLine?: (line: string) => 
         segments.push({ file: rel, line: number, raw });
         continue;
       }
-      if (!inDocument) {
-        if (/\\begin\s*\{document\}/.test(line)) { inDocument = true; continue; }
-        if (/\\(?:title|author|date)\b/.test(line)) { segments.push({ file: rel, line: number, raw }); continue; }
-        // Preamble includes still matter for macros and a title defined there.
-        for (const match of line.matchAll(INCLUDE)) {
-          const target = includeTarget(root, rel, match[1] ?? path.posix.join(match[2], match[3]));
-          if (target && !stack.includes(target)) expand(target, [...stack, target]);
-        }
-        continue;
+      const end = /\\end\s*\{document\}/.exec(line);
+      // The document ends here, after whatever precedes it on the line.
+      const finish = () => { if (stack.length === 1) done = true; };
+      if (end) {
+        raw = raw.slice(0, end.index);
+        line = raw;
+        if (!line.trim()) { finish(); return; }
       }
-      if (/\\end\s*\{document\}/.test(line)) { if (stack.length === 1) done = true; return; }
       onBodyLine?.(line);
       const includes = [...line.matchAll(INCLUDE)];
-      if (!includes.length) { segments.push({ file: rel, line: number, raw }); continue; }
+      if (!includes.length) {
+        segments.push({ file: rel, line: number, raw });
+        if (end) { finish(); return; }
+        continue;
+      }
       let at = 0;
       for (const match of includes) {
         const before = raw.slice(at, match.index);
@@ -171,6 +201,7 @@ function flatten(root: string, document: string, onBodyLine?: (line: string) => 
       }
       const after = raw.slice(at);
       if (after.trim()) segments.push({ file: rel, line: number, raw: after });
+      if (end) { finish(); return; }
     }
   };
   expand(document, [document]);
@@ -599,6 +630,9 @@ export function annotateHtmlAnchors(document: DefaultTreeAdapterMap['document'],
             { name: 'data-papilot-lines', value: `${anchor.lines[0]}-${anchor.lines[1]}` },
             { name: 'data-papilot-kind', value: kind },
           );
+          // An unmatched block borrows its section heading's lines; say so,
+          // so a note on it is not recorded as exactly those lines.
+          if (!span) child.attrs.push({ name: 'data-papilot-precision', value: 'section' });
         }
         visit(child, true, childSkipped, childBibliography);
       } else {
