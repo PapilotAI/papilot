@@ -45,7 +45,6 @@
 <symbol id="i-crop" viewBox="0 0 24 24"><path d="M6 3v13a2 2 0 0 0 2 2h13M3 6h13a2 2 0 0 1 2 2v13"/></symbol>
 <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
 <symbol id="i-notes" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/><path d="M8 8h8M8 12h5"/></symbol>
-<symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
 <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
 <symbol id="i-chevron-up" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></symbol>
 <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
@@ -73,6 +72,16 @@
 <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3c.4 3.9 2.1 5.6 6 6-3.9.4-5.6 2.1-6 6-.4-3.9-2.1-5.6-6-6 3.9-.4 5.6-2.1 6-6ZM19 15c.2 1.5.8 2.1 2.3 2.3-1.5.2-2.1.8-2.3 2.3-.2-1.5-.8-2.1-2.3-2.3 1.5-.2 2.1-.8 2.3-2.3Z"/></symbol>
 <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
 <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+<symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></symbol>
+<symbol id="i-fork" viewBox="0 0 24 24"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9"/><path d="M12 12v3"/></symbol>
+<symbol id="i-reply" viewBox="0 0 24 24"><path d="m9 17-5-5 5-5"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></symbol>
+<symbol id="i-bookmark" viewBox="0 0 24 24"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z"/></symbol>
+<symbol id="i-star-filled" viewBox="0 0 24 24"><path fill="currentColor" d="m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01Z"/></symbol>
+<symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m5 5v6m4-6v6"/></symbol>
+<symbol id="i-pen" viewBox="0 0 24 24"><path d="M16.8 3.8a2.4 2.4 0 0 1 3.4 3.4L7 20.4 3 21l.6-4Z"/><path d="m15.2 5.4 3.4 3.4M3.6 17 7 20.4"/></symbol>
+<symbol id="i-bolt" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 10-12h-7Z"/></symbol>
+<symbol id="i-github" viewBox="0 0 24 24"><path d="M9 19c-4.3 1.3-4.3-2.1-6-2.5m12 5v-3.9a3.4 3.4 0 0 0-.9-2.7c3-.3 6.2-1.5 6.2-6.8a5.3 5.3 0 0 0-1.4-3.7 4.9 4.9 0 0 0-.1-3.6s-1.1-.3-3.8 1.4a13.2 13.2 0 0 0-7 0C5.3.5 4.2.8 4.2.8A4.9 4.9 0 0 0 4.1 4.4a5.3 5.3 0 0 0-1.4 3.7c0 5.3 3.2 6.5 6.2 6.8a3.4 3.4 0 0 0-.9 2.7v3.9"/></symbol>
 <symbol id="i-log" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6m-6 4h4"/></symbol>
 </svg>
 
@@ -125,8 +134,10 @@
        the marking tools' rail, one change on a page whose other text,
        equations and figures are abstract, drawn from the viewer
        (engine/src/web/review.tsx and style.css), and a chat whose agent
-       keeps changing. On a phone it is the phone app: the navigation bar's
-       Review and Chat, and the change's decisions in a floating capsule.
+       keeps changing. Before the note is sent the window shows the manuscript
+       and a new task; from then on, the task's review and its chat. On a
+       phone it is the phone app: the navigation bar's Review and Chat, and
+       the change's decisions floating above the annotation tools.
        Accept and Reject leave the side that stays as plain text, and
        clicking it reopens the change; the source button shows the LaTeX and
        Comment opens the discussions. Until someone touches the window, a
@@ -140,25 +151,18 @@
     <figure class="app-window">
       <div class="app-bar" aria-hidden="true"><span class="lights"><i></i><i></i><i></i></span></div>
       <div class="app-top" aria-hidden="true">
-        <div class="m-nav"><i class="tb-icon"><svg class="ic"><use href="#i-menu"/></svg></i><span class="tb-seg"><b class="on"><svg class="ic"><use href="#i-paper"/></svg><span lang="en">Review</span><span lang="zh-CN">审阅</span><em class="tb-badge">1</em></b><b class="m-chat"><svg class="ic"><use href="#i-chat"/></svg><span lang="en">Chat</span><span lang="zh-CN">对话</span></b></span><span class="tb-space"></span><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i></div>
-        <div class="app-tb">
-          <i class="tb-icon tb-sidebar"><svg class="ic"><use href="#i-sidebar"/></svg></i>
-          <span class="tb-seg"><b class="tb-pdf"><svg class="ic"><use href="#i-paper"/></svg><span class="tb-label">PDF</span></b><b class="tb-changes"><svg class="ic"><use href="#i-diff"/></svg><span class="tb-label"><span lang="en">Changes</span><span lang="zh-CN">改动</span></span></b></span>
-          <span class="tb-space"></span>
-          <span class="tb-decide"><span class="tb-count">0 <small>/ 1</small></span></span>
-          <i class="tb-icon"><svg class="ic"><use href="#i-restore"/></svg></i><i class="tb-icon"><svg class="ic"><use href="#i-pdf"/></svg></i>
-          <i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i>
-        <i class="tb-icon"><svg class="ic"><use href="#i-panel-collapse"/></svg></i></div>
-        <div class="app-tb side"><i class="tb-icon tb-pin"><svg class="ic"><use href="#i-compose"/></svg></i><span class="tb-tab tb-front"><svg class="ic"><use href="#i-chat"/></svg><span class="tb-tab-label"><span lang="en">Sharpen the claim in the introduction</span><span lang="zh-CN">收紧引言里的说法</span></span><svg class="ic tb-close"><use href="#i-close"/></svg></span><span class="tb-space"></span><i class="tb-icon"><svg class="ic"><use href="#i-dock-right"/></svg></i></div>
+        <div class="m-nav"><i class="tb-icon"><svg class="ic"><use href="#i-menu"/></svg></i><span class="tb-manuscript in-task"><svg class="ic"><use href="#i-pdf"/></svg><span class="tb-label"><span lang="en">Manuscript</span><span lang="zh-CN">稿件</span></span><em>0</em></span><span class="tb-space"></span><span class="tb-seg in-paper"><b class="seg-pdf on"><svg class="ic"><use href="#i-pdf"/></svg>PDF</b><b class="seg-side"><svg class="ic"><use href="#i-compose"/></svg><span lang="en">New task</span><span lang="zh-CN">新任务</span><em class="tb-badge tb-picked"></em></b></span><span class="tb-seg in-task"><b class="seg-pdf on"><svg class="ic"><use href="#i-paper"/></svg><span lang="en">Review</span><span lang="zh-CN">审阅</span><em class="tb-badge">1</em></b><b class="seg-side m-chat"><svg class="ic"><use href="#i-chat"/></svg><span lang="en">Chat</span><span lang="zh-CN">对话</span></b></span><i class="tb-icon tb-run in-paper"><svg class="ic"><use href="#i-compile"/></svg></i><i class="tb-icon tb-share in-paper"><svg class="ic"><use href="#i-share"/></svg></i></div>
+        <div class="app-tb"><i class="tb-icon tb-sidebar"><svg class="ic"><use href="#i-sidebar"/></svg></i><span class="tb-seg in-paper"><b class="on"><svg class="ic"><use href="#i-paper"/></svg><span class="tb-label">PDF</span></b><b><svg class="ic"><use href="#i-diff"/></svg><span class="tb-label"><span lang="en">Changes</span><span lang="zh-CN">改动</span></span></b></span><span class="tb-manuscript in-task"><svg class="ic"><use href="#i-pdf"/></svg><span class="tb-label"><span lang="en">Manuscript</span><span lang="zh-CN">稿件</span></span><em>0</em></span><i class="tb-icon"><svg class="ic"><use href="#i-list"/></svg></i><span class="tb-count in-task"><span class="count-0">0</span><span class="count-1">1</span> <small>/ 1</small></span><span class="tb-space"></span><span class="tb-page"><b>1</b><small>/ 1</small></span><span class="tb-zoom"><span lang="en">Fit width</span><span lang="zh-CN">适合宽度</span><svg class="ic"><use href="#i-chevron-down"/></svg></span><hr class="tb-rule"><i class="tb-icon tb-file in-task"><svg class="ic"><use href="#i-pdf"/></svg></i><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i><i class="tb-icon tb-log in-paper"><svg class="ic"><use href="#i-log"/></svg></i><i class="tb-icon tb-notes in-paper"><svg class="ic"><use href="#i-notes"/></svg><em class="tb-badge tb-picked"></em></i><i class="tb-icon tb-share in-paper"><svg class="ic"><use href="#i-share"/></svg></i><i class="tb-icon tb-collapse"><svg class="ic"><use href="#i-panel-collapse"/></svg></i></div>
+        <div class="app-tb side"><span class="tb-tab tb-front tb-pin in-paper"><svg class="ic"><use href="#i-compose"/></svg><em class="tb-badge tb-picked"></em></span><i class="tb-icon tb-pin in-task"><svg class="ic"><use href="#i-compose"/></svg></i><hr class="tb-rule in-task"><span class="tb-tab tb-front in-task"><svg class="ic"><use href="#i-chat"/></svg><span class="tb-tab-label"><span lang="en">Sharpen the claim in the introduction</span><span lang="zh-CN">收紧引言里的说法</span></span><svg class="ic tb-close"><use href="#i-close"/></svg></span><span class="tb-space"></span><i class="tb-icon"><svg class="ic"><use href="#i-dock-right"/></svg></i></div>
       </div>
       <div class="app-body">
-        <div class="app-rail" aria-hidden="true"><i class="rail-collapse"><svg class="ic"><use href="#i-chevron-up"/></svg></i><i><svg class="ic"><use href="#i-tool-magic"/></svg></i><i><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i><i><svg class="ic"><use href="#i-tool-hand"/></svg></i><span class="rail-history"><hr><i><svg class="ic"><use href="#i-undo"/></svg></i><i><svg class="ic"><use href="#i-redo"/></svg></i></span></div>
+        <div class="app-rail" aria-hidden="true"><i class="rail-collapse"><svg class="ic"><use href="#i-chevron-up"/></svg></i><i><svg class="ic"><use href="#i-search"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-magic"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i><i><svg class="ic"><use href="#i-tool-hand"/></svg></i><span class="rail-history"><hr><i><svg class="ic"><use href="#i-undo"/></svg></i><i><svg class="ic"><use href="#i-redo"/></svg></i></span></div>
         <div class="app-pdf">
           <div class="review-page">
             <span class="sheet-eq" aria-hidden="true"><i style="width:26px"></i>=<span class="frac"><i style="width:64px"></i><b></b><i style="width:40px"></i></span>+<i style="width:34px"></i><em>(1)</em></span>
             <article class="review-change current" data-state="pending">
               <div class="review-head">
-                <i class="review-step"><svg class="ic"><use href="#i-chevron-left"/></svg></i><span class="review-number"><span lang="en">Change 1</span><span lang="zh-CN">修改 1</span></span><i class="review-step"><svg class="ic"><use href="#i-chevron-right"/></svg></i><code class="review-where">main.tex:6</code>
+                <span class="review-number"><span lang="en">Change 1</span><span lang="zh-CN">修改 1</span></span><code class="review-where">main.tex:6</code>
                 <button class="review-accept" type="button"><svg class="ic"><use href="#i-check"/></svg><span class="sr"><span lang="en">Accept</span><span lang="zh-CN">接受</span></span></button>
                 <button class="review-reject" type="button"><svg class="ic"><use href="#i-close"/></svg><span class="sr"><span lang="en">Reject</span><span lang="zh-CN">拒绝</span></span></button>
                 <a class="review-comment" href="https://github.com/PapilotAI/papilot/discussions" title="Discuss Papilot on GitHub" data-zh-title="在 GitHub 上讨论 Papilot"><svg class="ic"><use href="#i-chat"/></svg><span class="sr"><span lang="en">Comment</span><span lang="zh-CN">评论</span></span></a>
@@ -180,8 +184,8 @@
             </article>
             <span class="sheet-lines fill" aria-hidden="true"><i style="width:100%"></i><i style="width:72%"></i><span class="sheet-fig"><span class="fig-flow"><span class="fig-panel fig-source"><svg class="fig-file" viewBox="0 0 64 78"><path d="M4 2h40l18 18v54a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z" fill="#f6f7f9" stroke="#c9ced6" stroke-width="1.3"/><path d="M44 2v16a2 2 0 0 0 2 2h16" fill="none" stroke="#c9ced6" stroke-width="1.3"/><text x="9" y="34">\sum_{n</text><text x="9" y="46">\frac{1}</text><text x="9" y="58">= \frac{</text></svg><b>main.tex</b></span><span class="fig-step"><span class="latex">L<sup>a</sup>T<sub>e</sub>X</span><svg class="fig-arrow" viewBox="0 0 34 12"><path d="M1 6h30m-6-5 6 5-6 5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="fig-panel"><span class="fig-page"><span class="fig-op"><small>∞</small><span>∑</span><small><var>n</var>=1</small></span><span class="fig-frac"><span>1</span><span><var>n</var><sup>2</sup></span></span><span>=</span><span class="fig-frac"><span><var>π</var><sup>2</sup></span><span>6</span></span></span><b>main.pdf</b></span></span><i></i></span><i style="width:100%"></i><i style="width:100%"></i><i style="width:86%"></i></span>
           </div>
-          <div class="m-decide"><i><svg class="ic"><use href="#i-chevron-left"/></svg></i><span>1 / 1</span><button class="m-accept" type="button"><svg class="ic"><use href="#i-check"/></svg><span class="sr"><span lang="en">Accept</span><span lang="zh-CN">接受</span></span></button><button class="m-reject" type="button"><svg class="ic"><use href="#i-close"/></svg><span class="sr"><span lang="en">Reject</span><span lang="zh-CN">拒绝</span></span></button><a class="m-talk" href="https://github.com/PapilotAI/papilot/discussions" title="Discuss Papilot on GitHub" data-zh-title="在 GitHub 上讨论 Papilot"><svg class="ic"><use href="#i-chat"/></svg><span class="sr"><span lang="en">Comment</span><span lang="zh-CN">评论</span></span></a><i><svg class="ic"><use href="#i-chevron-right"/></svg></i></div>
-          <div class="m-tools" aria-hidden="true"><i><svg class="ic"><use href="#i-tool-magic"/></svg></i><i><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i><hr><i><svg class="ic"><use href="#i-undo"/></svg></i><i><svg class="ic"><use href="#i-redo"/></svg></i></div>
+          <div class="m-decide"><button class="m-accept" type="button"><svg class="ic"><use href="#i-check"/></svg><span class="sr"><span lang="en">Accept</span><span lang="zh-CN">接受</span></span></button><button class="m-reject" type="button"><svg class="ic"><use href="#i-close"/></svg><span class="sr"><span lang="en">Reject</span><span lang="zh-CN">拒绝</span></span></button><a class="m-talk" href="https://github.com/PapilotAI/papilot/discussions" title="Discuss Papilot on GitHub" data-zh-title="在 GitHub 上讨论 Papilot"><svg class="ic"><use href="#i-chat"/></svg><span class="sr"><span lang="en">Comment</span><span lang="zh-CN">评论</span></span></a></div>
+          <div class="m-tools" aria-hidden="true"><i><svg class="ic"><use href="#i-bookmark"/></svg></i><i><svg class="ic"><use href="#i-plus"/></svg></i><i><svg class="ic"><use href="#i-search"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-magic"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i><i><svg class="ic"><use href="#i-crop"/></svg></i><hr><i class="faint"><svg class="ic"><use href="#i-undo"/></svg></i><i><svg class="ic"><use href="#i-chevron-down"/></svg></i></div>
         </div>
         <div class="app-chat" aria-hidden="true">
           <div class="chat-thread">
@@ -192,12 +196,13 @@
               <p class="chat-comment"><span lang="en">Make it more modern</span><span lang="zh-CN">改得现代一点</span></p>
             </div>
             <p class="chat-tool"><svg class="ic"><use href="#i-pdf"/></svg><span lang="en">Viewed the PDF, edited main.tex</span><span lang="zh-CN">查看了 PDF，编辑了 main.tex</span><svg class="ic tool-more"><use href="#i-chevron-down"/></svg></p>
-            <div class="chat-reply"><span class="chat-dots"><i></i><i></i><i></i></span><span class="chat-lines"><i style="width:100%"></i><i style="width:94%"></i><i style="width:46%"></i></span></div>
+            <div class="chat-reply"><span class="chat-dots"><i></i><i></i><i></i></span><span class="chat-lines"><i style="width:100%"></i><i style="width:94%"></i><i style="width:46%"></i></span><span class="chat-actions"><svg class="ic"><use href="#i-copy"/></svg><svg class="ic"><use href="#i-fork"/></svg><svg class="ic"><use href="#i-reply"/></svg><time>14:32</time></span></div>
           </div>
-          <div class="chat-picked"><span class="picked"><b>1</b><em><span lang="en">Page 1</span><span lang="zh-CN">第 1 页</span></em><span></span></span></div>
+          <div class="chat-picked"><p class="picked-bar"><span><span lang="en">Added to task: <b class="picked-count"></b></span><span lang="zh-CN">已加入任务：<b class="picked-count"></b> 条</span></span><span><span lang="en">Remove all from task</span><span lang="zh-CN">全部移出</span></span></p><div class="picked"><p class="picked-head"><b>1</b><em><span lang="en">Page 1</span><span lang="zh-CN">第 1 页</span></em><i class="picked-ring"></i><svg class="ic"><use href="#i-pen"/></svg><svg class="ic"><use href="#i-trash"/></svg><svg class="ic"><use href="#i-close"/></svg></p><p class="picked-quote"><span lang="en">Marked region</span><span lang="zh-CN">标记的区域</span></p><p class="picked-text"></p></div></div>
+          <div class="chat-empty in-paper"><img src="assets/logo.svg" alt="" width="34" height="34"><b><span lang="en">What are we revising next?</span><span lang="zh-CN">接下来要修改什么？</span></b></div>
           <div class="chat-composer">
-            <span class="chat-input"><i></i></span>
-            <span class="chat-foot"><i class="chat-plus"><svg class="ic"><use href="#i-plus"/></svg></i><span class="chat-agent agent codex"><i></i><b>Codex</b><small><span lang="en">Default model</span><span lang="zh-CN">默认模型</span></small><svg class="ic"><use href="#i-chevron-down"/></svg></span><span class="chat-send"><svg class="ic"><use href="#i-arrow-up"/></svg></span></span>
+            <span class="chat-input"><span class="chat-hint hint-first in-paper"><span lang="en">Describe the revision</span><span lang="zh-CN">描述修改</span></span><span class="chat-hint hint-notes in-paper"><span lang="en">Add overall instructions (optional)</span><span lang="zh-CN">补充整体修改要求（选填）</span></span><span class="chat-hint in-task"><span lang="en">Ask a question or request changes…</span><span lang="zh-CN">继续提问，或提出修改要求…</span></span></span>
+            <span class="chat-foot"><i class="chat-plus"><svg class="ic"><use href="#i-plus"/></svg></i><span class="chat-agent agent codex"><i></i><b>6.3 Astra</b><small>High</small><svg class="ic"><use href="#i-chevron-down"/></svg></span><span class="chat-send"><svg class="ic"><use href="#i-arrow-up"/></svg></span></span>
           </div>
         </div>
       </div>
@@ -282,12 +287,12 @@
         <div class="scene-art" aria-hidden="true" inert>
           <div class="app-bar"><span class="lights"><i></i><i></i><i></i></span></div>
           <div class="app-top">
-            <div class="m-nav"><i class="tb-icon"><svg class="ic"><use href="#i-menu"/></svg></i><span class="tb-seg"><b class="seg-pdf"><svg class="ic"><use href="#i-pdf"/></svg>PDF</b><b class="seg-side"><svg class="ic"><use href="#i-compose"/></svg><span lang="en">New task</span><span lang="zh-CN">新任务</span><em class="tb-badge tb-picked"></em></b></span><span class="tb-space"></span><i class="tb-icon"><svg class="ic"><use href="#i-crop"/></svg></i><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i></div>
-            <div class="app-tb"><i class="tb-icon tb-sidebar"><svg class="ic"><use href="#i-sidebar"/></svg></i><span class="tb-seg"><b class="on"><svg class="ic"><use href="#i-paper"/></svg><span class="tb-label">PDF</span></b><b><svg class="ic"><use href="#i-diff"/></svg><span class="tb-label"><span lang="en">Changes</span><span lang="zh-CN">改动</span></span></b></span><span class="tb-space"></span><i class="tb-icon"><svg class="ic"><use href="#i-crop"/></svg></i><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i><i class="tb-icon"><svg class="ic"><use href="#i-notes"/></svg></i><i class="tb-icon"><svg class="ic"><use href="#i-panel-collapse"/></svg></i></div>
-            <div class="app-tb side"><span class="tb-tab tb-front tb-pin"><svg class="ic"><use href="#i-compose"/></svg><em class="tb-badge tb-picked"></em></span><span class="tb-space"></span><i class="tb-icon"><svg class="ic"><use href="#i-dock-right"/></svg></i></div>
+            <div class="m-nav"><i class="tb-icon"><svg class="ic"><use href="#i-menu"/></svg></i><span class="tb-manuscript in-task"><svg class="ic"><use href="#i-pdf"/></svg><span class="tb-label"><span lang="en">Manuscript</span><span lang="zh-CN">稿件</span></span><em>0</em></span><span class="tb-space"></span><span class="tb-seg in-paper"><b class="seg-pdf"><svg class="ic"><use href="#i-pdf"/></svg>PDF</b><b class="seg-side"><svg class="ic"><use href="#i-compose"/></svg><span lang="en">New task</span><span lang="zh-CN">新任务</span><em class="tb-badge tb-picked"></em></b></span><span class="tb-seg in-task"><b class="seg-pdf"><svg class="ic"><use href="#i-paper"/></svg><span lang="en">Review</span><span lang="zh-CN">审阅</span></b><b class="seg-side"><svg class="ic"><use href="#i-chat"/></svg><span lang="en">Chat</span><span lang="zh-CN">对话</span></b></span><i class="tb-icon tb-run in-paper"><svg class="ic"><use href="#i-compile"/></svg></i><i class="tb-icon tb-share in-paper"><svg class="ic"><use href="#i-share"/></svg></i></div>
+            <div class="app-tb"><i class="tb-icon tb-sidebar"><svg class="ic"><use href="#i-sidebar"/></svg></i><span class="tb-seg in-paper"><b class="on"><svg class="ic"><use href="#i-paper"/></svg><span class="tb-label">PDF</span></b><b><svg class="ic"><use href="#i-diff"/></svg><span class="tb-label"><span lang="en">Changes</span><span lang="zh-CN">改动</span></span></b></span><span class="tb-manuscript in-task"><svg class="ic"><use href="#i-pdf"/></svg><span class="tb-label"><span lang="en">Manuscript</span><span lang="zh-CN">稿件</span></span><em>0</em></span><i class="tb-icon"><svg class="ic"><use href="#i-list"/></svg></i><span class="tb-space"></span><span class="tb-page"><b>2</b><small>/ 9</small></span><span class="tb-zoom"><span lang="en">Fit width</span><span lang="zh-CN">适合宽度</span><svg class="ic"><use href="#i-chevron-down"/></svg></span><hr class="tb-rule"><i class="tb-icon tb-file in-task"><svg class="ic"><use href="#i-pdf"/></svg></i><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i><i class="tb-icon tb-log in-paper"><svg class="ic"><use href="#i-log"/></svg></i><i class="tb-icon tb-notes in-paper"><svg class="ic"><use href="#i-notes"/></svg><em class="tb-badge tb-picked"></em></i><i class="tb-icon tb-share in-paper"><svg class="ic"><use href="#i-share"/></svg></i><i class="tb-icon tb-collapse"><svg class="ic"><use href="#i-panel-collapse"/></svg></i></div>
+            <div class="app-tb side"><span class="tb-tab tb-front tb-pin in-paper"><svg class="ic"><use href="#i-compose"/></svg><em class="tb-badge tb-picked"></em></span><i class="tb-icon tb-pin in-task"><svg class="ic"><use href="#i-compose"/></svg></i><hr class="tb-rule in-task"><span class="tb-tab tb-front in-task"><svg class="ic"><use href="#i-chat"/></svg><span class="tb-tab-label"><span lang="en">Say it more plainly</span><span lang="zh-CN">说得直白一点</span></span><svg class="ic tb-close"><use href="#i-close"/></svg></span><span class="tb-space"></span><i class="tb-icon"><svg class="ic"><use href="#i-dock-right"/></svg></i></div>
           </div>
           <div class="app-body">
-            <div class="app-rail"><i class="rail-collapse"><svg class="ic"><use href="#i-chevron-up"/></svg></i><i><svg class="ic"><use href="#i-tool-magic"/></svg></i><i><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i><svg class="ic"><use href="#i-tool-source"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i><i><svg class="ic"><use href="#i-tool-hand"/></svg></i><span class="rail-history"><hr><i><svg class="ic"><use href="#i-undo"/></svg></i><i><svg class="ic"><use href="#i-redo"/></svg></i></span></div>
+            <div class="app-rail"><i class="rail-collapse"><svg class="ic"><use href="#i-chevron-up"/></svg></i><i><svg class="ic"><use href="#i-search"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-magic"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i><svg class="ic"><use href="#i-tool-source"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i><i><svg class="ic"><use href="#i-tool-hand"/></svg></i><span class="rail-history"><hr><i><svg class="ic"><use href="#i-undo"/></svg></i><i><svg class="ic"><use href="#i-redo"/></svg></i></span></div>
             <div class="app-pdf">
               <div class="review-page">
                 <span class="sheet-lines"><i style="width:100%"></i><i style="width:62%"></i></span>
@@ -295,7 +300,7 @@
                 <span class="scene-figure"><span class="figure-plot"><span class="figure-legend"><i></i><i></i></span><b style="height:30%"></b><b style="height:44%"></b><b style="height:40%"></b><b style="height:62%"></b><b style="height:86%"></b></span><i class="figure-caption"></i></span>
                 <span class="sheet-lines fill"><i style="width:100%"></i><i style="width:74%"></i><span class="sheet-eq"><i style="width:30px"></i>=<span class="frac"><i style="width:56px"></i><b></b><i style="width:44px"></i></span>+<i style="width:28px"></i><em>(4)</em></span><i style="width:100%"></i><i style="width:100%"></i></span>
               </div>
-              <div class="m-tools"><i><svg class="ic"><use href="#i-tool-magic"/></svg></i><i><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i><svg class="ic"><use href="#i-tool-source"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i></div>
+              <div class="m-tools"><i><svg class="ic"><use href="#i-bookmark"/></svg></i><i><svg class="ic"><use href="#i-plus"/></svg></i><i><svg class="ic"><use href="#i-search"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-magic"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i><svg class="ic"><use href="#i-tool-source"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i><i><svg class="ic"><use href="#i-crop"/></svg></i><i><svg class="ic"><use href="#i-chevron-down"/></svg></i></div>
             </div>
             <div class="app-chat">
               <div class="chat-thread">
@@ -306,12 +311,13 @@
                   <span class="chat-quote"><b>2</b><em><span lang="en">Page 2 · main.tex:31</span><span lang="zh-CN">第 2 页 · main.tex:31</span></em></span>
                   <p class="chat-comment"><span lang="en">Move the legend to the top right</span><span lang="zh-CN">图例挪到右上角</span></p>
                 </div>
-                <div class="chat-reply"><span class="chat-dots"><i></i><i></i><i></i></span><span class="chat-lines"><i style="width:100%"></i><i style="width:70%"></i></span></div>
+                <div class="chat-reply"><span class="chat-dots"><i></i><i></i><i></i></span><span class="chat-lines"><i style="width:100%"></i><i style="width:70%"></i></span><span class="chat-actions"><svg class="ic"><use href="#i-copy"/></svg><svg class="ic"><use href="#i-fork"/></svg><svg class="ic"><use href="#i-reply"/></svg><time>14:32</time></span></div>
               </div>
-              <div class="chat-picked"><span class="picked"><b>1</b><em><span lang="en">Page 2</span><span lang="zh-CN">第 2 页</span></em><span></span></span><span class="picked"><b>2</b><em><span lang="en">Page 2</span><span lang="zh-CN">第 2 页</span></em><span></span></span></div>
+              <div class="chat-picked"><p class="picked-bar"><span><span lang="en">Added to task: <b class="picked-count"></b></span><span lang="zh-CN">已加入任务：<b class="picked-count"></b> 条</span></span><span><span lang="en">Remove all from task</span><span lang="zh-CN">全部移出</span></span></p><div class="picked"><p class="picked-head"><b>1</b><em><span lang="en">Page 2</span><span lang="zh-CN">第 2 页</span></em><i class="picked-ring"></i><svg class="ic"><use href="#i-pen"/></svg><svg class="ic"><use href="#i-trash"/></svg><svg class="ic"><use href="#i-close"/></svg></p><p class="picked-quote"><span lang="en">Marked region</span><span lang="zh-CN">标记的区域</span></p><p class="picked-text"></p></div><div class="picked"><p class="picked-head"><b>2</b><em><span lang="en">Page 2</span><span lang="zh-CN">第 2 页</span></em><i class="picked-ring"></i><svg class="ic"><use href="#i-pen"/></svg><svg class="ic"><use href="#i-trash"/></svg><svg class="ic"><use href="#i-close"/></svg></p><p class="picked-quote"><span lang="en">Marked region</span><span lang="zh-CN">标记的区域</span></p><p class="picked-text"></p></div></div>
+              <div class="chat-empty in-paper"><img src="assets/logo.svg" alt="" width="34" height="34"><b><span lang="en">What are we revising next?</span><span lang="zh-CN">接下来要修改什么？</span></b></div>
               <div class="chat-composer">
-                <span class="chat-input"><i></i></span>
-                <span class="chat-foot"><i class="chat-plus"><svg class="ic"><use href="#i-plus"/></svg></i><span class="chat-agent agent claude"><i></i><b>Claude</b><small><span lang="en">Default model</span><span lang="zh-CN">默认模型</span></small><svg class="ic"><use href="#i-chevron-down"/></svg></span><span class="chat-send"><svg class="ic"><use href="#i-arrow-up"/></svg></span></span>
+                <span class="chat-input"><span class="chat-hint hint-first in-paper"><span lang="en">Describe the revision</span><span lang="zh-CN">描述修改</span></span><span class="chat-hint hint-notes in-paper"><span lang="en">Add overall instructions (optional)</span><span lang="zh-CN">补充整体修改要求（选填）</span></span><span class="chat-hint in-task"><span lang="en">Ask a question or request changes…</span><span lang="zh-CN">继续提问，或提出修改要求…</span></span></span>
+                <span class="chat-foot"><i class="chat-plus"><svg class="ic"><use href="#i-plus"/></svg></i><span class="chat-agent agent claude"><i></i><b>Opus 5.6</b><small>High</small><svg class="ic"><use href="#i-chevron-down"/></svg></span><span class="chat-send"><svg class="ic"><use href="#i-arrow-up"/></svg></span></span>
               </div>
             </div>
           </div>
@@ -333,19 +339,19 @@
         <div class="scene-art" aria-hidden="true" inert>
           <div class="app-bar"><span class="lights"><i></i><i></i><i></i></span></div>
           <div class="app-top">
-            <div class="m-nav"><i class="tb-icon"><svg class="ic"><use href="#i-menu"/></svg></i><span class="tb-seg"><b class="seg-pdf"><svg class="ic"><use href="#i-paper"/></svg><span lang="en">Review</span><span lang="zh-CN">审阅</span><em class="tb-badge">1</em></b><b class="seg-side"><svg class="ic"><use href="#i-chat"/></svg><span lang="en">Chat</span><span lang="zh-CN">对话</span></b></span><span class="tb-space"></span><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i></div>
-            <div class="app-tb"><i class="tb-icon tb-sidebar"><svg class="ic"><use href="#i-sidebar"/></svg></i><span class="tb-seg"><b><svg class="ic"><use href="#i-paper"/></svg><span class="tb-label">PDF</span></b><b class="on"><svg class="ic"><use href="#i-diff"/></svg><span class="tb-label"><span lang="en">Changes</span><span lang="zh-CN">改动</span></span></b></span><span class="tb-space"></span><span class="tb-count">0 <small>/ 1</small></span><i class="tb-icon"><svg class="ic"><use href="#i-restore"/></svg></i><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i><i class="tb-icon"><svg class="ic"><use href="#i-panel-collapse"/></svg></i></div>
-            <div class="app-tb side"><i class="tb-icon tb-pin"><svg class="ic"><use href="#i-compose"/></svg></i><span class="tb-tab tb-front"><svg class="ic"><use href="#i-chat"/></svg><span class="tb-tab-label"><span lang="en">Write this as an inference rule</span><span lang="zh-CN">这里写成推导规则</span></span><svg class="ic tb-close"><use href="#i-close"/></svg></span><span class="tb-space"></span><i class="tb-icon"><svg class="ic"><use href="#i-dock-right"/></svg></i></div>
+            <div class="m-nav"><i class="tb-icon"><svg class="ic"><use href="#i-menu"/></svg></i><span class="tb-manuscript"><svg class="ic"><use href="#i-pdf"/></svg><span class="tb-label"><span lang="en">Manuscript</span><span lang="zh-CN">稿件</span></span><em>0</em></span><span class="tb-space"></span><span class="tb-seg"><b class="seg-pdf"><svg class="ic"><use href="#i-paper"/></svg><span lang="en">Review</span><span lang="zh-CN">审阅</span><em class="tb-badge">1</em></b><b class="seg-side"><svg class="ic"><use href="#i-chat"/></svg><span lang="en">Chat</span><span lang="zh-CN">对话</span></b></span></div>
+            <div class="app-tb"><i class="tb-icon tb-sidebar"><svg class="ic"><use href="#i-sidebar"/></svg></i><span class="tb-manuscript"><svg class="ic"><use href="#i-pdf"/></svg><span class="tb-label"><span lang="en">Manuscript</span><span lang="zh-CN">稿件</span></span><em>0</em></span><i class="tb-icon"><svg class="ic"><use href="#i-list"/></svg></i><span class="tb-count"><span class="count-0">0</span><span class="count-1">1</span> <small>/ 1</small></span><span class="tb-space"></span><span class="tb-page"><b>4</b><small>/ 9</small></span><span class="tb-zoom"><span lang="en">Fit width</span><span lang="zh-CN">适合宽度</span><svg class="ic"><use href="#i-chevron-down"/></svg></span><hr class="tb-rule"><i class="tb-icon tb-file"><svg class="ic"><use href="#i-pdf"/></svg></i><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i><i class="tb-icon tb-collapse"><svg class="ic"><use href="#i-panel-collapse"/></svg></i></div>
+            <div class="app-tb side"><i class="tb-icon tb-pin"><svg class="ic"><use href="#i-compose"/></svg></i><hr class="tb-rule"><span class="tb-tab tb-front"><svg class="ic"><use href="#i-chat"/></svg><span class="tb-tab-label"><span lang="en">Write this as an inference rule</span><span lang="zh-CN">这里写成推导规则</span></span><svg class="ic tb-close"><use href="#i-close"/></svg></span><span class="tb-space"></span><i class="tb-icon"><svg class="ic"><use href="#i-dock-right"/></svg></i></div>
           </div>
           <div class="app-body">
-            <div class="app-rail"><i class="rail-collapse"><svg class="ic"><use href="#i-chevron-up"/></svg></i><i><svg class="ic"><use href="#i-tool-magic"/></svg></i><i><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i><i><svg class="ic"><use href="#i-tool-hand"/></svg></i><span class="rail-history"><hr><i><svg class="ic"><use href="#i-undo"/></svg></i><i><svg class="ic"><use href="#i-redo"/></svg></i></span></div>
+            <div class="app-rail"><i class="rail-collapse"><svg class="ic"><use href="#i-chevron-up"/></svg></i><i><svg class="ic"><use href="#i-search"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-magic"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i><i><svg class="ic"><use href="#i-tool-hand"/></svg></i><span class="rail-history"><hr><i><svg class="ic"><use href="#i-undo"/></svg></i><i><svg class="ic"><use href="#i-redo"/></svg></i></span></div>
             <div class="app-pdf">
               <div class="review-page">
                 <span class="sheet-head"><b>3.2</b><i style="width:34%"></i></span>
                 <span class="sheet-lines"><i style="width:100%"></i><i style="width:56%"></i></span>
                 <article class="review-change current" data-state="pending">
                   <div class="review-head">
-                    <i class="review-step"><svg class="ic"><use href="#i-chevron-left"/></svg></i><span class="review-number"><span lang="en">Change 1</span><span lang="zh-CN">修改 1</span></span><i class="review-step"><svg class="ic"><use href="#i-chevron-right"/></svg></i><code class="review-where">main.tex:42</code>
+                    <span class="review-number"><span lang="en">Change 1</span><span lang="zh-CN">修改 1</span></span><code class="review-where">main.tex:42</code>
                     <i class="review-accept"><svg class="ic"><use href="#i-check"/></svg></i><i class="review-reject"><svg class="ic"><use href="#i-close"/></svg></i><i class="review-comment"><svg class="ic"><use href="#i-chat"/></svg></i><i class="review-copy"><svg class="ic"><use href="#i-copy"/></svg></i><i class="review-latex"><svg class="ic"><use href="#i-code"/></svg></i>
                   </div>
                   <div class="review-side before">
@@ -359,7 +365,8 @@
                 </article>
                 <span class="sheet-lines fill"><i style="width:100%"></i><i style="width:68%"></i><span class="sheet-eq"><i style="width:22px"></i>=<span class="frac"><i style="width:48px"></i><b></b><i style="width:30px"></i></span>+<i style="width:40px"></i><em>(7)</em></span><i style="width:100%"></i></span>
               </div>
-              <div class="m-decide"><i><svg class="ic"><use href="#i-chevron-left"/></svg></i><span>1 / 1</span><i class="m-accept"><svg class="ic"><use href="#i-check"/></svg></i><i class="m-reject"><svg class="ic"><use href="#i-close"/></svg></i><i class="m-talk"><svg class="ic"><use href="#i-chat"/></svg></i><i><svg class="ic"><use href="#i-chevron-right"/></svg></i></div>
+              <div class="m-decide"><i class="m-accept"><svg class="ic"><use href="#i-check"/></svg></i><i class="m-reject"><svg class="ic"><use href="#i-close"/></svg></i><i class="m-talk"><svg class="ic"><use href="#i-chat"/></svg></i></div>
+              <div class="m-tools"><i><svg class="ic"><use href="#i-bookmark"/></svg></i><i><svg class="ic"><use href="#i-plus"/></svg></i><i><svg class="ic"><use href="#i-search"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-magic"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i><i><svg class="ic"><use href="#i-crop"/></svg></i><hr><i class="faint"><svg class="ic"><use href="#i-undo"/></svg></i><i><svg class="ic"><use href="#i-chevron-down"/></svg></i></div>
             </div>
             <div class="app-chat">
               <div class="chat-thread">
@@ -370,12 +377,12 @@
                   <span class="chat-quote"><em><span lang="en">Change 1 · Whole change</span><span lang="zh-CN">修改 1 · 整处修改</span></em></span>
                   <p class="chat-comment"><span lang="en">Write this as an inference rule</span><span lang="zh-CN">这里写成推导规则</span></p>
                 </div>
-                <div class="chat-reply"><span class="chat-dots"><i></i><i></i><i></i></span><span class="chat-lines"><i style="width:100%"></i><i style="width:58%"></i></span></div>
+                <div class="chat-reply"><span class="chat-dots"><i></i><i></i><i></i></span><span class="chat-lines"><i style="width:100%"></i><i style="width:58%"></i></span><span class="chat-actions"><svg class="ic"><use href="#i-copy"/></svg><svg class="ic"><use href="#i-fork"/></svg><svg class="ic"><use href="#i-reply"/></svg><time>14:32</time></span></div>
               </div>
               <div class="chat-composer">
                 <div class="chat-draft"><p class="draft-head"><svg class="ic"><use href="#i-chat"/></svg><b><span lang="en">Review feedback</span><span lang="zh-CN">审阅反馈</span></b><span><span lang="en">1 comment</span><span lang="zh-CN">1 条评论</span></span></p><p class="draft-note"><span class="draft-where"><b>1</b><em><span lang="en">Whole change</span><span lang="zh-CN">整处修改</span></em></span><span class="draft-text"></span></p></div>
-                <span class="chat-input"><i></i></span>
-                <span class="chat-foot"><i class="chat-plus"><svg class="ic"><use href="#i-plus"/></svg></i><span class="chat-agent agent codex"><i></i><b>Codex</b><small><span lang="en">Default model</span><span lang="zh-CN">默认模型</span></small><svg class="ic"><use href="#i-chevron-down"/></svg></span><span class="chat-send"><svg class="ic"><use href="#i-arrow-up"/></svg></span></span>
+                <span class="chat-input"><span class="chat-hint"><span lang="en">Ask a question or request changes…</span><span lang="zh-CN">继续提问，或提出修改要求…</span></span></span>
+                <span class="chat-foot"><i class="chat-plus"><svg class="ic"><use href="#i-plus"/></svg></i><span class="chat-agent agent codex"><i></i><b>6.3 Astra</b><small>High</small><svg class="ic"><use href="#i-chevron-down"/></svg></span><span class="chat-send"><svg class="ic"><use href="#i-arrow-up"/></svg></span></span>
               </div>
             </div>
           </div>
@@ -411,10 +418,10 @@
         <p class="sync-who who-them"><span class="sync-faces"><i style="--hue:265">AL</i><i style="--hue:28">GH</i></span><span lang="en">Your coauthors, on Overleaf</span><span lang="zh-CN">合作者用 Overleaf</span></p>
         <div class="app-window sync-app">
           <div class="app-bar"><span class="lights"><i></i><i></i><i></i></span></div>
-          <div class="m-nav"><i class="tb-icon"><svg class="ic"><use href="#i-menu"/></svg></i><span class="tb-seg"><b class="seg-pdf"><svg class="ic"><use href="#i-paper"/></svg><span lang="en">Review</span><span lang="zh-CN">审阅</span></b><b class="seg-side"><svg class="ic"><use href="#i-chat"/></svg><span lang="en">Chat</span><span lang="zh-CN">对话</span></b></span><span class="tb-space"></span><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i></div>
+          <div class="m-nav"><i class="tb-icon"><svg class="ic"><use href="#i-menu"/></svg></i><span class="tb-manuscript"><svg class="ic"><use href="#i-pdf"/></svg><span class="tb-label"><span lang="en">Manuscript</span><span lang="zh-CN">稿件</span></span><em>0</em></span><span class="tb-space"></span><span class="tb-seg"><b class="seg-pdf"><svg class="ic"><use href="#i-paper"/></svg><span lang="en">Review</span><span lang="zh-CN">审阅</span></b><b class="seg-side"><svg class="ic"><use href="#i-chat"/></svg><span lang="en">Chat</span><span lang="zh-CN">对话</span></b></span></div>
           <div class="sync-cols">
             <div class="sync-main">
-              <div class="sync-tb"><span class="tb-seg"><b><svg class="ic"><use href="#i-paper"/></svg><span class="tb-label">PDF</span></b><b class="on"><svg class="ic"><use href="#i-diff"/></svg><span class="tb-label"><span lang="en">Changes</span><span lang="zh-CN">改动</span></span></b></span><span class="tb-space"></span><span class="tb-count"><span class="count-0">0</span><span class="count-1">1</span> <small>/ 1</small></span><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i></div>
+              <div class="sync-tb"><span class="tb-manuscript"><svg class="ic"><use href="#i-pdf"/></svg><span class="tb-label"><span lang="en">Manuscript</span><span lang="zh-CN">稿件</span></span><em>0</em></span><i class="tb-icon"><svg class="ic"><use href="#i-list"/></svg></i><span class="tb-count"><span class="count-0">0</span><span class="count-1">1</span> <small>/ 1</small></span><span class="tb-space"></span><span class="tb-page"><b>1</b><small>/ 9</small></span><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i></div>
               <div class="app-pdf sync-pdf">
                 <div class="review-page">
                   <p class="sync-heading"><b>1</b><span lang="en">Introduction</span><span lang="zh-CN">引言</span></p>
@@ -436,24 +443,25 @@
                   <p class="sync-theorem sync-proof"><em><span lang="en">Proof.</span><span lang="zh-CN">证明</span></em> <span lang="en">By progress and preservation.</span><span lang="zh-CN">由进展性和保持性可得。</span> <span class="qed">∎</span></p>
                   <span class="sheet-lines fill"><i style="width:100%"></i><i style="width:82%"></i><i style="width:100%"></i><i style="width:64%"></i></span>
                 </div>
-                <div class="m-decide"><i><svg class="ic"><use href="#i-chevron-left"/></svg></i><span>1 / 1</span><i class="m-accept"><svg class="ic"><use href="#i-check"/></svg></i><i class="m-reject"><svg class="ic"><use href="#i-close"/></svg></i><i class="m-talk"><svg class="ic"><use href="#i-chat"/></svg></i><i><svg class="ic"><use href="#i-chevron-right"/></svg></i></div>
+                <div class="m-decide"><i class="m-accept"><svg class="ic"><use href="#i-check"/></svg></i><i class="m-reject"><svg class="ic"><use href="#i-close"/></svg></i><i class="m-talk"><svg class="ic"><use href="#i-chat"/></svg></i></div>
+                <div class="m-tools"><i><svg class="ic"><use href="#i-bookmark"/></svg></i><i><svg class="ic"><use href="#i-plus"/></svg></i><i><svg class="ic"><use href="#i-search"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-magic"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i><i><svg class="ic"><use href="#i-crop"/></svg></i><hr><i class="faint"><svg class="ic"><use href="#i-undo"/></svg></i><i><svg class="ic"><use href="#i-chevron-down"/></svg></i></div>
               </div>
             </div>
             <div class="sync-chat">
-              <div class="sync-tb"><i class="tb-icon tb-pin"><svg class="ic"><use href="#i-compose"/></svg></i><span class="tb-tab tb-front"><svg class="ic"><use href="#i-chat"/></svg><span class="tb-tab-label"><span lang="en">Sharpen the claim in the introduction</span><span lang="zh-CN">收紧引言里的说法</span></span><svg class="ic tb-close"><use href="#i-close"/></svg></span><span class="tb-space"></span><i class="tb-icon"><svg class="ic"><use href="#i-dock-right"/></svg></i></div>
+              <div class="sync-tb"><i class="tb-icon tb-pin"><svg class="ic"><use href="#i-compose"/></svg></i><hr class="tb-rule"><span class="tb-tab tb-front"><svg class="ic"><use href="#i-chat"/></svg><span class="tb-tab-label"><span lang="en">Sharpen the claim in the introduction</span><span lang="zh-CN">收紧引言里的说法</span></span><svg class="ic tb-close"><use href="#i-close"/></svg></span><span class="tb-space"></span><i class="tb-icon"><svg class="ic"><use href="#i-dock-right"/></svg></i></div>
               <div class="app-chat">
                 <div class="chat-thread">
                   <span class="chat-bubble chat-old"><i style="width:100%"></i><i style="width:58%"></i></span>
                   <div class="chat-reply chat-old"><span class="chat-lines"><i style="width:100%"></i><i style="width:90%"></i><i style="width:40%"></i></span></div>
                 </div>
-                <div class="sync-commit">
+                <div class="sync-commit"><div class="sync-compose">
                   <p class="sync-message"><span lang="en">Sharpen the claim in the introduction</span><span lang="zh-CN">收紧引言里的说法</span></p>
-                  <p class="sync-actions"><span class="sync-branch"><svg class="ic"><use href="#i-branch"/></svg>main</span><i class="sync-spark"><svg class="ic"><use href="#i-spark"/></svg></i><b class="sync-apply"><span lang="en">Apply</span><span lang="zh-CN">应用</span></b><b class="sync-commit-button"><span lang="en">Commit</span><span lang="zh-CN">提交</span><svg class="ic"><use href="#i-chevron-right"/></svg></b></p>
-                </div>
+                  <p class="sync-actions"><span class="sync-branch"><svg class="ic"><use href="#i-branch"/></svg>main</span><i class="sync-spark"><svg class="ic"><use href="#i-spark"/></svg></i><span class="sync-buttons"><b class="sync-apply"><span lang="en">Apply</span><span lang="zh-CN">应用</span></b><b class="sync-commit-button"><span lang="en">Commit</span><span lang="zh-CN">提交</span><svg class="ic"><use href="#i-arrow-right"/></svg></b></span></p>
+                </div></div>
                 <p class="sync-committed"><svg class="ic"><use href="#i-check"/></svg><span lang="en">Committed to main</span><span lang="zh-CN">已提交到 main</span></p>
                 <div class="chat-composer">
-                  <span class="chat-input"><i></i></span>
-                  <span class="chat-foot"><i class="chat-plus"><svg class="ic"><use href="#i-plus"/></svg></i><span class="chat-agent agent claude"><i></i><b>Claude</b><svg class="ic"><use href="#i-chevron-down"/></svg></span><span class="chat-send"><svg class="ic"><use href="#i-arrow-up"/></svg></span></span>
+                  <span class="chat-input"><span class="chat-hint"><span lang="en">Ask a question or request changes…</span><span lang="zh-CN">继续提问，或提出修改要求…</span></span></span>
+                  <span class="chat-foot"><i class="chat-plus"><svg class="ic"><use href="#i-plus"/></svg></i><span class="chat-agent agent claude"><i></i><b>Opus 5.6</b><svg class="ic"><use href="#i-chevron-down"/></svg></span><span class="chat-send"><svg class="ic"><use href="#i-arrow-up"/></svg></span></span>
                 </div>
               </div>
             </div>
@@ -531,16 +539,16 @@
         </ul>
         <p class="feature-link"><a href="https://github.com/PapilotAI/papilot/blob/main/docs/guide.md#agents"><span lang="en">Set up an agent</span><span lang="zh-CN">配置智能体（英文）</span></a></p>
       </div>
-      <figure class="app-window scene" data-scene="models" data-tab="side" data-step="done" role="img" aria-label="The model menu below the chat: switching from Codex to Claude's Opus 5.5 keeps the conversation, and Claude answers the next request" data-zh-aria-label="对话框下方的模型菜单：从 Codex 换成 Claude 的 Opus 5.5，之前的对话还在，下一条请求由 Claude 接着回答">
+      <figure class="app-window scene" data-scene="models" data-tab="side" data-step="done" role="img" aria-label="The model menu below the chat: switching from Codex to Claude's Opus 5.6 keeps the conversation, and Claude answers the next request" data-zh-aria-label="对话框下方的模型菜单：从 Codex 换成 Claude 的 Opus 5.6，之前的对话还在，下一条请求由 Claude 接着回答">
         <div class="scene-art" aria-hidden="true" inert>
           <div class="app-bar"><span class="lights"><i></i><i></i><i></i></span></div>
           <div class="app-top">
-            <div class="m-nav"><i class="tb-icon"><svg class="ic"><use href="#i-menu"/></svg></i><span class="tb-seg"><b class="seg-pdf"><svg class="ic"><use href="#i-paper"/></svg><span lang="en">Review</span><span lang="zh-CN">审阅</span></b><b class="seg-side"><svg class="ic"><use href="#i-chat"/></svg><span lang="en">Chat</span><span lang="zh-CN">对话</span></b></span><span class="tb-space"></span><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i></div>
-            <div class="app-tb"><i class="tb-icon tb-sidebar"><svg class="ic"><use href="#i-sidebar"/></svg></i><span class="tb-seg"><b class="on"><svg class="ic"><use href="#i-paper"/></svg><span class="tb-label">PDF</span></b><b><svg class="ic"><use href="#i-diff"/></svg><span class="tb-label"><span lang="en">Changes</span><span lang="zh-CN">改动</span></span></b></span><span class="tb-space"></span><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i><i class="tb-icon"><svg class="ic"><use href="#i-panel-collapse"/></svg></i></div>
-            <div class="app-tb side"><i class="tb-icon tb-pin"><svg class="ic"><use href="#i-compose"/></svg></i><span class="tb-tab tb-front"><svg class="ic"><use href="#i-chat"/></svg><span class="tb-tab-label"><span lang="en">Write T-Abs as a rule</span><span lang="zh-CN">T-Abs 写成推导规则</span></span><svg class="ic tb-close"><use href="#i-close"/></svg></span><span class="tb-space"></span><i class="tb-icon"><svg class="ic"><use href="#i-dock-right"/></svg></i></div>
+            <div class="m-nav"><i class="tb-icon"><svg class="ic"><use href="#i-menu"/></svg></i><span class="tb-manuscript"><svg class="ic"><use href="#i-pdf"/></svg><span class="tb-label"><span lang="en">Manuscript</span><span lang="zh-CN">稿件</span></span><em>0</em></span><span class="tb-space"></span><span class="tb-seg"><b class="seg-pdf"><svg class="ic"><use href="#i-paper"/></svg><span lang="en">Review</span><span lang="zh-CN">审阅</span></b><b class="seg-side"><svg class="ic"><use href="#i-chat"/></svg><span lang="en">Chat</span><span lang="zh-CN">对话</span></b></span></div>
+            <div class="app-tb"><i class="tb-icon tb-sidebar"><svg class="ic"><use href="#i-sidebar"/></svg></i><span class="tb-manuscript"><svg class="ic"><use href="#i-pdf"/></svg><span class="tb-label"><span lang="en">Manuscript</span><span lang="zh-CN">稿件</span></span><em>0</em></span><i class="tb-icon"><svg class="ic"><use href="#i-list"/></svg></i><span class="tb-space"></span><span class="tb-page"><b>2</b><small>/ 9</small></span><span class="tb-zoom"><span lang="en">Fit width</span><span lang="zh-CN">适合宽度</span><svg class="ic"><use href="#i-chevron-down"/></svg></span><hr class="tb-rule"><i class="tb-icon tb-file"><svg class="ic"><use href="#i-pdf"/></svg></i><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i><i class="tb-icon tb-collapse"><svg class="ic"><use href="#i-panel-collapse"/></svg></i></div>
+            <div class="app-tb side"><i class="tb-icon tb-pin"><svg class="ic"><use href="#i-compose"/></svg></i><hr class="tb-rule"><span class="tb-tab tb-front"><svg class="ic"><use href="#i-chat"/></svg><span class="tb-tab-label"><span lang="en">Write T-Abs as a rule</span><span lang="zh-CN">T-Abs 写成推导规则</span></span><svg class="ic tb-close"><use href="#i-close"/></svg></span><span class="tb-space"></span><i class="tb-icon"><svg class="ic"><use href="#i-dock-right"/></svg></i></div>
           </div>
           <div class="app-body">
-            <div class="app-rail"><i class="rail-collapse"><svg class="ic"><use href="#i-chevron-up"/></svg></i><i><svg class="ic"><use href="#i-tool-magic"/></svg></i><i><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i><i><svg class="ic"><use href="#i-tool-hand"/></svg></i></div>
+            <div class="app-rail"><i class="rail-collapse"><svg class="ic"><use href="#i-chevron-up"/></svg></i><i><svg class="ic"><use href="#i-search"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-magic"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i><i><svg class="ic"><use href="#i-tool-hand"/></svg></i><span class="rail-history"><hr><i><svg class="ic"><use href="#i-undo"/></svg></i><i><svg class="ic"><use href="#i-redo"/></svg></i></span></div>
             <div class="app-pdf">
               <div class="review-page">
                 <span class="sheet-head"><b>2</b><i style="width:30%"></i></span>
@@ -556,25 +564,34 @@
                   <span class="chat-quote"><b>1</b><em><span lang="en">Page 2 · main.tex:24</span><span lang="zh-CN">第 2 页 · main.tex:24</span></em></span>
                   <p class="chat-comment"><span lang="en">Say it more plainly</span><span lang="zh-CN">说得直白一点</span></p>
                 </div>
-                <div class="chat-reply chat-old"><span class="chat-lines"><i style="width:100%"></i><i style="width:86%"></i><i style="width:52%"></i></span></div>
+                <div class="chat-reply chat-old"><span class="chat-lines"><i style="width:100%"></i><i style="width:86%"></i><i style="width:52%"></i></span><span class="chat-actions"><svg class="ic"><use href="#i-copy"/></svg><svg class="ic"><use href="#i-fork"/></svg><svg class="ic"><use href="#i-reply"/></svg><time>14:32</time></span></div>
                 <div class="chat-bubble models-follow"><p class="chat-comment"><span lang="en">Make it shorter</span><span lang="zh-CN">再短一点</span></p></div>
-                <div class="chat-reply models-answer"><span class="chat-dots"><i></i><i></i><i></i></span><span class="chat-lines"><i style="width:100%"></i><i style="width:64%"></i></span></div>
+                <div class="chat-reply models-answer"><span class="chat-dots"><i></i><i></i><i></i></span><span class="chat-lines"><i style="width:100%"></i><i style="width:64%"></i></span><span class="chat-actions"><svg class="ic"><use href="#i-copy"/></svg><svg class="ic"><use href="#i-fork"/></svg><svg class="ic"><use href="#i-reply"/></svg><time>14:32</time></span></div>
               </div>
               <div class="chat-composer">
-                <span class="chat-input"><span class="models-typed"></span><i></i></span>
-                <span class="chat-foot"><i class="chat-plus"><svg class="ic"><use href="#i-plus"/></svg></i><span class="chat-agent agent claude models-chip"><i></i><b>Claude</b><small>Opus 5.5</small><svg class="ic"><use href="#i-chevron-down"/></svg></span><span class="chat-send"><svg class="ic"><use href="#i-arrow-up"/></svg></span></span>
+                <span class="chat-input"><span class="models-typed"></span><span class="chat-hint"><span lang="en">Ask a question or request changes…</span><span lang="zh-CN">继续提问，或提出修改要求…</span></span></span>
+                <span class="chat-foot"><i class="chat-plus"><svg class="ic"><use href="#i-plus"/></svg></i><span class="chat-agent agent claude models-chip"><i></i><b>Opus 5.6</b><small>High</small><svg class="ic"><use href="#i-chevron-down"/></svg></span><span class="chat-send"><svg class="ic"><use href="#i-arrow-up"/></svg></span></span>
               </div>
             </div>
           </div>
-          <div class="model-menu">
-            <p class="model-search"><svg class="ic"><use href="#i-search"/></svg><span lang="en">Search models</span><span lang="zh-CN">搜索模型</span></p>
-            <p class="model-group agent codex"><i></i>Codex</p>
-            <p class="model-option model-codex"><span lang="en">Default model</span><span lang="zh-CN">默认模型</span><small><span lang="en">Default</span><span lang="zh-CN">默认</span></small><svg class="ic model-check"><use href="#i-check"/></svg></p>
-            <p class="model-group agent claude"><i></i>Claude</p>
-            <p class="model-option model-opus">Opus 5.5<svg class="ic model-check"><use href="#i-check"/></svg></p>
-            <p class="model-option">Sonnet 5.5</p>
-            <p class="model-group agent glm"><i></i>GLM</p>
-            <p class="model-option">GLM-5.3</p>
+          <div class="model-menu" data-agent="claude">
+            <div class="menu-columns">
+              <div class="menu-rail"><i><svg class="ic"><use href="#i-star-filled"/></svg></i><hr><span class="menu-agent menu-codex agent codex"><i></i></span><span class="menu-agent menu-claude agent claude"><i></i></span><span class="menu-agent agent glm"><i></i></span><i class="menu-add"><svg class="ic"><use href="#i-plus"/></svg></i></div>
+              <div class="menu-main">
+                <p class="model-search"><svg class="ic"><use href="#i-search"/></svg><span lang="en">Search models</span><span lang="zh-CN">搜索模型</span></p>
+                <div class="menu-list" data-of="codex"><p class="model-row chosen"><span class="agent codex"><i></i></span><b>GPT-6.3 Astra</b><svg class="ic model-check"><use href="#i-check"/></svg><small><span lang="en">Default</span><span lang="zh-CN">默认</span></small><kbd>⌘1</kbd></p><p class="model-row"><span class="agent codex"><i></i></span><b>GPT-6.2 Sol</b><kbd>⌘2</kbd></p></div>
+                <div class="menu-list" data-of="claude"><p class="model-row model-opus"><span class="agent claude"><i></i></span><b>Claude Opus 5.6</b><small><span lang="en">Default</span><span lang="zh-CN">默认</span></small><kbd>⌘1</kbd></p><p class="model-row"><span class="agent claude"><i></i></span><b>Claude Sonnet 5.6</b><kbd>⌘2</kbd></p></div>
+              </div>
+              <div class="menu-thinking">
+                <p class="thinking-head"><span><span lang="en">Thinking level</span><span lang="zh-CN">思考深度</span></span><small>6.3 Astra</small></p>
+                <p>Low</p>
+                <p>Medium</p>
+                <p>High<svg class="ic"><use href="#i-check"/></svg></p>
+                <p>Xhigh</p>
+                <p class="thinking-reset"><span lang="en">Model default</span><span lang="zh-CN">模型默认</span></p>
+              </div>
+            </div>
+            <p class="menu-foot"><span class="menu-speed"><b class="on"><span lang="en">Standard</span><span lang="zh-CN">标准</span></b><b><svg class="ic"><use href="#i-bolt"/></svg><span lang="en">Fast</span><span lang="zh-CN">快速</span></b></span><span lang="en">Next turn</span><span lang="zh-CN">下轮生效</span></p>
           </div>
           <span class="app-cursor"><svg viewBox="0 0 24 24"><path d="M5.5 2.5v17.2l4.3-4.1 2.9 6.6 3.1-1.3-2.9-6.5h6z"/></svg></span>
         </div>
@@ -594,7 +611,7 @@
           <div class="app-body vm">
             <div class="app-git">
               <div class="vm-tb"><i class="tb-icon tb-sidebar"><svg class="ic"><use href="#i-sidebar"/></svg></i><i class="tb-icon m-menu"><svg class="ic"><use href="#i-menu"/></svg></i><span class="git-branch"><svg class="ic"><use href="#i-branch"/></svg><code>main</code><b class="git-ahead">↑1</b></span><span class="tb-space"></span><i class="tb-icon"><svg class="ic"><use href="#i-refresh"/></svg></i></div>
-              <p class="git-pushed"><svg class="ic"><use href="#i-check"/></svg><span lang="en">Pushed to the remote.</span><span lang="zh-CN">已推送到远程。</span></p>
+              <p class="git-pushed"><svg class="ic"><use href="#i-check"/></svg><span lang="en">Pushed to origin/main.</span><span lang="zh-CN">已推送到 origin/main。</span></p>
               <div class="git-box">
                 <p class="git-message"><span class="git-typed"></span><span class="git-hint"><span lang="en">Message (↵ to commit on “main”)</span><span lang="zh-CN">提交信息（按 ↵ 提交到“main”）</span></span></p>
                 <p class="git-bar"><i class="git-spark"><svg class="ic"><use href="#i-spark"/></svg></i><span class="git-split"><b class="git-commit"><span class="git-to-commit"><svg class="ic"><use href="#i-check"/></svg><span lang="en">Commit</span><span lang="zh-CN">提交</span></span><span class="git-to-sync"><svg class="ic"><use href="#i-refresh"/></svg><span lang="en">Sync</span><span lang="zh-CN">同步</span><em>↑1</em></span><span class="git-synced"><svg class="ic"><use href="#i-check"/></svg><span lang="en">Synced</span><span lang="zh-CN">已同步</span></span></b><i class="git-more"><svg class="ic"><use href="#i-chevron-down"/></svg></i></span></p>
@@ -625,8 +642,8 @@
 
 <!-- The last two reasons, drawn like the others. The phone app at the size
      of a phone, as the opening window draws it below 720px: two changes on
-     the page, accepted one after the other with taps on the capsule, which
-     then gives way to the annotation tools. Then the New paper dialog over
+     the page, accepted one after the other with taps on the decisions, which
+     then leave the annotation tools alone over the page. Then the New paper dialog over
      the workspace: searching a conference finds the template its call for
      papers asks for, Create paper sets it up, and the new paper's first page
      is in the PDF. Without script or motion the phone shows the changes to
@@ -644,26 +661,27 @@
         <div class="scene-art" aria-hidden="true" inert>
           <div class="phone">
             <span class="phone-island"></span>
-            <div class="phone-nav"><i class="tb-icon"><svg class="ic"><use href="#i-menu"/></svg></i><span class="tb-seg"><b class="on"><svg class="ic"><use href="#i-paper"/></svg><span lang="en">Review</span><span lang="zh-CN">审阅</span><em class="tb-badge phone-badge">2</em></b><b><svg class="ic"><use href="#i-chat"/></svg><span lang="en">Chat</span><span lang="zh-CN">对话</span></b></span><span class="tb-space"></span><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i></div>
+            <div class="phone-nav"><i class="tb-icon"><svg class="ic"><use href="#i-menu"/></svg></i><span class="tb-manuscript"><svg class="ic"><use href="#i-pdf"/></svg><span class="tb-label"><span lang="en">Manuscript</span><span lang="zh-CN">稿件</span></span><em>0</em></span><span class="tb-space"></span><span class="tb-seg"><b class="seg-pdf on"><svg class="ic"><use href="#i-paper"/></svg><span lang="en">Review</span><span lang="zh-CN">审阅</span><em class="tb-badge phone-badge">2</em></b><b class="seg-side"><svg class="ic"><use href="#i-chat"/></svg><span lang="en">Chat</span><span lang="zh-CN">对话</span></b></span></div>
+            <div class="phone-bar"><i class="tb-icon"><svg class="ic"><use href="#i-list"/></svg></i><span class="phone-count">0 / 2</span><span class="tb-space"></span><hr class="tb-rule"><span class="tb-page"><b>4</b><small>/ 9</small></span><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i></div>
             <div class="phone-pdf">
               <div class="review-page">
                 <span class="sheet-head"><b>4</b><i style="width:52%"></i></span>
                 <span class="sheet-lines"><i style="width:72%"></i></span>
                 <article class="review-change current" data-state="pending">
-                  <div class="review-head"><span class="review-number"><span lang="en">Change 1</span><span lang="zh-CN">修改 1</span></span><i><svg class="ic"><use href="#i-copy"/></svg></i><i><svg class="ic"><use href="#i-code"/></svg></i></div>
-                  <div class="review-side before"><span class="review-label"><span lang="en">Before</span><span lang="zh-CN">修改前</span></span><p class="review-body"><span lang="en"><del>Reduction preserves types.</del></span><span lang="zh-CN"><del>归约保持类型。</del></span></p></div>
-                  <div class="review-side after"><span class="review-label"><span lang="en">After</span><span lang="zh-CN">修改后</span></span><p class="review-body"><span lang="en"><ins>If Γ ⊢ <i>e</i> : <i>τ</i> and <i>e</i> ⟶ <i>e</i>′, then Γ ⊢ <i>e</i>′ : <i>τ</i>.</ins></span><span lang="zh-CN"><ins>若 Γ ⊢ <i>e</i> : <i>τ</i> 且 <i>e</i> ⟶ <i>e</i>′，则 Γ ⊢ <i>e</i>′ : <i>τ</i>。</ins></span></p></div>
+                  <div class="review-head"><span class="review-number"><span lang="en">Change 1</span><span lang="zh-CN">修改 1</span></span><i><svg class="ic"><use href="#i-code"/></svg></i></div>
+                  <div class="review-side before"><p class="review-body"><span lang="en"><del>Reduction preserves types.</del></span><span lang="zh-CN"><del>归约保持类型。</del></span></p></div>
+                  <div class="review-side after"><p class="review-body"><span lang="en"><ins>If Γ ⊢ <i>e</i> : <i>τ</i> and <i>e</i> ⟶ <i>e</i>′, then Γ ⊢ <i>e</i>′ : <i>τ</i>.</ins></span><span lang="zh-CN"><ins>若 Γ ⊢ <i>e</i> : <i>τ</i> 且 <i>e</i> ⟶ <i>e</i>′，则 Γ ⊢ <i>e</i>′ : <i>τ</i>。</ins></span></p></div>
                 </article>
                 <span class="sheet-lines"><i style="width:100%"></i><i style="width:54%"></i></span>
                 <article class="review-change" data-state="pending">
-                  <div class="review-head"><span class="review-number"><span lang="en">Change 2</span><span lang="zh-CN">修改 2</span></span><i><svg class="ic"><use href="#i-copy"/></svg></i><i><svg class="ic"><use href="#i-code"/></svg></i></div>
-                  <div class="review-side before"><span class="review-label"><span lang="en">Before</span><span lang="zh-CN">修改前</span></span><p class="review-body"><span lang="en">The proof is by induction on <del><i>e</i></del>.</span><span lang="zh-CN">证明对 <del><i>e</i></del> 归纳。</span></p></div>
-                  <div class="review-side after"><span class="review-label"><span lang="en">After</span><span lang="zh-CN">修改后</span></span><p class="review-body"><span lang="en">The proof is by induction on <ins>the typing derivation</ins>.</span><span lang="zh-CN">证明对<ins>类型推导</ins>归纳。</span></p></div>
+                  <div class="review-head"><span class="review-number"><span lang="en">Change 2</span><span lang="zh-CN">修改 2</span></span><i><svg class="ic"><use href="#i-code"/></svg></i></div>
+                  <div class="review-side before"><p class="review-body"><span lang="en">The proof is by induction on <del><i>e</i></del>.</span><span lang="zh-CN">证明对 <del><i>e</i></del> 归纳。</span></p></div>
+                  <div class="review-side after"><p class="review-body"><span lang="en">The proof is by induction on <ins>the typing derivation</ins>.</span><span lang="zh-CN">证明对<ins>类型推导</ins>归纳。</span></p></div>
                 </article>
                 <span class="sheet-lines fill"><i style="width:100%"></i><i style="width:100%"></i><i style="width:72%"></i><i style="width:100%"></i><i style="width:100%"></i></span>
               </div>
-              <div class="phone-decide"><i><svg class="ic"><use href="#i-chevron-left"/></svg></i><span class="phone-count">1 / 2</span><i class="m-accept"><svg class="ic"><use href="#i-check"/></svg></i><i class="m-reject"><svg class="ic"><use href="#i-close"/></svg></i><i class="m-talk"><svg class="ic"><use href="#i-chat"/></svg></i><i><svg class="ic"><use href="#i-chevron-right"/></svg></i></div>
-              <div class="phone-tools"><i><svg class="ic"><use href="#i-tool-magic"/></svg></i><i><svg class="ic"><use href="#i-tool-note"/></svg></i><i><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i class="on"><svg class="ic"><use href="#i-tool-select"/></svg></i></div>
+              <div class="phone-decide"><i class="m-accept"><svg class="ic"><use href="#i-check"/></svg></i><i class="m-reject"><svg class="ic"><use href="#i-close"/></svg></i><i class="m-talk"><svg class="ic"><use href="#i-chat"/></svg></i></div>
+              <div class="phone-tools"><i><svg class="ic"><use href="#i-bookmark"/></svg></i><i><svg class="ic"><use href="#i-plus"/></svg></i><i><svg class="ic"><use href="#i-search"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-magic"/></svg></i><i class="rail-menu"><svg class="ic"><use href="#i-tool-note"/></svg></i><i class="rail-region"><svg class="ic"><use href="#i-tool-region"/></svg></i><i><svg class="ic"><use href="#i-tool-sticky"/></svg></i><i><svg class="ic"><use href="#i-tool-strike"/></svg></i><i class="rail-select on"><svg class="ic"><use href="#i-tool-select"/></svg></i><i><svg class="ic"><use href="#i-crop"/></svg></i><hr><i class="faint"><svg class="ic"><use href="#i-undo"/></svg></i><i><svg class="ic"><use href="#i-chevron-down"/></svg></i></div>
             </div>
             <span class="phone-home"></span>
           </div>
@@ -683,8 +701,8 @@
         <div class="scene-art" aria-hidden="true" inert>
           <div class="app-bar"><span class="lights"><i></i><i></i><i></i></span></div>
           <div class="app-top">
-            <div class="m-nav"><i class="tb-icon"><svg class="ic"><use href="#i-menu"/></svg></i><span class="tb-seg"><b class="seg-pdf"><svg class="ic"><use href="#i-pdf"/></svg>PDF</b><b class="seg-side"><svg class="ic"><use href="#i-compose"/></svg><span lang="en">New task</span><span lang="zh-CN">新任务</span></b></span><span class="tb-space"></span><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i></div>
-            <div class="app-tb"><i class="tb-icon tb-sidebar"><svg class="ic"><use href="#i-sidebar"/></svg></i><span class="tb-seg"><b class="on"><svg class="ic"><use href="#i-paper"/></svg><span class="tb-label">PDF</span></b><b><svg class="ic"><use href="#i-diff"/></svg><span class="tb-label"><span lang="en">Changes</span><span lang="zh-CN">改动</span></span></b></span><span class="tb-space"></span><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i><i class="tb-icon"><svg class="ic"><use href="#i-panel-collapse"/></svg></i></div>
+            <div class="m-nav"><i class="tb-icon"><svg class="ic"><use href="#i-menu"/></svg></i><span class="tb-space"></span><span class="tb-seg"><b class="seg-pdf"><svg class="ic"><use href="#i-pdf"/></svg>PDF</b><b class="seg-side"><svg class="ic"><use href="#i-compose"/></svg><span lang="en">New task</span><span lang="zh-CN">新任务</span></b></span><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i><i class="tb-icon tb-share"><svg class="ic"><use href="#i-share"/></svg></i></div>
+            <div class="app-tb"><i class="tb-icon tb-sidebar"><svg class="ic"><use href="#i-sidebar"/></svg></i><span class="tb-seg"><b class="on"><svg class="ic"><use href="#i-paper"/></svg><span class="tb-label">PDF</span></b><b><svg class="ic"><use href="#i-diff"/></svg><span class="tb-label"><span lang="en">Changes</span><span lang="zh-CN">改动</span></span></b></span><i class="tb-icon"><svg class="ic"><use href="#i-list"/></svg></i><span class="tb-space"></span><span class="tb-page"><b>1</b><small>/ 1</small></span><span class="tb-zoom"><span lang="en">Fit width</span><span lang="zh-CN">适合宽度</span><svg class="ic"><use href="#i-chevron-down"/></svg></span><hr class="tb-rule"><i class="tb-icon tb-run"><svg class="ic"><use href="#i-compile"/></svg></i><i class="tb-icon tb-log"><svg class="ic"><use href="#i-log"/></svg></i><i class="tb-icon tb-notes"><svg class="ic"><use href="#i-notes"/></svg></i><i class="tb-icon tb-share"><svg class="ic"><use href="#i-share"/></svg></i><i class="tb-icon tb-collapse"><svg class="ic"><use href="#i-panel-collapse"/></svg></i></div>
             <div class="app-tb side"><span class="tb-tab tb-front tb-pin"><svg class="ic"><use href="#i-compose"/></svg></span><span class="tb-space"></span><i class="tb-icon"><svg class="ic"><use href="#i-dock-right"/></svg></i></div>
           </div>
           <div class="app-body np-body">
@@ -702,10 +720,10 @@
               </div>
             </div>
             <div class="app-chat">
-              <div class="chat-thread"></div>
+              <div class="chat-empty"><img src="assets/logo.svg" alt="" width="34" height="34"><b><span lang="en">What are we revising next?</span><span lang="zh-CN">接下来要修改什么？</span></b></div>
               <div class="chat-composer">
-                <span class="chat-input"><i></i></span>
-                <span class="chat-foot"><i class="chat-plus"><svg class="ic"><use href="#i-plus"/></svg></i><span class="chat-agent agent claude"><i></i><b>Claude</b><svg class="ic"><use href="#i-chevron-down"/></svg></span><span class="chat-send"><svg class="ic"><use href="#i-arrow-up"/></svg></span></span>
+                <span class="chat-input"><span class="chat-hint"><span lang="en">Describe the revision</span><span lang="zh-CN">描述修改</span></span></span>
+                <span class="chat-foot"><i class="chat-plus"><svg class="ic"><use href="#i-plus"/></svg></i><span class="chat-agent agent claude"><i></i><b>Opus 5.6</b><small>High</small><svg class="ic"><use href="#i-chevron-down"/></svg></span><span class="chat-send"><svg class="ic"><use href="#i-arrow-up"/></svg></span></span>
               </div>
             </div>
           </div>
@@ -713,7 +731,7 @@
             <p class="np-title"><b><span lang="en">New document</span><span lang="zh-CN">新建文档</span></b><svg class="ic"><use href="#i-close"/></svg></p>
             <p class="np-tabs"><span><span lang="en">Blank</span><span lang="zh-CN">空白</span></span><span><span lang="en">Import or open</span><span lang="zh-CN">导入或打开</span></span><span class="on"><span lang="en">Templates</span><span lang="zh-CN">模板</span></span></p>
             <div class="np-pick">
-              <p class="np-search"><svg class="ic"><use href="#i-search"/></svg><span class="np-query">POPL</span><span class="np-hint"><span lang="en">Search templates</span><span lang="zh-CN">搜索模板</span></span></p>
+              <p class="np-tools"><span class="np-groups"><b class="on">LaTeX</b><b>Typst</b></span><span class="np-search"><svg class="ic"><use href="#i-search"/></svg><span class="np-query">POPL</span><span class="np-hint"><span lang="en">Search templates</span><span lang="zh-CN">搜索模板</span></span></span><span class="np-contribute"><svg class="ic"><use href="#i-github"/></svg><span lang="en">Contribute</span><span lang="zh-CN">参与贡献</span></span></p>
               <p class="np-groups"><b class="on"><span lang="en">All</span><span lang="zh-CN">全部</span></b><b><span lang="en">Theses</span><span lang="zh-CN">学位论文</span></b><b><span lang="en">Conferences</span><span lang="zh-CN">会议</span></b><b><span lang="en">Journals</span><span lang="zh-CN">期刊</span></b><b><span lang="en">Slides</span><span lang="zh-CN">演示文稿</span></b><b><span lang="en">Posters</span><span lang="zh-CN">海报</span></b><b><span lang="en">CVs</span><span lang="zh-CN">简历</span></b><b><span lang="en">Books</span><span lang="zh-CN">书籍</span></b></p>
               <span class="np-grid np-all">
                 <span class="np-card"><span class="np-thumb t-thesis"><i class="crest"></i><b></b><i></i><i class="short"></i><span class="t-foot"><i></i><i></i></span></span><span class="np-name">USTC Thesis</span><span class="np-meta">University of Science and Technology of China</span></span>
@@ -920,7 +938,7 @@ for (const download of document.querySelectorAll('.download')) {
 
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 // On a phone the windows are the phone app: one pane at a time, switched in
-// the navigation bar, and decisions in a capsule floating over the page.
+// the navigation bar, and the decisions floating over the page.
 const phone = matchMedia('(max-width: 720px)');
 const ease = 'cubic-bezier(.45,.05,.2,1)';
 // Steps take effect at once, without transitions, inside this.
@@ -1101,23 +1119,24 @@ const around = (el, page, text = true) => {
   const left = box.left - pad, top = box.top - (text ? 6 : 0), right = Math.min(box.right + pad, page.right - 6), bottom = box.bottom + (text ? 6 : 0);
   return { left, top, right, bottom, width: right - left, height: bottom - top };
 };
-// Notes added to the task wait above the composer, one card each, and send
-// turns blue once there is something to send.
+// Notes added to the task wait at the top of the new task, one card each,
+// and send turns blue once there is something to send.
 const pick = (chat, texts) => {
   const count = texts.filter(Boolean).length;
   chat.querySelectorAll('.picked').forEach((card, i) => {
-    card.lastElementChild.textContent = texts[i] || '';
+    card.querySelector('.picked-text').textContent = texts[i] || '';
     card.classList.toggle('on', Boolean(texts[i]));
   });
+  chat.querySelector('.picked-count').textContent = count;
   chat.classList.toggle('ready', count > 0);
   for (const badge of chat.closest('.app-window').querySelectorAll('.tb-picked')) badge.textContent = count || '';
 };
 
 // The opening window. Its change behaves as in the review, LaTeX shows the
-// source, and the PDF keeps the height of the undecided change, so a round
+// source, and the window keeps the height of the undecided change, so a round
 // moves only the page inside the window and never the first screen.
 {
-  const app = document.querySelector('.hero .app-window'), pdf = app.querySelector('.app-pdf');
+  const app = document.querySelector('.hero .app-window'), pdf = app.querySelector('.app-pdf'), body = app.querySelector('.app-body');
   const change = app.querySelector('.review-change'), accept = change.querySelector('.review-accept');
   const source = change.querySelector('.review-source'), latex = change.querySelector('.review-latex');
   const decide = review(change);
@@ -1143,8 +1162,8 @@ const pick = (chat, texts) => {
   const hold = () => instantly([change], () => {
     const state = change.dataset.state, open = !source.hidden;
     change.dataset.state = 'pending'; source.hidden = true;
-    pdf.style.minHeight = '';
-    pdf.style.minHeight = `${pdf.offsetHeight}px`;
+    body.style.minHeight = '';
+    body.style.minHeight = `${body.offsetHeight}px`;
     change.dataset.state = state; source.hidden = !open;
   });
   hold(); document.fonts.ready.then(hold); addEventListener('resize', hold);
@@ -1153,12 +1172,13 @@ const pick = (chat, texts) => {
   // does it: it draws a box round the sentence, writes a note, sends the
   // note to the agent from the chat, the agent works, the diff unfolds and
   // the pointer accepts it; then everything starts over. While nobody is
-  // asking, the composer cycles through the agents.
+  // asking, the composer cycles through the agents, each with a model it
+  // really offers, named as the app shortens it.
   const play = player(app), { cursor } = play;
   const chat = app.querySelector('.app-chat'), thread = chat.querySelector('.chat-thread');
-  const composer = chat.querySelector('.chat-composer'), send = chat.querySelector('.chat-send');
+  const send = chat.querySelector('.chat-send'), taskTab = app.querySelector('.m-nav .seg-side');
   const chatTab = app.querySelector('.m-chat'), phoneAccept = app.querySelector('.m-accept');
-  const chip = chat.querySelector('.chat-agent'), label = chip.querySelector('b');
+  const chip = chat.querySelector('.chat-agent'), model = chip.querySelector('b'), level = chip.querySelector('small');
   const box = app.querySelector('.demo-box'), note = app.querySelector('.demo-note');
   const comment = chat.querySelector('.chat-comment').textContent, quote = change.querySelector('.before .review-body');
   let locked = false;
@@ -1187,9 +1207,9 @@ const pick = (chat, texts) => {
     await play.box(box, measure);
     await play.note(note, measure, comment);
     locked = true;
-    // The note goes to the chat: above the composer on a computer, where
-    // the pointer sends it, and to the Chat tab on a phone.
-    await play.fly(note, phone.matches ? chatTab : composer);
+    // The note joins the new task: at the top of its panel on a computer,
+    // where the pointer then sends it, and on the New task tab on a phone.
+    await play.fly(note, phone.matches ? taskTab : chat);
     pick(chat, [comment]); box.classList.remove('draft');
     await play.sleep(450);
     if (!phone.matches) {
@@ -1213,7 +1233,11 @@ const pick = (chat, texts) => {
     await play.restart([change, thread], () => { begin(); locked = false; });
   });
   if (!still.matches) {
-    const agents = [...document.querySelectorAll('.agent-grid li')].map(item => [item.classList[1], item.textContent]);
+    const agents = [
+      ['codex', '6.3 Astra', 'High'], ['claude', 'Opus 5.6', 'High'], ['cursor', 'Composer 2.5'], ['copilot', 'Sonnet 5.6'], ['grok', 'Grok 4.7'],
+      ['antigravity', 'Helium'], ['kimi', 'K3.2 Flash'], ['glm', 'GLM-5.3'], ['zcode', 'GLM-5.4'], ['deepseek', 'DeepSeek V4.1 Flash'],
+      ['qwen', 'Qwen4-Max', 'High'], ['opencode', 'Kimi K3.1 Pro'], ['qoder', 'Qwen4-Max'], ['pi', 'Sonnet 5.6'],
+    ];
     (async () => {
       for (let i = 1; ; ) {
         await play.sleep(1200, false);
@@ -1221,7 +1245,8 @@ const pick = (chat, texts) => {
         await chip.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(-6px)' }], { duration: 140, easing: 'ease-in' }).finished;
         if (locked) { chip.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120 }); continue; }
         chip.className = `chat-agent agent ${agents[i][0]}${chip.classList.contains('busy') ? ' busy' : ''}`;
-        label.textContent = agents[i][1];
+        model.textContent = agents[i][1];
+        level.textContent = agents[i][2] || ''; level.hidden = !agents[i][2];
         chip.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], { duration: 200, easing: 'ease-out' });
         i = (i + 1) % agents.length;
       }
@@ -1237,7 +1262,7 @@ const pick = (chat, texts) => {
   const app = document.querySelector('[data-scene=notes]'), play = player(app);
   const page = app.querySelector('.review-page'), boxes = [...app.querySelectorAll('.demo-box')];
   const note = app.querySelector('.demo-note'), chat = app.querySelector('.app-chat');
-  const composer = chat.querySelector('.chat-composer'), send = chat.querySelector('.chat-send'), taskTab = app.querySelector('.seg-side');
+  const send = chat.querySelector('.chat-send'), taskTab = app.querySelector('.seg-side');
   const texts = [...chat.querySelectorAll('.chat-comment')].map(p => p.textContent);
   const rects = () => [around(app.querySelector('.scene-text'), page.getBoundingClientRect()), around(app.querySelector('.scene-figure'), page.getBoundingClientRect(), false)];
   const mark = () => rects().forEach((rect, i) => {
@@ -1258,7 +1283,7 @@ const pick = (chat, texts) => {
     for (const i of boxes.keys()) {
       await play.box(boxes[i], () => rects()[i]);
       await play.note(note, () => rects()[i], texts[i]);
-      await play.fly(note, phone.matches ? taskTab : composer);
+      await play.fly(note, phone.matches ? taskTab : chat);
       boxes[i].classList.remove('draft');
       sent.push(texts[i]); pick(chat, sent);
       await play.sleep(400);
@@ -1285,7 +1310,7 @@ const pick = (chat, texts) => {
 // Feature 2: a comment on a change waits in the composer as review feedback
 // and goes back to the agent with send; the agent's second attempt replaces
 // the first, and is accepted. On a phone the comment goes to the Chat tab and
-// the decisions are in the capsule over the page.
+// the decisions float over the page.
 {
   const app = document.querySelector('[data-scene=revise]'), play = player(app);
   const change = app.querySelector('.review-change'), decide = review(change);
@@ -1350,19 +1375,20 @@ const pick = (chat, texts) => {
   });
 }
 
-// Any agent, any model: the pointer opens the model menu below the chat and
-// picks another agent's model. The task keeps its conversation, and the next
-// request goes to the new agent, which answers it with everything said so far.
+// Any agent, any model: the pointer opens the model menu below the chat, turns
+// to another agent in its rail and picks a model there. The task keeps its
+// conversation, and the next request goes to the new agent, which answers it
+// with everything said so far.
 {
   const app = document.querySelector('[data-scene=models]'), play = player(app);
   const chat = app.querySelector('.app-chat'), chip = app.querySelector('.models-chip');
-  const name = chip.querySelector('b'), model = chip.querySelector('small');
-  const menu = app.querySelector('.model-menu'), opus = menu.querySelector('.model-opus');
+  const name = chip.querySelector('b'), menu = app.querySelector('.model-menu');
+  const claude = menu.querySelector('.menu-claude'), opus = menu.querySelector('.model-opus');
   const input = chat.querySelector('.chat-input'), typed = input.querySelector('.models-typed'), send = chat.querySelector('.chat-send');
-  const standard = menu.querySelector('.model-codex > span').textContent, follow = chat.querySelector('.models-follow').textContent;
-  const agent = (id, label, choice) => { chip.className = `chat-agent agent ${id} models-chip`; name.textContent = label; model.textContent = choice; };
+  const follow = chat.querySelector('.models-follow').textContent;
+  const agent = (id, model) => { chip.className = `chat-agent agent ${id} models-chip`; name.textContent = model; };
   const begin = () => instantly([app, chat], () => {
-    agent('codex', 'Codex', standard); menu.classList.remove('open'); opus.classList.remove('hover');
+    agent('codex', '6.3 Astra'); menu.dataset.agent = 'codex'; menu.classList.remove('open'); opus.classList.remove('hover');
     typed.textContent = ''; chat.classList.remove('ready');
     app.dataset.step = 'codex'; chat.dataset.step = 'done';
   });
@@ -1372,14 +1398,18 @@ const pick = (chat, texts) => {
     await play.glide(() => play.point(chip, .35, .6), 750);
     await play.press(chip);
     menu.classList.add('open'); app.dataset.step = 'menu';
-    await play.sleep(550);
-    await play.glide(() => play.point(opus, .3, .6), 800);
+    await play.sleep(700);
+    await play.glide(() => play.point(claude), 650);
+    await play.press(claude);
+    menu.dataset.agent = 'claude';
+    await play.sleep(500);
+    await play.glide(() => play.point(opus, .4, .6), 600);
     opus.classList.add('hover');
     await play.sleep(400);
     await play.press(opus);
     menu.classList.remove('open'); opus.classList.remove('hover');
     await chip.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(-6px)' }], { duration: 140, easing: 'ease-in' }).finished;
-    agent('claude', 'Claude', 'Opus 5.5');
+    agent('claude', 'Opus 5.6');
     chip.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' });
     app.dataset.step = 'switched';
     await play.sleep(900);
@@ -1580,17 +1610,17 @@ const pick = (chat, texts) => {
   });
 }
 
-// Review from your phone: a tap on the capsule accepts the current change and
-// the next one becomes current; once both are decided the capsule gives way
-// to the annotation tools. A finger taps where the other windows' pointer
-// glides.
+// Review from your phone: a tap accepts the current change, the count goes up
+// and the next one becomes current; once both are decided the decisions leave
+// and only the annotation tools float over the page. A finger taps where the
+// other windows' pointer glides.
 {
   const app = document.querySelector('[data-scene=phone]'), play = player(app);
   const changes = [...app.querySelectorAll('.review-change')], decisions = changes.map(review);
   const accept = app.querySelector('.m-accept'), count = app.querySelector('.phone-count'), badge = app.querySelector('.phone-badge');
   const at = i => {
     changes.forEach((change, j) => change.classList.toggle('current', j === i));
-    count.textContent = `${Math.min(i + 1, changes.length)} / ${changes.length}`;
+    count.textContent = `${i} / ${changes.length}`;
     badge.textContent = changes.length - i || '';
   };
   const begin = () => instantly([app], () => { for (const change of changes) change.dataset.state = 'pending'; at(0); });

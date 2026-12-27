@@ -46,6 +46,9 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
   const originalMain = local.repository.versions.at(-1)!.files['main.tex'];
   const findUnitSpan = (sourceText: string, unit: RoundDetail['units'][number]): [number, number] | null => {
     if (unit.whole_file) return [0, sourceText.length];
+    // A change can be as short as "an", so its recorded offset places it, not a search.
+    const at = unit.text_ops?.[0][1];
+    if (at !== undefined && sourceText.startsWith(unit.old_text, at)) return [at, at + unit.old_text.length];
     if (!unit.old_text) return null;
     const matches: number[] = [];
     for (let at = sourceText.indexOf(unit.old_text); at >= 0; at = sourceText.indexOf(unit.old_text, at + 1)) matches.push(at);
@@ -227,12 +230,15 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
     return { id, where: `Page ${note.page + 1}`, quote: note.quote, comment: note.comment, ...('group' in note ? { group: note.group } : {}), ...('kind' in note ? { kind: note.kind } : {}), ...('stamp' in note ? { stamp: note.stamp } : {}) } as NoteSummary;
   });
   function noteResults(example: { id: string; notes?: string[] }): NoteResult[] {
-    const detail = rounds[example.id], itemId = `${example.id}-prompt`, notes = planNotes(example);
+    const detail = alignedRound(example.id), itemId = `${example.id}-prompt`, notes = planNotes(example);
+    // A change's own text holds only the words it replaces: look for a note's quote in the lines it touches.
+    const touchedText = (unit: RoundDetail['units'][number]) => unit.whole_file ? unit.old_text
+      : seedFiles[unit.file]?.split('\n').slice(unit.old_start - 1, unit.old_end).join('\n') ?? unit.old_text;
     if (progress(example.id) && !progress(example.id)!.done) return notes.map((note, index) => ({ key: `${itemId}:${index}`, itemId, index, note, round: null, state: 'waiting', changes: [] }));
     return notes.map((note, index): NoteResult => {
       const changes: NoteResult['changes'] = [...detail.sections.flatMap(section => section.blocks.filter(block => block.kind === 'change')), ...detail.loose].flatMap((block, stop) => {
         if (block.kind !== 'change') return [];
-        const units = detail.units.filter(unit => block.units.includes(unit.id) && unit.old_text.normalize('NFKC').includes(note.quote.normalize('NFKC'))).map(unit => unit.id);
+        const units = detail.units.filter(unit => block.units.includes(unit.id) && touchedText(unit).normalize('NFKC').includes(note.quote.normalize('NFKC'))).map(unit => unit.id);
         if (!units.length) return [];
         const states = new Set(units.map(id => local.reviews[example.id].decisions[id]));
         return [{ round: 1, stop, units, state: states.size === 1 ? [...states][0] : 'mixed', match: 'quote' }];

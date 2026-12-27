@@ -67,11 +67,10 @@
   --button:light-dark(#1b4ed8,#346bf1);--button-hover:light-dark(#1742b8,#3061d9);
   --green:light-dark(#15803d,#34d399);--red:light-dark(#cf222e,#fb414a);--green-soft:light-dark(#e6f6ec,rgb(52 211 153/.15));--red-soft:light-dark(#fcebec,#301214);
   --shadow-sm:0 0 .5px light-dark(rgb(24 24 27/.1),rgb(255 255 255/.1)),0 3px 10px light-dark(rgb(24 24 27/.07),rgb(0 0 0/.65)),0 1px 3px light-dark(rgb(24 24 27/.05),rgb(0 0 0/.55));
-  --page-shadow:0 0 0 1px rgb(0 0 0/.04),0 1px 3px rgb(0 0 0/.08);
   --pdf-page:light-dark(#ffffff,#141414);--pdf-text:light-dark(#18181b,#e5e5e5);
   --before:var(--red-soft);--before-edge:var(--red);--after:var(--green-soft);--after-edge:var(--green);
   --deleted:light-dark(#f8c4b8,#6e3a2d);--inserted:light-dark(#bfe5cc,#2d5a3e);
-  --accept:var(--green);--reject:var(--red);--comment:var(--accent);--run:var(--green);
+  --accept:var(--green);--reject:var(--red);--comment:var(--accent);--bubble:light-dark(#ebebed,#232323);--wash:color-mix(in srgb,var(--text) 9%,transparent);
   --figure-blue:light-dark(#bed0f4,#5675a8);--figure-orange:light-dark(#f2cfae,#b1835e);
   color:var(--text);
 }
@@ -193,6 +192,8 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
   .hero-screen{padding:24px 0 80px}
   .hero .app-window{margin-top:26px}
   .hero-screen .actions{margin-top:28px}
+  .hero :is(.app-rail,.rail-history){gap:0}
+  .hero :is(.app-rail>i:not(.rail-collapse),.rail-history>i){height:30px}
 }
 @media(prefers-reduced-motion:reduce){.scroll-cue{animation:none}}
 /* The LaTeX logo as \LaTeX sets it, in serif display text: latex.ltx kerns
@@ -210,7 +211,7 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
    agent in the composer keeps changing, since any of them can do the work.
    The PDF keeps its height while a change resolves, so the first screen
    never shifts; the page simply runs on below. */
-.app-window{--side:272px;container-type:inline-size;position:relative;display:flex;flex-direction:column;width:min(100%,980px);overflow:hidden;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);box-shadow:0 1px 2px rgb(15 23 42/.05),0 30px 64px -30px rgb(15 23 42/.34);text-align:left}
+.app-window{--side:296px;container-type:inline-size;position:relative;display:flex;flex-direction:column;width:min(100%,980px);overflow:hidden;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);box-shadow:0 1px 2px rgb(15 23 42/.05),0 30px 64px -30px rgb(15 23 42/.34);text-align:left}
 /* No title bar: as in the desktop app, the window controls share the 46px
    toolbar row, whose controls are the app's own, drawn without behaviour. */
 .app-bar{position:absolute;top:0;left:0;z-index:3;display:flex;align-items:center;height:46px;padding:0 16px;pointer-events:none}
@@ -222,8 +223,7 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .tb-space{flex:1;min-width:0}
 .tb-icon{display:grid;flex:none;place-items:center;width:30px;height:30px;border-radius:6px;color:var(--text)}
 .tb-icon .ic{width:17px;height:17px}
-.tb-run{color:var(--run)}
-.tb-run .ic{width:19px;height:19px}
+.tb-run{color:var(--text-2)}
 /* A segmented control: the chosen segment is a white thumb on a grey groove. */
 .tb-seg{display:inline-flex;flex:none;align-items:center;gap:0;padding:2px;border-radius:7px;background:var(--bg-muted)}
 .tb-seg>b{position:relative;display:flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:5px;font-weight:500;color:var(--text-2);transition:background-color .2s,color .2s,box-shadow .2s}
@@ -232,42 +232,61 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .tb-seg>b.on .ic{color:var(--text)}
 .tb-seg.icons>b{padding:0 7px}
 .tb-badge{min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--button);color:#fff;font:600 11px/18px var(--sans);font-style:normal;text-align:center}
-.tb-decide{display:flex;flex:none;align-items:center;gap:6px}
-.tb-count{margin:0 6px;color:var(--text);font-variant-numeric:tabular-nums}
+.tb-count{flex:none;margin:0 6px;color:var(--text);font-variant-numeric:tabular-nums}
 .tb-count small{font-size:inherit;color:var(--text-3)}
+.tb-rule{flex:none;width:1px;height:18px;margin:0 4px;border:0;background:var(--line)}
+/* From a task, the way back to the manuscript and its waiting notes. */
+.tb-manuscript{display:inline-flex;flex:none;align-items:center;gap:6px;padding:0 6px;font-weight:400;color:var(--text-2)}
+.tb-manuscript .ic{width:17px;height:17px}
+.tb-manuscript em{min-width:18px;padding:0 5px;border-radius:4px;background:var(--bg-muted);font:12px/18px var(--sans);font-variant-numeric:tabular-nums;text-align:center}
+.tb-page{display:inline-flex;flex:none;align-items:center;gap:6px;font-weight:400;color:var(--text-2);font-variant-numeric:tabular-nums}
+.tb-page b{min-width:32px;padding:0 8px;border-radius:6px;background:var(--bg-muted);font-weight:400;line-height:26px;color:var(--text);text-align:center}
+.tb-page small{font-size:inherit}
+.tb-zoom{display:inline-flex;flex:none;align-items:center;gap:6px;height:26px;padding:0 8px 0 10px;border-radius:6px;background:var(--bg-muted)}
+.tb-zoom .ic{width:13px;height:13px;color:var(--text-2)}
+.tb-notes{position:relative}
+.tb-notes .tb-badge{position:absolute;top:-3px;right:-2px;min-width:15px;height:15px;padding:0 4px;font-size:9.5px;line-height:15px}
 /* The PDF's marking tools, in a white bar floating at the canvas's left edge. */
 .app-rail{display:flex;flex-direction:column;align-items:center;align-self:start;gap:2px;width:46px;min-height:0;margin:8px 5px;padding:6px 0;overflow:hidden;border-radius:12px;background:var(--raised);box-shadow:var(--shadow-sm);color:var(--text)}
-.app-rail>i,.rail-history>i,.m-tools>i{display:grid;flex:none;place-items:center;width:32px;height:32px;border-radius:8px;transition:background-color .2s,color .2s}
+:is(.app-rail,.rail-history,.m-tools)>i{display:grid;flex:none;place-items:center;width:32px;height:32px;border-radius:8px;transition:background-color .2s,color .2s}
 .app-rail .ic,.m-tools .ic{width:18px;height:18px}
 .app-rail>.rail-collapse{position:relative;height:28px;margin-bottom:9px;color:var(--text-2)}
 .app-rail>.rail-collapse::after{content:"";position:absolute;bottom:-5px;left:6px;right:6px;height:1px;background:var(--line)}
 .app-rail>.rail-collapse .ic{width:14px;height:14px}
 .app-rail hr{flex:none;width:20px;height:1px;margin:4px 0;border:0;background:var(--line)}
 .rail-history{display:flex;flex-direction:column;align-items:center;gap:2px}
+/* Nothing to undo yet; and a corner on the tools that hold more of them. */
+:is(.rail-history>i,.faint) .ic{opacity:.4}
+.rail-menu{position:relative}
+.rail-menu::after{content:"";position:absolute;right:1px;bottom:2px;border:solid transparent;border-width:0 0 5px 5px;border-bottom-color:var(--line-hover)}
 :is(.app-rail,.m-tools) .on{background:var(--button);color:#fff}
 .app-body{display:grid;grid-template-columns:56px minmax(0,1fr) var(--side);background:var(--canvas)}
 /* As the app does in a narrow window: the toolbar's controls lose their
    labels, then the PDF pane loses its rail. */
 @container (max-width:920px){
-  .app-tb .tb-label{display:none}
+  .app-tb :is(.tb-label,.tb-zoom,.tb-file,.tb-log,.tb-share){display:none}
   .app-tb .tb-seg>b{padding:0 8px}
 }
 @media(min-width:721px){@container (max-width:600px){
+  .app-top,.app-body{--side:224px}
+  .app-tb :is(.tb-sidebar,.tb-collapse),.chat-agent small{display:none}
   .app-rail{display:none}
   .app-body:not(.vm){grid-template-columns:minmax(0,1fr) var(--side)}
-  .review-step{display:none}
   .review-number{margin-right:auto}
 }}
-.app-pdf{position:relative;display:flex;flex-direction:column;min-width:0;padding:22px 28px 0 14px;background:var(--canvas)}
-.app-chat{display:flex;flex-direction:column;justify-content:space-between;gap:12px;min-width:0;padding:16px 14px 14px;border-left:1px solid var(--line);background:var(--bg);user-select:none;-webkit-user-select:none}
-/* Phone-only controls: the frosted navigation bar and the floating capsules. */
+.app-pdf{position:relative;display:flex;flex-direction:column;min-width:0;padding-right:10px;background:var(--canvas)}
+.app-chat{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:12px;min-width:0;padding:16px 14px 14px;border-left:1px solid var(--line);background:var(--bg);user-select:none;-webkit-user-select:none}
+/* What gives way first where the languages' names are long. */
+.app-tb:not(:lang(en),:lang(zh),:lang(ja)) :is(.tb-log,.tb-share){display:none}
+/* Phone-only controls: the navigation bar, the decisions and the tools. */
 .m-nav,.m-decide,.m-tools{display:none}
-/* The opening window's toolbar follows its change: the PDF while nobody has
-   asked, then the changes, with the count while one waits. The tool
-   that draws a box is chosen while a note is being written. */
-.hero .app-window:has(.review-change[data-state=idle]) .tb-pdf,.hero .app-window:not(:has(.review-change[data-state=idle])) .tb-changes{background:var(--thumb);color:var(--text);box-shadow:0 0 0 1px var(--line)}
-.hero .app-window:has(.review-change[data-state=idle]) .tb-pdf .ic,.hero .app-window:not(:has(.review-change[data-state=idle])) .tb-changes .ic{color:var(--text)}
-.hero .app-window:not(:has(.review-change[data-state=pending])) :is(.tb-decide,.tb-badge){display:none}
+/* The opening window and the notes' window show the manuscript and a new
+   task until the notes are sent, then the task's review and its chat. The
+   count follows the change, and the tool that draws a box is chosen while a
+   note is being written. */
+.app-window:has(.app-chat[data-step=empty]) .in-task,.app-window:not(:has(.app-chat[data-step=empty])) .in-paper{display:none}
+.app-window:has(.review-change[data-state=idle]) .tb-count,.app-window:not(:has(.review-change[data-state=pending])) .seg-pdf .tb-badge{display:none}
+.app-window:has(.review-change:is([data-state=accepted],[data-state=rejected])) .count-0,.app-window:not(:has(.review-change:is([data-state=accepted],[data-state=rejected]))) .count-1{display:none}
 .app-window.marking :is(.app-rail,.m-tools) .rail-region{background:var(--button);color:#fff}
 .app-window.marking :is(.app-rail,.m-tools) .rail-select{background:none;color:inherit}
 .m-chat.busy .ic{display:none}
@@ -277,30 +296,46 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .chat-thread>*{transition:opacity .28s,transform .28s cubic-bezier(.25,.8,.25,1)}
 /* The sent note, as the chat shows it: a heading, then each note's number
    and page, what it marks and the comment. */
-.chat-bubble{padding:10px 14px 12px;border-radius:8px;background:var(--bg-muted);font:13.5px/1.55 var(--sans);color:var(--text)}
-.chat-note-head{display:flex;align-items:center;gap:6px;margin-bottom:6px;font-size:12.5px;font-weight:500;color:var(--text-2)}
-.chat-note-head .ic{width:14px;height:14px;color:var(--text-3)}
-.chat-quote{display:flex;align-items:center;gap:6px;margin-bottom:4px;font:11.5px/1.4 var(--mono);color:var(--text-3)}
-.chat-quote em{font-style:normal}
-.chat-quote b{flex:none;min-width:18px;height:18px;border-radius:50%;background:var(--bg-subtle);color:var(--text-2);font:500 11px/18px var(--sans);font-variant-numeric:tabular-nums;text-align:center}
-.chat-region{display:block;margin-bottom:3px;font-size:13px;font-style:italic;color:var(--text-3)}
-.chat-comment+.chat-quote{margin-top:9px;padding-top:9px;border-top:1px solid var(--line-strong)}
+.chat-bubble{align-self:flex-end;max-width:90%;padding:10px 14px;border-radius:16px;background:var(--bubble);font:13px/1.55 var(--sans);color:var(--text)}
+.chat-note-head{display:flex;align-items:center;gap:5px;margin-bottom:7px;font-size:11.5px;font-weight:500;color:var(--text-2)}
+.chat-note-head .ic{width:13px;height:13px;opacity:.8}
+.chat-quote{display:flex;align-items:center;gap:6px;margin-bottom:4px;font:11px/1.4 var(--mono);color:var(--text-2)}
+.chat-quote em{min-width:0;overflow:hidden;font-style:normal;white-space:nowrap;text-overflow:ellipsis}
+.chat-quote b{flex:none;min-width:17px;border-radius:5px;background:color-mix(in srgb,var(--text) 7%,transparent);font:600 10px/17px var(--mono);font-variant-numeric:tabular-nums;text-align:center}
+.chat-region{display:block;font-size:12px;color:var(--text-3)}
+.chat-comment+.chat-quote{margin-top:10px;padding-top:10px;border-top:1px solid color-mix(in srgb,var(--line-strong) 80%,transparent)}
 /* What the agent did, folded to one line, as the chat lists tool calls. */
 .chat-tool{display:flex;align-items:center;gap:8px;padding:0 4px;font:13px/1.4 var(--sans);color:var(--text-2)}
 .chat-tool>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chat-tool .tool-more{margin-left:auto}
 .chat-tool .ic{width:14px;height:14px;color:var(--text-3)}
 .app-chat[data-step=sent] .chat-tool{display:none}
-/* Notes added to the task wait above the composer until it is sent. */
-.chat-picked{display:grid;gap:6px}
+/* A new task asks what to revise. Notes added to it fill the top of its
+   panel, one card each, until the task is sent. */
+.chat-empty{position:absolute;inset:0 14px 116px;display:grid;align-content:center;justify-items:center;gap:12px;text-align:center}
+.chat-empty b{font:600 15px/1.4 var(--sans);text-wrap:balance}
+.app-chat:has(.picked.on) .chat-empty{display:none}
+.chat-picked{position:absolute;top:14px;left:12px;right:12px;display:grid;gap:6px}
 .chat-picked:not(:has(.on)){display:none}
-.picked{display:none;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:3px 7px;padding:7px 10px 8px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font:12px/1.4 var(--sans);color:var(--text-3);animation:chat-in .25s ease-out}
-.picked.on{display:grid}
-.picked b{min-width:18px;height:18px;padding:0 4px;border-radius:5px;background:var(--accent-soft);color:var(--accent);font:600 11px/18px var(--sans);text-align:center}
-.picked>span{grid-column:1/-1;overflow:hidden;font-size:13px;color:var(--text);text-overflow:ellipsis;white-space:nowrap}
+.picked-bar{display:flex;justify-content:space-between;gap:10px;padding:0 2px 2px;font:500 11.5px/1.4 var(--sans);color:var(--text-2);white-space:nowrap}
+.picked-bar>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.picked-count{font-weight:500}
+.picked{display:none;padding:8px 9px 9px;border:1px solid var(--line);border-radius:11px;background:var(--raised);box-shadow:0 1px 2px rgb(0 0 0/.03);animation:chat-in .25s ease-out}
+.picked.on{display:block}
+.picked-head{display:flex;align-items:center;gap:7px;font:11.5px/1.4 var(--sans);color:var(--text-2)}
+.picked-head b{min-width:20px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font:600 11px/20px var(--sans);text-align:center}
+.picked-head em{margin-right:auto;font-style:normal}
+.picked-head .ic{width:13px;height:13px;color:var(--text-3)}
+.picked-ring{flex:none;width:8px;height:8px;border:1.25px solid var(--text-3);border-radius:50%}
+.picked-quote{position:relative;margin-top:6px;padding:5px 10px 5px 16px;border-radius:8px;background:var(--bg-muted);font:12px/1.5 var(--sans);color:var(--text-2)}
+.picked-quote::before{content:"";position:absolute;inset:6px auto 6px 7px;width:2px;border-radius:999px;background:var(--line-hover)}
+.picked-text{margin:5px 1px 0;font:13px/1.45 var(--sans);color:var(--text)}
 .chat-reply{padding:0 4px}
 .chat-lines{display:grid;gap:10px;animation:chat-in .3s ease-out}
-.chat-lines i,.chat-input i{display:block;height:7px;border-radius:4px;background:var(--line)}
+.chat-lines i{display:block;height:7px;border-radius:4px;background:var(--line)}
+/* What can be done with the last answer: copy it, fork the chat, reply. */
+.chat-actions{display:flex;align-items:center;gap:11px;margin-top:11px;font:11.5px/1 var(--sans);color:var(--text-3)}
+.chat-actions .ic{width:13px;height:13px}
 .chat-dots{display:none;gap:5px;padding:4px 0}
 .chat-dots i{width:7px;height:7px;border-radius:50%;background:var(--line-hover);animation:chat-dot 1.1s ease-in-out infinite}
 .chat-dots i:nth-child(2){animation-delay:.15s}
@@ -311,25 +346,26 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
    the request answered. Without script the chat shows the last. */
 .app-chat[data-step=empty] .chat-thread>:not(.chat-old){opacity:0;transform:translateY(8px)}
 .app-chat[data-step=sent] .chat-dots{display:flex}
-.app-chat[data-step=sent] .chat-reply:not(.chat-old) .chat-lines{display:none}
-.chat-composer{padding:12px 8px 7px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
-.chat-input{display:flex;align-items:center;min-width:0;min-height:20px;overflow:hidden;white-space:nowrap}
-.chat-input i{flex:none;width:58%}
+.app-chat[data-step=sent] .chat-reply:not(.chat-old) :is(.chat-lines,.chat-actions){display:none}
+.chat-composer{padding:8px;border:1px solid var(--wash);border-radius:16px;background:var(--raised);box-shadow:0 1px 2px rgb(0 0 0/.05)}
+/* Two lines, so a longer language's hint fits as a short one does. */
+.chat-input{display:block;height:39px;padding:3px 7px 0;overflow:hidden;font:13px/18px var(--sans);color:var(--text-3)}
+.chat-hint{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.app-chat:has(.picked.on) .hint-first,.app-chat:not(:has(.picked.on)) .hint-notes{display:none}
 .chat-agent.busy i::before{animation:busy 1s ease-in-out infinite}
 @keyframes busy{50%{opacity:.3}}
-/* The composer's footer: attach, the agent with its menu, and send, which
-   stays grey until there is something to send. */
-.chat-foot{display:flex;align-items:center;gap:4px;margin-top:14px}
-.chat-plus{display:grid;flex:none;place-items:center;width:26px;height:26px;border-radius:5px;color:var(--text-2)}
-.chat-foot .chat-agent{display:inline-grid;grid-template-columns:auto auto auto;justify-content:start;align-items:center;align-content:center;gap:1px 6px;height:auto;min-height:0;min-width:0;padding:0 4px;font:12.5px/15px var(--sans);color:var(--text-2);white-space:nowrap}
-.chat-agent>i{grid-row:1/3}
-.chat-agent b{grid-column:2;overflow:hidden;font-weight:500;text-overflow:ellipsis}
-.chat-agent small{grid-column:2;overflow:hidden;font-size:11px;line-height:13px;color:var(--text-3);text-overflow:ellipsis}
-.chat-agent>svg{grid-column:3;grid-row:1/3}
-.chat-agent .ic{width:13px;height:13px;color:var(--text-3)}
-.chat-agent.agent i{width:20px;height:20px;border:0;border-radius:0;background:none}
-.chat-agent.agent i::before{width:17px;height:17px}
-.chat-send{display:grid;flex:none;place-items:center;width:26px;height:26px;margin-left:auto;border-radius:50%;background:var(--bg-active);color:var(--text-3);transition:transform .12s,background-color .2s,color .2s}
+/* The composer's footer: attach, the model with its menu, and send, which
+   stays grey until there is something to send. The chip names the chosen
+   model and its thinking level; the icon says which agent runs it. */
+.chat-foot{display:flex;align-items:center;margin-top:6px}
+.chat-plus{display:grid;flex:none;place-items:center;width:28px;height:28px;border-radius:8px;color:var(--text)}
+.chat-foot .chat-agent{display:inline-flex;gap:4px;min-width:0;height:28px;padding:0 5px;border-radius:8px;font:12px/16px var(--sans);color:var(--text-2);white-space:nowrap}
+.chat-agent b{min-width:0;overflow:hidden;font-weight:500;color:var(--text);text-overflow:ellipsis}
+.chat-agent small{flex:none;font-size:inherit;color:var(--text-3)}
+.chat-agent .ic{width:12px;height:12px;color:var(--text-3)}
+.chat-agent.agent i{width:15px;height:15px;border:0;border-radius:0;background:none}
+.chat-agent.agent i::before{width:15px;height:15px}
+.chat-send{display:grid;flex:none;place-items:center;width:30px;height:30px;margin-left:auto;border-radius:50%;background:var(--wash);color:var(--text-3);transition:transform .12s,background-color .2s,color .2s}
 .app-chat.ready .chat-send{background:var(--button);color:#fff}
 .chat-send.pressed{transform:scale(.86)}
 .chat-send .ic{width:15px;height:15px}
@@ -362,12 +398,13 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .demo-note-send.pressed{transform:scale(.86)}
 
 /* The page, drawn from Papilot's review viewer: unchanged lines are bars, and
-   the change has a grey header with its number and actions, the typeset
-   before and after (a coloured edge and a corner label on each) and its LaTeX
-   source on request. Deciding resolves it as the viewer does: the side that
-   goes folds away, and the one that stays loses its marks. */
-.review-page{display:flex;flex:1;flex-direction:column;padding-top:26px;background:var(--pdf-page);box-shadow:var(--page-shadow);font:400 clamp(15px,1.5vw,18px)/1.55 var(--serif);color:var(--pdf-text)}
-.sheet-lines{display:grid;align-content:start;gap:11px;padding:0 48px 0 40px}
+   the change has a tinted header with its number and actions, the typeset
+   before and after (a coloured edge and a label beside each) and its LaTeX
+   source on request. The page fills the pane, as it does fitted to width.
+   Deciding resolves it as the viewer does: the side that goes folds away, and
+   the one that stays loses its marks. */
+.review-page{display:flex;flex:1;flex-direction:column;padding-top:26px;background:var(--pdf-page);box-shadow:-1px 0 var(--line),1px 0 var(--line);font:400 clamp(15px,1.5vw,18px)/1.55 var(--serif);color:var(--pdf-text)}
+.sheet-lines{display:grid;align-content:start;gap:11px;padding:0 56px 0 48px}
 .sheet-lines i{height:7px;border-radius:4px;background:var(--line)}
 .sheet-lines:first-child{margin-bottom:22px}
 .review-change+.sheet-lines{margin-top:22px}
@@ -375,7 +412,7 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 /* The rest of a page is abstract too: headings, display equations with
    their numbers, and figures, drawn like the bars so the page reads as a
    paper without saying anything. */
-.sheet-head{display:flex;align-items:center;gap:10px;margin-bottom:14px;padding:0 48px 0 40px}
+.sheet-head{display:flex;align-items:center;gap:10px;margin-bottom:14px;padding:0 56px 0 48px}
 .sheet-head b{font:700 14px/1 var(--serif);color:var(--text-3)}
 .sheet-head i{height:10px;border-radius:5px;background:var(--line-strong)}
 .sheet-eq{position:relative;display:flex;align-items:center;justify-content:center;gap:9px;padding:4px 56px;font:16px/1 var(--serif);color:var(--text-3)}
@@ -425,19 +462,17 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .rule-conclusion{grid-column:1;padding-top:3px;text-align:center}
 .after .second,.scene-rule{display:block;text-align:center;text-indent:0}
 .after .second ins{display:inline-block;padding:6px 12px}
-.review-change{position:relative;cursor:pointer;border-block:1px solid var(--line);transition:border-color .35s,box-shadow .35s}
-.review-change.current{z-index:1;cursor:auto;box-shadow:0 0 0 1px var(--accent)}
+.review-change{position:relative;cursor:pointer;border-block:1px solid var(--line);transition:border-color .35s}
+.review-change.current{z-index:1;cursor:auto}
 /* Before anyone asks, the change is only its first side, as plain text, and
    once decided it is only the side that stays: no header, no frame. Clicking
    a decided change opens it for review again. */
-.review-change:not([data-state=pending]){border-color:transparent;box-shadow:none}
+.review-change:not([data-state=pending]){border-color:transparent}
 .review-change:is([data-state=accepted],[data-state=rejected]){cursor:pointer}
-.review-head{display:flex;align-items:center;gap:2px;min-height:38px;padding:3px 6px 3px 14px;border-bottom:1px solid var(--line);background:var(--bg);font:13.5px/1.4 var(--sans);color:var(--text-2);white-space:nowrap}
+.review-head{display:flex;align-items:center;gap:2px;min-height:36px;padding:2px 8px 2px 14px;border-bottom:1px solid var(--line);background:var(--bg);font:13px/1.4 var(--sans);color:var(--text-2);white-space:nowrap}
 .review-change.current .review-head{background:var(--accent-soft);color:var(--text)}
 /* The viewer's header: the change, where its source is, and its actions as
-   icons. A lone change has no neighbours to step to. */
-.review-step{display:none}
-.review-step .ic{width:14px;height:14px}
+   icons. */
 .review-number{font-weight:500;color:var(--text)}
 .review-where{min-width:0;margin:0 auto 0 10px;overflow:hidden;font:12px var(--mono);color:var(--text-3);text-overflow:ellipsis}
 .review-head :is(button,a,.review-copy){display:inline-grid;flex:none;place-items:center;width:30px;height:28px;border-radius:5px;text-decoration:none;transition:background-color .15s}
@@ -448,11 +483,11 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .review-comment{color:var(--comment)}
 .review-latex,.review-copy{color:var(--text-2)}
 .review-latex[aria-expanded=true]{background:var(--bg-active);color:var(--text)}
-.review-side{position:relative;padding:18px 48px 14px 40px;border-left:2px solid;transition:background-color .35s,border-color .35s}
+.review-side{position:relative;padding:10px 64px 10px 46px;border-left:2px solid;transition:background-color .35s,border-color .35s}
 .folding{overflow:hidden}
 .review-side.before{background:var(--before);border-left-color:var(--before-edge)}
 .review-side.after{background:var(--after);border-left-color:var(--after-edge)}
-.review-label{position:absolute;top:6px;right:10px;font:12px/1 var(--sans);color:var(--before-edge);transition:opacity .3s}
+.review-label{position:absolute;top:18px;right:14px;font:12px/1 var(--sans);color:var(--before-edge);transition:opacity .3s}
 .after .review-label{color:var(--after-edge)}
 .review-page :is(del,ins){padding:0 1px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 .review-side del{background:var(--deleted);color:inherit;text-decoration:line-through;text-decoration-color:var(--reject);text-decoration-thickness:1.5px}
@@ -486,21 +521,21 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .agent i{display:grid;place-items:center;flex:none;width:40px;height:40px;border:1px solid var(--line);border-radius:12px;background:var(--bg-subtle)}
 .agent i::before{content:"";width:22px;height:22px;background:var(--brand,var(--text));-webkit-mask:var(--logo) center/contain no-repeat;mask:var(--logo) center/contain no-repeat}
 .agent.pi{--logo:url("assets/agents/pi.svg")}
-.agent.codex{--logo:url("assets/agents/codex.svg")}
+.agent.codex{--logo:url("assets/agents/openai.svg")}
 .agent.claude{--logo:url("assets/agents/claude.svg");--brand:#d97757}
 .agent.cursor{--logo:url("assets/agents/cursor.svg")}
 .agent.copilot{--logo:url("assets/agents/copilot.svg")}
 .agent.grok{--logo:url("assets/agents/grok.svg")}
 .agent.antigravity{--logo:url("assets/agents/antigravity.svg");--brand:#4285f4}
-.agent.kimi{--logo:url("assets/agents/kimi.svg");--brand:#6366f1}
-.agent.glm{--logo:url("assets/agents/glm.svg");--brand:#5d78e5}
-.agent.zcode{--logo:url("assets/agents/zcode.svg")}
-.agent.deepseek{--logo:url("assets/agents/deepseek.svg");--brand:#4d6bfe}
-.agent.qwen{--logo:url("assets/agents/qwen.svg");--brand:#8b5cf6}
+.agent.kimi{--logo:url("assets/agents/kimi.svg");--brand:light-dark(#6366f1,#818cf8)}
+.agent.glm{--logo:url("assets/agents/glm.svg");--brand:light-dark(#5d78e5,#7b93f4)}
+.agent.zcode{--logo:url("assets/agents/zcode.svg");--brand:light-dark(#6c2d0c,#fbbf24)}
+.agent.deepseek{--logo:url("assets/agents/deepseek.svg");--brand:light-dark(#4d6bfe,#6e87ff)}
+.agent.qwen{--logo:url("assets/agents/qwen.svg");--brand:light-dark(#8b5cf6,#a78bfa)}
 .agent.opencode{--logo:url("assets/agents/opencode.svg")}
-.agent.qoder{--logo:url("assets/agents/qoder.svg")}
-.agent.codebuddy{--logo:url("assets/agents/codebuddy.svg")}
-.agent.workbuddy{--logo:url("assets/agents/workbuddy.svg")}
+.agent.qoder{--logo:url("assets/agents/qoder.svg");--brand:light-dark(#064238,#2dd4bf)}
+.agent.codebuddy{--logo:url("assets/agents/codebuddy.svg");--brand:light-dark(#1a368a,#73b2ff)}
+.agent.workbuddy{--logo:url("assets/agents/workbuddy.svg");--brand:light-dark(#4c1d95,#c4b5fd)}
 
 /* Every supported agent, listed under Any Agent, Any Model. The first time
    they come on screen they arrive one after another. */
@@ -552,14 +587,23 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .feature-text>p:not(.step){margin-top:16px;font-size:17px;color:var(--text-2);text-wrap:pretty}
 
 /* Feature windows: smaller copies of the opening window, all decoration.
-   Their app bodies keep a fixed height so a round never moves the page. */
+   Their app bodies keep a fixed height so a round never moves the page, and
+   so does the row inside: when the composer grows, the messages give way. */
 .scene{width:100%;box-shadow:0 1px 2px rgb(15 23 42/.05),0 24px 48px -26px rgb(15 23 42/.3)}
 .scene-art{display:contents}
-.scene{--side:232px}
-.scene .app-body{height:430px}
-.scene .app-pdf{padding:20px 16px 0 8px;overflow:hidden}
+.scene{--side:248px}
+.scene .app-body{grid-template-rows:minmax(0,1fr);height:430px}
+.scene .app-pdf{padding-right:8px;overflow:hidden}
+.scene :is(.app-rail,.rail-history){gap:0}
+.scene :is(.app-rail>i:not(.rail-collapse),.rail-history>i){height:30px}
+.scene .app-tb:not(.side) .tb-rule{display:none}
+.scene .tb-count{margin:0 2px}
+.scene .tb-manuscript{padding:0 3px}
+.scene .tb-page b{min-width:28px}
+.scene .app-tb:not(.side) .tb-icon{width:25px}
+.scene .app-tb .tb-seg>b{padding:0 6px}
 .scene .review-page{padding-top:22px;font-size:15px}
-.scene .sheet-lines,.scene .sheet-head{padding:0 26px}
+.scene .sheet-lines,.scene .sheet-head{padding:0 32px}
 .scene .sheet-eq{padding:4px 40px}
 .scene .sheet-eq em{right:16px}
 .scene .sheet-lines.fill{gap:10px}
@@ -567,23 +611,20 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .scene .fig-auto{height:64px}
 .scene .sheet-lines:first-child{margin-bottom:18px}
 .scene .review-change+.sheet-lines{margin-top:18px}
-.scene .review-side{padding:18px 48px 12px 24px}
-.scene .review-head{min-height:36px;font-size:12.5px}
-.scene .review-head{padding-block:3px}
-.scene .review-head>i:not(.review-step){display:inline-grid;flex:none;place-items:center;width:27px;height:26px;border-radius:5px}
+.scene .review-side{padding:9px 62px 9px 30px}
+.scene .review-label{top:15px;right:12px}
+.scene .review-head{min-height:34px;font-size:12.5px}
+.scene .review-head>i{display:inline-grid;flex:none;place-items:center;width:27px;height:26px;border-radius:5px}
 .scene .review-head>i .ic{width:16px;height:16px}
 .scene .review-where{display:none}
 .scene .review-number{margin-right:auto}
 .scene .app-chat{gap:12px;padding:14px 12px 12px}
 .scene .chat-thread{flex:1;gap:12px;min-height:0;overflow:hidden}
-.scene .chat-bubble{font-size:13px}
-.scene .chat-quote em{font-size:12px}
-/* The narrower panels name only the agent, as the picker does when space runs out. */
-.scene .chat-agent small{display:none}
-.scene .chat-comment+.chat-quote{margin-top:8px}
-.scene-text{position:relative;margin:0 26px 16px;text-wrap:pretty}
+.scene .chat-bubble{padding:9px 12px}
+.scene .chat-comment+.chat-quote{margin-top:8px;padding-top:8px}
+.scene-text{position:relative;margin:0 32px 16px;text-wrap:pretty}
 /* A figure: a bar chart with its legend in the top left, and a caption. */
-.scene-figure{display:block;margin:0 26px 18px;padding:10px 14px 8px}
+.scene-figure{display:block;margin:0 32px 18px;padding:10px 14px 8px}
 .figure-plot{position:relative;display:flex;align-items:flex-end;gap:9%;height:92px;padding:0 7%;border-left:1.5px solid var(--line-strong);border-bottom:1.5px solid var(--line-strong)}
 .figure-plot b{flex:1;border-radius:2px 2px 0 0;background:var(--figure-blue)}
 .figure-plot b:nth-child(odd){background:var(--figure-orange)}
@@ -593,11 +634,10 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .figure-caption{display:block;width:38%;height:7px;margin:10px auto 0;border-radius:4px;background:var(--line)}
 /* Earlier messages are bars; review feedback waits in a bar above the
    composer until it is sent. */
-.chat-bubble.chat-old{display:grid;gap:8px;padding:11px 13px}
-.chat-old i,.chat-old .chat-lines i{display:block;height:7px;border-radius:4px;background:var(--line)}
-.chat-reply.chat-old .chat-lines i{background:var(--line)}
+.chat-bubble.chat-old{display:grid;gap:8px;width:76%;padding:12px 14px}
+.chat-bubble.chat-old i{display:block;height:7px;border-radius:4px;background:var(--line-strong)}
 /* Review feedback waits in the composer, as the app keeps it, until send. */
-.chat-draft{display:none;margin:-2px -2px 10px -4px;padding-bottom:9px;border-bottom:1px solid var(--line);font:12px/1.4 var(--sans);color:var(--text-3);animation:chat-in .25s ease-out}
+.chat-draft{display:none;margin-bottom:6px;padding:2px 2px 8px;border-bottom:1px solid var(--line);font:12px/1.4 var(--sans);color:var(--text-3);animation:chat-in .25s ease-out}
 .chat-draft.on{display:block}
 .draft-head{display:flex;align-items:center;gap:6px;margin-bottom:7px;color:var(--text-2)}
 .draft-head .ic{width:14px;height:14px}
@@ -616,8 +656,8 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .app-tb.side .tb-tab,.sync-tb .tb-tab{position:relative;flex:0 1 auto;min-width:0;max-width:200px;padding:0 8px;font-size:12px}
 .tb-tab.tb-front::after{content:"";position:absolute;inset:auto 6px -8px;border-bottom:2px solid var(--button)}
 .tb-pin{color:var(--text-2)}
-.tb-pin+.tb-tab{margin-left:4px}
-.tb-tab-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.tb-pin .tb-badge{background:var(--bg-active);color:var(--text-2)}
+.tb-tab-label{min-width:0;overflow:hidden;line-height:1.5;text-overflow:ellipsis}
 .tb-tab .tb-close{width:12px;height:12px;color:var(--text-3)}
 .review-head .pressed{background:var(--bg-hover)}
 .tb-seg>b.pressed{background:var(--bg-hover)}
@@ -638,10 +678,10 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .git-branch .ic{width:14px;height:14px;color:var(--text-3)}
 .git-branch code{color:var(--text)}
 .git-ahead{padding:0 6px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font:500 11.5px/18px var(--sans)}
-.git-pushed{display:flex;align-items:center;gap:7px;margin:10px 10px 0;padding:7px 10px;border-radius:6px;background:var(--green-soft);font-size:12.5px;color:var(--green);animation:chat-in .25s ease-out}
-.git-pushed .ic{width:14px;height:14px}
-.git-box{margin:10px 10px 6px;padding:9px 6px 6px 10px;border:1px solid var(--line);border-radius:8px}
-.git-message{display:flex;min-height:36px;padding-right:4px}
+.git-pushed{display:flex;align-items:center;gap:7px;margin:10px 10px 0;padding:7px 10px;border-radius:8px;background:var(--bg-muted);font-size:12.5px;color:var(--text);animation:chat-in .25s ease-out}
+.git-pushed .ic{width:14px;height:14px;color:var(--green)}
+.git-box{margin:10px 10px 6px;padding:8px 5px 5px;border-radius:8px;background:var(--bg-muted)}
+.git-message{display:flex;min-height:34px;padding:0 5px}
 .git-typed{overflow:hidden;color:var(--text);white-space:nowrap;text-overflow:ellipsis}
 .git-hint{overflow:hidden;color:var(--text-3);white-space:nowrap;text-overflow:ellipsis}
 .git-message.filled .git-hint{display:none}
@@ -649,7 +689,7 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .git-bar{display:flex;align-items:center;gap:6px}
 .git-spark{display:grid;flex:none;place-items:center;width:28px;height:28px;border-radius:5px;color:var(--text-2);transition:background-color .1s}
 .git-spark.pressed{background:var(--bg-hover)}
-.git-split{display:flex;margin-left:auto;border-radius:5px;background:var(--button);color:#fff;transition:background-color .2s,color .2s}
+.git-split{display:flex;margin-left:auto;border-radius:5px;background:var(--button);color:#fff;transition:opacity .2s}
 .git-commit{display:flex;align-items:center;gap:6px;height:30px;padding:0 11px;border-right:1px solid rgb(255 255 255/.25);font-weight:500;transition:background-color .1s}
 .git-commit .ic,.git-more .ic{width:14px;height:14px}
 .git-commit em{font-style:normal;opacity:.85}
@@ -658,8 +698,7 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .git-commit>span{display:none;align-items:center;gap:6px}
 .scene[data-step=staged] .git-to-commit,.scene[data-step=committed] .git-to-sync,.scene[data-step=pushed] .git-synced{display:flex}
 /* Commit waits for a message; once synced there is nothing left to do. */
-.scene[data-step=staged] .git-message:not(.filled)~.git-bar .git-split,.scene[data-step=pushed] .git-split{background:var(--bg-active);color:var(--text-3)}
-.scene[data-step=staged] .git-message:not(.filled)~.git-bar .git-commit,.scene[data-step=pushed] .git-commit{border-color:var(--line-strong)}
+.scene[data-step=staged] .git-message:not(.filled)~.git-bar .git-split,.scene[data-step=pushed] .git-split{opacity:.45}
 .git-staged{margin:4px 6px 0}
 .git-group{display:flex;align-items:center;gap:6px;height:30px;padding:0 6px;font-weight:500;color:var(--text)}
 .git-group .ic{width:12px;height:12px;color:var(--text-3)}
@@ -718,41 +757,43 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .sync-main,.sync-chat{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
 /* The PDF under review: a heading, the paragraph with its change, a theorem
    and its proof, typeset; the rest of the page as bars. */
-.sync-pdf{flex:1;min-height:0;padding:18px 14px 0;overflow:hidden}
+.sync-tb .tb-label{display:none}
+.sync-pdf{flex:1;min-height:0;padding-right:8px;overflow:hidden}
 .sync-pdf .review-page{padding-top:22px;font-size:14.5px;line-height:1.55}
-.sync-heading{display:flex;gap:14px;margin-bottom:10px;padding:0 22px;font:700 16px/1.3 var(--serif);color:var(--pdf-text)}
+.sync-heading{display:flex;gap:14px;margin-bottom:12px;padding:0 24px;font:700 16px/1.3 var(--serif);color:var(--pdf-text)}
 .sync-pdf .review-head{min-height:34px;padding:2px 6px 2px 12px;font-size:12.5px}
 .sync-pdf .review-head>i{display:inline-grid;flex:none;place-items:center;width:26px;height:26px;border-radius:5px}
 .sync-pdf .review-head>i .ic{width:15px;height:15px}
 .sync-pdf .review-number{margin-right:auto}
-.sync-pdf .review-side{padding:16px 26px 10px 20px}
-.sync-pdf .review-label{font-size:11px}
-.sync-theorem{margin:14px 22px 0}
+.sync-pdf .review-side{padding:9px 58px 9px 22px}
+.sync-pdf .review-label{top:15px;right:12px;font-size:11px}
+.sync-theorem{margin:16px 24px 0}
 .sync-theorem em{font-style:italic}
 .sync-proof{margin-top:6px}
 .qed{float:right}
-.sync-pdf .sheet-lines{padding:0 22px}
+.sync-pdf .sheet-lines{padding:0 24px}
 .sync-pdf .sheet-lines.fill{gap:10px;margin-top:18px}
 .sync-chat{border-left:1px solid var(--line);background:var(--bg)}
 .sync-chat .app-chat{flex:1;min-height:0;gap:10px;padding:12px 10px 10px;border-left:0}
 .sync-chat .chat-thread{flex:1;gap:12px;min-height:0;overflow:hidden}
-.sync-chat .chat-bubble.chat-old{padding:11px 13px}
 .sync-chat .chat-agent>svg{display:none}
 /* Saving accepted changes, as the chat offers it: the message, the branch,
-   Apply and Commit. Committing leaves a green line in its place. */
-.sync-commit{padding:8px 8px 7px 10px;border-radius:8px;background:var(--bg-muted);font:12.5px/1.45 var(--sans);color:var(--text)}
-.sync-message{margin-bottom:8px}
-.sync-actions{display:flex;align-items:center;gap:5px}
+   Apply and Commit. Committing leaves a line saying so in its place. */
+.sync-commit{padding:5px;border-radius:9px;background:var(--bg-muted);font:12px/1.45 var(--sans);color:var(--text)}
+.sync-compose{padding:7px 6px 6px 8px;border-radius:6px;background:var(--bg)}
+.sync-message{margin-bottom:6px}
+.sync-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.sync-buttons{display:flex;flex:1 0 100%;justify-content:flex-end;gap:6px}
 .sync-branch{display:inline-flex;align-items:center;gap:4px;min-width:0;font:11px/1 var(--mono);color:var(--text-3)}
 .sync-branch .ic{width:12px;height:12px}
 .sync-spark{display:grid;flex:none;place-items:center;width:22px;height:22px;margin-left:auto;color:var(--text-2)}
 .sync-spark .ic{width:14px;height:14px}
-.sync-actions b{display:inline-flex;flex:none;align-items:center;gap:2px;height:24px;padding:0 7px;border:1px solid var(--line);border-radius:5px;background:var(--bg);font-size:12px;font-weight:500;transition:background-color .12s,transform .12s}
-.sync-actions .sync-commit-button{padding-right:4px;border-color:transparent;background:var(--button);color:#fff}
+.sync-actions b{display:inline-flex;flex:none;align-items:center;gap:4px;height:24px;padding:0 8px;border:1px solid var(--line);border-radius:5px;background:var(--bg);font-size:12px;font-weight:500;transition:background-color .12s,transform .12s}
+.sync-actions .sync-commit-button{padding-right:6px;border-color:transparent;background:var(--button);color:#fff}
 .sync-commit-button .ic{width:12px;height:12px}
 .sync-commit-button.pressed{background:var(--button-hover);transform:scale(.94)}
-.sync-committed{display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:6px;background:var(--green-soft);font:12.5px/1.4 var(--sans);color:var(--green);animation:chat-in .25s ease-out}
-.sync-committed .ic{width:14px;height:14px}
+.sync-committed{display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:8px;background:var(--bg-muted);font:12.5px/1.4 var(--sans);color:var(--text);animation:chat-in .25s ease-out}
+.sync-committed .ic{width:14px;height:14px;color:var(--green)}
 /* Faces as the app draws them: initials on the person's own hue. */
 .sync-faces{display:inline-flex;flex:none;gap:4px}
 .sync-faces i,.chip-in>i{display:inline-grid;flex:none;place-items:center;width:24px;height:24px;border-radius:50%;background:hsl(var(--hue) 62% 48%);font:600 9.5px/1 var(--sans);font-style:normal;color:#fff}
@@ -804,7 +845,6 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
    waiting, committed and crossing, arrived on Overleaf, the coauthor
    typing, the sentence crossing back (the PDF rebuilds), and both in sync. */
 .sync-stage:not([data-step=accepted]) .sync-commit:not(.folding),.sync-stage:is([data-step=review],[data-step=accepted]) .sync-committed{display:none}
-.sync-stage[data-step=review] .count-1,.sync-stage:not([data-step=review]) .count-0{display:none}
 .sync-stage:is([data-step=review],[data-step=accepted],[data-step=sending]) .ol-new,.sync-stage:not(:is([data-step=review],[data-step=accepted],[data-step=sending])) .ol-old{display:none}
 .sync-stage:not([data-step=synced]) .theirs{display:none}
 .sync-stage:is([data-step=sending],[data-step=arriving]) .bridge-live>i{background:var(--accent)}
@@ -828,44 +868,76 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .sync-points h3{font:600 16px/1.35 var(--sans);color:var(--text)}
 .sync-points p{margin-top:8px;font-size:14.5px;line-height:1.6;color:var(--text-2);text-wrap:pretty}
 
-/* Any agent, any model: the composer's model menu as the app draws it
-   (search, each agent's models under its mark, the current one checked).
-   Picking another agent's model keeps the task and its conversation; the
-   next request typed in the composer goes to the new agent. */
+/* Any agent, any model: the composer's model menu as the app draws it: the
+   agents in a rail, the chosen one's models with a search, and how long the
+   model thinks. Picking another agent's model keeps the task and its
+   conversation; the next request typed in the composer goes to the new
+   agent. */
 .features-more{padding-top:56px}
 #features{padding-top:88px}
-.scene .models-chip small{display:block}
 .models-noted{margin-top:4px;padding:6px 10px;border:1.5px solid var(--accent);border-radius:3px;background:color-mix(in srgb,var(--accent) 7%,transparent)}
 .note-n{position:absolute;top:50%;left:-11px;width:20px;height:20px;margin-top:-10px;border-radius:50%;background:var(--button);font:600 11px/20px var(--sans);color:#fff;text-align:center}
 .scene[data-scene=models]:is([data-step=codex],[data-step=menu],[data-step=switched]) :is(.models-follow,.models-answer){display:none}
 .playing :is(.models-follow,.models-answer){animation:chat-in .25s ease-out}
-.models-typed{overflow:hidden;font:13px/20px var(--sans);color:var(--text);text-overflow:ellipsis}
-.models-typed:not(:empty)~i{display:none}
-.model-menu{position:absolute;right:12px;bottom:78px;z-index:4;display:none;width:260px;padding:6px;border-radius:12px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 18px 40px -12px rgb(15 23 42/.35);font:12.5px/1.3 var(--sans);color:var(--text);transform-origin:40% 100%}
+/* The answer that is last carries the actions. */
+.scene[data-scene=models]:is([data-step=sent],[data-step=done]) .chat-old .chat-actions{display:none}
+.models-typed{color:var(--text)}
+.models-typed:not(:empty)~.chat-hint{display:none}
+.model-menu{position:absolute;right:10px;bottom:56px;z-index:4;display:none;width:min(484px,calc(100% - 20px));overflow:hidden;border:1px solid var(--wash);border-radius:16px;background:color-mix(in srgb,var(--raised) 94%,transparent);-webkit-backdrop-filter:blur(16px) saturate(160%);backdrop-filter:blur(16px) saturate(160%);box-shadow:0 18px 40px -12px rgb(15 23 42/.35);font:13px/1.3 var(--sans);color:var(--text);text-align:left;white-space:nowrap;transform-origin:60% 100%}
 .model-menu.open{display:block;animation:pop .18s ease-out}
-.model-search{display:flex;align-items:center;gap:8px;margin-bottom:2px;padding:7px 10px;border-radius:8px;background:var(--bg-muted);color:var(--text-3)}
+.menu-columns{display:grid;grid-template-columns:45px minmax(0,1fr) 150px;height:236px}
+.menu-rail{display:flex;flex-direction:column;align-items:center;gap:4px;padding:4px;border-right:1px solid var(--line);background:color-mix(in srgb,var(--text) 2.5%,transparent);color:var(--text-3)}
+.menu-rail hr{width:100%;height:1px;margin:2px 0;border:0;background:var(--line)}
+.menu-rail>:is(i,.menu-agent){position:relative;display:grid;flex:none;place-items:center;width:36px;height:36px;border-radius:10px;transition:background-color .12s}
+.menu-rail>.menu-add{margin-top:auto}
+:is(.menu-agent,.model-row) i{width:18px;height:18px;border:0;border-radius:0;background:none}
+:is(.menu-agent,.model-row) i::before{width:17px;height:17px}
+.menu-agent::after{content:"";position:absolute;right:-1px;width:3px;height:20px;border-radius:999px;background:var(--accent);opacity:0}
+.model-menu[data-agent=codex] .menu-codex,.model-menu[data-agent=claude] .menu-claude,.menu-rail>.pressed{background:var(--wash)}
+.model-menu[data-agent=codex] .menu-codex::after,.model-menu[data-agent=claude] .menu-claude::after{opacity:1}
+.menu-main{min-width:0}
+.model-search{display:flex;align-items:center;gap:8px;height:33px;margin:10px 12px 0;padding:0 2px 6px;border-bottom:1px solid var(--accent);color:var(--text-3)}
 .model-search .ic{width:14px;height:14px}
-.model-group{display:flex;align-items:center;gap:8px;margin:8px 0 2px;padding:0 10px;font-size:11.5px;font-weight:500;color:var(--text-3)}
-.model-group.agent i{width:16px;height:16px;border:0;border-radius:0;background:none}
-.model-group.agent i::before{width:15px;height:15px}
-.model-option{display:flex;align-items:center;gap:8px;padding:6px 10px 6px 34px;border-radius:7px;transition:background-color .15s}
-.model-option small{font-size:10.5px;color:var(--text-3)}
-.model-option .ic{width:13px;height:13px;color:var(--text-3)}
-.model-option .model-check{display:none;width:14px;height:14px;margin-left:auto;color:var(--accent)}
-.scene[data-scene=models]:is([data-step=codex],[data-step=menu]) .model-codex .model-check,.scene[data-scene=models]:not([data-step=codex],[data-step=menu]) .model-opus .model-check{display:block}
-.model-option.hover,.model-option.pressed{background:var(--bg-hover)}
-.models-chip.pressed{background:var(--bg-hover);border-radius:6px}
+.menu-list{display:grid;gap:2px;padding:8px}
+.model-menu[data-agent=codex] [data-of=claude],.model-menu[data-agent=claude] [data-of=codex]{display:none}
+.model-row{display:flex;align-items:center;gap:7px;height:32px;padding:0 6px 0 8px;border-radius:8px;transition:background-color .1s}
+.model-row .agent{flex:none}
+.model-row b{min-width:0;overflow:hidden;font-weight:400;text-overflow:ellipsis}
+.model-row small{flex:none;padding:0 5px;border-radius:5px;background:color-mix(in srgb,var(--text) 7%,transparent);font-size:11px;line-height:17px;color:var(--text-3)}
+.model-row .model-check{width:13px;height:13px;color:var(--text-2)}
+.model-row kbd{flex:none;min-width:22px;margin-left:auto;padding:0 5px;border:1px solid var(--line);border-radius:5px;background:color-mix(in srgb,var(--text) 6%,transparent);font:500 10.5px/18px var(--sans);color:var(--text-3);text-align:center}
+:is(.model-row.chosen,.model-row.hover,.model-row.pressed){background:var(--wash)}
+.menu-thinking{min-width:0;padding:0 6px;border-left:1px solid var(--line);background:color-mix(in srgb,var(--text) 1.5%,transparent)}
+.menu-thinking>p{display:flex;align-items:center;justify-content:space-between;gap:8px;height:31px;padding:0 6px}
+.menu-thinking .ic{width:14px;height:14px}
+/* A long translation takes the row and leaves the model's name out. */
+.menu-thinking>.thinking-head{flex-wrap:wrap;height:43px;margin-bottom:6px;padding:0;overflow:hidden;line-height:42px;border-bottom:1px solid var(--line);color:var(--text-3)}
+.thinking-head>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.thinking-head small{flex:none;font-size:11.5px}
+.menu-thinking>.thinking-reset{height:26px;font-size:11.5px;color:var(--text-3);opacity:.6}
+.menu-foot{display:flex;align-items:center;gap:9px;height:42px;padding:0 12px;border-top:1px solid var(--line);background:color-mix(in srgb,var(--text) 2%,transparent);font-size:12px;color:var(--text-3)}
+.menu-speed{display:inline-flex;padding:2px;border-radius:8px;background:color-mix(in srgb,var(--text) 7%,transparent)}
+.menu-speed b{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border-radius:6px;font-size:11.5px;font-weight:400}
+.menu-speed .on{background:color-mix(in srgb,var(--text) 13%,transparent);font-weight:500;color:var(--text)}
+.menu-speed .ic{width:12px;height:12px}
+.models-chip.pressed{background:var(--bg-muted)}
 
 /* Review from your phone: the phone app at the size of a phone, as the
-   opening window draws it below 720px. The frosted navigation bar, the page
-   with its changes, and the capsule floating over it, which gives way to the
-   annotation tools once nothing is left to decide. A finger's touch stands in
-   for the pointer. */
+   opening window draws it below 720px: the navigation bar, the review's own
+   bar, the page with its changes, and over it the decisions, which leave once
+   nothing is left to decide, above the annotation tools. A finger's touch
+   stands in for the pointer. */
 .phone-scene{position:relative;display:flex;justify-content:center;box-shadow:none}
 .phone{position:relative;display:flex;flex-direction:column;width:min(292px,100%);height:584px;overflow:hidden;border:9px solid light-dark(#1d1d1f,#3a3a3c);border-radius:46px;background:var(--canvas);box-shadow:0 0 0 1px light-dark(rgb(0 0 0/.06),rgb(255 255 255/.1)),0 2px 6px rgb(15 23 42/.1),0 40px 70px -34px rgb(15 23 42/.45);color:var(--text-2);text-align:left;user-select:none;-webkit-user-select:none}
 .phone-island{position:absolute;top:9px;left:50%;z-index:3;width:80px;height:23px;border-radius:999px;background:#000;translate:-50% 0}
 .phone-home{position:absolute;bottom:7px;left:50%;z-index:3;width:100px;height:4px;border-radius:2px;background:var(--text);opacity:.8;translate:-50% 0}
-.phone-nav{display:flex;flex:none;align-items:center;gap:2px;height:84px;padding:38px 4px 0 2px;border-bottom:1px solid var(--line);background:var(--bg);font:500 12.5px/1 var(--sans);overflow:hidden;white-space:nowrap}
+.phone-nav,.phone-bar{display:flex;flex:none;align-items:center;gap:2px;padding:0 6px 0 2px;border-bottom:1px solid var(--line);background:var(--bg);font:500 12.5px/1 var(--sans);overflow:hidden;white-space:nowrap}
+.phone-nav{height:80px;padding-top:36px}
+.phone-bar{height:38px;color:var(--text)}
+.phone-count{margin-left:4px;font-variant-numeric:tabular-nums}
+.phone .tb-label{display:none}
+.phone-bar .tb-icon{width:32px;height:32px}
+.phone-bar .tb-run .ic{width:15px;height:15px}
 .phone-nav .tb-seg{flex:0 1 auto;min-width:0}
 .phone-nav .tb-seg>b{min-width:0}
 .phone-nav .tb-seg>b>[lang]{min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -878,9 +950,9 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .phone-nav .tb-seg>b.on .ic{color:var(--accent)}
 .phone-badge{min-width:16px;height:16px;padding:0 4px;font-size:10px;line-height:16px}
 .phone-badge:empty{display:none}
-.phone-pdf{position:relative;display:flex;flex:1;flex-direction:column;min-height:0;padding:12px 10px 0;overflow:hidden}
+.phone-pdf{position:relative;display:flex;flex:1;flex-direction:column;min-height:0;overflow:hidden}
 .phone .phone-pdf .review-page{padding-top:16px;font-size:13px;line-height:1.5}
-.phone .phone-pdf :is(.sheet-lines,.sheet-head){padding:0 14px}
+.phone .phone-pdf :is(.sheet-lines,.sheet-head){padding:0 22px}
 .phone .phone-pdf .sheet-lines{gap:8px}
 .phone .phone-pdf .sheet-lines i{height:5px}
 .phone .phone-pdf .sheet-head{margin-bottom:10px}
@@ -888,28 +960,27 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .phone .phone-pdf .sheet-head i{height:7px}
 .phone .phone-pdf .review-change{margin-block:12px}
 .phone .phone-pdf .review-change+.sheet-lines{margin-top:0}
-.phone .phone-pdf .review-head{flex-wrap:nowrap;gap:0;min-height:30px;padding:2px 4px 2px 12px;font-size:11.5px}
+.phone .phone-pdf .review-head{flex-wrap:nowrap;gap:0;min-height:32px;padding:2px 4px 2px 12px;font-size:11.5px}
 .phone .phone-pdf .review-number{margin-right:auto;padding-left:0;font-size:11.5px}
 .phone .phone-pdf .review-head>i{display:inline-grid;flex:none;place-items:center;width:24px;height:24px;color:var(--text-2)}
 .phone .phone-pdf .review-head .ic{width:13px;height:13px}
-.phone .phone-pdf .review-side{padding:15px 14px 8px 12px}
-.phone .phone-pdf .review-label{top:4px;right:8px;font-size:9.5px}
-.phone-decide,.phone-tools{position:absolute;left:50%;bottom:22px;z-index:2;display:flex;align-items:center;translate:-50% 0;border:.5px solid color-mix(in srgb,var(--line-strong) 82%,transparent);border-radius:999px;background:color-mix(in srgb,var(--bg) 88%,transparent);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);box-shadow:0 4px 14px rgb(0 0 0/.08),0 12px 32px rgb(0 0 0/.16);color:var(--text-2);white-space:nowrap}
-.playing :is(.phone-decide,.phone-tools){animation:chat-in .25s ease-out}
-.phone-decide{gap:4px;height:44px;padding:4px 6px}
-.phone-decide>i{display:grid;flex:none;place-items:center;width:16px;color:var(--text-3)}
-.phone-decide>span{margin:0 3px;font:500 12.5px var(--sans);color:var(--text);font-variant-numeric:tabular-nums}
-.phone-decide>:is(.m-accept,.m-reject,.m-talk){width:40px;height:34px;border-radius:999px;transition:scale .12s}
+.phone .phone-pdf .review-side{padding:7px 22px 7px 20px}
+.phone-decide,.phone-tools{position:absolute;left:8px;right:8px;bottom:18px;z-index:2;display:flex;align-items:center;border-radius:14px;background:var(--raised);box-shadow:var(--shadow-sm);color:var(--text)}
+.playing .phone-decide{animation:chat-in .25s ease-out}
+.phone-decide{left:32px;right:32px;bottom:64px;gap:4px;height:42px;padding:4px}
+.phone-decide>i{display:grid;flex:1;place-items:center;align-self:stretch;border-radius:10px;transition:scale .12s}
 .phone-decide .ic{width:16px;height:16px}
-.phone-decide>.pressed{scale:.88}
+.phone-decide>.pressed{scale:.92}
 .phone .m-accept{background:var(--green-soft);color:var(--accept)}
 .phone .m-reject{background:var(--red-soft);color:var(--reject)}
 .phone .m-talk{background:var(--accent-soft);color:var(--comment)}
-.phone-tools{gap:1px;height:40px;padding:3px 5px}
-.phone-tools>i{display:grid;place-items:center;width:30px;height:32px;border-radius:999px}
-.phone-tools .ic{width:15px;height:15px}
-.phone-tools .on{background:var(--button);color:#fff}
-.phone-pdf:has(.review-change[data-state=pending]) .phone-tools,.phone-pdf:not(:has(.review-change[data-state=pending])) .phone-decide{display:none}
+.phone-tools{height:40px;padding:0 5px}
+.phone-tools>i{display:grid;flex:1;place-items:center;height:30px}
+.phone-tools>.on{flex:0 0 26px;border-radius:8px;background:var(--button);color:#fff}
+.phone-tools hr,.m-tools hr{flex:none;width:1px;height:18px;margin:0 2px;border:0;background:var(--line)}
+.phone-tools .ic{width:14px;height:14px}
+.phone-tools .rail-menu::after{right:0;bottom:3px;border-width:0 0 4px 4px}
+.phone-pdf:not(:has(.review-change[data-state=pending])) .phone-decide{display:none}
 .app-cursor.touch{width:34px;height:34px;margin:-15px 0 0 -12px;filter:none;transition:opacity .18s}
 .app-cursor.touch::before{content:"";position:absolute;inset:0;border-radius:50%;background:rgb(120 120 128/.32);box-shadow:inset 0 0 0 1.5px rgb(255 255 255/.7);transition:scale .12s}
 .app-cursor.touch.down::before{scale:.82}
@@ -921,7 +992,11 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
    for papers asks for. Picking one asks for a name and a folder, and Create
    paper closes the dialog on the new paper's first page. */
 .scene .np-body{grid-template-columns:minmax(0,1fr) var(--side)}
-.np-body .chat-thread{flex:1}
+.np-body .app-chat{justify-content:center;gap:18px}
+.np-body .chat-empty{position:static}
+/* The app behind the dialog is washed out and blurred. */
+[data-scene=template] .scene-art::before{content:"";position:absolute;inset:0;z-index:1;background:color-mix(in srgb,var(--bg) 60%,transparent);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);transition:opacity .3s,visibility .3s}
+[data-scene=template][data-step=created] .scene-art::before{visibility:hidden;opacity:0}
 .np-new,[data-scene=template][data-step=created] .np-old{display:none}
 [data-scene=template][data-step=created] .np-new{display:flex}
 .playing[data-step=created] .np-new{animation:np-in .5s ease-out}
@@ -935,7 +1010,7 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .np-acm i{height:5px}
 .scene .np-new .sheet-lines{padding:0}
 .np-section{display:block;width:30%;height:8px;margin-bottom:4px;border-radius:4px;background:var(--line-strong)}
-.np-dialog{position:absolute;top:58px;left:50%;z-index:2;display:flex;flex-direction:column;width:min(560px,calc(100% - 40px));height:calc(100% - 78px);overflow:hidden;translate:-50% 0;border-radius:12px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 24px 60px -18px rgb(15 23 42/.45),0 0 0 100vmax rgb(15 23 42/.22);font:12px/1.4 var(--sans);color:var(--text-2);text-align:left;user-select:none;-webkit-user-select:none;transition:opacity .3s,scale .3s,visibility .3s}
+.np-dialog{position:absolute;top:58px;left:50%;z-index:2;display:flex;flex-direction:column;width:min(560px,calc(100% - 40px));height:calc(100% - 78px);overflow:hidden;translate:-50% 0;border-radius:16px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 24px 60px -18px rgb(15 23 42/.45);font:12px/1.4 var(--sans);color:var(--text-2);text-align:left;user-select:none;-webkit-user-select:none;transition:opacity .3s,scale .3s,visibility .3s}
 [data-scene=template][data-step=created] .np-dialog{visibility:hidden;opacity:0;scale:.97}
 .np-title{display:flex;flex:none;align-items:center;justify-content:space-between;height:44px;padding:0 14px 0 16px}
 .np-title b{font-size:14px;font-weight:600;color:var(--text)}
@@ -944,16 +1019,22 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .np-tabs>span{min-width:0;margin-bottom:-1px;overflow:hidden;border-bottom:2px solid transparent;line-height:31px;text-overflow:ellipsis}
 .np-tabs>.on{flex:none;border-color:var(--text);color:var(--text)}
 .np-pick,.np-details{display:flex;flex:1;flex-direction:column;min-height:0;padding:14px 16px 0}
-.np-search{display:flex;flex:none;align-items:center;gap:6px;width:240px;max-width:100%;height:28px;padding:0 8px;border:1px solid transparent;border-radius:6px;background:var(--bg-muted);color:var(--text-3);white-space:nowrap;transition:background-color .15s,border-color .15s}
+/* The kind of source, the search, and the way to add a template. */
+.np-tools{display:flex;flex:none;align-items:center;gap:8px;white-space:nowrap}
+.np-tools .np-groups{margin:0}
+.np-contribute{display:inline-flex;flex:none;align-items:center;gap:6px;padding:0 6px;font-weight:500}
+.np-contribute .ic{width:14px;height:14px}
+.np-search{display:flex;flex:1;align-items:center;gap:6px;min-width:0;height:28px;padding:0 8px;border:1px solid transparent;border-radius:6px;background:var(--bg-muted);color:var(--text-3);white-space:nowrap;transition:background-color .15s,border-color .15s}
 .np-search.focus{border-color:var(--accent);background:var(--bg)}
 .np-search .ic{width:14px;height:14px}
 .np-query{color:var(--text)}
+.np-hint{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .np-query:not(:empty)+.np-hint{display:none}
 .np-search.focus .np-query::after{content:"";display:inline-block;width:1px;height:14px;margin-left:1px;vertical-align:-2px;background:var(--text);animation:np-caret 1s steps(1) infinite}
-.np-groups{display:flex;flex:none;align-self:flex-start;max-width:100%;margin:12px 0 14px;padding:2px;overflow:hidden;border-radius:6px;background:var(--bg-muted);white-space:nowrap}
+.np-groups{display:flex;flex:none;align-self:flex-start;max-width:100%;margin:10px 0 14px;padding:2px;overflow:hidden;border-radius:6px;background:var(--bg-muted);white-space:nowrap}
 .np-groups b{flex:none;height:22px;padding:0 9px;border-radius:5px;font-weight:500;line-height:22px}
 .np-groups .on{background:var(--thumb);color:var(--text);box-shadow:0 0 0 1px var(--line)}
-.np-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px 12px;min-height:0;overflow:hidden;-webkit-mask:linear-gradient(#000 calc(100% - 40px),transparent);mask:linear-gradient(#000 calc(100% - 40px),transparent)}
+.np-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px 12px;min-height:0;margin:-2px;padding:2px;overflow:hidden;-webkit-mask:linear-gradient(#000 calc(100% - 40px),transparent);mask:linear-gradient(#000 calc(100% - 40px),transparent)}
 .np-found,[data-scene=template][data-step=found] .np-all{display:none}
 [data-scene=template][data-step=found] .np-found{display:grid}
 .playing[data-step=found] .np-found{animation:np-in .3s ease-out}
@@ -1087,50 +1168,61 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
   .scroll-cue{bottom:20px}
   .hero h1 br{display:none}
   .actions{flex-direction:column;align-items:stretch;width:100%;max-width:360px}
-  /* A phone shows the phone app: no window controls, the frosted
-     navigation bar over a one-row toolbar, one pane at a time, and the
-     capsules floating over the page. */
+  /* A phone shows the phone app: no window controls, the navigation bar
+     over a one-row toolbar, one pane at a time, and the decisions floating
+     over the page above the annotation tools. */
   .app-window{border-radius:22px}
   .app-bar{display:none}
   .app-top{display:block}
   .m-nav{display:flex;align-items:center;gap:4px;height:48px;padding:0 6px 0 2px;overflow:hidden;border-bottom:1px solid var(--line);font:500 14px/1 var(--sans);color:var(--text-2);white-space:nowrap}
   .m-nav .tb-seg{flex:0 1 auto;min-width:0}
   .m-nav .tb-seg>b{min-width:0}
-  .m-nav .tb-seg>b>[lang]{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .m-nav .tb-seg>b>[lang]{min-width:0;overflow:hidden;line-height:1.5;text-overflow:ellipsis}
   .m-nav .tb-icon{width:40px;height:40px;border-radius:10px}
   .m-nav .tb-icon .ic{width:20px;height:20px}
-  .m-nav .tb-run .ic{width:22px;height:22px}
+  .m-nav .tb-manuscript{flex:0 1 auto;min-width:0}
+  .m-nav .tb-manuscript .tb-label{min-width:0;overflow:hidden;line-height:1.5;text-overflow:ellipsis}
   .m-nav .tb-seg{border-radius:11px}
   .m-nav .tb-seg>b{height:30px;padding:0 11px;border-radius:8px}
   .m-nav .tb-seg>b .ic{width:16px;height:16px}
   .app-tb{height:44px;padding:0 8px}
-  :is(.app-tb.side,.tb-sidebar,.app-tb .tb-run,.app-tb .tb-label){display:none}
+  :is(.app-tb.side,.tb-sidebar),:is(.app-tb,.sync-tb) :is(.tb-label,.tb-manuscript,.tb-zoom,.tb-file,.tb-share,.tb-collapse){display:none}
+  /* The page number and what follows it close the row; compiling is in the
+     manuscript's navigation bar and in a task's toolbar. */
+  .app-tb .tb-page{order:1}
+  .app-tb :is(.tb-run,.tb-log,.tb-notes){order:2}
+  .app-tb .tb-log{display:grid}
+  .app-window:has(.app-chat[data-step=empty]) .app-tb .tb-run,[data-scene=template] .app-tb .tb-run{display:none}
+  :is(.app-tb,.sync-tb) .tb-page,.phone-bar .tb-page{height:28px;padding:0 10px;border-radius:8px;background:var(--bg-muted)}
+  :is(.app-tb,.sync-tb) .tb-page b{min-width:0;padding:0;background:none}
   .app-tb .tb-seg>b{padding:0 8px}
   .app-body{grid-template-columns:minmax(0,1fr)}
   .app-rail{display:none}
-  .app-pdf{padding:14px 12px 0}
+  .app-pdf{padding-right:0}
   .hero .app-chat{display:none}
-  /* Room under the change for the capsule floating over the page. */
-  .hero .sheet-lines.fill{min-height:92px}
-  .m-decide,.m-tools{position:absolute;left:50%;bottom:12px;z-index:2;display:flex;align-items:center;gap:1px;max-width:calc(100% - 16px);padding:4px 6px;border:.5px solid color-mix(in srgb,var(--line-strong) 82%,transparent);border-radius:999px;background:color-mix(in srgb,var(--bg) 88%,transparent);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);box-shadow:0 4px 14px rgb(0 0 0/.08),0 12px 32px rgb(0 0 0/.16);color:var(--text-2);transform:translateX(-50%);white-space:nowrap}
-  .m-tools{height:46px;overflow:hidden}
-  .m-tools>i{width:31px;height:36px;border-radius:999px}
-  .m-tools hr{flex:none;width:1px;height:18px;margin:0 2px;border:0;background:var(--line)}
-  .m-decide{gap:6px;height:54px;padding:6px 8px}
-  .m-decide>i{display:grid;flex:none;place-items:center;width:20px;color:var(--text-3)}
-  .m-decide>span{margin:0 4px;font:500 15px var(--sans);color:var(--text);font-variant-numeric:tabular-nums}
-  .m-decide>:is(button,a,.m-accept,.m-reject,.m-talk){display:grid;flex:none;place-items:center;width:50px;height:40px;border-radius:999px;transition:transform .12s}
-  .m-decide>.pressed{transform:scale(.9)}
-  .m-decide .ic{width:20px;height:20px}
+  /* Room under the change for what floats over the page; the rest of it
+     comes back into view once the decisions leave. */
+  .hero .sheet-lines.fill{min-height:128px}
+  .hero .fill>:nth-child(n+2){transition:opacity .3s}
+  .hero .review-change[data-state=pending]~.fill>:nth-child(n+2){opacity:0}
+  .m-decide,.m-tools{position:absolute;left:8px;right:8px;bottom:8px;z-index:2;display:flex;align-items:center;border-radius:16px;background:var(--raised);box-shadow:var(--shadow-sm);color:var(--text)}
+  .m-tools{height:46px;padding:0 5px}
+  .m-tools>i{flex:1;width:auto;min-width:0;height:36px;border-radius:10px}
+  .m-tools>.on{flex:0 0 32px}
+  .m-tools .ic{width:17px;height:17px}
+  .m-decide{left:34px;right:34px;bottom:62px;gap:4px;height:48px;padding:4px}
+  .m-decide>:is(button,a,i){display:grid;flex:1;place-items:center;align-self:stretch;border-radius:12px;transition:transform .12s}
+  .m-decide>.pressed{transform:scale(.94)}
+  .m-decide .ic{width:18px;height:18px}
   .m-accept{background:var(--green-soft);color:var(--accept)}
   .m-reject{background:var(--red-soft);color:var(--reject)}
   .m-talk{background:var(--accent-soft);color:var(--comment)}
-  .hero .app-window:has(.review-change[data-state=pending]) .m-tools,.hero .app-window:not(:has(.review-change[data-state=pending])) .m-decide{display:none}
-  .review-head :is(.review-step,.review-where,.review-accept,.review-reject,.review-comment){display:none}
-  .review-number{margin-right:auto;padding-left:8px;font-size:15px}
-  .review-page{padding-top:12px;font-size:15px}
-  .review-head{flex-wrap:wrap;padding-left:12px;font-size:13px}
-  .sheet-lines,.sheet-head{padding:0 16px}
+  .app-window:not(:has(.review-change[data-state=pending])) .m-decide{display:none}
+  .review-head :is(.review-where,.review-accept,.review-reject,.review-comment,.review-copy),.review-label{display:none}
+  .review-number{margin-right:auto;font-size:14.5px}
+  .review-page{padding-top:16px;font-size:15px}
+  .review-head{min-height:42px;padding-left:14px}
+  .sheet-lines,.sheet-head{padding:0 26px}
   .sheet-eq{padding:4px 40px}
   .sheet-eq em{right:12px}
   .sheet-lines:first-child{margin-bottom:14px}
@@ -1139,8 +1231,7 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
   .fig-flow{gap:10px}
   .fig-page{font-size:14px}
   .fig-op>span{font-size:23px}
-  .review-side{padding:22px 16px 12px}
-  .review-label{font-size:10.5px}
+  .review-side{padding:9px 26px 9px 24px}
   .install{justify-content:space-between}
   .download-button{width:100%}
   .download-list{width:100%}
@@ -1160,21 +1251,20 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
   .scene[data-tab=side] :is(.app-tb,.demo-box){display:none}
   .scene[data-tab=side] .app-body{grid-template-rows:514px}
   .scene .app-chat{overflow:hidden;border-left:0}
-  .scene .app-pdf{padding-top:16px}
+  .scene .app-pdf{padding-right:0}
   .scene:not([data-tab=side]) .seg-pdf,.scene[data-tab=side] .seg-side{background:var(--bg);color:var(--text);box-shadow:0 1px 2px rgb(0 0 0/.06),0 0 0 1px var(--line)}
   .scene:not([data-tab=side]) .seg-pdf .ic,.scene[data-tab=side] .seg-side .ic{color:var(--accent)}
-  .scene .m-tools,.scene .m-decide{display:flex}
   .scene .app-body.vm{grid-template-columns:minmax(0,1fr);grid-template-rows:252px 250px}
-  .scene .review-head>i:is(.review-accept,.review-reject,.review-comment){display:none}
+  .scene .review-head>i:not(.review-latex){display:none}
   .scene .app-history{border-left:0;border-top:1px solid var(--line)}
   .app-git .vm-tb{padding-left:2px}
   .vm-tb .tb-sidebar{display:none}
   .vm-tb .m-menu{display:grid;width:40px;height:40px}
   .vm-tb .m-menu .ic{width:20px;height:20px}
-  .scene .review-side{padding:22px 18px 12px}
-  .scene .sheet-lines,.scene .sheet-head{padding:0 16px}
-  .scene .scene-text{margin-inline:16px}
-  .scene .scene-figure{margin-inline:16px;padding-inline:12px}
+  .scene .review-side{padding:9px 26px 9px 24px}
+  .scene .sheet-lines,.scene .sheet-head{padding:0 26px}
+  .scene .scene-text{margin-inline:28px}
+  .scene .scene-figure{margin-inline:28px;padding-inline:12px}
   .scene .scene-edited::before{left:-10px}
   .terminal pre{font-size:14px;padding:16px}
   .get{padding:80px 0}
@@ -1197,9 +1287,8 @@ html[lang=ja] .hero h1{overflow-wrap:normal;line-break:strict}
 /* Narrow headers keep their room for the demo and GitHub; community links stay in the footer. */
 @media(max-width:720px){.topbar :is(.discord-link,.wechat-link){display:none}}
 @media(max-width:360px){
-  .m-tools>i{width:27px}
-  .m-decide{gap:4px}
-  .m-decide>:is(button,a,.m-accept,.m-reject,.m-talk){width:44px}
+  .m-tools .ic{width:15px;height:15px}
+  .m-tools>.on{flex-basis:27px}
 }
 @media(max-width:600px){
   .topbar-inner{gap:8px}
@@ -1249,19 +1338,14 @@ html[lang=ja] .hero h1{overflow-wrap:normal;line-break:strict}
   .sync-stage:not([data-tab=side]) .sync-chat,.sync-stage[data-tab=side] .sync-main{visibility:hidden;opacity:0}
   .sync-chat{border-left:0}
   .sync-main .sync-tb{height:44px;padding-left:8px}
-  .sync-main .sync-tb :is(.tb-label,.tb-run){display:none}
   .sync-stage:not([data-tab=side]) .seg-pdf,.sync-stage[data-tab=side] .seg-side{background:var(--bg);color:var(--text);box-shadow:0 1px 2px rgb(0 0 0/.06),0 0 0 1px var(--line)}
   .sync-stage:not([data-tab=side]) .seg-pdf .ic,.sync-stage[data-tab=side] .seg-side .ic{color:var(--accent)}
-  .sync-stage[data-step=arriving] .m-nav .tb-run .ic{display:none}
-  .sync-stage[data-step=arriving] .m-nav .tb-run::before{content:"";width:15px;height:15px;border:2px solid var(--accent-line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
-  .sync-pdf{padding:14px 12px 0}
+  .sync-pdf{padding-right:0}
   .sync-pdf .review-page{padding-top:16px;font-size:15px}
-  .sync-heading,.sync-pdf .sheet-lines{padding-inline:16px}
-  .sync-theorem{margin-inline:16px}
-  .sync-pdf .review-side{padding:22px 16px 10px 14px}
-  .sync-pdf .review-head>i{display:none}
-  .sync-pdf .m-decide{display:flex}
-  .sync-stage:not([data-step=review]) .sync-pdf .m-decide{display:none}
+  .sync-heading,.sync-pdf .sheet-lines{padding-inline:26px}
+  .sync-theorem{margin-inline:26px}
+  .sync-pdf .review-side{padding:9px 26px 9px 24px}
+  .sync-pdf .review-head>i:not(.review-latex){display:none}
   .sync-chat .app-chat{padding:14px 12px 12px}
   .ol-chrome{height:34px}
   .ol-url{max-width:none;transform:none}
@@ -1270,7 +1354,12 @@ html[lang=ja] .hero h1{overflow-wrap:normal;line-break:strict}
   .ol-code p{padding-left:38px}
   .ol-code p::before{width:26px}
   .sync-points{grid-template-columns:minmax(0,1fr);gap:22px;margin-top:48px}
-  .model-menu{left:8px;right:8px;bottom:8px;width:auto;padding:8px;border-radius:16px;transform-origin:50% 100%}
+  .model-menu{left:8px;right:8px;bottom:8px;width:auto;transform-origin:50% 100%}
+  /* The thinking levels go under the models, as they do in the phone app. */
+  .menu-columns{grid-template-columns:45px minmax(0,1fr);height:auto}
+  .menu-rail{min-height:188px}
+  .menu-thinking{grid-column:1/-1;border-top:1px solid var(--line);border-left:0}
+  .np-contribute [lang]{display:none}
   #features{padding-top:64px}
   .features-more{padding-top:40px}
   .scene .np-body{grid-template-columns:minmax(0,1fr)}
@@ -1278,4 +1367,12 @@ html[lang=ja] .hero h1{overflow-wrap:normal;line-break:strict}
   .np-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 10px}
   .np-pick,.np-details{padding-inline:14px}
   .np-foot{margin-inline:-14px;padding-inline:14px}
+}
+/* What gives way first in the phone's navigation bar, so its names fit. */
+@media(max-width:720px){
+  @container (max-width:380px){.m-nav .tb-label,.m-nav:not(:lang(en),:lang(zh)) .tb-share{display:none}}
+  @container (max-width:340px){
+    .m-nav :is(.tb-share,.tb-seg>b>.ic){display:none}
+    .m-nav .tb-seg>b{padding:0 8px}
+  }
 }

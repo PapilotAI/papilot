@@ -182,21 +182,20 @@ function readGlyphs(
       }
       if (!id) continue;
       pdf.FPDFText_GetCharOrigin(text, i, p, p + 8);
-      const origin = point(
-        matrix,
-        view(p).getFloat64(0, true),
-        view(p).getFloat64(8, true),
-      );
+      const xy = view(p);
+      const origin = point(matrix, xy.getFloat64(0, true), xy.getFloat64(8, true));
       pdf.FPDFText_GetCharBox(text, i, p, p + 16, p + 8, p + 24);
-      const ink = transform(
-        matrix,
-        Array.from(new Float64Array(view(p).buffer, p, 4)) as Rect,
-      );
+      const box = view(p);
+      const ink = transform(matrix, [
+        box.getFloat64(0, true), box.getFloat64(8, true),
+        box.getFloat64(16, true), box.getFloat64(24, true),
+      ]);
       pdf.FPDFText_GetLooseCharBox(text, i, p);
-      const loose = transform(
-        matrix,
-        Array.from(new Float32Array(view(p).buffer, p, 4)) as Rect,
-      );
+      const looseBox = view(p);
+      const loose = transform(matrix, [
+        looseBox.getFloat32(0, true), looseBox.getFloat32(4, true),
+        looseBox.getFloat32(8, true), looseBox.getFloat32(12, true),
+      ]);
       const fontSize = pdf.FPDFText_GetFontSize(text, i),
         up = ascents.get(id) ?? [0, -1],
         size = Math.abs(fontSize) * (Math.hypot(up[0], up[1]) || 1),
