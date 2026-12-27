@@ -563,6 +563,7 @@
   "The share service answered with an unexpected address.": "Delningstjänsten svarade med en oväntad adress.",
   "The share service answered with something unexpected.": "Delningstjänsten gav ett oväntat svar.",
   "The share service did not answer in time.": "Delningstjänsten svarade inte i tid.",
+  "The share service failed. Try again later.": "Ett fel uppstod i delningstjänsten. Försök igen senare.",
   "The share service is busy. Try again in a minute.": "Delningstjänsten är upptagen. Försök igen om en minut.",
   "The signed-in Papilot Connect account changed. Refresh and try again.": "Det inloggade Papilot Connect-kontot har ändrats. Uppdatera och försök igen.",
   "The source archive contains the same file twice.": "Källarkivet innehåller samma fil mer än en gång.",

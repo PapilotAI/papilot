@@ -44,7 +44,7 @@ const DAY = 86_400_000, HOUR = 3_600_000;
 const errorText = (error: unknown) => String((error as Error)?.message || error).slice(0, 300);
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 // The service stores names this way already; a name from it is still read as untrusted text.
-const normalizeName = (value: unknown) => Array.from(shareDisplayName(String(value ?? ''))).slice(0, SHARE_LIMITS.displayNameChars).join('').trim() || 'Reviewer';
+const normalizeName = (value: unknown) => shareDisplayName(String(value ?? ''), SHARE_LIMITS.displayNameChars) || 'Reviewer';
 const unexpected = () => new ShareApiError('The share service answered with something unexpected.', 502);
 const validRect = (rect: unknown): rect is ShareRect => Array.isArray(rect) && rect.length === 4 && rect.every(value => typeof value === 'number' && Number.isFinite(value))
   && 0 <= rect[0] && rect[0] <= rect[2] && rect[2] <= 1 && 0 <= rect[1] && rect[1] <= rect[3] && rect[3] <= 1;
@@ -134,7 +134,7 @@ export class ShareService {
     const { min, max, default: fallback } = SHARE_LIMITS.expiresInDays;
     const days = input.expiresInDays === undefined ? fallback : Number(input.expiresInDays);
     if (!Number.isInteger(days) || days < min || days > max) throw new ShareApiError(`Links can last ${min} to ${max} days.`, 400);
-    const authorName = typeof input.authorName === 'string' && input.authorName.trim() ? normalizeName(input.authorName).slice(0, SHARE_LIMITS.authorNameChars) : undefined;
+    const authorName = typeof input.authorName === 'string' ? shareDisplayName(input.authorName, SHARE_LIMITS.authorNameChars) || undefined : undefined;
     // Read before asking Relay: a PDF that cannot be shared creates no link,
     // and a recompile meanwhile does not change what is shared.
     const build = this.options.manuscripts.keptBuild(projectId, buildKey);
@@ -146,6 +146,7 @@ export class ShareService {
     if (!pageCount) throw new ShareApiError('This PDF has no pages to share.', 400);
 
     const created = await this.client.create(credentials.relayUrl, credentials.bearer, { title, ...(authorName ? { authorName } : {}), expiresInDays: days });
+    if (!created || typeof created !== 'object') throw unexpected();
     const origin = shareOrigin(created.shareOrigin, credentials.development), shareId = created.shareId, linkUrl = String(created.linkUrl);
     const named = typeof shareId === 'string' && /^shr_[A-Za-z0-9]+$/.test(shareId) && typeof created.authorKey === 'string' && Boolean(created.authorKey);
     try {
@@ -317,7 +318,7 @@ export class ShareService {
     const record = (annotationId: string | null, body: string) => this.db.prepare(`INSERT INTO share_link_notes(share_id, comment_id, annotation_id, seq, body) VALUES(?,?,?,?,?)
       ON CONFLICT(share_id, comment_id) DO UPDATE SET annotation_id=excluded.annotation_id, seq=excluded.seq, body=excluded.body`).run(shareId, comment.commentId, annotationId, seq, body);
     // Unicode's other line breaks become "\n", the one a note and a prompt already handle.
-    const body = String(comment.body ?? '').replace(/[\u0085\u2028\u2029]/g, '\n').slice(0, SHARE_LIMITS.bodyChars);
+    const body = Array.from(String(comment.body ?? '').replace(/[\u0085\u2028\u2029]/g, '\n')).slice(0, SHARE_LIMITS.bodyChars).join('');
     const from = { author: { id: `share:${shareId}:${comment.participantId}`, name: names.get(comment.participantId) ?? 'Reviewer', kind: 'guest' as const },
       share: { shareId, commentId: comment.commentId, participantId: comment.participantId } };
     if (!row) {
@@ -433,12 +434,16 @@ export class ShareService {
    * share's build is recorded at its new place and kept there.
    */
   async moved(projectId: string, root: string) {
+    const rows = this.rowsOf(projectId);
+    if (!rows.length) return;
     const cache = await this.options.manuscripts.buildCache(root);
-    for (const row of this.rowsOf(projectId)) {
+    for (const row of rows) {
       const build = buildOf(row), old = build.cache;
       if (!old || old === cache) continue;
       const move = <T extends string | undefined>(file: T): T => (file === old || file?.startsWith(old + path.sep) ? cache + file.slice(old.length) : file) as T;
       const next: KeptBuild = { ...build, pdf: move(build.pdf), root: move(build.root), cwd: move(build.cwd), cache };
+      // A paper pointed at another copy of its folder left the build where it was.
+      if (!fs.existsSync(next.pdf)) continue;
       this.db.prepare('UPDATE share_links SET build=? WHERE share_id=?').run(JSON.stringify(next), row.share_id);
     }
     await this.keepBuilds([cache]).catch(() => undefined);

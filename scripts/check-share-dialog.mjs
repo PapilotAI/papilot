@@ -207,6 +207,8 @@ try {
       await expect(reviewers.getByRole('listitem')).toHaveCount(2);
       await expect(reviewers.getByRole('listitem').filter({ hasText: 'Ada Lovelace' })).toContainText('2 comments');
       await expect(firstLink.getByText(/^Checked for comments/)).toBeVisible();
+      // The button was disabled while it checked; focus is back on it, not on the heading.
+      await expect(firstLink.getByRole('button', { name: 'Check now' })).toBeFocused();
       const imported = () => paper.runtime.store.annotations('paper').filter(note => note.share);
       assert.equal(imported().length, 3, 'each comment is a note');
       assert.equal(imported().find(note => note.comment === 'Typo here.')?.author?.name, 'Grace Hopper');
@@ -270,6 +272,7 @@ try {
       paper.shares.fault('GET', /\/changes$/, 'fail', { status: 503, times: 2 });
       await firstLink.getByRole('button', { name: 'Check now' }).click();
       await expect(firstLink.getByRole('alert')).toBeVisible();
+      await expect(firstLink.getByRole('button', { name: 'Check now' })).toBeFocused();
       await shot('error');
       await firstLink.getByRole('button', { name: 'Check now' }).click();
       await expect(dialog.getByRole('alert')).toHaveCount(0);
@@ -292,6 +295,19 @@ try {
       await page.keyboard.press('Enter');
       await confirm.getByRole('button', { name: 'Cancel' }).click();
       await expect(firstLink.getByRole('button', { name: 'Stop sharing' })).toBeFocused();
+      // While the other link is being checked, Esc still leaves only the confirmation.
+      await firstLink.getByRole('button', { name: 'Stop sharing' }).click();
+      let checked;
+      const checking = new Promise(resolve => { checked = resolve; });
+      await page.route('**/api/projects/paper/shares/sync', async route => { await checking; await route.fallback(); });
+      await secondLink.getByRole('button', { name: 'Check now' }).click();
+      await expect(secondLink.getByRole('button', { name: 'Checking…' })).toBeDisabled();
+      await page.keyboard.press('Escape');
+      await expect(confirm).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      checked();
+      await page.unroute('**/api/projects/paper/shares/sync');
+      await expect(secondLink.getByRole('button', { name: 'Check now' })).toBeFocused();
       await firstLink.getByRole('button', { name: 'Stop sharing' }).click();
       await confirm.getByRole('button', { name: 'Stop sharing' }).click();
       const earlier = dialog.getByRole('region', { name: 'Earlier links' });

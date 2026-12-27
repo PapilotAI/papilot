@@ -56,14 +56,17 @@ export function ShareDialog({ projectId, document, buildKey, build, defaultTitle
     return () => element.close();
   }, []);
 
-  // An action can remove the control that had focus (a stopped link, a closed
-  // form). Focus then goes to the button that opened the form, or to the
-  // heading, instead of leaving the dialog.
-  const refocus = useRef<'' | 'heading' | 'form'>('');
+  // An action disables the control that started it, which drops focus, and may
+  // remove it (a stopped link, a closed form). Afterwards focus goes back to
+  // that control, or to the one named here, when it is there and enabled, and
+  // otherwise to the heading, instead of leaving the dialog.
+  const refocus = useRef<(() => Element | null) | null>(null);
   useLayoutEffect(() => {
-    const target = refocus.current, element = dialog.current!;
-    refocus.current = '';
-    if (target && !element.contains(element.ownerDocument.activeElement)) ((target === 'form' && shareCurrent.current) || heading.current)?.focus();
+    const wanted = refocus.current, element = dialog.current!;
+    refocus.current = null;
+    if (!wanted || element.contains(element.ownerDocument.activeElement)) return;
+    const target = wanted();
+    (target instanceof HTMLElement && element.contains(target) && !target.matches(':disabled') ? target : heading.current)?.focus();
   });
 
   const load = useCallback(async () => {
@@ -92,6 +95,7 @@ export function ShareDialog({ projectId, document, buildKey, build, defaultTitle
 
   async function run(action: string, at: string, work: () => Promise<unknown>) {
     if (busy) return;
+    const from = dialog.current!.ownerDocument.activeElement;
     setBusy({ action, at });
     setError(null);
     try {
@@ -101,7 +105,7 @@ export function ShareDialog({ projectId, document, buildKey, build, defaultTitle
       setError({ at, text: message(error) });
     } finally {
       await load();
-      refocus.current = 'heading';
+      refocus.current = () => from;
       setBusy(null);
     }
   }
@@ -141,8 +145,9 @@ export function ShareDialog({ projectId, document, buildKey, build, defaultTitle
     closedby={closing ? 'none' : 'closerequest'}
     onCancel={event => {
       event.preventDefault();
+      if (closing) return;
       // Esc leaves the confirmation first, then the dialog.
-      if (stopping && !busy) { setError(null); setStopping(''); } else if (!closing) onClose();
+      if (stopping) { setError(null); setStopping(''); } else onClose();
     }}>
     <section className="modal share-dialog" aria-busy={!data && !loadError}>
       <h2 id={id + '-title'} ref={heading} tabIndex={-1}>{t('Share for review')}</h2>
@@ -197,7 +202,7 @@ export function ShareDialog({ projectId, document, buildKey, build, defaultTitle
           {!buildReady && <p className="share-note">{build === 'failed' ? t('The paper did not compile. Fix the errors, then share it.') : t('Wait for the PDF to finish compiling, then share it.')}</p>}
           {failure('create') && <p className="inline-error" role="alert">{failure('create')}</p>}
           <div className="button-row">
-            {adding && <button type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => { setError(null); setAdding(false); refocus.current = 'form'; }}>{t('Cancel')}</button>}
+            {adding && <button type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => { setError(null); setAdding(false); refocus.current = () => shareCurrent.current; }}>{t('Cancel')}</button>}
             <button type="submit" className="button primary" disabled={Boolean(busy) || !buildReady}>{busy?.action === 'create' ? t('Creating link…') : t('Create link')}</button>
           </div>
         </form>)}

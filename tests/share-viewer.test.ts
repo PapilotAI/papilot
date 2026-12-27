@@ -213,6 +213,10 @@ test('comment text and marks are normalized to what the service accepts', () => 
   assert.equal(normalizeRects(Array.from({ length: SHARE_LIMITS.rectsPerComment + 5 }, () => [0, 0, 1, 1] as [number, number, number, number])).length, SHARE_LIMITS.rectsPerComment);
   assert.equal(normalizeDisplayName('  Ada \n Lovelace\u0000 '), 'Ada Lovelace');
   assert.equal(characterCount(normalizeDisplayName('😀'.repeat(SHARE_LIMITS.displayNameChars + 3))), SHARE_LIMITS.displayNameChars);
+  // What is left after the cut must still show: the service refuses a name of joiners, fillers or direction marks alone.
+  assert.equal(normalizeDisplayName('\u200D'.repeat(SHARE_LIMITS.displayNameChars) + 'Ada'), '');
+  assert.deepEqual(['\u3164', '\u115F\uFFA0', '\u2800', '\u200E\u200F\u061C'].map(normalizeDisplayName), ['', '', '', '']);
+  assert.equal(normalizeDisplayName('\u200EAda\u200F Lovelace'), 'Ada Lovelace');
   assert.equal(normalizeBody('  keep\nlines \ud800 '), 'keep\nlines');
 
   // Limits count code points, as the service does: an emoji is one character.

@@ -537,10 +537,10 @@ it("stores a display name as one visible line and records a rename only when it 
   const { participant } = await send(200, "GET", comments, who);
   expect(participant.displayName).toBe("Ada Lovelace");
   // Nothing visible is no name.
-  for (const displayName of ["\u200B", "\u202E\u2066", " \n\t ", "\u0301", "\uD800"])
+  for (const displayName of ["\u200B", "\u202E\u2066", " \n\t ", "\u0301", "\uD800", "\u3164", "\u115F\uFFA0", "\u2800", "\u200D"])
     await send(400, "POST", participants, a.link, { displayName });
   const { cursor } = await a.changes();
-  for (const displayName of ["Ada Lovelace", "Ada\u0007 Lovelace ", "\u2067Ada Lovelace"])
+  for (const displayName of ["Ada Lovelace", "Ada\u0007 Lovelace ", "\u2067Ada Lovelace", "\u200EAda\u200F Lovelace\u061C"])
     expect(await send(200, "PATCH", me, who, { displayName })).toEqual(participant);
   expect((await a.changes()).cursor).toBe(cursor);
   // Joiners inside a name stay: emoji sequences and scripts need them.

@@ -563,6 +563,7 @@
   "The share service answered with an unexpected address.": "共有サービスから予期しないアドレスが返されました。",
   "The share service answered with something unexpected.": "共有サービスから予期しない応答がありました。",
   "The share service did not answer in time.": "共有サービスから時間内に応答がありませんでした。",
+  "The share service failed. Try again later.": "共有サービスでエラーが発生しました。しばらくしてからもう一度お試しください。",
   "The share service is busy. Try again in a minute.": "共有サービスが混雑しています。しばらくしてからもう一度お試しください。",
   "The signed-in Papilot Connect account changed. Refresh and try again.": "サインイン中の Papilot Connect アカウントが変更されました。更新してからもう一度お試しください。",
   "The source archive contains the same file twice.": "ソースアーカイブに同じファイルが重複しています。",

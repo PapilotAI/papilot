@@ -563,6 +563,7 @@
   "The share service answered with an unexpected address.": "分享服务返回了意外的地址。",
   "The share service answered with something unexpected.": "分享服务返回了意外响应。",
   "The share service did not answer in time.": "分享服务响应超时。",
+  "The share service failed. Try again later.": "分享服务出错，请稍后重试。",
   "The share service is busy. Try again in a minute.": "分享服务繁忙，请稍后再试。",
   "The signed-in Papilot Connect account changed. Refresh and try again.": "已登录的 Papilot Connect 账号已变更。请刷新后重试。",
   "The source archive contains the same file twice.": "源码压缩包中存在重复文件。",

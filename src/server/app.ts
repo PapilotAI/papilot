@@ -1186,7 +1186,8 @@ export async function buildApp(options: AppOptions) {
     if (previousPath && updatedPath && updatedPath !== previousPath) {
       forgetPaper(id, previousPath); documentSync.watch(store.project(id)); overleaf.moved(id);
       // The paper's share links keep their PDFs in its build cache, which moved with it.
-      await shares.moved(id, updatedPath);
+      // The path is saved by now: a failure here leaves the links as they were.
+      await shares.moved(id, updatedPath).catch(() => undefined);
     }
     return result;
   });

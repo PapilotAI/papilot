@@ -563,6 +563,7 @@
   "The share service answered with an unexpected address.": "Der Freigabedienst hat mit einer unerwarteten Adresse geantwortet.",
   "The share service answered with something unexpected.": "Der Freigabedienst hat eine unerwartete Antwort zurückgegeben.",
   "The share service did not answer in time.": "Der Freigabedienst hat nicht rechtzeitig geantwortet.",
+  "The share service failed. Try again later.": "Beim Freigabedienst ist ein Fehler aufgetreten. Versuchen Sie es später erneut.",
   "The share service is busy. Try again in a minute.": "Der Freigabedienst ist ausgelastet. Versuchen Sie es in einer Minute erneut.",
   "The signed-in Papilot Connect account changed. Refresh and try again.": "Das angemeldete Papilot Connect-Konto hat sich geändert. Aktualisieren Sie die Seite und versuchen Sie es erneut.",
   "The source archive contains the same file twice.": "Das Quellarchiv enthält dieselbe Datei mehrfach.",

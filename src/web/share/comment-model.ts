@@ -36,7 +36,7 @@ export function characterCount(raw: string): number {
 
 /** The name as the service will store it, so an empty result is refused before sending. */
 export function normalizeDisplayName(raw: string): string {
-  return codePoints(shareDisplayName(wellFormed(raw))).slice(0, SHARE_LIMITS.displayNameChars).join('').trim();
+  return shareDisplayName(wellFormed(raw), SHARE_LIMITS.displayNameChars);
 }
 
 /** Quotes are generated from the PDF, so they are shortened rather than refused. */

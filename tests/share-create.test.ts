@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -262,8 +263,8 @@ test('a paper moved to another folder keeps its shared builds, and comments stil
     // The folder moves, cache and all, and the paper is pointed at its new place.
     const moved = path.join(path.dirname(paper.root), 'moved');
     fs.renameSync(paper.root, moved);
-    paper.store.saveProject({ ...paper.store.project('paper'), path: moved });
-    await paper.service.moved('paper', moved);
+    const changed = await paper.request('POST', '/api/projects/paper/path', { path: moved });
+    assert.equal(changed.status, 200, JSON.stringify(changed.body));
     const cache = path.join(moved, '.git/papilot/cache/builds');
     const build = JSON.parse(row(paper, share.shareId)!.build) as { pdf: string; root?: string; cache: string; folder: string };
     assert.deepEqual([fs.realpathSync(build.cache), build.folder], [fs.realpathSync(cache), folder]);
@@ -286,6 +287,23 @@ test('a paper moved to another folder keeps its shared builds, and comments stil
     await create(paper, { document: next!.document!, buildKey: next!.key! }, 'After the move');
     assert.equal(pinned().length, 2);
     assert.ok(pinned().includes(folder));
+  } finally { await paper.close(); }
+});
+
+test('a paper pointed at another copy of its folder keeps the shared build where it is', { skip, timeout: 300_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const first = await paper.build();
+    const share = await create(paper, first);
+    const before = row(paper, share.shareId)!.build;
+    // A fresh clone has the paper and none of its builds; the first folder stays.
+    const clone = path.join(path.dirname(paper.root), 'clone');
+    execFileSync('git', ['clone', '--quiet', paper.root, clone]);
+    const changed = await paper.request('POST', '/api/projects/paper/path', { path: clone });
+    assert.equal(changed.status, 200, JSON.stringify(changed.body));
+    assert.equal(row(paper, share.shareId)!.build, before);
+    assert.ok(fs.existsSync((JSON.parse(before) as { pdf: string }).pdf), 'the recorded PDF is still there');
+    assert.equal(kept(paper).length, 1, 'and its folder is still kept');
   } finally { await paper.close(); }
 });
 

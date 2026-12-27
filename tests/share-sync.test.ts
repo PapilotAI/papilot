@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FakeReviewer, FakeShareServer } from './fixtures/share-server.ts';
 import { latexAvailable, sharePaper } from './fixtures/share-paper.ts';
+import { SHARE_LIMITS } from '../src/share-contract.ts';
 import type { PaperShare, PaperShares } from '../src/shared.ts';
 
 const skip = !latexAvailable && 'needs latexmk and pdflatex';
@@ -268,8 +269,12 @@ test('a reviewer\'s name and text arrive as one visible line and ordinary line b
     await ada.edit(first.clientId, 'One\u2028Two, revised');
     await s.sync();
     assert.deepEqual(s.notesOf(first.clientId).map(item => item.comment), ['One\nTwo, revised']);
-    // A name of nothing visible still names someone.
-    await ada.rename('\u200B\u202E');
+    // A comment at the service's limit, which counts characters, arrives whole.
+    const long = await ada.comment({ page: 0, rect: s.rects.zebra, body: '\u{1F600}'.repeat(SHARE_LIMITS.bodyChars) });
+    await s.sync();
+    assert.equal(Array.from(s.notesOf(long.clientId)[0].comment).length, SHARE_LIMITS.bodyChars);
+    // A name of nothing visible still names someone: a filler draws as little as a zero-width space.
+    await ada.rename('\u3164\u200B\u202E');
     await s.sync();
     assert.equal(s.notesOf(first.clientId)[0].author?.name, 'Reviewer');
   } finally { await paper.close(); }

@@ -49,6 +49,8 @@ const MESSAGES: Partial<Record<string, { error: string }>> = {
   account_pending_deletion: { error: 'You cannot create a share while your Papilot Connect account is pending deletion.' },
   auth_invalid: { error: 'Sign in to Papilot Connect again to share.' },
 };
+// For an answer that says nothing more than its status.
+const FAILED = { error: 'The share service failed. Try again later.' };
 
 // Share Worker errors are { error, code }; Relay's are { error: { code, message } }
 // or { error, code, reason }. Both become one message for the workspace.
@@ -62,7 +64,7 @@ async function failure(response: Response): Promise<ShareApiError> {
   const text = (code && MESSAGES[code]?.error)
     || (response.status === 401 ? MESSAGES.auth_invalid?.error : '')
     || (typeof value?.error === 'string' ? value.error : typeof nested?.message === 'string' ? nested.message : '')
-    || `The share service failed (${response.status}).`;
+    || FAILED.error;
   return new ShareApiError(text.slice(0, 300), status >= 400 && status < 600 ? status : 502, code);
 }
 

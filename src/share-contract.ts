@@ -50,12 +50,16 @@ export interface ShareGuestCommentsResponse { participant: ShareParticipantRef; 
 
 /**
  * A reviewer's display name as it is stored and shown: one line, without
- * control characters, invisible spacing or direction overrides, which could
- * hide a name or reorder the text around it. '' when nothing visible is left.
+ * control characters, zero-width spacing or direction controls, which could
+ * hide a name or reorder the text around it. Joiners stay: emoji sequences and
+ * some scripts need them. With `limit`, the name is cut to that many
+ * characters. '' when nothing visible is left.
  */
-export function shareDisplayName(value: string): string {
-  const name = value.replace(/[\u200B\u2060\uFEFF\u202A-\u202E\u2066-\u2069]/g, '').replace(/[\p{Cc}\s]+/gu, ' ').trim();
-  return /[^\p{Cc}\p{Cf}\p{Z}\p{M}]/u.test(name) ? name : '';
+export function shareDisplayName(value: string, limit = Infinity): string {
+  const line = value.replace(/[\u061C\u200B\u200E\u200F\u2060\uFEFF\u202A-\u202E\u2066-\u2069]/g, '').replace(/[\p{Cc}\s]+/gu, ' ').trim();
+  const name = Array.from(line).slice(0, limit).join('').trim();
+  // Fillers and other default-ignorable characters draw nothing, and neither does the blank braille pattern.
+  return /[^\p{Cc}\p{Cf}\p{Z}\p{M}\p{DI}\u2800]/u.test(name) ? name : '';
 }
 
 export const SHARE_HEADER_LINK = 'X-Share-Token';

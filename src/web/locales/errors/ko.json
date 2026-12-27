@@ -563,6 +563,7 @@
   "The share service answered with an unexpected address.": "공유 서비스가 예기치 않은 주소를 반환했습니다.",
   "The share service answered with something unexpected.": "공유 서비스에서 예상치 못한 응답을 반환했습니다.",
   "The share service did not answer in time.": "공유 서비스가 제시간에 응답하지 않았습니다.",
+  "The share service failed. Try again later.": "공유 서비스에 오류가 발생했습니다. 나중에 다시 시도해 주세요.",
   "The share service is busy. Try again in a minute.": "공유 서비스가 혼잡합니다. 잠시 후 다시 시도하세요.",
   "The signed-in Papilot Connect account changed. Refresh and try again.": "로그인된 Papilot Connect 계정이 변경되었습니다. 새로고침한 후 다시 시도해 주세요.",
   "The source archive contains the same file twice.": "소스 압축 파일에 동일한 파일이 중복되어 있습니다.",

@@ -563,6 +563,7 @@
   "The share service answered with an unexpected address.": "Il servizio di condivisione ha risposto con un indirizzo imprevisto.",
   "The share service answered with something unexpected.": "Il servizio di condivisione ha restituito una risposta imprevista.",
   "The share service did not answer in time.": "Il servizio di condivisione non ha risposto in tempo.",
+  "The share service failed. Try again later.": "Il servizio di condivisione ha riscontrato un errore. Riprova più tardi.",
   "The share service is busy. Try again in a minute.": "Il servizio di condivisione è occupato. Riprova tra un minuto.",
   "The signed-in Papilot Connect account changed. Refresh and try again.": "L’account Papilot Connect connesso è cambiato. Aggiorna e riprova.",
   "The source archive contains the same file twice.": "L’archivio dei sorgenti contiene più volte lo stesso file.",
