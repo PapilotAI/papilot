@@ -51,8 +51,8 @@ async function waitFor(check, message) {
   throw new Error(message);
 }
 const waitForHost = (marker, message) => waitFor(() => fs.existsSync(path.join(temp, marker)), message);
-const stageButton = (view, click) => {
-  const button = [...view.querySelectorAll('button')].find(button => /^Stage(?: all)?(?: \(|$)/.test(button.textContent.trim()));
+const revertButton = (view, click) => {
+  const button = [...view.querySelectorAll('button')].find(button => button.textContent.trim() === 'Revert');
   if (click) button?.click();
   return Boolean(button);
 };
@@ -77,7 +77,7 @@ try {
     button?.click();
     return Boolean(button);
   }), 'The PDF did not offer a Changes button.');
-  const review = await waitFor(() => webviews.find(stageButton), 'Working changes did not become reviewable.');
+  const review = await waitFor(() => webviews.find(revertButton), 'Working changes did not become reviewable.');
   // Full PDF pages and changed passages must use the same theme. The latter
   // are images, so inheriting a light CSS text color cannot make them readable.
   const dark = await waitFor(() => review(reviewStyle), 'The review did not render its PDF and changed passages.');
@@ -85,20 +85,12 @@ try {
   for (const filter of dark.strips) assert.equal(filter, dark.page);
   for (const mode of dark.marks) assert.equal(mode, 'screen');
   await page.screenshot({ path: path.join(temp, 'native-review-pending-dark.png') });
-  assert.ok(await review(stageButton, true));
+  const changed = () => execFileSync('git', ['status', '--porcelain', '--', 'paper/main.tex'], { cwd: fixture, encoding: 'utf8' }).trim();
+  assert.ok(await review(revertButton, true));
   await waitFor(() => review(view => view.body.innerText.includes('Save your edited files before applying or rejecting changes.')), 'Review did not prompt to save the draft.');
-  if (execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: fixture, encoding: 'utf8' }).trim()) throw new Error('Review staged a dirty editor.');
+  if (!changed()) throw new Error('Review reverted a file with an unsaved editor.');
   fs.writeFileSync(path.join(temp, 'revert-draft'), 'ready');
   await waitForHost('draft-reverted', 'The native editor did not clear its draft.');
-  assert.ok(await review(stageButton, true));
-  await waitFor(async () => {
-    const staged = execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: fixture, encoding: 'utf8' }).trim();
-    if (staged === 'paper/main.tex') return true;
-    const alerts = await review(view => [...view.querySelectorAll('[role=alert]')].map(alert => alert.textContent));
-    if (alerts?.length) console.log(alerts);
-    return false;
-  }, 'Review did not stage the paper in Git.');
-  await page.screenshot({ path: path.join(temp, 'native-review-dark.png') });
   fs.writeFileSync(path.join(temp, 'light-theme'), 'ready');
   const light = await waitFor(async () => {
     const style = await review(reviewStyle);
@@ -107,7 +99,15 @@ try {
   for (const filter of light.strips) assert.equal(filter, 'none');
   for (const mode of light.marks) assert.equal(mode, 'multiply');
   await page.screenshot({ path: path.join(temp, 'native-review-light.png') });
-  console.log('Native host passed: independent papers, source navigation, diagnostics, rendered PDF, separate conversation and Git staging from review.');
+  // Revert each remaining change until the file matches Git again.
+  await waitFor(async () => {
+    if (!changed()) return true;
+    await review(revertButton, true);
+    const alerts = await review(view => [...view.querySelectorAll('[role=alert]')].map(alert => alert.textContent));
+    if (alerts?.length) console.log(alerts);
+    return false;
+  }, 'Review did not revert the paper change.');
+  console.log('Native host passed: independent papers, source navigation, diagnostics, rendered PDF, separate conversation and reverting from review.');
   fs.writeFileSync(path.join(temp, 'inspected'), 'done');
   await browser.close(); browser = undefined;
   const code = await completion;

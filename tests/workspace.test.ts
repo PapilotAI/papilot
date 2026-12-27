@@ -3887,7 +3887,7 @@ test('editing instructions keep manuscript boundaries without pinning mutable ac
       assert.doesNotMatch(instructions('workspace'), /Only edit this isolated task worktree|The user selected full access/);
       assert.match(instructions('full'), /Never edit other task worktrees or Papilot's own source\/state/);
       assert.match(instructions('full'), /explicitly asks you to copy, apply, or edit specified files in the manuscript checkout/);
-      assert.match(instructions('full'), /without requiring Apply to workspace or repeated confirmation/);
+      assert.match(instructions('full'), /without requiring Apply or repeated confirmation/);
       assert.match(instructions('full'), /Do not commit or push without user authorization/);
       assert.match(instructions('full'), /necessary Git fetch\/pull, staging, commit, and push in the manuscript checkout/);
       assert.match(instructions('full'), /include only files within the requested scope, and preserve unrelated work/);

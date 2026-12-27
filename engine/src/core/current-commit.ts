@@ -26,13 +26,13 @@ export async function planCurrentCommit(repo: Repo, data: Delivery, before: stri
       // Include only the overlapping earlier passages, never the whole dirty
       // file. This is a proposal until the author confirms its exact diff.
       [content, conflict] = await merge3Async(head[file], base[file], accepted[file], "theirs");
-      if (conflict) throw new Error(`The earlier changes in ${file} cannot be included automatically. Apply to workspace to save your reviewed result without a commit.`);
+      if (conflict) throw new Error(`The earlier changes in ${file} cannot be included automatically. Use Apply to save your reviewed result without a commit.`);
       dependencies.push(file);
     }
     let [combined, indexConflict] = await merge3Async(staged[file], head[file], content);
     if (indexConflict && dependencies.includes(file) && !(await merge3Async(staged[file], base[file], accepted[file]))[1])
       [combined, indexConflict] = await merge3Async(staged[file], head[file], content, "theirs");
-    if (indexConflict) throw new Error(`A different version of ${file} is already selected for another commit. Apply to workspace to save this result without changing that selection.`);
+    if (indexConflict) throw new Error(`A different version of ${file} is already selected for another commit. Use Apply to save this result without changing that selection.`);
     committed[file] = content;
     nextIndex[file] = combined;
   }
@@ -42,7 +42,7 @@ export async function planCurrentCommit(repo: Repo, data: Delivery, before: stri
     const token = createHash("sha256").update(JSON.stringify([ref, parent, index, before, data.accepted, tree, data.writes])).digest("hex");
     if (confirmation !== token) {
       const diff = await repo.textAsync(["diff", "--no-ext-diff", "--no-textconv", parent, tree, "--"]);
-      if (diff.length > 500000) throw new Error("The combined changes are too large to preview here. Apply to workspace and review them in Git before committing.");
+      if (diff.length > 500000) throw new Error("The combined changes are too large to preview here. Use Apply and review them in Git before committing.");
       throw new CommitNeedsReview({ token, files: dependencies, diff });
     }
   }

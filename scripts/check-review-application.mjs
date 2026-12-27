@@ -160,7 +160,7 @@ try {
   assert.equal(report.predictions, predictionStart, 'unfinished choices never predict a manuscript');
 
   await choose('Accept', 0);
-  const apply = () => viewer().getByRole('button', { name: 'Apply to workspace', exact: true });
+  const apply = () => viewer().getByRole('button', { name: 'Apply', exact: true });
   await expect(apply()).toBeEnabled();
   await expect.poll(() => observedBuilds.some(build => build.owner === 'prediction' && build.status === 'ready'), { timeout: 60000 }).toBe(true);
   await settledBuilds();

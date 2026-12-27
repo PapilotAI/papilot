@@ -581,7 +581,7 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
       const extraWidth = undoWidth + statusWidth;
       // Keep stacking independent of transient batch-button visibility so
       // starting a rebuild never jumps the toolbar between one and two rows.
-      // Uncommitted has Stage all and the side-by-side button beside its count.
+      // Uncommitted has no batch accept, so its toolbar needs less room.
       const stacked = free - extraWidth < (phone.matches ? 265 : changesOf ? 280 : 295);
       const available = (stacked ? box.clientWidth : free) - extraWidth;
       root.toggleAttribute('data-papilot-toolbar-stacked', stacked);
