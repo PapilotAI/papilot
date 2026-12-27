@@ -26,6 +26,8 @@ const rounds = { 1: { first: 'pending', second: 'pending', third: 'pending', fou
 const actions = [], writes = [], messageRequests = [], commitRequests = [], applyRequests = [], archiveRequests = [], deleteRequests = [], predictRequests = [];
 let gitFiles = [];
 let conflictOnApply = false, overlapOnCommit = false;
+const overlapDiff = ['diff --git a/main.tex b/main.tex', '--- a/main.tex', '+++ b/main.tex', '@@ -1,3 +1,3 @@', ' \\section{Introduction}', '-Original title', '+Final reviewed title', ' Unchanged line',
+  'diff --git a/sections/method.tex b/sections/method.tex', '--- a/sections/method.tex', '+++ b/sections/method.tex', '@@ -4 +4 @@', '-We prove that', '+We show that', ''].join('\n');
 let timeline = [];
 const state = round => ({ task: 'flow', title: task.title, csrf: 'fixture', closed: false, state: task.review.state, latest, history: Object.keys(rounds).map(number => ({ number: Number(number), created: 1793322000 + Number(number) * 120 })), round, revision: `after-${round}`, decisions: rounds[round], comments: {}, undo, job: task.review.job || null });
 function update() {
@@ -97,7 +99,7 @@ const appRoutes = async route => {
     if (body.mode === 'commit') {
       commitRequests.push(body);
       // Other uncommitted edits in the same passages: the commit waits for the author to confirm the combined result.
-      if (overlapOnCommit && body.confirmation !== 'combined-version') return route.fulfill({ json: { commitReview: { token: 'combined-version', files: ['main.tex'], diff: '-Original title\n+Final reviewed title' } } });
+      if (overlapOnCommit && body.confirmation !== 'combined-version') return route.fulfill({ json: { commitReview: { token: 'combined-version', files: ['main.tex'], diff: overlapDiff } } });
       overlapOnCommit = false;
     }
     task.review.files = []; task.reconciliation = null; task.status = 'reviewing';
@@ -903,16 +905,33 @@ try {
   await expect(commitDialog.getByRole('textbox', { name: 'Commit message' })).toHaveValue('Explain the method');
   await commitDialog.getByRole('textbox', { name: 'Commit message' }).fill('Reviewed wording');
   await commitDialog.getByRole('button', { name: 'Commit', exact: true }).click();
-  await expect(commitDialog.getByRole('alert')).toContainText('change the same passages');
+  const overlap = commitDialog.getByRole('alert');
+  await expect(overlap.getByRole('heading', { name: 'This commit also takes other edits' })).toBeVisible();
+  await expect(overlap).toContainText('change the same passages in main.tex');
   await expect(taskStatus).not.toHaveText('Committed');
-  await commitDialog.getByText('Show what this commit contains', { exact: true }).click();
-  await expect(commitDialog.locator('pre')).toContainText('Final reviewed title');
+  // The commit's contents are shown in the line-numbered diff, one file at a
+  // time, starting with a file that takes other edits.
+  await expect(overlap.getByRole('tab')).toHaveText(['main.tex', 'sections/method.tex']);
+  await expect(overlap.getByRole('tab', { name: 'main.tex' })).toHaveAttribute('aria-selected', 'true');
+  await expect(overlap.locator('.git-source-line.add')).toHaveText(/Final reviewed title/);
+  assert.equal(await overlap.locator('p').first().evaluate(el => getComputedStyle(el).color) !== await overlap.evaluate(el => getComputedStyle(el).borderColor), true, 'the warning text is not drawn in the warning colour');
   await page.screenshot({ path: 'test-results/task-commit-overlap.png', animations: 'disabled' });
+  await overlap.getByRole('tab', { name: 'sections/method.tex' }).click();
+  await expect(overlap.locator('.git-source-line.add')).toHaveText(/We show that/);
+  // Applying without committing leaves the commit for Uncommitted.
+  await commitDialog.getByRole('button', { name: 'Apply without committing', exact: true }).click();
+  await expect(commitDialog).toHaveCount(0);
+  await expect(taskStatus).toHaveText('Added to the paper');
+  assert.equal(applyRequests.at(-1).mode, 'workspace');
+  task.delivery = null; task.review.files = ['main.tex']; overlapOnCommit = true; await sync();
+  await card.getByRole('button', { name: 'Apply and commit…', exact: true }).click();
+  await commitDialog.getByRole('textbox', { name: 'Commit message' }).fill('Reviewed wording');
+  await commitDialog.getByRole('button', { name: 'Commit', exact: true }).click();
   await commitDialog.getByRole('button', { name: 'Commit together', exact: true }).click();
   await expect(commitDialog).toHaveCount(0);
   await expect(taskStatus).toHaveText('Committed');
   await expect(card.getByText('Committed abc1234 to main', { exact: true })).toBeVisible();
-  assert.deepEqual(commitRequests.map(body => [body.message, body.confirmation]), [['Reviewed wording', undefined], ['Reviewed wording', 'combined-version']]);
+  assert.deepEqual(commitRequests.map(body => [body.message, body.confirmation]), [['Reviewed wording', undefined], ['Reviewed wording', undefined], ['Reviewed wording', 'combined-version']]);
   task.delivery = null; task.review.files = ['main.tex']; await sync();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: /^Review(?:,|$)/ }).click();
@@ -921,7 +940,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   await applyButton().click();
   await expect(card.getByText('In your paper, not committed yet', { exact: true })).toBeVisible();
-  assert.equal(applyRequests.filter(body => body.mode === 'commit').length, 2, 'only Apply and commit… commits');
+  assert.equal(applyRequests.filter(body => body.mode === 'commit').length, 3, 'only Apply and commit… commits');
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/archive-offer-mobile.png', fullPage: true, animations: 'disabled' });
   await page.setViewportSize({ width: 1440, height: 1000 });
