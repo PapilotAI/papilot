@@ -1003,51 +1003,17 @@ function prepareDocument(doc: Document, size: number, wide: boolean, handlers: (
     const offerSelection = () => {
       if (frame()?.contentDocument !== doc) return;
       const phase = touch ? 'touch' : pressed || shift ? 'preview' : 'done';
-      const selection = doc.getSelection(), quote = selectedQuote(selection);
-      // The passage is the one the selection starts in as the document
-      // reads, whichever end it was dragged from.
-      const node = selection?.rangeCount ? selection.getRangeAt(0).startContainer : selection?.anchorNode;
-      // The node belongs to the frame's realm, where the page's own Element
-      // is another class: a selection anchored on an element (a whole
-      // paragraph) must not be taken for text and anchored to its parent.
-      const element = node?.nodeType === 1 ? node as Element : node?.parentElement;
-      const live = handlers().tool() !== 'region' && quote.length >= 2 && selection && !selection.isCollapsed;
-      const anchor = live ? anchorOf(element ?? null) : null;
-      // A selection in unstamped text offers the same note on a fallback
-      // anchor; a bibliography selection quotes its whole entry.
-      const draft = live && !anchor && element ? fallbackDraft(doc, element, quote) : null;
-      if (!live) consumed = '';
-      if ((!anchor && !draft) || !selection) {
+      const read = selectionOffer(doc, frame()?.getBoundingClientRect(), handlers().tool() !== 'region');
+      if (!read.live) consumed = '';
+      if (!read.offer) {
         handlers().onSelection(null, phase);
-        if (live && element && !draft && phase !== 'preview') handlers().onUnanchored();
+        if (read.unanchored && phase !== 'preview') handlers().onUnanchored();
         return;
       }
-      const range = selection.getRangeAt(0);
-      const rect = range.getBoundingClientRect();
-      const box = frame()?.getBoundingClientRect();
-      const host = draft?.element || element?.closest('[data-papilot-file][data-papilot-lines]') || undefined;
-      const finalQuote = anchor ? quote : draft!.quote;
-      // A selection running over several passages belongs to all of them,
-      // like a region: its lines take them all in, and it carries no
-      // offsets, which would call the part inside the first passage the
-      // whole selection.
-      const several = anchor ? selectedPassages(doc, range) : [];
-      const spanned = several.length > 1 ? several.map(item => anchorOf(item)).filter((item): item is HtmlAnchor => Boolean(item)) : [];
-      const joined = spanned.length > 1 && spanned.every(item => item.file === spanned[0]!.file)
-        ? { ...spanned[0]!, ...(spanned.some(item => item.anchorPrecision === 'section') ? { anchorPrecision: 'section' as const } : {}),
-          lines: [Math.min(...spanned.map(item => item.lines[0])), Math.max(...spanned.map(item => item.lines[1]))] as [number, number] }
-        : null;
-      // Offsets only when the stored quote is the selection itself (a
-      // bibliography selection quotes its whole entry instead).
-      const textSpan = host && finalQuote === quote && several.length < 2 ? selectionSpan(host, range) : undefined;
-      const last = [...range.getClientRects()].filter(item => item.width > 0 && item.height > 0).at(-1) ?? rect;
-      const found = joined || anchor || draft!.anchor;
+      const { anchor: found, quote: finalQuote, textSpan } = read.offer;
       const signature = [found.file, found.lines.join('-'), textSpan?.start, textSpan?.end, finalQuote].join('\n');
       if (phase === 'done') { if (signature === consumed) return; consumed = signature; }
-      handlers().onSelection({ anchor: found, quote: finalQuote,
-        element: several.length > 1 ? several[0] : host, ...(several.length > 1 ? { elements: several } : {}), ...(textSpan ? { textSpan } : {}),
-        x: (box?.left ?? 0) + rect.left + rect.width / 2, y: (box?.top ?? 0) + rect.top,
-        end: { x: (box?.left ?? 0) + last.right, y: (box?.top ?? 0) + last.bottom } }, phase);
+      handlers().onSelection(read.offer, phase);
     };
     const schedule = (delay: number) => { clearTimeout(timer); timer = setTimeout(offerSelection, delay); };
     doc.addEventListener('selectionchange', () => schedule(250));
@@ -1089,6 +1055,50 @@ function selectedPassages(doc: Document, range: Range): Element[] {
     return Boolean(part.toString().trim());
   });
   return hit.filter(element => !hit.some(other => other !== element && element.contains(other)));
+}
+
+/** The frame's selection as a markable draft, placed in the parent page
+ *  (the frame's box is added). One reading for the floating button, the
+ *  marking tools and their keys, so all of them store the same note. `live`
+ *  says a usable selection exists; `unanchored` that it sits in text that
+ *  cannot be annotated. */
+function selectionOffer(doc: Document, box: DOMRect | undefined, enabled: boolean): { offer: SelectionOffer | null; live: boolean; unanchored: boolean } {
+  const selection = doc.getSelection(), quote = selectedQuote(selection);
+  // The passage is the one the selection starts in as the document
+  // reads, whichever end it was dragged from.
+  const node = selection?.rangeCount ? selection.getRangeAt(0).startContainer : selection?.anchorNode;
+  // The node belongs to the frame's realm, where the page's own Element
+  // is another class: a selection anchored on an element (a whole
+  // paragraph) must not be taken for text and anchored to its parent.
+  const element = node?.nodeType === 1 ? node as Element : node?.parentElement;
+  const live = Boolean(enabled && quote.length >= 2 && selection && !selection.isCollapsed);
+  const anchor = live ? anchorOf(element ?? null) : null;
+  // A selection in unstamped text offers the same note on a fallback
+  // anchor; a bibliography selection quotes its whole entry.
+  const draft = live && !anchor && element ? fallbackDraft(doc, element, quote) : null;
+  if ((!anchor && !draft) || !selection) return { offer: null, live, unanchored: Boolean(live && element && !draft) };
+  const range = selection.getRangeAt(0);
+  const rect = range.getBoundingClientRect();
+  const host = draft?.element || element?.closest('[data-papilot-file][data-papilot-lines]') || undefined;
+  const finalQuote = anchor ? quote : draft!.quote;
+  // A selection running over several passages belongs to all of them,
+  // like a region: its lines take them all in, and it carries no
+  // offsets, which would call the part inside the first passage the
+  // whole selection.
+  const several = anchor ? selectedPassages(doc, range) : [];
+  const spanned = several.length > 1 ? several.map(item => anchorOf(item)).filter((item): item is HtmlAnchor => Boolean(item)) : [];
+  const joined = spanned.length > 1 && spanned.every(item => item.file === spanned[0]!.file)
+    ? { ...spanned[0]!, ...(spanned.some(item => item.anchorPrecision === 'section') ? { anchorPrecision: 'section' as const } : {}),
+      lines: [Math.min(...spanned.map(item => item.lines[0])), Math.max(...spanned.map(item => item.lines[1]))] as [number, number] }
+    : null;
+  // Offsets only when the stored quote is the selection itself (a
+  // bibliography selection quotes its whole entry instead).
+  const textSpan = host && finalQuote === quote && several.length < 2 ? selectionSpan(host, range) : undefined;
+  const last = [...range.getClientRects()].filter(item => item.width > 0 && item.height > 0).at(-1) ?? rect;
+  return { live, unanchored: false, offer: { anchor: joined || anchor || draft!.anchor, quote: finalQuote,
+    element: several.length > 1 ? several[0] : host, ...(several.length > 1 ? { elements: several } : {}), ...(textSpan ? { textSpan } : {}),
+    x: (box?.left ?? 0) + rect.left + rect.width / 2, y: (box?.top ?? 0) + rect.top,
+    end: { x: (box?.left ?? 0) + last.right, y: (box?.top ?? 0) + last.bottom } } };
 }
 
 /** The tools that act on a selection themselves, without the Annotate offer. */
@@ -1313,25 +1323,8 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   // The frame's live selection as a markable draft, read synchronously so a
   // tool or number key pressed right after selecting still sees it.
   const currentSelection = useCallback((): SelectionOffer | null => {
-    const doc = frame.current?.contentDocument, selection = doc?.getSelection();
-    const quote = selectedQuote(selection);
-    if (!doc || !selection || selection.isCollapsed || !quote) return null;
-    const node = selection.anchorNode;
-    const element = node?.nodeType === 1 ? node as Element : node?.parentElement;
-    const anchor = anchorOf(element ?? null);
-    // Unstamped selections mark through the fallback tiers, as in the
-    // frame's own selection offer.
-    const draft = !anchor && element ? fallbackDraft(doc, element, quote) : null;
-    if (!anchor && !draft) return null;
-    const range = selection.getRangeAt(0);
-    const rect = range.getBoundingClientRect();
-    const box = frame.current?.getBoundingClientRect();
-    const host = draft?.element || element?.closest('[data-papilot-file][data-papilot-lines]') || undefined;
-    const finalQuote = anchor ? quote : draft!.quote;
-    const textSpan = host && finalQuote === quote ? selectionSpan(host, range) : undefined;
-    return { anchor: anchor || draft!.anchor, quote: finalQuote,
-      element: host, ...(textSpan ? { textSpan } : {}),
-      x: (box?.left ?? 0) + rect.left + rect.width / 2, y: (box?.top ?? 0) + rect.top };
+    const doc = frame.current?.contentDocument;
+    return doc ? selectionOffer(doc, frame.current?.getBoundingClientRect(), true).offer : null;
   }, []);
   const clearFrameSelection = useCallback(() => {
     frame.current?.contentDocument?.getSelection()?.removeAllRanges();

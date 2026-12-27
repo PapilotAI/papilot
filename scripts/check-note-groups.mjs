@@ -41,9 +41,9 @@ const htmlReady = { status: 'ready', key: 'html', document: 'main.tex' };
 let htmlState = () => htmlReady, htmlBody = '<p>Reading sample</p>', saveHold = null, saveFails = false;
 const htmlPolls = [], htmlDocuments = [], posted = [], edits = [];
 // Another root document for the paper, when a test switches to one whose PDF did not build.
-let rootDocument = null;
+let rootDocument = null, otherSources = 0, servedDocuments = 0;
 const diffRequests = [];
-let editHold = null, editFails = false, liveSources = 'sources-1';
+let editHold = null, editFails = false, liveSources = 'html';
 const routeApi = async route => {
   const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
   if (url.pathname === '/api/updates') return route.fulfill({ json: { currentVersion: snapshot.version, latestVersion: null, phase: 'idle', checkedAt: 1, error: null, canUpdate: true } });
@@ -66,7 +66,11 @@ const routeApi = async route => {
   if (url.pathname.endsWith('/library')) return json({ bibs: [], absent: [], missing: [], duplicates: [], similar: [], all_cited: false, checks: {}, pending: 0, confirmed: {}, uncited: 0, suggestions: [], entries: [], library: { pending: 0, entries: {} }, citations: [] });
   if (url.pathname.endsWith('/manuscript/completions')) return json({ bibliography: [], labels: [], macros: [], figures: [], texFiles: [] });
   if (url.pathname.endsWith('/manuscript/html/content') && (slowHtml || contentError)) return route.continue();
-  if (url.pathname.endsWith('/manuscript/html/content')) return route.fulfill({ contentType: 'text/html', body: htmlBody });
+  if (url.pathname.endsWith('/manuscript/html/content')) {
+    // The document as matched against other sources than the conversion's, for the next loads asked for.
+    servedDocuments++;
+    return route.fulfill({ contentType: 'text/html', body: otherSources-- > 0 ? htmlBody.replace('data-papilot-sources="html"', 'data-papilot-sources="other"') : htmlBody });
+  }
   if (url.pathname.endsWith('/manuscript') && rootDocument) return json({ git, document: rootDocument.name, build: { status: 'failed' }, annotations: rootDocument.notes || [], noteSectionsPending: rootDocument.pending });
   if (url.pathname.endsWith('/manuscript')) return json({ git, document: 'main.tex', build: { status: 'ready', key: 'pdf', pages: [[612, 792], [612, 792]] }, annotations: notes });
   if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
@@ -448,7 +452,7 @@ try {
   const longSelection = Array.from({ length: 12 }, (_, index) => `Sentence ${index + 1} of a long selected passage keeps all of its words.`).join(' ');
   const longEntry = '[1] A reference that has a long title. ' + 'The role of the experiments in validating the results. '.repeat(20).trim();
   const stamp = (lines, extra = '') => `data-papilot-file="main.tex" data-papilot-lines="${lines}-${lines}" data-papilot-kind="para"${extra}`;
-  htmlBody = `<!DOCTYPE html><html data-papilot-sources="sources-1"><h2 id="intro" data-papilot-file="main.tex" data-papilot-lines="3-3" data-papilot-kind="heading">Introduction</h2>
+  htmlBody = `<!DOCTYPE html><html data-papilot-sources="html"><h2 id="intro" data-papilot-file="main.tex" data-papilot-lines="3-3" data-papilot-kind="heading">Introduction</h2>
     <p id="short" ${stamp(3, ' data-papilot-precision="section"')}>Hi.</p>
     <p id="exact" ${stamp(8)}>A paragraph long enough to anchor against the source text here.</p>
     <p id="first" ${stamp(21)}>First short paragraph.</p>
@@ -513,14 +517,14 @@ try {
   await staleSheet.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(staleSheet.getByRole('alert')).toContainText('out of date');
   await expect(staleSheet.getByRole('textbox')).toHaveValue('Written on an older version.');
-  assert.deepEqual([posted.length, posted[0].htmlKey, posted[0].htmlSources, notes.length], [1, 'html', 'sources-1', 0]);
+  assert.deepEqual([posted.length, posted[0].htmlKey, posted[0].htmlSources, notes.length], [1, 'html', 'html', 0]);
   await page.waitForTimeout(400);
   assert.equal(posted.length, 1, 'the refused note is not sent again by itself');
   await staleSheet.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => posted.length).toBe(2);
-  assert.equal(posted[1].htmlSources, 'sources-1', 'a retry still names the document the draft was made on');
+  assert.equal(posted[1].htmlSources, 'html', 'a retry still names the document the draft was made on');
   await expect(staleSheet.getByRole('textbox')).toHaveValue('Written on an older version.');
-  liveSources = 'sources-1';
+  liveSources = 'html';
   await staleSheet.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(staleSheet).toHaveCount(0);
   assert.deepEqual([posted.length, notes.length, notes[0].comment], [3, 1, 'Written on an older version.']);
@@ -969,6 +973,19 @@ try {
   assert.deepEqual(crossed[0], crossed[1], 'forward and backward selections store the same note');
   assert.deepEqual([crossed[0].source, crossed[0].textSpan], [{ file: 'main.tex', lines: [8, 21] }, null]);
   assert.match(crossed[0].quote, /^long enough to anchor against the source text here\.\s+First short$/);
+  // The Delete key on such a selection stores the same lines, from either end.
+  for (const backward of [false, true]) {
+    await across(backward);
+    posted.length = 0;
+    await page.waitForTimeout(350);
+    await reader.locator('body').press('d');
+    await expect.poll(() => posted.length).toBe(1);
+    assert.deepEqual([posted[0].kind, posted[0].source, posted[0].textSpan ?? null, posted[0].quote], ['delete', { file: 'main.tex', lines: [8, 21] }, null, crossed[0].quote]);
+    notes = notes.filter(note => note.kind !== 'delete');
+    await page.reload();
+    await htmlMode.click();
+    await expect(reader.locator('#exact')).toBeVisible();
+  }
   // A marking tool acts on a dragged selection once, when the button is let
   // go: a pause while dragging must not save the words so far, and what
   // follows the release must not save the selection again.
