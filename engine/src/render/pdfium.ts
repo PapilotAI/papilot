@@ -9,6 +9,34 @@ export const pdf = await init({
 });
 pdf.PDFiumExt_Init();
 export const heap = pdf.pdfium as typeof pdf.pdfium & { HEAPU8: Uint8Array };
+// The package's wrappers look up the function and convert every argument on
+// each call. These run for every character or object and take only numbers
+// and booleans, so call WebAssembly directly.
+const exports = heap.wasmExports as unknown as Record<string, (...args: (number | boolean)[]) => number>,
+  direct: { -readonly [K in keyof typeof pdf]: (typeof pdf)[K] } = pdf;
+for (const name of [
+  "FPDFText_GetTextObject",
+  "FPDFText_GetUnicode",
+  "FPDFText_GetFontSize",
+  "FPDFText_IsGenerated",
+  "FPDFText_HasUnicodeMapError",
+  "FPDFPage_GetObject",
+  "FPDFFormObj_GetObject",
+  "FPDFPageObj_GetType",
+  "FPDFPageObj_GetClipPath",
+] as const)
+  direct[name] = exports[name];
+for (const name of [
+  "FPDFText_GetCharOrigin",
+  "FPDFText_GetCharBox",
+  "FPDFText_GetLooseCharBox",
+  "FPDFPageObj_GetBounds",
+  "FPDFPageObj_GetMatrix",
+  "FPDFPageObj_SetIsActive",
+] as const) {
+  const call = exports[name];
+  direct[name] = (...args: (number | boolean)[]) => call(...args) !== 0;
+}
 export const { malloc, free } = heap.wasmExports;
 export const view = (ptr: number) => new DataView(heap.HEAPU8.buffer, ptr);
 

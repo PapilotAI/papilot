@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { pdfBytes, type Resources } from "../pdf.ts";
 import { point, transform, type Matrix } from "../../src/render/glyphs.ts";
 import { PdfDocument, PdfPage } from "../../src/render/pdf.ts";
+import { buffer, heap, pdf as api, view } from "../../src/render/pdfium.ts";
 import { paintChanges } from "../../src/render/paint.ts";
 import { changesOf, shownBy } from "../../src/render/effects.ts";
 import { Strips } from "../../src/render/inline.ts";
@@ -3298,4 +3299,60 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
       ),
     ).toEqual([]);
   }
+});
+
+it("reads characters and objects directly as the package's wrappers do", () => {
+  const doc = new PdfDocument(pdfBytes(["BT /F1 12 Tf 40 700 Td (Direct) Tj ET 10 10 30 40 re f"]));
+  documents.push(doc);
+  const page = doc.page(0).handle,
+    text = api.FPDFText_LoadPage(page);
+  const wrapped = (name: string, type: "number" | "boolean", args: number[]) =>
+    heap.cwrap(name, type, args.map(() => "number" as const))(...args);
+  buffer(32, (p) => {
+    const written = () => Array.from({ length: 32 }, (_, i) => view(p).getUint8(i)),
+      same = (name: keyof typeof api, type: "number" | "boolean", args: number[]) => {
+        for (let i = 0; i < 32; i++) view(p).setUint8(i, 0);
+        const direct = (api[name] as unknown as (...args: number[]) => unknown)(...args), bytes = written();
+        for (let i = 0; i < 32; i++) view(p).setUint8(i, 0);
+        expect([name, direct, bytes]).toEqual([name, wrapped(name, type, args), written()]);
+      };
+    try {
+      // The last index is past the end, where the calls report failure.
+      for (const i of [0, 3, 99]) {
+        for (const name of ["FPDFText_GetTextObject", "FPDFText_GetUnicode", "FPDFText_GetFontSize", "FPDFText_IsGenerated", "FPDFText_HasUnicodeMapError"] as const)
+          same(name, "number", [text, i]);
+        same("FPDFText_GetCharOrigin", "boolean", [text, i, p, p + 8]);
+        same("FPDFText_GetCharBox", "boolean", [text, i, p, p + 16, p + 8, p + 24]);
+        same("FPDFText_GetLooseCharBox", "boolean", [text, i, p]);
+      }
+      for (const i of [0, 1]) {
+        same("FPDFPage_GetObject", "number", [page, i]);
+        const id = api.FPDFPage_GetObject(page, i);
+        same("FPDFPageObj_GetType", "number", [id]);
+        same("FPDFPageObj_GetClipPath", "number", [id]);
+        same("FPDFPageObj_GetBounds", "boolean", [id, p, p + 4, p + 8, p + 12]);
+        same("FPDFPageObj_GetMatrix", "boolean", [id, p]);
+        same("FPDFPageObj_SetIsActive", "boolean", [id, 1]);
+      }
+    } finally {
+      api.FPDFText_ClosePage(text);
+    }
+  });
+});
+
+it("keeps the same pixels in a raw raster", () => {
+  const doc = new PdfDocument(pdfBytes(["1 0 0 rg 10 10 30 40 re f 0 .5 1 rg 30 30 30 40 re f"]));
+  documents.push(doc);
+  const page = doc.page(0),
+    rgb = page.raster(page.bounds),
+    raw = page.raster(page.bounds, 2, false, false, false, false, true);
+  expect([raw.width, raw.height, raw.channels, raw.stride]).toEqual([rgb.width, rgb.height, 4, rgb.width * 4]);
+  const converted = new Uint8Array(rgb.pixels.length);
+  for (let i = 0, j = 0; i < raw.pixels.length; i += 4) {
+    converted[j++] = raw.pixels[i + 2];
+    converted[j++] = raw.pixels[i + 1];
+    converted[j++] = raw.pixels[i];
+  }
+  expect(Buffer.compare(converted, rgb.pixels)).toBe(0);
+  expect(rgb.pixels.some((v) => v !== 255)).toBe(true);
 });

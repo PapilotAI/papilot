@@ -98,8 +98,9 @@ export function pageGlyphOutlines(
     outline: GlyphOutline;
     used: boolean;
   };
-  const grid = new Map<string, Entry[]>();
-  const key = (cx: number, cy: number) => `${cx}:${cy}`;
+  const grid = new Map<number, Entry[]>();
+  // Cells of a page lie well within ±2^25 in both directions.
+  const key = (cx: number, cy: number) => cx * 0x4000000 + cy;
   try {
     const view = new DataView(api.memory.buffer, api.output_ptr(), length);
     for (let off = 0; off + 44 <= length; off += 44) {
