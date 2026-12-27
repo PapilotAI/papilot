@@ -43,7 +43,7 @@ Secrets are 32 random bytes, base64url without padding (43 chars), except the li
 
 Relay creates the share with the account's normal Connect credentials, so the Share Worker needs no Clerk keys, Cloudflare API tokens or other Relay secrets. Guest requests authenticate with headers, never cookies; the Share Worker sets no cookies. Only the reviewer who wrote a comment changes it (the author never edits comments on the server), and their participant token lives in one browser's storage.
 
-The PDF and the comments are stored unencrypted on Papilot's share service. The workspace says so where the author creates the link.
+The PDF and the comments are stored on Papilot's share service without end-to-end encryption. The workspace says so where the author creates the link.
 
 ### Authentication matrix (Share Worker)
 
@@ -220,7 +220,7 @@ Importing a comment needs what `locate()` and re-anchoring read for the shared b
 
 ### Creating a link
 
-`POST /api/projects/:id/shares` requires `{ document, buildKey }` naming the PDF the author sees and refuses a build that is not ready. The server pins the build in the cache and computes the PDF's sha256, size and page count before it asks Relay for the share, so a recompile meanwhile cannot change what is shared. It stores the share row with those values, then uploads the PDF and records `uploaded_at`. A failed or interrupted upload keeps its reason in `upload_error`; the upload runs again at startup and from **Retry upload**, from the same cached PDF, checked against the stored hash. The link is not offered for copying before the upload has finished.
+`POST /api/projects/:id/shares` requires `{ document, buildKey }` naming the PDF the author sees and refuses a build that is not ready. The server reads that build's PDF and computes its sha256, size and page count before it asks Relay for the share, so a recompile meanwhile cannot change what is shared. It stores the share row with those values and the build's place, records the build's folder in `pinned-share.json`, then uploads the PDF and records `uploaded_at`. A failed or interrupted upload keeps its reason in `upload_error`; the upload runs again at startup and from **Retry upload**, from the same cached PDF, checked against the stored hash. The link is not offered for copying before the upload has finished.
 
 Removing a paper stops its active links (best effort) and forgets their secrets; startup does the same for shares whose paper is gone. A share is forgotten locally once the service has purged it (30 days after it ended).
 
