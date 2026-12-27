@@ -93,12 +93,60 @@ export interface Raster {
 }
 interface Glyph extends Character {
   origin: [number, number];
+  /** Where the glyph sits on its line: the origin, except for hanging glyphs. */
+  baseline: [number, number];
   ink: Rect;
   size: number;
   space: boolean;
 }
 
-function readGlyphs(text: number, matrix: Matrix, scales: Map<number, number>) {
+/** TeX's extension fonts hang large operators, delimiters and radicals below
+ *  their origin, which TeX raises towards the previous line. Return the text
+ *  baseline such a glyph is centred around, or null for a glyph that stands on
+ *  its origin. `up` points from the baseline to the ascenders. */
+function hangingBaseline(
+  origin: [number, number],
+  ink: Rect,
+  size: number,
+  up: [number, number],
+): [number, number] | null {
+  const length = Math.hypot(up[0], up[1]);
+  // The box around an oblique glyph says little about its own extent.
+  if (!length || (Math.abs(up[0]) > 1e-3 * length && Math.abs(up[1]) > 1e-3 * length))
+    return null;
+  const ux = up[0] / length,
+    uy = up[1] / length,
+    a = ux * (ink[0] - origin[0]) + uy * (ink[1] - origin[1]),
+    b = ux * (ink[2] - origin[0]) + uy * (ink[3] - origin[1]),
+    above = Math.max(a, b),
+    below = -Math.min(a, b);
+  // Text descends about 0.3 em at most; hanging glyphs start at 0.6 em and
+  // rise above the origin by no more than a rule's thickness.
+  if (below < size * 0.5 || above > size * 0.1) return null;
+  // TeX centres them on the math axis, a quarter em above the baseline.
+  const shift = (above - below) / 2 - size * 0.25;
+  return [origin[0] + ux * shift, origin[1] + uy * shift];
+}
+
+/** The direction and scale of a text object's ascenders on the page. */
+function ascent({ id, matrix: m }: PageObject): [number, number] {
+  const font = pdf.FPDFTextObj_GetFont(id),
+    scale = Math.hypot(m[2], m[3]);
+  // Type 3 fonts, the only ones without a base name, have a matrix of their
+  // own that may flip the glyphs back (dvips bitmap fonts do), so the text
+  // matrix does not tell which way is up. Go by the reading direction.
+  if (font && pdf.FPDFFont_GetBaseFontName(font, 0, 0) <= 1) {
+    const length = Math.hypot(m[0], m[1]) || 1;
+    return [(m[1] / length) * scale, (-m[0] / length) * scale];
+  }
+  return [m[2], m[3]];
+}
+
+function readGlyphs(
+  text: number,
+  matrix: Matrix,
+  ascents: Map<number, [number, number]>,
+) {
   const runs = new Map<number, Glyph[]>();
   let space = false;
   buffer(32, (p) => {
@@ -127,8 +175,15 @@ function readGlyphs(text: number, matrix: Matrix, scales: Map<number, number>) {
         matrix,
         Array.from(new Float32Array(view(p).buffer, p, 4)) as Rect,
       );
-      const size =
-        Math.abs(pdf.FPDFText_GetFontSize(text, i)) * (scales.get(id) ?? 1);
+      const fontSize = pdf.FPDFText_GetFontSize(text, i),
+        up = ascents.get(id) ?? [0, -1],
+        size = Math.abs(fontSize) * (Math.hypot(up[0], up[1]) || 1),
+        hanging = hangingBaseline(
+          origin,
+          ink,
+          size,
+          fontSize < 0 ? [-up[0], -up[1]] : up,
+        );
       if (!runs.has(id)) runs.set(id, []);
       const run = runs.get(id)!,
         last = run.at(-1);
@@ -162,13 +217,14 @@ function readGlyphs(text: number, matrix: Matrix, scales: Map<number, number>) {
       run.push({
         text: value,
         origin,
+        baseline: hanging ?? origin,
         ink,
         size,
         space,
         rect:
           matrix[0] !== 1
             ? union(loose, ink)
-            : ink[3] - ink[1] > size
+            : hanging || ink[3] - ink[1] > size
               ? ink
               : union(rect, ink),
       });
@@ -205,15 +261,15 @@ function extract(
   outlines: GlyphOutlines | undefined,
   renderIsolated: (id: number, clip: Rect) => Raster,
 ) {
-  const scales = new Map<number, number>();
+  const ascents = new Map<number, [number, number]>();
   for (const object of objects)
     if (object.type === TEXT)
-      scales.set(object.id, Math.hypot(object.matrix[2], object.matrix[3]) || 1);
+      ascents.set(object.id, ascent(object));
   const text = pdf.FPDFText_LoadPage(page);
   if (!text) throw new Error("PDFium could not load page text");
   let runs;
   try {
-    runs = readGlyphs(text, matrix, scales);
+    runs = readGlyphs(text, matrix, ascents);
   } finally {
     pdf.FPDFText_ClosePage(text);
   }
@@ -271,7 +327,7 @@ function extract(
           if (isolated) {
             try {
               const existing = runs.get(target.id) ?? [];
-              const extra = readGlyphs(isolated, matrix, scales).get(target.id);
+              const extra = readGlyphs(isolated, matrix, ascents).get(target.id);
               if (
                 extra?.some((c) => c.text.trim()) &&
                 extra.length > existing.length
@@ -446,6 +502,7 @@ function extract(
       run.splice(0, run.length, {
         text: "\ufffd",
         origin: [m[4], m[5]],
+        baseline: [m[4], m[5]],
         rect,
         ink: rect,
         size: rect[3] - rect[1],
@@ -1444,7 +1501,7 @@ function extract(
         if (c.size > em) em = c.size;
         if (firstPos === undefined) {
           firstPos = pos;
-          basePt = c.origin;
+          basePt = c.baseline;
         }
         lastPos = pos;
       }
@@ -1687,8 +1744,8 @@ function extract(
       const charRect = shape.bbox ? union(c.rect, shape.bbox) : c.rect,
         charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink;
       const last = previous,
-        dx = last ? c.origin[0] - last.origin[0] : 0,
-        dy = last ? c.origin[1] - last.origin[1] : 0,
+        dx = last ? c.baseline[0] - last.baseline[0] : 0,
+        dy = last ? c.baseline[1] - last.baseline[1] : 0,
         perp = Math.abs(-uy * dx + ux * dy),
         step = ux * dx + uy * dy,
         gap = !last
