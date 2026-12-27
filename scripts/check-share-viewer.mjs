@@ -747,6 +747,15 @@ try {
     await page.keyboard.press('Enter');
     await expect(items(page)).toHaveCount(2);
     await expect(card(page, noteC).locator('.share-comment-jump')).toBeFocused();
+    // One click deleted it, so a banner offers to undo that: the comment is written again as a new one.
+    await expect(page.locator('.share-banner[role="status"]')).toContainText('Note deleted.');
+    await shot(page, '12b-deleted-undo');
+    await page.locator('.share-banner').getByRole('button', { name: 'Undo' }).click();
+    await expect(items(page)).toHaveCount(3);
+    await expect(items(page).nth(2).locator('.share-comment-body')).toHaveText('Note B edited by keyboard');
+    await expect(page.locator('.share-banner')).toHaveCount(0);
+    assert.ok(noteB.deletedAt, 'the deleted comment stays deleted');
+    assert.ok(live(share).some(comment => comment.body === 'Note B edited by keyboard' && comment.clientId !== noteB.clientId));
 
     // An edit in a card and a new note on the paper, neither saved. Another link in this tab asks first, and
     // declining keeps the paper, the link and both texts.
@@ -1003,6 +1012,26 @@ try {
       await expect(page.getByRole('heading', { name: 'Open a shared paper' })).toBeVisible();
       await shot(page, '25-phone-missing-token-dark');
     }
+    await context.close();
+  }
+
+  // 7. A reader whose browser is in another language gets the viewer in it, and downloads no other language.
+  {
+    const TOKEN = 'tok_locale_paper_1234567';
+    mock.addShare(TOKEN, 'shr_locale01', 'Localized Paper');
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' });
+    const page = await openTab(context, 'zh-CN');
+    const scripts = [];
+    page.on('request', request => {
+      if (/\/s\/assets\/[^/]+\.js$/.test(request.url())) scripts.push(request.url().split('/').pop());
+    });
+    await openPaper(page, TOKEN);
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans');
+    await expect(page.locator('.share-comments-head h2')).toHaveText('你的批注');
+    await expect(page.locator('.share-comments-empty')).toHaveText('选中文本或使用标注工具即可添加批注。');
+    assert.ok(scripts.some(name => name.startsWith('zh-CN-')), 'the reader\'s language is loaded');
+    assert.deepEqual(scripts.filter(name => /^(zh-Hant|ja|ko|de|fr|es|pt|it|sv)-/.test(name)), [], 'and no other language');
+    await shot(page, '26-zh-CN');
     await context.close();
   }
 

@@ -101,6 +101,8 @@ export function ShareApp() {
   // Edits and failures of the comments panel, kept here so closing the panel loses none.
   const [cards, setCards, cardsRef] = useLatest<Record<string, CardState>>({});
   const [notice, setNotice] = useState('');
+  // The comment last deleted from the comments panel, while its deletion can be undone.
+  const [deleted, setDeleted] = useState<ShareGuestComment | null>(null);
 
   const [selectedId, setSelectedId] = useState('');
   const selectedRef = useRef(selectedId);
@@ -297,6 +299,7 @@ export function ShareApp() {
     setBusy({});
     setCards({});
     setNotice('');
+    setDeleted(null);
     setSelectedId('');
     setOutline([]);
     setSection(-1);
@@ -531,13 +534,34 @@ export function ShareApp() {
   }, [saveComment, setCard]);
 
   const handleCardDelete = useCallback(async (comment: ShareGuestComment) => {
+    const paper = paperRef.current;
     try {
       await removeComment(comment.clientId);
       setCard(comment.clientId, null);
+      // One click deletes, so the same banner offers to undo it, as the note's popover on the PDF does.
+      if (paper === paperRef.current) setDeleted(comment);
     } catch (error) {
       setCards(current => ({ ...current, [comment.clientId]: { ...current[comment.clientId], error: error instanceof Error ? error.message : String(error) } }));
     }
   }, [removeComment, setCard, setCards]);
+
+  /** A deletion is final on the server, so undoing one writes the comment again as a new one. */
+  const restoreComment = useCallback((comment: Pick<ShareGuestComment, 'kind' | 'page' | 'rect' | 'rects' | 'quote' | 'body'>) => createComment({
+    kind: comment.kind, page: comment.page, rect: comment.rect, rects: comment.rects, quote: comment.quote, body: comment.body,
+  }), [createComment]);
+
+  const handleUndoDelete = useCallback(async () => {
+    const comment = deleted;
+    if (!comment) return;
+    setDeleted(null);
+    try {
+      await restoreComment(comment);
+    } catch (error) {
+      // Still offered, with why it did not work.
+      if (shareRef.current) setDeleted(comment);
+      setNotice(error instanceof Error ? error.message : String(error));
+    }
+  }, [deleted, restoreComment, shareRef]);
 
   /**
    * Selects a comment once the note open on the PDF is saved. One whose save fails stays open with its text and
@@ -560,16 +584,8 @@ export function ShareApp() {
     has: () => true,
     toggle: () => {},
     remove: (note: Annotation) => removeComment(note.id),
-    // A deletion is final on the server, so undoing one writes the comment again as a new one.
     restore: async (note: Annotation) => {
-      await createComment({
-        kind: toShareKind(note.kind),
-        page: note.page,
-        rect: note.rect,
-        rects: note.rects ?? [],
-        quote: note.quote,
-        body: note.comment,
-      });
+      await restoreComment({ kind: toShareKind(note.kind), page: note.page, rect: note.rect, rects: note.rects ?? [], quote: note.quote, body: note.comment });
     },
     edit: async (note: Annotation, text: string) => {
       const comment = commentsRef.current.find(item => item.clientId === note.id);
@@ -582,7 +598,7 @@ export function ShareApp() {
     // The selected comment's popover waits while a request made from the comments panel is in flight for it.
     disabled: Boolean(busy[selectedId]),
     saveLabel: t('Save comment'),
-  }), [busy, commentsRef, createComment, handlePdfEditing, removeComment, saveComment, selectedId]);
+  }), [busy, commentsRef, handlePdfEditing, removeComment, restoreComment, saveComment, selectedId]);
 
   const pdfNotes = useMemo(() => comments.map((comment, index) => ({ note: commentToAnnotation(comment), number: index + 1 })), [comments]);
 
@@ -628,14 +644,28 @@ export function ShareApp() {
   const panelOpen = narrow ? drawerOpen : sidebarOpen;
   const failed = shownCards.some(card => card.error);
   const themeLabel = theme.resolved === 'dark' ? t('Switch to light theme') : t('Switch to dark theme');
-  const noticeNode = notice && (
-    <div className="share-banner" role="alert">
-      <Icon name="info" size={14}/>
-      <span>{notice}</span>
-      <button type="button" className="icon-button" aria-label={t('Close')} onClick={() => setNotice('')}>
-        <Icon name="close" size={14}/>
-      </button>
-    </div>
+  const noticeNode = (notice || deleted) && (
+    <>
+      {notice && (
+        <div className="share-banner" role="alert">
+          <Icon name="info" size={14}/>
+          <span>{notice}</span>
+          <button type="button" className="icon-button" aria-label={t('Close')} onClick={() => setNotice('')}>
+            <Icon name="close" size={14}/>
+          </button>
+        </div>
+      )}
+      {deleted && (
+        <div className="share-banner" role="status">
+          <Icon name="trash" size={14}/>
+          <span>{t('Note deleted.')}</span>
+          <button type="button" className="button secondary compact" onClick={() => void handleUndoDelete()}>{t('Undo')}</button>
+          <button type="button" className="icon-button" aria-label={t('Close')} onClick={() => setDeleted(null)}>
+            <Icon name="close" size={14}/>
+          </button>
+        </div>
+      )}
+    </>
   );
 
   const commentsPanel = (

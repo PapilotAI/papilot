@@ -35,6 +35,18 @@ function sharePdfAssets(): Plugin {
   };
 }
 
+// The workspace's i18n module imports every language. In the viewer it gets a module that loads one.
+function shareLocales(): Plugin {
+  const i18n = path.join(repoRoot, 'src/web/i18n.ts');
+  return {
+    name: 'papilot-share-locales',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (source === './locales/index.ts' && importer && path.normalize(importer.split('?')[0]!) === i18n) return path.join(repoRoot, 'src/web/share/locales.ts');
+    },
+  };
+}
+
 export default defineConfig(async ({ mode }) => {
   if (mode === 'share') {
     return {
@@ -42,7 +54,7 @@ export default defineConfig(async ({ mode }) => {
       publicDir: path.join(repoRoot, 'public'),
       resolve: { dedupe: ['react', 'react-dom'] },
       base: '/s/',
-      plugins: [react(), sharePdfAssets()],
+      plugins: [shareLocales(), react(), sharePdfAssets()],
       build: { outDir: path.join(repoRoot, 'dist-share'), emptyOutDir: true },
     };
   }
