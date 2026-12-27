@@ -159,6 +159,15 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" release/desktop/*.AppImage.zsync --clobber
           gh release upload "$GITHUB_REF_NAME" release/desktop/desktop.json --clobber
 
+  cdn:
+    needs: release
+    uses: ./.github/workflows/cdn.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+
   aur:
     needs: release
     uses: ./.github/workflows/aur.yml

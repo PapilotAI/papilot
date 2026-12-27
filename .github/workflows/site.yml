@@ -6,7 +6,7 @@ on:
     branches: [main]
   workflow_dispatch:
   workflow_run:
-    workflows: [Release]
+    workflows: [Release, Publish downloads to CDN]
     types: [completed]
 
 permissions:
@@ -46,6 +46,16 @@ jobs:
           echo "PAPILOT_SITE_RELEASE=${tag#v}" >> "$GITHUB_ENV"
           # The static fallback shows this deploy's count; the Worker refreshes it between deploys.
           echo "PAPILOT_SITE_STARS=$(gh api repos/PapilotAI/papilot --jq .stargazers_count)" >> "$GITHUB_ENV"
+      # cdn.yml uploads desktop.json only after the release's other files download correctly.
+      - name: Link downloads to the CDN when it has this release
+        shell: bash
+        run: |
+          downloads="https://cdn.papilot.ai/releases/v$PAPILOT_SITE_RELEASE"
+          if version="$(curl -fsS --retry 3 --max-time 20 "$downloads/desktop.json" | jq -r .version)" && [[ "$version" == "$PAPILOT_SITE_RELEASE" ]]; then
+            echo "PAPILOT_SITE_DOWNLOADS=$downloads" >> "$GITHUB_ENV"
+          else
+            echo "::warning::The CDN does not have Papilot $PAPILOT_SITE_RELEASE, so downloads link to GitHub."
+          fi
       # Render the native UI examples and translated markup at build time.
       - run: node scripts/build-site.mjs
         env:

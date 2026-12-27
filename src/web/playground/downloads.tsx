@@ -2,8 +2,9 @@ import { version } from '../../../package.json';
 import { ActionMenu } from '../action-menu.tsx';
 import { Icon } from '../icons.tsx';
 
-// The same versioned installer names used by the website's download menu.
-const installer = (suffix: string) => `https://github.com/PapilotAI/papilot/releases/download/v${version}/Papilot-${version}-${suffix}`;
+// The website build passes the links of its own download menu.
+const installers: string = import.meta.env.VITE_PLAYGROUND_INSTALLERS || `https://github.com/PapilotAI/papilot/releases/download/v${version}/Papilot-${version}-`;
+const installer = (suffix: string) => installers + suffix;
 
 function PlatformIcon({ platform }: { platform: string }) {
   if (platform === 'Linux') return <i className="demo-linux-icon" aria-hidden="true"/>;
