@@ -4,11 +4,13 @@
 // through the guest API as the viewer does; the author's Papilot pulls the
 // comments into notes with source lines, follows edits, renames and deletes,
 // shares a newer PDF with another link, still places comments on the first
-// PDF after a restart, and still pulls once a share is stopped.
+// PDF after a restart, and still pulls once a share is stopped. A second test
+// opens the link in the built viewer in a real browser.
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -204,6 +206,122 @@ test('a reviewer comments through the real share service and the author pulls th
     assert.ok(byComment(lateReviewer.commentId), 'the final pull after stopping brought in the last comment');
     assert.equal((await grace.call('GET', '/share')).status, 200, 'the other link still works');
   } finally {
+    await paper.close();
+    await shareServer.close();
+  }
+});
+
+// The share server serves the built viewer at /s/, as the Share Worker does.
+const viewerMissing = missing || (fs.existsSync(path.resolve('dist-share/index.html')) ? false : 'the share viewer is not built (npm run build:share)');
+
+test('a reviewer comments in the built viewer and the author\'s notes point at what they marked', { skip: required ? false : viewerMissing, timeout: 600_000 }, async t => {
+  assert.equal(viewerMissing, false, `PAPILOT_REQUIRE_SHARE_E2E is set, but ${viewerMissing}`);
+  const { chromium, expect } = createRequire(import.meta.url)('../engine/node_modules/@playwright/test') as typeof import('../engine/node_modules/@playwright/test/index.js');
+  const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true }).catch((error: unknown) => {
+    if (required) throw error;
+    return null;
+  });
+  if (!browser) return t.skip('no browser to open the viewer in');
+  const shareServer = await startShareServer();
+  const paper = await sharePaper({ development: shareServer.origin });
+  try {
+    const build = await paper.build();
+    const created = await paper.request('POST', '/api/projects/paper/shares', { ...build, title: 'Careful review', expiresInDays: 30 });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    const shareId: string = created.body.shareId;
+    const sync = async () => {
+      const synced = await paper.request('POST', '/api/projects/paper/shares/sync');
+      assert.equal(synced.status, 200, JSON.stringify(synced.body));
+      assert.equal(synced.body.failed, 0, JSON.stringify(synced.body));
+    };
+    const notes = () => paper.store.annotations('paper').filter(note => note.share?.shareId === shareId && !note.deletedAt);
+
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
+    const errors: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const cards = page.locator('.share-comment-item');
+    const composer = page.locator('.pdf-note-compose .pdf-note-input');
+
+    // The link the author copies opens the paper they shared.
+    await page.goto(created.body.linkUrl);
+    await expect(page.locator('.share-header h1')).toHaveText('Careful review');
+    const line = page.locator('.pdf-container .textLayer span', { hasText: 'zebra' });
+    await expect(line).toBeVisible({ timeout: 30_000 });
+
+    // A note on selected text asks for a name once, then is saved. The drag is the browser's own selection gesture.
+    await line.hover();
+    const text = (await line.boundingBox())!;
+    await page.mouse.move(text.x + 0.5, text.y + text.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(text.x + text.width - 0.5, text.y + text.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await page.locator('.add-note').click();
+    await composer.fill('Which zebra?');
+    await composer.press('Enter');
+    const name = page.locator('dialog.share-dialog[open]');
+    await name.getByLabel('Name').fill('Prof. Ada');
+    await name.getByRole('button', { name: 'Continue' }).click();
+    await expect(cards).toHaveCount(1);
+    await expect(cards.locator('.share-comment-body')).toHaveText('Which zebra?');
+
+    // The author's note carries the text, the reviewer and the source line of what was selected.
+    await sync();
+    assert.equal(notes().length, 1);
+    let note = notes()[0]!;
+    assert.equal(note.key, build.buildKey);
+    assert.equal(note.comment, 'Which zebra?');
+    assert.equal(note.author?.name, 'Prof. Ada');
+    assert.equal(note.author?.kind, 'guest');
+    assert.match(note.quote, /zebra/);
+    assert.equal(note.source?.file, 'paper/sections/intro.tex');
+    assert.deepEqual(note.source?.lines, [3, 3]);
+
+    // An edit in the viewer reaches the same note.
+    await cards.getByRole('button', { name: 'Edit comment' }).click();
+    await cards.locator('textarea').fill('Which zebra do you mean?');
+    await cards.getByRole('button', { name: 'Save comment' }).click();
+    await expect(cards.locator('.share-comment-body')).toHaveText('Which zebra do you mean?');
+    await sync();
+    assert.equal(notes().length, 1);
+    assert.equal(notes()[0]!.id, note.id);
+    assert.equal(notes()[0]!.comment, 'Which zebra do you mean?');
+
+    // A sticky note placed on the page becomes a point note on that page.
+    await page.locator('.pdf-container').evaluate(element => { element.scrollTop = 0; });
+    await page.locator('.pdf-rail button[aria-label="Sticky note"]').click();
+    const box = (await page.locator('.pdf-container .page[data-page-number="1"]').boundingBox())!;
+    await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.3);
+    await composer.fill('Add a figure here.');
+    await composer.press('Enter');
+    await expect(cards).toHaveCount(2);
+    await sync();
+    const point = notes().find(other => other.id !== note.id)!;
+    assert.equal(point.comment, 'Add a figure here.');
+    assert.equal(point.kind, 'point');
+    assert.equal(point.page, 0);
+    fs.mkdirSync('test-results/share-e2e', { recursive: true });
+    await page.screenshot({ path: 'test-results/share-e2e/viewer.png', animations: 'disabled' });
+
+    // A reload is the same reviewer with the comments the service holds.
+    await page.reload();
+    await expect(cards.locator('.share-comment-body')).toHaveText(['Which zebra do you mean?', 'Add a figure here.']);
+    await expect(page.locator('.share-name-chip')).toHaveText('Prof. Ada');
+
+    // Deleting in the viewer removes the author's note.
+    await cards.filter({ hasText: 'Add a figure here.' }).getByRole('button', { name: 'Delete comment' }).click();
+    await expect(cards).toHaveCount(1);
+    await sync();
+    note = notes()[0]!;
+    assert.deepEqual(notes().map(other => other.comment), ['Which zebra do you mean?']);
+
+    // Once the author stops sharing, the link shows that and no paper.
+    assert.equal((await paper.request('POST', `/api/projects/paper/shares/${shareId}/revoke`)).status, 200);
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'This share has ended' })).toBeVisible();
+    await expect(page.locator('.pdf-container')).toHaveCount(0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
     await paper.close();
     await shareServer.close();
   }

@@ -255,17 +255,20 @@ jobs:
       - name: Install relay dependencies
         working-directory: infra/relay
         run: npx -y pnpm@12.26.0 install --frozen-lockfile
+      - name: Install browser for the reviewer viewer
+        working-directory: engine
+        run: npx playwright install chromium
+      - name: Build the reviewer viewer
+        run: npm run build:share
+      # The app and the built viewer in a browser, both against the share service.
       - name: Share links against the real share service
         run: node --import tsx --test --test-timeout=600000 tests/share-e2e.test.ts
         env:
           PAPILOT_REQUIRE_SHARE_E2E: '1'
-      - name: Install browser for the reviewer viewer
-        if: ${{ !cancelled() }}
-        working-directory: engine
-        run: npx playwright install chromium
+          PAPILOT_BROWSER_CHANNEL: chromium
       - name: Reviewer viewer
         if: ${{ !cancelled() }}
-        run: npm run build:share && node --import tsx scripts/check-share-viewer.mjs
+        run: node --import tsx scripts/check-share-viewer.mjs
         env:
           PAPILOT_BROWSER_CHANNEL: chromium
       - name: Keep reviewer viewer screenshots
