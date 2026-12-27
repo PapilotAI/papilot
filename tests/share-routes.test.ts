@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,7 +34,7 @@ test('share routes answer only the local workspace and are never forwarded to a 
   const { server, connect, forwarded } = await app(t);
   const local = await server.inject({ url: '/api/projects/paper/shares', headers: LOCAL });
   assert.equal(local.statusCode, 200, local.body);
-  assert.deepEqual(local.json(), { shares: [], available: true, development: false, deferred: [] });
+  assert.deepEqual(local.json(), { shares: [], available: true, development: false });
   assert.equal(local.headers['cache-control'], 'no-store');
 
   // A remote computer selected in this browser: rejected before the proxy, in every spelling.
@@ -41,7 +42,8 @@ test('share routes answer only the local workspace and are never forwarded to a 
   const remote = { ...LOCAL, cookie: 'papilot_env=env_other_computer', 'x-papilot-env': 'env_other_computer', 'x-papilot-token': deriveRemoteCsrf('test', 'env_other_computer') };
   for (const url of [
     '/api/projects/paper/shares',
-    '/api/projects/paper/shares/shr_x/sync',
+    '/api/projects/paper/shares/sync',
+    '/api/projects/paper/shares/shr_x/upload',
     '/api/projects/paper/%73hares',
     '/api/projects/paper/%73hares/shr_x/revoke',
     '/api/projects/%70aper/shares?x=1',
@@ -97,7 +99,7 @@ test('the development share server is loopback http only and ignored when packag
   assert.throws(() => shareOrigin('http://127.0.0.1:9', false));
   assert.equal(shareOrigin('http://127.0.0.1:9', true), 'http://127.0.0.1:9');
   assert.ok(isShareRoute('/api/projects/paper/shares'));
-  assert.ok(isShareRoute('/api/projects/:id/shares/:shareId/publish'));
+  assert.ok(isShareRoute('/api/projects/:id/shares/:shareId/upload'));
   assert.ok(!isShareRoute('/api/projects/paper/sharesheet'));
 });
 
@@ -109,12 +111,20 @@ test('the client sends the author key only as a bearer header and normalizes ser
     await client.view(server.origin, created.shareId, created.authorKey);
     const seen = server.requests.at(-1)!;
     assert.equal(seen.authorization, `Bearer ${created.authorKey}`);
-    assert.ok(server.requests.every(request => !request.path.includes(created.authorKey) && !request.path.includes(created.linkToken)));
+    const linkToken = FakeShareServer.token(created.linkUrl);
+    assert.ok(server.requests.every(request => !request.path.includes(created.authorKey) && !request.path.includes(linkToken)));
     await assert.rejects(client.view(server.origin, created.shareId, 'wrong-key'), { statusCode: 404, code: 'not_found', message: 'This share no longer exists.' });
     await assert.rejects(client.create(server.origin, 'not-a-token', { title: 'Draft' }), { statusCode: 401, code: 'auth_invalid' });
+    // The PDF travels with its hash and page count; the same PDF again is answered as stored, another is refused.
+    const pdf = Buffer.from('%PDF-1.7 test'), sha256 = createHash('sha256').update(pdf).digest('hex');
+    await assert.rejects(client.upload(server.origin, created.shareId, created.authorKey, pdf, 'f'.repeat(64), 1), { statusCode: 400, code: 'hash_mismatch' });
+    assert.deepEqual(await client.upload(server.origin, created.shareId, created.authorKey, pdf, sha256, 1), { byteSize: pdf.byteLength, sha256, pageCount: 1 });
+    assert.deepEqual(await client.upload(server.origin, created.shareId, created.authorKey, pdf, sha256, 1), { byteSize: pdf.byteLength, sha256, pageCount: 1 });
+    const other = Buffer.from('%PDF-1.7 other');
+    await assert.rejects(client.upload(server.origin, created.shareId, created.authorKey, other, createHash('sha256').update(other).digest('hex'), 1), { statusCode: 409, code: 'upload_conflict' });
     await client.revoke(server.origin, created.shareId, created.authorKey);
-    await assert.rejects(client.rotate(server.origin, created.shareId, created.authorKey), { statusCode: 410, code: 'revoked' });
-    const error = await client.rotate(server.origin, created.shareId, created.authorKey).then(() => new Error(), (e: Error) => e);
+    await assert.rejects(client.upload(server.origin, created.shareId, created.authorKey, pdf, sha256, 1), { statusCode: 410, code: 'revoked' });
+    const error = await client.upload(server.origin, created.shareId, created.authorKey, pdf, sha256, 1).then(() => new Error(), (e: Error) => e);
     assert.ok(!error.message.includes(created.authorKey) && !error.message.includes(server.origin));
   } finally { await server.close(); }
 });

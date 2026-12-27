@@ -1,9 +1,9 @@
 // HTTP calls to Relay (share creation) and the Share Worker author API.
 // Secrets travel only in headers: the author key as a bearer token, never in
 // a URL, and no message built here includes a link or a key.
-import type {
-  ShareAuthorPatch, ShareAuthorView, ShareChangesResponse, ShareCreateRequest, ShareCreateResponse, ShareErrorCode,
-  ShareRotateLinkResponse, ShareSnapshotReserveRequest, ShareSnapshotReserveResponse, ShareSnapshotUploadResponse,
+import {
+  SHARE_HEADER_PDF_PAGES, SHARE_HEADER_PDF_SHA256,
+  type ShareAuthorView, type ShareChangesResponse, type ShareCreateRequest, type ShareCreateResponse, type ShareErrorCode, type SharePdf,
 } from '../../share-contract.ts';
 
 export class ShareApiError extends Error {
@@ -39,13 +39,12 @@ const MESSAGES: Partial<Record<string, string>> = {
   not_found: 'This share no longer exists.',
   revoked: 'Sharing has stopped for this link.',
   expired: 'This share link has expired.',
-  closed: 'This share is not accepting comments.',
   too_large: 'This PDF is too large to share (the limit is 95 MB).',
   not_pdf: 'The file to share is not a PDF.',
   hash_mismatch: 'The PDF changed while it was uploading. Try again.',
-  quota_exceeded: 'You have reached the limit for shares or versions. Stop sharing an older link and try again.',
+  quota_exceeded: 'You have reached the limit for share links. Stop sharing an older link and try again.',
   rate_limited: 'The share service is busy. Try again in a minute.',
-  upload_conflict: 'This version was already published with different content. Try again.',
+  upload_conflict: 'This link already shares another PDF. Create a new link.',
   account_pending_deletion: 'You cannot create a share while your Papilot Connect account is pending deletion.',
   auth_invalid: 'Sign in to Papilot Connect again to share.',
 };
@@ -58,7 +57,7 @@ async function failure(response: Response): Promise<ShareApiError> {
   const value = body as { error?: unknown; code?: unknown; message?: unknown } | null;
   const nested = value && typeof value.error === 'object' && value.error ? value.error as { code?: unknown; message?: unknown } : null;
   const code = String(value?.code ?? nested?.code ?? '') || undefined;
-  const status = response.status === 401 || (response.status === 403 && code !== 'closed') ? 401 : response.status;
+  const status = response.status === 401 || response.status === 403 ? 401 : response.status;
   const text = (code && MESSAGES[code])
     || (response.status === 401 ? MESSAGES.auth_invalid : '')
     || (typeof value?.error === 'string' ? value.error : typeof nested?.message === 'string' ? nested.message : '')
@@ -95,24 +94,17 @@ export class ShareClient {
   view(origin: string, shareId: string, key: string) {
     return this.call<ShareAuthorView>(this.author(origin, shareId), this.json('GET', key));
   }
-  patch(origin: string, shareId: string, key: string, body: ShareAuthorPatch) {
-    return this.call<ShareAuthorView>(this.author(origin, shareId), this.json('PATCH', key, body));
-  }
-  reserve(origin: string, shareId: string, key: string, body: ShareSnapshotReserveRequest) {
-    return this.call<ShareSnapshotReserveResponse>(this.author(origin, shareId, '/snapshots'), this.json('POST', key, body));
-  }
-  upload(origin: string, shareId: string, key: string, snapshotId: string, pdf: Uint8Array) {
-    return this.call<ShareSnapshotUploadResponse>(this.author(origin, shareId, `/snapshots/${encodeURIComponent(snapshotId)}/pdf`), {
+  /** Uploads the share's PDF; sending the same PDF again is answered as stored. */
+  upload(origin: string, shareId: string, key: string, pdf: Uint8Array, sha256: string, pageCount: number) {
+    return this.call<SharePdf>(this.author(origin, shareId, '/pdf'), {
       method: 'PUT', timeout: 15 * 60_000,
-      headers: { authorization: `Bearer ${key}`, accept: 'application/json', 'content-type': 'application/pdf', 'content-length': String(pdf.byteLength) },
+      headers: { authorization: `Bearer ${key}`, accept: 'application/json', 'content-type': 'application/pdf', 'content-length': String(pdf.byteLength),
+        [SHARE_HEADER_PDF_SHA256]: sha256, [SHARE_HEADER_PDF_PAGES]: String(pageCount) },
       body: pdf as unknown as BodyInit,
     });
   }
   changes(origin: string, shareId: string, key: string, after: number, limit: number) {
     return this.call<ShareChangesResponse>(this.author(origin, shareId, `/changes?after=${after}&limit=${limit}`), this.json('GET', key));
-  }
-  rotate(origin: string, shareId: string, key: string) {
-    return this.call<ShareRotateLinkResponse>(this.author(origin, shareId, '/rotate-link'), this.json('POST', key));
   }
   revoke(origin: string, shareId: string, key: string) {
     return this.call<void>(this.author(origin, shareId, '/revoke'), this.json('POST', key));

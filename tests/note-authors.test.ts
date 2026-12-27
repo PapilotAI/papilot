@@ -30,11 +30,11 @@ test('authors are normalized: kinds, colors and names are checked, remote avatar
   assert.equal(normalizeAuthor({ id: 'x', name: 'A'.repeat(500) })?.name.length, 120);
 });
 
-test('a note\'s share link needs every id and a positive revision', () => {
-  const share = { shareId: 'shr_1', commentId: 'cmt_1', participantId: 'prt_1', revision: 2 };
+test('a note\'s share link needs every id', () => {
+  const share = { shareId: 'shr_1', commentId: 'cmt_1', participantId: 'prt_1' };
   assert.deepEqual(normalizeAnnotationShare({ ...share, extra: true }), share);
-  assert.equal(normalizeAnnotationShare({ ...share, revision: 0 }), undefined);
-  assert.equal(normalizeAnnotationShare({ ...share, revision: 1.5 }), undefined);
+  assert.equal(normalizeAnnotationShare({ shareId: 'shr_1', commentId: 'cmt_1' }), undefined);
+  assert.equal(normalizeAnnotationShare({ ...share, participantId: 7 }), undefined);
   assert.equal(normalizeAnnotationShare({ ...share, commentId: '' }), undefined);
   assert.equal(normalizeAnnotationShare(null), undefined);
   // A note without author or share is returned as it is.
@@ -44,10 +44,10 @@ test('a note\'s share link needs every id and a positive revision', () => {
 
 test('the store keeps a note\'s author and share link and drops malformed ones when it reads them', () => {
   const store = new Store(':memory:');
-  const share = { shareId: 'shr_1', commentId: 'cmt_1', participantId: 'prt_ada', revision: 3 };
+  const share = { shareId: 'shr_1', commentId: 'cmt_1', participantId: 'prt_ada' };
   store.saveAnnotation(note('guest', { author: ada, share }));
   store.saveAnnotation(note('legacy', { author: { id: 'pdf-import', name: 'Reviewer 2' } }));
-  store.saveAnnotation(note('broken', { author: { id: 'x', name: '' }, share: { ...share, revision: -1 } }));
+  store.saveAnnotation(note('broken', { author: { id: 'x', name: '' }, share: { ...share, commentId: '' } }));
   const [guest, legacy, broken] = store.annotations('paper');
   assert.deepEqual(guest.author, ada);
   assert.deepEqual(guest.share, share);

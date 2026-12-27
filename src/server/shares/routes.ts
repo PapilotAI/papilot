@@ -31,7 +31,7 @@ interface Options {
   config: object;
 }
 
-type Params = { id: string; shareId: string; annotationId: string };
+type Params = { id: string; shareId: string };
 type Body = Record<string, unknown> | undefined;
 
 export function registerShareRoutes(app: FastifyInstance, { service, store, connect, development, isLocal, config }: Options) {
@@ -73,33 +73,10 @@ export function registerShareRoutes(app: FastifyInstance, { service, store, conn
     local(request, reply);
     return service.syncAll(request.params.id);
   });
-  app.post<{ Params: Params; Body: Body }>('/api/projects/:id/shares/deferred/:annotationId', config, async (request, reply) => {
+  // An upload that failed or was interrupted, from the same PDF.
+  app.post<{ Params: Params }>('/api/projects/:id/shares/:shareId/upload', config, async (request, reply) => {
     local(request, reply);
-    try {
-      service.resolveDeferred(request.params.id, request.params.annotationId, request.body || {});
-    } catch (error) {
-      // A decision about a change that moved on comes back with the changes as they are now.
-      const { message, code } = error as Error & { code?: string };
-      if (code === 'share_decision_stale') return reply.code(409).send({ error: message, code, deferred: service.deferred(request.params.id) });
-      throw error;
-    }
-    return { ok: true };
-  });
-  app.post<{ Params: Params; Body: Body }>('/api/projects/:id/shares/:shareId/publish', config, async (request, reply) => {
-    local(request, reply);
-    return service.publish(request.params.id, request.params.shareId, { document: request.body?.document, buildKey: request.body?.buildKey });
-  });
-  app.post<{ Params: Params }>('/api/projects/:id/shares/:shareId/sync', config, async (request, reply) => {
-    local(request, reply);
-    return service.sync(request.params.id, request.params.shareId);
-  });
-  app.patch<{ Params: Params; Body: Body }>('/api/projects/:id/shares/:shareId', config, async (request, reply) => {
-    local(request, reply);
-    return service.patch(request.params.id, request.params.shareId, request.body || {});
-  });
-  app.post<{ Params: Params }>('/api/projects/:id/shares/:shareId/rotate-link', config, async (request, reply) => {
-    local(request, reply);
-    return service.rotate(request.params.id, request.params.shareId);
+    return service.retryUpload(request.params.id, request.params.shareId);
   });
   app.post<{ Params: Params }>('/api/projects/:id/shares/:shareId/revoke', config, async (request, reply) => {
     local(request, reply);

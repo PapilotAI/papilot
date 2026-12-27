@@ -318,13 +318,12 @@ export function normalizeAuthor(value: unknown): Author | undefined {
   return { id, name, ...(kind ? { kind } : {}), ...(color ? { color } : {}) };
 }
 /** The shared review comment a note was imported from (docs/share-links.md). */
-export interface AnnotationShare { shareId: string; commentId: string; participantId: string; revision: number }
+export interface AnnotationShare { shareId: string; commentId: string; participantId: string }
 export function normalizeAnnotationShare(value: unknown): AnnotationShare | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
   const shareId = cleanId(raw.shareId), commentId = cleanId(raw.commentId), participantId = cleanId(raw.participantId);
-  if (!shareId || !commentId || !participantId || !Number.isSafeInteger(raw.revision) || (raw.revision as number) < 1) return undefined;
-  return { shareId, commentId, participantId, revision: raw.revision as number };
+  return shareId && commentId && participantId ? { shareId, commentId, participantId } : undefined;
 }
 // A failed review build as the engine reports it; log is the compiler log's path.
 export interface BuildFailure { error: string; details: string[]; log?: string }
@@ -863,32 +862,22 @@ export function normalizeAnnotation(note: Annotation): Annotation {
 export interface PaperShareReviewer { participantId: string; displayName: string; commentCount: number }
 export interface PaperShare {
   shareId: string; document: string; title: string; status: 'active' | 'revoked' | 'expired';
-  acceptingComments: boolean; linkUrl: string; directLinkUrl: string; expiresAt: string; createdAt: string;
+  /** The PDF this link shares. */
+  buildKey: string;
+  /** The link reviewers open; null until the PDF has been uploaded. */
+  linkUrl: string | null;
+  expiresAt: string; createdAt: string;
+  /** The PDF is uploading right now. */
+  uploading: boolean;
+  /** Why the last upload failed, until one succeeds. */
+  uploadError: string | null;
   /** Still pulls comments: active, or ended and not yet pulled one last time. */
   pullable: boolean; lastSyncedAt: number | null;
   /** Why the last pull failed, until one succeeds. */
   lastError: string | null;
-  /** The latest published version; reviewers can open the link once there is one. */
-  latest: { version: number; buildKey: string; publishedAt: number } | null;
-  /** A version is uploading right now. */
-  publishing: boolean;
-  /** A version is not uploaded yet: uploading, or waiting for a retry after `publishError`. */
-  pendingUpload: boolean;
-  /** Why the last publication failed, until a version is published. */
-  publishError: string | null;
   reviewers: PaperShareReviewer[]; commentCount: number;
 }
-/**
- * A reviewer's edit or deletion not applied because the note changed locally
- * or was sent. A decision names the reviewer revision, the operation and the
- * note's `noteRevision` it was shown, so a later change is never applied blindly.
- */
-export interface ShareDeferredNote {
-  annotationId: string; shareId: string; operation: 'edit' | 'delete'; body: string | null; revision: number; noteRevision: string;
-  /** Sent to a task: the reviewer's change can only be acknowledged. */
-  sent: boolean;
-}
-export interface PaperShares { shares: PaperShare[]; available: boolean; development: boolean; deferred: ShareDeferredNote[] }
+export interface PaperShares { shares: PaperShare[]; available: boolean; development: boolean }
 // Review findings stay with their task; only explicit copies belong to the manuscript.
 export const isTaskReviewNote = (note: Annotation) => Boolean(note.aiReview && !note.aiReview.sourceId);
 export interface NoteSection { id: string; title: string; level: number; notes: string[] }
@@ -906,10 +895,10 @@ export interface AnnotationGroupEdit extends AnnotationGroupState { from: Pick<A
 export interface AnnotationBatch { document: string | null; batch: string; ids: string[] }
 export interface AnnotationBatchResult { changed: string[]; restoredIds?: string[]; failed: { id: string; error: string }[]; annotations: Annotation[] }
 export interface PdfAnnotationImportResult { imported: Annotation[]; updated: Annotation[]; skippedDuplicates: number; skippedOutOfRange: number; totalFound: number }
-/** shareSync: on this computer's own workspace, whether the paper has share links that still pull reviewer comments, and how many reviewer changes wait for the author's decision. */
+/** shareSync: on this computer's own workspace, whether the paper has share links that still pull reviewer comments. */
 export interface Manuscript { git: GitStatus; build: ManuscriptBuild; document?: string; annotations: Annotation[]; inFlightMarks?: InFlightMark[]; noteSections?: NoteSection[]; unplacedSectionNotes?: number;
   /** The note sections are still being worked out: read the manuscript again shortly. */
-  noteSectionsPending?: true; notePageLayouts?: Record<number, PageReadingLayout>; shareSync?: { pullable: boolean; deferred: number } }
+  noteSectionsPending?: true; notePageLayouts?: Record<number, PageReadingLayout>; shareSync?: { pullable: boolean } }
 // A source file for manual editing, as it is on disk: `revision` names its
 // bytes, so a save refuses when the file changed meanwhile, and `base` is the
 // file at the last commit (null when it has none), to show what changed.

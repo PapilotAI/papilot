@@ -79,7 +79,6 @@ import { resolveHostChrome, type HostChromeConfig } from './host-chrome.ts';
 import type { ConnectService } from './connect/service.ts';
 import { isRemoteProxiedRequest, registerConnectRoutes } from './connect/routes.ts';
 import { isConnectTunnelRequest } from './security.ts';
-import { BuildPins } from './shares/pins.ts';
 import { ShareService } from './shares/service.ts';
 import { registerShareRoutes, shareDevelopmentUrl } from './shares/routes.ts';
 import type { ShareClient } from './shares/client.ts';
@@ -251,7 +250,7 @@ export interface AppOptions {
   connect?: ConnectService;
   /** Base retry backoff for transient review warm-up failures (default 15 s). */
   warmRetryMs?: number;
-  /** Share links: where pins live, the HTTP client and the development share server (tests). */
+  /** Share links: the HTTP client and the development share server (tests). */
   shares?: { client?: ShareClient; development?: string | null; pageSize?: number };
   /** Exposes wired server capabilities to the dedicated local CLI RPC server. */
   onCliReady?: (cli: { paperTools: PaperTools; library: LibraryAccess; syncDocument: (projectId: string) => void }) => void;
@@ -436,12 +435,7 @@ export async function buildApp(options: AppOptions) {
     });
     await registerConnectRoutes(app, options.connect, options.csrf, () => listener.port);
   }
-  // Pins live beside the database whose shares hold them (never another
-  // install's data); an in-memory store's pins are as temporary as it is.
-  const sharePins = new BuildPins(store.file && store.file !== ':memory:' ? path.dirname(store.file) : path.join(os.tmpdir(), `papilot-share-pins-${randomUUID()}`));
-  // Partial Manuscripts doubles in tests have no pins to consult.
-  manuscripts.usePins?.(sharePins);
-  const shares = new ShareService({ store, manuscripts, pins: sharePins, ...(options.shares?.client ? { client: options.shares.client } : {}), ...(options.shares?.pageSize ? { pageSize: options.shares.pageSize } : {}), sending: id => workspace.annotationSending(id) });
+  const shares = new ShareService({ store, manuscripts, ...(options.shares?.client ? { client: options.shares.client } : {}), ...(options.shares?.pageSize ? { pageSize: options.shares.pageSize } : {}), sending: id => workspace.annotationSending(id) });
   shareServices.set(app, shares);
   const shareLocal = (request: FastifyRequest) => !isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, options.connect?.tunnelHostname() ?? null) && isLocalRequest(request.headers, listener.port);
   registerShareRoutes(app, {
@@ -1194,8 +1188,8 @@ export async function buildApp(options: AppOptions) {
     requireMultiPaper();
     const id = request.params.id, previousPath = store.findProject(id)?.path, shared = shares.rowsOf(id);
     const result = workspace.removeProject(id, () => paperIdle(id));
-    // The paper's share rows went with it; its links stop and its pins go.
-    void shares.removed(id, shared).catch(() => undefined);
+    // The paper's share rows went with it; its links stop.
+    void shares.removed(shared).catch(() => undefined);
     forgetPaper(id, previousPath); overleaf.removed(id); return result;
   });
   // A skill's name: what the author typed after "/".
@@ -1798,7 +1792,7 @@ export async function buildApp(options: AppOptions) {
     const result = await manuscript(request.params.id, false, await requestedDocument(request));
     // The workspace pulls reviewer comments only for papers that have share links.
     if (!shareLocal(request)) return result;
-    return { ...result, shareSync: { pullable: shares.pullable(request.params.id).length > 0, deferred: shares.deferred(request.params.id).length } };
+    return { ...result, shareSync: { pullable: shares.pullable(request.params.id).length > 0 } };
   });
   app.get<{ Params: { id: string } }>('/api/projects/:id/git', project(), async request => {
     const { id, path: root } = store.project(request.params.id);

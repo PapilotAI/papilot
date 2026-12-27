@@ -25,7 +25,6 @@ import { parseLatexRepair } from './latex-repair.ts';
 import { MEMORY_PATHS } from './memory.ts';
 import { MARKDOWN_FILE } from './documents.ts';
 import { followLines, sourceExcerpt, type LineOp, type Located } from './note-location.ts';
-import type { BuildPins, PinSource } from './shares/pins.ts';
 // Where a note comes from in the source, worked out in the PDF reader's worker.
 export { anchor, followLines, parseSynctex, settleLines, sourceExcerpt, type Anchor } from './note-location.ts';
 
@@ -188,6 +187,14 @@ async function resolveCachedPdf(folder: string, saved: { pdf?: unknown; root?: u
 export function previewKey(buildKey: string, pdfPath: string, buildRoot?: string): string {
   const target = (buildRoot && relativeBuildPath(buildRoot, pdfPath)) || pdfPath;
   return createHash('sha256').update(`${buildKey}:${target}`).digest('hex').slice(0, 16);
+}
+/** A compiled PDF and what locating a mark on it reads; `cache` and `folder` name its build in a build cache. */
+export interface KeptBuild { pdf: string; root?: string; cwd?: string; sourceDir?: string; document?: string; cache?: string; folder?: string }
+// A build is named by its folder below cache/builds, however the path is
+// spelled (a link such as /var, or a short Windows name).
+function cacheFolder(file: string): { cache: string; folder: string } | undefined {
+  const parts = path.resolve(file).split(path.sep), at = parts.lastIndexOf('builds');
+  return at > 0 && parts[at - 1] === 'cache' && parts[at + 1] ? { cache: parts.slice(0, at + 1).join(path.sep), folder: parts[at + 1] } : undefined;
 }
 const legacyPreviewKey = (buildKey: string, pdfPath: string) => createHash('sha256').update(buildKey + pdfPath).digest('hex').slice(0, 16);
 
@@ -953,33 +960,38 @@ export class Manuscripts extends EventEmitter {
     if (session) this.remember(session.projectId, key, pdf, root, sourceDir, document, cwd);
   }
 
-  private shownBuild(projectId: string, key: string): { pdf: string; root?: string; cwd?: string; sourceDir?: string; document?: string; working?: string } | null {
+  private shownBuild(projectId: string, key: string) {
     for (const id of [projectId, ...this.projectSessions(projectId)]) {
       const build = this.builds.get(id);
-      // Pruning may delete the build shown now; its pin, if any, still holds it.
-      if (build?.pdf && build.key === key && fs.existsSync(build.pdf)) {
+      if (build?.pdf && build.key === key) {
         const document = this.documents.get(id);
         this.remember(id, key, build.pdf, build.root, build.sourceDir, document, build.cwd);
         return { pdf: build.pdf, root: build.root, cwd: build.cwd, sourceDir: build.sourceDir, document };
       }
     }
     const shown = key ? this.shown.get(`${projectId}:${key}`) : undefined;
-    if (shown && fs.existsSync(shown.pdf)) return shown;
-    // A build a share link points at outlives the cache and the process.
-    const pin = key ? this.pins?.get(this.sessions.get(projectId)?.projectId ?? projectId, key) : undefined;
-    return pin ? { pdf: pin.pdf, root: pin.root, cwd: pin.cwd, sourceDir: pin.sourceDir, document: pin.document, working: pin.working } : null;
+    return shown && fs.existsSync(shown.pdf) ? shown : null;
   }
 
-  // Durable copies of shared builds (see shares/pins.ts).
-  private pins?: BuildPins;
-  usePins(pins: BuildPins) { this.pins = pins; }
-  /** What a pin of the PDF named `key` copies: its build as shown now. */
-  pinSource(projectId: string, key: string): PinSource | null {
+  /**
+   * Where the PDF named `key` is kept: what locating a mark on it reads and,
+   * for a build in the paper's build cache, that cache and the build's folder
+   * in it. A share link records this for the PDF it shares.
+   */
+  keptBuild(projectId: string, key: string): KeptBuild | null {
     const shown = this.shownBuild(projectId, key);
     if (!shown) return null;
-    const owner = this.sessions.get(projectId)?.projectId ?? projectId;
-    const working = this.roots.get(projectId) ?? this.roots.get(owner) ?? shown.working;
-    return { key, pdf: shown.pdf, root: shown.root, cwd: shown.cwd, sourceDir: shown.sourceDir, document: shown.document, ...(working ? { working } : {}) };
+    const cached = cacheFolder(shown.root ?? shown.pdf);
+    return { pdf: shown.pdf, ...(shown.root ? { root: shown.root } : {}), ...(shown.cwd ? { cwd: shown.cwd } : {}), ...(shown.sourceDir ? { sourceDir: shown.sourceDir } : {}),
+      ...(shown.document ? { document: shown.document } : {}), ...cached };
+  }
+  /** Makes a kept build known again, as after a restart, while its PDF is still there. */
+  recall(projectId: string, key: string, build: KeptBuild) {
+    if (!this.shownBuild(projectId, key) && fs.existsSync(build.pdf)) this.remember(projectId, key, build.pdf, build.root, build.sourceDir, build.document, build.cwd);
+  }
+  /** Records the build folders that share links still need, which every cleanup of the cache keeps. */
+  async keepShared(cache: string, folders: Iterable<string>) {
+    await (await engine()).pinBuilds(cache, folders, 'share');
   }
 
   // Demo previews live outside the compiler cache. Register their persisted
@@ -1295,11 +1307,9 @@ export class Manuscripts extends EventEmitter {
         && this.hasTasks?.(projectId) !== false) return;
       const keep = new Set<string>(), notes = new Set(this.noteKeys?.(projectId) ?? []);
       // A version shown only for comparison is remembered by its PDF alone.
-      // The build is named by its folder below cache/builds, however the
-      // path is spelled (a link such as /var, or a short Windows name).
       for (const { root, pdf } of this.shown.values()) {
-        const parts = path.resolve(root ?? pdf).split(path.sep), at = parts.lastIndexOf('builds');
-        if (at > 0 && parts[at - 1] === 'cache' && parts[at + 1]) keep.add(parts[at + 1]);
+        const folder = cacheFolder(root ?? pdf)?.folder;
+        if (folder) keep.add(folder);
       }
       if (notes.size)
         for (const entry of await fs.promises.readdir(cache, { withFileTypes: true }).catch(() => [])) {
@@ -1562,9 +1572,7 @@ export class Manuscripts extends EventEmitter {
     const lookup = `${root}:${key}`;
     // A PDF found before stays known until the cache prunes its build.
     const known = this.oldPdfs.get(lookup);
-    if (known && fs.existsSync(known)) return known;
-    // Before reporting a build as gone, a share link's pin may still hold it.
-    if (known === null) return this.pins?.find(root, key)?.pdf ?? null;
+    if (known === null || (known && fs.existsSync(known))) return known;
     const { stateOf } = await engine();
     const cache = path.join(stateOf(root), 'cache/builds');
     let found: string | null = null;
@@ -1583,7 +1591,7 @@ export class Manuscripts extends EventEmitter {
           if (candidate) found = candidate;
         } catch { /* Incomplete builds have no usable PDF. */ }
       }));
-    this.oldPdfs.set(lookup, found); return found ?? this.pins?.find(root, key)?.pdf ?? null;
+    this.oldPdfs.set(lookup, found); return found;
   }
 
   async placeReviewNote(projectId: string, root: string, note: Annotation, pdf: string): Promise<Annotation> {
@@ -1791,7 +1799,7 @@ export class Manuscripts extends EventEmitter {
         rect: markdownLineRect(initial, total),
       };
     }
-    const located = await this.pdfReader.locate({ pdf, page, rect, rects, selected, ...(options?.point ? { point: true } : {}), root: build?.root, cwd: build?.cwd, sourceDir: build?.sourceDir, working: this.roots.get(projectId) ?? build?.working });
+    const located = await this.pdfReader.locate({ pdf, page, rect, rects, selected, ...(options?.point ? { point: true } : {}), root: build?.root, cwd: build?.cwd, sourceDir: build?.sourceDir, working: this.roots.get(projectId) });
     if (!located) throw Object.assign(new Error('That page is not part of the manuscript.'), { statusCode: 400 });
     return located;
   }
