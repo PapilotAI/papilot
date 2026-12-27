@@ -67,7 +67,9 @@ const anchorKey = (anchor: HtmlAnchor) => `${anchor.file}:${anchor.lines[0]}-${a
 const sameFile = (a: string, b: string) => a === b || a.endsWith('/' + b) || b.endsWith('/' + a);
 
 /** What the page can ask of the reading view: show a source place in it. */
-export interface HtmlReadingHandle { showSource: (file: string, line: number, end?: number) => boolean; save: () => Promise<boolean> }
+export interface HtmlReadingHandle { showSource: (file: string, line: number, end?: number) => boolean; save: () => Promise<boolean>;
+  /** Whether typed text is still unsaved or being saved here. */
+  unsaved: () => boolean }
 
 // Saved places are the PDF view's anchors, shared: one list per manuscript
 // (see pdf-anchors.ts), bound here to the source passage nearest the top of
@@ -302,11 +304,12 @@ function fallbackDraft(doc: Document, element: Element, quoteOverride?: string):
     quoted = bibItem || block;
     const key = bibItem ? bibKeyOf(bibItem) : '';
     const entry = quoteOf(quoted);
-    // A selection or region spanning more than the one entry keeps its
-    // own text; otherwise the whole entry is the quote, key first so
-    // the 500-character cap cannot cut the key off.
+    // A selection or region with more text than the entry's own quote
+    // (several entries, or a long stretch of one long entry) keeps its
+    // text whole; otherwise the entry is the quote. The key leads either
+    // way, outside the entry's 500-character cap, so nothing cuts it off.
     const body = quoteOverride && quoteOverride.length > entry.length ? quoteOverride : entry;
-    quote = (key ? `[@${key}] ${body}` : body).slice(0, 500);
+    quote = key ? `[@${key}] ${body}` : body;
   } else if (element.closest(GENERATED)) {
     precision = 'generated';
     quote = quoteOverride || quoteOf(block);
@@ -930,6 +933,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   const [dismissed, setDismissed] = useState<Annotation | null>(null);
   const [editingNote, setEditingNote] = useState<{ id: string; value: string } | null>(null);
   const [busyNote, setBusyNote] = useState('');
+  const editSaving = useRef(false);
   useEffect(() => { onEditing?.(Boolean(draft || editingNote || busyNote)); return () => onEditing?.(false); }, [draft, editingNote, busyNote, onEditing]);
   const [suggestionId, setSuggestionId] = useState('');
   const draftSeq = useRef(0);
@@ -1000,7 +1004,9 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   }, [onAnnotate, shownKey]);
   const openDraft = useCallback((next: Draft) => {
     setDraft({ ...next, opened: ++draftSeq.current });
-    setComment(''); setSaveError(''); setEditingNote(null); setOffer(null); setSuggestionId('');
+    // An edit still open on another note stays pending: it is saved when
+    // this sheet settles, not dropped because a new note was started.
+    setComment(''); setSaveError(''); setOffer(null); setSuggestionId('');
   }, []);
   const mark = useCallback((draft: Draft, chosen: PdfTool, point?: { x: number; y: number }) => {
     if (!onAnnotate) return;
@@ -1379,10 +1385,12 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   // other note discards the edit instead of saving an empty comment.
   // Resolves true only when the edit is no longer open, as saveDraft does.
   const saveEdit = async (note: Annotation, action: 'quote' | 'keep'): Promise<boolean> => {
-    if (!noteActions || busyNote) return false;
+    // Several paths can reach here in one tick; save once.
+    if (!noteActions || busyNote || editSaving.current) return false;
     const value = (editingNote?.id === note.id ? editingNote.value : note.comment).trim();
     if (!value && note.kind !== 'delete' && !note.group) { setEditingNote(null); return true; }
     if (sheetLocked) return false;
+    editSaving.current = true;
     setBusyNote(note.id); setSaveError('');
     try {
       await noteActions.edit(note, value);
@@ -1390,8 +1398,23 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       setEditingNote(null);
       return true;
     } catch (error) { setSaveError(error instanceof Error ? error.message : String(error)); return false; }
-    finally { setBusyNote(''); }
+    finally { editSaving.current = false; setBusyNote(''); }
   };
+  // An edit left open on an existing note is typed text too. Before the
+  // sheet closes, another edit opens or the reader is left, it is saved;
+  // true means no edit is left open. Unchanged text needs no request, and
+  // only the edit's own Cancel or Escape, or the sheet's Cancel, discards.
+  const settleEdit = async (): Promise<boolean> => {
+    if (!editingNote) return true;
+    if (busyNote || editSaving.current) return false;
+    const note = notes.find(item => item.id === editingNote.id);
+    if (!note || editingNote.value.trim() === note.comment.trim()) { setEditingNote(null); return true; }
+    return saveEdit(note, 'keep');
+  };
+  // The edit goes first and the new note only after it succeeded, so a
+  // failure of either leaves its text open and a retry repeats nothing
+  // that was already saved.
+  const settleSheet = async (action: 'quote' | 'close'): Promise<boolean> => await settleEdit() && saveDraft(action);
   const regroupNote = async (note: Annotation, next: NoteGroup | null) => {
     if (!noteActions || sheetLocked || busyNote) return;
     setBusyNote(note.id); setSaveError('');
@@ -1694,8 +1717,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   const closeSuggestion = () => {
     if (!suggestion) return;
     const close = () => { setSuggestionId(''); setEditingNote(null); onDeselect?.(); };
-    if (editingNote?.id === suggestion.id) void saveEdit(suggestion, 'keep').then(saved => { if (saved) close(); });
-    else close();
+    void settleEdit().then(saved => { if (saved) close(); });
   };
   // Arrow keys step through suggestions while the card is open, as on the
   // PDF. A keyboard module elsewhere can drive the same navigation by
@@ -1737,13 +1759,13 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       const target = event.target as Element | null;
       if (target?.closest('input,textarea,select,[contenteditable]')) return;
       event.preventDefault();
-      void saveDraft('close');
+      void settleSheet('close');
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-    // saveDraft reads the current draft/comment; rebind when they change.
+    // settleSheet reads the current draft, comment and edit; rebind when they change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft, comment, sheetLocked, saving, zoom, peek, evidenceOpen, anchorsOpen, wheel]);
+  }, [draft, comment, editingNote, notes, busyNote, sheetLocked, saving, zoom, peek, evidenceOpen, anchorsOpen, wheel]);
   // The region tool owns touch drags inside the frame.
   useEffect(() => {
     frame.current?.contentDocument?.body?.classList.toggle('papilot-region', tool === 'region');
@@ -1962,9 +1984,10 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     save: async () => {
       // A failed, blocked or still-running save keeps its text open, and
       // the caller must not navigate away from it.
-      if (editingNote && suggestion && editingNote.id === suggestion.id && !await saveEdit(suggestion, 'keep')) return false;
+      if (!await settleEdit()) return false;
       return draft && comment.trim() ? saveDraft('close') : true;
     },
+    unsaved: () => Boolean(editingNote || busyNote || saving || (draft && comment.trim())),
     showSource: (file, line, end) => {
       const element = elementForSource(file, [line, Math.max(line, end ?? line)], true);
       if (!element) {
@@ -2197,7 +2220,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       else if (wheel) { setWheel(null); focusFrame(); }
       // Escape saves the open draft (empty text discards), as on the PDF,
       // even when focus has left the sheet for the frame or another field.
-      else if (draft) { void saveDraft('close'); focusFrame(); }
+      else if (draft) { void settleSheet('close'); focusFrame(); }
       else if (showCards) { setShowCards(false); focusFrame(); }
       else if (findOpen) closeFind();
       else if (offer) setOffer(null);
@@ -2347,7 +2370,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     <label><input type="checkbox" checked={noteActions.has(note)} disabled={sheetLocked}
       onChange={() => noteActions.toggle(note)}/>{t('Select')}</label>
     {!isTaskReviewNote(note) && <button type="button" className="note-link" disabled={sheetLocked || Boolean(busyNote)}
-      onClick={() => setEditingNote({ id: note.id, value: note.comment })}>{t('Edit')}</button>}
+      onClick={() => void settleEdit().then(settled => { if (settled) setEditingNote({ id: note.id, value: note.comment }); })}>{t('Edit')}</button>}
     <button type="button" className="note-link" disabled={sheetLocked || Boolean(busyNote)}
       onClick={() => void removeNote(note)}>{note.aiReview ? t('Ignore') : t('Delete')}</button>
   </span>;
@@ -2494,7 +2517,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       {suggestions.length > 0 && <button type="button" className="pdf-suggestion-trigger" aria-label={t('AI suggestions')} title={t('AI suggestions')}
         aria-pressed={Boolean(suggestion)} disabled={sheetLocked}
         onClick={() => {
-          if (suggestion) { setSuggestionId(''); setEditingNote(null); onDeselect?.(); return; }
+          if (suggestion) { closeSuggestion(); return; }
           const note = suggestions.find(item => item.id === active) || suggestions[0]!;
           setSuggestionId(note.id); onSelectNote?.(note); locateNote(note);
         }}>
@@ -2542,7 +2565,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
         ...(tool === 'point' ? { kind: 'point' as const } : {}) })}>
       {t('Add note')}</button>}
     {(draft || showCards) && <div className="html-reading-scrim" aria-hidden="true"
-      onClick={() => { if (draft) void saveDraft('close'); else setShowCards(false); }}/>}
+      onClick={() => { if (draft) void settleSheet('close'); else setShowCards(false); }}/>}
     {draft && <section className="html-reading-sheet" role="dialog" aria-label={t('Annotate')}>
       <blockquote className="html-reading-quote">{draft.quote}</blockquote>
       {draftNotes.length > 0 && <div className="html-reading-existing">
@@ -2554,16 +2577,16 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
               {noteMatchHint(note) && <small className="html-reading-note-match">{noteMatchHint(note)}</small>}</span>{noteTools(note)}</>}
         </li>)}</ul>
       </div>}
-      <HtmlNoteInput key={draft.opened} value={comment} disabled={sheetLocked || saving} pendingRef={typelessPending}
-        onChange={setComment} onEnter={() => void saveDraft('quote')} onEscape={() => void saveDraft('close')}/>
+      <HtmlNoteInput key={draft.opened} value={comment} disabled={sheetLocked || saving || Boolean(busyNote)} pendingRef={typelessPending}
+        onChange={setComment} onEnter={() => void settleSheet('quote')} onEscape={() => void settleSheet('close')}/>
       {saveError && <p className="inline-error" role="alert">{saveError}</p>}
       <div className="html-reading-sheet-actions">
-        {onViewInPdf && <button type="button" className="button ghost compact" disabled={saving}
-          onClick={() => { const anchor = draft.anchor; void saveDraft('close').then(saved => { if (saved) onViewInPdf(anchor); }); }}>{t('View in PDF')}</button>}
+        {onViewInPdf && <button type="button" className="button ghost compact" disabled={saving || Boolean(busyNote)}
+          onClick={() => { const anchor = draft.anchor; void settleSheet('close').then(saved => { if (saved) onViewInPdf(anchor); }); }}>{t('View in PDF')}</button>}
         <span className="pdf-toolbar-spacer"/>
         <button type="button" className="button ghost compact" disabled={saving} onClick={closeDraft}>{t('Cancel')}</button>
         <button type="button" className="button compact html-reading-save" disabled={!comment.trim() || saving || sheetLocked}
-          onClick={() => void saveDraft('quote')}>{saving ? t('Saving…') : t('Save')}</button>
+          onClick={() => void settleSheet('quote')}>{saving ? t('Saving…') : t('Save')}</button>
       </div>
     </section>}
     {suggestion && <section className="html-reading-sheet html-reading-suggestion" role="dialog" aria-label={t('AI suggestions')}>

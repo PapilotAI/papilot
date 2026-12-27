@@ -928,7 +928,7 @@ function PreparingTask({ task }: { task: Task }) {
 type ManuscriptPanel = 'pdf' | 'task' | 'source';
 // What the page asks of the manuscript: saving its notes before leaving, and
 // showing a note on the PDF.
-type ManuscriptHandle = NotesHandle & { show: (note: Annotation) => void };
+type ManuscriptHandle = NotesHandle & { show: (note: Annotation) => void; /** Whether the HTML reader holds text that is unsaved or being saved. */ readerUnsaved: () => boolean };
 // The manuscript's pages: its PDF, or its uncommitted changes. New task and
 // the source editor are panels beside it (panel-groups.tsx), which the page
 // owns so that they stay while a task is open.
@@ -993,7 +993,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
     if (notesPanel.current && !await notesPanel.current.save()) return false;
     if (htmlView.current && !await htmlView.current.save()) return false;
     return true;
-  }, show: note => void show(note) }));
+  }, show: note => void show(note), readerUnsaved: () => Boolean(htmlView.current?.unsaved()) }));
   async function closeReadingNotes() {
     if (readingNotes && notesPanel.current && !await notesPanel.current.save()) return false;
     setReadingNotes(false); return true;
@@ -2255,9 +2255,30 @@ function App() {
   }
   // Leaving the paper's pages saves its notes, including those being edited
   // in New task, and stays if that fails.
-  async function saveManuscriptNotes() {
-    if (manuscriptNavigationGuard.current && !await manuscriptNavigationGuard.current.save()) return false;
-    return !taskNotes.current || await taskNotes.current.save();
+  const manuscriptSave = useRef<Promise<boolean> | null>(null);
+  function saveManuscriptNotes(): Promise<boolean> {
+    const run = (async () => {
+      if (manuscriptNavigationGuard.current && !await manuscriptNavigationGuard.current.save()) return false;
+      return !taskNotes.current || await taskNotes.current.save();
+    })();
+    manuscriptSave.current = run;
+    const settled = () => { if (manuscriptSave.current === run) manuscriptSave.current = null; };
+    run.then(settled, settled);
+    return run;
+  }
+  // A sidebar link that leaves the paper's pages saves their notes first and
+  // stays if that fails, as the other ways out do. While an earlier
+  // navigation's save is still running the click supersedes it at once,
+  // except in the HTML reader: its text exists only on screen until the
+  // save succeeds, so the click waits for the outcome and stays on failure.
+  function leaveManuscriptFor(go: () => void) {
+    const running = manuscriptSave.current;
+    if (!manuscriptOpen || (running && !manuscriptNavigationGuard.current?.readerUnsaved())) { go(); return; }
+    const request = ++switchRequest.current, context = switchContext.current;
+    void (async () => {
+      if (running && !await running.catch(() => false)) return;
+      if (await saveManuscriptNotes() && request === switchRequest.current && context === switchContext.current) go();
+    })().catch(reportError);
   }
   async function openGit() {
     if (!gitAvailable) return;
@@ -3897,7 +3918,7 @@ function App() {
           <button className={'nav-link git-link' + (gitOpen ? ' active' : '')} disabled={!gitAvailable} aria-describedby={!gitAvailable ? 'git-install-hint' : undefined} aria-label={gitAvailable && projectGit?.files?.length ? t('Version Management, {n} changed', { n: projectGit.files.length }) : t('Version Management')} aria-current={gitOpen ? 'page' : undefined} title={gitAvailable ? t('Version management of the document') + '\n' + gitSummary(projectGit) : t('Install Git in this environment to use version management.')} onClick={openGit}><Icon name="restore" size={16}/><span className="nav-label">{t('Version Management')}</span><span className="nav-meta">{gitAvailable && projectGit?.files?.length ? <span className="count">{projectGit.files.length}</span> : null}</span></button>
           {overleafSync && <OverleafRow sync={overleafSync} onOpen={() => { setOverleafOpen(true); setSidebar(false); }}/>}
           {!gitAvailable && <p className="git-install-hint" id="git-install-hint"><a href="https://git-scm.com/install/" target="_blank" rel="noreferrer">{t('Install Git in this environment to use version management.')}</a></p>}
-          <button className={'nav-link library-link' + (libraryOpen ? ' active' : '')} aria-current={libraryOpen ? 'page' : undefined} title={t('The PDFs of the works you cite')} onClick={() => { if (isPlayground) { requestPlaygroundDownload(); return; } setSelected(''); setPage('library'); setSidebar(false); }}><Icon name="library" size={16}/><span className="nav-label">{t('Library')}</span><span className="nav-meta">{problems ? <span className="count">{problems}</span> : null}</span></button>
+          <button className={'nav-link library-link' + (libraryOpen ? ' active' : '')} aria-current={libraryOpen ? 'page' : undefined} title={t('The PDFs of the works you cite')} onClick={() => { if (isPlayground) { requestPlaygroundDownload(); return; } leaveManuscriptFor(() => { setSelected(''); setPage('library'); setSidebar(false); }); }}><Icon name="library" size={16}/><span className="nav-label">{t('Library')}</span><span className="nav-meta">{problems ? <span className="count">{problems}</span> : null}</span></button>
           </>}
         </>}
       </div>
@@ -3922,7 +3943,7 @@ function App() {
           : <button aria-current={row.id === selected ? 'page' : undefined} className={'task-link ' + (row.id === selected ? 'active' : '')} onClick={() => {
             // The open task, chosen again, brings its chat back.
             if (row.id === selected && !mobile && row.mode !== 'citations') showChat();
-            setSelected(row.id); setSidebar(false);
+            leaveManuscriptFor(() => { setSelected(row.id); setSidebar(false); });
           }} onDoubleClick={() => { if (row.status !== 'deleting') setRenaming(row.id); }}><span className="task-title" id={'task-title-' + row.id} title={row.title}>{row.title}</span><span className="task-meta"><span className="task-time">{ago(row.updatedAt)}</span><Status task={row}/>{taskBrand && <span className="task-agent" title={agentLabel(taskBrand)}><BrandIcon name={taskBrand} size={15}/><span className="sr-only">{agentLabel(taskBrand)}</span></span>}</span></button>}
           <div className="task-row-controls">
             {canPin && <button type="button" className="icon-button task-pin"

@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { CLI_EXIT } from '../../bin/cli-protocol.mjs';
 import { findCommandSpec } from '../../bin/cli-schema.mjs';
 import { canonicalGroup, NOTE_GROUPS } from '../note-groups.ts';
+import { hasPdfAnchor } from '../notes.ts';
 import { isTaskReviewNote, type Annotation, type Project } from '../shared.ts';
 import type { Changes } from './changes.ts';
 import { CliRpcError, type CliRpcDispatch, type CliRpcRequest } from './cli-rpc.ts';
@@ -398,7 +399,9 @@ export function createCliDispatcher(deps: CliHandlerDeps): CliRpcDispatch {
       ...(note.source && !isCurrent ? { sourceFromPreviousBuild: true } : {}),
       placement: {
         key: note.key,
-        page: note.page + 1,
+        // A note not yet placed on the PDF holds a placeholder anchor,
+        // which is no page; its source names where it is.
+        page: hasPdfAnchor(note) ? note.page + 1 : null,
         state: isCurrent ? 'current' as const : 'stale' as const,
       },
       kind: note.kind ?? 'comment',

@@ -169,6 +169,34 @@ test('a point quote highlights the word after the marker', () => {
   assert.equal(locateSpanMatch(text, 'the segment ‸ lining cracks').precision, 'exact');
 });
 
+test('a sticky point follows its own word and never marks another word in its place', () => {
+  const original = 'The measured value is large and statistically significant.';
+  const normalized = buildNormalized([{ text: original }]);
+  const quote = 'The measured value is \u2038 large and statistically significant.';
+  const span = spanFromCaret(normalized, 0, 22)!;
+  assert.deepEqual([span.start, span.end], [22, 27]);
+  assert.deepEqual(locateSpanMatch(original, quote, span), { span: [22, 27], precision: 'exact' });
+  // Words inserted before it: the point moved with "large".
+  assert.deepEqual(locateSpanMatch('The measured value is very large and statistically significant.', quote, span),
+    { span: [27, 32], precision: 'exact' });
+  // Its word replaced, at another length and at the same length: no word is the point any more.
+  for (const edited of ['The measured value is tiny and statistically significant.', 'The measured value is small and statistically significant.'])
+    assert.deepEqual(locateSpanMatch(edited, quote, span), { span: null, precision: 'unplaced' }, edited);
+  assert.deepEqual(locateSpanMatch('The measured value is tiny and statistically significant.', quote), { span: null, precision: 'unplaced' },
+    'without stored offsets the word after the unchanged opening is still not the point');
+  // A tap inside a word marks the whole word, in place and after it moved.
+  const split = 'The meas \u2038 ured value is large and statistically significant.';
+  const inside = spanFromCaret(normalized, 0, 8)!;
+  assert.equal(original.slice(inside.start, inside.end), 'measured');
+  assert.deepEqual(locateSpanMatch(original, split, inside), { span: [4, 12], precision: 'exact' });
+  assert.deepEqual(locateSpanMatch('Clearly, the measured value is large and statistically significant.'.replace('the', 'The'), split, inside),
+    { span: [13, 21], precision: 'exact' });
+  // A point at the end of the text marks its last word.
+  const last = spanFromCaret(normalized, 0, original.length)!;
+  assert.deepEqual(locateSpanMatch(original, original + ' \u2038', last), { span: [last.start, last.end], precision: 'exact' });
+  assert.equal(original.slice(last.start, last.end), 'significant');
+});
+
 test('a repeated point quote without context is ambiguous', () => {
   const text = 'the segment ‸ lining cracks here and the segment ‸ lining cracks there';
   const match = locateSpanMatch(text, 'the segment ‸ lining cracks');

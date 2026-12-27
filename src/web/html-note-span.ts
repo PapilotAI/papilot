@@ -251,22 +251,46 @@ function foldedOccurrence(text: string, quote: string, span?: TextSpan): SpanMat
   return unplaced();
 }
 
+/** The word a sticky point marks, read from its quote: the word after
+ *  the marker, the one before it, or both halves of a word the tap split.
+ *  The stored span's length tells which, as the server's PDF placement
+ *  reads it; without a span any of them may be the one. */
+function pointWords(quote: string, span?: TextSpan): string[] {
+  const marker = quote.indexOf('\u2038');
+  if (marker < 0) return [];
+  // Punctuation between the tap and a word does not hide the word, as the
+  // caret's own span skips it.
+  const head = /([\p{L}\p{N}]+)[^\p{L}\p{N}]*$/u.exec(quote.slice(0, marker))?.[1] ?? '';
+  const tail = /^[^\p{L}\p{N}]*([\p{L}\p{N}]+)/u.exec(quote.slice(marker + 1))?.[1] ?? '';
+  const words = [head + tail, tail, head].filter(Boolean);
+  if (!span) return words;
+  const sized = words.find(word => word.length === span.end - span.start);
+  return sized ? [sized] : words;
+}
+
 /** A sticky point's quote carries ‸ between the words around the tap;
- *  the highlighted word is the one after the marker (or before it). */
+ *  the highlighted word is the one the point marked, wherever the words
+ *  around it now put it. A place that holds another word is not the point. */
 function pointOccurrence(text: string, quote: string, span?: TextSpan): SpanMatch {
   const marker = quote.indexOf('\u2038');
   if (marker < 0) return unplaced();
   const head = normalizeSpanText(quote.slice(0, marker)).slice(-60);
   const tail = normalizeSpanText(quote.slice(marker + 1)).slice(0, 60);
+  const words = pointWords(quote, span);
   const candidates: [number, number][] = [];
   const add = (range: [number, number] | null) => {
-    if (range && !candidates.some(([start, end]) => start === range[0] && end === range[1])) candidates.push(range);
+    if (range && words.includes(text.slice(range[0], range[1]))
+      && !candidates.some(([start, end]) => start === range[0] && end === range[1])) candidates.push(range);
   };
   const wordAt = (at: number): [number, number] | null => {
     const rest = text.slice(at);
-    const after = /^\s*([\p{L}\p{N}]+)/u.exec(rest);
-    if (after) return [at + after[0].length - after[1]!.length, at + after[0].length];
-    const before = /([\p{L}\p{N}]+)\s*$/u.exec(text.slice(0, at));
+    const after = /^[^\p{L}\p{N}]*([\p{L}\p{N}]+)/u.exec(rest);
+    if (after) {
+      // A tap inside a word marks the whole word, not its second half.
+      const split = after[0].length === after[1]!.length ? /[\p{L}\p{N}]+$/u.exec(text.slice(0, at))?.[0].length ?? 0 : 0;
+      return [at + after[0].length - after[1]!.length - split, at + after[0].length];
+    }
+    const before = /([\p{L}\p{N}]+)[^\p{L}\p{N}]*$/u.exec(text.slice(0, at));
     return before ? [at - before[0].length, at - before[0].length + before[1]!.length] : null;
   };
   if (head && tail) {
@@ -312,7 +336,7 @@ export function locateSpanMatch(text: string, quote: string, span?: TextSpan): S
     // old offsets hold whatever now sits between the same neighbours.
     if (slice === cleaned || cleaned.startsWith(slice) || slice.startsWith(cleaned)
       || (contextWanted > 0 && context >= Math.min(contextWanted, 8) && sameWords(slice, cleaned))
-      || (isPoint && slice.trim())) return { span: [span.start, span.end], precision: 'exact' };
+      || (isPoint && pointWords(cleaned, span).includes(slice))) return { span: [span.start, span.end], precision: 'exact' };
   }
   if (isPoint) {
     const point = pointOccurrence(text, cleaned, span);

@@ -24,7 +24,8 @@ const requests = [], items = new Map();
 // for a retry), its converted document, and a hold or failure for note saves.
 const htmlReady = { status: 'ready', key: 'html', document: 'main.tex' };
 let htmlState = () => htmlReady, htmlBody = '<p>Reading sample</p>', saveHold = null, saveFails = false;
-const htmlPolls = [], posted = [];
+const htmlPolls = [], posted = [], edits = [];
+let editHold = null, editFails = false;
 const routeApi = async route => {
   const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
   if (url.pathname === '/api/updates') return route.fulfill({ json: { currentVersion: snapshot.version, latestVersion: null, phase: 'idle', checkedAt: 1, error: null, canUpdate: true } });
@@ -43,6 +44,7 @@ const routeApi = async route => {
   // "View in PDF" opens the PDF with the source at the passage's lines.
   if (url.pathname.endsWith('/manuscript/source')) return json({ file: 'main.tex', revision: 'r1', text: Array.from({ length: 45 }, (_, line) => `Source line ${line + 1}.`).join('\n'), base: null, passage: [0, 0], focus: [0, 0], drifted: false });
   if (url.pathname.endsWith('/manuscript/source/place')) return json({ place: null });
+  if (url.pathname.endsWith('/library')) return json({ bibs: [], absent: [], missing: [], duplicates: [], similar: [], all_cited: false, checks: {}, pending: 0, confirmed: {}, uncited: 0, suggestions: [], entries: [], library: { pending: 0, entries: {} }, citations: [] });
   if (url.pathname.endsWith('/manuscript/completions')) return json({ bibliography: [], labels: [], macros: [], figures: [], texFiles: [] });
   if (url.pathname.endsWith('/manuscript/html/content')) return route.fulfill({ contentType: 'text/html', body: htmlBody });
   if (url.pathname.endsWith('/manuscript')) return json({ git, document: 'main.tex', build: { status: 'ready', key: 'pdf', pages: [[612, 792], [612, 792]] }, annotations: notes });
@@ -72,6 +74,11 @@ const routeApi = async route => {
   if (/\/annotations\/[^/]+$/.test(url.pathname)) {
     const index = notes.findIndex(note => note.id === url.pathname.split('/').at(-1));
     const edit = route.request().postDataJSON();
+    if (!('group' in edit)) {
+      edits.push({ id: notes[index].id, comment: edit.comment });
+      if (editHold) await editHold;
+      if (editFails) return route.fulfill({ status: 500, json: { error: 'The fixture refused to save this edit.' } });
+    }
     notes[index] = 'group' in edit ? regroupAnnotation(notes[index], edit.group, edit.groupInstruction) : { ...notes[index], comment: edit.comment };
     return json(notes[index]);
   }
@@ -414,6 +421,7 @@ try {
     .ltx_item .ltx_tag+.ltx_para{display:inline-block;vertical-align:top}.ltx_item .ltx_tag+.ltx_para .ltx_p{display:inline}
     .ltx_p{text-indent:0em;white-space:normal}`;
   const longSelection = Array.from({ length: 12 }, (_, index) => `Sentence ${index + 1} of a long selected passage keeps all of its words.`).join(' ');
+  const longEntry = '[1] A reference that has a long title. ' + 'The role of the experiments in validating the results. '.repeat(20).trim();
   const stamp = (lines, extra = '') => `data-papilot-file="main.tex" data-papilot-lines="${lines}-${lines}" data-papilot-kind="para"${extra}`;
   htmlBody = `<h2 id="intro" data-papilot-file="main.tex" data-papilot-lines="3-3" data-papilot-kind="heading">Introduction</h2>
     <p id="short" ${stamp(3, ' data-papilot-precision="section"')}>Hi.</p>
@@ -428,7 +436,8 @@ try {
     <style>${converterListCss}</style>
     <ul class="ltx_itemize"><li id="annotated-item" class="ltx_item" style="list-style-type:none;" ${stamp(70)}><span class="ltx_tag ltx_tag_item">•</span> <div class="ltx_para"><p class="ltx_p">A list item long enough to wrap onto another line on a phone and carry its note badge at the end.</p></div></li>
       <li id="plain-item" class="ltx_item" style="list-style-type:none;" ${stamp(71)}><span class="ltx_tag ltx_tag_item">•</span> <div class="ltx_para"><p class="ltx_p">An item without a note that is also long enough to wrap onto another line on a phone screen.</p></div></li></ul>
-    <p id="long" ${stamp(80)}>${longSelection}</p>`;
+    <p id="long" ${stamp(80)}>${longSelection}</p>
+    <ul class="ltx_biblist"><li class="ltx_bibitem" id="bib.smith2020">${longEntry}</li></ul>`;
   await htmlMode.click();
   await expect(failure).toContainText('fixture converter exploded');
   htmlState = retry => { if (retry) converts = true; return converts ? retry ? { status: 'building', document: 'main.tex' } : htmlReady : failed; };
@@ -491,6 +500,153 @@ try {
   await page.screenshot({ path: 'test-results/html-reading-shared-lines.png', fullPage: true });
   await pdfMode.click();
   await expect(pdfText).toBeVisible();
+  // An edit left open on an existing note is typed text too: leaving the
+  // sheet or the reader saves it first and stays when that fails.
+  notes = [...notes, placed('second-paragraph-b', 21, 'distinctive longer paragraph')];
+  await page.reload();
+  await htmlMode.click();
+  const openNotes = async () => { await reader.locator('#second').click({ position: { x: 6, y: 6 } }); await expect(sheet).toBeVisible(); };
+  const noteRow = id => sheet.locator('.html-reading-existing li').nth(notes.findIndex(note => note.id === id) < notes.findIndex(note => note.id === 'second-paragraph-b') ? 0 : 1);
+  const editBox = sheet.getByRole('textbox', { name: 'Edit', exact: true }), newBox = sheet.locator('.html-reading-input');
+  const startEdit = (id, text) => noteRow(id).getByRole('button', { name: 'Edit', exact: true }).click().then(() => editBox.fill(text));
+  const comment = id => notes.find(note => note.id === id).comment;
+  await openNotes();
+  await expect(sheet.locator('.html-reading-existing li')).toHaveCount(2);
+  // The new note is left blank: "View in PDF" still saves the edit, waits
+  // while it is running, and stays with the text when it fails.
+  edits.length = 0; posted.length = 0;
+  await startEdit('second-paragraph', 'Edited text that must not be lost.');
+  let releaseEdit; editHold = new Promise(resolve => { releaseEdit = resolve; }); editFails = true;
+  await viewInPdf.click();
+  await expect(viewInPdf).toBeDisabled();
+  await expect(readerFrame).toBeVisible();
+  releaseEdit(); editHold = null;
+  await expect(sheet.getByRole('alert')).toContainText('refused to save this edit');
+  await expect(editBox).toHaveValue('Edited text that must not be lost.');
+  await expect(readerFrame).toBeVisible();
+  assert.deepEqual([edits.length, comment('second-paragraph')], [1, 'Shared line.']);
+  await page.screenshot({ path: 'test-results/html-reading-edit-failed.png', fullPage: true });
+  editFails = false;
+  await viewInPdf.click();
+  await expect(pdfText).toBeVisible();
+  await expect(readerFrame).toHaveCount(0);
+  assert.deepEqual([edits.length, comment('second-paragraph'), posted.length], [2, 'Edited text that must not be lost.', 0], 'the edit was saved and no empty note was created');
+  // An edit and a new note together: the edit goes first, and a failure of
+  // either keeps both texts without sending the other twice.
+  await htmlMode.click();
+  await openNotes();
+  await startEdit('second-paragraph-b', 'Second edit beside a new note.');
+  await newBox.fill('New note beside an edit.');
+  edits.length = 0; editFails = true;
+  await viewInPdf.click();
+  await expect(sheet.getByRole('alert')).toContainText('refused to save this edit');
+  await expect(editBox).toHaveValue('Second edit beside a new note.');
+  await expect(newBox).toHaveValue('New note beside an edit.');
+  assert.deepEqual([edits.length, posted.length], [1, 0], 'the new note waits for the edit');
+  editFails = false; saveFails = true;
+  await viewInPdf.click();
+  await expect(sheet.getByRole('alert')).toContainText('refused to save this note');
+  await expect(editBox).toHaveCount(0);
+  await expect(newBox).toHaveValue('New note beside an edit.');
+  await expect(readerFrame).toBeVisible();
+  assert.deepEqual([edits.length, comment('second-paragraph-b'), posted.length], [2, 'Second edit beside a new note.', 1]);
+  saveFails = false;
+  await viewInPdf.click();
+  await expect(pdfText).toBeVisible();
+  assert.deepEqual([edits.length, posted.length, posted[1].comment], [2, 2, 'New note beside an edit.'], 'the retry sends only the note that failed');
+  notes = notes.filter(note => note.comment !== 'New note beside an edit.');
+  await page.reload();
+  // Starting another edit saves the open one; Cancel on the edit or on the
+  // sheet still discards.
+  await htmlMode.click();
+  await openNotes();
+  edits.length = 0;
+  await startEdit('second-paragraph', 'Saved by starting another edit.');
+  await noteRow('second-paragraph-b').getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(editBox).toHaveValue('Second edit beside a new note.');
+  assert.deepEqual(edits, [{ id: 'second-paragraph', comment: 'Saved by starting another edit.' }]);
+  await editBox.fill('Discarded by the edit\'s Cancel.');
+  await sheet.locator('.html-reading-note-edit').getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(editBox).toHaveCount(0);
+  await startEdit('second-paragraph-b', 'Discarded by the sheet\'s Cancel.');
+  await sheet.locator('.html-reading-sheet-actions').getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  assert.deepEqual([edits.length, comment('second-paragraph-b')], [1, 'Second edit beside a new note.'], 'Cancel sends nothing');
+  // Leaving the paper's pages from the sidebar asks the reader to save
+  // first and stays, text and editor open, when it cannot.
+  await openNotes();
+  await startEdit('second-paragraph-b', 'Kept by the navigation guard.');
+  edits.length = 0; editFails = true;
+  const ways = [page.locator('.task-link').first(), page.locator('.library-link'), page.locator('.git-link')];
+  for (const [index, way] of ways.entries()) {
+    await way.click();
+    await expect.poll(() => edits.length).toBe(index + 1);
+    await expect(sheet.getByRole('alert')).toContainText('refused to save this edit');
+    await expect(editBox).toHaveValue('Kept by the navigation guard.');
+    await expect(readerFrame).toBeVisible();
+  }
+  // A second way out clicked while the first one's save is still running
+  // waits for it: it does not leave over the edit, and stays when it fails.
+  let releaseHeld; editHold = new Promise(resolve => { releaseHeld = resolve; });
+  await ways[2].click();
+  await expect.poll(() => edits.length).toBe(4);
+  await ways[0].click();
+  await expect(readerFrame).toBeVisible();
+  releaseHeld(); editHold = null;
+  await expect(sheet.getByRole('alert')).toContainText('refused to save this edit');
+  await expect(editBox).toHaveValue('Kept by the navigation guard.');
+  await expect(readerFrame).toBeVisible();
+  await expect(ways[0]).not.toHaveAttribute('aria-current', 'page');
+  assert.equal(edits.length, 4, 'the held save was not sent twice');
+  // Once the save goes through, the same click leaves with the edit stored.
+  editFails = false;
+  await ways[0].click();
+  await expect(readerFrame).toHaveCount(0);
+  await expect(ways[0]).toHaveAttribute('aria-current', 'page');
+  assert.deepEqual([edits.length, comment('second-paragraph-b')], [5, 'Kept by the navigation guard.']);
+  await page.locator('.manuscript-link').click();
+  await htmlMode.click();
+  await openNotes();
+  await startEdit('second-paragraph', 'Stored on the way to the library.');
+  await ways[1].click();
+  await expect(readerFrame).toHaveCount(0);
+  await expect(ways[1]).toHaveAttribute('aria-current', 'page');
+  assert.deepEqual([edits.length, comment('second-paragraph')], [6, 'Stored on the way to the library.']);
+  await page.locator('.manuscript-link').click();
+  await page.reload();
+  await htmlMode.click();
+  // A long selection inside one long bibliography entry is stored whole
+  // behind its citation key; a short one still quotes the entry.
+  const entryText = await reader.locator('#bib\\.smith2020').evaluate(element => element.textContent);
+  // Offsets into the entry's text, whatever marks have split it into.
+  const selectIn = (id, from, to) => reader.locator(id).evaluate((element, [start, end]) => {
+    element.scrollIntoView({ block: 'start' });
+    const doc = element.ownerDocument, walker = doc.createTreeWalker(element, 4), range = doc.createRange();
+    for (let at = 0, node = walker.nextNode(); node; at += node.length, node = walker.nextNode()) {
+      if (start >= at && start <= at + node.length) range.setStart(node, start - at);
+      if (end >= at && end <= at + node.length) { range.setEnd(node, end - at); break; }
+    }
+    const selection = element.ownerDocument.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    element.ownerDocument.dispatchEvent(new Event('selectionchange'));
+  }, [from, to]);
+  const saveSelection = async text => {
+    await page.getByRole('button', { name: 'Add note', exact: true }).click();
+    await sheet.getByRole('textbox').fill(text);
+    posted.length = 0;
+    await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect.poll(() => posted.length).toBe(1);
+    await expect(sheet).toHaveCount(0);
+  };
+  assert.ok(entryText.length > 1100);
+  await selectIn('#bib\\.smith2020', 4, 733);
+  await saveSelection('About this stretch of the entry.');
+  assert.deepEqual([posted[0].quote, posted[0].anchorPrecision], [`[@smith2020] ${entryText.slice(4, 733)}`, 'bib'], 'all 729 selected characters follow the key');
+  await selectIn('#bib\\.smith2020', 4, 30);
+  await saveSelection('About the whole entry.');
+  assert.equal(posted[0].quote, `[@smith2020] ${entryText.slice(0, 500)}`, 'a short selection still quotes its entry');
+  notes = notes.filter(note => !note.comment.startsWith('About '));
+  await page.reload();
+  await htmlMode.click();
   // A selection longer than a derived quote's cap is stored whole, with offsets that cover it.
   assert.ok(longSelection.length > 700);
   await htmlMode.click();
@@ -547,5 +703,5 @@ try {
   await expect(exportWithNotes).toBeEnabled();
   await page.keyboard.press('Escape');
   assert.deepEqual(errors, []);
-  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections and phone list badges.');
+  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, phone list badges, pending edits and guarded sidebar exits.');
 } finally { await browser.close(); await server.close(); }
