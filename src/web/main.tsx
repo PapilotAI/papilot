@@ -548,6 +548,11 @@ function NotePlacementWarning() {
 }
 
 const manuscriptDocument = (data: Manuscript | null) => data?.document ?? data?.build.document ?? null;
+/** Whether a note's number can show it on the page: on the current PDF, or,
+ *  for a LaTeX paper, in the HTML reader by its source lines, which needs
+ *  no PDF build at all. One rule for the note library and New task. */
+const noteShowable = (note: Annotation, data: Manuscript | null | undefined) =>
+  note.key === data?.build?.key || Boolean(note.source && /\.tex$/i.test(data?.build?.document ?? data?.document ?? ''));
 
 type NoteChange = { note: Annotation; selected?: boolean } & ({ kind: 'add' | 'remove' } | { kind: 'edit'; comment: string } | { kind: 'group'; group: NoteGroup | null });
 type ClearedNotes = { kind: 'clear'; target: AnnotationBatch; selected: string[] };
@@ -1099,7 +1104,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
     if (!await closeReadingNotes()) return;
     showPanel('task', true);
   }
-  const readingNotesPanel = readingNotes && <><div aria-hidden="true" className="pdf-reading-notes-scrim" onClick={() => void closeReadingNotes()}/><aside className="pdf-reading-notes" style={libraryPlace()} aria-label={t('PDF note library')}><NotesPanel key={project.id + ':' + (manuscriptDocument(data) || '')} controller={notesPanel} notes={notes} sections={data?.noteSections} pageLayouts={data?.notePageLayouts} currentKey={build?.key} active={active} actions={actions} importNotes={!markdownDoc && build?.key ? importNotes : undefined} onShow={show} showable={note => note.key === build?.key || Boolean(latexDoc && note.source)} onAdded={() => void reviewAddedNotes()} onClose={() => void closeReadingNotes()}/></aside></>;
+  const readingNotesPanel = readingNotes && <><div aria-hidden="true" className="pdf-reading-notes-scrim" onClick={() => void closeReadingNotes()}/><aside className="pdf-reading-notes" style={libraryPlace()} aria-label={t('PDF note library')}><NotesPanel key={project.id + ':' + (manuscriptDocument(data) || '')} controller={notesPanel} notes={notes} sections={data?.noteSections} pageLayouts={data?.notePageLayouts} currentKey={build?.key} active={active} actions={actions} importNotes={!markdownDoc && build?.key ? importNotes : undefined} onShow={show} showable={note => noteShowable(note, data)} onAdded={() => void reviewAddedNotes()} onClose={() => void closeReadingNotes()}/></aside></>;
   return <>
     {mode === 'html' && latexDoc ? <section ref={pages} className="manuscript-pages" aria-label={t('HTML reading view')}>
       {/* One reader per root document: another document starts with its own conversion, place and selection. */}
@@ -3601,7 +3606,7 @@ function App() {
   const panelTabs: PanelTab[] = panelsShown && project ? [
     { id: NEW_TASK, label: t('New task'), icon: 'compose', pinned: true, keep: true, attributes: { 'data-task-home': '' },
       badge: noteSelection.selected.length > 0 ? <span className="count" aria-hidden="true">{noteSelection.selected.length}</span> : undefined,
-      content: newTaskPanel(<TaskNotes key={project.id} cards={taskCards} controller={taskNotes} notes={shownManuscript?.annotations || []} currentKey={shownManuscript?.build.key} actions={noteActions} onShow={showManuscriptNote} showable={note => note.key === shownManuscript?.build.key || Boolean(note.source && /\.tex$/i.test(shownManuscript?.build.document || ''))}/>) },
+      content: newTaskPanel(<TaskNotes key={project.id} cards={taskCards} controller={taskNotes} notes={shownManuscript?.annotations || []} currentKey={shownManuscript?.build.key} actions={noteActions} onShow={showManuscriptNote} showable={note => noteShowable(note, shownManuscript)}/>) },
     ...sourceTab(manuscriptSource, SOURCE),
     ...task ? sourceTab(taskSource, TASK_SOURCE, taskSource.tab ? `${taskSource.tab.file} · ${task.title}` : undefined) : [],
     ...currentBrowserTabs.map(item => {
