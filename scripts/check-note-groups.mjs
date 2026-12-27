@@ -943,6 +943,32 @@ try {
   assert.equal(posted[0].quote, longSelection, 'the last selected sentences are not cut off');
   assert.deepEqual([posted[0].textSpan.start, posted[0].textSpan.end], [0, longSelection.length]);
   notes = notes.filter(note => note.quote !== longSelection);
+  // A selection running from one passage into the next is the same note
+  // whichever end it was dragged from: its lines take in both passages and
+  // it carries no offsets inside one of them.
+  await page.reload();
+  await htmlMode.click();
+  await expect(reader.locator('#exact')).toBeVisible();
+  const across = backward => reader.locator('#exact').evaluate((first, reversed) => {
+    const doc = first.ownerDocument, second = doc.querySelector('#first'), selection = doc.getSelection();
+    const start = [first.firstChild, 12], end = [second.firstChild, 11];
+    selection.removeAllRanges();
+    if (reversed) selection.setBaseAndExtent(end[0], end[1], start[0], start[1]); else selection.setBaseAndExtent(start[0], start[1], end[0], end[1]);
+    doc.dispatchEvent(new Event('selectionchange'));
+  }, backward);
+  const crossed = [];
+  for (const backward of [false, true]) {
+    await across(backward);
+    await saveSelection(backward ? 'Dragged backward.' : 'Dragged forward.');
+    crossed.push({ quote: posted[0].quote, source: posted[0].source, textSpan: posted[0].textSpan ?? null });
+    notes = notes.filter(note => !note.comment.startsWith('Dragged '));
+    await page.reload();
+    await htmlMode.click();
+    await expect(reader.locator('#exact')).toBeVisible();
+  }
+  assert.deepEqual(crossed[0], crossed[1], 'forward and backward selections store the same note');
+  assert.deepEqual([crossed[0].source, crossed[0].textSpan], [{ file: 'main.tex', lines: [8, 21] }, null]);
+  assert.match(crossed[0].quote, /^long enough to anchor against the source text here\.\s+First short$/);
   // A marking tool acts on a dragged selection once, when the button is let
   // go: a pause while dragging must not save the words so far, and what
   // follows the release must not save the selection again.
@@ -1094,5 +1120,5 @@ try {
   assert.equal(htmlDocuments.at(-1), 'b.tex');
   rootDocument = null;
   assert.deepEqual(errors, []);
-  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, one save per finished selection, notes refused on an outdated document, margin tags, a document that fails to arrive or arrives slowly or in parts, a change of root document without a PDF, phone layout and wide tables, pending edits, guarded ways out of the reader and View in PDF on the selected note.');
+  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections and ones across passages, one save per finished selection, notes refused on an outdated document, margin tags, a document that fails to arrive or arrives slowly or in parts, a change of root document without a PDF, phone layout and wide tables, pending edits, guarded ways out of the reader and View in PDF on the selected note.');
 } finally { await browser.close(); await server.close(); }

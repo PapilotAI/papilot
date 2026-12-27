@@ -1004,7 +1004,9 @@ function prepareDocument(doc: Document, size: number, wide: boolean, handlers: (
       if (frame()?.contentDocument !== doc) return;
       const phase = touch ? 'touch' : pressed || shift ? 'preview' : 'done';
       const selection = doc.getSelection(), quote = selectedQuote(selection);
-      const node = selection?.anchorNode;
+      // The passage is the one the selection starts in as the document
+      // reads, whichever end it was dragged from.
+      const node = selection?.rangeCount ? selection.getRangeAt(0).startContainer : selection?.anchorNode;
       // The node belongs to the frame's realm, where the page's own Element
       // is another class: a selection anchored on an element (a whole
       // paragraph) must not be taken for text and anchored to its parent.
@@ -1025,15 +1027,25 @@ function prepareDocument(doc: Document, size: number, wide: boolean, handlers: (
       const box = frame()?.getBoundingClientRect();
       const host = draft?.element || element?.closest('[data-papilot-file][data-papilot-lines]') || undefined;
       const finalQuote = anchor ? quote : draft!.quote;
+      // A selection running over several passages belongs to all of them,
+      // like a region: its lines take them all in, and it carries no
+      // offsets, which would call the part inside the first passage the
+      // whole selection.
+      const several = anchor ? selectedPassages(doc, range) : [];
+      const spanned = several.length > 1 ? several.map(item => anchorOf(item)).filter((item): item is HtmlAnchor => Boolean(item)) : [];
+      const joined = spanned.length > 1 && spanned.every(item => item.file === spanned[0]!.file)
+        ? { ...spanned[0]!, ...(spanned.some(item => item.anchorPrecision === 'section') ? { anchorPrecision: 'section' as const } : {}),
+          lines: [Math.min(...spanned.map(item => item.lines[0])), Math.max(...spanned.map(item => item.lines[1]))] as [number, number] }
+        : null;
       // Offsets only when the stored quote is the selection itself (a
       // bibliography selection quotes its whole entry instead).
-      const textSpan = host && finalQuote === quote ? selectionSpan(host, range) : undefined;
+      const textSpan = host && finalQuote === quote && several.length < 2 ? selectionSpan(host, range) : undefined;
       const last = [...range.getClientRects()].filter(item => item.width > 0 && item.height > 0).at(-1) ?? rect;
-      const found = anchor || draft!.anchor;
+      const found = joined || anchor || draft!.anchor;
       const signature = [found.file, found.lines.join('-'), textSpan?.start, textSpan?.end, finalQuote].join('\n');
       if (phase === 'done') { if (signature === consumed) return; consumed = signature; }
       handlers().onSelection({ anchor: found, quote: finalQuote,
-        element: host, ...(textSpan ? { textSpan } : {}),
+        element: several.length > 1 ? several[0] : host, ...(several.length > 1 ? { elements: several } : {}), ...(textSpan ? { textSpan } : {}),
         x: (box?.left ?? 0) + rect.left + rect.width / 2, y: (box?.top ?? 0) + rect.top,
         end: { x: (box?.left ?? 0) + last.right, y: (box?.top ?? 0) + last.bottom } }, phase);
     };
@@ -1062,6 +1074,21 @@ function draftVersion(draft: Draft, shown: Document | null | undefined): Pick<Ht
   let key = '';
   try { key = new URL(doc?.URL ?? '').searchParams.get('key') ?? ''; } catch { /* not a served document */ }
   return sources && key ? { htmlVersion: { key, sources } } : {};
+}
+
+/** The stamped passages a selection takes text from, innermost only, in
+ *  document order. One that the selection merely touches at its edge (a
+ *  triple click ends at the start of the next paragraph) does not count. */
+function selectedPassages(doc: Document, range: Range): Element[] {
+  const hit = [...doc.querySelectorAll('[data-papilot-file][data-papilot-lines]')].filter(element => {
+    if (!range.intersectsNode(element)) return false;
+    const part = doc.createRange();
+    part.selectNodeContents(element);
+    if (range.compareBoundaryPoints(range.START_TO_START, part) > 0) part.setStart(range.startContainer, range.startOffset);
+    if (range.compareBoundaryPoints(range.END_TO_END, part) < 0) part.setEnd(range.endContainer, range.endOffset);
+    return Boolean(part.toString().trim());
+  });
+  return hit.filter(element => !hit.some(other => other !== element && element.contains(other)));
 }
 
 /** The tools that act on a selection themselves, without the Annotate offer. */
@@ -3039,7 +3066,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       onClick={() => {
         const target = offer;
         clearFrameSelection();
-        mark({ anchor: target.anchor, quote: target.quote, element: target.element, ...(target.textSpan ? { textSpan: target.textSpan } : {}) },
+        mark({ anchor: target.anchor, quote: target.quote, element: target.element, ...(target.elements ? { elements: target.elements } : {}), ...(target.textSpan ? { textSpan: target.textSpan } : {}) },
           markingTool(tool) ? tool : 'note', target);
       }}>
       {tool === 'delete' ? <><Icon name="trash" size={14}/>{t('Delete')}</> : <><Icon name="pencil" size={14}/><GroupAction group={group}/></>}</button>}
