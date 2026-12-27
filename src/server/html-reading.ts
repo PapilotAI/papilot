@@ -132,7 +132,7 @@ async function sourceFiles(root: string, document?: string): Promise<string[]> {
 export async function sourceFingerprint(root: string, document: string): Promise<string> {
   const hash = createHash('sha256');
   // The version also retires conversions an older completeness check let through.
-  hash.update(`html-reading-v9\0document\0${document}\0`);
+  hash.update(`html-reading-v10\0document\0${document}\0`);
   for (const file of await sourceFiles(root, document)) {
     const absolute = path.join(root, file);
     let stat: fs.Stats;
@@ -254,6 +254,12 @@ function conversionGap(html: string, titles: string[], prose: boolean): string |
     return undefined;
   };
   const labels = titles.map(plainLabel);
+  const written = new Map<string, number>();
+  for (const label of labels) if (label) written.set(label, (written.get(label) ?? 0) + 1);
+  // An exact title takes precedence over interpreting its first word as
+  // a number or appendix letter, with or without LaTeXML section wrappers.
+  const matchingLabels = (title: string) => written.has(title) ? [title]
+    : [...written.keys()].filter(label => title.endsWith(label) && NUMBER_PREFIX.test(title.slice(0, title.length - label.length)));
   const sections: string[] = [];
   let plain = 0, structured = false;
   const visit = (node: Node) => {
@@ -268,7 +274,7 @@ function conversionGap(html: string, titles: string[], prose: boolean): string |
     let pending = false;
     for (const child of node.childNodes) {
       if (!visible(child)) continue;
-      if (heading(child)) pending = plain < titles.length && (!labels[plain] || fold(text(child)).endsWith(labels[plain]));
+      if (heading(child)) pending = plain < titles.length && (!labels[plain] || matchingLabels(fold(text(child))).includes(labels[plain]!));
       else if (pending && body(child)) { plain++; pending = false; }
       visit(child);
     }
@@ -282,15 +288,14 @@ function conversionGap(html: string, titles: string[], prose: boolean): string |
   // Each heading counts for one source title: its own words when a source
   // title is exactly that ("A Model" is not "Model" under appendix A),
   // otherwise one title it ends with after an untagged number.
-  const written = new Map<string, number>(), shown = new Map<string, number>();
-  for (const label of labels) if (label) written.set(label, (written.get(label) ?? 0) + 1);
+  const shown = new Map<string, number>();
   const count = (label: string) => shown.set(label, (shown.get(label) ?? 0) + 1);
   const owed = (label: string) => written.get(label)! - (shown.get(label) ?? 0);
   const numbered: string[][] = [];
   for (const title of sections) {
-    if (written.has(title)) { count(title); continue; }
-    const fits = [...written.keys()].filter(label => title.endsWith(label) && NUMBER_PREFIX.test(title.slice(0, title.length - label.length)));
-    if (fits.length) numbered.push(fits);
+    const fits = matchingLabels(title);
+    if (fits.length === 1) count(fits[0]!);
+    else if (fits.length) numbered.push(fits);
   }
   // Headings with the fewest readings choose first; each takes the title
   // still owed the most, the longest on a tie.

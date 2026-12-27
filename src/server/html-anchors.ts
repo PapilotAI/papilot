@@ -97,8 +97,14 @@ export function sourceHasBodyText(root: string, document: string): boolean {
     // A title or author can contain commands of its own. Consume the
     // balanced arguments together so their contents cannot look like prose.
     start = command.lastIndex;
-    let group;
-    while ((group = readGroup(text, skipSpace(text, start)))) start = group.next;
+    for (;;) {
+      let at = skipSpace(text, start);
+      // TeX treats a single line break between a command and its argument as a space.
+      if (text[at] === '\n') at = skipSpace(text, at + 1);
+      const group = readGroup(text, at);
+      if (!group) break;
+      start = group.next;
+    }
     command.lastIndex = start;
   }
   return prose.test(text.slice(start));
