@@ -22,7 +22,7 @@ import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ignorePattern } from '../commit.ts';
 import { effectiveServiceTier, modelServiceTier, normalizeFavoriteModels, AGENT_IDS, isAgentId, isManualAgent, isTaskReviewNote, taskFinished } from '../shared.ts';
-import type { ChatgptProSettings as ChatgptProSettingsState, FavoriteModel, PendingRequest, CompilerChoice, LatexInstallation, TypstInstallation, OpenAlexStatus, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
+import type { ChatgptProSettings as ChatgptProSettingsState, FavoriteModel, PendingRequest, CompilerChoice, LatexInstallation, TypstInstallation, OpenAlexStatus, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TaskCommitReview, TimelineItem } from '../shared.ts';
 import { SkillPicker, skillName } from './skills.tsx';
 import { reviewDraft, useReviewDraft, reviewSubmission } from './review-draft.ts';
 import { ComposerDraft, sendsMessage, taskTitle, pendingReviewFeedback } from './composer.ts';
@@ -1170,6 +1170,7 @@ function App() {
   const folderRequest = useRef(false);
   // Commit drafts survive switching tasks or moving between review and chat.
   const applyStates = useRef(new Map<string, { key: string; draft: TaskApplyState }>());
+  const [taskCommitting, setTaskCommitting] = useState(false), commitProposal = useRef('');
   // Suggestions the author answered in this session, per task, so a remembered one keeps its Undo.
   const memoryAnswers = useRef(new Map<string, Set<string>>());
   const newTaskInput = useRef<HTMLTextAreaElement>(null);
@@ -2964,16 +2965,25 @@ function App() {
     applyEntry = { key: applyKey, draft: new TaskApplyState() };
     applyStates.current.set(task.id, applyEntry);
   }
-  const applyTask = async () => {
-    if (!task) return;
+  const sendApply = async (body: Record<string, unknown>) => {
     // A queued merge suggestion resolves the saved choice when its agent starts.
-    const result = await api<{ git?: GitStatus }>(`/tasks/${task.id}/apply`, { mode: 'workspace', keepCurrent: mergeWaiting && merging?.ready,
+    const result = await api<{ git?: GitStatus; commitReview?: TaskCommitReview }>(`/tasks/${task!.id}/apply`, { ...body, keepCurrent: mergeWaiting && merging?.ready,
       ...(conflictPreference === 'conversation' ? {} : { conflictAgent: conflictPreference }) });
-    if (result.git) updateGit(task.projectId, result.git);
-    await refresh(true);
+    if (result.git) updateGit(task!.projectId, result.git);
+    if (!result.commitReview) await refresh(true);
+    return result;
+  };
+  const applyTask = () => sendApply({ mode: 'workspace' });
+  // Commits only this task's accepted edits. When other uncommitted edits
+  // change the same passages, the server proposes the combined result and
+  // commits it only once the author confirms that exact proposal.
+  const commitTask = async (message: string, confirmed: boolean) => {
+    const result = await sendApply({ mode: 'commit', message, ...(confirmed && commitProposal.current ? { confirmation: commitProposal.current } : {}) });
+    if (result.commitReview) { commitProposal.current = result.commitReview.token; return { files: result.commitReview.files, diff: result.commitReview.diff }; }
+    commitProposal.current = ''; setTaskCommitting(false);
   };
   const applicationStep = task && (deliveryReady && applyEntry ? <TaskApply key={applyEntry.key} draft={applyEntry.draft} merging={Boolean(merging)} keepCurrent={mergeWaiting && merging?.ready} disabled={taskActionBusy}
-    pending={pendingDelivery} apply={applyTask} shown={isPlayground ? undefined : () => void api(`/tasks/${task.id}/predict`, {}).catch(() => undefined)}/>
+    pending={pendingDelivery} apply={applyTask} commit={() => setTaskCommitting(true)} shown={isPlayground ? undefined : () => void api(`/tasks/${task.id}/predict`, {}).catch(() => undefined)}/>
     : merging ? <TaskConflict status={task.status} waiting={mergeWaiting} onChat={() => showChat(true)}/>
     : saved === 'committed' && task.delivery ? savedResult(t('Committed {hash} to {branch}', { hash: task.delivery.commit?.slice(0, 7) || '', branch: task.delivery.branch || '' }))
     : saved === 'applied' ? savedResult(t('In your paper, not committed yet'), { label: t('Commit…'), title: t('Open Uncommitted to commit these edits with your other uncommitted edits'), run: () => { savePlace('mode:' + task.projectId, 'changes'); setSelected(''); setPage('manuscript'); } }) : null);
@@ -3943,6 +3953,10 @@ function App() {
       build={manuscriptData.data?.build} read={manuscript.read} observe={observeComparison} notes={notes} active={activeNote} onSelect={note => setActiveNote(note.id)} onDeselect={() => setActiveNote('')}
       noteActions={pdfNoteActions(noteActions)} group={noteActions.group} onGroupChange={noteActions.setGroup}
       onCreate={(compared, page, rect, rects, quote, comment, group, options) => noteActions.add(page, rect, rects, quote, comment, group, { ...options, comparison: compared })}/>}
+    {taskCommitting && task && <CommitDialog branch={projectGit?.branch ?? null} files={task.review?.files || []} remote={false} initialMessage={merging?.intent?.mode === 'commit' ? merging.intent.message : undefined}
+      description={tn(task.review?.files?.length || 0, 'Only this task’s accepted edits, in {n} file:', 'Only this task’s accepted edits, in {n} files:')} agent={commitWriter && agentLabel(commitWriter.agent)}
+      generate={commitWriter && (fresh => api<{ message: string }>(`/tasks/${task.id}/commit-message`, { ...commitWriter, language: commitMessageLanguage(), fresh }).then(result => result.message))}
+      commit={(message, _push, confirmed) => commitTask(message, confirmed)} onClose={() => { commitProposal.current = ''; setTaskCommitting(false); }}/>}
     {settings && <SettingsDialog host={state?.host} onOpenSetupGuide={!isPlayground && !state?.host && !onboardingOpen ? () => { void openSetupGuide(); } : undefined} connect={!isPlayground && !state?.host && state?.connect ? { state: state.connect, api, onChanged: async () => { await refresh(true); } } : undefined} singleAgent={Boolean(state?.allowedAgents?.length === 1)} refreshUsage={refreshUsage} commitWriter={commitWriter} conflictWriter={conflictWriter} activity={loadActivity} memory={!isPlayground ? { project, api } : undefined} workflow={isPlayground || state?.host || (state?.allowedAgents && !state.allowedAgents.includes('collaboration')) ? undefined : { enabled: runtimes.collaboration?.hidden === false, online, runtimes, load: () => api<CollaborationSettingsState>('/collaboration'), save: async change => { const result = await api<CollaborationSettingsState>('/collaboration', change); await refresh(true); return result; } }} chatgptPro={isPlayground || state?.host || (state?.allowedAgents && !state.allowedAgents.includes('chatgpt')) ? undefined : { enabled: runtimes.chatgpt?.hidden === false, online, runtimes, load: () => api<ChatgptProSettingsState>('/chatgpt-pro'), save: async change => { const result = await api<ChatgptProSettingsState>('/chatgpt-pro', change); setManualSettingsVersion(value => value + 1); await refresh(true); return result; } }} requirements={isPlayground || state?.host ? undefined : {
       state: requirements,
       online,

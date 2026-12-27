@@ -262,7 +262,7 @@ try {
   task.review.unsent = 4; task.review.comments = 0; task.review.files = ['main.tex']; task.deferred = true; update();
   await page.reload();
   await expect(applyButton()).toBeVisible();
-  await expect(viewer().locator('.task-apply').getByRole('button')).toHaveCount(1);
+  await expect(viewer().locator('.task-apply').getByRole('button')).toHaveText(['Apply and commit…', 'Apply']);
   await expect(viewer().locator('.task-apply').getByRole('textbox')).toHaveCount(0);
   await expect(page.locator('.review-draft')).toHaveCount(0); await expect(send()).toBeDisabled();
   assert.deepEqual(applyRequests, [], 'A fully accepted review waits for the author to apply it');

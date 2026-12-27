@@ -23,6 +23,8 @@
 
 **具体示例**：假设你让 Codex 重写第 3 节（共产生 3 处改动），你接受了其中 2 处、拒绝了 1 处。在点击 **Apply** 之前，论文目录里的 `section3.tex` 没有任何变化。**Apply** 会把那 2 处已接受的修改写进 `section3.tex`，任务中显示 **In your paper, not committed yet**。点击旁边的 **Commit…** 打开稿件的 **Uncommitted** 视图：这 2 处修改在那里标有 **From task: 重写第 3 节**，旁边是你在 `intro.tex` 里的改动。工具栏中的 **Commit…** 会把两个文件一起提交。如果只想提交任务的修改，请在 [Git 与版本历史](git-and-history.md)的 Git 面板中暂存 `section3.tex` 后从那里提交。在你点击 **Sync** 或 **Push** 之前，不会推送到 GitHub。
 
+**只提交一个任务**：**Apply** 旁边的 **Apply and commit…** 会应用此任务，并只提交它已接受的修改，你其他未提交的改动保持不变。如果另一处未提交的改动（例如另一个任务的修改）也改动了相同段落，这次提交只能按此任务修改后的样子提交这些段落。Papilot 会先给出警告并展示提交的确切内容，你点击 **Commit together** 后才会提交。
+
 **期间论文有变化时**：如果任务已接受的修改与任务开始后论文目录中变化过的段落重叠，**Apply** 会先请 Papilot（或 **Settings → Git** 中选定的冲突处理智能体）准备一份合并建议。审阅后点击 **Confirm and apply**；或点击 **Keep latest wording and apply**，在重叠段落保留你较新的文字。
 
 ## 审阅所有未提交的改动

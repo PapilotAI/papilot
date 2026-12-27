@@ -23,6 +23,8 @@ An edit moves through three places, and each move is yours to make: **in the tas
 
 **Concrete example**: suppose you ask Codex to rewrite Section 3 (`3 changes`), accept two changes and reject one. Until you click **Apply**, `section3.tex` in your paper folder has zero edits. **Apply** writes the two accepted changes into `section3.tex`, and the task says **In your paper, not committed yet**. Select **Commit…** beside it to open the manuscript's **Uncommitted** view: the two edits appear there marked **From task: Rewrite Section 3**, next to your own edits in `intro.tex`. **Commit…** in the toolbar commits both files together. To commit only the task's edits, stage `section3.tex` in the Git panel of [Git & Version History](git-and-history.md) and commit from there. Nothing is pushed to GitHub until you choose **Sync** or **Push**.
 
+**Commit just one task**: **Apply and commit…**, next to **Apply**, applies the task and commits only its accepted edits, leaving your other uncommitted edits as they are. If another uncommitted edit, such as another task's, changed the same passages, the commit has to take those passages as this task leaves them. Papilot then shows a warning with exactly what the commit contains, and commits only when you select **Commit together**.
+
 **When the paper changed meanwhile**: if the task's accepted edits overlap passages that changed in your paper folder since the task started, **Apply** first asks Papilot (or the conflict-resolution agent chosen in **Settings → Git**) for a merge suggestion. Review it, then select **Confirm and apply**, or **Keep latest wording and apply** to keep your newer text in the overlapping passages.
 
 ## Review everything uncommitted

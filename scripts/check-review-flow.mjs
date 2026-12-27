@@ -23,9 +23,9 @@ let latest = 1, serial = 0, undo = null;
 let holdUndo = null, holdDecide = null, failDecide = false;
 let effectFixture = true, effectRequests = 0;
 const rounds = { 1: { first: 'pending', second: 'pending', third: 'pending', fourth: 'pending' } };
-const actions = [], writes = [], messageRequests = [], applyRequests = [], archiveRequests = [], deleteRequests = [], predictRequests = [];
+const actions = [], writes = [], messageRequests = [], commitRequests = [], applyRequests = [], archiveRequests = [], deleteRequests = [], predictRequests = [];
 let gitFiles = [];
-let conflictOnApply = false;
+let conflictOnApply = false, overlapOnCommit = false;
 let timeline = [];
 const state = round => ({ task: 'flow', title: task.title, csrf: 'fixture', closed: false, state: task.review.state, latest, history: Object.keys(rounds).map(number => ({ number: Number(number), created: 1793322000 + Number(number) * 120 })), round, revision: `after-${round}`, decisions: rounds[round], comments: {}, undo, job: task.review.job || null });
 function update() {
@@ -94,8 +94,14 @@ const appRoutes = async route => {
       task.reconciliation = { id: 'merge-fixture', round: latest, files: ['main.tex'], ready: true, intent: { mode: body.mode } };
       return route.fulfill({ json: { reconciliation: task.reconciliation } });
     }
+    if (body.mode === 'commit') {
+      commitRequests.push(body);
+      // Other uncommitted edits in the same passages: the commit waits for the author to confirm the combined result.
+      if (overlapOnCommit && body.confirmation !== 'combined-version') return route.fulfill({ json: { commitReview: { token: 'combined-version', files: ['main.tex'], diff: '-Original title\n+Final reviewed title' } } });
+      overlapOnCommit = false;
+    }
     task.review.files = []; task.reconciliation = null; task.status = 'reviewing';
-    task.delivery = { mode: body.mode, accepted: 'accepted' };
+    task.delivery = { mode: body.mode, accepted: 'accepted', ...(body.mode === 'commit' ? { branch: 'main', commit: 'abc1234' } : {}) };
     return route.fulfill({ json: { delivery: task.delivery } });
   }
   if (url.pathname.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
@@ -763,9 +769,9 @@ try {
   const applyButton = () => card.getByRole('button', { name: 'Apply', exact: true });
   await expect.poll(() => predictRequests.length).toBeGreaterThan(0);
   await expect(applyButton()).toBeEnabled();
-  // Applying is the only choice here: no commit message, no second save mode.
+  // Two choices and no inline commit box: Apply, or Apply and commit… in a dialog.
   await expect(card.getByRole('textbox')).toHaveCount(0);
-  await expect(card.getByRole('button', { name: /commit/i })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Apply and commit…', exact: true })).toBeEnabled();
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toHaveCount(0);
   assert.equal(applyRequests.length, 0, 'a finished review never reaches the paper without a click');
   // Pausing the agent leaves the completed review and Apply usable.
@@ -887,6 +893,26 @@ try {
     await placeChat('Dock on the right');
   }
   task.status = 'reviewing'; task.reconciliation = null;
+  // Apply and commit commits only this task's accepted edits. When other
+  // uncommitted edits change the same passages, it shows the combined result
+  // and commits only after the author confirms it.
+  task.delivery = null; task.review.files = ['main.tex']; overlapOnCommit = true; await sync();
+  await card.getByRole('button', { name: 'Apply and commit…', exact: true }).click();
+  const commitDialog = page.getByRole('dialog', { name: /^Commit/ });
+  await expect(commitDialog.getByText('Only this task’s accepted edits, in 1 file:', { exact: true })).toBeVisible();
+  await expect(commitDialog.getByRole('textbox', { name: 'Commit message' })).toHaveValue('Explain the method');
+  await commitDialog.getByRole('textbox', { name: 'Commit message' }).fill('Reviewed wording');
+  await commitDialog.getByRole('button', { name: 'Commit', exact: true }).click();
+  await expect(commitDialog.getByRole('alert')).toContainText('change the same passages');
+  await expect(taskStatus).not.toHaveText('Committed');
+  await commitDialog.getByText('Show what this commit contains', { exact: true }).click();
+  await expect(commitDialog.locator('pre')).toContainText('Final reviewed title');
+  await page.screenshot({ path: 'test-results/task-commit-overlap.png', animations: 'disabled' });
+  await commitDialog.getByRole('button', { name: 'Commit together', exact: true }).click();
+  await expect(commitDialog).toHaveCount(0);
+  await expect(taskStatus).toHaveText('Committed');
+  await expect(card.getByText('Committed abc1234 to main', { exact: true })).toBeVisible();
+  assert.deepEqual(commitRequests.map(body => [body.message, body.confirmation]), [['Reviewed wording', undefined], ['Reviewed wording', 'combined-version']]);
   task.delivery = null; task.review.files = ['main.tex']; await sync();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: /^Review(?:,|$)/ }).click();
@@ -895,7 +921,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   await applyButton().click();
   await expect(card.getByText('In your paper, not committed yet', { exact: true })).toBeVisible();
-  assert.ok(applyRequests.every(body => body.mode === 'workspace'), 'the task view never commits');
+  assert.equal(applyRequests.filter(body => body.mode === 'commit').length, 2, 'only Apply and commit… commits');
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/archive-offer-mobile.png', fullPage: true, animations: 'disabled' });
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -936,7 +962,7 @@ try {
   await page.locator(`[data-task="${task.id}"] .task-link`).click();
   task.deferred = false; task.delivery = null;
   await sync();
-  console.log('PASS: Explicit Apply without commit choices, Commit… link to Uncommitted, automatic AI conflict resolution, intent recovery, desktop and mobile');
+  console.log('PASS: Explicit Apply, Apply and commit… with an overlap warning, Commit… link to Uncommitted, automatic AI conflict resolution, intent recovery, desktop and mobile');
   // A note link reveals even an accepted change without opening history.
   await viewer().locator('body').evaluate(() => { location.href = '?task=flow&round=1&change=0'; });
   await expect(viewer().locator('.change[data-stop="0"] .change-head')).toBeVisible();

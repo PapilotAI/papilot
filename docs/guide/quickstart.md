@@ -33,6 +33,7 @@ On first launch, the desktop app includes a prebuilt **Papilot paper** sample PD
 
 6. **Apply, then commit when you are ready.** Once every change is decided, the top of the review offers **Apply**:
    - Click **Apply** to add the accepted edits to your paper's files. No Git commit is made, and the task then says **In your paper, not committed yet**.
+   - Or click **Apply and commit…** to also commit only this task's edits, with a message you enter or generate (`✨`). If other uncommitted edits, such as another task's, change the same passages, Papilot shows what the commit will contain and asks before committing it.
    - Click **Commit…** beside that line. The manuscript opens in **Uncommitted**, which shows everything not yet committed: the task's edits, marked **From task: …**, next to any edits of your own. **Revert** restores the committed text of a change you do not want.
    - Click **Commit…** in the toolbar, enter or generate (`✨`) a message, and commit. The commit includes everything uncommitted, on your current branch. To commit only some files or lines, stage them in **Version Management** instead.
    - Nothing is pushed to a Git remote. Open **Version Management** and choose **Sync** (or **Push**) to push or pull Git commits; if linked to Overleaf, applied edits sync automatically in about a second. If the paper changed in the same passages while the task ran, Papilot prepares a merge suggestion for you to review before you apply. See [Review & Save](review-and-save.md).

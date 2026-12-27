@@ -245,10 +245,10 @@ try {
   await expect(page.getByRole('button', { name: 'Retry build', exact: true })).toBeVisible();
   assert.ok(!requests.some(url => url.includes('round=2')), 'Never replace the PDF with a failed round');
   task.status = 'reviewing'; task.deferred = true; task.review = { state: 'done', round: 2, counts: { pending: 0, accepted: 1 }, files: ['main.tex'] }; await sync();
-  // A finished review offers one explicit Apply, with nothing to fill in.
+  // A finished review offers Apply and Apply and commit…, with nothing to fill in.
   const taskActions = page.locator('.task-document-actions');
   await expect(taskActions.getByRole('button', { name: 'Apply', exact: true })).toBeVisible();
-  await expect(taskActions.getByRole('button')).toHaveCount(1);
+  await expect(taskActions.getByRole('button')).toHaveText(['Apply and commit…', 'Apply']);
   await expect(taskActions.getByRole('textbox')).toHaveCount(0);
   task.status = 'failed'; task.deferred = false; task.review = { state: 'build_failed', round: 2, counts: {}, job: { status: 'failed' } }; await sync();
   await expect(taskActions.getByRole('button', { name: 'Apply', exact: true })).toHaveCount(0);

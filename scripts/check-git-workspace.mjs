@@ -230,7 +230,7 @@ try {
   await reloadTaskChat();
   await expect(taskApply).toHaveAttribute('aria-label', 'Apply accepted changes');
   await expect(applyTask).toBeEnabled();
-  await expect(taskApply.getByRole('button')).toHaveCount(1);
+  await expect(taskApply.getByRole('button')).toHaveText(['Apply and commit…', 'Apply']);
   await expect(taskApply.getByRole('textbox')).toHaveCount(0);
   await expect(taskApply.locator('.task-commit-branch')).toHaveCount(0);
   await page.screenshot({ path: 'test-results/task-apply-initial.png', animations: 'disabled' });
@@ -263,12 +263,12 @@ try {
   // ready one is confirmed. Both apply, neither commits.
   task.reconciliation = { id: 'merge', round: 1, files: ['main.tex'], ready: true };
   await reloadTaskChat();
-  await expect(taskApply.getByRole('button')).toHaveCount(1);
+  await expect(taskApply.getByRole('button')).toHaveText(['Keep latest wording and commit…', 'Keep latest wording and apply']);
   await taskApply.getByRole('button', { name: 'Keep latest wording and apply', exact: true }).click();
   await expect.poll(() => actions.at(-1)).toEqual(['apply', { mode: 'workspace', keepCurrent: true }]);
   task.review.round = 2;
   await reloadTaskChat();
-  await expect(taskApply.getByRole('button')).toHaveCount(1);
+  await expect(taskApply.getByRole('button')).toHaveText(['Confirm and commit…', 'Confirm and apply']);
   await taskApply.getByRole('button', { name: 'Confirm and apply', exact: true }).click();
   await expect.poll(() => actions.at(-1)).toEqual(['apply', { mode: 'workspace', keepCurrent: false }]);
 
