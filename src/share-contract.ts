@@ -48,6 +48,16 @@ export interface ShareGuestComment extends ShareMark { commentId: string; client
 /** The reviewer's own comments, with the name the server has for them now. */
 export interface ShareGuestCommentsResponse { participant: ShareParticipantRef; comments: ShareGuestComment[]; next: string | null }
 
+/**
+ * A reviewer's display name as it is stored and shown: one line, without
+ * control characters, invisible spacing or direction overrides, which could
+ * hide a name or reorder the text around it. '' when nothing visible is left.
+ */
+export function shareDisplayName(value: string): string {
+  const name = value.replace(/[\u200B\u2060\uFEFF\u202A-\u202E\u2066-\u2069]/g, '').replace(/[\p{Cc}\s]+/gu, ' ').trim();
+  return /[^\p{Cc}\p{Cf}\p{Z}\p{M}]/u.test(name) ? name : '';
+}
+
 export const SHARE_HEADER_LINK = 'X-Share-Token';
 export const SHARE_HEADER_PARTICIPANT = 'X-Participant-Token';
 /** Sent with the PDF upload: its SHA-256 (hex) and page count. */

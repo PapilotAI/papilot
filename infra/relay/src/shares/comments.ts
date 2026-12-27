@@ -1,6 +1,6 @@
 import { and, count, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import * as Effect from "effect/Effect";
-import { SHARE_LIMITS as limits } from "../../../../src/share-contract.ts";
+import { SHARE_LIMITS as limits, shareDisplayName } from "../../../../src/share-contract.ts";
 import * as C from "../../packages/contracts/src/shares.ts";
 import {
   relayShareComments as comments,
@@ -58,13 +58,16 @@ export const participant = Effect.fnUntraced(function* (
   body: unknown,
   existing?: Participant,
 ) {
-  const { displayName } = yield* decode(C.ShareParticipantCreateRequest, body);
+  const input = yield* decode(C.ShareParticipantCreateRequest, body);
+  const displayName = shareDisplayName(input.displayName);
   yield* textField(displayName, limits.displayNameChars);
   if (existing) {
-    yield* db
-      .update(people)
-      .set({ displayName, seq: yield* next(db, shareId), lastSeenAt: new Date() })
-      .where(and(eq(people.shareId, shareId), eq(people.id, existing.id)));
+    // The same name again is a retry: it changes nothing and records no change.
+    if (displayName !== existing.displayName)
+      yield* db
+        .update(people)
+        .set({ displayName, seq: yield* next(db, shareId), lastSeenAt: new Date() })
+        .where(and(eq(people.shareId, shareId), eq(people.id, existing.id)));
     return json({ participantId: existing.id, displayName });
   }
   const [total] = yield* db.select({ n: count() }).from(people).where(eq(people.shareId, shareId));
@@ -169,7 +172,7 @@ export const putComment = Effect.fnUntraced(function* (
   return json(guest(created!), 201);
 });
 
-/** Deletion is terminal: the row stays as a tombstone for its `clientId`. */
+/** Deletion is terminal: the row stays as a tombstone for its `clientId`, without the reviewer's text. */
 export const deleteComment = Effect.fnUntraced(function* (
   db: Db,
   p: Participant,
@@ -183,7 +186,7 @@ export const deleteComment = Effect.fnUntraced(function* (
     const now = new Date();
     yield* db
       .update(comments)
-      .set({ deletedAt: now, updatedAt: now, seq: yield* next(db, p.shareId) })
+      .set({ body: "", quote: "", deletedAt: now, updatedAt: now, seq: yield* next(db, p.shareId) })
       .where(key);
   }
   return empty();

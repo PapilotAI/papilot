@@ -860,6 +860,47 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
     }
   });
 
+  it("answers a reviewer's reads and refuses a wrong author key while the share row is locked", async () => {
+    const admin = await openPgClient("postgres", "postgres");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const { svc, shareOrigin, base, headers, link, shareId } = yield* makeShare;
+          // Another session holds the row, as a writer or a pending revoke does.
+          yield* Effect.promise(() => admin.query("BEGIN"));
+          yield* Effect.promise(() =>
+            admin.query("SELECT 1 FROM relay_shares WHERE id = $1 FOR UPDATE", [shareId]),
+          );
+          const answer = (request: Request) =>
+            handle(svc, request).pipe(
+              Effect.map((response): number | string => response.status),
+              Effect.raceFirst(Effect.sleep("5 seconds").pipe(Effect.as("waited for the lock"))),
+            );
+          // A read needs no lock, so readers cannot keep a revoke waiting.
+          expect(
+            yield* answer(new Request(shareOrigin + "/api/s/share", { headers: link })),
+          ).toBe(200);
+          expect(yield* answer(new Request(base, { headers }))).toBe(200);
+          // A wrong key finds no row to lock: knowing the share id is not enough to queue for it.
+          const wrong = { authorization: "Bearer " + "A".repeat(43) };
+          expect(
+            yield* answer(new Request(base + "/revoke", { method: "POST", headers: wrong })),
+          ).toBe(404);
+          yield* Effect.promise(() => admin.query("ROLLBACK"));
+          expect(yield* answer(new Request(base + "/revoke", { method: "POST", headers }))).toBe(
+            204,
+          );
+          expect(
+            yield* answer(new Request(shareOrigin + "/api/s/share", { headers: link })),
+          ).toBe(410);
+        }).pipe(Effect.scoped),
+      );
+    } finally {
+      await admin.query("ROLLBACK").catch(() => undefined);
+      await admin.end();
+    }
+  }, 30000);
+
   it("pages every sequence once while reviewers concurrently create, edit, delete and rename", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -984,7 +1025,7 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
           });
           expect(comments.get(remove.commentId)).toMatchObject({
             participantId,
-            body: "remove",
+            body: "",
             deletedAt: expect.any(String),
           });
           expect(comments.get(results[i]!.added.commentId)).toMatchObject({

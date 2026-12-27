@@ -104,6 +104,8 @@ it("keeps links, PDFs and comments across restarts and gives each run a new deve
       const { participant, comments } = (await list.json()) as ShareGuestCommentsResponse;
       expect(participant.displayName).toBe("Ada");
       expect(comments.map((comment) => comment.body)).toEqual(["Kept"]);
+      // A path that cannot be decoded names no file.
+      expect((await second.fetch(new Request(origin + "/s/%zz.js"))).status).toBe(404);
     } finally {
       await second.close();
     }

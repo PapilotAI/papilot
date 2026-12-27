@@ -29,9 +29,12 @@ let puts = 0;
 let duringPut: (() => Promise<unknown>) | undefined;
 let rejectDelete = false;
 let blocked = "";
+// Every limiter call, as [scope, key].
+const limited: [string, string][] = [];
 const service: Service = {
   transaction,
-  async allow(scope) {
+  async allow(scope, key) {
+    limited.push([scope, key]);
     return blocked !== scope;
   },
   async asset(path) {
@@ -72,6 +75,7 @@ beforeEach(async () => {
   objects.clear();
   puts = 0;
   blocked = "";
+  limited.length = 0;
   duringPut = undefined;
   rejectDelete = false;
 });
@@ -241,6 +245,10 @@ it("redirects viewer entry points and limits SPA fallback to extensionless GET a
     }
     await send(404, method, "/s/assets/viewer-missing.js?v=1");
     await send(404, method, "/s/assets/missing%2Ecss");
+    // Only the last segment decides, however long the path before it is.
+    await send(200, method, "/s/v1.2/deep");
+    await send(200, method, "/s/" + ".".repeat(200_000) + "/");
+    await send(404, method, "/s/" + "%2e".repeat(60_000) + "/x.js");
     await send(404, method, "/api/unknown");
   }
   await send(404, "POST", "/s");
@@ -341,6 +349,36 @@ it("rate limits guest writes by address and by participant, never reads", async 
     await send(200, "GET", view, a.link);
     await send(200, "GET", file, a.link);
   }
+  // The address limiter is keyed by the caller's address and the participant
+  // limiter by the hash of their token, never the token itself.
+  blocked = "";
+  limited.length = 0;
+  const rename = new Request(origin + me, {
+    method: "PATCH",
+    headers: { ...who, "cf-connecting-ip": "203.0.113.7" },
+    body: JSON.stringify({ displayName: "Jan" }),
+  });
+  expect((await Effect.runPromise(handle(service, rename))).status).toBe(200);
+  expect(limited).toEqual([
+    ["ip", "203.0.113.7"],
+    ["participant", sha(who["X-Participant-Token"])],
+  ]);
+  // A method the guest API does not have is answered before any limiter or lock.
+  blocked = "ip";
+  limited.length = 0;
+  for (const method of ["HEAD", "OPTIONS"]) await send(404, method, view, a.link);
+  expect(limited).toEqual([]);
+  blocked = "";
+  // Reads are not limited, so they refresh "last seen" at most once a minute.
+  const seen = async () => (await db.select().from(relayShareParticipants))[0]!.lastSeenAt;
+  const before = await seen();
+  await send(200, "GET", comments, who);
+  expect(await seen()).toEqual(before);
+  await db.execute(
+    sql`update relay_share_participants set last_seen_at = now() - interval '2 minutes'`,
+  );
+  await send(200, "GET", comments, who);
+  expect(Date.now() - +(await seen())).toBeLessThan(60_000);
   // Joining has no participant yet, so only the address counts.
   await send(201, "POST", participants, a.link, { displayName: "Bo" });
   blocked = "ip";
@@ -468,9 +506,11 @@ it("creates, replaces and deletes a comment by client id, with no-op retries and
       {
         type: "comment",
         seq: 4,
+        // A deleted comment keeps its place, not the reviewer's words.
         comment: {
           ...mark,
-          body: "Edited",
+          body: "",
+          quote: "",
           commentId: created.commentId,
           participantId,
           createdAt: created.createdAt,
@@ -489,6 +529,40 @@ it("creates, replaces and deletes a comment by client id, with no-op retries and
   await send(201, "PUT", strike, who, { ...mark, kind: "delete", body: "" });
   await send(200, "PUT", strike, who, { ...mark, kind: "delete", body: "instead" });
   expect((await send(200, "PUT", strike, who, { ...mark, body: "" })).body).toBe("");
+});
+
+it("stores a display name as one visible line and records a rename only when it changes", async () => {
+  const a = await create();
+  const who = await a.join("  Ada\u202E \n Lovelace\u200B ");
+  const { participant } = await send(200, "GET", comments, who);
+  expect(participant.displayName).toBe("Ada Lovelace");
+  // Nothing visible is no name.
+  for (const displayName of ["\u200B", "\u202E\u2066", " \n\t ", "\u0301", "\uD800"])
+    await send(400, "POST", participants, a.link, { displayName });
+  const { cursor } = await a.changes();
+  for (const displayName of ["Ada Lovelace", "Ada\u0007 Lovelace ", "\u2067Ada Lovelace"])
+    expect(await send(200, "PATCH", me, who, { displayName })).toEqual(participant);
+  expect((await a.changes()).cursor).toBe(cursor);
+  // Joiners inside a name stay: emoji sequences and scripts need them.
+  const joined = { ...participant, displayName: "\u{1F469}\u200D\u{1F52C} Ada" };
+  expect(await send(200, "PATCH", me, who, { displayName: joined.displayName })).toEqual(joined);
+  expect(await a.changes(cursor)).toMatchObject({
+    changes: [{ type: "participant", seq: cursor + 1, participant: joined }],
+  });
+});
+
+it("counts text limits in characters and refuses text that is not well-formed", async () => {
+  const a = await create();
+  await a.upload();
+  const who = await a.join("\u{1F600}".repeat(limits.displayNameChars));
+  await send(413, "PATCH", me, who, { displayName: "\u{1F600}".repeat(limits.displayNameChars + 1) });
+  await send(201, "PUT", client(), who, { ...mark, body: "\u{1F600}".repeat(limits.bodyChars) });
+  await send(413, "PUT", client(), who, {
+    ...mark,
+    body: "\u{1F600}".repeat(limits.bodyChars + 1),
+  });
+  for (const patch of [{ body: "\uD800" }, { quote: "a\uDC00" }])
+    await send(400, "PUT", client(), who, { ...mark, ...patch });
 });
 
 it("counts each reviewer's live comments for the author", async () => {

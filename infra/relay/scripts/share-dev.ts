@@ -69,7 +69,13 @@ const mime: Record<string, string> = {
 };
 const dist = resolve(import.meta.dirname, "../../../dist-share");
 async function asset(name: string) {
-  const path = resolve(dist, decodeURIComponent(name));
+  let decoded: string | null = null;
+  try {
+    decoded = decodeURIComponent(name);
+  } catch {
+    // Not a path: it names no file.
+  }
+  const path = decoded === null ? "" : resolve(dist, decoded);
   const data = path.startsWith(dist + sep) ? await readFile(path).catch(() => null) : null;
   return data
     ? new Response(data, {

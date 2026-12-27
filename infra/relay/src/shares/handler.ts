@@ -96,7 +96,11 @@ const author = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       const read = request.method === "GET";
       if (read) yield* db.execute(sql`set transaction isolation level repeatable read`);
-      const lookup = db.select().from(shares).where(eq(shares.id, shareId));
+      // The key is part of the lookup, so a wrong key finds no row and waits for no lock.
+      const lookup = db
+        .select()
+        .from(shares)
+        .where(and(eq(shares.id, shareId), eq(shares.authorKeyHash, digest)));
       const [share] = yield* read ? lookup : lookup.for("update");
       const now = new Date();
       if (!share || !matches(share.authorKeyHash, digest) || share.purgeAfter <= now)
@@ -126,6 +130,7 @@ const author = Effect.fnUntraced(function* (
 });
 
 const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: URL) {
+  if (!/^(?:GET|POST|PUT|PATCH|DELETE)$/.test(request.method)) return yield* fail("not_found");
   const token = request.headers.get(SHARE_HEADER_LINK);
   if (!token || !/^[\w-]{22}$/.test(token)) return yield* fail("not_found");
   const digest = yield* hash(token);
@@ -151,11 +156,10 @@ const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: 
   );
   const result = yield* svc.transaction((db) =>
     Effect.gen(function* () {
-      const [share] = yield* db
-        .select()
-        .from(shares)
-        .where(eq(shares.linkTokenHash, digest))
-        .for(write ? "update" : "share");
+      // Reads take no lock: they see what is committed either way, and a lock
+      // that readers share would keep revoke and every write waiting behind them.
+      const lookup = db.select().from(shares).where(eq(shares.linkTokenHash, digest));
+      const [share] = yield* write ? lookup.for("update") : lookup;
       if (!share || !matches(share.linkTokenHash, digest)) return yield* fail("not_found");
       const now = new Date();
       const lifecycle = status(share, now);
@@ -176,7 +180,9 @@ const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: 
       if (!person || !matches(person.tokenHash, personHash)) return yield* fail("not_found");
       if (route === "PATCH /participants/me")
         return yield* participant(db, shareId, yield* body, person);
-      yield* db.update(people).set({ lastSeenAt: now }).where(scope);
+      // Reads are not rate limited, so they do not each write a row.
+      if (+now - +person.lastSeenAt >= 60_000)
+        yield* db.update(people).set({ lastSeenAt: now }).where(scope);
       if (route === "GET /comments") return yield* ownComments(db, person, url.searchParams);
       const comment = /^(PUT|DELETE) \/comments\/([^/]+)$/.exec(route);
       if (!comment) return yield* fail("not_found");
@@ -217,8 +223,9 @@ const dispatch = Effect.fnUntraced(function* (svc: Service, request: Request) {
       return yield* Effect.promise(async () => {
         const path = url.pathname.slice(3) || "index.html";
         let response = await svc.asset(path);
-        if (response.status === 404 && !/(?:\.|%2e)[^/]+$/i.test(path))
-          response = await svc.asset("index.html");
+        // A last segment with an extension names a file; anything else is a viewer route.
+        const file = /(?:\.|%2e)./i.test(path.slice(path.lastIndexOf("/") + 1));
+        if (response.status === 404 && !file) response = await svc.asset("index.html");
         return request.method === "HEAD" ? new Response(null, response) : response;
       });
     }

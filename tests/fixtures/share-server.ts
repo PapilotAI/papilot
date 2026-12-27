@@ -193,7 +193,7 @@ export class FakeShareServer {
     const now = new Date(this.now()).toISOString();
     if (method === 'DELETE') {
       if (!existing) return this.error(404, 'not_found');
-      if (!existing.deletedAt) Object.assign(existing, { deletedAt: now, updatedAt: now, seq: this.bump(share) });
+      if (!existing.deletedAt) Object.assign(existing, { body: '', quote: '', deletedAt: now, updatedAt: now, seq: this.bump(share) });
       return { status: 204 };
     }
     if (method !== 'PUT') return this.error(404, 'not_found');
