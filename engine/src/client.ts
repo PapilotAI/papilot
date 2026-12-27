@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { ROOT, codeVersion, environmentVersion } from "./runtime.ts";
+import { ROOT, codeVersion, environmentVersion, poolEnvironment } from "./runtime.ts";
 import { stateOf } from "./core/git.ts";
 import { readJson, realPath, sleep, withLock } from "./core/files.ts";
 export interface Connection {
@@ -130,7 +130,7 @@ async function launch(root: string, port: number, owned: boolean): Promise<Clien
         detached: process.platform !== "win32" || !owned,
         windowsHide: true,
         stdio: owned ? ["ignore", fd, fd, "ipc"] : ["ignore", fd, fd],
-        env: process.env,
+        env: { ...process.env, ...poolEnvironment() },
       },
     );
   fs.closeSync(fd);

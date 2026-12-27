@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { directoryLink } from './fixtures/links.ts';
 import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns';
@@ -829,9 +830,9 @@ test('Writer reads, lists and searches external folders, follows symlinks safely
     ]);
     fs.writeFileSync(path.join(external, 'huge.png'), png);
     // Symlink external folder inside the worktree, plus a symlink loop to ensure walk terminates.
-    fs.symlinkSync(external, path.join(dir, 'linked-exp'));
+    fs.symlinkSync(external, path.join(dir, 'linked-exp'), directoryLink);
     fs.mkdirSync(path.join(external, 'nested'));
-    fs.symlinkSync(external, path.join(external, 'nested', 'loop'));
+    fs.symlinkSync(external, path.join(external, 'nested', 'loop'), directoryLink);
 
     const hPaper = host(dir, { mode: () => 'paper' });
     const toolsPaper = writerTools(hPaper);

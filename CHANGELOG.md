@@ -4,6 +4,10 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- Embed `X-AppImage-*` desktop metadata and ELF `.upd_info` (`gh-releases-zsync`) in stable Linux AppImages, and publish companion `.AppImage.zsync` files alongside releases for AppImageUpdate, AppManager, and compatible managers. ([#521](https://github.com/PapilotAI/papilot/issues/521))
+
 ### Fixed
 
 - An idle Papilot with a paper open no longer runs Git and walks the paper folder every few seconds: the server now watches the open paper's folder and snapshots it only after files change (at most once every 5 s), and edits saved by another editor, `git pull` or an agent reach the PDF preview, the Git panel and the diff without waiting for the next 5-second poll.
@@ -14,6 +18,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 - Applying and committing are now separate steps. Once every change in a task is decided, **Apply** adds the accepted edits to the paper's files without committing. **Commit…** beside the result opens the manuscript's **Uncommitted** view, which commits everything not yet committed, the task's edits and your own, in one commit. **Apply and commit…** in the task instead commits only that task's accepted edits; when other uncommitted edits, such as another task's, change the same passages, it shows exactly what the commit will contain and asks before committing.
 - The manuscript's **Changes** view is now called **Uncommitted**, so it is no longer confused with the Git panel's **Changes** list. Each change a task added is marked **From task: …**, and on desktop the view can show the last commit side by side. Changes can be reverted one at a time there; to stage only part of your edits, use the Git panel in **Version Management**.
+- Papilot now chooses a shared limit of 2–6 simultaneous TeX compilations for previews and reviews based on CPU and memory. Set `PAPILOT_TEX_POOL_SLOTS` to override the limit (1–16). ([#512](https://github.com/PapilotAI/papilot/pull/512))
 - Refined chat quote bubbles, the composer quote shelf, the frosted selection capsule, theme-aware chat highlights, and New Task PDF annotation cards across light, dark OLED, and mobile layouts; chat quotes without inline comments can now be sent directly with a main composer reply or skill. ([#516](https://github.com/PapilotAI/papilot/pull/516))
 
 ## [0.18.0] - 2026-12-17

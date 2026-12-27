@@ -25,7 +25,7 @@ import { Builder } from '../engine/src/core/build.ts';
 import { loadProject, saveBuildOverrides } from '../engine/src/core/config.ts';
 import { findCommand } from '../engine/src/core/platform.mjs';
 
-const { Fixture, METHOD, fakeRound } = await import(new URL('../engine/tests/ts/helpers.ts', import.meta.url).href);
+const { Fixture, METHOD, fakeRound, writeNodeCommand } = await import(new URL('../engine/tests/ts/helpers.ts', import.meta.url).href);
 const tex = (() => {
   try { execFileSync('latexmk', ['--version'], { stdio: 'ignore' }); execFileSync('pdflatex', ['--version'], { stdio: 'ignore' }); return true; }
   catch { return false; }
@@ -127,7 +127,7 @@ test('each TeX pass that latexmk follows with more work is shown before the buil
 
 test('a background build compiles beside another at full speed, lends its slot only when none is free, and gets it back once someone waits for it', { skip: process.platform === 'win32' && 'uses POSIX signals', timeout: 60000 }, async () => {
   const f = paper({ 'main.tex': document('Text.\n') });
-  const bin = path.join(f.base, 'bin'), previousPath = process.env.PATH, previousPool = process.env.PAPILOT_TEX_POOL;
+  const bin = path.join(f.base, 'bin'), previousPath = process.env.PATH, previousPool = process.env.PAPILOT_TEX_POOL, previousSlots = process.env.PAPILOT_TEX_POOL_SLOTS;
   const pool = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-pool-'));
   const pending: Promise<unknown>[] = [];
   try {
@@ -138,6 +138,7 @@ test('a background build compiles beside another at full speed, lends its slot o
     fs.writeFileSync(path.join(bin, 'latexmk'), `#!/bin/sh\nkey=$(basename "$(dirname "$PWD")")\necho $$ > "${f.base}/tmp-pid-$key" && mv "${f.base}/tmp-pid-$key" "${f.base}/pid-$key"\ni=0; while [ ! -e "${f.base}/go-$key" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\nmkdir -p build && echo pdf > build/main.pdf\n`, { mode: 0o755 });
     process.env.PATH = `${bin}:${previousPath}`;
     process.env.PAPILOT_TEX_POOL = pool;
+    process.env.PAPILOT_TEX_POOL_SLOTS = '2';
     const builder = new Builder(loadProject(f.root), f.repo), keyOf = (folder: string) => path.basename(path.dirname(folder));
     const waitFor = async (check: () => boolean | Promise<boolean>, timeoutMs = 30000) => {
       for (const end = Date.now() + timeoutMs; !(await check()) && Date.now() < end; ) await new Promise(r => setTimeout(r, 50));
@@ -184,6 +185,7 @@ test('a background build compiles beside another at full speed, lends its slot o
     await Promise.allSettled(pending);
     process.env.PATH = previousPath;
     if (previousPool === undefined) delete process.env.PAPILOT_TEX_POOL; else process.env.PAPILOT_TEX_POOL = previousPool;
+    if (previousSlots === undefined) delete process.env.PAPILOT_TEX_POOL_SLOTS; else process.env.PAPILOT_TEX_POOL_SLOTS = previousSlots;
     f.close(); fs.rmSync(pool, { recursive: true, force: true });
   }
 });
@@ -632,16 +634,12 @@ test('a delivery preview is exactly what applying the task writes, with pending 
 function slowTeX(base: string) {
   const bin = path.join(base, 'bin'), real = findCommand('pdflatex')!, latexmk = findCommand('latexmk')!, runs = path.join(base, 'runs');
   fs.mkdirSync(bin, { recursive: true });
-  const wrapper = (name: string, source: string) => {
-    const script = path.join(bin, name + '.cjs'); fs.writeFileSync(script, source);
-    if (process.platform === 'win32') fs.writeFileSync(path.join(bin, name + '.cmd'), `@echo off\r\n"${process.execPath}" "%~dp0\\${name}.cjs" %*\r\n`);
-    else fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
-    return script.split(path.sep).join('/');
-  };
+  const wrapper = (name: string, source: string) => writeNodeCommand(bin, name, source).split(path.sep).join('/');
   const slow = wrapper('pdflatex', `const args=process.argv.slice(2);if(args[0]!=='--version'){require('fs').appendFileSync(${JSON.stringify(runs)},'run\\n');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,600);}const r=require('child_process').spawnSync(${JSON.stringify(real)},args,{stdio:'inherit'});process.exit(r.status??1);`);
-  // Nix may prepend its own TeX to PATH; select the delayed compiler explicitly.
-  const command = `-pdflatex="${process.execPath.split(path.sep).join('/')}" "${slow}" %O %S`;
-  wrapper('latexmk', `const r=require('child_process').spawnSync(${JSON.stringify(latexmk)},[${JSON.stringify(command)},...process.argv.slice(2)],{stdio:'inherit'});process.exit(r.status??1);`);
+  // -usepretex resets the compiler, so select the delayed one afterwards
+  // and keep %P to pass the build's preamble along with the input file.
+  const command = `-pdflatex="${process.execPath.split(path.sep).join('/')}" "${slow}" %O %P`;
+  wrapper('latexmk', `const r=require('child_process').spawnSync(${JSON.stringify(latexmk)},[...process.argv.slice(2),${JSON.stringify(command)}],{stdio:'inherit'});process.exit(r.status??1);`);
   const previous = process.env.PATH;
   process.env.PATH = `${bin}${path.delimiter}${previous}`;
   return { runs: () => fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8').trim().split('\n').length : 0, restore: () => { process.env.PATH = previous; } };

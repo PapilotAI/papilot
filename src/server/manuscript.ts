@@ -603,13 +603,13 @@ async function gitAction(root: string, args: string[], timeout = 60_000) {
 // without touching the real index, branches or files. It starts from the
 // previous snapshot's index, or the repository's, so Git rehashes only files
 // whose size or modification time changed. A snapshot is taken when the
-// folder's watcher saw writes or Papilot wrote itself: Git rewrites the
-// private index, under its own lock, only when it changed, so an unchanged
-// manuscript writes nothing. Snapshots of one repository take
+// folder's watcher saw writes or Papilot wrote itself. An unchanged
+// manuscript should write nothing. Snapshots of one repository take
 // turns: one that found the index locked would rehash every file.
 // The shared memory of the paper and of any paper in a subfolder.
 const SHARED_MEMORY = `**/${MEMORY_PATHS.shared}`;
 const snapshotting = new Map<string, Promise<string>>();
+const lastSnapshotTrees = new Map<string, string>();
 export function workingTree(root: string): Promise<string> {
   const key = gitDir(root) || path.resolve(root);
   const run = (snapshotting.get(key) ?? Promise.resolve('')).catch(() => '').then(() => snapshotTree(root));
@@ -630,7 +630,18 @@ async function snapshotTree(root: string) {
     await git(root, ['add', '-A', '--', ':/', `:(top,exclude,glob)${SHARED_MEMORY}`], env);
     if (await git(root, ['diff-index', '--cached', '--quiet', 'HEAD', '--', `:(top,glob)${SHARED_MEMORY}`], env).then(() => false, () => true))
       await git(root, ['reset', '-q', 'HEAD', '--', `:(top,glob)${SHARED_MEMORY}`], env).catch(() => undefined);
-    return (await git(root, ['write-tree'], env)).trim();
+    // Some versions of Git replace the index on every write-tree. Reuse the
+    // last tree only if Git confirms the freshly staged contents still match.
+    // A missing tree (e.g. after git gc) is rebuilt just like a changed one.
+    const previous = saved && lastSnapshotTrees.get(saved);
+    if (previous && await git(root, ['diff-index', '--cached', '--quiet', '--ignore-submodules=none', previous, '--'], env).then(() => true, () => false))
+      return previous;
+    const tree = (await git(root, ['write-tree'], env)).trim();
+    if (saved) {
+      lastSnapshotTrees.set(saved, tree);
+      if (lastSnapshotTrees.size > 200) lastSnapshotTrees.delete(lastSnapshotTrees.keys().next().value!);
+    }
+    return tree;
   };
   if (saved) try {
     await fs.promises.mkdir(path.dirname(saved), { recursive: true });

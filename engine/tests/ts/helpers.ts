@@ -9,6 +9,16 @@ import { diffUnits } from "../../src/core/changes.ts";
 import { now } from "../../src/core/files.ts";
 import type { Task } from "../../src/types.ts";
 export const METHOD = "paper/sections/method.tex";
+/** Put a Node-backed test command on a fixture's PATH, including on Windows. */
+export function writeNodeCommand(bin: string, name: string, source: string) {
+  const script = path.join(bin, name + ".cjs");
+  fs.writeFileSync(script, source);
+  if (process.platform === "win32")
+    fs.writeFileSync(path.join(bin, name + ".cmd"), `@echo off\r\n"${process.execPath}" "%~dp0\\${name}.cjs" %*\r\n`);
+  else
+    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+  return script;
+}
 const lines = (prefix: string) =>
   Array.from({ length: 20 }, (_, i) => `${prefix} sentence ${i}.`).join("\n");
 export const MAIN = String.raw`\documentclass{article}

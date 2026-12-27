@@ -10,7 +10,10 @@ test('CI requires explicit desktop and dependency-review success, including reus
   let bash = 'bash';
   if (process.platform === 'win32') {
     const gitRoot = path.resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../..');
-    bash = ['bin/bash.exe', 'usr/bin/bash.exe'].map(file => path.join(gitRoot, file)).find(existsSync) ?? bash;
+    // MinGit can ship Bash only as sh.exe. Check before using a POSIX shell
+    // because the script requires Bash conditionals and pipefail.
+    bash = ['bin/bash.exe', 'usr/bin/bash.exe', 'usr/bin/sh.exe'].map(file => path.join(gitRoot, file))
+      .find(file => existsSync(file) && spawnSync(file, ['-c', 'test -n "$BASH_VERSION"']).status === 0) ?? bash;
   }
   const run = (env: Record<string, string>) => {
     const result = spawnSync(bash, ['scripts/ci-passed.sh'], { env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/heads/main', CHECK_RESULT: 'success', SITE_RESULT: 'success', REVIEW_RESULT: 'success', INTERFACE_RESULT: 'success', VSCODE_RESULT: 'success', WINDOWS_RESULT: 'success', DEPENDENCY_REVIEW_RESULT: 'success', CHANGES_RESULT: 'success', DESKTOP_SCOPE: 'quick', DESKTOP_RESULT: 'success', DESKTOP_VERIFIED: 'success', ...env } });

@@ -39,13 +39,16 @@ test('switching to another document stops the speculative build of the one befor
 test('a manuscript build removes build folders unused for days, except those pinned or on screen', async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-prune-builds-')), root = path.join(base, 'paper');
   const manuscripts = new Manuscripts(), git = (...args: string[]) => execFileSync('git', args, { cwd: root });
+  // Cleanup continues after the draft is ready. Let each sweep finish before
+  // aging the next draft's fixtures or checking which folders survived.
+  const { pruning } = manuscripts as unknown as { pruning: Set<string> };
   const settled = async () => {
     for (let attempt = 0; attempt < 300; attempt++) {
       const { build } = await manuscripts.state('paper', root);
-      if (build.status !== 'building') return build;
+      if (build.status !== 'building' && !pruning.size) return build;
       await new Promise(resolve => setTimeout(resolve, 20));
     }
-    throw new Error('Compilation did not finish');
+    throw new Error('Compilation or build cache cleanup did not finish');
   };
   try {
     fs.mkdirSync(root);
@@ -69,7 +72,6 @@ test('a manuscript build removes build folders unused for days, except those pin
     const edit = async (text: string) => {
       fs.writeFileSync(path.join(root, 'paper.md'), `# Paper\n\n${text}\n`);
       assert.equal((await settled()).status, 'ready');
-      await new Promise(resolve => setTimeout(resolve, 200));
     };
     // Before the review engine has recorded its rounds' builds, only it
     // prunes them, while the paper has tasks.

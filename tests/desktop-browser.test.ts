@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { linkFile } from './fixtures/links.ts';
 import {
   asBrowserBounds,
   asBrowserFavicon,
@@ -253,8 +254,7 @@ test('readSafeDownloadPdf and resolveSafeDownloadPath block symlinks, traversal,
     fs.writeFileSync(validPdf, '%PDF-1.7\nhello\n%%EOF\n');
     const notPdf = path.join(downloadsDir, 'fake.pdf');
     fs.writeFileSync(notPdf, '<html>not a pdf</html>');
-    const symlinkPdf = path.join(downloadsDir, 'link.pdf');
-    fs.symlinkSync(outsideFile, symlinkPdf);
+    const symlinkPdf = path.join(downloadsDir, linkFile(downloadsDir, 'link.pdf', outsideFile));
 
     assert.equal(resolveSafeDownloadPath(downloadsDir, validPdf), fs.realpathSync(validPdf));
     assert.equal(resolveSafeDownloadPath(downloadsDir, outsideFile), null);
