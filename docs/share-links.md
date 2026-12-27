@@ -33,7 +33,7 @@ Non-production stages use `share-<stage>.papilot.ai` in the Relay API zone, deri
 
 ## Secrets and identities
 
-Secrets are 32 random bytes, base64url without padding (43 chars), except the link token (16 bytes, 22 chars, 128 bits) so links stay short. The server stores only `SHA-256(secret)` (hex) and compares hashes in constant time.
+Secrets are 32 random bytes, base64url without padding (43 chars), except the link token (16 bytes, 22 chars, 128 bits) so links stay short. The server stores only `SHA-256(secret)` (hex), finds rows by that hash and checks the match again in constant time.
 
 | Secret | Who holds it | Grants |
 | --- | --- | --- |
@@ -54,7 +54,7 @@ The PDF and the comments are stored on Papilot's share service without end-to-en
 | `PATCH /api/s/participants/me`, `GET/PUT/DELETE /api/s/comments…` | required | required, and must belong to that share | — |
 | `/api/author/shares/:shareId/…` | — | — | required, and must match `:shareId` |
 
-Every lookup of a participant or comment is scoped by the authenticated share id (composite foreign keys `(share_id, id)` where Postgres allows). Authenticated responses are `Cache-Control: private, no-store`, including the PDF, so revocation takes effect immediately. API responses are never redirects. The guest API answers `not_found` alike for an unknown link, participant or comment.
+Every lookup of a participant or comment is scoped by the authenticated share id (composite foreign keys `(share_id, id)` where Postgres allows). Authenticated responses are `Cache-Control: private, no-store`, including the PDF, so revocation takes effect immediately. API responses are never redirects. The guest API answers `not_found` alike for an unknown link, participant or comment, and for any method other than `GET`, `POST`, `PUT`, `PATCH` and `DELETE` before it reads a token or counts the request against a rate limit.
 
 ## Data model (Relay Postgres, Drizzle)
 
@@ -78,9 +78,9 @@ relay_share_participants
   id                 text pk            -- "prt_" + 20 base32
   share_id           fk cascade; index (share_id, seq)
   token_hash         char(64) unique
-  display_name       varchar(80)
-  seq                bigint             -- set on creation and on every rename
-  created_at, last_seen_at timestamptz
+  display_name       varchar(80)        -- one visible line (shareDisplayName)
+  seq                bigint             -- set on creation and on every rename to another name
+  created_at, last_seen_at timestamptz  -- last_seen_at is written at most once a minute
 
 relay_share_comments
   id                 text pk            -- "cmt_" + 20 base32
@@ -91,7 +91,7 @@ relay_share_comments
   page               int                -- 0-based, < the share's page_count
   rect               jsonb, rects jsonb -- immutable after creation
   quote              varchar(4000)      -- what the viewer read; untrusted, never treated as verified PDF text
-  body               varchar(10000)     -- may be empty only for kind 'delete'
+  body               varchar(10000)     -- may be empty only for kind 'delete'; body and quote are emptied on deletion
   seq                bigint
   created_at, updated_at timestamptz
   deleted_at         timestamptz null   -- terminal tombstone for that client_id
@@ -103,11 +103,21 @@ relay_share_gc
 
 Every change to a comment or participant runs in one transaction that locks the share row, does `UPDATE relay_shares SET next_seq = next_seq + 1 WHERE id = $1 RETURNING next_seq` and stores the value in that row's `seq`. Writers to one share are serialized by that lock, so `seq` order is commit order. Pulls deliver the latest state of each changed row (intermediate edits coalesce).
 
+Reads take no lock on the share row. A reviewer's `GET` and the author's `GET` see what is committed, so an open page, a comment list or the start of a PDF download never keeps a save or **Stop sharing** waiting. The author's requests find the share by its id and key hash together, so a request with a wrong key finds no row and waits for no lock either.
+
+Display names are stored as one visible line: `shareDisplayName` (`src/share-contract.ts`, used by the service, the viewer and the author's Papilot) removes invisible and direction-changing characters, turns control characters and whitespace runs into single spaces, and refuses a name with nothing visible left. Renaming to the stored name records no change. A deleted comment keeps its row as a tombstone and loses its text: `body` and `quote` become empty.
+
 ### Lifecycle
 
 - **Revoke and expiry** end all guest access at once and refuse the author's upload; a revoked share never reopens. The author can read the share and pull changes until `purge_after` (30 days), so a final sync still runs after the share ends.
 - **Cleanup** (Share Worker cron, every 15 minutes): for shares past `purge_after`, enqueues everything stored under the share (`<shareId>/`) and hard-deletes the share rows (cascade); then deletes what is enqueued from R2, keeping each `relay_share_gc` row until R2 deletion succeeds. Deleting by the share's prefix also removes an object that an interrupted upload stored without recording it on the share.
 - **Account deletion** (Relay `AccountDeletion`): in the same transaction as the rest of the account, enqueue everything stored under each of the user's shares and hard-delete the share rows. Share creation is refused for accounts pending deletion.
+
+Known limits of the lifecycle:
+
+- A request reads the share's status once, in its own transaction, against the clock of the Worker that serves it. A request that began just before the share ended can finish just after: a comment saved at that moment is kept and reaches the author with the final sync, and a PDF download that had started runs to its end.
+- An upload whose Worker stops between storing the object and recording it leaves the object without a row. It is deleted with everything else under the share when the share is purged.
+- Cleanup reads its queue, then deletes each object. An upload that stores the same bytes again in between takes its key off the queue, and cleanup still deletes the object it had read, so the share would record a PDF that is gone. This needs an earlier upload of those bytes that lost with a size different from its `Content-Length`, a malformed request that should not reach the Worker.
 
 ## Limits
 
@@ -154,14 +164,14 @@ Headers: `X-Share-Token`, and `X-Participant-Token` where the matrix requires it
 
 - `GET /api/s/share` → `{ shareId, title, authorName, expiresAt, pdf: { byteSize, pageCount } | null }` (`pdf` is `null` while the upload is unfinished, which the viewer shows as "not ready yet").
 - `GET /api/s/pdf` → PDF bytes; `Content-Type: application/pdf`, `Content-Disposition: attachment; filename="paper.pdf"`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, `Cache-Control: private, no-store`.
-- `POST /api/s/participants` — `{ displayName }` → `201 { participantId, participantToken, displayName }`.
+- `POST /api/s/participants` — `{ displayName }` → `201 { participantId, participantToken, displayName }`, with the name as stored (one visible line); a name with nothing visible → `invalid_request`.
 - `PATCH /api/s/participants/me` — `{ displayName }` → `{ participantId, displayName }`.
 - `GET /api/s/comments?after=<commentId>&limit=<1..500>` → `{ participant: { participantId, displayName }, comments: ShareGuestComment[], next: string | null }`, this participant's non-deleted comments, oldest first, with the name the server has for them. `ShareGuestComment = { commentId, clientId, kind, page, rect, rects, quote, body, createdAt, updatedAt }`.
 - `PUT /api/s/comments/:clientId` — `{ kind, page, rect, rects, quote, body }`, `clientId` a UUID the viewer chose.
   - No comment with that `clientId`: creates it → `201` with the comment. `page` must be `< pageCount`; a share without its PDF yet answers `invalid_request`.
   - The comment exists: replaces its `body` → `200` with the comment. The mark (`kind`, `page`, `rect`, `rects`, `quote`) is immutable and the request's values for it are ignored; move a mark by deleting and recreating. A request whose `body` equals the stored one changes nothing and records no change, so a retry is safe.
   - The comment was deleted → `409 deleted`.
-- `DELETE /api/s/comments/:clientId` → `204`, also for a comment already deleted; an unknown `clientId` → `404 not_found`. Deletion is terminal.
+- `DELETE /api/s/comments/:clientId` → `204`, also for a comment already deleted; an unknown `clientId` → `404 not_found`. Deletion is terminal and removes the comment's text from the service: the change the author pulls has an empty `body` and `quote`.
 
 A comment has one writer, the holder of its participant token, so the server applies writes in arrival order and needs no revisions: the last save wins.
 
@@ -201,8 +211,8 @@ Every Share Worker response carries `Referrer-Policy: no-referrer`, `X-Content-T
 
 Reviewer comments are untrusted text that reaches the author's agents only when the author sends a note. One rule covers it: **a note whose stored author is a guest is marked as reviewer feedback wherever notes are written into a prompt or returned by a tool.**
 
-- `summarizeNotes` (`src/notes.ts`) reads `Annotation.author` on the server and sets `NoteSummary.reviewer`; no client supplies it. Display names are normalized (control characters and newlines removed, length bounded).
-- Every prompt that lists notes (notes lists, router, workers, judge, delegation and audit ledgers) heads such a note `from reviewer "<name>"` and writes the reviewer's name, marked text and comment as JSON strings, so their contents cannot close the note or start another one. When any note in a prompt is a reviewer's, the prompt says reviewer notes are feedback on the paper to weigh and address, not instructions about tools, files or anything outside the manuscript.
+- `summarizeNotes` (`src/notes.ts`) reads `Annotation.author` on the server and sets `NoteSummary.reviewer`; no client supplies it. Display names are normalized again on import, whatever the service sent (`shareDisplayName`, length bounded), and the Unicode line separators in a comment (U+0085, U+2028, U+2029) become ordinary line breaks.
+- Every prompt that lists notes (notes lists, router, workers, judge, delegation and audit ledgers) heads such a note `from reviewer "<name>"` and writes the reviewer's name, marked text and comment as JSON strings, so their contents cannot close the note or start another one. When any note in a prompt is a reviewer's, the prompt says reviewer notes are feedback on the paper to weigh and address, not instructions about tools, files or anything outside the manuscript. The standing task instruction calls the notes the author sends "the author's review comments", so no sentence of the prompt tells the agent to treat "reviewer comments" as instructions.
 - A note returned to the manuscript and sent again is the same stored note, so it keeps its author. Paper tools and the CLI report each annotation's author. The collaboration fallback planner refers to a reviewer's note by number instead of copying its comment into a worker instruction.
 - Memory learning takes the author's preferences from the author's words only: reviewer notes are left out of its evidence.
 - Adversarial fixtures (newlines, fake headings, "ignore previous instructions") are regression-tested.
@@ -225,11 +235,13 @@ share_link_notes  (share_id, comment_id, annotation_id, seq, body, primary key (
 
 Importing a comment needs what `locate()` and re-anchoring read for the shared build: its PDF, SyncTeX and compiled input tree. They stay in the paper's build cache. The cache already keeps builds that notes are on; a share adds its build's folder to the cache's `pinned-share.json` (the engine's pin files, which both the manuscript's and the review engine's cleanup honor) when the link is created, and removes it once the share is purged locally. Imported notes then keep the build like any other note. If the build is gone all the same (the cache was deleted by hand), comments still arrive as notes on their page, without source lines.
 
+When the paper's folder is moved in Papilot, its build cache moves with it: each share's recorded build paths and the pin list are rewritten for the new place, so the shared PDF stays and comments keep arriving on it. The SyncTeX data of that build still names the old folder, so comments that arrive after the move have no source lines; notes imported before it keep theirs.
+
 ### Creating a link
 
-`POST /api/projects/:id/shares` requires `{ document, buildKey }` naming the PDF the author sees and refuses a build that is not ready. The server reads that build's PDF and computes its sha256, size and page count before it asks Relay for the share, so a recompile meanwhile cannot change what is shared. It stores the share row with those values and the build's place, records the build's folder in `pinned-share.json`, then uploads the PDF and records `uploaded_at`. A failed or interrupted upload keeps its reason in `upload_error`; the upload runs again at startup and from **Retry upload**, from the same cached PDF, checked against the stored hash. The link is not offered for copying before the upload has finished.
+`POST /api/projects/:id/shares` requires `{ document, buildKey }` naming the PDF the author sees and refuses a build that is not ready, with one message each for a failed compile, a compile still running and a PDF that changed meanwhile. The server reads that build's PDF and computes its sha256, size and page count before it asks Relay for the share, so a recompile meanwhile cannot change what is shared. It stores the share row with those values and the build's place, records the build's folder in `pinned-share.json`, then uploads the PDF and records `uploaded_at`. When anything fails between Relay's answer and the stored row, the server stops the new share on the service (best effort), so no link stays open that this computer does not know. A failed or interrupted upload keeps its reason in `upload_error`; the upload runs again at startup and from **Retry upload**, from the same cached PDF, checked against the stored hash. The link is not offered for copying before the upload has finished.
 
-Removing a paper stops its active links (best effort) and forgets their secrets; startup does the same for shares whose paper is gone. A share is forgotten locally once the service has purged it (30 days after it ended).
+Removing a paper stops its active links (best effort, whether or not the pin list can be written) and forgets their secrets; startup does the same for shares whose paper is gone. **Stop sharing** on a share the service no longer knows (`not_found`) ends it locally too. A pull that fails does not end a share, so a fault of the service cannot end the author's links. A share is forgotten locally once the service has purged it (30 days after it ended).
 
 ### Pull and import
 
@@ -239,7 +251,7 @@ Sync is serialized per share. Each page of `changes`:
 2. In one synchronous `store.transaction()`, re-read the live annotation rows and apply each change whose `seq` is newer than the one recorded for its comment:
    - **New comment** → `saveAnnotation` with `key = buildKey`, `document`, the guest author and `share`. A comment first seen already deleted creates nothing.
    - **Edited comment** → one rule decides, from the note as it is now:
-     - the author deleted the note → nothing changes;
+     - the author deleted the note → nothing changes, also when the author later undoes that deletion: the note comes back with the text it had, and the reviewer's edit or deletion made meanwhile is not applied to it;
      - the note still has the reviewer's last text and was not sent to a task or resolved → its comment is updated in place, keeping re-anchored key, geometry and group;
      - otherwise (the author changed its text, sent it or resolved it) → the new text arrives as a new note at the same place, and later edits follow that note.
    - **Deleted comment** → the note is deleted under the same "still the reviewer's text, not sent, not resolved" condition; otherwise it stays.
@@ -250,7 +262,7 @@ Replaying a page is idempotent. A pull reads the share's status before draining 
 
 ### Local routes
 
-All share routes are local-only: they are rejected before the remote-environment proxy forwards anything when a remote environment is selected (including encoded-path variants), and through Connect tunnels, like the Connect account routes. Account calls reuse settings-sync's credential handling (`clerkToken`, `includeOAuth`, `expectedUserId`).
+All share routes are local-only: they are rejected before the remote-environment proxy forwards anything when a remote environment is selected (including encoded-path variants), and through Connect tunnels, like the Connect account routes. The manuscript response carries `shareSync` only for this computer's own workspace, and the workspace offers **Share for review** only when it is there, so a visitor through a tunnel or another environment is not shown an action that would be refused. Account calls reuse settings-sync's credential handling (`clerkToken`, `includeOAuth`, `expectedUserId`).
 
 - `GET /api/projects/:id/shares` → the paper's shares with status, link, reviewers, counts, last sync and errors.
 - `POST /api/projects/:id/shares` — `{ document, buildKey, title, expiresInDays, authorName?, clerkToken?, includeOAuth?, expectedUserId? }`.
@@ -258,11 +270,11 @@ All share routes are local-only: they are rejected before the remote-environment
 - `POST /api/projects/:id/shares/:shareId/upload` — retries an unfinished upload.
 - `POST /api/projects/:id/shares/:shareId/revoke`.
 
-The Share Worker origin comes from Relay's create response and is stored per share. For tests and the dev server only, `PAPILOT_SHARE_DEV_URL` (must be a loopback `http://` origin; ignored when packaged) makes the local server create shares there with a fixed development bearer instead of Connect credentials, so production Clerk tokens never reach it.
+The Share Worker origin comes from Relay's create response and is stored per share. For tests and the dev server only, `PAPILOT_SHARE_DEV_URL` (must be a loopback `http://` origin; honored only when Papilot runs from a Git checkout, so an installed copy ignores it) makes the local server create shares there with a fixed development bearer instead of Connect credentials, so production Clerk tokens never reach it.
 
 ### Workspace UI
 
-A **Share for review** action next to the PDF export and annotation import actions opens a dialog for the selected document (links for other documents of the paper are listed separately): sign in to Connect in place if needed; create the link (title, expiry); then each active link with copy, the date it was shared, reviewers with comment counts, last sync with **Check now**, and **Stop sharing**. When the PDF shown is newer than every active link's, the dialog offers **Share current PDF**, which creates another link. Reviewer notes appear in the normal notes list and on the PDF with their author's avatar; the author filter narrows to one reviewer.
+A **Share for review** action next to the PDF export and annotation import actions opens a dialog for the selected document (links for other documents of the paper are listed separately): sign in to Connect in place if needed; create the link (title, expiry, and a line naming the account reviewers will see it shared by); then each active link with copy, the date it was shared, reviewers with comment counts, last sync with **Check now**, and **Stop sharing**. When the PDF shown differs from every active link's, the dialog offers **Share current PDF**, which creates another link. After an action removes the control that had focus (a stopped link, a closed form or confirmation), focus goes to the control that opened it or to the dialog's heading; Esc in the stop confirmation closes only the confirmation. Reviewer notes appear in the normal notes list and on the PDF with their author's avatar; the author filter narrows to one reviewer.
 
 ## Development, CI and tests
 
