@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -190,18 +191,43 @@ test('appImageUpdateInfo derives the gh-releases-zsync pattern from Papilot AppI
   assert.throws(() => appImageUpdateInfo('OtherApp-1.0.0.AppImage'), /Unexpected AppImage filename/);
 });
 
-test('the release publishes the AppImage before its zsync file and the desktop manifest last', () => {
+test('release uploads keep zsync paired with the available AppImage, including on retries', {
+  skip: process.platform === 'win32' && 'the release job runs in Bash on Linux',
+}, () => {
   const workflow = parseYaml(fs.readFileSync('.github/workflows/release.yml', 'utf8'));
-  const steps: { run?: string }[] = workflow.jobs.release.steps;
-  // gh uploads files within one command concurrently.
-  const uploads = steps.flatMap(step => step.run?.match(/^\s*gh release upload .+$/gm) ?? []);
-  const batch = (suffix: string) => uploads.findIndex(line => line.split(/\s+/).some(arg => arg.endsWith(suffix)));
-  const image = batch('.AppImage');
-  const zsync = batch('.AppImage.zsync');
-  const manifest = batch('/desktop.json');
-  assert.ok(image >= 0 && image < zsync, 'AppImage must finish uploading before zsync advertises it');
-  assert.ok(zsync < manifest);
-  assert.equal(manifest, uploads.length - 1);
+  const steps: { name: string; run?: string }[] = workflow.jobs.release.steps;
+  const script = steps.find(step => step.name === 'Attach tested desktop installers')?.run;
+  assert.ok(script);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-appimage-release-'));
+  const image = 'Papilot-1.2.3-linux-x86_64.AppImage';
+  const zsync = image + '.zsync';
+  try {
+    fs.mkdirSync(path.join(dir, 'release/desktop'), { recursive: true });
+    for (const file of [image, zsync, 'desktop.json']) fs.writeFileSync(path.join(dir, 'release/desktop', file), 'fixture');
+    // Record each gh call as one batch. Files in the same batch upload concurrently.
+    const run = (existing: string, fail = '') => {
+      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', `
+        gh() {
+          if [[ "$2" == view ]]; then echo "$EXISTING"; return; fi
+          echo "$*"
+          [[ -z "$FAIL" || "$*" != *"$FAIL"* ]]
+        }
+        ${script}`], {
+        cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, GITHUB_REF_NAME: 'v1.2.3', EXISTING: existing, FAIL: fail },
+      });
+      assert.equal(result.status, fail ? 1 : 0, result.stderr);
+      return result.stdout.trim().split('\n');
+    };
+    const uploads = [image, zsync, 'desktop.json'].map(file => `release upload v1.2.3 release/desktop/${file} --clobber`);
+    const remove = `release delete-asset v1.2.3 ${zsync} --yes`;
+    assert.deepEqual(run('other.AppImage.zsync'), uploads);
+    assert.deepEqual(run(zsync), [remove, ...uploads]);
+    assert.deepEqual(run(zsync, 'delete-asset'), [remove]);
+    assert.deepEqual(run(zsync, 'upload'), [remove, uploads[0]]);
+    assert.deepEqual(run('', zsync), uploads.slice(0, 2));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('ELF .upd_info embedding works across ELF64/ELF32 and preserves payload and file size', () => {

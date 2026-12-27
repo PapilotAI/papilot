@@ -145,6 +145,14 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
+          # On a rerun, retire each old delta file before --clobber replaces
+          # the AppImage it describes. Stop if the old file cannot be removed.
+          assets=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')
+          for file in release/desktop/*.AppImage.zsync; do
+            if grep -Fxq "${file##*/}" <<< "$assets"; then
+              gh release delete-asset "$GITHUB_REF_NAME" "${file##*/}" --yes
+            fi
+          done
           # gh uploads files in parallel. Publish update metadata only after
           # the files it advertises are available, with desktop.json last.
           gh release upload "$GITHUB_REF_NAME" release/desktop/*.dmg release/desktop/*.zip release/desktop/*.AppImage release/desktop/*.deb release/desktop/*.exe release/desktop/papilot-app-*.tgz --clobber
