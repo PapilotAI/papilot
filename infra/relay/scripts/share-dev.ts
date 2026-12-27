@@ -90,8 +90,6 @@ export async function createShareDev(data: string, origin: string) {
     transaction: pgliteTransaction(db),
     objects: files(join(data, "objects")),
     asset,
-    shareOrigin: origin,
-    shortOrigin: origin,
     async allow(scope, key) {
       const current = Math.floor(Date.now() / 60000);
       if (current !== minute) {
@@ -104,7 +102,7 @@ export async function createShareDev(data: string, origin: string) {
       return n <= (scope === "ip" ? 60 : 120);
     },
   };
-  const account = accounts(svc.transaction, svc);
+  const account = accounts(svc.transaction, origin);
   const owner = "development-" + randomUUID();
   return {
     close: () => pg.close(),

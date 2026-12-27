@@ -1,0 +1,8 @@
+{
+  "type": "participant",
+  "seq": 1,
+  "participant": {
+    "participantId": "prt_cccccccccccccccccccc",
+    "displayName": "Ada"
+  }
+}

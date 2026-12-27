@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off unsafeEffectTypeAssertion:off anyUnknownInErrorContext:off processEnvInEffect:off - test suite checks real workflow/source wiring, Alchemy stack registration, real migrations directory, in-memory Alchemist deploys, real Provisioning.deployMissing under CI, and local PG17 integration.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeNet from "node:net";
@@ -20,6 +21,7 @@ import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -54,15 +56,15 @@ import {
 } from "./clientConfig.ts";
 import * as Drizzle from "@alchemy.run/drizzle/Postgres";
 import type {
+  ShareAuthorView,
   ShareChangesResponse,
   ShareCommentState,
   ShareGuestComment,
   ShareParticipantCreateResponse,
-  ShareSnapshotReserveResponse,
 } from "../../../src/share-contract.ts";
-import { accounts } from "./shares/accounts.ts";
+import { accounts, deleteAccountShares } from "./shares/accounts.ts";
 import { transactionFor } from "./shares/core.ts";
-import { handle } from "./shares/handler.ts";
+import { handle, type Service } from "./shares/handler.ts";
 import * as RelayDb from "./db.ts";
 import {
   LOGICAL_DB_ADVISORY_LOCK_KEY,
@@ -780,70 +782,141 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
       client: { prepare: false, ssl: false },
     });
     const transaction = transactionFor(db);
-    const svc = {
-      shareOrigin: "https://share.test",
-      shortOrigin: "https://share.test",
+    const stored = new Map<string, string>();
+    const svc: Service = {
       transaction,
       allow: async () => true,
       asset: async () => new Response(),
       objects: {
-        put: async () => 5,
-        get: async () => new Response("%PDF-").body,
-        delete: async () => {},
+        put: async (key, stream) => {
+          const bytes = await new Response(stream).text();
+          stored.set(key, bytes);
+          return bytes.length;
+        },
+        get: async (key, size) => new Response(stored.get(key)?.slice(0, size) ?? "").body,
+        delete: async (key) => void stored.delete(key),
       },
     };
-    const user = accounts(transaction, svc);
+    const shareOrigin = "https://share.test";
     const owner = crypto.randomUUID();
-    const created = yield* user.create(
+    const created = yield* accounts(transaction, shareOrigin).create(
       owner,
-      new Request(svc.shareOrigin, { method: "POST", body: '{"title":"Test"}' }),
+      new Request(shareOrigin, { method: "POST", body: '{"title":"Test"}' }),
     );
-    const base = svc.shareOrigin + "/api/author/shares/" + created.shareId;
+    const base = shareOrigin + "/api/author/shares/" + created.shareId;
     const headers = { authorization: "Bearer " + created.authorKey };
-    return { svc, user, owner, base, headers, linkToken: created.linkToken };
+    const link = { "X-Share-Token": created.linkUrl.slice((shareOrigin + "/s/#").length) };
+    const upload = (bytes: string) =>
+      handle(
+        svc,
+        new Request(base + "/pdf", {
+          method: "PUT",
+          headers: {
+            ...headers,
+            "content-length": String(bytes.length),
+            "X-Pdf-Sha256": NodeCrypto.createHash("sha256").update(bytes).digest("hex"),
+            "X-Pdf-Pages": "1",
+          },
+          body: bytes,
+        }),
+      );
+    const key = (bytes: string) =>
+      created.shareId + "/" + NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+    const { shareId } = created;
+    return { svc, stored, owner, shareOrigin, base, headers, link, upload, key, shareId };
   });
 
-  it("serializes duplicate reservations and concurrent version allocation through the Worker database adapter", async () => {
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const { svc, user, owner, base, headers } = yield* makeShare;
-        const duplicate = crypto.randomUUID();
-        const results = yield* Effect.forEach(
-          [duplicate, crypto.randomUUID(), duplicate],
-          (uploadId) =>
-            handle(
-              svc,
-              new Request(base + "/snapshots", {
-                method: "POST",
-                headers,
-                body: JSON.stringify({
-                  uploadId,
-                  byteSize: 5,
-                  pageCount: 1,
-                  sha256: "a".repeat(64),
-                }),
-              }),
+  it("finalizes one PDF when uploads race through the Worker database adapter", async () => {
+    const admin = await openPgClient("postgres", "postgres");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const { svc, stored, base, headers, upload, key, shareId } = yield* makeShare;
+          const files = ["%PDF-1.7 a", "%PDF-1.7 b", "%PDF-1.7 a"];
+          const results = yield* Effect.forEach(files, upload, { concurrency: 3 });
+          const view = yield* handle(svc, new Request(base, { headers }));
+          const { pdf } = yield* Effect.promise(() => view.json() as Promise<ShareAuthorView>);
+          const winner = files.find((bytes) => key(bytes).endsWith(pdf!.sha256))!;
+          expect(results.map((response) => response.status)).toEqual(
+            files.map((bytes) => (bytes === winner ? 200 : 409)),
+          );
+          // Every object but the stored PDF's is queued for cleanup.
+          const queue = yield* Effect.promise(() =>
+            admin.query<{ readonly object_key: string }>(
+              "SELECT object_key FROM relay_share_gc WHERE object_key LIKE $1",
+              [shareId + "/%"],
             ),
-          { concurrency: 3 },
-        );
-        expect(results.map((r) => r.status).sort()).toEqual([200, 201, 201]);
-        const list = yield* user.list(owner);
-        expect(list.shares[0]?.commentCount).toBe(0);
-        const view = yield* handle(svc, new Request(base, { headers }));
-        expect(view.status).toBe(200);
-        const data = yield* Effect.promise(
-          () => view.json() as Promise<{ snapshots: Array<{ version: number }> }>,
-        );
-        expect(data.snapshots.map((s) => s.version)).toEqual([1, 2]);
-        expect((yield* handle(svc, new Request(base + "/changes", { headers }))).status).toBe(200);
-      }).pipe(Effect.scoped),
-    );
+          );
+          expect(stored.has(key(winner))).toBe(true);
+          expect(queue.rows.map((row) => row.object_key)).toEqual(
+            [...stored.keys()].filter((objectKey) => objectKey !== key(winner)),
+          );
+          expect((yield* handle(svc, new Request(base + "/changes", { headers }))).status).toBe(
+            200,
+          );
+        }).pipe(Effect.scoped),
+      );
+    } finally {
+      await admin.end();
+    }
+  });
+
+  it("enqueues the PDF of an upload that commits while its share is being deleted", async () => {
+    const admin = await openPgClient("postgres", "postgres");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const { svc, owner, key, shareId } = yield* makeShare;
+          const objectKey = key("%PDF-");
+          // Hold the share row as an upload does while it finalizes.
+          yield* Effect.promise(async () => {
+            await admin.query("BEGIN");
+            await admin.query("SELECT id FROM relay_shares WHERE id = $1 FOR UPDATE", [shareId]);
+            await admin.query(
+              "UPDATE relay_shares SET object_key = $2, byte_size = 5, sha256 = $3, page_count = 1 WHERE id = $1",
+              [shareId, objectKey, objectKey.slice(shareId.length + 1)],
+            );
+          });
+          const deleting = yield* svc
+            .transaction((db) => deleteAccountShares(db, owner))
+            .pipe(Effect.forkChild);
+          // The deletion is waiting on that row before the upload commits.
+          const watcher = yield* Effect.promise(() => openPgClient("postgres", "postgres"));
+          yield* Effect.promise(async () => {
+            try {
+              for (;;) {
+                const waiting = await watcher.query(
+                  "SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted",
+                );
+                if (waiting.rows.length > 0) break;
+                await new Promise((resolve) => setTimeout(resolve, 20));
+              }
+            } finally {
+              await watcher.end();
+            }
+            await admin.query("COMMIT");
+          });
+          yield* Fiber.join(deleting);
+          const { rows } = yield* Effect.promise(() =>
+            admin.query<{ readonly shares: string; readonly reason: string | null }>(
+              `SELECT (SELECT count(*) FROM relay_shares WHERE id = $1) AS shares,
+                 (SELECT reason FROM relay_share_gc WHERE object_key = $2) AS reason`,
+              [shareId, objectKey],
+            ),
+          );
+          expect(rows).toEqual([{ shares: "0", reason: "account" }]);
+        }).pipe(Effect.scoped),
+      );
+    } finally {
+      await admin.query("ROLLBACK").catch(() => undefined);
+      await admin.end();
+    }
   });
 
   it("pages every sequence once while reviewers concurrently create, edit, delete and rename", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {
-        const { svc, base, headers, linkToken } = yield* makeShare;
+        const { svc, shareOrigin, base, headers, link, upload } = yield* makeShare;
         const send = <A = void>(
           status: number,
           method: string,
@@ -856,9 +929,7 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
             new Request(url, {
               method,
               headers: auth,
-              ...(body === undefined
-                ? {}
-                : { body: typeof body === "string" ? body : JSON.stringify(body) }),
+              ...(body === undefined ? {} : { body: JSON.stringify(body) }),
             }),
           ).pipe(
             Effect.flatMap((response) =>
@@ -868,27 +939,9 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
               }),
             ),
           );
-        const { snapshotId } = yield* send<ShareSnapshotReserveResponse>(
-          201,
-          "POST",
-          base + "/snapshots",
-          headers,
-          {
-            uploadId: crypto.randomUUID(),
-            byteSize: 5,
-            pageCount: 1,
-            sha256: "a".repeat(64),
-          },
-        );
-        yield* send(
-          200,
-          "PUT",
-          base + "/snapshots/" + snapshotId + "/pdf",
-          { ...headers, "content-length": "5" },
-          "%PDF-",
-        );
-        const guest = svc.shareOrigin + "/api/s/";
-        const link = { "X-Share-Token": linkToken };
+        expect((yield* upload("%PDF-")).status).toBe(200);
+        const guest = shareOrigin + "/api/s/";
+        const mark = { kind: null, page: 0, rect: [0, 0, 1, 1], rects: [], quote: "" };
         const reviewers = yield* Effect.forEach(
           [1, 2, 3],
           (n) =>
@@ -907,15 +960,7 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
                   "PUT",
                   guest + "comments/" + crypto.randomUUID(),
                   auth,
-                  {
-                    snapshotId,
-                    kind: null,
-                    page: 0,
-                    rect: [0, 0, 1, 1],
-                    rects: [],
-                    quote: "",
-                    body,
-                  },
+                  { ...mark, body },
                 );
               const edit = yield* create("original");
               const remove = yield* create("remove");
@@ -962,15 +1007,10 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
               {
                 added: create("new " + n),
                 edited: send(200, "PUT", guest + "comments/" + edit.clientId, auth, {
-                  baseRevision: 1,
+                  ...mark,
                   body: "edited " + n,
                 }),
-                deleted: send(
-                  204,
-                  "DELETE",
-                  guest + "comments/" + remove.clientId + "?revision=1",
-                  auth,
-                ),
+                deleted: send(204, "DELETE", guest + "comments/" + remove.clientId, auth),
                 renamed: send(200, "PATCH", guest + "participants/me", auth, {
                   displayName: "Renamed " + n,
                 }),
@@ -993,18 +1033,16 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
           expect(comments.get(edit.commentId)).toMatchObject({
             participantId,
             body: "edited " + n,
-            revision: 2,
             deletedAt: null,
           });
           expect(comments.get(remove.commentId)).toMatchObject({
             participantId,
-            revision: 2,
+            body: "remove",
             deletedAt: expect.any(String),
           });
           expect(comments.get(results[i]!.added.commentId)).toMatchObject({
             participantId,
             body: "new " + n,
-            revision: 1,
             deletedAt: null,
           });
         });

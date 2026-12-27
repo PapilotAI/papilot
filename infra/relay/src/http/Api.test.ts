@@ -137,14 +137,11 @@ describe("client compatibility", () => {
   };
 
   it.effect(
-    "creates, lists and revokes account shares and refuses quota or deletion violations",
+    "creates account shares and refuses invalid input, the quota and accounts pending deletion",
     () =>
       Effect.gen(function* () {
         const { db } = yield* makePgliteRelayDb;
-        const service = accounts(pgliteTransaction(db), {
-          shareOrigin: "https://share.papilot.ai",
-          shortOrigin: "https://papilot.ai",
-        });
+        const service = accounts(pgliteTransaction(db), "https://share.papilot.ai");
         const app = yield* clientApp([], null, undefined, Layer.succeed(ShareAccounts, service));
         const send = (method: string, status: number, path = "", body = '{"title":"Paper"}') =>
           Effect.promise(async () => {
@@ -160,25 +157,18 @@ describe("client compatibility", () => {
             return result ? JSON.parse(result) : null;
           });
         const created = yield* send("POST", 201);
-        expect(created.linkUrl).toBe("https://papilot.ai/s/#" + created.linkToken);
-        expect(created.directLinkUrl).toBe(created.shareOrigin + "/s/#" + created.linkToken);
-        expect(created.authorKey).toHaveLength(43);
-        expect(created.linkToken).toHaveLength(22);
-        expect((yield* send("GET", 200)).shares).toEqual([
-          {
-            shareId: created.shareId,
-            title: "Paper",
-            status: "active",
-            participantCount: 0,
-            commentCount: 0,
-            expiresAt: created.expiresAt,
-            createdAt: expect.any(String),
-          },
-        ]);
-        yield* send("DELETE", 204, "/" + created.shareId);
-        yield* send("DELETE", 204, "/" + created.shareId);
-        expect((yield* send("GET", 200)).shares[0].status).toBe("revoked");
-        expect((yield* send("DELETE", 404, "/unknown")).code).toBe("not_found");
+        expect(created).toEqual({
+          shareId: expect.stringMatching(/^shr_[a-z2-7]{20}$/),
+          authorKey: expect.stringMatching(/^[\w-]{43}$/),
+          shareOrigin: "https://share.papilot.ai",
+          linkUrl: expect.stringMatching(/^https:\/\/share\.papilot\.ai\/s\/#[\w-]{22}$/),
+          expiresAt: expect.any(String),
+        });
+        const days = (Date.parse(created.expiresAt) - Date.now()) / 86_400_000;
+        expect(Math.round(days)).toBe(30);
+        // Listing and stopping an account's shares is not part of Relay.
+        yield* send("GET", 404);
+        yield* send("DELETE", 404, "/" + created.shareId);
         yield* send("POST", 413, "", " ".repeat(65537));
         yield* send("POST", 413, "", JSON.stringify({ title: "a".repeat(201) }));
         yield* send("POST", 413, "", JSON.stringify({ title: "a", authorName: "a".repeat(121) }));

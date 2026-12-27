@@ -1402,11 +1402,6 @@ export class RelayAccountPendingDeletionError extends Schema.TaggedError<RelayAc
   { code: Schema.Literal("account_pending_deletion"), traceId: TrimmedNonEmptyString },
   { httpApiStatus: 409 },
 ) {}
-export class RelayShareNotFoundError extends Schema.TaggedError<RelayShareNotFoundError>()(
-  "RelayShareNotFoundError",
-  { code: Schema.Literal("not_found"), traceId: TrimmedNonEmptyString },
-  { httpApiStatus: 404 },
-) {}
 export class RelayShareQuotaError extends Schema.TaggedError<RelayShareQuotaError>()(
   "RelayShareQuotaError",
   { code: Schema.Literal("quota_exceeded"), traceId: TrimmedNonEmptyString },
@@ -1524,17 +1519,6 @@ const RelayClientGroup = HttpApiGroup.make("client")
         RelayShareSizeError,
         RelayShareInputError,
       ],
-    }),
-    HttpApiEndpoint.get("listShares", "/v1/client/shares", {
-      headers: RelayBearerRequestHeaders,
-      success: Shares.ShareAccountListResponse,
-      error: RelayAuthAndInternalErrors,
-    }),
-    HttpApiEndpoint.delete("deleteShare", "/v1/client/shares/:shareId", {
-      headers: RelayBearerRequestHeaders,
-      params: { shareId: TrimmedNonEmptyString },
-      success: HttpApiSchema.NoContent,
-      error: [...RelayAuthAndInternalErrors, RelayShareNotFoundError],
     }),
     HttpApiEndpoint.get("getSettingsSync", "/v1/client/settings-sync", {
       headers: RelayBearerRequestHeaders,

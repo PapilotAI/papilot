@@ -18,20 +18,12 @@ export const transactionFor =
   (run) =>
     db.$client.withTransaction(run(db));
 export type Share = typeof relayShares.$inferSelect;
-export type Origins = { shareOrigin: string; shortOrigin: string };
 export const day = 86_400_000;
 export const purgeTime = (end: Date) => new Date(+end + limits.retentionDays * day);
 export const status = (share: Share, now: Date): "revoked" | "expired" | "active" =>
   share.status === "revoked" ? "revoked" : share.expiresAt <= now ? "expired" : "active";
-export function urls({ shareOrigin, shortOrigin }: Origins, linkToken: string) {
-  return {
-    linkToken,
-    linkUrl: shortOrigin + "/s/#" + linkToken,
-    directLinkUrl: shareOrigin + "/s/#" + linkToken,
-  };
-}
 
-export function id(prefix: "shr" | "snp" | "prt" | "cmt") {
+export function id(prefix: "shr" | "prt" | "cmt") {
   return (
     prefix +
     "_" +
@@ -55,30 +47,24 @@ export function matches(stored: string, supplied: string) {
   return a.length === 64 && b.length === 64 && timingSafeEqual(a, b);
 }
 
-type Code = typeof Contracts.ShareError.Type.code;
+type Code = typeof Contracts.ShareErrorCode.Type;
 const errors: Record<Code, [number, string]> = {
   not_found: [404, "Share or resource not found."],
   revoked: [410, "This share has been revoked."],
   expired: [410, "This share has expired."],
-  closed: [403, "This share is closed for comments."],
   invalid_request: [400, "Invalid request."],
   too_large: [413, "The request exceeds a size limit."],
   not_pdf: [400, "The uploaded file is not a PDF."],
-  hash_mismatch: [400, "The uploaded bytes do not match the reservation."],
+  hash_mismatch: [400, "The uploaded bytes do not match their SHA-256 or length."],
   quota_exceeded: [429, "Share quota exceeded."],
   rate_limited: [429, "Too many requests. Please try again later."],
-  revision_conflict: [409, "This comment has changed."],
   deleted: [409, "This comment has been deleted."],
-  stale_snapshot: [409, "A newer PDF is available."],
-  upload_conflict: [409, "Upload conflicts with the reservation."],
+  upload_conflict: [409, "This share already has a different PDF."],
 };
-export class Failure extends Data.TaggedError("ShareFailure")<{
-  code: Code;
-  current?: typeof Contracts.ShareGuestComment.Type;
-}> {
+export class Failure extends Data.TaggedError("ShareFailure")<{ code: Code }> {
   response() {
     const [status, error] = errors[this.code];
-    return json({ code: this.code, error, current: this.current }, status);
+    return json({ error, code: this.code } satisfies typeof Contracts.ShareError.Type, status);
   }
 }
 export const fail = (code: Code) => Effect.fail(new Failure({ code }));

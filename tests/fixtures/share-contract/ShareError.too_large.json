@@ -1,4 +1,4 @@
 {
-  "error": "too large",
+  "error": "The request exceeds a size limit.",
   "code": "too_large"
 }

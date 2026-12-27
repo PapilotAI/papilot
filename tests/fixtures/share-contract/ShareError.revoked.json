@@ -1,4 +1,4 @@
 {
-  "error": "revoked",
+  "error": "This share has been revoked.",
   "code": "revoked"
 }

@@ -312,10 +312,14 @@ export const relayShares = pgTable(
     status: text("status", { enum: ["active", "revoked"] })
       .notNull()
       .default("active"),
-    acceptingComments: boolean("accepting_comments").notNull().default(true),
     linkTokenHash: digest("link_token_hash").unique(),
     authorKeyHash: digest("author_key_hash"),
     nextSeq: sequence("next_seq").default(0),
+    // The PDF. All four are null until its upload is finalized, then never change.
+    objectKey: text("object_key").unique(),
+    byteSize: bigint("byte_size", { mode: "number" }),
+    sha256: char("sha256", { length: 64 }),
+    pageCount: integer("page_count"),
     createdAt: instant("created_at").notNull().defaultNow(),
     updatedAt: instant("updated_at").notNull().defaultNow(),
     expiresAt: instant("expires_at").notNull(),
@@ -332,33 +336,6 @@ const shareId = () =>
   text("share_id")
     .notNull()
     .references(() => relayShares.id, { onDelete: "cascade" });
-
-export const relayShareSnapshots = pgTable(
-  "relay_share_snapshots",
-  {
-    id: text("id").primaryKey(),
-    shareId: shareId(),
-    uploadId: uuid("upload_id").notNull(),
-    version: integer("version").notNull(),
-    status: text("status", { enum: ["pending", "ready", "failed"] })
-      .notNull()
-      .default("pending"),
-    objectKey: text("object_key").notNull().unique(),
-    byteSize: sequence("byte_size"),
-    sha256: digest("sha256"),
-    pageCount: integer("page_count").notNull(),
-    createdAt: instant("created_at").notNull().defaultNow(),
-    readyAt: instant("ready_at"),
-  },
-  (t) => [
-    uniqueIndex("idx_share_snapshot_id").on(t.shareId, t.id),
-    uniqueIndex("idx_share_snapshot_version").on(t.shareId, t.version),
-    uniqueIndex("idx_share_snapshot_upload").on(t.shareId, t.uploadId),
-    index("idx_share_snapshot_pending")
-      .on(t.createdAt)
-      .where(sql`${t.status} = 'pending'`),
-  ],
-);
 
 export const relayShareParticipants = pgTable(
   "relay_share_participants",
@@ -383,7 +360,6 @@ export const relayShareComments = pgTable(
   {
     id: text("id").primaryKey(),
     shareId: shareId(),
-    snapshotId: text("snapshot_id").notNull(),
     participantId: text("participant_id").notNull(),
     clientId: uuid("client_id").notNull(),
     kind: text("kind", { enum: ["delete", "point"] }),
@@ -392,17 +368,12 @@ export const relayShareComments = pgTable(
     rects: jsonb("rects").notNull().$type<readonly ShareRect[]>(),
     quote: varchar("quote", { length: 4000 }).notNull(),
     body: varchar("body", { length: 10000 }).notNull(),
-    revision: integer("revision").notNull().default(1),
     seq: sequence("seq"),
     createdAt: instant("created_at").notNull().defaultNow(),
     updatedAt: instant("updated_at").notNull().defaultNow(),
     deletedAt: instant("deleted_at"),
   },
   (t) => [
-    foreignKey({
-      columns: [t.shareId, t.snapshotId],
-      foreignColumns: [relayShareSnapshots.shareId, relayShareSnapshots.id],
-    }).onDelete("cascade"),
     foreignKey({
       columns: [t.shareId, t.participantId],
       foreignColumns: [relayShareParticipants.shareId, relayShareParticipants.id],

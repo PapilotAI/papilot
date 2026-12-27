@@ -3,74 +3,53 @@ import { EffectDrizzleQueryError } from "drizzle-orm/effect-core";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { isSqlError } from "effect/sql/SqlError";
-import {
-  SHARE_LIMITS as limits,
-  SHARE_HEADER_LINK,
-  SHARE_HEADER_PARTICIPANT,
-} from "../../../../src/share-contract.ts";
-import * as C from "../../packages/contracts/src/shares.ts";
+import { SHARE_HEADER_LINK, SHARE_HEADER_PARTICIPANT } from "../../../../src/share-contract.ts";
+import type * as C from "../../packages/contracts/src/shares.ts";
 import {
   relayShares as shares,
-  relayShareSnapshots as snapshots,
   relayShareParticipants as people,
   relayShareComments as comments,
 } from "../persistence/schema.ts";
 import { revoke } from "./accounts.ts";
-import { changes, latest, ownComments, participant, writeComment } from "./comments.ts";
+import { changes, deleteComment, ownComments, participant, putComment } from "./comments.ts";
 import {
-  day,
-  decode,
   empty,
   fail,
   Failure,
   hash,
   json,
   matches,
-  purgeTime,
   readBody,
-  secret,
   status,
-  textField,
-  urls,
   type Db,
-  type Origins,
   type Share,
   type Transaction,
 } from "./core.ts";
 import {
-  findSnapshot,
+  announcedPdf,
+  download,
   ObjectStoreError,
-  pdf,
-  reservation,
-  reserve,
+  pdfView,
+  storedPdf,
   upload,
   type Objects,
 } from "./objects.ts";
 
-export interface Service extends Origins {
+export interface Service {
   transaction: Transaction;
   objects: Objects;
   allow: (scope: "ip" | "participant", key: string) => Promise<boolean>;
   asset: (path: string) => Promise<Response>;
 }
 
-function summary(share: Share, now: Date) {
-  return {
-    shareId: share.id,
-    title: share.title,
-    status: status(share, now),
-    expiresAt: share.expiresAt.toISOString(),
-    authorName: share.authorName,
-    acceptingComments: share.acceptingComments,
-  };
-}
+const summary = (share: Share) => ({
+  shareId: share.id,
+  title: share.title,
+  authorName: share.authorName,
+  expiresAt: share.expiresAt.toISOString(),
+});
 
 const authorView = Effect.fnUntraced(function* (db: Db, share: Share, now: Date) {
-  const versions = yield* db
-    .select()
-    .from(snapshots)
-    .where(eq(snapshots.shareId, share.id))
-    .orderBy(snapshots.version);
   const participants = yield* db
     .select({
       participantId: people.id,
@@ -79,7 +58,7 @@ const authorView = Effect.fnUntraced(function* (db: Db, share: Share, now: Date)
     })
     .from(people)
     .where(eq(people.shareId, share.id))
-    .orderBy(people.createdAt);
+    .orderBy(people.createdAt, people.id);
   // Grouped rather than correlated: Drizzle leaves a column of the outer
   // table unqualified in a subquery, where it names the comment's own column.
   const counts = yield* db
@@ -88,16 +67,12 @@ const authorView = Effect.fnUntraced(function* (db: Db, share: Share, now: Date)
     .where(and(eq(comments.shareId, share.id), isNull(comments.deletedAt)))
     .groupBy(comments.participantId);
   const written = new Map(counts.map(({ participantId, n }) => [participantId, n]));
+  const pdf = storedPdf(share);
   return json({
-    ...summary(share, now),
+    ...summary(share),
+    status: status(share, now),
     createdAt: share.createdAt.toISOString(),
-    snapshots: versions.map((row) => ({
-      ...reservation(row),
-      byteSize: row.byteSize,
-      sha256: row.sha256,
-      pageCount: row.pageCount,
-      createdAt: row.createdAt.toISOString(),
-    })),
+    pdf: pdf && pdfView(pdf),
     participants: participants.map((p) => ({
       ...p,
       lastSeenAt: p.lastSeenAt.toISOString(),
@@ -117,17 +92,11 @@ const author = Effect.fnUntraced(function* (
   if (!token) return yield* fail("not_found");
   const digest = yield* hash(token);
   const route = request.method + " " + path;
-  // Drain bounded JSON before locking the share, but report validation errors
-  // only after checking credentials and lifecycle.
-  const body = yield* Effect.exit(
-    route === "PATCH " || route === "POST /snapshots" ? readBody(request) : Effect.succeed(null),
-  );
   const result = yield* svc.transaction((db) =>
     Effect.gen(function* () {
       const read = request.method === "GET";
       if (read) yield* db.execute(sql`set transaction isolation level repeatable read`);
-      const where = eq(shares.id, shareId);
-      const lookup = db.select().from(shares).where(where);
+      const lookup = db.select().from(shares).where(eq(shares.id, shareId));
       const [share] = yield* read ? lookup : lookup.for("update");
       const now = new Date();
       if (!share || !matches(share.authorKeyHash, digest) || share.purgeAfter <= now)
@@ -135,55 +104,25 @@ const author = Effect.fnUntraced(function* (
       if (route === "GET ") return yield* authorView(db, share, now);
       if (route === "GET /changes") return yield* changes(db, shareId, url.searchParams);
       const lifecycle = status(share, now);
-      if (lifecycle !== "active") return yield* fail(lifecycle);
-      if (route === "PATCH ") {
-        const patch = yield* decode(C.ShareAuthorPatch, yield* body);
-        if (patch.title !== undefined) yield* textField(patch.title, limits.titleChars);
-        if (patch.authorName != null) yield* textField(patch.authorName, limits.authorNameChars);
-        const { expiresAt: date, ...fields } = patch;
-        const expiresAt = date === undefined ? share.expiresAt : new Date(date);
-        if (
-          date !== undefined &&
-          (!/^\d{4}-\d\d-\d\dT/.test(date) ||
-            !Number.isFinite(+expiresAt) ||
-            +expiresAt < +share.createdAt + limits.expiresInDays.min * day ||
-            expiresAt <= now ||
-            +expiresAt > +now + limits.expiresInDays.max * day)
-        )
-          return yield* fail("invalid_request");
-        const [updated] = yield* db
-          .update(shares)
-          .set({
-            ...fields,
-            expiresAt,
-            purgeAfter: purgeTime(expiresAt),
-            updatedAt: now,
-          })
-          .where(where)
-          .returning();
-        return yield* authorView(db, updated!, now);
-      }
-      if (route === "POST /rotate-link") {
-        const token = secret(16);
-        yield* db
-          .update(shares)
-          .set({ linkTokenHash: yield* hash(token), updatedAt: now })
-          .where(where);
-        return json(urls(svc, token));
-      }
       if (route === "POST /revoke") {
-        yield* revoke(db, share, now);
+        if (lifecycle === "active") yield* revoke(db, share, now);
         return empty();
       }
-      if (route === "POST /snapshots") return yield* reserve(db, shareId, yield* body);
-      const snapshot = /^PUT \/snapshots\/([^/]+)\/pdf$/.exec(route);
-      if (snapshot) return yield* findSnapshot(db, shareId, snapshot[1]!);
+      if (route === "PUT /pdf") {
+        if (lifecycle !== "active") return yield* fail(lifecycle);
+        const announced = yield* announcedPdf(shareId, request.headers);
+        const stored = storedPdf(share);
+        if (!stored) return announced;
+        // A share has one PDF. Sending it again changes nothing.
+        if (stored.sha256 !== announced.sha256) return yield* fail("upload_conflict");
+        return json(pdfView(stored));
+      }
       return yield* fail("not_found");
     }),
   );
   return result instanceof Response
     ? result
-    : yield* upload(svc.transaction, svc.objects, result, request);
+    : yield* upload(svc.transaction, svc.objects, shareId, result, request.body);
 });
 
 const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: URL) {
@@ -205,6 +144,8 @@ const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: 
     )
       return yield* fail("rate_limited");
   }
+  // Drain bounded JSON before locking the share, but report validation errors
+  // only after checking credentials and lifecycle.
   const body = yield* Effect.exit(
     write && request.method !== "DELETE" ? readBody(request) : Effect.succeed(null),
   );
@@ -220,49 +161,31 @@ const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: 
       const lifecycle = status(share, now);
       if (lifecycle !== "active") return yield* fail(lifecycle);
       const shareId = share.id;
+      const pdf = storedPdf(share);
       if (route === "GET /share") {
-        const row = yield* latest(db, shareId);
         return json({
-          ...summary(share, now),
-          snapshot: row
-            ? {
-                snapshotId: row.id,
-                version: row.version,
-                pageCount: row.pageCount,
-                byteSize: row.byteSize,
-                createdAt: row.createdAt.toISOString(),
-              }
-            : null,
+          ...summary(share),
+          pdf: pdf && { byteSize: pdf.byteSize, pageCount: pdf.pageCount },
         } satisfies typeof C.ShareGuestView.Type);
       }
-      const snapshot = /^GET \/snapshots\/([^/]+)\/pdf$/.exec(route);
-      if (snapshot) return yield* findSnapshot(db, shareId, snapshot[1]!);
-      if (route === "POST /participants") {
-        if (!share.acceptingComments) return yield* fail("closed");
-        return yield* participant(db, shareId, yield* body);
-      }
+      if (route === "GET /pdf") return pdf ?? (yield* fail("not_found"));
+      if (route === "POST /participants") return yield* participant(db, shareId, yield* body);
       if (!personHash) return yield* fail("not_found");
       const scope = and(eq(people.shareId, shareId), eq(people.tokenHash, personHash));
       const [person] = yield* db.select().from(people).where(scope);
       if (!person || !matches(person.tokenHash, personHash)) return yield* fail("not_found");
-      if (write && !share.acceptingComments) return yield* fail("closed");
       if (route === "PATCH /participants/me")
         return yield* participant(db, shareId, yield* body, person);
       yield* db.update(people).set({ lastSeenAt: now }).where(scope);
       if (route === "GET /comments") return yield* ownComments(db, person, url.searchParams);
       const comment = /^(PUT|DELETE) \/comments\/([^/]+)$/.exec(route);
-      if (comment)
-        return yield* writeComment(
-          db,
-          person,
-          comment[2]!,
-          yield* body,
-          request.method === "DELETE" ? url.searchParams : null,
-        );
-      return yield* fail("not_found");
+      if (!comment) return yield* fail("not_found");
+      return yield* comment[1] === "PUT"
+        ? putComment(db, person, pdf?.pageCount ?? null, comment[2]!, yield* body)
+        : deleteComment(db, person, comment[2]!);
     }),
   );
-  return result instanceof Response ? result : yield* pdf(svc.objects, result);
+  return result instanceof Response ? result : yield* download(svc.objects, result);
 });
 
 const csp =

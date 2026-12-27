@@ -1,31 +1,39 @@
 {
+  "participant": {
+    "participantId": "prt_cccccccccccccccccccc",
+    "displayName": "Ada"
+  },
   "comments": [
     {
-      "snapshotId": "snp_bbbbbbbbbbbbbbbbbbbb",
       "kind": null,
       "page": 0,
       "rect": [
-        0,
-        0,
-        1,
-        1
+        0.1,
+        0.2,
+        0.9,
+        0.25
       ],
       "rects": [
         [
-          0,
-          0,
-          1,
-          1
+          0.1,
+          0.2,
+          0.9,
+          0.25
+        ],
+        [
+          0.1,
+          0.25,
+          0.4,
+          0.3
         ]
       ],
       "quote": "Text",
       "body": "Expand this.",
       "commentId": "cmt_dddddddddddddddddddd",
-      "revision": 1,
+      "clientId": "a942ae81-4aba-4c3e-a1ce-697510c67e78",
       "createdAt": "2026-12-01T12:00:00.000Z",
-      "updatedAt": "2026-12-01T12:00:00.000Z",
-      "clientId": "a942ae81-4aba-4c3e-a1ce-697510c67e78"
+      "updatedAt": "2026-12-02T09:30:00.000Z"
     }
   ],
-  "next": null
+  "next": "cmt_dddddddddddddddddddd"
 }

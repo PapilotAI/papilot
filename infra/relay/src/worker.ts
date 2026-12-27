@@ -426,14 +426,7 @@ export const layer = Api.make(
           EnvironmentLinks.layer,
           ManagedEndpointAllocations.layer,
           ManagedTunnelLimits.layer,
-          Layer.succeed(
-            ShareAccounts,
-            accounts(transactionFor(db), {
-              shareOrigin: `https://${shareDomain}`,
-              shortOrigin:
-                stage === "prod" ? `https://${relayApiZoneName}` : `https://${shareDomain}`,
-            }),
-          ),
+          Layer.succeed(ShareAccounts, accounts(transactionFor(db), `https://${shareDomain}`)),
           SettingsSync.layer,
           ActivitySync.layer,
         ),

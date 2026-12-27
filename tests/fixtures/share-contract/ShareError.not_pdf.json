@@ -1,4 +1,4 @@
 {
-  "error": "not pdf",
+  "error": "The uploaded file is not a PDF.",
   "code": "not_pdf"
 }

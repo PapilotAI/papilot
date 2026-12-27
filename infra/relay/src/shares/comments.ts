@@ -1,18 +1,16 @@
-import { and, count, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, count, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { SHARE_LIMITS as limits } from "../../../../src/share-contract.ts";
 import * as C from "../../packages/contracts/src/shares.ts";
 import {
   relayShareComments as comments,
   relayShareParticipants as people,
-  relayShareSnapshots as snapshots,
   relayShares,
 } from "../persistence/schema.ts";
 import {
   decode,
   empty,
   fail,
-  Failure,
   hash,
   id,
   json,
@@ -27,27 +25,24 @@ type Comment = typeof comments.$inferSelect;
 type Participant = typeof people.$inferSelect;
 
 const ref = (p: Participant) => ({ participantId: p.id, displayName: p.displayName });
-const fields = ({
-  snapshotId,
-  kind,
-  page,
-  rect,
-  rects,
-  quote,
-  body,
-}: typeof C.ShareGuestCommentCreate.Type) => ({ snapshotId, kind, page, rect, rects, quote, body });
 const state = (c: Comment) => ({
-  ...fields(c),
   commentId: c.id,
-  revision: c.revision,
+  kind: c.kind,
+  page: c.page,
+  rect: c.rect,
+  rects: c.rects,
+  quote: c.quote,
+  body: c.body,
   createdAt: c.createdAt.toISOString(),
   updatedAt: c.updatedAt.toISOString(),
 });
-const guest = (c: Comment) => ({ ...state(c), clientId: c.clientId });
-const conflict = (c: Comment) =>
-  Effect.fail(new Failure({ code: "revision_conflict", current: guest(c) }));
+const guest = (c: Comment): typeof C.ShareGuestComment.Type => ({
+  ...state(c),
+  clientId: c.clientId,
+});
 const validRect = ([x, y, x1, y1]: typeof C.ShareRect.Type) =>
   0 <= x && x <= x1 && x1 <= 1 && 0 <= y && y <= y1 && y1 <= 1;
+// The caller holds the share row lock, so sequence order is commit order.
 const next = Effect.fnUntraced(function* (db: Db, shareId: string) {
   const [row] = yield* db
     .update(relayShares)
@@ -55,15 +50,6 @@ const next = Effect.fnUntraced(function* (db: Db, shareId: string) {
     .where(eq(relayShares.id, shareId))
     .returning({ seq: relayShares.nextSeq });
   return row!.seq;
-});
-export const latest = Effect.fnUntraced(function* (db: Db, shareId: string) {
-  const [snapshot] = yield* db
-    .select()
-    .from(snapshots)
-    .where(and(eq(snapshots.shareId, shareId), eq(snapshots.status, "ready")))
-    .orderBy(desc(snapshots.version))
-    .limit(1);
-  return snapshot;
 });
 
 export const participant = Effect.fnUntraced(function* (
@@ -97,6 +83,8 @@ export const participant = Effect.fnUntraced(function* (
 
 const pageSize = (query: URLSearchParams) =>
   numberParam(query.get("limit"), limits.pageSize, 1, limits.pageSize);
+const ownedBy = (p: Participant) =>
+  and(eq(comments.shareId, p.shareId), eq(comments.participantId, p.id));
 
 export const ownComments = Effect.fnUntraced(function* (
   db: Db,
@@ -105,7 +93,7 @@ export const ownComments = Effect.fnUntraced(function* (
 ) {
   const limit = yield* pageSize(query);
   const after = query.get("after");
-  const own = and(eq(comments.shareId, p.shareId), eq(comments.participantId, p.id));
+  const own = ownedBy(p);
   let cursor;
   if (after !== null) {
     if (!/^cmt_[a-z2-7]{20}$/.test(after)) return yield* fail("invalid_request");
@@ -126,57 +114,45 @@ export const ownComments = Effect.fnUntraced(function* (
     .orderBy(comments.createdAt, comments.id)
     .limit(limit + 1);
   return json({
+    participant: ref(p),
     comments: rows.slice(0, limit).map(guest),
     next: rows.length > limit ? rows[limit - 1]!.id : null,
-  });
+  } satisfies typeof C.ShareGuestCommentsResponse.Type);
 });
 
-export const writeComment = Effect.fnUntraced(function* (
+/** Create the comment, or replace the text of the one this participant already saved under `clientId`. */
+export const putComment = Effect.fnUntraced(function* (
   db: Db,
-  person: Participant,
+  p: Participant,
+  pageCount: number | null,
   clientId: string,
   body: unknown,
-  deletion: URLSearchParams | null,
 ) {
   if (!uuid(clientId)) return yield* fail("invalid_request");
-  const { shareId, id: participantId } = person;
-  const own = and(eq(comments.shareId, shareId), eq(comments.participantId, participantId));
+  const input = yield* decode(C.ShareGuestCommentPut, body);
+  const own = ownedBy(p);
   const key = and(own, eq(comments.clientId, clientId));
   const [current] = yield* db.select().from(comments).where(key);
-  if (current?.deletedAt) return deletion ? empty() : yield* fail("deleted");
-  if (deletion || (typeof body === "object" && body && "baseRevision" in body)) {
-    if (!current) return yield* fail("not_found");
-    const edit = deletion ? null : yield* decode(C.ShareGuestCommentEdit, body);
-    const revision = edit?.baseRevision ?? (yield* numberParam(deletion!.get("revision"), 0, 1));
-    if (revision !== current.revision) return yield* conflict(current);
-    if (edit) yield* textField(edit.body, limits.bodyChars, current.kind === "delete");
-    const now = new Date();
+  if (current) {
+    if (current.deletedAt) return yield* fail("deleted");
+    // The mark never changes, so only the request's text is read. Saving the
+    // stored text again is a retry: it changes nothing and records no change.
+    yield* textField(input.body, limits.bodyChars, current.kind === "delete");
+    if (input.body === current.body) return json(guest(current));
     const [updated] = yield* db
       .update(comments)
-      .set({
-        ...(edit ? { body: edit.body } : { deletedAt: now }),
-        seq: yield* next(db, shareId),
-        revision: revision + 1,
-        updatedAt: now,
-      })
+      .set({ body: input.body, seq: yield* next(db, p.shareId), updatedAt: new Date() })
       .where(key)
       .returning();
-    return edit ? json(guest(updated!)) : empty();
-  }
-  const input = yield* decode(C.ShareGuestCommentCreate, body);
-  if (current) {
-    if (JSON.stringify(fields(current)) !== JSON.stringify(fields(input)))
-      return yield* conflict(current);
-    return json(guest(current));
+    return json(guest(updated!));
   }
   yield* textField(input.body, limits.bodyChars, input.kind === "delete");
   yield* textField(input.quote, limits.quoteChars, true);
   if (input.rects.length > limits.rectsPerComment) return yield* fail("too_large");
   if (!validRect(input.rect) || !input.rects.every(validRect))
     return yield* fail("invalid_request");
-  const snapshot = yield* latest(db, shareId);
-  if (!snapshot || input.snapshotId !== snapshot.id) return yield* fail("stale_snapshot");
-  if (input.page < 0 || input.page >= snapshot.pageCount) return yield* fail("invalid_request");
+  if (pageCount === null || input.page < 0 || input.page >= pageCount)
+    return yield* fail("invalid_request");
   const [total] = yield* db.select({ n: count() }).from(comments).where(own);
   if (total!.n >= limits.commentsPerParticipant) return yield* fail("quota_exceeded");
   const [created] = yield* db
@@ -184,13 +160,33 @@ export const writeComment = Effect.fnUntraced(function* (
     .values({
       ...input,
       id: id("cmt"),
-      shareId,
-      participantId,
+      shareId: p.shareId,
+      participantId: p.id,
       clientId,
-      seq: yield* next(db, shareId),
+      seq: yield* next(db, p.shareId),
     })
     .returning();
   return json(guest(created!), 201);
+});
+
+/** Deletion is terminal: the row stays as a tombstone for its `clientId`. */
+export const deleteComment = Effect.fnUntraced(function* (
+  db: Db,
+  p: Participant,
+  clientId: string,
+) {
+  if (!uuid(clientId)) return yield* fail("invalid_request");
+  const key = and(ownedBy(p), eq(comments.clientId, clientId));
+  const [current] = yield* db.select().from(comments).where(key);
+  if (!current) return yield* fail("not_found");
+  if (!current.deletedAt) {
+    const now = new Date();
+    yield* db
+      .update(comments)
+      .set({ deletedAt: now, updatedAt: now, seq: yield* next(db, p.shareId) })
+      .where(key);
+  }
+  return empty();
 });
 
 // Two indexed scans in the same repeatable-read transaction. Each can contribute

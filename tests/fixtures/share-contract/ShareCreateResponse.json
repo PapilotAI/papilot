@@ -1,9 +1,7 @@
 {
   "shareId": "shr_aaaaaaaaaaaaaaaaaaaa",
   "authorKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-  "linkToken": "BBBBBBBBBBBBBBBBBBBBBQ",
-  "linkUrl": "https://papilot.ai/s/#BBBBBBBBBBBBBBBBBBBBBQ",
-  "directLinkUrl": "https://share.papilot.ai/s/#BBBBBBBBBBBBBBBBBBBBBQ",
   "shareOrigin": "https://share.papilot.ai",
+  "linkUrl": "https://share.papilot.ai/s/#BBBBBBBBBBBBBBBBBBBBBQ",
   "expiresAt": "2026-12-31T12:00:00.000Z"
 }

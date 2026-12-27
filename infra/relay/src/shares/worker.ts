@@ -58,15 +58,15 @@ export const layer = Share.make(
     };
   }).pipe(Effect.orDie),
   Effect.gen(function* () {
-    const { shareDomain, relayApiZoneName, stage } = yield* RelayDeploymentConfig;
+    const { shareDomain, stage } = yield* RelayDeploymentConfig;
     const zone = yield* RelayApiZone;
     yield* yield* zone.zoneId;
     const hyperdrive = yield* Cloudflare.Hyperdrive.Connect(yield* RelayHyperdrive);
     const db = yield* Drizzle.Postgres(hyperdrive.connectionString, { client: { prepare: false } });
     const transaction = transactionFor(db);
     const bucket = yield* Cloudflare.R2.ReadWriteBucket(
-      yield* Cloudflare.R2.Bucket("ShareSnapshots", {
-        name: relayResourceNameForStage("papilot-share-snapshots", stage),
+      yield* Cloudflare.R2.Bucket("SharePdfs", {
+        name: relayResourceNameForStage("papilot-share-pdfs", stage),
         forceDestroy: stage !== "prod",
       }),
     );
@@ -92,8 +92,6 @@ export const layer = Share.make(
         const limiters = { ip: yield* ip.raw, participant: yield* participant.raw };
         const response = yield* handle(
           {
-            shareOrigin,
-            shortOrigin: stage === "prod" ? "https://" + relayApiZoneName : shareOrigin,
             transaction,
             objects: r2(yield* bucket.raw),
             allow: async (scope, key) => (await limiters[scope].limit({ key })).success,

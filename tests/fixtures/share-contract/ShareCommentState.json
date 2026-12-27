@@ -1,27 +1,31 @@
 {
-  "snapshotId": "snp_bbbbbbbbbbbbbbbbbbbb",
-  "kind": null,
+  "kind": "delete",
   "page": 0,
   "rect": [
-    0,
-    0,
-    1,
-    1
+    0.1,
+    0.2,
+    0.9,
+    0.25
   ],
   "rects": [
     [
-      0,
-      0,
-      1,
-      1
+      0.1,
+      0.2,
+      0.9,
+      0.25
+    ],
+    [
+      0.1,
+      0.25,
+      0.4,
+      0.3
     ]
   ],
   "quote": "Text",
-  "body": "Expand this.",
+  "body": "",
   "commentId": "cmt_dddddddddddddddddddd",
-  "revision": 1,
-  "createdAt": "2026-12-01T12:00:00.000Z",
-  "updatedAt": "2026-12-01T12:00:00.000Z",
   "participantId": "prt_cccccccccccccccccccc",
-  "deletedAt": null
+  "createdAt": "2026-12-01T12:00:00.000Z",
+  "updatedAt": "2026-12-02T09:30:00.000Z",
+  "deletedAt": "2026-12-02T09:30:00.000Z"
 }
