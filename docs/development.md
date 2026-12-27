@@ -93,6 +93,20 @@ Follow [.github/workflows/release.yml](../.github/workflows/release.yml) and [Pa
 3. Verify `npm run typecheck`, `npm test`, `npm run i18n -- check`, `npm run i18n:check-app`, `npm run test:site` and affected native desktop/UI checks.
 4. Commit and push tag `vx.y.z`. The **Release** workflow verifies tag/version consistency, builds and smoke-tests macOS, Windows and Linux installers, publishes to npm via [trusted publishing](https://docs.npmjs.com/trusted-publishers), creates the GitHub release `Papilot x.y.z`, and uploads the update manifest (`desktop.json`) last. When correcting published notes later, update both `docs/releases/x.y.z/release-notes.md` and the GitHub release body.
 
+### Download CDN
+
+The Release workflow then runs [Publish downloads to CDN](../.github/workflows/cdn.yml), which copies the GitHub release to `https://cdn.papilot.ai/releases/vx.y.z/`, compares every public download with the original and uploads `desktop.json` last. It keeps the three newest releases; GitHub keeps them all. The **Site** workflow links downloads to the CDN only when it finds that `desktop.json`, and to GitHub otherwise.
+
+The files live in the Cloudflare R2 bucket `papilot-downloads`, with `cdn.papilot.ai` connected as its custom domain. Configure an R2 API token that can read and write objects in this bucket only. It can replace the installers people download, so protect it like a release credential. Add these at the repository level, not in the `website` environment:
+
+| Setting | Value |
+| --- | --- |
+| Variable `R2_ENDPOINT` | `https://ACCOUNT_ID.r2.cloudflarestorage.com` |
+| Secret `R2_ACCESS_KEY_ID` | The token's access key ID. |
+| Secret `R2_SECRET_ACCESS_KEY` | The token's secret access key. |
+
+Until all three are set, the workflow skips the upload with a warning. A CDN failure does not fail the release; the website then links to GitHub. To add a release that is already on GitHub, or retry a failed upload, run **Publish downloads to CDN** with its tag; the website redeploys when it succeeds. A tag older than the three newest is removed again at the end of the run. When you withdraw a release from GitHub, also delete its folder from the bucket.
+
 ## Review engine architecture
 
 `engine/` is Papilot's PDF build and comparison service (documented in [engine/docs/reference.md](../engine/docs/reference.md) and [Compilation performance](performance.md)):

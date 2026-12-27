@@ -366,6 +366,7 @@ try {
   const windowsPage = await windowsContext.newPage();
   watch(windowsPage);
   const version = process.env.PAPILOT_SITE_RELEASE ?? JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
+  const installers = process.env.PAPILOT_SITE_DOWNLOADS || `https://github.com/PapilotAI/papilot/releases/download/v${version}`;
   for (const width of [1440, 320]) {
     await windowsPage.setViewportSize({ width, height: 900 });
     for (const locale of Object.keys(languages)) {
@@ -377,7 +378,7 @@ try {
         await windowsPage.locator(button).click();
         assert.equal(await windowsPage.locator(`${list} .download-group`).first().getAttribute('data-os'), 'windows');
         const downloads = await windowsPage.locator(`${list} [data-download-platform=windows]`).evaluateAll(links => links.map(link => link.href));
-        assert.deepEqual(downloads, ['', '-portable'].map(suffix => `https://github.com/PapilotAI/papilot/releases/download/v${version}/Papilot-${version}-win-x64${suffix}.exe`));
+        assert.deepEqual(downloads, ['', '-portable'].map(suffix => `${installers}/Papilot-${version}-win-x64${suffix}.exe`));
         const box = await windowsPage.locator(list).boundingBox();
         assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 900, `Windows ${locale}/${width}: ${list} fits`);
         if (button === '#download-button' && ['en', 'zh-CN'].includes(locale)) await windowsPage.screenshot({ path: `test-results/site/windows-${locale}-${width}.png` });
