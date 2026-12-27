@@ -229,8 +229,8 @@ function ActiveShare({ share, first, busy, locked, error, stopping, onStopping, 
       <p className="share-note">{t('The link stops working for everyone. Comments already received stay in your notes.')}</p>
       {error && <p className="inline-error" role="alert">{error}</p>}
       <div className="button-row">
-        <button type="button" className="button secondary" autoFocus disabled={locked} onClick={() => onStopping(false)}>{t('Cancel')}</button>
         <button type="button" className="button danger" disabled={locked} onClick={onRevoke}>{busy === 'revoke' ? t('Stopping…') : t('Stop sharing')}</button>
+        <button type="button" className="button secondary" autoFocus disabled={locked} onClick={() => onStopping(false)}>{t('Cancel')}</button>
       </div>
     </div>;
   }

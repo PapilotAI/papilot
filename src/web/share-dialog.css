@@ -31,7 +31,8 @@
 .share-upload>.button,.share-newer>.button{flex:none}
 .share-dialog .share-upload>.inline-error{flex:1 1 100%;margin:0}
 .share-newer{margin-top:16px}
-.share-sync-actions{display:flex;flex:none;align-items:center;gap:8px}
+/* At the row's end also when the row wraps, so "Stop sharing" is never where its confirmation appears. */
+.share-sync-actions{display:flex;flex:none;align-items:center;gap:8px;margin-inline-start:auto}
 .share-dialog .share-stop{color:var(--red)}
 
 .share-reviewers,.share-ended{display:flex;flex-direction:column;margin:0;padding:0;list-style:none}
@@ -42,6 +43,8 @@
 .share-reviewers .share-meta{flex:none}
 
 .share-confirm{display:flex;flex-direction:column;gap:8px}
+/* The confirming button sits at the start of its row, away from where "Stop sharing" was clicked at the end. */
+.share-confirm .button-row{justify-content:space-between}
 .share-confirm-title{margin:0;font-size:var(--text-base);font-weight:500;color:var(--text);overflow-wrap:anywhere}
 
 .share-section{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}

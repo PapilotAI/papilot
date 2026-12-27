@@ -269,9 +269,9 @@ try {
       const confirm = dialog.getByRole('group', { name: 'Stop sharing “Methods for careful review”?' });
       await expect(confirm).toBeVisible();
       await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused();
-      // A second click where "Stop sharing" was must not confirm it.
-      assert.equal(await page.evaluate(([x, y]) => Boolean(document.elementFromPoint(x, y)?.closest('.button.danger')), [stop.x + stop.width / 2, stop.y + stop.height / 2]), false,
-        `${profile.name}: the confirming button appears under the pointer`);
+      // A second click where "Stop sharing" was must not confirm it: the confirming button is at the other end of its row.
+      const confirming = await confirm.getByRole('button', { name: 'Stop sharing' }).boundingBox();
+      assert.ok(confirming.x + confirming.width <= stop.x, `${profile.name}: the confirming button can appear under the pointer`);
       await shot('confirm-stop');
       await confirm.getByRole('button', { name: 'Stop sharing' }).click();
       const earlier = dialog.getByRole('region', { name: 'Earlier links' });
