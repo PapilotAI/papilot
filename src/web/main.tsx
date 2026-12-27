@@ -2271,14 +2271,15 @@ function App() {
   // navigation's save is still running the click supersedes it at once,
   // except in the HTML reader: its text exists only on screen until the
   // save succeeds, so the click waits for the outcome and stays on failure.
+  // That save is the one this click needed: it is not started again, since
+  // nothing can be typed while it runs, and the last click names where to go.
   function leaveManuscriptFor(go: () => void) {
     const running = manuscriptSave.current;
     if (!manuscriptOpen || (running && !manuscriptNavigationGuard.current?.readerUnsaved())) { go(); return; }
     const request = ++switchRequest.current, context = switchContext.current;
-    void (async () => {
-      if (running && !await running.catch(() => false)) return;
-      if (await saveManuscriptNotes() && request === switchRequest.current && context === switchContext.current) go();
-    })().catch(reportError);
+    void (running ?? saveManuscriptNotes()).then(saved => {
+      if (saved && request === switchRequest.current && context === switchContext.current) go();
+    }).catch(reportError);
   }
   async function openGit() {
     if (!gitAvailable) return;

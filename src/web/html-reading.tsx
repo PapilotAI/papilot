@@ -934,6 +934,11 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   const [editingNote, setEditingNote] = useState<{ id: string; value: string } | null>(null);
   const [busyNote, setBusyNote] = useState('');
   const editSaving = useRef(false);
+  // What the last successful saves stored. A caller holding this component's
+  // handle from before the re-render that follows a save still sees the draft
+  // or edit as open; asking again must not store it a second time.
+  const savedDraft = useRef<Draft | null>(null);
+  const savedEdit = useRef<{ id: string; value: string } | null>(null);
   useEffect(() => { onEditing?.(Boolean(draft || editingNote || busyNote)); return () => onEditing?.(false); }, [draft, editingNote, busyNote, onEditing]);
   const [suggestionId, setSuggestionId] = useState('');
   const draftSeq = useRef(0);
@@ -1357,7 +1362,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   // unsaved (saved, or empty and discarded), so a caller about to leave the
   // reader stays while a save is running, blocked or failed.
   const saveDraft = async (action: 'quote' | 'close'): Promise<boolean> => {
-    if (!draft) return true;
+    if (!draft || savedDraft.current === draft) return true;
     // Several Escape paths can reach here in one tick; save once.
     if (!onAnnotate || savingRef.current || typelessPending.current?.current) return false;
     const text = comment.trim();
@@ -1372,6 +1377,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
           anchorPrecision: draft.anchor.anchorPrecision ?? 'exact' });
       setSavedHere(current => [...current, { key: anchorKey(draft.anchor), quote: draft.quote, element: draft.element,
         textSpan: draft.textSpan, kind: draft.kind }]);
+      savedDraft.current = draft;
       closeDraft();
       return true;
     } catch (error) {
@@ -1386,6 +1392,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   // Resolves true only when the edit is no longer open, as saveDraft does.
   const saveEdit = async (note: Annotation, action: 'quote' | 'keep'): Promise<boolean> => {
     // Several paths can reach here in one tick; save once.
+    if (editingNote && savedEdit.current === editingNote) return true;
     if (!noteActions || busyNote || editSaving.current) return false;
     const value = (editingNote?.id === note.id ? editingNote.value : note.comment).trim();
     if (!value && note.kind !== 'delete' && !note.group) { setEditingNote(null); return true; }
@@ -1395,6 +1402,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     try {
       await noteActions.edit(note, value);
       if (action === 'quote' && !noteActions.has(note)) noteActions.toggle(note);
+      savedEdit.current = editingNote;
       setEditingNote(null);
       return true;
     } catch (error) { setSaveError(error instanceof Error ? error.message : String(error)); return false; }
@@ -1405,7 +1413,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   // true means no edit is left open. Unchanged text needs no request, and
   // only the edit's own Cancel or Escape, or the sheet's Cancel, discards.
   const settleEdit = async (): Promise<boolean> => {
-    if (!editingNote) return true;
+    if (!editingNote || savedEdit.current === editingNote) return true;
     if (busyNote || editSaving.current) return false;
     const note = notes.find(item => item.id === editingNote.id);
     if (!note || editingNote.value.trim() === note.comment.trim()) { setEditingNote(null); return true; }
