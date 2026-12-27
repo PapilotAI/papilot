@@ -1007,6 +1007,19 @@ function prepareDocument(doc: Document, size: number, wide: boolean, handlers: (
   }
 }
 
+/** Whether the frame holds something other than the converted paper: an
+ *  error answer (JSON from the server, or any response with an error
+ *  status where the browser reports it) or a page of the browser's own. A
+ *  frame cannot see its response status otherwise, and would show the error
+ *  as if it were the paper. */
+function contentMissing(frame: HTMLIFrameElement): boolean {
+  const doc = frame.contentDocument;
+  if (!doc) return true;
+  if (doc.contentType !== 'text/html') return true;
+  const entry = frame.contentWindow?.performance?.getEntriesByType?.('navigation')[0] as (PerformanceNavigationTiming & { responseStatus?: number }) | undefined;
+  return typeof entry?.responseStatus === 'number' && entry.responseStatus >= 400;
+}
+
 export const HtmlReading = forwardRef<HtmlReadingHandle, {
   projectId: string;
   /** The manuscript's saved-place name, shared with the PDF view's anchors. */
@@ -1052,6 +1065,10 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   const [state, setState] = useState<HtmlReadingState | null>(null);
   const [loadError, setLoadError] = useState('');
   const [shownKey, setShownKey] = useState('');
+  // The conversion whose document did not arrive: the frame then holds an
+  // error response, not the paper.
+  const [contentFailed, setContentFailed] = useState('');
+  const contentFailedRef = useRef(contentFailed); contentFailedRef.current = contentFailed;
   const [size, setSize] = useState(savedSize);
   const [zoom, setZoom] = useState<{ src: string; alt: string } | null>(null);
   const [retry, setRetry] = useState(0);
@@ -1706,6 +1723,8 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
         setLoadError('');
         setState(next);
         setShownKey(next.status === 'ready' || next.status === 'building' ? next.key ?? '' : '');
+        // A document that did not arrive is asked for again with each answer.
+        setContentFailed('');
         // Building polls fast; a failed or unavailable conversion with an old
         // copy showing retries slowly instead of hashing sources every 2s;
         // ready rechecks occasionally so external source edits refresh.
@@ -1727,6 +1746,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
 
   const onFrameLoad = () => {
     setOffer(null);
+    if (frame.current && contentMissing(frame.current)) { setContentFailed(shownKey); return; }
     applyToFrame();
     // Which anchors this document still holds can only be read once it loads.
     refreshRelocated();
@@ -2740,6 +2760,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
 
   const status = state?.status;
   const blocked = status === 'failed' || status === 'unsupported' || status === 'unavailable' || Boolean(loadError && !shownKey);
+  const contentLost = Boolean(shownKey) && contentFailed === shownKey && !blocked;
   const banner = shownKey && status === 'building'
     ? state?.stale ? t('Showing an earlier version while the reading view updates.') : t('Updating the HTML reading view…')
     : '';
@@ -2893,7 +2914,16 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     {banner && <div className="manuscript-note html-reading-banner" role="status">
       <span>{banner}</span>
     </div>}
-    {shownKey && !blocked ? <div className="pdf-body html-reading-body">
+    {contentLost ? <div className="review-placeholder">
+          <div className="placeholder-icon"><Icon name="alert" size={22}/></div>
+          <h2>{t('Could not prepare the document')}</h2>
+          <p role="alert">{t('Check your connection and try again.')}</p>
+          <div className="html-reading-actions">
+            <button type="button" className="button" onClick={() => setContentFailed('')}>{t('Try again')}</button>
+            <button type="button" className="button" onClick={onBackToPdf}>{t('Back to PDF')}</button>
+          </div>
+        </div>
+      : shownKey && !blocked ? <div className="pdf-body html-reading-body">
         {onAnnotate && <PdfToolRail controller={railRef} tool={spaceHand ? 'hand' : tool} onTool={pickToolKey} group={group} onGroup={onGroupChange}
           disabled={markingDisabled} editing={Boolean(draft)} stamps={stamps} locked={locked} onLock={lockSlot}
           history={history} sourceTool={Boolean(onSource)}

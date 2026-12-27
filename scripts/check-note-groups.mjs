@@ -13,8 +13,11 @@ const server = Fastify();
 await server.register(staticFiles, { root: path.resolve('dist') });
 // A converted document that arrives slowly: the frame has a document with
 // no root element until the rest is sent.
-let slowHtml = null;
+let slowHtml = null, contentError = null, contentLoads = 0;
 server.get('/api/projects/paper/manuscript/html/content', async (request, reply) => {
+  // Or an error in place of the document: the server's JSON, or a proxy's page.
+  contentLoads++;
+  if (contentError) return reply.code(contentError.status).type(contentError.type).send(contentError.body);
   reply.hijack();
   reply.raw.writeHead(200, { 'Content-Type': 'text/html; charset=UTF-8' });
   reply.raw.write('<!DOCTYPE html>\n');
@@ -56,7 +59,7 @@ const routeApi = async route => {
   if (url.pathname.endsWith('/manuscript/source/place')) return json({ place: null });
   if (url.pathname.endsWith('/library')) return json({ bibs: [], absent: [], missing: [], duplicates: [], similar: [], all_cited: false, checks: {}, pending: 0, confirmed: {}, uncited: 0, suggestions: [], entries: [], library: { pending: 0, entries: {} }, citations: [] });
   if (url.pathname.endsWith('/manuscript/completions')) return json({ bibliography: [], labels: [], macros: [], figures: [], texFiles: [] });
-  if (url.pathname.endsWith('/manuscript/html/content') && slowHtml) return route.continue();
+  if (url.pathname.endsWith('/manuscript/html/content') && (slowHtml || contentError)) return route.continue();
   if (url.pathname.endsWith('/manuscript/html/content')) return route.fulfill({ contentType: 'text/html', body: htmlBody });
   if (url.pathname.endsWith('/manuscript')) return json({ git, document: 'main.tex', build: { status: 'ready', key: 'pdf', pages: [[612, 792], [612, 792]] }, annotations: notes });
   if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
@@ -459,6 +462,34 @@ try {
   await tryAgain.click();
   await expect(reader.locator('#exact')).toBeVisible({ timeout: 10_000 });
   htmlState = () => htmlReady;
+
+  // A conversion that is ready but whose document does not arrive is not
+  // shown as if the error were the paper: the reader says so, offers the
+  // PDF, and tries again when asked, until the document comes.
+  await pdfMode.click();
+  await expect(pdfText).toBeVisible();
+  const lost = page.locator('.html-reading .review-placeholder');
+  contentError = { status: 503, type: 'application/json', body: JSON.stringify({ error: 'Temporarily unavailable' }) }; contentLoads = 0;
+  await htmlMode.click();
+  await expect(lost.getByRole('alert')).toHaveText('Check your connection and try again.');
+  await expect(readerFrame).toHaveCount(0);
+  await expect(page.getByText('Temporarily unavailable')).toHaveCount(0);
+  await expect(page.getByText('This part of the HTML view cannot be annotated yet. Switch to PDF to mark it.')).toHaveCount(0);
+  await page.screenshot({ path: 'test-results/html-reading-content-failed.png', fullPage: true });
+  await lost.getByRole('button', { name: 'Back to PDF', exact: true }).click();
+  await expect(pdfText).toBeVisible();
+  contentError = { status: 502, type: 'text/html', body: '<!DOCTYPE html><h1>Bad gateway</h1>' };
+  await htmlMode.click();
+  await expect(lost.getByRole('alert')).toBeVisible();
+  await expect.poll(() => contentLoads).toBe(2);
+  await lost.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect.poll(() => contentLoads).toBe(3);
+  await expect(lost.getByRole('alert')).toBeVisible();
+  await expect(readerFrame).toHaveCount(0);
+  contentError = null;
+  await lost.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect(reader.locator('#exact')).toBeVisible();
+  await expect(lost).toHaveCount(0);
 
   // A note whose save fails stays open with its text: "View in PDF" must
   // not leave the reader while the save is running or after it failed.
@@ -901,5 +932,5 @@ try {
   await expect(exportWithNotes).toBeEnabled();
   await page.keyboard.press('Escape');
   assert.deepEqual(errors, []);
-  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, margin tags, a slow document, phone layout and wide tables, pending edits, guarded ways out of the reader and View in PDF on the selected note.');
+  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, margin tags, a document that fails to arrive or arrives slowly, phone layout and wide tables, pending edits, guarded ways out of the reader and View in PDF on the selected note.');
 } finally { await browser.close(); await server.close(); }
