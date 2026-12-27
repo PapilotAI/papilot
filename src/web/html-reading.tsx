@@ -1811,6 +1811,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     if (frame.current && contentMissing(frame.current)) { setContentFailed(shownKey); return; }
     // The document is whole now: whatever was read from it earlier is not.
     if (frame.current?.contentDocument) candidateCache.delete(frame.current.contentDocument);
+    findSegments.current = null;
     applyToFrame();
     // Which anchors this document still holds can only be read once it loads.
     refreshRelocated();
@@ -2223,8 +2224,10 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       segments.push({ text: node.nodeValue || '', breakBefore: breakBefore && segments.length > 0 });
       breakBefore = false;
     }
-    findSegments.current = { doc, nodes, segments };
-    return findSegments.current;
+    // As with the passages: kept only once the document has arrived whole.
+    const found = { doc, nodes, segments };
+    if (doc.readyState === 'complete') findSegments.current = found;
+    return found;
   };
   const paintFind = (doc: Document, ranges: Range[], current: number) => {
     const view = doc.defaultView as (Window & {

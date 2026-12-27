@@ -1034,6 +1034,9 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   // counts too: HTML stays readable when the PDF build itself failed.
   const rootDocument = build?.document ?? data?.document;
   const latexDoc = Boolean(rootDocument && /\.tex$/i.test(rootDocument));
+  // The HTML reader keeps its place and bookmarks per root document even
+  // when no PDF build names one.
+  const htmlPlace = rootDocument && rootDocument !== shownDocument ? `pdf:${project.id}:${rootDocument}` : place;
   useEffect(() => { if (mode === 'html' && rootDocument && !latexDoc) showMode('pdf'); }, [mode, rootDocument, latexDoc]);
   const setMode = (value: PdfMode) => {
     if (isPlayground && value === 'changes') { window.dispatchEvent(new CustomEvent('papilot:playground-open', { detail: 'example-clarity' })); return; }
@@ -1100,7 +1103,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   return <>
     {mode === 'html' && latexDoc ? <section ref={pages} className="manuscript-pages" aria-label={t('HTML reading view')}>
       {/* One reader per root document: another document starts with its own conversion, place and selection. */}
-      <HtmlReading key={rootDocument || ''} ref={htmlView} projectId={project.id} place={place} buildKey={build?.key} lead={switcher} tools={pdfTools} onBackToPdf={() => setMode('pdf')}
+      <HtmlReading key={rootDocument || ''} ref={htmlView} projectId={project.id} place={htmlPlace} buildKey={build?.key} lead={switcher} tools={pdfTools} onBackToPdf={() => setMode('pdf')}
         notes={notes} active={active} locate={htmlLocate}
         onSelectNote={note => { void closeReadingNotes().then(ok => { if (ok) setActive(note.id); }); }}
         onDeselect={() => setActive('')}

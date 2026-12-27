@@ -629,7 +629,13 @@ try {
   await page.waitForTimeout(300);
   await page.evaluate(() => document.documentElement.style.removeProperty('--fixture-theme-change'));
   await page.waitForTimeout(300);
+  // A search made meanwhile finds what has arrived, and the rest once it has.
+  await page.locator('.html-reading').getByRole('button', { name: 'Search', exact: true }).filter({ visible: true }).first().click();
+  await page.getByRole('textbox', { name: 'Search', exact: true }).fill('calibration');
+  await expect(page.locator('.html-reading .pdf-find-count')).toHaveText('No matches');
   sendHtml(); slowHtml = null; slowHead = '';
+  await expect(page.locator('.html-reading .pdf-find-count')).toHaveText('1 of 1');
+  await page.keyboard.press('Escape');
   for (const [id, note] of [['second', 'second-paragraph'], ['results-text', 'heading-text'], ['item-two', 'second-item']])
     await expect(reader.locator(`#${id}`)).toHaveAttribute('data-papilot-note-ids', note);
   await expect(reader.locator('#exact')).not.toHaveAttribute('data-papilot-note-ids', /.+/);
