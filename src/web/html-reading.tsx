@@ -1675,7 +1675,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     if (dismissed && notes.some(note => note.id === dismissed.id)) setDismissed(null);
   }, [notes, dismissed]);
 
-  // The diffs are read when the changed files or the build change, not on
+  // The diffs are read when the changed files, the build or the HTML itself change, not on
   // every render of the page around the reader, and an answer that a later
   // request has overtaken is dropped.
   const loadDiffsRef = useRef(loadDiffs); loadDiffsRef.current = loadDiffs;
@@ -1688,7 +1688,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
       if (request === diffsRequest.current) setCards(diffs.flatMap(entry => changeCards(entry.path, entry.diff)));
     } catch (error) { if (request === diffsRequest.current) setMarkError(error instanceof Error ? error.message : String(error)); }
   }, []);
-  useEffect(() => { void refreshCards(); }, [refreshCards, buildKey, diffsKey, Boolean(loadDiffs)]);
+  useEffect(() => { void refreshCards(); }, [refreshCards, buildKey, diffsKey, shownKey, Boolean(loadDiffs)]);
 
   // Closing the card deselects the note it showed, as closing the PDF card does.
   const closeDraft = useCallback(() => {
