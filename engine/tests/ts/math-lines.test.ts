@@ -39,21 +39,36 @@ ${page(first, formulas[0].math).replace(String.raw`\clearpage`, "")}\end{minipag
 const compact = (line: Line) => line.text.replace(/\s/g, "");
 const tex = Boolean(which("pdflatex"));
 
+// Every glyph of TeX's math extension font, centred on the math axis as TeX
+// centres operators and delimiters.
+const SLOTS = 128;
+const slots = (first: string) => String.raw`\documentclass{article}
+\pagestyle{empty}
+\font\extension=cmex10
+\begin{document}
+${Array.from({ length: SLOTS }, (_, n) => page(first, String.raw`x \vcenter{\hbox{\extension\char${n}}} y`)).join("")}
+\end{document}
+`;
+
 describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "papilot-math-"));
-  let before: PdfDocument, after: PdfDocument;
+  let before: PdfDocument, after: PdfDocument, slotsBefore: PdfDocument, slotsAfter: PdfDocument;
   beforeAll(() => {
-    const compile = (name: string, first: string) => {
-      fs.writeFileSync(path.join(folder, name + ".tex"), source(first));
+    const compile = (name: string, text: string) => {
+      fs.writeFileSync(path.join(folder, name + ".tex"), text);
       execFileSync("pdflatex", ["-interaction=nonstopmode", "-halt-on-error", name + ".tex"], { cwd: folder, stdio: "ignore" });
       return new PdfDocument(path.join(folder, name + ".pdf"));
     };
-    before = compile("before", OLD);
-    after = compile("after", NEW);
+    before = compile("before", source(OLD));
+    after = compile("after", source(NEW));
+    slotsBefore = compile("slots-before", slots(OLD));
+    slotsAfter = compile("slots-after", slots(NEW));
   });
   afterAll(() => {
     before?.close();
     after?.close();
+    slotsBefore?.close();
+    slotsAfter?.close();
     fs.rmSync(folder, { recursive: true, force: true });
   });
 
@@ -88,6 +103,33 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
       }
     },
   );
+
+  it("keeps every extension glyph out of the edit above", () => {
+    const wrong: string[] = [];
+    let drawn = 0;
+    for (let number = 0; number < SLOTS; number++) {
+      const positions = [{ page: number, clip: [0, 0, 1000, 1000] }] as Parameters<typeof textChanges>[2],
+        changes = textChanges(slotsBefore, slotsAfter, positions, positions);
+      for (const [document, first, marks] of [
+        [slotsBefore, OLD, changes.old_marks],
+        [slotsAfter, NEW, changes.new_marks],
+      ] as const) {
+        const lines = document.page(number).lines,
+          text = lines.find((l) => l.text.startsWith("the variance"))!,
+          baseline = text.chars[0].origin![1],
+          size = text.chars[0].size!,
+          equation: Rect = [0, baseline - size * 0.5, 1000, baseline];
+        // The formula holds x, the glyph and y.
+        const between = lines.slice(1, lines.findIndex((l) => l.text.startsWith("for every"))).flatMap((l) => l.chars);
+        if (between.filter((c) => c.origin && c.text.trim()).length > "thevariancexyremainsbounded".length) drawn++;
+        if (lines[0].text !== first) wrong.push(`${number}: ${lines[0].text}`);
+        const rects = Object.values(marks).flat().map((m) => m.rect);
+        if (!rects.length || rects.some((r) => intersects(r, equation))) wrong.push(`${number}: marks`);
+      }
+    }
+    expect(wrong).toEqual([]);
+    expect(drawn).toBe(SLOTS * 2);
+  });
 
   it("handles text that runs up the page", () => {
     for (const [document, first] of [[before, OLD], [after, NEW]] as const) {
