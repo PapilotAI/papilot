@@ -19,7 +19,7 @@ server.get('/api/projects/paper/manuscript/html/content', async (request, reply)
   reply.raw.writeHead(200, { 'Content-Type': 'text/html; charset=UTF-8' });
   reply.raw.write('<!DOCTYPE html>\n');
   await slowHtml;
-  reply.raw.end(htmlBody);
+  reply.raw.end(htmlBody.replace('<!DOCTYPE html>', ''));
 });
 await server.listen({ host: '127.0.0.1', port: 0 });
 const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
@@ -148,6 +148,8 @@ try {
   await page.locator('.pdf-modes button[aria-label="HTML"]').click();
   const body = page.frameLocator('.html-reading-frame').locator('body');
   await expect(body).toContainText('Reading sample');
+  // A paper without headings offers no contents menu, and nothing here calls the HTML view a PDF.
+  await expect(page.locator('.html-reading').getByRole('button', { name: 'Contents', exact: true })).toHaveCount(0);
   await page.locator('button[aria-label="Hand"]:visible').click();
   await body.dispatchEvent('pointerdown', { pointerType: 'touch' });
   await expect(body).toHaveClass(/papilot-hand/);
@@ -434,7 +436,7 @@ try {
   const longSelection = Array.from({ length: 12 }, (_, index) => `Sentence ${index + 1} of a long selected passage keeps all of its words.`).join(' ');
   const longEntry = '[1] A reference that has a long title. ' + 'The role of the experiments in validating the results. '.repeat(20).trim();
   const stamp = (lines, extra = '') => `data-papilot-file="main.tex" data-papilot-lines="${lines}-${lines}" data-papilot-kind="para"${extra}`;
-  htmlBody = `<h2 id="intro" data-papilot-file="main.tex" data-papilot-lines="3-3" data-papilot-kind="heading">Introduction</h2>
+  htmlBody = `<!DOCTYPE html><h2 id="intro" data-papilot-file="main.tex" data-papilot-lines="3-3" data-papilot-kind="heading">Introduction</h2>
     <p id="short" ${stamp(3, ' data-papilot-precision="section"')}>Hi.</p>
     <p id="exact" ${stamp(8)}>A paragraph long enough to anchor against the source text here.</p>
     <p id="first" ${stamp(21)}>First short paragraph.</p>
@@ -531,6 +533,18 @@ try {
   await expect(page.getByRole('textbox', { name: 'Search', exact: true })).toBeVisible();
   await expect(page.locator('.html-reading').getByPlaceholder('Find in PDF')).toHaveCount(0);
   await page.keyboard.press('Escape');
+  // Contents and the history it leaves are worded for the manuscript, not the PDF.
+  const htmlContents = page.locator('.html-reading').getByRole('button', { name: 'Contents', exact: true });
+  await reader.locator('#bib\\.smith2020').evaluate(element => element.scrollIntoView({ block: 'end' }));
+  await htmlContents.click();
+  await page.getByRole('menuitemradio', { name: 'Introduction', exact: true }).click();
+  const htmlHistory = page.locator('.html-reading').getByRole('group', { name: 'Navigate', exact: true });
+  await expect(htmlHistory.getByRole('button', { name: 'Go back', exact: true })).toHaveAttribute('title', /^Go back \(/);
+  await expect.poll(() => reader.locator('html').evaluate(root => root.scrollTop)).toBeLessThan(100);
+  await htmlHistory.getByRole('button', { name: 'Go back', exact: true }).click();
+  await expect(htmlHistory.getByRole('button', { name: 'Go forward', exact: true })).toHaveAttribute('title', /^Go forward \(/);
+  await expect(page.locator('.html-reading').getByRole('button', { name: /in PDF$/ })).toHaveCount(0);
+  await expect(page.locator('.html-reading').getByRole('group', { name: 'PDF navigation', exact: true })).toHaveCount(0);
   await page.screenshot({ path: 'test-results/html-reading-shared-lines.png', fullPage: true });
   // Changing the text size while a slow document is still arriving waits
   // for it instead of reaching into a document that has no root yet.
@@ -539,6 +553,8 @@ try {
   let sendHtml; slowHtml = new Promise(resolve => { sendHtml = resolve; });
   await htmlMode.click();
   await expect.poll(() => readerFrame.evaluate(frame => Boolean(frame.contentDocument && !frame.contentDocument.documentElement && frame.contentDocument.location.pathname.endsWith('/content')))).toBe(true);
+  // Until the document's headings arrive there is no contents menu to word.
+  await expect(page.locator('.html-reading').getByText(/PDF is ready|PDF has no bookmarks/)).toHaveCount(0);
   const textSize = page.locator('.html-reading').getByRole('button', { name: 'Text size', exact: true }).filter({ visible: true }).first();
   await textSize.click();
   await page.getByRole('menuitemradio', { name: '110%', exact: true }).click();

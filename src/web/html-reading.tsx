@@ -2336,7 +2336,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     }
   };
   const addBookmark = () => {
-    if (!shownKey || !frame.current?.contentDocument?.body) { setJumpNotice(t('Contents will appear when the PDF is ready.')); return; }
+    if (!shownKey || !frame.current?.contentDocument?.body) { setJumpNotice(t('Preparing the HTML reading view…')); return; }
     // Bind to the stamped passage at the top of the view, like the PDF
     // anchor binds to the source under the page's top.
     const doc = frame.current?.contentDocument;
@@ -2854,9 +2854,11 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     }}>
     <div className="pdf-toolbar manuscript-lead" role="toolbar" aria-label={t('HTML reading controls')}>
       {lead}
-      <PdfContents outline={outline} section={outline.findIndex(item => item.dest === section)} ready={Boolean(shownKey)} showPage={false}
-        onSelect={item => goElement(frame.current?.contentDocument?.querySelectorAll('h1,h2,h3,h4')[item.dest as number], 'start')}/>
+      {/* Contents appear with the document's headings; a paper without any has none to offer. */}
+      {outline.length > 0 && <PdfContents outline={outline} section={outline.findIndex(item => item.dest === section)} showPage={false}
+        onSelect={item => goElement(frame.current?.contentDocument?.querySelectorAll('h1,h2,h3,h4')[item.dest as number], 'start')}/>}
       <PdfHistoryControls canBack={navStack.current.back.length > 0} canForward={navStack.current.forward.length > 0}
+        backLabel={t('Go back')} forwardLabel={t('Go forward')} label={t('Navigate')}
         onBack={() => travel('back')} onForward={() => travel('forward')}/>
       <div className="pdf-toolbar-spacer"/>
       {/* With the tool rail, find and text size sit in it, as find and crop do on the PDF. */}
