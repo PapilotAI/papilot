@@ -414,7 +414,7 @@ export function selectionSpan(element: Element, range: Range): TextSpan | undefi
   if (startSegment < 0) return undefined;
   return spanFromSelection(normalized, startSegment, startOffset, endSegment, endOffset);
 }
-export type WordNote = Pick<Annotation, 'id' | 'quote' | 'textSpan' | 'kind' | 'group' | 'stamp'>;
+export type WordNote = Pick<Annotation, 'id' | 'quote' | 'textSpan' | 'kind' | 'group' | 'stamp' | 'aiReview'>;
 /** The id of the note being written, painted like the PDF's draft mark. */
 export const DRAFT_MARK = 'papilot-draft';
 export interface WordPaintResult {
@@ -460,6 +460,7 @@ export function paintWordMarks(element: Element, notes: WordNote[], activeId: st
       if (formula) {
         formula.classList.add('papilot-note-math');
         if (note.kind === 'delete') formula.classList.add('papilot-note-delete');
+        if (note.aiReview) formula.classList.add('papilot-note-review');
         if (located.precision === 'approximate') formula.classList.add('papilot-note-approx');
         if (note.id === activeId) formula.classList.add('papilot-note-active');
         if (color) formula.style.setProperty('--note-color', color);
@@ -475,9 +476,12 @@ export function paintWordMarks(element: Element, notes: WordNote[], activeId: st
       mark.className = 'papilot-note'
         + (note.id === DRAFT_MARK ? ' papilot-note-draft' : '')
         + (note.kind === 'delete' ? ' papilot-note-delete' : note.kind === 'point' ? ' papilot-note-point' : note.group ? ' papilot-note-group' : note.stamp ? ' papilot-note-stamp' : '')
+        + (note.aiReview ? ' papilot-note-review' : '')
         + (located.precision === 'approximate' ? ' papilot-note-approx' : '')
         + (note.id === activeId ? ' papilot-note-active' : '');
       mark.dataset.papilotNoteId = note.id;
+      // Pieces are wrapped back to front. Give a split word just one pin.
+      if (note.kind === 'point' && piece === pieces.at(-1)) mark.dataset.pin = '';
       // A group's color is its own, as on the PDF; a sticky point never takes it.
       if (color) mark.style.setProperty('--note-color', color);
       target.replaceWith(mark);
@@ -497,7 +501,7 @@ export function clearWordMarks(doc: Document): boolean {
     cleared = true;
   }
   for (const formula of doc.querySelectorAll('.papilot-note-math')) {
-    formula.classList.remove('papilot-note-math', 'papilot-note-delete', 'papilot-note-approx', 'papilot-note-active');
+    formula.classList.remove('papilot-note-math', 'papilot-note-review', 'papilot-note-delete', 'papilot-note-approx', 'papilot-note-active');
     (formula as HTMLElement).style.removeProperty('--note-color');
     formula.removeAttribute('data-papilot-note-mark');
     cleared = true;

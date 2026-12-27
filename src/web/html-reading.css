@@ -17,14 +17,12 @@
 .html-reading-add{z-index:29}
 /* A note's card is the PDF's, placed from html-reading.tsx beside its mark.
    Several notes on one passage share it, each with its number tag. */
-.html-note-card{z-index:30;width:300px;max-width:calc(100% - 16px);overflow:auto;overscroll-behavior:contain;visibility:hidden}
-.html-note-card.pdf-note-compose{padding:8px 8px 8px 12px}
+.html-note-card{z-index:30;max-width:calc(100% - 16px);overflow:auto;overscroll-behavior:contain;visibility:hidden}
 .html-reading-existing{display:grid;gap:8px;margin:0;padding:0;list-style:none}
 .html-reading-existing li{display:flex;align-items:flex-start;gap:8px;min-width:0}
 .html-reading-existing li+li{padding-top:8px;border-top:1px solid var(--line)}
 .html-reading-existing .note-tag{position:static;flex:none;margin-top:1px;transform:none;cursor:default}
-.html-note-row{display:grid;gap:2px;flex:1;min-width:0}
-.html-reading-existing li.active .pdf-note-text{color:var(--text)}
+.html-note-row{display:flex;flex-direction:column;gap:8px;flex:1;min-width:0}
 .html-reading-note-edit{display:flex;align-items:flex-start;gap:2px;min-width:0}
 .html-reading-note-edit .pdf-note-input{flex:1;min-width:0;padding-block:3px}
 .html-reading-note-match{display:block;margin:0;font-size:11px;line-height:1.5;color:var(--text-3)}

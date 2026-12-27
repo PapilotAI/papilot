@@ -148,6 +148,12 @@ async function markPoint(note, target = page) {
   const rect = await mark.boundingBox();
   return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
 }
+// Compare the controls a reader sees, including the primary action. A list
+// row's quiet arrow has the same accessible name as the popover button.
+const cardAppearance = card => card.evaluate(element => {
+  const popup = getComputedStyle(element), send = getComputedStyle(element.querySelector('.note-send'));
+  return [popup.width, popup.padding, popup.borderRadius, send.width, send.height, send.backgroundColor, send.color];
+});
 async function clickMark(note) {
   // A personal note's popover closes with Escape; it has no close button.
   const open = page.getByRole('dialog', { name: /^PDF note/ });
@@ -255,6 +261,7 @@ try {
   const tap = await markPoint(notes[2], mobile);
   await mobile.touchscreen.tap(tap.x, tap.y);
   await expect(mobile.locator('.note-tag.active')).toHaveAttribute('data-note', notes[2].id);
+  const phonePdfCard = await cardAppearance(mobile.locator('.pdf-personal-note[role="dialog"]'));
   const hold = await markPoint(notes[0], mobile), touch = await mobile.context().newCDPSession(mobile);
   await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [hold] });
   await expect(mobile.locator('.select-handle')).toHaveCount(2);
@@ -885,17 +892,52 @@ try {
   // the PDF without selecting a neighbour.
   const keptNotes = notes;
   const onPage = (id, pageIndex, quote) => ({ ...placed(id, 21, quote), page: pageIndex, rect: [0.2, 0.35, 0.47, 0.39], rects: [[0.2, 0.35, 0.47, 0.39]] });
-  notes = [onPage('pdf-first', 0, 'distinctive longer paragraph'), onPage('pdf-second', 1, 'own quote and anchor'), placed('html-only', 21, 'has its')];
+  notes = [onPage('pdf-first', 0, 'distinctive longer paragraph'), onPage('pdf-second', 1, 'own quote and anchor'), placed('html-only', 21, 'has its'),
+    { ...placed('point', 8, 'A paragraph long ‸ enough to anchor'), kind: 'point' },
+    { ...placed('review', 30, 'complete results'), aiReview: { agent: 'codex', taskId: 'review' } }];
   await page.locator('.manuscript-link').click();
   await page.reload();
   await htmlMode.click();
   await reader.locator('.papilot-note-tag[data-note="pdf-second"]').click();
   await expect(sheet.locator('.html-reading-existing li.active')).toContainText('Shared line.');
+  await expect(sheet.locator('.html-reading-existing li')).toHaveCount(1);
+  await expect(sheet.getByRole('button', { name: 'Edit note 2', exact: true })).toBeVisible();
+  const htmlCard = await cardAppearance(sheet);
   await viewInPdf.click();
   await expect(page.locator('.pdf-view .note-tag.active')).toHaveAttribute('data-note', 'pdf-second');
   await expect(page.locator('.pdf-view .note-tag.active')).toHaveCount(1);
+  assert.deepEqual(htmlCard, await cardAppearance(popup), 'the same note has the PDF popover and primary action in HTML');
   await page.keyboard.press('Escape');
   await htmlMode.click();
+  // Sending from the editor saves before including the note. A failed save
+  // leaves its draft open, while a successful send closes the card as in PDF.
+  await reader.locator('mark[data-papilot-note-id="pdf-second"]').click();
+  await expect(sheet.locator('.html-reading-existing li')).toHaveCount(1);
+  await sheet.getByRole('button', { name: 'Edit note 2', exact: true }).click();
+  await editBox.fill('Send the updated note.');
+  const include = sheet.getByRole('button', { name: 'Include note 2 in this task', exact: true });
+  editFails = true;
+  await include.click();
+  await expect(sheet.getByRole('alert')).toContainText('refused to save this edit');
+  await expect(editBox).toHaveValue('Send the updated note.');
+  await expect(include).toHaveAttribute('aria-pressed', 'false');
+  editFails = false;
+  await include.click();
+  await expect(sheet).toHaveCount(0);
+  assert.equal(comment('pdf-second'), 'Send the updated note.');
+  await tag('pdf-second').click();
+  await expect(include).toHaveAttribute('aria-pressed', 'true');
+  await include.click();
+  await expect(include).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await expect(reader.locator('#exact mark[data-pin]')).toHaveText('enough');
+  await expect(tag('review')).toHaveAttribute('data-review', '');
+  const reviewMark = reader.locator('#results-text mark.papilot-note-review');
+  await reviewMark.click();
+  await expect(page.locator('.html-note-card.pdf-suggestion .pdf-note-origin')).toHaveText('Codex');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.html-note-card.pdf-suggestion')).toHaveCount(0);
   await reader.locator('.papilot-note-tag[data-note="html-only"]').click();
   await expect(sheet).toBeVisible();
   await viewInPdf.click();
@@ -1120,7 +1162,14 @@ try {
   const phoneCard = phone.getByRole('dialog', { name: 'Annotate', exact: true });
   await expect(phoneCard.locator('.html-reading-existing li')).toHaveCount(1);
   await checkNoteCard(phoneCard);
+  const phoneRail = phone.getByRole('toolbar', { name: 'Marking tools' });
+  await expect(phoneRail).toBeVisible();
+  assert.deepEqual(await cardAppearance(phoneCard), phonePdfCard, 'narrow screens retain the PDF controls');
   await phone.screenshot({ path: 'test-results/html-reading-note-mobile.png', animations: 'disabled' });
+  await phoneCard.locator('.pdf-note-edit-control').tap();
+  await expect(phoneCard.getByRole('textbox')).toBeFocused();
+  await expect(phoneCard.locator('.pdf-note-tools .note-send')).toBeVisible();
+  await expect(phoneRail).toBeVisible();
   await phone.close();
   await pdfMode.click();
   await expect(pdfText).toBeVisible();
