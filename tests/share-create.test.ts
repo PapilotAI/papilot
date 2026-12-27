@@ -78,13 +78,23 @@ test('creating a link uploads the PDF shown once, and a failed or lost upload ru
     // After the restart nothing is compiled yet; then only the PDF shown can be shared.
     assert.equal((await paper.request('POST', '/api/projects/paper/shares', { ...first, title: 'Fourth' })).status, 409);
     assert.equal((await paper.build()).buildKey, first.buildKey);
-    assert.equal((await paper.request('POST', '/api/projects/paper/shares', { ...first, buildKey: 'ffffffffffffffff', title: 'Fourth' })).status, 409);
-    // A link that would open somewhere other than the share service is refused.
+    const other = await paper.request('POST', '/api/projects/paper/shares', { ...first, buildKey: 'ffffffffffffffff', title: 'Fourth' });
+    assert.deepEqual([other.status, other.body.error], [409, 'The PDF shown has changed. Check it, then share it.']);
+    // A link that would open somewhere other than the share service is refused,
+    // and the share the service made for it is stopped there.
     paper.server.linkOrigin = 'https://elsewhere.example';
     const elsewhere = await paper.request('POST', '/api/projects/paper/shares', { ...first, title: 'Fourth' });
     assert.equal(elsewhere.status, 502, JSON.stringify(elsewhere.body));
     paper.server.linkOrigin = undefined;
     assert.equal(count(paper, 'share_links'), 3);
+    assert.deepEqual([...paper.server.shares.values()].filter(remote => remote.title === 'Fourth').map(remote => remote.status), ['revoked']);
+    // A paper that does not compile has no PDF to wait for.
+    edit(paper, '\\input{no-such-file}');
+    const failed = await paper.manuscripts.runBuild('paper', paper.root, { wait: true });
+    assert.equal(failed?.status, 'failed');
+    const broken = await paper.request('POST', '/api/projects/paper/shares', { ...first, title: 'Fifth' });
+    assert.deepEqual([broken.status, broken.body.error], [409, 'The paper did not compile. Fix the errors, then share it.']);
+    assert.equal(paper.server.shares.size, 4, 'nothing was asked of the service');
   } finally { await paper.close(); }
 });
 
@@ -216,11 +226,20 @@ test('removing a paper stops its links and forgets their secrets and builds', { 
     paper.server.fault('PUT', /\/pdf$/, 'fail');
     const pending = await create(paper, first, 'Not uploaded');
     assert.equal(kept(paper).length, 1);
+    // Stopping the links does not depend on the list of kept builds: when that
+    // cannot be written, they are stopped all the same.
+    const revokes = () => paper.server.requests.filter(request => request.method === 'POST' && request.path.endsWith('/revoke')).length;
+    paper.manuscripts.keepShared = async () => { throw new Error('read-only'); };
+    await paper.service.removed(paper.service.rowsOf('paper'));
+    delete (paper.manuscripts as { keepShared?: unknown }).keepShared;
+    assert.deepEqual([share, pending].map(item => paper.server.shares.get(item.shareId)!.status), ['revoked', 'revoked']);
+    assert.equal(revokes(), 2);
 
     const removed = await paper.request('POST', '/api/projects/paper/remove');
     assert.equal(removed.status, 200, JSON.stringify(removed.body));
     const remote = paper.server.shares.get(share.shareId)!;
-    await until(() => remote.status === 'revoked' && paper.server.shares.get(pending.shareId)!.status === 'revoked');
+    await until(() => revokes() === 4);
+    assert.equal(remote.status, 'revoked');
     for (const table of ['share_links', 'share_link_notes']) assert.equal(count(paper, table), 0, table);
     await until(() => !kept(paper).length);
     // Starting again never finishes an upload for a paper that is gone.
@@ -229,6 +248,44 @@ test('removing a paper stops its links and forgets their secrets and builds', { 
     await new Promise(resolve => setTimeout(resolve, 300));
     assert.equal(paper.server.requests.length, before);
     assert.equal(paper.server.shares.get(pending.shareId)!.pdf, null);
+  } finally { await paper.close(); }
+});
+
+test('a paper moved to another folder keeps its shared builds, and comments still land on the shared PDF', { skip, timeout: 300_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const first = await paper.build();
+    const share = await create(paper, first);
+    const zebra = await paper.wordRect(first.buildKey, 'zebra');
+    const [folder] = kept(paper);
+    assert.ok(folder);
+    // The folder moves, cache and all, and the paper is pointed at its new place.
+    const moved = path.join(path.dirname(paper.root), 'moved');
+    fs.renameSync(paper.root, moved);
+    paper.store.saveProject({ ...paper.store.project('paper'), path: moved });
+    await paper.service.moved('paper', moved);
+    const cache = path.join(moved, '.git/papilot/cache/builds');
+    const build = JSON.parse(row(paper, share.shareId)!.build) as { pdf: string; root?: string; cache: string; folder: string };
+    assert.deepEqual([fs.realpathSync(build.cache), build.folder], [fs.realpathSync(cache), folder]);
+    assert.ok(fs.existsSync(build.pdf), 'the recorded PDF is where the build is now');
+    const pinned = () => JSON.parse(fs.readFileSync(path.join(cache, 'pinned-share.json'), 'utf8')) as string[];
+    assert.deepEqual(pinned(), [folder]);
+
+    // After a restart, a comment still lands on the shared PDF, with the text it marks.
+    // Its source lines are not found: the build's SyncTeX names the folder it was compiled in.
+    await paper.restart();
+    const ada = await new FakeReviewer(paper.server, FakeShareServer.token(share.linkUrl!)).join('Ada');
+    await ada.comment({ page: 0, rect: zebra, body: 'After the move.' });
+    assert.equal((await paper.request('POST', '/api/projects/paper/shares/sync')).body.failed, 0);
+    const [note] = paper.store.annotations('paper', true).filter(item => item.share?.shareId === share.shareId);
+    assert.deepEqual([note.comment, note.key, note.quote], ['After the move.', first.buildKey, 'zebra']);
+    // A link for a newer PDF at the new place keeps the earlier link's build too.
+    fs.appendFileSync(path.join(moved, 'paper/sections/intro.tex'), '\nWritten after the move.\n');
+    const next = await paper.manuscripts.runBuild('paper', moved, { wait: true });
+    assert.equal(next?.status, 'ready', next?.error ?? undefined);
+    await create(paper, { document: next!.document!, buildKey: next!.key! }, 'After the move');
+    assert.equal(pinned().length, 2);
+    assert.ok(pinned().includes(folder));
   } finally { await paper.close(); }
 });
 
@@ -267,6 +324,11 @@ test('the manuscript tells the local workspace whether the paper has links to pu
     assert.deepEqual(manuscript.body.shareSync, { pullable: false });
     await create(paper, first);
     manuscript = await paper.request('GET', '/api/projects/paper/manuscript');
+    assert.deepEqual(manuscript.body.shareSync, { pullable: true });
+    // Recompiling answers with the manuscript too. The workspace offers sharing
+    // only where this state is present, so it must not go missing there.
+    manuscript = await paper.request('POST', '/api/projects/paper/manuscript', {});
+    assert.equal(manuscript.status, 200, JSON.stringify(manuscript.body));
     assert.deepEqual(manuscript.body.shareSync, { pullable: true });
     // A visitor from another machine (here: another host header) gets no share state.
     const visitor = await paper.app.inject({ url: '/api/projects/paper/manuscript', headers: { host: 'laptop.tailnet.ts.net:7274', origin: 'http://laptop.tailnet.ts.net:7274' } });

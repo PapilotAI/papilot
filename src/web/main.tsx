@@ -3118,12 +3118,13 @@ function App() {
     }
   }
 
-  // Share links hold secrets on this computer: only its own workspace manages them.
-  const canShareForReview = Boolean(project && !isPlayground && !state?.host && !state?.connect?.activeRemote && !isMarkdownDoc);
-  // The manuscript says whether the paper has share links that still pull, so
-  // papers never shared ask nothing more.
-  const shareSync = canShareForReview && project && manuscript.projectId === project.id ? manuscript.data?.shareSync : undefined;
-  const shareSyncProject = shareSync?.pullable && project ? project.id : '';
+  // Share links hold secrets on this computer: only its own workspace manages
+  // them. The manuscript carries `shareSync` for that workspace alone, not for
+  // a visitor over Tailscale or a tunnel, and says whether the paper has links
+  // that still pull, so papers never shared ask nothing more.
+  const shareSync = project && manuscript.projectId === project.id ? manuscript.data?.shareSync : undefined;
+  const canShareForReview = Boolean(project && shareSync && !isPlayground && !state?.host && !state?.connect?.activeRemote && !isMarkdownDoc);
+  const shareSyncProject = canShareForReview && shareSync?.pullable && project ? project.id : '';
   // Reviewer comments arrive on open, on focus and every minute while the paper is shown.
   useEffect(() => {
     if (!shareSyncProject) return;
@@ -3995,7 +3996,7 @@ function App() {
       if (file) void importPdfNotes(file);
     }}/>}
     {shareOpen && canShareForReview && project && pdfKey && <ShareDialog key={project.id} projectId={project.id} document={manuscriptDocument(manuscriptData.data) ?? ''} buildKey={pdfKey}
-      buildReady={manuscriptData.data?.build.status === 'ready'} defaultTitle={project.name} connect={state?.connect} api={api}
+      build={manuscriptData.data?.build.status ?? 'building'} defaultTitle={project.name} connect={state?.connect} api={api}
       onClose={() => { setShareOpen(false); void loadManuscript(project.id); }} onNotesChanged={() => { void loadManuscript(project.id); void refresh(true); }}/>}
     {comparing && project && <HistoryComparison key={comparing.projectId + ':' + comparing.version.hash} projectId={project.id} version={comparing.version} api={api} onClose={() => setComparison(null)}
       build={manuscriptData.data?.build} read={manuscript.read} observe={observeComparison} notes={notes} active={activeNote} onSelect={note => setActiveNote(note.id)} onDeselect={() => setActiveNote('')}

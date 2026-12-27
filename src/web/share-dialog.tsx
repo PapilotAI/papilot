@@ -19,12 +19,13 @@ const timeText = (value: number) => new Date(value).toLocaleString(locale(), { m
  * PDF. Their comments come back as notes on this paper. A link shares one
  * PDF; a newer PDF gets a link of its own.
  */
-export function ShareDialog({ projectId, document, buildKey, buildReady, defaultTitle, connect, api, onClose, onNotesChanged }: {
+export function ShareDialog({ projectId, document, buildKey, build, defaultTitle, connect, api, onClose, onNotesChanged }: {
   projectId: string;
   document: string;
   /** The PDF shown in the workspace. */
   buildKey: string;
-  buildReady: boolean;
+  /** Whether the paper's build is that PDF: only a finished build is shared. */
+  build: 'building' | 'ready' | 'failed';
   defaultTitle: string;
   connect?: ConnectState;
   api: Api;
@@ -32,7 +33,8 @@ export function ShareDialog({ projectId, document, buildKey, buildReady, default
   /** Called after a sync that may have changed notes. */
   onNotesChanged: () => void;
 }) {
-  const id = useId(), dialog = useRef<HTMLDialogElement>(null);
+  const id = useId(), dialog = useRef<HTMLDialogElement>(null), heading = useRef<HTMLHeadingElement>(null), shareCurrent = useRef<HTMLButtonElement>(null);
+  const buildReady = build === 'ready';
   const auth = useConnectAuth();
   const [data, setData] = useState<PaperShares | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -53,6 +55,16 @@ export function ShareDialog({ projectId, document, buildKey, buildReady, default
     element.showModal();
     return () => element.close();
   }, []);
+
+  // An action can remove the control that had focus (a stopped link, a closed
+  // form). Focus then goes to the button that opened the form, or to the
+  // heading, instead of leaving the dialog.
+  const refocus = useRef<'' | 'heading' | 'form'>('');
+  useLayoutEffect(() => {
+    const target = refocus.current, element = dialog.current!;
+    refocus.current = '';
+    if (target && !element.contains(element.ownerDocument.activeElement)) ((target === 'form' && shareCurrent.current) || heading.current)?.focus();
+  });
 
   const load = useCallback(async () => {
     try {
@@ -89,6 +101,7 @@ export function ShareDialog({ projectId, document, buildKey, buildReady, default
       setError({ at, text: message(error) });
     } finally {
       await load();
+      refocus.current = 'heading';
       setBusy(null);
     }
   }
@@ -126,9 +139,13 @@ export function ShareDialog({ projectId, document, buildKey, buildReady, default
 
   return <dialog ref={dialog} className="modal-backdrop share-dialog-backdrop" aria-labelledby={id + '-title'} aria-describedby={active.length ? undefined : id + '-about'}
     closedby={closing ? 'none' : 'closerequest'}
-    onCancel={event => { event.preventDefault(); if (!closing) onClose(); }}>
+    onCancel={event => {
+      event.preventDefault();
+      // Esc leaves the confirmation first, then the dialog.
+      if (stopping && !busy) { setError(null); setStopping(''); } else if (!closing) onClose();
+    }}>
     <section className="modal share-dialog" aria-busy={!data && !loadError}>
-      <h2 id={id + '-title'}>{t('Share for review')}</h2>
+      <h2 id={id + '-title'} ref={heading} tabIndex={-1}>{t('Share for review')}</h2>
       <button type="button" className="modal-close icon-button" aria-label={t('Close')} disabled={closing} onClick={onClose}><Icon name="close"/></button>
       {!active.length && <p id={id + '-about'} className="modal-description">{t('Reviewers open the link in a browser and comment on the PDF, without installing anything. Their comments arrive here as notes.')}</p>}
 
@@ -148,8 +165,8 @@ export function ShareDialog({ projectId, document, buildKey, buildReady, default
         onRevoke={() => void run('revoke', share.shareId, async () => { await api(`${base}/${share.shareId}/revoke`, {}); onNotesChanged(); })}/>)}
 
       {newer && <div className="share-newer">
-        <span>{t('The PDF here is newer than the shared one.')}</span>
-        <button type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => { setError(null); setAdding(true); }}>{t('Share current PDF')}</button>
+        <span>{t('The PDF here differs from the shared one.')}</span>
+        <button ref={shareCurrent} type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => { setError(null); setAdding(true); }}>{t('Share current PDF')}</button>
       </div>}
 
       {form && (account && !auth.loaded
@@ -176,10 +193,11 @@ export function ShareDialog({ projectId, document, buildKey, buildReady, default
             </select>
           </label>
           <p className="share-note">{t('Anyone with the link can read this PDF and comment until it expires or you stop sharing. The PDF and the comments are stored on Papilot’s servers without end-to-end encryption.')}</p>
-          {!buildReady && <p className="share-note">{t('Wait for the PDF to finish compiling, then share it.')}</p>}
+          {auth.user?.name && <p className="share-note">{t('Reviewers see it as shared by {name}.', { name: auth.user.name })}</p>}
+          {!buildReady && <p className="share-note">{build === 'failed' ? t('The paper did not compile. Fix the errors, then share it.') : t('Wait for the PDF to finish compiling, then share it.')}</p>}
           {failure('create') && <p className="inline-error" role="alert">{failure('create')}</p>}
           <div className="button-row">
-            {adding && <button type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => { setError(null); setAdding(false); }}>{t('Cancel')}</button>}
+            {adding && <button type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => { setError(null); setAdding(false); refocus.current = 'form'; }}>{t('Cancel')}</button>}
             <button type="submit" className="button primary" disabled={Boolean(busy) || !buildReady}>{busy?.action === 'create' ? t('Creating link…') : t('Create link')}</button>
           </div>
         </form>)}
@@ -222,7 +240,12 @@ function ActiveShare({ share, first, busy, locked, error, stopping, onStopping, 
   onSync: () => void;
   onRevoke: () => void;
 }) {
-  const id = useId();
+  const id = useId(), stop = useRef<HTMLButtonElement>(null), confirmed = useRef(false);
+  // Leaving the confirmation returns focus to the button that opened it.
+  useLayoutEffect(() => {
+    if (confirmed.current && !stopping) stop.current?.focus();
+    confirmed.current = stopping;
+  }, [stopping]);
   if (stopping) {
     return <div className="share-confirm share-link" role="group" aria-labelledby={id + '-confirm'}>
       <p id={id + '-confirm'} className="share-confirm-title">{t('Stop sharing “{title}”?', { title: share.title })}</p>
@@ -262,7 +285,7 @@ function ActiveShare({ share, first, busy, locked, error, stopping, onStopping, 
       <span className="share-meta">{share.lastSyncedAt ? t('Checked for comments {time}', { time: timeText(share.lastSyncedAt) }) : t('Not checked for comments yet')}</span>
       <span className="share-sync-actions">
         <button type="button" className="button secondary compact" disabled={locked} onClick={onSync}>{busy === 'sync' ? t('Checking…') : t('Check now')}</button>
-        <button type="button" className="button ghost compact share-stop" disabled={locked} onClick={() => onStopping(true)}>{t('Stop sharing')}</button>
+        <button ref={stop} type="button" className="button ghost compact share-stop" disabled={locked} onClick={() => onStopping(true)}>{t('Stop sharing')}</button>
       </span>
     </div>
     {share.lastError && <p className="inline-error" role="alert">{errorText(share.lastError)}</p>}
@@ -292,7 +315,7 @@ function CopyField({ label, value, copyLabel, autoFocus }: { label: string; valu
     <label htmlFor={id}>{label}</label>
     <div className="share-copy-row">
       <input id={id} ref={input} readOnly value={value} onFocus={event => event.currentTarget.select()}/>
-      <button type="button" className="button secondary" aria-label={copyLabel} data-copied={state === 'copied' || undefined} autoFocus={autoFocus} onClick={() => void copy()}>
+      <button type="button" className="button secondary" aria-label={state === 'copied' ? undefined : copyLabel} data-copied={state === 'copied' || undefined} autoFocus={autoFocus} onClick={() => void copy()}>
         <Icon name={state === 'copied' ? 'check' : 'copy'} size={14}/>{state === 'copied' ? t('Copied') : t('Copy')}
       </button>
     </div>

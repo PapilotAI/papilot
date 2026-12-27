@@ -3,8 +3,9 @@
 // dialog through the desktop's Connect sign-in, creating a link whose upload
 // fails and is retried, reviewers commenting, another document's link, a
 // reviewer's edit to a note the author changed, a newer PDF getting a link of
-// its own, a sync error and stopping, at desktop and phone sizes in light and
-// dark themes.
+// its own, a sync error, stopping (with where keyboard focus goes) and a
+// paper that does not compile, at desktop and phone sizes in light and dark
+// themes.
 //   node --import tsx scripts/check-share-dialog.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -141,6 +142,9 @@ try {
       // Approved: the dialog moves on to creating the link.
       await expect(dialog.getByLabel('Title reviewers see')).toBeVisible({ timeout: 15_000 });
       assert.ok(polls >= 2, 'the dialog waited for the sign-in to be approved');
+      // The account's name goes to reviewers, so the form says which name.
+      await expect(dialog.getByText('Reviewers see it as shared by Ada Author.')).toBeVisible();
+      await shot('signed-in');
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
       await page.unrouteAll({ behavior: 'wait' });
@@ -182,6 +186,9 @@ try {
       assert.ok(Date.parse(share.expiresAt) - Date.now() < 8 * 86_400_000, 'the chosen expiry reaches the service');
       await firstLink.getByRole('button', { name: 'Copy link' }).click();
       await expect(firstLink.getByRole('status')).toHaveText('Link copied');
+      // The button is named for what it shows.
+      await expect(firstLink.getByRole('button', { name: 'Copied', exact: true })).toBeFocused();
+      await expect(firstLink.getByRole('button', { name: 'Copy link' })).toBeVisible();
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), linkUrl);
       await expect(firstLink.getByText(/^Shared /)).toBeVisible();
       // The PDF shown is the one shared: nothing more to share.
@@ -238,8 +245,12 @@ try {
       const newer = await paper.rebuild();
       await page.reload();
       await open();
-      await expect(dialog.getByText('The PDF here is newer than the shared one.')).toBeVisible();
+      await expect(dialog.getByText('The PDF here differs from the shared one.')).toBeVisible();
       await shot('newer-pdf');
+      // Closing the form returns focus to the button that opened it.
+      await dialog.getByRole('button', { name: 'Share current PDF' }).click();
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog.getByRole('button', { name: 'Share current PDF' })).toBeFocused();
       await dialog.getByRole('button', { name: 'Share current PDF' }).click();
       await expect(dialog.getByRole('button', { name: 'Share current PDF' })).toHaveCount(0);
       await dialog.getByLabel('Title reviewers see').fill('Second draft');
@@ -273,18 +284,41 @@ try {
       const confirming = await confirm.getByRole('button', { name: 'Stop sharing' }).boundingBox();
       assert.ok(confirming.x + confirming.width <= stop.x, `${profile.name}: the confirming button can appear under the pointer`);
       await shot('confirm-stop');
+      // Esc and Cancel leave the confirmation, not the dialog, and focus returns to the button that opened it.
+      await page.keyboard.press('Escape');
+      await expect(confirm).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      await expect(firstLink.getByRole('button', { name: 'Stop sharing' })).toBeFocused();
+      await page.keyboard.press('Enter');
+      await confirm.getByRole('button', { name: 'Cancel' }).click();
+      await expect(firstLink.getByRole('button', { name: 'Stop sharing' })).toBeFocused();
+      await firstLink.getByRole('button', { name: 'Stop sharing' }).click();
       await confirm.getByRole('button', { name: 'Stop sharing' }).click();
       const earlier = dialog.getByRole('region', { name: 'Earlier links' });
       await expect(earlier.locator('.share-facts').first()).toHaveText(/^Stopped\s*3 comments$/);
       assert.equal(share.status, 'revoked');
       assert.equal(remote[1].status, 'active');
       await expect(secondLink).toBeVisible();
+      // The stopped link left the list: focus stays in the dialog, on its heading.
+      await expect(dialog.getByRole('heading', { name: 'Share for review' })).toBeFocused();
       await secondLink.getByRole('button', { name: 'Stop sharing' }).click();
       await dialog.getByRole('group', { name: 'Stop sharing “Second draft”?' }).getByRole('button', { name: 'Stop sharing' }).click();
       await expect(earlier.getByRole('listitem')).toHaveCount(2);
-      // With no link left, the form for a new one is back.
+      // With no link left, the form for a new one is back, and focus is in it.
       await expect(dialog.getByRole('button', { name: 'Create link' })).toBeVisible();
+      await expect(dialog.getByLabel('Title reviewers see')).toBeFocused();
       await shot('ended');
+
+      // A paper that does not compile has nothing to wait for: the form says what to do.
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      fs.appendFileSync(path.join(paper.root, 'paper/sections/intro.tex'), '\n\\input{no-such-file}\n');
+      assert.equal((await paper.runtime.manuscripts.runBuild('paper', paper.root, { wait: true }))?.status, 'failed');
+      await page.reload();
+      await open();
+      await expect(dialog.getByText('The paper did not compile. Fix the errors, then share it.')).toBeVisible();
+      await expect(dialog.getByRole('button', { name: 'Create link' })).toBeDisabled();
+      await shot('build-failed');
 
       assert.deepEqual(errors, []);
     } finally {

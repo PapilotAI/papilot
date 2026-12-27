@@ -9,7 +9,8 @@
 // cursor, which makes a replayed page a no-op.
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import { SHARE_LIMITS, type ShareAuthorView, type ShareChangesResponse, type ShareCommentState, type ShareRect } from '../../share-contract.ts';
+import path from 'node:path';
+import { SHARE_LIMITS, shareDisplayName, type ShareAuthorView, type ShareChangesResponse, type ShareCommentState, type ShareRect } from '../../share-contract.ts';
 import type { Annotation, PaperShare, PaperShares } from '../../shared.ts';
 import type { KeptBuild, Manuscripts } from '../manuscript.ts';
 import type { Store } from '../store.ts';
@@ -40,10 +41,11 @@ export interface ShareServiceOptions {
 }
 
 const DAY = 86_400_000, HOUR = 3_600_000;
-const fail = (message: string, statusCode: number) => Object.assign(new Error(message), { statusCode });
 const errorText = (error: unknown) => String((error as Error)?.message || error).slice(0, 300);
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-const normalizeName = (value: unknown) => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, SHARE_LIMITS.displayNameChars) || 'Reviewer';
+// The service stores names this way already; a name from it is still read as untrusted text.
+const normalizeName = (value: unknown) => Array.from(shareDisplayName(String(value ?? ''))).slice(0, SHARE_LIMITS.displayNameChars).join('').trim() || 'Reviewer';
+const unexpected = () => new ShareApiError('The share service answered with something unexpected.', 502);
 const validRect = (rect: unknown): rect is ShareRect => Array.isArray(rect) && rect.length === 4 && rect.every(value => typeof value === 'number' && Number.isFinite(value))
   && 0 <= rect[0] && rect[0] <= rect[2] && rect[2] <= 1 && 0 <= rect[1] && rect[1] <= rect[3] && rect[3] <= 1;
 const buildOf = (row: ShareRow): KeptBuild => JSON.parse(row.build) as KeptBuild;
@@ -75,7 +77,7 @@ export class ShareService {
 
   private share(projectId: string, shareId: string): ShareRow {
     const row = this.db.prepare('SELECT * FROM share_links WHERE share_id=? AND project_id=?').get(shareId, projectId) as ShareRow | undefined;
-    if (!row) throw fail('This share link was not found.', 404);
+    if (!row) throw new ShareApiError('This share link was not found.', 404);
     return row;
   }
 
@@ -101,7 +103,7 @@ export class ShareService {
 
   private summary(row: ShareRow): PaperShare {
     const view = row.view ? JSON.parse(row.view) as ShareAuthorView : null;
-    const reviewers = (view?.participants ?? []).map(({ participantId, displayName, commentCount }) => ({ participantId, displayName, commentCount }));
+    const reviewers = (view?.participants ?? []).map(({ participantId, displayName, commentCount }) => ({ participantId, displayName: normalizeName(displayName), commentCount }));
     return {
       shareId: row.share_id, document: row.document, title: row.title, status: this.status(row), buildKey: row.build_key,
       // Reviewers can open the link once the PDF is there.
@@ -116,44 +118,51 @@ export class ShareService {
 
   /** The build the author sees, compiled and ready, as a PDF of this paper. */
   private ready(projectId: string, document: unknown, buildKey: unknown) {
-    if (typeof document !== 'string' || !document || typeof buildKey !== 'string' || !buildKey) throw fail('Choose the PDF to share.', 400);
+    if (typeof document !== 'string' || !document || typeof buildKey !== 'string' || !buildKey) throw new ShareApiError('Choose the PDF to share.', 400);
     const build = this.options.manuscripts.cachedBuild(projectId, document);
-    if (!build || build.status !== 'ready' || build.key !== buildKey || (build.document && build.document !== document))
-      throw fail('Wait for the PDF to finish compiling, then share it.', 409);
-    if (!build.pdf || !/\.pdf$/i.test(build.pdf)) throw fail('Only compiled PDFs can be shared for review.', 400);
+    if (build?.status === 'failed') throw new ShareApiError('The paper did not compile. Fix the errors, then share it.', 409);
+    if (!build || build.status !== 'ready') throw new ShareApiError('Wait for the PDF to finish compiling, then share it.', 409);
+    if (build.key !== buildKey || (build.document && build.document !== document)) throw new ShareApiError('The PDF shown has changed. Check it, then share it.', 409);
+    if (!build.pdf || !/\.pdf$/i.test(build.pdf)) throw new ShareApiError('Only compiled PDFs can be shared for review.', 400);
     return { document, buildKey };
   }
 
   async create(projectId: string, input: { document: unknown; buildKey: unknown; title: unknown; expiresInDays: unknown; authorName?: unknown }, credentials: RelayCredentials): Promise<PaperShare> {
     const { document, buildKey } = this.ready(projectId, input.document, input.buildKey);
     const title = String(input.title ?? '').replace(/\s+/g, ' ').trim().slice(0, SHARE_LIMITS.titleChars);
-    if (!title) throw fail('Give the shared PDF a title.', 400);
+    if (!title) throw new ShareApiError('Give the shared PDF a title.', 400);
     const { min, max, default: fallback } = SHARE_LIMITS.expiresInDays;
     const days = input.expiresInDays === undefined ? fallback : Number(input.expiresInDays);
-    if (!Number.isInteger(days) || days < min || days > max) throw fail(`Links can last ${min} to ${max} days.`, 400);
+    if (!Number.isInteger(days) || days < min || days > max) throw new ShareApiError(`Links can last ${min} to ${max} days.`, 400);
     const authorName = typeof input.authorName === 'string' && input.authorName.trim() ? normalizeName(input.authorName).slice(0, SHARE_LIMITS.authorNameChars) : undefined;
     // Read before asking Relay: a PDF that cannot be shared creates no link,
     // and a recompile meanwhile does not change what is shared.
     const build = this.options.manuscripts.keptBuild(projectId, buildKey);
-    if (!build) throw fail('The PDF to share is no longer available. Recompile and try again.', 409);
+    if (!build) throw new ShareApiError('The PDF to share is no longer available. Recompile and try again.', 409);
     const bytes = await fs.promises.readFile(build.pdf);
-    if (bytes.byteLength > SHARE_LIMITS.pdfBytes) throw fail('This PDF is too large to share (the limit is 95 MB).', 413);
-    if (bytes.subarray(0, 5).toString('latin1') !== '%PDF-') throw fail('Only compiled PDFs can be shared for review.', 400);
+    if (bytes.byteLength > SHARE_LIMITS.pdfBytes) throw new ShareApiError('This PDF is too large to share (the limit is 95 MB).', 413);
+    if (bytes.subarray(0, 5).toString('latin1') !== '%PDF-') throw new ShareApiError('Only compiled PDFs can be shared for review.', 400);
     const pageCount = await this.options.manuscripts.pageCount(projectId, buildKey);
-    if (!pageCount) throw fail('This PDF has no pages to share.', 400);
+    if (!pageCount) throw new ShareApiError('This PDF has no pages to share.', 400);
 
     const created = await this.client.create(credentials.relayUrl, credentials.bearer, { title, ...(authorName ? { authorName } : {}), expiresInDays: days });
     const origin = shareOrigin(created.shareOrigin, credentials.development), shareId = created.shareId, linkUrl = String(created.linkUrl);
-    // The link the author sends opens the viewer on that origin and nowhere else.
-    if (typeof shareId !== 'string' || !/^shr_[A-Za-z0-9]+$/.test(shareId) || typeof created.authorKey !== 'string' || !created.authorKey || !linkUrl.startsWith(`${origin}/s/#`))
-      throw new ShareApiError('The share service answered with an unexpected share.', 502);
-    // Stored with what its upload needs, so a crash leaves an upload to resume.
-    this.options.store.transaction(() => {
-      this.options.store.project(projectId);
-      this.db.prepare(`INSERT INTO share_links(share_id, project_id, document, title, link_url, author_key, share_origin, account_user_id, status, expires_at, created_at,
-        build_key, build, sha256, byte_size, page_count) VALUES(?,?,?,?,?,?,?,?,'active',?,?,?,?,?,?,?)`).run(shareId, projectId, document, title, linkUrl, created.authorKey,
-        origin, credentials.userId, String(created.expiresAt), new Date(this.now()).toISOString(), buildKey, JSON.stringify(build), sha256(bytes), bytes.byteLength, pageCount);
-    });
+    const named = typeof shareId === 'string' && /^shr_[A-Za-z0-9]+$/.test(shareId) && typeof created.authorKey === 'string' && Boolean(created.authorKey);
+    try {
+      // The link the author sends opens the viewer on that origin and nowhere else.
+      if (!named || !linkUrl.startsWith(`${origin}/s/#`) || !Number.isFinite(Date.parse(created.expiresAt))) throw unexpected();
+      // Stored with what its upload needs, so a crash leaves an upload to resume.
+      this.options.store.transaction(() => {
+        this.options.store.project(projectId);
+        this.db.prepare(`INSERT INTO share_links(share_id, project_id, document, title, link_url, author_key, share_origin, account_user_id, status, expires_at, created_at,
+          build_key, build, sha256, byte_size, page_count) VALUES(?,?,?,?,?,?,?,?,'active',?,?,?,?,?,?,?)`).run(shareId, projectId, document, title, linkUrl, created.authorKey,
+          origin, credentials.userId, String(created.expiresAt), new Date(this.now()).toISOString(), buildKey, JSON.stringify(build), sha256(bytes), bytes.byteLength, pageCount);
+      });
+    } catch (error) {
+      // The service has a share that this computer will not keep: stop it there, so nothing stays open under the account.
+      if (named) await this.client.revoke(origin, shareId, created.authorKey).catch(() => undefined);
+      throw error;
+    }
     // The hourly upkeep writes the cache's list again if this write fails.
     await this.keepBuilds([build.cache]).catch(() => undefined);
     await this.serial(shareId, () => this.upload(shareId, bytes)).catch(() => undefined);
@@ -164,7 +173,7 @@ export class ShareService {
   retryUpload(projectId: string, shareId: string): Promise<PaperShare> {
     this.share(projectId, shareId);
     return this.serial(shareId, async () => {
-      if (this.ended(this.share(projectId, shareId))) throw fail('Sharing has ended for this link. Create a new link to share this PDF.', 410);
+      if (this.ended(this.share(projectId, shareId))) throw new ShareApiError('Sharing has ended for this link. Create a new link to share this PDF.', 410);
       await this.upload(shareId);
       return this.summary(this.share(projectId, shareId));
     });
@@ -178,7 +187,7 @@ export class ShareService {
     this.uploading.add(shareId);
     try {
       const pdf = bytes ?? await fs.promises.readFile(buildOf(row).pdf).catch(() => null);
-      if (!pdf || sha256(pdf) !== row.sha256) throw fail('The PDF of this link is no longer available. Create a new link.', 409);
+      if (!pdf || sha256(pdf) !== row.sha256) throw new ShareApiError('The PDF of this link is no longer available. Create a new link.', 409);
       await this.client.upload(row.share_origin, shareId, row.author_key, pdf, row.sha256, row.page_count);
       this.db.prepare('UPDATE share_links SET uploaded_at=?, upload_error=NULL WHERE share_id=?').run(this.now(), shareId);
     } catch (error) {
@@ -218,6 +227,7 @@ export class ShareService {
       // Whether the share has ended is read before draining: once it has,
       // no comment can arrive after the drain, so that pull is the last.
       const view = await this.client.view(row.share_origin, shareId, row.author_key);
+      if (!['active', 'revoked', 'expired'].includes(view?.status) || !Number.isFinite(Date.parse(view.expiresAt))) throw unexpected();
       const ended = view.status !== 'active';
       this.db.prepare(`UPDATE share_links SET view=?, status=?, expires_at=?, ended_at=CASE WHEN ? THEN COALESCE(ended_at, ?) ELSE ended_at END,
         uploaded_at=CASE WHEN ? THEN COALESCE(uploaded_at, ?) ELSE uploaded_at END WHERE share_id=?`)
@@ -275,17 +285,19 @@ export class ShareService {
     store.transaction(() => {
       // A share removed meanwhile takes nothing; a replayed page re-applies to no effect.
       if (!this.db.prepare('SELECT 1 FROM share_links WHERE share_id=?').get(shareId)) return;
+      // The paper's notes, read once for a run of joins and renames and again after a comment changed them.
+      let notes: Annotation[] | null = null;
       for (const change of page.changes ?? []) {
         if (change.type === 'participant') {
           const name = normalizeName(change.participant.displayName), authorId = `share:${shareId}:${change.participant.participantId}`;
           names.set(change.participant.participantId, name);
-          for (const note of store.annotations(projectId, true)) {
-            if (note.share?.shareId === shareId && note.share.participantId === change.participant.participantId && !note.taskId && note.author?.id === authorId && note.author.name !== name)
-              store.saveAnnotation({ ...note, author: { ...note.author, name } });
-          }
+          notes = (notes ?? store.annotations(projectId, true)).map(note =>
+            note.share?.shareId === shareId && note.share.participantId === change.participant.participantId && !note.taskId && note.author?.id === authorId && note.author.name !== name
+              ? store.saveAnnotation({ ...note, author: { ...note.author, name } }) : note);
           continue;
         }
         this.applyComment(projectId, share, change.seq, change.comment, names, placed);
+        notes = null;
       }
       this.db.prepare('UPDATE share_links SET cursor=MAX(cursor, ?) WHERE share_id=?').run(page.cursor, shareId);
     });
@@ -304,7 +316,8 @@ export class ShareService {
     if (row && seq <= row.seq) return;
     const record = (annotationId: string | null, body: string) => this.db.prepare(`INSERT INTO share_link_notes(share_id, comment_id, annotation_id, seq, body) VALUES(?,?,?,?,?)
       ON CONFLICT(share_id, comment_id) DO UPDATE SET annotation_id=excluded.annotation_id, seq=excluded.seq, body=excluded.body`).run(shareId, comment.commentId, annotationId, seq, body);
-    const body = String(comment.body ?? '').slice(0, SHARE_LIMITS.bodyChars);
+    // Unicode's other line breaks become "\n", the one a note and a prompt already handle.
+    const body = String(comment.body ?? '').replace(/[\u0085\u2028\u2029]/g, '\n').slice(0, SHARE_LIMITS.bodyChars);
     const from = { author: { id: `share:${shareId}:${comment.participantId}`, name: names.get(comment.participantId) ?? 'Reviewer', kind: 'guest' as const },
       share: { shareId, commentId: comment.commentId, participantId: comment.participantId } };
     if (!row) {
@@ -354,7 +367,8 @@ export class ShareService {
       const row = this.share(projectId, shareId);
       if (row.status === 'active') {
         await this.client.revoke(row.share_origin, shareId, row.author_key).catch(error => {
-          if ((error as ShareApiError)?.code !== 'revoked' && (error as ShareApiError)?.code !== 'expired') throw error;
+          // Already ended, or no longer known to the service: the link is dead either way.
+          if (!['revoked', 'expired', 'not_found'].includes((error as ShareApiError)?.code ?? '')) throw error;
         });
         this.db.prepare("UPDATE share_links SET status='revoked', ended_at=COALESCE(ended_at, ?) WHERE share_id=?").run(this.now(), shareId);
       }
@@ -407,8 +421,27 @@ export class ShareService {
    * A link that cannot be stopped now still expires on its own.
    */
   async removed(rows: ShareRow[]) {
-    await this.keepBuilds(rows.map(row => buildOf(row).cache));
-    await Promise.all(rows.filter(row => !this.ended(row)).map(row => this.client.revoke(row.share_origin, row.share_id, row.author_key).catch(() => undefined)));
+    await Promise.all([
+      ...rows.filter(row => !this.ended(row)).map(row => this.client.revoke(row.share_origin, row.share_id, row.author_key).catch(() => undefined)),
+      // A failed write leaves these builds on the list, which costs disk space only.
+      this.keepBuilds(rows.map(row => buildOf(row).cache)).catch(() => undefined),
+    ]);
+  }
+
+  /**
+   * After the paper's folder moved: its build cache moved with it, so each
+   * share's build is recorded at its new place and kept there.
+   */
+  async moved(projectId: string, root: string) {
+    const cache = await this.options.manuscripts.buildCache(root);
+    for (const row of this.rowsOf(projectId)) {
+      const build = buildOf(row), old = build.cache;
+      if (!old || old === cache) continue;
+      const move = <T extends string | undefined>(file: T): T => (file === old || file?.startsWith(old + path.sep) ? cache + file.slice(old.length) : file) as T;
+      const next: KeptBuild = { ...build, pdf: move(build.pdf), root: move(build.root), cwd: move(build.cwd), cache };
+      this.db.prepare('UPDATE share_links SET build=? WHERE share_id=?').run(JSON.stringify(next), row.share_id);
+    }
+    await this.keepBuilds([cache]).catch(() => undefined);
   }
 
   private forget(rows: ShareRow[]) {

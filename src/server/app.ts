@@ -438,6 +438,10 @@ export async function buildApp(options: AppOptions) {
   const shares = new ShareService({ store, manuscripts, ...(options.shares?.client ? { client: options.shares.client } : {}), ...(options.shares?.pageSize ? { pageSize: options.shares.pageSize } : {}), sending: id => workspace.annotationSending(id) });
   shareServices.set(app, shares);
   const shareLocal = (request: FastifyRequest) => !isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, options.connect?.tunnelHostname() ?? null) && isLocalRequest(request.headers, listener.port);
+  // This computer's own workspace manages share links, and pulls reviewer comments
+  // only for papers that have links: its manuscript says so, and nobody else's does.
+  const withShareSync = <T extends object>(request: FastifyRequest<{ Params: { id: string } }>, result: T) =>
+    shareLocal(request) ? { ...result, shareSync: { pullable: shares.pullable(request.params.id).length > 0 } } : result;
   registerShareRoutes(app, {
     service: shares, store, connect: options.connect, config: project(),
     development: options.shares && 'development' in options.shares ? options.shares.development ?? null : shareDevelopmentUrl(),
@@ -1181,6 +1185,8 @@ export async function buildApp(options: AppOptions) {
     const updatedPath = store.findProject(id)?.path;
     if (previousPath && updatedPath && updatedPath !== previousPath) {
       forgetPaper(id, previousPath); documentSync.watch(store.project(id)); overleaf.moved(id);
+      // The paper's share links keep their PDFs in its build cache, which moved with it.
+      await shares.moved(id, updatedPath);
     }
     return result;
   });
@@ -1789,10 +1795,7 @@ export async function buildApp(options: AppOptions) {
   // The manuscript preview compiles each paper's working tree and reports its Git status.
   app.get<{ Params: { id: string } }>('/api/projects/:id/manuscript', project(), async request => {
     warmProjectReviews(request.params.id);
-    const result = await manuscript(request.params.id, false, await requestedDocument(request));
-    // The workspace pulls reviewer comments only for papers that have share links.
-    if (!shareLocal(request)) return result;
-    return { ...result, shareSync: { pullable: shares.pullable(request.params.id).length > 0 } };
+    return withShareSync(request, await manuscript(request.params.id, false, await requestedDocument(request)));
   });
   app.get<{ Params: { id: string } }>('/api/projects/:id/git', project(), async request => {
     const { id, path: root } = store.project(request.params.id);
@@ -2123,7 +2126,7 @@ export async function buildApp(options: AppOptions) {
     // network waits. Other remote operations can change HEAD or working files.
     return action === 'fetch' ? work() : serialGit(project.id, work);
   });
-  app.post<{ Params: { id: string } }>('/api/projects/:id/manuscript', project(), async request => manuscript(request.params.id, true, await requestedDocument(request)));
+  app.post<{ Params: { id: string } }>('/api/projects/:id/manuscript', project(), async request => withShareSync(request, await manuscript(request.params.id, true, await requestedDocument(request))));
   // The file browser: the repository's files, and the root document the
   // paper compiles, which can be any of its root documents.
   const listProjectFiles = async (id: string) => {

@@ -2,6 +2,8 @@
 .share-dialog-backdrop:modal,.share-dialog-backdrop::backdrop{overscroll-behavior:contain}
 .share-dialog-backdrop::backdrop{overflow:hidden}
 .modal.share-dialog{width:520px}
+/* The heading takes focus only when the focused control left the dialog; it is not a control. */
+.share-dialog>h2:focus{outline:none}
 .share-dialog .share-note,.share-dialog .share-meta{margin:0;font-size:var(--text-sm);line-height:1.5;color:var(--text-2);overflow-wrap:anywhere}
 .share-dialog .share-meta{color:var(--text-3)}
 .share-dialog .share-facts{display:flex;flex-wrap:wrap;column-gap:12px}

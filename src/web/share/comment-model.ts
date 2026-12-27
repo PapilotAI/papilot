@@ -1,5 +1,6 @@
 import {
   SHARE_LIMITS,
+  shareDisplayName,
   type ShareCommentKind,
   type ShareGuestComment,
   type ShareMark,
@@ -33,12 +34,9 @@ export function characterCount(raw: string): number {
   return codePoints(raw).length;
 }
 
+/** The name as the service will store it, so an empty result is refused before sending. */
 export function normalizeDisplayName(raw: string): string {
-  const name = raw
-    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return codePoints(wellFormed(name)).slice(0, SHARE_LIMITS.displayNameChars).join('');
+  return codePoints(shareDisplayName(wellFormed(raw))).slice(0, SHARE_LIMITS.displayNameChars).join('').trim();
 }
 
 /** Quotes are generated from the PDF, so they are shortened rather than refused. */

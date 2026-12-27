@@ -236,6 +236,45 @@ test('stopping sharing pulls once more, then the share no longer syncs', { skip,
   } finally { await paper.close(); }
 });
 
+test('stopping a share the service no longer knows ends it here too', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const s = await shared(paper);
+    // The account was deleted, or the service purged the share: it answers not_found.
+    paper.server.shares.delete(s.share.shareId);
+    const pulled = await paper.request('POST', '/api/projects/paper/shares/sync');
+    assert.deepEqual(pulled.body, { synced: 0, failed: 1, changes: 0 });
+    assert.equal((await s.listed()).shares[0].status, 'active', 'a failed pull alone ends nothing');
+    const revoked = await paper.request('POST', `/api/projects/paper/shares/${s.share.shareId}/revoke`);
+    assert.equal(revoked.status, 200, JSON.stringify(revoked.body));
+    assert.deepEqual([revoked.body.status, revoked.body.pullable], ['revoked', false]);
+    assert.deepEqual((await paper.request('POST', '/api/projects/paper/shares/sync')).body, { synced: 0, failed: 0, changes: 0 });
+  } finally { await paper.close(); }
+});
+
+test('a reviewer\'s name and text arrive as one visible line and ordinary line breaks, whatever the service sent', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const s = await shared(paper);
+    // The fake service stores names as sent, as a service that failed to normalize would.
+    const ada = await s.reviewer('  Ada\u202E \n Lovelace\u200B ');
+    const first = await ada.comment({ page: 0, rect: s.rects.zebra, body: 'One\u2028Two\u0085Three\u2029Four' });
+    await s.sync();
+    const [note] = s.notesOf(first.clientId);
+    assert.equal(note.comment, 'One\nTwo\nThree\nFour');
+    assert.equal(note.author?.name, 'Ada Lovelace');
+    assert.deepEqual((await s.listed()).shares[0].reviewers.map(reviewer => reviewer.displayName), ['Ada Lovelace']);
+    // The note still counts as the reviewer's own text: their edit updates it in place.
+    await ada.edit(first.clientId, 'One\u2028Two, revised');
+    await s.sync();
+    assert.deepEqual(s.notesOf(first.clientId).map(item => item.comment), ['One\nTwo, revised']);
+    // A name of nothing visible still names someone.
+    await ada.rename('\u200B\u202E');
+    await s.sync();
+    assert.equal(s.notesOf(first.clientId)[0].author?.name, 'Reviewer');
+  } finally { await paper.close(); }
+});
+
 test('the last pull after a share ends still brings a comment accepted just before the end', { skip, timeout: 240_000 }, async () => {
   const paper = await sharePaper();
   try {

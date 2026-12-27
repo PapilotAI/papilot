@@ -985,6 +985,10 @@ export class Manuscripts extends EventEmitter {
     return { pdf: shown.pdf, ...(shown.root ? { root: shown.root } : {}), ...(shown.cwd ? { cwd: shown.cwd } : {}), ...(shown.sourceDir ? { sourceDir: shown.sourceDir } : {}),
       ...(shown.document ? { document: shown.document } : {}), ...cached };
   }
+  /** The build cache of the paper in this folder. */
+  async buildCache(root: string) {
+    return path.join((await engine()).stateOf(root), 'cache/builds');
+  }
   /** Makes a kept build known again, as after a restart, while its PDF is still there. */
   recall(projectId: string, key: string, build: KeptBuild) {
     if (!this.shownBuild(projectId, key) && fs.existsSync(build.pdf)) this.remember(projectId, key, build.pdf, build.root, build.sourceDir, build.document, build.cwd);

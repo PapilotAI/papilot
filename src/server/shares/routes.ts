@@ -1,6 +1,8 @@
 // Local workspace routes for share links. They hold the author key and the
 // links, so they answer only the local workspace: never a Connect tunnel, and
 // never forwarded to a remote computer (connect/routes.ts rejects them first).
+import fs from 'node:fs';
+import path from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ROOT } from '../paths.ts';
 import type { ConnectService } from '../connect/service.ts';
@@ -15,10 +17,13 @@ export function isShareRoute(pathname: string | undefined) {
   return Boolean(pathname && SHARE_PATH.test(pathname));
 }
 
-/** The development share server, when one is set and Papilot runs from a checkout. */
+/**
+ * The development share server, when one is set and Papilot runs from a Git
+ * checkout. No installed Papilot (desktop bundle, system package, npm or Nix)
+ * has a `.git` beside its server, so none of them honors the variable.
+ */
 export function shareDevelopmentUrl(env: NodeJS.ProcessEnv = process.env, root = ROOT): string | null {
-  const packaged = Boolean(env.PAPILOT_DESKTOP_BUNDLE) || root.split(/[\\/]/).includes('node_modules');
-  return packaged ? null : loopbackOrigin(env.PAPILOT_SHARE_DEV_URL);
+  return fs.existsSync(path.join(root, '.git')) ? loopbackOrigin(env.PAPILOT_SHARE_DEV_URL) : null;
 }
 
 interface Options {

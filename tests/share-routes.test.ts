@@ -85,13 +85,20 @@ test('creating a share needs a Connect sign-in when no development server is set
   assert.equal(response.json().error, 'Sign in to Papilot Connect to share for review.');
 });
 
-test('the development share server is loopback http only and ignored when packaged', () => {
-  assert.equal(shareDevelopmentUrl({ PAPILOT_SHARE_DEV_URL: 'http://127.0.0.1:8787' }, '/src/papilot'), 'http://127.0.0.1:8787');
-  assert.equal(shareDevelopmentUrl({ PAPILOT_SHARE_DEV_URL: 'http://localhost:8787/' }, '/src/papilot'), 'http://localhost:8787');
+test('the development share server is loopback http only and honored only from a Git checkout', t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-share-root-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const checkout = path.join(base, 'checkout'), installed = path.join(base, 'installed');
+  fs.mkdirSync(path.join(checkout, '.git'), { recursive: true });
+  fs.mkdirSync(installed);
+  assert.equal(shareDevelopmentUrl({ PAPILOT_SHARE_DEV_URL: 'http://127.0.0.1:8787' }, checkout), 'http://127.0.0.1:8787');
+  assert.equal(shareDevelopmentUrl({ PAPILOT_SHARE_DEV_URL: 'http://localhost:8787/' }, checkout), 'http://localhost:8787');
   for (const value of ['https://127.0.0.1:8787', 'http://share.papilot.ai', 'http://127.0.0.1:8787/api', 'http://user:pw@127.0.0.1:1', 'http://10.0.0.2:80', 'not a url'])
-    assert.equal(shareDevelopmentUrl({ PAPILOT_SHARE_DEV_URL: value }, '/src/papilot'), null, value);
-  assert.equal(shareDevelopmentUrl({ PAPILOT_SHARE_DEV_URL: 'http://127.0.0.1:8787', PAPILOT_DESKTOP_BUNDLE: '/Applications/Papilot.app' }, '/src/papilot'), null);
-  assert.equal(shareDevelopmentUrl({ PAPILOT_SHARE_DEV_URL: 'http://127.0.0.1:8787' }, '/usr/lib/node_modules/papilot'), null);
+    assert.equal(shareDevelopmentUrl({ PAPILOT_SHARE_DEV_URL: value }, checkout), null, value);
+  // No installed Papilot has a .git beside its server, whatever else its environment says:
+  // a desktop bundle, a package-managed install (which sets no bundle variable), npm or Nix.
+  for (const root of [installed, '/opt/Papilot/resources/server', '/usr/lib/node_modules/papilot', '/nix/store/abc-papilot/lib/node_modules/papilot'])
+    assert.equal(shareDevelopmentUrl({ PAPILOT_SHARE_DEV_URL: 'http://127.0.0.1:8787', PAPILOT_DESKTOP: '1', PAPILOT_DESKTOP_PACKAGE_UPDATES: '1' }, root), null, root);
   assert.equal(loopbackOrigin('http://[::1]:9/'), 'http://[::1]:9');
   // Relay's answer must name an https Share Worker; loopback http only in development.
   assert.equal(shareOrigin('https://share.papilot.ai/', false), 'https://share.papilot.ai');

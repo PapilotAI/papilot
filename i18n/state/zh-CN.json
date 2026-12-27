@@ -2005,6 +2005,11 @@
     "textHash": "3009390be13f3d1d541d5f89382493423b38aa85c1c1b621b524f041d5acd7ad",
     "model": "gemini-4-neon-medium"
   },
+  "Reviewers see it as shared by {name}.": {
+    "revision": "6d0719f5291e5333d68526f7009e73a8249573480948aa95a63198145b60bb29",
+    "textHash": "05ce964691ff47ed8e8372a0c311ffc1cd3e60825a06e00bf494f0163109b5e6",
+    "model": "gemini-4-neon-medium"
+  },
   "Right margin": {
     "revision": "4d238615ff09f6de5a7688c079c498ed9142289596b1b6f4c7523d9b53c34d40",
     "textHash": "994450ecaf84e7e4213367e8a11f82a1f09461fe8a805b3b37987d4f22fa3f00",
@@ -2503,9 +2508,9 @@
     "textHash": "3babc638bf8ce8189bffb5e0af5f4a657ec81e78ccaee42be607dd415bb13ea9",
     "model": "gemini-4-neon-medium"
   },
-  "The PDF here is newer than the shared one.": {
-    "revision": "627298dacdbbb8a0671e1bbb0fdbf616bb0a675870860dda86aa8bfcfbf8c2a6",
-    "textHash": "c53140f168ed0dffcf4015b8e0beaa4ae1a5533b8ae2b08700e7e2e4429123cd",
+  "The PDF here differs from the shared one.": {
+    "revision": "57aacbdcf6556d399bfef7001496f96eb6edfa8866d7751fb5d68ec2eb0f13b3",
+    "textHash": "9319d9f09c658291aca9536de7f0c6d8618fff616b2d10699decc6a4ec1f5e23",
     "model": "gemini-4-neon-medium"
   },
   "The PDFs of the works you cite": {
@@ -2537,6 +2542,11 @@
     "revision": "be40fad8d085dcb6c1004486c8f2cfc24426dab663a0afcc1b5967ba65cb0458",
     "textHash": "949a70261f18e7937d2eb83fc1fa69477d40a11d1b6bfebd73bbab584bd3ef6c",
     "model": "codex"
+  },
+  "The paper did not compile. Fix the errors, then share it.": {
+    "revision": "586679d22a324bf97fd52cb2aab19fba27442b4d9754e6f0b85485d1f6afc4dd",
+    "textHash": "5c95fc203a4948e122efec32fcfd2839c6ebcab1d268ffb12ee462db5282f780",
+    "model": "gemini-4-neon-medium"
   },
   "The review could not be loaded.": {
     "revision": "903d0bcc511520dec5a466f6a4fa6c0b18556fd02e603848ce41d28b75661ed1",

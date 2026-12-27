@@ -35,18 +35,19 @@ export function shareOrigin(value: unknown, development: boolean): string {
   throw new ShareApiError('The share service answered with an unexpected address.', 502);
 }
 
-const MESSAGES: Partial<Record<string, string>> = {
-  not_found: 'This share no longer exists.',
-  revoked: 'Sharing has stopped for this link.',
-  expired: 'This share link has expired.',
-  too_large: 'This PDF is too large to share (the limit is 95 MB).',
-  not_pdf: 'The file to share is not a PDF.',
-  hash_mismatch: 'The PDF changed while it was uploading. Try again.',
-  quota_exceeded: 'You have reached the limit for share links. Stop sharing an older link and try again.',
-  rate_limited: 'The share service is busy. Try again in a minute.',
-  upload_conflict: 'This link already shares another PDF. Create a new link.',
-  account_pending_deletion: 'You cannot create a share while your Papilot Connect account is pending deletion.',
-  auth_invalid: 'Sign in to Papilot Connect again to share.',
+// What the workspace shows for each code. Written as `error` entries, which the translation catalog collects.
+const MESSAGES: Partial<Record<string, { error: string }>> = {
+  not_found: { error: 'This share no longer exists.' },
+  revoked: { error: 'Sharing has stopped for this link.' },
+  expired: { error: 'This share link has expired.' },
+  too_large: { error: 'This PDF is too large to share (the limit is 95 MB).' },
+  not_pdf: { error: 'The file to share is not a PDF.' },
+  hash_mismatch: { error: 'The PDF changed while it was uploading. Try again.' },
+  quota_exceeded: { error: 'You have reached the limit for share links. Stop sharing an older link and try again.' },
+  rate_limited: { error: 'The share service is busy. Try again in a minute.' },
+  upload_conflict: { error: 'This link already shares another PDF. Create a new link.' },
+  account_pending_deletion: { error: 'You cannot create a share while your Papilot Connect account is pending deletion.' },
+  auth_invalid: { error: 'Sign in to Papilot Connect again to share.' },
 };
 
 // Share Worker errors are { error, code }; Relay's are { error: { code, message } }
@@ -58,8 +59,8 @@ async function failure(response: Response): Promise<ShareApiError> {
   const nested = value && typeof value.error === 'object' && value.error ? value.error as { code?: unknown; message?: unknown } : null;
   const code = String(value?.code ?? nested?.code ?? '') || undefined;
   const status = response.status === 401 || response.status === 403 ? 401 : response.status;
-  const text = (code && MESSAGES[code])
-    || (response.status === 401 ? MESSAGES.auth_invalid : '')
+  const text = (code && MESSAGES[code]?.error)
+    || (response.status === 401 ? MESSAGES.auth_invalid?.error : '')
     || (typeof value?.error === 'string' ? value.error : typeof nested?.message === 'string' ? nested.message : '')
     || `The share service failed (${response.status}).`;
   return new ShareApiError(text.slice(0, 300), status >= 400 && status < 600 ? status : 502, code);
@@ -77,7 +78,8 @@ export class ShareClient {
     }
     if (!response.ok) throw await failure(response);
     if (response.status === 204) return undefined as T;
-    return await response.json() as T;
+    try { return await response.json() as T; }
+    catch { throw new ShareApiError('The share service answered with something unexpected.', 502); }
   }
 
   private json(method: string, bearer: string, body?: unknown): RequestInit {
