@@ -784,11 +784,6 @@
     "textHash": "ae2bc3ae76f15e3020327b33495643ab2f4cc21c1d13f31cb805b7bb57a0c80f",
     "model": "gemini-4-argon-medium"
   },
-  "Invalid build key.": {
-    "revision": "08656889f8663ee1e624bba7624af61faba0954534bed23716ccd118f5e7065e",
-    "textHash": "3329b439a8e9ba7e01840c0a25be59d6341fb8a21ee5c071e66ded06f128a775",
-    "model": "gemini-4-neon-medium"
-  },
   "Invalid development revision.": {
     "revision": "e43552566061468b408193f86afe0be83c51903d757ebd6da6a9205088f47f12",
     "textHash": "9eae20e3119a405d16940e082473bd0ca81159904d6e5320181f9ae97984b65f",
@@ -1646,11 +1641,6 @@
     "revision": "be45e30bfce4f41382cce58ce906e4028e91637d365d2da76f9a936334954f06",
     "textHash": "9c55dca7cbe9343e24d13d65dc64c438b975988e6e08a1c7f2dd23c9e3260327",
     "model": "gemini-4-argon-medium"
-  },
-  "The PDF to share is no longer available. Recompile and try again.": {
-    "revision": "bbc9f37f463be33e204dfd9282d402589064ac31cccbd6d80a7a3ed486ba2112",
-    "textHash": "16c0d2f24ef72a62513b6fd5a1c306a06fe377f22c323c79900886253fe967aa",
-    "model": "gemini-4-neon-medium"
   },
   "The Pi session file is missing. Restart this task to begin a new conversation.": {
     "revision": "ce0ea5f0caea4eef1b50ed507ceb489a59fc78b41dba222315a9b5e0cccf231d",
