@@ -4718,9 +4718,9 @@
     "model": "Gemini 4 Carbon (Medium)"
   },
   "Note deleted.": {
-    "revision": "0df2911b9391097c00f13b79c1348bb194b9378212921a8199fa743012faccac",
+    "revision": "f3e0d7b62301f41af864726178548e738ac8cb45a87996cd340161df52ec72eb",
     "textHash": "23e42b509c6c8772347459c8fbbbe3a7e9b08b8477bdfe98fe715fad01761629",
-    "model": "Gemini 4 Carbon (Medium)"
+    "model": "gemini-4-neon-medium"
   },
   "Note on the PDF": {
     "revision": "48df3304a5cc1ddc66d8c56a67e4982450f18d3f51c8fe83fd137dba59704a09",
@@ -8327,9 +8327,9 @@
     "model": "gemini-4-argon-medium"
   },
   "Undo": {
-    "revision": "8578b7c2e56b06d8330727e80eb7e9452b512a73d9db45e8e101acb22f7c8d8e",
+    "revision": "a13a44e7286f709426266b26e90001426ac0022727da40d1781e8018fe4664c7",
     "textHash": "2abdcba8d536bb17c22384c5d8e146b05a349302745148be3e4068ebcedae68f",
-    "model": "Gemini 4 Carbon (Medium)"
+    "model": "gemini-4-neon-medium"
   },
   "Undo review decision": {
     "revision": "956025bca1fdfd688535bd2b53858d1eff359099132b22b8f2127e5d2ee03532",
