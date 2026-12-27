@@ -60,6 +60,6 @@
 - **Claude** 默认使用 **Auto**（`auto` 权限模式），也提供 **Supervised**（SDK 模式下文件改动与命令均需交互审批）、**Sandboxed edits**（原生 Windows 下为 **Accept edits**）和跳过审批模式。**GLM** 不含 Claude 的原生 Auto 分类器，默认使用 **Full access**，同样提供 **Supervised** 与 **Sandboxed edits**。
 - **Grok** 默认使用 **Auto**（`autoMode`），也提供 **Workspace** 与 **YOLO**。
 - **ACP 与其他 CLI 智能体**在原生支持 `auto` 时默认选择 **Auto**，否则优先默认 **Full access**，并保留各自支持的原生模式（如 **Supervised**、**Default**、**Auto edit**、**Allow all** 或 **YOLO**），工具审批与提问都会直接转发到聊天面板。
-- **omp** 在任何模式下都会沿用你自己的 `tools.approval` 单项工具规则（来自 omp 设置或论文文件夹）：设为 `allow` 的工具即使在 **Supervised** 下也不会询问。子智能体一经批准，其工具调用不再逐一询问。**Supervised** 在调用 Papilot 的论文工具前也会询问。
+- **omp** 在任何模式下都会沿用你自己的 `tools.approval` 单项工具规则（来自 omp 设置或论文文件夹）：设为 `allow` 的工具即使在 **Supervised** 下也不会询问。子智能体一经批准，其工具调用不再逐一询问。**Supervised** 在调用 Papilot 的论文工具前也会询问。协作模式暂不提供 omp，因为 Papilot 还无法可靠地把它的改动限制在分配的文件内。
 
 权限选择会在当前浏览器或桌面端中按智能体分别记住；只读的 `/ai-review` 任务始终保持只读。下一步：前往[技能、写作记忆与附件](skills-and-memory.md)定制提示技能、持久偏好与附件上传。

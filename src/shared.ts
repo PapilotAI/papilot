@@ -318,8 +318,10 @@ export type BuiltinCollaborationLaneId = 'quick' | 'polish' | 'rigorous' | 'layo
 export const BUILTIN_COLLABORATION_LANES: BuiltinCollaborationLaneId[] = ['quick', 'polish', 'rigorous', 'layout'];
 export const MAX_COLLABORATION_LANES = 8;
 export type CollaborationSlot = 'router' | CollaborationRole | 'judge';
-export type CollaborationWorkerAgent = Exclude<AgentId, 'collaboration' | 'chatgpt'>;
-export const COLLABORATION_WORKERS: CollaborationWorkerAgent[] = AGENT_IDS.filter((id): id is CollaborationWorkerAgent => id !== 'collaboration' && id !== 'chatgpt');
+// A helper may change only its delegated files. omp's own approval rules and path
+// syntax can bypass the requests Papilot checks, so it is not offered as one.
+export type CollaborationWorkerAgent = Exclude<AgentId, 'collaboration' | 'chatgpt' | 'omp'>;
+export const COLLABORATION_WORKERS: CollaborationWorkerAgent[] = AGENT_IDS.filter((id): id is CollaborationWorkerAgent => id !== 'collaboration' && id !== 'chatgpt' && id !== 'omp');
 export interface CollaborationRoute { agent: CollaborationWorkerAgent; model: string | null; effort: string | null; serviceTier?: string | null }
 export type CollaborationRoutes = Record<CollaborationRole, CollaborationRoute | null>;
 export interface CollaborationLane {

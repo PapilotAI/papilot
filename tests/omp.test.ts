@@ -5,8 +5,7 @@ import { PassThrough } from 'node:stream';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SessionAcpAgent } from '../src/server/codebuddy.ts';
-import { OMP_HELPER_PROFILE, OmpAgent } from '../src/server/omp.ts';
+import { OmpAgent } from '../src/server/omp.ts';
 
 // The parts of `omp acp` Papilot relies on, as omp 19.8.15 answers them: both
 // session modes and config options, a model option only once a provider is
@@ -64,7 +63,7 @@ function fixture({ signedIn = true, failure = '' } = {}) {
     await agent.request('turn/start', { input: [{ type: 'text', text: 'Edit the paper.' }], ...params });
     return done;
   };
-  return { agent, launch, launches, turn, failResume: (value: boolean) => { resumeFails = value; } };
+  return { agent, launches, turn, failResume: (value: boolean) => { resumeFails = value; } };
 }
 const workspace = () => fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-omp-test-'));
 
@@ -186,15 +185,4 @@ test('omp failures show the reason omp gives, not the protocol\'s generic error'
       return true;
     });
   } finally { f.agent.close(); }
-});
-
-test('an omp workflow helper asks before every file change', { timeout: 10000 }, async () => {
-  const f = fixture(), cwd = workspace();
-  const helper = new SessionAcpAgent(OMP_HELPER_PROFILE, 'fake-omp', f.launch as any);
-  try {
-    await helper.start();
-    assert.deepEqual(helper.permissionOptions().map(option => option.value), ['workspace']);
-    await helper.request('thread/start', { cwd, sandbox: 'workspace-write' });
-    assert.deepEqual(f.launches.map(entry => entry.args), [['acp', '--approval-mode', 'always-ask'], ['acp', '--approval-mode', 'always-ask']]);
-  } finally { helper.close(); f.agent.close(); fs.rmSync(cwd, { recursive: true, force: true }); }
 });

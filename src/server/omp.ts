@@ -17,10 +17,6 @@ export const OMP_PROFILE: AcpProfile = {
   setup: 'Install omp from https://omp.sh and sign in by running omp and /login on this host, then select Reconnect. Set PAPILOT_OMP_BIN if omp is not on PATH.',
 };
 
-// A workflow helper is answered per file change against its delegated files,
-// so its only choice is the mode that asks before changes, not just commands.
-export const OMP_HELPER_PROFILE: AcpProfile = { ...OMP_PROFILE, launchPermissions: { workspace: OMP_PROFILE.launchPermissions!.supervised } };
-
 export class OmpAgent extends SessionAcpAgent {
   constructor(binary?: string, launch?: typeof spawnCommand) { super(OMP_PROFILE, binary, launch); }
 }
