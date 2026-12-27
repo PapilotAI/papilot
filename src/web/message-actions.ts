@@ -1,4 +1,4 @@
-import { authorText, noteAttribution, noteProvenance, type NoteSummary } from '../notes.ts';
+import { authorText } from '../notes.ts';
 import type { TimelineItem, UserMessageIntent } from '../shared.ts';
 import type { ReviewMark } from './review-draft.ts';
 
@@ -316,19 +316,12 @@ export function extractUserCopyText(item: Pick<TimelineItem, 'text' | 'meta'>): 
   if (item.meta?.request?.trim()) return item.meta.request.trim();
   if (item.text?.trim()) return item.text.trim();
   if (item.meta?.notes?.length) {
-    return item.meta.notes.map(noteCopyText).filter(Boolean).join('\n');
+    return item.meta.notes
+      .map(note => [note.quote, note.comment].filter(Boolean).join(': '))
+      .filter(Boolean)
+      .join('\n');
   }
   return '';
-}
-
-// A copied note keeps who wrote it, as its prompt does: a reviewer's words
-// stay one JSON string beside their name, never passing for the author's.
-function noteCopyText(note: NoteSummary) {
-  if (!note.quote && !note.comment) return '';
-  const attribution = noteAttribution(note), { from } = noteProvenance(note);
-  const quote = note.quote && attribution ? JSON.stringify(note.quote) : note.quote;
-  const comment = note.comment && from ? JSON.stringify(note.comment) : note.comment;
-  return [attribution, quote, comment].filter(Boolean).join(': ');
 }
 
 /** Builds the request payload for POST /api/tasks/:id/fork. */
