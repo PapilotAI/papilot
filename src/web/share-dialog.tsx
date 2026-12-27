@@ -125,7 +125,7 @@ export function ShareDialog({ projectId, document, buildKey, buildReady, default
   const failure = (at: string) => error?.at === at ? error.text : '';
 
   return <dialog ref={dialog} className="modal-backdrop share-dialog-backdrop" aria-labelledby={id + '-title'} aria-describedby={active.length ? undefined : id + '-about'}
-    closedby={closing ? 'none' : 'any'}
+    closedby={closing ? 'none' : 'closerequest'}
     onCancel={event => { event.preventDefault(); if (!closing) onClose(); }}>
     <section className="modal share-dialog" aria-busy={!data && !loadError}>
       <h2 id={id + '-title'}>{t('Share for review')}</h2>
