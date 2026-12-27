@@ -344,6 +344,39 @@ test('section commands following keywords on the same line still require visible
   assert.equal(failed.key, undefined);
 });
 
+test('a heading split over lines is still a heading', async t => {
+  const { root } = fixture(t);
+  fs.writeFileSync(path.join(root, 'main.tex'), [
+    '\\begin{document}', '\\section', '{Results}', 'Body words.', '\\section*', '  [Short]', '  {Long \\emph{nested}', '  title}',
+    '\\section{Same line} \\sectionmark{Mark}', '\\section', '', '{Not a title}', '\\end{document}',
+  ].join('\n'));
+  assert.deepEqual(sourceSectionTitles(root, 'main.tex'), ['Results', 'Long \\emph{nested} title', 'Same line']);
+});
+
+const wrapped = (...titles: string[]) => '<h1>Paper</h1>' + titles.map((title, index) =>
+  `<section class="ltx_section"><h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">${index + 1} </span>${title}</h2><p>Body</p></section>`).join('');
+for (const [label, source, html, outcome] of [
+  ['an empty body under a split-line heading', ['\\section', '{Results}', 'Body words.'], '<html><body></body></html>', /incomplete.*0 of 1 sections/],
+  ['an empty body for prose without sections', ['Plain prose only.'], '<html><body><h1>Paper</h1><nav>Contents</nav></body></html>', /incomplete.*nothing to read/],
+  ['a title alone for a manuscript that is only a title', ['\\title{Paper}\\maketitle'], '<h1>Paper</h1>', null],
+  ['one section twice in place of another', ['\\section{Introduction}', 'One.', '\\section', '{Results}', 'Two.'], wrapped('Introduction', 'Introduction'), /incomplete.*section "Results" is missing/],
+  ['a section printed once more than written', ['\\section{Introduction}', 'One.', '\\section{Results}', 'Two.'], wrapped('Introduction', 'Introduction', 'Results'), /incomplete.*section "Introduction" is repeated/],
+  ['every section once, numbered in the heading text', ['\\section{Introduction}', 'One.', '\\section{Results}', 'Two.'],
+    wrapped('Introduction').replace('ltx_section', 'ltx_appendix').replace('Introduction</h2>', 'Appendix A. Introduction</h2>')
+      + '<section class="ltx_section"><h2>II. RESULTS</h2><p>Body</p></section>', null],
+  ['a title written twice', ['\\section{Results}', 'One.', '\\section{Results}', 'Two.'], wrapped('Results', 'Results'), null],
+  ['a macro title printing like a plain one', ['\\section{Results}', 'One.', '\\section{\\resultsname{} $x^2$}', 'Two.'], wrapped('Results', 'Results'), null],
+  ['headings the converter rewrote throughout', ['\\section{Introduction}', 'One.', '\\section{Results}', 'Two.'], wrapped('Einleitung', 'Ergebnisse'), null],
+] as const) {
+  test(`HTML completeness: ${label} is ${outcome ? 'refused' : 'accepted'}`, async t => {
+    const { root, reading, script } = fixture(t);
+    fs.writeFileSync(path.join(root, 'main.tex'), ['\\documentclass{article}', '\\begin{document}', ...source, '\\end{document}'].join('\n'));
+    fs.writeFileSync(script, `import fs from 'node:fs'; fs.writeFileSync(process.argv[3].slice(7), ${JSON.stringify(html)});`);
+    const state = await untilState(reading, root, 'main.tex', outcome ? 'failed' : 'ready');
+    if (outcome) { assert.match(state.error ?? '', outcome); assert.equal(state.key, undefined); }
+  });
+}
+
 test('exit zero with only front matter cannot publish or replace a complete manuscript', async t => {
   const { root, reading, script, runs } = fixture(t);
   const main = path.join(root, 'main.tex');

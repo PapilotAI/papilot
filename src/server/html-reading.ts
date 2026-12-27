@@ -7,7 +7,7 @@ import type { HtmlReadingState } from '../shared.ts';
 import { DATA } from './paths.ts';
 import { documentFormat } from './paper-format.ts';
 import { parse, serialize, type DefaultTreeAdapterMap } from 'parse5';
-import { annotateHtmlAnchors, buildHtmlSourceIndex, sourceSectionTitles, type HtmlSourceIndex } from './html-anchors.ts';
+import { annotateHtmlAnchors, buildHtmlSourceIndex, sourceHasBodyText, sourceSectionTitles, type HtmlSourceIndex } from './html-anchors.ts';
 
 // HTML reading mode: the LaTeX manuscript converted to HTML+MathML by
 // latexml-oxide, so a phone can read it as flowing text instead of PDF
@@ -131,7 +131,8 @@ async function sourceFiles(root: string, document?: string): Promise<string[]> {
  *  add/remove/resize/retime of another file, changes it. */
 export async function sourceFingerprint(root: string, document: string): Promise<string> {
   const hash = createHash('sha256');
-  hash.update(`html-reading-v7\0document\0${document}\0`);
+  // The version also retires conversions an older completeness check let through.
+  hash.update(`html-reading-v8\0document\0${document}\0`);
   for (const file of await sourceFiles(root, document)) {
     const absolute = path.join(root, file);
     let stat: fs.Stats;
@@ -211,7 +212,16 @@ export function repairMojibake(text: string): string {
   });
 }
 
-function convertedSectionCount(html: string, titles: string[]): number {
+const fold = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+// A title that typesets as written, folded; empty when TeX may change it.
+const plainLabel = (title: string) => /[\\${}~^_&%#]/.test(title) ? '' : fold(title);
+// What a converter may put before a title when it does not tag the number.
+const NUMBER_PREFIX = /^(?:appendix|section)?(?:\d+|[ivxlcdm]+|[a-z])?$/;
+
+/** Why converted HTML is not the whole manuscript, or null when it is: a
+ *  body section per source heading, each plainly titled heading as often
+ *  as the source has it, and something to read when the source has prose. */
+function conversionGap(html: string, titles: string[], prose: boolean): string | null {
   const document = sanitizedDocument(html, value => value);
   type Node = DefaultTreeAdapterMap['node'];
   const visible = (node: Node) => !('tagName' in node) || (
@@ -225,27 +235,51 @@ function convertedSectionCount(html: string, titles: string[]): number {
     if ('tagName' in node && node.tagName === 'img') return node.attrs.some(a => a.name === 'src' && a.value !== '#');
     return 'childNodes' in node && node.childNodes.some(body);
   };
+  // A heading's words, without the number the converter tagged.
   const text = (node: Node): string => 'value' in node ? node.value
+    : 'tagName' in node && node.attrs.some(a => a.name === 'class' && /\bltx_tag\b/.test(a.value)) ? ''
     : 'childNodes' in node ? node.childNodes.map(text).join('') : '';
-  let sections = 0, plain = 0, structured = false;
+  const firstHeading = (node: Node): Node | undefined => {
+    if (!visible(node)) return undefined;
+    if (heading(node)) return node;
+    if ('childNodes' in node) for (const child of node.childNodes) { const found = firstHeading(child); if (found) return found; }
+    return undefined;
+  };
+  const labels = titles.map(plainLabel);
+  const sections: string[] = [];
+  let plain = 0, structured = false;
   const visit = (node: Node) => {
     if (!visible(node) || !('childNodes' in node)) return;
     if ('tagName' in node && node.attrs.some(a => a.name === 'class' && /\bltx_(section|appendix)\b/.test(a.value))) {
       structured = true;
-      if (body(node)) sections++;
+      const title = firstHeading(node);
+      if (body(node)) sections.push(title ? fold(text(title)) : '');
       return;
     }
     // Plain HTML has no section wrappers. Require the next source heading and body content before another heading.
     let pending = false;
     for (const child of node.childNodes) {
       if (!visible(child)) continue;
-      if (heading(child)) pending = Boolean(titles[plain]) && text(child).trim().endsWith(titles[plain]);
+      if (heading(child)) pending = plain < titles.length && (!labels[plain] || fold(text(child)).endsWith(labels[plain]));
       else if (pending && body(child)) { plain++; pending = false; }
       visit(child);
     }
   };
   visit(document);
-  return structured ? sections : plain;
+  const found = structured ? sections.length : plain;
+  if (found < titles.length) return `${found} of ${titles.length} sections`;
+  // Section wrappers alone can be the same section twice with another
+  // missing. Titles are compared once the converter is seen to print them as
+  // written; a title TeX may change can stand for any heading.
+  const shown = (label: string) => sections.filter(title => title.endsWith(label) && NUMBER_PREFIX.test(title.slice(0, title.length - label.length))).length;
+  if (structured && labels.some(label => label && shown(label))) {
+    const changeable = labels.filter(label => !label).length;
+    const surplus = (label: string) => label ? shown(label) - labels.filter(other => other === label).length : 0;
+    const missing = labels.findIndex(label => surplus(label) < 0), repeated = labels.findIndex(label => surplus(label) > changeable);
+    if (missing >= 0) return `section "${titles[missing]}" is missing`;
+    if (repeated >= 0) return `section "${titles[repeated]}" is repeated`;
+  }
+  return prose && !body(document) ? 'nothing to read in the body' : null;
 }
 
 export function sanitizeHtml(html: string, assetUrl: (relpath: string) => string, anchors?: HtmlSourceIndex): string {
@@ -489,10 +523,8 @@ export class HtmlReading {
     if (!fs.existsSync(path.join(staging, 'index.html'))) throw new Error('The converter finished without producing HTML.');
     const rawHtml = await fs.promises.readFile(path.join(staging, 'index.html'), 'utf8').catch(() => '');
     const titles = sourceSectionTitles(root, document);
-    const expected = titles.length;
-    const found = expected ? convertedSectionCount(rawHtml, titles) : 0;
-    if (!rawHtml.trim() || found < expected)
-      throw new Error(`HTML conversion is incomplete (${found} of ${expected} sections). Open the PDF to read the full document.`);
+    const gap = rawHtml.trim() ? conversionGap(rawHtml, titles, sourceHasBodyText(root, document)) : `0 of ${titles.length} sections`;
+    if (gap) throw new Error(`HTML conversion is incomplete (${gap}). Open the PDF to read the full document.`);
   }
 
   private prune(projectId: string, document: string) {

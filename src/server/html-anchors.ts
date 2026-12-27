@@ -63,18 +63,39 @@ function includeTarget(root: string, fromFile: string, target: string): string |
   return null;
 }
 
-/** Count only explicit body headings, using the same includes, comments and literal exclusions as anchoring. */
-export function sourceSectionTitles(root: string, document: string): string[] {
-  const titles: string[] = [];
+/** The body as TeX reads it, using the same includes, comments and literal exclusions as anchoring; definitions and \verb are blanked. */
+function bodySource(root: string, document: string): string {
+  const lines: string[] = [];
   flatten(root, document, line => {
-    // A heading can immediately follow the keywords or another section on the same line.
     const content = line.replace(/\\verb\*?([^\sa-zA-Z]).*?\1/g, '');
-    if (/^\s*\\(?:newcommand|renewcommand|providecommand|def)\b/.test(content)) return;
-    for (const heading of content.matchAll(/(?<!\\)\\section\s*\*?\s*(?:\[[^\]]*\]\s*)?\{([^}]*)/g)) {
-      titles.push(heading[1].trim());
-    }
+    lines.push(/^\s*\\(?:newcommand|renewcommand|providecommand|def)\b/.test(content) ? '' : content);
   });
+  return lines.join('\n');
+}
+
+/** Count only explicit body headings. A heading can follow other text on its
+ *  line, and its star, short title and title may each start on the next
+ *  line; a blank line ends the command. */
+export function sourceSectionTitles(root: string, document: string): string[] {
+  const titles: string[] = [], body = bodySource(root, document);
+  const gap = '[ \\t]*(?:\\n[ \\t]*)?';
+  for (const heading of body.matchAll(new RegExp(`(?<!\\\\)\\\\section${gap}\\*?${gap}(?:\\[[^\\]]*\\]${gap})?(?=\\{)`, 'g'))) {
+    if (/\n[ \t]*\n/.test(heading[0])) continue;
+    const title = readGroup(body, heading.index + heading[0].length)!.inner;
+    titles.push(title.split(/\n[ \t]*\n/)[0].replace(/\s+/g, ' ').trim());
+  }
   return titles;
+}
+
+/** Whether the body holds prose of its own, beyond commands and their
+ *  arguments: such a manuscript cannot convert to a page with nothing to read. */
+export function sourceHasBodyText(root: string, document: string): boolean {
+  let text = bodySource(root, document), before: string;
+  do {
+    before = text;
+    text = text.replace(/\\[a-zA-Z@]+\*?(?:[ \t]*\[[^\][]*\]|[ \t]*\{[^{}]*\})*/g, ' ');
+  } while (text !== before);
+  return /\p{L}{3,}/u.test(text);
 }
 
 /** The manuscript flattened in reading order: \input/\include expanded in
