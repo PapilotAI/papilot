@@ -54,7 +54,9 @@ interface Draft { anchor: HtmlAnchor; quote: string; kind?: MarkKind; opened?: n
 interface SelectionOffer extends Draft { x: number; y: number;
   /** Where the selection ends, for the add-note action beside its last word. */
   end?: { x: number; y: number } }
-export interface HtmlNoteOptions { group?: NoteGroup; stamp?: string; kind?: MarkKind; /** Include the new note in the task, like Enter in the PDF card. */ quote?: boolean; anchorPrecision?: AnchorPrecision; textSpan?: TextSpan }
+export interface HtmlNoteOptions { group?: NoteGroup; stamp?: string; kind?: MarkKind; /** Include the new note in the task, like Enter in the PDF card. */ quote?: boolean; anchorPrecision?: AnchorPrecision; textSpan?: TextSpan;
+  /** The document the note was made on: its conversion, and the sources its lines were matched against. */
+  htmlVersion?: { key: string; sources: string } }
 export interface HtmlNoteActions {
   edit: (note: Annotation, comment: string) => Promise<void>;
   remove: (note: Annotation) => Promise<void>;
@@ -1051,6 +1053,17 @@ function prepareDocument(doc: Document, size: number, wide: boolean, handlers: (
   }
 }
 
+/** The version of the paper a draft was made on, read from the draft's own
+ *  element: it stays the document the draft started on after the frame has
+ *  moved on to a newer one, so old line numbers are never sent as new. */
+function draftVersion(draft: Draft, shown: Document | null | undefined): Pick<HtmlNoteOptions, 'htmlVersion'> {
+  const doc = (draft.element ?? draft.elements?.[0])?.ownerDocument ?? shown;
+  const sources = doc?.documentElement?.dataset.papilotSources;
+  let key = '';
+  try { key = new URL(doc?.URL ?? '').searchParams.get('key') ?? ''; } catch { /* not a served document */ }
+  return sources && key ? { htmlVersion: { key, sources } } : {};
+}
+
 /** The tools that act on a selection themselves, without the Annotate offer. */
 const markingTool = (tool: PdfTool) => tool === 'magic' || tool === 'delete' || tool === 'source' || tool === 'note' || tool === 'point';
 
@@ -1225,7 +1238,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     setMarkError('');
     try {
       await onAnnotate(draft.quote, comment, draft.anchor, shownKey,
-        { ...options, ...(draft.textSpan ? { textSpan: draft.textSpan } : {}),
+        { ...options, ...(draft.textSpan ? { textSpan: draft.textSpan } : {}), ...draftVersion(draft, frame.current?.contentDocument),
           anchorPrecision: draft.anchor.anchorPrecision ?? 'exact' });
       setSavedHere(current => [...current, { key: anchorKey(draft.anchor), quote: draft.quote, element: draft.element,
         textSpan: draft.textSpan, kind: options?.kind ?? draft.kind, group: options?.group }]);
@@ -1666,7 +1679,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     try {
       await onAnnotate(draft.quote, text, draft.anchor, shownKey,
         { ...(draft.kind ? { kind: draft.kind } : {}), ...(action === 'quote' ? { quote: true } : {}),
-          ...(draft.textSpan ? { textSpan: draft.textSpan } : {}),
+          ...(draft.textSpan ? { textSpan: draft.textSpan } : {}), ...draftVersion(draft, frame.current?.contentDocument),
           anchorPrecision: draft.anchor.anchorPrecision ?? 'exact' });
       setSavedHere(current => [...current, { key: anchorKey(draft.anchor), quote: draft.quote, element: draft.element,
         textSpan: draft.textSpan, kind: draft.kind }]);

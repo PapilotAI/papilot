@@ -42,7 +42,7 @@ let htmlState = () => htmlReady, htmlBody = '<p>Reading sample</p>', saveHold = 
 const htmlPolls = [], htmlDocuments = [], posted = [], edits = [];
 // Another root document for the paper, when a test switches to one whose PDF did not build.
 let rootDocument = null;
-let editHold = null, editFails = false;
+let editHold = null, editFails = false, liveSources = 'sources-1';
 const routeApi = async route => {
   const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
   if (url.pathname === '/api/updates') return route.fulfill({ json: { currentVersion: snapshot.version, latestVersion: null, phase: 'idle', checkedAt: 1, error: null, canUpdate: true } });
@@ -73,6 +73,8 @@ const routeApi = async route => {
     const body = route.request().postDataJSON();
     posted.push(body);
     if (saveHold) await saveHold;
+    // A note made on a document served from other sources is refused, as the server does.
+    if (body.htmlSources && body.htmlSources !== liveSources) return route.fulfill({ status: 409, json: { error: 'This manuscript preview is out of date. Refresh it and try again.' } });
     if (saveFails) return route.fulfill({ status: 500, json: { error: 'The fixture refused to save this note.' } });
     const note = { ...body, comment: body.comment || '', id: `mark-${++serial}`, projectId: 'paper', source: null, createdAt: serial };
     notes.push(note); return json(note);
@@ -444,7 +446,7 @@ try {
   const longSelection = Array.from({ length: 12 }, (_, index) => `Sentence ${index + 1} of a long selected passage keeps all of its words.`).join(' ');
   const longEntry = '[1] A reference that has a long title. ' + 'The role of the experiments in validating the results. '.repeat(20).trim();
   const stamp = (lines, extra = '') => `data-papilot-file="main.tex" data-papilot-lines="${lines}-${lines}" data-papilot-kind="para"${extra}`;
-  htmlBody = `<!DOCTYPE html><h2 id="intro" data-papilot-file="main.tex" data-papilot-lines="3-3" data-papilot-kind="heading">Introduction</h2>
+  htmlBody = `<!DOCTYPE html><html data-papilot-sources="sources-1"><h2 id="intro" data-papilot-file="main.tex" data-papilot-lines="3-3" data-papilot-kind="heading">Introduction</h2>
     <p id="short" ${stamp(3, ' data-papilot-precision="section"')}>Hi.</p>
     <p id="exact" ${stamp(8)}>A paragraph long enough to anchor against the source text here.</p>
     <p id="first" ${stamp(21)}>First short paragraph.</p>
@@ -496,6 +498,34 @@ try {
   await lost.getByRole('button', { name: 'Try again', exact: true }).click();
   await expect(reader.locator('#exact')).toBeVisible();
   await expect(lost).toHaveCount(0);
+
+  // A note made on a document whose sources have changed since it was
+  // served is refused with its text kept: the lines it names may hold other
+  // text now. It is not sent again by itself, a retry still names the
+  // document the draft was made on, and it saves once that is current.
+  await page.getByRole('toolbar', { name: 'Marking tools' }).filter({ visible: true }).getByRole('button', { name: 'Note', exact: true }).click();
+  await reader.locator('#exact').click();
+  const staleSheet = page.getByRole('dialog', { name: 'Annotate', exact: true });
+  await staleSheet.getByRole('textbox').fill('Written on an older version.');
+  liveSources = 'sources-2'; posted.length = 0;
+  await staleSheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(staleSheet.getByRole('alert')).toContainText('out of date');
+  await expect(staleSheet.getByRole('textbox')).toHaveValue('Written on an older version.');
+  assert.deepEqual([posted.length, posted[0].htmlKey, posted[0].htmlSources, notes.length], [1, 'html', 'sources-1', 0]);
+  await page.waitForTimeout(400);
+  assert.equal(posted.length, 1, 'the refused note is not sent again by itself');
+  await staleSheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => posted.length).toBe(2);
+  assert.equal(posted[1].htmlSources, 'sources-1', 'a retry still names the document the draft was made on');
+  await expect(staleSheet.getByRole('textbox')).toHaveValue('Written on an older version.');
+  liveSources = 'sources-1';
+  await staleSheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(staleSheet).toHaveCount(0);
+  assert.deepEqual([posted.length, notes.length, notes[0].comment], [3, 1, 'Written on an older version.']);
+  notes = [];
+  await page.reload();
+  await htmlMode.click();
+  await expect(reader.locator('#exact')).toBeVisible();
 
   // A note whose save fails stays open with its text: "View in PDF" must
   // not leave the reader while the save is running or after it failed.
@@ -1039,5 +1069,5 @@ try {
   assert.equal(htmlDocuments.at(-1), 'b.tex');
   rootDocument = null;
   assert.deepEqual(errors, []);
-  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, one save per finished selection, margin tags, a document that fails to arrive or arrives slowly or in parts, a change of root document without a PDF, phone layout and wide tables, pending edits, guarded ways out of the reader and View in PDF on the selected note.');
+  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, one save per finished selection, notes refused on an outdated document, margin tags, a document that fails to arrive or arrives slowly or in parts, a change of root document without a PDF, phone layout and wide tables, pending edits, guarded ways out of the reader and View in PDF on the selected note.');
 } finally { await browser.close(); await server.close(); }

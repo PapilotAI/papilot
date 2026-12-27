@@ -546,21 +546,35 @@ export class HtmlReading {
   /** One finished conversion as a servable document, or null. With the
    *  paper's root, block elements carry source anchors matched against the
    *  current sources; anchoring failure never blocks reading. */
-  async content(projectId: string, key: string, root?: string): Promise<{ html: string; anchored: boolean } | null> {
+  async content(projectId: string, key: string, root?: string): Promise<{ html: string; anchored: boolean; sources?: string } | null> {
     const dir = this.buildDir(projectId, key);
     if (!dir) return null;
     const html = await fs.promises.readFile(path.join(dir, 'index.html'), 'utf8').catch(() => null);
     if (html === null) return null;
-    let anchors: HtmlSourceIndex | undefined;
+    let anchors: HtmlSourceIndex | undefined, sources: string | undefined;
     if (root) {
       try {
         const meta = JSON.parse(await fs.promises.readFile(path.join(dir, 'meta.json'), 'utf8')) as BuildMeta;
-        if (meta.key === key && meta.projectId === projectId && meta.document)
+        if (meta.key === key && meta.projectId === projectId && meta.document) {
+          // The sources as they are now, which the anchors below are
+          // matched against: the document names them, so a note made on
+          // it can be refused once they have changed (see sourcesCurrent).
+          sources = await sourceFingerprint(root, meta.document);
           anchors = buildHtmlSourceIndex(root, meta.document);
+        }
       } catch { /* unanchored reading beats no reading, but say so */ }
     }
     const clean = sanitizeHtml(html, this.assetUrl(projectId, key), anchors);
-    return { html: clean, anchored: clean.includes('data-papilot-file') };
+    const anchored = clean.includes('data-papilot-file');
+    return { html: anchored && sources ? clean.replace(/<html(?=[\s>])/, `<html data-papilot-sources="${sources}"`) : clean, anchored, ...(sources ? { sources } : {}) };
+  }
+
+  /** Whether the sources a served document named (the ones its source
+   *  anchors were matched against) are still the ones on disk. Lines read
+   *  from a document served before an edit may now hold other text. */
+  async sourcesCurrent(projectId: string, key: string, root: string, sources: string): Promise<boolean> {
+    const document = this.documentOf(projectId, key);
+    return document !== undefined && await sourceFingerprint(root, document) === sources;
   }
 
   /** The root document one finished conversion was built from, when the

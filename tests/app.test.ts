@@ -3877,7 +3877,7 @@ echo "$tag" >> "${doneLog}"
   }
 });
 
-test('HTML reading content is never cached, because its source anchors follow the files on disk', async () => {
+test('HTML reading content is never cached and names its sources, because its anchors follow the files on disk', async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-html-cache-')), paper = path.join(base, 'paper'), script = path.join(base, 'converter.mjs');
   fs.mkdirSync(paper);
   const source = (moved: number) => ['\\documentclass{article}', '\\begin{document}', ...Array(moved).fill('% moved lines'),
@@ -3911,6 +3911,24 @@ fs.writeFileSync(path.join(path.dirname(dest), 'LaTeXML.css'), '.ltx_p { margin:
     assert.deepEqual(await content(), { cache: 'private, no-store', anchors: '1', lines: '16-16' });
     fs.writeFileSync(path.join(paper, 'main.tex'), source(0));
     assert.deepEqual(await content(), { cache: 'private, no-store', anchors: '1', lines: '4-4' });
+    // The document names the sources its lines were matched against, and a
+    // note made on it is refused once they have changed: the same line
+    // numbers may hold other text. A note that names no version is taken.
+    const served = await f.local.inject({ url: `/api/projects/thesis/manuscript/html/content?key=${ready.key}`, headers: LOCAL });
+    const sources = /<html data-papilot-sources="([0-9a-f]+)"/.exec(served.body)?.[1];
+    assert.equal(sources, ready.key, 'a current conversion is served from the sources it was made from');
+    const note = (extra: Record<string, unknown>) => f.local.inject({ method: 'POST', url: '/api/projects/thesis/annotations', headers: f.as,
+      payload: { key: ready.key, source: { file: 'main.tex', lines: [4, 4] }, quote: 'A paragraph with more than enough characters to anchor.', comment: 'From HTML.', ...extra } });
+    const current = await note({ htmlKey: ready.key, htmlSources: sources });
+    assert.equal(current.statusCode, 200, current.body);
+    fs.writeFileSync(path.join(paper, 'main.tex'), source(12));
+    const stale = await note({ htmlKey: ready.key, htmlSources: sources });
+    assert.equal(stale.statusCode, 409, stale.body);
+    assert.match(stale.json().error, /out of date/);
+    assert.equal(f.store.annotations('thesis').length, 1, 'the refused note was not stored');
+    fs.writeFileSync(path.join(paper, 'main.tex'), source(0));
+    assert.equal((await note({ htmlKey: ready.key, htmlSources: sources })).statusCode, 200);
+    assert.equal((await note({})).statusCode, 200);
     // What the conversion wrote beside the document never changes under its key.
     const asset = await f.local.inject({ url: `/api/projects/thesis/manuscript/html/asset?key=${ready.key}&path=LaTeXML.css`, headers: LOCAL });
     assert.equal(asset.statusCode, 200, asset.body);

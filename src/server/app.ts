@@ -2494,6 +2494,12 @@ export async function buildApp(options: AppOptions) {
     // stored note matches a PDF note's shape for the agent edit path.
     let htmlSource = b.source != null ? resolveAnnotationSource(project.path, b.source) : undefined;
     if (!isRect(b.rect) && !lines && !htmlSource) throw new Error('Select text or mark a region on the page first.');
+    // The lines are the ones the HTML document named when it was served.
+    // Once the sources have changed since, the same numbers may hold other
+    // text, so the note is refused instead of being stored on it.
+    if (htmlSource && typeof b.htmlKey === 'string' && typeof b.htmlSources === 'string'
+      && !await htmlReading.sourcesCurrent(project.id, b.htmlKey, project.path, b.htmlSources))
+      throw Object.assign(new Error('This manuscript preview is out of date. Refresh it and try again.'), { statusCode: 409 });
     const initialRect: [number, number, number, number] = htmlSource ? [0, 0, 1, 0.001] : isRect(b.rect) ? b.rect : [0, 0, 1, 0.001];
     const rects = htmlSource ? [] : Array.isArray(b.rects) ? b.rects.filter(isRect) : [];
     if (b.group !== undefined && !isNoteGroup(b.group)) throw new Error('Invalid annotation group.');
