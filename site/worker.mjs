@@ -72,6 +72,16 @@ const APT_UPSTREAM = 'https://papilotai.github.io/apt';
 const APT_DEB_PATH = /^\/apt\/pool\/main\/p\/papilot-desktop\/Papilot-((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-linux-amd64\.deb$/;
 const APT_META_PATH = /^\/apt\/(?:gpg\.key|papilot\.gpg|dists\/[A-Za-z0-9._/-]+)$/;
 
+// The CDN keeps recent releases only; GitHub has every version. APT checks the
+// signed SHA-256 whichever one serves the package.
+async function debUrl(version) {
+  const file = `v${version}/Papilot-${version}-linux-amd64.deb`;
+  const cdn = `https://cdn.papilot.ai/releases/${file}`;
+  const available = await fetch(cdn, { method: 'HEAD', signal: AbortSignal.timeout(5000) })
+    .then(response => response.ok, () => false);
+  return available ? cdn : `https://github.com/PapilotAI/papilot/releases/download/${file}`;
+}
+
 async function apt(request, url) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'GET, HEAD' } });
@@ -92,11 +102,7 @@ async function apt(request, url) {
     });
   }
   const debMatch = pathname.match(APT_DEB_PATH);
-  if (debMatch) {
-    const version = debMatch[1];
-    const target = `https://github.com/PapilotAI/papilot/releases/download/v${version}/Papilot-${version}-linux-amd64.deb`;
-    return Response.redirect(target, 302);
-  }
+  if (debMatch) return Response.redirect(await debUrl(debMatch[1]), 302);
   if (!APT_META_PATH.test(pathname) || pathname.includes('..')) {
     return new Response('Not Found', { status: 404, headers: { 'X-Content-Type-Options': 'nosniff' } });
   }

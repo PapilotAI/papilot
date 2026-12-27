@@ -1,0 +1,103 @@
+name: Publish downloads to CDN
+
+# Copies a published release to the Cloudflare R2 bucket behind
+# cdn.papilot.ai, for readers who cannot download from GitHub reliably. Run it
+# by hand to add a release that is already on GitHub.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      R2_ACCESS_KEY_ID:
+        required: false
+      R2_SECRET_ACCESS_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable tag to copy
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'PapilotAI/papilot'
+    runs-on: ubuntu-latest
+    # The website deploys after a successful release run and links to GitHub
+    # when the CDN lacks the release, so a CDN failure must not hold it back.
+    continue-on-error: ${{ github.event_name != 'workflow_dispatch' }}
+    timeout-minutes: 45
+    concurrency:
+      group: papilot-cdn
+      queue: max
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      BUCKET: s3://papilot-downloads/releases
+      PUBLIC_URL: https://cdn.papilot.ai/releases
+      AWS_ENDPOINT_URL_S3: ${{ vars.R2_ENDPOINT }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      # R2 does not implement every checksum newer AWS CLIs send by default.
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    steps:
+      - name: Check the tag and the CDN configuration
+        id: config
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if [[ -n "$AWS_ENDPOINT_URL_S3" && -n "$AWS_ACCESS_KEY_ID" && -n "$AWS_SECRET_ACCESS_KEY" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::R2_ENDPOINT, R2_ACCESS_KEY_ID or R2_SECRET_ACCESS_KEY is not configured, so $RELEASE_TAG stays on GitHub only."
+          fi
+      - name: Download the release and verify its checksums
+        if: steps.config.outputs.ready
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq '.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' > ../SHA256SUMS
+          sha256sum --check --strict ../SHA256SUMS
+          test "$(jq -r .version desktop.json)" = "${RELEASE_TAG#v}"
+      # desktop.json on the CDN means every other file of the release is there
+      # and downloads correctly; the website links to the CDN only then.
+      - name: Upload the release, with desktop.json last
+        if: steps.config.outputs.ready
+        run: |
+          cd "$RUNNER_TEMP"
+          aws s3 rm "$BUCKET/$RELEASE_TAG/desktop.json"
+          aws s3 cp release "$BUCKET/$RELEASE_TAG" --recursive --exclude desktop.json --cache-control 'public, max-age=300' --no-progress
+          mkdir public
+          for file in release/*; do
+            name="${file##*/}"
+            [[ "$name" != desktop.json ]] || continue
+            # After a rerun, the CDN can serve a replaced file until its cache time is up.
+            for _ in {1..14}; do
+              if curl -fsS -o "public/$name" "$PUBLIC_URL/$RELEASE_TAG/$name" && cmp -s "$file" "public/$name"; then break; fi
+              sleep 30
+            done
+            cmp "$file" "public/$name"
+            rm "public/$name"
+          done
+          aws s3 cp release/desktop.json "$BUCKET/$RELEASE_TAG/desktop.json" --cache-control 'public, max-age=300' --no-progress
+          echo "Published $RELEASE_TAG to $PUBLIC_URL/$RELEASE_TAG." >> "$GITHUB_STEP_SUMMARY"
+      # A release is about 2.3 GB and R2 stores 10 GB for free. GitHub keeps every version.
+      - name: Keep the three newest releases
+        if: steps.config.outputs.ready
+        run: |
+          releases="$(aws s3 ls "$BUCKET/" | awk '$1 == "PRE" { sub("/$", "", $2); print $2 }')"
+          { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$releases" || true; } | sort -V | head -n -3 | while read -r old; do
+            aws s3 rm "$BUCKET/$old/desktop.json"
+            aws s3 rm "$BUCKET/$old/" --recursive
+          done
