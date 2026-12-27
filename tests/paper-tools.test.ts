@@ -63,6 +63,22 @@ test('large PDFs and single enormous lines remain readable through bounded conti
   assert.equal(reconstructed, huge.lines[0].text);
 });
 
+test('a note not yet placed on the PDF reports no page; a real first-page mark reports page 1', async () => {
+  const f = fixture();
+  const base = { projectId: 'paper', key: snapshot.key, page: 0, quote: '[1] A reference.', comment: 'Check this entry.', document: 'main.tex', createdAt: 1 };
+  // What an HTML note on a bibliography entry stores until it is placed.
+  f.store.saveAnnotation({ ...base, id: 'unplaced', rect: [0, 0, 1, 0.001], source: { file: 'refs.bib', lines: [3, 7] } });
+  f.store.saveAnnotation({ ...base, id: 'first-page', rect: [0.1, 0.1, 0.8, 0.2], rects: [[0.1, 0.1, 0.8, 0.2]], source: null, createdAt: 2 });
+  const listed = (await f.call('annotations_list', {})).annotations as { id: string; revision: string; page: number | null; source: unknown }[];
+  const byId = (id: string) => listed.find(note => note.id === id)!;
+  assert.deepEqual([byId('unplaced').page, byId('first-page').page], [null, 1]);
+  assert.deepEqual(byId('unplaced').source, { file: 'refs.bib', lines: [3, 7] });
+  assert.equal((await f.call('annotation_read', { id: 'unplaced' })).page, null);
+  assert.equal((await f.call('annotation_read', { id: 'first-page' })).page, 1);
+  assert.equal((await f.call('annotation_update', { id: 'unplaced', revision: byId('unplaced').revision, comment: 'Check this entry again.' })).page, null,
+    'changing the comment does not invent a page');
+});
+
 test('annotation creation preserves original comments, resolves real geometry and survives retries', async () => {
   const f = fixture();
   try {

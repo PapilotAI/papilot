@@ -23,10 +23,28 @@ const indentContext = (line: string) => `   ${indentContinuation(line)}`;
 const marked = (note: Pick<NoteSummary, 'kind' | 'quote'> & Partial<Pick<NoteSummary, 'chat' | 'where'>>, markdown = false) => note.kind === 'point' ? `${POINT}${note.quote}"` : note.quote ? isChatSummary({ chat: note.chat, where: note.where ?? '' }) ? `${CHAT_QUOTE}${indentContinuation(note.quote)}"` : `${markdown ? MARKDOWN_QUOTE : QUOTE}${note.quote}"` : REGION;
 const comment = (note: Pick<NoteSummary, 'kind' | 'comment'>) => (note.kind === 'delete' ? note.comment.trim() ? REPLACE + note.comment.trim() : DELETE : note.comment.trim()).replace(/\n/g, '\n   ');
 
+// A note made in the HTML reading view (or on a Markdown document) is stored
+// with a placeholder PDF anchor — page 0 and the full-width hairline
+// [0, 0, 1, 0.001] — until the server places it on the PDF as well. That
+// placeholder is not a place on page 1: the PDF view must not draw a mark,
+// a number tag or a card for it, the exported PDF must not carry it, a
+// summary must not call it page 1, and jumps must go to the source anchor
+// instead. A real anchor the server derived from the source (however
+// approximate) has ordinary geometry and is drawn like any PDF-made note,
+// under the same number the note list and the HTML view give it.
+export function hasPdfAnchor(note: Pick<Annotation, 'page' | 'rect' | 'rects'> & { anchorPrecision?: string }): boolean {
+  if (note.anchorPrecision === 'none') return false;
+  if (!Number.isInteger(note.page) || note.page < 0) return false;
+  if (note.rects?.length) return true;
+  const [left, top, right, bottom] = note.rect;
+  return !(note.page === 0 && left <= 0.001 && top <= 0.001 && right >= 0.999 && bottom <= 0.002);
+}
+
 const noteWhere = (note: Annotation) => {
-  const markdown = isMarkdownAnnotation(note);
   const source = note.source ? `${note.source.file} ${note.source.lines[0] === note.source.lines[1] ? `line ${note.source.lines[0]}` : `lines ${note.source.lines[0]}–${note.source.lines[1]}`}` : '';
-  return [markdown ? (source ? '' : 'Document') : `Page ${note.page + 1}`, source, note.author ? `from ${note.author.name}` : ''].filter(Boolean).join(' · ');
+  // A Markdown note, or a source note not yet placed on the PDF, has no page to name.
+  const paged = !isMarkdownAnnotation(note) && (hasPdfAnchor(note) || !source);
+  return [paged ? `Page ${note.page + 1}` : source ? '' : 'Document', source, note.author ? `from ${note.author.name}` : ''].filter(Boolean).join(' · ');
 };
 export const summarizeNotes = (notes: Annotation[]): NoteSummary[] => notes.map(note => ({ ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(note.stamp ? { stamp: note.stamp } : {}), ...(note.context?.length ? { context: note.context } : {}), id: note.id, where: noteWhere(note), quote: note.quote, comment: note.comment, anchor: { sources: note.source ? [{ file: note.source.file, lines: note.source.lines }] : [] } }));
 
@@ -55,6 +73,20 @@ export function reviewNotesInstructions(notes: NoteSummary[], request = '') {
   return `${PREAMBLE} ${NOTE_INTENT}${notes.some(note => note.group) ? ` ${GROUP_INSTRUCTIONS}` : ''}${marks(notes)}${request.trim() ? ` Overall request: ${request.trim()}\n\n` : ''} These notes refer to the displayed review round and its Before, After or Unchanged text. Region coordinates are percentages of the displayed PDF strip (left, top, right, bottom); any quoted text for a region is nearby context. If an edit is requested, read the current source before changing it. Preserve accepted changes and do not reintroduce rejected edits unless a note explicitly asks for it.${notes.some(note => note.paper && !note.paper.noImage) ? ' A note on a "PDF page" was made on the paper as the author read it rather than on a review strip; its attached page image shows where.' : ''}${hasChat ? ' A note headed "Chat · …" quotes an earlier message in this conversation rather than the PDF.' : ''}\n\n${items.join('\n\n')}`;
 }
 
+// How exact a note's anchor is, when it is not the marked passage's own
+// source: a bibliography note is edited in its .bib entry, and a
+// generated, section or quote anchor only starts the search the quoted
+// text finishes.
+const anchorLine = (note: Annotation) => {
+  if (note.anchorPrecision === 'bib')
+    return note.source && /\.bib$/i.test(note.source.file)
+      ? 'Anchor: bibliography entry — edit the .bib entry named above; the quoted text is the entry as printed.'
+      : 'Anchor: bibliography entry — find this entry in the project\'s .bib files and edit it there; the quoted text is the entry as printed.';
+  if (note.anchorPrecision === 'generated' || note.anchorPrecision === 'section' || note.anchorPrecision === 'quote')
+    return 'Anchor: approximate — locate the passage by the quoted text; the file and lines are a starting point, not the exact source.';
+  return '';
+};
+
 export function notesInstructions(notes: Annotation[], request = '', groupInstructions: GroupInstructions = {}) {
   const markdown = notes.length > 0 && notes.every(isMarkdownAnnotation);
   const items = notes.map((note, index) => {
@@ -62,21 +94,25 @@ export function notesInstructions(notes: Annotation[], request = '', groupInstru
     // As in Markdown, the fence is longer than any run of backticks in the
     // excerpt, so no line of the excerpt can close it.
     const fence = '`'.repeat(Math.max(3, ...[...(note.source?.excerpt ?? '').matchAll(/`+/g)].map(run => run[0].length + 1)));
-    const lang = markdown ? 'markdown' : 'latex';
-    const sourceLabel = markdown ? '   Markdown source of the marked region:' : '   LaTeX source of the marked region:';
+    const bib = Boolean(note.source && /\.bib$/i.test(note.source.file));
+    const lang = markdown ? 'markdown' : bib ? 'bibtex' : 'latex';
+    const sourceLabel = markdown ? '   Markdown source of the marked region:' : bib ? '   Bibliography entry (.bib) for the marked reference:' : '   LaTeX source of the marked region:';
     const source = note.source?.excerpt ? [sourceLabel, `   ${fence}${lang}`, ...note.source.excerpt.split('\n').map(line => '   ' + line), `   ${fence}`] : [];
-    return [`${index + 1}. ${heading({ ...note, where })}`, ...(note.context || []).map(indentContext), ...source, marked(note, markdown), `${NOTE.slice(1)}${comment(note)}`].join('\n');
+    const anchor = anchorLine(note);
+    return [`${index + 1}. ${heading({ ...note, where })}`, ...(note.context || []).map(indentContext), ...(anchor ? [indentContext(anchor)] : []), ...source, marked(note, markdown), `${NOTE.slice(1)}${comment(note)}`].join('\n');
   });
   const scope = request.trim() ? ` Follow both the overall request and the notes.\n\nOverall request:\n${request.trim()}` : '';
   const groups = NOTE_GROUPS.filter(group => groupInstructions[group]?.trim() && notes.some(note => note.group && canonicalGroup(note.group) === group));
   const directions = groups.length ? `\n\nInstructions for color groups (apply only to the attached locations in that group):\n${groups.map(group => `${GROUP_NAMES[group]}:\n   ${groupInstructions[group]!.trim().replace(/\n/g, '\n   ')}`).join('\n')}` : '';
   const lead = markdown
     ? `${MARKDOWN_PREAMBLE} ${NOTE_INTENT}${notes.some(note => note.group) ? ` ${GROUP_INSTRUCTIONS}` : ''}${marks(notes, true)} Each note names the Markdown file and lines where the marked passage appeared; the marked text is what the author saw on the page. If an edit is requested, read the current source before changing it.`
-    : `${PREAMBLE} ${NOTE_INTENT}${notes.some(note => note.group) ? ` ${GROUP_INSTRUCTIONS}` : ''}${marks(notes)} SyncTeX mapped each marked region to the LaTeX file and lines that produced it; the PDF text is what the author saw. If an edit is requested, read the current source before changing it.`;
+    : `${PREAMBLE} ${NOTE_INTENT}${notes.some(note => note.group) ? ` ${GROUP_INSTRUCTIONS}` : ''}${marks(notes)} ${notes.some(note => note.anchorPrecision && note.anchorPrecision !== 'exact')
+      ? 'Each note names the file and lines it is anchored to; some anchors are approximate, so use the quoted text to locate the exact passage. The PDF text is what the author saw.'
+      : 'SyncTeX mapped each marked region to the LaTeX file and lines that produced it; the PDF text is what the author saw.'} If an edit is requested, read the current source before changing it.`;
   return `${lead}${scope}${directions}\n\n${items.join('\n\n')}`;
 }
 
-const CONTEXT_LINE = /^ {3}(?:Section: |Color group instruction: |(?:Before-revision|Compiled) LaTeX source |Marked lines on the page |Page image: )/;
+const CONTEXT_LINE = /^ {3}(?:Section: |Color group instruction: |Anchor: |(?:Before-revision|Compiled) LaTeX source |Marked lines on the page |Page image: )/;
 
 // The notes in a message written by notesInstructions, or null for any other message.
 export function readNotesInstructions(text: string): NoteSummary[] | null {
@@ -100,7 +136,7 @@ export function readNotesInstructions(text: string): NoteSummary[] | null {
       }
       context.push(line);
     }
-    const fenced = /^ {3}(?:LaTeX|Markdown) source of the marked region:\n {3}(`{3,})(?:latex|markdown)\n/.exec(rest);
+    const fenced = /^ {3}(?:(?:LaTeX|Markdown) source of the marked region:|Bibliography entry \(\.bib\) for the marked reference:)\n {3}(`{3,})(?:latex|markdown|bibtex)\n/.exec(rest);
     if (fenced) {
       // The closing fence has the opening fence's length and is followed by
       // the marked text. Messages written before fences grew always used three.

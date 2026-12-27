@@ -5,6 +5,8 @@ import { groupName } from './note-groups.tsx';
 
 export type Rect = Annotation['rect'];
 
+export { hasPdfAnchor } from '../notes.ts';
+
 // Number tags sit in the page margin level with the first marked line, on the
 // side nearer the mark. Narrow pages stack colliding numbers down the margin;
 // wider pages have room for named quick notes and horizontal groups.

@@ -5,22 +5,23 @@ import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
 import { PDF_ZOOM_STEPS, type OutlineItem } from '../../engine/src/web/pdf-reader.ts';
 
-export function PdfContents({ outline, section, ready = true, onSelect }: { outline: OutlineItem[]; section: number; ready?: boolean; onSelect: (item: OutlineItem) => void }) {
+export function PdfContents({ outline, section, ready = true, showPage = true, onSelect }: { outline: OutlineItem[]; section: number; ready?: boolean; showPage?: boolean; onSelect: (item: OutlineItem) => void }) {
   return <ActionMenu label={t('Contents')} className="pdf-contents-trigger" menuClassName="pdf-contents-menu" align="start" actions={outline.length ? outline.map((item, index) => ({
-    id: String(index), label: item.title, hint: String(item.page), indent: Math.min(item.level, 4), checked: index === section, select: () => onSelect(item),
+    id: String(index), label: item.title, hint: showPage ? String(item.page) : undefined, indent: Math.min(item.level, 4), checked: index === section, select: () => onSelect(item),
   })) : [{ label: ready ? t('This PDF has no bookmarks.') : t('Contents will appear when the PDF is ready.'), disabled: true }]}>
     <Icon name="list" size={16}/><span>{t('Contents')}</span><Icon name="chevronDown" size={12}/>
   </ActionMenu>;
 }
 
-export function PdfHistoryControls({ canBack, canForward, onBack, onForward }: {
-  canBack: boolean; canForward: boolean; onBack: () => void; onForward: () => void;
+// The labels name the PDF unless another view of the manuscript (the HTML
+// reading view) passes its own.
+export function PdfHistoryControls({ canBack, canForward, onBack, onForward, backLabel = t('Back in PDF'), forwardLabel = t('Forward in PDF'), label = t('PDF navigation') }: {
+  canBack: boolean; canForward: boolean; backLabel?: string; forwardLabel?: string; label?: string; onBack: () => void; onForward: () => void;
 }) {
   const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
   if (!canBack && !canForward) return null;
-  const backLabel = t('Back in PDF'), forwardLabel = t('Forward in PDF');
   const backHint = mac ? '⌘[' : 'Alt+←', forwardHint = mac ? '⌘]' : 'Alt+→';
-  return <div className="pdf-history" role="group" aria-label={t('PDF navigation')}>
+  return <div className="pdf-history" role="group" aria-label={label}>
     <button type="button" className="icon-button pdf-back" aria-label={backLabel} title={`${backLabel} (${backHint})`} aria-keyshortcuts={mac ? 'Meta+[ Alt+ArrowLeft' : 'Alt+ArrowLeft'} disabled={!canBack} onClick={onBack}><Icon name="arrowLeft" size={15}/></button>
     {canForward && <button type="button" className="icon-button" aria-label={forwardLabel} title={`${forwardLabel} (${forwardHint})`} aria-keyshortcuts={mac ? 'Meta+] Alt+ArrowRight' : 'Alt+ArrowRight'} onClick={onForward}><Icon name="arrowRight" size={15}/></button>}
   </div>;
@@ -74,17 +75,19 @@ export function PdfPageControls({ page, pages, zoom, preparing, onPage, onZoom, 
   </>;
 }
 
-export function PdfFindButton({ open, onClick, disabled = false, className = 'icon-button' }: { open: boolean; onClick: () => void; disabled?: boolean; className?: string }) {
-  return <button type="button" className={className + (open ? ' active' : '')} aria-label={t('Find in PDF')} aria-pressed={open} title={t('Find (⌘F)')} disabled={disabled} onClick={onClick}><Icon name="search" size={16}/></button>;
+// The PDF names itself in its find controls; another view of the manuscript
+// (the HTML reading view) passes its own label.
+export function PdfFindButton({ open, onClick, disabled = false, className = 'icon-button', label = t('Find in PDF') }: { open: boolean; onClick: () => void; disabled?: boolean; className?: string; label?: string }) {
+  return <button type="button" className={className + (open ? ' active' : '')} aria-label={label} aria-pressed={open} title={t('Find (⌘F)')} disabled={disabled} onClick={onClick}><Icon name="search" size={16}/></button>;
 }
 
-export function PdfFind({ inputRef, query, matches, notFound, onQuery, onNext, onClose }: {
-  inputRef?: Ref<HTMLInputElement>; query: string; matches: { current: number; total: number }; notFound: boolean;
+export function PdfFind({ inputRef, query, matches, notFound, onQuery, onNext, onClose, label = t('Search the PDF'), placeholder = t('Find in PDF') }: {
+  inputRef?: Ref<HTMLInputElement>; query: string; matches: { current: number; total: number }; notFound: boolean; label?: string; placeholder?: string;
   onQuery: (query: string) => void; onNext: (previous: boolean) => void; onClose: () => void;
 }) {
   return <div className="pdf-find">
     <Icon name="search" size={15}/>
-    <input ref={inputRef} autoFocus aria-label={t('Search the PDF')} placeholder={t('Find in PDF')} value={query} onChange={e => onQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); onNext(e.shiftKey); } else if (e.key === 'Escape') { e.preventDefault(); onClose(); } }}/>
+    <input ref={inputRef} autoFocus aria-label={label} placeholder={placeholder} value={query} onChange={e => onQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); onNext(e.shiftKey); } else if (e.key === 'Escape') { e.preventDefault(); onClose(); } }}/>
     <span className="pdf-find-count" aria-live="polite">{query ? notFound ? t('No matches') : matches.total ? t('{current} of {total}', { current: matches.current, total: matches.total }) : '' : ''}</span>
     <button type="button" className="icon-button" aria-label={t('Previous match')} disabled={!matches.total} onClick={() => onNext(true)}><Icon name="chevronUp" size={16}/></button>
     <button type="button" className="icon-button" aria-label={t('Next match')} disabled={!matches.total} onClick={() => onNext(false)}><Icon name="chevronDown" size={16}/></button>

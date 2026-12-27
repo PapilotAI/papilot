@@ -16,7 +16,7 @@
 .pdf-note-card .icon-button:hover:not(:disabled){color:var(--text);background:var(--bg-muted)}
 .pdf-note-card .icon-button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .pdf-note-card .typeless-note-button[data-state=sent]{color:var(--accent)}
-.pdf-note-card .pdf-note-close{align-self:flex-start;margin-top:-4px}
+.pdf-note-card .pdf-note-content>.icon-button{align-self:flex-start;margin-top:-4px}
 .pdf-note-tools{display:flex;align-items:center;gap:2px;flex:none;color:var(--text-3)}
 .pdf-note-tools-space{flex:1}
 .pdf-note-origin{font-size:11px;color:var(--text-3)}

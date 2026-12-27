@@ -196,7 +196,7 @@ export const CLIENT_COMMANDS = [
     paperTool: 'annotations_list',
     readOnly: true,
     paperScoped: true,
-    summary: 'List manuscript PDF notes with source locations, placement state, and content revisions. Defaults to open (unresolved, unsent) notes.',
+    summary: 'List manuscript PDF notes with source locations, placement state, and content revisions. Defaults to open (unresolved, unsent) notes. placement.page is the PDF page (from 1), or null for a note that has no place on the PDF yet.',
     flags: {
       all: { type: 'boolean', description: 'Include both resolved and unresolved notes.' },
       resolved: { type: 'boolean', description: 'List only resolved notes.' },
@@ -519,7 +519,7 @@ All paper commands output one JSON object to \`stdout\`: \`{"ok":true,"data":...
 ## Standard Workflow
 1. **Orient first**: Run \`papilot status\` to confirm the connected instance, resolved paper, active document, build state, and open note count.
 2. **Read writing preferences**: Run \`papilot memory list\` (paper + shared scopes) before editing prose.
-3. **Read open PDF notes**: Run \`papilot notes list\` (defaults to unresolved, unsent notes). Each note includes \`source: { file, lines }\`, \`placement\`, and \`contentRevision\`.
+3. **Read open PDF notes**: Run \`papilot notes list\` (defaults to unresolved, unsent notes). Each note includes \`source: { file, lines }\`, \`placement\`, and \`contentRevision\`; \`placement.page\` is \`null\` while a note has no place on the PDF yet, so go by its \`source\`.
 4. **Edit source directly**: Edit the \`.tex\`, \`.typ\`, or \`.md\` files in the registered checkout using your normal file tools.
 5. **Compile & verify**: Run \`papilot build run --wait\`, then inspect \`papilot build problems\` if errors or warnings appear. Use \`papilot build locate\` to map between source lines and PDF pages.
 6. **Resolve handled notes**: After verifying your edit, mark each addressed note with \`papilot notes resolve <id> --rev <contentRevision> --note "Brief summary"\`. Never delete author notes.

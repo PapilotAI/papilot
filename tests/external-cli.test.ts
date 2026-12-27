@@ -543,6 +543,21 @@ test('PR-style notes resolve/unresolve, contentRevision stability across placeme
       { cwd: paper.dir, env },
     );
     assert.equal(resolveSent.exitCode, CLI_EXIT.CONFLICT);
+
+    // A note still waiting for a place on the PDF holds the placeholder
+    // anchor: that is no page, while a real mark on the first page is page 1.
+    inst.store.saveAnnotation({ ...openNote, id: 'n-unplaced', rect: [0, 0, 1, 0.001], comment: 'Waiting for a PDF place', createdAt: 1002 });
+    inst.store.saveAnnotation({ ...openNote, id: 'n-first-page', comment: 'On the first page', createdAt: 1003 });
+    const placements = await runClientCapture(['notes', 'list', '--all'], { cwd: paper.dir, env });
+    assert.equal(placements.exitCode, CLI_EXIT.OK);
+    const pageOf = (id: string) => placements.json.data.notes.find((note: { id: string }) => note.id === id).placement.page;
+    assert.deepEqual([pageOf('n-unplaced'), pageOf('n-first-page')], [null, 1]);
+    for (const [id, page] of [['n-unplaced', null], ['n-first-page', 1]] as const) {
+      const shown = await runClientCapture(['notes', 'show', id], { cwd: paper.dir, env });
+      assert.equal(shown.exitCode, CLI_EXIT.OK);
+      assert.equal(shown.json.data.placement.page, page, id);
+      assert.deepEqual(shown.json.data.source, { file: 'main.md', lines: [3, 3] }, 'the source still names the place');
+    }
   } finally {
     await inst.close();
     for (const d of [inst.dataDir, paper.dir]) fs.rmSync(d, { recursive: true, force: true });

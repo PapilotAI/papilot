@@ -1,0 +1,61 @@
+/* The HTML reading view: toolbar, status line and the framed document fill
+   the manuscript panel; the document itself is styled from html-reading.tsx. */
+.html-reading{position:relative;display:flex;flex:1;flex-direction:column;min-height:0;background:var(--canvas)}
+.html-reading-frame{flex:1;width:100%;min-height:0;border:0;background:var(--canvas)}
+.html-reading-body{position:relative}
+.html-reading-banner{display:flex;align-items:center;gap:10px}
+.html-reading-banner .note-link{flex-shrink:0;color:inherit;font-weight:500;text-decoration:underline;text-underline-offset:2px}
+.html-reading-actions{display:flex;gap:8px;margin-top:14px}
+.html-reading-actions .button{border-color:var(--line-strong);background:var(--bg);color:var(--text)}
+.html-reading-actions .button:hover{background:var(--bg-hover)}
+.html-reading-zoom{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--scrim);cursor:zoom-out}
+.html-reading-zoom>img{max-width:100%;max-height:100%;object-fit:contain;background:#fff;border-radius:6px;box-shadow:var(--float)}
+.html-reading-zoom-close{position:absolute;top:12px;right:12px;width:36px;height:36px;background:var(--raised);color:var(--text);box-shadow:var(--shadow-sm)}
+/* Changes are counted beside the suggestions, in the toolbar's own ink. */
+.html-reading-changes{color:var(--text-2)}
+/* The add-note action sits at the end of the selection, as on the PDF. */
+.html-reading-add{z-index:29}
+/* A note's card is the PDF's, placed from html-reading.tsx beside its mark.
+   Several notes on one passage share it, each with its number tag. */
+.html-note-card{z-index:30;max-width:calc(100% - 16px);overflow:auto;overscroll-behavior:contain;visibility:hidden}
+.html-reading-existing{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.html-reading-existing li{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.html-reading-existing li+li{padding-top:8px;border-top:1px solid var(--line)}
+.html-reading-existing .note-tag{position:static;flex:none;margin-top:1px;transform:none;cursor:default}
+.html-note-row{display:flex;flex-direction:column;gap:8px;flex:1;min-width:0}
+.html-reading-note-edit{display:flex;align-items:flex-start;gap:2px;min-width:0}
+.html-reading-note-edit .pdf-note-input{flex:1;min-width:0;padding-block:3px}
+.html-reading-note-match{display:block;margin:0;font-size:11px;line-height:1.5;color:var(--text-3)}
+.html-note-compose{align-items:flex-end;gap:8px}
+.html-reading-existing+:is(.html-note-compose,.html-reading-sheet-actions){padding-top:8px;border-top:1px solid var(--line)}
+.html-note-compose .pdf-suggestion-body{padding:3px 0}
+@media (pointer:coarse){.html-note-compose .pdf-suggestion-body,.html-reading-note-edit .pdf-note-input{padding-block:6px}}
+/* Changed passages and citation checks open as a panel under the toolbar. */
+.html-reading-panel{position:absolute;z-index:30;top:calc(var(--toolbar-height) + 8px);right:8px;display:flex;flex-direction:column;gap:10px;box-sizing:border-box;
+  width:min(380px,calc(100% - 16px));max-height:calc(100% - var(--toolbar-height) - 24px);padding:12px;border-radius:12px;background:var(--raised);color:var(--text);box-shadow:var(--float);font-size:13px}
+.html-reading-panel .icon-button{flex:none;width:28px;height:28px;border-radius:5px;color:var(--text-2)}
+.html-reading-panel-actions{display:flex;justify-content:flex-end}
+.html-reading-cards-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.html-reading-card-list{overflow-y:auto;display:grid;gap:8px;min-height:0}
+.html-reading-card{border:1px solid var(--line);border-radius:8px;padding:8px 10px;display:grid;gap:6px;cursor:pointer}
+.html-reading-card:hover{background:var(--bg-muted)}
+.html-reading-card:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.html-reading-card header{font:500 11px/1.5 var(--mono);color:var(--text-2);overflow-wrap:anywhere}
+.html-reading-card-side{display:grid;gap:2px;font-size:12px;line-height:1.55}
+.html-reading-card-side span{font-size:11px;font-weight:600;color:var(--text-3)}
+.html-reading-card-side.before p{color:var(--red)}
+.html-reading-card-side.after p{color:var(--green)}
+.html-reading-card-side p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden}
+.html-reading-evidence{overflow-y:auto}
+.html-reading-evidence .evidence-list{font-size:13px}
+.html-reading-lock{position:absolute;left:64px;bottom:14px;z-index:25}
+.html-reading-toast{position:absolute;left:50%;bottom:64px;transform:translateX(-50%);z-index:56}
+@media (max-width:680px){
+  .html-reading,.html-reading-frame{background:var(--pdf-page)}
+  .html-reading-lock{left:12px;bottom:64px}
+  .html-reading-panel{max-height:calc(100% - var(--toolbar-height) - 84px)}
+}
+@media (pointer:coarse){.html-reading-panel .icon-button{width:36px;height:36px}}
+.html-reading-peek{position:fixed;z-index:57;width:min(420px,calc(100vw - 16px));max-height:240px;overflow:auto;padding:10px 12px;border:0;border-radius:12px;background:var(--raised);color:var(--text);box-shadow:var(--float);font-size:13px;line-height:1.55}
+.html-reading-peek-title{font-weight:600;margin-bottom:4px}
+.html-reading-peek p{margin:0;color:var(--text-2);display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden}
