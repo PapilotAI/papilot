@@ -8,61 +8,51 @@ export type ShareStatus = 'active' | 'revoked' | 'expired';
 export type ShareRect = [number, number, number, number];
 /** null is a plain comment, as on Annotation.kind. */
 export type ShareCommentKind = 'delete' | 'point' | null;
-export type ShareSnapshotStatus = 'pending' | 'ready' | 'failed';
 
 export type ShareErrorCode =
-  | 'not_found' | 'revoked' | 'expired' | 'closed' | 'invalid_request' | 'too_large' | 'not_pdf'
-  | 'hash_mismatch' | 'quota_exceeded' | 'rate_limited' | 'revision_conflict' | 'deleted'
-  | 'stale_snapshot' | 'upload_conflict';
-/** Share Worker error envelope. `current` carries the stored comment on revision_conflict. */
-export interface ShareError { error: string; code: ShareErrorCode; current?: ShareGuestComment }
+  | 'not_found' | 'revoked' | 'expired' | 'invalid_request' | 'too_large' | 'not_pdf'
+  | 'hash_mismatch' | 'quota_exceeded' | 'rate_limited' | 'deleted' | 'upload_conflict';
+/** Share Worker error envelope. */
+export interface ShareError { error: string; code: ShareErrorCode }
 
 // Relay (account): POST /v1/client/shares
 export interface ShareCreateRequest { title: string; authorName?: string; expiresInDays?: number }
-export interface ShareCreateResponse { shareId: string; authorKey: string; linkToken: string; shareOrigin: string; linkUrl: string; directLinkUrl: string; expiresAt: string }
-// Relay (account): GET /v1/client/shares
-export interface ShareAccountSummary { shareId: string; title: string; status: ShareStatus; createdAt: string; expiresAt: string; participantCount: number; commentCount: number }
-export interface ShareAccountListResponse { shares: ShareAccountSummary[] }
+/** `linkUrl` is `<shareOrigin>/s/#<linkToken>`: the only place the link token appears. */
+export interface ShareCreateResponse { shareId: string; authorKey: string; shareOrigin: string; linkUrl: string; expiresAt: string }
 
 // Share Worker author API (Authorization: Bearer <authorKey>)
-export interface ShareSnapshotReserveRequest { uploadId: string; byteSize: number; sha256: string; pageCount: number }
-export interface ShareSnapshotReserveResponse { snapshotId: string; uploadId: string; version: number; status: ShareSnapshotStatus }
-export interface ShareSnapshotUploadResponse { snapshotId: string; uploadId: string; version: number; status: 'ready'; byteSize: number; sha256: string }
-export interface ShareAuthorSnapshot { snapshotId: string; uploadId: string; version: number; status: ShareSnapshotStatus; byteSize: number; sha256: string; pageCount: number; createdAt: string }
+/** The share's PDF once uploaded. A share has one PDF, which is never replaced. */
+export interface SharePdf { byteSize: number; sha256: string; pageCount: number }
 export interface ShareAuthorParticipant { participantId: string; displayName: string; commentCount: number; lastSeenAt: string }
 export interface ShareAuthorView {
-  shareId: string; title: string; authorName: string | null; status: ShareStatus; acceptingComments: boolean;
-  createdAt: string; expiresAt: string; snapshots: ShareAuthorSnapshot[]; participants: ShareAuthorParticipant[];
+  shareId: string; title: string; authorName: string | null; status: ShareStatus;
+  createdAt: string; expiresAt: string; pdf: SharePdf | null; participants: ShareAuthorParticipant[];
 }
-export interface ShareAuthorPatch { title?: string; authorName?: string | null; acceptingComments?: boolean; expiresAt?: string }
-export interface ShareCommentState {
-  commentId: string; snapshotId: string; participantId: string; kind: ShareCommentKind;
-  page: number; rect: ShareRect; rects: ShareRect[]; quote: string; body: string; revision: number;
-  createdAt: string; updatedAt: string; deletedAt: string | null;
-}
+/** A mark on the PDF with its comment. The mark is set when the comment is created; only `body` changes afterwards. */
+export interface ShareMark { kind: ShareCommentKind; page: number; rect: ShareRect; rects: ShareRect[]; quote: string; body: string }
+export interface ShareCommentState extends ShareMark { commentId: string; participantId: string; createdAt: string; updatedAt: string; deletedAt: string | null }
 export interface ShareParticipantRef { participantId: string; displayName: string }
 export type ShareChange =
   | { type: 'comment'; seq: number; comment: ShareCommentState }
   | { type: 'participant'; seq: number; participant: ShareParticipantRef };
 export interface ShareChangesResponse { changes: ShareChange[]; participants: ShareParticipantRef[]; cursor: number; more: boolean }
-export interface ShareRotateLinkResponse { linkToken: string; linkUrl: string; directLinkUrl: string }
 
 // Share Worker guest API (headers: X-Share-Token, X-Participant-Token)
-export interface ShareGuestSnapshot { snapshotId: string; version: number; byteSize: number; pageCount: number; createdAt: string }
-export interface ShareGuestView { shareId: string; title: string; authorName: string | null; status: ShareStatus; acceptingComments: boolean; expiresAt: string; snapshot: ShareGuestSnapshot | null }
+/** `pdf` is null until the author's upload has finished. An ended share answers `revoked` or `expired` instead. */
+export interface ShareGuestView { shareId: string; title: string; authorName: string | null; expiresAt: string; pdf: { byteSize: number; pageCount: number } | null }
 export interface ShareParticipantCreateRequest { displayName: string }
 export interface ShareParticipantCreateResponse { participantId: string; participantToken: string; displayName: string }
-export interface ShareGuestComment {
-  commentId: string; clientId: string; snapshotId: string; kind: ShareCommentKind;
-  page: number; rect: ShareRect; rects: ShareRect[]; quote: string; body: string; revision: number;
-  createdAt: string; updatedAt: string;
-}
-export interface ShareGuestCommentsResponse { comments: ShareGuestComment[]; next: string | null }
-export interface ShareGuestCommentCreate { snapshotId: string; kind: ShareCommentKind; page: number; rect: ShareRect; rects: ShareRect[]; quote: string; body: string }
-export interface ShareGuestCommentEdit { body: string; baseRevision: number }
+/** Body of PUT /api/s/comments/:clientId: creates the comment, or replaces the text of the one that exists. */
+export type ShareGuestCommentPut = ShareMark;
+export interface ShareGuestComment extends ShareMark { commentId: string; clientId: string; createdAt: string; updatedAt: string }
+/** The reviewer's own comments, with the name the server has for them now. */
+export interface ShareGuestCommentsResponse { participant: ShareParticipantRef; comments: ShareGuestComment[]; next: string | null }
 
 export const SHARE_HEADER_LINK = 'X-Share-Token';
 export const SHARE_HEADER_PARTICIPANT = 'X-Participant-Token';
+/** Sent with the PDF upload: its SHA-256 (hex) and page count. */
+export const SHARE_HEADER_PDF_SHA256 = 'X-Pdf-Sha256';
+export const SHARE_HEADER_PDF_PAGES = 'X-Pdf-Pages';
 export const SHARE_STORAGE_PREFIX = 'papilot-share:';
 export const SHARE_LIMITS = {
   pdfBytes: 95 * 1024 * 1024,
@@ -75,7 +65,6 @@ export const SHARE_LIMITS = {
   rectsPerComment: 64,
   commentsPerParticipant: 2000,
   participantsPerShare: 200,
-  snapshotsPerShare: 20,
   sharesPerAccount: 50,
   expiresInDays: { min: 1, max: 90, default: 30 },
   pageSize: 500,
