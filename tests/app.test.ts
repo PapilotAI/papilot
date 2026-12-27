@@ -3877,6 +3877,50 @@ echo "$tag" >> "${doneLog}"
   }
 });
 
+test('HTML reading content is never cached, because its source anchors follow the files on disk', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-html-cache-')), paper = path.join(base, 'paper'), script = path.join(base, 'converter.mjs');
+  fs.mkdirSync(paper);
+  const source = (moved: number) => ['\\documentclass{article}', '\\begin{document}', ...Array(moved).fill('% moved lines'),
+    '\\section{Introduction}', 'A paragraph with more than enough characters to anchor.', '\\end{document}'].join('\n');
+  fs.writeFileSync(path.join(paper, 'main.tex'), source(0));
+  execFileSync('git', ['init', '-q'], { cwd: paper });
+  execFileSync('git', ['add', 'main.tex'], { cwd: paper });
+  execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Initial'], { cwd: paper });
+  fs.writeFileSync(script, `import fs from 'node:fs'; import path from 'node:path';
+const dest = process.argv[3].replace(/^--dest=/, '');
+fs.writeFileSync(dest, '<!DOCTYPE html><html><head><link rel="stylesheet" href="LaTeXML.css"></head><body><section class="ltx_section"><h2>Introduction</h2><p class="ltx_p">A paragraph with more than enough characters to anchor.</p></section></body></html>');
+fs.writeFileSync(path.join(path.dirname(dest), 'LaTeXML.css'), '.ltx_p { margin: 0; }');`);
+  const { HtmlReading } = await import('../src/server/html-reading.ts');
+  const f = await fixture(undefined, {}, { htmlReading: new HtmlReading({ cacheRoot: path.join(base, 'cache'), converter: { command: process.execPath, args: [script] } }) });
+  try {
+    f.store.saveProject({ id: 'thesis', name: 'Thesis', path: paper, createdAt: 1 });
+    const state = async () => (await f.local.inject({ url: '/api/projects/thesis/manuscript/html?document=main.tex', headers: LOCAL })).json();
+    let ready = await state();
+    for (let tries = 0; ready.status === 'building' && tries < 200; tries++) { await new Promise(resolve => setTimeout(resolve, 25)); ready = await state(); }
+    assert.equal(ready.status, 'ready', JSON.stringify(ready));
+    const content = async () => {
+      const response = await f.local.inject({ url: `/api/projects/thesis/manuscript/html/content?key=${ready.key}`, headers: LOCAL });
+      assert.equal(response.statusCode, 200, response.body);
+      return { cache: response.headers['cache-control'], anchors: response.headers['x-papilot-anchors'], lines: /<p class="ltx_p"[^>]*data-papilot-lines="([^"]*)"/.exec(response.body)?.[1] };
+    };
+    assert.deepEqual(await content(), { cache: 'private, no-store', anchors: '1', lines: '4-4' });
+    // The same conversion, served while the sources say something else and
+    // again once they are back: each answer has the lines of that moment,
+    // so none of them may be kept.
+    fs.writeFileSync(path.join(paper, 'main.tex'), source(12));
+    assert.deepEqual(await content(), { cache: 'private, no-store', anchors: '1', lines: '16-16' });
+    fs.writeFileSync(path.join(paper, 'main.tex'), source(0));
+    assert.deepEqual(await content(), { cache: 'private, no-store', anchors: '1', lines: '4-4' });
+    // What the conversion wrote beside the document never changes under its key.
+    const asset = await f.local.inject({ url: `/api/projects/thesis/manuscript/html/asset?key=${ready.key}&path=LaTeXML.css`, headers: LOCAL });
+    assert.equal(asset.statusCode, 200, asset.body);
+    assert.equal(asset.headers['cache-control'], 'private, max-age=31536000, immutable');
+  } finally {
+    await f.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('HTML and PDF notes keep one shared lifecycle across modes', async () => {
   const f = await fixture();
   const paper = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-html-lifecycle-'));

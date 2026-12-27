@@ -243,6 +243,8 @@ export interface AppOptions {
   gitInstaller?: Pick<ManagedGitInstaller, 'supported' | 'installing' | 'install'> & Partial<Pick<ManagedGitInstaller, 'status' | 'progress' | 'inspect' | 'switchSource' | 'remove' | 'cancel'>>;
   overleaf?: OverleafService;
   library?: Library;
+  /** The HTML reading conversions; tests pass one with its own cache and converter. */
+  htmlReading?: HtmlReading;
   referenceChecker?: ReferenceCheckerLike;
   singlePaper?: boolean;
   hostChrome?: HostChromeConfig | null;
@@ -1959,7 +1961,7 @@ export async function buildApp(options: AppOptions) {
   // HTML reading mode: the manuscript converted to flowing HTML+MathML for
   // phones. The state route starts the conversion when needed; content and
   // assets serve one finished conversion by its source-fingerprint key.
-  const htmlReading = new HtmlReading();
+  const htmlReading = options.htmlReading ?? new HtmlReading();
   app.get<{ Params: { id: string }; Querystring: { document?: string; retry?: string } }>('/api/projects/:id/manuscript/html', project(), async request => {
     const current = store.project(request.params.id);
     const document = await requestedDocument(request) ?? await manuscripts.document(current.id, current.path);
@@ -1975,9 +1977,11 @@ export async function buildApp(options: AppOptions) {
       // so the reader can style it and resize text, while scripts stay off.
       .header('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self'; sandbox allow-same-origin")
       .header('X-Papilot-Anchors', served.anchored ? '1' : '0')
-      // An unanchored copy must not be cached forever: fixing the sources
-      // or the anchor index has to be able to replace it under the same key.
-      .header('Cache-Control', served.anchored ? 'private, max-age=31536000, immutable' : 'private, no-store')
+      // Never cached: the key names the conversion, but its source anchors
+      // are matched against the files on disk each time it is served. A
+      // copy kept from other sources would point notes at the wrong lines
+      // when the same sources (and so the same key) come back.
+      .header('Cache-Control', 'private, no-store')
       .send(served.html);
   });
   app.get<{ Params: { id: string }; Querystring: { key?: string; path?: string } }>('/api/projects/:id/manuscript/html/asset', project(), async (request, reply) => {
