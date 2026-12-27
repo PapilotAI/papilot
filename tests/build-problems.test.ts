@@ -298,6 +298,24 @@ test('a word selection narrows the passage box to its printed words', async () =
     assert.deepEqual(fallback?.rect, [0.1, 0.0714, 0.9, 0.1571]);
     assert.deepEqual(fallback?.rects, [fallback?.rect]);
   }
+
+  // The page's only occurrence is far below the passage and shares none of
+  // the stored context: another paragraph's words, never an exact place.
+  const elsewhere: [string, number][] = [['a passage about tunnels and rings', 60], ['an unrelated personal workspace for nobody', 585]];
+  for (const context of [{}, { before: 'beta ', after: ' segments' }]) {
+    const unrelated = await narrow(elsewhere, 'personal workspace for', context);
+    assert.equal(unrelated?.narrowed, false);
+    assert.deepEqual(unrelated?.rects, [[0.1, 0.0714, 0.9, 0.1571]]);
+  }
+  // Printed away from the passage (a footnote) with its context intact.
+  const footnote = await narrow([['a passage about tunnels and rings', 60], ['note beta personal workspace for segments here', 585]],
+    'personal workspace for', { before: 'note beta ', after: ' segments here' });
+  assert.equal(footnote?.narrowed, true);
+  assert.equal(footnote?.rect[1], 0.8357);
+  // Straddling the loose box's edge still belongs to the passage.
+  const edge = await narrow([['a personal workspace for tunnels', 112]], 'personal workspace for');
+  assert.equal(edge?.narrowed, true);
+  assert.equal(edge?.rect[1], 0.16);
 });
 
 const latexmk = (() => {

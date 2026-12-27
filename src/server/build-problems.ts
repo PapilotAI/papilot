@@ -161,22 +161,26 @@ function contextScore(hit: PassageOccurrence, narrow: NarrowRequest) {
   while (tail < after.length && tail < hit.after.length && hit.after[tail] === after[tail]) tail++;
   return score + tail;
 }
+// Context characters an occurrence clear of the passage box must reproduce.
+const OUTSIDE_CONTEXT = 8;
 
 /** Where source lines were printed: of the pages that show them, the one
  *  nearest `near` (a section title also prints in the contents), and the box
  *  around them there, as fractions of the page. With `narrow`, the box is
  *  shrunk to the selected words as printed: the quote is searched in the
  *  text of every page the lines printed on, an occurrence inside the
- *  passage box beats one outside it, and the stored context breaks the
- *  remaining ties. Words found nowhere — or repeated with nothing to tell
- *  them apart — keep the passage box, with `narrowed: false` so the caller
- *  can mark the precision down. */
+ *  passage box beats one straddling its edge, and the stored context breaks
+ *  the remaining ties. An occurrence clear of the box is another passage
+ *  using the same words unless its own surroundings reproduce the stored
+ *  context (a footnote prints away from its paragraph). Words found nowhere
+ *  — or repeated with nothing to tell them apart — keep the passage box,
+ *  with `narrowed: false` so the caller can mark the precision down. */
 export async function placeLines(index: SynctexIndex, source: string, lines: number[], near: number, openPage: (page: number) => (Pick<PageText, 'bounds' | 'width' | 'height'> & Partial<Pick<PageText, 'search' | 'occurrences'>>) | null, quote?: string, narrow?: NarrowRequest): Promise<SourcePlace | null> {
   const boxes = lines.flatMap(line => syncViewFrom(index, source, line));
   if (!boxes.length) return null;
   const pages = [...new Set(boxes.map(box => box.page))].sort((a, b) => Math.abs(a - near) - Math.abs(b - near) || a - b);
   if (narrow?.quote) {
-    type Candidate = { page: number; rect: [number, number, number, number]; rects: [number, number, number, number][]; inside: boolean; score: number };
+    type Candidate = { page: number; rect: [number, number, number, number]; rects: [number, number, number, number][]; rank: number; score: number };
     const candidates: Candidate[] = [];
     let fallback: { page: number; rect: [number, number, number, number] } | null = null;
     for (const page of pages) {
@@ -190,12 +194,17 @@ export async function placeLines(index: SynctexIndex, source: string, lines: num
         // keeps words on the passage's first or last line inside it.
         const inside = rect[0] >= passage[0] - 0.01 && rect[2] <= passage[2] + 0.01
           && rect[1] >= passage[1] - 0.01 && rect[3] <= passage[3] + 0.01;
-        candidates.push({ page, rect, rects: hit.rects.map(line => pageFraction(line, text)), inside, score: contextScore(hit, narrow) });
+        const overlaps = rect[0] <= passage[2] + 0.01 && rect[2] >= passage[0] - 0.01
+          && rect[1] <= passage[3] + 0.01 && rect[3] >= passage[1] - 0.01;
+        const score = contextScore(hit, narrow);
+        // The same words elsewhere on the page, with none of the context.
+        if (!overlaps && score < OUTSIDE_CONTEXT) continue;
+        candidates.push({ page, rect, rects: hit.rects.map(line => pageFraction(line, text)), rank: inside ? 2 : overlaps ? 1 : 0, score });
       }
     }
-    candidates.sort((a, b) => Number(b.inside) - Number(a.inside) || b.score - a.score);
+    candidates.sort((a, b) => b.rank - a.rank || b.score - a.score);
     const best = candidates[0], tied = candidates[1]
-      && candidates[1].inside === best?.inside && candidates[1].score === best?.score;
+      && candidates[1].rank === best?.rank && candidates[1].score === best?.score;
     if (best && !tied) return { page: best.page, rect: best.rect, rects: best.rects, narrowed: true };
     return fallback ? { ...fallback, rects: [fallback.rect], narrowed: false } : null;
   }
