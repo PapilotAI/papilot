@@ -1167,7 +1167,24 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   // The conversion whose document did not arrive: the frame then holds an
   // error response, not the paper.
   const [contentFailed, setContentFailed] = useState('');
-  const contentFailedRef = useRef(contentFailed); contentFailedRef.current = contentFailed;
+  // A conversion that is ready was made from the sources on disk, so its
+  // document should name those same sources. One fetched while they were
+  // different (and then changed back) names the others, and every note
+  // made on it would be refused: it is loaded again, once per such
+  // document, under the same address.
+  const [contentRound, setContentRound] = useState(0);
+  const resynced = useRef('');
+  const resync = (ready: HtmlReadingState | null) => {
+    const doc = frame.current?.contentDocument, sources = doc?.documentElement?.dataset.papilotSources;
+    if (ready?.status !== 'ready' || !ready.key || !sources || sources === ready.key || doc?.readyState !== 'complete') return;
+    let key = '';
+    try { key = new URL(doc.URL).searchParams.get('key') ?? ''; } catch { /* not a served document */ }
+    const stale = `${ready.key}\n${sources}`;
+    if (key !== ready.key || resynced.current === stale) return;
+    resynced.current = stale;
+    setContentRound(round => round + 1);
+  };
+  const resyncRef = useRef(resync); resyncRef.current = resync;
   const [size, setSize] = useState(savedSize);
   const [zoom, setZoom] = useState<{ src: string; alt: string } | null>(null);
   const [retry, setRetry] = useState(0);
@@ -1828,6 +1845,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
         setShownKey(next.status === 'ready' || next.status === 'building' ? next.key ?? '' : '');
         // A document that did not arrive is asked for again with each answer.
         setContentFailed('');
+        resyncRef.current(next);
         // Building polls fast; a failed or unavailable conversion with an old
         // copy showing retries slowly instead of hashing sources every 2s;
         // ready rechecks occasionally so external source edits refresh.
@@ -1853,6 +1871,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     // The document is whole now: whatever was read from it earlier is not.
     if (frame.current?.contentDocument) candidateCache.delete(frame.current.contentDocument);
     findSegments.current = null;
+    resync(state);
     applyToFrame();
     // Which anchors this document still holds can only be read once it loads.
     refreshRelocated();
@@ -3036,7 +3055,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
           disabled={markingDisabled} editing={Boolean(draft)} stamps={stamps} locked={locked} onLock={lockSlot}
           history={history} sourceTool={Boolean(onSource)}
           anchors={anchorsRail} readingTools={findButton('rail-tool')} endTools={viewMenu('rail-tool')}/>}
-        <iframe ref={frame} className="html-reading-frame" title={t('HTML reading view')}
+        <iframe key={contentRound} ref={frame} className="html-reading-frame" title={t('HTML reading view')}
         sandbox="allow-same-origin"
         src={`/api/projects/${encodeURIComponent(projectId)}/manuscript/html/content?key=${encodeURIComponent(shownKey)}`}
         onLoad={onFrameLoad}/>

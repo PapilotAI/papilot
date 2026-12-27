@@ -947,6 +947,32 @@ try {
   assert.equal(posted[0].quote, longSelection, 'the last selected sentences are not cut off');
   assert.deepEqual([posted[0].textSpan.start, posted[0].textSpan.end], [0, longSelection.length]);
   notes = notes.filter(note => note.quote !== longSelection);
+  // A ready conversion's document that was matched against other sources
+  // (fetched while they differed) is loaded again once under the same
+  // address, so new notes name the current version; it is not asked for
+  // over and over when it keeps coming back that way.
+  await pdfMode.click();
+  await expect(pdfText).toBeVisible();
+  otherSources = 1; servedDocuments = 0;
+  await htmlMode.click();
+  await expect.poll(() => servedDocuments).toBe(2);
+  await expect(reader.locator('html')).toHaveAttribute('data-papilot-sources', 'html');
+  await reader.locator('#exact').evaluate(element => {
+    const range = element.ownerDocument.createRange(); range.selectNodeContents(element);
+    const selection = element.ownerDocument.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    element.ownerDocument.dispatchEvent(new Event('selectionchange'));
+  });
+  await saveSelection('Made on the reloaded document.');
+  assert.deepEqual([posted[0].htmlKey, posted[0].htmlSources], ['html', 'html']);
+  notes = notes.filter(note => note.comment !== 'Made on the reloaded document.');
+  await pdfMode.click();
+  await expect(pdfText).toBeVisible();
+  otherSources = 5; servedDocuments = 0;
+  await htmlMode.click();
+  await expect(reader.locator('#exact')).toBeVisible();
+  await page.waitForTimeout(1200);
+  assert.equal(servedDocuments, 2, 'a document that stays out of step is reloaded once, not in a loop');
+  otherSources = 0;
   // A selection running from one passage into the next is the same note
   // whichever end it was dragged from: its lines take in both passages and
   // it carries no offsets inside one of them.
