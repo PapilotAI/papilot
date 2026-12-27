@@ -29,7 +29,15 @@ function r2(bucket: cf.R2Bucket): Objects {
       const item = await bucket.get(key, length ? { range: { offset: 0, length } } : {});
       return (item?.body ?? null) as unknown as ReadableStream<Uint8Array> | null;
     },
-    delete: (key) => bucket.delete(key),
+    async delete(key) {
+      if (!key.endsWith("/")) return bucket.delete(key);
+      // Each pass deletes what it lists, so the next one starts over.
+      for (;;) {
+        const page = await bucket.list({ prefix: key });
+        if (page.objects.length) await bucket.delete(page.objects.map((object) => object.key));
+        if (!page.truncated) return;
+      }
+    },
   };
 }
 

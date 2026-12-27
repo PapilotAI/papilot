@@ -57,7 +57,8 @@ const service: Service = {
     },
     async delete(key) {
       if (rejectDelete) throw Error("busy");
-      objects.delete(key);
+      for (const stored of [...objects.keys()])
+        if (key.endsWith("/") ? stored.startsWith(key) : stored === key) objects.delete(stored);
     },
   },
 };
@@ -671,7 +672,10 @@ it.each([
     const a = await create();
     duringPut = () => end(a);
     expect((await a.upload(pdf, status)).code).toBe(code);
-    expect(await queue()).toEqual([[a.key(), code]]);
+    // A deleted share also queues everything under it.
+    expect((await queue()).sort()).toEqual(
+      [[a.key(), code], ...(code === "not_found" ? [[a.shareId + "/", "account"]] : [])].sort(),
+    );
     if (code !== "not_found") expect((await send(200, "GET", a.path, a.author)).pdf).toBeNull();
     await runGc();
     expect([objects.size, await queue()]).toEqual([0, []]);
@@ -762,8 +766,10 @@ it.each(["expired", "revoked"] as const)(
     await send(404, "GET", view, a.link);
     expect(await db.select().from(relayShares)).toEqual([]);
     expect(await db.select().from(relayShareParticipants)).toEqual([]);
-    // Only the share with a PDF leaves an object to delete.
-    expect(await queue()).toEqual([[a.key(), "purge"]]);
+    // Everything stored under a purged share goes, whether or not a row named it.
+    expect((await queue()).sort()).toEqual(
+      [a, late].map((share) => [share.shareId + "/", "purge"]).sort(),
+    );
     expect(objects.size).toBe(1);
     rejectDelete = false;
     await runGc();
@@ -805,7 +811,25 @@ it("rolls back account cleanup with the parent transaction and enqueues every ow
   }
   await send(200, "GET", view, b.link);
   expect(await db.select().from(relayShareParticipants)).toEqual([]);
-  expect(await queue()).toEqual([[a.key(), "account"]]);
+  expect((await queue()).sort()).toEqual(
+    [a, empty].map((share) => [share.shareId + "/", "account"]).sort(),
+  );
   await runGc();
   expect([...objects.keys()]).toEqual([b.key(other)]);
+});
+
+it("removes the object of an upload that was interrupted before it was finalized", async () => {
+  // The request ended between storing the object and recording it on the share.
+  const a = await create();
+  objects.set(a.key(), pdf);
+  expect((await send(200, "GET", view, a.link)).pdf).toBeNull();
+  await db.update(relayShares).set({ purgeAfter: new Date(Date.now() - 1) });
+  await runGc();
+  expect([objects.size, await queue()]).toEqual([0, []]);
+
+  // Sending the same PDF again takes the object over.
+  const b = await create();
+  objects.set(b.key(), pdf);
+  expect(await b.upload()).toEqual(stored());
+  expect(await send(200, "GET", file, b.link)).toBe(pdf);
 });

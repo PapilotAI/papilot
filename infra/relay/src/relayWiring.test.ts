@@ -21,7 +21,6 @@ import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -62,7 +61,7 @@ import type {
   ShareGuestComment,
   ShareParticipantCreateResponse,
 } from "../../../src/share-contract.ts";
-import { accounts, deleteAccountShares } from "./shares/accounts.ts";
+import { accounts } from "./shares/accounts.ts";
 import { transactionFor } from "./shares/core.ts";
 import { handle, type Service } from "./shares/handler.ts";
 import * as RelayDb from "./db.ts";
@@ -823,7 +822,7 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
     const key = (bytes: string) =>
       created.shareId + "/" + NodeCrypto.createHash("sha256").update(bytes).digest("hex");
     const { shareId } = created;
-    return { svc, stored, owner, shareOrigin, base, headers, link, upload, key, shareId };
+    return { svc, stored, shareOrigin, base, headers, link, upload, key, shareId };
   });
 
   it("finalizes one PDF when uploads race through the Worker database adapter", async () => {
@@ -857,58 +856,6 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
         }).pipe(Effect.scoped),
       );
     } finally {
-      await admin.end();
-    }
-  });
-
-  it("enqueues the PDF of an upload that commits while its share is being deleted", async () => {
-    const admin = await openPgClient("postgres", "postgres");
-    try {
-      await Effect.runPromise(
-        Effect.gen(function* () {
-          const { svc, owner, key, shareId } = yield* makeShare;
-          const objectKey = key("%PDF-");
-          // Hold the share row as an upload does while it finalizes.
-          yield* Effect.promise(async () => {
-            await admin.query("BEGIN");
-            await admin.query("SELECT id FROM relay_shares WHERE id = $1 FOR UPDATE", [shareId]);
-            await admin.query(
-              "UPDATE relay_shares SET object_key = $2, byte_size = 5, sha256 = $3, page_count = 1 WHERE id = $1",
-              [shareId, objectKey, objectKey.slice(shareId.length + 1)],
-            );
-          });
-          const deleting = yield* svc
-            .transaction((db) => deleteAccountShares(db, owner))
-            .pipe(Effect.forkChild);
-          // The deletion is waiting on that row before the upload commits.
-          const watcher = yield* Effect.promise(() => openPgClient("postgres", "postgres"));
-          yield* Effect.promise(async () => {
-            try {
-              for (;;) {
-                const waiting = await watcher.query(
-                  "SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted",
-                );
-                if (waiting.rows.length > 0) break;
-                await new Promise((resolve) => setTimeout(resolve, 20));
-              }
-            } finally {
-              await watcher.end();
-            }
-            await admin.query("COMMIT");
-          });
-          yield* Fiber.join(deleting);
-          const { rows } = yield* Effect.promise(() =>
-            admin.query<{ readonly shares: string; readonly reason: string | null }>(
-              `SELECT (SELECT count(*) FROM relay_shares WHERE id = $1) AS shares,
-                 (SELECT reason FROM relay_share_gc WHERE object_key = $2) AS reason`,
-              [shareId, objectKey],
-            ),
-          );
-          expect(rows).toEqual([{ shares: "0", reason: "account" }]);
-        }).pipe(Effect.scoped),
-      );
-    } finally {
-      await admin.query("ROLLBACK").catch(() => undefined);
       await admin.end();
     }
   });

@@ -29,7 +29,7 @@ Non-production stages use `share-<stage>.papilot.ai` in the Relay API zone, deri
 | B. Local author side | `src/server/shares/*`, store tables, routes, sync and import, share dialog, note attribution |
 | C. Reviewer viewer | `src/web/share/*`, a separate Vite build (`npm run build:share` → `dist-share/`), `PdfView` data input |
 
-`src/share-contract.ts` (root package) holds the TypeScript types of every JSON body below; tracks B and C import it. Track A declares equivalent Effect Schemas and a contract test that round-trips the fixtures in `tests/fixtures/share-contract/*.json`, which the root test suite also parses against `share-contract.ts`.
+`src/share-contract.ts` (root package) holds the TypeScript types of every JSON body below; tracks B and C import it. Track A declares equivalent Effect Schemas; its contract test fails to compile when a schema and its `share-contract.ts` type differ, and round-trips the fixtures in `tests/fixtures/share-contract/*.json`.
 
 ## Secrets and identities
 
@@ -97,7 +97,8 @@ relay_share_comments
   deleted_at         timestamptz null   -- terminal tombstone for that client_id
 
 relay_share_gc
-  object_key text pk, reason text, enqueued_at timestamptz, attempts int, last_error text null
+  object_key text pk                    -- one object, or "<shareId>/" for everything stored under a share
+  reason text, enqueued_at timestamptz, attempts int, last_error text null
 ```
 
 Every change to a comment or participant runs in one transaction that locks the share row, does `UPDATE relay_shares SET next_seq = next_seq + 1 WHERE id = $1 RETURNING next_seq` and stores the value in that row's `seq`. Writers to one share are serialized by that lock, so `seq` order is commit order. Pulls deliver the latest state of each changed row (intermediate edits coalesce).
@@ -105,8 +106,8 @@ Every change to a comment or participant runs in one transaction that locks the 
 ### Lifecycle
 
 - **Revoke and expiry** end all guest access at once and refuse the author's upload; a revoked share never reopens. The author can read the share and pull changes until `purge_after` (30 days), so a final sync still runs after the share ends.
-- **Cleanup** (Share Worker cron, every 15 minutes): for shares past `purge_after`, enqueues their PDF object and hard-deletes the share rows (cascade); then deletes enqueued objects from R2, keeping each `relay_share_gc` row until R2 deletion succeeds.
-- **Account deletion** (Relay `AccountDeletion`): in the same transaction as the rest of the account, enqueue the PDF object of each of the user's shares and hard-delete the share rows. Share creation is refused for accounts pending deletion.
+- **Cleanup** (Share Worker cron, every 15 minutes): for shares past `purge_after`, enqueues everything stored under the share (`<shareId>/`) and hard-deletes the share rows (cascade); then deletes what is enqueued from R2, keeping each `relay_share_gc` row until R2 deletion succeeds. Deleting by the share's prefix also removes an object that an interrupted upload stored without recording it on the share.
+- **Account deletion** (Relay `AccountDeletion`): in the same transaction as the rest of the account, enqueue everything stored under each of the user's shares and hard-delete the share rows. Share creation is refused for accounts pending deletion.
 
 ## Limits
 

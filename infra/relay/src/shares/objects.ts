@@ -23,6 +23,7 @@ export interface Objects {
   /** Store the stream and return its size. Reject a SHA-256 mismatch with a Failure, storing nothing. */
   put(key: string, stream: ReadableStream<Uint8Array>, sha256: string): Promise<number>;
   get(key: string, prefixBytes?: number): Promise<ReadableStream<Uint8Array> | null>;
+  /** Delete the object, or every object under a key that ends in "/". */
   delete(key: string): Promise<void>;
 }
 export class ObjectStoreError extends Data.TaggedError("ObjectStoreError")<{
@@ -126,10 +127,10 @@ export const upload = Effect.fnUntraced(function* (
   return json(pdfView(result));
 });
 
-/** Delete share rows and enqueue their PDF objects. A share whose upload is being finalized is deleted after it commits, with the key it stored. */
+/** Delete share rows and enqueue everything stored under each share: its PDF, and any object an interrupted upload left without a row. */
 export const deleteShares = Effect.fnUntraced(function* (db: Db, where: SQL, reason: string) {
-  const gone = yield* db.delete(shares).where(where).returning({ objectKey: shares.objectKey });
-  const objects = gone.flatMap(({ objectKey }) => (objectKey ? [{ objectKey, reason }] : []));
+  const gone = yield* db.delete(shares).where(where).returning({ id: shares.id });
+  const objects = gone.map(({ id }) => ({ objectKey: id + "/", reason }));
   if (objects.length) yield* db.insert(gc).values(objects).onConflictDoNothing();
 });
 

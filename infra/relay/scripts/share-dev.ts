@@ -49,7 +49,7 @@ function files(root: string): Objects {
         createReadStream(path, length ? { end: length - 1 } : {}),
       ) as ReadableStream<Uint8Array>;
     },
-    delete: (key) => rm(join(root, key), { force: true }),
+    delete: (key) => rm(join(root, key), { recursive: key.endsWith("/"), force: true }),
   };
 }
 

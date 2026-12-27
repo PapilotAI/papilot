@@ -207,7 +207,9 @@ describe("AccountDeletion", () => {
               calls.push(`delete ${getTableName(table)} ${params(condition).join(",")}`);
             });
             return Object.assign(done, {
-              returning: () => Effect.as(done, linksAtDelete),
+              // This account has links and no shares.
+              returning: () =>
+                Effect.as(done, getTableName(table) === "relay_shares" ? [] : linksAtDelete),
             });
           },
         }),
