@@ -93,7 +93,8 @@ export interface Raster {
 }
 interface Glyph extends Character {
   origin: [number, number];
-  /** Where the glyph sits on its line: the origin, except for hanging glyphs. */
+  /** The baseline of the glyph's line: the origin, or for a hanging glyph the
+   *  baseline it is centred around. */
   baseline: [number, number];
   ink: Rect;
   size: number;
@@ -128,14 +129,33 @@ function hangingBaseline(
   return [origin[0] + ux * shift, origin[1] + uy * shift];
 }
 
+/** How far apart the baselines of two glyphs are, across the reading
+ *  direction `[ux, uy]`. TeX centres only the operators and delimiters it
+ *  builds itself: a hanging glyph set as an ordinary character stands on its
+ *  origin, level with its neighbours, and shares their line. */
+function baselineGap(a: Glyph, b: Glyph, ux: number, uy: number) {
+  const across = (p: [number, number]) => ux * p[1] - uy * p[0],
+    level = Math.abs(across(a.origin) - across(b.origin));
+  // Level to within rounding only: the baseline of the line above may pass a
+  // tenth of an em over the origin of a centred glyph.
+  return level <= Math.max(a.size, b.size) * 0.02
+    ? 0
+    : Math.abs(across(a.baseline) - across(b.baseline));
+}
+
 /** The direction and scale of a text object's ascenders on the page. */
 function ascent({ id, matrix: m }: PageObject): [number, number] {
   const font = pdf.FPDFTextObj_GetFont(id),
-    scale = Math.hypot(m[2], m[3]);
-  // Type 3 fonts, the only ones without a base name, have a matrix of their
-  // own that may flip the glyphs back (dvips bitmap fonts do), so the text
+    scale = Math.hypot(m[2], m[3]),
+    program = buffer(
+      4,
+      (p) =>
+        pdf.FPDFFont_GetFontData(font, 0, 0, p) && view(p).getUint32(0, true),
+    );
+  // A Type 3 font has no font program: its glyphs are drawn through a matrix
+  // of its own that may flip them back (dvips bitmap fonts do), so the text
   // matrix does not tell which way is up. Go by the reading direction.
-  if (font && pdf.FPDFFont_GetBaseFontName(font, 0, 0) <= 1) {
+  if (font && !program) {
     const length = Math.hypot(m[0], m[1]) || 1;
     return [(m[1] / length) * scale, (-m[0] / length) * scale];
   }
@@ -1480,7 +1500,7 @@ function extract(
       minPos: number;
       maxPos: number;
       em: number;
-      basePt: [number, number];
+      base: Glyph;
       stepSign: number;
     }
     const infos: (RunSpanInfo | null)[] = prepared.map((r, idx) => {
@@ -1491,7 +1511,7 @@ function extract(
         em = 0,
         firstPos: number | undefined,
         lastPos: number | undefined,
-        basePt: [number, number] | undefined;
+        base: Glyph | undefined;
       for (let i = lo; i <= hi; i++) {
         if (!r.shapes[i] || !r.run[i].text.trim()) continue;
         const c = r.run[i],
@@ -1501,18 +1521,18 @@ function extract(
         if (c.size > em) em = c.size;
         if (firstPos === undefined) {
           firstPos = pos;
-          basePt = c.baseline;
+          base = c;
         }
         lastPos = pos;
       }
-      if (firstPos === undefined || !basePt) return null;
+      if (firstPos === undefined || !base) return null;
       const stepSign =
         lastPos! < firstPos - 0.01
           ? -1
           : lastPos! > firstPos + 0.01
             ? 1
             : 0;
-      return { idx, lo, hi, minPos, maxPos, em, basePt, stepSign };
+      return { idx, lo, hi, minPos, maxPos, em, base, stepSign };
     });
     const parent = prepared.map((_, i) => i);
     const find = (x: number): number =>
@@ -1529,10 +1549,11 @@ function extract(
       for (let j = i + 1; j < prepared.length; j++) {
         const b = infos[j];
         if (!b || !sameDir(prepared[i], prepared[j])) continue;
-        const dx = b.basePt[0] - a.basePt[0],
-          dy = b.basePt[1] - a.basePt[1],
-          perp = Math.abs(-duy * dx + dux * dy);
-        if (perp > Math.max(a.em, b.em) * 0.55) continue;
+        if (
+          baselineGap(a.base, b.base, dux, duy) >
+          Math.max(a.em, b.em) * 0.55
+        )
+          continue;
         const encloses =
           (a.minPos < b.minPos - 0.01 && b.minPos < a.maxPos - 0.01) ||
           (b.minPos < a.minPos - 0.01 && a.minPos < b.maxPos - 0.01);
@@ -1746,7 +1767,7 @@ function extract(
       const last = previous,
         dx = last ? c.baseline[0] - last.baseline[0] : 0,
         dy = last ? c.baseline[1] - last.baseline[1] : 0,
-        perp = Math.abs(-uy * dx + ux * dy),
+        perp = last ? baselineGap(last, c, ux, uy) : 0,
         step = ux * dx + uy * dy,
         gap = !last
           ? 0

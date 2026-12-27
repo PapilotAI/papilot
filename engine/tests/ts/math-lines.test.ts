@@ -39,21 +39,23 @@ ${page(first, formulas[0].math).replace(String.raw`\clearpage`, "")}\end{minipag
 const compact = (line: Line) => line.text.replace(/\s/g, "");
 const tex = Boolean(which("pdflatex"));
 
-// Every glyph of TeX's math extension font, centred on the math axis as TeX
-// centres operators and delimiters.
+// Every glyph of TeX's math extension font: centred on the math axis, as TeX
+// centres operators and delimiters, or standing on the baseline, as it sets
+// any other character.
 const SLOTS = 128;
-const slots = (first: string) => String.raw`\documentclass{article}
+const slots = (first: string, centred = true) => String.raw`\documentclass{article}
 \pagestyle{empty}
 \font\extension=cmex10
 \begin{document}
-${Array.from({ length: SLOTS }, (_, n) => page(first, String.raw`x \vcenter{\hbox{\extension\char${n}}} y`)).join("")}
+${Array.from({ length: SLOTS }, (_, n) => page(first, String.raw`x ${centred ? String.raw`\vcenter` : ""}{\hbox{\extension\char${n}}} y`)).join("")}
 \end{document}
 `;
 
 describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "papilot-math-"));
-  let before: PdfDocument, after: PdfDocument, slotsBefore: PdfDocument, slotsAfter: PdfDocument;
+  let folder: string;
+  let before: PdfDocument, after: PdfDocument, slotsBefore: PdfDocument, slotsAfter: PdfDocument, standing: PdfDocument;
   beforeAll(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), "papilot-math-"));
     const compile = (name: string, text: string) => {
       fs.writeFileSync(path.join(folder, name + ".tex"), text);
       execFileSync("pdflatex", ["-interaction=nonstopmode", "-halt-on-error", name + ".tex"], { cwd: folder, stdio: "ignore" });
@@ -63,12 +65,14 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
     after = compile("after", source(NEW));
     slotsBefore = compile("slots-before", slots(OLD));
     slotsAfter = compile("slots-after", slots(NEW));
+    standing = compile("standing", slots(OLD, false));
   });
   afterAll(() => {
     before?.close();
     after?.close();
     slotsBefore?.close();
     slotsAfter?.close();
+    standing?.close();
     fs.rmSync(folder, { recursive: true, force: true });
   });
 
@@ -131,35 +135,42 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
     expect(drawn).toBe(SLOTS * 2);
   });
 
+  it("keeps every extension glyph that stands on the baseline on its line", () => {
+    const split: string[] = [];
+    for (let number = 0; number < SLOTS; number++) {
+      const lines = standing.page(number).lines.map((l) => l.text);
+      if (lines.length !== 3 || !/^the variance x.*y remains bounded$/s.test(lines[1])) split.push(`${number}: ${lines.join(" | ")}`);
+    }
+    expect(split).toEqual([]);
+  });
+
   it("handles text that runs up the page", () => {
-    for (const [document, first] of [[before, OLD], [after, NEW]] as const) {
-      const lines = document.page(formulas.length).lines.map(compact);
-      expect(lines).toContain(first.replace(/\s/g, ""));
-      const sum = document.page(formulas.length).lines.find((l) => l.text.includes("P"))!;
-      expect(compact(sum)).toContain("NPN");
+    // The last page turns the first page's text a quarter: it reads the same,
+    // whichever character pdflatex names the sum by.
+    for (const document of [before, after]) {
+      const upright = document.page(0).lines.map(compact);
+      expect(upright.length).toBeGreaterThan(3);
+      expect(document.page(formulas.length).lines.map(compact)).toEqual(upright);
     }
   });
 });
 
-// dvips writes its bitmap fonts as Type 3 with a matrix that flips the glyphs
-// back upright, so the text matrix alone says that they hang.
-it.each([
-  ["glyphs drawn upside down", 0.1, -1],
-  ["a flipped font matrix", -0.1, 1],
-])("reads Type 3 text whose flipped text matrix is undone by %s", (_name, scale, up) => {
+// A = ascender, x = x-height, S = hanging operator of the line below, in a
+// Type 3 font whose text matrix is flipped. The first line starts at x-height,
+// where an operator taken to stand on its origin would join it.
+function type3(scale: number, up: number, name = "") {
   const tm = "1 0 0 -1";
   const box = (y0: number, y1: number) => {
     const body = `6 0 d0 0 ${y0 * up} 5 ${(y1 - y0) * up} re f`;
     return `<</Length ${body.length}>>stream\n${body}\nendstream`;
   };
-  // A = ascender, x = x-height, S = hanging operator of the line below.
-  const content = `BT /F 10 Tf ${tm} 30 700 Tm (AxxAxAAxx) Tj ET BT /F 10 Tf ${tm} 42 696 Tm (S) Tj ET BT /F 10 Tf ${tm} 30 688 Tm (xA) Tj ET`;
+  const content = `BT /F 10 Tf ${tm} 30 700 Tm (xAxxAxAAx) Tj ET BT /F 10 Tf ${tm} 42 696 Tm (S) Tj ET BT /F 10 Tf ${tm} 30 688 Tm (xA) Tj ET`;
   const objects = [
     "<</Type/Catalog/Pages 2 0 R>>",
     "<</Type/Pages/Kids[3 0 R]/Count 1>>",
     "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F 5 0 R>>>>/Contents 4 0 R>>",
     `<</Length ${content.length}>>stream\n${content}\nendstream`,
-    `<</Type/Font/Subtype/Type3/FontBBox[0 -10 6 10]/FontMatrix[.1 0 0 ${scale} 0 0]/FirstChar 65/LastChar 120/Widths[${Array(56).fill(6).join(" ")}]/Resources<<>>/Encoding<</Type/Encoding/Differences[65/A 83/S 120/x]>>/CharProcs<</A 6 0 R/x 7 0 R/S 8 0 R>>>>`,
+    `<</Type/Font/Subtype/Type3${name}/FontBBox[0 -10 6 10]/FontMatrix[.1 0 0 ${scale} 0 0]/FirstChar 65/LastChar 120/Widths[${Array(56).fill(6).join(" ")}]/Resources<<>>/Encoding<</Type/Encoding/Differences[65/A 83/S 120/x]>>/CharProcs<</A 6 0 R/x 7 0 R/S 8 0 R>>>>`,
     box(0, 7),
     box(0, 4),
     box(-10, 0),
@@ -172,10 +183,34 @@ it.each([
   });
   const xref = data.length;
   data += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => String(o).padStart(10, "0") + " 00000 n \n").join("")}trailer<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF`;
-  const document = new PdfDocument(Buffer.from(data, "latin1"));
+  return new PdfDocument(Buffer.from(data, "latin1"));
+}
+
+// dvips writes its bitmap fonts as Type 3 with a matrix that flips the glyphs
+// back upright, so the text matrix alone says that they hang.
+it.each([
+  ["glyphs drawn upside down", 0.1, -1, ""],
+  ["a flipped font matrix", -0.1, 1, ""],
+  ["a named font", -0.1, 1, "/BaseFont/Bitmap"],
+])("reads Type 3 text whose flipped text matrix is undone by %s", (_name, scale, up, name) => {
+  const document = type3(scale, up, name);
   try {
-    expect(document.page(0).lines[0].text).toBe("AxxAxAAxx");
+    expect(document.page(0).lines[0].text).toBe("xAxxAxAAx");
     expect(document.page(0).lines.slice(1).map((l) => l.text).join("")).toContain("S");
+  } finally {
+    document.close();
+  }
+});
+
+// Nothing undoes the flip here: the text is mirrored and its ascenders point
+// down the page, where hanging glyphs have their ink.
+it.each([
+  ["glyphs drawn upright", 0.1, 1],
+  ["glyphs flipped twice", -0.1, -1],
+])("keeps the lines of mirrored Type 3 text whole, with %s", (_name, scale, up) => {
+  const document = type3(scale, up);
+  try {
+    expect(document.page(0).lines.map((l) => l.text)).toEqual(expect.arrayContaining(["xAxxAxAAx", "xA"]));
   } finally {
     document.close();
   }
