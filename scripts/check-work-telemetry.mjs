@@ -607,7 +607,7 @@ try {
 
     // Wait for /api/state poll to deliver the bumped task.updatedAt to the client.
     await page.waitForResponse(
-      res => res.url().endsWith('/api/state') && res.status() === 200,
+      res => new URL(res.url()).pathname === '/api/state' && res.status() === 200,
       { timeout: 5000 },
     );
 

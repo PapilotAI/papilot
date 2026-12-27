@@ -1722,6 +1722,17 @@ test('deletion waits for every pending comment and then removes only the selecte
   } finally { first.resolve(); second.resolve(); f.close(); }
 });
 
+test('deleting an AI review also removes the PDF it kept outside its worktree', async () => {
+  const f = fixture(deletionReview);
+  try {
+    const forgotten: string[] = [];
+    f.workspace.forgetReview = async task => { forgotten.push(task.id); };
+    f.store.updateTask(f.task.id, { mode: 'review' });
+    assert.deepEqual(await f.workspace.deleteTask(f.task.id), { ok: true });
+    assert.deepEqual(forgotten, [f.task.id]);
+  } finally { f.close(); }
+});
+
 test('in-flight deletion blocks all task mutations and a duplicate deletion request', async () => {
   const gate = deferred<typeof finishResponse>();
   const f = fixture(async (_method, route) => route.endsWith('/state') ? pageState : gate.promise);

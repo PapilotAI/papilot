@@ -123,12 +123,15 @@ test('imports standard PDF annotations, extracts quotes, deduplicates on re-impo
       });
     };
 
+    let changes = 0;
+    f.manuscripts.on('change', () => changes++);
     // First import: all 3 annotations created with extracted quotes and preserved author/kind.
     const first = await upload(externalPdf);
     assert.equal(first.statusCode, 200);
     const body1 = first.json() as PdfAnnotationImportResult;
     assert.equal(body1.totalFound, 3);
     assert.equal(body1.imported.length, 3);
+    assert.equal(changes, 3, 'each independently saved annotation refreshes the manuscript');
     assert.equal(body1.updated.length, 0);
     assert.equal(body1.skippedDuplicates, 0);
     assert.equal(body1.skippedOutOfRange, 0);
@@ -156,6 +159,7 @@ test('imports standard PDF annotations, extracts quotes, deduplicates on re-impo
     assert.equal(body2.imported.length, 0);
     assert.equal(body2.updated.length, 0);
     assert.equal(body2.skippedDuplicates, 3);
+    assert.equal(changes, 3, 're-importing duplicates performs no writes');
 
     // Export current notes via GET /annotated.pdf, then add 1 new external note to it and re-import.
     const exportedRes = await f.local.inject({ url: '/api/projects/paper/manuscript/annotated.pdf?key=current', headers: f.as });

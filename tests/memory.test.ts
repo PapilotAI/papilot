@@ -33,6 +33,20 @@ function folders() {
 }
 const status = (paper: string) => git(paper, 'status', '--porcelain', '--untracked-files=all');
 
+test('saving memory in a paper that ignores .papilot/ still lets the manuscript be snapshot', async () => {
+  const f = folders();
+  try {
+    const paper = f.repository('paper');
+    fs.writeFileSync(path.join(paper, '.gitignore'), '.papilot/\n');
+    git(paper, 'add', '.'); git(paper, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Ignore Papilot');
+    const before = await workingTree(paper);
+    await f.memory.add('paper', 'Use sentence case for section headings.', paper);
+    assert.equal(await workingTree(paper), before, 'Ignored memory is not part of the paper');
+    fs.writeFileSync(path.join(paper, 'main.tex'), '\\section{Edited}\n');
+    assert.notEqual(await workingTree(paper), before);
+  } finally { f.close(); }
+});
+
 test('paper rules stay in the checkout, shared rules become a repository file, and personal rules live in the home folder', async () => {
   const f = folders();
   try {

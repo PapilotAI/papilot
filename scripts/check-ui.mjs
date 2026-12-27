@@ -1614,7 +1614,7 @@ try {
   await agentSettings.getByRole('status').getByText('spawn agy ENOENT', { exact: true }).waitFor();
   assert.equal(await page.locator('.new-task-panel > .inline-error[role=status]').count(), 0);
   const reconnectsBeforePicker = reconnects;
-  await Promise.all([page.waitForResponse(response => response.url().endsWith('/api/state')), agentSettings.getByRole('button', { name: 'Reconnect', exact: true }).click()]);
+  await Promise.all([page.waitForResponse(response => new URL(response.url()).pathname === '/api/state'), agentSettings.getByRole('button', { name: 'Reconnect', exact: true }).click()]);
   assert.equal(reconnects, reconnectsBeforePicker + 1);
   assert.equal(await agentSettings.isVisible(), true);
   await page.keyboard.press('Escape');
@@ -2271,7 +2271,7 @@ try {
   const papers = await browser.newContext({ locale: 'en-US', colorScheme: 'light', viewport: { width: 1440, height: 900 } });
   const papersPage = await papers.newPage();
   const paperState = { ...snapshot, projects: [...snapshot.projects, otherPaper], tasks: [otherTask], requests: [] };
-  await papersPage.route('**/api/**', route => route.fulfill({ json: route.request().url().endsWith('/api/runtime/requirements') ? readyRequirements : route.request().url().endsWith('/api/state') ? paperState : { items: [], build: { status: 'building' }, git: { files: [] } } }));
+  await papersPage.route('**/api/**', route => route.fulfill({ json: route.request().url().endsWith('/api/runtime/requirements') ? readyRequirements : new URL(route.request().url()).pathname === '/api/state' ? paperState : { items: [], build: { status: 'building' }, git: { files: [] } } }));
   await papersPage.goto(origin);
   await papersPage.getByRole('heading', { name: otherTask.title }).waitFor();
   assert.equal(await papersPage.getByRole('button', { name: /^Document:/ }).getAttribute('aria-label'), 'Document: Second paper');
@@ -2314,7 +2314,7 @@ try {
   const restrictedPage = await restricted.newPage();
   const restrictedErrors = [];
   restrictedPage.on('pageerror', error => restrictedErrors.push(error.message));
-  await restrictedPage.route('**/api/**', route => route.fulfill({ json: route.request().url().endsWith('/api/runtime/requirements') ? readyRequirements : route.request().url().endsWith('/api/state') ? { ...snapshot, tasks: [secondTask], requests: [] } : route.request().url().endsWith('/manuscript') ? { annotations: [], build: { status: 'idle' }, git: { files: [] } } : { items: [] } }));
+  await restrictedPage.route('**/api/**', route => route.fulfill({ json: route.request().url().endsWith('/api/runtime/requirements') ? readyRequirements : new URL(route.request().url()).pathname === '/api/state' ? { ...snapshot, tasks: [secondTask], requests: [] } : route.request().url().endsWith('/manuscript') ? { annotations: [], build: { status: 'idle' }, git: { files: [] } } : { items: [] } }));
   await restrictedPage.goto(origin);
   const restrictedInput = restrictedPage.getByRole('textbox', { name: 'Instructions for Codex' });
   await restrictedInput.fill('A usable draft with storage disabled.');

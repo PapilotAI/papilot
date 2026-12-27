@@ -251,7 +251,7 @@ type GitResolution = { merge: string; agent: AgentId; busy?: boolean; summary?: 
 
 const gitMergeId = (git: GitStatus | null) => git?.merging ? [git.head?.hash, git.merging.head].join(':') : '';
 
-function GitWorkspace({ projectId, navigation, git, onStatus, onCompare, resolver, onChangeResolver, resolution, setResolution, messageWriter, tasks, onOpenTask, hosted = false }: { navigation?: React.ReactNode; tasks: Task[]; onOpenTask: (id: string) => void; projectId: string; git: GitStatus | null; onStatus: (status: GitStatus) => void; onCompare?: (version: GitVersion) => void; resolver: CommitMessageChoice; onChangeResolver?: () => void; resolution?: GitResolution; setResolution: (value?: GitResolution) => void; messageWriter?: CommitMessageChoice; hosted?: boolean }) {
+function GitWorkspace({ projectId, revision: paperRevision, navigation, git, onStatus, onCompare, resolver, onChangeResolver, resolution, setResolution, messageWriter, tasks, onOpenTask, hosted = false }: { navigation?: React.ReactNode; tasks: Task[]; onOpenTask: (id: string) => void; projectId: string; revision?: number; git: GitStatus | null; onStatus: (status: GitStatus) => void; onCompare?: (version: GitVersion) => void; resolver: CommitMessageChoice; onChangeResolver?: () => void; resolution?: GitResolution; setResolution: (value?: GitResolution) => void; messageWriter?: CommitMessageChoice; hosted?: boolean }) {
   const advanced = useAdvancedGit();
   const [writingAgent, setWritingAgent] = useState<AgentId | null>(null);
   const displayedMessageAgent = writingAgent ?? messageWriter?.agent;
@@ -509,7 +509,7 @@ function GitWorkspace({ projectId, navigation, git, onStatus, onCompare, resolve
         {detail === 'history' && !advanced && <button type="button" className="icon-button git-details-refresh" aria-label={t('Refresh version history')} title={t('Refresh version history')} disabled={Boolean(busy)} onClick={() => setHistoryRefresh(value => value + 1)}><Icon name="refresh" size={14}/></button>}
       </div>}
       <div className="git-file-preview" hidden={detail !== 'changes'}>
-        {diffOpen && source ? <GitDiffView key={projectId + ':' + source.list + ':' + historyHash + ':' + source.path} lead={switcher} path={source.path} scopeLabel={source.list === 'history' ? source.subject : source.list === 'staged' ? t('Staged changes') : ''} revision={historyHash || JSON.stringify([git.head?.hash, git.files, diffRefresh])} live={source.list !== 'history'} load={loadDiff} onClose={closeSource}/>
+        {diffOpen && source ? <GitDiffView key={projectId + ':' + source.list + ':' + historyHash + ':' + source.path} lead={switcher} path={source.path} scopeLabel={source.list === 'history' ? source.subject : source.list === 'staged' ? t('Staged changes') : ''} revision={historyHash || JSON.stringify([git.head?.hash, git.files, diffRefresh, paperRevision])} live={source.list !== 'history'} load={loadDiff} onClose={closeSource}/>
           : <p className="git-empty-diff"><Icon name={files.length ? 'diff' : 'check'} size={18}/><span>{files.length ? t('Changes') : t('No uncommitted changes')}</span></p>}
       </div>
       <div className="git-repository-view" hidden={detail !== 'history'}>
@@ -524,7 +524,7 @@ function GitWorkspace({ projectId, navigation, git, onStatus, onCompare, resolve
         throw error;
       } finally { setBusy(''); }
     }}/>
-    {advanced && <GitRepository git={git} load={loadOverview} tasks={tasks} onOpenTask={onOpenTask} taskStatus={task => <Status task={task}/>} hosted={hosted}/>}
+    {advanced && <GitRepository git={git} revision={paperRevision} load={loadOverview} tasks={tasks} onOpenTask={onOpenTask} taskStatus={task => <Status task={task}/>} hosted={hosted}/>}
       </div>
     </section>
     </div>
@@ -1421,7 +1421,7 @@ function App() {
       if (fresh) snapshotRequest.cancel();
       const historyGen = composerHistory.generation;
       const load = (signal: AbortSignal) => import.meta.env.MODE === 'playground' ? api<Snapshot & { csrf: string }>('/state', undefined, signal).then(value => ({ value, tag: '' }))
-        : requestState<Snapshot & { csrf: string }>(token, snapshotRef.current && /^(W\/)?"/.test(snapshotText.current) ? snapshotText.current : '', signal);
+        : requestState<Snapshot & { csrf: string }>(token, snapshotRef.current && /^(W\/)?"/.test(snapshotText.current) ? snapshotText.current : '', signal, document.hidden && !popoutVisible() ? undefined : currentProjectRef.current);
       await snapshotRequest.run('state', load, ({ value: next, tag }) => {
         // Most polls find nothing new; an identical snapshot leaves the app as it is.
         if (!next) { setOfflineMutationsBlocked(''); setOnline(true); setConnectionError(''); setRemoteOffline(null); return; }
@@ -1456,6 +1456,14 @@ function App() {
         setActiveEnvironmentId(next.connect?.activeRemote?.environmentId || next.connect?.environmentId || '');
         setOfflineMutationsBlocked('');
         snapshotRef.current = next; if (Array.isArray(next.inputHistory)) composerHistory.sync(next.inputHistory, historyGen); setState(next); setConnectGate(null); setRemoteOffline(null); setOnline(true); setConnectionError('');
+        // A text-only follow-up can resume a task whose marks were omitted
+        // from the last manuscript read, without moving either revision.
+        if (previous && currentProjectRef.current) {
+          const finished = new Set(previous.tasks.filter(task => task.projectId === currentProjectRef.current && taskFinished(task)).map(task => task.id));
+          if (finished.size && next.tasks.some(task => finished.has(task.id) && task.status !== 'deleting' && !taskFinished(task))) {
+            window.dispatchEvent(new Event('papilot:manuscript'));
+          }
+        }
         // Tell the author what changed while they were in another tab or app.
         if (previous && notifying() && (document.hidden || !document.hasFocus()) && !popoutFocused()) for (const alert of taskAlerts(previous, next, notificationState().events)) void notify(alert, id => { setSelected(id); setSidebar(false); setSettings(false); });
         for (const id of composers.current.keys()) if (!next.tasks.some(t => t.id === id)) { composers.current.delete(id); timelineCache.current.delete(id); browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); }
@@ -1527,6 +1535,8 @@ function App() {
         events.addEventListener('change', () => { if (cycle === generation) void refresh(); });
         // A manuscript build started or ended: the open PDF view reloads now.
         events.addEventListener('manuscript', () => { if (cycle === generation) window.dispatchEvent(new Event('papilot:manuscript')); });
+        // A paper's folder changed: the state carries its new revision.
+        events.addEventListener('paper', () => { if (cycle === generation) void refresh(); });
         // Coauthors' cursors on Overleaf, as they move.
         events.addEventListener('presence', event => { if (cycle === generation) { try { setPresence(JSON.parse((event as MessageEvent).data)); } catch { /* The next report replaces it. */ } } });
         events.addEventListener('settings-sync', () => { if (cycle === generation) window.dispatchEvent(new Event('papilot:settings-sync-dirty')); });
@@ -2201,6 +2211,7 @@ function App() {
         projectId,
         status: current.projectId === projectId && current.status && data.git && data.git.branch === undefined ? { ...current.status, ...data.git } : data.git,
       }));
+      return true;
     } catch (e) {
       if (request === manuscriptRequest.current && currentProjectRef.current === projectId) {
         setManuscript(current => ({ projectId, data: current.projectId === projectId ? current.data : null, read: current.projectId === projectId ? current.read : undefined, error: e instanceof Error ? e.message : String(e) }));
@@ -2214,38 +2225,85 @@ function App() {
   }, [loadManuscript]);
   const needsManuscript = manuscriptOpen || Boolean(comparing) || sourceBuilding || Boolean(task && (task.mode !== 'review' || task.preparation));
   const manuscriptBuilding = sourceBuilding || (manuscript.projectId === project?.id && manuscript.data?.build.status === 'building');
+  const [manuscriptRefresh, setManuscriptRefresh] = useState(0);
   useEffect(() => {
     if (!needsManuscript || !project) return;
-    void loadManuscript(project.id);
-    const focus = () => void loadManuscript(project.id);
+    const focus = () => setManuscriptRefresh(value => value + 1);
+    const shown = () => { if (!document.hidden) focus(); };
     window.addEventListener('focus', focus);
+    document.addEventListener('visibilitychange', shown);
     window.addEventListener('papilot:manuscript', focus);
-    return () => { ++manuscriptRequest.current; window.removeEventListener('focus', focus); window.removeEventListener('papilot:manuscript', focus); };
-  }, [needsManuscript, project?.id, project?.path, loadManuscript]);
-  // Starting a compile switches to fast polling immediately, including a
-  // manual retry made between the regular working-tree refreshes or a source
-  // save made from a task or pop-out window.
+    return () => { ++manuscriptRequest.current; window.removeEventListener('focus', focus); document.removeEventListener('visibilitychange', shown); window.removeEventListener('papilot:manuscript', focus); };
+  }, [needsManuscript, project?.id, project?.path]);
+  // A compile in progress, including a manual retry or a source save made
+  // from a task or pop-out window, is followed every second and a half.
   useEffect(() => {
-    if ((!manuscriptOpen && !comparing && !manuscriptBuilding) || !needsManuscript || !project) return;
-    // Papilot compiles after its own writes and tells the view; this notices
-    // edits saved by another editor.
-    const delay = manuscriptBuilding ? 1500 : 5000;
+    if (!manuscriptBuilding || !needsManuscript || !project) return;
     let stopped = false, timer: ReturnType<typeof setTimeout>;
-    const tick = async () => { await loadManuscript(project.id); if (!stopped) timer = setTimeout(() => void tick(), delay); };
-    timer = setTimeout(() => void tick(), delay);
+    const tick = async () => { await loadManuscript(project.id); if (!stopped) timer = setTimeout(() => void tick(), 1500); };
+    timer = setTimeout(() => void tick(), 1500);
     return () => { stopped = true; clearTimeout(timer); };
-  }, [manuscriptOpen, comparing, needsManuscript, project?.id, manuscriptBuilding, loadManuscript]);
+  }, [needsManuscript, project?.id, manuscriptBuilding, loadManuscript]);
+  // Note sections the server was still working out arrive with a read soon after.
+  const sectionsPending = manuscript.projectId === project?.id && manuscript.data?.noteSectionsPending === true ? manuscript.data : null;
+  useEffect(() => {
+    if (!sectionsPending || !needsManuscript || !project) return;
+    const timer = setTimeout(() => void loadManuscript(project.id), 1000);
+    return () => clearTimeout(timer);
+  }, [sectionsPending, needsManuscript, project?.id, loadManuscript]);
+  // Edits saved by another editor, Git or an agent: the server watches the
+  // folder of the paper on screen and moves its revision when it changed.
+  // Papilot compiles after its own writes and tells the view.
+  // The static playground has no server: its own writes stand for edits.
+  const [playgroundRevision, setPlaygroundRevision] = useState(0);
+  useEffect(() => {
+    if (!isPlayground) return;
+    const changed = () => setPlaygroundRevision(value => value + 1);
+    window.addEventListener('papilot:playground-change', changed);
+    return () => window.removeEventListener('papilot:playground-change', changed);
+  }, []);
+  const paperRevision = isPlayground ? playgroundRevision : project ? state?.paperRevisions?.[project.id] : undefined;
+  // Read once on opening and once per revision. A manual compile defers the
+  // read until its POST settles. Retry transient failures with bounded backoff.
+  const pendingBuild = !!project && pendingManuscriptBuilds.has(project.id);
+  const revision = JSON.stringify([project?.id, project?.path, paperRevision, state?.manuscriptRevision, manuscriptRefresh]);
+  const seenRevision = useRef<string | null>(null);
+  useEffect(() => {
+    if (!needsManuscript || !project) { seenRevision.current = null; return; }
+    if (seenRevision.current === revision) return;
+    seenRevision.current = null;
+    if (pendingBuild) return;
+    let stopped = false, timer: ReturnType<typeof setTimeout>;
+    const read = async (delay: number) => {
+      const loaded = await loadManuscript(project.id);
+      if (stopped) return;
+      if (loaded) seenRevision.current = revision;
+      else if (delay <= 4000) timer = setTimeout(() => void read(delay * 2), delay);
+    };
+    void read(1000);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [revision, needsManuscript, pendingBuild, loadManuscript]);
   // Accepting a change updates the working tree, so the status reloads with
-  // the tasks' reviews as well as every 20 seconds.
+  // the tasks' reviews as well as when the folder changes.
   const reviewKey = (state?.tasks || []).filter(t => t.projectId === project?.id).map(t => `${t.review?.files?.join()}:${t.review?.counts?.accepted}`).join('|');
   useEffect(() => {
     if (!project || manuscriptOpen || !gitAvailable) return;
-    let live = true;
-    const load = () => void api<GitStatus>(`/projects/${project.id}/git`).then(status => { if (live) setGit({ projectId: project.id, status }); }).catch(() => undefined);
-    load(); const timer = setInterval(load, gitOpen ? 5000 : 20000);
+    let request = 0, timer: ReturnType<typeof setTimeout>;
+    const read = async (delay: number) => {
+      const id = ++request;
+      clearTimeout(timer);
+      try {
+        const status = await api<GitStatus>(`/projects/${project.id}/git`);
+        if (id === request) setGit({ projectId: project.id, status });
+      } catch {
+        if (id === request && delay <= 4000) timer = setTimeout(() => void read(delay * 2), delay);
+      }
+    };
+    const load = () => void read(1000);
+    load();
     window.addEventListener('focus', load);
-    return () => { live = false; clearInterval(timer); window.removeEventListener('focus', load); };
-  }, [project?.id, project?.path, manuscriptOpen, gitOpen, gitAvailable, reviewKey]);
+    return () => { ++request; clearTimeout(timer); window.removeEventListener('focus', load); };
+  }, [project?.id, project?.path, manuscriptOpen, gitAvailable, reviewKey, paperRevision]);
   // A skill chosen for one paper may not exist on another.
   useEffect(() => setNewSkill(null), [project?.id, project?.path]);
   // Skills come from Papilot, ~/.papilot/skills and the paper's .papilot/skills,
@@ -2330,7 +2388,19 @@ function App() {
   const [pendingComments, setPendingComments] = useState<Record<string, { comment: string; version: number }>>({});
   const savedNotes = manuscriptData.data?.annotations;
   const notes = useMemo(() => (savedNotes || []).map(note => pendingComments[note.id] ? { ...note, comment: pendingComments[note.id].comment } : note), [savedNotes, pendingComments]);
-  const shownManuscript = useMemo(() => manuscriptData.data && { ...manuscriptData.data, annotations: notes }, [manuscriptData.data, notes]);
+  // Positions come from the manuscript, but worktree tasks can change without
+  // touching the paper. Keep their labels and visibility live between reads.
+  const marks = manuscriptData.data?.inFlightMarks;
+  const inFlightMarks = useMemo(() => {
+    if (!marks?.length) return marks;
+    const byId = new Map(state?.tasks.map(task => [task.id, task]));
+    return marks.flatMap(mark => {
+      const task = byId.get(mark.taskId);
+      if (!task || task.projectId !== project?.id || task.status === 'deleting' || taskFinished(task)) return [];
+      return [{ ...mark, title: task.title, status: task.status, ready: task.status === 'building' && task.review?.ready ? true as const : undefined }];
+    });
+  }, [marks, state?.tasks, project?.id]);
+  const shownManuscript = useMemo(() => manuscriptData.data && { ...manuscriptData.data, annotations: notes, inFlightMarks }, [manuscriptData.data, notes, inFlightMarks]);
 
   const noteSelection = useNoteSelection(project?.id || '', notes);
   const groupDrafts = useGroupInstructions(project?.id || '');
@@ -2387,7 +2457,8 @@ function App() {
         const kind = options?.kind, stamp = options?.stamp, binding = options?.comparison, lines = options?.lines;
         const note = await api<Annotation>(`/projects/${project.id}/annotations`, { key, page, rect, ...(lines ? { lines, quote } : rects.length ? { rects, quote } : kind === 'point' ? { quote } : {}), comment, ...(group ? { group } : {}), ...(kind ? { kind } : {}), ...(stamp ? { stamp } : {}), ...(binding ? { comparisonTree: binding.currentTree, comparisonDocument: binding.document } : {}) });
         if (annotationHistory.current !== history) return;
-        withNotes(list => [...list, note]);
+        // Another read may already have picked up the note and its source.
+        withNotes(list => list.some(item => item.id === note.id) ? list : [...list, note]);
         // A note made on earlier pages appears on the current ones once placed there.
         if (note.key !== manuscriptData.data?.build.key) window.dispatchEvent(new Event('papilot:manuscript'));
         // Quick marks stay on the page without opening a card.
@@ -3857,7 +3928,7 @@ function App() {
           show={mobile ? task ? (taskTab === 'source' ? TASK_SOURCE : taskChat) : manuscriptView === 'source' ? SOURCE : NEW_TASK : undefined}
           className={(task ? 'task-view' : 'manuscript') + (mobile ? (task ? taskTab !== 'review' : manuscriptView !== 'pdf') ? ' show-panel' : ' show-middle' : '')}
           onResize={() => manuscriptPdf.current?.fitWidth()}/>
-      : gitOpen && project ? <GitWorkspace key={project.id + project.path} projectId={project.id} navigation={sidebarToggle} git={projectGit} onCompare={isPlayground ? undefined : version => setComparison({ projectId: project.id, version })} hosted={Boolean(state?.host)} onStatus={status => updateGit(project.id, status)} resolver={conflictWriter} resolution={resolution?.busy || resolution?.merge === mergeId ? resolution : undefined} setResolution={value => setGitResolutions(resolutions => {
+      : gitOpen && project ? <GitWorkspace key={project.id + project.path} projectId={project.id} revision={paperRevision} navigation={sidebarToggle} git={projectGit} onCompare={isPlayground ? undefined : version => setComparison({ projectId: project.id, version })} hosted={Boolean(state?.host)} onStatus={status => updateGit(project.id, status)} resolver={conflictWriter} resolution={resolution?.busy || resolution?.merge === mergeId ? resolution : undefined} setResolution={value => setGitResolutions(resolutions => {
         if (value) return { ...resolutions, [commitContextKey]: value };
         const { [commitContextKey]: _, ...others } = resolutions;
         return others;

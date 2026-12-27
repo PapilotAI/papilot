@@ -982,7 +982,6 @@ export function createCliDispatcher(deps: CliHandlerDeps): CliRpcDispatch {
             ...(params.stamp !== undefined ? { stamp: params.stamp } : {}),
           });
           deps.onManuscriptNotesChanged?.();
-          manuscripts.emit('change');
           const saved = store.findAnnotation(project.id, (created as { id: string }).id);
           const cached = manuscripts.cachedBuild(project.id, doc);
           return { note: saved ? formatCliNote(saved, cached?.key ?? null, doc ?? null) : created };
@@ -1032,7 +1031,6 @@ export function createCliDispatcher(deps: CliHandlerDeps): CliRpcDispatch {
             },
           });
           deps.onManuscriptNotesChanged?.();
-          manuscripts.emit('change');
           return {
             resolved: true,
             buildVerified: buildCheck.current,
@@ -1042,7 +1040,6 @@ export function createCliDispatcher(deps: CliHandlerDeps): CliRpcDispatch {
           const { resolution: _, ...reopened } = current;
           const saved = current.resolution ? store.saveAnnotation(reopened) : current;
           deps.onManuscriptNotesChanged?.();
-          manuscripts.emit('change');
           return {
             resolved: false,
             note: formatCliNote(saved, buildCheck.key, doc ?? null),

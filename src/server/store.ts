@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Annotation, Project, Task, Run, TimelineItem } from '../shared.ts';
+import { isTaskReviewNote, type Annotation, type Project, type Task, type Run, type TimelineItem } from '../shared.ts';
 
 // A thread's task, through the task_threads index.
 export const TASK_BY_THREAD = "SELECT data FROM tasks WHERE json_extract(data,'$.threadId')=? ORDER BY rowid LIMIT 1";
@@ -17,6 +17,7 @@ const onManuscript = `json_extract(data, '$.taskId') IS NULL AND json_extract(da
 
 export class Store extends EventEmitter {
   db: DatabaseSync;
+  private transactionState?: { annotationChanged: boolean };
   constructor(public readonly file: string) {
     super();
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -235,7 +236,16 @@ export class Store extends EventEmitter {
     if (!note) throw new Error('Note not found.');
     return note;
   }
-  saveAnnotation(a: Annotation) { this.db.prepare('INSERT INTO annotations VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(a.id, a.projectId, JSON.stringify(a)); this.emit('change'); return a; }
+  private notifyAnnotation() {
+    if (this.transactionState) this.transactionState.annotationChanged = true;
+    else this.emit('annotation');
+  }
+  saveAnnotation(a: Annotation, notify = true) {
+    this.db.prepare('INSERT INTO annotations VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(a.id, a.projectId, JSON.stringify(a));
+    this.emit('change');
+    if (notify && !isTaskReviewNote(a)) this.notifyAnnotation();
+    return a;
+  }
   returnAnnotation(copy: Annotation, decision?: string) {
     const existing = this.findAnnotation(copy.projectId, copy.id), replay = copy.returnReplay;
     if (existing && ((decision && existing.returnDecisions?.includes(decision)) || (replay && existing.returnReplays?.includes(replay)))) return existing;
@@ -285,7 +295,25 @@ export class Store extends EventEmitter {
   settleSteps(taskId: string) {
     for (const item of this.items(taskId)) if (item.status === 'inProgress') this.saveItem({ ...item, status: 'interrupted' });
   }
-  transaction<T>(fn: () => T): T { this.db.exec('BEGIN IMMEDIATE'); try { const result = fn(); this.db.exec('COMMIT'); return result; } catch (e) { this.db.exec('ROLLBACK'); throw e; } }
+  transaction<T>(fn: () => T): T {
+    const parent = this.transactionState;
+    this.db.exec(parent ? 'SAVEPOINT nested' : 'BEGIN IMMEDIATE');
+    const state = { annotationChanged: false };
+    this.transactionState = state;
+    let result: T;
+    try {
+      result = fn();
+      this.db.exec(parent ? 'RELEASE nested' : 'COMMIT');
+    } catch (error) {
+      this.db.exec(parent ? 'ROLLBACK TO nested; RELEASE nested' : 'ROLLBACK');
+      throw error;
+    } finally {
+      this.transactionState = parent;
+    }
+    // A released savepoint can still be rolled back by the enclosing transaction.
+    if (state.annotationChanged) this.notifyAnnotation();
+    return result;
+  }
   recover() {
     this.transaction(() => {
       for (const t of this.tasks().filter(t => t.titleGeneration === 'pending')) this.updateTask(t.id, { titleGeneration: 'failed' });

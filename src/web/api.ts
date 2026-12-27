@@ -127,8 +127,9 @@ export async function requestApiWithCredentials<T = any>(
 // server answer an unchanged one with an empty 304, returned here as null.
 // Never mutates global CSRF/environment credentials here; the caller commits them
 // atomically only when accepting the returned workspace snapshot.
-export async function requestState<T>(token: string, tag: string, signal?: AbortSignal): Promise<{ value: T | null; tag: string }> {
-  const response = await fetch('/api/state', { headers: { 'X-Papilot-Token': token, ...(tag ? { 'If-None-Match': tag } : {}) }, cache: 'no-store', signal });
+// `paper` is the paper on screen: the server watches its folder while asked.
+export async function requestState<T>(token: string, tag: string, signal?: AbortSignal, paper?: string): Promise<{ value: T | null; tag: string }> {
+  const response = await fetch(paper ? `/api/state?paper=${encodeURIComponent(paper)}` : '/api/state', { headers: { 'X-Papilot-Token': token, ...(tag ? { 'If-None-Match': tag } : {}) }, cache: 'no-store', signal });
   if (response.status === 304) return { value: null, tag };
   const value = await parseResponseJson(response);
   if (!response.ok) {
