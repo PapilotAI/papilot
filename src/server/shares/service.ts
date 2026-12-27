@@ -143,17 +143,19 @@ export class ShareService {
     if (!pageCount) throw fail('This PDF has no pages to share.', 400);
 
     const created = await this.client.create(credentials.relayUrl, credentials.bearer, { title, ...(authorName ? { authorName } : {}), expiresInDays: days });
-    const origin = shareOrigin(created.shareOrigin, credentials.development), shareId = created.shareId;
-    if (typeof shareId !== 'string' || !/^shr_[A-Za-z0-9]+$/.test(shareId) || typeof created.authorKey !== 'string' || !created.authorKey)
+    const origin = shareOrigin(created.shareOrigin, credentials.development), shareId = created.shareId, linkUrl = String(created.linkUrl);
+    // The link the author sends opens the viewer on that origin and nowhere else.
+    if (typeof shareId !== 'string' || !/^shr_[A-Za-z0-9]+$/.test(shareId) || typeof created.authorKey !== 'string' || !created.authorKey || !linkUrl.startsWith(`${origin}/s/#`))
       throw new ShareApiError('The share service answered with an unexpected share.', 502);
     // Stored with what its upload needs, so a crash leaves an upload to resume.
     this.options.store.transaction(() => {
       this.options.store.project(projectId);
       this.db.prepare(`INSERT INTO share_links(share_id, project_id, document, title, link_url, author_key, share_origin, account_user_id, status, expires_at, created_at,
-        build_key, build, sha256, byte_size, page_count) VALUES(?,?,?,?,?,?,?,?,'active',?,?,?,?,?,?,?)`).run(shareId, projectId, document, title, String(created.linkUrl), created.authorKey,
+        build_key, build, sha256, byte_size, page_count) VALUES(?,?,?,?,?,?,?,?,'active',?,?,?,?,?,?,?)`).run(shareId, projectId, document, title, linkUrl, created.authorKey,
         origin, credentials.userId, String(created.expiresAt), new Date(this.now()).toISOString(), buildKey, JSON.stringify(build), sha256(bytes), bytes.byteLength, pageCount);
     });
-    await this.keepBuilds([build.cache]);
+    // The hourly upkeep writes the cache's list again if this write fails.
+    await this.keepBuilds([build.cache]).catch(() => undefined);
     await this.serial(shareId, () => this.upload(shareId, bytes)).catch(() => undefined);
     return this.summary(this.share(projectId, shareId));
   }

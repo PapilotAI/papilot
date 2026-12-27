@@ -38,6 +38,8 @@ export class FakeShareServer {
   /** Runs after a request is handled and before its answer is sent, as a concurrent client would. */
   afterRoute?: (method: string, path: string) => Promise<void> | void;
 
+  /** Set to answer new shares with a link that opens somewhere else. */
+  linkOrigin: string | undefined;
   async start() {
     const port = await listenForFetch(this.server);
     this.origin = `http://127.0.0.1:${port}`;
@@ -99,7 +101,7 @@ export class FakeShareServer {
       const share: Share = { shareId, ownerUserId: user, title, authorName: body.authorName ?? null, status: 'active',
         linkTokenHash: hash(linkToken), authorKeyHash: hash(authorKey), nextSeq: 0, createdAt: now, expiresAt: new Date(this.now() + days * 86_400_000).toISOString(), revokedAt: null, pdf: null, participants: [], comments: [] };
       this.shares.set(shareId, share);
-      return { status: 201, body: { shareId, authorKey, shareOrigin: this.origin, linkUrl: `${this.origin}/s/#${linkToken}`, expiresAt: share.expiresAt } };
+      return { status: 201, body: { shareId, authorKey, shareOrigin: this.origin, linkUrl: `${this.linkOrigin ?? this.origin}/s/#${linkToken}`, expiresAt: share.expiresAt } };
     }
     const author = /^\/api\/author\/shares\/([^/]+)(\/.*)?$/.exec(path);
     if (author) {

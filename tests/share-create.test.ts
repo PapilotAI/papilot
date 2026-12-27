@@ -79,6 +79,11 @@ test('creating a link uploads the PDF shown once, and a failed or lost upload ru
     assert.equal((await paper.request('POST', '/api/projects/paper/shares', { ...first, title: 'Fourth' })).status, 409);
     assert.equal((await paper.build()).buildKey, first.buildKey);
     assert.equal((await paper.request('POST', '/api/projects/paper/shares', { ...first, buildKey: 'ffffffffffffffff', title: 'Fourth' })).status, 409);
+    // A link that would open somewhere other than the share service is refused.
+    paper.server.linkOrigin = 'https://elsewhere.example';
+    const elsewhere = await paper.request('POST', '/api/projects/paper/shares', { ...first, title: 'Fourth' });
+    assert.equal(elsewhere.status, 502, JSON.stringify(elsewhere.body));
+    paper.server.linkOrigin = undefined;
     assert.equal(count(paper, 'share_links'), 3);
   } finally { await paper.close(); }
 });
