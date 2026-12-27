@@ -8,9 +8,17 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 - Share a paper for review with **Share → Share for review**: coauthors and reviewers open the link in any desktop or phone browser and comment on the compiled PDF without installing Papilot or signing in, even while your computer is off. Their comments arrive as notes on the same passages, with their names; publish newer PDFs to the same link, choose whether reviewer edits replace notes you changed, and stop accepting comments, replace the link or stop sharing at any time. Creating links needs a Papilot Connect account. See [Share for review](docs/guide/annotate-and-read.md#share-for-review).
 - Show who wrote each note: notes imported from PDFs carry their reviewer's initials and name on PDF marks, note cards and **My notes**, while your own notes look as before. **My notes** can show one author's notes at a time when a paper's notes have several authors.
+- Embed `X-AppImage-*` desktop metadata and ELF `.upd_info` (`gh-releases-zsync`) in stable Linux AppImages, and publish companion `.AppImage.zsync` files alongside releases for AppImageUpdate, AppManager, and compatible managers. ([#521](https://github.com/PapilotAI/papilot/issues/521))
+
+### Fixed
+
+- An idle Papilot with a paper open no longer runs Git and walks the paper folder every few seconds: the server now watches the open paper's folder and snapshots it only after files change (at most once every 5 s), and edits saved by another editor, `git pull` or an agent reach the PDF preview, the Git panel and the diff without waiting for the next 5-second poll.
+- Fix CRLF source files on Windows (`core.autocrlf` or `.gitattributes` line-ending rules) being treated as changed throughout: PDF-to-source lookup and note placement now find the exact line instead of the whole file, and reverting a change, editing a review change in source, preparing a merge review, prepared alternatives and Papilot Writer edits no longer fail or turn CRLF files into LF. ([#520](https://github.com/PapilotAI/papilot/issues/520))
+- Fix the build cache growing without limit while editing, and reduce idle disk writes: builds unused for three days, and the logs of failed builds, are now removed after ordinary manuscript builds too, not only during reviews, while builds that open reviews, unplaced notes and version comparisons still show are kept; an unchanged manuscript no longer rewrites Papilot's private Git index every few seconds; and deleting an AI review removes the PDF copy it kept. ([#530](https://github.com/PapilotAI/papilot/issues/530))
 
 ### Changed
 
+- Papilot now chooses a shared limit of 2–6 simultaneous TeX compilations for previews and reviews based on CPU and memory. Set `PAPILOT_TEX_POOL_SLOTS` to override the limit (1–16). ([#512](https://github.com/PapilotAI/papilot/pull/512))
 - Refined chat quote bubbles, the composer quote shelf, the frosted selection capsule, theme-aware chat highlights, and New Task PDF annotation cards across light, dark OLED, and mobile layouts; chat quotes without inline comments can now be sent directly with a main composer reply or skill. ([#516](https://github.com/PapilotAI/papilot/pull/516))
 
 ## [0.18.0] - 2026-12-17

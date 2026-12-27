@@ -165,7 +165,7 @@ try {
     await expect.poll(() => messages.length).toBe(beforeMessages + 1);
     assert.equal(messages.at(-1).effectivePermissions, 'workspace', 'sent messages must use the displayed permission mode');
     stateFailure = false; holdState = null; releaseState?.();
-    await Promise.all([page.waitForResponse(response => response.url().endsWith('/state') && response.status() === 200), page.evaluate(() => window.dispatchEvent(new Event('online')))]);
+    await Promise.all([page.waitForResponse(response => new URL(response.url()).pathname === '/api/state' && response.status() === 200), page.evaluate(() => window.dispatchEvent(new Event('online')))]);
     await expect(trigger).toHaveAttribute('aria-description', /Workspace access/);
     await open(); await expect(permTrigger).toContainText('Workspace access');
   }

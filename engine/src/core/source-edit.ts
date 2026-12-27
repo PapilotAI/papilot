@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { revertUnits, splitLines, textOf } from "./changes.ts";
 import { opcodesWithin } from "./diff.ts";
+import { comparableLines } from "./eol.ts";
 import { readBytes, same, writeOrDelete } from "./files.ts";
 import { safePath } from "./review.ts";
 import { optionCandidate } from "./option-preview.ts";
@@ -24,8 +25,10 @@ export function fileBytes(current: Buffer, text: string) {
 
 // Follow this hunk through other decisions and earlier manual edits. Refuse
 // changes crossing its boundaries rather than opening an unrelated passage.
+// The round's text comes from Git and the worktree's from disk, so their lines
+// may differ in line endings alone (see eol.ts).
 export function sourceRange(before: string[], current: string[], start: number, end: number): [number, number] {
-  const ops = opcodesWithin(before, current, 1000);
+  const ops = opcodesWithin(comparableLines(before), comparableLines(current), 1000);
   if (!ops) throw new Error("The source could not be located. Rebuild the review and try again.");
   const boundary = (at: number, right: boolean) => {
     const positions: number[] = [];

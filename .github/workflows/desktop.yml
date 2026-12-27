@@ -91,7 +91,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           missing=()
-          for package in libgtk-3-0 libnss3 libxss1 libxtst6 libasound2 libgbm1 libnotify4 libsecret-1-0 libfuse2 xvfb xauth openbox dpkg-dev gnupg jq; do
+          for package in libgtk-3-0 libnss3 libxss1 libxtst6 libasound2 libgbm1 libnotify4 libsecret-1-0 libfuse2 xvfb xauth openbox dpkg-dev gnupg jq zsync; do
             dpkg -s "$package" >/dev/null 2>&1 || missing+=("$package")
           done
           echo "Missing: ${missing[*]:-none}"
@@ -187,6 +187,7 @@ jobs:
             release/desktop/*.dmg
             release/desktop/*.zip
             release/desktop/*.AppImage
+            release/desktop/*.AppImage.zsync
             release/desktop/*.deb
             release/desktop/*.exe
           if-no-files-found: error

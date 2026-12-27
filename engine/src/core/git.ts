@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { capture, run, startTracked, which } from "./process.ts";
 import { realPath, same } from "./files.ts";
 import { moveLegacyState } from "./legacy-state.ts";
+import { eolInfo, sameWithoutCrlf, stripCrlf, toCrlf } from "./eol.ts";
 const IDENTITY = {
   GIT_AUTHOR_NAME: "Papilot",
   GIT_AUTHOR_EMAIL: "papilot@localhost",
@@ -607,46 +608,6 @@ export class Repo {
       await finished;
     }
   }
-}
-// Counts LF and CRLF line breaks so merges can reconcile Windows CRLF working
-// trees with LF Git blobs (e.g. under `core.autocrlf=true`) without rewriting
-// unrelated binary bytes or changing line endings when all inputs agree.
-function eolInfo(data: Buffer) {
-  let lf = 0, crlf = 0;
-  for (let i = 0; i < data.length; i++) {
-    if (data[i] === 0x0a) {
-      lf++;
-      if (i > 0 && data[i - 1] === 0x0d) crlf++;
-    }
-  }
-  return { lf, crlf, style: lf === 0 ? null : crlf * 2 >= lf ? ("\r\n" as const) : ("\n" as const) };
-}
-function stripCrlf(data: Buffer): Buffer {
-  if (!data.includes("\r\n")) return data;
-  const out = Buffer.allocUnsafe(data.length);
-  let len = 0;
-  for (let i = 0; i < data.length; i++) {
-    if (data[i] === 0x0d && i + 1 < data.length && data[i + 1] === 0x0a) continue;
-    out[len++] = data[i];
-  }
-  return out.subarray(0, len);
-}
-// Called only on LF-normalized buffers from `stripCrlf`, so inserting CR before
-// every LF also preserves a bare CR immediately before CRLF (`\r\r\n`).
-function toCrlf(data: Buffer): Buffer {
-  let extra = 0;
-  for (let i = 0; i < data.length; i++) if (data[i] === 0x0a) extra++;
-  if (extra === 0) return data;
-  const out = Buffer.allocUnsafe(data.length + extra);
-  let len = 0;
-  for (let i = 0; i < data.length; i++) {
-    if (data[i] === 0x0a) out[len++] = 0x0d;
-    out[len++] = data[i];
-  }
-  return out;
-}
-function sameWithoutCrlf(a: Buffer, b: Buffer) {
-  return !a.includes(0) && !b.includes(0) && same(stripCrlf(a), stripCrlf(b));
 }
 async function runMergeFile(
   ours: Buffer,

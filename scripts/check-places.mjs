@@ -401,6 +401,8 @@ try {
   await page.screenshot({ path: 'test-results/places-documents.png' });
   await checkPdfAnchors(page, { switchDocument, recompile: async () => {
     manuscriptKey += '-recompiled';
+    // The server's build ended: the state read next says so.
+    snapshot.manuscriptRevision = (snapshot.manuscriptRevision || 0) + 1;
     const loaded = page.waitForResponse(response => response.url().includes('/manuscript.pdf?key=' + manuscriptKey));
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await loaded;
