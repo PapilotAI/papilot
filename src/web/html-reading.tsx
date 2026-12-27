@@ -417,7 +417,9 @@ function candidatesFor(doc: Document): Candidate[] {
     return { element, anchor, text, compact: text.replace(/ /g, ''), order: order.get(element) ?? 0 };
   }).filter(candidate => candidate.anchor || candidate.text)
     .sort((a, b) => a.order - b.order);
-  candidateCache.set(doc, candidates);
+  // Kept only for a document that has arrived whole: one still loading
+  // gains passages, and a list made from its first ones would hide the rest.
+  if (doc.readyState === 'complete') candidateCache.set(doc, candidates);
   return candidates;
 }
 const lineGap = (a: [number, number], b: [number, number]) =>
@@ -1807,6 +1809,8 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   const onFrameLoad = () => {
     setOffer(null);
     if (frame.current && contentMissing(frame.current)) { setContentFailed(shownKey); return; }
+    // The document is whole now: whatever was read from it earlier is not.
+    if (frame.current?.contentDocument) candidateCache.delete(frame.current.contentDocument);
     applyToFrame();
     // Which anchors this document still holds can only be read once it loads.
     refreshRelocated();

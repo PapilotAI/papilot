@@ -615,6 +615,25 @@ try {
   await page.getByRole('menuitemradio', { name: '100%', exact: true }).click();
   await textSize.click();
   await page.getByRole('menuitemradio', { name: 'Standard', exact: true }).click();
+  // Notes are placed against the whole document: passages that arrive after
+  // the first ones were read (here because the theme changed meanwhile) get
+  // their notes too.
+  await pdfMode.click();
+  await expect(pdfText).toBeVisible();
+  slowHead = htmlBody.slice(htmlBody.indexOf('<h2 id="intro"'), htmlBody.indexOf('<p id="first"'));
+  slowHtml = new Promise(resolve => { sendHtml = resolve; });
+  await htmlMode.click();
+  await expect(reader.locator('#exact')).toBeVisible();
+  await expect(reader.locator('#second')).toHaveCount(0);
+  await page.evaluate(() => document.documentElement.style.setProperty('--fixture-theme-change', '1'));
+  await page.waitForTimeout(300);
+  await page.evaluate(() => document.documentElement.style.removeProperty('--fixture-theme-change'));
+  await page.waitForTimeout(300);
+  sendHtml(); slowHtml = null; slowHead = '';
+  for (const [id, note] of [['second', 'second-paragraph'], ['results-text', 'heading-text'], ['item-two', 'second-item']])
+    await expect(reader.locator(`#${id}`)).toHaveAttribute('data-papilot-note-ids', note);
+  await expect(reader.locator('#exact')).not.toHaveAttribute('data-papilot-note-ids', /.+/);
+  await expect(reader.locator('.papilot-note-tag')).toHaveCount(notes.length);
   await pdfMode.click();
   await expect(pdfText).toBeVisible();
   // An edit left open on an existing note is typed text too: leaving the
@@ -1014,5 +1033,5 @@ try {
   assert.equal(htmlDocuments.at(-1), 'b.tex');
   rootDocument = null;
   assert.deepEqual(errors, []);
-  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, one save per finished selection, margin tags, a document that fails to arrive or arrives slowly, a change of root document without a PDF, phone layout and wide tables, pending edits, guarded ways out of the reader and View in PDF on the selected note.');
+  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, one save per finished selection, margin tags, a document that fails to arrive or arrives slowly or in parts, a change of root document without a PDF, phone layout and wide tables, pending edits, guarded ways out of the reader and View in PDF on the selected note.');
 } finally { await browser.close(); await server.close(); }
