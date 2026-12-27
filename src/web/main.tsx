@@ -1132,7 +1132,7 @@ function ManuscriptView({ paperRevision, evidenceActions, evidenceFocus, onEvide
           setMode('pdf');
           if (phone()) setView('pdf');
           if (placed) { setActive(placed.id); requestAnimationFrame(() => pdf.current?.goToNote(placed)); }
-          else { source.reveal(lines.file, lines.lines, [lines.lines]); showPanel('source'); }
+          else if (lines) { source.reveal(lines.file, lines.lines, [lines.lines]); showPanel('source'); }
         }}
         evidence={evidence.length && evidenceActions ? evidence : undefined}
         evidenceActions={evidenceActions} evidenceFocus={shownEvidence}

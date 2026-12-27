@@ -33,7 +33,9 @@ export const noteCardWidth = (suggestion: boolean) => suggestion ? 330 : 280;
 export function noteCardPosition(anchor: Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>,
   bounds: Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>, width: number, height: number) {
   const { left, right, top, bottom } = bounds;
-  const beside = right - anchor.right >= width + 12;
+  // A table can scroll a mark past the left edge. Open above or below
+  // its row so the card stays on screen and the margin tag remains usable.
+  const beside = anchor.right >= left && right - anchor.right >= width + 12;
   const x = beside ? anchor.right + 12 : Math.max(left, Math.min(anchor.left, right - width));
   const below = bottom - anchor.bottom, above = anchor.top - top;
   const y = beside ? anchor.top : below >= height + 10 || below >= above ? anchor.bottom + 10 : anchor.top - height - 10;

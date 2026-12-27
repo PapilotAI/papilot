@@ -473,7 +473,7 @@ try {
     <ul class="ltx_itemize"><li id="annotated-item" class="ltx_item" style="list-style-type:none;" ${stamp(70)}><span class="ltx_tag ltx_tag_item">•</span> <div class="ltx_para"><p class="ltx_p">A list item long enough to wrap onto another line on a phone and carry its note badge at the end.</p></div></li>
       <li id="plain-item" class="ltx_item" style="list-style-type:none;" ${stamp(71)}><span class="ltx_tag ltx_tag_item">•</span> <div class="ltx_para"><p class="ltx_p">An item without a note that is also long enough to wrap onto another line on a phone screen.</p></div></li></ul>
     <style>.ltx_table{display:flex;flex-direction:column;align-items:center}.ltx_tabular{display:inline-table;border-collapse:collapse}.ltx_td{white-space:nowrap;padding:0 5px}</style>
-    <figure class="ltx_table" id="wide-table"><table class="ltx_tabular"><tbody><tr>${Array.from({ length: 6 }, (_, index) => `<td class="ltx_td">Column ${index + 1} value</td>`).join('')}</tr></tbody></table></figure>
+    <figure class="ltx_table" id="wide-table" ${stamp(75)}><table class="ltx_tabular"><tbody><tr>${Array.from({ length: 12 }, (_, index) => `<td class="ltx_td">Column ${index + 1} value</td>`).join('')}</tr></tbody></table></figure>
     <p id="long" ${stamp(80)}>${longSelection}</p>
     <ul><li id="same-one" ${stamp(90)}>First sample phrase.</li><li id="same-two" ${stamp(90)}>Second sample phrase.</li></ul>
     <ul class="ltx_biblist"><li class="ltx_bibitem" id="bib.smith2020">${longEntry}</li></ul>`;
@@ -891,10 +891,10 @@ try {
   // note on the same source lines; a note with no place on the PDF opens
   // the PDF without selecting a neighbour.
   const keptNotes = notes;
-  const onPage = (id, pageIndex, quote) => ({ ...placed(id, 21, quote), page: pageIndex, rect: [0.2, 0.35, 0.47, 0.39], rects: [[0.2, 0.35, 0.47, 0.39]] });
+  const onPage = (id, pageIndex, quote, line = 21) => ({ ...placed(id, line, quote), page: pageIndex, rect: [0.2, 0.35, 0.47, 0.39], rects: [[0.2, 0.35, 0.47, 0.39]] });
   notes = [onPage('pdf-first', 0, 'distinctive longer paragraph'), onPage('pdf-second', 1, 'own quote and anchor'), placed('html-only', 21, 'has its'),
     { ...placed('point', 8, 'A paragraph long ‸ enough to anchor'), kind: 'point' },
-    { ...placed('review', 30, 'complete results'), aiReview: { agent: 'codex', taskId: 'review' } }];
+    { ...onPage('review', 0, 'complete results', 30), aiReview: { agent: 'codex', taskId: 'review', sourceId: 'original' } }];
   await page.locator('.manuscript-link').click();
   await page.reload();
   await htmlMode.click();
@@ -934,10 +934,33 @@ try {
   await expect(reader.locator('#exact mark[data-pin]')).toHaveText('enough');
   await expect(tag('review')).toHaveAttribute('data-review', '');
   const reviewMark = reader.locator('#results-text mark.papilot-note-review');
-  await reviewMark.click();
-  await expect(page.locator('.html-note-card.pdf-suggestion .pdf-note-origin')).toHaveText('Codex');
+  const reviewCard = page.locator('.html-note-card.pdf-suggestion');
+  // A suggestion opens under Select. It must not intercept a marking tool
+  // on a different word in the same paragraph.
+  await htmlNote.click();
+  await reader.locator('#results-text').click({ position: { x: 8, y: 6 } });
+  await expect(newBox).toBeFocused();
   await page.keyboard.press('Escape');
-  await expect(page.locator('.html-note-card.pdf-suggestion')).toHaveCount(0);
+  await expect(sheet).toHaveCount(0);
+  await htmlTools.getByRole('button', { name: 'Select', exact: true }).click();
+  await reviewMark.click();
+  await expect(reviewCard.locator('.pdf-note-origin')).toHaveText('Codex');
+  await reviewCard.locator('.pdf-note-edit-control').click();
+  const reviewEditor = reviewCard.getByRole('textbox');
+  await reviewEditor.fill('Clarify the comparison.');
+  editFails = true;
+  await reviewEditor.press('Escape');
+  await expect(reviewCard.getByRole('alert')).toContainText('refused to save this edit');
+  await expect(reviewEditor).toHaveValue('Clarify the comparison.');
+  editFails = false;
+  await reviewEditor.press('Escape');
+  await expect(reviewCard).toHaveCount(0);
+  assert.equal(comment('review'), 'Clarify the comparison.');
+  await reviewMark.click();
+  await reviewCard.getByRole('button', { name: 'View in PDF', exact: true }).click();
+  await expect(page.locator('.pdf-view .note-tag.active')).toHaveAttribute('data-note', 'review');
+  await page.keyboard.press('Escape');
+  await htmlMode.click();
   await reader.locator('.papilot-note-tag[data-note="html-only"]').click();
   await expect(sheet).toBeVisible();
   await viewInPdf.click();
@@ -1116,6 +1139,7 @@ try {
   // item instead of widening the page past the screen, the header stays one
   // row, and a wide table scrolls in place from its first column even at
   // the largest text size.
+  notes = [...notes, placed('first-column', 75, 'Column 1 value')];
   const phone = await browser.newPage({ locale: 'en-US', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   phone.on('pageerror', error => errors.push(error.message));
   await phone.route('**/api/**', routeApi);
@@ -1125,6 +1149,7 @@ try {
   await phone.getByRole('group', { name: 'Manuscript view' }).getByRole('button', { name: 'PDF', exact: true }).click();
   await phone.locator('.pdf-modes button[aria-label="HTML"]').click();
   const phoneReader = phone.frameLocator('.html-reading-frame');
+  const phoneCard = phone.getByRole('dialog', { name: 'Annotate', exact: true });
   await expect(phoneReader.locator('#annotated-item')).toHaveAttribute('data-papilot-note-ids', 'list-item');
   await phoneReader.locator('#annotated-item').scrollIntoViewIfNeeded();
   for (const width of [430, 390, 360, 320]) {
@@ -1153,13 +1178,21 @@ try {
     assert.ok(tableWidth > boxWidth, `the table is wider than a ${width}px screen and scrolls in place (${tableWidth}/${boxWidth})`);
     assert.ok(boxLeft >= 0 && boxRight <= client && tableLeft >= boxLeft, `its first column is reachable at ${width}px (${tableLeft}/${boxLeft}-${boxRight}/${client})`);
     if (width === 390) await phone.screenshot({ path: 'test-results/html-reading-wide-table-mobile.png' });
+    // The margin tag stays available after its mark scrolls off the left edge.
+    await phoneReader.locator('#wide-table .papilot-scroll').evaluate(box => { box.scrollLeft = box.scrollWidth; });
+    assert.ok(await phoneReader.locator('#wide-table mark').first().evaluate(mark => mark.getBoundingClientRect().right < 0));
+    const columnTag = phoneReader.locator('.papilot-note-tag[data-note="first-column"]');
+    await columnTag.tap();
+    await expect(phoneCard).toBeInViewport({ ratio: 1 });
+    await columnTag.tap();
+    await expect(phoneCard).toHaveCount(0);
+    await phoneReader.locator('#wide-table .papilot-scroll').evaluate(box => { box.scrollLeft = 0; });
     await phoneSize.click();
     await phone.getByRole('menuitemradio', { name: '100%', exact: true }).click();
     await phoneReader.locator('#annotated-item').scrollIntoViewIfNeeded();
   }
   await phone.screenshot({ path: 'test-results/html-reading-list-badge-mobile.png' });
   await phoneReader.locator('.papilot-note-tag[data-note="list-item"]').tap();
-  const phoneCard = phone.getByRole('dialog', { name: 'Annotate', exact: true });
   await expect(phoneCard.locator('.html-reading-existing li')).toHaveCount(1);
   await checkNoteCard(phoneCard);
   const phoneRail = phone.getByRole('toolbar', { name: 'Marking tools' });

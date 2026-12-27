@@ -1154,7 +1154,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   /** Open the task an in-flight mark belongs to, as its PDF tag does. */
   onOpenTask?: (taskId: string) => void;
   /** Opens the PDF for the passage: at the note the card had selected (or its only note), when there is one. */
-  onViewInPdf?: (anchor: HtmlAnchor, noteId?: string) => void;
+  onViewInPdf?: (anchor: Annotation['source'], noteId?: string) => void;
   /** Working-tree diffs of the manuscript sources, for the change cards. */
   loadDiffs?: () => Promise<{ path: string; diff: string }[]>;
   /** Names the state of the changed files: the diffs are read again when it changes, not on every render. */
@@ -1442,7 +1442,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
         ? notesAtElement(notes, assignNotes(notes, candidatesFor(doc)), tap.element) : [];
       const placed = notes.filter(note => tap.noteIds?.includes(note.id) || at.includes(note))
         .sort((a, b) => Number(tap.noteIds?.includes(b.id) || false) - Number(tap.noteIds?.includes(a.id) || false));
-      if (tap.noteIds?.length === 1 && placed[0]?.aiReview) {
+      if (toolRef.current === 'select' && tap.noteIds?.length === 1 && placed[0]?.aiReview) {
         handlersRef.current.onNoteTag(placed[0].id);
         return;
       }
@@ -2697,7 +2697,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     const direction = pdfHistoryShortcutDirection(event, mac);
     if (direction && !typing && !modal) { travel(direction); return true; }
     if (event.key === 'Escape') {
-      if (typing && !modal && !findOpen) return false;
+      if (typing && !modal && !findOpen && !cardEl.current?.contains(target)) return false;
       if (zoom) { setZoom(null); focusFrame(); }
       else if (peek) setPeek(null);
       else if (evidenceOpen) setEvidenceOpen(null);
@@ -2903,11 +2903,12 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   // a status line), however many rows that takes.
   const panelAt = rootRef.current && frame.current
     ? { top: frame.current.getBoundingClientRect().top - rootRef.current.getBoundingClientRect().top + 8 } : undefined;
-  const viewInPdf = draft && onViewInPdf && <button type="button" className="icon-button" aria-label={t('View in PDF')} title={t('View in PDF')} disabled={saving || Boolean(busyNote)}
+  const viewInPdf = (draft || suggestion) && onViewInPdf && <button type="button" className="icon-button" aria-label={t('View in PDF')} title={t('View in PDF')} disabled={saving || Boolean(busyNote)}
     onClick={() => {
       // The note chosen before the card closes: its own tag was the one selected.
-      const anchor = draft.anchor, chosen = draftNotes.find(note => note.id === active) ?? (draftNotes.length === 1 ? draftNotes[0] : undefined);
-      void settleSheet('close').then(saved => { if (saved) onViewInPdf(anchor, chosen?.id); });
+      const chosen = suggestion ?? draftNotes.find(note => note.id === active) ?? (draftNotes.length === 1 ? draftNotes[0] : undefined);
+      const anchor = draft?.anchor ?? suggestion?.source ?? null;
+      void cardState.current.settle('close').then(saved => { if (saved) onViewInPdf(anchor, chosen?.id); });
     }}><Icon name="pdf" size={15}/></button>;
   const findButton = (className: string) => <PdfFindButton className={className} open={findOpen} label={t('Search')} onClick={() => { if (findOpen) closeFind(); else openFind(); }}/>;
 
@@ -3139,6 +3140,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     {suggestion && <section ref={cardEl} className="pdf-note-card pdf-suggestion html-note-card" role="dialog" aria-modal={false} aria-label={t('AI suggestions')} tabIndex={-1}>
       <div className="pdf-note-content">
         <div className="pdf-suggestion-body">{noteBody(suggestion)}</div>
+        {viewInPdf}
         <button type="button" className="icon-button pdf-note-close" aria-label={t('Close suggestion')} title={t('Close suggestion')}
           onClick={closeSuggestion}><Icon name="close" size={14}/></button>
       </div>
