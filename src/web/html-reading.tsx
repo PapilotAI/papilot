@@ -1112,6 +1112,8 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   onViewInPdf?: (anchor: HtmlAnchor, noteId?: string) => void;
   /** Working-tree diffs of the manuscript sources, for the change cards. */
   loadDiffs?: () => Promise<{ path: string; diff: string }[]>;
+  /** Names the state of the changed files: the diffs are read again when it changes, not on every render. */
+  diffsKey?: string;
   onOpenChanges?: () => void;
   /** Citation-check marks, shared with the PDF margin (PaperEvidence). */
   evidence?: EvidenceMark[];
@@ -1119,7 +1121,7 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   evidenceFocus?: { id: string; at: number } | null;
   /** Report an open draft/edit so history locks, as the PDF card does. */
   onEditing?: (editing: boolean) => void;
-}>(function HtmlReading({ projectId, place, buildKey, load, lead, tools, onBackToPdf, notes = [], onAnnotate, onViewInPdf, loadDiffs, onOpenChanges,
+}>(function HtmlReading({ projectId, place, buildKey, load, lead, tools, onBackToPdf, notes = [], onAnnotate, onViewInPdf, loadDiffs, diffsKey, onOpenChanges,
   active = '', locate, onSelectNote, onDeselect, group = null, onGroupChange, history, markingDisabled, onSource, noteActions, inFlightMarks = [], onOpenTask,
   evidence = [], evidenceActions, evidenceFocus, onEditing }, ref) {
   const [state, setState] = useState<HtmlReadingState | null>(null);
@@ -1646,14 +1648,20 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
     if (dismissed && notes.some(note => note.id === dismissed.id)) setDismissed(null);
   }, [notes, dismissed]);
 
+  // The diffs are read when the changed files or the build change, not on
+  // every render of the page around the reader, and an answer that a later
+  // request has overtaken is dropped.
+  const loadDiffsRef = useRef(loadDiffs); loadDiffsRef.current = loadDiffs;
+  const diffsRequest = useRef(0);
   const refreshCards = useCallback(async () => {
-    if (!loadDiffs) return;
+    const read = loadDiffsRef.current, request = ++diffsRequest.current;
+    if (!read) return;
     try {
-      const diffs = await loadDiffs();
-      setCards(diffs.flatMap(entry => changeCards(entry.path, entry.diff)));
-    } catch (error) { setMarkError(error instanceof Error ? error.message : String(error)); }
-  }, [loadDiffs]);
-  useEffect(() => { void refreshCards(); }, [refreshCards, buildKey]);
+      const diffs = await read();
+      if (request === diffsRequest.current) setCards(diffs.flatMap(entry => changeCards(entry.path, entry.diff)));
+    } catch (error) { if (request === diffsRequest.current) setMarkError(error instanceof Error ? error.message : String(error)); }
+  }, []);
+  useEffect(() => { void refreshCards(); }, [refreshCards, buildKey, diffsKey, Boolean(loadDiffs)]);
 
   // Closing the card deselects the note it showed, as closing the PDF card does.
   const closeDraft = useCallback(() => {

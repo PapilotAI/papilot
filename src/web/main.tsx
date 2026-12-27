@@ -1041,6 +1041,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   const latexDoc = Boolean(rootDocument && /\.tex$/i.test(rootDocument));
   // The HTML reader keeps its place and bookmarks per root document even
   // when no PDF build names one.
+  const changedSources = (git?.files || []).filter(file => /\.(tex|bib|md)$/i.test(file.path) && (file.staged || file.unstaged));
   const htmlPlace = rootDocument && rootDocument !== shownDocument ? `pdf:${project.id}:${rootDocument}` : place;
   useEffect(() => { if (mode === 'html' && rootDocument && !latexDoc) showMode('pdf'); }, [mode, rootDocument, latexDoc]);
   const setMode = (value: PdfMode) => {
@@ -1135,10 +1136,14 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
         }}
         evidence={evidence.length && evidenceActions ? evidence : undefined}
         evidenceActions={evidenceActions} evidenceFocus={shownEvidence}
+        diffsKey={changedSources.map(file => `${file.path}:${file.staged ? 's' : ''}${file.unstaged ? 'u' : ''}`).join('|') + '@' + (git?.head?.hash ?? '')}
         loadDiffs={async () => {
-          const files = (git?.files || []).filter(file => /\.(tex|bib|md)$/i.test(file.path) && (file.staged || file.unstaged)).slice(0, 20);
-          return Promise.all(files.map(async file => ({ path: file.path,
-            diff: (await api<GitDiff>(`/projects/${project.id}/git/diff?path=${encodeURIComponent(file.path)}&scope=all`)).diff })));
+          // Every changed source, a few requests at a time.
+          const diffs: { path: string; diff: string }[] = [];
+          for (let at = 0; at < changedSources.length; at += 6)
+            diffs.push(...await Promise.all(changedSources.slice(at, at + 6).map(async file => ({ path: file.path,
+              diff: (await api<GitDiff>(`/projects/${project.id}/git/diff?path=${encodeURIComponent(file.path)}&scope=all`)).diff }))));
+          return diffs;
         }}
         onOpenChanges={() => setMode('changes')}
         onEditing={actions.onEditing}

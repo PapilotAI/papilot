@@ -42,6 +42,7 @@ let htmlState = () => htmlReady, htmlBody = '<p>Reading sample</p>', saveHold = 
 const htmlPolls = [], htmlDocuments = [], posted = [], edits = [];
 // Another root document for the paper, when a test switches to one whose PDF did not build.
 let rootDocument = null;
+const diffRequests = [];
 let editHold = null, editFails = false, liveSources = 'sources-1';
 const routeApi = async route => {
   const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
@@ -53,6 +54,7 @@ const routeApi = async route => {
   if (url.pathname.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
   if (url.pathname.endsWith('/files')) return json({ document: null, files: [] });
   if (url.pathname.endsWith('/skills')) return json({ skills: [] });
+  if (url.pathname.endsWith('/git/diff')) { diffRequests.push(url.searchParams.get('path')); return json({ path: url.searchParams.get('path'), diff: '' }); }
   if (url.pathname.endsWith('/git')) return json(git);
   if (url.pathname.endsWith('/manuscript/html')) {
     const retry = url.searchParams.get('retry') === '1';
@@ -65,7 +67,7 @@ const routeApi = async route => {
   if (url.pathname.endsWith('/manuscript/completions')) return json({ bibliography: [], labels: [], macros: [], figures: [], texFiles: [] });
   if (url.pathname.endsWith('/manuscript/html/content') && (slowHtml || contentError)) return route.continue();
   if (url.pathname.endsWith('/manuscript/html/content')) return route.fulfill({ contentType: 'text/html', body: htmlBody });
-  if (url.pathname.endsWith('/manuscript') && rootDocument) return json({ git, document: rootDocument.name, build: { status: 'failed' }, annotations: [], noteSectionsPending: rootDocument.pending });
+  if (url.pathname.endsWith('/manuscript') && rootDocument) return json({ git, document: rootDocument.name, build: { status: 'failed' }, annotations: rootDocument.notes || [], noteSectionsPending: rootDocument.pending });
   if (url.pathname.endsWith('/manuscript')) return json({ git, document: 'main.tex', build: { status: 'ready', key: 'pdf', pages: [[612, 792], [612, 792]] }, annotations: notes });
   if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
   if (url.pathname.endsWith('/manuscript/words')) return json(JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'))[Number(url.searchParams.get('page'))]);
@@ -1057,14 +1059,37 @@ try {
   // switching from one to the other still shows and polls the new one.
   htmlState = (retry, document) => ({ status: 'ready', key: document === 'b.tex' ? 'html-b' : 'html-a', document });
   htmlBody = '<!DOCTYPE html><p id="document-text">A root document.</p>';
-  rootDocument = { name: 'a.tex', pending: true };
+  // With no PDF at all a note is still shown from New task by its number,
+  // in the HTML reader, as it is from the note library.
+  const unbuilt = [{ id: 'unbuilt', projectId: 'paper', key: 'html-a', page: 0, rect: [0, 0, 1, 0.001], quote: 'A root document.', comment: 'Made without a PDF.', anchorPrecision: 'exact', source: { file: 'a.tex', lines: [1, 1] }, createdAt: 1 }];
+  htmlBody = '<!DOCTYPE html><p id="document-text" data-papilot-file="a.tex" data-papilot-lines="1-1" data-papilot-kind="para">A root document.</p>';
+  rootDocument = { name: 'a.tex', pending: true, notes: unbuilt };
+  // The changed sources' diffs are read when the files change, not each
+  // time the page around the reader renders; all of them are read.
+  git.files = Array.from({ length: 21 }, (_, index) => ({ path: `part-${index + 1}.tex`, status: 'M', unstaged: true }));
   await page.reload();
   await htmlMode.click();
   await expect(reader.locator('#document-text')).toBeVisible();
+  await expect.poll(() => new Set(diffRequests).size).toBe(21);
+  await page.waitForTimeout(500);
+  const diffsRead = diffRequests.length;
+  await page.getByPlaceholder('Describe the revision').first().pressSequentially('typing here', { delay: 20 });
+  await page.waitForTimeout(500);
+  assert.equal(diffRequests.length, diffsRead, 'typing in New task does not read the diffs again');
+  await page.getByPlaceholder('Describe the revision').first().fill('');
+  git.files = [];
+  await reader.locator('.papilot-note-tag[data-note="unbuilt"]').click();
+  await page.getByRole('dialog', { name: 'Annotate', exact: true }).getByRole('button', { name: 'Include note 1 in this task', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(reader.locator('.papilot-note-tag[data-note="unbuilt"][data-active]')).toHaveCount(0);
+  const showNote = page.getByRole('button', { name: 'Show note 1 on the page', exact: true }).filter({ visible: true }).first();
+  await expect(showNote).toBeEnabled();
+  await showNote.click();
+  await expect(reader.locator('.papilot-note-tag[data-note="unbuilt"]')).toHaveAttribute('data-active', /.*/);
   assert.equal(htmlDocuments.at(-1), 'a.tex');
   await expect(readerFrame).toHaveAttribute('src', /key=html-a$/);
   // The paper's next read names the other document.
-  rootDocument = { name: 'b.tex', pending: false };
+  rootDocument = { name: 'b.tex', pending: false, notes: [] };
   await expect(readerFrame).toHaveAttribute('src', /key=html-b$/);
   assert.equal(htmlDocuments.at(-1), 'b.tex');
   rootDocument = null;
