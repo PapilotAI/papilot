@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { alignPages, BAR_HEIGHT, BAR_SPACING, blockReadableInCrop, carveContext, freeSlot, inferSpanning, inferTwoColumns, locator, pageReferences, paperPlan, resolvePageColumns, scope, stripMatchesPhysicalPage, stripReadableInCrop, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
+import { alignPages, BAR_HEIGHT, BAR_SPACING, blockReadableInCrop, carveContext, cropRuns, freeSlot, inferSpanning, inferTwoColumns, locator, pageReferences, paperPlan, resolvePageColumns, scope, stripMatchesPhysicalPage, stripReadableInCrop, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
 import { DEFAULT_COMPARE_ZOOM, DEFAULT_PDF_ZOOM, PDF_COMPARE_ZOOM_STORAGE, PDF_ZOOM_STORAGE, pdfZoom } from "../../src/web/pdf-reader.ts";
 import type { PageColumnLayout, Rect, Strip } from "../../src/types.ts";
 
@@ -676,6 +676,25 @@ it("shades exactly a crop's lines, or the whole crop when it has no words", () =
   ] };
   expect(scope(crop)).toEqual([69, 8, 303, 44]);
   expect(scope(strip([0, 100, 600, 160]))).toEqual([0, 0, 600, 60]);
+});
+
+it("outlines crops of one change that touch as one box", () => {
+  const words = (rect: Rect, line: Rect): Strip => ({ ...strip(rect), text: [{ text: "a", chars: [{ text: "a", rect: line }] }] }),
+    first = words([0, 100, 600, 148], [72, 10, 300, 40]),
+    second = words([0, 149, 600, 185], [80, 4, 320, 30]);
+  // The blank space between two lines neither widens nor splits the box.
+  for (const crops of [[first, strip([0, 148, 600, 149]), second], [first, second]]) {
+    const runs = cropRuns(crops);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ left: 0, top: 100, width: 600, height: 85, shade: [69, 8, 323, 81] });
+    expect(runs[0].strips).toEqual(crops);
+  }
+  // Lines left out between two crops, or another column, keep them apart.
+  expect(cropRuns([first, words([0, 170, 600, 200], [72, 4, 300, 20])])).toHaveLength(2);
+  expect(cropRuns([strip([0, 100, 300, 148]), strip([300, 148, 600, 180])])).toHaveLength(2);
+  // A figure keeps its whole crop, alone or under its changed words.
+  expect(cropRuns([strip([0, 100, 600, 160])])[0].shade).toEqual([0, 0, 600, 60]);
+  expect(cropRuns([first, strip([0, 148, 600, 248])])[0].shade).toEqual([69, 8, 303, 148]);
 });
 
 it("puts the bars of changes with nothing to mark in free places, never on another bar", () => {

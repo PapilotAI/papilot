@@ -996,3 +996,34 @@ export function freeSlot(taken: { top: number; bottom: number }[], from: number)
   for (let top = Math.min(from, 1 - BAR_HEIGHT); top >= BAR_SPACING; top -= 0.005) if (fits(top)) return top;
   return Math.min(Math.max(from, BAR_SPACING), 1 - BAR_HEIGHT);
 }
+
+// A gap between two crops too low to hold a line of text.
+const CROP_GAP = 8;
+/** One change's crops on a page, joined where they print one below the other
+ *  with nothing between: the box they fill and, within it, the lines they
+ *  show, which one outline surrounds. */
+export function cropRuns(strips: Strip[]) {
+  const runs: { strips: Strip[]; left: number; top: number; width: number; height: number }[] = [];
+  for (const strip of strips) {
+    const left = strip.left ?? 0, top = strip.top ?? 0, run = runs.at(-1),
+      gap = run ? top - (run.top + run.height) : Infinity;
+    if (run && Math.abs(gap) < CROP_GAP && Math.abs(left - run.left) < 1 && Math.abs(strip.width - run.width) < 1) {
+      run.strips.push(strip);
+      run.height = Math.max(run.height, top + strip.height - run.top);
+    } else runs.push({ strips: [strip], left, top, width: strip.width, height: strip.height });
+  }
+  return runs.map((run) => {
+    const scopes = run.strips.map((strip) => {
+        const [x0, y0, x1, y1] = scope(strip), offset = (strip.top ?? 0) - run.top;
+        return { words: Boolean(strip.text?.some(lineRect)), rect: [x0, y0 + offset, x1, y1 + offset] };
+      }),
+      // A crop with no words, such as a figure or the space between two
+      // lines, does not widen the outline of the words around it.
+      wide = scopes.some((s) => s.words) ? scopes.filter((s) => s.words) : scopes,
+      shade: [number, number, number, number] = [
+        Math.min(...wide.map((s) => s.rect[0])), Math.min(...scopes.map((s) => s.rect[1])),
+        Math.max(...wide.map((s) => s.rect[2])), Math.max(...scopes.map((s) => s.rect[3])),
+      ];
+    return { ...run, shade };
+  });
+}

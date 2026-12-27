@@ -2750,15 +2750,20 @@ body {
   box-shadow: none;
   opacity: 0.5;
 }
-/* A change's own comparison crop, with its red or green words, laid over
-   the page where it prints. */
+/* A change's own comparison crops, with their red or green words, laid over
+   the page where they print. Crops that touch share one mark. */
 .compare-mark {
   position: absolute;
   z-index: 1;
   cursor: pointer;
+}
+.compare-crop {
+  position: absolute;
+  left: 0;
+  width: 100%;
   background: var(--pdf-page, var(--bg));
 }
-.compare-mark > img {
+.compare-crop > img {
   display: block;
   width: 100%;
   height: 100%;

@@ -1630,9 +1630,13 @@ test("side by side shows both versions' whole pages, paired with a blank page, a
       const detail = (await (await route.fetch()).json()) as RoundDetail;
       const unit = { ...detail.units[0], visual: "text" as const, effects: undefined },
         added = { ...detail.units[1], visual: "text" as const, effects: undefined };
+      // The new version's crop comes in parts, with the blank space between
+      // two lines as a part of its own.
+      const whole = block.after[0], sliver = { ...whole, overlay: undefined, text: [], top: whole.top! + whole.height, height: 1 },
+        below = { ...whole, overlay: undefined, top: sliver.top + 1 };
       // A second change: the appendix the new version adds, on its own page.
       const appendix: ChangeBlock = { ...block, units: [added.id], before: [], after: [{ ...block.after[0], page: 2, label: "2", top: 40, height: 24 }] };
-      await route.fulfill({ json: { ...detail, units: [unit, added], sections: [], loose: [{ ...block, units: [unit.id] }, appendix],
+      await route.fulfill({ json: { ...detail, units: [unit, added], sections: [], loose: [{ ...block, units: [unit.id], after: [whole, sliver, below] }, appendix],
         pdf: "/compare-fixture/new.pdf", pdfBefore: "/compare-fixture/old.pdf", files: "/compare-fixture/", passes: undefined, references: undefined } });
     });
     await page.goto("/?task=tighten-design");
@@ -1701,6 +1705,14 @@ test("side by side shows both versions' whole pages, paired with a blank page, a
     // on its bar opens its decisions; another deselects it.
     const bar = page.getByRole("button", { name: "Change 1", exact: true }), decisions = page.locator(".compare-panel");
     await expect(page.locator(".compare-mark.current .compare-shade")).toHaveCount(2);
+    // Crops that touch share one outline around their words, not one across
+    // the page for the space between them.
+    const shade = await page.locator('.compare-page[data-side="after"] .compare-mark.current').evaluate((mark) => {
+      const crops = [...mark.querySelectorAll(".compare-crop")].map((crop) => crop.getBoundingClientRect()), box = mark.querySelector(".compare-shade")!.getBoundingClientRect();
+      return { crops: crops.length, share: box.width / mark.getBoundingClientRect().width, spans: box.top < crops[0].bottom && box.bottom > crops[2].top };
+    });
+    expect(shade).toMatchObject({ crops: 3, spans: true });
+    expect(shade.share).toBeLessThan(0.5);
     await bar.click();
     for (const name of ["Accept", "Reject", "Comment", "Copy reference"])
       await expect(decisions.getByRole("button", { name, exact: true })).toBeVisible();
