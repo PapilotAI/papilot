@@ -1110,16 +1110,19 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
           disabled: actions.sending }}
         onSource={anchor => { void closeReadingNotes().then(ok => { if (!ok) return; setActive(''); source.reveal(anchor.file, anchor.lines, [anchor.lines]); showPanel('source'); }); }}
         onAnnotate={(quote, comment, anchor, htmlKey, options) => actions.add(0, [0, 0, 1, 0.001], [], quote, comment, options?.group, { key: build?.key || htmlKey, source: { file: anchor.file, lines: anchor.lines }, reveal: false, kind: options?.kind, stamp: options?.stamp, quote: options?.quote, anchorPrecision: options?.anchorPrecision ?? anchor.anchorPrecision, textSpan: options?.textSpan })}
-        onViewInPdf={anchor => {
-          // A note already placed on this passage lands on its PDF mark;
-          // otherwise the PDF opens with the source at the passage's lines,
-          // which is the closest place the HTML anchor can name.
-          const placed = notes.find(note => note.key === build?.key && hasPdfAnchor(note) && note.source?.file === anchor.file
-            && note.source.lines[0] <= anchor.lines[1] && anchor.lines[0] <= note.source.lines[1]);
+        onViewInPdf={(anchor, noteId) => {
+          // The note the card had selected lands on its own PDF mark when
+          // it has one on this build. Otherwise the PDF opens with the
+          // source at that note's lines, or at the passage's: the closest
+          // place there is to name. Another note on the same lines is
+          // never picked in its stead.
+          const note = noteId ? notes.find(item => item.id === noteId) : undefined;
+          const placed = note && note.key === build?.key && hasPdfAnchor(note) ? note : undefined;
+          const lines = note?.source ?? anchor;
           setMode('pdf');
           if (phone()) setView('pdf');
           if (placed) { setActive(placed.id); requestAnimationFrame(() => pdf.current?.goToNote(placed)); }
-          else { source.reveal(anchor.file, anchor.lines, [anchor.lines]); showPanel('source'); }
+          else { source.reveal(lines.file, lines.lines, [lines.lines]); showPanel('source'); }
         }}
         evidence={evidence.length && evidenceActions ? evidence : undefined}
         evidenceActions={evidenceActions} evidenceFocus={shownEvidence}

@@ -1035,7 +1035,8 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   inFlightMarks?: InFlightMark[];
   /** Open the task an in-flight mark belongs to, as its PDF tag does. */
   onOpenTask?: (taskId: string) => void;
-  onViewInPdf?: (anchor: HtmlAnchor) => void;
+  /** Opens the PDF for the passage: at the note the card had selected (or its only note), when there is one. */
+  onViewInPdf?: (anchor: HtmlAnchor, noteId?: string) => void;
   /** Working-tree diffs of the manuscript sources, for the change cards. */
   loadDiffs?: () => Promise<{ path: string; diff: string }[]>;
   onOpenChanges?: () => void;
@@ -2725,7 +2726,11 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   // a note being written, or text already typed, shows it.
   const composing = Boolean(draft?.opened) || composer || Boolean(comment.trim());
   const viewInPdf = draft && onViewInPdf && <button type="button" className="icon-button" aria-label={t('View in PDF')} title={t('View in PDF')} disabled={saving || Boolean(busyNote)}
-    onClick={() => { const anchor = draft.anchor; void settleSheet('close').then(saved => { if (saved) onViewInPdf(anchor); }); }}><Icon name="pdf" size={15}/></button>;
+    onClick={() => {
+      // The note chosen before the card closes: its own tag was the one selected.
+      const anchor = draft.anchor, chosen = draftNotes.find(note => note.id === active) ?? (draftNotes.length === 1 ? draftNotes[0] : undefined);
+      void settleSheet('close').then(saved => { if (saved) onViewInPdf(anchor, chosen?.id); });
+    }}><Icon name="pdf" size={15}/></button>;
   const cardActions = <>
     {viewInPdf}
     {onAnnotate && <button type="button" className="icon-button" aria-label={t('Add note')} title={t('Add note')} disabled={sheetLocked}

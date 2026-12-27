@@ -765,7 +765,30 @@ try {
   await expect(readerFrame).toHaveCount(0);
   assert.deepEqual([posted.length, notes.filter(note => note.comment === 'A new note saved by the palette.').length], [1, 1]);
   notes = notes.filter(note => note.comment !== 'A new note saved by the palette.');
+  // "View in PDF" goes to the note whose tag was selected, not to another
+  // note on the same source lines; a note with no place on the PDF opens
+  // the PDF without selecting a neighbour.
+  const keptNotes = notes;
+  const onPage = (id, pageIndex, quote) => ({ ...placed(id, 21, quote), page: pageIndex, rect: [0.2, 0.35, 0.47, 0.39], rects: [[0.2, 0.35, 0.47, 0.39]] });
+  notes = [onPage('pdf-first', 0, 'distinctive longer paragraph'), onPage('pdf-second', 1, 'own quote and anchor'), placed('html-only', 21, 'has its')];
   await page.locator('.manuscript-link').click();
+  await page.reload();
+  await htmlMode.click();
+  await reader.locator('.papilot-note-tag[data-note="pdf-second"]').click();
+  await expect(sheet.locator('.html-reading-existing li.active')).toContainText('Shared line.');
+  await viewInPdf.click();
+  await expect(page.locator('.pdf-view .note-tag.active')).toHaveAttribute('data-note', 'pdf-second');
+  await expect(page.locator('.pdf-view .note-tag.active')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await htmlMode.click();
+  await reader.locator('.papilot-note-tag[data-note="html-only"]').click();
+  await expect(sheet).toBeVisible();
+  await viewInPdf.click();
+  await expect(pdfText).toBeVisible();
+  await expect(readerFrame).toHaveCount(0);
+  await page.waitForTimeout(300);
+  await expect(page.locator('.pdf-view .note-tag.active')).toHaveCount(0);
+  notes = keptNotes;
   await page.reload();
   await htmlMode.click();
   // A long selection inside one long bibliography entry is stored whole
@@ -878,5 +901,5 @@ try {
   await expect(exportWithNotes).toBeEnabled();
   await page.keyboard.press('Escape');
   assert.deepEqual(errors, []);
-  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, margin tags, a slow document, phone layout and wide tables, pending edits, and guarded ways out of the reader.');
+  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, margin tags, a slow document, phone layout and wide tables, pending edits, guarded ways out of the reader and View in PDF on the selected note.');
 } finally { await browser.close(); await server.close(); }
