@@ -23,9 +23,9 @@ let latest = 1, serial = 0, undo = null;
 let holdUndo = null, holdDecide = null, failDecide = false;
 let effectFixture = true, effectRequests = 0;
 const rounds = { 1: { first: 'pending', second: 'pending', third: 'pending', fourth: 'pending' } };
-const actions = [], writes = [], messageRequests = [], commitRequests = [], applyRequests = [], archiveRequests = [], deleteRequests = [], predictRequests = [];
+const actions = [], writes = [], messageRequests = [], applyRequests = [], archiveRequests = [], deleteRequests = [], predictRequests = [];
 let gitFiles = [];
-let conflictOnApply = false, combinedOnCommit = false;
+let conflictOnApply = false;
 let timeline = [];
 const state = round => ({ task: 'flow', title: task.title, csrf: 'fixture', closed: false, state: task.review.state, latest, history: Object.keys(rounds).map(number => ({ number: Number(number), created: 1793322000 + Number(number) * 120 })), round, revision: `after-${round}`, decisions: rounds[round], comments: {}, undo, job: task.review.job || null });
 function update() {
@@ -91,14 +91,11 @@ const appRoutes = async route => {
     applyRequests.push(body);
     if (conflictOnApply) {
       conflictOnApply = false; task.status = 'queued';
-      task.reconciliation = { id: 'merge-fixture', round: latest, files: ['main.tex'], ready: true, intent: { mode: body.mode, message: body.message || '' } };
+      task.reconciliation = { id: 'merge-fixture', round: latest, files: ['main.tex'], ready: true, intent: { mode: body.mode } };
       return route.fulfill({ json: { reconciliation: task.reconciliation } });
     }
-    if (combinedOnCommit && body.mode === 'commit' && body.confirmation !== 'combined-version') return route.fulfill({ json: { commitReview: { token: 'combined-version', files: ['main.tex'], diff: '-Original title\n+Final reviewed title' } } });
-    combinedOnCommit = false;
     task.review.files = []; task.reconciliation = null; task.status = 'reviewing';
-    task.delivery = { mode: body.mode || 'workspace', accepted: 'accepted', ...(body.mode === 'commit' ? { branch: 'main', commit: 'abc1234' } : {}) };
-    if (body.mode === 'commit') commitRequests.push(body);
+    task.delivery = { mode: body.mode, accepted: 'accepted' };
     return route.fulfill({ json: { delivery: task.delivery } });
   }
   if (url.pathname.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
@@ -756,41 +753,35 @@ try {
   await viewer().locator('.change.current .edits-row[data-unit="fourth"] button.reject').click();
   await expect(viewer().locator('.mixed-reviewed .side:visible')).toHaveCount(0);
   await expect(viewer().getByText('Reviewed changes · View in History', { exact: true })).toBeVisible();
-  // A decided task offers both save choices.
+  // A decided task offers one explicit Apply step.
   task.review.unsent = 0; task.review.comments = 0; task.review.files = ['main.tex']; gitFiles = [{ path: 'main.tex', status: 'M', staged: false }];
   await sync();
   const card = viewer().locator('.review-complete');
   const taskStatus = page.locator(`[data-task="${task.id}"] .status`);
   task.deferred = true; task.review.files = ['main.tex']; gitFiles = [];
   await sync();
-  const applyButton = () => card.getByRole('button', { name: 'Apply to workspace', exact: true });
-  const commitButton = () => card.getByRole('button', { name: 'Commit to document', exact: true });
+  const applyButton = () => card.getByRole('button', { name: 'Apply', exact: true });
   await expect.poll(() => predictRequests.length).toBeGreaterThan(0);
-  await expect(applyButton()).toBeVisible();
-  await expect(commitButton()).toBeEnabled();
+  await expect(applyButton()).toBeEnabled();
+  // Applying is the only choice here: no commit message, no second save mode.
+  await expect(card.getByRole('textbox')).toHaveCount(0);
+  await expect(card.getByRole('button', { name: /commit/i })).toHaveCount(0);
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toHaveCount(0);
-  // Pausing the agent leaves the completed review and both save choices usable.
+  assert.equal(applyRequests.length, 0, 'a finished review never reaches the paper without a click');
+  // Pausing the agent leaves the completed review and Apply usable.
   // Reloading a paused task must not strand the author at the completion hint.
   task.status = 'interrupted'; await sync();
   await expect(applyButton()).toBeEnabled();
-  await expect(commitButton()).toBeEnabled();
   await page.reload();
   await expect(applyButton()).toBeEnabled();
-  await expect(commitButton()).toBeEnabled();
   await expect(taskStatus).toHaveText('Paused');
-  await expect(card.getByRole('textbox', { name: 'Commit message' })).toHaveValue('Explain the method');
-  const messageBefore = messageRequests.length;
-  await card.getByRole('textbox', { name: 'Commit message' }).fill('My reviewed task');
-  await expect(card.getByText('Choose how to save the accepted changes to your manuscript.', { exact: true })).toBeHidden();
   await placeChat('Fill the window');
-  await expect(page.getByRole('button', { name: 'Apply to workspace', exact: true })).toBeVisible();
-  await expect(page.getByRole('textbox', { name: 'Commit message' })).toHaveValue('My reviewed task');
+  await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeVisible();
   await placeChat('Dock on the right');
   await expect(applyButton()).toBeVisible();
-  assert.equal(messageRequests.length, messageBefore, 'Switching views reuses the initial commit draft');
   assert.equal(await card.evaluate(el => el.parentElement.firstElementChild === el), true);
   await viewer().locator('.document').evaluate(el => { el.style.minHeight = '1800px'; });
-  // The commit step floats at the top of the review instead of a jump back to it.
+  // The Apply step floats at the top of the review instead of a jump back to it.
   const lifted = () => card.evaluate(el => getComputedStyle(el).boxShadow !== 'none');
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
@@ -800,10 +791,9 @@ try {
     await page.mouse.wheel(0, 1800);
     await expect.poll(() => viewer().locator('#paper').evaluate(el => el.scrollTop)).toBeGreaterThan(500);
     await expect(applyButton()).toBeInViewport();
-    await expect(commitButton()).toBeInViewport();
     await expect.poll(lifted).toBe(true);
     assert.ok(await card.evaluate(el => Math.abs(el.getBoundingClientRect().top - document.getElementById('paper').getBoundingClientRect().top) < 30), 'The card stays at the top of the review');
-    await page.screenshot({ path: `test-results/review-commit-floating-${width}.png`, animations: 'disabled' });
+    await page.screenshot({ path: `test-results/review-apply-floating-${width}.png`, animations: 'disabled' });
     await viewer().locator('#paper').evaluate(el => el.scrollTo(0, 0));
     await expect.poll(lifted).toBe(false);
     assert.deepEqual(await viewer().locator('#root').evaluate(el => [el.scrollTop, document.documentElement.scrollTop]), [0, 0]);
@@ -811,8 +801,8 @@ try {
   await viewer().locator('.document').evaluate(el => { el.style.minHeight = ''; });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.screenshot({ path: 'test-results/task-apply-desktop.png', fullPage: true, animations: 'disabled' });
-  // What Papilot noticed in the reviews comes up below the save step, styled
-  // inside the viewer and never in the way of saving.
+  // What Papilot noticed in the reviews comes up below the Apply step, styled
+  // inside the viewer and never in the way of applying.
   task.memory = [{ id: 'noticed', text: 'Don\'t strengthen claims: write "show", not "prove".', scope: 'personal', examples: [{ task: task.id, rejected: 'We prove that', kept: 'We show that' }], status: 'pending' }];
   await sync();
   const nudge = card.getByRole('region', { name: 'Writing memory' });
@@ -823,13 +813,13 @@ try {
   assert.equal(await nudge.getByRole('button', { name: 'Remember', exact: true }).evaluate(el => getComputedStyle(el).color), 'rgb(255, 255, 255)', 'the viewer has the nudge styles');
   assert.equal(await nudge.locator('.memory-nudge-hidden').first().evaluate(el => el.getBoundingClientRect().width), 1);
   await expect(applyButton()).toBeEnabled();
-  await expect(commitButton()).toBeEnabled();
   await page.screenshot({ path: 'test-results/review-memory-nudge.png', animations: 'disabled' });
   task.memory = undefined; await sync();
   await expect(nudge).toHaveCount(0);
   await applyButton().click();
-  await expect(card.getByText('Applied to document', { exact: true })).toBeVisible();
-  await expect(taskStatus).toHaveText('Applied to document');
+  await expect(card.getByText('In your paper, not committed yet', { exact: true })).toBeVisible();
+  await expect(taskStatus).toHaveText('Added to the paper');
+  assert.deepEqual([applyRequests.at(-1).mode, applyRequests.at(-1).keepCurrent], ['workspace', false], 'Apply adds the edits to the paper without committing');
   task.review.comments = 1; await sync();
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toHaveCount(0);
   await expect(card.getByRole('button', { name: 'Delete task', exact: true })).toHaveCount(0);
@@ -837,33 +827,23 @@ try {
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
   await expect(card.getByRole('button', { name: 'Delete task', exact: true })).toBeVisible();
   await page.reload();
-  await expect(taskStatus).toHaveText('Applied to document');
-  assert.equal(archiveRequests.length, 0, 'saving and reloading never archives without a click');
+  await expect(taskStatus).toHaveText('Added to the paper');
+  assert.equal(archiveRequests.length, 0, 'applying and reloading never archives without a click');
   // Tasks committed by older versions use the same action, even with no new edits.
   task.delivery = { mode: 'branch', branch: 'papilot/flow', commit: 'abc1234', accepted: 'old' };
   await sync();
   await expect(applyButton()).toBeVisible();
   await applyButton().click();
-  await expect(card.getByText('Applied to document', { exact: true })).toBeVisible();
-  // A legacy branch can instead become one commit on the current manuscript branch.
-  task.delivery = { mode: 'branch', branch: 'papilot/flow', commit: 'old1234', accepted: 'old' };
-  await sync();
-  await expect(commitButton()).toBeEnabled();
-  await card.getByRole('textbox', { name: 'Commit message' }).fill('One reviewed commit');
-  await commitButton().click();
-  await expect(taskStatus).toHaveText('Committed');
-  await expect(card.getByText('Committed abc1234 to main', { exact: true })).toBeVisible();
-  assert.equal(commitRequests.at(-1).message, 'One reviewed commit');
-  // Conflicts retain the chosen save mode and edited message across reload. Review is required.
+  await expect(card.getByText('In your paper, not committed yet', { exact: true })).toBeVisible();
+  // Conflicts are resolved by AI and survive a reload. Review is required before applying.
   task.delivery = null; task.review.files = ['main.tex']; conflictOnApply = true;
   await sync();
-  await card.getByRole('textbox', { name: 'Commit message' }).fill('Commit after merge review');
-  await commitButton().click();
+  await applyButton().click();
   await expect(card.getByText('AI is resolving conflicts…', { exact: true })).toBeVisible();
   await expect(card.getByRole('radio')).toHaveCount(0);
   await expect(card.getByRole('button', { name: /Resolve|Manual/i })).toHaveCount(0);
   await expect(card.getByRole('textbox')).toHaveCount(0);
-  assert.equal(task.reconciliation.intent.mode, 'commit');
+  assert.equal(task.reconciliation.intent.mode, 'workspace');
   await page.screenshot({ path: 'test-results/conflict-ai-desktop.png', fullPage: true, animations: 'disabled' });
   await page.reload();
   await expect(card.getByText('AI is resolving conflicts…', { exact: true })).toBeVisible();
@@ -883,17 +863,15 @@ try {
   await sync();
   await expect(card.getByRole('button', { name: 'Confirm and apply', exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/task-merge-review-desktop.png', fullPage: true, animations: 'disabled' });
-  await expect(card.getByRole('textbox', { name: 'Commit message' })).toHaveValue('Commit after merge review');
-  await card.getByRole('button', { name: 'Confirm and commit', exact: true }).click();
-  await expect(taskStatus).toHaveText('Committed');
-  assert.equal(commitRequests.at(-1).message, 'Commit after merge review');
+  await card.getByRole('button', { name: 'Confirm and apply', exact: true }).click();
+  await expect(taskStatus).toHaveText('Added to the paper');
   // If the agent needs a content decision, keeping the current text is explicit.
   task.delivery = null; task.review.files = ['main.tex'];
   task.reconciliation = { id: 'question-merge', round: latest, files: ['main.tex'], ready: true };
   await sync();
   await expect(card.getByRole('button', { name: 'Keep latest wording and apply', exact: true })).toBeVisible();
   await card.getByRole('button', { name: 'Keep latest wording and apply', exact: true }).click();
-  await expect(taskStatus).toHaveText('Applied to document');
+  await expect(taskStatus).toHaveText('Added to the paper');
   assert.equal(applyRequests.at(-1).keepCurrent, true);
   // If AI needs an answer or is interrupted, continue in chat without a source editor.
   task.delivery = null; task.review.files = ['main.tex'];
@@ -909,19 +887,6 @@ try {
     await placeChat('Dock on the right');
   }
   task.status = 'reviewing'; task.reconciliation = null;
-  // The title depends on an earlier applied edit: offer a reviewed combined
-  // commit instead of a raw Git error, and require that explicit choice.
-  task.delivery = null; task.review.files = ['main.tex']; combinedOnCommit = true; await sync();
-  await commitButton().click();
-  await expect(card.getByRole('button', { name: 'Commit together', exact: true })).toBeVisible();
-  assert.equal(commitRequests.length, 2);
-  await expect(card.locator('.task-commit-error')).toHaveCount(0);
-  await card.getByText('View changes included in this commit', { exact: true }).click();
-  await expect(card.locator('.task-commit-preview')).toContainText('Final reviewed title');
-  await page.screenshot({ path: 'test-results/combined-title-commit.png', fullPage: true });
-  await card.getByRole('button', { name: 'Commit together', exact: true }).click();
-  await expect(taskStatus).toHaveText('Committed');
-  assert.equal(commitRequests.at(-1).confirmation, 'combined-version');
   task.delivery = null; task.review.files = ['main.tex']; await sync();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: /^Review(?:,|$)/ }).click();
@@ -929,8 +894,8 @@ try {
   await page.screenshot({ path: 'test-results/task-apply-mobile.png', fullPage: true, animations: 'disabled' });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   await applyButton().click();
-  await expect(card.getByText('Applied to document', { exact: true })).toBeVisible();
-  assert.equal(commitRequests.length, 3, 'Only explicit commit choices create commits');
+  await expect(card.getByText('In your paper, not committed yet', { exact: true })).toBeVisible();
+  assert.ok(applyRequests.every(body => body.mode === 'workspace'), 'the task view never commits');
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/archive-offer-mobile.png', fullPage: true, animations: 'disabled' });
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -944,10 +909,17 @@ try {
   await page.locator('.archive-toggle').click();
   await page.locator(`[data-task="${task.id}"] .task-link`).click();
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toHaveCount(0);
-  await expect(card.getByText('Applied to document', { exact: true })).toBeVisible();
+  await expect(card.getByText('In your paper, not committed yet', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: `Task actions for ${task.title}`, exact: true }).click();
   await page.getByRole('menuitem', { name: 'Restore task', exact: true }).click();
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
+  // One quiet line: the result, a link to commit, and the task's icon buttons, without the card's own History button.
+  await expect(applyButton()).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Commit…', exact: true })).toBeVisible();
+  await expect(viewer().locator('.review-complete > .history')).toBeHidden();
+  const middle = locator => locator.evaluate(el => { const box = el.getBoundingClientRect(); return box.top + box.height / 2; });
+  assert.ok(Math.abs(await middle(card.locator('.task-save-result')) - await middle(card.getByRole('button', { name: 'Archive task', exact: true }))) < 4, 'the applied result and its icons share one line');
+  await page.screenshot({ path: 'test-results/task-applied.png', animations: 'disabled' });
   // A task whose result is in the manuscript is deleted at once, without a dialog.
   await card.getByRole('button', { name: 'Delete task', exact: true }).click();
   await expect(page.locator(`[data-task="${task.id}"]`)).toHaveCount(0);
@@ -957,10 +929,14 @@ try {
   // The fixture's task comes back for the rest of the flow.
   snapshot.tasks.unshift(task); await sync();
   await page.locator(`[data-task="${task.id}"] .task-link`).click();
-  await expect(card.getByText('Applied to document', { exact: true })).toBeVisible();
+  await expect(card.getByText('In your paper, not committed yet', { exact: true })).toBeVisible();
+  // The link opens the manuscript's Uncommitted view, where these edits are committed with the author's own.
+  await card.getByRole('button', { name: 'Commit…', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Uncommitted', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.locator(`[data-task="${task.id}"] .task-link`).click();
   task.deferred = false; task.delivery = null;
-  await page.setViewportSize({ width: 1440, height: 1000 }); await sync();
-  console.log('PASS: Both save choices, shared message, legacy branch migration, automatic AI conflict resolution, combined commit confirmation, intent recovery, desktop and mobile');
+  await sync();
+  console.log('PASS: Explicit Apply without commit choices, Commit… link to Uncommitted, automatic AI conflict resolution, intent recovery, desktop and mobile');
   // A note link reveals even an accepted change without opening history.
   await viewer().locator('body').evaluate(() => { location.href = '?task=flow&round=1&change=0'; });
   await expect(viewer().locator('.change[data-stop="0"] .change-head')).toBeVisible();
@@ -1032,7 +1008,7 @@ try {
     ['Awaiting decisions', { review: { ...savedReview, state: 'reviewing', counts: { pending: 1 }, files: ['main.tex'] } }, 'Ready for review', '--green'],
     ['Awaiting application', { review: { ...savedReview, files: ['main.tex'] } }, 'Review complete', '--green'],
     ['Review without delivery', {}, 'Review complete', '--green'],
-    ['Applied changes', { delivery: applied }, 'Applied to document', '--text-3'],
+    ['Applied changes', { delivery: applied }, 'Added to the paper', '--text-3'],
     ['Committed changes', { delivery: committed }, 'Committed', '--text-3'],
     ['Task branch only', { delivery: { ...committed, mode: 'branch' } }, 'Review complete', '--green'],
     ['New changes after delivery', { delivery: committed, review: { ...savedReview, round: 2, files: ['main.tex'] } }, 'Review complete', '--green'],
@@ -1059,7 +1035,7 @@ try {
         await expectStatus(row.locator('.status'), label, token);
       }
       Object.assign(statusFixture, statusBase, { title: 'Applied changes', delivery: applied }); await sync();
-      await expectStatus(page.locator('[data-task="status-fixture"] .status'), 'Applied to document', '--text-3');
+      await expectStatus(page.locator('[data-task="status-fixture"] .status'), 'Added to the paper', '--text-3');
       await expectStatus(questionStatus, 'Completed', '--green');
       await page.screenshot({ path: `test-results/answer-status-${theme}-${width}.png`, fullPage: true, animations: 'disabled' });
       if (width === 390) await page.getByRole('button', { name: 'Hide task list', exact: true }).click();

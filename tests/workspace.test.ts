@@ -2775,6 +2775,32 @@ for (const status of ['reviewing', 'interrupted'] as const) for (const mode of [
   } finally { f.close(); await disk.close(); }
 });
 
+test('applying a finished review records what its edits are measured from', async () => {
+  const { Fixture, METHOD, fakeRound } = await import(new URL('../engine/tests/ts/helpers.ts', import.meta.url).href);
+  const disk = new Fixture(), app = disk.app();
+  const f = fixture(async (method, route, body: any) => {
+    if (route.includes('/feedback')) return app.review.feedback('p-task');
+    if (method === 'POST' && route.endsWith('/apply')) return await app.delivery.apply('p-task', body.keepCurrent, body.mode, body.message);
+    return app.taskInfo('p-task');
+  });
+  try {
+    const target = app.tasks.create('p-task', 'Isolated revision', [], ['paper'], true);
+    disk.edit(target, METHOD, 'Method sentence 2.', 'Accepted isolated text.');
+    const round = fakeRound(app, target.name);
+    await app.review.decide(target.name, { id: 'accept-clean', action: 'accept', round: round.number, changes: round.units.map((unit: any) => unit.id) });
+    f.store.saveProject({ id: f.task.projectId, name: 'Paper', path: disk.root, createdAt: 1 });
+    f.store.updateTask(f.task.id, { worktree: target.worktree });
+    await f.workspace.refresh(f.task.id);
+    // Nothing reaches the paper until the author applies the review.
+    assert.doesNotMatch(disk.read(METHOD), /Accepted isolated text/);
+    const result = await f.workspace.applyTask(f.task.id);
+    assert.equal(result.delivery?.mode, 'workspace');
+    assert.match(disk.read(METHOD), /Accepted isolated text/);
+    // Measured from the task's base, so the Uncommitted view can trace its edits.
+    assert.equal(f.store.task(f.task.id).delivery?.from, app.tasks.get('p-task').base);
+  } finally { f.close(); await disk.close(); }
+});
+
 test('application conflicts automatically queue one AI suggestion and require review before saving', async () => {
   const { Fixture, METHOD, fakeRound } = await import(new URL('../engine/tests/ts/helpers.ts', import.meta.url).href);
   const disk = new Fixture(), app = disk.app();

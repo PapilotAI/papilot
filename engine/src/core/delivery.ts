@@ -128,7 +128,8 @@ export class Deliveries {
     const files = await app.repo.changedFilesAsync(before, task.accepted);
     if (!files.length && !reconciliation) throw new Error("This task has no accepted changes left to deliver.");
     const [base, accepted] = await Promise.all([app.repo.blobsAsync(before, files), app.repo.blobsAsync(task.accepted, files)]);
-    const data: Delivery = { mode, accepted: task.accepted, seq: app.store.one<{ seq: number }>("SELECT MAX(seq) AS seq FROM actions WHERE task=?", name)!.seq, done: false, writes: [] };
+    const from = reconciliation?.base ?? (last?.from && last.mode !== "branch" ? last.from : task.base);
+    const data: Delivery = { mode, accepted: task.accepted, from, seq: app.store.one<{ seq: number }>("SELECT MAX(seq) AS seq FROM actions WHERE task=?", name)!.seq, done: false, writes: [] };
     const contents: Record<string, Buffer | null> = {};
     let current: Record<string, Buffer | null>;
     if (mode === "branch") {
@@ -200,8 +201,8 @@ export class Deliveries {
     return this.result(data);
   }
   result(data: Delivery) {
-    const { mode, accepted, branch, commit } = data;
-    return { mode, accepted, ...(branch ? { branch, commit } : {}) };
+    const { mode, accepted, from, branch, commit } = data;
+    return { mode, accepted, ...(from ? { from } : {}), ...(branch ? { branch, commit } : {}) };
   }
   // At start, before any other write.
   async recover() {

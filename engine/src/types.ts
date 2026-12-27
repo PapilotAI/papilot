@@ -54,6 +54,9 @@ export interface Task {
 export interface Delivery {
   mode: "workspace" | "commit" | "branch";
   accepted: string;
+  /** What the task's accepted changes are measured from: the base it was
+   *  last merged onto, so the edits it delivers can be told from others. */
+  from?: string;
   seq: number;
   branch?: string;
   commit?: string;
@@ -537,6 +540,8 @@ export interface History {
 export interface RoundDetail extends Omit<RenderedRound, "units"> {
   /** Proposed source edits needed to reach a requested later baseline. */
   proposal_edits?: Record<string, Op[]>;
+  /** In the Uncommitted view: the applied task each change came from. */
+  origins?: Record<string, { task: string; title: string }[]>;
   task: string;
   round: number;
   before: string;

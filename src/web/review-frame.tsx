@@ -49,15 +49,8 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
     .review-complete{align-items:center}
     .review-complete-actions{flex-wrap:wrap;justify-content:flex-end;max-width:100%}
     .review-complete-actions .commit-state{font-size:12px;color:var(--text-3)}
-    .review-complete-actions .commit-button{display:inline-flex;align-items:center;min-height:28px;padding:4px 12px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--raised);color:var(--text);font:500 12px/18px var(--sans);white-space:nowrap;cursor:pointer;transition:background-color .15s,border-color .15s,transform .1s}
-    .review-complete-actions .commit-button:hover{background:var(--bg-muted);border-color:var(--line-hover)}
-    .review-complete-actions .commit-button:active:not(:disabled){transform:scale(.97)}
-    .review-complete-actions .commit-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-    .review-complete-actions .commit-button:disabled{opacity:.4;cursor:default}
-    @media(prefers-reduced-motion:reduce){.review-complete-actions .commit-button:active:not(:disabled){transform:none}}
     :root[data-papilot-phone] .review-complete-actions{justify-content:flex-start;margin-left:0}
     :root[data-papilot-phone] .review-complete-actions .commit-state:not(.task-save-result){flex-basis:100%}
-    :root[data-papilot-phone] .review-complete-actions .commit-button{min-height:40px;font-size:13px}
     /* Review previews, difference rows and embedded controls share one mode.
        The surrounding toolbar and workspace keep the application's theme. */
     .document{--pdf-filter:var(--review-filter);--pdf-page:var(--review-page);--before:var(--review-before);--after:var(--review-after)}
@@ -575,7 +568,8 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
       const extraWidth = undoWidth + statusWidth;
       // Keep stacking independent of transient batch-button visibility so
       // starting a rebuild never jumps the toolbar between one and two rows.
-      const stacked = free - extraWidth < (phone.matches ? 265 : changesOf ? 245 : 295);
+      // Uncommitted has Stage all and the side-by-side button beside its count.
+      const stacked = free - extraWidth < (phone.matches ? 265 : changesOf ? 280 : 295);
       const available = (stacked ? box.clientWidth : free) - extraWidth;
       root.toggleAttribute('data-papilot-toolbar-stacked', stacked);
       root.toggleAttribute('data-papilot-compact-batch', available < (phone.matches ? 420 : changesOf ? 420 : 560));

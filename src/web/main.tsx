@@ -22,7 +22,7 @@ import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ignorePattern } from '../commit.ts';
 import { effectiveServiceTier, modelServiceTier, normalizeFavoriteModels, AGENT_IDS, isAgentId, isManualAgent, isTaskReviewNote, taskFinished } from '../shared.ts';
-import type { ChatgptProSettings as ChatgptProSettingsState, FavoriteModel, PendingRequest, TaskCommitReview, CompilerChoice, LatexInstallation, TypstInstallation, OpenAlexStatus, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
+import type { ChatgptProSettings as ChatgptProSettingsState, FavoriteModel, PendingRequest, CompilerChoice, LatexInstallation, TypstInstallation, OpenAlexStatus, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
 import { SkillPicker, skillName } from './skills.tsx';
 import { reviewDraft, useReviewDraft, reviewSubmission } from './review-draft.ts';
 import { ComposerDraft, sendsMessage, taskTitle, pendingReviewFeedback } from './composer.ts';
@@ -181,7 +181,7 @@ function Status({ task }: { task: Task }) {
   const answered = noManuscriptChanges(task), done = task.status === 'reviewing' && task.review?.state === 'done';
   const saved = taskSaveStatus(task);
   const awaitingManual = task.status === 'waiting_input' && task.manualTurn?.status === 'awaiting_reply';
-  return <span className={`status ${task.status}${saved ? ' done' : ''}`}><i/><span className="status-label">{saved === 'committed' ? t('Committed') : saved === 'applied' ? t('Applied to document') : answered ? t('Completed') : done ? t('Review complete') : awaitingManual ? t('Waiting for ChatGPT Pro') : task.status === 'running' ? t('{agent} is working', { agent: workingAgentName(task) }) : task.status === 'preparing' ? preparingLabel(task) : task.status === 'building' && task.review?.ready ? t('Ready for review') : statusNames()[task.status] || task.status}</span></span>;
+  return <span className={`status ${task.status}${saved ? ' done' : ''}`}><i/><span className="status-label">{saved === 'committed' ? t('Committed') : saved === 'applied' ? t('Added to the paper') : answered ? t('Completed') : done ? t('Review complete') : awaitingManual ? t('Waiting for ChatGPT Pro') : task.status === 'running' ? t('{agent} is working', { agent: workingAgentName(task) }) : task.status === 'preparing' ? preparingLabel(task) : task.status === 'building' && task.review?.ready ? t('Ready for review') : statusNames()[task.status] || task.status}</span></span>;
 }
 function ago(timestamp: number) {
   const minutes = Math.floor((Date.now() - timestamp) / 60000);
@@ -1013,11 +1013,10 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   const notesLabel = notes.length ? `${t('My notes')} · ${markdownDoc ? tn(notes.length, 'Note on the document', '{n} notes on the document') : tn(notes.length, 'Note on the PDF', '{n} notes on the PDF')}` : t('My notes');
   const notesButton = <button type="button" data-notes-home="library" className={'icon-button' + (readingNotes ? ' active' : '')} aria-label={notesLabel} title={notesLabel} aria-pressed={readingNotes} onClick={() => { if (readingNotes) void closeReadingNotes(); else { setActive(''); setReadingNotes(true); } }}><Icon name="notes" size={16}/>{notes.length > 0 && <span className="notes-count" aria-hidden="true">{notes.length}</span>}</button>;
   const pdfTools = <>{tools}{problemsButton}{notesButton}{share}{panelControls}</>;
-  const staged = Array.isArray(git?.files) && !git.merging ? git.files.filter(file => file.staged).map(file => file.path) : [];
+  // Uncommitted commits every changed file; the Git panel chooses files.
+  const uncommitted = Array.isArray(git?.files) && !git.merging ? git.files.map(file => file.path) : [];
   const reloadGit = () => void api<GitStatus>(`/projects/${project.id}/git`).then(onGit, () => undefined);
-  const commitButton = (inFrame: boolean) => staged.length > 0 && (inFrame
-    ? <><span className="commit-state">{tn(staged.length, '{n} file staged', '{n} files staged')}</span><button type="button" className="commit-button" onClick={() => setCommitting(true)}>{t('Commit…')}</button></>
-    : <button type="button" className="button ghost compact commit-staged" title={t('Commit what is staged')} onClick={() => setCommitting(true)}><Icon name="commit" size={14}/><span>{t('Commit…')}</span></button>);
+  const commitButton = uncommitted.length > 0 && <button type="button" className="button ghost compact commit-staged" title={t('Commit all uncommitted changes')} onClick={() => setCommitting(true)}><Icon name="commit" size={14}/><span>{t('Commit…')}</span></button>;
   const [outline, setOutline] = useState<OutlineItem[]>([]), [section, setSection] = useState(-1);
   const switcher = <>{navigation}<ModeSwitch mode={mode} onMode={async value => { if (await closeReadingNotes()) setMode(value); }}/>
   </>;
@@ -1037,7 +1036,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   }
   return <>
     {mode === 'changes' ? <section className="manuscript-pages" aria-label={t('Uncommitted changes in the PDF')}>
-      <ReviewFrame key={'changes:' + project.id} changesOf={project.id} lead={switcher} tools={<>{commitButton(false)}{pageTools}</>} completion={commitButton(true)} onDecided={reloadGit}
+      <ReviewFrame key={'changes:' + project.id} changesOf={project.id} lead={switcher} tools={<>{commitButton}{pageTools}</>} onDecided={reloadGit}
         sources={review} onOpenSource={request => { source.reveal(request.file, request.lines, request.marks); showPanel('source'); return true; }}
         onCurrentChange={change => { if (!phone()) void source.follow(change, () => showPanel('source')); }}/>
     </section> : <section ref={pages} className="manuscript-pages" data-undo-scope="manuscript" data-undo-project={project.id} aria-label={markdownDoc ? t('Document') : t('PDF preview')} aria-busy={!build || build.status === 'building'}>
@@ -1068,10 +1067,10 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
       {returnedPlace && active === returnedPlace && notes.some(note => note.id === returnedPlace && note.key !== build?.key) && <div className="manuscript-note" role="status"><NotePlacementWarning/></div>}
       {readingNotes && <><div aria-hidden="true" className="pdf-reading-notes-scrim" onClick={() => void closeReadingNotes()}/><aside className="pdf-reading-notes" style={libraryPlace()} aria-label={t('PDF note library')}><NotesPanel key={project.id + ':' + (manuscriptDocument(data) || '')} controller={notesPanel} notes={notes} sections={data?.noteSections} pageLayouts={data?.notePageLayouts} currentKey={build?.key} active={active} actions={actions} importNotes={!markdownDoc && build?.key ? importNotes : undefined} onShow={show} onAdded={() => void reviewAddedNotes()} onClose={() => void closeReadingNotes()}/></aside></>}
     </section>}
-    {committing && <CommitDialog branch={git?.branch ?? null} files={staged} staged remote={Boolean(git?.remote)} agent={writer && agentLabel(writer.agent)} onClose={() => setCommitting(false)}
-      generate={writer && (fresh => api<{ message: string }>(`/projects/${project.id}/git/message`, { paths: staged, staged: true, ...writer, language: commitMessageLanguage(), fresh }).then(result => result.message))}
+    {committing && <CommitDialog branch={git?.branch ?? null} files={uncommitted} remote={Boolean(git?.remote)} agent={writer && agentLabel(writer.agent)} onClose={() => setCommitting(false)}
+      generate={writer && (fresh => api<{ message: string }>(`/projects/${project.id}/git/message`, { paths: uncommitted, ...writer, language: commitMessageLanguage(), fresh }).then(result => result.message))}
       commit={async (message, push) => {
-        const result = await api<{ commit: string; git: GitStatus; pushError?: string }>(`/projects/${project.id}/git/commit`, { message, staged: true, push });
+        const result = await api<{ commit: string; git: GitStatus; pushError?: string }>(`/projects/${project.id}/git/commit`, { message, paths: uncommitted, push });
         onGit(result.git); setCommitting(false);
         // The commit stands even when the push fails; the author can push again.
         if (result.pushError) reportError(result.pushError);
@@ -2951,7 +2950,7 @@ function App() {
   // A phone shows the chat when the chat fills a wider window.
   useEffect(() => { if (chatOnly && !mobile) setMobileTab('conversation'); }, [chatOnly]);
   const saved = task ? taskSaveStatus(task) : null;
-  const savedResult = (message: string) => <TaskSaved message={message} disabled={taskActionBusy} onArchive={task && saved && !task.archivedAt && taskFinished(task) ? () => void archiveTask(task) : undefined}
+  const savedResult = (message: string, next?: { label: string; title: string; run: () => void }) => <TaskSaved message={message} next={next} disabled={taskActionBusy} onArchive={task && saved && !task.archivedAt && taskFinished(task) ? () => void archiveTask(task) : undefined}
     onDelete={task && saved && taskFinished(task) ? () => void deleteSavedTask(task) : undefined}/>;
   const merging = task?.reconciliation;
   const mergeWaiting = Boolean(merging && (!merging.ready || (task?.review?.round ?? 0) <= merging.round));
@@ -2959,31 +2958,25 @@ function App() {
     && (Boolean(task.review.files?.length) || task.delivery?.mode === 'branch' || task.delivery?.pending || merging);
   const delivery = task?.delivery;
   const pendingDelivery = delivery?.pending && delivery.mode !== 'branch' ? delivery.mode : undefined;
-  const preservedMessage = merging?.intent?.message;
-  const applyKey = JSON.stringify([task?.id, delivery?.mode !== 'branch' && !delivery?.pending ? delivery?.accepted : null, preservedMessage ? merging?.id : null]);
+  const applyKey = JSON.stringify([task?.id, delivery?.mode !== 'branch' && !delivery?.pending ? delivery?.accepted : null]);
   let applyEntry = task ? applyStates.current.get(task.id) : undefined;
   if (task && deliveryReady && (!applyEntry || (!pendingDelivery && applyEntry.key !== applyKey))) {
-    applyEntry = { key: applyKey, draft: new TaskApplyState(preservedMessage || (isPlayground ? task.title : '')) };
+    applyEntry = { key: applyKey, draft: new TaskApplyState() };
     applyStates.current.set(task.id, applyEntry);
   }
-  const saveTask = async (mode: 'workspace' | 'commit', message?: string, confirmation?: string) => {
+  const applyTask = async () => {
     if (!task) return;
     // A queued merge suggestion resolves the saved choice when its agent starts.
-    const result = await api<{ git?: GitStatus; commitReview?: TaskCommitReview }>(`/tasks/${task.id}/apply`, { mode, message, confirmation, keepCurrent: mergeWaiting && merging?.ready,
+    const result = await api<{ git?: GitStatus }>(`/tasks/${task.id}/apply`, { mode: 'workspace', keepCurrent: mergeWaiting && merging?.ready,
       ...(conflictPreference === 'conversation' ? {} : { conflictAgent: conflictPreference }) });
     if (result.git) updateGit(task.projectId, result.git);
     await refresh(true);
-    return result;
   };
   const applicationStep = task && (deliveryReady && applyEntry ? <TaskApply key={applyEntry.key} draft={applyEntry.draft} merging={Boolean(merging)} keepCurrent={mergeWaiting && merging?.ready} disabled={taskActionBusy}
-    branch={projectGit?.branch ?? null} canCommit={Boolean(task.review?.files?.length || task.delivery?.mode === 'branch' || task.delivery?.pending)} preferred={merging?.intent?.mode}
-    pending={pendingDelivery} autoGenerate={!isPlayground && online}
-    apply={() => saveTask('workspace')} commit={(message, confirmation) => saveTask('commit', message, confirmation)}
-    agent={commitWriter && agentLabel(commitWriter.agent)} generate={commitWriter && (fresh => api<{ message: string }>(`/tasks/${task.id}/commit-message`, { ...commitWriter, fresh, language: commitMessageLanguage() }).then(result => result.message))}
-    shown={isPlayground ? undefined : () => void api(`/tasks/${task.id}/predict`, {}).catch(() => undefined)}/>
+    pending={pendingDelivery} apply={applyTask} shown={isPlayground ? undefined : () => void api(`/tasks/${task.id}/predict`, {}).catch(() => undefined)}/>
     : merging ? <TaskConflict status={task.status} waiting={mergeWaiting} onChat={() => showChat(true)}/>
     : saved === 'committed' && task.delivery ? savedResult(t('Committed {hash} to {branch}', { hash: task.delivery.commit?.slice(0, 7) || '', branch: task.delivery.branch || '' }))
-    : saved === 'applied' ? savedResult(t('Applied to document')) : null);
+    : saved === 'applied' ? savedResult(t('In your paper, not committed yet'), { label: t('Commit…'), title: t('Open Uncommitted to commit these edits with your other uncommitted edits'), run: () => { savePlace('mode:' + task.projectId, 'changes'); setSelected(''); setPage('manuscript'); } }) : null);
   // What Papilot noticed in the author's reviews comes up beside saving, below the save step.
   const answered = task ? memoryAnswers.current.get(task.id) || memoryAnswers.current.set(task.id, new Set()).get(task.id)! : undefined;
   const memoryNudge = task && answered && shownSuggestions(task, answered).length ? <MemoryNudge key={task.id} task={task} answered={answered} api={api} onChange={() => void refresh(true)}/> : null;

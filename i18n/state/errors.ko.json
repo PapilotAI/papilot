@@ -339,11 +339,6 @@
     "textHash": "811c50b98e4cdf98aa6b00171555ed3b6604fb5f483ac122f5e7af886ece682a",
     "model": "manual-review"
   },
-  "Choose stage, unstage or revert.": {
-    "revision": "5c6113f1be920a4af101651d614329444b6e62edfd9762f089418af0ba27dcb1",
-    "textHash": "61aa4123434cc533a35536685208f9fb853e7f77d9f2be3b0b8d9a76c86ffe25",
-    "model": "gemini-4-argon-medium"
-  },
   "Choose the quick, polish or rigorous role.": {
     "revision": "e8b86b29c201e4e99c488d813dcfb233220e5f686af42f310d555ec14acc8952",
     "textHash": "89fd063638ae609254b0602abe73a1c24dc9554fe70d0f15287f7b8d04b24239",

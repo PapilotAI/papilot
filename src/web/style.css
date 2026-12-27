@@ -976,6 +976,11 @@ button.collab-note-pill.is-linked:focus-visible{outline:2px solid var(--accent);
 .chip-select>svg:last-child{margin-left:auto;transition:transform .15s var(--ease)}
 .chip-select[aria-expanded=true]>svg:last-child{transform:rotate(180deg)}
 .chip-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The longest labels share the chosen one's cell, hidden, to size a steady chip. */
+.chip-value-steady{display:inline-grid;justify-items:start}
+.chip-value-steady>span,.chip-value-steady::before,.chip-value-steady::after{grid-area:1/1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.chip-value-steady::before{content:attr(data-widest);visibility:hidden}
+.chip-value-steady::after{content:attr(data-wide);visibility:hidden}
 .chip-select:disabled{opacity:.6}
 /* Fields in dialogs: a full-width row that opens the same list. */
 .chip-select.field-select{display:flex;width:100%;max-width:none;height:28px;margin-top:4px;padding:0 8px;border-color:transparent;border-radius:var(--r);font-size:12px;font-weight:400;background:var(--bg-muted)}

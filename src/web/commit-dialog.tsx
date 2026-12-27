@@ -3,9 +3,9 @@ import { Icon } from './icons.tsx';
 import { keepDialogFocus } from './focus.ts';
 import { t, tn } from './i18n.ts';
 
-// The manuscript's staged-change commit dialog. Task reviews save through
-// the inline TaskApply form instead.
-export function CommitDialog({ branch, files, staged, remote, agent, generate, commit, onClose }: { branch: string | null; files: string[]; staged?: boolean; remote: boolean; agent?: string; generate?: (fresh: boolean) => Promise<string>; commit: (message: string, push: boolean) => Promise<void>; onClose: () => void }) {
+// Commits everything uncommitted in the paper, from Uncommitted. Choosing
+// which files a commit takes is left to the Git panel.
+export function CommitDialog({ branch, files, remote, agent, generate, commit, onClose }: { branch: string | null; files: string[]; remote: boolean; agent?: string; generate?: (fresh: boolean) => Promise<string>; commit: (message: string, push: boolean) => Promise<void>; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [message, setMessage] = useState(''), [busy, setBusy] = useState<'' | 'writing' | 'commit' | 'push'>(''), [error, setError] = useState('');
   const typed = useRef(false);
@@ -37,7 +37,7 @@ export function CommitDialog({ branch, files, staged, remote, agent, generate, c
     <section className="modal commit-dialog">
       <button className="modal-close icon-button" aria-label={t('Close')} onClick={close}><Icon name="close"/></button>
       <h2 id="commit-title">{branch ? t('Commit to {branch}', { branch }) : t('Commit')}</h2>
-      <p className="modal-description">{staged ? tn(files.length, 'What is staged, in {n} file:', 'What is staged, in {n} files:') : tn(files.length, 'What this task accepted, in {n} file:', 'What this task accepted, in {n} files:')}</p>
+      <p className="modal-description">{tn(files.length, 'Everything uncommitted, in {n} file:', 'Everything uncommitted, in {n} files:')}</p>
       <ul className="commit-files">{files.map(file => <li key={file}><code>{file}</code></li>)}</ul>
       <form onSubmit={event => { event.preventDefault(); void submit(false); }}>
         <div className="git-message-box">

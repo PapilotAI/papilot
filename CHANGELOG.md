@@ -12,6 +12,8 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Changed
 
+- Applying and committing are now separate steps. Once every change in a task is decided, **Apply** adds the accepted edits to the paper's files without committing. **Commit…** beside the result opens the manuscript's **Uncommitted** view, which commits everything not yet committed, the task's edits and your own, in one commit. The task view no longer writes commit messages or commits on its own.
+- The manuscript's **Changes** view is now called **Uncommitted**, so it is no longer confused with the Git panel's **Changes** list. Each change a task added is marked **From task: …**, and on desktop the view can show the last commit side by side. Changes can be reverted one at a time there; to stage only part of your edits, use the Git panel in **Version Management**.
 - Refined chat quote bubbles, the composer quote shelf, the frosted selection capsule, theme-aware chat highlights, and New Task PDF annotation cards across light, dark OLED, and mobile layouts; chat quotes without inline comments can now be sent directly with a main composer reply or skill. ([#516](https://github.com/PapilotAI/papilot/pull/516))
 
 ## [0.18.0] - 2026-12-17

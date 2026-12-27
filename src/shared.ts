@@ -148,7 +148,8 @@ export interface Task {
    *  conflict-resolution agent prepared is resolved. */
   mergeReturn?: { agent: AgentId; model: string | null; effort?: string | null; serviceTier?: string; permissions?: TaskPermissions } | null;
   deferred?: boolean;
-  delivery?: { mode: 'workspace' | 'commit' | 'branch'; accepted: string; branch?: string; commit?: string; pending?: boolean } | null;
+  /** from: the tree the accepted changes are measured from, so applied edits can be traced back to the task. */
+  delivery?: { mode: 'workspace' | 'commit' | 'branch'; accepted: string; from?: string; branch?: string; commit?: string; pending?: boolean } | null;
   id: string; projectId: string; name: string; title: string; instructions: string;
   titleSource?: 'prompt' | 'generated' | 'manual'; titleRevision?: number; titleGeneration?: 'pending' | 'failed' | null;
   /** How full the agent's context window was after its latest reply. */
