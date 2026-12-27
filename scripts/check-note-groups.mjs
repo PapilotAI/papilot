@@ -13,16 +13,18 @@ const server = Fastify();
 await server.register(staticFiles, { root: path.resolve('dist') });
 // A converted document that arrives slowly: the frame has a document with
 // no root element until the rest is sent.
-let slowHtml = null, contentError = null, contentLoads = 0;
+let slowHtml = null, slowHead = '', contentError = null, contentLoads = 0;
 server.get('/api/projects/paper/manuscript/html/content', async (request, reply) => {
   // Or an error in place of the document: the server's JSON, or a proxy's page.
   contentLoads++;
   if (contentError) return reply.code(contentError.status).type(contentError.type).send(contentError.body);
   reply.hijack();
   reply.raw.writeHead(200, { 'Content-Type': 'text/html; charset=UTF-8' });
-  reply.raw.write('<!DOCTYPE html>\n');
+  // The start of the document can arrive well before the rest of it.
+  const head = slowHead;
+  reply.raw.write('<!DOCTYPE html>\n' + head + ' '.repeat(4096));
   await slowHtml;
-  reply.raw.end(htmlBody.replace('<!DOCTYPE html>', ''));
+  reply.raw.end(htmlBody.replace('<!DOCTYPE html>', '').replace(head, ''));
 });
 await server.listen({ host: '127.0.0.1', port: 0 });
 const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
@@ -37,7 +39,9 @@ const requests = [], items = new Map();
 // for a retry), its converted document, and a hold or failure for note saves.
 const htmlReady = { status: 'ready', key: 'html', document: 'main.tex' };
 let htmlState = () => htmlReady, htmlBody = '<p>Reading sample</p>', saveHold = null, saveFails = false;
-const htmlPolls = [], posted = [], edits = [];
+const htmlPolls = [], htmlDocuments = [], posted = [], edits = [];
+// Another root document for the paper, when a test switches to one whose PDF did not build.
+let rootDocument = null;
 let editHold = null, editFails = false;
 const routeApi = async route => {
   const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
@@ -52,7 +56,7 @@ const routeApi = async route => {
   if (url.pathname.endsWith('/git')) return json(git);
   if (url.pathname.endsWith('/manuscript/html')) {
     const retry = url.searchParams.get('retry') === '1';
-    htmlPolls.push(retry); return json(htmlState(retry));
+    htmlPolls.push(retry); htmlDocuments.push(url.searchParams.get('document')); return json(htmlState(retry, url.searchParams.get('document')));
   }
   // "View in PDF" opens the PDF with the source at the passage's lines.
   if (url.pathname.endsWith('/manuscript/source')) return json({ file: 'main.tex', revision: 'r1', text: Array.from({ length: 45 }, (_, line) => `Source line ${line + 1}.`).join('\n'), base: null, passage: [0, 0], focus: [0, 0], drifted: false });
@@ -61,6 +65,7 @@ const routeApi = async route => {
   if (url.pathname.endsWith('/manuscript/completions')) return json({ bibliography: [], labels: [], macros: [], figures: [], texFiles: [] });
   if (url.pathname.endsWith('/manuscript/html/content') && (slowHtml || contentError)) return route.continue();
   if (url.pathname.endsWith('/manuscript/html/content')) return route.fulfill({ contentType: 'text/html', body: htmlBody });
+  if (url.pathname.endsWith('/manuscript') && rootDocument) return json({ git, document: rootDocument.name, build: { status: 'failed' }, annotations: [], noteSectionsPending: rootDocument.pending });
   if (url.pathname.endsWith('/manuscript')) return json({ git, document: 'main.tex', build: { status: 'ready', key: 'pdf', pages: [[612, 792], [612, 792]] }, annotations: notes });
   if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
   if (url.pathname.endsWith('/manuscript/words')) return json(JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'))[Number(url.searchParams.get('page'))]);
@@ -993,6 +998,21 @@ try {
   await page.getByRole('button', { name: 'Share', exact: true }).click();
   await expect(exportWithNotes).toBeEnabled();
   await page.keyboard.press('Escape');
+  // Two root documents whose PDFs both failed to build share no build key:
+  // switching from one to the other still shows and polls the new one.
+  htmlState = (retry, document) => ({ status: 'ready', key: document === 'b.tex' ? 'html-b' : 'html-a', document });
+  htmlBody = '<!DOCTYPE html><p id="document-text">A root document.</p>';
+  rootDocument = { name: 'a.tex', pending: true };
+  await page.reload();
+  await htmlMode.click();
+  await expect(reader.locator('#document-text')).toBeVisible();
+  assert.equal(htmlDocuments.at(-1), 'a.tex');
+  await expect(readerFrame).toHaveAttribute('src', /key=html-a$/);
+  // The paper's next read names the other document.
+  rootDocument = { name: 'b.tex', pending: false };
+  await expect(readerFrame).toHaveAttribute('src', /key=html-b$/);
+  assert.equal(htmlDocuments.at(-1), 'b.tex');
+  rootDocument = null;
   assert.deepEqual(errors, []);
-  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, one save per finished selection, margin tags, a document that fails to arrive or arrives slowly, phone layout and wide tables, pending edits, guarded ways out of the reader and View in PDF on the selected note.');
+  console.log('PASS: Continuous marking, groups, undo, persistence, direct text/region note selection, text dragging through highlights, grouped messages, grouped/individual stamps, mobile marking, and HTML reading retry, failed saves, anchor precision, shared-line placement, long selections, one save per finished selection, margin tags, a document that fails to arrive or arrives slowly, a change of root document without a PDF, phone layout and wide tables, pending edits, guarded ways out of the reader and View in PDF on the selected note.');
 } finally { await browser.close(); await server.close(); }

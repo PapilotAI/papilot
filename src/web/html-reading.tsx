@@ -1192,7 +1192,17 @@ export const HtmlReading = forwardRef<HtmlReadingHandle, {
   const restoringRef = useRef(false);
   const restoreTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const placeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const placeKey = 'html:' + projectId;
+  // Each root document keeps its own reading place, as its PDF place and
+  // bookmarks do; the place saved before documents had their own goes to
+  // the first one opened.
+  const placeKey = useMemo(() => {
+    const paper = 'html:' + projectId, own = 'html:' + place.replace(/^pdf:/, '');
+    if (own !== paper && readPlace(own) === undefined) {
+      const saved = readPlace(paper);
+      if (saved !== undefined) { savePlace(own, saved); savePlace(paper, undefined); }
+    }
+    return own;
+  }, [projectId, place]);
   const [bookmarks, setBookmarks] = useState<PdfAnchor[]>(() => migrateHtmlAnchors(place, projectId));
   // A different manuscript or root document has its own list.
   useEffect(() => { setBookmarks(migrateHtmlAnchors(place, projectId)); }, [place, projectId]);
