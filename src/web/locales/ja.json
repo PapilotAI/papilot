@@ -164,6 +164,7 @@
   "Archived": "アーカイブ済み",
   "Archived task": "アーカイブ済みのタスク",
   "Archived tasks": "アーカイブ済みのタスク",
+  "Archived {title}": "アーカイブ済み: {title}",
   "Archiving…": "アーカイブ中…",
   "Article": "論文",
   "As you save a task, suggest writing habits noticed in your notes, comments and rejected edits. Nothing is saved until you choose Remember.": "タスクの保存時に、注釈やコメント、却下した編集から執筆の傾向を検出して提案します。「記憶する」を選択するまで保存されません。",

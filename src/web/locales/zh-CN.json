@@ -63,6 +63,7 @@
   "Archive all tasks…": "归档全部任务…",
   "Archive the task. Its edits stay in your paper.": "归档任务。其修改会保留在论文中。",
   "Archived": "已归档",
+  "Archived {title}": "已归档：{title}",
   "Archiving…": "正在归档…",
   "Article": "论文",
   "Ask a question or request changes": "提问或请求修改",

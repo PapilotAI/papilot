@@ -1,0 +1,209 @@
+import { useEffect, useRef, useState } from 'react';
+import { Icon } from './icons.tsx';
+import { t } from './i18n.ts';
+
+export const SIDEBAR_UNDO_DURATION_MS = 5000;
+
+export interface SidebarUndoItem {
+  seq: number;
+  taskId: string;
+  projectId: string;
+  title: string;
+  wasSelected: boolean;
+  navigatedAway: boolean;
+}
+
+export interface PausableDismissTimerDeps {
+  now?: () => number;
+  setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimer?: (handle: ReturnType<typeof setTimeout>) => void;
+}
+
+/**
+ * Deterministic auto-dismiss countdown that pauses cleanly on pointer hover,
+ * keyboard focus, or in-flight Undo actions, and resumes with the exact
+ * remaining duration once interaction leaves.
+ */
+export class PausableDismissTimer {
+  private readonly onExpire: () => void;
+  private readonly now: () => number;
+  private readonly setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  private readonly clearTimer: (handle: ReturnType<typeof setTimeout>) => void;
+
+  private remainingMs: number;
+  private startedAt: number | null = null;
+  private handle: ReturnType<typeof setTimeout> | null = null;
+  private paused = false;
+  private disposed = false;
+
+  constructor(durationMs: number, onExpire: () => void, deps: PausableDismissTimerDeps = {}) {
+    this.remainingMs = Math.max(0, durationMs);
+    this.onExpire = onExpire;
+    this.now = deps.now ?? (() => Date.now());
+    this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+    this.clearTimer = deps.clearTimer ?? (handle => clearTimeout(handle));
+  }
+
+  start(): void {
+    if (this.disposed || this.paused || this.handle !== null) return;
+    if (this.remainingMs <= 0) {
+      this.disposed = true;
+      this.onExpire();
+      return;
+    }
+    this.startedAt = this.now();
+    this.handle = this.setTimer(() => {
+      this.handle = null;
+      this.startedAt = null;
+      this.remainingMs = 0;
+      if (!this.disposed && !this.paused) {
+        this.disposed = true;
+        this.onExpire();
+      }
+    }, this.remainingMs);
+  }
+
+  pause(): void {
+    if (this.disposed || this.paused) return;
+    this.paused = true;
+    if (this.handle !== null) {
+      this.clearTimer(this.handle);
+      this.handle = null;
+    }
+    if (this.startedAt !== null) {
+      const elapsed = Math.max(0, this.now() - this.startedAt);
+      this.remainingMs = Math.max(0, this.remainingMs - elapsed);
+      this.startedAt = null;
+    }
+  }
+
+  resume(): void {
+    if (this.disposed || !this.paused) return;
+    this.paused = false;
+    this.start();
+  }
+
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  getRemainingMs(): number {
+    if (this.disposed) return 0;
+    if (this.startedAt !== null && !this.paused) {
+      return Math.max(0, this.remainingMs - Math.max(0, this.now() - this.startedAt));
+    }
+    return this.remainingMs;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (this.handle !== null) {
+      this.clearTimer(this.handle);
+      this.handle = null;
+    }
+    this.startedAt = null;
+  }
+}
+
+export interface SidebarUndoNoticeProps {
+  notice: SidebarUndoItem | null;
+  busy?: boolean;
+  durationMs?: number;
+  onUndo: (notice: SidebarUndoItem) => void;
+  onDismiss: (reason: 'timeout' | 'manual') => void;
+}
+
+/**
+ * Compact, zero-rest-chrome inline Undo notice anchored at the bottom of the
+ * sidebar after archiving a task. Auto-dismisses after ~5s while pausing on
+ * hover, focus within, or in-flight undo. Never steals focus or intercepts Cmd+Z.
+ */
+export function SidebarUndoNotice({
+  notice,
+  busy = false,
+  durationMs = SIDEBAR_UNDO_DURATION_MS,
+  onUndo,
+  onDismiss,
+}: SidebarUndoNoticeProps) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const timerRef = useRef<PausableDismissTimer | null>(null);
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+  const paused = hovered || focused || busy;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+
+  useEffect(() => {
+    setHovered(false);
+    setFocused(false);
+    timerRef.current?.dispose();
+    timerRef.current = null;
+    if (!notice) return;
+
+    const timer = new PausableDismissTimer(durationMs, () => {
+      onDismissRef.current('timeout');
+    });
+    timerRef.current = timer;
+    if (pausedRef.current) timer.pause();
+    else timer.start();
+
+    return () => {
+      timer.dispose();
+      if (timerRef.current === timer) timerRef.current = null;
+    };
+  }, [notice?.seq, durationMs]);
+
+  useEffect(() => {
+    const timer = timerRef.current;
+    if (!timer) return;
+    if (paused) timer.pause();
+    else timer.resume();
+  }, [paused]);
+
+  if (!notice) return null;
+
+  return (
+    <div
+      className="sidebar-undo-notice"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      data-paused={paused ? 'true' : undefined}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setFocused(false);
+        }
+      }}
+    >
+      <div className="sidebar-undo-copy" title={t('Archived {title}', { title: notice.title })}>
+        <span className="sidebar-undo-label">{t('Archived')}{' '}</span>
+        <span className="sidebar-undo-title">{notice.title}</span>
+      </div>
+      <div className="sidebar-undo-actions">
+        <button
+          type="button"
+          className="sidebar-undo-button"
+          disabled={busy}
+          aria-busy={busy || undefined}
+          onClick={() => onUndo(notice)}
+        >
+          {t('Undo')}
+        </button>
+        <button
+          type="button"
+          className="icon-button sidebar-undo-dismiss"
+          aria-label={t('Dismiss')}
+          title={t('Dismiss')}
+          disabled={busy}
+          onClick={() => onDismiss('manual')}
+        >
+          <Icon name="close" size={13}/>
+        </button>
+      </div>
+    </div>
+  );
+}

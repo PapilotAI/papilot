@@ -1778,6 +1778,8 @@ try {
   const secondTask = { ...task, id: 'fixture-task-0002', name: 'p-second', title: 'Check the notation', review: null };
   snapshot.tasks.push(secondTask);
   await page.getByRole('button', { name: /^Check the notation/ }).waitFor();
+  // Wait for the brief sidebar shift guard (triggered by secondTask inserting at the top) to clear.
+  await page.clock.runFor(600);
   const activeBeforeMenu = await page.locator('.task-link.active').innerText();
   const otherMenu = page.getByRole('button', { name: `Task actions for ${secondTask.title}`, exact: true });
   await otherMenu.click();

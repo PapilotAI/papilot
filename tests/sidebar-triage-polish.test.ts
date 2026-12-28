@@ -1,0 +1,379 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_SHIFT_GUARD_MS,
+  SidebarShiftGuard,
+  detectShiftedBands,
+  isOpenMenuTarget,
+  isPointerActivatedClick,
+  type RowVerticalGeometry,
+} from '../src/web/sidebar-shift-guard.ts';
+import { PausableDismissTimer, SIDEBAR_UNDO_DURATION_MS } from '../src/web/sidebar-undo-notice.tsx';
+import {
+  PREFETCH_HOVER_DELAY_MS,
+  PREFETCH_LEAVE_GRACE_MS,
+  TaskPrefetcher,
+  TimelineCacheStore,
+  hasNoteResultItems,
+  noteResultsCacheKey,
+} from '../src/web/task-prefetch.ts';
+import type { TimelineItem } from '../src/shared.ts';
+
+function rowRect(contentTop: number, height = 52): RowVerticalGeometry {
+  return { contentTop, height };
+}
+
+function makeItem(taskId: string, id: string, text: string, createdAt = 1): TimelineItem {
+  return { id, taskId, type: 'assistant', text, createdAt };
+}
+
+function makeFakeClock(start = 10_000) {
+  let now = start;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  let nextId = 1;
+  return {
+    now: () => now,
+    setTimer(fn: () => void, ms: number) {
+      const id = nextId++;
+      timers.set(id, { at: now + Math.max(0, ms), fn });
+      return id as unknown as ReturnType<typeof setTimeout>;
+    },
+    clearTimer(handle: ReturnType<typeof setTimeout>) {
+      timers.delete(handle as unknown as number);
+    },
+    advance(ms: number) {
+      const target = now + ms;
+      while (true) {
+        let earliest: [number, { at: number; fn: () => void }] | null = null;
+        for (const entry of timers.entries()) {
+          if (entry[1].at <= target && (!earliest || entry[1].at < earliest[1].at)) {
+            earliest = entry;
+          }
+        }
+        if (!earliest) break;
+        timers.delete(earliest[0]);
+        now = earliest[1].at;
+        earliest[1].fn();
+      }
+      now = target;
+    },
+    pendingCount: () => timers.size,
+  };
+}
+
+test('SidebarShiftGuard activates on background reorder >= half row height, scopes blocked clicks per target, and guards dblclick', () => {
+  let now = 1000;
+  const guard = new SidebarShiftGuard({ now: () => now, guardMs: DEFAULT_SHIFT_GUARD_MS });
+  const viewport = { visibleTop: 0, visibleBottom: 400 };
+
+  const initial = new Map<string, RowVerticalGeometry>([
+    ['pinned', rowRect(0, 52)],
+    ['a', rowRect(55, 52)],
+    ['b', rowRect(110, 52)],
+  ]);
+  assert.equal(guard.reconcile(initial, viewport), false);
+  assert.equal(guard.isActive(), false);
+
+  // Small sub-half-row jitter (20px < 26px) should not activate guard.
+  const jitter = new Map<string, RowVerticalGeometry>([
+    ['pinned', rowRect(0, 52)],
+    ['a', rowRect(75, 52)],
+    ['b', rowRect(130, 52)],
+  ]);
+  assert.equal(guard.reconcile(jitter, viewport), false);
+  assert.equal(guard.isActive(), false);
+
+  // Reset to clean positions, then simulate background reorder swapping 'a' and 'b'.
+  guard.reset();
+  guard.reconcile(initial, viewport);
+  const reordered = new Map<string, RowVerticalGeometry>([
+    ['pinned', rowRect(0, 52)],
+    ['b', rowRect(55, 52)],
+    ['a', rowRect(110, 52)],
+  ]);
+  assert.equal(guard.reconcile(reordered, viewport), true);
+  assert.equal(guard.isActive(), true);
+  assert.equal(guard.shouldBlockPointer(20, 'pinned'), false, 'unshifted pinned row remains clickable');
+  assert.equal(guard.shouldBlockPointer(80, 'b'), true, 'shifted slot 1 is blocked');
+  assert.equal(guard.shouldBlockPointer(130, 'a'), true, 'shifted slot 2 is blocked');
+
+  // Record a blocked pointerdown right before expiry; paired click and dblclick on the SAME target/row are caught,
+  // while an unrelated click on a stationary row is NOT swallowed.
+  const targetB = {} as EventTarget;
+  const targetPinned = {} as EventTarget;
+  now += 490;
+  assert.equal(guard.isActive(), true);
+  guard.recordBlockedPointer(targetB, 'b', 80);
+  now += 20;
+  assert.equal(guard.isActive(), false, 'guard expires after 500ms');
+  assert.equal(guard.consumeBlockedPointerClick(targetPinned, 'pinned', 20), false, 'unrelated stationary click must never be swallowed');
+  assert.equal(guard.consumeBlockedPointerClick(targetB, 'b', 80), true, 'paired click for blocked pointerdown is suppressed');
+  assert.equal(guard.consumeBlockedPointerClick(targetB, 'b', 80), false, 'paired click is consumed once');
+  assert.equal(guard.consumeBlockedDoubleClick(targetPinned, 'pinned', 20), false, 'unrelated dblclick is not suppressed');
+  assert.equal(guard.consumeBlockedDoubleClick(targetB, 'b', 80), true, 'paired dblclick for blocked pointerdown is suppressed');
+});
+
+test('detectShiftedBands guards newly-inserted visible top row and ignores offscreen reorders after scroll', () => {
+  const prev = new Map<string, RowVerticalGeometry>([
+    ['a', rowRect(0, 52)],
+    ['b', rowRect(55, 52)],
+  ]);
+  const next = new Map<string, RowVerticalGeometry>([
+    ['new-top', rowRect(0, 52)],
+    ['a', rowRect(55, 52)],
+    ['b', rowRect(110, 52)],
+  ]);
+  const visibleResult = detectShiftedBands(prev, next, { visibleTop: 0, visibleBottom: 300 });
+  assert.equal(visibleResult.shiftedRowIds.has('a'), true);
+  assert.equal(visibleResult.shiftedRowIds.has('b'), true);
+  assert.equal(visibleResult.shiftedRowIds.has('new-top'), true, 'new row occupying previous slot of row a is guarded');
+
+  // After scrolling down 500px, reordering two offscreen rows (0..107) must NOT produce guarded bands
+  // or block a stationary visible row at contentTop 550.
+  const scrolledPrev = new Map<string, RowVerticalGeometry>([
+    ['off-1', rowRect(0, 52)],
+    ['off-2', rowRect(55, 52)],
+    ['visible-stationary', rowRect(550, 52)],
+  ]);
+  const scrolledNext = new Map<string, RowVerticalGeometry>([
+    ['off-2', rowRect(0, 52)],
+    ['off-1', rowRect(55, 52)],
+    ['visible-stationary', rowRect(550, 52)],
+  ]);
+  const offscreenResult = detectShiftedBands(scrolledPrev, scrolledNext, { visibleTop: 500, visibleBottom: 900 });
+  assert.deepEqual(offscreenResult.bands, [], 'offscreen reorder must produce zero visible guarded bands');
+  assert.equal(offscreenResult.shiftedRowIds.size, 0);
+
+  const guard = new SidebarShiftGuard();
+  guard.reconcile(scrolledPrev, { visibleTop: 0, visibleBottom: 400 });
+  assert.equal(guard.reconcile(scrolledNext, { visibleTop: 500, visibleBottom: 900 }), false, 'offscreen reorder after scroll must not activate guard');
+  assert.equal(guard.shouldBlockPointer(570, 'visible-stationary'), false);
+});
+
+test('SidebarShiftGuard suppresses user-initiated mutations and excludes open menu targets', () => {
+  let now = 5000;
+  const guard = new SidebarShiftGuard({ now: () => now });
+  const viewport = { visibleTop: 0, visibleBottom: 400 };
+  const initial = new Map<string, RowVerticalGeometry>([
+    ['a', rowRect(0, 52)],
+    ['b', rowRect(55, 52)],
+  ]);
+  guard.reconcile(initial, viewport);
+
+  // User-initiated pin/archive/rename action suppresses guard during action + grace window.
+  const endAction = guard.beginUserAction();
+  const reordered = new Map<string, RowVerticalGeometry>([
+    ['b', rowRect(0, 52)],
+    ['a', rowRect(55, 52)],
+  ]);
+  assert.equal(guard.reconcile(reordered, viewport), false, 'in-flight user action suppresses guard');
+  endAction();
+  now += 100;
+  assert.equal(guard.reconcile(initial, viewport), false, 'grace window after user action suppresses guard');
+  now += 500;
+  assert.equal(guard.reconcile(reordered, viewport), true, 'background shift after grace window activates guard');
+
+  // Open menu target detection excludes menu items while keeping task links guarded.
+  const menuTarget = { nodeType: 1, closest: (sel: string) => sel.includes('[role="menuitem"]') ? ({} as Element) : null };
+  const rowTarget = { nodeType: 1, closest: () => null };
+  assert.equal(isOpenMenuTarget(menuTarget as unknown as EventTarget), true);
+  assert.equal(isOpenMenuTarget(rowTarget as unknown as EventTarget), false);
+});
+
+test('isPointerActivatedClick distinguishes pointer clicks from keyboard activation', () => {
+  assert.equal(isPointerActivatedClick({ detail: 1, pointerType: 'mouse' }), true);
+  assert.equal(isPointerActivatedClick({ detail: 1, pointerType: 'touch' }), true);
+  assert.equal(isPointerActivatedClick({ detail: 0, pointerType: 'mouse' }), true);
+  assert.equal(isPointerActivatedClick({ detail: 0, pointerType: '' }), false);
+  assert.equal(isPointerActivatedClick({ detail: 0, pointerType: undefined }), false);
+});
+
+test('TimelineCacheStore protects active task from speculative eviction and preserves baseline for delayed partial responses', () => {
+  const store = new TimelineCacheStore(8);
+  const activeItems = [makeItem('active', 'm1', 'Hello', 1), makeItem('active', 'm2', 'World', 2)];
+
+  // Load initial active task timeline.
+  const initReq = store.prepareRequest('active');
+  const initRes = store.applyResponse('active', initReq, { items: activeItems, revision: 'rev-a1' }, { protectedTaskId: 'active' });
+  assert.equal(initRes.status, 'applied');
+
+  // Start an incremental ?since=rev-a1 request on 'active'.
+  const delayedIncremental = store.prepareRequest('active');
+  assert.equal(delayedIncremental.since, 'rev-a1');
+  assert.deepEqual(delayedIncremental.baselineItems, activeItems);
+
+  // Speculatively prefetch 8 other tasks while the active request is delayed.
+  for (let i = 1; i <= 8; i++) {
+    const id = `other-${i}`;
+    const req = store.prepareRequest(id);
+    store.applyResponse(id, req, { items: [makeItem(id, `o-${i}`, `Task ${i}`, i)], revision: `rev-${i}` }, { protectedTaskId: 'active' });
+  }
+  assert.equal(store.size(), 8, 'cache stays bounded at 8 items');
+  assert.equal(store.has('active'), true, 'active task must be protected from speculative eviction');
+
+  // Even if 'active' had somehow been evicted (e.g. switched away and 8 other tasks filled cache),
+  // applying the delayed empty partial response MUST preserve the retained baseline and NEVER erase to [].
+  const otherReq = store.prepareRequest('other-9');
+  store.applyResponse('other-9', otherReq, { items: [makeItem('other-9', 'o-9', 'Task 9', 9)], revision: 'rev-9' }, { protectedTaskId: 'other-9' });
+  const partialRes = store.applyResponse('active', delayedIncremental, { items: [], revision: 'rev-a1', partial: true }, { protectedTaskId: 'active' });
+  assert.equal(partialRes.status, 'applied');
+  assert.deepEqual(partialRes.items, activeItems, 'delayed empty partial response must preserve baseline items');
+
+  // A partial response with NO baseline must signal missing_baseline so the caller fetches full items.
+  const coldReq = store.prepareRequest('cold-task');
+  assert.equal(coldReq.since, undefined);
+  const coldPartial = store.applyResponse('cold-task', coldReq, { items: [], revision: 'rev-cold', partial: true });
+  assert.equal(coldPartial.status, 'missing_baseline');
+  assert.equal(store.has('cold-task'), false);
+
+  // An obsolete earlier response arriving after a newer revision must be rejected.
+  const newerReq = store.prepareRequest('active');
+  store.applyResponse('active', newerReq, { items: [makeItem('active', 'm3', 'Newer', 3)], revision: 'rev-a2', partial: true }, { protectedTaskId: 'active' });
+  const staleRes = store.applyResponse('active', delayedIncremental, { items: [], revision: 'rev-a1', partial: true }, { protectedTaskId: 'active' });
+  assert.equal(staleRes.status, 'obsolete');
+  assert.equal(store.get('active')?.length, 3, 'stale response must not overwrite newer timeline');
+});
+
+test('PausableDismissTimer pauses on hover/focus and resumes with exact remaining time', () => {
+  const clock = makeFakeClock();
+  let expired = 0;
+  const timer = new PausableDismissTimer(
+    SIDEBAR_UNDO_DURATION_MS,
+    () => { expired += 1; },
+    { now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer },
+  );
+
+  timer.start();
+  clock.advance(2000);
+  assert.equal(expired, 0);
+  assert.equal(timer.getRemainingMs(), 3000);
+
+  // Pause (hover or focus enters notice): must not expire even after 10s.
+  timer.pause();
+  clock.advance(10_000);
+  assert.equal(expired, 0);
+  assert.equal(timer.getRemainingMs(), 3000);
+
+  // Resume (hover and focus leave): expires after remaining 3000ms.
+  timer.resume();
+  clock.advance(2999);
+  assert.equal(expired, 0);
+  clock.advance(1);
+  assert.equal(expired, 1);
+  assert.equal(timer.getRemainingMs(), 0);
+});
+
+test('TaskPrefetcher honors hover delay, immediate pointerdown, leave grace, foreground promotion on select, and offline safety', async () => {
+  const loads: string[] = [];
+  const noteLoads: string[] = [];
+  const aborted: string[] = [];
+  let online = true;
+  let activeTask = 't-active';
+  const resolvers = new Map<string, () => void>();
+
+  const prefetcher = new TaskPrefetcher({
+    hoverDelayMs: 30,
+    leaveGraceMs: 80,
+    freshMs: 3000,
+    canPrefetch: id => online && id !== activeTask,
+    loadTimeline: (taskId, signal) => new Promise<TimelineItem[] | null>(resolve => {
+      loads.push(taskId);
+      signal.addEventListener('abort', () => {
+        aborted.push(taskId);
+        resolve(null);
+      });
+      resolvers.set(taskId, () => {
+        const items: TimelineItem[] = taskId === 't-notes'
+          ? [{ id: 'u1', taskId, type: 'user', text: 'Address notes', createdAt: 1, meta: { notes: [{ id: 'n1', where: 'Page 1', quote: 'x', comment: 'y' }] } }]
+          : [{ id: 'u1', taskId, type: 'user', text: 'Plain chat', createdAt: 1 }];
+        resolve(items);
+      });
+    }),
+    loadNoteResults: async (taskId, _items, _meta, signal) => {
+      if (!signal.aborted) noteLoads.push(taskId);
+    },
+  });
+
+  // 1. Active task is never prefetched.
+  prefetcher.onPointerEnter('t-active');
+  prefetcher.onPointerDown('t-active');
+  assert.deepEqual(loads, []);
+
+  // 2. Quick graze (< hoverDelayMs) cancels before any fetch fires.
+  prefetcher.onPointerEnter('t-graze');
+  assert.equal(prefetcher.isPendingHover('t-graze'), true);
+  await new Promise(r => setTimeout(r, 10));
+  prefetcher.onPointerLeave('t-graze');
+  await new Promise(r => setTimeout(r, 40));
+  assert.deepEqual(loads, []);
+
+  // 3. Hover past delay triggers timeline fetch; plain task does NOT fetch note-results.
+  prefetcher.onPointerEnter('t-plain', { updatedAt: 100 });
+  await new Promise(r => setTimeout(r, 45));
+  assert.deepEqual(loads, ['t-plain']);
+  resolvers.get('t-plain')?.();
+  await prefetcher.getInFlight('t-plain');
+  assert.deepEqual(noteLoads, []);
+
+  // 4. Pointerdown triggers immediately without waiting for hover delay; task with notes also prefetches note-results.
+  prefetcher.onPointerDown('t-notes', { updatedAt: 200 });
+  assert.deepEqual(loads, ['t-plain', 't-notes']);
+  resolvers.get('t-notes')?.();
+  await prefetcher.getInFlight('t-notes');
+  assert.deepEqual(noteLoads, ['t-notes']);
+
+  // 5. Leaving while in-flight keeps speculative prefetch alive briefly, then aborts after leaveGraceMs.
+  prefetcher.onPointerDown('t-slow', { updatedAt: 300 });
+  assert.equal(prefetcher.isInFlight('t-slow'), true);
+  prefetcher.onPointerLeave('t-slow');
+  await new Promise(r => setTimeout(r, 25));
+  assert.deepEqual(aborted, [], 'in-flight prefetch stays alive during grace window');
+  await new Promise(r => setTimeout(r, 75));
+  assert.deepEqual(aborted, ['t-slow'], 'in-flight prefetch aborts after grace window expires');
+
+  // 6. Selecting a task promotes its request to foreground ownership so a subsequent pointerleave NEVER aborts it.
+  prefetcher.onPointerDown('t-select', { updatedAt: 400 });
+  prefetcher.onTaskSelected('t-select');
+  assert.equal(prefetcher.isPromoted('t-select'), true);
+  prefetcher.onPointerLeave('t-select');
+  await new Promise(r => setTimeout(r, 110));
+  assert.equal((aborted as string[]).includes('t-select'), false, 'pointerleave after selecting task must not abort promoted request');
+  resolvers.get('t-select')?.();
+  await prefetcher.getInFlight('t-select');
+
+  // 7. Selecting a new task cancels a previously promoted foreground request.
+  prefetcher.onPointerDown('t-prev-selected', { updatedAt: 450 });
+  prefetcher.onTaskSelected('t-prev-selected');
+  prefetcher.onTaskSelected('t-other');
+  assert.equal((aborted as string[]).includes('t-prev-selected'), true, 'switching selection aborts previously promoted task');
+
+  // 8. Offline state skips prefetch cleanly.
+  online = false;
+  prefetcher.onPointerDown('t-offline', { updatedAt: 500 });
+  assert.equal((loads as string[]).includes('t-offline'), false);
+  prefetcher.cancelAll();
+
+  // Check default constants match spec.
+  assert.equal(PREFETCH_HOVER_DELAY_MS, 150);
+  assert.equal(PREFETCH_LEAVE_GRACE_MS, 1000);
+});
+
+test('hasNoteResultItems and noteResultsCacheKey track note metadata freshness', () => {
+  const plain: TimelineItem[] = [{ id: '1', taskId: 't1', type: 'user', text: 'Polish abstract', createdAt: 1 }];
+  const withNotes: TimelineItem[] = [{
+    id: '2',
+    taskId: 't2',
+    type: 'user',
+    text: 'Please revise',
+    createdAt: 2,
+    meta: { notes: [{ id: 'n1', where: 'Page 1', quote: 'foo', comment: 'bar' }] },
+  }];
+  assert.equal(hasNoteResultItems(plain), false);
+  assert.equal(hasNoteResultItems(withNotes), true);
+
+  const keyA = noteResultsCacheKey(withNotes, { updatedAt: 100, reviewRound: 1, reviewCounts: { pending: 2 } });
+  const keyB = noteResultsCacheKey(withNotes, { updatedAt: 101, reviewRound: 1, reviewCounts: { pending: 2 } });
+  const keyC = noteResultsCacheKey(withNotes, { updatedAt: 100, reviewRound: 2, reviewCounts: { pending: 2 } });
+  assert.notEqual(keyA, keyB);
+  assert.notEqual(keyA, keyC);
+});

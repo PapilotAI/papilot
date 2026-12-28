@@ -164,6 +164,7 @@
   "Archived": "已封存",
   "Archived task": "已封存的任務",
   "Archived tasks": "已封存的任務",
+  "Archived {title}": "已封存：{title}",
   "Archiving…": "正在封存…",
   "Article": "論文",
   "As you save a task, suggest writing habits noticed in your notes, comments and rejected edits. Nothing is saved until you choose Remember.": "儲存任務時，系統會根據您的註解、評論與拒絕的修改內容，建議偵測到的寫作習慣。在您選擇「記住」之前，不會儲存任何內容。",
