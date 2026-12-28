@@ -177,7 +177,8 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
       [right, "M", changes.new_marks, "added"],
     ] as const) {
       const sheet = document.page(number),
-        upper = sheet.lines.flatMap((l) => l.chars)
+        chars = sheet.lines.flatMap((l) => l.chars),
+        upper = chars
           .filter((c) => normalize(c.text) === limit).map((c) => c.rect);
       expect(upper).toHaveLength(1);
       expect(sheet.words.map((w) => w.text)).toEqual(
@@ -185,9 +186,20 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
       );
       expect(sheet.words.map((w) => normalize(w.text)).join("")).toContain("i=1");
       // The loose boxes of the two limits can overlap in newtxmath. Both
-      // comparison paths must mark exactly the upper glyph's own box.
-      expect(marks[0]).toEqual([{ kind, rect: upper[0] }]);
-      expect(wordMarks(sheet.words, sheet.bounds, upper, kind)).toEqual(marks[0]);
+      // comparison paths must keep the mark off the lower limit and operand.
+      expect(wordMarks(sheet.words, sheet.bounds, upper, kind)).toEqual([{ kind, rect: upper[0] }]);
+      // Older newtxmath lacks a ToUnicode map for \sum/\prod (extracting ASCII P/Q),
+      // so token-level textChanges diffs the operator together with the upper limit.
+      const limitWord = sheet.words.find((w) => normalize(w.text).includes(limit)),
+        asciiOperator = Boolean(limitWord && /^[\p{L}\p{N}_]+$/u.test(normalize(limitWord.text)) && normalize(limitWord.text) !== limit);
+      if (asciiOperator) {
+        const expected = [upper[0], sheet.lines[0].chars[0].rect]
+          .sort((a, b) => Math.round((a[1] + a[3]) / 4) - Math.round((b[1] + b[3]) / 4) || a[0] - b[0])
+          .map((rect) => ({ kind, rect }));
+        expect(marks[0]).toEqual(expected);
+      } else {
+        expect(marks[0]).toEqual([{ kind, rect: upper[0] }]);
+      }
     }
   }
 
