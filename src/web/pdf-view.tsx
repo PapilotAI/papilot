@@ -456,7 +456,12 @@ export const PdfView = forwardRef<PdfHandle, {
   async function restoreNote() {
     if (!props.noteActions || !dismissedNote || noteLocked) return;
     setNoteBusy(true); setNoteError('');
-    try { await props.noteActions.restore(dismissedNote); setDismissedNote(null); }
+    try {
+      const id = await props.noteActions.restore(dismissedNote);
+      // An edit that was open in the note goes with it.
+      if (id) setNoteDrafts(({ [dismissedNote.id]: draft, ...rest }) => draft ? { ...rest, [id]: draft } : rest);
+      setDismissedNote(null);
+    }
     catch (error) { setNoteError(error instanceof Error ? error.message : String(error)); }
     finally { setNoteBusy(false); }
   }

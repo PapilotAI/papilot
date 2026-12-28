@@ -45,6 +45,9 @@ const NARROW_QUERY = '(max-width: 900px)';
 /** A request for the open paper. Its answer counts only while that paper is still the one open. */
 interface Session { paper: number; linkToken: string; participantToken: string }
 
+/** The service answered that the comment being saved was deleted, by another tab of this browser. */
+class DeletedElsewhereError extends Error {}
+
 /** State that handlers and late answers also read at its latest value, through the ref. */
 function useLatest<T>(initial: T) {
   const [value, setValue] = useState(initial);
@@ -101,8 +104,7 @@ export function ShareApp() {
   // Edits and failures of the comments panel, kept here so closing the panel loses none.
   const [cards, setCards, cardsRef] = useLatest<Record<string, CardState>>({});
   const [notice, setNotice] = useState('');
-  // The comment last deleted from the comments panel, with the edit it held, while its deletion can be undone: until
-  // a later save.
+  // The comment last deleted from the comments panel, with the edit it held. Its deletion can be undone until the next one.
   const [deleted, setDeleted, deletedRef] = useLatest<{ comment: ShareGuestComment; edit?: NoteDraft } | null>(null);
   const [undoing, setUndoing, undoingRef] = useLatest(false);
 
@@ -132,9 +134,6 @@ export function ShareApp() {
   // The new comment whose save failed last, by where it marks the paper. Its answer may have been lost, so saving
   // it again uses the same clientId, which the server answers with the comment if it did land.
   const retryRef = useRef<{ place: string; clientId: string } | null>(null);
-  // Comments another tab deleted while their text was being edited here, and the clientId each is saved with instead:
-  // the service never takes a deleted one again.
-  const renewedRef = useRef(new Map<string, string>());
   const toggleRef = useRef<HTMLButtonElement>(null);
 
   const wasmUrl = useMemo(() => new URL(`${import.meta.env.BASE_URL}pdf-wasm/`, window.location.origin).href, []);
@@ -392,50 +391,40 @@ export function ShareApp() {
   }, [setComments]);
 
   /**
-   * Saves a comment with one PUT: a new `clientId` creates it, an existing one replaces its text. Resolves with the
-   * comment's clientId once the server has answered with the comment. Throws the reason otherwise; the caller keeps
-   * the text in its editor to be saved again. A comment another tab deleted stays deleted: the reviewer is told, and
-   * saving the text once more adds it as a new comment in its place.
+   * Saves a comment with one PUT: a new `clientId` creates it, an existing one replaces its text. Resolves once the
+   * server has answered with the comment. Throws the reason otherwise, a DeletedElsewhereError when the comment was
+   * deleted; the caller keeps the text to be saved again.
    */
-  const saveComment = useCallback(async (clientId: string, mark: ShareGuestCommentPut): Promise<string> => {
+  const saveComment = useCallback(async (clientId: string, mark: ShareGuestCommentPut) => {
     const session = begin(clientId, 'saving');
     if (!session) throw new Error(t('Could not save'));
-    const sentAs = renewedRef.current.get(clientId) ?? clientId;
-    const offered = deletedRef.current;
     try {
-      const saved = await putComment(session.linkToken, session.participantToken, sentAs, mark);
-      if (session.paper !== paperRef.current) return sentAs;
-      renewedRef.current.delete(clientId);
-      setComments(list => withComment(list, saved, clientId));
-      setSelectedId(current => (current === clientId ? sentAs : current));
-      // The reviewer has moved on from the comment they had deleted. One deleted while this was saved stays on offer.
-      setDeleted(current => (current === offered ? null : current));
+      const saved = await putComment(session.linkToken, session.participantToken, clientId, mark);
+      if (session.paper === paperRef.current) setComments(list => withComment(list, saved));
     } catch (error) {
       if (error instanceof ShareApiError && error.code === 'deleted') {
-        if (session.paper !== paperRef.current) return sentAs;
-        renewedRef.current.set(clientId, crypto.randomUUID());
-        throw new Error(t('This comment was deleted in another tab. Save it again to add it as a new comment.'));
+        if (session.paper !== paperRef.current) return;
+        throw new DeletedElsewhereError(t('This comment was deleted in another tab. Save it again to add it as a new comment.'));
       }
       const outcome = await settleFailure(error, session, 'save');
       if (outcome !== 'ended') throw new Error(outcome === 'missing' ? t('Could not save') : outcome);
     } finally {
       end(clientId);
     }
-    return sentAs;
-  }, [begin, deletedRef, end, setComments, setDeleted, settleFailure]);
+  }, [begin, end, setComments, settleFailure]);
 
-  /** Saves a new comment and returns its clientId. One whose save failed is sent again as the same request. */
+  /** Saves a new comment and returns its clientId. One whose save failed is sent again as the same request, unless it was stored and then deleted. */
   const createComment = useCallback(async (mark: ShareGuestCommentPut) => {
     const place = markPlace(mark);
     const clientId = retryRef.current?.place === place ? retryRef.current.clientId : crypto.randomUUID();
     try {
-      const savedAs = await saveComment(clientId, mark);
-      retryRef.current = null;
-      return savedAs;
+      await saveComment(clientId, mark);
     } catch (error) {
-      retryRef.current = { place, clientId };
+      retryRef.current = error instanceof DeletedElsewhereError ? null : { place, clientId };
       throw error;
     }
+    retryRef.current = null;
+    return clientId;
   }, [saveComment]);
 
   /** Deletes a comment with one DELETE. A comment the server no longer has counts as deleted. Throws the reason otherwise. */
@@ -443,8 +432,7 @@ export function ShareApp() {
     const session = begin(clientId, 'deleting');
     if (!session) throw new Error(t('Could not delete'));
     try {
-      // One another tab deleted may be on the service under its new clientId, when the answer to that save was lost.
-      await deleteComment(session.linkToken, session.participantToken, renewedRef.current.get(clientId) ?? clientId);
+      await deleteComment(session.linkToken, session.participantToken, clientId);
     } catch (error) {
       const outcome = await settleFailure(error, session, 'delete');
       if (outcome === 'ended') return;
@@ -452,7 +440,6 @@ export function ShareApp() {
     } finally {
       end(clientId);
     }
-    renewedRef.current.delete(clientId);
     if (session.paper === paperRef.current) removeFromList(clientId);
   }, [begin, end, removeFromList, settleFailure]);
 
@@ -490,11 +477,9 @@ export function ShareApp() {
 
   const handlePdfEditing = useCallback((editing: boolean) => {
     setPdfEditing(editing);
-    if (editing) return;
     // A composer that closed gave up its failed comment: the next one is a new comment.
-    retryRef.current = null;
-    if (renewedRef.current.has(selectedRef.current)) void loadComments();
-  }, [loadComments, setPdfEditing]);
+    if (!editing) retryRef.current = null;
+  }, [setPdfEditing]);
 
   const handleNameSubmit = useCallback(async (displayName: string) => {
     const paper = paperRef.current;
@@ -534,9 +519,22 @@ export function ShareApp() {
 
   const setCard = useCallback((clientId: string, next: CardState | null) => {
     setCards(({ [clientId]: _previous, ...rest }) => (next ? { ...rest, [clientId]: next } : rest));
-    // A comment deleted elsewhere was listed only for its edit, which was given up.
-    if (!next && renewedRef.current.has(clientId)) void loadComments();
-  }, [loadComments, setCards]);
+    // A comment that was never saved is listed only for the text being written in it.
+    if (!next) setComments(list => list.filter(comment => comment.clientId !== clientId || comment.commentId));
+  }, [setCards, setComments]);
+
+  /**
+   * Lists text whose comment was deleted as a comment of its own that is not saved yet, open in the comments panel, in
+   * the place of the deleted one. It has a new clientId, because the service never takes a deleted one again.
+   */
+  const listUnsaved = useCallback((comment: ShareGuestComment, text: string, error?: string) => {
+    const clientId = crypto.randomUUID();
+    setComments(list => withComment(list, { ...comment, clientId, commentId: '', body: '' }, comment.clientId));
+    setCard(comment.clientId, null);
+    setCard(clientId, { edit: { base: null, text }, error });
+    setSelectedId(current => (current === comment.clientId ? '' : current));
+    return clientId;
+  }, [setCard, setComments]);
 
   /** Saves an edit made in the comments panel. False keeps its editor open, with the text and the reason. */
   const handleCardSave = useCallback(async (comment: ShareGuestComment, edit: NoteDraft): Promise<boolean> => {
@@ -552,13 +550,15 @@ export function ShareApp() {
       try {
         await saveComment(comment.clientId, { ...markOf(comment), body });
       } catch (error) {
-        setCard(comment.clientId, { edit, error: error instanceof Error ? error.message : String(error) });
+        const reason = error instanceof Error ? error.message : String(error);
+        if (error instanceof DeletedElsewhereError) listUnsaved(comment, edit.text, reason);
+        else setCard(comment.clientId, { edit, error: reason });
         return false;
       }
     }
     setCard(comment.clientId, null);
     return true;
-  }, [saveComment, setCard]);
+  }, [listUnsaved, saveComment, setCard]);
 
   // A click elsewhere saves an edit in the panel. One still open when the panel closes (Escape or the back gesture
   // in the drawer, or the window crossing its width) is saved the same way.
@@ -596,9 +596,13 @@ export function ShareApp() {
     if (!offer || undoingRef.current) return undefined;
     setUndoing(true);
     try {
-      const clientId = await restoreComment(offer.comment);
-      if (paper !== paperRef.current) return undefined;
-      if (offer.edit) setCard(clientId, { edit: offer.edit });
+      let clientId: string;
+      if (offer.comment.commentId) {
+        clientId = await restoreComment(offer.comment);
+        if (paper !== paperRef.current) return undefined;
+        if (offer.edit) setCard(clientId, { edit: offer.edit });
+      } else clientId = listUnsaved(offer.comment, offer.edit?.text ?? '');
+      setDeleted(current => (current === offer ? null : current));
       return clientId;
     } catch (error) {
       setNotice(error instanceof Error ? error.message : String(error));
@@ -606,7 +610,7 @@ export function ShareApp() {
     } finally {
       setUndoing(false);
     }
-  }, [deletedRef, restoreComment, setCard, setUndoing, undoingRef]);
+  }, [deletedRef, listUnsaved, restoreComment, setCard, setDeleted, setUndoing, undoingRef]);
 
   /**
    * Selects a comment once the note open on the PDF is saved. One whose save fails stays open with its text and
@@ -630,20 +634,29 @@ export function ShareApp() {
     toggle: () => {},
     remove: (note: Annotation) => removeComment(note.id),
     restore: async (note: Annotation) => {
-      await restoreComment({ kind: toShareKind(note.kind), page: note.page, rect: note.rect, rects: note.rects ?? [], quote: note.quote, body: note.comment });
+      const clientId = await restoreComment({ kind: toShareKind(note.kind), page: note.page, rect: note.rect, rects: note.rects ?? [], quote: note.quote, body: note.comment });
+      // Open again, as it was when it was deleted.
+      if (commentsRef.current.some(comment => comment.clientId === clientId)) setSelectedId(clientId);
+      return clientId;
     },
     edit: async (note: Annotation, text: string) => {
       const comment = commentsRef.current.find(item => item.clientId === note.id);
       if (!comment) return;
       if (bodyTooLong(text)) throw new Error(bodyLengthMessage());
-      await saveComment(comment.clientId, { ...markOf(comment), body: normalizeBody(text) });
+      try {
+        await saveComment(comment.clientId, { ...markOf(comment), body: normalizeBody(text) });
+      } catch (error) {
+        if (!(error instanceof DeletedElsewhereError)) throw error;
+        // The popover closes with its comment, and the comments panel has the text and the reason.
+        listUnsaved(comment, text, error.message);
+      }
     },
     onEditing: handlePdfEditing,
     onBusy: () => {},
     // The selected comment's popover waits while a request made from the comments panel is in flight for it.
     disabled: Boolean(busy[selectedId]),
     saveLabel: t('Save comment'),
-  }), [busy, commentsRef, handlePdfEditing, removeComment, restoreComment, saveComment, selectedId]);
+  }), [busy, commentsRef, handlePdfEditing, listUnsaved, removeComment, restoreComment, saveComment, selectedId]);
 
   const pdfNotes = useMemo(() => comments.map((comment, index) => ({ note: commentToAnnotation(comment), number: index + 1 })), [comments]);
 
@@ -655,7 +668,7 @@ export function ShareApp() {
   const selectedBody = comments.find(comment => comment.clientId === selectedId)?.body ?? '';
   unsavedTexts.current = () => {
     const note = pdfNoteUnsaved(selectedBody);
-    return note ? [...edited, note] : edited;
+    return [...edited, note].filter(text => text);
   };
   useEffect(() => {
     if (!unsaved && !pdfEditing) return;
@@ -700,11 +713,13 @@ export function ShareApp() {
     </div>
   );
 
-  // An edit is also saved as the panel closes. When that fails its card, which has the text and the reason, is out of sight.
-  const unsavedNode = !panelOpen && shownCards.some(card => card.edit && card.error) && (
+  // A request can fail with the panel closed: an edit is also saved as it closes. The card, with the text and the
+  // reason, is then out of sight.
+  const failed = panelOpen ? undefined : shownCards.find(card => card.error && card.edit) ?? shownCards.find(card => card.error);
+  const failedNode = failed && (
     <div className="share-banner" role="alert">
       <Icon name="info" size={14}/>
-      <span>{t('One of your comments is not saved.')}</span>
+      <span>{failed.edit ? t('One of your comments is not saved.') : failed.error}</span>
       <button
         type="button"
         className="button secondary compact"
@@ -779,7 +794,7 @@ export function ShareApp() {
   return (
     <div className="share-app">
       {!(narrow && drawerOpen) && noticeNode}
-      {unsavedNode}
+      {failedNode}
 
       <div className="share-body">
         <main className="share-pdf-pane">

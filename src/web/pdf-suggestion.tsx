@@ -19,7 +19,8 @@ export interface PdfNoteActions {
   has: (id: string) => boolean;
   toggle: (note: Annotation) => void;
   remove: (note: Annotation) => Promise<void>;
-  restore: (note: Annotation) => Promise<void>;
+  /** Resolves with the note's id when it came back under a new one. */
+  restore: (note: Annotation) => Promise<string | void>;
   edit: (note: Annotation, comment: string) => Promise<void>;
   regroup?: (note: Annotation, group: NoteGroup | null) => Promise<void>;
   onEditing: (editing: boolean) => void;
@@ -124,9 +125,9 @@ export function TaskRemoveButton({ number, ai, disabled, onClick }: { number: nu
  * An edit in progress: the reader's text and the note text the edit began from. Only a draft that differs from
  * its base is the reader's change and is saved: the note shown may change while the editor is open, and it alone
  * never decides what to send. The card's owner keeps both together, so a card that leaves and comes back still
- * tells an untouched draft from a changed one.
+ * tells an untouched draft from a changed one. `base` is null when no text is saved, so that any is a change.
  */
-export interface NoteDraft { text: string; base: string }
+export interface NoteDraft { text: string; base: string | null }
 export const noteDraft = (comment: string): NoteDraft => ({ text: comment, base: comment });
 
 /**
@@ -142,7 +143,7 @@ function afterPress(doc: Document, act: () => void): () => void {
   const options = { capture: true, signal: press.signal };
   doc.addEventListener('click', end, options);
   doc.addEventListener('pointercancel', end, options);
-  doc.addEventListener('pointerup', () => { timer = window.setTimeout(end, 300); }, options);
+  doc.addEventListener('pointerup', () => { window.clearTimeout(timer); timer = window.setTimeout(end, 300); }, options);
   return cancel;
 }
 
@@ -232,11 +233,12 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
     if (inline && !editing) return;
     const element = card.current!, doc = element.ownerDocument, view = viewOf(element) as typeof window;
     const outside = (event: PointerEvent) => {
+      // A new press replaces one whose end was never seen (its release went to a system menu).
+      pressElsewhere.current?.();
       if (event.button !== 0) return;
       const path = event.composedPath();
       const leave = () => {
         if (!inline || !saveLabel) { void save('close', false); return; }
-        pressElsewhere.current?.();
         pressElsewhere.current = afterPress(doc, () => void latestSave.current('close', false));
       };
       if (!path.includes(element)) { leave(); return; }

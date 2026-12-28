@@ -54,6 +54,9 @@ function CommentRow({
   onDelete: () => void;
 }) {
   const edit = state?.edit ?? null;
+  // An edit that is there when its card appears may be out of view: text moved to a card of its own, or the panel opened on it.
+  const row = useRef<HTMLLIElement>(null), opensEditing = useRef(edit !== null);
+  useLayoutEffect(() => { if (opensEditing.current) row.current?.scrollIntoView({ block: 'nearest' }); }, []);
   // The number is the control that shows the passage; a click on the quote beside it does the same.
   const show = (event: MouseEvent<HTMLElement>) => {
     if (event.target instanceof Element && event.target.closest('button')) return;
@@ -65,7 +68,7 @@ function CommentRow({
     if (event.detail > 1 && event.target instanceof Element && event.target.closest('.pdf-note-delete')) event.stopPropagation();
   };
   return (
-    <li className={active ? 'active' : undefined} data-note={comment.clientId} aria-busy={busy ? 'true' : undefined} onClickCapture={oneDelete}>
+    <li ref={row} className={active ? 'active' : undefined} data-note={comment.clientId} aria-busy={busy ? 'true' : undefined} onClickCapture={oneDelete}>
       <PdfNoteCard
         inline
         note={commentToAnnotation(comment)}
@@ -77,7 +80,7 @@ function CommentRow({
         error={busy ? '' : state?.error ?? ''}
         draft={edit}
         onDraftChange={draft => onChange(draft && { edit: draft })}
-        onSave={body => onSave({ base: edit?.base ?? comment.body, text: body })}
+        onSave={body => onSave({ base: edit ? edit.base : comment.body, text: body })}
         onDismiss={onDelete}
         saveLabel={t('Save comment')}
         header={
@@ -123,7 +126,7 @@ export function CommentsPanel({
   /** The reviewer, as the author sees them. */
   reviewer: Author | null;
   loadState: CommentsLoadState;
-  /** Whether the comment last deleted here can be brought back. */
+  /** Whether a comment was deleted here and can be brought back. */
   deleted: boolean;
   /** Whether it is being brought back. */
   undoing: boolean;
@@ -168,11 +171,12 @@ export function CommentsPanel({
     (next ?? titleRef.current)?.focus();
   }, [busy, comments]);
 
-  // Undo leaves with the comment it brings back, so focus goes to that comment.
+  // Undo leaves with the comment it brings back, so that comment is brought into view and takes the focus.
   const [restored, setRestored] = useState('');
   useLayoutEffect(() => {
-    if (!restored || (document.activeElement && document.activeElement !== document.body)) return;
-    listRef.current?.querySelector<HTMLElement>(`[data-note="${restored}"] .note-number`)?.focus();
+    const row = restored ? listRef.current?.querySelector<HTMLElement>(`[data-note="${restored}"]`) : null;
+    row?.scrollIntoView({ block: 'nearest' });
+    if (!document.activeElement || document.activeElement === document.body) row?.querySelector<HTMLElement>('.note-number')?.focus();
   }, [restored]);
 
   return (
