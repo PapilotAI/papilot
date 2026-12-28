@@ -2189,7 +2189,7 @@
   "This browser could not enable notifications.": "이 브라우저에서 알림을 사용하도록 설정할 수 없습니다.",
   "This browser could not show the notification.": "이 브라우저에서 알림을 표시할 수 없습니다.",
   "This browser is not keeping site data, so your comments can't be edited after you close this tab.": "이 브라우저에서 사이트 데이터를 유지하지 않아 이 탭을 닫은 후에는 댓글을 수정할 수 없습니다.",
-  "This comment was deleted in another tab. Save it again to add it as a new comment.": "이 댓글은 다른 탭에서 삭제되었습니다. 새 댓글로 추가하려면 다시 저장하세요.",
+  "This comment was deleted in another tab. Your text was added as a new comment.": "이 댓글은 다른 탭에서 삭제되었습니다. 입력한 내용이 새 댓글로 추가되었습니다.",
   "This commit also takes other edits": "이 커밋에는 다른 편집도 포함됩니다",
   "This computer": "이 컴퓨터",
   "This computer is currently linked to another Papilot Connect account.": "이 컴퓨터는 현재 다른 Papilot Connect 계정에 연결되어 있습니다.",

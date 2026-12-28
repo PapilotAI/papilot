@@ -24,6 +24,8 @@ export interface PdfNoteActions {
   edit: (note: Annotation, comment: string) => Promise<void>;
   regroup?: (note: Annotation, group: NoteGroup | null) => Promise<void>;
   onEditing: (editing: boolean) => void;
+  /** Hears the edits begun in notes on the PDF, by note id, whenever one changes. They outlive the note's card. */
+  onDrafts?: (drafts: Record<string, NoteDraft>) => void;
   onBusy: (busy: boolean) => void;
   disabled: boolean;
   copy?: (note: Annotation) => Promise<void>;
@@ -125,9 +127,9 @@ export function TaskRemoveButton({ number, ai, disabled, onClick }: { number: nu
  * An edit in progress: the reader's text and the note text the edit began from. Only a draft that differs from
  * its base is the reader's change and is saved: the note shown may change while the editor is open, and it alone
  * never decides what to send. The card's owner keeps both together, so a card that leaves and comes back still
- * tells an untouched draft from a changed one. `base` is null when no text is saved, so that any is a change.
+ * tells an untouched draft from a changed one.
  */
-export interface NoteDraft { text: string; base: string | null }
+export interface NoteDraft { text: string; base: string }
 export const noteDraft = (comment: string): NoteDraft => ({ text: comment, base: comment });
 
 /**
@@ -259,7 +261,9 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
     return () => { doc.removeEventListener('pointerdown', outside, true); doc.removeEventListener('keydown', escape, true); };
   }, [inline, saveLabel, editing, draft, busy, note.comment, onClose, onSave, onToggle, onDraftChange]);
   useLayoutEffect(() => {
-    const element = input.current;
+    const element = input.current, active = element?.ownerDocument.activeElement;
+    // An editor that opens by itself (Undo brought its note back) does not take the keyboard from another one.
+    if (saveLabel && active !== element && active?.matches('input,textarea')) return;
     if (element) { element.focus({ preventScroll: true }); element.setSelectionRange(element.value.length, element.value.length); }
   }, [editing]);
   useLayoutEffect(() => {

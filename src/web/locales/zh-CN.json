@@ -1000,7 +1000,7 @@
   "This PDF is not available in this review.": "此审阅中无法使用该 PDF。",
   "This action is not available in this view or the selected conversation changed.": "此视图不支持此操作，或所选对话已更改。",
   "This browser is not keeping site data, so your comments can't be edited after you close this tab.": "当前浏览器未保留站点数据，因此关闭此标签页后将无法编辑你的批注。",
-  "This comment was deleted in another tab. Save it again to add it as a new comment.": "此批注已在另一个标签页中删除。再次保存会将其添加为新批注。",
+  "This comment was deleted in another tab. Your text was added as a new comment.": "此批注已在另一个标签页中删除，你写的内容已添加为新批注。",
   "This commit also takes other edits": "此次提交还会包含其他改动",
   "This computer": "本机",
   "This computer is currently linked to another Papilot Connect account.": "此电脑当前已关联到另一个 Papilot Connect 账号。",

@@ -2189,7 +2189,7 @@
   "This browser could not enable notifications.": "Den här webbläsaren kunde inte aktivera aviseringar.",
   "This browser could not show the notification.": "Den här webbläsaren kunde inte visa aviseringen.",
   "This browser is not keeping site data, so your comments can't be edited after you close this tab.": "Den här webbläsaren sparar inte webbplatsdata, så dina kommentarer kan inte redigeras efter att du stängt den här fliken.",
-  "This comment was deleted in another tab. Save it again to add it as a new comment.": "Den här kommentaren togs bort i en annan flik. Spara den igen för att lägga till den som en ny kommentar.",
+  "This comment was deleted in another tab. Your text was added as a new comment.": "Den här kommentaren togs bort i en annan flik. Din text lades till som en ny kommentar.",
   "This commit also takes other edits": "Den här incheckningen tar också med andra redigeringar",
   "This computer": "Den här datorn",
   "This computer is currently linked to another Papilot Connect account.": "Den här datorn är för närvarande kopplad till ett annat Papilot Connect-konto.",

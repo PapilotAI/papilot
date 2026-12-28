@@ -7973,9 +7973,9 @@
     "textHash": "fed5fc508452ebb20ccdc3908eb1b3bdf70666bcf549426eda23b0c57713d4b5",
     "model": "gemini-4-neon-medium"
   },
-  "This comment was deleted in another tab. Save it again to add it as a new comment.": {
-    "revision": "32bb38e2d03fbb52335bec20f158bd51fea45a9cf8d221649234c980a060b86e",
-    "textHash": "c0d3491dc4de6dd512bada730b66376cfdc03571ac7af75d35b27c050ee8cde9",
+  "This comment was deleted in another tab. Your text was added as a new comment.": {
+    "revision": "436be8a465be32d73edff9f60c50d959fc82f3b1cd5651d286949d6896d0e642",
+    "textHash": "abc704258ede1fd7140381272e3887fcf6d86e91707443b6761cfa855f89f88b",
     "model": "gemini-4-neon-medium"
   },
   "This computer is currently linked to another Papilot Connect account.": {

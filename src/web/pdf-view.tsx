@@ -403,6 +403,7 @@ export const PdfView = forwardRef<PdfHandle, {
   const [newNoteDraft, setNewNoteDraft] = useState('');
   const draftText = useRef(newNoteDraft); draftText.current = newNoteDraft;
   const noteCard = useRef<PdfNoteHandle>(null);
+  useEffect(() => { props.noteActions?.onDrafts?.(noteDrafts); }, [noteDrafts]);
   const [dismissedNote, setDismissedNote] = useState<Annotation | null>(null);
   // The chosen tool; holding Space borrows the hand without changing it.
   const [tool, setTool] = useState<PdfTool>(props.region ? 'region' : 'select'), [spaceHand, setSpaceHand] = useState(false);

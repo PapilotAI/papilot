@@ -2189,7 +2189,7 @@
   "This browser could not enable notifications.": "此瀏覽器無法啟用通知。",
   "This browser could not show the notification.": "此瀏覽器無法顯示該通知。",
   "This browser is not keeping site data, so your comments can't be edited after you close this tab.": "此瀏覽器未保留網站資料，因此關閉此分頁後將無法編輯你的註解。",
-  "This comment was deleted in another tab. Save it again to add it as a new comment.": "此註解已在另一個分頁中刪除。再次儲存會將其新增為新註解。",
+  "This comment was deleted in another tab. Your text was added as a new comment.": "此註解已在另一個分頁中刪除，你寫的內容已新增為新註解。",
   "This commit also takes other edits": "此次提交還會包含其他變更",
   "This computer": "這部電腦",
   "This computer is currently linked to another Papilot Connect account.": "此電腦目前已連結至另一個 Papilot Connect 帳號。",

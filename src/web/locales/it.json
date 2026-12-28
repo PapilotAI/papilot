@@ -2189,7 +2189,7 @@
   "This browser could not enable notifications.": "Questo browser non è riuscito ad attivare le notifiche.",
   "This browser could not show the notification.": "Questo browser non è riuscito a mostrare la notifica.",
   "This browser is not keeping site data, so your comments can't be edited after you close this tab.": "Questo browser non conserva i dati del sito, quindi i tuoi commenti non potranno essere modificati dopo aver chiuso questa scheda.",
-  "This comment was deleted in another tab. Save it again to add it as a new comment.": "Questo commento è stato eliminato in un'altra scheda. Salvalo di nuovo per aggiungerlo come nuovo commento.",
+  "This comment was deleted in another tab. Your text was added as a new comment.": "Questo commento è stato eliminato in un'altra scheda. Il tuo testo è stato aggiunto come nuovo commento.",
   "This commit also takes other edits": "Questo commit include anche altre modifiche",
   "This computer": "Questo computer",
   "This computer is currently linked to another Papilot Connect account.": "Questo computer è attualmente collegato a un altro account Papilot Connect.",

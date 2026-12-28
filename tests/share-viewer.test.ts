@@ -9,6 +9,7 @@ import {
   markOf,
   markPlace,
   mergeLoaded,
+  nextClientId,
   normalizeBody,
   normalizeDisplayName,
   normalizeQuote,
@@ -279,6 +280,18 @@ test('a saved comment takes its place in the list', () => {
   const list = [comment('a', 'A'), comment('b', 'B')];
   assert.deepEqual(withComment(list, comment('b', 'B2')).map(item => item.body), ['A', 'B2']);
   assert.deepEqual(withComment(list, comment('c', 'C')).map(item => item.body), ['A', 'B', 'C']);
+  // Written again after another tab deleted it, it takes the deleted one's place, once also when a load listed it already.
+  assert.deepEqual(withComment(list, comment('c', 'C'), 'a').map(item => item.body), ['C', 'B']);
+  assert.deepEqual(withComment([...list, comment('c', 'C')], comment('c', 'C2'), 'a').map(item => item.body), ['C2', 'B']);
+  assert.deepEqual(withComment([...list, comment('c', 'C')], comment('c', 'C2'), 'gone').map(item => item.body), ['A', 'B', 'C2']);
+});
+
+test('a deleted comment is written again under one new id, however often that is tried', async () => {
+  const deleted = 'a3f1c2d4-0b5e-4f6a-8c7d-9e0f1a2b3c4d';
+  const next = await nextClientId(deleted);
+  assert.match(next, /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(await nextClientId(deleted), next);
+  assert.notEqual(await nextClientId(next), next);
 });
 
 test('a loaded list replaces the one on screen', () => {

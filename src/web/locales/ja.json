@@ -2189,7 +2189,7 @@
   "This browser could not enable notifications.": "このブラウザーで通知を有効にできませんでした。",
   "This browser could not show the notification.": "このブラウザーで通知を表示できませんでした。",
   "This browser is not keeping site data, so your comments can't be edited after you close this tab.": "このブラウザではサイトデータが保持されないため、このタブを閉じるとコメントを編集できなくなります。",
-  "This comment was deleted in another tab. Save it again to add it as a new comment.": "このコメントは別のタブで削除されました。新しいコメントとして追加するには、もう一度保存してください。",
+  "This comment was deleted in another tab. Your text was added as a new comment.": "このコメントは別のタブで削除されました。入力したテキストは新しいコメントとして追加されました。",
   "This commit also takes other edits": "このコミットには他の編集も含まれます",
   "This computer": "このコンピューター",
   "This computer is currently linked to another Papilot Connect account.": "このコンピューターは現在別の Papilot Connect アカウントにリンクされています。",

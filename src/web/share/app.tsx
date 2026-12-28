@@ -23,6 +23,7 @@ import {
   markOf,
   markPlace,
   mergeLoaded,
+  nextClientId,
   normalizeBody,
   normalizeQuote,
   normalizeRect,
@@ -44,9 +45,6 @@ const NARROW_QUERY = '(max-width: 900px)';
 
 /** A request for the open paper. Its answer counts only while that paper is still the one open. */
 interface Session { paper: number; linkToken: string; participantToken: string }
-
-/** The service answered that the comment being saved was deleted, by another tab of this browser. */
-class DeletedElsewhereError extends Error {}
 
 /** State that handlers and late answers also read at its latest value, through the ref. */
 function useLatest<T>(initial: T) {
@@ -73,13 +71,11 @@ function failureReason(error: unknown, doing: 'save' | 'delete' | 'name' | 'load
 
 const unstoredMessage = () => t("This browser is not keeping site data, so your comments can't be edited after you close this tab.");
 
-/** The text of the note being written on the PDF when it is not saved: a new note's, or an edit that changed `saved`. */
-function pdfNoteUnsaved(saved: string): string {
-  const input = document.querySelector<HTMLTextAreaElement>('.share-pdf-pane .pdf-note-input');
-  if (!input) return '';
-  const text = input.value.trim();
-  return (input.closest('.pdf-note-compose') ? text !== '' : text !== saved) ? text : '';
-}
+/** The text of the new note being written on the PDF. */
+const newNoteText = () => document.querySelector<HTMLTextAreaElement>('.share-pdf-pane .pdf-note-compose .pdf-note-input')?.value.trim() ?? '';
+
+/** Whether an edit changed the text it began from. */
+const edited = (edit: NoteDraft | undefined): edit is NoteDraft => edit !== undefined && normalizeBody(edit.text) !== edit.base;
 
 export function ShareApp() {
   useLanguage();
@@ -105,7 +101,7 @@ export function ShareApp() {
   const [cards, setCards, cardsRef] = useLatest<Record<string, CardState>>({});
   const [notice, setNotice] = useState('');
   // The comment last deleted from the comments panel, with the edit it held. Its deletion can be undone until the next one.
-  const [deleted, setDeleted, deletedRef] = useLatest<{ comment: ShareGuestComment; edit?: NoteDraft } | null>(null);
+  const [deleted, setDeleted, deletedRef] = useLatest<{ comment: ShareGuestComment; edit?: NoteDraft; restoredAs: string } | null>(null);
   const [undoing, setUndoing, undoingRef] = useLatest(false);
 
   const [selectedId, setSelectedId] = useState('');
@@ -126,6 +122,9 @@ export function ShareApp() {
   const joinRef = useRef<{ resolve: () => void; reject: (error: Error) => void } | null>(null);
   // Whether a note is being written on the PDF.
   const [pdfEditing, setPdfEditing, pdfEditingRef] = useLatest(false);
+  // Edits begun in a comment's note on the PDF, by clientId. They outlive the note, which a tool or another comment closes.
+  const pdfDraftsRef = useRef<Record<string, NoteDraft>>({});
+  const [pdfDrafted, setPdfDrafted] = useState(false);
 
   const pdfRef = useRef<PdfHandle>(null);
   // The comment list load in flight. One runs at a time; `again` asks for one more after it. `touched` names the
@@ -250,8 +249,11 @@ export function ShareApp() {
             load.again = true;
             continue;
           }
-          // A comment the reviewer is editing stays even if the server no longer lists it: saving it tells them why.
-          const held = new Set(Object.keys(cardsRef.current).filter(id => cardsRef.current[id].edit));
+          // A comment the reviewer has text for stays even if the server no longer lists it.
+          const held = new Set([
+            ...Object.keys(cardsRef.current).filter(id => cardsRef.current[id].edit),
+            ...Object.keys(pdfDraftsRef.current).filter(id => edited(pdfDraftsRef.current[id]) && pdfDraftsRef.current[id].text.trim()),
+          ]);
           if (pdfEditingRef.current) held.add(selectedRef.current);
           setComments(shown => mergeLoaded(listed.comments, shown, load.touched, held));
           setCommentsLoad('ready');
@@ -298,6 +300,8 @@ export function ShareApp() {
     retryRef.current = null;
     setShare(null);
     setPdf(null);
+    pdfDraftsRef.current = {};
+    setPdfDrafted(false);
     setReviewer(null);
     setComments([]);
     setCommentsLoad('ready');
@@ -391,40 +395,56 @@ export function ShareApp() {
   }, [setComments]);
 
   /**
-   * Saves a comment with one PUT: a new `clientId` creates it, an existing one replaces its text. Resolves once the
-   * server has answered with the comment. Throws the reason otherwise, a DeletedElsewhereError when the comment was
-   * deleted; the caller keeps the text to be saved again.
+   * Saves a comment with one PUT: a new `clientId` creates it, an existing one replaces its text. A comment another tab
+   * deleted stays deleted, and its text is written as a new comment in its place, which the reviewer is told. Resolves
+   * with the clientId the comment has, once the server has answered with it. Throws the reason otherwise; the caller
+   * keeps the text in its editor to be saved again.
    */
-  const saveComment = useCallback(async (clientId: string, mark: ShareGuestCommentPut) => {
+  const saveComment = useCallback(async (clientId: string, mark: ShareGuestCommentPut): Promise<string> => {
     const session = begin(clientId, 'saving');
     if (!session) throw new Error(t('Could not save'));
+    let savedAs = clientId;
     try {
-      const saved = await putComment(session.linkToken, session.participantToken, clientId, mark);
-      if (session.paper === paperRef.current) setComments(list => withComment(list, saved));
-    } catch (error) {
-      if (error instanceof ShareApiError && error.code === 'deleted') {
-        if (session.paper !== paperRef.current) return;
-        throw new DeletedElsewhereError(t('This comment was deleted in another tab. Save it again to add it as a new comment.'));
+      let saved: ShareGuestComment | null = null;
+      while (!saved) {
+        try {
+          saved = await putComment(session.linkToken, session.participantToken, savedAs, mark);
+        } catch (error) {
+          if (session.paper !== paperRef.current || !(error instanceof ShareApiError && error.code === 'deleted')) throw error;
+          if (savedAs !== clientId) end(savedAs);
+          savedAs = await nextClientId(savedAs);
+          begin(savedAs, 'saving');
+        }
       }
+      if (session.paper !== paperRef.current) return savedAs;
+      const answer = saved;
+      setComments(list => withComment(list, answer, clientId));
+      setSelectedId(current => (current === clientId ? savedAs : current));
+      // An edit in the comments panel stays with the comment. A deletion that failed no longer matters.
+      setCards(({ [clientId]: card, ...rest }) => (card?.edit ? { ...rest, [savedAs]: card } : rest));
+      if (savedAs !== clientId) setNotice(t('This comment was deleted in another tab. Your text was added as a new comment.'));
+    } catch (error) {
       const outcome = await settleFailure(error, session, 'save');
       if (outcome !== 'ended') throw new Error(outcome === 'missing' ? t('Could not save') : outcome);
     } finally {
       end(clientId);
+      if (savedAs !== clientId) end(savedAs);
     }
-  }, [begin, end, setComments, settleFailure]);
+    return savedAs;
+  }, [begin, end, setCards, setComments, settleFailure]);
 
-  /** Saves a new comment and returns its clientId. One whose save failed is sent again as the same request, unless it was stored and then deleted. */
+  /** Saves a new comment and returns its clientId. One whose save failed is sent again as the same request. */
   const createComment = useCallback(async (mark: ShareGuestCommentPut) => {
     const place = markPlace(mark);
     const clientId = retryRef.current?.place === place ? retryRef.current.clientId : crypto.randomUUID();
     try {
-      await saveComment(clientId, mark);
+      const savedAs = await saveComment(clientId, mark);
+      retryRef.current = null;
+      return savedAs;
     } catch (error) {
-      retryRef.current = error instanceof DeletedElsewhereError ? null : { place, clientId };
+      retryRef.current = { place, clientId };
       throw error;
     }
-    retryRef.current = null;
-    return clientId;
   }, [saveComment]);
 
   /** Deletes a comment with one DELETE. A comment the server no longer has counts as deleted. Throws the reason otherwise. */
@@ -519,22 +539,7 @@ export function ShareApp() {
 
   const setCard = useCallback((clientId: string, next: CardState | null) => {
     setCards(({ [clientId]: _previous, ...rest }) => (next ? { ...rest, [clientId]: next } : rest));
-    // A comment that was never saved is listed only for the text being written in it.
-    if (!next) setComments(list => list.filter(comment => comment.clientId !== clientId || comment.commentId));
-  }, [setCards, setComments]);
-
-  /**
-   * Lists text whose comment was deleted as a comment of its own that is not saved yet, open in the comments panel, in
-   * the place of the deleted one. It has a new clientId, because the service never takes a deleted one again.
-   */
-  const listUnsaved = useCallback((comment: ShareGuestComment, text: string, error?: string) => {
-    const clientId = crypto.randomUUID();
-    setComments(list => withComment(list, { ...comment, clientId, commentId: '', body: '' }, comment.clientId));
-    setCard(comment.clientId, null);
-    setCard(clientId, { edit: { base: null, text }, error });
-    setSelectedId(current => (current === comment.clientId ? '' : current));
-    return clientId;
-  }, [setCard, setComments]);
+  }, [setCards]);
 
   /** Saves an edit made in the comments panel. False keeps its editor open, with the text and the reason. */
   const handleCardSave = useCallback(async (comment: ShareGuestComment, edit: NoteDraft): Promise<boolean> => {
@@ -545,20 +550,19 @@ export function ShareApp() {
     }
     const body = normalizeBody(edit.text);
     // Only a change from the text the edit began from is the reviewer's to save.
+    let clientId = comment.clientId;
     if (body !== edit.base) {
-      setCard(comment.clientId, { edit });
+      setCard(clientId, { edit });
       try {
-        await saveComment(comment.clientId, { ...markOf(comment), body });
+        clientId = await saveComment(clientId, { ...markOf(comment), body });
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        if (error instanceof DeletedElsewhereError) listUnsaved(comment, edit.text, reason);
-        else setCard(comment.clientId, { edit, error: reason });
+        setCard(clientId, { edit, error: error instanceof Error ? error.message : String(error) });
         return false;
       }
     }
-    setCard(comment.clientId, null);
+    setCard(clientId, null);
     return true;
-  }, [listUnsaved, saveComment, setCard]);
+  }, [saveComment, setCard]);
 
   // A click elsewhere saves an edit in the panel. One still open when the panel closes (Escape or the back gesture
   // in the drawer, or the window crossing its width) is saved the same way.
@@ -578,16 +582,17 @@ export function ShareApp() {
       await removeComment(comment.clientId);
       setCard(comment.clientId, null);
       // One click deletes, so the panel offers to undo it, as the note's popover on the PDF does.
-      if (paper === paperRef.current) setDeleted({ comment, edit });
+      const restoredAs = await nextClientId(comment.clientId);
+      if (paper === paperRef.current) setDeleted({ comment, edit, restoredAs });
     } catch (error) {
       setCards(current => ({ ...current, [comment.clientId]: { ...current[comment.clientId], error: error instanceof Error ? error.message : String(error) } }));
     }
   }, [cardsRef, removeComment, setCard, setCards, setDeleted]);
 
-  /** A deletion is final on the server, so undoing one writes the comment again as a new one. */
-  const restoreComment = useCallback((comment: Pick<ShareGuestComment, 'kind' | 'page' | 'rect' | 'rects' | 'quote' | 'body'>) => createComment({
-    kind: comment.kind, page: comment.page, rect: comment.rect, rects: comment.rects, quote: comment.quote, body: comment.body,
-  }), [createComment]);
+  /** A deletion is final on the server, so undoing one writes the comment again as a new one, and returns its clientId. */
+  const restoreComment = useCallback(async (comment: ShareGuestCommentPut & { clientId: string }) => (
+    saveComment(await nextClientId(comment.clientId), markOf(comment))
+  ), [saveComment]);
 
   /** Brings back the comment last deleted, with the edit that was open in it. A failure leaves it on offer and says why. */
   const handleUndoDelete = useCallback(async (): Promise<string | undefined> => {
@@ -596,21 +601,19 @@ export function ShareApp() {
     if (!offer || undoingRef.current) return undefined;
     setUndoing(true);
     try {
-      let clientId: string;
-      if (offer.comment.commentId) {
-        clientId = await restoreComment(offer.comment);
-        if (paper !== paperRef.current) return undefined;
-        if (offer.edit) setCard(clientId, { edit: offer.edit });
-      } else clientId = listUnsaved(offer.comment, offer.edit?.text ?? '');
+      const clientId = await restoreComment(offer.comment);
+      if (paper !== paperRef.current) return undefined;
+      if (offer.edit) setCard(clientId, { edit: offer.edit });
       setDeleted(current => (current === offer ? null : current));
       return clientId;
     } catch (error) {
+      setDeleted(offer);
       setNotice(error instanceof Error ? error.message : String(error));
       return undefined;
     } finally {
       setUndoing(false);
     }
-  }, [deletedRef, listUnsaved, restoreComment, setCard, setDeleted, setUndoing, undoingRef]);
+  }, [deletedRef, restoreComment, setCard, setDeleted, setUndoing, undoingRef]);
 
   /**
    * Selects a comment once the note open on the PDF is saved. One whose save fails stays open with its text and
@@ -634,50 +637,48 @@ export function ShareApp() {
     toggle: () => {},
     remove: (note: Annotation) => removeComment(note.id),
     restore: async (note: Annotation) => {
-      const clientId = await restoreComment({ kind: toShareKind(note.kind), page: note.page, rect: note.rect, rects: note.rects ?? [], quote: note.quote, body: note.comment });
-      // Open again, as it was when it was deleted.
-      if (commentsRef.current.some(comment => comment.clientId === clientId)) setSelectedId(clientId);
+      const clientId = await restoreComment({
+        clientId: note.id, kind: toShareKind(note.kind), page: note.page, rect: note.rect, rects: note.rects ?? [], quote: note.quote, body: note.comment,
+      });
+      // Open again, as it was when it was deleted, unless another comment has been opened since.
+      if (commentsRef.current.some(comment => comment.clientId === clientId)) setSelectedId(current => current || clientId);
       return clientId;
     },
     edit: async (note: Annotation, text: string) => {
       const comment = commentsRef.current.find(item => item.clientId === note.id);
       if (!comment) return;
       if (bodyTooLong(text)) throw new Error(bodyLengthMessage());
-      try {
-        await saveComment(comment.clientId, { ...markOf(comment), body: normalizeBody(text) });
-      } catch (error) {
-        if (!(error instanceof DeletedElsewhereError)) throw error;
-        // The popover closes with its comment, and the comments panel has the text and the reason.
-        listUnsaved(comment, text, error.message);
-      }
+      await saveComment(comment.clientId, { ...markOf(comment), body: normalizeBody(text) });
     },
     onEditing: handlePdfEditing,
+    onDrafts: drafts => {
+      pdfDraftsRef.current = drafts;
+      setPdfDrafted(Object.values(drafts).some(edited));
+    },
     onBusy: () => {},
     // The selected comment's popover waits while a request made from the comments panel is in flight for it.
     disabled: Boolean(busy[selectedId]),
     saveLabel: t('Save comment'),
-  }), [busy, commentsRef, handlePdfEditing, listUnsaved, removeComment, restoreComment, saveComment, selectedId]);
+  }), [busy, commentsRef, handlePdfEditing, removeComment, restoreComment, saveComment, selectedId]);
 
   const pdfNotes = useMemo(() => comments.map((comment, index) => ({ note: commentToAnnotation(comment), number: index + 1 })), [comments]);
 
-  // Leaving the page asks first while a save is in flight or an editor holds text that is not saved. The listener
-  // exists only then; on the PDF it is there while a note is being written, and looks at that note's text.
   const shownCards = comments.flatMap(comment => cards[comment.clientId] ?? []);
-  const edited = shownCards.flatMap(card => (card.edit && normalizeBody(card.edit.text) !== card.edit.base ? [card.edit.text] : []));
-  const unsaved = Object.keys(busy).length > 0 || edited.length > 0;
-  const selectedBody = comments.find(comment => comment.clientId === selectedId)?.body ?? '';
   unsavedTexts.current = () => {
-    const note = pdfNoteUnsaved(selectedBody);
-    return [...edited, note].filter(text => text);
+    const edits = commentsRef.current.flatMap(({ clientId }) => [cardsRef.current[clientId]?.edit, pdfDraftsRef.current[clientId]].filter(edited));
+    return [...edits.map(edit => edit.text), newNoteText()].filter(text => text);
   };
+  // Leaving the page asks first while a save is in flight or text is not saved. The listener is there only when one of
+  // them may be so.
+  const mayAsk = Object.keys(busy).length > 0 || shownCards.some(card => edited(card.edit)) || pdfDrafted || pdfEditing;
   useEffect(() => {
-    if (!unsaved && !pdfEditing) return;
+    if (!mayAsk) return;
     const ask = (event: BeforeUnloadEvent) => {
-      if (unsaved || unsavedTexts.current().length) event.preventDefault();
+      if (Object.keys(busyRef.current).length || unsavedTexts.current().length) event.preventDefault();
     };
     window.addEventListener('beforeunload', ask);
     return () => window.removeEventListener('beforeunload', ask);
-  }, [unsaved, pdfEditing]);
+  }, [busyRef, mayAsk]);
 
   const openLink = useCallback((next: string | null) => {
     if (next) setHashToken(next);
@@ -742,7 +743,8 @@ export function ShareApp() {
       cards={cards}
       reviewer={author}
       loadState={commentsLoad}
-      deleted={deleted !== null}
+      // Nothing is left to undo once the comment is back, as when a list load brings it after Undo's answer was lost.
+      deleted={deleted !== null && (deleted.edit !== undefined || !comments.some(comment => comment.clientId === deleted.restoredAs))}
       undoing={undoing}
       // The drawer is modal, so a notice behind it would be neither seen nor announced.
       notice={narrow && drawerOpen ? noticeNode : null}

@@ -89,19 +89,35 @@ export function commentToAnnotation(comment: ShareGuestComment): Annotation {
   };
 }
 
-/** The list with a saved comment in it: in the place of the one with `clientId` when that is there, at the end (the newest) otherwise. */
-export function withComment(comments: ShareGuestComment[], saved: ShareGuestComment, clientId = saved.clientId): ShareGuestComment[] {
-  return comments.some(comment => comment.clientId === clientId)
-    ? comments.map(comment => (comment.clientId === clientId ? saved : comment))
-    : [...comments, saved];
+/**
+ * The list with a saved comment in it, once: in the place of `replaced` (by default the comment itself) when that is
+ * there, at the end (the newest) otherwise.
+ */
+export function withComment(comments: ShareGuestComment[], saved: ShareGuestComment, replaced = saved.clientId): ShareGuestComment[] {
+  const others = comments.filter(comment => comment.clientId === replaced || comment.clientId !== saved.clientId);
+  return others.some(comment => comment.clientId === replaced)
+    ? others.map(comment => (comment.clientId === replaced ? saved : comment))
+    : [...others, saved];
+}
+
+/**
+ * The clientId a deleted comment is written again under, since the service never takes a deleted one again. It follows
+ * from the deleted one, so writing it again after an answer was lost names the comment that did land.
+ */
+export async function nextClientId(clientId: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(clientId))).slice(0, 16);
+  // Marked as a UUID of version 8, whose other bits are the application's.
+  digest[6] = (digest[6] & 0x0f) | 0x80;
+  digest[8] = (digest[8] & 0x3f) | 0x80;
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('').replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
 }
 
 /**
  * A loaded comment list, shown in place of the one on screen. Two kinds of comment stay as they are on screen:
  * - `touched`: a save was in flight for it at some time during the load, so the list may predate that save's
  *   answer. What this tab has (present, changed or gone) is at least as new.
- * - `held`: the reviewer has an editor or its popover open on it, and the server no longer lists it (another tab
- *   deleted it). It stays so the text being written is not lost, and saving it tells the reviewer.
+ * - `held`: the reviewer has an editor open on it, or text for it that is not saved, and the server no longer lists it
+ *   (another tab deleted it). It stays so that text is not lost; saving it adds it as a new comment.
  * Every other comment is the server's.
  */
 export function mergeLoaded(
