@@ -183,6 +183,7 @@ async function setupFixture(options = {}) {
         if (hold.once) holds.items.delete(id);
         if (hold.delayMs) await new Promise(r => setTimeout(r, hold.delayMs));
         if (hold.promise) await hold.promise;
+        if (hold.response) return json(hold.response);
       }
       if (since && since === entry.revision) {
         return json({ items: [], revision: entry.revision, partial: true });
@@ -194,8 +195,14 @@ async function setupFixture(options = {}) {
     if (notesMatch) {
       const id = decodeURIComponent(notesMatch[1]);
       log.noteResults.push({ id, at: Date.now() });
+      const notes = id === 't-notes' ? [{ ...note }] : [];
       if (holds.notes) await holds.notes;
-      return json({ notes: id === 't-notes' ? [note] : [] });
+      return json({ notes });
+    }
+    if (pathname === '/api/tasks/t-notes/notes/note-1/return' && route.request().method() === 'POST') {
+      note.returned = true;
+      note.undoReturnAt = now;
+      return json({ ...note.note, id: 'returned-note-1', projectId: 'paper', createdAt: now, moved: true });
     }
 
     const renameMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/rename$/);
@@ -303,14 +310,141 @@ async function checkExpiredNotes(hoverAgain) {
   await context.close();
 }
 
-async function checkSecondaryChat() {
-  const { context, page, snapshot, holds, itemsByTask } = await setupFixture({
+function secondaryChat(id) {
+  return setupFixture({
     viewport: { width: 1500, height: 900 },
     panels: { groups: [
       { id: 'g1', dock: 'right', tabs: ['new', 'chat:t-top'], selected: 'chat:t-top' },
-      { id: 'g2', dock: 'left', tabs: ['chat:t-older'], selected: 'chat:t-older' },
+      { id: 'g2', dock: 'left', tabs: ['chat:' + id], selected: 'chat:' + id },
     ], sizes: {} },
   });
+}
+
+async function checkNoteMutation(pendingRead) {
+  const { context, page, snapshot, holds, log, note } = await secondaryChat('t-notes');
+  const toggle = page.locator('[data-pane="chat:t-notes"] .note-return-toggle');
+  await expect(toggle).toHaveAccessibleName('Note 1 · Return to manuscript');
+  await page.clock.setFixedTime(now);
+  const pending = Promise.withResolvers();
+  try {
+    if (pendingRead) {
+      holds.notes = pending.promise;
+      snapshot.tasks.find(task => task.id === 't-notes').updatedAt++;
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await expect.poll(() => log.noteResults.length).toBe(2);
+      holds.notes = null;
+    } else {
+      const completed = page.waitForResponse(res => res.url().endsWith('/t-notes/note-results'));
+      await page.locator('[data-task="t-notes"]').hover();
+      await (await completed).finished();
+      await afterRender(page);
+    }
+    assert.equal(log.noteResults.length, 2);
+    const fresh = page.waitForResponse(res => res.url().endsWith('/t-notes/note-results'));
+    await toggle.click();
+    await (await fresh).finished();
+    assert.equal(note.returned, true);
+    assert.equal(log.noteResults.length, 3);
+  } finally {
+    pending.resolve();
+  }
+  await afterRender(page);
+  await expect(toggle).toHaveAccessibleName('Note 1 · Undo return to manuscript');
+  await context.close();
+}
+
+async function checkPartialRace(hoverFirst, finalFirst) {
+  const { context, page, snapshot, holds, itemsByTask, log } = await secondaryChat('t-older');
+  const chat = page.locator('[data-pane="chat:t-older"]');
+  await expect(chat.getByText('Theorem 4 checked.')).toBeVisible();
+  const initial = itemsByTask['t-older'];
+  const interim = { id: 'reply', taskId: 't-older', type: 'assistant', text: 'Interim reply.', createdAt: now };
+  const final = { ...interim, text: 'Final reply.' };
+  const gates = [Promise.withResolvers(), Promise.withResolvers()];
+  const reads = () => log.items.filter(entry => entry.id === 't-older');
+  try {
+    for (const [index, gate] of gates.entries()) {
+      holds.items.set('t-older', {
+        once: true, promise: gate.promise,
+        response: { partial: true, revision: 'rev-old-' + (index + 2), items: [index ? final : interim] },
+      });
+      if ((index === 0) === hoverFirst) {
+        await page.locator('[data-task="t-older"]').hover();
+      } else {
+        snapshot.tasks.find(task => task.id === 't-older').updatedAt++;
+        await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      }
+      await expect.poll(() => holds.items.has('t-older')).toBe(false);
+    }
+    assert.deepEqual(reads().map(entry => entry.since), ['', initial.revision, initial.revision]);
+    itemsByTask['t-older'] = { revision: 'rev-old-3', items: [...initial.items, final] };
+    gates[finalFirst ? 1 : 0].resolve();
+    await expect(chat.getByText(finalFirst ? final.text : interim.text)).toBeVisible();
+    const resync = page.waitForResponse(res => res.url().endsWith('/t-older/items'));
+    gates[finalFirst ? 0 : 1].resolve();
+    await (await resync).finished();
+    await afterRender(page);
+    assert.equal(reads().length, 4);
+    assert.equal(reads().at(-1).since, '', 'conflicting deltas require a full resync');
+    await expect(chat.getByText(final.text)).toBeVisible();
+    await expect(chat.getByText(interim.text)).toHaveCount(0);
+    await expect(chat.getByText('Theorem 4 checked.')).toBeVisible();
+  } finally {
+    for (const gate of gates) gate.resolve();
+    await context.close();
+  }
+}
+
+async function checkArchiveDuringRename() {
+  const { context, page, holds, log } = await setupFixture();
+  const pending = Promise.withResolvers();
+  holds.archive = pending.promise;
+  const input = page.locator('[data-task="t-notes"] .task-rename input');
+  try {
+    await page.locator('[data-task="t-older"] .more-button').click();
+    await page.getByRole('menuitem', { name: 'Archive task', exact: true }).click();
+    await expect.poll(() => log.archives.length).toBe(1);
+    await page.locator('[data-task="t-notes"] .more-button').click();
+    await page.getByRole('menuitem', { name: 'Rename…', exact: true }).click();
+    await input.fill('Half typed');
+  } finally {
+    pending.resolve();
+  }
+  await expect(page.locator('.sidebar-undo-button')).toBeVisible();
+  await afterRender(page);
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('Half typed');
+  assert.deepEqual(log.renames, []);
+  await context.close();
+}
+
+async function checkMobileComposition({ page, context, log }) {
+  const cdp = await context.newCDPSession(page);
+  const compose = text => cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+  const rename = page.locator('.task-rename input');
+  const search = page.locator('.task-search input');
+  await page.locator('[data-task="t-top"] .more-button').tap();
+  await page.getByRole('menuitem', { name: 'Rename…', exact: true }).tap();
+  for (const input of [rename, search]) {
+    await input.focus();
+    await compose('仮名');
+    await expect(input).toHaveValue('仮名');
+    await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 229 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 229 });
+    await afterRender(page);
+    await expect(page.locator('#task-sidebar')).toHaveClass(/is-open/);
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue('仮名');
+    await compose('');
+    if (input === rename) await input.press('Escape');
+  }
+  assert.deepEqual(log.renames, []);
+  await search.fill('');
+  await cdp.detach();
+}
+
+async function checkSecondaryChat() {
+  const { context, page, snapshot, holds, itemsByTask } = await secondaryChat('t-older');
   const chat = page.locator('[data-pane="chat:t-older"]');
   await expect(chat.getByText('Theorem 4 checked.')).toBeVisible();
   const delayed = Promise.withResolvers();
@@ -380,6 +514,12 @@ try {
   await checkExpiredNotes(true);
   await checkExpiredNotes(false);
   await checkSecondaryChat();
+  for (const hoverFirst of [true, false]) {
+    for (const finalFirst of [true, false]) await checkPartialRace(hoverFirst, finalFirst);
+  }
+  await checkNoteMutation(true);
+  await checkNoteMutation(false);
+  await checkArchiveDuringRename();
   await checkUndoContext();
 
   // 1. Core Triage Suite (Desktop Light): Prefetch, Shift Guard (click + dblclick + open menu + rename), IME Rename, Undo (hover + focus real-clock pause + async nav races)
@@ -434,9 +574,10 @@ try {
   const topSlotBefore = await page.locator('.task-row').first().boundingBox();
   assert.ok(topSlotBefore);
   snapshot.tasks.find(t => t.id === 't-older').updatedAt = Date.now() + 5000;
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect(page.locator('.task-row').first()).toHaveAttribute('data-task', 't-older');
-  await expect(page.locator('.task-list')).toHaveAttribute('data-shift-guarded', 'true');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  // Observe the guarded reorder on its first frame. Assertion backoff can
+  // otherwise consume the entire 500 ms window before the pointer arrives.
+  await page.waitForFunction(() => document.querySelectorAll('.task-list[data-shift-guarded="true"] .task-row')[0]?.dataset.task === 't-older');
 
   // Immediate pointer click AND dblclick at the shifted top slot must both be blocked (neither switches nor opens Rename!)
   await page.mouse.dblclick(topSlotBefore.x + topSlotBefore.width / 2, topSlotBefore.y + topSlotBefore.height / 2);
@@ -461,9 +602,8 @@ try {
   // Swap t-notes above t-top and t-pointerdown (below t-older so t-older stays mounted and its menu stays open)
   const olderAt = snapshot.tasks.find(t => t.id === 't-older').updatedAt;
   snapshot.tasks.find(t => t.id === 't-notes').updatedAt = olderAt - 1000;
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect(page.locator('.task-row').nth(1)).toHaveAttribute('data-task', 't-notes');
-  await expect(page.locator('.task-list')).toHaveAttribute('data-shift-guarded', 'true');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.waitForFunction(() => document.querySelectorAll('.task-list[data-shift-guarded="true"] .task-row')[1]?.dataset.task === 't-notes');
   // Clicking Archive inside the already-open menu MUST still succeed!
   await archiveMenuItem.click();
   await expect(page.locator('[data-task="t-older"]')).toHaveCount(0);
@@ -679,6 +819,7 @@ try {
   await mobile.page.getByRole('button', { name: 'Show task list' }).tap();
   await expect(mobile.page.locator('.task-row')).toHaveCount(4);
   await expect.poll(async () => Math.round((await mobile.page.locator('.sidebar').boundingBox())?.x ?? -1)).toBe(0);
+  await checkMobileComposition(mobile);
   await mobile.page.getByRole('button', { name: /Task actions for Tighten introduction/ }).tap();
   await mobile.page.getByRole('menuitem', { name: 'Archive task', exact: true }).tap();
   const mobileNotice = mobile.page.locator('.sidebar-undo-notice');

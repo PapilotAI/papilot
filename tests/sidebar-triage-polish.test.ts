@@ -483,3 +483,111 @@ test('Undo rechecks current focus and navigation when its animation frame runs',
   doc.activeElement = body;
   assert.equal(canRestoreUndoFocus(expected, { ...expected, navSeq: 14 }, doc), false);
 });
+
+test('disjoint sidebar swaps preserve the first bands and expire independently', () => {
+  let now = 0;
+  const guard = new SidebarShiftGuard({ now: () => now });
+  const rows = (order: string) => new Map([...order].map((id, i) => [id, rowRect(i * 55, 52)]));
+  guard.reconcile(rows('abcde'));
+  guard.reconcile(rows('bacde'));
+  now = 150;
+  guard.reconcile(rows('baced'));
+  now = 250;
+  assert.ok(guard.shouldBlockPointer(20));
+  assert.ok(guard.isRowGuarded('b'));
+  assert.ok(guard.shouldBlockPointer(185));
+  assert.equal(guard.shouldBlockPointer(130, 'c'), false);
+  now = 500;
+  assert.equal(guard.shouldBlockPointer(20, 'b'), false);
+  assert.ok(guard.shouldBlockPointer(185));
+  assert.ok(guard.isRowGuarded('e'));
+  now = 650;
+  assert.equal(guard.shouldBlockPointer(185, 'e'), false);
+});
+
+test('conflicting partial replies resync and publish the finished chat in either delivery order', async () => {
+  for (const finalRequestedFirst of [false, true]) {
+    for (const finalDeliveredFirst of [false, true]) {
+      const store = new TimelineCacheStore();
+      const initial = makeItem('a', 'first', 'Draft');
+      const interim = makeItem('a', 'reply', 'Interim', 2);
+      const final = makeItem('a', 'reply', 'Final', 2);
+      store.applyResponse('a', store.prepareRequest('a'), { revision: '1', items: [initial] });
+      const snapshots: TimelineItem[][] = [];
+      const unsubscribe = store.subscribe('a', items => snapshots.push(items));
+      const reads: (string | undefined)[] = [];
+      const start = (item: TimelineItem) => {
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const done = store.read('a', new AbortController().signal, async since => {
+          reads.push(since);
+          if (!since) return { revision: '3', items: [initial, final] };
+          await gate;
+          return { revision: item === final ? '3' : '2', partial: true, items: [item] };
+        }, () => 'b');
+        return async () => { release(); await done; };
+      };
+      const requests = (finalRequestedFirst ? [final, interim] : [interim, final]).map(start);
+      if (finalRequestedFirst !== finalDeliveredFirst) requests.reverse();
+      await requests[0]();
+      assert.deepEqual(snapshots.at(-1), [initial, finalDeliveredFirst ? final : interim]);
+      await requests[1]();
+      assert.deepEqual(reads, ['1', '1', undefined]);
+      assert.equal(store.getRevision('a'), '3');
+      assert.deepEqual(snapshots.at(-1), [initial, final]);
+      unsubscribe();
+    }
+  }
+});
+
+test('timeline bookkeeping retires after 5,000 evictions and deletions, including cancelled reads', async () => {
+  const store = new TimelineCacheStore(8);
+  const pending = store.prepareRequest('removed');
+  store.delete('removed');
+  for (let n = 0; n < 5000; n++) {
+    const id = String(n);
+    store.applyResponse(id, store.prepareRequest(id), { items: [], revision: id });
+    if (n % 2) store.delete(id);
+    assert.ok(store['requests'].size <= 9, 'only cached tasks and the pending read survive');
+  }
+  for (const id of store.keys()) store.delete(id);
+  assert.equal(store['requests'].size, 1);
+  const replacement = store.prepareRequest('removed');
+  assert.notEqual(replacement.generation, pending.generation);
+  assert.equal(store.applyResponse('removed', pending, { items: [] }).status, 'obsolete');
+  assert.equal(store.applyResponse('removed', replacement, { items: [] }).status, 'applied');
+  store.delete('removed');
+  assert.equal(store['requests'].size, 0);
+  const controller = new AbortController();
+  await store.read('abort', controller.signal, async () => {
+    controller.abort();
+    return { items: [] };
+  }, () => undefined);
+  await assert.rejects(store.read('error', new AbortController().signal, async () => { throw new Error('offline'); }, () => undefined), /offline/);
+  assert.equal(store['requests'].size, 0);
+});
+
+test('note mutation invalidation bypasses a completed prefetch and detaches pending foreground and hover reads', async () => {
+  for (const mode of ['completed', 'foreground', 'hover']) {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const signals: AbortSignal[] = [];
+    const cache = new NoteResultsCache(async (_id, signal) => {
+      signals.push(signal);
+      if (signals.length === 1) await gate; // Simulate a transport that ignores abort.
+      return { notes: [] };
+    });
+    const before = cache.read('a', 'same', mode === 'foreground' ? undefined : new AbortController().signal);
+    if (mode === 'completed') { release(); await before; }
+    cache.invalidateNoteResults('a');
+    if (mode !== 'completed') assert.ok(signals[0].aborted);
+    const after = cache.read('a', 'same');
+    assert.equal(signals.length, 2);
+    assert.notEqual(after, before);
+    const updated = await after;
+    release();
+    assert.notEqual(await before, updated);
+    await cache.read('a', 'same');
+    assert.equal(signals.length, 3, 'a late result cannot repopulate the cache');
+  }
+});

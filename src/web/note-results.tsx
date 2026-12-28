@@ -78,8 +78,8 @@ interface Links {
 const Context = createContext<Links | null>(null);
 export const useNoteResults = () => useContext(Context);
 
-export function NoteResultsProvider({ task, items, read, optionsRequest, previewRequest, returnRequest, onDecisionReturns, openReview, openChat, children }: {
-  task?: Task; items: TimelineItem[]; read: (id: string) => Promise<{ notes: NoteResult[] }>;
+export function NoteResultsProvider({ task, items, annotationRevision, read, optionsRequest, previewRequest, returnRequest, onDecisionReturns, openReview, openChat, children }: {
+  task?: Task; items: TimelineItem[]; annotationRevision?: number; read: (id: string) => Promise<{ notes: NoteResult[] }>;
   optionsRequest?: OptionsRequest; previewRequest?: PreviewRequest; returnRequest?: ReturnRequest; onDecisionReturns?: (receipts: NoteReturnReceipt[]) => Set<string>; openReview: () => void; openChat: () => void; children: ReactNode;
 }) {
   const [notes, setNotes] = useState<NoteResult[]>([]), [error, setError] = useState(false), [loading, setLoading] = useState(false);
@@ -100,7 +100,7 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
     void actions.current.read(id).then(result => { if (!Array.isArray(result.notes)) throw new Error('Invalid note results'); if (sequence.current === request) setNotes(result.notes); }).catch(() => { if (sequence.current === request) setError(true); }).finally(() => { if (sequence.current === request) setLoading(false); });
   }, [id, signature]);
   const decisions = JSON.stringify(task?.review?.counts);
-  useEffect(() => { reload(); return () => { ++sequence.current; }; }, [reload, task?.review?.round, task?.status, task?.updatedAt, decisions]);
+  useEffect(() => { reload(); return () => { ++sequence.current; }; }, [reload, annotationRevision, task?.review?.round, task?.status, task?.updatedAt, decisions]);
   useEffect(() => { setNotes([]); setPreview(null); setFocus(null); setSelected(''); setError(false); setAdvance(null); }, [id]);
   const showNote = (key: string) => {
     setSelected(key); setReveal(value => value + 1); actions.current.openChat();

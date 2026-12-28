@@ -159,9 +159,7 @@ export class SidebarShiftGuard {
   private readonly now: () => number;
 
   private previousRects = new Map<string, RowVerticalGeometry>();
-  private shiftedRowIds = new Set<string>();
-  private bands: GuardedContentBand[] = [];
-  private guardUntil = 0;
+  private shifts: (ShiftDetectionResult & { expiresAt: number })[] = [];
   private pendingUserActions = 0;
   private userActionGraceUntil = 0;
   private blockedPointer: BlockedPointerRecord | null = null;
@@ -197,9 +195,7 @@ export class SidebarShiftGuard {
   }
 
   clearGuard(): void {
-    this.shiftedRowIds = new Set();
-    this.bands = [];
-    this.guardUntil = 0;
+    this.shifts = [];
     this.blockedPointer = null;
     this.blockedDblClick = null;
   }
@@ -224,18 +220,19 @@ export class SidebarShiftGuard {
       return false;
     }
 
-    const { shiftedRowIds, bands } = detectShiftedBands(previous, nextRects, viewport);
-    if (bands.length === 0) return false;
+    const shift = detectShiftedBands(previous, nextRects, viewport);
+    if (!shift.bands.length) return false;
 
-    this.shiftedRowIds = shiftedRowIds;
-    this.bands = bands;
-    this.guardUntil = this.now() + this.guardMs;
+    // Each shift owns its bands and row ids for exactly one guard interval.
+    const now = this.now();
+    this.shifts = this.shifts.filter(entry => entry.expiresAt > now);
+    this.shifts.push({ ...shift, expiresAt: now + this.guardMs });
     return true;
   }
 
   remainingMs(): number {
-    if (this.bands.length === 0) return 0;
-    return Math.max(0, this.guardUntil - this.now());
+    const latest = this.shifts.at(-1);
+    return latest ? Math.max(0, latest.expiresAt - this.now()) : 0;
   }
 
   isActive(): boolean {
@@ -243,14 +240,16 @@ export class SidebarShiftGuard {
   }
 
   isRowGuarded(rowId: string | null | undefined): boolean {
-    return Boolean(rowId && this.isActive() && this.shiftedRowIds.has(rowId));
+    const now = this.now();
+    return Boolean(rowId && this.shifts.some(shift => shift.expiresAt > now && shift.shiftedRowIds.has(rowId)));
   }
 
   shouldBlockPointer(contentY: number, rowId?: string | null): boolean {
-    if (!this.isActive()) return false;
-    if (this.bands.some(band => contentY >= band.top && contentY <= band.bottom)) return true;
-    if (rowId && this.shiftedRowIds.has(rowId)) return true;
-    return false;
+    const now = this.now();
+    return this.shifts.some(shift => shift.expiresAt > now && (
+      (rowId && shift.shiftedRowIds.has(rowId)) ||
+      shift.bands.some(band => contentY >= band.top && contentY <= band.bottom)
+    ));
   }
 
   recordBlockedPointer(target: EventTarget | null, rowId: string | null, contentY: number): void {

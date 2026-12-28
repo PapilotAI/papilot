@@ -41,9 +41,9 @@ export type TimelineApplyResult =
 export class TimelineCacheStore {
   private readonly limit: number;
   private readonly items = new Map<string, TimelineItem[]>();
-  private readonly revisions = new Map<string, string>();
-  private readonly generations = new Map<string, number>();
-  private readonly latestSequence = new Map<string, number>();
+  private readonly requests = new Map<string, {
+    generation: number; latestSequence: number; revision?: string; pending: Set<number>;
+  }>();
   private nextSequence = 1;
   private readonly listeners = new Map<string, Set<(items: TimelineItem[]) => void>>();
 
@@ -72,7 +72,7 @@ export class TimelineCacheStore {
   }
 
   getRevision(taskId: string): string | undefined {
-    return this.revisions.get(taskId);
+    return this.has(taskId) ? this.requests.get(taskId)?.revision : undefined;
   }
 
   size(): number {
@@ -84,20 +84,43 @@ export class TimelineCacheStore {
   }
 
   prepareRequest(taskId: string, options: { full?: boolean } = {}): PreparedTimelineRequest {
-    const generation = this.generations.get(taskId) ?? 0;
     const sequence = this.nextSequence++;
-    if (options.full) {
-      return { generation, sequence };
+    let state = this.requests.get(taskId);
+    if (!state) {
+      state = { generation: sequence, latestSequence: 0, pending: new Set() };
+      this.requests.set(taskId, state);
     }
-    const baselineItems = this.items.get(taskId);
-    const baselineRevision = baselineItems ? this.revisions.get(taskId) : undefined;
-    return {
-      since: baselineRevision,
-      baselineItems,
-      baselineRevision,
-      generation,
-      sequence,
-    };
+    state.pending.add(sequence);
+    const baselineItems = options.full ? undefined : this.items.get(taskId);
+    const baselineRevision = baselineItems ? state.revision : undefined;
+    return { since: baselineRevision, baselineItems, baselineRevision, generation: state.generation, sequence };
+  }
+
+  // Prepare only when ReadRequest actually starts a fetch. Joined callers,
+  // failed fetches and cancellation must never leave phantom pending reads.
+  async read(
+    taskId: string,
+    signal: AbortSignal,
+    fetch: (since?: string) => Promise<PrefetchedTimelineResponse>,
+    protectedTaskId: () => string | undefined,
+  ): Promise<TimelineApplyResult> {
+    for (const full of [false, true]) {
+      const prepared = this.prepareRequest(taskId, { full });
+      let response: PrefetchedTimelineResponse;
+      try {
+        response = await fetch(prepared.since);
+      } catch (error) {
+        this.finishRequest(taskId, prepared.sequence);
+        throw error;
+      }
+      if (signal.aborted) {
+        this.finishRequest(taskId, prepared.sequence);
+        return { status: 'obsolete' };
+      }
+      const result = this.applyResponse(taskId, prepared, response, { protectedTaskId: protectedTaskId() });
+      if (result.status !== 'missing_baseline') return result;
+    }
+    throw new Error('Expected a full timeline');
   }
 
   applyResponse(
@@ -106,50 +129,59 @@ export class TimelineCacheStore {
     response: PrefetchedTimelineResponse,
     options: { protectedTaskId?: string } = {},
   ): TimelineApplyResult {
-    const currentGeneration = this.generations.get(taskId) ?? 0;
-    if (prepared.generation !== currentGeneration) return { status: 'obsolete' };
-
-    const appliedSeq = this.latestSequence.get(taskId) ?? 0;
-    if (prepared.sequence < appliedSeq) return { status: 'obsolete' };
-
-    const currentItems = this.items.get(taskId);
-    const currentRevision = this.revisions.get(taskId);
-    let nextItems: TimelineItem[];
-
-    if (response.partial) {
-      if (!prepared.since || !prepared.baselineItems) {
-        return { status: 'missing_baseline' };
+    const state = this.requests.get(taskId);
+    if (!state?.pending.has(prepared.sequence)) return { status: 'obsolete' };
+    try {
+      if (prepared.generation !== state.generation) return { status: 'obsolete' };
+      const superseded = prepared.sequence < state.latestSequence;
+      const currentItems = this.items.get(taskId);
+      let nextItems: TimelineItem[];
+      if (response.partial) {
+        if (!prepared.since || !prepared.baselineItems) return { status: 'missing_baseline' };
+        if (superseded || state.revision !== prepared.baselineRevision) {
+          // Request order doesn't tell us which snapshot the server read last.
+          // A different delta may contain the final reply. Never merge it onto
+          // another baseline or wait for a finished task to poll again.
+          if (response.revision && (response.revision === state.revision || response.revision === prepared.since)) {
+            return { status: 'obsolete' };
+          }
+          return { status: 'missing_baseline' };
+        }
+        nextItems = mergeTimeline(currentItems ?? prepared.baselineItems, response.items);
+      } else {
+        if (superseded) return { status: 'obsolete' };
+        nextItems = response.items;
       }
-      if (currentItems !== undefined && currentRevision !== undefined && currentRevision !== prepared.baselineRevision) {
-        // Cache already advanced to a different revision; this incremental delta is stale.
-        return { status: 'obsolete' };
-      }
-      const base = currentItems !== undefined && currentRevision === prepared.baselineRevision
-        ? currentItems
-        : prepared.baselineItems;
-      nextItems = mergeTimeline(base, response.items);
-    } else {
-      nextItems = response.items;
+
+      state.latestSequence = prepared.sequence;
+      state.revision = response.revision;
+      this.items.delete(taskId);
+      this.items.set(taskId, nextItems);
+      this.evictIfNeeded(taskId, options.protectedTaskId);
+      this.listeners.get(taskId)?.forEach(receive => receive(nextItems));
+      return { status: 'applied', items: nextItems, changed: currentItems !== nextItems };
+    } finally {
+      this.finishRequest(taskId, prepared.sequence);
     }
+  }
 
-    const changed = currentItems !== nextItems;
-    this.latestSequence.set(taskId, prepared.sequence);
-    if (response.revision) this.revisions.set(taskId, response.revision);
-    else this.revisions.delete(taskId);
+  private finishRequest(taskId: string, sequence: number): void {
+    this.requests.get(taskId)?.pending.delete(sequence);
+    this.retireIfIdle(taskId);
+  }
 
-    this.items.delete(taskId);
-    this.items.set(taskId, nextItems);
-    this.evictIfNeeded(taskId, options.protectedTaskId);
-    this.listeners.get(taskId)?.forEach(receive => receive(nextItems));
-
-    return { status: 'applied', items: nextItems, changed };
+  private retireIfIdle(taskId: string): void {
+    if (!this.items.has(taskId) && !this.requests.get(taskId)?.pending.size) this.requests.delete(taskId);
   }
 
   delete(taskId: string): void {
     this.items.delete(taskId);
-    this.revisions.delete(taskId);
-    this.latestSequence.delete(taskId);
-    this.generations.set(taskId, (this.generations.get(taskId) ?? 0) + 1);
+    const state = this.requests.get(taskId);
+    if (state) {
+      state.generation = this.nextSequence++;
+      state.revision = undefined;
+      this.retireIfIdle(taskId);
+    }
   }
 
   private evictIfNeeded(justStoredId: string, protectedTaskId?: string): void {
@@ -171,7 +203,7 @@ export class TimelineCacheStore {
       }
       if (!candidate) break;
       this.items.delete(candidate);
-      this.revisions.delete(candidate);
+      this.retireIfIdle(candidate);
     }
   }
 }
@@ -254,10 +286,13 @@ export class NoteResultsCache {
     return promise;
   }
 
-  delete(taskId: string) {
+  invalidateNoteResults(taskId: string): void {
     this.completed.delete(taskId);
-    this.pending.get(taskId)?.controller.abort();
+    const active = this.pending.get(taskId);
+    // Detach before aborting. A late result (even if the transport ignores
+    // cancellation) cannot be joined or pass the cache's ownership check.
     this.pending.delete(taskId);
+    active?.controller.abort();
   }
 }
 
