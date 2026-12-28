@@ -103,9 +103,9 @@ jobs:
             aws s3 rm "$BUCKET/$old/desktop.json"
             aws s3 rm "$BUCKET/$old/" --recursive
           done
-      # Desktop auto-updates fall back to cdn.papilot.ai/releases/latest/desktop.json
-      # when GitHub is unreachable. Always point latest at the highest retained
-      # release with a valid versioned desktop.json, and fail on transient R2 errors.
+      # Desktop auto-updates check cdn.papilot.ai/releases/latest/desktop.json
+      # first and fall back to GitHub Releases. Always point latest at the highest
+      # retained release with a valid versioned desktop.json, and fail on transient R2 errors.
       - name: Update latest/desktop.json for the newest release
         if: steps.config.outputs.ready
         run: |

@@ -47,19 +47,19 @@ export const latestRelease = async (channel: UpdateChannel = 'stable', fetcher =
 // Nightly builds of main replace the assets of this one prerelease.
 export const DESKTOP_DEV_TAG = 'desktop-dev';
 // Release downloads, not the rate-limited REST API. The smoke test serves
-// them locally. Stable desktop releases fall back to cdn.papilot.ai/releases
-// when GitHub is unreachable.
+// them locally. Stable desktop releases use cdn.papilot.ai/releases first and
+// fall back to GitHub Releases when the CDN is unavailable or lacks a file.
 const DESKTOP_MANIFEST_TIMEOUT_MS = 10_000;
 const desktopDownloads = () => (process.env.PAPILOT_DESKTOP_UPDATE_SOURCE ? process.env.PAPILOT_DESKTOP_UPDATE_SOURCE.replace(/\/+$/, '') + '/PapilotAI/papilot/releases' : DESKTOP_RELEASES);
 const useDesktopCdn = (channel: UpdateChannel) => channel === 'stable' && !process.env.PAPILOT_DESKTOP_UPDATE_SOURCE;
 
 function releaseAssetUrls(tag: string, name: string, mirror: boolean, preferCdn: boolean): { url: string; fallbackUrls?: string[] } {
-  const primary = `${desktopDownloads()}/download/${tag}/${name}`;
-  if (!mirror) return { url: primary };
+  const github = `${desktopDownloads()}/download/${tag}/${name}`;
+  if (!mirror) return { url: github };
   const cdn = `${DESKTOP_CDN_RELEASES}/${tag}/${name}`;
   return preferCdn
-    ? { url: cdn, fallbackUrls: [primary] }
-    : { url: primary, fallbackUrls: [cdn] };
+    ? { url: cdn, fallbackUrls: [github] }
+    : { url: github, fallbackUrls: [cdn] };
 }
 
 export interface DesktopInstallerAsset {
@@ -128,19 +128,29 @@ export async function latestDesktopRelease(
   };
   let manifest: any;
   let fromCdn = false;
-  try {
-    const bytes = await download(`${desktopDownloads()}/${folder}/desktop.json`, fetcher, 128 * 1024, true, manifestTimeouts);
-    if (!bytes) return null;
-    manifest = JSON.parse(bytes.toString('utf8'));
-  } catch (error) {
-    if (signal?.aborted || isUpdateCanceled(error)) throw new UpdateCanceledError();
-    if (!mirror) throw new Error('Could not check for updates.');
+  if (mirror) {
     try {
       const bytes = await download(`${DESKTOP_CDN_RELEASES}/latest/desktop.json`, fetcher, 128 * 1024, false, manifestTimeouts);
       manifest = JSON.parse(bytes.toString('utf8'));
       fromCdn = true;
-    } catch (fallbackError) {
-      if (signal?.aborted || isUpdateCanceled(fallbackError)) throw new UpdateCanceledError();
+    } catch (error) {
+      if (signal?.aborted || isUpdateCanceled(error)) throw new UpdateCanceledError();
+      try {
+        const bytes = await download(`${desktopDownloads()}/${folder}/desktop.json`, fetcher, 128 * 1024, true, manifestTimeouts);
+        if (!bytes) return null;
+        manifest = JSON.parse(bytes.toString('utf8'));
+      } catch (fallbackError) {
+        if (signal?.aborted || isUpdateCanceled(fallbackError)) throw new UpdateCanceledError();
+        throw new Error('Could not check for updates.');
+      }
+    }
+  } else {
+    try {
+      const bytes = await download(`${desktopDownloads()}/${folder}/desktop.json`, fetcher, 128 * 1024, true, manifestTimeouts);
+      if (!bytes) return null;
+      manifest = JSON.parse(bytes.toString('utf8'));
+    } catch (error) {
+      if (signal?.aborted || isUpdateCanceled(error)) throw new UpdateCanceledError();
       throw new Error('Could not check for updates.');
     }
   }

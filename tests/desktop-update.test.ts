@@ -338,19 +338,19 @@ test('stageDesktopInstaller and openDownloadedInstaller verify DMG and open it i
   assert.equal(fs.readFileSync(path.join(downloads, target.name), 'utf8'), 'keep-existing-file');
   assert.deepEqual(fs.readFileSync(path.join(downloads, second.filename)), bytes);
 
-  // When GitHub fails, stageDesktopInstaller transparently falls back to cdn.papilot.ai.
+  // When CDN fails, stageDesktopInstaller transparently falls back to GitHub Releases.
   const fallbackData = path.join(root, 'data-fallback');
   const cdnUrl = 'https://cdn.papilot.ai/releases/v0.17.0/Papilot-0.17.0-mac-arm64.dmg';
   const requested: string[] = [];
-  const fallbackStaged = await stageDesktopInstaller(fallbackData, capability, { ...target, fallbackUrls: [cdnUrl] }, {
+  const fallbackStaged = await stageDesktopInstaller(fallbackData, capability, { ...target, url: cdnUrl, fallbackUrls: [target.url] }, {
     fetcher: async input => {
       const href = String(input);
       requested.push(href);
-      if (href === target.url) throw new TypeError('fetch failed');
+      if (href === cdnUrl) throw new TypeError('fetch failed');
       return new Response(bytes, { status: 200, headers: { 'Content-Length': String(bytes.length) } });
     },
   });
-  assert.deepEqual(requested, [target.url, cdnUrl]);
+  assert.deepEqual(requested, [cdnUrl, target.url]);
   assert.deepEqual(fs.readFileSync(fallbackStaged.filePath), bytes);
 });
 

@@ -215,24 +215,24 @@ test('installing a layer verifies the download, links the installer dependencies
   try {
     const installed = await installLayer(data, version, layer, bundle, fetcher(bytes));
     assert.ok(installed.startsWith(path.join(data, 'updates/desktop/layers') + path.sep));
-    // Layer installation also falls back to cdn.papilot.ai when GitHub is unreachable.
+    // Layer installation tries CDN first and falls back to GitHub when CDN fails.
     const cdnLayerUrl = `${DESKTOP_CDN_RELEASES}/v${version}/papilot-app-${version}.tgz`;
     const layerRequests: string[] = [];
-    const installedFromCdn = await installLayer(
+    const installedFromFallback = await installLayer(
       data,
       version,
-      { ...layer, fallbackUrls: [cdnLayerUrl] },
+      { ...layer, url: cdnLayerUrl, fallbackUrls: [layer.url] },
       bundle,
       async input => {
         const href = String(input);
         layerRequests.push(href);
-        if (href === layer.url) throw new TypeError('fetch failed');
+        if (href === cdnLayerUrl) throw new TypeError('fetch failed');
         return new Response(new Uint8Array(bytes));
       },
     );
-    assert.deepEqual(layerRequests, [layer.url, cdnLayerUrl]);
-    assert.equal(readJson(path.join(installedFromCdn, 'package.json')).version, version);
-    fs.rmSync(path.dirname(installedFromCdn), { recursive: true, force: true });
+    assert.deepEqual(layerRequests, [cdnLayerUrl, layer.url]);
+    assert.equal(readJson(path.join(installedFromFallback, 'package.json')).version, version);
+    fs.rmSync(path.dirname(installedFromFallback), { recursive: true, force: true });
     assert.equal(readJson(path.join(installed, 'package.json')).version, version);
     assert.equal(fs.readlinkSync(path.join(installed, 'node_modules')), path.join(process.cwd(), 'node_modules'));
     assert.equal(fs.readlinkSync(path.join(installed, 'engine/node_modules')), path.join(process.cwd(), 'engine/node_modules'));
@@ -605,20 +605,16 @@ test('desktop discovery reads per-platform installer assets and builds direct do
     sha256: sha256(installerBytes),
   });
 
-  // When GitHub is unreachable, stable discovery falls back to cdn.papilot.ai and prefers CDN URLs with GitHub fallback.
+  // Stable discovery checks cdn.papilot.ai first and prefers CDN URLs with GitHub fallback, without hitting GitHub when CDN succeeds.
   const cdnRequests: string[] = [];
-  const cdnOnlyFetcher: typeof fetch = async input => {
+  const cdnPrimaryFetcher: typeof fetch = async input => {
     const href = String(input);
     cdnRequests.push(href);
-    if (href.startsWith('https://github.com/')) throw new TypeError('fetch failed');
     if (href === `${DESKTOP_CDN_RELEASES}/latest/desktop.json`) return new Response(release.files['v1.2.0/desktop.json']);
-    return new Response('missing', { status: 404 });
+    throw new Error(`Unexpected request: ${href}`);
   };
-  const foundFromCdn = await latestDesktopRelease(cdnOnlyFetcher, 'stable', fingerprint, { assetKey: 'win-arm64-nsis', directAssetKey: 'win-arm64-nsis' });
-  assert.deepEqual(cdnRequests, [
-    `${DESKTOP_RELEASES}/latest/download/desktop.json`,
-    `${DESKTOP_CDN_RELEASES}/latest/desktop.json`,
-  ]);
+  const foundFromCdn = await latestDesktopRelease(cdnPrimaryFetcher, 'stable', fingerprint, { assetKey: 'win-arm64-nsis', directAssetKey: 'win-arm64-nsis' });
+  assert.deepEqual(cdnRequests, [`${DESKTOP_CDN_RELEASES}/latest/desktop.json`]);
   assert.equal(foundFromCdn?.version, '1.2.0');
   assert.equal(foundFromCdn?.downloadUrl, `${DESKTOP_CDN_RELEASES}/v1.2.0/${winArm64Name}`);
   assert.equal(foundFromCdn?.releaseNotesUrl, `${DESKTOP_RELEASES}/tag/v1.2.0`);
@@ -638,18 +634,25 @@ test('desktop discovery reads per-platform installer assets and builds direct do
     sha256: sha256(installerBytes),
   });
 
-  // Non-JSON HTML (e.g. a captive portal or block page) or a mid-body stream error on GitHub also falls back to CDN.
+  // When CDN returns non-JSON HTML (e.g. a captive portal or challenge page) or errors mid-body, discovery falls back to GitHub.
+  const htmlRequests: string[] = [];
   const htmlFound = await latestDesktopRelease(async input => {
     const href = String(input);
-    if (href.startsWith('https://github.com/')) return new Response('<html>blocked</html>', { status: 200 });
+    htmlRequests.push(href);
+    if (href.startsWith(DESKTOP_CDN_RELEASES)) return new Response('<html>blocked</html>', { status: 200 });
     return new Response(release.files['v1.2.0/desktop.json']);
   }, 'stable', fingerprint);
+  assert.deepEqual(htmlRequests, [
+    `${DESKTOP_CDN_RELEASES}/latest/desktop.json`,
+    `${DESKTOP_RELEASES}/latest/download/desktop.json`,
+  ]);
   assert.equal(htmlFound?.version, '1.2.0');
-  assert.equal(htmlFound?.layer?.url, `${DESKTOP_CDN_RELEASES}/v1.2.0/papilot-app-1.2.0.tgz`);
+  assert.equal(htmlFound?.layer?.url, `${DESKTOP_RELEASES}/download/v1.2.0/papilot-app-1.2.0.tgz`);
+  assert.deepEqual(htmlFound?.layer?.fallbackUrls, [`${DESKTOP_CDN_RELEASES}/v1.2.0/papilot-app-1.2.0.tgz`]);
 
   const streamErrorFound = await latestDesktopRelease(async input => {
     const href = String(input);
-    if (href.startsWith('https://github.com/')) {
+    if (href.startsWith(DESKTOP_CDN_RELEASES)) {
       let step = 0;
       const brokenBody = new ReadableStream<Uint8Array>({
         pull(controller) {
@@ -666,7 +669,7 @@ test('desktop discovery reads per-platform installer assets and builds direct do
     return new Response(release.files['v1.2.0/desktop.json']);
   }, 'stable', fingerprint);
   assert.equal(streamErrorFound?.version, '1.2.0');
-  assert.equal(streamErrorFound?.layer?.url, `${DESKTOP_CDN_RELEASES}/v1.2.0/papilot-app-1.2.0.tgz`);
+  assert.equal(streamErrorFound?.layer?.url, `${DESKTOP_RELEASES}/download/v1.2.0/papilot-app-1.2.0.tgz`);
 
   // Stable manifests with a mismatched installer version filename (in assets or legacy installers) are rejected.
   const mismatchedAsset = desktopRelease('v1.2.0', '1.2.0', {
@@ -682,7 +685,7 @@ test('desktop discovery reads per-platform installer assets and builds direct do
   assert.equal(foundMismatched?.installer, undefined);
   assert.equal(foundMismatched?.downloadUrl, `${DESKTOP_RELEASES}/download/v1.2.0/Papilot-1.2.0-win-arm64.exe`);
 
-  // Canceling a retry during rediscovery aborts GitHub discovery without falling back to CDN.
+  // Canceling a retry during rediscovery aborts CDN discovery without falling back to GitHub.
   const retryData = temporary();
   writeJson(path.join(retryData, 'updates/desktop/status.json'), {
     currentVersion: '1.1.0',
@@ -692,8 +695,8 @@ test('desktop discovery reads per-platform installer assets and builds direct do
     pid: 1,
   });
   const retryRequests: string[] = [];
-  let releaseGithub!: () => void;
-  const githubPending = new Promise<void>(resolve => { releaseGithub = resolve; });
+  let releaseCdn!: () => void;
+  const cdnPending = new Promise<void>(resolve => { releaseCdn = resolve; });
   const retryFixture = fixture({
     data: retryData,
     version: '1.1.0',
@@ -702,7 +705,7 @@ test('desktop discovery reads per-platform installer assets and builds direct do
     latestDesktop: (channel: 'stable' | 'dev', signal?: AbortSignal) => latestDesktopRelease(async input => {
       const href = String(input);
       retryRequests.push(href);
-      await githubPending;
+      await cdnPending;
       return new Response('', { status: 503 });
     }, channel, fingerprint, undefined, signal),
   });
@@ -710,29 +713,29 @@ test('desktop discovery reads per-platform installer assets and builds direct do
     retryFixture.updates.install('1.2.0');
     await tick();
     retryFixture.updates.cancel();
-    releaseGithub();
+    releaseCdn();
     await tick();
     await tick();
-    assert.deepEqual(retryRequests, [`${DESKTOP_RELEASES}/latest/download/desktop.json`]);
+    assert.deepEqual(retryRequests, [`${DESKTOP_CDN_RELEASES}/latest/desktop.json`]);
     assert.equal(retryFixture.updates.snapshot().phase, 'available');
   } finally {
     retryFixture.close();
   }
 
-  // A newer manifest format on GitHub must reject without falling back to an older CDN manifest.
+  // A newer manifest format on CDN must reject without falling back to an older GitHub manifest.
   const formatRequests: string[] = [];
   await assert.rejects(
     latestDesktopRelease(async input => {
       const href = String(input);
       formatRequests.push(href);
-      if (href.startsWith('https://github.com/')) {
+      if (href.startsWith(DESKTOP_CDN_RELEASES)) {
         return new Response(JSON.stringify({ format: 2, version: '2.0.0' }));
       }
       return new Response(release.files['v1.2.0/desktop.json']);
     }, 'stable', fingerprint),
     /Invalid release/,
   );
-  assert.deepEqual(formatRequests, [`${DESKTOP_RELEASES}/latest/download/desktop.json`]);
+  assert.deepEqual(formatRequests, [`${DESKTOP_CDN_RELEASES}/latest/desktop.json`]);
 
   // Dev channel never falls back to the stable CDN mirror.
   const devRequests: string[] = [];
