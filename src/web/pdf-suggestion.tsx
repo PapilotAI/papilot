@@ -129,12 +129,30 @@ export function TaskRemoveButton({ number, ai, disabled, onClick }: { number: nu
 export interface NoteDraft { text: string; base: string }
 export const noteDraft = (comment: string): NoteDraft => ({ text: comment, base: comment });
 
+/**
+ * Runs `act` once the press now starting has ended: at its click, or shortly after the release when no click follows
+ * (a drag, a scroll). Anything `act` moves on the page is then not moved under the pointer between press and click,
+ * where the click would land on another control. Returns a function that calls it off.
+ */
+function afterPress(doc: Document, act: () => void): () => void {
+  const press = new AbortController();
+  let timer: number | undefined;
+  const cancel = () => { press.abort(); window.clearTimeout(timer); };
+  const end = () => { cancel(); act(); };
+  const options = { capture: true, signal: press.signal };
+  doc.addEventListener('click', end, options);
+  doc.addEventListener('pointercancel', end, options);
+  doc.addEventListener('pointerup', () => { timer = window.setTimeout(end, 300); }, options);
+  return cancel;
+}
+
 // The PDF popover and reading list share the editor and actions. Floating cards
 // also follow their text anchor and close when the reader clicks elsewhere.
 export interface PdfNoteHandle { save: () => Promise<boolean> }
 export function PdfNoteCard({ controller, note, number, index, total, selected, busy, error, draft, onDraftChange, onToggle, onDismiss, onClose, onPrevious, onNext, onSave, onGroupChange, onEditing, destination, saveLabel, inline = false, inTask = false, header, children, anchorLayer, actionPoint }: {
   controller?: Ref<PdfNoteHandle>;
-  /** Set where there is no task to add a note to: a new note's send button saves it, and an edit has a save button. */
+  /** Set where there is no task to add a note to: a new note's send button saves it, and an edit has a save button.
+      In a list, an edit whose save failed can then be discarded too, and a press elsewhere saves once it has ended. */
   saveLabel?: string;
   onGroupChange?: (group: NoteGroup | null) => void;
   /** Cropped pages clip their marks; the card floats above them in the scroll host. */
@@ -207,16 +225,24 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
     finally { saving.current = null; }
   }
   useImperativeHandle(controller, () => ({ save: () => save('close', false) }));
+  const latestSave = useRef(save), pressElsewhere = useRef<(() => void) | null>(null);
+  latestSave.current = save;
+  useEffect(() => () => pressElsewhere.current?.(), [editing]);
   useEffect(() => {
     if (inline && !editing) return;
     const element = card.current!, doc = element.ownerDocument, view = viewOf(element) as typeof window;
     const outside = (event: PointerEvent) => {
       if (event.button !== 0) return;
       const path = event.composedPath();
-      if (!path.includes(element)) { void save('close', false); return; }
+      const leave = () => {
+        if (!inline || !saveLabel) { void save('close', false); return; }
+        pressElsewhere.current?.();
+        pressElsewhere.current = afterPress(doc, () => void latestSave.current('close', false));
+      };
+      if (!path.includes(element)) { leave(); return; }
       // In a list the editor is only the text, so the rest of the card counts
       // as elsewhere too; its own buttons save as part of what they do.
-      if (inline && editing && !path.includes(input.current!) && !path.some(node => node instanceof view.Element && node.matches('.pdf-note-tools button'))) void save('close', false);
+      if (inline && editing && !path.includes(input.current!) && !path.some(node => node instanceof view.Element && node.matches('.pdf-note-tools button, .pdf-note-discard'))) leave();
     };
     const escape = (event: KeyboardEvent) => {
       if (inline && !element.contains(doc.activeElement)) return;
@@ -229,7 +255,7 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
     doc.addEventListener('pointerdown', outside, true);
     doc.addEventListener('keydown', escape, true);
     return () => { doc.removeEventListener('pointerdown', outside, true); doc.removeEventListener('keydown', escape, true); };
-  }, [inline, editing, draft, busy, note.comment, onClose, onSave, onToggle, onDraftChange]);
+  }, [inline, saveLabel, editing, draft, busy, note.comment, onClose, onSave, onToggle, onDraftChange]);
   useLayoutEffect(() => {
     const element = input.current;
     if (element) { element.focus({ preventScroll: true }); element.setSelectionRange(element.value.length, element.value.length); }
@@ -264,6 +290,7 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
     {typeless.hint}
     {children}
     {error && <p className="inline-error" role="alert">{error}</p>}
+    {error && inline && saveLabel && editing && <button type="button" className="pdf-note-discard" disabled={busy} onClick={finish}>{t('Discard changes')}</button>}
     {!compose && <div className="pdf-note-tools">
       {note.aiReview && !destination && <span className="pdf-note-origin" title={t('AI suggestion')}>{AGENT_NAMES[note.aiReview.agent]}</span>}
       {!inline && reviewer && <NoteAuthorChip author={reviewer}/>}

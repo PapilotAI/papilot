@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import type { ShareGuestComment } from '../../share-contract.ts';
 import type { Author } from '../../shared.ts';
 import { Icon } from '../icons.tsx';
@@ -60,8 +60,12 @@ function CommentRow({
     if (window.getSelection()?.isCollapsed === false) return;
     onSelect();
   };
+  // A deletion brings the next card's Delete under the pointer, where a double-click's second click would press it.
+  const oneDelete = (event: MouseEvent<HTMLElement>) => {
+    if (event.detail > 1 && event.target instanceof Element && event.target.closest('.pdf-note-delete')) event.stopPropagation();
+  };
   return (
-    <li className={active ? 'active' : undefined} data-note={comment.clientId} aria-busy={busy ? 'true' : undefined}>
+    <li className={active ? 'active' : undefined} data-note={comment.clientId} aria-busy={busy ? 'true' : undefined} onClickCapture={oneDelete}>
       <PdfNoteCard
         inline
         note={commentToAnnotation(comment)}
@@ -81,15 +85,13 @@ function CommentRow({
             <div className="note-head">
               <button type="button" className="note-number" aria-label={t('Show note {n} on the page', { n: number })} aria-current={active ? 'true' : undefined} onClick={onSelect}>{number}</button>
               <span className="note-where">{commentWhere(comment)}</span>
+              {/* In a row that is there anyway: a line of its own would move the cards below it with every save. */}
+              {busy && <span className="share-comment-status" role="status">{busy === 'deleting' ? t('Deleting…') : t('Saving…')}</span>}
             </div>
             {comment.quote && <NoteQuote text={comment.quote} kind={comment.kind ?? undefined}/>}
           </div>
         }
-      >
-        {busy && (
-          <p className="share-comment-status" role="status">{busy === 'deleting' ? t('Deleting…') : t('Saving…')}</p>
-        )}
-      </PdfNoteCard>
+      />
     </li>
   );
 }
@@ -102,6 +104,7 @@ export function CommentsPanel({
   reviewer,
   loadState,
   deleted,
+  undoing,
   notice,
   onReload,
   onSelect,
@@ -122,13 +125,16 @@ export function CommentsPanel({
   loadState: CommentsLoadState;
   /** Whether the comment last deleted here can be brought back. */
   deleted: boolean;
+  /** Whether it is being brought back. */
+  undoing: boolean;
   notice: ReactNode;
   onReload: () => void;
   onSelect: (comment: ShareGuestComment) => void;
   onCardChange: (clientId: string, next: CardState | null) => void;
   onSave: (comment: ShareGuestComment, edit: NoteDraft) => Promise<boolean>;
   onDelete: (comment: ShareGuestComment) => void;
-  onUndoDelete: () => void;
+  /** Resolves with the clientId the comment came back with, or nothing when it did not. */
+  onUndoDelete: () => Promise<string | undefined>;
   /** The panel is leaving the screen, with whatever is being edited in it. */
   onLeave: () => void;
   onRename: () => void;
@@ -161,6 +167,13 @@ export function CommentsPanel({
     const next = listRef.current?.querySelectorAll<HTMLElement>('.note-number')[Math.min(held.index, comments.length - 1)];
     (next ?? titleRef.current)?.focus();
   }, [busy, comments]);
+
+  // Undo leaves with the comment it brings back, so focus goes to that comment.
+  const [restored, setRestored] = useState('');
+  useLayoutEffect(() => {
+    if (!restored || (document.activeElement && document.activeElement !== document.body)) return;
+    listRef.current?.querySelector<HTMLElement>(`[data-note="${restored}"] .note-number`)?.focus();
+  }, [restored]);
 
   return (
     <>
@@ -220,12 +233,15 @@ export function CommentsPanel({
             {loadState === 'loading' ? t('Loading…') : t('Select text or use a marking tool to leave a comment.')}
           </p>
         )}
-        {deleted && (
-          <div className="note-dismissed" role="status">
-            {t('Note deleted.')} <button type="button" onClick={onUndoDelete}>{t('Undo')}</button>
-          </div>
-        )}
       </div>
+
+      {/* Outside the list's scroller, so it is in view wherever the list is scrolled to. */}
+      {deleted && (
+        <div className="note-dismissed" role="status">
+          {t('Note deleted.')}{' '}
+          <button type="button" aria-disabled={undoing} onClick={() => void onUndoDelete().then(id => { if (id) setRestored(id); })}>{t('Undo')}</button>
+        </div>
+      )}
 
       <footer className="pdf-reading-notes-foot">
         <SharedWithPapilotLink/>

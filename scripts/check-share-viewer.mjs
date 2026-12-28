@@ -361,6 +361,27 @@ const loseNextAnswer = page => page.route(/\/api\/s\/comments\/[^/?]+$/, async r
   await route.abort('failed');
 }, { times: 1 });
 
+// Holds the answer to this tab's next save or deletion once the server has given it, while later ones go through.
+async function holdNextAnswer(page) {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(/\/api\/s\/comments\/[^/?]+$/, async route => {
+    const response = await route.fetch();
+    await gate;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  return release;
+}
+
+// Presses on a control as a hand does, holding the button for a moment before letting go.
+async function slowClick(page, target) {
+  const box = await target.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+}
+
 // Holds this tab's next comment list after the server has answered it, so the tab gets it as old as when it asked.
 // `answered` resolves once the server has; `deliver()` hands the answer to the tab and resolves once it has it.
 async function holdNextList(page) {
@@ -507,9 +528,12 @@ try {
     // A click elsewhere tries again; here it is the click that closes the panel.
     share.failWrites = Infinity;
     await page.getByRole('button', { name: 'Close comments' }).click();
-    await expect(page.locator('.share-comments-toggle[data-failed]')).toBeVisible();
+    await expect(page.locator('.share-banner[role="alert"]')).toContainText('One of your comments is not saved.');
+    await shot(page, '07b-unsaved-in-closed-panel');
     share.failWrites = 0;
-    await page.locator('.share-comments-toggle').click();
+    await page.locator('.share-banner').getByRole('button', { name: 'Show comments' }).click();
+    await expect(page.locator('.share-banner')).toHaveCount(0);
+    await expect(page.locator('.share-comments-toggle')).toBeVisible();
     await expect(card(page, second).locator('textarea')).toHaveValue('Move this figure next to Section 2.');
 
     // Leaving now asks the reviewer, and staying keeps the text. Saving again sends it.
@@ -647,7 +671,8 @@ try {
     await expect(reviewerName(tabA)).toHaveText('A. King');
 
     // Tab B is editing a comment when tab A deletes it and another one. Tab B's next load drops the other one and
-    // keeps the one being edited. Saving that is answered `deleted`: the card leaves with a notice.
+    // keeps the one being edited. Saving that is answered `deleted`: the card keeps the text and says so, and saving
+    // it once more adds it as a new comment.
     const saved = body => live(share).find(comment => comment.body === body);
     const [fromA, fromB, added] = ['From tab A', 'From tab B', 'Added in tab A'].map(saved);
     await editButton(card(tabB, fromA)).click();
@@ -659,12 +684,43 @@ try {
     await expect(card(tabB, added)).toHaveCount(0);
     await expect(card(tabB, fromA).locator('textarea')).toHaveValue('Edited in tab B after tab A deleted it');
     await card(tabB, fromA).locator('textarea').press('Enter');
-    await expect(tabB.locator('.share-banner')).toContainText('This comment was already deleted.');
+    const DELETED_ELSEWHERE = 'This comment was deleted in another tab. Save it again to add it as a new comment.';
+    await expect(card(tabB, fromA).locator('[role="alert"]')).toHaveText(DELETED_ELSEWHERE);
+    await expect(card(tabB, fromA).locator('textarea')).toHaveValue('Edited in tab B after tab A deleted it');
+    assert.equal(await leaveAsks(tabB), true, 'the text is not saved');
+    await shot(tabB, '11-deleted-in-other-tab');
+    await card(tabB, fromA).locator('textarea').press('Enter');
+    await expect(card(tabB, fromA)).toHaveCount(0);
+    await expect(items(tabB)).toHaveCount(2);
+    assert.ok(fromA.deletedAt, 'the deleted comment stays deleted');
+    const again = saved('Edited in tab B after tab A deleted it');
+    await expect(card(tabB, again).locator('.note-number')).toBeFocused();
+    assert.equal(await leaveAsks(tabB), false);
+    // Giving the text up instead leaves the comment deleted. A save from the note on the paper is told the same.
+    await refocus(tabA);
+    await tabB.locator('.pdf-container').evaluate(element => { element.scrollTop = 0; });
+    await tabB.locator(`.note-tag[data-note="${again.clientId}"]`).click();
+    await popover(tabB).locator('.pdf-note-text').click();
+    await popover(tabB).locator('.pdf-note-input').fill('Edited in the note on the paper');
+    await deleteButton(card(tabA, again)).click();
+    await expect(items(tabA)).toHaveCount(1);
+    await popover(tabB).locator('.pdf-note-input').press('Enter');
+    await expect(popover(tabB).locator('[role="alert"]')).toHaveText(DELETED_ELSEWHERE);
+    await popover(tabB).locator('.pdf-note-input').press('Enter');
+    await expect.poll(() => live(share).map(comment => comment.body).sort()).toEqual(['Edited in the note on the paper', 'From tab B']);
+    const third = saved('Edited in the note on the paper');
+    await expect(card(tabB, third)).toBeVisible();
+    await refocus(tabA);
+    await editButton(card(tabB, third)).click();
+    await card(tabB, third).locator('textarea').fill('Not worth keeping');
+    await deleteButton(card(tabA, third)).click();
+    await expect(items(tabA)).toHaveCount(1);
+    await card(tabB, third).locator('textarea').press('Enter');
+    await expect(card(tabB, third).locator('[role="alert"]')).toHaveText(DELETED_ELSEWHERE);
+    await card(tabB, third).getByRole('button', { name: 'Discard changes' }).click();
     await expect(items(tabB)).toHaveCount(1);
     await expect(card(tabB, fromB)).toBeVisible();
-    await shot(tabB, '11-deleted-in-other-tab');
-    await tabB.locator('.share-banner').getByRole('button', { name: 'Close' }).click();
-    await expect(tabB.locator('.share-banner')).toHaveCount(0);
+    assert.equal(live(share).length, 1);
 
     // A list the server answered before a save does not take the saved comment off the screen. The held list
     // carries a new name, so the name chip shows when the tab has it.
@@ -770,11 +826,16 @@ try {
     await expect(page.locator('.note-dismissed')).toHaveCount(0);
     assert.ok(noteB.deletedAt, 'the deleted comment stays deleted');
     assert.ok(live(share).some(comment => comment.body === 'Note B edited by keyboard' && comment.clientId !== noteB.clientId));
+    await expect(items(page).nth(2).locator('.note-number')).toBeFocused();
 
-    // An edit in a card that could not be saved, and a new note on the paper that was not sent. Another link in this tab asks first, and
-    // declining keeps the paper, the link and both texts.
+    // An edit in a card, and later a new note on the paper, neither saved. Another link in this tab asks first, and
+    // declining keeps the paper, the link and the texts.
     await editButton(card(page, noteC)).click();
     await card(page, noteC).locator('textarea').fill('Note C, rewritten and not saved');
+    await page.evaluate(token => { location.hash = `#${token}`; }, OTHER);
+    await expect.poll(() => asked.splice(0)).toEqual(['confirm: Open the other paper? Your unsaved text will be lost.']);
+    await expect.poll(() => page.evaluate(() => location.hash)).toBe(`#${TOKEN}`);
+    await expect(card(page, noteC).locator('textarea')).toHaveValue('Note C, rewritten and not saved');
     share.failWrites = Infinity;
     await writeNote(page, 'Ten minutes of careful typing', [0.7, 0.3]);
     await expect(card(page, noteC).locator('[role="alert"]')).toHaveText('Could not save');
@@ -810,6 +871,118 @@ try {
     await expect(page.getByRole('heading', { name: 'This share link has expired' })).toBeVisible();
     assert.equal(asked.length, 2);
     await expect(page.locator('.share-state-unsaved')).toHaveCount(0);
+    await context.close();
+  }
+
+  // 2c. A list that keeps still under the pointer: a press elsewhere saves an edit once it has ended, so it reaches the
+  // control it began on. Undo stays in view, brings back the edit a deleted comment held, and outlives an earlier save.
+  {
+    const TOKEN = 'tok_still_paper_12345678';
+    const share = mock.addShare(TOKEN, 'shr_still01', 'Long List Paper');
+    const reviewer = mock.addReviewer(share, 'Ada');
+    const notes = Array.from({ length: 30 }, (_, index) => mock.addComment(share, reviewer, `Comment ${index + 1}`, { rect: [0.3, 0.02 + index * 0.03, 0.3, 0.02 + index * 0.03] }));
+    const context = await desktop();
+    await remember(context, share, reviewer);
+    const page = await openTab(context, 'long list');
+    await openPaper(page, TOKEN);
+    await expect(items(page)).toHaveCount(30);
+    const top = async item => Math.round((await item.boundingBox()).y);
+
+    // Delete on another card, pressed while an edit is open: that card is the one deleted, and the edit is saved.
+    await editButton(card(page, notes[0])).click();
+    await card(page, notes[0]).locator('textarea').fill('Comment 1, edited');
+    const thirdTop = await top(card(page, notes[2]));
+    let release = hold(share, 'write');
+    await slowClick(page, deleteButton(card(page, notes[2])));
+    await expect.poll(() => share.held.write).toBe(2);
+    await expect(card(page, notes[0]).locator('.share-comment-status')).toHaveText('Saving…');
+    assert.equal(await top(card(page, notes[2])), thirdTop, 'the cards below keep their place while a save is in flight');
+    release();
+    await expect(items(page)).toHaveCount(29);
+    await expect(card(page, notes[0]).locator('.pdf-note-text')).toHaveText('Comment 1, edited');
+    assert.deepEqual(share.writes.map(write => [write.method, write.clientId]), [['PUT', notes[0].clientId], ['DELETE', notes[2].clientId]]);
+
+    // A double-click on Delete deletes one comment, though the next card's Delete is under its second click.
+    const twice = await deleteButton(card(page, notes[9])).boundingBox();
+    await page.mouse.move(twice.x + twice.width / 2, twice.y + twice.height / 2);
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect(card(page, notes[9])).toHaveCount(0);
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    await page.locator('.note-dismissed').getByRole('button', { name: 'Undo' }).click();
+    await expect(items(page)).toHaveCount(29);
+    share.writes.length = 2;
+
+    // The same with text that is too long, which is refused with a message on its card. It can be given up there.
+    await editButton(card(page, notes[0])).click();
+    await card(page, notes[0]).locator('textarea').fill('x'.repeat(SHARE_LIMITS.bodyChars + 1));
+    await slowClick(page, editButton(card(page, notes[1])));
+    await expect(card(page, notes[1]).locator('textarea')).toBeFocused();
+    await expect(card(page, notes[0]).locator('[role="alert"]')).toContainText('Shorten this comment');
+    await page.locator('.notes-panel').evaluate(element => { element.scrollTop = 0; });
+    await shot(page, '13b-too-long');
+    await card(page, notes[0]).getByRole('button', { name: 'Discard changes' }).click();
+    await expect(card(page, notes[0]).locator('.pdf-note-text')).toHaveText('Comment 1, edited');
+    await expect(items(page).locator('textarea')).toHaveCount(0);
+    assert.equal(share.writes.length, 2, 'neither sent a request');
+    assert.equal(await leaveAsks(page), false);
+
+    // A comment deleted while it is edited comes back with the edit, ready to be written on.
+    await editButton(card(page, notes[1])).click();
+    await card(page, notes[1]).locator('textarea').fill('Several careful sentences');
+    await deleteButton(card(page, notes[1])).click();
+    await expect(items(page)).toHaveCount(28);
+    const undo = page.locator('.note-dismissed').getByRole('button', { name: 'Undo' });
+    await expect(undo).toBeInViewport();
+    await shot(page, '13c-undo-long-list');
+    await undo.click();
+    await expect(items(page)).toHaveCount(29);
+    await expect(items(page).locator('textarea')).toHaveValue('Several careful sentences');
+    await expect(items(page).locator('textarea')).toBeFocused();
+    assert.equal(live(share).at(-1).body, 'Comment 2');
+    await items(page).locator('textarea').press('Enter');
+    await expect(items(page).last().locator('.pdf-note-text')).toHaveText('Several careful sentences');
+    assert.equal(live(share).at(-1).body, 'Several careful sentences');
+
+    // A save that began before a deletion, and is answered after it, leaves that deletion's Undo.
+    await editButton(card(page, notes[3])).click();
+    await card(page, notes[3]).locator('textarea').fill('Comment 4, edited');
+    release = await holdNextAnswer(page);
+    await deleteButton(card(page, notes[4])).click();
+    await expect(items(page)).toHaveCount(28);
+    await expect(undo).toBeVisible();
+    release();
+    await expect(card(page, notes[3]).locator('.pdf-note-text')).toHaveText('Comment 4, edited');
+    await expect(undo).toBeVisible();
+    // A save after it ends the offer. An Undo that fails stays on offer with the reason.
+    share.failWrites = 1;
+    await undo.click();
+    await expect(page.locator('.share-banner')).toContainText('Could not save');
+    await expect(undo).toBeFocused();
+    await page.locator('.share-banner').getByRole('button', { name: 'Close' }).click();
+    await editCard(card(page, notes[5]), 'Comment 6, edited');
+    await expect(undo).toHaveCount(0);
+
+    // An edit still open when the window crosses the panel's width is saved, once.
+    let writes = share.writes.length;
+    await editButton(card(page, notes[6])).click();
+    await card(page, notes[6]).locator('textarea').fill('Comment 7, edited');
+    await page.setViewportSize({ width: 800, height: 900 });
+    await expect(page.locator('.share-sidebar')).toHaveCount(0);
+    await expect.poll(() => notes[6].body).toBe('Comment 7, edited');
+    // So is one in the drawer when Escape closes it, or a click outside.
+    const drawer = page.locator('dialog.share-comments-drawer[open]');
+    for (const [note, close] of [[notes[7], () => page.keyboard.press('Escape')], [notes[8], () => page.mouse.click(60, 500)]]) {
+      if (await drawer.count() === 0) await page.locator('.share-comments-toggle').click();
+      await editButton(card(page, note)).click();
+      await card(page, note).locator('textarea').fill(`${note.body}, edited in the drawer`);
+      await close();
+      await expect.poll(() => note.body).toContain('edited in the drawer');
+    }
+    await expect(drawer).toHaveCount(0);
+    assert.equal(share.writes.length, writes + 3, 'each edit sent one request');
+    assert.equal(await leaveAsks(page), false);
     await context.close();
   }
 
@@ -988,16 +1161,24 @@ try {
     await expect(firstCard.locator('.pdf-note-text')).toHaveText('Tighten the introduction, edited on a phone.');
     assert.equal(first.body, 'Tighten the introduction, edited on a phone.');
 
-    // A comment deleted elsewhere: the notice shows in the drawer, which covers the page.
+    // A tap on another comment while one is edited reaches that comment, and saves the edit.
+    await editButton(firstCard).tap();
+    await firstCard.locator('textarea').fill('Tighten the introduction, edited again.');
+    const text = await drawer.locator(`.note-list > li[data-note="${second.clientId}"] .pdf-note-text`).boundingBox();
+    await page.touchscreen.tap(text.x + text.width - 8, text.y + 4);
+    await expect(drawer.locator(`.note-list > li[data-note="${second.clientId}"] textarea`)).toBeFocused();
+    await expect.poll(() => first.body).toBe('Tighten the introduction, edited again.');
+    assert.ok(share.writes.every(write => write.method === 'PUT'), 'nothing was deleted');
+
+    // A comment deleted elsewhere: its card says so, and Delete gives the text up.
     second.deletedAt = mock.now();
     const secondCard = drawer.locator(`.note-list > li[data-note="${second.clientId}"]`);
-    await editButton(secondCard).tap();
     await secondCard.locator('textarea').fill('Edited after it was deleted elsewhere');
     await secondCard.getByRole('button', { name: 'Save comment' }).tap();
-    await expect(drawer.locator('.share-banner')).toContainText('This comment was already deleted.');
+    await expect(secondCard.locator('[role="alert"]')).toContainText('This comment was deleted in another tab.');
+    await shot(page, `23-phone-deleted-elsewhere-${scheme}`);
+    await deleteButton(secondCard).tap();
     await expect(drawer.locator('.note-list > li')).toHaveCount(1);
-    await shot(page, `23-phone-deleted-notice-${scheme}`);
-    await drawer.locator('.share-banner').getByRole('button', { name: 'Close' }).tap();
 
     // A tap outside the drawer closes it.
     await page.touchscreen.tap(15, 420);

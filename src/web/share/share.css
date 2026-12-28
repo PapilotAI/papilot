@@ -100,12 +100,6 @@ html, body, #root {
   }
 }
 
-/* A comment in the closed panel is not saved. */
-.share-comments-toggle[data-failed] .notes-count {
-  background: var(--amber);
-  color: var(--menu-bg);
-}
-
 /* Actionable banners */
 .share-banner {
   display: flex;
@@ -239,15 +233,42 @@ html, body, #root {
 }
 
 .pdf-reading-notes .note-dismissed {
-  padding: 8px;
+  flex: none;
+  padding: 8px 16px;
   font-size: 12px;
+}
+
+.note-dismissed button[aria-disabled="true"] {
+  opacity: .45;
+  cursor: default;
 }
 
 /* Shown only while a comment's request is in flight. */
 .share-comment-status {
-  margin: 0;
+  flex: none;
   color: var(--text-3);
+  font-size: 11px;
+}
+
+.pdf-reading-notes .inline-error {
+  margin: 4px 0 0;
+}
+
+.pdf-note-discard {
+  justify-self: start;
+  color: var(--text-2);
   font-size: 12px;
+  text-decoration: underline;
+}
+
+.pdf-note-discard:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.pdf-note-discard:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .share-dialog-actions [aria-disabled="true"] {
@@ -582,6 +603,8 @@ html, body, #root {
 
   .share-name-chip,
   .share-comments-error .button,
+  .share-banner .button,
+  .pdf-note-discard,
   .note-dismissed button {
     min-height: 36px;
   }

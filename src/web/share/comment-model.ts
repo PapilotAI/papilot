@@ -89,10 +89,10 @@ export function commentToAnnotation(comment: ShareGuestComment): Annotation {
   };
 }
 
-/** The list with a saved comment in it: in its place when it was there, at the end (the newest) otherwise. */
-export function withComment(comments: ShareGuestComment[], saved: ShareGuestComment): ShareGuestComment[] {
-  return comments.some(comment => comment.clientId === saved.clientId)
-    ? comments.map(comment => (comment.clientId === saved.clientId ? saved : comment))
+/** The list with a saved comment in it: in the place of the one with `clientId` when that is there, at the end (the newest) otherwise. */
+export function withComment(comments: ShareGuestComment[], saved: ShareGuestComment, clientId = saved.clientId): ShareGuestComment[] {
+  return comments.some(comment => comment.clientId === clientId)
+    ? comments.map(comment => (comment.clientId === clientId ? saved : comment))
     : [...comments, saved];
 }
 
@@ -101,7 +101,7 @@ export function withComment(comments: ShareGuestComment[], saved: ShareGuestComm
  * - `touched`: a save was in flight for it at some time during the load, so the list may predate that save's
  *   answer. What this tab has (present, changed or gone) is at least as new.
  * - `held`: the reviewer has an editor or its popover open on it, and the server no longer lists it (another tab
- *   deleted it). It stays so the text being written is not lost; saving it is answered as already deleted.
+ *   deleted it). It stays so the text being written is not lost, and saving it tells the reviewer.
  * Every other comment is the server's.
  */
 export function mergeLoaded(

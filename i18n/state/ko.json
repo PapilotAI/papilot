@@ -2449,9 +2449,9 @@
     "model": "codex"
   },
   "Discard changes": {
-    "revision": "08ebb3fc7802cb3ebff7012b4d385dd89239e71a13cedea4e9c43fc79bdf49f9",
-    "textHash": "2c1b980599fa5a1c97278eef1b580aadad453cd78ccc2516fde0e66387f37181",
-    "model": "gemini-4-argon-medium"
+    "revision": "32158fa6264fde853fd418eefea086ddf7b97d3e6a02b3a8f88125120a48b071",
+    "textHash": "696920ea81bed33e74aff6bf9db829c71573097c78f85ad6cfb595aeab8a4cee",
+    "model": "gemini-4-neon-medium"
   },
   "Discard changes in {name}?": {
     "revision": "99417db02a851e73f2ce4fb238e760bdc0f3ddc5b3449b0e6d58f5979570b041",
@@ -4776,6 +4776,11 @@
     "revision": "b6f359f4d297775fe8766f4732eac0d28e646b024691be37799bc24ed3220164",
     "textHash": "413da866519c2335b9482f312d431525e06852bce3737492092a5ad6d3a0364f",
     "model": "gemini-4-argon-medium"
+  },
+  "One of your comments is not saved.": {
+    "revision": "63dc1ae8b6861fd7be173a4f0afef4625bd2598e59f3d34fbafd3760d13e60b6",
+    "textHash": "f07f5ecc1b40e30cbc2d412bedbfb68df33f93180bb989d27ca8643cd0954bd1",
+    "model": "gemini-4-neon-medium"
   },
   "Online lookups are off in Settings: only PDFs from Zotero and the ones you add are used.": {
     "revision": "33616bfa28260ce2e838f1b638c7a97241f6b94f797e473636f861dd81287c70",
@@ -7966,6 +7971,11 @@
   "This browser is not keeping site data, so your comments can't be edited after you close this tab.": {
     "revision": "05261840d1f8f1b87867ffd9c8ca38b0d6aa991f07a57a4631ecc845e3e88cd7",
     "textHash": "9e9c9a470a8ebeb0c714f99cd34834c031ea6f6c9502ff040cd4f2df7728c9e0",
+    "model": "gemini-4-neon-medium"
+  },
+  "This comment was deleted in another tab. Save it again to add it as a new comment.": {
+    "revision": "92a1eddb1a2cb069f20318aee4a39d2da14b6c96c0582dd7034f166eff5ae129",
+    "textHash": "1825ff09ad316db63fb3b8e907bc11139d954cd4836861184aa3726bc9eaa43b",
     "model": "gemini-4-neon-medium"
   },
   "This computer is currently linked to another Papilot Connect account.": {
