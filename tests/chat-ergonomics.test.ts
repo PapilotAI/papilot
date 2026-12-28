@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { AgentQuestion, TimelineItem } from '../src/shared.ts';
 import { resolveQuoteOffset } from '../src/web/chat-search.ts';
 import { renderedRange, sourceBetween, type TextPiece } from '../src/web/formula-text.ts';
-import { answerPayload, answersTo, chooseOption, digitOf, isAnswered, nextOpenQuestion, takesOwnAnswer, typingPauseLeft, writeAnswer } from '../src/web/question-draft.ts';
+import { answerPayload, answersTo, chooseOption, digitOf, isAnswered, nextOpenQuestion, questionFocusTarget, takesOwnAnswer, typingPauseLeft, writeAnswer } from '../src/web/question-draft.ts';
 import { ScrollFollow } from '../src/web/scroll-follow.ts';
 import { ComposerDraft, InactiveTaskError } from '../src/web/composer.ts';
 import { answersReplaceTool, apartFromFailures, dispatchRows, openTurns, toolState, turnProcesses } from '../src/web/turn-process.ts';
@@ -231,6 +231,20 @@ test('the next open question wraps around and ends when all are answered', () =>
   assert.equal(nextOpenQuestion({}, [scope], 0), -1);
   assert.equal(takesOwnAnswer({ ...scope, isOther: false }), false);
   assert.equal(takesOwnAnswer({ id: 'x', question: 'Why?', isOther: false }), true);
+});
+
+test('returning to a question puts Enter on the selected option before the first option', () => {
+  const question = { id: 'choice', question: 'Which version?', options: [{ label: 'Alpha' }, { label: 'Beta' }] };
+  const draft = chooseOption({}, question, 'Beta');
+  assert.equal(nextOpenQuestion(draft, [question, scope], 0), 1);
+  const options = question.options.map(({ label }) => ({
+    label, matches: (selector: string) => selector.includes('[aria-pressed="true"]') && answersTo(draft, question).includes(label),
+  }));
+  const focused = questionFocusTarget(options)!;
+  assert.equal(focused.label, 'Beta');
+  assert.deepEqual(answersTo(chooseOption(draft, question, focused.label), question), ['Beta']);
+  assert.equal(questionFocusTarget(options.slice(0, 1)), options[0]);
+  assert.equal(questionFocusTarget([]), undefined);
 });
 
 test('digits are read by key place, and a question waits for a pause in typing', () => {

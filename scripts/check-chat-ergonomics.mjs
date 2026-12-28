@@ -256,6 +256,7 @@ async function answeredFailure() {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-chat-answer-'));
   const previousData = process.env.PAPILOT_DATA;
   process.env.PAPILOT_DATA = temp;
+  await import('tsx'); // Run the server fixture under plain node as well as the UI suite.
   const [{ Store }, { Workspace }, { ClaudeAgent }] = await Promise.all([
     import('../src/server/store.ts'), import('../src/server/workspace.ts'), import('../src/server/agents.ts'),
   ]);
@@ -502,6 +503,23 @@ async function strayKeys() {
   const card = panel.locator('.request-card'), chosen = card.locator('[aria-pressed="true"]'), reply = card.getByRole('button', { name: 'Reply to Codex' });
   const press = async () => { for (const key of ['Alt+Digit1', 'Alt+Enter', 'Digit2']) await page.keyboard.press(key); await page.waitForTimeout(100); };
   await expect(card).toBeVisible();
+  // Opening Context leaves focus on its trigger outside the popover.
+  app.task.context = { tokens: 1000, window: 8000, breakdown: [
+    { id: 'cached', tokens: 600 }, { id: 'input', tokens: 300 }, { id: 'output', tokens: 100 }, { id: 'free', tokens: 7000 },
+  ] };
+  await app.refresh();
+  const meter = panel.locator('.context-meter'), popover = panel.getByRole('dialog', { name: 'Context' });
+  await meter.click();
+  await expect(popover).toBeVisible();
+  await expect(meter).toBeFocused();
+  await snap(page, 'question-context');
+  await page.keyboard.press('Digit2');
+  await page.keyboard.press('Alt+Enter');
+  await expect(chosen).toHaveCount(0);
+  await expect(reply).toBeDisabled();
+  assert.equal(answers.length, 0);
+  await page.keyboard.press('Escape');
+  await expect(popover).toBeHidden();
   // Searching the chat.
   const search = async () => { await panel.locator('.message').last().click(); await page.keyboard.press(`${process.platform === 'darwin' ? 'Meta' : 'Control'}+f`); await expect(panel.locator('.chat-find input')).toBeFocused(); };
   await search();
@@ -509,6 +527,14 @@ async function strayKeys() {
   await page.keyboard.press('Escape');
   // An answer already chosen is not sent from another field either.
   await card.getByRole('button', { name: 'Plain' }).click();
+  await meter.click();
+  await expect(popover).toBeVisible();
+  await page.keyboard.press('Alt+Digit2');
+  await expect(chosen).toHaveText(/Plain/);
+  await page.keyboard.press('Alt+Enter');
+  await expect(reply).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(popover).toBeHidden();
   await search();
   await press(); await expect(card.getByRole('button', { name: 'Plain' })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Escape');
@@ -555,6 +581,24 @@ async function slowSend() {
   await expect(composer).toHaveValue('The next one');
   await context.close();
   console.log('PASS: A send that completes late does not let a question in mid-sentence');
+}
+
+async function questionFocus() {
+  const choice = { id: 'choice', question: 'Which version?', options: [{ label: 'Alpha' }, { label: 'Beta' }] };
+  const { page, panel, context, answers } = await open({ status: 'waiting_input', requests: [ask('q1', choice, tone)] });
+  const card = panel.locator('.request-card'), beta = card.getByRole('button', { name: 'Beta' });
+  await beta.click();
+  await expect(card.locator('.question-steps')).toContainText('2/2');
+  await card.getByRole('button', { name: 'Previous question' }).click();
+  await expect(beta).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(card.locator('.question-steps')).toContainText('2/2');
+  await card.getByRole('button', { name: 'Formal' }).click();
+  await card.getByRole('button', { name: 'Reply to Codex' }).click();
+  await expect.poll(() => answers.length).toBe(1);
+  assert.deepEqual(answers[0].answers, { choice: 'Beta', tone: 'Formal' });
+  await context.close();
+  console.log('PASS: Previous restores the selected option and Enter keeps that choice');
 }
 
 async function questions(theme) {
@@ -639,7 +683,7 @@ async function mobile(theme) {
 
 try {
   // Each part has a page of its own; name some on the command line to run only those.
-  const parts = { formulas, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSwitch, strayKeys, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  const parts = { formulas, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
   // Some scenarios already open several workspaces. Starting all of them
   // together can starve the upload and keyboard timers on shared runners.
   for (const name of named.length ? named : Object.keys(parts)) await parts[name]();

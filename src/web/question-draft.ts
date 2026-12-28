@@ -46,6 +46,12 @@ export function answerPayload(draft: AnswerDraft, questions: readonly AgentQuest
   return Object.fromEntries(questions.map(question => { const answers = answersTo(draft, question); return [question.id, question.multiSelect ? answers : answers[0] ?? '']; }));
 }
 
+// A selector list alone would pick the first control in document order,
+// even when a later control is selected.
+export function questionFocusTarget<T extends { matches(selector: string): boolean }>(options: readonly T[]): T | undefined {
+  return options.find(option => option.matches('[aria-checked="true"], input:checked, [aria-pressed="true"], .selected')) ?? options[0];
+}
+
 /** The option a digit key names, 0-based. The key's place, since Option+1 types “¡” on a Mac. */
 export function digitOf(event: Pick<KeyboardEvent, 'code' | 'key'>): number | null {
   const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code)?.[1] ?? /^[1-9]$/.exec(event.key)?.[0];

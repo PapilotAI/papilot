@@ -2724,17 +2724,15 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (item.type === 'mcpToolCall') { entry.type = 'tool'; entry.text = `${item.server} / ${item.tool}`; }
     if (item.type === 'toolCall') {
       entry.type = 'tool';
+      // A result can echo a private answer even in its label. During a
+      // synchronous respond() the pending request is the only record of it.
+      const secret = previous?.meta?.answered?.some(answer => answer.secret) || [...this.requests.values()].some(request =>
+        request.taskId === task.id && request.method === 'item/tool/requestUserInput' && request.params.itemId === item.id
+        && request.params.questions?.some((question: AgentQuestion) => question.isSecret));
+      if (secret) return { ...entry, text: 'AskUserQuestion' };
       if (['failed', 'declined', 'interrupted'].includes(item.status)) {
-        // Even an error message can quote a submitted secret. Keep only the
-        // status for the entire call if any of its answers was private.
-        const secret = previous?.meta?.answered?.some(answer => answer.secret) || [...this.requests.values()].some(request =>
-          request.taskId === task.id && request.method === 'item/tool/requestUserInput' && request.params.itemId === item.id
-          && request.params.questions?.some((question: AgentQuestion) => question.isSecret));
-        if (secret && previous) entry.text = previous.text;
-        if (!secret) {
-          const detail = [item.detail, item.output, item.error?.message, item.error, item.message].find(value => typeof value === 'string' && value.trim());
-          if (detail) entry.detail = detail.slice(-40000);
-        }
+        const detail = [item.detail, item.output, item.error?.message, item.error, item.message].find(value => typeof value === 'string' && value.trim());
+        if (detail) entry.detail = detail.slice(-40000);
       }
       if (typeof item.kind === 'string') entry.tool = { kind: item.kind, ...(item.target ? { target: String(item.target) } : {}), ...(item.lines ? { lines: String(item.lines) } : {}), ...(item.place && typeof item.place === 'object' ? { place: item.place as ToolPlace } : {}) };
     }

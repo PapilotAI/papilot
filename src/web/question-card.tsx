@@ -7,11 +7,16 @@ import { errorText, t, useLanguage } from './i18n.ts';
 import { Icon } from './icons.tsx';
 import { Markdown, MarkdownInline } from './markdown.tsx';
 import { viewOf } from './owner-window.ts';
-import { answerPayload, answerTo, answersTo, chooseOption, digitOf, isAnswered, nextOpenQuestion, takesOwnAnswer, typingPauseLeft, writeAnswer, type AnswerDraft } from './question-draft.ts';
+import { answerPayload, answerTo, answersTo, chooseOption, digitOf, isAnswered, nextOpenQuestion, questionFocusTarget, takesOwnAnswer, typingPauseLeft, writeAnswer, type AnswerDraft } from './question-draft.ts';
 import './question-card.css';
 
 const ADVANCE_MS = 200;
-const OVERLAY = 'dialog, [popover], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+const OVERLAY = ':is(dialog[open], [popover]:popover-open, [aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"])';
+
+// A pointer-opened popover can leave focus on its trigger in the chat.
+function hasVisibleOverlay(doc: Document) {
+  return [...doc.querySelectorAll(OVERLAY)].some(element => element.checkVisibility({ visibilityProperty: true }));
+}
 
 export const questionsOf = (request: PendingRequest): AgentQuestion[] => request.method.endsWith('requestUserInput') ? request.params.questions || [] : [];
 
@@ -49,8 +54,9 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
   useLayoutEffect(() => {
     if (!moveFocus.current) return;
     moveFocus.current = false;
-    const options = card.current?.querySelector<HTMLElement>('.answer-options [aria-pressed="true"], .answer-options input:checked, .answer-options :is(button, input)');
-    (options ?? card.current?.querySelector<HTMLElement>('.question-own'))?.focus({ preventScroll: true });
+    if (!card.current) return;
+    const options = card.current.querySelectorAll<HTMLElement>('.answer-options :is(button, input)');
+    (questionFocusTarget([...options]) ?? card.current.querySelector<HTMLElement>('.question-own'))?.focus({ preventScroll: true });
   }, [step]);
   function choose(label: string) {
     if (!question || busy) return;
@@ -87,7 +93,12 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
       const digit = digitOf(event), confirms = event.altKey && event.key === 'Enter';
       if (digit === null && !confirms) return;
       const target = event.target as Element | null;
-      if (!target?.closest || !isRegionUsable(panel, doc) || doc.querySelector('dialog[open]') || target.closest(OVERLAY)) return;
+      if (!target?.closest || !isRegionUsable(panel, doc)) return;
+      if (hasVisibleOverlay(doc)) {
+        // Enter can also activate a focused button or submit the form natively.
+        if (confirms && card.current?.contains(target)) event.preventDefault();
+        return;
+      }
       // Only the message and the card's own fields share their keys: a search
       // or a name being typed, in this chat or outside it, keeps all of them.
       const field = target.closest<HTMLElement & { type?: string }>(EDITABLE_SELECTOR);

@@ -210,6 +210,7 @@ export const CLAUDE_CLI_MODELS = [
 ];
 class ClaudeTools {
   readonly items = new Map<string, Item>();
+  readonly questions = new Set<string>();
   readonly secret = new Set<string>();
 }
 interface ClaudeLogin { loggedIn?: boolean; authMethod?: string; apiProvider?: string; email?: string; subscriptionType?: string }
@@ -480,7 +481,13 @@ export class ClaudeAgent extends Adapter {
           // explicit ask rules and managed approvals in bypassPermissions mode.
           const id = randomUUID(), question = name === 'AskUserQuestion' && Array.isArray(input.questions);
           const questions = question ? (input.questions as { question: string; header?: string; options?: AgentQuestionOption[]; multiSelect?: boolean; isSecret?: boolean }[]) : [];
-          if (questions.some(q => q.isSecret)) tools.secret.add(toolUseID);
+          // The SDK can ask without a top-level tool_use, including from a
+          // subagent. Its result still belongs to the author's answer.
+          if (question) {
+            tools.questions.add(toolUseID);
+            tools.items.set(toolUseID, toolItem(toolUseID, name, {}));
+            if (questions.some(q => q.isSecret)) tools.secret.add(toolUseID);
+          }
           this.approvals.set(id, { resolve, input, kind: question ? 'question' : 'tool', questions: questions.map(q => q.question) });
           signal.addEventListener('abort', () => { if (this.approvals.delete(id)) { resolve({ behavior: 'deny', message: 'The turn was stopped.' }); this.notify('serverRequest/resolved', { threadId: turn.threadId, requestId: id }); } }, { once: true });
           const shown = toolItem(id, name, input);
@@ -526,10 +533,12 @@ export class ClaudeAgent extends Adapter {
           this.item(turn, item, false);
         }
       });
-    } else if (message.type === 'user' && !message.parent_tool_use_id && Array.isArray(message.message.content)) {
+    } else if (message.type === 'user' && Array.isArray(message.message.content)) {
       for (const block of message.message.content) {
-        if (block.type !== 'tool_result' || !tools.items.has(block.tool_use_id)) continue;
-        const item = tools.items.get(block.tool_use_id)!, output = typeof block.content === 'string' ? block.content : (block.content || []).map(part => part.type === 'text' ? part.text : '').join('\n');
+        if (block.type !== 'tool_result' || (message.parent_tool_use_id && !tools.questions.has(block.tool_use_id))) continue;
+        const item = tools.items.get(block.tool_use_id);
+        if (!item) continue;
+        const output = typeof block.content === 'string' ? block.content : (block.content || []).map(part => part.type === 'text' ? part.text : '').join('\n');
         // A failed question can echo the submitted answers in its result.
         const detail = item.type === 'toolCall' && block.is_error && !tools.secret.has(item.id) ? output.slice(-40000) : '';
         this.item(turn, { ...item, status: block.is_error ? 'failed' : 'completed', ...(item.type === 'commandExecution' ? { aggregatedOutput: output.slice(-40000) } : {}), ...(detail ? { detail } : {}) });

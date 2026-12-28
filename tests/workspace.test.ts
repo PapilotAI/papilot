@@ -2095,10 +2095,15 @@ test('several answers reach the agent, and answers stay in the conversation once
     const respond = claude.respond.bind(claude);
     claude.respond = (id, response) => {
       respond(id, response);
-      claude.emit('notification', { method: 'item/completed', params: { threadId: 'claude-thread', turnId: 'turn-new', item: { ...call, id: 'sync', status: 'failed', output: 'Rejected secret-value' } } });
+      claude.emit('notification', { method: 'item/completed', params: { threadId: 'claude-thread', turnId: 'turn-new', item: { ...call, id: 'sync', status: 'failed', text: 'Rejected secret-value', detail: 'Invalid secret-value', output: 'Rejected secret-value' } } });
     };
     f.workspace.answer(ask('sync', [{ id: 'q', question: 'Key?', isSecret: true }], 'sync').id, { answers: { q: 'secret-value' } });
     claude.respond = respond;
+    const sync = f.store.item(f.task.id, f.task.id + ':turn-new:sync')!;
+    assert.equal(sync.status, 'failed');
+    assert.deepEqual(sync.meta?.answered, [{ question: 'Key?', answers: [], secret: true }]);
+    assert.equal(sync.text, 'AskUserQuestion');
+    assert.equal(sync.detail, undefined);
     assert.doesNotMatch(JSON.stringify(f.store.items(f.task.id)), /secret-value/);
     // A tool can complete without a corresponding start notification.
     f.workspace.answer(ask('late', [{ id: 'q', question: 'Key?', isSecret: true }], 'late').id, { answers: { q: 'secret-value' } });
