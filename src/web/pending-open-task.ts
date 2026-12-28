@@ -26,3 +26,9 @@ export function resolvePendingOpenTask(
 export function shouldApplyOpenTask(requestedNavSeq: number, currentNavSeq: number): boolean {
   return requestedNavSeq === currentNavSeq;
 }
+
+/** An absent default must leave the next manual navigation unmarked. */
+export function startupTaskSelection(tasks: readonly { id: string; archivedAt?: number | null }[], selected: string): string | null {
+  if (selected) return null;
+  return tasks.findLast(task => !task.archivedAt)?.id || null;
+}

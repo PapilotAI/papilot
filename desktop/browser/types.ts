@@ -20,6 +20,18 @@ export interface BrowserFindOptions {
   matchCase?: boolean;
 }
 
+export function findBrowserText(
+  contents: { findInPage(text: string, options: BrowserFindOptions): number },
+  text: string,
+  options: BrowserFindOptions,
+): number {
+  return contents.findInPage(text, {
+    forward: options.forward ?? true,
+    findNext: options.findNext ?? false,
+    matchCase: options.matchCase ?? false,
+  });
+}
+
 export interface BrowserFindState {
   requestId: number;
   activeMatchOrdinal: number;
@@ -50,6 +62,7 @@ export interface BrowserTabState {
   title: string;
   favicon?: string;
   loading: boolean;
+  documentGeneration?: number;
   canGoBack: boolean;
   canGoForward: boolean;
   error?: string;

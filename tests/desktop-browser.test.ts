@@ -12,6 +12,7 @@ import {
   BROWSER_ZOOM_MAX,
   BROWSER_ZOOM_MIN,
   clampBrowserZoom,
+  findBrowserText,
   isValidBrowserKey,
   mergeBrowserFindResult,
   scaleBrowserBounds,
@@ -575,4 +576,12 @@ test('mergeBrowserFindResult handles Chromium -1 unchanged fields, stale request
     finalUpdate: true,
   }, 3);
   assert.deepEqual(empty, { requestId: 3, activeMatchOrdinal: 0, matches: 0, finalUpdate: true });
+});
+
+test('Find sends the whole query even when the first 500 characters match', () => {
+  const prefix = 'a'.repeat(500);
+  const page = prefix + 'X';
+  const contents = { findInPage: (query: string) => page.includes(query) ? 1 : 0 };
+  assert.equal(findBrowserText(contents, prefix + 'X', {}), 1);
+  assert.equal(findBrowserText(contents, prefix + 'Y', {}), 0);
 });

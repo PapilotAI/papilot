@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createPendingTaskSlot, desktopNotifications, type DesktopAlert } from '../desktop/notifications.ts';
-import { resolvePendingOpenTask, shouldApplyOpenTask } from '../src/web/pending-open-task.ts';
+import { resolvePendingOpenTask, shouldApplyOpenTask, startupTaskSelection } from '../src/web/pending-open-task.ts';
 
 const alert: DesktopAlert = { taskId: 'task-1', title: 'Review ready', body: 'Revise the abstract', sound: true };
 class FakeNotification extends EventEmitter {
@@ -131,4 +131,12 @@ test('resolvePendingOpenTask waits until snapshot loads, opens matching tasks wi
   assert.equal(shouldApplyOpenTask(0, 0), true);
   assert.equal(shouldApplyOpenTask(0, 1), false);
   assert.equal(shouldApplyOpenTask(3, 3), true);
+});
+
+test('startup marks only a real change to an unarchived task as automatic', () => {
+  const archived = { id: 'archived', archivedAt: 1 };
+  assert.equal(startupTaskSelection([], ''), null);
+  assert.equal(startupTaskSelection([archived], ''), null);
+  assert.equal(startupTaskSelection([{ id: 'first' }, { id: 'last' }, archived], ''), 'last');
+  assert.equal(startupTaskSelection([{ id: 'first' }], 'first'), null);
 });

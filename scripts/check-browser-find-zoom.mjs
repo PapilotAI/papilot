@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import staticFiles from '@fastify/static';
-import { chromium } from './playwright.mjs';
+import { afterRender, chromium } from './playwright.mjs';
 
 // Verifies:
 // 1. Cold-window notification click handoff: with a DIFFERENT saved/newest task
@@ -53,10 +53,11 @@ const git = { branch: 'main', upstream: null, ahead: 0, behind: 0, files: [], he
 const errors = [];
 fs.mkdirSync('test-results', { recursive: true });
 
-function installMock(page) {
-  return page.addInitScript(() => {
+function installMock(page, archivedOnly = false) {
+  return page.addInitScript(archivedOnly => {
     // Seed a different saved task so the default selection would be 'task-existing'.
-    try { localStorage.setItem('papilot:task', 'task-existing'); } catch {}
+    if (archivedOnly) localStorage.removeItem('papilot:task');
+    else localStorage.setItem('papilot:task', 'task-existing');
 
     const stateListeners = new Set();
     const findListeners = new Set();
@@ -109,6 +110,9 @@ function installMock(page) {
       async takeOpenTask() {
         const value = pendingOpenTask;
         pendingOpenTask = null;
+        if (archivedOnly && value) {
+          await new Promise(resolve => { window.__releaseStartup = resolve; });
+        }
         return value;
       },
       onOpenTask(listener) {
@@ -150,7 +154,14 @@ function installMock(page) {
           emitState();
           return tabs.find(t => t.tabId === tabId);
         },
-        async action(_projectId, tabId) { return tabs.find(t => t.tabId === tabId); },
+        async action(_projectId, tabId, action) {
+          const tab = tabs.find(t => t.tabId === tabId);
+          if (action === 'reload') {
+            tab.documentGeneration = (tab.documentGeneration ?? 0) + 1;
+            emitState();
+          }
+          return tab;
+        },
         async find(projectId, tabId, text, options = {}) {
           const requestId = nextFindReqId++;
           window.__findCalls.push({ projectId, tabId, text, options, requestId });
@@ -215,12 +226,59 @@ function installMock(page) {
         onShortcut(listener) { shortcutListeners.add(listener); return () => shortcutListeners.delete(listener); },
       },
     };
-  });
+  }, archivedOnly);
+}
+
+async function checkMinimumToolbar(page) {
+  const resizer = page.getByRole('separator', { name: 'Resize side panels' });
+  await resizer.press('End');
+  assert.equal(await resizer.getAttribute('aria-valuenow'), '300');
+  const panel = page.locator('.browser-panel');
+  const toolbar = panel.locator('.browser-toolbar');
+  assert.equal((await page.locator('.panel-column[data-side=right]').boundingBox()).width, 300);
+  for (const name of ['Reload page', 'Pick element or region', 'Send to paper']) {
+    const button = toolbar.getByRole('button', { name });
+    assert.ok(await button.isVisible() && await button.isEnabled(), name);
+  }
+
+  // Exercise both the compact zoom chip and the transient 100% reset indicator.
+  for (const direction of ['in', 'reset']) {
+    await page.evaluate(direction => window.papilotDesktop.browser.setZoom('paper', 'tab-arxiv', direction), direction);
+    await page.waitForFunction(percent => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent === percent,
+      direction === 'in' ? '110%' : '100%');
+    const { form, indicator, buttons, bounds } = await toolbar.evaluate(el => {
+      const box = node => node.getBoundingClientRect().toJSON();
+      const pill = el.querySelector('.browser-zoom-indicator.is-visible');
+      return {
+        bounds: box(el),
+        form: box(el.querySelector('.browser-address-form')),
+        indicator: pill.getClientRects().length ? box(pill) : null,
+        buttons: [...el.querySelectorAll('button')].filter(button => button.getClientRects().length)
+          .map(button => ({ name: button.getAttribute('aria-label'), rect: box(button) })),
+      };
+    });
+    assert.ok(form && form.width > 0);
+    if (direction === 'in') {
+      assert.ok(await toolbar.locator('.browser-zoom-reset').isVisible());
+      assert.equal(indicator, null, 'Hide the redundant indicator when the form is too narrow');
+    } else {
+      assert.ok(indicator, 'Reset feedback fits once the zoom chip disappears');
+      assert.ok(indicator.x >= form.x && indicator.x + indicator.width <= form.x + form.width
+        && indicator.y >= form.y && indicator.y + indicator.height <= form.y + form.height,
+        'The visible indicator must fit entirely inside the address form');
+    }
+    for (const { name, rect } of buttons) {
+      assert.ok(rect.x >= bounds.x && rect.x + rect.width <= bounds.x + bounds.width, name + ' must fit');
+      if (indicator) assert.ok(rect.x >= indicator.x + indicator.width || rect.x + rect.width <= indicator.x
+        || rect.y >= indicator.y + indicator.height || rect.y + rect.height <= indicator.y, name + ' overlaps zoom');
+    }
+    await panel.screenshot({ path: 'test-results/browser-find-zoom-300-' + direction + '.png', animations: 'disabled' });
+  }
 }
 
 try {
   const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1360, height: 840 } });
-  let firstState = true;
+  let firstState = true, archivedOnly = false;
   await context.route('**/api/**', async route => {
     const url = new URL(route.request().url());
     if (url.pathname === '/api/runtime/requirements') return route.fulfill({ json: readyRequirements });
@@ -236,7 +294,7 @@ try {
           csrf: 'fixture',
           browserBridge: true,
           projects: [{ id: 'paper', name: 'Fixture paper', path: '/papers/fixture', createdAt: 1 }],
-          tasks,
+          tasks: archivedOnly ? tasks.map(task => ({ ...task, archivedAt: 4000 })) : tasks,
           requests: [],
           runtime: { connected: true, authenticated: true, account: null, error: null, models: [] },
         },
@@ -310,6 +368,15 @@ try {
   await findInput.press('Shift+Enter');
   await page.waitForFunction(() => document.querySelector('.browser-find-count')?.textContent?.trim() === '1/4');
 
+  // Same-URL navigation clears native Find. Reopening runs the retained query afresh.
+  const beforeReload = await page.evaluate(() => window.__findCalls.length);
+  await page.getByRole('button', { name: 'Reload page' }).click();
+  await findBar.waitFor({ state: 'detached', timeout: 3000 });
+  await page.locator('.browser-toolbar [aria-label="Find in page"]').click();
+  await page.waitForFunction(() => document.querySelector('.browser-find-count')?.textContent === '1/4');
+  assert.equal(await page.evaluate(() => window.__findCalls.length), beforeReload + 1);
+  await findInput.focus();
+
   // 4. With focus inside the browser panel (findInput), Cmd+= zooms the browser tab!
   await page.keyboard.press('Meta+Equal');
   const pill = page.locator('.browser-zoom-indicator.is-visible');
@@ -378,12 +445,32 @@ try {
   const stopCalls = await page.evaluate(() => window.__stopFindCalls.length);
   assert.ok(stopCalls >= 1, 'Closing find bar should invoke stopFind to clear highlights');
 
+  await checkMinimumToolbar(page);
+
   // Re-open Find bar, then close the browser tab directly: stopFind cleanup on unmount must not throw an unhandled rejection!
   await page.locator('.browser-toolbar .browser-nav-btn[aria-label="Find in page"]').click();
   await findBar.waitFor();
   await page.locator('.panel-tab', { hasText: 'Fast Attention' }).getByRole('button', { name: /Close/i }).click();
   await page.waitForFunction(() => document.querySelectorAll('.browser-panel').length === 0);
   await page.waitForTimeout(50);
+
+  await page.close();
+
+  // No saved task, no automatic target. The first manual choice must invalidate the outstanding pull.
+  archivedOnly = true;
+  const archived = await context.newPage();
+  archived.on('pageerror', error => errors.push(error.message));
+  await installMock(archived, true);
+  await archived.goto(`http://127.0.0.1:${server.server.address().port}`);
+  await archived.waitForFunction(() => typeof window.__releaseStartup === 'function');
+  await archived.getByRole('button', { name: 'Show archived tasks' }).click();
+  const manual = archived.locator('.task-row[data-task="task-existing"] .task-link');
+  await manual.click();
+  await archived.locator('.task-row[data-task="task-existing"] .task-link[aria-current="page"]').waitFor();
+  await archived.evaluate(() => window.__releaseStartup());
+  await afterRender(archived);
+  await afterRender(archived);
+  assert.equal(await manual.getAttribute('aria-current'), 'page', 'Delayed startup pull overrode manual archived task');
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
   console.log('PASS: Cold-window notification delivery, sidebar focus safety, Browser Find, Zoom controls & chrome ZoomIndicator pill');

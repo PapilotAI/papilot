@@ -153,7 +153,7 @@ const shared = {
   desktopInstance: desktop ? process.env.PAPILOT_DESKTOP_INSTANCE : undefined,
   singlePaper: Boolean(singlePaperPath),
   hostChrome,
-  store, workspace, manuscripts, changes, updates, updateInstance, csrf: randomBytes(32).toString('base64url'), serialGit: gitQueue(),
+  store, workspace, manuscripts, changes, updates, updateInstance, csrf: randomBytes(32).toString('base64url'), serialGit: gitQueue(() => workspace.syncKeepAwake()),
   dist: fs.existsSync(path.join(ROOT, 'dist/index.html')) ? path.join(ROOT, 'dist') : null, version: VERSION,
 };
 const localListener = { kind: 'local' as const, port: PORT, publicOrigin: PUBLIC_ORIGIN, owner: OWNER };
@@ -275,7 +275,7 @@ if (headless && !process.env.PAPILOT_UPDATE_PROBE) {
 }
 const onManuscriptChange = () => workspace.syncKeepAwake();
 if (!process.env.PAPILOT_UPDATE_PROBE) {
-  workspace.attachKeepAwake(keepAwake, () => manuscripts.busyForUpdate || changes.busyForUpdate || shared.serialGit.busy);
+  workspace.attachKeepAwake(keepAwake, () => manuscripts.busyForUpdate || changes.busyForUpdate || shared.serialGit.isBusy());
   manuscripts.on('change', onManuscriptChange);
   const fastStart = Boolean(hostChrome || singlePaperPath || process.env.PAPILOT_FAST_START === '1');
   if (fastStart) void manuscripts.warm().catch(() => undefined);

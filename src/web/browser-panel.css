@@ -148,6 +148,7 @@
 }
 
 .browser-address-form {
+  container: browser-address / inline-size;
   position: relative;
   display: flex;
   flex: 1 1 auto;
@@ -309,6 +310,8 @@
   position: absolute;
   inset-block-start: 50%;
   inset-inline-end: 4px;
+  max-inline-size: calc(100% - 8px);
+  overflow: clip;
   z-index: 20;
   pointer-events: none;
   user-select: none;
@@ -325,6 +328,16 @@
   box-shadow: var(--shadow-sm);
   opacity: 0;
   transform: translateY(-50%) scale(0.96);
+}
+
+/* The persistent zoom button already shows the percentage in a crowded toolbar. */
+@container browser-address (inline-size < 64px) {
+  .browser-zoom-indicator { display: none; }
+}
+
+@container (inline-size <= 340px) {
+  .browser-toolbar { gap: 2px; padding-inline: 4px; }
+  .browser-address { padding-inline: 4px; }
 }
 
 .browser-zoom-indicator.is-visible {

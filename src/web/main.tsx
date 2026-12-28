@@ -109,7 +109,7 @@ import { NOTE_RETURN_HISTORY, NoteResultsProvider } from './note-results.tsx';
 import { PanelGroups, usePanelLayout, type PanelTab } from './panel-groups.tsx';
 import { browserTab, browserTabId, chatTab, chatTask, frontTab, groupOf, NEW_TASK, normalize, openTab, SOURCE, TASK_SOURCE } from './panel-layout.ts';
 import { BrowserTabView, browserTabLabel, type BrowserPdfImportState } from './browser-panel.tsx';
-import { resolvePendingOpenTask, shouldApplyOpenTask } from './pending-open-task.ts';
+import { resolvePendingOpenTask, shouldApplyOpenTask, startupTaskSelection } from './pending-open-task.ts';
 import { buildElementResource, safeHttpUrl, type BrowserResourceCapture } from './browser-workflows.ts';
 import type { BrowserDownloadRecord, ProjectBrowserSnapshot } from '../../desktop/browser/types.ts';
 import type { BrowserControlSnapshot, BrowserPendingDialog } from '../../desktop/browser/protocol.ts';
@@ -1474,7 +1474,11 @@ function App() {
         for (const id of answerDrafts.current.keys()) if (!next.requests.some(r => r.id === id)) answerDrafts.current.delete(id);
         if (selection && !next.tasks.some(t => t.id === selection)) { autoSelectionRef.current = true; setSelected(''); }
         // An empty saved task is the manuscript, not a missing preference.
-        if (!loaded.current) { loaded.current = true; if (!isPlayground && savedTask === null && !selection) { autoSelectionRef.current = true; setSelected(next.tasks.filter(task => !task.archivedAt).at(-1)?.id || ''); } }
+        if (!loaded.current) {
+          loaded.current = true;
+          const initial = !isPlayground && savedTask === null ? startupTaskSelection(next.tasks, selection) : null;
+          if (initial) { autoSelectionRef.current = true; setSelected(initial); }
+        }
       });
       const selection = selectedRef.current;
       if (!(document.hidden && !popoutVisible()) && selection && snapshotRef.current?.tasks.some(t => t.id === selection)) await refreshTimeline(selection);

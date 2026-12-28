@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import {
   createCallbackKeepAwakeBackend,
   createOsKeepAwakeBackend,
@@ -11,6 +11,7 @@ import {
 import { attachBackendKeepAwake, desktopKeepAwake, type ElectronPowerSaveBlocker } from '../desktop/keep-awake.ts';
 import fs from 'node:fs';
 import path from 'node:path';
+import { gitQueue } from '../src/server/app.ts';
 import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import type { AgentRuntime } from '../src/server/agents.ts';
@@ -360,70 +361,104 @@ test('WSL runtime bridge enables desktop keep-awake env and forwards keep-awake 
   assert.match(wslRuntime, /send\(\{ type: 'papilot:ready', url, instance, keepAwake: latestKeepAwake \}\)/);
 });
 
-test('Workspace.attachKeepAwake drives inhibitor from busyStatus().computing and releases for waiting_input and close', async t => {
+test('WSL fallback discards a failed candidate’s explicit update before the idle backend is ready', () => {
+  const bridge = new EventEmitter();
+  const desktop = desktopKeepAwake({ start: () => 1, stop() {}, isStarted: () => true });
+  const detach = attachBackendKeepAwake(bridge, desktop, () => true);
+  bridge.emit('message', { type: 'papilot:keep-awake', active: true });
+  assert.equal(desktop.active, true);
+  bridge.emit('message', { type: 'papilot:keep-awake-reset' });
+  assert.equal(desktop.active, false);
+  bridge.emit('message', { type: 'papilot:ready', instance: 'bundled', keepAwake: false });
+  assert.equal(desktop.active, false);
+  bridge.emit('message', { type: 'papilot:ready', instance: 'next', keepAwake: true });
+  assert.equal(desktop.active, true, 'ready handshakes work again after replacement');
+  detach();
+  desktop.close();
+});
+
+function awakeWorkspace(t: TestContext) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const store = new Store(':memory:');
-  const fakeAgent = Object.assign(new EventEmitter(), {
-    start: async () => {},
-    request: async () => ({}),
-    respond: () => {},
-    close: async () => {},
+  const agent = Object.assign(new EventEmitter(), {
+    start: async () => {}, request: async () => ({}), respond: () => {}, close: async () => {},
   }) as unknown as AgentRuntime;
-  const workspace = new Workspace(store, fakeAgent, async () => ({ url: 'http://unused', token: '', get: async () => ({}), post: async () => ({}) }) as any);
-
+  const workspace = new Workspace(store, agent, async () => { throw new Error('offline'); });
+  t.after(async () => { await workspace.close(); store.close(); });
+  const project = { id: 'paper', name: 'Test', path: '/unused', createdAt: 1 };
+  store.saveProject(project);
+  const task = store.saveTask({
+    id: 'task', projectId: project.id, name: 'task', title: 'Test', instructions: 'Edit',
+    worktree: project.path, threadId: 'thread', turnId: 'turn', model: null, effort: null,
+    status: 'reviewing', createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null,
+  });
   const toggles: boolean[] = [];
   const controller = new KeepAwakeController({
     backend: createCallbackKeepAwakeBackend(active => toggles.push(active)),
   });
-  workspace.attachKeepAwake(controller);
+  const serialGit = gitQueue(() => workspace.syncKeepAwake());
+  workspace.attachKeepAwake(controller, serialGit.isBusy);
+  return { workspace, store, task, controller, toggles, agent, serialGit };
+}
 
-  try {
-    const project = { id: 'proj-keep-awake', name: 'Test', path: '/tmp/papilot-keep-awake-test', createdAt: Date.now() };
-    store.saveProject(project);
-    const task = store.saveTask({
-      id: 'task-keep-awake',
-      projectId: project.id,
-      name: 'task-keep-awake',
-      title: 'Compile check',
-      instructions: 'Run build',
-      worktree: '/tmp/papilot-keep-awake-test',
-      threadId: null,
-      turnId: null,
-      model: null,
-      effort: null,
-      status: 'queued',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      feedbackCursor: 0,
-      error: null,
-      review: null,
-    });
-
-    // Newly queued/running task triggers computing -> acquires keep-awake.
-    store.updateTask(task.id, { status: 'running' });
-    assert.equal(workspace.busyStatus().computing, true);
+test('only live turns inhibit sleep, with grace for user input and immediate release on close', async t => {
+  const { workspace, store, task, controller, toggles, agent } = awakeWorkspace(t);
+  store.updateTask(task.id, { status: 'queued' });
+  assert.equal(controller.active, false);
+  (workspace as any).active.set(task.id, { taskId: task.id, status: 'running' });
+  store.updateTask(task.id, { status: 'running' });
+  assert.deepEqual(toggles, [true]);
+  agent.emit('request', { id: 1, method: 'item/commandExecution/requestApproval', params: { threadId: task.threadId } });
+  assert.deepEqual(workspace.busyStatus(), { computing: false, waitingForUser: true });
+  assert.equal(controller.pendingRelease, true);
+  t.mock.timers.tick(RELEASE_GRACE_MS);
+  assert.deepEqual(toggles, [true, false]);
+  await workspace.exclusiveCommit(task.projectId, async () => {
     assert.equal(controller.active, true);
-    assert.deepEqual(toggles, [true]);
+  });
+  assert.equal(controller.pendingRelease, true);
+  await workspace.close();
+  assert.deepEqual(toggles, [true, false, true, false]);
+});
 
-    // Transitioning to waiting_input (waitingForUser=true, computing=false) starts 60s grace and releases.
-    store.updateTask(task.id, { status: 'waiting_input' });
-    assert.deepEqual(workspace.busyStatus(), { computing: false, waitingForUser: true });
-    assert.equal(controller.active, true);
-    assert.equal(controller.pendingRelease, true);
+for (const action of ['deletion', 'review']) test(`failed ${action} still blocks updates but releases sleep inhibition`, async t => {
+  const { workspace, store, task, controller, toggles } = awakeWorkspace(t);
+  const pending = action === 'deletion'
+    ? workspace.deleteTask(task.id)
+    : workspace.reviewWrite(task.id, true, async () => { throw new Error('offline'); },
+      { route: '/api/tasks/task/decide', body: { id: 'decision', action: 'accept' } });
+  assert.equal(controller.active, true);
+  assert.equal(controller.pendingRelease, false);
+  await assert.rejects(pending, /offline/);
+  const saved = store.task(task.id);
+  assert.equal(saved.status, action === 'deletion' ? 'deleting' : 'uncertain');
+  if (action === 'review') assert.ok(saved.pendingReview);
+  assert.equal(workspace.busyForUpdate, true);
+  assert.equal(controller.pendingRelease, true);
+  t.mock.timers.tick(RELEASE_GRACE_MS);
+  assert.deepEqual(toggles, [true, false]);
+});
 
-    t.mock.timers.tick(RELEASE_GRACE_MS);
-    assert.equal(controller.active, false);
-    assert.deepEqual(toggles, [true, false]);
+test('workspace change bursts and the reconciliation poll never scan saved tasks for sleep inhibition', t => {
+  const { workspace, store, task } = awakeWorkspace(t);
+  for (let i = 1; i < 1000; i++) store.saveTask({ ...task, id: 'saved-' + i });
+  const scans = t.mock.method(store, 'tasks');
+  for (let i = 0; i < 100; i++) workspace.emit('change');
+  t.mock.timers.tick(5_000);
+  assert.equal(scans.mock.callCount(), 0);
+});
 
-    // Re-entering building re-acquires; workspace.close() releases immediately.
-    store.updateTask(task.id, { status: 'building' });
-    assert.equal(controller.active, true);
-    assert.deepEqual(toggles, [true, false, true]);
-
-    await workspace.close();
-    assert.equal(controller.active, false);
-    assert.deepEqual(toggles, [true, false, true, false]);
-  } finally {
-    store.close();
-  }
+test('Git work acquires immediately and releases after the last queued operation fails', async t => {
+  const { serialGit, controller, toggles } = awakeWorkspace(t);
+  const first = serialGit('paper', async () => {});
+  const last = serialGit('paper', async () => {
+    assert.equal(controller.pendingRelease, false);
+    throw new Error('Git failed');
+  });
+  assert.equal(controller.active, true);
+  await first;
+  await assert.rejects(last, /Git failed/);
+  assert.equal(controller.pendingRelease, true);
+  t.mock.timers.tick(RELEASE_GRACE_MS);
+  assert.deepEqual(toggles, [true, false]);
 });

@@ -69,7 +69,11 @@ export function attachBackendKeepAwake(
   const onMessage = (message: unknown) => {
     if (!isCurrent() || !message || typeof message !== 'object') return;
     const record = message as Record<string, unknown>;
-    if (record.type === 'papilot:keep-awake' && typeof record.active === 'boolean') {
+    if (record.type === 'papilot:keep-awake-reset') {
+      // A WSL bridge may outlive several backend attempts.
+      sawExplicitUpdate = false;
+      controller.setActive(false);
+    } else if (record.type === 'papilot:keep-awake' && typeof record.active === 'boolean') {
       sawExplicitUpdate = true;
       controller.setActive(record.active);
     } else if (record.type === 'papilot:ready' && typeof record.keepAwake === 'boolean' && !sawExplicitUpdate) {

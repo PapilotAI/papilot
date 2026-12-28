@@ -26,6 +26,7 @@ import {
   BROWSER_PARTITION,
   BROWSER_TITLE_MAX,
   clampBrowserZoom,
+  findBrowserText,
   isValidBrowserKey,
   mergeBrowserFindResult,
   scaleBrowserBounds,
@@ -908,7 +909,7 @@ export class BrowserManager {
     const tabs: BrowserTabState[] = [];
     for (const tabId of project.tabIds) {
       const entry = this.entries.get(tabId);
-      if (entry) tabs.push({ ...entry.state });
+      if (entry) tabs.push({ ...entry.state, documentGeneration: entry.generation });
     }
     return { projectId, tabs, activeTabId: project.activeTabId };
   }
@@ -1058,8 +1059,7 @@ export class BrowserManager {
     if (!isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) return 0;
     const entry = this.entries.get(tabId);
     if (!entry || entry.projectId !== projectId) return 0;
-    const trimmed = text.slice(0, 500);
-    if (!trimmed) {
+    if (!text) {
       this.stopFindInPage(projectId, tabId);
       return 0;
     }
@@ -1068,11 +1068,7 @@ export class BrowserManager {
     if (options.findNext === true) {
       entry.findState = null;
     }
-    const requestId = view.webContents.findInPage(trimmed, {
-      forward: options.forward ?? true,
-      findNext: options.findNext ?? false,
-      matchCase: options.matchCase ?? false,
-    });
+    const requestId = findBrowserText(view.webContents, text, options);
     entry.activeFindRequestId = requestId;
     return requestId;
   }

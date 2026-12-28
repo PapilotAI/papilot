@@ -131,25 +131,30 @@ if (action === 'install') {
     env.PAPILOT_DESKTOP_KEEP_AWAKE = '1';
     const next = startBackend({ node: process.execPath, root: folder, data, log: backendLog, env });
     backend = next;
-    let latestKeepAwake = false;
+    let latestKeepAwake = false, explicit = false;
     const onKeepAwake = message => {
       if (backend !== next || stopping) return;
       if (message?.type === 'papilot:keep-awake' && typeof message.active === 'boolean') {
+        explicit = true;
         latestKeepAwake = message.active;
         send(message);
-      } else if (message?.type === 'papilot:ready' && typeof message.keepAwake === 'boolean') {
+      } else if (!explicit && message?.type === 'papilot:ready' && typeof message.keepAwake === 'boolean') {
         latestKeepAwake = message.keepAwake;
       }
     };
     next.child.on('message', onKeepAwake);
+    const detachKeepAwake = () => {
+      next.child.off('message', onKeepAwake);
+      if (backend === next && (explicit || latestKeepAwake)) send({ type: 'papilot:keep-awake-reset' });
+    };
     let url;
-    try { url = await next.ready; } catch (error) { next.child.off('message', onKeepAwake); await next.stop(); reportLog(); throw error; }
+    try { url = await next.ready; } catch (error) { detachKeepAwake(); await next.stop(); reportLog(); throw error; }
     // Reject an incompatible update here so startServer can fall back to the
     // bundled version before Windows checks localhost forwarding.
     const health = await fetch(url + '/api/health', { signal: AbortSignal.timeout(3000) }).then(response => response.json()).catch(() => null);
-    if (health?.desktopInstance !== instance) { next.child.off('message', onKeepAwake); await next.stop(); throw new Error('The WSL backend did not identify this launch.'); }
+    if (health?.desktopInstance !== instance) { detachKeepAwake(); await next.stop(); throw new Error('The WSL backend did not identify this launch.'); }
     options.port = Number(new URL(url).port);
-    next.child.once('exit', code => { next.child.off('message', onKeepAwake); if (!stopping && !switching && backend === next) { reportLog(); process.exit(code || 1); } });
+    next.child.once('exit', code => { detachKeepAwake(); if (!stopping && !switching && backend === next) { reportLog(); process.exit(code || 1); } });
     next.child.once('disconnect', () => { for (const id of [...unanswered]) busy(id); });
     next.child.on('message', message => {
       if (message?.type === 'papilot:keep-awake') return;

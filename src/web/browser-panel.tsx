@@ -289,7 +289,7 @@ export function BrowserTabView({
       void api?.cancelPicker?.(projectId, tab.tabId)?.catch(() => undefined);
       void api?.stopFind?.(projectId, tab.tabId)?.catch(() => undefined);
     };
-  }, [api, projectId, tab.tabId, tab.url]);
+  }, [api, projectId, tab.tabId, tab.url, tab.documentGeneration]);
 
   // Clear active highlights when tab becomes hidden or popped out.
   useEffect(() => {
