@@ -2,6 +2,7 @@ import { ResourceProvider } from '../../src/web/resources.tsx';
 import { createRoot } from 'react-dom/client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createConversation } from '../../src/web/conversation.tsx';
+import type { AnswerDraft } from '../../src/web/question-draft.ts';
 import { ComposerDraft } from '../../src/web/composer.ts';
 import { composerHistory } from '../../src/web/input-history.ts';
 import { browserStorage } from '../../src/web/storage.ts';
@@ -19,7 +20,7 @@ function Chat() {
   const [items, setItems] = useState<TimelineItem[]>([]), [error, setError] = useState(''), [loading, setLoading] = useState(true), [pausing, setPausing] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const task = data?.task, id = task?.id;
-  const answers = useRef(new Map<string, Record<string, string>>());
+  const answers = useRef(new Map<string, AnswerDraft>());
   const composer = useMemo(() => new ComposerDraft('papilot:vscode:task:' + id, browserStorage, () => crypto.randomUUID()), [id]);
   useEffect(() => { if (Array.isArray(data?.snapshot?.inputHistory)) composerHistory.sync(data.snapshot.inputHistory); }, [data?.snapshot?.inputHistory]);
   const report = (error: unknown) => setError(error instanceof Error ? error.message : String(error));
