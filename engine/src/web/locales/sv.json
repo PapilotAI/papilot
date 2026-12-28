@@ -70,7 +70,7 @@
   "Entry": "Post",
   "Feedback queued": "Återkoppling i kö",
   "Feedback sent · Agent is working": "Återkoppling skickad · Agenten arbetar",
-  "Finish or abort the merge in the Git panel before staging or reverting changes.": "Slutför eller avbryt sammanslagningen i Git-panelen innan du köar eller återställer ändringar.",
+  "Finish or abort the merge in the Git panel before reverting changes.": "Slutför eller avbryt sammanslagningen i Git-panelen innan du återställer ändringar.",
   "Finished": "Slutförd",
   "From task: {title}": "Från uppgift: {title}",
   "From {n} task": "Från {n} uppgift",

@@ -81,20 +81,18 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
     .bar .accept-all::before,.bar .reject-all::before{width:12px;height:12px}
     .change-head .actions .accept,.bar .accept-all{--icon:var(--icon-check)}.change-head .actions .reject,.bar .reject-all{--icon:var(--icon-cross)}.change-head .actions .comment{--icon:var(--icon-comment)}
     .change-head .actions .accept::before,.bar .accept-all::before{background:var(--green)}.change-head .actions .reject::before,.bar .reject-all::before{background:var(--red)}.change-head .actions .comment::before{background:var(--accent)}
-    .change-head .actions :is(.accept,.reject,.comment,.skip,.unstage){color:var(--text)}
-    /* Uncommitted changes: Stage is the check, Unstage a minus and Revert an
-       arrow back. The last revert is undone from the bar. */
-    :root{--icon-minus:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round'><path d='M5 12h14'/></svg>");--icon-revert:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><path d='M9 14 4 9l5-5'/><path d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/></svg>")}
-    .change-head .actions .unstage::before{content:"";flex:none;width:16px;height:16px;background:var(--text-2);-webkit-mask:var(--icon-minus) center/contain no-repeat;mask:var(--icon-minus) center/contain no-repeat}
+    .change-head .actions :is(.accept,.reject,.comment,.skip){color:var(--text)}
+    /* Revert is an arrow back in Uncommitted. */
+    :root{--icon-revert:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><path d='M9 14 4 9l5-5'/><path d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/></svg>")}
     [data-mode=changes] .change-head .actions .reject{--icon:var(--icon-revert)}
-    .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--r);background:transparent;color:var(--text);font-size:0;flex:none;transition:background-color .15s}
-    .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source)::before{content:"";flex:none;width:16px;height:16px;forced-color-adjust:none;-webkit-mask:var(--icon) center/contain no-repeat;mask:var(--icon) center/contain no-repeat}
-    .edits-row-actions .accept{--icon:var(--icon-check)}.edits-row-actions .reject{--icon:var(--icon-cross)}.edits-row-actions .comment{--icon:var(--icon-comment)}.edits-row-actions .unstage{--icon:var(--icon-minus)}.edits-row-actions .edits-row-source{--icon:var(--icon-source)}
+    .edits-row-actions button:is(.accept,.reject,.comment,.edits-row-source){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--r);background:transparent;color:var(--text);font-size:0;flex:none;transition:background-color .15s}
+    .edits-row-actions button:is(.accept,.reject,.comment,.edits-row-source)::before{content:"";flex:none;width:16px;height:16px;forced-color-adjust:none;-webkit-mask:var(--icon) center/contain no-repeat;mask:var(--icon) center/contain no-repeat}
+    .edits-row-actions .accept{--icon:var(--icon-check)}.edits-row-actions .reject{--icon:var(--icon-cross)}.edits-row-actions .comment{--icon:var(--icon-comment)}.edits-row-actions .edits-row-source{--icon:var(--icon-source)}
     [data-mode=changes] .edits-row-actions .reject{--icon:var(--icon-revert)}
-    .edits-row-actions .accept::before{background:var(--green)}.edits-row-actions .reject::before{background:var(--red)}.edits-row-actions .comment::before{background:var(--accent)}.edits-row-actions .unstage::before,.edits-row-actions .edits-row-source::before{background:var(--text-2)}
-    .edits-row-actions .accept:hover:not(:disabled){background:var(--green-soft)}.edits-row-actions .reject:hover:not(:disabled){background:var(--red-soft)}.edits-row-actions .comment:hover:not(:disabled){background:var(--accent-soft)}.edits-row-actions .unstage:hover:not(:disabled),.edits-row-actions .edits-row-source:hover:not(:disabled){background:var(--bg-muted)}
-    :root[data-papilot-phone] .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source){width:40px;height:36px}
-    :root[data-papilot-phone] .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source)::before{width:18px;height:18px}
+    .edits-row-actions .accept::before{background:var(--green)}.edits-row-actions .reject::before{background:var(--red)}.edits-row-actions .comment::before{background:var(--accent)}.edits-row-actions .edits-row-source::before{background:var(--text-2)}
+    .edits-row-actions .accept:hover:not(:disabled){background:var(--green-soft)}.edits-row-actions .reject:hover:not(:disabled){background:var(--red-soft)}.edits-row-actions .comment:hover:not(:disabled){background:var(--accent-soft)}.edits-row-actions .edits-row-source:hover:not(:disabled){background:var(--bg-muted)}
+    :root[data-papilot-phone] .edits-row-actions button:is(.accept,.reject,.comment,.edits-row-source){width:40px;height:36px}
+    :root[data-papilot-phone] .edits-row-actions button:is(.accept,.reject,.comment,.edits-row-source)::before{width:18px;height:18px}
     .bar .ghost.undo{flex-shrink:0;white-space:nowrap}
     /* A single compact 32px row: location yields space to the change's controls. */
     .change-head{flex-wrap:nowrap;gap:4px;padding:2px 4px 2px 8px}
@@ -108,7 +106,7 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
     .change-head .unit-chips{flex:0 1 auto;min-width:0;overflow-x:auto}
     .change-head .actions>*{order:6}
     .change-head .link{order:7}
-    .change-head .unit-focus-group button:is(.accept,.reject,.comment,.unstage){width:28px;height:28px}
+    .change-head .unit-focus-group button:is(.accept,.reject,.comment){width:28px;height:28px}
     :root:not([data-papilot-phone]) .change-head .position,:root:not([data-papilot-phone]) .change-head .complete{display:none}
     .change-head .actions .undo:disabled{display:none}
     .change-head .actions .nav{flex:none}
@@ -188,12 +186,12 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
     }
     /* Keep readable names and shortcut hints while drawing only the icons. */
     :root{--icon-source:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 16'/></svg>")}
-    :root .change-head .actions button:is(.accept,.reject,.comment,.unstage,.skip){width:28px;padding:0;gap:0;font-size:0;flex:none}
+    :root .change-head .actions button:is(.accept,.reject,.comment,.skip){width:28px;padding:0;gap:0;font-size:0;flex:none}
     .change-head .actions .skip::before{content:"";width:16px;height:16px;background:currentColor;--skip-icon:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m5 5 7 7-7 7M19 5v14'/></svg>");-webkit-mask:var(--skip-icon) center/contain no-repeat;mask:var(--skip-icon) center/contain no-repeat}
     .change-head .source-toggle{width:28px;padding:0;justify-content:center;font-size:0}
     .change-head .source-toggle::before{content:"";width:16px;height:16px;background:currentColor;-webkit-mask:var(--icon-source) center/contain no-repeat;mask:var(--icon-source) center/contain no-repeat}
-    :root[data-papilot-phone] .change-head .actions button:is(.accept,.reject,.comment,.unstage,.skip){width:44px;flex:1 1 auto}
-    :root[data-papilot-phone] .change-head .actions button:is(.accept,.reject,.comment,.unstage,.skip)::before{width:18px;height:18px}
+    :root[data-papilot-phone] .change-head .actions button:is(.accept,.reject,.comment,.skip){width:44px;flex:1 1 auto}
+    :root[data-papilot-phone] .change-head .actions button:is(.accept,.reject,.comment,.skip)::before{width:18px;height:18px}
     /* Reserve the outer tools' row when there is too little room. Keep
        progress, navigation and explicit batch-action labels; drop only the
        redundant batch count first, then stack cleanly to a second row. */

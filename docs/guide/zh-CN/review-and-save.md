@@ -21,11 +21,13 @@
 | **4. 在 `Uncommitted` 中点击 `Commit…`** | 不变 | 不变 | 在当前分支**新增一条提交**，包含所有未提交的改动 | 若已关联 **Overleaf** 会同步；**Git 远端依然未推送** |
 | **5. `Version Management → Sync`（或 `Push`）** | 不变 | 不变 | 如有远端更新先拉取合并 | **推送到远端 Git 仓库**（如 GitHub） |
 
-**具体示例**：假设你让 Codex 重写第 3 节（共产生 3 处改动），你接受了其中 2 处、拒绝了 1 处。在点击 **Apply** 之前，论文目录里的 `section3.tex` 没有任何变化。**Apply** 会把那 2 处已接受的修改写进 `section3.tex`，任务中显示 **In your paper, not committed yet**。点击旁边的 **Commit…** 打开稿件的 **Uncommitted** 视图：这 2 处修改在那里标有 **From task: 重写第 3 节**，旁边是你在 `intro.tex` 里的改动。工具栏中的 **Commit…** 会把两个文件一起提交。如果只想提交任务的修改，请在 [Git 与版本历史](git-and-history.md)的 Git 面板中暂存 `section3.tex` 后从那里提交。在你点击 **Sync** 或 **Push** 之前，不会推送到 GitHub。
+**具体示例**：假设你让 Codex 重写第 3 节（共产生 3 处改动），你接受了其中 2 处、拒绝了 1 处。在点击 **Apply** 之前，论文目录里的 `section3.tex` 没有任何变化。**Apply** 会把那 2 处已接受的修改写进 `section3.tex`，任务中显示 **Added to the paper**。点击旁边的 **Commit…** 打开稿件的 **Uncommitted** 视图：这 2 处修改在那里标有 **From task: 重写第 3 节**，旁边是你在 `intro.tex` 里的改动。工具栏中的 **Commit…** 会把两个文件一起提交。如果只想提交 `section3.tex` 中的修改，请在[Git 与版本历史](git-and-history.md)的 Git 面板中暂存整个文件后提交。在你点击 **Sync** 或 **Push** 之前，不会推送到 GitHub。
 
 **只提交一个任务**：**Apply** 旁边的 **Apply and commit…** 会应用此任务，并只提交它已接受的修改，你其他未提交的改动保持不变。如果另一处未提交的改动（例如另一个任务的修改）也改动了相同段落，这次提交只能按此任务修改后的样子提交这些段落。Papilot 会先给出警告并按文件展示提交的确切内容，你点击 **Commit together** 后才会提交。也可以点击 **Apply without committing**，先在 **Uncommitted** 中查看全部改动，再从那里提交。
 
 **期间论文有变化时**：如果任务已接受的修改与任务开始后论文目录中变化过的段落重叠，**Apply** 会先请 Papilot（或 **Settings → Git** 中选定的冲突处理智能体）准备一份合并建议。审阅后点击 **Confirm and apply**；或点击 **Keep latest wording and apply**，在重叠段落保留你较新的文字。
+
+如果应用或提交中断，请点击 **Retry apply** 或 **Retry commit** 继续之前的操作。重试提交时会沿用原来的提交说明。
 
 ## 审阅所有未提交的改动
 
@@ -35,7 +37,7 @@
 - **还原或提交**：**Revert** 把论文目录中的一处改动恢复为已提交的文字。工具栏中的 **Commit…** 一次提交所有未提交的改动。
 - **左右对照**：在桌面窗口（≥ 720 px）中，缩放控件旁的双页按钮会把上次提交放在左边、论文目录的当前内容放在右边，与任务审阅一致。
 
-**Version Management** 中的 Git 面板在 **Changes** 下按文件以文本差异列出同样的未提交改动。只想提交其中一部分时，请在那里暂存。
+**Version Management** 中的 Git 面板按文件显示文本差异。只想提交部分文件时，请在那里按文件暂存。如果你暂存了一处修改，又把磁盘上的文件恢复到上次提交的版本，**Uncommitted** 会保留这处暂存的修改。它还会跳过 `paper.aux` 等新生成的编译文件。对于已暂存的删除操作，即使磁盘上还留有被 Git 忽略的副本，也会按删除提交。
 
 ## 对结果不满意时再改一轮，以及被拒绝改动的处理
 

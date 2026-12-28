@@ -70,7 +70,7 @@
   "Entry": "항목",
   "Feedback queued": "피드백 대기열에 추가됨",
   "Feedback sent · Agent is working": "피드백 전송됨 · 에이전트 작업 중",
-  "Finish or abort the merge in the Git panel before staging or reverting changes.": "변경 사항을 스테이징하거나 되돌리기 전에 Git 패널에서 병합을 완료하거나 중단하세요.",
+  "Finish or abort the merge in the Git panel before reverting changes.": "변경 사항을 되돌리기 전에 Git 패널에서 병합을 완료하거나 중단하세요.",
   "Finished": "완료됨",
   "From task: {title}": "작업에서: {title}",
   "From {n} task": "작업 {n}개에서",

@@ -2793,6 +2793,7 @@ test('applying a finished review records what its edits are measured from', asyn
     await f.workspace.refresh(f.task.id);
     // Nothing reaches the paper until the author applies the review.
     assert.doesNotMatch(disk.read(METHOD), /Accepted isolated text/);
+    assert.equal(f.store.task(f.task.id).review?.accepted, app.tasks.get('p-task').accepted);
     const result = await f.workspace.applyTask(f.task.id);
     assert.equal(result.delivery?.mode, 'workspace');
     assert.match(disk.read(METHOD), /Accepted isolated text/);

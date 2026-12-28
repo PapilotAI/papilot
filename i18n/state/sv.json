@@ -149,11 +149,6 @@
     "textHash": "554a78ad07f61170b31245ec3dc4a6d19729f9d1cdf2adc72ac6cae0db07ad06",
     "model": "gemini-4-argon-medium"
   },
-  "Accept the current proposal. In Changes, stage or unstage it.": {
-    "revision": "90d51026ecfd0c2ef725d5bdd1881b0419139f8330497ed7aef12186de7ebd6b",
-    "textHash": "b2ceab8d0359d4d3eec3da9ec8171af30f5464728e7be31577db905b985f3795",
-    "model": "gemini-4-argon-medium"
-  },
   "Acceptance rate": {
     "revision": "d994336b540de8f97cfcd2b4f44652157e48280ba53bd9833fdaf130b89e6c54",
     "textHash": "a0cdef100c2b10919d24cd3a3b1087fb4bf54026c00fc601a7c44f9c93bcf882",
@@ -5770,11 +5765,6 @@
   "Reject change": {
     "revision": "a3eefc6de6592e725b023810541ca61d73eca9445e3b8153269c5082790b9b64",
     "textHash": "bc9636f8ad1e281e8e5bc4e7ee54fa6a5c92f687d0a7514f5191144e34e5a84c",
-    "model": "gemini-4-argon-medium"
-  },
-  "Reject the current proposal. In Changes, revert it.": {
-    "revision": "0d240f3daa00181f114bae7ab8043f2b9efd13dafb54bc4e35059c25661de231",
-    "textHash": "5296a8b6afe50f4ad3db0ff8beacabf02e9a4c4c191c77a9043b4b9ca4783b02",
     "model": "gemini-4-argon-medium"
   },
   "Rejected": {

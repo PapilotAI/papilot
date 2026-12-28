@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { ENGINE, ROOT } from './paths.ts';
 import { stateDir } from './state.ts';
 import type { Annotation, BuildProblem, BuildProgress, BuildRepairResult, GitDiffScope, GitFile, GitPdfComparison, GitStatus, ManuscriptBuild, ManuscriptProblems, SourcePlace } from '../shared.ts';
-import { ignorePattern } from '../commit.ts';
+import { ignorePattern, uncommittedFiles } from '../commit.ts';
 import { PdfReader } from './pdf-reader.ts';
 import { buildHistoryPair } from './history-build.ts';
 import type { ExportNote, ExtractedAnnotation } from './annotated-pdf.ts';
@@ -197,15 +197,15 @@ async function git(root: string, args: string[], env: NodeJS.ProcessEnv = {}) {
 
 // Porcelain v2 keeps paths with spaces intact under -z and reports branch,
 // upstream and ahead/behind counts without a second command.
-export function parseStatus(output: string, numstat: string): Omit<GitStatus, 'head'> {
-  const lines = new Map<string, [number, number]>();
-  const stats = numstat.split('\0');
+export function parseStatus(output: string, numstat: string | null): Omit<GitStatus, 'head'> {
+  const lines = new Map<string, [number, number] | undefined>();
+  const stats = (numstat ?? '').split('\0');
   for (let i = 0; i < stats.length; i++) {
-    const [added, deleted, file] = stats[i].split('\t');
+    const [added, deleted, ...name] = stats[i].split('\t');
     if (!added) continue;
     // A rename lists an empty path followed by the old and new paths.
-    const target = file || (i += 2, stats[i]);
-    if (target && added !== '-') lines.set(target, [Number(added), Number(deleted)]);
+    const target = name.join('\t') || (i += 2, stats[i]);
+    if (target) lines.set(target, added === '-' ? undefined : [Number(added), Number(deleted)]);
   }
   const status: Omit<GitStatus, 'head'> = { branch: null, upstream: null, ahead: 0, behind: 0, files: [] };
   const fields = output.split('\0');
@@ -223,7 +223,11 @@ export function parseStatus(output: string, numstat: string): Omit<GitStatus, 'h
       const code = kind === 'u' ? 'U' : xy[1] !== '.' ? xy[1] : xy[0];
       // X is the index against HEAD, Y the working tree against the index. The
       // staged list shows X where it differs, such as a new file edited again.
-      status.files.push({ path: file, status: code, staged: xy[0] !== '.', unstaged: xy[1] !== '.', lines: lines.get(file), ...(from ? { from } : {}), ...(xy[0] !== '.' && xy[0] !== code ? { index: xy[0] } : {}) });
+      const staged = xy[0] !== '.', unstaged = xy[1] !== '.';
+      // Staged and unstaged changes can cancel out. Even binary files have
+      // a numstat entry when they differ from HEAD, just no line counts.
+      const matchesHead = kind === '1' && staged && unstaged && numstat !== null && !lines.has(file);
+      status.files.push({ path: file, status: code, staged, unstaged, lines: lines.get(file), ...(matchesHead ? { matchesHead } : {}), ...(from ? { from } : {}), ...(staged && xy[0] !== code ? { index: xy[0] } : {}) });
     }
   }
   return status;
@@ -232,7 +236,7 @@ export function parseStatus(output: string, numstat: string): Omit<GitStatus, 'h
 export async function gitStatus(root: string): Promise<GitStatus> {
   const [status, numstat, head, remotes] = await Promise.all([
     git(root, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { GIT_OPTIONAL_LOCKS: '0' }),
-    git(root, ['diff', '--numstat', '-z', 'HEAD']).catch(() => ''),
+    git(root, ['diff', '--numstat', '-z', 'HEAD', '--']).catch(() => null),
     git(root, ['log', '--no-show-signature', '-1', '--format=%h%x00%s%x00%ct']).catch(() => ''),
     git(root, ['remote']).catch(() => ''),
   ]);
@@ -492,13 +496,63 @@ export async function gitCommit(root: string, message: string, paths: string[] |
     await gitAction(root, ['commit', ...options, '-m', message]);
     return (await git(root, ['rev-parse', '--short', 'HEAD'])).trim();
   }
-  const files = status.files.filter(item => paths.includes(item.path));
+  const files = uncommittedFiles(status).filter(item => paths.includes(item.path));
   if (!files.length) throw new Error('Select at least one changed file to commit.');
   if (files.some(item => item.status === 'U')) throw new Error('Resolve the merge conflicts in the selected files before committing.');
-  // A rename is already staged, so only its new path is added; the commit
-  // names the old path too, so the removal is part of it.
-  await gitAction(root, ['add', '-A', '--', ...files.map(item => item.path)]);
-  await gitAction(root, ['commit', ...options, '--only', '-m', message, '--', ...new Set(files.flatMap(item => item.from ? [item.from, item.path] : [item.path]))]);
+  // Build the commit from HEAD. A staged deletion can still have an ignored
+  // copy on disk, which commit --only would read back into the repository.
+  const index = path.resolve(root, (await git(root, ['rev-parse', '--git-path', 'index'])).trim());
+  const lock = index + '.lock', env = { GIT_INDEX_FILE: `${index}.${randomUUID()}.tmp` };
+  const removed = new Set<string>(), updates = new Set<string>();
+  for (const file of files) {
+    if (file.from && (file.index ?? file.status) === 'R') removed.add(file.from);
+    if (file.staged && (file.index ?? file.status) === 'D') removed.add(file.path);
+    else updates.add(file.path);
+  }
+  // A visible replacement also appears as an untracked file at the old path.
+  for (const name of updates) removed.delete(name);
+  const excluded = status.files.filter(other => other.staged && !updates.has(other.path) && !removed.has(other.path));
+  for (const other of excluded) for (const name of updates) {
+    if (other.path.startsWith(name + '/') || name.startsWith(other.path + '/')) throw new Error(`Cannot commit ${name} without discarding staged changes to ${other.path}.`);
+  }
+  let committed = false;
+  let indexInfo = '';
+  const updateIndex = (env?: NodeJS.ProcessEnv) => gitAction(root, ['update-index', '-z', '--index-info'], undefined, env, indexInfo);
+  const handle = await fs.promises.open(lock, 'wx');
+  try {
+    await handle.close();
+    const head = status.head ? (await git(root, ['rev-parse', '--verify', 'HEAD'])).trim() : null;
+    await git(root, ['read-tree', head ?? '--empty'], env);
+    if (removed.size) await gitAction(root, ['rm', '--cached', '--ignore-unmatch', '--', ...removed], undefined, env);
+    if (updates.size) await gitAction(root, ['update-index', '--add', '--remove', '--', ...updates], undefined, env);
+    if (!await git(root, ['diff', '--cached', '--no-renames', '--name-only', '-z'], env)) throw new Error('Select at least one changed file to commit.');
+    if (!await copyIndex(index, lock)) await git(root, ['read-tree', '--empty'], { GIT_INDEX_FILE: lock });
+    await gitAction(root, ['commit', ...options, '-m', message], undefined, env);
+    committed = true;
+    // Hooks can stage more files. Compare with the old HEAD even on amend,
+    // so unrelated staged versions survive.
+    const before = head ? [head] : [];
+    const changed = (await git(root, ['diff-tree', '--root', '-r', '--no-commit-id', '--no-renames', '--raw', '--no-abbrev', '-z', ...before, 'HEAD', '--'])).split('\0');
+    // A deleted file can now be a directory. Update exact entries so a reset
+    // of the old path cannot unstage other files below it.
+    for (let i = 0; i + 1 < changed.length; i += 2) {
+      const [, mode, , oid] = changed[i].split(' ');
+      indexInfo += `${mode === '000000' ? '0' : mode} ${oid}\t${changed[i + 1]}\0`;
+    }
+    if (indexInfo) await updateIndex({ GIT_INDEX_FILE: lock });
+    await fs.promises.rename(lock, index);
+  } catch (error) {
+    const unlocked = await fs.promises.rm(lock, { force: true }).then(() => true, () => false);
+    if (!committed) throw error;
+    // HEAD has already advanced. If installing the copy failed, let Git
+    // update those same entries under its own lock without repeating the commit.
+    const stagingError = (cause: unknown) => new Error(`The commit was created, but Git could not update the staging area: ${(cause as Error).message}`);
+    if (!unlocked || !indexInfo) throw stagingError(error);
+    try { await updateIndex(); }
+    catch (failure) { throw stagingError(failure); }
+  } finally {
+    await fs.promises.rm(env.GIT_INDEX_FILE, { force: true }).catch(() => undefined);
+  }
   return (await git(root, ['rev-parse', '--short', 'HEAD'])).trim();
 }
 
@@ -589,9 +643,12 @@ export async function mergeConflicts(root: string) {
 }
 
 // Git's own message, without the usage noise, becomes the error the user sees.
-async function gitAction(root: string, args: string[], timeout = 60_000) {
-  try { return (await exec('git', args, { cwd: root, timeout, env: { ...process.env, ...literal, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 64 * 1024 * 1024 })).stdout; }
-  catch (error) {
+async function gitAction(root: string, args: string[], timeout = 60_000, env: NodeJS.ProcessEnv = {}, input?: string) {
+  try {
+    const command = exec('git', args, { cwd: root, timeout, env: { ...process.env, ...env, ...literal, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 64 * 1024 * 1024 });
+    if (input !== undefined) command.child.stdin?.on('error', () => {}).end(input);
+    return (await command).stdout;
+  } catch (error) {
     const e = error as { stderr?: string; stdout?: string; killed?: boolean; message: string };
     const detail = (e.stderr || e.stdout || '').split('\n').map(line => line.trim()).filter(line => line && !/^(hint|To |From ):?/.test(line)).slice(-4).join(' ');
     throw new Error(e.killed ? `git ${args[0]} timed out.` : detail || e.message);
@@ -684,7 +741,10 @@ async function copyIndex(from: string, to: string) {
     await fs.promises.copyFile(from, to);
     await fs.promises.utimes(to, stat.atime, stat.mtime);
     return true;
-  } catch { return false; }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
 }
 
 

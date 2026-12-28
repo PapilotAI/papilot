@@ -70,7 +70,7 @@
   "Entry": "エントリ",
   "Feedback queued": "フィードバックをキューに追加済み",
   "Feedback sent · Agent is working": "フィードバック送信済み · エージェントが作業中",
-  "Finish or abort the merge in the Git panel before staging or reverting changes.": "変更をステージまたは元に戻す前に、Git パネルでマージを完了するか中止してください。",
+  "Finish or abort the merge in the Git panel before reverting changes.": "変更を元に戻す前に、Git パネルでマージを完了するか中止してください。",
   "Finished": "完了",
   "From task: {title}": "タスクから：{title}",
   "From {n} task": "{n}件のタスクから",

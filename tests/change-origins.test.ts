@@ -7,6 +7,7 @@ import test from 'node:test';
 import { changeOrigins, parseHunks } from '../src/server/change-origins.ts';
 import { Repo } from '../engine/src/core/git.ts';
 import { diffUnits } from '../engine/src/core/changes.ts';
+import { Fixture, METHOD, fakeRound } from '../engine/tests/ts/helpers.ts';
 import type { Task } from '../src/shared.ts';
 
 const paper = [
@@ -66,6 +67,119 @@ test('applied task edits are labelled in Uncommitted, the author\'s own edits ar
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('origins use literal file names even with custom Git diff prefixes and quoting', async () => {
+  const { root, git } = repo();
+  try {
+    git('config', 'diff.noprefix', 'true');
+    git('config', 'core.quotePath', 'true');
+    const files = ['正文.tex', 'my file.tex', 'part[1].tex'];
+    if (process.platform !== 'win32') files.push('my "draft".tex');
+    for (const file of files) fs.writeFileSync(path.join(root, file), paper);
+    git('add', '.'); git('commit', '-qm', 'More files');
+    const head = git('rev-parse', 'HEAD^{tree}');
+    for (const file of files) fs.writeFileSync(path.join(root, file), paper.replace('short strings', 'small strings'));
+    const tree = snapshot(root), units = diffUnits(new Repo(root), head, tree, () => false);
+    assert.equal(units.length, files.length);
+    const origins = await changeOrigins(root, head, tree, units, [task('t1', head, tree)]);
+    for (const unit of units) assert.equal(origins[unit.id]?.[0].task, 't1', unit.file);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+const preface = 'First.\nSecond.\nThird.\nFourth.\nFifth.\n';
+for (const first of ['insertion', 'edit']) test(`origins survive five lines added above another task's edit (${first} first)`, async () => {
+  const { root, git } = repo();
+  try {
+    const head = git('rev-parse', 'HEAD^{tree}');
+    const save = (text: string) => { fs.writeFileSync(path.join(root, 'paper.tex'), text); return snapshot(root); };
+    const edited = paper.replace('almost free', 'inexpensive');
+    const insertion = save(preface + paper), edit = save(edited), after = save(preface + edited);
+    const units = diffUnits(new Repo(root), head, after);
+    assert.equal(units.length, 2);
+    const [second, early, late] = first === 'insertion' ? ['edit', insertion, edit] : ['insertion', edit, insertion];
+    const expected = { [units[0].id]: [{ task: 'insertion', title: 'Task insertion' }], [units[1].id]: [{ task: 'edit', title: 'Task edit' }] };
+    // The second task can start before or after the first one is applied.
+    for (const [from, accepted] of [[head, late], [early, after]]) {
+      const tasks = [task(first, head, early), task(second, from, accepted, { updatedAt: 2 })];
+      assert.deepEqual(await changeOrigins(root, head, after, units, tasks), expected);
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a repeated insertion is attributed only at its original position after a line shift', async () => {
+  const { root, git } = repo();
+  try {
+    const head = git('rev-parse', 'HEAD^{tree}'), file = path.join(root, 'paper.tex');
+    const insertion = 'A new paragraph.\n';
+    fs.writeFileSync(file, paper.replace('Rebalancing', insertion + 'Rebalancing'));
+    const accepted = snapshot(root);
+    fs.writeFileSync(file, preface + paper.replace('Rebalancing', insertion + 'Rebalancing') + insertion);
+    const after = snapshot(root), units = diffUnits(new Repo(root), head, after);
+    assert.equal(units.length, 3);
+    assert.deepEqual(await changeOrigins(root, head, after, units, [task('insert', head, accepted)]), {
+      [units[1].id]: [{ task: 'insert', title: 'Task insert' }],
+    });
+    // A single added line cannot also account for an author's duplicate.
+    fs.writeFileSync(file, paper.replace('Rebalancing', insertion + insertion + 'Rebalancing'));
+    const doubled = snapshot(root);
+    assert.deepEqual(await changeOrigins(root, head, doubled, diffUnits(new Repo(root), head, doubled), [task('insert', head, accepted)]), {});
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('deleting earlier lines keeps the origin of an insertion at the end of a file without a final newline', async () => {
+  const { root, git } = repo();
+  try {
+    const head = git('rev-parse', 'HEAD^{tree}'), file = path.join(root, 'paper.tex');
+    fs.writeFileSync(file, paper + 'Closing paragraph.');
+    const accepted = snapshot(root);
+    fs.writeFileSync(file, paper.slice(paper.indexOf('\n') + 1) + 'Closing paragraph.');
+    const after = snapshot(root), units = diffUnits(new Repo(root), head, after);
+    assert.equal(units.length, 2);
+    assert.deepEqual(await changeOrigins(root, head, after, units, [task('end', head, accepted)]), {
+      [units[1].id]: [{ task: 'end', title: 'Task end' }],
+    });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+for (const first of ['workspace', 'commit'] as const) test(`an uncommitted edit keeps its origin across delivery modes (${first} first)`, async () => {
+  const disk = new Fixture(), app = disk.app();
+  try {
+    const review = app.tasks.create('mixed', 'Two rounds', [], ['paper'], true);
+    const deliver = async (mode: 'workspace' | 'commit') => {
+      const round = fakeRound(app, review.name);
+      await app.review.decide(review.name, { id: mode, round: round.number, action: 'accept', changes: round.units.map(unit => unit.id) });
+      return (await app.delivery.apply(review.name, false, mode, 'Revise method')).delivery!;
+    };
+    disk.edit(review, METHOD, 'Detail sentence 15.', 'First revision.');
+    const earlier = await deliver(first);
+    if (first === 'workspace') disk.edit(review, METHOD, 'Method sentence 0.', preface + 'Method sentence 0.');
+    else disk.edit(review, METHOD, 'First revision.', 'Final revision.');
+    const delivery = await deliver(first === 'workspace' ? 'commit' : 'workspace');
+    if (first === 'commit') assert.equal(delivery.from, earlier.accepted);
+    const head = disk.repo.treeId('HEAD'), after = snapshot(disk.root), units = diffUnits(disk.repo, head, after);
+    assert.equal(units.length, 1);
+    const origins = await changeOrigins(disk.root, head, after, units, [{ id: review.name, title: review.title, delivery } as Task]);
+    assert.deepEqual(origins[units[0].id], [{ task: review.name, title: review.title }]);
+  } finally { await disk.close(); }
+});
+
+test('the same edit made by hand in a different passage stays unlabelled', async () => {
+  const { root, git } = repo();
+  try {
+    const file = path.join(root, 'paper.tex'), repeated = paper + paper;
+    fs.writeFileSync(file, repeated);
+    git('commit', '-qam', 'Repeated passages');
+    const head = git('rev-parse', 'HEAD^{tree}');
+    fs.writeFileSync(file, repeated.replace('short strings', 'small strings'));
+    const accepted = snapshot(root);
+    fs.writeFileSync(file, repeated.replaceAll('short strings', 'small strings'));
+    const after = snapshot(root), units = diffUnits(new Repo(root), head, after, () => false);
+    assert.equal(units.length, 2);
+    assert.deepEqual(await changeOrigins(root, head, after, units, [task('t1', head, accepted)]), {
+      [units[0].id]: [{ task: 't1', title: 'Task t1' }],
+    });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('the latest applied task wins when two made the same edit', async () => {
   const { root, git } = repo();
   try {
@@ -101,7 +215,7 @@ test('tasks applied one after another to the same passage label their change tog
 
 test('task passages are read line by line from a zero-context diff', () => {
   assert.deepEqual(parseHunks('--- a/x\n+++ b/x\n@@ -2 +2 @@\n-old line\r\n+new line\n@@ -5,0 +6 @@\n+added\n'), [
-    { removed: ['old line'], added: ['new line'] },
-    { removed: [], added: ['added'] },
+    { removed: { start: 2, lines: ['old line'] }, added: { start: 2, lines: ['new line'] } },
+    { removed: { start: 5, lines: [] }, added: { start: 6, lines: ['added'] } },
   ]);
 });

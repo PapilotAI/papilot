@@ -7,11 +7,15 @@ export class TaskApplyState {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.state;
   private update(value: Partial<State>) { this.state = { ...this.state, ...value }; for (const listener of this.listeners) listener(); }
-  async apply(send: () => Promise<unknown>) {
+  // The commit dialog handles its own errors and may get a proposal back.
+  async run<T>(send: () => Promise<T>) {
     if (this.state.busy) return;
     this.update({ busy: true, error: '' });
-    try { await send(); }
-    catch (error) { this.update({ error: error instanceof Error ? error.message : String(error) }); }
+    try { return await send(); }
     finally { this.update({ busy: false }); }
+  }
+  async apply(send: () => Promise<unknown>) {
+    try { await this.run(send); }
+    catch (error) { this.update({ error: error instanceof Error ? error.message : String(error) }); }
   }
 }

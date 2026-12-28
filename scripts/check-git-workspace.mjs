@@ -40,7 +40,7 @@ const initialFiles = [{ path: 'main.tex', status: 'M', staged: false, unstaged: 
 const git = { branch: 'main', remote: true, upstream: 'origin/main', ahead: 1, behind: 0, head: { hash: 'abc1234', subject: 'Clarify the introduction', date: 1 }, files: structuredClone(initialFiles) };
 const actions = [], messageRequests = [], resolveRequests = [];
 let resolveGate, releaseResolution, resolveError;
-let messageError = null, messageGate = null, applyError = null;
+let messageError = null, messageGate = null, applyError = null, applyGate;
 const note = { id: 'note-1', projectId: project.id, key: 'fixture', page: 0, rect: [72, 72, 200, 90], rects: [[72, 72, 200, 90]], source: null, quote: 'Fixture', comment: 'Original note', createdAt: 1 };
 let failNoteSave = false, noteSaveGate = null, releaseNoteSave = null, gitRequests = 0, localGitReads = 0;
 let stageGate = null, releaseStage = null, separateAnotherGit = false;
@@ -116,7 +116,9 @@ const handleApi = async route => {
   if (url.pathname.endsWith('/git/push')) { actions.push(['push']); git.ahead = 0; return json({ git }); }
   if (url.pathname.endsWith('/apply')) {
     if (applyError) return route.fulfill({ status: 409, json: { error: applyError } });
-    actions.push(['apply', route.request().postDataJSON()]); return json({});
+    actions.push(['apply', route.request().postDataJSON()]);
+    if (applyGate) await applyGate;
+    return json({});
   }
   if (url.pathname.endsWith('/manuscript')) return json({ git, build: { status: 'ready', key: 'fixture', pages: [[612, 792], [612, 792]] }, annotations: [note] });
   if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
@@ -201,12 +203,17 @@ try {
   assert.equal(messageRequests.at(-1).language, 'auto', 'automatic language can be restored');
   await chooseLanguage('en');
 
-  // Uncommitted's Commit… takes every changed file, staged or not, and its
+  // Uncommitted's Commit… takes every eligible file, staged or not, and its
   // message reads the same saved language preference.
+  git.files.push(
+    { path: 'paper.aux', status: '?', staged: false, unstaged: true },
+    { path: 'paper.bbl', from: 'old.bbl', status: 'R', staged: true, unstaged: false },
+    { path: 'restored.tex', status: 'M', staged: true, unstaged: true, matchesHead: true },
+  );
   await page.reload();
   await page.locator('.manuscript-link').click();
   await page.locator('.manuscript').getByRole('button', { name: 'Uncommitted', exact: true }).click();
-  const commitAll = page.locator('.commit-staged');
+  const commitAll = page.locator('.commit-all');
   await expect(commitAll).toHaveAttribute('title', 'Commit all uncommitted changes');
   await commitAll.click();
   const dialog = page.locator('.commit-dialog');
@@ -219,8 +226,7 @@ try {
   assert.equal(messageRequests.at(-1).staged, undefined);
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 
-  // A finished task offers one explicit Apply: no commit message, branch or
-  // message writing, even for a task with a Chinese title.
+  // Apply needs no commit message, even for a task with a Chinese title.
   Object.assign(task, { title: '改进引言', status: 'reviewing', deferred: true, review: { state: 'done', round: 1, counts: { accepted: 1 }, files: ['main.tex'] } });
   const taskLink = page.locator(`.task-row[data-task="${task.id}"] .task-link`);
   const reloadTaskChat = async () => { await page.reload(); await taskLink.click(); await placeChat('Fill the window'); };
@@ -251,17 +257,33 @@ try {
   await expect.poll(() => actions.at(-1)).toEqual(['apply', { mode: 'workspace', keepCurrent: false }]);
   assert.equal(messageRequests.length, beforeTask, 'Applying a task writes no commit message');
 
-  // A delivery already on its way cannot be sent twice.
-  task.delivery = { mode: 'workspace', accepted: 'accepted', pending: true };
+  // A journal that survived a reload can be retried only at the original
+  // destination, using its saved message. A live request cannot be sent twice.
   task.review.files = [];
-  await reloadTaskChat();
-  await expect(taskApply.getByRole('button', { name: 'Applying…', exact: true })).toBeDisabled();
+  for (const mode of ['workspace', 'commit']) {
+    task.delivery = { mode, accepted: 'accepted', pending: true, ...(mode === 'commit' ? { branch: 'main', commit: 'approved' } : {}) };
+    await reloadTaskChat();
+    await expect(taskApply.getByRole('button')).toHaveText([mode === 'commit' ? 'Retry commit' : 'Retry apply']);
+    if (mode === 'commit') await page.screenshot({ path: 'test-results/task-commit-retry.png', animations: 'disabled' });
+    const { promise, resolve } = Promise.withResolvers();
+    applyGate = promise;
+    await taskApply.getByRole('button').click();
+    await expect.poll(() => actions.at(-1)).toEqual(['apply', { mode, keepCurrent: false }]);
+    await expect(taskApply.getByRole('button')).toBeDisabled();
+    await expect(taskApply.getByRole('button')).toHaveText(mode === 'commit' ? 'Committing…' : 'Applying…');
+    resolve(); applyGate = null;
+    await expect(taskApply.getByRole('button')).toBeEnabled();
+    await expect(dialog).toHaveCount(0);
+    assert.equal(messageRequests.length, beforeTask, 'a retry reuses the recorded delivery');
+  }
   task.delivery = null;
-  task.review.files = ['main.tex'];
 
-  // A merge still waiting for its suggestion keeps the latest wording; a
-  // ready one is confirmed. Both apply, neither commits.
+  // Keeping the current wording can leave nothing to commit.
   task.reconciliation = { id: 'merge', round: 1, files: ['main.tex'], ready: true };
+  await reloadTaskChat();
+  await expect(taskApply.getByRole('button')).toHaveText(['Keep latest wording and apply']);
+  await expect(taskApply.getByRole('button')).toBeEnabled();
+  task.review.files = ['main.tex'];
   await reloadTaskChat();
   await expect(taskApply.getByRole('button')).toHaveText(['Keep latest wording and commit…', 'Keep latest wording and apply']);
   await taskApply.getByRole('button', { name: 'Keep latest wording and apply', exact: true }).click();
@@ -277,7 +299,7 @@ try {
   Object.assign(task, { reconciliation: null, delivery: { mode: 'workspace', accepted: 'accepted' }, review: { state: 'done', round: 2, counts: { accepted: 1 }, unsent: 0, comments: 0, files: [] } });
   await reloadTaskChat();
   const savedTask = page.locator('.task-saved');
-  await expect(savedTask).toContainText('In your paper, not committed yet');
+  await expect(savedTask).toContainText('Added to the paper');
   await expect(savedTask.getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
   await expect(savedTask.getByRole('button', { name: 'Delete task', exact: true })).toBeVisible();
   await savedTask.locator('.task-saved-next').click();
@@ -289,6 +311,10 @@ try {
   await expect(dialog).toHaveCount(0);
   assert.deepEqual(actions.at(-1), ['commit', { message: 'Clarify the introduction', paths: ['main.tex', 'references.bib'], push: false }]);
   await expect(commitAll).toHaveCount(0);
+  await reloadTaskChat();
+  await expect(savedTask).toContainText('Added to the paper');
+  await expect(savedTask).not.toContainText('not committed yet');
+  await expect(savedTask.locator('.task-saved-next')).toHaveCount(0);
   git.files = structuredClone(initialFiles);
   Object.assign(git, { ahead: 1, head: { hash: 'abc1234', subject: 'Clarify the introduction', date: 1 } });
   Object.assign(task, { title: 'Clarify the introduction', status: 'idle', deferred: false, review: null, reconciliation: null, delivery: null });
@@ -419,9 +445,10 @@ try {
   await expect(details.getByRole('region', { name: 'Changes in main.tex', exact: true })).toBeVisible();
   await toolbar.getByRole('button', { name: 'Push', exact: true }).click();
   await expect(toolbar.getByRole('button', { name: 'Push', exact: true })).toBeDisabled();
-  // Tasks only apply; the manuscript commits everything; the Git panel still stages.
+  // Retrying a task commit keeps its recorded destination and message.
   assert.deepEqual(actions, [
-    ['apply', { mode: 'workspace', keepCurrent: false }], ['apply', { mode: 'workspace', keepCurrent: true }], ['apply', { mode: 'workspace', keepCurrent: false }],
+    ['apply', { mode: 'workspace', keepCurrent: false }], ['apply', { mode: 'workspace', keepCurrent: false }], ['apply', { mode: 'commit', keepCurrent: false }],
+    ['apply', { mode: 'workspace', keepCurrent: true }], ['apply', { mode: 'workspace', keepCurrent: false }],
     ['commit', { message: 'Clarify the introduction', paths: ['main.tex', 'references.bib'], push: false }],
     ['stage', { paths: ['references.bib'], stage: true }], ['commit', { message: 'Add references', staged: true }], ['push'],
   ]);

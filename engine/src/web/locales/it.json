@@ -70,7 +70,7 @@
   "Entry": "Voce",
   "Feedback queued": "Feedback in coda",
   "Feedback sent · Agent is working": "Feedback inviato · L'agente è al lavoro",
-  "Finish or abort the merge in the Git panel before staging or reverting changes.": "Completa o interrompi il merge nel pannello Git prima di preparare o ripristinare le modifiche.",
+  "Finish or abort the merge in the Git panel before reverting changes.": "Completa o interrompi il merge nel pannello Git prima di ripristinare le modifiche.",
   "Finished": "Completato",
   "From task: {title}": "Dall’attività: {title}",
   "From {n} task": "Da {n} attività",

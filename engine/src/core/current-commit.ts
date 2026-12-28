@@ -6,7 +6,7 @@ import type { Repo } from "./git.ts";
 import { merge3Async } from "./git.ts";
 import type { Delivery } from "../types.ts";
 
-export interface CombinedCommitReview { token: string; files: string[]; diff: string }
+export interface CombinedCommitReview { token: string; files: string[]; diff: string; patches: { path: string; diff: string }[] }
 export class CommitNeedsReview extends Error {
   constructor(public review: CombinedCommitReview) { super("Earlier edits to the same passages need to be included. Review the combined commit or apply without committing."); }
 }
@@ -41,9 +41,17 @@ export async function planCurrentCommit(repo: Repo, data: Delivery, before: stri
   if (dependencies.length || confirmation) {
     const token = createHash("sha256").update(JSON.stringify([ref, parent, index, before, data.accepted, tree, data.writes])).digest("hex");
     if (confirmation !== token) {
-      const diff = await repo.textAsync(["diff", "--no-ext-diff", "--no-textconv", parent, tree, "--"]);
-      if (diff.length > 500000) throw new Error("The combined changes are too large to preview here. Use Apply and review them in Git before committing.");
-      throw new CommitNeedsReview({ token, files: dependencies, diff });
+      // Git quotes display headers and paths may themselves contain " b/".
+      // Keep each literal name attached to its patch from the proposed tree.
+      const patches: CombinedCommitReview["patches"] = [];
+      let bytes = 0;
+      for (const file of await repo.changedFilesAsync(parent, tree)) {
+        const patch = await repo.runAsync(["diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", parent, tree, "--", file]);
+        bytes += patch.length;
+        if (bytes > 500000) throw new Error("The combined changes are too large to preview here. Use Apply and review them in Git before committing.");
+        patches.push({ path: file, diff: patch.toString() });
+      }
+      throw new CommitNeedsReview({ token, files: dependencies, patches, diff: patches.map(patch => patch.diff).join("") });
     }
   }
   data.branch = ref.slice("refs/heads/".length);

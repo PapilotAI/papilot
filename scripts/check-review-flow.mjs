@@ -25,9 +25,19 @@ let effectFixture = true, effectRequests = 0;
 const rounds = { 1: { first: 'pending', second: 'pending', third: 'pending', fourth: 'pending' } };
 const actions = [], writes = [], messageRequests = [], commitRequests = [], applyRequests = [], archiveRequests = [], deleteRequests = [], predictRequests = [];
 let gitFiles = [];
+const gitStatus = () => ({ branch: 'main', upstream: 'origin/main', remote: true, ahead: 0, behind: 0, head: null, files: gitFiles });
 let conflictOnApply = false, overlapOnCommit = false;
-const overlapDiff = ['diff --git a/main.tex b/main.tex', '--- a/main.tex', '+++ b/main.tex', '@@ -1,3 +1,3 @@', ' \\section{Introduction}', '-Original title', '+Final reviewed title', ' Unchanged line',
-  'diff --git a/sections/method.tex b/sections/method.tex', '--- a/sections/method.tex', '+++ b/sections/method.tex', '@@ -4 +4 @@', '-We prove that', '+We show that', ''].join('\n');
+const otherFile = 'sections/正文 draft with a very long filename and spaces.tex';
+const chapters = [['paper/my "draft".tex', 'Reviewed draft'], ['paper/part b/intro.tex', 'Reviewed intro'], ['paper/part b/body.tex', 'Reviewed body'], [otherFile, 'We show that']];
+const overlapPatches = [
+  { path: 'main.tex', diff: ['diff --git a/main.tex b/main.tex', '--- a/main.tex', '+++ b/main.tex', '@@ -1,3 +1,3 @@', ' \\section{Introduction}', '-Original title', '+Final reviewed title', ' Unchanged line', ''].join('\n') },
+  ...chapters.map(([path, text]) => {
+    const name = side => path.includes('"') ? JSON.stringify(`${side}/${path}`) : `${side}/${path}`;
+    return { path, diff: [`diff --git ${name('a')} ${name('b')}`, `--- ${name('a')}`, `+++ ${name('b')}`, '@@ -4 +4 @@', '-We prove that', '+' + text, ''].join('\n') };
+  }),
+];
+const overlapDiff = overlapPatches.map(patch => patch.diff).join('');
+let proposalPatches = overlapPatches;
 let timeline = [];
 const state = round => ({ task: 'flow', title: task.title, csrf: 'fixture', closed: false, state: task.review.state, latest, history: Object.keys(rounds).map(number => ({ number: Number(number), created: 1793322000 + Number(number) * 120 })), round, revision: `after-${round}`, decisions: rounds[round], comments: {}, undo, job: task.review.job || null });
 function update() {
@@ -81,14 +91,15 @@ const appRoutes = async route => {
     task.archivedAt = body.archived ? Date.now() : null;
     return route.fulfill({ json: task });
   }
-  if (url.pathname.endsWith('/git')) return route.fulfill({ json: { branch: 'main', upstream: 'origin/main', remote: true, ahead: 0, behind: 0, head: null, files: gitFiles } });
+  if (url.pathname.endsWith('/git')) return route.fulfill({ json: gitStatus() });
   if (/\/api\/tasks\/[^/]+\/pdf$/.test(url.pathname)) {
     if (url.searchParams.get('metadata') === '1') return route.fulfill({ json: { url: `${url.pathname}?round=${url.searchParams.get('round')}&build=fixture` } });
     return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
   }
-  if (url.pathname.endsWith('/manuscript')) return route.fulfill({ json: { git: { branch: 'main', remote: true, ahead: 0, behind: 0, head: null, files: gitFiles }, build: { status: 'building', current: false }, annotations: [] } });
+  if (url.pathname.endsWith('/manuscript')) return route.fulfill({ json: { git: gitStatus(), build: { status: 'building', current: false }, annotations: [] } });
   if (url.pathname.endsWith('/git/message') || url.pathname.endsWith('/commit-message')) { messageRequests.push(route.request().postDataJSON()); return route.fulfill({ json: { message: 'Explain the method', agent: 'codex' } }); }
   if (url.pathname.endsWith('/apply')) {
+    assert.equal(url.pathname, `/api/tasks/${task.id}/apply`);
     const body = route.request().postDataJSON();
     applyRequests.push(body);
     if (conflictOnApply) {
@@ -99,12 +110,13 @@ const appRoutes = async route => {
     if (body.mode === 'commit') {
       commitRequests.push(body);
       // Other uncommitted edits in the same passages: the commit waits for the author to confirm the combined result.
-      if (overlapOnCommit && body.confirmation !== 'combined-version') return route.fulfill({ json: { commitReview: { token: 'combined-version', files: ['main.tex'], diff: overlapDiff } } });
+      if (overlapOnCommit && body.confirmation !== 'combined-version') return route.fulfill({ json: { commitReview: { token: 'combined-version', files: ['main.tex'], diff: overlapDiff, patches: proposalPatches } } });
       overlapOnCommit = false;
     }
     task.review.files = []; task.reconciliation = null; task.status = 'reviewing';
     task.delivery = { mode: body.mode, accepted: 'accepted', ...(body.mode === 'commit' ? { branch: 'main', commit: 'abc1234' } : {}) };
-    return route.fulfill({ json: { delivery: task.delivery } });
+    gitFiles = body.mode === 'workspace' ? [{ path: 'main.tex', status: 'M', staged: false, unstaged: true }] : [];
+    return route.fulfill({ json: { delivery: task.delivery, git: gitStatus() } });
   }
   if (url.pathname.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
   if (url.pathname.endsWith('/messages')) { task.status = 'running'; task.review.unsent = 0; return route.fulfill({ json: { ok: true } }); }
@@ -331,6 +343,8 @@ try {
   await page.getByRole('dialog', { name: 'Settings', exact: true }).getByRole('button', { name: 'Keyboard shortcuts', exact: true }).click();
   const shortcuts = page.getByRole('dialog', { name: 'Keyboard shortcuts', exact: true });
   await expect(shortcuts).toContainText('Anchor shortcuts work while the PDF is focused.');
+  await expect(shortcuts).toContainText('Reject the current proposal. In Uncommitted, revert the change.');
+  await expect(shortcuts).not.toContainText('stage or unstage');
   await expect(shortcuts).toContainText('Shift+B');
   const acceptKey = shortcuts.getByRole('button', { name: 'Change shortcut: Accept change', exact: true });
   await acceptKey.click(); await acceptKey.press('r');
@@ -825,7 +839,7 @@ try {
   task.memory = undefined; await sync();
   await expect(nudge).toHaveCount(0);
   await applyButton().click();
-  await expect(card.getByText('In your paper, not committed yet', { exact: true })).toBeVisible();
+  await expect(card.getByText('Added to the paper', { exact: true })).toBeVisible();
   await expect(taskStatus).toHaveText('Added to the paper');
   assert.deepEqual([applyRequests.at(-1).mode, applyRequests.at(-1).keepCurrent], ['workspace', false], 'Apply adds the edits to the paper without committing');
   task.review.comments = 1; await sync();
@@ -842,7 +856,7 @@ try {
   await sync();
   await expect(applyButton()).toBeVisible();
   await applyButton().click();
-  await expect(card.getByText('In your paper, not committed yet', { exact: true })).toBeVisible();
+  await expect(card.getByText('Added to the paper', { exact: true })).toBeVisible();
   // Conflicts are resolved by AI and survive a reload. Review is required before applying.
   task.delivery = null; task.review.files = ['main.tex']; conflictOnApply = true;
   await sync();
@@ -898,40 +912,93 @@ try {
   // Apply and commit commits only this task's accepted edits. When other
   // uncommitted edits change the same passages, it shows the combined result
   // and commits only after the author confirms it.
-  task.delivery = null; task.review.files = ['main.tex']; overlapOnCommit = true; await sync();
-  await card.getByRole('button', { name: 'Apply and commit…', exact: true }).click();
+  task.delivery = null; task.review.files = ['main.tex']; overlapOnCommit = true;
+  const otherTask = { ...structuredClone(task), id: 'other-task', name: 'other', title: 'Review another section' };
+  snapshot.tasks.push(otherTask);
+  await sync();
+  const openCommit = () => card.getByRole('button', { name: 'Apply and commit…', exact: true }).click();
   const commitDialog = page.getByRole('dialog', { name: /^Commit/ });
+  const together = commitDialog.getByRole('button', { name: 'Commit together', exact: true });
+  const message = commitDialog.getByRole('textbox', { name: 'Commit message' });
+  const propose = async text => {
+    await openCommit();
+    await message.fill(text);
+    await commitDialog.getByRole('button', { name: 'Commit', exact: true }).click();
+    await expect(together).toBeVisible();
+  };
+  // A selection change outside the modal (e.g. a desktop notification)
+  // must discard the message and the proposal, even when returning to the task.
+  await propose('First task only');
+  const otherLink = page.locator(`[data-task="${otherTask.id}"] .task-link`);
+  await otherLink.evaluate(link => link.click());
+  await expect(otherLink).toHaveAttribute('aria-current', 'page');
+  await expect(commitDialog).toHaveCount(0);
+  await page.locator(`[data-task="${task.id}"] .task-link`).click();
+  await expect(card.getByRole('button', { name: 'Apply and commit…' })).toBeVisible();
+  await expect(commitDialog).toHaveCount(0);
+  snapshot.tasks.pop();
+  // Even with the same file list, a new accepted revision is a different proposal.
+  await propose('Earlier revision');
+  task.review.accepted = 'edited-revision'; await sync();
+  await expect(commitDialog).toHaveCount(0);
+  // A legacy aggregate diff alone cannot prove which files the user saw.
+  for (const patches of [undefined, []]) {
+    proposalPatches = patches;
+    await propose(patches ? 'Empty preview' : 'Missing preview');
+    await expect(commitDialog.getByRole('alert')).toContainText('Could not preview this commit.');
+    await expect(together).toBeDisabled();
+    await expect(commitDialog.getByRole('button', { name: 'Apply without committing', exact: true })).toBeEnabled();
+    if (!patches) await page.screenshot({ path: 'test-results/task-commit-no-preview.png', animations: 'disabled' });
+    await message.press('Control+Enter');
+    await commitDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  }
+  assert.deepEqual(commitRequests.map(body => [body.message, body.confirmation]), [['First task only', undefined], ['Earlier revision', undefined], ['Missing preview', undefined], ['Empty preview', undefined]]);
+  proposalPatches = overlapPatches;
+  await openCommit();
   await expect(commitDialog.getByText('Only this task’s accepted edits, in 1 file:', { exact: true })).toBeVisible();
   await expect(commitDialog.getByRole('textbox', { name: 'Commit message' })).toHaveValue('Explain the method');
   await commitDialog.getByRole('textbox', { name: 'Commit message' }).fill('Reviewed wording');
   await commitDialog.getByRole('button', { name: 'Commit', exact: true }).click();
   const overlap = commitDialog.getByRole('alert');
   await expect(overlap.getByRole('heading', { name: 'This commit also takes other edits' })).toBeVisible();
+  await expect(commitDialog).not.toContainText('Only this task’s accepted edits');
   await expect(overlap).toContainText('change the same passages in main.tex');
   await expect(taskStatus).not.toHaveText('Committed');
   // The commit's contents are shown in the line-numbered diff, one file at a
   // time, starting with a file that takes other edits.
-  await expect(overlap.getByRole('tab')).toHaveText(['main.tex', 'sections/method.tex']);
+  await expect(overlap.getByRole('tab')).toHaveText(overlapPatches.map(patch => patch.path));
   await expect(overlap.getByRole('tab', { name: 'main.tex' })).toHaveAttribute('aria-selected', 'true');
   await expect(overlap.locator('.git-source-line.add')).toHaveText(/Final reviewed title/);
   assert.equal(await overlap.locator('p').first().evaluate(el => getComputedStyle(el).color) !== await overlap.evaluate(el => getComputedStyle(el).borderColor), true, 'the warning text is not drawn in the warning colour');
   await page.screenshot({ path: 'test-results/task-commit-overlap.png', animations: 'disabled' });
-  await overlap.getByRole('tab', { name: 'sections/method.tex' }).click();
-  await expect(overlap.locator('.git-source-line.add')).toHaveText(/We show that/);
+  for (const [file, text] of chapters) {
+    await overlap.getByRole('tab', { name: file, exact: true }).click();
+    await expect(overlap.locator('.git-source-line.add code')).toHaveText(text);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(together).toBeEnabled();
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+    await overlap.getByRole('tablist').scrollIntoViewIfNeeded();
+    assert.ok(await overlap.getByRole('tab').evaluateAll(tabs => tabs.every(tab => tab.getBoundingClientRect().height >= 36 && tab.scrollWidth <= tab.clientWidth)));
+    assert.ok(await commitDialog.locator('.commit-dialog').evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.screenshot({ path: `test-results/task-commit-overlap-mobile-${colorScheme}.png`, animations: 'disabled' });
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.setViewportSize({ width: 1440, height: 1000 });
   // Applying without committing leaves the commit for Uncommitted.
   await commitDialog.getByRole('button', { name: 'Apply without committing', exact: true }).click();
   await expect(commitDialog).toHaveCount(0);
   await expect(taskStatus).toHaveText('Added to the paper');
   assert.equal(applyRequests.at(-1).mode, 'workspace');
   task.delivery = null; task.review.files = ['main.tex']; overlapOnCommit = true; await sync();
-  await card.getByRole('button', { name: 'Apply and commit…', exact: true }).click();
-  await commitDialog.getByRole('textbox', { name: 'Commit message' }).fill('Reviewed wording');
-  await commitDialog.getByRole('button', { name: 'Commit', exact: true }).click();
-  await commitDialog.getByRole('button', { name: 'Commit together', exact: true }).click();
+  await propose('Reviewed wording');
+  await together.click();
   await expect(commitDialog).toHaveCount(0);
   await expect(taskStatus).toHaveText('Committed');
   await expect(card.getByText('Committed abc1234 to main', { exact: true })).toBeVisible();
-  assert.deepEqual(commitRequests.map(body => [body.message, body.confirmation]), [['Reviewed wording', undefined], ['Reviewed wording', undefined], ['Reviewed wording', 'combined-version']]);
+  assert.deepEqual(commitRequests.slice(4).map(body => [body.message, body.confirmation]), [['Reviewed wording', undefined], ['Reviewed wording', undefined], ['Reviewed wording', 'combined-version']]);
   task.delivery = null; task.review.files = ['main.tex']; await sync();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: /^Review(?:,|$)/ }).click();
@@ -939,8 +1006,8 @@ try {
   await page.screenshot({ path: 'test-results/task-apply-mobile.png', fullPage: true, animations: 'disabled' });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   await applyButton().click();
-  await expect(card.getByText('In your paper, not committed yet', { exact: true })).toBeVisible();
-  assert.equal(applyRequests.filter(body => body.mode === 'commit').length, 3, 'only Apply and commit… commits');
+  await expect(card.getByText('Added to the paper', { exact: true })).toBeVisible();
+  assert.equal(applyRequests.filter(body => body.mode === 'commit').length, 7, 'only Apply and commit… commits');
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/archive-offer-mobile.png', fullPage: true, animations: 'disabled' });
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -954,7 +1021,7 @@ try {
   await page.locator('.archive-toggle').click();
   await page.locator(`[data-task="${task.id}"] .task-link`).click();
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toHaveCount(0);
-  await expect(card.getByText('In your paper, not committed yet', { exact: true })).toBeVisible();
+  await expect(card.getByText('Added to the paper', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: `Task actions for ${task.title}`, exact: true }).click();
   await page.getByRole('menuitem', { name: 'Restore task', exact: true }).click();
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
@@ -974,7 +1041,7 @@ try {
   // The fixture's task comes back for the rest of the flow.
   snapshot.tasks.unshift(task); await sync();
   await page.locator(`[data-task="${task.id}"] .task-link`).click();
-  await expect(card.getByText('In your paper, not committed yet', { exact: true })).toBeVisible();
+  await expect(card.getByText('Added to the paper', { exact: true })).toBeVisible();
   // The link opens the manuscript's Uncommitted view, where these edits are committed with the author's own.
   await card.getByRole('button', { name: 'Commit…', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Uncommitted', exact: true })).toHaveAttribute('aria-pressed', 'true');

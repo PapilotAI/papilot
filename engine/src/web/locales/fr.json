@@ -70,7 +70,7 @@
   "Entry": "Entrée",
   "Feedback queued": "Retour en file d’attente",
   "Feedback sent · Agent is working": "Retour envoyé · L’agent travaille",
-  "Finish or abort the merge in the Git panel before staging or reverting changes.": "Terminez ou abandonnez la fusion dans le panneau Git avant d’indexer ou de rétablir des modifications.",
+  "Finish or abort the merge in the Git panel before reverting changes.": "Terminez ou abandonnez la fusion dans le panneau Git avant de rétablir des modifications.",
   "Finished": "Terminé",
   "From task: {title}": "De la tâche : {title}",
   "From {n} task": "De {n} tâche",

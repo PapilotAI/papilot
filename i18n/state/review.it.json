@@ -314,11 +314,6 @@
     "textHash": "50201f11ac7a0ee4009f6aa024a61c84509ce376d16fe3fbd6ad72dd857c5716",
     "model": "gemini-4-argon-medium"
   },
-  "Finish or abort the merge in the Git panel before staging or reverting changes.": {
-    "revision": "832c1b6462c6efc40765bfdf03eacf99daa72d36931443a94312da04917efb9e",
-    "textHash": "caad360975b2adfbbf8f136f142a75ecc6c9104285177fc8e13b0e87c5777585",
-    "model": "gemini-4-argon-medium"
-  },
   "Finished": {
     "revision": "b630dc200ae8c99d6c52b0ff261e41705f8389a62065e4e505d04ede57cf2d0c",
     "textHash": "948d392455cc69c46a767464e4956c3e4d974679cc78e201a89e6da81b4d6ef2",

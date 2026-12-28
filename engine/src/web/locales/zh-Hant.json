@@ -70,7 +70,7 @@
   "Entry": "書目項目",
   "Feedback queued": "意見回饋已排入佇列",
   "Feedback sent · Agent is working": "意見回饋已傳送 · 智慧代理處理中",
-  "Finish or abort the merge in the Git panel before staging or reverting changes.": "在暫存或還原變更前，請先在 Git 面板中完成或中止合併。",
+  "Finish or abort the merge in the Git panel before reverting changes.": "在還原變更前，請先在 Git 面板中完成或中止合併。",
   "Finished": "已完成",
   "From task: {title}": "來自任務：{title}",
   "From {n} task": "來自 {n} 個任務",

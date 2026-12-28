@@ -20,3 +20,14 @@ test('Chat and PDF share application progress, suppress concurrent clicks and pe
   assert.equal(state.getSnapshot().busy, false);
 });
 
+test('the dialog shares the in-flight guard but owns its proposal and errors', async () => {
+  const state = new TaskApplyState(), proposal = { token: 'reviewed', files: ['main.tex'], diff: 'preview' };
+  const request = state.run(async () => proposal);
+  assert.equal(state.getSnapshot().busy, true);
+  let retried = false;
+  await state.apply(async () => { retried = true; });
+  assert.equal(retried, false);
+  assert.equal(await request, proposal);
+  await assert.rejects(state.run(async () => { throw new Error('Commit failed'); }), /Commit failed/);
+  assert.deepEqual(state.getSnapshot(), { busy: false, error: '' });
+});

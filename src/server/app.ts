@@ -2985,8 +2985,8 @@ export async function buildApp(options: AppOptions) {
 
   // The review viewer also shows a paper's uncommitted changes against its
   // last commit. Papilot answers those routes itself, ahead of the engine's
-  // below, and the viewer posts with Papilot's token. Staging writes the
-  // index; reverting writes files, so it waits for review actions and commits.
+  // below, and the viewer posts with Papilot's token. Reverting writes files
+  // and can update the index, so it waits for review actions and commits.
   const changesAccess = { config: { resource: { project: 'projectId' }, csrf: false as const } };
   const changesToken = (request: { headers: Record<string, unknown> }) => {
     if (!equals(String(request.headers['x-review-token'] || ''), options.csrf)) throw Object.assign(new Error('This page has expired. Refresh it and try again.'), { statusCode: 403 });

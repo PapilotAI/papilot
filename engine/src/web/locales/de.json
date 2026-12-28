@@ -70,7 +70,7 @@
   "Entry": "Eintrag",
   "Feedback queued": "Feedback in Warteschlange",
   "Feedback sent · Agent is working": "Feedback gesendet · Agent arbeitet",
-  "Finish or abort the merge in the Git panel before staging or reverting changes.": "Schließen Sie den Merge im Git-Bereich ab oder brechen Sie ihn ab, bevor Sie Änderungen vormerken oder verwerfen.",
+  "Finish or abort the merge in the Git panel before reverting changes.": "Schließen Sie den Merge im Git-Bereich ab oder brechen Sie ihn ab, bevor Sie Änderungen verwerfen.",
   "Finished": "Abgeschlossen",
   "From task: {title}": "Aus Aufgabe: {title}",
   "From {n} task": "Aus {n} Aufgabe",

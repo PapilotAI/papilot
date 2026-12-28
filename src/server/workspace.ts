@@ -3853,7 +3853,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       const files = await acceptedFiles(project.path, task.name, reconciliation?.base ?? (delivery && delivery.mode !== 'branch' ? delivery.accepted : undefined));
       const current = this.store.task(taskId);
       if (current.status === 'deleting') return;
-      const review = { state: summary.state, round: summary.round, counts: summary.counts, ready: summary.ready, job: current.review?.job, unsent, comments, files };
+      const review = { state: summary.state, round: summary.round, counts: summary.counts, ready: summary.ready, job: current.review?.job, unsent, comments, accepted: summary.accepted, files };
       // Preserve meaningful `updatedAt` timestamps during passive startup or
       // background refreshes when nothing in the review snapshot changed.
       if (

@@ -57,6 +57,8 @@ export interface Delivery {
   /** What the task's accepted changes are measured from: the base it was
    *  last merged onto, so the edits it delivers can be told from others. */
   from?: string;
+  /** An earlier round applied without committing, before this task commit. */
+  workspaceAccepted?: string;
   seq: number;
   branch?: string;
   commit?: string;

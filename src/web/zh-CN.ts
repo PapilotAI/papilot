@@ -34,17 +34,8 @@ export const zhCN: Record<string, string> = {
   'AI needs your input': 'AI 需要你补充信息',
   'Conflict resolution paused': '冲突处理已暂停',
   'Review the merged result': '审核合并结果',
- 
- 
- 
- 
   'Committed {hash} and pushed.': '已提交 {hash} 并推送。',
- 
   'Apply': '应用',
- 
- 
- 
- 
   'Committed {hash} to {branch}': '已提交 {hash} 到 {branch}',
   'Keep latest wording and apply': '保留最新原文并应用',
   'Confirm and apply': '确认并应用',
@@ -106,7 +97,6 @@ export const zhCN: Record<string, string> = {
   'Downloading and building the selected GitHub commit…': '正在下载并构建选定的 GitHub 提交…',
   'Could not check for updates. Try again when connected.': '无法检查更新，请连接网络后重试。',
   'The dev build needs at least 2 GB of free disk space. Free some space and retry.': '构建 Dev 版本至少需要 2 GB 可用磁盘空间，请释放空间后重试。',
- 
   'Built-in': '内置', 'Global': '全局', 'Search skills': '搜索技能', 'Refresh skills': '刷新技能',
   'Skill scope': '技能范围', 'All skills': '全部技能', 'New skill': '新建技能', 'Overridden': '已被覆盖',
   'All': '全部', 'Loading skills…': '正在加载技能…', 'Copy and edit': '复制并编辑',
@@ -304,8 +294,9 @@ export const zhCN: Record<string, string> = {
   'Commit 1 file': '提交 1 个文件', 'Commit staged changes in 1 file': '提交 1 个文件中暂存的改动', 'Commit staged changes in {n} files': '提交 {n} 个文件中暂存的改动', 'Commit all {n} files': '提交全部 {n} 个文件', 'Commit {chosen} of {n} files': '提交 {n} 个文件中的 {chosen} 个',
   'Generate commit message': '生成提交信息', 'Write a commit message for the chosen files with {agent}': '让 {agent} 为选中的文件写提交信息', '{agent} is writing a commit message…': '{agent} 正在写提交信息…',
   '{n} build file': '{n} 个构建文件', '{n} build files': '{n} 个构建文件', 'Untracked build output. Add to .gitignore adds:': '未跟踪的构建产物。加入 .gitignore 会添加：', 'Add to .gitignore': '加入 .gitignore',
-  'Show': '显示', 'Changes': '改动', 'Uncommitted': '未提交', 'Everything in the paper folder since the last commit, yours or from applied tasks. Revert single changes or commit them all.': '论文文件夹中自上次提交以来的所有改动，包括你自己的和已应用任务的。可逐处还原，或全部提交。', 'Added to the paper': '已写入论文', 'In your paper, not committed yet': '已写入论文，尚未提交', 'Apply accepted changes': '应用已接受的修改', 'Apply and commit…': '应用并提交…', 'Confirm and commit…': '确认并提交…', 'Keep latest wording and commit…': '保留最新措辞并提交…', 'Apply the accepted changes to your paper, or apply and commit only them.': '将已接受的修改应用到论文中，或应用并只提交这些修改。', 'Only this task’s accepted edits, in {n} file:': '仅此任务已接受的修改，共 {n} 个文件：', 'Only this task’s accepted edits, in {n} files:': '仅此任务已接受的修改，共 {n} 个文件：', 'Commit together': '一起提交', 'Side by side': '并排', 'Show before and after side by side': '并排显示修改前后', 'This commit also takes other edits': '此次提交还会包含其他改动', 'Other uncommitted edits, such as another task’s, change the same passages in {files}. A commit of only this task would split them, so it takes those passages as they are now.': '其他未提交的改动（例如另一个任务的修改）也改动了 {files} 中的相同段落。只提交此任务会把这些段落拆开，因此会按这些段落当前的样子提交。', 'Check what the commit contains below, or apply without committing and review everything in Uncommitted.': '请在下方核对提交内容，或只应用不提交，然后在“未提交”中查看全部改动。', 'Files in this commit': '此次提交的文件', 'Includes other edits': '包含其他改动', 'In this commit': '此次提交中', 'Apply without committing': '只应用，不提交', 'Commit all uncommitted changes': '提交所有未提交的改动', 'Everything uncommitted, in {n} file:': '所有未提交的改动，共 {n} 个文件：', 'Everything uncommitted, in {n} files:': '所有未提交的改动，共 {n} 个文件：', 'Keep the latest wording in overlapping passages and apply the other accepted changes.': '重叠段落保留最新措辞，并应用其他已接受的修改。', 'Open Uncommitted to commit these edits with your other uncommitted edits': '打开“未提交”，将这些修改与其他未提交的改动一起提交', 'Archive the task. Its edits stay in your paper.': '归档任务。其修改会保留在论文中。', 'Delete the task. Its edits stay in your paper.': '删除任务。其修改会保留在论文中。', 'Uncommitted changes in the PDF': 'PDF 中未提交的改动', 'Commit…': '提交…', 'Commit to {branch}': '提交到 {branch}', 'Commit': '提交',
- 
+  'Retry apply': '重试应用', 'Retry commit': '重试提交',
+  'Could not preview this commit. Apply without committing and review the changes in Uncommitted.': '无法预览这次提交。请先应用但不提交，然后在“未提交”中检查改动。',
+  'Show': '显示', 'Changes': '改动', 'Uncommitted': '未提交', 'Everything in the paper folder since the last commit, yours or from applied tasks. Revert single changes or commit them all.': '论文文件夹中自上次提交以来的所有改动，包括你自己的和已应用任务的。可逐处还原，或全部提交。', 'Added to the paper': '已写入论文', 'Apply accepted changes': '应用已接受的修改', 'Apply and commit…': '应用并提交…', 'Confirm and commit…': '确认并提交…', 'Keep latest wording and commit…': '保留最新措辞并提交…', 'Apply the accepted changes to your paper, or apply and commit only them.': '将已接受的修改应用到论文中，或应用并只提交这些修改。', 'Only this task’s accepted edits, in {n} file:': '仅此任务已接受的修改，共 {n} 个文件：', 'Only this task’s accepted edits, in {n} files:': '仅此任务已接受的修改，共 {n} 个文件：', 'Commit together': '一起提交', 'Side by side': '并排', 'Show before and after side by side': '并排显示修改前后', 'This commit also takes other edits': '此次提交还会包含其他改动', 'Other uncommitted edits, such as another task’s, change the same passages in {files}. A commit of only this task would split them, so it takes those passages as they are now.': '其他未提交的改动（例如另一个任务的修改）也改动了 {files} 中的相同段落。只提交此任务会把这些段落拆开，因此会按这些段落当前的样子提交。', 'Check what the commit contains below, or apply without committing and review everything in Uncommitted.': '请在下方核对提交内容，或只应用不提交，然后在“未提交”中查看全部改动。', 'Files in this commit': '此次提交的文件', 'Includes other edits': '包含其他改动', 'In this commit': '此次提交中', 'Apply without committing': '只应用，不提交', 'Commit all uncommitted changes': '提交所有未提交的改动', 'Everything uncommitted, in {n} file:': '所有未提交的改动，共 {n} 个文件：', 'Everything uncommitted, in {n} files:': '所有未提交的改动，共 {n} 个文件：', 'Keep the latest wording in overlapping passages and apply the other accepted changes.': '重叠段落保留最新措辞，并应用其他已接受的修改。', 'Archive the task. Its edits stay in your paper.': '归档任务。其修改会保留在论文中。', 'Delete the task. Its edits stay in your paper.': '删除任务。其修改会保留在论文中。', 'Uncommitted changes in the PDF': 'PDF 中未提交的改动', 'Commit…': '提交…', 'Commit to {branch}': '提交到 {branch}', 'Commit': '提交',
   'Staged changes': '暂存的改动', 'Stage changes': '暂存改动', 'Unstage changes': '取消暂存', 'Unstage {path}': '取消暂存 {path}', 'Unstage all changes': '全部取消暂存', 'Discard all changes': '放弃所有改动', 'Discard changes in {path}': '放弃 {path} 中的改动',
   'Refresh changes': '刷新改动', 'More commit actions': '更多提交操作', 'Message ({key} to commit on “{branch}”)': '提交信息（按 {key} 提交到“{branch}”）',
   'Delete {name}?': '删除 {name}？', 'Discard changes in {name}?': '放弃 {name} 中的改动？', 'Discard changes in {n} file?': '放弃 {n} 个文件中的改动？', 'Discard changes in {n} files?': '放弃 {n} 个文件中的改动？', 'Delete file': '删除文件',
@@ -589,8 +580,8 @@ export const zhCN: Record<string, string> = {
   'Hover over a highlighted key to see what it does.': '将鼠标移到高亮按键上，查看它的用途。',
   'Choose a shortcut to edit:': '选择要修改的快捷键：',
   'Customize shortcuts': '自定义快捷键',
-  'Accept change': '接受改动', 'Accept the current proposal. In Changes, stage or unstage it.': '接受当前建议；在“改动”视图中，暂存或取消暂存。',
-  'Reject change': '拒绝改动', 'Reject the current proposal. In Changes, revert it.': '拒绝当前建议；在“改动”视图中，还原这处改动。',
+  'Accept change': '接受改动', 'Accept the current proposal.': '接受当前建议。',
+  'Reject change': '拒绝改动', 'Reject the current proposal. In Uncommitted, revert the change.': '拒绝当前建议。在“未提交”中，还原这处改动。',
   'Request a revision': '要求修改', 'Write feedback on the current proposed change.': '为当前建议填写修改意见。',
   'Next change': '下一处改动', 'Move to the next visible change.': '跳到下一处可见的改动。',
   'Previous change': '上一处改动', 'Move to the previous visible change.': '跳到上一处可见的改动。',

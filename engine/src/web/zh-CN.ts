@@ -212,8 +212,8 @@ export const zhCN: Record<string, string> = {
   "No uncommitted changes": "没有未提交的修改",
   "The PDF matches the last commit.": "PDF 与上次提交一致。",
   "Comparing with the last commit…": "正在与上次提交比较…",
-  "Finish or abort the merge in the Git panel before staging or reverting changes.":
-    "请先在 Git 面板中完成或中止合并，再暂存或还原修改。",
+  "Finish or abort the merge in the Git panel before reverting changes.":
+    "请先在 Git 面板中完成或中止合并，再还原修改。",
   "The last commit changed. The comparison is being updated.": "上次提交已变化，正在更新比较。",
 
   // Bibliography entries and their online checks

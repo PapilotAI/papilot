@@ -95,7 +95,6 @@ const ACTION: Record<string, string> = {
 const CHANGE_ACTION: Record<string, string> = {
   reject: "Revert",
 };
-// A change still on disk needs no label in a view of uncommitted changes.
 // Uncommitted changes on disk carry no label; only reverted or edited ones do.
 const CHANGE_STATE: Record<string, string> = {
   rejected: "Reverted",
@@ -1935,7 +1934,7 @@ export function ReviewApp({
         }
       }
       const action = shortcutAction(event, shortcuts);
-      if (!action || (changes && action === 'comment')) return;
+      if (!action || (changes && (action === 'accept' || action === 'comment'))) return;
       // Side by side with no change selected, or when cropping hides or the
       // current stop is outside the scroll viewport, a shortcut decides nothing.
       const currentEl =
@@ -1981,15 +1980,10 @@ export function ReviewApp({
       const waits = !changes && (activeUnitGroup ?? stops[current]?.units ?? []).some((id) => waiting.has(id) && decisions[id] === "pending");
       if ((action === 'accept' || action === 'reject') && waits && !targets(activeUnitGroup ?? stops[current]?.units ?? [], "accept").length)
         setToast(waitingLabel());
-      else if (action === 'accept') {
-        if (activeUnitGroup && focusedUnit && currentMeta) {
-          const kind = kinds(activeUnitGroup)[0] ?? "accept";
-          void decideUnit(kind, current, focusedUnit, currentMeta.subUnits);
-        } else void decide(kinds(stops[current]?.units ?? [])[0] ?? "accept");
-      } else if (action === 'reject') {
+      else if (action === 'accept' || action === 'reject') {
         if (activeUnitGroup && focusedUnit && currentMeta)
-          void decideUnit("reject", current, focusedUnit, currentMeta.subUnits);
-        else void decide("reject");
+          void decideUnit(action, current, focusedUnit, currentMeta.subUnits);
+        else void decide(action);
       } else if (action === 'comment') beginComposer(activeUnitGroup ? targets(activeUnitGroup, "comment") : undefined);
       else if (action === 'next') {
         window.dispatchEvent(new CustomEvent<ReviewAction>(REVIEW_ACTION_EVENT, { detail: { kind: "next" } }));

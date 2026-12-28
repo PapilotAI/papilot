@@ -21,9 +21,11 @@ An edit moves through three places, and each move is yours to make: **in the tas
 | **4. `Commit…` in `Uncommitted`** | Unchanged | Unchanged | **New commit** on the current branch, with everything uncommitted | Syncs to **Overleaf** if linked; **Git remote still untouched** |
 | **5. `Version Management → Sync` (or `Push`)** | Unchanged | Unchanged | Pulls/merges incoming if needed | **Pushed to Git remote** (e.g., GitHub) |
 
-**Concrete example**: suppose you ask Codex to rewrite Section 3 (`3 changes`), accept two changes and reject one. Until you click **Apply**, `section3.tex` in your paper folder has zero edits. **Apply** writes the two accepted changes into `section3.tex`, and the task says **In your paper, not committed yet**. Select **Commit…** beside it to open the manuscript's **Uncommitted** view: the two edits appear there marked **From task: Rewrite Section 3**, next to your own edits in `intro.tex`. **Commit…** in the toolbar commits both files together. To commit only the task's edits, stage `section3.tex` in the Git panel of [Git & Version History](git-and-history.md) and commit from there. Nothing is pushed to GitHub until you choose **Sync** or **Push**.
+**Concrete example**: suppose you ask Codex to rewrite Section 3 (`3 changes`), accept two changes and reject one. Until you click **Apply**, `section3.tex` in your paper folder has zero edits. **Apply** writes the two accepted changes into `section3.tex`, and the task says **Added to the paper**. Select **Commit…** beside it to open the manuscript's **Uncommitted** view: the two edits appear there marked **From task: Rewrite Section 3**, next to your own edits in `intro.tex`. **Commit…** in the toolbar commits both files together. To commit only the changes in `section3.tex`, stage the whole file in the Git panel of [Git & Version History](git-and-history.md) and commit from there. Nothing is pushed to GitHub until you choose **Sync** or **Push**.
 
 **Commit just one task**: **Apply and commit…**, next to **Apply**, applies the task and commits only its accepted edits, leaving your other uncommitted edits as they are. If another uncommitted edit, such as another task's, changed the same passages, the commit has to take those passages as this task leaves them. Papilot then shows a warning with exactly what the commit contains, file by file, and commits only when you select **Commit together**. Select **Apply without committing** instead to review everything in **Uncommitted** first and commit from there.
+
+If applying or committing is interrupted, **Retry apply** or **Retry commit** resumes the recorded operation. A commit keeps its original message.
 
 **When the paper changed meanwhile**: if the task's accepted edits overlap passages that changed in your paper folder since the task started, **Apply** first asks Papilot (or the conflict-resolution agent chosen in **Settings → Git**) for a merge suggestion. Review it, then select **Confirm and apply**, or **Keep latest wording and apply** to keep your newer text in the overlapping passages.
 
@@ -35,7 +37,7 @@ Switch the manuscript from **PDF** to **Uncommitted** (next to **PDF** above the
 - **Revert or commit**: **Revert** restores the committed text of one change in your paper folder. **Commit…** in the toolbar commits everything uncommitted at once.
 - **Side by side**: on desktop windows (≥ 720 px), the two-page button next to the zoom control shows the last commit on the left and your paper folder on the right, as in a task's review.
 
-The Git panel in **Version Management** lists the same uncommitted edits by file, as text diffs, under **Changes**. Stage there when you want a commit with only some of them.
+The Git panel in **Version Management** shows text diffs by file. Stage whole files there to choose which ones to commit. If you stage a change and then restore the file on disk to its last committed version, **Uncommitted** leaves that change staged. It also skips new build output such as `paper.aux` and respects staged deletions even when an ignored copy remains on disk.
 
 ## Revise or reject a change
 

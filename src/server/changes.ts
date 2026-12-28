@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { DATA, ENGINE } from './paths.ts';
 import { sameText, withEolOf } from '../../engine/src/core/eol.ts';
 import { mergeInProgress, workingTree } from './manuscript.ts';
-import { ignorePattern } from '../commit.ts';
+import { includeUncommitted } from '../commit.ts';
 import { checker, confirmations, engine as referenceEngine } from './references.ts';
 
 // The manuscript's uncommitted changes as a PDF comparison: the last commit
@@ -142,7 +142,7 @@ export class Changes {
     const comparison = this.comparison(projectId), key = `${snapshot.before}:${snapshot.after}:${comparison.settingsVersion}`;
     if (comparison.current?.key === key) return comparison.current.units;
     const { Repo, loadProject, isFigure, diffUnitsAsync } = await engine(), project = loadProject(root, undefined, this.document);
-    const units = (await diffUnitsAsync(new Repo(root), snapshot.before!, snapshot.after, file => isFigure(project, file))).filter(unit => !(unit.status === 'added' && ignorePattern(unit.file)));
+    const units = (await diffUnitsAsync(new Repo(root), snapshot.before!, snapshot.after, file => isFigure(project, file))).filter(unit => includeUncommitted(unit.file, unit.status === 'added'));
     comparison.current = { key, units };
     return units;
   }

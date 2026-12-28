@@ -141,9 +141,9 @@ it("shows queued decisions over the confirmed ones until they are confirmed", ()
   expect(withQueued(confirmed, [
     entry("a"),
     entry("b", ["b"], "reject"),
-    entry("c", ["c"], "unstage"),
+    entry("c", ["c"], "reject"),
     entry("d", ["d", "missing"], "comment"),
-  ])).toEqual({ a: "accepted", b: "rejected", c: "pending", d: "commented" });
+  ])).toEqual({ a: "accepted", b: "rejected", c: "rejected", d: "commented" });
   expect(confirmed.a).toBe("pending");
 });
 
