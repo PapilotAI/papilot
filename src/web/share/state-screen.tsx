@@ -36,6 +36,7 @@ export function SharedWithPapilotLink() {
       href="https://papilot.ai"
       target="_blank"
       rel="noopener noreferrer"
+      title={t('Shared with Papilot')}
     >
       <PapilotMark size={14}/>
       <span>{t('Shared with Papilot')}</span>

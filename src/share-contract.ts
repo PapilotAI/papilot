@@ -62,6 +62,9 @@ export function shareDisplayName(value: string, limit = Infinity): string {
   return /[^\p{Cc}\p{Cf}\p{Z}\p{M}\p{DI}\u2800]/u.test(name) ? name : '';
 }
 
+/** The author id a reviewer's notes carry in the paper. Their avatar's color follows it, so it is the same on both sides. */
+export const shareAuthorId = (shareId: string, participantId: string) => `share:${shareId}:${participantId}`;
+
 export const SHARE_HEADER_LINK = 'X-Share-Token';
 export const SHARE_HEADER_PARTICIPANT = 'X-Participant-Token';
 /** Sent with the PDF upload: its SHA-256 (hex) and page count. */

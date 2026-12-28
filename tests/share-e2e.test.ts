@@ -239,12 +239,12 @@ test('a reviewer comments in the built viewer and the author\'s notes point at w
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
-    const cards = page.locator('.share-comment-item');
+    const cards = page.locator('.note-list > li');
     const composer = page.locator('.pdf-note-compose .pdf-note-input');
 
     // The link the author copies opens the paper they shared.
     await page.goto(created.body.linkUrl);
-    await expect(page.locator('.share-header h1')).toHaveText('Careful review');
+    await expect(page.locator('.share-heading h1')).toHaveText('Careful review');
     const line = page.locator('.pdf-container .textLayer span', { hasText: 'zebra' });
     await expect(line).toBeVisible({ timeout: 30_000 });
 
@@ -262,7 +262,7 @@ test('a reviewer comments in the built viewer and the author\'s notes point at w
     await name.getByLabel('Name').fill('Prof. Ada');
     await name.getByRole('button', { name: 'Continue' }).click();
     await expect(cards).toHaveCount(1);
-    await expect(cards.locator('.share-comment-body')).toHaveText('Which zebra?');
+    await expect(cards.locator('.pdf-note-text')).toHaveText('Which zebra?');
 
     // The author's note carries the text, the reviewer and the source line of what was selected.
     await sync();
@@ -277,10 +277,10 @@ test('a reviewer comments in the built viewer and the author\'s notes point at w
     assert.deepEqual(note.source?.lines, [3, 3]);
 
     // An edit in the viewer reaches the same note.
-    await cards.getByRole('button', { name: 'Edit comment' }).click();
+    await cards.getByRole('button', { name: /^Edit note \d+$/ }).click();
     await cards.locator('textarea').fill('Which zebra do you mean?');
-    await cards.getByRole('button', { name: 'Save comment' }).click();
-    await expect(cards.locator('.share-comment-body')).toHaveText('Which zebra do you mean?');
+    await cards.locator('textarea').press('Enter');
+    await expect(cards.locator('.pdf-note-text')).toHaveText('Which zebra do you mean?');
     await sync();
     assert.equal(notes().length, 1);
     assert.equal(notes()[0]!.id, note.id);
@@ -304,11 +304,11 @@ test('a reviewer comments in the built viewer and the author\'s notes point at w
 
     // A reload is the same reviewer with the comments the service holds.
     await page.reload();
-    await expect(cards.locator('.share-comment-body')).toHaveText(['Which zebra do you mean?', 'Add a figure here.']);
-    await expect(page.locator('.share-name-chip')).toHaveText('Prof. Ada');
+    await expect(cards.locator('.pdf-note-text')).toHaveText(['Which zebra do you mean?', 'Add a figure here.']);
+    await expect(page.locator('.share-name-chip > span:last-child')).toHaveText('Prof. Ada');
 
     // Deleting in the viewer removes the author's note.
-    await cards.filter({ hasText: 'Add a figure here.' }).getByRole('button', { name: 'Delete comment' }).click();
+    await cards.filter({ hasText: 'Add a figure here.' }).getByRole('button', { name: /^Delete note \d+$/ }).click();
     await expect(cards).toHaveCount(1);
     await sync();
     note = notes()[0]!;

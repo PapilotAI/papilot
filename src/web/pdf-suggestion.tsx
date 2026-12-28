@@ -26,7 +26,7 @@ export interface PdfNoteActions {
   onBusy: (busy: boolean) => void;
   disabled: boolean;
   copy?: (note: Annotation) => Promise<void>;
-  /** Names the popover's send button where a note is saved rather than added to a task. */
+  /** Names the send button where a note is saved rather than added to a task. */
   saveLabel?: string;
 }
 
@@ -134,6 +134,7 @@ export const noteDraft = (comment: string): NoteDraft => ({ text: comment, base:
 export interface PdfNoteHandle { save: () => Promise<boolean> }
 export function PdfNoteCard({ controller, note, number, index, total, selected, busy, error, draft, onDraftChange, onToggle, onDismiss, onClose, onPrevious, onNext, onSave, onGroupChange, onEditing, destination, saveLabel, inline = false, inTask = false, header, children, anchorLayer, actionPoint }: {
   controller?: Ref<PdfNoteHandle>;
+  /** Set where there is no task to add a note to: a new note's send button saves it, and an edit has a save button. */
   saveLabel?: string;
   onGroupChange?: (group: NoteGroup | null) => void;
   /** Cropped pages clip their marks; the card floats above them in the scroll host. */
@@ -272,10 +273,12 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
       {/* The text itself is the editor; ✏️ only says so. Editing saves like
           before: Enter, Escape or a click elsewhere. */}
       {editable && !editing && <NoteEditButton number={number} disabled={busy} onEdit={edit}/>}
+      {/* In ✏️'s place, so 🗑 does not move under a second click on ✏️. */}
+      {editing && saveLabel && <NoteSendButton number={number} ai={ai} selected={selected} busy={busy} label={saveLabel} disabled={busy || (!draft.text.trim() && !commentOptional)} onClick={() => void save()}/>}
       {deleteButton}
       {/* In the task every note is included, so its card only offers × to take it out. */}
       {inTask ? <TaskRemoveButton number={number} ai={ai} disabled={busy || (editing && !draft.text.trim() && !commentOptional)} onClick={() => void save('quote')}/>
-        : send ? sendButton : <NoteAttachButton number={number} ai={ai} selected={selected} disabled={busy || (editing && !draft.text.trim() && !commentOptional)} destination={destination} onClick={() => {
+        : saveLabel ? null : send ? sendButton : <NoteAttachButton number={number} ai={ai} selected={selected} disabled={busy || (editing && !draft.text.trim() && !commentOptional)} destination={destination} onClick={() => {
         // Keep keyboard navigation available while this button becomes disabled.
         if (destination && !inline) card.current?.focus({ preventScroll: true });
         void save('quote');

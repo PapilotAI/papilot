@@ -187,8 +187,8 @@ export function NameDialog({
 }
 
 /**
- * The comments panel on narrow screens: a native modal <dialog> that slides over the paper and closes on a tap
- * outside (closedby="any", with a pointer fallback where that is missing).
+ * The comments panel on narrow screens: a native modal <dialog> over the paper, a sheet at the foot of a phone's
+ * screen, that closes on a tap outside (closedby="any", with a pointer fallback where that is missing).
  */
 export function CommentsDrawer({
   open,
@@ -232,7 +232,7 @@ export function CommentsDrawer({
   return (
     <dialog
       ref={dialogRef}
-      className="share-comments-drawer"
+      className="share-comments-drawer pdf-reading-notes"
       closedby="any"
       aria-label={label}
       onClose={() => {

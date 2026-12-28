@@ -10,7 +10,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { SHARE_LIMITS, shareDisplayName, type ShareAuthorView, type ShareChangesResponse, type ShareCommentState, type ShareRect } from '../../share-contract.ts';
+import { SHARE_LIMITS, shareAuthorId, shareDisplayName, type ShareAuthorView, type ShareChangesResponse, type ShareCommentState, type ShareRect } from '../../share-contract.ts';
 import type { Annotation, PaperShare, PaperShares } from '../../shared.ts';
 import type { KeptBuild, Manuscripts } from '../manuscript.ts';
 import type { Store } from '../store.ts';
@@ -319,7 +319,7 @@ export class ShareService {
       ON CONFLICT(share_id, comment_id) DO UPDATE SET annotation_id=excluded.annotation_id, seq=excluded.seq, body=excluded.body`).run(shareId, comment.commentId, annotationId, seq, body);
     // Unicode's other line breaks become "\n", the one a note and a prompt already handle.
     const body = Array.from(String(comment.body ?? '').replace(/[\u0085\u2028\u2029]/g, '\n')).slice(0, SHARE_LIMITS.bodyChars).join('');
-    const from = { author: { id: `share:${shareId}:${comment.participantId}`, name: names.get(comment.participantId) ?? 'Reviewer', kind: 'guest' as const },
+    const from = { author: { id: shareAuthorId(shareId, comment.participantId), name: names.get(comment.participantId) ?? 'Reviewer', kind: 'guest' as const },
       share: { shareId, commentId: comment.commentId, participantId: comment.participantId } };
     if (!row) {
       const place = placed.get(comment.commentId);

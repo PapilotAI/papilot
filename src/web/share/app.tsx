@@ -1,10 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ShareGuestComment, ShareGuestCommentPut, ShareGuestView } from '../../share-contract.ts';
-import type { Annotation, MarkKind } from '../../shared.ts';
+import { shareAuthorId, type ShareGuestComment, type ShareGuestCommentPut, type ShareGuestView } from '../../share-contract.ts';
+import type { Annotation, Author, MarkKind } from '../../shared.ts';
 import { Icon } from '../icons.tsx';
 import { t, useLanguage } from '../i18n.ts';
 import type { OutlineItem, PdfHandle, PdfTool, Rect } from '../pdf-view.tsx';
-import type { PdfNoteActions } from '../pdf-suggestion.tsx';
+import type { NoteDraft, PdfNoteActions } from '../pdf-suggestion.tsx';
 import {
   ShareApiError,
   createParticipant,
@@ -101,7 +101,7 @@ export function ShareApp() {
   // Edits and failures of the comments panel, kept here so closing the panel loses none.
   const [cards, setCards, cardsRef] = useLatest<Record<string, CardState>>({});
   const [notice, setNotice] = useState('');
-  // The comment last deleted from the comments panel, while its deletion can be undone.
+  // The comment last deleted from the comments panel, while its deletion can be undone: until the next save.
   const [deleted, setDeleted] = useState<ShareGuestComment | null>(null);
 
   const [selectedId, setSelectedId] = useState('');
@@ -395,7 +395,10 @@ export function ShareApp() {
     if (!session) throw new Error(t('Could not save'));
     try {
       const saved = await putComment(session.linkToken, session.participantToken, clientId, mark);
-      if (session.paper === paperRef.current) setComments(list => withComment(list, saved));
+      if (session.paper !== paperRef.current) return;
+      setComments(list => withComment(list, saved));
+      // The reviewer has moved on from the comment they deleted.
+      setDeleted(null);
     } catch (error) {
       if (error instanceof ShareApiError && error.code === 'deleted') {
         if (session.paper !== paperRef.current) return;
@@ -518,27 +521,45 @@ export function ShareApp() {
     setCards(({ [clientId]: _previous, ...rest }) => (next ? { ...rest, [clientId]: next } : rest));
   }, [setCards]);
 
-  const handleCardSave = useCallback(async (comment: ShareGuestComment, edit: NonNullable<CardState['edit']>) => {
+  /** Saves an edit made in the comments panel. False keeps its editor open, with the text and the reason. */
+  const handleCardSave = useCallback(async (comment: ShareGuestComment, edit: NoteDraft): Promise<boolean> => {
     // Text over the limit stays in the editor with how to fix it, rather than being shortened.
-    if (bodyTooLong(edit.text)) return setCard(comment.clientId, { edit, error: bodyLengthMessage() });
+    if (bodyTooLong(edit.text)) {
+      setCard(comment.clientId, { edit, error: bodyLengthMessage() });
+      return false;
+    }
     const body = normalizeBody(edit.text);
     // Only a change from the text the edit began from is the reviewer's to save.
-    if (body === edit.base) return setCard(comment.clientId, null);
-    setCard(comment.clientId, { edit });
-    try {
-      await saveComment(comment.clientId, { ...markOf(comment), body });
-      setCard(comment.clientId, null);
-    } catch (error) {
-      setCard(comment.clientId, { edit, error: error instanceof Error ? error.message : String(error) });
+    if (body !== edit.base) {
+      setCard(comment.clientId, { edit });
+      try {
+        await saveComment(comment.clientId, { ...markOf(comment), body });
+      } catch (error) {
+        setCard(comment.clientId, { edit, error: error instanceof Error ? error.message : String(error) });
+        return false;
+      }
     }
+    setCard(comment.clientId, null);
+    return true;
   }, [saveComment, setCard]);
+
+  // A click elsewhere saves an edit in the panel. One still open when the panel closes (Escape or the back gesture
+  // in the drawer, or the window crossing its width) is saved the same way.
+  const handlePanelLeave = useCallback(() => {
+    for (const comment of commentsRef.current) {
+      const edit = cardsRef.current[comment.clientId]?.edit;
+      if (!edit || busyRef.current[comment.clientId]) continue;
+      if (edit.text.trim() || comment.kind === 'delete') void handleCardSave(comment, edit);
+      else setCard(comment.clientId, null);
+    }
+  }, [busyRef, cardsRef, commentsRef, handleCardSave, setCard]);
 
   const handleCardDelete = useCallback(async (comment: ShareGuestComment) => {
     const paper = paperRef.current;
     try {
       await removeComment(comment.clientId);
       setCard(comment.clientId, null);
-      // One click deletes, so the same banner offers to undo it, as the note's popover on the PDF does.
+      // One click deletes, so the panel offers to undo it, as the note's popover on the PDF does.
       if (paper === paperRef.current) setDeleted(comment);
     } catch (error) {
       setCards(current => ({ ...current, [comment.clientId]: { ...current[comment.clientId], error: error instanceof Error ? error.message : String(error) } }));
@@ -644,28 +665,16 @@ export function ShareApp() {
   const panelOpen = narrow ? drawerOpen : sidebarOpen;
   const failed = shownCards.some(card => card.error);
   const themeLabel = theme.resolved === 'dark' ? t('Switch to light theme') : t('Switch to dark theme');
-  const noticeNode = (notice || deleted) && (
-    <>
-      {notice && (
-        <div className="share-banner" role="alert">
-          <Icon name="info" size={14}/>
-          <span>{notice}</span>
-          <button type="button" className="icon-button" aria-label={t('Close')} onClick={() => setNotice('')}>
-            <Icon name="close" size={14}/>
-          </button>
-        </div>
-      )}
-      {deleted && (
-        <div className="share-banner" role="status">
-          <Icon name="trash" size={14}/>
-          <span>{t('Note deleted.')}</span>
-          <button type="button" className="button secondary compact" onClick={() => void handleUndoDelete()}>{t('Undo')}</button>
-          <button type="button" className="icon-button" aria-label={t('Close')} onClick={() => setDeleted(null)}>
-            <Icon name="close" size={14}/>
-          </button>
-        </div>
-      )}
-    </>
+  const panelLabel = panelOpen ? t('Hide comments') : t('Show comments');
+  const author: Author | null = reviewer && { id: shareAuthorId(share.shareId, reviewer.participantId), name: reviewer.displayName, kind: 'guest' };
+  const noticeNode = notice && (
+    <div className="share-banner" role="alert">
+      <Icon name="info" size={14}/>
+      <span>{notice}</span>
+      <button type="button" className="icon-button" aria-label={t('Close')} onClick={() => setNotice('')}>
+        <Icon name="close" size={14}/>
+      </button>
+    </div>
   );
 
   const commentsPanel = (
@@ -674,8 +683,9 @@ export function ShareApp() {
       activeId={selectedId}
       busy={busy}
       cards={cards}
-      reviewerName={reviewer?.displayName ?? null}
+      reviewer={author}
       loadState={commentsLoad}
+      deleted={deleted !== null}
       // The drawer is modal, so a notice behind it would be neither seen nor announced.
       notice={narrow && drawerOpen ? noticeNode : null}
       onReload={() => void loadComments()}
@@ -683,6 +693,8 @@ export function ShareApp() {
       onCardChange={setCard}
       onSave={handleCardSave}
       onDelete={handleCardDelete}
+      onUndoDelete={() => void handleUndoDelete()}
+      onLeave={handlePanelLeave}
       onRename={() => {
         setNameError('');
         setNameDialog({ mode: 'rename', remembered: true });
@@ -691,35 +703,38 @@ export function ShareApp() {
     />
   );
 
+  const heading = (
+    <div className="share-heading">
+      <h1 title={share.title}>{share.title}</h1>
+      {share.authorName && <span>{t('Shared by {author}', { author: share.authorName })}</span>}
+    </div>
+  );
+  const controls = (
+    <>
+      {/* The panel's foot has the link while the panel is open; a phone's bar has no room for it. */}
+      {!narrow && !sidebarOpen && <SharedWithPapilotLink/>}
+      <button type="button" className="icon-button" aria-label={themeLabel} title={themeLabel} onClick={theme.toggle}>
+        <Icon name={theme.resolved === 'dark' ? 'sun' : 'moon'} size={16}/>
+      </button>
+      {/* The workspace's notes button: its badge counts the comments, and turns amber while one in the closed panel is not saved. */}
+      <button
+        type="button"
+        className={'icon-button share-comments-toggle' + (panelOpen ? ' active' : '')}
+        data-notes-home="library"
+        data-failed={failed && !panelOpen ? true : undefined}
+        aria-expanded={panelOpen}
+        aria-label={panelLabel}
+        title={panelLabel}
+        onClick={() => (narrow ? setDrawerOpen(open => !open) : setSidebarOpen(open => !open))}
+      >
+        <Icon name="notes" size={16}/>
+        {comments.length > 0 && <span className="notes-count" aria-hidden="true">{comments.length}</span>}
+      </button>
+    </>
+  );
+
   return (
     <div className="share-app">
-      <header className="share-header">
-        <div className="share-header-title">
-          <h1 title={share.title}>{share.title}</h1>
-          {share.authorName && <span className="share-header-meta">{t('Shared by {author}', { author: share.authorName })}</span>}
-        </div>
-
-        <div className="share-header-controls">
-          {!narrow && !sidebarOpen && <SharedWithPapilotLink/>}
-          <button type="button" className="icon-button" aria-label={themeLabel} title={themeLabel} onClick={theme.toggle}>
-            <Icon name={theme.resolved === 'dark' ? 'sun' : 'moon'} size={16}/>
-          </button>
-          <button
-            type="button"
-            className={'share-comments-toggle' + (panelOpen ? ' active' : '')}
-            aria-expanded={panelOpen}
-            aria-label={panelOpen ? t('Hide comments') : t('Show comments')}
-            onClick={() => (narrow ? setDrawerOpen(open => !open) : setSidebarOpen(open => !open))}
-          >
-            <Icon name="notes" size={16}/>
-            <span className="share-comments-toggle-label">{t('Comments')}</span>
-            <span className="share-comments-toggle-count">{comments.length}</span>
-            {/* A save that failed in the closed panel still waits for the reviewer there. */}
-            {failed && !panelOpen && <span className="share-alert-dot" aria-hidden="true"/>}
-          </button>
-        </div>
-      </header>
-
       {!(narrow && drawerOpen) && noticeNode}
 
       <div className="share-body">
@@ -733,6 +748,8 @@ export function ShareApp() {
               useWasm={false}
               wasmUrl={wasmUrl}
               railTools={SHARE_RAIL_TOOLS}
+              lead={heading}
+              tools={controls}
               notes={pdfNotes}
               active={selectedId}
               region={region}
@@ -750,7 +767,7 @@ export function ShareApp() {
         </main>
 
         {!narrow && sidebarOpen && (
-          <aside className="share-sidebar" aria-label={t('Your comments')}>
+          <aside className="share-sidebar pdf-reading-notes" aria-label={t('Your comments')}>
             {commentsPanel}
           </aside>
         )}
