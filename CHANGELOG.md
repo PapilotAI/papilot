@@ -6,21 +6,26 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Run tasks on **omp** ([oh-my-pi](https://omp.sh)) with your own omp providers, models, skills and settings: install omp, sign in with `/login`, then reconnect in **Settings → Agents** (`PAPILOT_OMP_BIN` overrides the executable). Permissions offer **Supervised** (ask before file changes and commands), **Default** (ask before commands) and **YOLO** (the default for new tasks). omp runs editing tasks only; `/ai-review`, other read-only helpers and Collaboration mode use other connected agents. ([#541](https://github.com/PapilotAI/papilot/issues/541))
 - Embed `X-AppImage-*` desktop metadata and ELF `.upd_info` (`gh-releases-zsync`) in stable Linux AppImages, and publish companion `.AppImage.zsync` files alongside releases for AppImageUpdate, AppManager, and compatible managers. ([#521](https://github.com/PapilotAI/papilot/issues/521))
 
 ### Fixed
 
+- Click the model button again or click inside the review pane to dismiss the model picker. The same click can still interact with the review. ([#550](https://github.com/PapilotAI/papilot/issues/550))
 - An idle Papilot with a paper open no longer runs Git and walks the paper folder every few seconds: the server now watches the open paper's folder and snapshots it only after files change (at most once every 5 s), and edits saved by another editor, `git pull` or an agent reach the PDF preview, the Git panel and the diff without waiting for the next 5-second poll.
 - Fix CRLF source files on Windows (`core.autocrlf` or `.gitattributes` line-ending rules) being treated as changed throughout: PDF-to-source lookup and note placement now find the exact line instead of the whole file, and reverting a change, editing a review change in source, preparing a merge review, prepared alternatives and Papilot Writer edits no longer fail or turn CRLF files into LF. ([#520](https://github.com/PapilotAI/papilot/issues/520))
 - Fix the build cache growing without limit while editing, and reduce idle disk writes: builds unused for three days, and the logs of failed builds, are now removed after ordinary manuscript builds too, not only during reviews, while builds that open reviews, unplaced notes and version comparisons still show are kept; an unchanged manuscript no longer rewrites Papilot's private Git index every few seconds; and deleting an AI review removes the PDF copy it kept. ([#530](https://github.com/PapilotAI/papilot/issues/530))
+- Fix the selected change being outlined as several boxes, or by a stray line across the whole page, in the side-by-side review: parts of one change that touch now share one outline.
 
 ### Changed
 
 - Applying and committing are now separate steps. Once every change in a task is decided, **Apply** adds the accepted edits to the paper's files without committing. **Commit…** beside the result opens **Uncommitted**, where you can commit the task's edits and your own together. Files restored to the last commit on disk keep any separately staged edits. **Apply and commit…** commits only the task's accepted edits. If other edits overlap, Papilot previews the combined changes file by file and asks before committing.
 - The manuscript's **Changes** view is now called **Uncommitted**, so it is no longer confused with the Git panel's **Changes** list. Each change a task added is marked **From task: …**, and on desktop the view can show the last commit side by side. You can revert one change at a time there or stage whole files in **Version Management**. Interrupted task deliveries can be retried with the original destination and commit message.
+- PDF comparisons of long papers render faster: reading the text of both versions and comparing their drawings now does less work per character and per page, with the same result. ([#522](https://github.com/PapilotAI/papilot/issues/522))
 - Desktop installers linked from papilot.ai, and packages from the APT repository, can now download from `cdn.papilot.ai` instead of GitHub, which is often unreachable from mainland China. Releases the CDN does not have still download from GitHub.
 - Papilot now chooses a shared limit of 2–6 simultaneous TeX compilations for previews and reviews based on CPU and memory. Set `PAPILOT_TEX_POOL_SLOTS` to override the limit (1–16). ([#512](https://github.com/PapilotAI/papilot/pull/512))
 - Refined chat quote bubbles, the composer quote shelf, the frosted selection capsule, theme-aware chat highlights, and New Task PDF annotation cards across light, dark OLED, and mobile layouts; chat quotes without inline comments can now be sent directly with a main composer reply or skill. ([#516](https://github.com/PapilotAI/papilot/pull/516))
+- Redraw the homepage's app windows, the README showcase and the social preview in the current interface: the page fills its pane under a toolbar with the way back to the manuscript, the page number and zoom; notes wait as cards in a new task; the model menu lists agents, models and thinking levels; and the phone keeps its tools below the Accept, Reject and Comment buttons. The online demo's example paper shows the same windows, and its reviews are rendered by the current comparison engine.
 
 ## [0.18.0] - 2026-12-17
 

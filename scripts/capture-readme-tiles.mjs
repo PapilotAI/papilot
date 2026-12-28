@@ -2,11 +2,11 @@
 //
 //   npm run site && node scripts/capture-readme-tiles.mjs
 //
-// Six panels of one size, each on the homepage's backdrop: its three feature
-// windows (annotate, review, record), the phone layout in front of the
-// desktop window, and two scenes drawn here with the homepage's styles: the
-// composer's model menu, and Overleaf sync with the app's own sidebar rows,
-// coauthor faces, colours and cursor flags. A seventh, twice as wide, frames the live
+// Six panels of one size, each on the homepage's backdrop: its feature windows
+// (annotate, review, record, and the model menu open), the phone layout in
+// front of the desktop window, and a scene drawn here with the homepage's
+// styles: Overleaf sync with the app's own sidebar rows, coauthor faces,
+// colours and cursor flags. A seventh, twice as wide, frames the live
 // papilot.ai/universe gallery with one template of each kind first, so it
 // needs the network. Each is written in light and dark, in English and
 // Simplified Chinese, as docs/assets/readme-showcase/why-<name>[-dark][.zh-CN].png;
@@ -90,37 +90,15 @@ function drawOverleaf(text) {
   document.body.append(figure);
 }
 
-// Bring your own agent: the composer's model menu, open, as the app draws it
-// (search, then each agent's models under its mark, the current one checked
-// and another agent's marked as restarting the task).
-const pickerCopy = {
-  en: { search: 'Search models', standard: 'Default model', tag: 'Default', task: 'New task', notes: '2 notes on the PDF' },
-  'zh-CN': { search: '搜索模型', standard: '默认模型', tag: '默认', task: '新任务', notes: 'PDF 上的 2 条批注' },
-};
-function drawPicker(text) {
-  const mark = (id, color = 'var(--text)') => `<i style="flex:none;width:15px;height:15px;background:${color};-webkit-mask:url(/assets/agents/${id}.svg) center/contain no-repeat;mask:url(/assets/agents/${id}.svg) center/contain no-repeat"></i>`;
-  const icon = (name, color, size = 14) => `<svg class="ic" style="width:${size}px;height:${size}px;color:${color}"><use href="#i-${name}"/></svg>`;
-  const head = (id, name, color) => `<p style="display:flex;align-items:center;gap:8px;margin:8px 0 2px;padding:0 10px;font-size:11.5px;font-weight:500;color:var(--text-3)">${mark(id, color)}${name}</p>`;
-  const option = (name, { tag = false, chosen = false, restart = false } = {}) => `<p style="display:flex;align-items:center;gap:8px;margin:0;padding:6px 10px 6px 33px;border-radius:7px;font-size:12.5px;color:var(--text);${chosen ? 'background:var(--bg-hover);' : ''}"><span style="flex:1">${name}</span>${tag ? `<small style="font-size:10.5px;color:var(--text-3)">${text.tag}</small>` : ''}${restart ? icon('refresh', 'var(--text-3)', 13) : ''}${chosen ? icon('check', 'var(--accent)', 14) : ''}</p>`;
-  const bar = width => `<i style="display:block;width:${width}%;height:6px;border-radius:3px;background:var(--line)"></i>`;
-  const figure = document.createElement('figure');
-  figure.id = 'readme-picker';
-  figure.className = 'app-window';
-  figure.style.cssText = 'width:612px;height:436px;margin:48px auto';
-  figure.innerHTML = `
-    <div class="app-bar"><span class="lights"><i></i><i></i><i></i></span></div>
-    <p style="display:flex;align-items:center;gap:8px;height:46px;margin:0;padding:0 18px 0 96px;border-bottom:1px solid var(--line);font-size:13px;font-weight:500;color:var(--text)">${icon('compose', 'var(--text-2)', 15)}${text.task}</p>
-    <div style="position:relative;height:390px;background:var(--bg-subtle)">
-      <div style="position:absolute;left:344px;right:24px;top:20px;padding:12px 14px;border-radius:12px;background:var(--bg-muted)"><p style="display:flex;align-items:center;gap:7px;margin:0 0 10px;font-size:12px;color:var(--text-2)">${icon('notes', 'var(--text-2)', 14)}${text.notes}</p><span style="display:grid;gap:8px">${bar(84)}${bar(58)}</span></div>
-      <div style="position:absolute;left:24px;bottom:84px;width:300px;padding:8px;border-radius:12px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 16px 36px -12px rgb(15 23 42/.32)">
-        <p style="display:flex;align-items:center;gap:8px;margin:0 0 2px;padding:7px 10px;border-radius:8px;background:var(--bg-muted);font-size:12.5px;color:var(--text-3)">${icon('search', 'var(--text-3)', 14)}${text.search}</p>
-        ${head('codex', 'Codex')}${option(text.standard, { tag: true, chosen: true })}
-        ${head('claude', 'Claude', '#d97757')}${option('Opus 5.5', { restart: true })}${option('Sonnet 5.5', { restart: true })}
-        ${head('glm', 'GLM', '#5d78e5')}${option('GLM-5.3', { restart: true })}
-      </div>
-      <div style="position:absolute;left:24px;right:24px;bottom:18px;display:flex;align-items:center;gap:10px;height:52px;padding:0 12px;border-radius:12px;background:var(--bg);box-shadow:0 0 0 1px var(--line)">${icon('plus', 'var(--text-2)', 15)}<span style="display:flex;align-items:center;gap:7px;padding:4px 8px;border-radius:7px;background:var(--bg-hover);font-size:12.5px;color:var(--text)">${mark('codex')}Codex<small style="color:var(--text-3)">${text.standard}</small>${icon('chevron-down', 'var(--text-3)', 13)}</span><span style="flex:1"></span><span style="display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--bg-hover)">${icon('arrow-up', 'var(--text-3)', 14)}</span></div>
-    </div>`;
-  document.body.append(figure);
+// Bring your own agent: the homepage's model menu, open below a task that runs
+// on Codex, as its round shows it before another agent is picked.
+function openModelMenu() {
+  const scene = document.querySelector('[data-scene=models]'), chip = scene.querySelector('.models-chip'), menu = scene.querySelector('.model-menu');
+  scene.dataset.step = 'menu';
+  chip.classList.replace('claude', 'codex');
+  chip.querySelector('b').textContent = '6.3 Astra';
+  menu.dataset.agent = 'codex';
+  menu.classList.add('open');
 }
 
 // The README's cards: a plain raised surface, as the app's floating panels.
@@ -269,8 +247,8 @@ function drawFlow({ text, compact }) {
       <div style="position:absolute;right:12px;bottom:12px;padding:6px 10px;border-radius:9px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 8px 20px -8px rgb(15 23 42/.3);font-size:11.5px;line-height:1.35;color:var(--text)"><span style="font:10px var(--mono);color:var(--text-3)">main.tex:24</span><br>${text.note}</div>`),
     card(`<p style="display:flex;align-items:center;gap:7px;margin:0;padding:14px 14px 10px;font:11px var(--mono);color:var(--text-2)">${icon('branch', 'var(--text-2)', 14)}${text.worktree}<span style="flex:1"></span><span style="display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--accent-soft)">${icon('spark', 'var(--accent)', 14)}</span></p>
       ${code(23, '\\subsection{Typing}')}${code(24, text.old, 'var(--before)', '−')}${code(24, text.fresh[0], 'var(--after)', '+')}${code(25, text.fresh[1], 'var(--after)', '+')}${code(26, '')}`),
-    card(`<div style="position:absolute;left:16px;right:16px;top:14px"><p style="margin:4px 0 10px;font:700 13px var(--serif);color:var(--text)">${text.heading}</p><div style="overflow:hidden;border:1px solid var(--accent);border-radius:6px"><p style="margin:0;padding:7px 9px;border-left:2px solid var(--before-edge);background:var(--before);font:11.5px/1.35 var(--serif);color:var(--text);text-wrap:balance"><del style="background:var(--deleted);text-decoration-color:var(--reject)">${text.before}</del></p><div style="display:grid;place-items:center;padding:10px 9px;border-left:2px solid var(--after-edge);background:var(--after);font:13px var(--serif);color:var(--text)"><span class="rule" style="background:var(--inserted);padding:2px 6px"><span class="rule-premises"><span>Γ, <i>x</i> : <i>τ</i>₁ ⊢ <i>e</i> : <i>τ</i>₂</span></span><span class="rule-name">T-Abs</span><span class="rule-conclusion">Γ ⊢ λ<i>x</i>. <i>e</i> : <i>τ</i>₁ → <i>τ</i>₂</span></span></div></div></div>`),
-    card(`<div style="position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:14px"><div style="display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:999px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 8px 20px -8px rgb(15 23 42/.3);font-size:12px;color:var(--text-2)">${icon('chevron-left', 'var(--text-3)', 13)}<span>1 / 1</span>${[['check', 'var(--after)', 'var(--accept)'], ['close', 'var(--before)', 'var(--reject)'], ['chat', 'var(--accent-soft)', 'var(--accent)']].map(([name, background, color]) => `<span style="display:grid;place-items:center;width:34px;height:28px;border-radius:999px;background:${background}">${icon(name, color, 15)}</span>`).join('')}${icon('chevron-right', 'var(--text-3)', 13)}</div>
+    card(`<div style="position:absolute;left:0;right:0;top:14px"><p style="margin:4px 22px 10px;font:700 13px var(--serif);color:var(--text)">${text.heading}</p><div style="border-block:1px solid var(--line)"><p style="margin:0;padding:7px 20px;border-left:2px solid var(--before-edge);background:var(--before);font:11.5px/1.35 var(--serif);color:var(--text);text-wrap:balance"><del style="background:var(--deleted);text-decoration-color:var(--reject)">${text.before}</del></p><div style="display:grid;place-items:center;padding:10px 9px;border-left:2px solid var(--after-edge);background:var(--after);font:13px var(--serif);color:var(--text)"><span class="rule" style="background:var(--inserted);padding:2px 6px"><span class="rule-premises"><span>Γ, <i>x</i> : <i>τ</i>₁ ⊢ <i>e</i> : <i>τ</i>₂</span></span><span class="rule-name">T-Abs</span><span class="rule-conclusion">Γ ⊢ λ<i>x</i>. <i>e</i> : <i>τ</i>₁ → <i>τ</i>₂</span></span></div></div></div>`),
+    card(`<div style="position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:14px"><div style="display:flex;gap:4px;padding:4px;border-radius:15px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 8px 20px -8px rgb(15 23 42/.3)">${[['check', 'var(--after)', 'var(--accept)'], ['close', 'var(--before)', 'var(--reject)'], ['chat', 'var(--accent-soft)', 'var(--accent)']].map(([name, background, color]) => `<span style="display:grid;place-items:center;width:52px;height:34px;border-radius:11px;background:${background}">${icon(name, color, 15)}</span>`).join('')}</div>
       <p style="display:flex;align-items:center;gap:6px;margin:0;padding:4px 10px;border-radius:999px;background:var(--accent-soft);font-size:11.5px;color:var(--accent)">${icon('refresh', 'var(--accent)', 13)}${text.round}</p></div>`),
     card(`<div style="position:absolute;inset:18px 18px auto;display:grid;gap:10px"><p style="display:flex;align-items:center;gap:8px;margin:0;padding:9px 11px;border-radius:9px;box-shadow:inset 0 0 0 1px var(--line);font-size:12px;color:var(--text)">${icon('check', 'var(--green)', 14)}<span style="flex:1;white-space:nowrap">${text.commit}</span><code style="padding:0;background:none;font:10.5px var(--mono);color:var(--text-3)">3f9c2a1</code></p>
       <p style="display:flex;align-items:center;gap:8px;margin:0;padding:0 4px;font-size:12px;color:var(--text-2)">${icon('branch', 'var(--text-2)', 14)}<code style="padding:0;background:none;font:11px var(--mono)">main</code><span style="flex:1"></span>${icon('push', 'var(--green)', 14)}${text.pushed}</p>
@@ -316,7 +294,7 @@ const communityIcons = {
 };
 fs.mkdirSync(path.join(root, 'docs/assets/readme-community'), { recursive: true });
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL });
 try {
   for (const locale of ['en', 'zh-CN']) for (const scheme of ['light', 'dark']) {
     const url = `${origin}/${locale === 'en' ? '' : `${locale}/`}`;
@@ -330,17 +308,18 @@ try {
       record: [await capture(page, '[data-scene="record"]')],
       phone: [await capture(page, '.hero .app-window')],
     };
-    // The two drawings go below the page, alone, so no shadow of the
+    await page.evaluate(openModelMenu);
+    art.agents = [await capture(page, '[data-scene="models"]')];
+    // The drawings go below the page, alone, so no shadow of the
     // homepage's own sections shows around them.
     await page.evaluate(drawOverleaf, copy[locale]);
-    await page.evaluate(drawPicker, pickerCopy[locale]);
     await page.evaluate(drawSystems, { text: systemsCopy[locale], icons: systemIcons, surface: cardSurface });
     await page.evaluate(drawCommunity, { icons: communityIcons, text: communityCopy[locale], surface: cardSurface });
     await page.evaluate(drawAgentGrid, 9);
     await page.evaluate(drawAgentGrid, 4);
     await page.evaluate(drawFlow, { text: flowCopy[locale], compact: false });
     await page.evaluate(drawFlow, { text: flowCopy[locale], compact: true });
-    await page.addStyleTag({ content: 'body>:not(#readme-overleaf,#readme-picker,#readme-systems,#readme-community,#readme-flow,#readme-flow-compact,#readme-agent-grid-9,#readme-agent-grid-4,svg){visibility:hidden!important}' });
+    await page.addStyleTag({ content: 'body>:not(#readme-overleaf,#readme-systems,#readme-community,#readme-flow,#readme-flow-compact,#readme-agent-grid-9,#readme-agent-grid-4,svg){visibility:hidden!important}' });
     await page.evaluate(() => document.fonts.ready);
     art.overleaf = [await capture(page, '#readme-overleaf')];
     // Agent names are the same in every language.
@@ -355,7 +334,6 @@ try {
       await flow.scrollIntoViewIfNeeded();
       await flow.screenshot({ path: path.join(output, `${id.replace('readme-', '')}${scheme === 'dark' ? '-dark' : ''}${locale === 'en' ? '' : `.${locale}`}.png`), omitBackground: true, animations: 'disabled' });
     }
-    art.agents = [await capture(page, '#readme-picker')];
     for (const name of ['mac', 'windows', 'linux', 'terminal', 'pm-bar']) for (const variant of ['', '-compact']) {
       await page.locator(`#readme-systems [data-shot="${name}${variant}"]`).screenshot({ path: path.join(root, 'docs/assets/readme-downloads', `${name}${variant}${scheme === 'dark' ? '-dark' : ''}${locale === 'en' ? '' : `.${locale}`}.png`), omitBackground: true, animations: 'disabled' });
     }

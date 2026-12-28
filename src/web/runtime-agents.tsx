@@ -33,9 +33,10 @@ function connectionInfo(id: AgentId) {
     qoder: t('Uses Qoder CLI and its saved login.'),
     codebuddy: t('Uses CodeBuddy CLI and its saved login.'),
     workbuddy: t('Uses a configured WorkBuddy launcher. Its login must be available to the launcher.'),
+    omp: t('Uses omp with the providers and models you have connected.'),
     chatgpt: t('Runs manually through your ChatGPT Pro conversation, with a local agent applying edits.'),
   };
-  const commands = { collaboration: '', chatgpt: '', papilot: '', pi: 'pi → /login', codex: window.papilotDesktop ? 'codex login' : 'papilot codex login', claude: 'claude auth login', cursor: 'CURSOR_API_KEY', copilot: 'copilot login', grok: 'grok login', antigravity: 'agy', kimi: 'kimi login', glm: 'ZHIPU_API_KEY / ZAI_API_KEY', zcode: 'zcode login', deepseek: 'dsh web', qwen: 'qwen', opencode: 'opencode auth login', qoder: 'qoder login', codebuddy: 'codebuddy', workbuddy: 'PAPILOT_WORKBUDDY_BIN' };
+  const commands = { collaboration: '', chatgpt: '', papilot: '', pi: 'pi → /login', codex: window.papilotDesktop ? 'codex login' : 'papilot codex login', claude: 'claude auth login', cursor: 'CURSOR_API_KEY', copilot: 'copilot login', grok: 'grok login', antigravity: 'agy', kimi: 'kimi login', glm: 'ZHIPU_API_KEY / ZAI_API_KEY', zcode: 'zcode login', deepseek: 'dsh web', qwen: 'qwen', opencode: 'opencode auth login', qoder: 'qoder login', codebuddy: 'codebuddy', workbuddy: 'PAPILOT_WORKBUDDY_BIN', omp: 'omp → /login' };
   return { description: descriptions[id], command: commands[id], key: id === 'cursor' || id === 'glm' };
 }
 

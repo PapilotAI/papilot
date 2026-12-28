@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { findExecutable } from '../bin/agent-paths.mjs';
+import { agentDirs, findExecutable } from '../bin/agent-paths.mjs';
 import { listenForFetch } from './fixtures/loopback.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -604,6 +604,26 @@ test('doctor checks Kimi ACP availability without login, prompts or reading cred
     assert.equal(item(missing.report, 'agent.kimi').ok, false);
     assert.match(item(missing.report, 'agent.kimi').detail, /PAPILOT_KIMI_BIN.*runnable executable/);
     assert.match(item(missing.report, 'agent.kimi').fix!, /kimi login/);
+  } finally { f.cleanup(); }
+});
+
+test('doctor checks omp ACP availability and finds its Windows installer folder', async () => {
+  const f = fixture();
+  try {
+    f.baseTools();
+    const omp = f.tool('omp', `if (JSON.stringify(process.argv.slice(2)) !== '["acp","--help"]') process.exit(99); console.log('Run omp as an ACP (Agent Client Protocol) server over stdio');`);
+    const result = await f.run(['--json'], { PAPILOT_OMP_BIN: omp });
+    assert.equal(item(result.report, 'agent.omp').ok, true);
+    assert.match(item(result.report, 'agent.omp').detail, /login and generation were not tested/);
+    assert.equal(fs.existsSync(f.data), false);
+    const missing = await f.run(['--json'], { PAPILOT_OMP_BIN: path.join(f.dir, 'absent') });
+    assert.equal(item(missing.report, 'agent.omp').ok, false);
+    assert.match(item(missing.report, 'agent.omp').detail, /PAPILOT_OMP_BIN.*runnable executable/);
+    assert.match(item(missing.report, 'agent.omp').fix!, /omp\.sh.*\/login/);
+    // omp's Windows installer adds this folder to the user PATH, which a
+    // service or an app started earlier does not have.
+    const local = path.join(f.dir, 'home', 'AppData', 'Local');
+    assert.equal(agentDirs({ USERPROFILE: path.join(f.dir, 'home'), HOME: path.join(f.dir, 'home'), LOCALAPPDATA: local }).includes(path.join(local, 'omp')), process.platform === 'win32');
   } finally { f.cleanup(); }
 });
 

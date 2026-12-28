@@ -301,10 +301,18 @@ try {
       await expect(quickOptionB).toBeVisible();
       await quickOptionA.click();
       assert.deepEqual(quickChoice, { agent: 'deepseek', model: '["gateway","my-model"]', effort: null });
+      // Choosing a model leaves the picker open for further adjustments.
+      // The next trigger click closes it, so reopen it to change providers.
+      await expect(quickDialog).toBeVisible();
+      await quickTrigger.click();
+      await expect(quickDialog).toBeHidden();
       await quickTrigger.click();
       await quickDialog.getByRole('tab', { name: 'DeepSeek', exact: true }).click();
+      await expect(quickOptionA).toHaveAttribute('aria-selected', 'true');
       await quickOptionB.click();
       assert.deepEqual(quickChoice, { agent: 'deepseek', model: '["gateway-b","my-model"]', effort: null });
+      await quickTrigger.click();
+      await expect(quickDialog).toBeHidden();
       // Removing the saved model from the catalog keeps it visible and disambiguated from the remaining sibling.
       const savedDeepSeekModels = runtimes.deepseek.models;
       runtimes.deepseek.models = savedDeepSeekModels.filter(m => m.id !== '["gateway-b","my-model"]');

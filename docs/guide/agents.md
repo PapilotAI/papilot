@@ -8,6 +8,8 @@ Every task runs on one agent and model chosen from the **model picker below the 
   - Picking **another model from the same agent** applies it on the next turn in the same session.
   - Picking **a model from another agent** hands the same task over to the new agent — keeping your conversation, proposed changes, review decisions and unsent draft in place, and passing prior requests and replies to the new agent on the next turn.
 
+To close the picker, click the model button again, click anywhere in the review pane, or press `Esc` while the picker has focus.
+
 ![Switching agents and models below the chat composer](../assets/readme-showcase/why-agents.png)
 
 ## Set up an agent
@@ -45,9 +47,10 @@ Leave the key blank to reuse it for the saved endpoint. Retyping the same addres
 | **Qoder** | Install [Qoder CLI](https://docs.qoder.com/cli/acp) (separate from the Qoder IDE launcher) and run `qoder login`. | `PAPILOT_QODER_BIN` | ACP editing tasks only; **no read-only mode** (see note below). |
 | **CodeBuddy** | Install `@tencent-ai/codebuddy-code` and run `codebuddy` to sign in. | `PAPILOT_CODEBUDDY_BIN` | ACP editing tasks only; **no read-only mode** (see note below). |
 | **WorkBuddy** | Configure a compatible ACP launcher via `PAPILOT_WORKBUDDY_BIN` ([Windows example](../windows.md)) and sign in to that runtime. | `PAPILOT_WORKBUDDY_BIN` | ACP editing tasks only; **no read-only mode** (see note below). |
+| **omp** | Install [omp](https://omp.sh) (`19.8.15+` recommended), run `omp` and `/login` or configure a provider in omp, then **Reconnect**. | `PAPILOT_OMP_BIN` | Runs `omp acp` with your own omp providers, skills and settings (`Supervised`, `Default` or `YOLO`). Editing tasks only; **no read-only mode** (see note below). |
 
 - **Check available Antigravity models.** In the same environment as Papilot, run `agy models` to see the models available to your account, or `agy --output-format json models` for JSON. On versions 1.5.28 and later, `agy login --status` checks whether you are signed in.
-- **Read-only helper limitation (`Qoder`, `CodeBuddy`, `WorkBuddy`, `ZCode`)**: these CLIs do not provide a verified read-only sandbox, so Papilot refuses `/ai-review` and read-only build diagnoses on them, and uses another connected read-only-capable agent (such as Papilot Writer, Codex or Claude) to generate task titles and `✨` commit messages.
+- **Read-only helper limitation (`Qoder`, `CodeBuddy`, `WorkBuddy`, `ZCode`, `omp`)**: these CLIs do not provide a verified read-only sandbox, so Papilot refuses `/ai-review` and read-only build diagnoses on them, and uses another connected read-only-capable agent (such as Papilot Writer, Codex or Claude) to generate task titles and `✨` commit messages.
 - **Shared agent tools**: every editing task exposes local tools for searching/reading the manuscript PDF, managing annotations, inspecting cited PDFs in the Library, recording citation checks and updating writing memory ([Agent tools](../agent-tools.md)).
 
 ## Task permissions
@@ -59,5 +62,6 @@ Open the model picker and select **Permissions** before creating a task or sendi
 - **Claude** defaults to **Auto** (`auto` permission mode) and also offers **Supervised** (interactive approval for file changes and commands on the SDK backend), **Sandboxed edits** (or **Accept edits** on native Windows), and **Full access** (bypass mode). **GLM** omits Claude's native auto classifier and defaults to **Full access**, offering **Supervised**, **Sandboxed edits**, and **Full access**.
 - **Grok** defaults to **Auto** (`autoMode`) and also offers **Workspace** and **YOLO** (`Full access`).
 - **ACP and CLI agents** default to **Auto** when advertised by the agent, otherwise **Full access** when available, and expose all native modes (such as **Supervised**, **Default**, **Auto edit**, **Allow all** or **YOLO**), forwarding interactive tool approvals and questions directly into the task conversation.
+- **omp** keeps your own per-tool `tools.approval` rules, from your omp settings or the paper's folder, in every mode: a tool you set to `allow` runs without asking even in **Supervised**. A subagent you approve runs its own tools without asking. **Supervised** also asks before Papilot's paper tools. **Collaboration mode** does not offer omp, because Papilot cannot yet reliably keep its changes within the files it was given.
 
 Permission choices are remembered per agent in your browser or desktop app without affecting `/ai-review` tasks, which always run read-only. Next: customize instructions, memory and uploads in [Skills, Memory & Attachments](skills-and-memory.md).

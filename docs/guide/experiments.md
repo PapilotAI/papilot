@@ -1,6 +1,6 @@
 ## Collaboration mode
 
-Open **Settings → Experiments → Enable collaboration mode** to route PDF annotations across multiple connected agents and models in a single task. It works with any agents connected in **Settings → Agents**.
+Open **Settings → Experiments → Enable collaboration mode** to route PDF annotations across multiple connected agents and models in a single task. It works with any agents connected in **Settings → Agents** except omp.
 
 - **3-stage pipeline (`Router → Task lanes → Judge`)**: a fast read-only router groups nearby annotations into spatial clusters and routes each cluster to a matching lane (**Simple edits**, **Prose & polish**, **Math & rigorous**, **Layout & LaTeX**, or up to 8 custom lanes).
 - **Direct execution or parallel racing**: lanes with 1 model run directly; lanes with 2–4 models race in parallel on isolated snapshots, pass deterministic LaTeX/citation fidelity checks, and are blind-compared by a rigorous **Judge** that picks the default winner while exposing competing proposals inline on the PDF.

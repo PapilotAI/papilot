@@ -10,9 +10,15 @@ import { checkPdfLifecycle } from './check-pdf-lifecycle.mjs';
 // A plain file server, with no Papilot server or API handlers.
 const root = path.resolve('_site');
 const version = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
-const mathRound = JSON.parse(fs.readFileSync('examples/playground-paper/preview/example-math/round.json', 'utf8'));
-const mathChanges = mathRound.units.length;
-const mathBlocks = [...mathRound.sections.flatMap(section => section.blocks), ...mathRound.loose].filter(block => block.kind === 'change').length;
+// How many changes each card of a prepared review decides, in the order shown.
+const cards = id => {
+  const round = JSON.parse(fs.readFileSync(`examples/playground-paper/preview/${id}/round.json`, 'utf8'));
+  return [...round.sections.flatMap(section => section.blocks), ...round.loose].filter(block => block.kind === 'change').map(block => block.units.length);
+};
+const total = counts => counts.reduce((sum, count) => sum + count);
+const mathCards = cards('example-math'), mathBlocks = mathCards.length, mathChanges = total(mathCards);
+const clarityChanges = total(cards('example-clarity'));
+const [mathNoteFirst] = cards('example-note-math');
 const server = http.createServer((request, response) => {
   const pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
   const file = path.resolve(root, '.' + pathname, pathname.endsWith('/') ? 'index.html' : '');
@@ -491,7 +497,7 @@ try {
   await sentNotes.nth(1).click();
   await expect(mathFrame.locator('.change.current .papilot-inline-note')).toBeVisible();
   await mathFrame.locator('.change.current .actions button.accept').click();
-  await expect(page.locator('[data-task="example-note-math"] .task-badge')).toHaveText('1');
+  await expect(page.locator('[data-task="example-note-math"] .task-badge')).toHaveText(String(mathNoteFirst));
   await expect(mathFrame.locator('.change[data-state="accepted"]')).toHaveCount(1);
   await expect(mathFrame.locator('.change[data-state="pending"]')).toHaveCount(1);
   await openManuscript();
@@ -535,7 +541,7 @@ try {
   const acceptBox = await acceptBatch.boundingBox(), rejectBox = await rejectBatch.boundingBox();
   assert.ok(rejectBox.x > acceptBox.x + acceptBox.width, 'each batch command has its own boundary');
   await expect(review.locator('.change.current .side.before img').first()).toBeVisible();
-  await review.locator('.change.current').getByRole('button', { name: 'LaTeX', exact: true }).click();
+  await review.locator('.change.current .source-toggle').click();
   await expect(page.locator('.source-panel .cm-editor')).toBeVisible();
   await expect(review.locator('.change.current .source')).toHaveCount(0);
   await page.locator('[data-tab="task-source"] .panel-tab-close').click();
@@ -788,7 +794,7 @@ try {
     await expect(comparison.locator('.bar .history')).toHaveCount(0);
     await comparison.locator('#paper').focus();
     await tab.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
-    await expect(clarity.locator('.task-badge')).toHaveText('2');
+    await expect(clarity.locator('.task-badge')).toHaveText(String(clarityChanges));
     await temporary.close();
   }
   assert.deepEqual(apiRequests, [], 'static playground must never contact /api');

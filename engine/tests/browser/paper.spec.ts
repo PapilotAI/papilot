@@ -6,7 +6,7 @@ import { test, expect } from "@playwright/test";
 import { PdfDocument } from "../../src/render/pdf.ts";
 import { renderDocument, Strips } from "../../src/render/inline.ts";
 import type { Build } from "../../src/render/locate.ts";
-import type { ChangeBlock, Rect, RoundDetail } from "../../src/types.ts";
+import type { ChangeBlock, PageState, Rect, RoundDetail } from "../../src/types.ts";
 
 test("full-paper review preserves unchanged ink beside a column change", async ({
   page,
@@ -1590,6 +1590,62 @@ test("manual horizontal panning at high zoom switches selection to the visible c
   }
 });
 
+test("a change between a heading and its joined figure keeps its own click and decision", async ({ page }) => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-crop-gap-"));
+  const title = "BT /F1 12 Tf 60 550 Td (Results) Tj ET\n",
+    pdf = pdfBytes([title + "BT /F1 12 Tf 60 485 Td (Heading) Tj ET\n60 475 60 4 re f\n420 414 130 56 re f\n"]),
+    document = new PdfDocument(pdf);
+  try {
+    fs.writeFileSync(path.join(folder, "old.pdf"), pdfBytes([title]));
+    fs.writeFileSync(path.join(folder, "new.pdf"), pdf);
+    const strips = new Strips(folder),
+      heading = strips.write(document, 0, 100, 120)!,
+      rule = strips.write(document, 0, 120, 126, [], "", [60, 120])!,
+      figure = strips.write(document, 0, 126, 190)!;
+    await page.route("**/crop-gap/*", async (route) => {
+      const name = path.basename(new URL(route.request().url()).pathname);
+      await route.fulfill({ body: fs.readFileSync(path.join(folder, name)), contentType: name.endsWith(".pdf") ? "application/pdf" : "image/svg+xml" });
+    });
+    const state = (await (await page.request.get("/api/tasks/tighten-design/state")).json()) as PageState,
+      detail = (await (await page.request.get(`/api/tasks/tighten-design/rounds/${state.round}`)).json()) as RoundDetail,
+      units = detail.units.slice(0, 2).map((unit) => ({ ...unit, visual: "text" as const, effects: undefined })),
+      loose: ChangeBlock[] = [[heading, figure], [rule]].map((after, i) => ({ kind: "change", units: [units[i].id], identical: false, before: [], after }));
+    state.decisions = { [units[0].id]: "pending", [units[1].id]: "pending" };
+    await page.route("**/api/tasks/tighten-design/rounds/*", (route) => route.fulfill({ json: {
+      ...detail, units, loose, sections: [], files: "/crop-gap/", pdfBefore: "/crop-gap/old.pdf", pdf: "/crop-gap/new.pdf",
+      passes: undefined, references: undefined,
+    } }));
+    await page.route("**/api/tasks/tighten-design/state*", (route) => route.fulfill({ json: state }));
+    await page.route("**/decide", async (route) => {
+      for (const id of route.request().postDataJSON().changes) state.decisions[id] = "accepted";
+      await route.fulfill({ json: state });
+    });
+    await page.goto("/?task=tighten-design");
+    await page.getByRole("button", { name: "Side by side", exact: true }).click();
+    const after = page.locator('.compare-page[data-side="after"]'), shade = after.locator(".compare-run.current .compare-shade"),
+      target = after.locator('.compare-mark[data-side="after"][data-stop="1"]');
+    await expect(shade).toHaveCount(1);
+    await expect(after.locator('.compare-mark[data-stop="0"]')).toHaveCount(2);
+    // The wordless figure reaches x=550 on a 600pt page, well past the heading.
+    const box = (await after.boundingBox())!, outline = (await shade.boundingBox())!, gap = (await target.boundingBox())!;
+    expect(outline.x + outline.width).toBeGreaterThanOrEqual(box.x + box.width * 550 / 600);
+    // The empty part of the gap belongs to neither change.
+    await page.mouse.click(box.x + box.width / 2, gap.y + gap.height / 2);
+    await expect(after.locator(".compare-run:is(.current, :hover)")).toHaveCount(0);
+    await after.locator('.compare-mark[data-stop="0"]').last().hover();
+    await expect(after.locator(".compare-run:hover .compare-shade")).toHaveCount(1);
+    await target.click();
+    await expect(page.locator(".compare-spot.current")).toHaveAttribute("data-stop", "1");
+    const sent = page.waitForRequest("**/decide");
+    await page.locator(".compare-panel").getByRole("button", { name: "Accept", exact: true }).click();
+    expect((await sent).postDataJSON()).toMatchObject({ action: "accept", changes: [units[1].id] });
+    await expect(after.locator('.compare-run[data-state="accepted"] .compare-mark')).toHaveAttribute("data-stop", "1");
+  } finally {
+    document.close();
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test("side by side shows both versions' whole pages, paired with a blank page, and a change's bar opens its decisions", async ({ page }) => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-compare-pages-"));
   // The old version has one page; the new one rewords a line and adds a page.
@@ -1605,17 +1661,22 @@ test("side by side shows both versions' whole pages, paired with a blank page, a
   let block: ChangeBlock;
   try {
     const oldRect = oldDocument.page(0).search("OLD wording")[0], newRect = newDocument.page(0).search("NEW wording")[0];
-    const line = (rect: Rect): Rect => [0, rect[1] - 4, 612, rect[3] + 4];
+    // Cut the revised line through the tail of the “g” in “wording”.
+    const cut = newRect[3] - 1, strips = new Strips(folder);
     block = renderDocument(
       { document: oldDocument, outline: [] } as unknown as Build,
       { document: newDocument, outline: [] } as unknown as Build,
       [{ id: "fixture", file: "paper.tex", comparison: "text", aligned: true, pairs: [{
-        old: { page: 0, clip: line(oldRect), label: "1" }, new: { page: 0, clip: line(newRect), label: "1" }, group: 0,
+        old: { page: 0, clip: [0, oldRect[1] - 4, 612, oldRect[3] + 4], label: "1" },
+        new: { page: 0, clip: [0, newRect[1] - 4, 612, cut], label: "1" }, group: 0,
         before_marks: [{ kind: "removed", rect: oldRect }], after_marks: [{ kind: "added", rect: newRect }],
       }] }],
-      new Strips(folder),
+      strips,
       () => false,
     ).loose[0];
+    const descender = strips.write(newDocument, 0, cut, cut + 1)!;
+    expect(descender).toMatchObject({ text: [], ink: expect.any(Array) });
+    block.after.push(descender, strips.write(newDocument, 0, cut + 1, cut + 24)!);
   } finally {
     oldDocument.close(); newDocument.close();
   }
@@ -1693,14 +1754,21 @@ test("side by side shows both versions' whole pages, paired with a blank page, a
     await expect(marks.locator('path[stroke="#c72938"]')).toHaveCount(1);
     await expect(rows.nth(0).locator('.compare-mark rect[fill="#1f8c52"]')).toHaveCount(1);
     await expect(rows.nth(1).locator('.compare-mark rect[fill="#1f8c52"]')).toHaveCount(1);
-    await expect(marks).toHaveCount(3);
+    await expect(marks).toHaveCount(5);
     const [before, after] = await marks.evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().toJSON()));
     expect(Math.abs(before.top - after.top)).toBeLessThan(2);
     expect(before.right).toBeLessThan(after.left);
     // The review opens on the change, its lines shaded on both pages. A click
     // on its bar opens its decisions; another deselects it.
     const bar = page.getByRole("button", { name: "Change 1", exact: true }), decisions = page.locator(".compare-panel");
-    await expect(page.locator(".compare-mark.current .compare-shade")).toHaveCount(2);
+    await expect(page.locator(".compare-run.current .compare-shade")).toHaveCount(2);
+    // Both lines and the sliver of ink between them share one tight outline.
+    const shade = await page.locator('.compare-page[data-side="after"] .compare-run.current').evaluate((run) => {
+      const crops = [...run.querySelectorAll(".compare-mark[data-stop]")].map((crop) => crop.getBoundingClientRect()), box = run.querySelector(".compare-shade")!.getBoundingClientRect();
+      return { crops: crops.length, share: box.width / run.getBoundingClientRect().width, spans: box.top < crops[0].bottom && box.bottom > crops[2].top };
+    });
+    expect(shade).toMatchObject({ crops: 3, spans: true });
+    expect(shade.share).toBeLessThan(0.5);
     await bar.click();
     for (const name of ["Accept", "Reject", "Comment", "Copy reference"])
       await expect(decisions.getByRole("button", { name, exact: true })).toBeVisible();
@@ -1717,7 +1785,7 @@ test("side by side shows both versions' whole pages, paired with a blank page, a
     expect(await page.evaluate(() => (window as unknown as { commented: unknown }).commented)).toMatchObject({ stop: 0, whole: { where: expect.stringMatching(/^After · /), quote: stackedQuote } });
     await page.screenshot({ path: ".cache/browser-compare-pages.png" });
     await bar.click();
-    await expect(page.locator(".compare-mark.current")).toHaveCount(0);
+    await expect(page.locator(".compare-run.current")).toHaveCount(0);
     await expect(decisions).toHaveCount(0);
     // Escape closes the help over the review before it deselects anything.
     await bar.click();
@@ -1727,7 +1795,7 @@ test("side by side shows both versions' whole pages, paired with a blank page, a
     await expect(page.locator(".help-backdrop")).toHaveCount(0);
     await expect(decisions).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(page.locator(".compare-mark.current")).toHaveCount(0);
+    await expect(page.locator(".compare-run.current")).toHaveCount(0);
     await expect(decisions).toHaveCount(0);
     // With nothing selected, a shortcut decides nothing.
     await page.keyboard.press("a");
