@@ -791,23 +791,14 @@ export async function pdfWords(pdf: string, page: number) {
   const document = new PdfDocument(pdf);
   try {
     if (!Number.isInteger(page) || page < 0 || page >= document.length) throw Object.assign(new Error('That page is not part of the manuscript.'), { statusCode: 400 });
-    const { bounds: [x0, y0, x1, y1], lines } = document.page(page);
-    const words: { text: string; left: number; right: number; baseline: number; size: number; eol: boolean }[] = [];
-    for (const line of lines) {
-      let word: (typeof words)[number] | undefined;
-      for (const { text, rect, origin, size } of line.chars) {
-        if (/\s/u.test(text)) { word = undefined; continue; }
-        if (!word) {
-          word = { text: '', left: rect[0] - x0, right: rect[2] - x0, baseline: origin![1] - y0, size: size!, eol: false };
-          words.push(word);
-        }
-        word.text += text;
-        word.right = Math.max(word.right, rect[2] - x0);
-      }
-      if (words.length) words[words.length - 1].eol = true;
-    }
+    const { bounds: [x0, y0, x1, y1], words } = document.page(page);
     const round = (value: number) => Math.round(value * 100) / 100;
-    return { width: round(x1 - x0), height: round(y1 - y0), words: words.map(w => [w.text, round(w.left), round(w.baseline), round(w.size), round(w.right - w.left), w.eol ? 1 : 0] as [string, number, number, number, number, number]) };
+    return {
+      width: round(x1 - x0), height: round(y1 - y0),
+      words: words.map(({ text, rect, baseline, size, line }, i) => [
+        text, round(rect[0] - x0), round(baseline - y0), round(size), round(rect[2] - rect[0]), words[i + 1]?.line === line ? 0 : 1,
+      ] as [string, number, number, number, number, number]),
+    };
   } finally { document.close(); }
 }
 

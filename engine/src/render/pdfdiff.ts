@@ -12,9 +12,12 @@ export interface Glyph {
   appearance?: string;
   origin?: [number, number];
 }
-interface Word {
-  text: string;
+interface WordBounds {
   rect: Rect;
+  boxes?: Rect[];
+}
+interface Word extends WordBounds {
+  text: string;
   pair: number;
   page: number;
 }
@@ -56,6 +59,7 @@ export function extract(
         words.push({
           text: normalize(word.text),
           rect: word.rect,
+          boxes: word.boxes,
           pair,
           page: position.page,
         });
@@ -115,9 +119,15 @@ export function tokens(glyphs: Glyph[]) {
   });
   return result;
 }
+function* wordBoxes(words: readonly WordBounds[]) {
+  for (const word of words) {
+    if (word.boxes) yield* word.boxes;
+    else yield word.rect;
+  }
+}
 export function mergeRects(
   rects: Rect[],
-  words?: readonly { rect: Rect }[],
+  words?: readonly WordBounds[],
 ): Rect[] {
   const hasWordBetween = (a: Rect, b: Rect) => {
     if (!words?.length) return true;
@@ -129,8 +139,7 @@ export function mergeRects(
     if (gap > height * 2.5) return true;
     const bandTop = Math.min(left[1], right[1]),
       bandBottom = Math.max(left[3], right[3]);
-    for (const word of words) {
-      const r = word.rect;
+    for (const r of wordBoxes(words)) {
       if (
         r[2] > left[2] + 0.5 &&
         r[0] < right[0] - 0.5 &&
@@ -171,11 +180,11 @@ export function mergeRects(
     (a, b) => Math.round((a[1] + a[3]) / 4) - Math.round((b[1] + b[3]) / 4) || a[0] - b[0],
   );
 }
-/** Snap changed glyph rects to uniform word height over each changed glyph's
+/** Snap changed glyph rects to their word or script height over each glyph's
  *  horizontal span so punctuation-only or delimiter edits do not highlight an
  *  unchanged neighbouring word. */
 export function wordMarks(
-  words: { rect: Rect }[],
+  words: readonly WordBounds[],
   clip: Rect,
   glyphRects: Rect[],
   kind: Mark["kind"],
@@ -183,12 +192,12 @@ export function wordMarks(
   if (!glyphRects.length) return [];
   const covered = new Set<number>(),
     boxes: Rect[] = [];
-  for (const word of words) {
-    if (!containsCenter(clip, word.rect)) continue;
+  for (const box of wordBoxes(words)) {
+    if (!containsCenter(clip, box)) continue;
     glyphRects.forEach((rect, index) => {
-      if (!containsCenter(word.rect, rect)) return;
+      if (!containsCenter(box, rect)) return;
       covered.add(index);
-      boxes.push([rect[0], word.rect[1], rect[2], word.rect[3]]);
+      boxes.push([rect[0], box[1], rect[2], box[3]]);
     });
   }
   glyphRects.forEach((rect, index) => {
@@ -200,7 +209,7 @@ export function wordMarks(
  *  never double-darken when multiple edits share one rendered strip. */
 export function mergeMarks(
   list: Mark[],
-  words?: readonly { rect: Rect }[],
+  words?: readonly WordBounds[],
 ): Mark[] {
   const byKind = new Map<Mark["kind"], Rect[]>();
   for (const mark of list) {
@@ -226,12 +235,9 @@ function marks(
   }
   return Object.fromEntries(
     [...selected].map(([pair, rects]) => {
-      const boxes = words
-        .filter(
-          (w) =>
-            w.pair === pair && rects.some((r) => containsCenter(w.rect, r)),
-        )
-        .map((w) => w.rect);
+      const boxes: Rect[] = [];
+      for (const box of wordBoxes(words.filter((w) => w.pair === pair)))
+        if (rects.some((r) => containsCenter(box, r))) boxes.push(box);
       return [
         pair,
         mergeRects(boxes.length ? boxes : rects).map((rect) => ({

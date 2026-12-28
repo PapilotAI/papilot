@@ -203,8 +203,24 @@ test('word places come from the printed glyphs, one per word, in reading order',
   const [fixtureWord, sentence] = [find('Fixture'), find('sentence')];
   assert.equal(fixtureWord[2], sentence[2], 'Words on one line share a baseline');
   assert.ok(fixtureWord[1] + fixtureWord[4] < sentence[1], 'A word ends before the next begins');
-  assert.equal(words.filter(word => word[5]).length >= 2, true, 'Line ends are marked');
+  assert.ok(words.filter(word => word[5] === 1).length >= 2, 'Line ends are marked');
   await assert.rejects(pdfWords(fixture, 2), /not part of the manuscript/);
+});
+
+test('the selection layer keeps words with scripts and drop caps whole', async () => {
+  // H2O CO2 1st, then First xi. The space before 1 is on a different baseline from the 2.
+  const pdf = pdfBytes([`BT /F 12 Tf 20 200 Td (H) Tj /F 8 Tf -2 Ts (2) Tj /F 12 Tf 0 Ts (O CO) Tj
+    /F 8 Tf -2 Ts (2) Tj /F 12 Tf 0 Ts ( 1) Tj /F 8 Tf 4 Ts (st) Tj ET
+    BT /F 24 Tf 20 170 Td -4 Ts (F) Tj /F 12 Tf 0 Ts (irst x) Tj /F 8 Tf -2 Ts (i) Tj ET`]);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-scripts-')), file = path.join(root, 'scripts.pdf');
+  try {
+    fs.writeFileSync(file, pdf);
+    const { words } = await pdfWords(file, 0);
+    assert.deepEqual(words.map(([text, , baseline, size, , eol]) => [text, baseline, size, eol]), [
+      ['H2O', 400, 12, 0], ['CO2', 400, 12, 0], ['1st', 400, 12, 1],
+      ['First', 434, 24, 0], ['xi', 430, 12, 1],
+    ]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('word text keeps characters beyond U+FFFF, such as math italic letters', async () => {

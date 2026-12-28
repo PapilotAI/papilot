@@ -71,6 +71,50 @@ endcmap`),
   expect(page.search("𝐹")).toEqual([page.lines[0].chars[0].rect]);
 });
 
+// Both text positions are 30 pt. The second rounds slightly left in PDFium.
+it.each(["30 200 Td", "32.1 200 Td -2.1 0 Td"])(
+  "keeps a separately painted zero-advance mark with its base at %s",
+  (position) => {
+    const page = pdf(
+      `BT /F 10 Tf 30 200 Td (x) Tj ET BT /M 10 Tf ${position} (m) Tj ET`,
+      (ctx) => ({
+        Font: {
+          F: { Type: "Font", Subtype: "Type1", BaseFont: "Helvetica" },
+          M: {
+            Type: "Font",
+            Subtype: "Type3",
+            FontBBox: [0, -700, 500, 0],
+            FontMatrix: [0.001, 0, 0, 0.001, 0, 0],
+            CharProcs: { mark: ctx.register(ctx.stream("0 0 d0 0 -700 460 550 re f")) },
+            Encoding: { Type: "Encoding", Differences: [109, "mark"] },
+            FirstChar: 109,
+            LastChar: 109,
+            Widths: [0],
+            Resources: {},
+            ToUnicode: ctx.register(ctx.stream(`begincmap
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+1 beginbfchar
+<6D> <103D>
+endbfchar
+endcmap`)),
+          },
+        },
+      }),
+    ).page(0);
+    expect(page.lines.map((l) => l.text)).toEqual(["x\u103d"]);
+    expect(page.words.map((w) => w.text)).toEqual(["x\u103d"]);
+  },
+);
+
+it("interleaves punctuation on a shared baseline even when its ink is disjoint", () => {
+  const page = pdf(
+    "BT /F 12 Tf 40 200 Td [(x) -550 (x)] TJ ET BT /F 12 Tf 46.5 200 Td (_) Tj ET",
+  ).page(0);
+  expect(page.text()).toBe("x_x");
+});
+
 it("retains a painted symbol whose font maps code 040 to no Unicode text", () => {
   const symbol = (width: number) =>
     pdf(String.raw`BT /M 20 Tf 30 200 Td (\040) Tj ET`, (ctx) => ({
