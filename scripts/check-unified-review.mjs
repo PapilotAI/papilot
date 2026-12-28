@@ -27,9 +27,8 @@ let failSend = false;
 const sent = [];
 let effectFixture = false, effectRequests = 0, compareFixture = false;
 const rounds = { 1: { first: 'pending', second: 'pending', third: 'pending', fourth: 'pending' } };
-const actions = [], writes = [], messageRequests = [], commitRequests = [], applyRequests = [], archiveRequests = [], deleteRequests = [];
-let gitFiles = [];
-let conflictOnApply = false, combinedOnCommit = false;
+const actions = [], writes = [], applyRequests = [];
+const gitFiles = [];
 let timeline = [];
 let noteResults = [];
 const state = round => ({ task: 'flow', title: task.title, csrf: 'fixture', closed: false, state: task.review.state, latest, history: Object.keys(rounds).map(number => ({ number: Number(number), created: 1793322000 + Number(number) * 120 })), round, revision: `after-${round}`, decisions: rounds[round], comments: {}, undo, job: null });
@@ -111,34 +110,10 @@ await page.route('**/api/**', async route => {
     }
     return route.fulfill({ json: { key, round: latest, options: [], locked: 'Options are not available for this source range yet.' } });
   }
-  if (url.pathname.endsWith('/delete')) {
-    deleteRequests.push(route.request().postDataJSON());
-    snapshot.tasks = snapshot.tasks.filter(item => item.id !== task.id);
-    return route.fulfill({ json: { ok: true } });
-  }
-  if (url.pathname.endsWith('/archive')) {
-    const body = route.request().postDataJSON(); archiveRequests.push(body);
-    task.archivedAt = body.archived ? Date.now() : null;
-    return route.fulfill({ json: task });
-  }
   if (url.pathname.endsWith('/git')) return route.fulfill({ json: { branch: 'main', upstream: 'origin/main', remote: true, ahead: 0, behind: 0, head: null, files: gitFiles } });
   if (url.pathname.endsWith('/manuscript')) return route.fulfill({ json: { git: { branch: 'main', remote: true, ahead: 0, behind: 0, head: null, files: gitFiles }, build: { status: 'building', current: false }, annotations: [] } });
-  if (url.pathname.endsWith('/git/message') || url.pathname.endsWith('/commit-message')) { messageRequests.push(route.request().postDataJSON()); return route.fulfill({ json: { message: 'Explain the method', agent: 'codex' } }); }
-  if (url.pathname.endsWith('/apply')) {
-    const body = route.request().postDataJSON();
-    applyRequests.push(body);
-    if (conflictOnApply) {
-      conflictOnApply = false; task.status = 'queued';
-      task.reconciliation = { id: 'merge-fixture', round: latest, files: ['main.tex'], ready: true, intent: { mode: body.mode, message: body.message || '' } };
-      return route.fulfill({ json: { reconciliation: task.reconciliation } });
-    }
-    if (combinedOnCommit && body.mode === 'commit' && body.confirmation !== 'combined-version') return route.fulfill({ json: { commitReview: { token: 'combined-version', files: ['main.tex'], diff: '-Original title\n+Final reviewed title' } } });
-    combinedOnCommit = false;
-    task.review.files = []; task.reconciliation = null;
-    task.delivery = { mode: body.mode || 'workspace', accepted: 'accepted', ...(body.mode === 'commit' ? { branch: 'main', commit: 'abc1234' } : {}) };
-    if (body.mode === 'commit') commitRequests.push(body);
-    return route.fulfill({ json: { delivery: task.delivery } });
-  }
+  // Applying is explicit: finishing a review must not send it on its own.
+  if (url.pathname.endsWith('/apply')) { applyRequests.push(route.request().postDataJSON()); return route.fulfill({ json: {} }); }
   if (url.pathname.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
   if (url.pathname.endsWith('/messages')) { const message = route.request().postDataJSON(); sent.push(message); if (failSend) return route.fulfill({ status: 503, json: { error: 'Try again.' } }); task.review.unsent = 0; task.review.comments = 0; return route.fulfill({ json: { ok: true } }); }
   throw Error(`Unexpected app request ${url.pathname}`);
@@ -180,6 +155,8 @@ await page.route('**/review/**', async route => {
   return route.fulfill({ json: { ...annotateReviewState(state(round), [task]), ...(restored ? { restored } : {}) } });
 });
 const viewer = () => page.frameLocator('.review-frame');
+// The task's one save action, shown in the viewer's completion card.
+const applyButton = () => viewer().locator('.task-apply').getByRole('button', { name: 'Apply', exact: true });
 const sync = async () => page.evaluate(() => window.dispatchEvent(new Event('online')));
 
 const send = () => page.getByRole('button', { name: 'Send instructions', exact: true });
@@ -272,11 +249,11 @@ try {
   await page.reload();
   await expect(page.locator('.review-draft-note')).toHaveCount(1);
   await expect(send()).toBeDisabled();
-  await expect(viewer().getByRole('button', { name: 'Apply to workspace', exact: true })).toBeVisible();
+  await expect(applyButton()).toBeVisible();
   await page.getByRole('textbox', { name: 'Comment 1', exact: true }).fill('Revise this before saving.');
-  await expect(viewer().getByRole('button', { name: 'Apply to workspace', exact: true })).toHaveCount(0);
+  await expect(applyButton()).toHaveCount(0);
   await page.getByRole('textbox', { name: 'Comment 1', exact: true }).fill('');
-  await expect(viewer().getByRole('button', { name: 'Apply to workspace', exact: true })).toBeVisible();
+  await expect(applyButton()).toBeVisible();
   await page.getByRole('button', { name: 'Delete review note 1' }).click();
   await expect(page.locator('.review-draft')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Send feedback', exact: true })).toHaveCount(0);
@@ -284,8 +261,11 @@ try {
   rounds[1] = { first: 'accepted', second: 'accepted', third: 'accepted', fourth: 'accepted' };
   task.review.unsent = 4; task.review.comments = 0; task.review.files = ['main.tex']; task.deferred = true; update();
   await page.reload();
-  await expect(viewer().getByRole('button', { name: 'Apply to workspace', exact: true })).toBeVisible();
+  await expect(applyButton()).toBeVisible();
+  await expect(viewer().locator('.task-apply').getByRole('button')).toHaveText(['Apply and commit…', 'Apply']);
+  await expect(viewer().locator('.task-apply').getByRole('textbox')).toHaveCount(0);
   await expect(page.locator('.review-draft')).toHaveCount(0); await expect(send()).toBeDisabled();
+  assert.deepEqual(applyRequests, [], 'A fully accepted review waits for the author to apply it');
   // Rejection-only feedback can be sent without typing.
   rounds[1] = { first: 'rejected', second: 'rejected', third: 'rejected', fourth: 'rejected' }; update();
   task.review.unsent = 4; task.review.files = []; await sync();
@@ -345,7 +325,7 @@ try {
   await expect(fourthChip).toHaveAttribute('aria-pressed', 'true');
   const zoomChip = page.getByRole('combobox', { name: 'Zoom', exact: true });
   await expect(zoomChip).toHaveAttribute('data-value', 'page-width');
-  await viewer().locator('button.layout-toggle').click();
+  await page.locator('.review-host-bar button.layout-toggle').click();
   const multiSpot = viewer().locator('.compare-spot[data-stop="2"][data-units="third fourth"]');
   await expect(multiSpot).toBeVisible();
   await expect(zoomChip).toHaveAttribute('data-value', 'page-fit');

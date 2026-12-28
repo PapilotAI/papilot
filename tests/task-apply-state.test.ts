@@ -20,22 +20,14 @@ test('Chat and PDF share application progress, suppress concurrent clicks and pe
   assert.equal(state.getSnapshot().busy, false);
 });
 
-
-test('commit and apply share the same lock and generated messages never replace author edits', async () => {
-  const state = new TaskApplyState('Task title');
-  let finish!: (message: string) => void;
-  const writing = state.write(() => new Promise(resolve => { finish = resolve; }), 'Claude');
-  await state.write(async () => 'Another message', 'Codex');
-  assert.equal(state.getSnapshot().writingAgent, 'Claude');
-  state.edit('Author message');
-  finish('Generated message'); await writing;
-  assert.equal(state.getSnapshot().message, 'Author message');
-  let release!: () => void, applied = false;
-  const commit = state.apply(() => new Promise<void>(resolve => { release = resolve; }), 'commit');
-  await state.apply(async () => { applied = true; });
-  assert.equal(applied, false);
-  release(); await commit;
-  assert.equal(state.getSnapshot().message, 'Author message');
-  await state.apply(async () => { applied = true; });
-  assert.equal(applied, true, 'A conflict response does not disable the confirmation');
+test('the dialog shares the in-flight guard but owns its proposal and errors', async () => {
+  const state = new TaskApplyState(), proposal = { token: 'reviewed', files: ['main.tex'], diff: 'preview' };
+  const request = state.run(async () => proposal);
+  assert.equal(state.getSnapshot().busy, true);
+  let retried = false;
+  await state.apply(async () => { retried = true; });
+  assert.equal(retried, false);
+  assert.equal(await request, proposal);
+  await assert.rejects(state.run(async () => { throw new Error('Commit failed'); }), /Commit failed/);
+  assert.deepEqual(state.getSnapshot(), { busy: false, error: '' });
 });

@@ -128,7 +128,15 @@ export class Deliveries {
     const files = await app.repo.changedFilesAsync(before, task.accepted);
     if (!files.length && !reconciliation) throw new Error("This task has no accepted changes left to deliver.");
     const [base, accepted] = await Promise.all([app.repo.blobsAsync(before, files), app.repo.blobsAsync(task.accepted, files)]);
-    const data: Delivery = { mode, accepted: task.accepted, seq: app.store.one<{ seq: number }>("SELECT MAX(seq) AS seq FROM actions WHERE task=?", name)!.seq, done: false, writes: [] };
+    // Consecutive applies accumulate. After a commit the next apply starts
+    // at the accepted version just committed, even in the same passage.
+    const from = reconciliation || !last || last.mode === "branch" || (mode === "workspace" && last.mode === "commit")
+      ? before : last.from ?? before;
+    const data: Delivery = { mode, accepted: task.accepted, from, seq: app.store.one<{ seq: number }>("SELECT MAX(seq) AS seq FROM actions WHERE task=?", name)!.seq, done: false, writes: [] };
+    // A later commit takes only this round's delta. Earlier applied edits
+    // can still be in Uncommitted, measured against the same base.
+    if (mode === "commit" && last?.from === from)
+      data.workspaceAccepted = last.mode === "workspace" ? last.accepted : last.workspaceAccepted;
     const contents: Record<string, Buffer | null> = {};
     let current: Record<string, Buffer | null>;
     if (mode === "branch") {
@@ -200,8 +208,8 @@ export class Deliveries {
     return this.result(data);
   }
   result(data: Delivery) {
-    const { mode, accepted, branch, commit } = data;
-    return { mode, accepted, ...(branch ? { branch, commit } : {}) };
+    const { mode, accepted, from, workspaceAccepted, branch, commit } = data;
+    return { mode, accepted, ...(from ? { from } : {}), ...(workspaceAccepted ? { workspaceAccepted } : {}), ...(branch ? { branch, commit } : {}) };
   }
   // At start, before any other write.
   async recover() {

@@ -21,6 +21,8 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Changed
 
+- Applying and committing are now separate steps. Once every change in a task is decided, **Apply** adds the accepted edits to the paper's files without committing. **Commit…** beside the result opens **Uncommitted**, where you can commit the task's edits and your own together. Files restored to the last commit on disk keep any separately staged edits. **Apply and commit…** commits only the task's accepted edits. If other edits overlap, Papilot previews the combined changes file by file and asks before committing.
+- The manuscript's **Changes** view is now called **Uncommitted**, so it is no longer confused with the Git panel's **Changes** list. Each change a task added is marked **From task: …**, and on desktop the view can show the last commit side by side. You can revert one change at a time there or stage whole files in **Version Management**. Interrupted task deliveries can be retried with the original destination and commit message.
 - PDF comparisons of long papers render faster: reading the text of both versions and comparing their drawings now does less work per character and per page, with the same result. ([#522](https://github.com/PapilotAI/papilot/issues/522))
 - Desktop installers linked from papilot.ai, and packages from the APT repository, can now download from `cdn.papilot.ai` instead of GitHub, which is often unreachable from mainland China. Releases the CDN does not have still download from GitHub.
 - Papilot now chooses a shared limit of 2–6 simultaneous TeX compilations for previews and reviews based on CPU and memory. Set `PAPILOT_TEX_POOL_SLOTS` to override the limit (1–16). ([#512](https://github.com/PapilotAI/papilot/pull/512))

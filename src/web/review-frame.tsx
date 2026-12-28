@@ -25,6 +25,7 @@ import { isCropped, readPdfCrop, savePdfCrop, type PdfCrop } from './pdf-crop.ts
 import type { PdfToolRailHandle } from './pdf-tool-rail.tsx';
 import { shortcutAction } from '../../engine/src/web/shortcuts.ts';
 import { PDF_READER_COMMAND, PDF_READER_STATE, type PdfReaderCommand, type PdfReaderState } from '../../engine/src/web/pdf-reader.ts';
+import { REVIEW_LAYOUT_COMMAND, REVIEW_LAYOUT_STATE, type ReviewLayoutCommand, type ReviewLayoutState } from '../../engine/src/web/review-layout.ts';
 import { CURRENT_CHANGE_EVENT, DECIDE_EVENT, OPEN_SOURCE_EVENT, RETRY_COMPARISON_EVENT, REVIEW_ACTION_EVENT, REVIEW_CHANGES_EVENT, SELECT_SOURCE_EVENT, SOURCE_SAVED_EVENT, UNDO_EVENT, type CurrentChange, type DecideChange, type OpenSource, type ReviewChanges, type SourceSaved } from '../../engine/src/web/review-events.ts';
 import { registerReviewFrame, setReviewSubScope } from './undo-router.ts';
 
@@ -49,15 +50,8 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
     .review-complete{align-items:center}
     .review-complete-actions{flex-wrap:wrap;justify-content:flex-end;max-width:100%}
     .review-complete-actions .commit-state{font-size:12px;color:var(--text-3)}
-    .review-complete-actions .commit-button{display:inline-flex;align-items:center;min-height:28px;padding:4px 12px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--raised);color:var(--text);font:500 12px/18px var(--sans);white-space:nowrap;cursor:pointer;transition:background-color .15s,border-color .15s,transform .1s}
-    .review-complete-actions .commit-button:hover{background:var(--bg-muted);border-color:var(--line-hover)}
-    .review-complete-actions .commit-button:active:not(:disabled){transform:scale(.97)}
-    .review-complete-actions .commit-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-    .review-complete-actions .commit-button:disabled{opacity:.4;cursor:default}
-    @media(prefers-reduced-motion:reduce){.review-complete-actions .commit-button:active:not(:disabled){transform:none}}
     :root[data-papilot-phone] .review-complete-actions{justify-content:flex-start;margin-left:0}
     :root[data-papilot-phone] .review-complete-actions .commit-state:not(.task-save-result){flex-basis:100%}
-    :root[data-papilot-phone] .review-complete-actions .commit-button{min-height:40px;font-size:13px}
     /* Review previews, difference rows and embedded controls share one mode.
        The surrounding toolbar and workspace keep the application's theme. */
     .document{--pdf-filter:var(--review-filter);--pdf-page:var(--review-page);--before:var(--review-before);--after:var(--review-after)}
@@ -87,20 +81,18 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
     .bar .accept-all::before,.bar .reject-all::before{width:12px;height:12px}
     .change-head .actions .accept,.bar .accept-all{--icon:var(--icon-check)}.change-head .actions .reject,.bar .reject-all{--icon:var(--icon-cross)}.change-head .actions .comment{--icon:var(--icon-comment)}
     .change-head .actions .accept::before,.bar .accept-all::before{background:var(--green)}.change-head .actions .reject::before,.bar .reject-all::before{background:var(--red)}.change-head .actions .comment::before{background:var(--accent)}
-    .change-head .actions :is(.accept,.reject,.comment,.skip,.unstage){color:var(--text)}
-    /* Uncommitted changes: Stage is the check, Unstage a minus and Revert an
-       arrow back. The last revert is undone from the bar. */
-    :root{--icon-minus:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round'><path d='M5 12h14'/></svg>");--icon-revert:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><path d='M9 14 4 9l5-5'/><path d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/></svg>")}
-    .change-head .actions .unstage::before{content:"";flex:none;width:16px;height:16px;background:var(--text-2);-webkit-mask:var(--icon-minus) center/contain no-repeat;mask:var(--icon-minus) center/contain no-repeat}
+    .change-head .actions :is(.accept,.reject,.comment,.skip){color:var(--text)}
+    /* Revert is an arrow back in Uncommitted. */
+    :root{--icon-revert:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><path d='M9 14 4 9l5-5'/><path d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/></svg>")}
     [data-mode=changes] .change-head .actions .reject{--icon:var(--icon-revert)}
-    .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--r);background:transparent;color:var(--text);font-size:0;flex:none;transition:background-color .15s}
-    .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source)::before{content:"";flex:none;width:16px;height:16px;forced-color-adjust:none;-webkit-mask:var(--icon) center/contain no-repeat;mask:var(--icon) center/contain no-repeat}
-    .edits-row-actions .accept{--icon:var(--icon-check)}.edits-row-actions .reject{--icon:var(--icon-cross)}.edits-row-actions .comment{--icon:var(--icon-comment)}.edits-row-actions .unstage{--icon:var(--icon-minus)}.edits-row-actions .edits-row-source{--icon:var(--icon-source)}
+    .edits-row-actions button:is(.accept,.reject,.comment,.edits-row-source){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--r);background:transparent;color:var(--text);font-size:0;flex:none;transition:background-color .15s}
+    .edits-row-actions button:is(.accept,.reject,.comment,.edits-row-source)::before{content:"";flex:none;width:16px;height:16px;forced-color-adjust:none;-webkit-mask:var(--icon) center/contain no-repeat;mask:var(--icon) center/contain no-repeat}
+    .edits-row-actions .accept{--icon:var(--icon-check)}.edits-row-actions .reject{--icon:var(--icon-cross)}.edits-row-actions .comment{--icon:var(--icon-comment)}.edits-row-actions .edits-row-source{--icon:var(--icon-source)}
     [data-mode=changes] .edits-row-actions .reject{--icon:var(--icon-revert)}
-    .edits-row-actions .accept::before{background:var(--green)}.edits-row-actions .reject::before{background:var(--red)}.edits-row-actions .comment::before{background:var(--accent)}.edits-row-actions .unstage::before,.edits-row-actions .edits-row-source::before{background:var(--text-2)}
-    .edits-row-actions .accept:hover:not(:disabled){background:var(--green-soft)}.edits-row-actions .reject:hover:not(:disabled){background:var(--red-soft)}.edits-row-actions .comment:hover:not(:disabled){background:var(--accent-soft)}.edits-row-actions .unstage:hover:not(:disabled),.edits-row-actions .edits-row-source:hover:not(:disabled){background:var(--bg-muted)}
-    :root[data-papilot-phone] .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source){width:40px;height:36px}
-    :root[data-papilot-phone] .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source)::before{width:18px;height:18px}
+    .edits-row-actions .accept::before{background:var(--green)}.edits-row-actions .reject::before{background:var(--red)}.edits-row-actions .comment::before{background:var(--accent)}.edits-row-actions .edits-row-source::before{background:var(--text-2)}
+    .edits-row-actions .accept:hover:not(:disabled){background:var(--green-soft)}.edits-row-actions .reject:hover:not(:disabled){background:var(--red-soft)}.edits-row-actions .comment:hover:not(:disabled){background:var(--accent-soft)}.edits-row-actions .edits-row-source:hover:not(:disabled){background:var(--bg-muted)}
+    :root[data-papilot-phone] .edits-row-actions button:is(.accept,.reject,.comment,.edits-row-source){width:40px;height:36px}
+    :root[data-papilot-phone] .edits-row-actions button:is(.accept,.reject,.comment,.edits-row-source)::before{width:18px;height:18px}
     .bar .ghost.undo{flex-shrink:0;white-space:nowrap}
     /* A single compact 32px row: location yields space to the change's controls. */
     .change-head{flex-wrap:nowrap;gap:4px;padding:2px 4px 2px 8px}
@@ -114,7 +106,7 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
     .change-head .unit-chips{flex:0 1 auto;min-width:0;overflow-x:auto}
     .change-head .actions>*{order:6}
     .change-head .link{order:7}
-    .change-head .unit-focus-group button:is(.accept,.reject,.comment,.unstage){width:28px;height:28px}
+    .change-head .unit-focus-group button:is(.accept,.reject,.comment){width:28px;height:28px}
     :root:not([data-papilot-phone]) .change-head .position,:root:not([data-papilot-phone]) .change-head .complete{display:none}
     .change-head .actions .undo:disabled{display:none}
     .change-head .actions .nav{flex:none}
@@ -194,12 +186,12 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
     }
     /* Keep readable names and shortcut hints while drawing only the icons. */
     :root{--icon-source:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 16'/></svg>")}
-    :root .change-head .actions button:is(.accept,.reject,.comment,.unstage,.skip){width:28px;padding:0;gap:0;font-size:0;flex:none}
+    :root .change-head .actions button:is(.accept,.reject,.comment,.skip){width:28px;padding:0;gap:0;font-size:0;flex:none}
     .change-head .actions .skip::before{content:"";width:16px;height:16px;background:currentColor;--skip-icon:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m5 5 7 7-7 7M19 5v14'/></svg>");-webkit-mask:var(--skip-icon) center/contain no-repeat;mask:var(--skip-icon) center/contain no-repeat}
     .change-head .source-toggle{width:28px;padding:0;justify-content:center;font-size:0}
     .change-head .source-toggle::before{content:"";width:16px;height:16px;background:currentColor;-webkit-mask:var(--icon-source) center/contain no-repeat;mask:var(--icon-source) center/contain no-repeat}
-    :root[data-papilot-phone] .change-head .actions button:is(.accept,.reject,.comment,.unstage,.skip){width:44px;flex:1 1 auto}
-    :root[data-papilot-phone] .change-head .actions button:is(.accept,.reject,.comment,.unstage,.skip)::before{width:18px;height:18px}
+    :root[data-papilot-phone] .change-head .actions button:is(.accept,.reject,.comment,.skip){width:44px;flex:1 1 auto}
+    :root[data-papilot-phone] .change-head .actions button:is(.accept,.reject,.comment,.skip)::before{width:18px;height:18px}
     /* Reserve the outer tools' row when there is too little room. Keep
        progress, navigation and explicit batch-action labels; drop only the
        redundant batch count first, then stack cleanly to a second row. */
@@ -356,6 +348,18 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
   }, [readingPdf, paperPending]);
   const pdfControls = readingPdf || (paperPending && keptControls);
   const readerCommand = (detail: PdfReaderCommand) => document?.defaultView?.dispatchEvent(new CustomEvent(PDF_READER_COMMAND, { detail }));
+  // With the PDF toolbar shown, the side-by-side switch sits beside zoom.
+  const [layout, setLayout] = useState<ReviewLayoutState | null>(null);
+  const layoutCommand = (detail: ReviewLayoutCommand) => document?.defaultView?.dispatchEvent(new CustomEvent(REVIEW_LAYOUT_COMMAND, { detail }));
+  useEffect(() => {
+    setLayout(null);
+    const target = document?.defaultView;
+    if (!target || !pdfControls) return;
+    const update = (event: Event) => setLayout((event as CustomEvent<ReviewLayoutState>).detail);
+    target.addEventListener(REVIEW_LAYOUT_STATE, update);
+    target.dispatchEvent(new CustomEvent(REVIEW_LAYOUT_COMMAND, { detail: { type: 'claim' } }));
+    return () => target.removeEventListener(REVIEW_LAYOUT_STATE, update);
+  }, [document, pdfControls]);
   const closeFind = () => { setFindOpen(false); setQuery(''); readerCommand({ type: 'closeFind' }); };
   useEffect(() => { if (!readingPdf) { setFindOpen(false); setQuery(''); setCropping(false); } }, [readingPdf]);
   const [phase, setPhase] = useState<'loading' | 'ready' | 'slow' | 'error'>('loading');
@@ -584,7 +588,8 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
       const extraWidth = undoWidth + statusWidth;
       // Keep stacking independent of transient batch-button visibility so
       // starting a rebuild never jumps the toolbar between one and two rows.
-      const stacked = free - extraWidth < (phone.matches ? 265 : changesOf ? 245 : 295);
+      // Uncommitted has no batch accept, so its toolbar needs less room.
+      const stacked = free - extraWidth < (phone.matches ? 265 : changesOf ? 280 : 295);
       const available = (stacked ? box.clientWidth : free) - extraWidth;
       root.toggleAttribute('data-papilot-toolbar-stacked', stacked);
       root.toggleAttribute('data-papilot-compact-batch', available < (phone.matches ? 420 : changesOf ? 420 : 560));
@@ -750,6 +755,10 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
       {(lead || pdfControls) && <div ref={leading} className="review-lead">{lead}{pdfControls && <PdfContents outline={readingPdf ? reader?.outline || [] : []} section={reader?.section ?? -1} ready={readingPdf && Boolean(reader)} onSelect={item => readerCommand({ type: 'outline', index: reader!.outline.indexOf(item) })}/>}</div>}
       <div ref={toolbar} className="review-tools">
         {pdfControls && <PdfPageControls page={readingPdf ? reader?.page || 1 : 1} pages={readingPdf ? reader?.pages || 0 : 0} zoom={reader?.zoom || { value: 'page-width', scale: 1 }} preparing={reader?.preparing} onPage={page => readerCommand({ type: 'page', page })} onZoom={value => readerCommand({ type: 'zoom', value })} onZoomBy={factor => readerCommand({ type: 'zoomBy', factor })}/>}
+        {pdfControls && layout?.available && <button type="button" className="icon-button layout-toggle" aria-pressed={layout.compare} aria-label={t('Side by side')} title={t('Show before and after side by side')} onClick={() => layoutCommand({ type: 'compare', compare: !layout.compare })}>
+          {/* Two pages, unlike the workspace's own split-view icon. */}
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><rect x="2.5" y="4.5" width="8" height="15" rx="1"/><rect x="13.5" y="4.5" width="8" height="15" rx="1"/><path d="M4.8 8.5h3.4M4.8 11.5h3.4M15.8 8.5h3.4M15.8 11.5h3.4"/></svg>
+        </button>}
         {pdfControls && !hasRail && <>{findTool('icon-button')}{cropTool('icon-button')}</>}
         {hasRail && <ReviewNotes railSlot={railSlot} railController={railControls} readingTools={pdfControls ? findTool('rail-tool') : undefined} endTools={pdfControls ? cropTool('rail-tool') : undefined} anchors={anchorTools} compactReadingTools={pdfControls && !anchorTools ? findTool('icon-button') : undefined} compactEndTools={pdfControls && !anchorTools ? cropTool('icon-button') : undefined} doc={ready && !noteLinks?.preview ? document : null} task={task!} onComment={onComment!}/>}
         {tools}

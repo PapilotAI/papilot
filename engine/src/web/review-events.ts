@@ -58,7 +58,7 @@ export const UNDO_EVENT = "latex-review:undo";
  *  review decision, undo, or keyboard change navigation so the workspace can
  *  keep review-decision undo scoped separately from annotation drafts. */
 export const REVIEW_ACTION_EVENT = "papilot:review:action";
-export interface ReviewAction { kind: "accept" | "reject" | "unstage" | "comment" | "undo" | "next" | "previous" | "pending" | "pick" | "unit" }
+export interface ReviewAction { kind: "accept" | "reject" | "comment" | "undo" | "next" | "previous" | "pending" | "pick" | "unit" }
 
 /** The workspace saved a file of the task, sent on the viewer's `window`:
  *  `state` is the review after the save, and the viewer stays at `line`

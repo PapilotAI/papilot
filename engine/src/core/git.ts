@@ -235,7 +235,7 @@ export class Repo {
       .filter(Boolean);
   }
   async changedFilesAsync(before: string, after: string) {
-    return (await this.runAsync(["diff", "--name-only", "--no-renames", "-z", before, after]))
+    return (await this.runAsync(["diff", "--name-only", "--no-renames", "-z", before, after, "--"]))
       .toString().split("\0").filter(Boolean);
   }
   mode(rev: string, file: string) {

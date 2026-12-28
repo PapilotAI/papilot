@@ -561,7 +561,7 @@ test('the upgrade backfill adds unsent decisions of a later review round without
   }
 });
 
-test('undoing a revert in Changes restores the acceptances the revert removed', async () => {
+test('a revert in Uncommitted counts as one rejection until it is undone, and nothing else is decided there', async () => {
   const dir = tempDir('papilot-activity-changes-');
   const store = new Store(path.join(dir, 'papilot.sqlite'));
   class Agent extends EventEmitter {
@@ -586,12 +586,14 @@ test('undoing a revert in Changes restores the acceptances the revert removed', 
   };
   const totals = () => buildActivityReport(store, { tz: 'UTC', range: 'all' }).totals;
   try {
-    await post('decide', { action: 'accept', changes: ['c1', 'c2'], round: 1 });
-    assert.deepEqual([totals().accepted, totals().rejected], [2, 0]);
+    // Staging is the Git panel's: Uncommitted only reverts.
+    const staged = await app.inject({ method: 'POST', url: '/review/paper/api/changes/decide', headers: { host: '127.0.0.1:7274', origin: 'http://127.0.0.1:7274', 'x-review-token': 'csrf' }, payload: { action: 'accept', changes: ['c1'], round: 1 } });
+    assert.notEqual(staged.statusCode, 200);
+    assert.match(staged.body, /only be reverted/);
     await post('decide', { action: 'reject', changes: ['c1', 'c2'], round: 1 });
-    assert.deepEqual([totals().accepted, totals().rejected], [0, 2], 'Reverting staged changes replaces their acceptances with a rejection');
+    assert.deepEqual([totals().accepted, totals().rejected], [0, 2]);
     await post('undo', { id: 'revert-1' });
-    assert.deepEqual([totals().accepted, totals().rejected, totals().undone], [2, 0, 2], 'Undoing the revert brings the acceptances back');
+    assert.deepEqual([totals().accepted, totals().rejected, totals().undone], [0, 0, 2], 'Undoing the revert takes its rejection back');
   } finally {
     await app.close();
     workspace.close();

@@ -132,6 +132,7 @@ export class App {
     return {
       ...this.review.summary(name),
       deferred: Boolean(task.deferred),
+      accepted: task.accepted,
       delivery: delivery ? { ...this.delivery.result(delivery), pending: !delivery.done } : null,
       reconciliation: reconciliation ?? null,
       worktree: task.worktree,

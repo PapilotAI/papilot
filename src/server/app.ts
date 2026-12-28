@@ -2,12 +2,13 @@ import { PaperTools, searchPaper, type LibraryAccess } from './paper-tools.ts';
 import type { ExtractedAnnotation } from './annotated-pdf.ts';
 import { agentToolError } from './agent-tool-bridge.ts';
 import { desktopBrowserConfig, isDesktopBrowserAvailable, readDesktopBrowserDownload } from './writer/browser-client.ts';
-import { buildActivityReport, type ActivityEventRow } from './activity.ts';
+import { buildActivityReport } from './activity.ts';
 import { canonicalGroup, isNoteGroup, regroupAnnotation, sameAnnotationGroup } from '../note-groups.ts';
 import { isCommitMessageLanguage, type CommitMessageLanguage } from '../commit.ts';
 import { AGENT_NAMES, isManualAgent, noteAlternativeRange, NOTE_ALTERNATIVE_RANGES, validLanes, validRacers, validRoute, validRoutes, taskFinished, type CollaborationRoute, type InFlightMark } from '../shared.ts';
 import Fastify, { type FastifyRequest } from 'fastify';
 import compress from '@fastify/compress';
+import { changeOrigins } from './change-origins.ts';
 import multipart from '@fastify/multipart';
 import staticFiles from '@fastify/static';
 import { registerImportUpload } from './import-upload.ts';
@@ -3018,13 +3019,13 @@ export async function buildApp(options: AppOptions) {
 
   // The review viewer also shows a paper's uncommitted changes against its
   // last commit. Papilot answers those routes itself, ahead of the engine's
-  // below, and the viewer posts with Papilot's token. Staging writes the
-  // index; reverting writes files, so it waits for review actions and commits.
+  // below, and the viewer posts with Papilot's token. Reverting writes files
+  // and can update the index, so it waits for review actions and commits.
   const changesAccess = { config: { resource: { project: 'projectId' }, csrf: false as const } };
   const changesToken = (request: { headers: Record<string, unknown> }) => {
     if (!equals(String(request.headers['x-review-token'] || ''), options.csrf)) throw Object.assign(new Error('This page has expired. Refresh it and try again.'), { statusCode: 403 });
   };
-  const CHANGE_ACTIONS: Record<string, ChangeAction> = { accept: 'stage', unstage: 'unstage', reject: 'revert' };
+  const CHANGE_ACTIONS: Record<string, ChangeAction> = { reject: 'revert' };
   async function requestedChanges(request: { params: { projectId: string }; query: unknown }) {
     const document = await requestedDocument({ params: { id: request.params.projectId }, query: request.query });
     return document === undefined ? changes : changes.forDocument(request.params.projectId, document);
@@ -3033,7 +3034,12 @@ export async function buildApp(options: AppOptions) {
     const project = store.project(request.params.projectId), round = Number(request.query.round);
     return (await requestedChanges(request)).state(project.id, project.path, options.csrf, Number.isSafeInteger(round) && round > 0 ? round : undefined);
   });
-  app.get<{ Params: { projectId: string; number: string } }>('/review/:projectId/api/changes/rounds/:number', changesAccess, async request => (await requestedChanges(request)).detail(store.project(request.params.projectId).id, Number(request.params.number)));
+  app.get<{ Params: { projectId: string; number: string } }>('/review/:projectId/api/changes/rounds/:number', changesAccess, async request => {
+    const project = store.project(request.params.projectId), detail = (await requestedChanges(request)).detail(project.id, Number(request.params.number));
+    // Which applied task each change came from, so it does not look like the author's own edit.
+    const origins = await changeOrigins(project.path, detail.before, detail.after, detail.units, store.tasks().filter(task => task.projectId === project.id));
+    return Object.keys(origins).length ? { ...detail, origins } : detail;
+  });
   app.get<{ Params: { projectId: string; number: string; unit: string } }>('/review/:projectId/api/changes/rounds/:number/effects/:unit', changesAccess, async request =>
     (await requestedChanges(request)).effects(store.project(request.params.projectId).id, Number(request.params.number), request.params.unit));
   app.get<{ Params: { projectId: string; number: string }; Querystring: { check?: string; retry?: string } }>('/review/:projectId/api/changes/rounds/:number/references', changesAccess, async request => {
@@ -3046,8 +3052,9 @@ export async function buildApp(options: AppOptions) {
     if (typeof b?.id !== 'string' || typeof b?.confirmed !== 'boolean') throw new Error('Choose an entry to confirm.');
     return (await requestedChanges(request)).confirmReference(project.id, project.path, Number(request.params.number), b.id, b.confirmed);
   });
-  app.get<{ Params: { projectId: string; number: string } }>('/review/:projectId/changes/pdf/:number', changesAccess, async (request, reply) => {
-    const pdf = (await requestedChanges(request)).pdf(store.project(request.params.projectId).id, Number(request.params.number));
+  app.get<{ Params: { projectId: string; number: string }; Querystring: { version?: string } }>('/review/:projectId/changes/pdf/:number', changesAccess, async (request, reply) => {
+    if (request.query.version !== undefined && request.query.version !== 'before') return reply.code(404).send({ error: 'Review resource not found.' });
+    const pdf = (await requestedChanges(request)).pdf(store.project(request.params.projectId).id, Number(request.params.number), request.query.version === 'before');
     return reply.type('application/pdf').sendFile(path.basename(pdf), path.dirname(pdf), { cacheControl: false });
   });
   app.get<{ Params: { projectId: string; number: string; file: string } }>('/review/:projectId/changes/files/:number/:file', changesAccess, async (request, reply) => {
@@ -3060,53 +3067,30 @@ export async function buildApp(options: AppOptions) {
   app.post<{ Params: { projectId: string } }>('/review/:projectId/api/changes/decide', changesAccess, async request => {
     changesToken(request);
     const project = store.project(request.params.projectId), b = request.body as any, action = CHANGE_ACTIONS[String(b?.action)];
-    if (!action) throw new Error('Choose stage, unstage or revert.');
+    if (!action) throw new Error('Changes can only be reverted here.');
     const ids = Array.isArray(b.changes) ? b.changes.filter((id: unknown): id is string => typeof id === 'string') : [];
     const round = Number(b.round);
     const act = async () => {
       let applied: { base: string; signatures: string[]; revertId?: string } | undefined;
       const result = await (await requestedChanges(request)).act(project.id, project.path, options.csrf, action, round, ids, info => { applied = info; });
-      if (applied) {
-        if (action === 'stage') {
-          for (const sig of applied.signatures) {
-            store.recordActivity({
-              key: `decision:changes:${project.id}:${applied.base}:${sig}`,
-              at: Date.now(),
-              kind: 'review_decision',
-              projectId: project.id,
-              data: { action: 'accept', count: 1, source: 'changes', projectName: project.name },
-            }, true);
-          }
-        } else if (action === 'unstage') {
-          for (const sig of applied.signatures) store.clearActivity(`decision:changes:${project.id}:${applied.base}:${sig}`);
-        } else if (action === 'revert') {
-          // The revert keeps the acceptances it removes, to restore them if it is undone.
-          const base = applied.base;
-          const restores = applied.signatures.flatMap(sig => store.clearActivity(`decision:changes:${project.id}:${base}:${sig}`) ?? []);
-          store.recordActivity({
-            key: `decision:changes:${project.id}:${String(applied.revertId || result.undo?.id || randomUUID())}`,
-            at: Date.now(),
-            kind: 'review_decision',
-            projectId: project.id,
-            data: { action: 'reject', count: Math.max(1, applied.signatures.length), source: 'changes', projectName: project.name, ...(restores.length ? { restores } : {}) },
-          });
-        }
-      }
+      if (applied) store.recordActivity({
+        key: `decision:changes:${project.id}:${String(applied.revertId || result.undo?.id || randomUUID())}`,
+        at: Date.now(),
+        kind: 'review_decision',
+        projectId: project.id,
+        data: { action: 'reject', count: Math.max(1, applied.signatures.length), source: 'changes', projectName: project.name },
+      });
       return result;
     };
-    return serialGit(project.id, () => action === 'revert' ? workspace.exclusiveCommit(project.id, () => withDocumentSync(project.id, act)) : act());
+    return serialGit(project.id, () => workspace.exclusiveCommit(project.id, () => withDocumentSync(project.id, act)));
   });
   app.post<{ Params: { projectId: string } }>('/review/:projectId/api/changes/undo', changesAccess, async request => {
     changesToken(request);
     const project = store.project(request.params.projectId), id = string((request.body as any)?.id, 'Revert ID', 80);
     return serialGit(project.id, () => workspace.exclusiveCommit(project.id, () => withDocumentSync(project.id, async () => {
       const result = await (await requestedChanges(request)).undo(project.id, project.path, options.csrf, id);
-      const key = `decision:changes:${project.id}:${id}`, revert = store.activityEvent(key);
+      const key = `decision:changes:${project.id}:${id}`;
       store.undoActivity(key);
-      // Undoing a revert stages its changes again, and with them their acceptances.
-      for (const event of Array.isArray(revert?.data.restores) ? revert.data.restores as ActivityEventRow[] : []) {
-        store.recordActivity({ key: event.key, at: event.at, kind: event.kind, projectId: event.projectId, taskId: event.taskId, agent: event.agent, model: event.model, data: event.data }, true);
-      }
       return result;
     })));
   });

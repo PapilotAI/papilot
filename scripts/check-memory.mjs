@@ -93,12 +93,12 @@ try {
   const page = await open({ width: 1280, height: 820 });
   // Below the save step, which stays usable: the rule, where it would go, and why on request.
   const save = page.locator('.task-delivery');
-  await expect(save.getByRole('textbox', { name: 'Commit message' })).toHaveValue('Tighten the abstract');
   const card = save.getByRole('region', { name: 'Writing memory' });
   await expect(card).toContainText('Remember this writing habit?');
   await expect(card).toContainText(rule);
   await expect(card).toContainText('All documents');
-  await expect(save.getByRole('button', { name: 'Commit to document', exact: true })).toBeEnabled();
+  await expect(save.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
+  await expect(save.getByRole('button', { name: 'Apply and commit…', exact: true })).toBeEnabled();
   const prompted = card.locator('.memory-examples > li');
   await expect(prompted.first()).toBeHidden();
   await card.getByText('What prompted it', { exact: true }).click();
@@ -228,7 +228,7 @@ try {
   await phoneSettings.getByRole('button', { name: 'Close' }).click();
   await phoneCard.getByRole('button', { name: 'Dismiss' }).click();
   await expect(phoneCard).toHaveCount(0);
-  await expect(phone.locator('.task-delivery').getByRole('button', { name: 'Commit to document', exact: true })).toBeVisible();
+  await expect(phone.locator('.task-delivery').getByRole('button', { name: 'Apply', exact: true })).toBeVisible();
   assert.deepEqual(store.preference('memory-dismissed:paper'), [ruleKey(voice)]);
   assert.deepEqual(store.preference('memory-dismissed'), [ruleKey(voice)], 'a rule for all papers is dismissed in every paper');
   await phone.close();

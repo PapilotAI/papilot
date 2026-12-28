@@ -71,9 +71,10 @@ export interface UpdateStatus {
 }
 // unsent counts review updates the agent has not received; comments are the
 // ones that ask for a revision. files are the manuscript files this task's
-// accepted changes touched since its last commit, relative to the repository root.
+// accepted changes touched since its last delivery, relative to the repository
+// root. accepted identifies the exact revision even if the file list is unchanged.
 export interface ReviewJob { id?: string; phase: string; status: string; error?: string; details?: string[]; createdAt?: number; options?: { completed: number; total: number }; progress?: Partial<Record<'baseline' | 'revised', Omit<BuildProgress, 'startedAt'>>> }
-export interface ReviewSummary { ready?: number; state: string; round: number | null; counts: Record<string, number>; unsent?: number; comments?: number; files?: string[]; next?: string; job?: ReviewJob | null }
+export interface ReviewSummary { ready?: number; state: string; round: number | null; counts: Record<string, number>; unsent?: number; comments?: number; accepted?: string; files?: string[]; next?: string; job?: ReviewJob | null }
 export interface PendingBuild { requestId: string; job?: string; runs: string[]; sendBack: boolean; restarts: number }
 // previousStatus and previousError are where Check status returns the task
 // once the engine confirms the action.
@@ -84,7 +85,7 @@ export interface PendingReview { returnNote?: Annotation; returnNotes?: Annotati
 // this record for Retry. submitted is saved before the engine is asked, so a
 // task it never saw is deleted without it.
 export interface TaskPreparation { submitted?: boolean }
-export interface TaskCommitReview { token: string; files: string[]; diff: string }
+export interface TaskCommitReview { token: string; files: string[]; diff: string; patches?: { path: string; diff: string }[] }
 export interface TaskReconciliation {
   id: string; round: number; files: string[];
   sourceBase: string; sourceAccepted: string; base: string; ready: boolean;
@@ -148,7 +149,8 @@ export interface Task {
    *  conflict-resolution agent prepared is resolved. */
   mergeReturn?: { agent: AgentId; model: string | null; effort?: string | null; serviceTier?: string; permissions?: TaskPermissions } | null;
   deferred?: boolean;
-  delivery?: { mode: 'workspace' | 'commit' | 'branch'; accepted: string; branch?: string; commit?: string; pending?: boolean } | null;
+  /** from: the tree the accepted changes are measured from, so applied edits can be traced back to the task. */
+  delivery?: { mode: 'workspace' | 'commit' | 'branch'; accepted: string; from?: string; workspaceAccepted?: string; branch?: string; commit?: string; pending?: boolean } | null;
   id: string; projectId: string; name: string; title: string; instructions: string;
   titleSource?: 'prompt' | 'generated' | 'manual'; titleRevision?: number; titleGeneration?: 'pending' | 'failed' | null;
   /** How full the agent's context window was after its latest reply. */
@@ -756,7 +758,7 @@ export interface OverleafProjectSummary { id: string; name: string; updatedAt: n
 export interface OverleafComparison { name: string; same: number; overleaf: string[]; local: string[]; different: string[] }
 // staged: the index has changes to this file; unstaged: the working tree has more.
 // index is the staged status where it differs from status, which is the working tree's when it has changes.
-export interface GitFile { path: string; status: string; staged: boolean; unstaged: boolean; lines?: [number, number]; from?: string; index?: string; incoming?: string }
+export interface GitFile { path: string; status: string; staged: boolean; unstaged: boolean; matchesHead?: boolean; lines?: [number, number]; from?: string; index?: string; incoming?: string }
 // merging is a merge in progress, with the files whose conflict markers remain.
 export interface GitStatus { branch: string | null; upstream: string | null; ahead: number; behind: number; files: GitFile[]; head: { hash: string; subject: string; date: number } | null; remote?: boolean; merging?: { head?: string; message: string; conflicts: string[] } | null }
 export interface GitDiff { path: string; diff: string; truncated: boolean }
