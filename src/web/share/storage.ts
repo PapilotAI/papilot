@@ -88,6 +88,20 @@ export function readPreferredName(): string {
   return readStorage(NAME_STORAGE_KEY)?.trim() ?? '';
 }
 
+const STORED_WITHIN = 1000;
+
+/**
+ * The reviewer that the tab which held the lock before this one stored. Browsers pass storage writes and locks between
+ * tabs separately, so the lock can arrive first; the write follows within moments, unless that tab stored nothing.
+ */
+async function reviewerFromLastHolder(shareId: string): Promise<Reviewer | null> {
+  for (const end = Date.now() + STORED_WITHIN; ;) {
+    const reviewer = readReviewer(shareId);
+    if (reviewer || Date.now() >= end) return reviewer;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
 /**
  * Joins a share so that one browser is one reviewer. Under the share's Web Lock, tabs that join at the same moment
  * take turns and each reads storage again first, so the second finds the first's reviewer instead of creating
@@ -96,8 +110,8 @@ export function readPreferredName(): string {
  * `stored` is false when storage refused the reviewer, who then lasts as long as the tab.
  */
 export async function joinShare(shareId: string, create: () => Promise<Reviewer>): Promise<{ reviewer: Reviewer; stored: boolean }> {
-  const join = async () => {
-    const existing = readReviewer(shareId);
+  const join = async (waited = false) => {
+    const existing = waited ? await reviewerFromLastHolder(shareId) : readReviewer(shareId);
     if (existing) return { reviewer: existing, stored: true };
     const created = await create();
     const earlier = readReviewer(shareId);
@@ -107,11 +121,13 @@ export async function joinShare(shareId: string, create: () => Promise<Reviewer>
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
   if (!locks?.request) return join();
   let entered = false;
+  const enter = (waited: boolean) => {
+    entered = true;
+    return join(waited);
+  };
   try {
-    return await locks.request(joinLockName(shareId), () => {
-      entered = true;
-      return join();
-    });
+    return await locks.request(joinLockName(shareId), { ifAvailable: true }, lock => (lock ? enter(false) : null))
+      ?? await locks.request(joinLockName(shareId), () => enter(true));
   } catch (error) {
     // A browser that refuses the lock itself (it blocks site data) joins like one without Web Locks.
     if (entered) throw error;

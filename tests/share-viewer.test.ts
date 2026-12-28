@@ -43,15 +43,19 @@ afterEach(() => {
   originals.clear();
 });
 
-/** An in-memory localStorage; `refuse` makes every write fail, as blocked or full storage does. */
-function useStorage({ refuse = false } = {}) {
+/**
+ * An in-memory localStorage; `refuse` makes every write fail, as blocked or full storage does, and `lag` shows a write
+ * only after that many ms, as another tab may see it.
+ */
+function useStorage({ refuse = false, lag = 0 } = {}) {
   const items = new Map<string, string>();
   setGlobal('localStorage', {
     value: {
       getItem: (key: string) => items.get(key) ?? null,
       setItem: (key: string, value: string) => {
         if (refuse) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
-        items.set(key, String(value));
+        if (lag) setTimeout(() => items.set(key, String(value)), lag);
+        else items.set(key, String(value));
       },
       removeItem: (key: string) => { items.delete(key); },
     },
@@ -59,16 +63,23 @@ function useStorage({ refuse = false } = {}) {
   return items;
 }
 
-/** Web Locks as the viewer uses them: one holder per name, the rest wait their turn. `names` records each request. */
-function useLocks(locks?: { request: (name: string, run: () => Promise<unknown>) => Promise<unknown> }) {
+/** Web Locks as the viewer uses them: one holder per name, the rest wait their turn or, with `ifAvailable`, get no lock. `names` records each lock granted. */
+type Run = (lock: { name: string } | null) => unknown;
+function useLocks(locks?: { request: (name: string, options: { ifAvailable?: boolean } | Run, run?: Run) => Promise<unknown> }) {
   const tails = new Map<string, Promise<unknown>>();
+  const open = new Map<string, number>();
   const names: string[] = [];
   setGlobal('navigator', {
     value: {
       locks: locks ?? {
-        request(name: string, run: () => Promise<unknown>) {
-          names.push(name);
-          const turn = (tails.get(name) ?? Promise.resolve()).then(run);
+        async request(name: string, options: { ifAvailable?: boolean } | Run, run?: Run) {
+          const callback = typeof options === 'function' ? options : run!;
+          if (typeof options !== 'function' && options.ifAvailable && open.get(name)) return callback(null);
+          open.set(name, (open.get(name) ?? 0) + 1);
+          const turn = (tails.get(name) ?? Promise.resolve()).then(() => {
+            names.push(name);
+            return callback({ name });
+          }).finally(() => { open.set(name, open.get(name)! - 1); });
           tails.set(name, turn.catch(() => {}));
           return turn;
         },
@@ -161,6 +172,28 @@ test('tabs that join at the same moment become one reviewer under the Web Lock',
   // Another share is another reviewer, under its own lock.
   assert.deepEqual(await joinShare('shr_2', create(async () => reviewer(4))), { reviewer: reviewer(4), stored: true });
   assert.equal(names.at(-1), joinLockName('shr_2'));
+});
+
+test('a tab that gets the lock before the other tab\'s reviewer shows in storage waits for it', async () => {
+  useStorage({ lag: 60 });
+  useLocks();
+  const first = gate(reviewer(1));
+  let created = 0;
+  const create = (answer: () => Promise<Reviewer>) => () => { created += 1; return answer(); };
+  const a = joinShare('shr_1', create(first.wait));
+  const b = joinShare('shr_1', create(async () => reviewer(2, 'Grace')));
+  await new Promise(resolve => setImmediate(resolve));
+  first.release();
+  assert.deepEqual(await a, { reviewer: reviewer(1), stored: true });
+  assert.deepEqual(await b, { reviewer: reviewer(1), stored: true });
+  assert.equal(created, 1, 'the second tab sends no join of its own');
+
+  // When the first tab's join fails there is nothing to wait for, and the second joins after a moment.
+  useStorage();
+  const refused = joinShare('shr_2', async () => { throw new ShareApiError(429, 'rate_limited', 'Too many requests'); });
+  const joined = joinShare('shr_2', async () => reviewer(3, 'Grace'));
+  await assert.rejects(refused, { code: 'rate_limited' });
+  assert.deepEqual(await joined, { reviewer: reviewer(3, 'Grace'), stored: true });
 });
 
 test('without Web Locks each tab may join, and every tab keeps the reviewer stored first', async () => {
