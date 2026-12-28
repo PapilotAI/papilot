@@ -26,6 +26,9 @@ export function TaskSyncPush({ task, revisionKey, api, disabled = false, onSynce
   const [confirmation, setConfirmation] = useState('');
   const [error, setError] = useState('');
   const initializedFor = useRef('');
+  // A failed enqueue may have already synced the target, removing it from
+  // the server's ahead list. Keep it available for a notification retry.
+  const retryTargets = useRef<TaskSyncTarget[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -36,9 +39,11 @@ export function TaskSyncPush({ task, revisionKey, api, disabled = false, onSynce
       controller.signal,
     ).then(data => {
       if (!active) return;
-      const list = data?.targets ?? [];
-      setTargets(list);
       const initKey = `${task.id}:${task.delivery?.accepted ?? ''}`;
+      const list = [...(data?.targets ?? [])];
+      if (initializedFor.current !== initKey) retryTargets.current = [];
+      for (const retry of retryTargets.current) if (!list.some(item => item.taskId === retry.taskId)) list.push(retry);
+      setTargets(list);
       setSelected(prev => {
         if (initializedFor.current !== initKey) {
           initializedFor.current = initKey;
@@ -94,16 +99,24 @@ export function TaskSyncPush({ task, revisionKey, api, disabled = false, onSynce
       const conflicts = results.filter(r => r.status === 'conflict');
       const remaining = targets.filter(item => !resolved.has(item.taskId));
       setTargets(remaining);
-      setSelected(new Set(conflicts.map(c => c.taskId)));
+      const failures = results.filter(r => r.status === 'error');
+      const retry = new Set([...conflicts, ...failures].map(r => r.taskId));
+      retryTargets.current = remaining.filter(item => retry.has(item.taskId));
+      setSelected(retry);
+      const messages = failures.map(result => {
+        const title = targets.find(item => item.taskId === result.taskId)?.title || result.taskId;
+        return [title, errorText(result.error || '')].join(' — ');
+      });
       if (conflicts.length) {
         const parts = conflicts.map(c => {
           const title = targets.find(item => item.taskId === c.taskId)?.title || c.taskId;
           return t('“{title}” ({files})', { title, files: (c.conflicts || c.files).join(', ') });
         });
-        setError(t('Overlapping edits prevented syncing {targets}. Resolve in those tasks without losing edits.', { targets: parts.join('; ') }));
+        messages.push(t('Overlapping edits prevented syncing {targets}. Resolve in those tasks without losing edits.', { targets: parts.join('; ') }));
       }
+      setError(messages.join(' '));
       if (synced.length) {
-        setNote('');
+        if (!retry.size) setNote('');
         setConfirmation(mode === 'notify'
           ? tn(synced.length, 'Synced and notified {n} task', 'Synced and notified {n} tasks')
           : tn(synced.length, 'Synced to {n} task', 'Synced to {n} tasks'));

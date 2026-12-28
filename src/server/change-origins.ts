@@ -41,7 +41,7 @@ export function parseHunks(diff: string): Hunk[] {
 // of lines preceding it. Use the same zero-based boundary for both.
 const position = (passage: Passage) => passage.start - (passage.lines.length ? 1 : 0);
 
-async function taskHunks(root: string, file: string, from: string, accepted: string, head: string) {
+export async function taskHunks(root: string, file: string, from: string, accepted: string, head: string) {
   const diff = async (to: string) => parseHunks(await git(root, ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', from, to, '--', file]));
   const hunks = await diff(accepted);
   if (!hunks.length || from === head) return hunks;
@@ -133,7 +133,9 @@ export async function changeOrigins(root: string, before: string, after: string,
     const delivery = task.delivery;
     if (!delivery?.from || delivery.pending || task.archivedAt) return [];
     const accepted = delivery.mode === 'workspace' ? delivery.accepted : delivery.workspaceAccepted;
-    return accepted ? [{ task, from: delivery.from, accepted }] : [];
+    const ranges = [...(delivery.origins ?? [])];
+    if (accepted) ranges.push({ from: delivery.from, accepted });
+    return ranges.map(range => ({ task, ...range }));
   }).sort((a, b) => b.task.updatedAt - a.task.updatedAt);
   if (!applied.length || !units.length) return {};
   const origins: Record<string, ChangeOrigin[]> = {}, origin = (index: number) => ({ task: applied[index].task.id, title: applied[index].task.title });
@@ -147,7 +149,7 @@ export async function changeOrigins(root: string, before: string, after: string,
       const lines = touched(unit, committed, current);
       const index = hunks.findIndex(each => fromTask(lines, each));
       const found = index >= 0 ? [index] : fromTasks(lines, hunks);
-      if (found.length) origins[unit.id] = found.map(origin);
+      if (found.length) origins[unit.id] = [...new Map(found.map(origin).map(item => [item.task, item])).values()];
     }
   }
   return origins;

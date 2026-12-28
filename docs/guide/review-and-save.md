@@ -29,6 +29,8 @@ An edit moves through three places, and each move is yours to make: **in the tas
 
 If applying or committing is interrupted, **Retry apply** or **Retry commit** resumes the recorded operation. A commit keeps its original message.
 
+**Bring manuscript edits into other tasks.** After applying edits, choose the tasks under **Sync to other tasks**. You can also open a task and select **Diff** above the composer. **Sync context** updates its files and attaches the changes to your next message. **Sync & notify** asks the agent to check the changes immediately or queues the request while it works. If notification fails, select **Sync & notify** beside the synced context to retry. When only some tasks sync, the others stay selected so you can resolve conflicts and retry.
+
 **When the paper changed meanwhile**: if the task's accepted edits overlap passages that changed in your paper folder since the task started, **Apply** first asks Papilot (or the conflict-resolution agent chosen in **Settings → Git**) for a merge suggestion. Review it, then select **Confirm and apply**, or **Keep latest wording and apply** to keep your newer text in the overlapping passages.
 
 ## Review everything uncommitted

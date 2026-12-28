@@ -138,6 +138,10 @@ export class Deliveries {
     // can still be in Uncommitted, measured against the same base.
     if (mode === "commit" && last?.from === from)
       data.workspaceAccepted = last.mode === "workspace" ? last.accepted : last.workspaceAccepted;
+    const origins = [...(last?.origins ?? [])];
+    const earlier = last?.mode === "workspace" ? last.accepted : last?.workspaceAccepted;
+    if (last?.from && earlier && last.from !== from) origins.push({ from: last.from, accepted: earlier });
+    if (origins.length) data.origins = origins;
     const contents: Record<string, Buffer | null> = {};
     let current: Record<string, Buffer | null>;
     if (mode === "branch") {
@@ -209,8 +213,8 @@ export class Deliveries {
     return this.result(data);
   }
   result(data: Delivery) {
-    const { mode, accepted, from, syncedBase, workspaceAccepted, branch, commit } = data;
-    return { mode, accepted, ...(from ? { from } : {}), ...(syncedBase ? { syncedBase } : {}), ...(workspaceAccepted ? { workspaceAccepted } : {}), ...(branch ? { branch, commit } : {}) };
+    const { mode, accepted, from, syncedBase, workspaceAccepted, origins, branch, commit } = data;
+    return { mode, accepted, ...(from ? { from } : {}), ...(syncedBase ? { syncedBase } : {}), ...(workspaceAccepted ? { workspaceAccepted } : {}), ...(origins ? { origins } : {}), ...(branch ? { branch, commit } : {}) };
   }
   // At start, before any other write.
   async recover() {

@@ -219,3 +219,26 @@ test('task passages are read line by line from a zero-context diff', () => {
     { removed: { start: 5, lines: [] }, added: { start: 6, lines: ['added'] } },
   ]);
 });
+
+for (const mode of ['workspace', 'commit'] as const) test(`apply, sync, then ${mode} preserves only the task's uncommitted origins`, async () => {
+  const disk = new Fixture(), app = disk.app();
+  try {
+    const review = app.tasks.create('origin', 'Review', [], ['paper'], true);
+    const deliver = async (destination: 'workspace' | 'commit') => {
+      const round = fakeRound(app, review.name);
+      await app.review.decide(review.name, { id: String(round.number), round: round.number, action: 'accept', changes: round.units.map(unit => unit.id) });
+      return (await app.delivery.apply(review.name, false, destination, 'Revise method')).delivery!;
+    };
+    disk.edit(review, METHOD, 'Method sentence 2.', 'Earlier task edit.');
+    await deliver('workspace');
+    disk.write('paper/main.tex', disk.read('paper/main.tex').replace('Intro sentence 3.', 'Manuscript edit.'));
+    assert.equal((await app.sync.sync(review.name)).status, 'synced');
+    disk.edit(review, METHOD, 'Detail sentence 15.', 'Later task edit.');
+    const delivery = await deliver(mode);
+    const head = disk.repo.treeId('HEAD'), after = snapshot(disk.root), units = diffUnits(disk.repo, head, after);
+    const origins = await changeOrigins(disk.root, head, after, units, [{ id: review.name, title: review.title, delivery } as Task]);
+    assert.equal(units.filter(unit => unit.file === METHOD).length, mode === 'commit' ? 1 : 2);
+    assert.ok(units.some(unit => unit.file === 'paper/main.tex'));
+    for (const unit of units) assert.deepEqual(origins[unit.id], unit.file === METHOD ? [{ task: review.name, title: review.title }] : undefined);
+  } finally { await disk.close(); }
+});

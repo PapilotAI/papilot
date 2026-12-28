@@ -153,7 +153,7 @@ export interface TaskSyncBannerProps {
   revisionKey: string;
   api: ConversationApi;
   disabled?: boolean;
-  onSynced: (result: TaskSyncResult) => void;
+  onSynced: () => void;
 }
 
 // Single-line pull banner above Task B's composer when the manuscript has
@@ -231,9 +231,11 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
       setSummary(null);
       setDiffOpen(false);
       setDiffDetail(null);
-      onSynced(result);
+      onSynced();
     } catch (e) {
       setError(errorText(e instanceof Error ? e.message : String(e)));
+      // A rejected notification may still have synchronized files and saved context.
+      if (mode === 'notify') onSynced();
     } finally {
       setBusy(null);
     }
@@ -314,11 +316,30 @@ export function PendingSyncChip({
   pending,
   disabled = false,
   onDismiss,
+  onNotify,
 }: {
   pending: PendingManuscriptSync;
   disabled?: boolean;
   onDismiss: () => void;
+  onNotify: () => Promise<TaskSyncResult>;
 }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const notify = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await onNotify();
+      if (result.status === 'conflict') {
+        const files = (result.conflicts || result.files).join(', ');
+        setError(t('Overlapping edits in {files}. Sync stopped without overwriting either version.', { files }));
+      }
+    } catch (e) {
+      setError(errorText(e instanceof Error ? e.message : String(e)));
+    } finally {
+      setBusy(false);
+    }
+  };
   const fileLabel = pending.files.length === 1
     ? pending.files[0]
     : tn(pending.files.length, '{n} file', '{n} files');
@@ -341,12 +362,16 @@ export function PendingSyncChip({
           className="task-sync-chip-remove"
           aria-label={t('Remove synced context')}
           title={t('Remove synced context from next message')}
-          disabled={disabled}
+          disabled={disabled || busy}
           onClick={onDismiss}
         >
           <Icon name="close" size={11}/>
         </button>
       </span>
+      <button type="button" className="task-sync-btn ghost" disabled={disabled || busy} onClick={() => void notify()}>
+        {busy ? t('Notifying…') : t('Sync & notify')}
+      </button>
+      {error && <p className="task-sync-alert" role="alert">{error}</p>}
     </div>
   );
 }

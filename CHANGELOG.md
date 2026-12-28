@@ -6,6 +6,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Sync manuscript edits into other tasks from chat, review the incoming diff, and choose whether to notify each agent. Failed notifications can be retried from the composer.
 - Run tasks on **omp** ([oh-my-pi](https://omp.sh)) with your own omp providers, models, skills and settings: install omp, sign in with `/login`, then reconnect in **Settings → Agents** (`PAPILOT_OMP_BIN` overrides the executable). Permissions offer **Supervised** (ask before file changes and commands), **Default** (ask before commands) and **YOLO** (the default for new tasks). omp runs editing tasks only; `/ai-review`, other read-only helpers and Collaboration mode use other connected agents. ([#541](https://github.com/PapilotAI/papilot/issues/541))
 - Embed `X-AppImage-*` desktop metadata and ELF `.upd_info` (`gh-releases-zsync`) in stable Linux AppImages, and publish companion `.AppImage.zsync` files alongside releases for AppImageUpdate, AppManager, and compatible managers. ([#521](https://github.com/PapilotAI/papilot/issues/521))
 

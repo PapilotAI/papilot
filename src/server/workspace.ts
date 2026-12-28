@@ -42,13 +42,16 @@ import { AGENT_TURN, reviewClient, reviewConnectionError, taskRoute, confirmedRe
 import { pageViewDir, ROOT, VERSION } from './paths.ts';
 import { prepareRepository } from './imports.ts';
 import { moveLegacyStates } from './state.ts';
-import { REFS } from '../../engine/src/core/git.ts';
+import { REFS, Repo } from '../../engine/src/core/git.ts';
+import { syncPreview } from '../../engine/src/core/sync-diff.ts';
+import type { TaskSyncResult as EngineSyncResult } from '../../engine/src/core/sync.ts';
 import { pathIdentity, realPath } from './real-path.ts';
 import { findSkill, type SkillFile } from './skills.ts';
 import { buildFixPrompt, mergeReviewPrompt, reviewInstructions, skillPrompt, summarizeFeedback } from '../conversation.ts';
 import { reconciliationPrompt } from './reconcile.ts';
 import {
   buildCompactDiffSummary,
+  effectiveDeliveryBase,
   formatManuscriptSyncPrompt,
   inspectManuscriptUpdates,
   invalidateManuscriptUpdateCache,
@@ -3911,7 +3914,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       const deferred = summary.deferred === true || task.deferred;
       const delivery = summary.delivery ?? task.delivery;
       const reconciliation = summary.reconciliation ?? null;
-      const files = await acceptedFiles(project.path, task.name, reconciliation?.base ?? (delivery && delivery.mode !== 'branch' ? delivery.accepted : undefined));
+      const files = await acceptedFiles(project.path, task.name, reconciliation?.base ?? effectiveDeliveryBase(delivery));
       const current = this.store.task(taskId);
       if (current.status === 'deleting') return;
       const review = { state: summary.state, round: summary.round, counts: summary.counts, ready: summary.ready, job: current.review?.job, unsent, comments, accepted: summary.accepted, files };
@@ -4349,7 +4352,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
   }
   private async taskCommitChanges(task: Task) {
     const root = this.store.project(task.projectId).path;
-    const delivered = task.reconciliation?.base ?? (task.delivery?.mode !== 'branch' ? (task.delivery?.syncedBase ?? task.delivery?.accepted) : undefined);
+    const delivered = task.reconciliation?.base ?? effectiveDeliveryBase(task.delivery);
     const before = delivered ?? `${REFS}${task.name}/base`;
     const after = `${REFS}${task.name}/accepted`;
     const paths = await acceptedFiles(root, task.name, delivered);
@@ -4447,6 +4450,27 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (task.delivery?.pending) throw new Error('Retry the pending delivery before sending more instructions.');
     if (this.committing.has(task.projectId)) throw new Error('Wait for the current Git operation before sending more instructions.');
   }
+  private async notifyPendingSync(taskId: string, pending: PendingManuscriptSync, note?: string, dispatch?: FollowUpBehavior) {
+    const item = this.store.item(taskId, pending.id);
+    note ??= item?.meta?.manuscriptSync?.note;
+    const { files, added, removed, sources, places, sourceTaskId, sourceTitle } = pending;
+    const meta: ManuscriptSyncMeta = { mode: 'notify', files, added, removed, sources, places, sourceTaskId, sourceTitle, note };
+    const run = await this.enqueue(taskId, note || '', `sync-notify-${randomUUID()}`, true, {
+      dispatch,
+      syncPrompt: formatManuscriptSyncPrompt({ ...meta, diffSummary: pending.diffSummary }),
+      manuscriptSync: meta,
+    });
+    this.store.transaction(() => {
+      if (item?.type === 'sync' && item.meta?.manuscriptSync) {
+        this.store.saveItem({ ...item, meta: { ...item.meta, manuscriptSync: {
+          ...item.meta.manuscriptSync, mode: 'notify', note, pendingContext: undefined,
+        } } });
+      }
+      if (this.store.task(taskId).pendingManuscriptSync?.id === pending.id)
+        this.store.updateTask(taskId, { pendingManuscriptSync: null });
+    });
+    return run.id;
+  }
   async syncTaskManuscript(
     taskId: string,
     options: { mode: 'context' | 'notify'; sourceTaskId?: string; note?: string; dispatch?: FollowUpBehavior },
@@ -4464,19 +4488,13 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
 
     const project = this.store.project(task.projectId);
     const projectTasks = this.store.tasks().filter(other => other.projectId === project.id);
-    const sourceTask = options.sourceTaskId
-      ? projectTasks.find(other => other.id === options.sourceTaskId)
-      : undefined;
     const note = options.note?.trim() || undefined;
 
     this.reviewWrites.add(taskId);
     let written!: () => void;
     this.reviewWriting.set(taskId, new Promise<void>(resolve => { written = resolve; }));
     try {
-      const enginePreview = await this.fetchEngineSyncPreview(project.path, task.name, true);
-      const preview = await inspectManuscriptUpdates(project.path, task, projectTasks, { includeDiff: true, bustCache: true, enginePreview });
-
-      let engineResult: { status: 'synced' | 'up_to_date' | 'conflict'; base: string; target: string; files: string[]; conflicts?: string[]; worktreeUpdated?: boolean };
+      let engineResult: EngineSyncResult;
       try {
         const client = await this.connectReview(project.path);
         engineResult = await client.post(`${taskRoute(task.name)}/sync`, {});
@@ -4493,10 +4511,6 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
           mode,
           files: engineResult.files,
           conflicts: engineResult.conflicts || engineResult.files,
-          added: preview.added,
-          removed: preview.removed,
-          ...(preview.places?.length ? { places: preview.places } : {}),
-          ...(preview.sources?.length ? { sources: preview.sources } : {}),
         };
       }
 
@@ -4504,36 +4518,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         const latest = this.store.task(taskId);
         const pending = latest.pendingManuscriptSync;
         if (mode === 'notify' && pending) {
-          const prompt = formatManuscriptSyncPrompt({
-            mode: 'notify',
-            sourceTitle: sourceTask?.title ?? pending.sourceTitle,
-            sources: pending.sources,
-            files: pending.files,
-            added: pending.added,
-            removed: pending.removed,
-            places: pending.places,
-            diffSummary: pending.diffSummary,
-            note,
-          });
-          const meta: ManuscriptSyncMeta = {
-            mode: 'notify',
-            ...(sourceTask ? { sourceTaskId: sourceTask.id, sourceTitle: sourceTask.title } : pending.sourceTaskId ? { sourceTaskId: pending.sourceTaskId, sourceTitle: pending.sourceTitle } : {}),
-            ...(pending.sources?.length ? { sources: pending.sources } : {}),
-            files: pending.files,
-            added: pending.added,
-            removed: pending.removed,
-            ...(pending.places?.length ? { places: pending.places } : {}),
-            ...(note ? { note } : {}),
-          };
-          const run = await this.enqueue(taskId, note || '', `sync-notify-${randomUUID()}`, true, {
-            dispatch: options.dispatch,
-            syncPrompt: prompt,
-            manuscriptSync: meta,
-          });
-          const afterEnqueue = this.store.task(taskId);
-          if (afterEnqueue.pendingManuscriptSync?.id === pending.id) {
-            this.store.updateTask(taskId, { pendingManuscriptSync: null });
-          }
+          const runId = await this.notifyPendingSync(taskId, pending, note, options.dispatch);
           return {
             taskId,
             status: 'synced',
@@ -4545,20 +4530,20 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
             ...(pending.sources?.length ? { sources: pending.sources } : {}),
             worktreeUpdated: false,
             notified: true,
-            runId: run.id,
+            runId,
+            itemId: pending.id,
           };
         }
         return { taskId, status: 'up_to_date', mode, files: [] };
       }
 
-      // Build structured metadata & compact diff summary for timeline + context.
-      const sources = sourceTask
-        ? [{ taskId: sourceTask.id, title: sourceTask.title }, ...(preview.sources || []).filter(s => s.taskId !== sourceTask.id)]
-        : (preview.sources || []);
-      const primarySource = sourceTask
-        ? { taskId: sourceTask.id, title: sourceTask.title }
-        : sources.length === 1 ? sources[0] : undefined;
-      const syncedFiles = engineResult.files.length ? engineResult.files : preview.files;
+      // Only immutable objects from this sync can describe what reached the task.
+      const enginePreview = engineResult.preview ?? await syncPreview(new Repo(project.path), engineResult.base, engineResult.target, true);
+      const preview = await inspectManuscriptUpdates(project.path, task, projectTasks, { includeDiff: true, enginePreview });
+      const sources = preview.sources ?? [];
+      const primarySource = sources.find(source => source.taskId === options.sourceTaskId)
+        ?? (sources.length === 1 ? sources[0] : undefined);
+      const syncedFiles = engineResult.files;
       const diffSummary = buildCompactDiffSummary(preview.changes, syncedFiles);
       const now = Date.now();
       const baseSyncMeta: ManuscriptSyncMeta = {
@@ -4614,41 +4599,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
 
       await this.refresh(taskId);
 
-      let runId: string | undefined;
-      if (mode === 'notify') {
-        const notifyMeta: ManuscriptSyncMeta = {
-          ...baseSyncMeta,
-          mode: 'notify',
-          pendingContext: undefined,
-        };
-        const prompt = formatManuscriptSyncPrompt({
-          mode: 'notify',
-          sourceTitle: combinedPending.sourceTitle,
-          sources: combinedPending.sources,
-          files: combinedPending.files,
-          added: combinedPending.added,
-          removed: combinedPending.removed,
-          places: combinedPending.places,
-          diffSummary: combinedPending.diffSummary,
-          note,
-        });
-        const run = await this.enqueue(taskId, note || '', `sync-notify-${randomUUID()}`, true, {
-          dispatch: options.dispatch,
-          syncPrompt: prompt,
-          manuscriptSync: notifyMeta,
-        });
-        runId = run.id;
-        this.store.transaction(() => {
-          this.store.saveItem({
-            ...timelineItem,
-            meta: { manuscriptSync: notifyMeta },
-          });
-          const latest = this.store.task(taskId);
-          if (latest.pendingManuscriptSync?.id === combinedPending.id) {
-            this.store.updateTask(taskId, { pendingManuscriptSync: null });
-          }
-        });
-      }
+      const runId = mode === 'notify' ? await this.notifyPendingSync(taskId, combinedPending, note, options.dispatch) : undefined;
 
       return {
         taskId,
@@ -4679,14 +4630,13 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const uniqueIds = [...new Set(options.taskIds)];
     const results: TaskSyncResult[] = [];
     for (const targetId of uniqueIds) {
-      const target = this.store.findTask(targetId);
-      if (!target || target.projectId !== project.id) continue;
-      results.push(await this.syncTaskManuscript(targetId, {
-        mode: options.mode,
-        sourceTaskId: options.sourceTaskId,
-        note: options.note,
-        dispatch: options.dispatch,
-      }));
+      try {
+        const target = this.store.findTask(targetId);
+        if (!target || target.projectId !== project.id) throw new Error('Task not found.');
+        results.push(await this.syncTaskManuscript(targetId, options));
+      } catch (error) {
+        results.push({ taskId: targetId, mode: options.mode, status: 'error', files: [], error: error instanceof Error ? error.message : String(error) });
+      }
     }
     return { results };
   }

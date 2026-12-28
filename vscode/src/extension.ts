@@ -199,8 +199,25 @@ export async function activate(context: vscode.ExtensionContext) {
     if (!task?.worktree) throw new Error(t('The task source is not available yet.'));
     return task.worktree;
   }
-  function allowed(view: View, route: string, write: boolean) {
+  function allowed(view: View, route: string, method: string, body: any) {
+    const write = method !== 'GET';
     const pathname = routePath(route);
+    if (view.kind === 'chat') {
+      const task = snapshot?.tasks.find(task => task.id === selectedTask);
+      if (task) {
+        const project = `/api/projects/${encode(task.projectId)}`;
+        const scoped = [`/api/tasks/${encode(task.id)}`, `${project}/tasks/${encode(task.id)}`];
+        const inProject = (id: unknown) => snapshot?.tasks.some(other => other.id === id && other.projectId === task.projectId);
+        for (const prefix of scoped) {
+          if (method === 'GET' && [prefix + '/manuscript-updates', prefix + '/sync-targets'].includes(pathname)) return;
+          if (method === 'POST' && pathname === prefix + '/sync-manuscript' && (body?.sourceTaskId === undefined || inProject(body.sourceTaskId))) return;
+        }
+        if (method === 'DELETE' && pathname === scoped[0] + '/pending-sync') return;
+        if (method === 'POST' && pathname === project + '/sync-manuscript' && body?.sourceTaskId === task.id
+          && Array.isArray(body.taskIds) && body.taskIds.length && body.taskIds.every((id: unknown) => id !== task.id && inProject(id))) return;
+      }
+    }
+    if (method !== 'GET' && method !== 'POST') throw new Error(t('This request is not available in this view.'));
     const projectId = view.kind === 'paper' ? view.paper.project.id : view.kind === 'review' ? view.project.id : undefined;
     if (view.kind === 'review') {
       const prefix = `/review/${projectId}/api/${view.task ? `tasks/${encode(view.task.name)}` : 'changes'}`;
@@ -247,14 +264,21 @@ export async function activate(context: vscode.ExtensionContext) {
         } else if (message.type === 'publish' && view.kind === 'review' && view.task) {
           await backend.api(`/api/tasks/${view.task.id}/publish`, {});
         } else if (message.type === 'api') {
-          allowed(view, message.route, message.body !== undefined || Boolean(message.file));
+          const hasBody = message.body !== undefined || Boolean(message.file);
+          const method = message.method ?? (hasBody ? 'POST' : 'GET');
+          if (hasBody && method !== 'POST') throw new Error(t('This request is not available in this view.'));
+          allowed(view, message.route, method, message.body);
+          if (view.kind === 'chat' && method === 'POST' && routePath(message.route).endsWith('/sync-manuscript')) {
+            const targets = routePath(message.route).includes('/tasks/') ? [selectedTask] : message.body.taskIds;
+            for (const target of snapshot?.tasks ?? []) if (targets.includes(target.id) && target.worktree) await requireSaved(target.worktree);
+          }
           if (view.kind === 'chat' && message.body !== undefined && routePath(message.route).endsWith('/reconcile')) {
             const task = snapshot?.tasks.find(task => task.id === selectedTask);
             if (task?.worktree) await requireSaved(task.worktree);
           }
           if (view.kind === 'review' && message.body !== undefined && /\/(?:decide|undo)$/.test(routePath(message.route))) await requireSaved(reviewRoot(view));
           const scopedRoute = view.kind === 'review' && view.document ? message.route + (message.route.includes('?') ? '&' : '?') + 'document=' + encode(view.document) : message.route;
-          const response = await backend.request(scopedRoute, message.body, message.file);
+          const response = await backend.request(scopedRoute, message.body, message.file, method);
           const body = Buffer.from(response.body, 'base64').toString();
           if (response.status >= 400) {
             let error: unknown;

@@ -25,6 +25,7 @@ import { ComposerStashBadge, ComposerStashMenu, useComposerStash } from './compo
 import { isAlternateDispatchModifier, isAlternateSubmitKey, isMacPlatform, resolveComposerDispatchMode, useAlternateModifier, useFollowUpBehavior } from './composer-dispatch.ts';
 import { loadSendKeyPreference, useSendKeyPreference } from './send-key-preferences.ts';
 import { QueuedRunsControl } from './queued-runs.tsx';
+import type { TaskSyncResult } from '../shared.ts';
 import { PendingSyncChip, SyncTimelineItem, TaskSyncBanner } from './task-sync-pull.tsx';
 import { composerHistory, isOnFirstVisualLine, isOnLastVisualLine, isSingleVisualLine, taskPromptHistory } from './input-history.ts';
 import { ContextMeter } from './context-meter.tsx';
@@ -1822,7 +1823,13 @@ export function createConversation(api: ConversationApi) {
           onSkillMenuOpenChange={setSkillMenuOpen}
           syncContent={!editingQueued && !awaitingManual && task.pendingManuscriptSync ? (
             <PendingSyncChip
+              key={task.pendingManuscriptSync.id}
               pending={task.pendingManuscriptSync}
+              onNotify={async () => {
+                try {
+                  return await api<TaskSyncResult>(`/tasks/${encodeURIComponent(task.id)}/sync-manuscript`, { mode: 'notify' });
+                } finally { refresh(); }
+              }}
               disabled={sending || blocked}
               onDismiss={() => {
                 void api<Task>(`/tasks/${encodeURIComponent(task.id)}/pending-sync`, undefined, undefined, undefined, undefined, 'DELETE')

@@ -9,7 +9,7 @@ import { Fixture, METHOD, fakeRound } from '../engine/tests/ts/helpers.ts';
 import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import type { ReviewClient } from '../src/server/review.ts';
-import { formatManuscriptSyncPrompt, invalidateManuscriptUpdateCache } from '../src/server/task-sync.ts';
+import { formatManuscriptSyncPrompt, inspectManuscriptUpdates, taskChangedFilesInWorktree, invalidateManuscriptUpdateCache } from '../src/server/task-sync.ts';
 import type { Task } from '../src/shared.ts';
 
 async function waitFor(check: () => boolean, label: string, timeoutMs = 4000): Promise<void> {
@@ -324,7 +324,7 @@ test('Blocker 1: index.lock leaves worktree, HEAD, index, refs, and SQLite compl
   }
 });
 
-test('Blocker 2: untracked symlink pointing outside repo never leaks secret contents and is blocked on sync', async () => {
+test('Blocker 2: untracked symlink pointing outside repo never leaks secret contents and is blocked on sync', { skip: process.platform === 'win32' }, async () => {
   const disk = new Fixture(), app = disk.app();
   const ws = makeWorkspaceFixture(disk, app);
   const secretDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-secret-'));
@@ -385,10 +385,10 @@ test('Blocker 3: case-only rename, staged-only edits, in-repo symlinks, and exec
     //    - non-overlapping edit to paper/main.tex
     gitSync(disk.root, ['mv', 'paper/sections/method.tex', 'paper/sections/Method.tmp.tex']);
     gitSync(disk.root, ['mv', 'paper/sections/Method.tmp.tex', 'paper/sections/Method.tex']);
-    fs.symlinkSync('main.tex', path.join(disk.root, 'paper', 'alias-main.tex'));
+    if (process.platform !== 'win32') fs.symlinkSync('main.tex', path.join(disk.root, 'paper', 'alias-main.tex'));
     const scriptPath = path.join(disk.root, 'paper', 'run-check.sh');
     fs.writeFileSync(scriptPath, '#!/bin/sh\necho ok\n', { mode: 0o755 });
-    fs.chmodSync(scriptPath, 0o755);
+    if (process.platform !== 'win32') fs.chmodSync(scriptPath, 0o755);
     disk.write(stagedTarget, disk.read(stagedTarget).replace('Intro sentence 2.', 'Incoming main edit alongside staged work.'));
     gitSync(disk.root, ['add', '-A']);
     gitSync(disk.root, ['commit', '-m', 'Case rename, symlink, executable, and main update']);
@@ -412,13 +412,15 @@ test('Blocker 3: case-only rename, staged-only edits, in-repo symlinks, and exec
     assert.match(wtMain, /Unstaged sentence in Task B/, 'Worktree must keep unstaged content');
 
     // Verify in-repo symlink stayed an actual symlink (mode 120000).
-    const wtLink = path.join(taskB.worktree, 'paper', 'alias-main.tex');
-    assert.equal(fs.lstatSync(wtLink).isSymbolicLink(), true, 'Incoming symlink must remain a symlink');
-    assert.equal(fs.readlinkSync(wtLink), 'main.tex');
+    if (process.platform !== 'win32') {
+      const wtLink = path.join(taskB.worktree, 'paper', 'alias-main.tex');
+      assert.equal(fs.lstatSync(wtLink).isSymbolicLink(), true, 'Incoming symlink must remain a symlink');
+      assert.equal(fs.readlinkSync(wtLink), 'main.tex');
 
-    // Verify executable bit (0o755) applied cleanly and git status shows no mode diff on run-check.sh or Method.tex or alias-main.tex.
-    const wtScript = path.join(taskB.worktree, 'paper', 'run-check.sh');
-    assert.equal((fs.lstatSync(wtScript).mode & 0o111) !== 0, true, 'Executable mode must be preserved');
+      // Verify executable bit (0o755) applied cleanly and git status shows no mode diff on run-check.sh or Method.tex or alias-main.tex.
+      const wtScript = path.join(taskB.worktree, 'paper', 'run-check.sh');
+      assert.equal((fs.lstatSync(wtScript).mode & 0o111) !== 0, true, 'Executable mode must be preserved');
+    }
     const statusCleanFiles = gitSync(taskB.worktree, ['status', '--porcelain=v1', '--', 'paper/sections/Method.tex', 'paper/alias-main.tex', 'paper/run-check.sh']);
     assert.equal(statusCleanFiles, '', `Expected synced renamed/symlink/executable files to be clean in git status, got: ${statusCleanFiles}`);
   } finally {
@@ -535,7 +537,9 @@ test('Blocker 5: failed notification does not lose updates (pre-flight uncertain
     assert.ok(ws.store.task(taskB.id).pendingManuscriptSync, 'Pending sync must remain retryable after failed notify');
 
     // Retrying mode='notify' now succeeds via pending context and starts the run!
-    const retried = await ws.workspace.syncTaskManuscript(taskB.id, { mode: 'notify', note: 'Retryable note.' });
+    const retried = await ws.workspace.syncTaskManuscript(taskB.id, { mode: 'notify' });
+    assert.equal(ws.store.item(taskB.id, syncEvent!.id)?.meta?.manuscriptSync?.mode, 'notify');
+    assert.equal(ws.store.items(taskB.id).filter(item => item.type === 'sync').length, 1);
     assert.equal(retried.status, 'synced');
     assert.equal(retried.notified, true);
     assert.ok(retried.runId);
@@ -858,4 +862,88 @@ test('workspace detection, overlap pre-selection, silent context delivery, and n
     ws.close();
     await disk.close();
   }
+});
+
+test('refresh, fallback detection and overlap use the post-delivery sync baseline', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    const b = app.tasks.create('baseline-b', 'B', [], ['paper'], true);
+    ws.registerTask('b', b.name, 'B', b);
+    disk.edit(b, METHOD, 'Method sentence 2.', 'My delivered method.');
+    await decide(app, b.name);
+    await app.delivery.apply(b.name);
+    disk.write('paper/main.tex', disk.read('paper/main.tex').replace('Intro sentence 3.', 'New introduction.'));
+    await ws.workspace.syncTaskManuscript('b', { mode: 'context' });
+    await ws.workspace.refresh('b');
+    const updated = ws.store.task('b');
+    assert.deepEqual(updated.review?.files, []);
+    assert.deepEqual((await inspectManuscriptUpdates(disk.root, updated, [updated])).files, []);
+    assert.deepEqual(await taskChangedFilesInWorktree(disk.root, updated), []);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('notification describes only the synchronized revision and its participating sources', async () => {
+  const disk = new Fixture(), app = disk.app();
+  const ws = makeWorkspaceFixture(disk, app, { beforePostSync: async () => {
+    disk.write('paper/main.tex', disk.read('paper/main.tex').replace('Stale preview.', 'Actual synchronized wording.'));
+  } });
+  try {
+    const source = app.tasks.create('source', 'Source', [], ['paper'], true);
+    ws.registerTask('s', source.name, 'Source', source);
+    disk.edit(source, 'paper/main.tex', 'Intro sentence 3.', 'Previously delivered.');
+    await decide(app, source.name);
+    await app.delivery.apply(source.name);
+    await ws.workspace.refresh('s');
+    const target = app.tasks.create('target', 'Target', [], ['paper'], true);
+    ws.registerTask('t', target.name, 'Target', target);
+    disk.write('paper/main.tex', disk.read('paper/main.tex').replace('Intro sentence 9.', 'Stale preview.'));
+    await ws.workspace.manuscriptUpdates('t', { includeDiff: true });
+    const result = await ws.workspace.syncTaskManuscript('t', { sourceTaskId: 's', mode: 'context' });
+    const item = ws.store.item('t', result.itemId!)!;
+    const pending = ws.store.task('t').pendingManuscriptSync!;
+    assert.equal(pending.sourceTaskId, undefined);
+    assert.equal(item.meta?.manuscriptSync?.sourceTitle, undefined);
+    for (const text of [item.changes![0].diff!, pending.diffSummary]) {
+      assert.match(text, /Actual synchronized wording/);
+      assert.doesNotMatch(text, /Stale preview/);
+    }
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('batch sync reports individual outcomes and continues past a blocked target', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    for (const id of ['first', 'blocked', 'last']) {
+      const task = app.tasks.create(id, id, [], ['paper'], true);
+      ws.registerTask(id, id, id, task, id === 'blocked' ? { status: 'building' } : {});
+    }
+    disk.write(METHOD, 'Batch revision.\n');
+    const { results } = await ws.workspace.syncTasksFromSource(ws.project.id, { taskIds: ['first', 'blocked', 'last'], mode: 'context' });
+    assert.deepEqual(results.map(r => [r.taskId, r.status]), [['first', 'synced'], ['blocked', 'error'], ['last', 'synced']]);
+    assert.match(results[1].error!, /review build/);
+    assert.equal(disk.read(METHOD, ws.store.task('last').worktree), 'Batch revision.\n');
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('fallback preview includes tracked and staged bibliography files with literal paths', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    const file = 'paper/main refs.bbl';
+    disk.write(file, 'original\n');
+    disk.repo.run(['add', '-f', file]);
+    disk.repo.run(['commit', '-qm', 'Track bibliography']);
+    const b = app.tasks.create('bibliography', 'Bibliography', [], ['paper'], true);
+    const task = ws.registerTask('b', b.name, 'Bibliography', b);
+    const preview = () => inspectManuscriptUpdates(disk.root, task, [task], { includeDiff: true });
+    assert.deepEqual((await preview()).files, []);
+    disk.write(file, 'new citations\n');
+    assert.match((await preview()).changes![0].diff!, /new citations/);
+    const staged = process.platform === 'win32' ? 'paper/new refs.bbl' : 'paper/new\trefs.bbl';
+    disk.write(staged, 'new file\n');
+    disk.write('paper/ignored.bbl', 'generated\n');
+    disk.repo.run(['add', '-f', staged]);
+    const result = await preview();
+    assert.deepEqual(result.files, [file, staged]);
+    assert.match(result.changes!.find(edit => edit.path === staged)!.diff!, /new file/);
+  } finally { ws.close(); await disk.close(); }
 });

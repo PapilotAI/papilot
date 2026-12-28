@@ -1,3 +1,4 @@
+import type { ApiMethod } from '../../src/web/api.ts';
 import { useEffect, useState } from 'react';
 import { OPEN_RESOURCE_COMMAND } from '../src/commands.ts';
 declare function acquireVsCodeApi(): { postMessage(message: unknown): void };
@@ -28,10 +29,10 @@ export function call<T = any>(type: string, values: Record<string, unknown> = {}
   const id = ++sequence;
   return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); host.postMessage({ ...values, type, id }); });
 }
-export async function api<T = any>(route: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function api<T = any>(route: string, body?: unknown, signal?: AbortSignal, _wait?: number, _priority?: unknown, method?: ApiMethod): Promise<T> {
   signal?.throwIfAborted();
   const file = body instanceof File ? { name: body.name, data: btoa(Array.from(new Uint8Array(await body.arrayBuffer()), byte => String.fromCharCode(byte)).join('')) } : undefined;
-  const result = await call<T>('api', { route: '/api' + route, ...(file ? { file } : { body }) });
+  const result = await call<T>('api', { route: '/api' + route, method: method ?? (body === undefined ? 'GET' : 'POST'), ...(file ? { file } : { body }) });
   signal?.throwIfAborted(); return result;
 }
 export function useHost<T = any>(): T | undefined {
@@ -52,7 +53,7 @@ window.fetch = async (input, init) => {
     return new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
   }
   if (typeof input === 'string' && input.startsWith('/api/')) {
-    const value = await api(input.slice(4), init?.body ? JSON.parse(String(init.body)) : undefined, init?.signal || undefined);
+    const value = await api(input.slice(4), init?.body ? JSON.parse(String(init.body)) : undefined, init?.signal || undefined, undefined, undefined, init?.method as ApiMethod | undefined);
     return new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
   }
   return originalFetch(input, init);

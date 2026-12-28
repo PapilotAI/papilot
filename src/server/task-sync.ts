@@ -13,7 +13,9 @@ import type {
   Task,
   TaskSyncTarget,
 } from '../shared.ts';
-import { parseHunks } from './change-origins.ts';
+import { Repo } from '../../engine/src/core/git.ts';
+import { syncPreview, type TaskSyncPreview } from '../../engine/src/core/sync-diff.ts';
+import { parseHunks, taskHunks } from './change-origins.ts';
 
 const exec = promisify(execFile);
 const REFS = 'refs/papilot/';
@@ -24,18 +26,13 @@ const GENERATED_SUFFIXES = [
   '.xdv', '.dvi', '.nav', '.snm', '.vrb', '.idx', '.ilg', '.ind',
 ];
 
-const MAX_FILE_DIFF_CHARS = 12_000;
-const MAX_TOTAL_DIFF_CHARS = 36_000;
 const MAX_PROMPT_DIFF_CHARS = 10_000;
 const MAX_CACHE_ENTRIES = 128;
 
-export interface EngineSyncPreview {
-  ahead: boolean;
-  base: string;
-  files: string[];
-  added: number;
-  removed: number;
-  diffs?: Record<string, { added: number; removed: number; diff?: string }>;
+export type EngineSyncPreview = TaskSyncPreview;
+
+export function effectiveDeliveryBase(delivery: Task['delivery']) {
+  return delivery && !delivery.pending && delivery.mode !== 'branch' ? delivery.syncedBase ?? delivery.accepted : undefined;
 }
 
 interface CacheEntry {
@@ -118,9 +115,10 @@ async function resolveTaskSyncBase(root: string, task: Task): Promise<string | n
   // Mirror engine/src/core/sync.ts: once a task's accepted edits were delivered
   // to the manuscript, compare against that delivered commit so the task never
   // sees its own delivery as an incoming update.
-  if (task.delivery && !task.delivery.pending && task.delivery.mode !== 'branch' && task.delivery.accepted) {
+  const baseline = effectiveDeliveryBase(task.delivery);
+  if (baseline) {
     try {
-      const delivered = (await git(root, ['rev-parse', '--verify', '--quiet', `${task.delivery.accepted}^{commit}`])).trim();
+      const delivered = (await git(root, ['rev-parse', '--verify', '--quiet', `${baseline}^{commit}`])).trim();
       if (delivered) return delivered;
     } catch { /* fall back to task base ref */ }
   }
@@ -132,60 +130,21 @@ async function resolveTaskSyncBase(root: string, task: Task): Promise<string | n
   }
 }
 
-/** Reads a small UTF-8 text file ONLY if it is a regular (non-symlink) file
- *  strictly contained inside `root` after realpath resolution. Never follows
- *  symlinks or reads outside the repository. */
-export function readSafeRepoText(root: string, relPath: string, maxBytes = 512 * 1024): string | null {
-  const normalized = relPath.replaceAll('\\', '/');
-  if (!normalized || normalized.startsWith('/') || /^[a-z]:/i.test(normalized)) return null;
-  const parts = normalized.split('/').filter(Boolean);
-  if (parts.includes('..') || parts[0]?.toLowerCase() === '.git') return null;
-  try {
-    const realRoot = fs.realpathSync(root);
-    const candidate = path.resolve(realRoot, normalized);
-    if (candidate !== realRoot && !candidate.startsWith(realRoot + path.sep)) return null;
-    const lstat = fs.lstatSync(candidate);
-    if (!lstat.isFile() || lstat.size > maxBytes) return null;
-    const resolved = fs.realpathSync(candidate);
-    if (resolved !== realRoot && !resolved.startsWith(realRoot + path.sep)) return null;
-    const buf = fs.readFileSync(resolved);
-    if (buf.includes(0)) return null;
-    return buf.toString('utf8');
-  } catch {
-    return null;
-  }
-}
-
-function isSymlinkInsideRepo(root: string, relPath: string): boolean {
-  try {
-    const realRoot = fs.realpathSync(root);
-    const candidate = path.resolve(realRoot, relPath);
-    const lstat = fs.lstatSync(candidate);
-    if (!lstat.isSymbolicLink()) return true;
-    const linkTarget = fs.readlinkSync(candidate);
-    if (!linkTarget || path.isAbsolute(linkTarget)) return false;
-    const resolved = path.resolve(path.dirname(candidate), linkTarget);
-    return resolved === realRoot || resolved.startsWith(realRoot + path.sep);
-  } catch {
-    return false;
-  }
-}
-
 async function manuscriptFingerprint(root: string, base: string, deliverySignature: string): Promise<string> {
   const [head, status] = await Promise.all([
     git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).then(v => v.trim(), () => ''),
     // Use -uall so nested untracked files inside directories are individually tracked.
-    git(root, ['status', '--porcelain=v1', '-uall', '-z']).catch(() => ''),
+    git(root, ['status', '--porcelain=v1', '--no-renames', '-uall', '-z']).catch(() => ''),
   ]);
   const statParts: string[] = [];
   for (const entry of status.split('\0')) {
     if (!entry || entry.length < 4) continue;
     const file = entry.slice(3);
-    if (!file || isIgnoredSyncPath(file)) continue;
+    if (!file || (entry.startsWith('?? ') && isIgnoredSyncPath(file))) continue;
     try {
       const st = fs.lstatSync(path.join(root, file));
       const link = st.isSymbolicLink() ? fs.readlinkSync(path.join(root, file)) : '';
-      statParts.push(`${entry.slice(0, 2)}:${file}:${st.mode}:${st.size}:${Math.trunc(st.mtimeMs)}:${link}`);
+      statParts.push(`${entry.slice(0, 2)}:${file}:${st.mode}:${st.size}:${st.mtimeMs}:${link}`);
     } catch {
       statParts.push(`${entry.slice(0, 2)}:${file}:missing`);
     }
@@ -208,38 +167,19 @@ async function fallbackManuscriptTree(root: string): Promise<string | null> {
     const env = { GIT_INDEX_FILE: path.join(folder, 'index') };
     await git(root, ['read-tree', head], { env });
     await git(root, ['add', '-u'], { env });
-    const untrackedRaw = await git(root, ['ls-files', '--others', '--exclude-standard', '-z'], { env }).catch(() => '');
-    const untracked = untrackedRaw
-      .split('\0')
-      .filter(file => file && !isIgnoredSyncPath(file) && isSymlinkInsideRepo(root, file));
-    if (untracked.length) {
-      await gitWithInput(root, ['add', '--pathspec-from-file=-', '--pathspec-file-nul'], untracked.join('\0') + '\0', env);
+    const staged = (await git(root, ['diff', '--cached', '--name-only', '--diff-filter=A', '-z'])).split('\0');
+    const untracked = (await git(root, ['ls-files', '--others', '--exclude-standard', '-z'], { env })).split('\0');
+    const chosen = new Set(untracked.filter(file => file && !isIgnoredSyncPath(file)));
+    for (const file of staged) if (file && fs.lstatSync(path.join(root, file), { throwIfNoEntry: false })) chosen.add(file);
+    if (chosen.size) {
+      await new Repo(root).runAsync(['add', '--pathspec-from-file=-', '--pathspec-file-nul'], {
+        env: { ...process.env, ...env }, input: [...chosen].join('\0') + '\0',
+      });
     }
     return (await git(root, ['write-tree'], { env })).trim();
   } finally {
     await fs.promises.rm(folder, { recursive: true, force: true });
   }
-}
-
-async function gitWithInput(cwd: string, args: string[], input: string, extraEnv: NodeJS.ProcessEnv): Promise<string> {
-  const { spawn } = await import('node:child_process');
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      'git',
-      ['-c', 'core.quotepath=off', '-c', 'core.autocrlf=false', '--literal-pathspecs', ...args],
-      { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...extraEnv }, stdio: ['pipe', 'pipe', 'pipe'] },
-    );
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', chunk => { stdout += chunk.toString(); });
-    child.stderr.on('data', chunk => { stderr += chunk.toString(); });
-    child.on('error', reject);
-    child.on('close', code => {
-      if (code === 0) resolve(stdout);
-      else reject(new Error(stderr.trim() || `git failed (${code})`));
-    });
-    child.stdin.end(input);
-  });
 }
 
 interface ParsedHeading {
@@ -320,123 +260,44 @@ function buildPlacesForPatch(file: string, patch: string, diskContent: string | 
   return { places: places.some(p => p.sections.length) ? places : [], placeNames: names };
 }
 
-function parseNumstat(output: string): { path: string; added: number; removed: number }[] {
-  const results: { path: string; added: number; removed: number }[] = [];
-  for (const line of output.split('\n')) {
-    if (!line) continue;
-    const parts = line.split('\t');
-    if (parts.length < 3) continue;
-    const file = parts.slice(2).join('\t');
-    if (isIgnoredSyncPath(file)) continue;
-    const added = parts[0] === '-' ? 0 : Number(parts[0]) || 0;
-    const removed = parts[1] === '-' ? 0 : Number(parts[1]) || 0;
-    results.push({ path: file, added, removed });
-  }
-  return results;
-}
-
-function splitUnifiedDiffByFile(rawDiff: string): Map<string, string> {
-  const byFile = new Map<string, string>();
-  const chunks = rawDiff.split(/^diff --git /m);
-  for (const chunk of chunks) {
-    if (!chunk.trim()) continue;
-    const firstNewline = chunk.indexOf('\n');
-    if (firstNewline < 0) continue;
-    const body = chunk.slice(firstNewline + 1);
-    let filePath = '';
-    for (const line of body.split('\n')) {
-      if (line.startsWith('+++ b/')) { filePath = line.slice(6); break; }
-      if (line.startsWith('--- a/') && !filePath) filePath = line.slice(6);
-    }
-    if (!filePath) {
-      const header = chunk.slice(0, firstNewline);
-      const m = /^a\/(.+) b\/(.+)$/.exec(header);
-      if (m) filePath = m[2];
-    }
-    if (!filePath || isIgnoredSyncPath(filePath)) continue;
-    const hunkStart = body.indexOf('@@ ');
-    const patch = hunkStart >= 0 ? body.slice(hunkStart) : body;
-    byFile.set(filePath, patch);
-  }
-  return byFile;
-}
-
+// Match delivered edits at their translated positions in the incoming base.
+// A selected source, a recent timestamp or a shared filename alone is not evidence.
 async function detectUpdateSources(
-  root: string,
-  targetTask: Task,
-  changedFiles: string[],
-  filePatches: Map<string, string>,
-  allProjectTasks: Task[],
+  root: string, task: Task, preview: EngineSyncPreview, tasks: Task[],
 ): Promise<ManuscriptUpdateSource[]> {
-  if (!changedFiles.length) return [];
-  const changedSet = new Set(changedFiles);
-  const candidates = allProjectTasks
-    .filter(other => {
-      if (other.id === targetTask.id) return false;
-      const d = other.delivery;
-      if (!d || d.pending || !d.from) return false;
-      const accepted = d.mode === 'workspace' ? d.accepted : (d.workspaceAccepted ?? d.accepted);
-      return Boolean(accepted);
-    })
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, 20);
-
+  const candidates = tasks.filter(other => other.id !== task.id && other.delivery?.from
+    && !other.delivery.pending && other.delivery.mode !== 'branch');
   if (!candidates.length) return [];
-
-  const deltaLinesByFile = new Map<string, { added: Set<string>; removed: Set<string> }>();
-  for (const [file, patch] of filePatches.entries()) {
-    const added = new Set<string>();
-    const removed = new Set<string>();
-    for (const hunk of parseHunks(patch)) {
-      for (const line of hunk.added.lines) if (line.trim()) added.add(line.trim());
-      for (const line of hunk.removed.lines) if (line.trim()) removed.add(line.trim());
-    }
-    deltaLinesByFile.set(file, { added, removed });
-  }
-
+  const delta = new Map<string, ReturnType<typeof parseHunks>>();
   const matched: ManuscriptUpdateSource[] = [];
   for (const candidate of candidates) {
     const d = candidate.delivery!;
-    const accepted = d.mode === 'workspace' ? d.accepted : (d.workspaceAccepted ?? d.accepted);
-    if (!d.from || !accepted) continue;
-    let taskFiles: string[] = [];
-    try {
-      taskFiles = (await git(root, ['diff', '--name-only', '--no-renames', '-z', d.from, accepted, '--']))
-        .split('\0')
-        .filter(f => f && changedSet.has(f));
-    } catch {
-      continue;
-    }
-    if (!taskFiles.length) continue;
-
+    const ranges = [{ from: d.from!, accepted: d.accepted }, ...(d.origins ?? [])];
     let contributes = false;
-    for (const file of taskFiles) {
-      const deltaLines = deltaLinesByFile.get(file);
-      if (!deltaLines) {
-        if (candidate.updatedAt >= (targetTask.lastSyncedAt ?? targetTask.createdAt) - 1000) {
-          contributes = true;
-          break;
-        }
-        continue;
-      }
+    for (const { from, accepted } of ranges) {
       try {
-        const taskPatch = await git(root, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', d.from, accepted, '--', file]);
-        const hunks = parseHunks(taskPatch);
-        const matchesLine = hunks.some(hunk =>
-          hunk.added.lines.some(l => l.trim() && deltaLines.added.has(l.trim()))
-          || hunk.removed.lines.some(l => l.trim() && deltaLines.removed.has(l.trim())),
-        );
-        if (matchesLine) {
-          contributes = true;
-          break;
+        const files = (await git(root, ['diff', '--name-only', '--no-renames', '-z', from, accepted, '--'])).split('\0');
+        for (const file of files) {
+          if (!file || !preview.files.includes(file)) continue;
+          if (!delta.has(file)) {
+            const patch = await git(root, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', preview.base, preview.tree, '--', file]);
+            delta.set(file, parseHunks(patch));
+          }
+          const delivered = await taskHunks(root, file, from, accepted, preview.base);
+          contributes = delivered.some(old => delta.get(file)!.some(change => {
+            const offset = old.removed.start - change.removed.start;
+            if (old.removed.lines.length && !old.removed.lines.every((line, i) => line === change.removed.lines[offset + i])) return false;
+            if (!old.removed.lines.length && offset !== 0) return false;
+            return old.added.lines.length
+              ? old.added.lines.some(line => line.trim() && change.added.lines.includes(line))
+              : old.removed.lines.some(line => line.trim());
+          }));
+          if (contributes) break;
         }
-      } catch {
-        /* ignore unreadable historical ref */
-      }
+      } catch { /* Historical objects can expire. Omit uncertain attribution. */ }
+      if (contributes) break;
     }
-    if (contributes) {
-      matched.push({ taskId: candidate.id, title: candidate.title });
-    }
+    if (contributes) matched.push({ taskId: candidate.id, title: candidate.title });
   }
   return matched;
 }
@@ -459,14 +320,14 @@ export async function inspectManuscriptUpdates(
     if (!ep.ahead || !ep.files.length) {
       return { ahead: false, base: ep.base, files: [], added: 0, removed: 0 };
     }
-    const patchesByFile = new Map<string, string>();
     const placesSet: string[] = [];
     const changes: FileEdit[] = [];
     for (const file of ep.files) {
       const entry = ep.diffs?.[file];
       const patch = entry?.diff || '';
-      if (patch) patchesByFile.set(file, patch);
-      const diskText = readSafeRepoText(root, file);
+      const diskText = patch && ep.tree
+        ? await git(root, ['show', `${ep.tree}:${file}`], { maxBuffer: 512 * 1024 }).catch(() => null)
+        : null;
       const { places, placeNames } = patch ? buildPlacesForPatch(file, patch, diskText) : { places: [], placeNames: [] };
       for (const name of placeNames) {
         if (!placesSet.includes(name) && placesSet.length < 4) placesSet.push(name);
@@ -481,17 +342,7 @@ export async function inspectManuscriptUpdates(
         });
       }
     }
-    // If enginePreview didn't carry diffs (includeDiff=false), read compact patch
-    // strictly for source-task attribution without touching symlinks.
-    if (!patchesByFile.size) {
-      const safeTracked = ep.files.filter(f => isSymlinkInsideRepo(root, f));
-      const tree = await fallbackManuscriptTree(root);
-      if (tree && safeTracked.length) {
-        const raw = await git(root, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', ep.base, tree, '--', ...safeTracked]).catch(() => '');
-        for (const [f, p] of splitUnifiedDiffByFile(raw).entries()) patchesByFile.set(f, p);
-      }
-    }
-    const sources = await detectUpdateSources(root, task, ep.files, patchesByFile, allProjectTasks);
+    const sources = await detectUpdateSources(root, task, ep, allProjectTasks);
     return {
       ahead: true,
       base: ep.base,
@@ -534,72 +385,8 @@ export async function inspectManuscriptUpdates(
     return { ahead: false, base, files: [], added: 0, removed: 0 };
   }
 
-  const numstatRaw = await git(root, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--numstat', base, tree, '--']).catch(() => '');
-  const stats = parseNumstat(numstatRaw);
-  const statMap = new Map(stats.map(s => [s.path, s]));
-  const files = stats.map(s => s.path).sort();
-
-  if (!files.length) {
-    const empty: ManuscriptUpdateSummary = { ahead: false, base, files: [], added: 0, removed: 0 };
-    storeCache(cacheKey, { fingerprint: fp, summary: empty, hasDiff: true });
-    return empty;
-  }
-
-  let added = 0;
-  let removed = 0;
-  for (const s of stats) {
-    added += s.added;
-    removed += s.removed;
-  }
-
-  const safeFiles = files.filter(file => isSymlinkInsideRepo(root, file));
-  const rawDiff = safeFiles.length
-    ? await git(root, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U2', base, tree, '--', ...safeFiles]).catch(() => '')
-    : '';
-  const patchesByFile = splitUnifiedDiffByFile(rawDiff);
-
-  const placesSet: string[] = [];
-  const changes: FileEdit[] = [];
-  let totalDiffChars = 0;
-
-  for (const file of files) {
-    const stat = statMap.get(file)!;
-    const patch = patchesByFile.get(file) || '';
-    const diskText = readSafeRepoText(root, file);
-    const { places, placeNames } = patch ? buildPlacesForPatch(file, patch, diskText) : { places: [], placeNames: [] };
-    for (const name of placeNames) {
-      if (!placesSet.includes(name) && placesSet.length < 4) placesSet.push(name);
-    }
-    if (options.includeDiff) {
-      const remaining = Math.max(0, MAX_TOTAL_DIFF_CHARS - totalDiffChars);
-      const cap = Math.min(MAX_FILE_DIFF_CHARS, remaining);
-      let trimmedDiff = patch;
-      if (trimmedDiff.length > cap) {
-        trimmedDiff = cap > 0 ? trimmedDiff.slice(0, cap) + '\n…' : '…';
-      }
-      totalDiffChars += trimmedDiff.length;
-      changes.push({
-        path: file,
-        added: stat.added,
-        removed: stat.removed,
-        ...(places.length ? { places } : {}),
-        ...(trimmedDiff ? { diff: trimmedDiff } : {}),
-      });
-    }
-  }
-
-  const sources = await detectUpdateSources(root, task, files, patchesByFile, allProjectTasks);
-  const summary: ManuscriptUpdateSummary = {
-    ahead: true,
-    base,
-    files,
-    added,
-    removed,
-    ...(placesSet.length ? { places: placesSet } : {}),
-    ...(sources.length ? { sources } : {}),
-    ...(options.includeDiff ? { changes } : {}),
-  };
-
+  const enginePreview = await syncPreview(new Repo(root), base, tree, Boolean(options.includeDiff));
+  const summary = await inspectManuscriptUpdates(root, task, allProjectTasks, { ...options, enginePreview });
   storeCache(cacheKey, { fingerprint: fp, summary, hasDiff: Boolean(options.includeDiff) });
   return summary;
 }
@@ -615,18 +402,22 @@ function storeCache(key: string, entry: CacheEntry) {
 }
 
 export async function taskChangedFilesInWorktree(root: string, task: Task): Promise<string[]> {
-  const files = new Set<string>(task.review?.files || []);
+  const files = new Set<string>();
   const base = await resolveTaskSyncBase(root, task);
   if (base) {
     try {
       const accepted = await git(root, ['diff', '--name-only', '--no-renames', '-z', base, `${REFS}${task.name}/accepted`, '--']);
-      for (const f of accepted.split('\0')) if (f && !isIgnoredSyncPath(f)) files.add(f);
-    } catch { /* accepted ref may not exist yet */ }
+      for (const f of accepted.split('\0')) if (f) files.add(f);
+    } catch {
+      for (const file of task.review?.files ?? []) files.add(file);
+    }
+  } else {
+    for (const file of task.review?.files ?? []) files.add(file);
   }
   if (task.worktree && fs.existsSync(task.worktree)) {
     try {
-      const wtDiff = await git(task.worktree, ['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--']);
-      for (const f of wtDiff.split('\0')) if (f && !isIgnoredSyncPath(f)) files.add(f);
+      const wtDiff = await git(task.worktree, ['diff', '--name-only', '--no-renames', '-z', base ?? 'HEAD', '--']);
+      for (const f of wtDiff.split('\0')) if (f) files.add(f);
     } catch { /* ignore */ }
     try {
       const wtUntracked = await git(task.worktree, ['ls-files', '--others', '--exclude-standard', '-z']);
@@ -638,18 +429,14 @@ export async function taskChangedFilesInWorktree(root: string, task: Task): Prom
 
 export async function sourceTaskDeliveredFiles(root: string, sourceTask: Task): Promise<string[]> {
   const d = sourceTask.delivery;
-  if (d?.from && !d.pending) {
-    const accepted = d.mode === 'workspace' ? d.accepted : (d.workspaceAccepted ?? d.accepted);
-    if (accepted) {
-      try {
-        const list = (await git(root, ['diff', '--name-only', '--no-renames', '-z', d.from, accepted, '--']))
-          .split('\0')
-          .filter(f => f && !isIgnoredSyncPath(f));
-        if (list.length) return list.sort();
-      } catch { /* fall back */ }
+  const files = new Set<string>();
+  if (d?.from && !d.pending && d.mode !== 'branch') {
+    for (const { from, accepted } of [{ from: d.from, accepted: d.accepted }, ...(d.origins ?? [])]) {
+      const changed = await git(root, ['diff', '--name-only', '--no-renames', '-z', from, accepted, '--']).catch(() => '');
+      for (const file of changed.split('\0')) if (file) files.add(file);
     }
   }
-  return (sourceTask.review?.files || []).filter(f => !isIgnoredSyncPath(f)).sort();
+  return files.size ? [...files].sort() : [...(sourceTask.review?.files ?? [])].sort();
 }
 
 export async function listSyncTargets(
@@ -670,7 +457,7 @@ export async function listSyncTargets(
       taskChangedFilesInWorktree(root, other),
     ]);
     if (!updates.ahead) continue;
-    const overlappingFiles = otherFiles.filter(f => sourceSet.has(f));
+    const overlappingFiles = otherFiles.filter(f => sourceSet.has(f) && updates.files.includes(f));
     targets.push({
       taskId: other.id,
       title: other.title,

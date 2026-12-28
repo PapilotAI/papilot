@@ -62,6 +62,8 @@ export interface Delivery {
   syncedBase?: string;
   /** An earlier round applied without committing, before this task commit. */
   workspaceAccepted?: string;
+  /** Earlier uncommitted ranges separated by a sync or another baseline change. */
+  origins?: { from: string; accepted: string }[];
   seq: number;
   branch?: string;
   commit?: string;

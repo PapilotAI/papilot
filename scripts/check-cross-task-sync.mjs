@@ -296,7 +296,9 @@ async function openTaskPage(taskId, { viewport, colorScheme = 'light' }) {
     const batchSyncMatch = /^\/api\/projects\/[^/]+\/sync-manuscript$/.exec(p);
     if (batchSyncMatch && req.method() === 'POST') {
       const body = req.postDataJSON();
-      const results = (body.taskIds || []).map(id => performSync(id, body.mode, body.note));
+      const results = (body.taskIds || []).map(id => id === state.failTarget
+        ? { taskId: id, status: 'error', mode: body.mode, files: [], error: 'Queue unavailable' }
+        : performSync(id, body.mode, body.note));
       return json({ results });
     }
 
@@ -366,6 +368,26 @@ try {
       await push.getByRole('button', { name: 'Dismiss' }).click();
       await expect(push).toHaveCount(0);
     }
+    await page.close();
+  }
+
+  state = makeInitialState();
+  state.failTarget = 'task-b';
+  {
+    const page = await openTaskPage('task-a', { viewport: { width: 1280, height: 820 } });
+    const push = page.locator('[data-task-sync-push]');
+    const failed = push.locator('[data-sync-target="task-b"]');
+    await failed.click();
+    await push.locator('.task-sync-note').fill('Retry this note');
+    await push.locator('[data-sync-action="notify"]').click();
+    await expect(push.getByRole('alert')).toContainText('Queue unavailable');
+    await expect(push.getByRole('status')).toContainText('Synced and notified 1 task');
+    await expect(push.locator('[data-sync-target="task-c"]')).toHaveCount(0);
+    await expect(failed).toHaveAttribute('aria-pressed', 'true');
+    await expect(push.locator('.task-sync-note')).toHaveValue('Retry this note');
+    state.failTarget = undefined;
+    await push.locator('[data-sync-action="notify"]').click();
+    await expect(failed).toHaveCount(0);
     await page.close();
   }
 
@@ -456,7 +478,13 @@ try {
       });
 
       // Removing the synced context chip dismisses it cleanly.
-      await chip.getByRole('button', { name: 'Remove synced context' }).click();
+      if (label === 'dark') {
+        const retry = chip.getByRole('button', { name: 'Sync & notify' });
+        state.failNextSyncError = 'Queue unavailable';
+        await retry.click();
+        await expect(chip.getByRole('alert')).toContainText('Queue unavailable');
+        await retry.press('Enter');
+      } else await chip.getByRole('button', { name: 'Remove synced context' }).click();
       await expect(chip).toHaveCount(0);
     }
 

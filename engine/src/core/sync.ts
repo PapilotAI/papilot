@@ -2,10 +2,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { App } from "../server.ts";
-import { REFS, Repo, cleanPath, merge3Async, within } from "./git.ts";
-import { atomicWrite, same } from "./files.ts";
+import { REFS, Repo, merge3Async, within } from "./git.ts";
+import { same } from "./files.ts";
 import { sameText, withEolOf } from "./eol.ts";
-import { safePath } from "./review.ts";
+import { SyncFiles, inspectPath, taskChanged, type DiskEntry } from "./sync-files.ts";
+import { syncPreview, type TaskSyncPreview } from "./sync-diff.ts";
+export type { TaskSyncPreview } from "./sync-diff.ts";
+import { SyncIndex } from "./sync-index.ts";
 import { GENERATED, revisionReaderAsync } from "./tasks.ts";
 import { buildOutline, resolveSections, selectedRanges } from "./outline.ts";
 
@@ -16,21 +19,8 @@ export interface TaskSyncResult {
   files: string[];
   conflicts?: string[];
   worktreeUpdated?: boolean;
+  preview?: TaskSyncPreview;
 }
-
-export interface TaskSyncPreview {
-  ahead: boolean;
-  base: string;
-  files: string[];
-  added: number;
-  removed: number;
-  diffs?: Record<string, { added: number; removed: number; diff?: string }>;
-}
-
-type DiskEntry =
-  | { kind: "missing" }
-  | { kind: "symlink"; target: string }
-  | { kind: "file"; data: Buffer; mode: number };
 
 interface TreeEntry {
   data: Buffer;
@@ -44,157 +34,6 @@ interface PreviewCacheEntry {
 }
 
 const MAX_PREVIEW_CACHE = 64;
-const MAX_FILE_DIFF_CHARS = 12_000;
-const MAX_TOTAL_DIFF_CHARS = 36_000;
-
-function hasExactCaseOnDisk(root: string, relPath: string): boolean {
-  const parts = relPath.split("/").filter(Boolean);
-  let cur = root;
-  for (const part of parts) {
-    let entries: string[];
-    try {
-      entries = fs.readdirSync(cur);
-    } catch {
-      return false;
-    }
-    if (!entries.includes(part)) return false;
-    cur = path.join(cur, part);
-  }
-  return true;
-}
-
-function readDiskEntry(root: string, relPath: string, fullPath: string): DiskEntry {
-  if (!hasExactCaseOnDisk(root, relPath)) return { kind: "missing" };
-  let st: fs.Stats;
-  try {
-    st = fs.lstatSync(fullPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "missing" };
-    throw error;
-  }
-  if (st.isSymbolicLink()) {
-    return { kind: "symlink", target: fs.readlinkSync(fullPath) };
-  }
-  if (!st.isFile()) return { kind: "missing" };
-  return { kind: "file", data: fs.readFileSync(fullPath), mode: st.mode & 0o777 };
-}
-
-function sameDiskEntry(a: DiskEntry, b: DiskEntry): boolean {
-  if (a.kind !== b.kind) return false;
-  if (a.kind === "missing") return true;
-  if (a.kind === "symlink" && b.kind === "symlink") return a.target === b.target;
-  if (a.kind === "file" && b.kind === "file") return a.mode === b.mode && same(a.data, b.data);
-  return false;
-}
-
-function hasCaseInsensitiveConflictOnDisk(
-  root: string,
-  relPath: string,
-  plannedDeletes: ReadonlySet<string>,
-): boolean {
-  const parts = relPath.split("/").filter(Boolean);
-  let cur = root;
-  let relCur = "";
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    const partLower = part.toLowerCase();
-    let entries: string[];
-    try {
-      entries = fs.readdirSync(cur);
-    } catch {
-      return false;
-    }
-    if (entries.includes(part)) {
-      cur = path.join(cur, part);
-      relCur = relCur ? `${relCur}/${part}` : part;
-      continue;
-    }
-    const variant = entries.find((entry) => entry.toLowerCase() === partLower);
-    if (!variant) return false;
-    const variantRel = relCur ? `${relCur}/${variant}` : variant;
-    const isLeaf = i === parts.length - 1;
-    if (isLeaf) {
-      // Safe only when the case-variant file is explicitly scheduled for deletion in this sync.
-      return !plannedDeletes.has(variantRel);
-    }
-    // Intermediate directory differs only by case: check whether a leaf underneath it exists and is not being deleted.
-    cur = path.join(cur, variant);
-    relCur = variantRel;
-  }
-  return false;
-}
-
-function realpathWithinRoot(realRoot: string, candidate: string): boolean {
-  if (candidate !== realRoot && !candidate.startsWith(realRoot + path.sep)) return false;
-  // Walk up to the deepest existing path so any existing symlink along the
-  // target or its ancestors is resolved with realpathSync (preventing relative
-  // escapes through an existing external symlink inside the repo).
-  let probe = candidate;
-  const tail: string[] = [];
-  while (true) {
-    try {
-      const real = fs.realpathSync(probe);
-      const finalPath = tail.length ? path.resolve(real, ...tail.reverse()) : real;
-      return finalPath === realRoot || finalPath.startsWith(realRoot + path.sep);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") return false;
-      const parent = path.dirname(probe);
-      if (parent === probe) return false;
-      tail.push(path.basename(probe));
-      probe = parent;
-    }
-  }
-}
-
-function isSymlinkInsideRoot(root: string, relPath: string, linkTarget: string): boolean {
-  if (!linkTarget || path.isAbsolute(linkTarget)) return false;
-  const realRoot = fs.realpathSync(root);
-  const linkDir = path.resolve(realRoot, path.dirname(relPath));
-  if (!realpathWithinRoot(realRoot, linkDir)) return false;
-  const resolved = path.resolve(linkDir, linkTarget);
-  if (resolved !== realRoot && !resolved.startsWith(realRoot + path.sep)) return false;
-  // Also walk every prefix of linkTarget starting from linkDir so an
-  // intermediate symlink (e.g. `ext-link/../back`) cannot traverse outside root.
-  let cur = linkDir;
-  for (const segment of linkTarget.split(/[\\/]+/).filter(Boolean)) {
-    cur = path.resolve(cur, segment);
-    if (!realpathWithinRoot(realRoot, cur)) return false;
-  }
-  return realpathWithinRoot(realRoot, resolved);
-}
-
-function writeDiskEntry(fullPath: string, entry: DiskEntry) {
-  if (entry.kind === "missing") {
-    fs.rmSync(fullPath, { force: true });
-    return;
-  }
-  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-  if (entry.kind === "symlink") {
-    // Replace existing entries atomically via a sibling temp symlink so a
-    // failed symlink creation never deletes the original link on disk.
-    const tmp = `${fullPath}.papilot-link-${process.pid}-${Math.random().toString(16).slice(2)}`;
-    try {
-      fs.symlinkSync(entry.target, tmp);
-      fs.renameSync(tmp, fullPath);
-    } catch (error) {
-      try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
-      if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EPERM") {
-        fs.rmSync(fullPath, { force: true });
-        atomicWrite(fullPath, entry.target, 0o644);
-      } else {
-        throw error;
-      }
-    }
-    return;
-  }
-  // Remove an existing symlink before replacing with a regular file so atomicWrite
-  // never touches an unexpected link target.
-  try {
-    if (fs.lstatSync(fullPath).isSymbolicLink()) fs.rmSync(fullPath, { force: true });
-  } catch { /* absent */ }
-  atomicWrite(fullPath, entry.data, entry.mode);
-}
 
 async function treeModesAsync(repo: Repo, rev: string, paths: string[]): Promise<Record<string, string | null>> {
   const unique = [...new Set(paths)];
@@ -275,29 +114,6 @@ async function mergeEntryAsync(
   return [{ data: merged, mode }, false];
 }
 
-function splitUnifiedDiffByFile(rawDiff: string): Map<string, string> {
-  const byFile = new Map<string, string>();
-  for (const chunk of rawDiff.split(/^diff --git /m)) {
-    if (!chunk.trim()) continue;
-    const nl = chunk.indexOf("\n");
-    if (nl < 0) continue;
-    const body = chunk.slice(nl + 1);
-    let filePath = "";
-    for (const line of body.split("\n")) {
-      if (line.startsWith("+++ b/")) { filePath = line.slice(6); break; }
-      if (line.startsWith("--- a/") && !filePath) filePath = line.slice(6);
-    }
-    if (!filePath) {
-      const m = /^a\/(.+) b\/(.+)$/.exec(chunk.slice(0, nl));
-      if (m) filePath = m[2];
-    }
-    if (!filePath) continue;
-    const hunkStart = body.indexOf("@@ ");
-    byFile.set(filePath, hunkStart >= 0 ? body.slice(hunkStart) : body);
-  }
-  return byFile;
-}
-
 // Safely merges manuscript changes since a task's effective sync baseline into
 // the task's isolated worktree and advances base, accepted, HEAD, index, and
 // SQLite atomically without touching the main manuscript checkout or polluting
@@ -359,7 +175,7 @@ export class TaskSync {
     const repo = this.app.repo;
     const [head, statusBuf] = await Promise.all([
       repo.textAsync(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).catch(() => ""),
-      repo.runAsync(["status", "--porcelain=v1", "-uall", "-z"]).catch(() => Buffer.alloc(0)),
+      repo.runAsync(["status", "--porcelain=v1", "--no-renames", "-uall", "-z"]).catch(() => Buffer.alloc(0)),
     ]);
     const status = statusBuf.toString("utf8");
     const parts: string[] = [];
@@ -367,12 +183,11 @@ export class TaskSync {
       if (!entry || entry.length < 4) continue;
       const xy = entry.slice(0, 2);
       const file = entry.slice(3);
-      if (!file || GENERATED.some((s) => file.endsWith(s))) continue;
-      if (xy === "??" && !within(file, include)) continue;
+      if (!file || (xy === "??" && (!within(file, include) || GENERATED.some(s => file.endsWith(s))))) continue;
       try {
         const st = fs.lstatSync(path.join(repo.root, file));
         const link = st.isSymbolicLink() ? fs.readlinkSync(path.join(repo.root, file)) : "";
-        parts.push(`${xy}:${file}:${st.mode}:${st.size}:${Math.trunc(st.mtimeMs)}:${link}`);
+        parts.push(`${xy}:${file}:${st.mode}:${st.size}:${st.mtimeMs}:${link}`);
       } catch {
         parts.push(`${xy}:${file}:missing`);
       }
@@ -392,75 +207,7 @@ export class TaskSync {
     }
 
     const tree = await this.manuscriptTreeAsync(include);
-    const numstatRaw = await app.repo.textAsync([
-      "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", base, tree, "--",
-    ]).catch(() => "");
-
-    const stats: { path: string; added: number; removed: number }[] = [];
-    for (const line of numstatRaw.split("\n")) {
-      if (!line) continue;
-      const cols = line.split("\t");
-      if (cols.length < 3) continue;
-      const file = cols.slice(2).join("\t");
-      const added = cols[0] === "-" ? 0 : Number(cols[0]) || 0;
-      const removed = cols[1] === "-" ? 0 : Number(cols[1]) || 0;
-      stats.push({ path: file, added, removed });
-    }
-
-    const files = stats.map((s) => s.path).sort();
-    if (!files.length) {
-      const empty: TaskSyncPreview = { ahead: false, base, files: [], added: 0, removed: 0 };
-      this.storePreviewCache(name, { fingerprint: fp, preview: empty, hasDiff: true });
-      return empty;
-    }
-
-    let added = 0;
-    let removed = 0;
-    for (const s of stats) {
-      added += s.added;
-      removed += s.removed;
-    }
-
-    let diffs: Record<string, { added: number; removed: number; diff?: string }> | undefined;
-    if (includeDiff) {
-      // Never include out-of-repo symlink details in previews.
-      const targetModes = await treeModesAsync(app.repo, tree, files);
-      const safeFiles = files.filter((file) => {
-        if (targetModes[file] !== "120000") return true;
-        try {
-          const link = fs.readlinkSync(path.join(app.root, file));
-          return isSymlinkInsideRoot(app.root, file, link);
-        } catch {
-          return false;
-        }
-      });
-      const rawDiff = safeFiles.length
-        ? await app.repo.textAsync([
-            "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U2", base, tree, "--", ...safeFiles,
-          ]).catch(() => "")
-        : "";
-      const byFile = splitUnifiedDiffByFile(rawDiff);
-      diffs = {};
-      let total = 0;
-      for (const s of stats) {
-        let patch = byFile.get(s.path);
-        if (patch) {
-          const cap = Math.min(MAX_FILE_DIFF_CHARS, Math.max(0, MAX_TOTAL_DIFF_CHARS - total));
-          if (patch.length > cap) patch = cap > 0 ? patch.slice(0, cap) + "\n…" : "…";
-          total += patch.length;
-        }
-        diffs[s.path] = { added: s.added, removed: s.removed, ...(patch ? { diff: patch } : {}) };
-      }
-    }
-
-    const result: TaskSyncPreview = {
-      ahead: true,
-      base,
-      files,
-      added,
-      removed,
-      ...(diffs ? { diffs } : {}),
-    };
+    const result = await syncPreview(app.repo, base, tree, includeDiff);
     this.storePreviewCache(name, { fingerprint: fp, preview: result, hasDiff: includeDiff });
     return result;
   }
@@ -511,13 +258,24 @@ export class TaskSync {
     }
 
     const headBefore = await worktree.revAsync("HEAD");
-    const indexBefore = await worktree.textAsync(["write-tree"]);
+    const index = new SyncIndex(worktree, indexPath);
+    const indexBefore = await index.tree();
+    const config = (key: string) => worktree.textAsync(["config", "--bool", key], { check: false });
+    const symlinks = await config("core.symlinks");
+    const fileMode = await config("core.filemode") !== "false";
     const stagedChanged = indexBefore === headBefore
       ? []
       : await worktree.changedFilesAsync(headBefore, indexBefore);
     const stagedChangedSet = new Set(stagedChanged);
     const stagedOverlap = changed.filter((file) => stagedChangedSet.has(file));
 
+    // Capture the actual entries before snapshotting. Even an edit with the
+    // same Git-normalized bytes must be rechecked immediately before replacement.
+    const writes = changed.map(file => ({
+      file, path: path.join(task.worktree, file),
+      before: inspectPath(task.worktree, file).before,
+      normalized: false,
+    }));
     const worktreeBefore = await app.tasks.snapshotAsync(task);
 
     const [
@@ -542,15 +300,6 @@ export class TaskSync {
     const stagedMerged: Record<string, TreeEntry | null> = {};
 
     for (const file of changed) {
-      // Refuse incoming symlinks that point outside the worktree.
-      if (targetModes[file] === "120000" && targetBlobs[file]) {
-        const linkTarget = targetBlobs[file]!.toString("utf8");
-        if (!isSymlinkInsideRoot(task.worktree, file, linkTarget)) {
-          conflicts.push(file);
-          continue;
-        }
-      }
-
       const [mergedWt, wtConflict] = await mergeEntryAsync(
         wtBlobs[file], wtModes[file],
         baseBlobs[file], baseModes[file],
@@ -634,24 +383,11 @@ export class TaskSync {
       newIndexTree = await treeWithEntriesAsync(worktree, target, indexOverlay);
     }
 
-    // Validate safe paths, inspect exact on-disk entries (case-aware and
-    // symlink-safe), and detect any concurrent worktree edits before mutating.
-    const writes = changed.map((file) => {
-      // Allow safePath check even when the target is an existing symlink inside worktree.
-      const resolved = safePathAllowSymlink(task.worktree, file);
-      return {
-        file,
-        path: resolved,
-        before: readDiskEntry(task.worktree, file, resolved),
-        normalized: false,
-      };
-    });
-
     for (const write of writes) {
       const was = wtBlobs[write.file];
       const wasMode = wtModes[write.file];
       const next = wtMerged[write.file];
-      if (write.before.kind === "missing") {
+      if (write.before.kind === "missing" || write.before.kind === "directory") {
         if (was === null || next === null) continue;
         throw new Error("The task changed while syncing manuscript updates. Retry once edits pause.");
       }
@@ -662,6 +398,7 @@ export class TaskSync {
         throw new Error("The task changed while syncing manuscript updates. Retry once edits pause.");
       }
       // Regular file
+      if (fileMode && wasMode && wasMode !== "120000" && Boolean(write.before.mode & 0o100) !== (wasMode === "100755")) taskChanged();
       const current = write.before.data;
       if (same(current, was) || (next && next.mode !== "120000" && same(current, next.data))) continue;
       const blob = (sameText(current, was) || (next && next.mode !== "120000" && sameText(current, next.data)))
@@ -691,10 +428,6 @@ export class TaskSync {
       }
     }
 
-    if (writes.some((write) => !sameDiskEntry(readDiskEntry(task.worktree, write.file, write.path), write.before))) {
-      throw new Error("The task changed while syncing manuscript updates. Retry once edits pause.");
-    }
-
     // Prepare desired final DiskEntry for every changed path.
     const planned = writes.map((write) => {
       const next = wtMerged[write.file];
@@ -707,64 +440,27 @@ export class TaskSync {
         const finalBytes = write.normalized && write.before.kind === "file"
           ? withEolOf(next.data, write.before.data)
           : next.data;
-        const posixMode = next.mode === "100755" ? 0o755 : 0o644;
+        const posixMode = !fileMode && write.before.kind === "file" ? write.before.mode
+          : process.platform === "win32" ? 0o666 : fileMode && next.mode === "100755" ? 0o755 : 0o644;
         desired = { kind: "file", data: finalBytes, mode: posixMode };
       }
       return { ...write, desired };
     });
 
-    // Guard against silently overwriting an independently created worktree file
-    // that differs only by case on case-insensitive filesystems (e.g. macOS APFS).
-    const plannedDeletes = new Set(
-      planned.filter((item) => item.desired.kind === "missing" && item.before.kind !== "missing").map((item) => item.file),
-    );
-    const caseConflicts = planned
-      .filter((item) => item.before.kind === "missing" && item.desired.kind !== "missing" && hasCaseInsensitiveConflictOnDisk(task.worktree, item.file, plannedDeletes))
-      .map((item) => item.file);
-    if (caseConflicts.length) {
-      return { status: "conflict", base, target, files: changed, conflicts: caseConflicts };
-    }
+    const linkPolicy = symlinks === "false" ? "text" : process.platform === "win32" && !symlinks ? "auto" : "native";
+    const files = new SyncFiles(task.worktree, planned, linkPolicy);
+    const preview = await syncPreview(app.repo, base, target, true);
+    await index.prepare(indexBefore, newIndexTree);
+    const unsafe = files.conflicts();
+    if (unsafe.length) return { status: "conflict", base, target, files: changed, conflicts: unsafe };
+    index.check();
 
-    // Re-check that nothing was staged into the worktree index while sync was computing.
-    if ((await worktree.textAsync(["write-tree"])) !== indexBefore) {
-      throw new Error("The task changed while syncing manuscript updates. Retry once edits pause.");
-    }
-
-    const baseRefBefore = task.base;
-    const acceptedRefBefore = task.accepted;
-    let indexUpdated = false;
     let headUpdated = false;
     let baseRefUpdated = false;
     let acceptedRefUpdated = false;
-    let filesMutated = false;
-
     try {
-      // 1. Update worktree index FIRST (fails cleanly before any file/HEAD/ref
-      //    mutation if an index.lock races in).
-      await worktree.runAsync(["read-tree", newIndexTree]);
-      indexUpdated = true;
-
-      // 2. Apply worktree filesystem changes in two phases: deletions FIRST,
-      //    then writes/creates/modes. This preserves case-only renames on
-      //    case-insensitive filesystems (e.g. macOS APFS `method.tex -> Method.tex`).
-      let worktreeUpdated = false;
-      for (const item of planned) {
-        if (item.desired.kind === "missing" && item.before.kind !== "missing") {
-          filesMutated = true;
-          writeDiskEntry(item.path, { kind: "missing" });
-          worktreeUpdated = true;
-        }
-      }
-      for (const item of planned) {
-        if (item.desired.kind !== "missing" && !sameDiskEntry(item.before, item.desired)) {
-          filesMutated = true;
-          writeDiskEntry(item.path, item.desired);
-          worktreeUpdated = true;
-        }
-      }
-
-      // 3. Advance worktree detached HEAD, task refs, and SQLite atomically.
-      await worktree.runAsync(["update-ref", "--no-deref", "HEAD", target]);
+      const worktreeUpdated = files.apply();
+      await worktree.runAsync(["update-ref", "--no-deref", "HEAD", target, headBefore]);
       headUpdated = true;
 
       await app.repo.updateRefAsync(`${REFS}${name}/base`, target);
@@ -772,6 +468,9 @@ export class TaskSync {
       await app.repo.updateRefAsync(`${REFS}${name}/accepted`, newAccepted);
       acceptedRefUpdated = true;
 
+      // Publish only after ref updates, comparing under Git's lock. No await
+      // separates this swap from committing the database transaction.
+      index.install();
       app.store.transaction(() => {
         app.store.execute(
           "UPDATE tasks SET base=?,accepted=?,scope=? WHERE name=?",
@@ -794,58 +493,20 @@ export class TaskSync {
       });
 
       this.previewCache.delete(name);
-      return { status: "synced", base, target, files: changed, worktreeUpdated };
+      return { status: "synced", base, target, files: changed, worktreeUpdated, preview };
     } catch (error) {
-      // Roll back every mutated layer so a failed sync never leaves partial state.
-      if (acceptedRefUpdated) {
-        await app.repo.updateRefAsync(`${REFS}${name}/accepted`, acceptedRefBefore).catch(() => {});
-      }
-      if (baseRefUpdated) {
-        await app.repo.updateRefAsync(`${REFS}${name}/base`, baseRefBefore).catch(() => {});
-      }
-      if (headUpdated) {
-        await worktree.runAsync(["update-ref", "--no-deref", "HEAD", headBefore]).catch(() => {});
-      }
-      if (filesMutated) {
-        // Delete newly created paths first (respecting case-only renames), then restore originals.
-        for (const item of planned) {
-          if (item.before.kind === "missing" && item.desired.kind !== "missing") {
-            try { writeDiskEntry(item.path, { kind: "missing" }); } catch { /* best-effort rollback */ }
-          }
-        }
-        for (const item of planned) {
-          if (item.before.kind !== "missing") {
-            try { writeDiskEntry(item.path, item.before); } catch { /* best-effort rollback */ }
-          }
-        }
-      }
-      if (indexUpdated) {
-        await worktree.runAsync(["read-tree", indexBefore]).catch(() => {});
-      }
+      const failures: string[] = [];
+      const restore = async (repo: Repo, ref: string, old: string, written: string) => {
+        try { await repo.runAsync(["update-ref", "--no-deref", ref, old, written]); }
+        catch (failure) { failures.push(`${ref} (${failure})`); }
+      };
+      try { index.rollback(); } catch (failure) { failures.push(`index (${failure})`); }
+      if (acceptedRefUpdated) await restore(app.repo, `${REFS}${name}/accepted`, task.accepted, newAccepted);
+      if (baseRefUpdated) await restore(app.repo, `${REFS}${name}/base`, task.base, target);
+      if (headUpdated) await restore(worktree, "HEAD", headBefore, target);
+      files.rollback(failures);
+      if (failures.length) throw new Error(`${error}. Manual recovery needed for ${failures.join(", ")}`, { cause: error });
       throw error;
     }
   }
-}
-
-function safePathAllowSymlink(root: string, file: string): string {
-  cleanPath(file);
-  // Check repository-relative path containment via parent directory realpath,
-  // allowing the leaf itself to be a symlink (since Git tracks 120000 symlinks).
-  const target = path.resolve(root, file);
-  const realRoot = fs.realpathSync(root);
-  let parent = path.dirname(target);
-  while (!fs.existsSync(parent)) {
-    const up = path.dirname(parent);
-    if (up === parent) throw new Error("Invalid path: " + file);
-    parent = up;
-  }
-  const resolvedParent = fs.realpathSync(parent);
-  if (resolvedParent !== realRoot && !resolvedParent.startsWith(realRoot + path.sep)) {
-    throw new Error("Refusing to write outside the working tree: " + file);
-  }
-  // Also run safePath's path cleanliness check for non-symlink paths.
-  if (!fs.existsSync(target) || !fs.lstatSync(target).isSymbolicLink()) {
-    return safePath(root, file);
-  }
-  return target;
 }

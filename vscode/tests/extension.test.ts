@@ -13,6 +13,7 @@ test('review actions use the current task and protect aliased unsaved buffers', 
   const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'papilot-host-bridge-'));
   const subscriptions: { dispose(): void }[] = [], commands = new Map<string, (...args: any[]) => any>();
   const responses: any[] = [], errors: string[] = [], opened: string[] = [], requests: string[] = [], apiCalls: string[] = [];
+  const methods: string[] = [];
   const openedResources: string[] = [];
   const disposable = () => ({ dispose() {} });
   const uri = (file: string) => ({ fsPath: file, scheme: 'file', toString: () => pathToFileURL(file).href });
@@ -54,7 +55,8 @@ test('review actions use the current task and protect aliased unsaved buffers', 
       }
       return {};
     },
-    async request(route: string) {
+    async request(route: string, _body: unknown, _file: unknown, method: string) {
+      methods.push(method);
       requests.push(route);
       return { status: requestReply.status, headers: requestReply.headers ?? {}, body: Buffer.from(requestReply.text).toString('base64') };
     },
@@ -303,6 +305,29 @@ test('review actions use the current task and protect aliased unsaved buffers', 
     assert.match((await send(manualActions[0])).error, /not available in this view/);
     assert.match((await send({ ...manualActions[0], route: '/api/tasks/local-task/manual-prompt' })).error, /not available in this view/);
     assert.equal(requests.length, manualActions.length);
+    const prefix = '/api/tasks/local-task';
+    const batch = '/api/projects/project/sync-manuscript';
+    const sync = { mode: 'notify', sourceTaskId: local.id, taskIds: [manual.id] };
+    methods.length = 0;
+    textDocuments.length = 0;
+    for (const action of [
+      { route: prefix + '/manuscript-updates?diff=1' },
+      { route: prefix + '/sync-targets' },
+      { route: '/api/projects/project/tasks/local-task/sync-targets' },
+      { route: prefix + '/sync-manuscript', body: { mode: 'context' } },
+      { route: batch, body: sync },
+      { route: prefix + '/pending-sync', method: 'DELETE' },
+    ]) assert.equal((await send({ type: 'api', ...action })).error, undefined);
+    for (const action of [
+      { route: prefix + '/pending-sync' },
+      { route: '/api/tasks/task/pending-sync', method: 'DELETE' },
+      { route: prefix + '/items', method: 'DELETE' },
+      { route: prefix + '/sync-manuscript', body: { sourceTaskId: 'foreign' } },
+      { route: batch, body: { ...sync, taskIds: ['foreign'] } },
+      { route: batch, body: { ...sync, sourceTaskId: manual.id } },
+      { route: '/api/projects/other/sync-manuscript', body: sync },
+    ]) assert.match((await send({ type: 'api', ...action })).error, /not available in this view/);
+    assert.deepEqual(methods, ['GET', 'GET', 'GET', 'POST', 'POST', 'DELETE']);
   } finally {
     for (const item of subscriptions.toReversed()) item.dispose();
     delete fixture.papilotTest;

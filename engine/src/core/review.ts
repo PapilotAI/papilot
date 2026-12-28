@@ -175,6 +175,8 @@ export class Review {
    *  newer round's baseline is that accept, and the undo inserts the next
    *  round, with the change pending again (`republish`). */
   undoEntry(name: string): (Action & { republish?: true }) | null {
+    const task = this.app.tasks.get(name, false);
+    if (task.closed) return null;
     const latest = this.latestRound(name),
       action = this.app.store.one<Action>(
         "SELECT * FROM actions WHERE task=? AND status IN ('applied','queued') ORDER BY seq DESC LIMIT 1",
@@ -189,7 +191,7 @@ export class Review {
         latest.number,
       );
       const expectedAccepted = lastAccept?.detail.accepted_after || latest.before;
-      if (this.app.tasks.get(name).accepted !== expectedAccepted) return null;
+      if (task.accepted !== expectedAccepted) return null;
       return action;
     }
     const followed = this.app.store.one(
@@ -197,7 +199,7 @@ export class Review {
       name,
       action.round,
     );
-    return action.kind === "accept" && !followed && action.detail.accepted_after === latest.before && this.app.tasks.get(name).accepted === latest.before
+    return action.kind === "accept" && !followed && action.detail.accepted_after === latest.before && task.accepted === latest.before
       ? { ...action, republish: true }
       : null;
   }

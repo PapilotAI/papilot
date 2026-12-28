@@ -173,7 +173,8 @@ export interface PendingManuscriptSync {
 }
 export interface TaskSyncResult {
   taskId: string;
-  status: 'synced' | 'up_to_date' | 'conflict';
+  status: 'synced' | 'up_to_date' | 'conflict' | 'error';
+  error?: string;
   mode: 'context' | 'notify';
   files: string[];
   conflicts?: string[];
@@ -213,7 +214,7 @@ export interface Task {
   mergeReturn?: { agent: AgentId; model: string | null; effort?: string | null; serviceTier?: string; permissions?: TaskPermissions } | null;
   deferred?: boolean;
   /** from: the tree the accepted changes are measured from, so applied edits can be traced back to the task. */
-  delivery?: { mode: 'workspace' | 'commit' | 'branch'; accepted: string; from?: string; syncedBase?: string; workspaceAccepted?: string; branch?: string; commit?: string; pending?: boolean } | null;
+  delivery?: { mode: 'workspace' | 'commit' | 'branch'; accepted: string; from?: string; syncedBase?: string; workspaceAccepted?: string; origins?: { from: string; accepted: string }[]; branch?: string; commit?: string; pending?: boolean } | null;
   id: string; projectId: string; name: string; title: string; instructions: string;
   titleSource?: 'prompt' | 'generated' | 'manual'; titleRevision?: number; titleGeneration?: 'pending' | 'failed' | null;
   /** How full the agent's context window was after its latest reply. */
