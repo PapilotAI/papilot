@@ -309,14 +309,15 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
         )}
         {[...new Set(here.map((item) => item.index))].flatMap((index) =>
           cropRuns(here.filter((item) => item.index === index).map((item) => item.strip)).map((run) => (
-            <div key={`${index}:${run.left}:${run.top}`} className={`compare-mark${index === shown ? " current" : ""}`} data-stop={index} data-state={states(index)} data-side={side}
+            <div key={`${index}:${run.left}:${run.top}`} className={`compare-run${index === shown ? " current" : ""}`} data-state={states(index)}
               style={{
                 left: `${(run.left / width) * 100}%`, top: `${(run.top / height) * 100}%`,
                 width: `${(run.width / width) * 100}%`, height: `${(run.height / height) * 100}%`,
               }}>
               {run.strips.map((strip) => (
-                <div key={`${strip.top}:${strip.src}`} className="compare-crop" style={{
-                  top: `${(((strip.top ?? 0) - run.top) / run.height) * 100}%`, height: `${(strip.height / run.height) * 100}%`,
+                <div key={`${strip.top}:${strip.src}`} className="compare-mark" data-stop={index} data-side={side} style={{
+                  left: `${(((strip.left ?? 0) - run.left) / run.width) * 100}%`, top: `${((strip.top! - run.top) / run.height) * 100}%`,
+                  width: `${(strip.width / run.width) * 100}%`, height: `${(strip.height / run.height) * 100}%`,
                 }}>
                   {strip.src && visiblePages.has(`${side}:${number}`) && <img src={files + strip.src} alt="" decoding="async" draggable={false} />}
                   <StripMarks image={strip} />

@@ -296,6 +296,8 @@ export interface Strip {
   page: number;
   label: string;
   text?: TextLine[];
+  /** Bounds of non-white pixels in strip coordinates for crops without text. */
+  ink?: Rect;
   /** Merged highlights in strip coordinates, independent of unit selection. */
   overlay?: Mark[];
   /** Native PDF coordinates relative to this strip, attributed to source edits. */
