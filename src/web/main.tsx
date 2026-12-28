@@ -83,6 +83,7 @@ import { TaskApply } from './task-apply.tsx';
 import { TaskApplyState } from './task-apply-state.ts';
 import { taskSaveStatus } from './task-save-status.ts';
 import { TaskSaved } from './task-saved.tsx';
+import { TaskSyncPush } from './task-sync-push.tsx';
 import { GitRepository } from './git-overview.tsx';
 import { useAdvancedGit, commitMessageLanguage } from './git-preferences.ts';
 import { commitConversation, rememberCommitConversation, useCommitMessageAgent, useConflictAgent, type CommitMessageChoice } from './commit-agent-preferences.ts';
@@ -2984,10 +2985,21 @@ function App() {
     : saved === 'committed' && task.delivery ? savedResult(t('Committed {hash} to {branch}', { hash: task.delivery.commit?.slice(0, 7) || '', branch: task.delivery.branch || '' }))
     : saved === 'applied' ? savedResult(t('Added to the paper'), uncommittedFiles(projectGit).length
       ? { label: t('Commit…'), title: t('Commit all uncommitted changes'), run: () => { savePlace('mode:' + task.projectId, 'changes'); setSelected(''); setPage('manuscript'); } } : undefined) : null);
+  const syncRevisionKey = useMemo(() => {
+    if (!project) return '';
+    const projectTasks = (state?.tasks || []).filter(item => item.projectId === project.id);
+    const taskSig = projectTasks
+      .map(item => `${item.id}:${item.archivedAt ? 1 : 0}:${item.delivery?.accepted ?? ''}:${item.lastSyncedAt ?? ''}:${item.status}`)
+      .join(',');
+    return `${state?.paperRevisions?.[project.id] ?? 0}:${state?.manuscriptRevision ?? 0}:${taskSig}`;
+  }, [project?.id, state?.paperRevisions, state?.manuscriptRevision, state?.tasks]);
+  const syncPushRow = task && (saved === 'applied' || saved === 'committed') && !isPlayground
+    ? <TaskSyncPush key={`sync-push:${task.id}`} task={task} revisionKey={syncRevisionKey} api={api} disabled={taskActionBusy} onSynced={() => void refresh(true)}/>
+    : null;
   // What Papilot noticed in the author's reviews comes up beside saving, below the save step.
   const answered = task ? memoryAnswers.current.get(task.id) || memoryAnswers.current.set(task.id, new Set()).get(task.id)! : undefined;
   const memoryNudge = task && answered && shownSuggestions(task, answered).length ? <MemoryNudge key={task.id} task={task} answered={answered} api={api} onChange={() => void refresh(true)}/> : null;
-  const completion = applicationStep || memoryNudge ? <>{applicationStep}{memoryNudge}</> : null;
+  const completion = applicationStep || syncPushRow || memoryNudge ? <>{applicationStep}{syncPushRow}{memoryNudge}</> : null;
   const reviewFeedback = (card: boolean) => task?.mode === 'review' ? (card && task.aiReview?.notes ? <button type="button" className="ai-review-link" onClick={() => { showReview(); }}><Icon name="notes" size={14}/>{tn(task.aiReview.notes, 'View {n} review suggestion', 'View {n} review suggestions')}<Icon name="arrowRight" size={13}/></button> : null) : null;
   const sidebarToggle = (narrow || !sidebarVisible) && <button className="icon-button sidebar-toggle" aria-label={t('Show task list')} title={t('Show task list')} aria-expanded={sidebarShown} aria-controls="task-sidebar" onClick={() => narrow ? setSidebar(true) : setSidebarVisible(true)}><Icon name={narrow ? 'menu' : 'sidebar'} size={20}/>{addedTask && !sidebarShown && <span key={addedTask.id} className="task-added-dot" aria-hidden="true"/>}</button>;
   // Phones switch between the review and the chat.
@@ -3320,7 +3332,7 @@ function App() {
     const alone = primary && chatOnly;
     const targetMsgId = pendingMessageLink?.taskId === item.id ? pendingMessageLink.itemId : null;
     const targetMsgSeq = pendingMessageLink?.taskId === item.id ? pendingMessageLink.seq : 0;
-    return <Activity key={item.id} primary={primary} runtimes={runtimes} manualSettingsVersion={manualSettingsVersion} relatedTasks={state?.tasks.filter(other => other.id === item.restart?.taskId || other.restart?.taskId === item.id) || []} onOpenTask={openTask} onForkedTask={handleForkedTask} targetMessageId={targetMsgId} targetMessageSeq={targetMsgSeq} onTargetMessageHandled={() => { clearMessageLinkHash(); setPendingMessageLink(current => current?.seq === targetMsgSeq ? null : current); }} onInteract={() => panels.keep(chatTab(item.id))}
+    return <Activity key={item.id} primary={primary} runtimes={runtimes} manualSettingsVersion={manualSettingsVersion} syncRevisionKey={syncRevisionKey} relatedTasks={state?.tasks.filter(other => other.id === item.restart?.taskId || other.restart?.taskId === item.id) || []} onOpenTask={openTask} onForkedTask={handleForkedTask} targetMessageId={targetMsgId} targetMessageSeq={targetMsgSeq} onTargetMessageHandled={() => { clearMessageLinkHash(); setPendingMessageLink(current => current?.seq === targetMsgSeq ? null : current); }} onInteract={() => panels.keep(chatTab(item.id))}
       onRevealQuote={primary ? showReview : () => openTask(item.id)} task={item} runtime={runtimes[item.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}
       connection={<AgentConnectionNotice name={agentName(item)} runtime={runtimes[item.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}/>}
       composer={composerFor(item.id)} answerDrafts={answerDrafts.current} items={history.items} loading={history.loading} loadError={history.error} retry={history.retry}

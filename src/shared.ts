@@ -123,6 +123,69 @@ export interface QueuedRunSummary {
   sendsFeedback?: boolean;
   editable: boolean;
 }
+export interface ManuscriptUpdateSource {
+  taskId: string;
+  title: string;
+}
+export interface ManuscriptUpdateSummary {
+  ahead: boolean;
+  base: string;
+  files: string[];
+  added: number;
+  removed: number;
+  places?: string[];
+  sources?: ManuscriptUpdateSource[];
+  changes?: FileEdit[];
+}
+export interface TaskSyncTarget {
+  taskId: string;
+  title: string;
+  status: TaskStatus;
+  overlapping: boolean;
+  overlappingFiles: string[];
+  ahead: boolean;
+}
+export interface ManuscriptSyncMeta {
+  mode: 'context' | 'notify';
+  sourceTaskId?: string;
+  sourceTitle?: string;
+  sources?: ManuscriptUpdateSource[];
+  files: string[];
+  added: number;
+  removed: number;
+  places?: string[];
+  note?: string;
+  pendingContext?: boolean;
+}
+export interface PendingManuscriptSync {
+  id: string;
+  syncedAt: number;
+  base: string;
+  target: string;
+  sourceTaskId?: string;
+  sourceTitle?: string;
+  sources?: ManuscriptUpdateSource[];
+  files: string[];
+  added: number;
+  removed: number;
+  places?: string[];
+  diffSummary: string;
+}
+export interface TaskSyncResult {
+  taskId: string;
+  status: 'synced' | 'up_to_date' | 'conflict';
+  mode: 'context' | 'notify';
+  files: string[];
+  conflicts?: string[];
+  added?: number;
+  removed?: number;
+  places?: string[];
+  sources?: ManuscriptUpdateSource[];
+  worktreeUpdated?: boolean;
+  notified?: boolean;
+  runId?: string;
+  itemId?: string;
+}
 export interface Task {
   /** Active manual relay turn for ChatGPT Pro (web). */
   manualTurn?: ManualTurn | null;
@@ -150,7 +213,7 @@ export interface Task {
   mergeReturn?: { agent: AgentId; model: string | null; effort?: string | null; serviceTier?: string; permissions?: TaskPermissions } | null;
   deferred?: boolean;
   /** from: the tree the accepted changes are measured from, so applied edits can be traced back to the task. */
-  delivery?: { mode: 'workspace' | 'commit' | 'branch'; accepted: string; from?: string; workspaceAccepted?: string; branch?: string; commit?: string; pending?: boolean } | null;
+  delivery?: { mode: 'workspace' | 'commit' | 'branch'; accepted: string; from?: string; syncedBase?: string; workspaceAccepted?: string; branch?: string; commit?: string; pending?: boolean } | null;
   id: string; projectId: string; name: string; title: string; instructions: string;
   titleSource?: 'prompt' | 'generated' | 'manual'; titleRevision?: number; titleGeneration?: 'pending' | 'failed' | null;
   /** How full the agent's context window was after its latest reply. */
@@ -180,6 +243,10 @@ export interface Task {
   failedRunId?: string | null;
   /** Follow-up runs queued behind an active turn, in execution order. */
   queuedRuns?: QueuedRunSummary[];
+  /** Synced manuscript delta waiting to be injected into this task's next turn (mode: 'context'). */
+  pendingManuscriptSync?: PendingManuscriptSync | null;
+  /** Timestamp of the last manuscript sync into this task's worktree. */
+  lastSyncedAt?: number;
 }
 // A task the author is through with, so the saved result can offer archiving:
 // every change of its last result is decided, no comment or rejection
@@ -197,7 +264,7 @@ export function taskFinished(task: Task) {
 // or the published round. Older runs omit it. model is the one the turn started
 // with; usage records keep it when the task's model changes during the turn.
 // startedAt: when Papilot sent the run to its agent; a run cancelled while queued has none.
-export interface Run { workflowAudit?: { fingerprint: string; report: string; files: string[] }; id: string; attemptId?: string; turnId?: string; taskId: string; requestKey: string; prompt: string; displayText?: string; meta?: MessageMeta; queueOrder?: number; queuedOnly?: boolean; manualPreparing?: boolean; reviewRequestOnly?: true; model?: string | null; attachments?: Attachment[]; feedbackCursor?: number; feedbackAfter?: number; feedbackBasePrompt?: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted' | 'uncertain'; createdAt: number; startedAt?: number; finishedAt: number | null; reviewRound?: number | null; noteRounds?: Record<number, number>; noteOptionsRequested?: boolean; noteOptions?: PreparedNoteOptions[]; noteLinksRequested?: boolean; noteLinks?: DeclaredNoteLink[] }
+export interface Run { workflowAudit?: { fingerprint: string; report: string; files: string[] }; id: string; attemptId?: string; turnId?: string; taskId: string; requestKey: string; prompt: string; displayText?: string; meta?: MessageMeta; queueOrder?: number; queuedOnly?: boolean; manualPreparing?: boolean; reviewRequestOnly?: true; model?: string | null; attachments?: Attachment[]; feedbackCursor?: number; feedbackAfter?: number; feedbackBasePrompt?: string; deliveredSyncId?: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted' | 'uncertain'; createdAt: number; startedAt?: number; finishedAt: number | null; reviewRound?: number | null; noteRounds?: Record<number, number>; noteOptionsRequested?: boolean; noteOptions?: PreparedNoteOptions[]; noteLinksRequested?: boolean; noteLinks?: DeclaredNoteLink[] }
 /** One part of what fills the context window; ids are named in the web app. */
 export interface ContextPart { id: string; tokens: number }
 /** breakdown: the parts, when the agent can tell them apart, adding up to the window. */
@@ -294,7 +361,7 @@ export interface CollaborationRaceResultMeta {
 }
 export type UserMessageIntent = 'steer' | 'promoted_queued_to_steer';
 // request: the author's own overall request sent with notes, which the prompt otherwise only embeds.
-export interface MessageMeta { attachments?: Attachment[]; browserResources?: BrowserResource[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta; intent?: UserMessageIntent }
+export interface MessageMeta { attachments?: Attachment[]; browserResources?: BrowserResource[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta; intent?: UserMessageIntent; manuscriptSync?: ManuscriptSyncMeta }
 // Historical attribution on messages and notes from older shared workspaces.
 export interface Author { id: string; name: string }
 // A failed review build as the engine reports it; log is the compiler log's path.

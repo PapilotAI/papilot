@@ -44,7 +44,7 @@ export class Reconciliations {
     if ((await app.repo.changedFilesAsync(task.accepted, worktreeBefore)).length)
       throw new Error("Review the latest task edits before applying the manuscript changes.");
     const delivered = app.delivery.get(name);
-    const sourceBase = previous?.base ?? (delivered && delivered.mode !== "branch" ? delivered.accepted : task.base);
+    const sourceBase = previous?.base ?? (delivered && delivered.mode !== "branch" ? (delivered.syncedBase ?? delivered.accepted) : task.base);
     const base = await app.repo.snapshotAsync([app.projectOf(task).source_dir, ...task.scope.paths], GENERATED);
     const changed = await app.repo.changedFilesAsync(sourceBase, task.accepted);
     const [old, accepted, current] = await Promise.all([sourceBase, task.accepted, base].map((rev) => app.repo.blobsAsync(rev, changed)));

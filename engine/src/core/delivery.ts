@@ -32,7 +32,7 @@ export class Deliveries {
   async preview(name: string): Promise<Record<string, Buffer | null> | null> {
     const app = this.app, task = app.tasks.get(name), last = this.get(name), reconciliation = app.reconciliation.get(name);
     if (!task.deferred || (last && !last.done) || (reconciliation && !reconciliation.ready) || app.publisher.busy(name)) return null;
-    const before = reconciliation?.base ?? (last && last.mode !== "branch" ? last.accepted : task.base);
+    const before = reconciliation?.base ?? (last && last.mode !== "branch" ? (last.syncedBase ?? last.accepted) : task.base);
     // The latest round's pending changes, accepted onto the accepted text.
     let accepted = task.accepted;
     const round = app.review.latestRound(name);
@@ -124,13 +124,14 @@ export class Deliveries {
       throw new Error("Finish the pending delivery before applying to the manuscript.");
     if (last && last.mode === mode && (!last.done || (!reconciliation && last.accepted === task.accepted))) return this.finish(name, last);
     if (app.publisher.busy(name) || app.review.counts(name).pending) throw new Error("Finish reviewing every change before choosing a destination.");
-    const before = reconciliation?.base ?? (last && last.mode !== "branch" ? last.accepted : task.base);
+    const before = reconciliation?.base ?? (last && last.mode !== "branch" ? (last.syncedBase ?? last.accepted) : task.base);
     const files = await app.repo.changedFilesAsync(before, task.accepted);
     if (!files.length && !reconciliation) throw new Error("This task has no accepted changes left to deliver.");
     const [base, accepted] = await Promise.all([app.repo.blobsAsync(before, files), app.repo.blobsAsync(task.accepted, files)]);
-    // Consecutive applies accumulate. After a commit the next apply starts
-    // at the accepted version just committed, even in the same passage.
-    const from = reconciliation || !last || last.mode === "branch" || (mode === "workspace" && last.mode === "commit")
+    // Consecutive applies accumulate. After a commit or cross-task sync, the
+    // next apply starts at the latest baseline so other tasks' synced edits are
+    // not attributed to this task.
+    const from = reconciliation || !last || last.mode === "branch" || Boolean(last.syncedBase) || (mode === "workspace" && last.mode === "commit")
       ? before : last.from ?? before;
     const data: Delivery = { mode, accepted: task.accepted, from, seq: app.store.one<{ seq: number }>("SELECT MAX(seq) AS seq FROM actions WHERE task=?", name)!.seq, done: false, writes: [] };
     // A later commit takes only this round's delta. Earlier applied edits
@@ -208,8 +209,8 @@ export class Deliveries {
     return this.result(data);
   }
   result(data: Delivery) {
-    const { mode, accepted, from, workspaceAccepted, branch, commit } = data;
-    return { mode, accepted, ...(from ? { from } : {}), ...(workspaceAccepted ? { workspaceAccepted } : {}), ...(branch ? { branch, commit } : {}) };
+    const { mode, accepted, from, syncedBase, workspaceAccepted, branch, commit } = data;
+    return { mode, accepted, ...(from ? { from } : {}), ...(syncedBase ? { syncedBase } : {}), ...(workspaceAccepted ? { workspaceAccepted } : {}), ...(branch ? { branch, commit } : {}) };
   }
   // At start, before any other write.
   async recover() {

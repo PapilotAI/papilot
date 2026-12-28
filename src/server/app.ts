@@ -24,6 +24,7 @@ import type { ServerResponse } from 'node:http';
 import { registerFrontend } from './frontend.ts';
 import type { Store } from './store.ts';
 import type { TaskNoteContext, Workspace } from './workspace.ts';
+import { invalidateManuscriptUpdateCache } from './task-sync.ts';
 import { WriterAgent } from './writer/agent.ts';
 import { AGENT_TURN, reviewClient, retryReviewRead, allowedReviewRoute, rewriteReviewHtml, rewriteReviewJson, confirmedReviewResponse, annotateReviewState, taskRoute } from './review.ts';
 import { cancelProjectSpeculations, cancelSpeculativePapers, cancelTaskSpeculations, fullPaperPdf, fullPaperSource, invalidateRoundInfo, nextPaperPass, paperBuildPdf, paperPassPdf, releaseRoundSpeculation, rememberRoundInfo, reserveRoundSpeculation, retainedPaperBuild, retainedPaperPdf, speculateRound, speculateRoundPapers } from './pdf.ts';
@@ -356,6 +357,7 @@ export async function buildApp(options: AppOptions) {
   });
   app.addHook('onSend', async (request, _reply, payload) => { projectRequests.get(request)?.(); return payload; });
   const refreshManuscript = (projectId: string) => {
+    invalidateManuscriptUpdateCache(projectId);
     try {
       const project = store.project(projectId);
       void manuscripts.refresh(project.id, project.path).catch(() => undefined);
@@ -1665,6 +1667,57 @@ export async function buildApp(options: AppOptions) {
     // Applied without a commit message, the task still offers what Papilot noticed.
     workspace.learnOnSave(task.id);
     return result;
+  });
+  const readSyncBody = (raw: unknown) => {
+    const b = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+    if (b.mode !== 'context' && b.mode !== 'notify') throw new Error('Choose a valid sync mode.');
+    const sourceTaskId = b.sourceTaskId === undefined ? undefined : string(b.sourceTaskId, 'Source task ID', 120);
+    const note = b.note === undefined ? undefined : (typeof b.note === 'string' && b.note.length <= 20_000 && !b.note.includes('\0') ? b.note : (() => { throw new Error('Invalid sync note.'); })());
+    let dispatch: FollowUpBehavior | undefined;
+    if (b.dispatch !== undefined) {
+      if (b.dispatch !== 'queue' && b.dispatch !== 'steer') throw new Error('Invalid dispatch mode.');
+      dispatch = b.dispatch;
+    }
+    return { mode: b.mode as 'context' | 'notify', sourceTaskId, note, dispatch };
+  };
+  app.get<{ Params: { id: string }; Querystring: { diff?: string } }>('/api/tasks/:id/manuscript-updates', task, request =>
+    workspace.manuscriptUpdates(request.params.id, { includeDiff: request.query.diff === '1' }),
+  );
+  app.get<{ Params: { id: string; taskId: string }; Querystring: { diff?: string } }>('/api/projects/:id/tasks/:taskId/manuscript-updates', project(), request => {
+    const target = store.task(request.params.taskId);
+    if (target.projectId !== request.params.id) throw Object.assign(new Error('Task not found.'), { statusCode: 404 });
+    return workspace.manuscriptUpdates(target.id, { includeDiff: request.query.diff === '1' });
+  });
+  app.get<{ Params: { id: string } }>('/api/tasks/:id/sync-targets', task, request =>
+    workspace.syncTargets(request.params.id),
+  );
+  app.get<{ Params: { id: string; taskId: string } }>('/api/projects/:id/tasks/:taskId/sync-targets', project(), request => {
+    const target = store.task(request.params.taskId);
+    if (target.projectId !== request.params.id) throw Object.assign(new Error('Task not found.'), { statusCode: 404 });
+    return workspace.syncTargets(target.id);
+  });
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/sync-manuscript', task, async request => {
+    const target = store.task(request.params.id);
+    const opts = readSyncBody(request.body);
+    return serialGit(target.projectId, () => workspace.syncTaskManuscript(target.id, opts));
+  });
+  app.post<{ Params: { id: string; taskId: string } }>('/api/projects/:id/tasks/:taskId/sync-manuscript', project(), async request => {
+    const target = store.task(request.params.taskId);
+    if (target.projectId !== request.params.id) throw Object.assign(new Error('Task not found.'), { statusCode: 404 });
+    const opts = readSyncBody(request.body);
+    return serialGit(target.projectId, () => workspace.syncTaskManuscript(target.id, opts));
+  });
+  app.post<{ Params: { id: string } }>('/api/projects/:id/sync-manuscript', project(), async request => {
+    const b = (request.body && typeof request.body === 'object' && !Array.isArray(request.body) ? request.body : {}) as Record<string, unknown>;
+    const opts = readSyncBody(b);
+    if (!Array.isArray(b.taskIds) || !b.taskIds.length || b.taskIds.length > 50 || !b.taskIds.every(id => typeof id === 'string' && id.trim() && id.length <= 120)) {
+      throw new Error('Select at least one task to sync.');
+    }
+    const taskIds = (b.taskIds as string[]).map(id => id.trim());
+    return serialGit(request.params.id, () => workspace.syncTasksFromSource(request.params.id, { ...opts, taskIds }));
+  });
+  app.delete<{ Params: { id: string } }>('/api/tasks/:id/pending-sync', task, request => {
+    return workspace.dismissPendingSync(request.params.id);
   });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/commit-message', task, request => {
     const task = store.task(request.params.id), b = (request.body || {}) as Record<string, unknown>;

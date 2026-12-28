@@ -182,7 +182,16 @@ export class Review {
       );
     const delivered = this.app.delivery.get(name), reconciliation = this.app.reconciliation.get(name);
     if (!action || !latest || (reconciliation && action.round <= reconciliation.round) || (delivered && action.seq <= delivered.seq)) return null;
-    if (action.round === latest.number) return action;
+    if (action.round === latest.number) {
+      const lastAccept = this.app.store.one<Action>(
+        "SELECT * FROM actions WHERE task=? AND round=? AND kind='accept' AND status='applied' ORDER BY seq DESC LIMIT 1",
+        name,
+        latest.number,
+      );
+      const expectedAccepted = lastAccept?.detail.accepted_after || latest.before;
+      if (this.app.tasks.get(name).accepted !== expectedAccepted) return null;
+      return action;
+    }
     const followed = this.app.store.one(
       "SELECT 1 FROM actions WHERE task=? AND round>? AND status IN ('applying','applied','undoing') LIMIT 1",
       name,

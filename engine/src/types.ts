@@ -57,6 +57,9 @@ export interface Delivery {
   /** What the task's accepted changes are measured from: the base it was
    *  last merged onto, so the edits it delivers can be told from others. */
   from?: string;
+  /** The latest manuscript snapshot synced into this task after delivery,
+   *  advancing future sync/apply baselines without erasing `from`/`accepted` attribution. */
+  syncedBase?: string;
   /** An earlier round applied without committing, before this task commit. */
   workspaceAccepted?: string;
   seq: number;
