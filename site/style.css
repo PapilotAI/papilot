@@ -536,6 +536,7 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .agent.qoder{--logo:url("assets/agents/qoder.svg");--brand:light-dark(#064238,#2dd4bf)}
 .agent.codebuddy{--logo:url("assets/agents/codebuddy.svg");--brand:light-dark(#1a368a,#73b2ff)}
 .agent.workbuddy{--logo:url("assets/agents/workbuddy.svg");--brand:light-dark(#4c1d95,#c4b5fd)}
+.agent.omp{--logo:url("assets/agents/omp.svg");--brand:light-dark(#701a75,#f0abfc)}
 
 /* Every supported agent, listed under Any Agent, Any Model. The first time
    they come on screen they arrive one after another. */

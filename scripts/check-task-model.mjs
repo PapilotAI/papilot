@@ -78,6 +78,11 @@ try {
   await expect(taskSettings).toContainText('Medium');
   await taskSettings.click();
   await taskModelMenu.getByText('Next turn', { exact: true }).waitFor();
+  await taskSettings.click();
+  await expect(taskModelMenu).toBeHidden();
+  await expect(taskSettings).toHaveAttribute('aria-expanded', 'false');
+  await taskSettings.click();
+  await expect(taskModelMenu.getByRole('combobox')).toBeFocused();
   // Cross-agent fuzzy search hides left sidebar and finds models across every offered provider.
   await taskModelMenu.getByRole('combobox').fill('ops');
   await expect(taskModelMenu.locator('.agent-rail')).toHaveCount(0);

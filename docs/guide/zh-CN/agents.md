@@ -8,6 +8,8 @@
   - 选择**同一智能体的其他模型**：在当前会话的下一轮直接生效。
   - 选择**另一个智能体的模型**：在当前任务中原地交接——完整保留对话记录、改动、审阅决定与未发送草稿，并在下一轮把此前的请求与回复交给新智能体继续执行。
 
+再次点击模型按钮或点击审阅区即可关闭模型菜单。焦点在菜单内时，也可以按 `Esc` 关闭。
+
 ![在聊天输入框下方切换不同智能体与模型](../../assets/readme-showcase/why-agents.zh-CN.png)
 
 ## 配置智能体
@@ -45,9 +47,10 @@
 | **Qoder** | 安装独立的 [Qoder CLI](https://docs.qoder.com/cli/acp)（非 IDE 启动器）并运行 `qoder login`。 | `PAPILOT_QODER_BIN` | 仅限编辑任务；**不支持只读模式**（见下）。 |
 | **CodeBuddy** | 安装 `@tencent-ai/codebuddy-code` 并运行 `codebuddy` 完成登录。 | `PAPILOT_CODEBUDDY_BIN` | 仅限编辑任务；**不支持只读模式**（见下）。 |
 | **WorkBuddy** | 通过 `PAPILOT_WORKBUDDY_BIN` 指定兼容的 ACP 启动器（[Windows 示例](../../windows.md)）并完成该运行时的登录配置。 | `PAPILOT_WORKBUDDY_BIN` | 仅限编辑任务；**不支持只读模式**（见下）。 |
+| **omp** | 安装 [omp](https://omp.sh)（建议 `19.8.15+`），运行 `omp` 并执行 `/login`，或在 omp 中配置模型供应商，再点击 **Reconnect**。 | `PAPILOT_OMP_BIN` | 通过 `omp acp` 运行，复用你本机的 omp 供应商、技能与设置（支持 `Supervised`、`Default` 与 `YOLO`）。仅限编辑任务；**不支持只读模式**（见下）。 |
 
 - **查看 Antigravity 可用模型。** 在运行 Papilot 的同一环境中执行 `agy models` 查看当前账号可用的模型，或用 `agy --output-format json models` 获取 JSON。1.5.28 及以上版本可用 `agy login --status` 检查登录状态。
-- **只读任务限制（`Qoder`、`CodeBuddy`、`WorkBuddy`、`ZCode`）**：这几个 CLI 暂未提供经验证的只读沙盒，因此无法直接执行 `/ai-review` 或只读编译诊断；任务标题与 `✨` 提交说明会自动改用已连接的其他支持只读的智能体生成。
+- **只读任务限制（`Qoder`、`CodeBuddy`、`WorkBuddy`、`ZCode`、`omp`）**：这几个 CLI 暂未提供经验证的只读沙盒，因此无法直接执行 `/ai-review` 或只读编译诊断；任务标题与 `✨` 提交说明会自动改用已连接的其他支持只读的智能体生成。
 - **统一的论文工具集**：每个编辑任务都会向智能体提供本地工具，用于检索和阅读原稿 PDF、读写批注、查阅文献库中的引用 PDF、记录引用核验结论以及维护写作记忆（详见 [Agent 工具接口](../../agent-tools.md)）。
 
 ## 任务权限
@@ -59,5 +62,6 @@
 - **Claude** 默认使用 **Auto**（`auto` 权限模式），也提供 **Supervised**（SDK 模式下文件改动与命令均需交互审批）、**Sandboxed edits**（原生 Windows 下为 **Accept edits**）和跳过审批模式。**GLM** 不含 Claude 的原生 Auto 分类器，默认使用 **Full access**，同样提供 **Supervised** 与 **Sandboxed edits**。
 - **Grok** 默认使用 **Auto**（`autoMode`），也提供 **Workspace** 与 **YOLO**。
 - **ACP 与其他 CLI 智能体**在原生支持 `auto` 时默认选择 **Auto**，否则优先默认 **Full access**，并保留各自支持的原生模式（如 **Supervised**、**Default**、**Auto edit**、**Allow all** 或 **YOLO**），工具审批与提问都会直接转发到聊天面板。
+- **omp** 在任何模式下都会沿用你自己的 `tools.approval` 单项工具规则（来自 omp 设置或论文文件夹）：设为 `allow` 的工具即使在 **Supervised** 下也不会询问。子智能体一经批准，其工具调用不再逐一询问。**Supervised** 在调用 Papilot 的论文工具前也会询问。协作模式暂不提供 omp，因为 Papilot 还无法可靠地把它的改动限制在分配的文件内。
 
 权限选择会在当前浏览器或桌面端中按智能体分别记住；只读的 `/ai-review` 任务始终保持只读。下一步：前往[技能、写作记忆与附件](skills-and-memory.md)定制提示技能、持久偏好与附件上传。

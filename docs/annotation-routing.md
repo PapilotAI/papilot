@@ -2,7 +2,7 @@
 
 An opt-in multi-agent mode that routes each PDF annotation into a matching **task lane**. Single-model lanes run directly while lanes configured with 2–4 models race in parallel, with deterministic LaTeX/citation fidelity checks and a blind rigorous judge selecting the default proposal and exposing competing options inline on the PDF.
 
-Open **Settings → Experiments**, then turn on **Enable collaboration mode**. It works with any agents connected in **Settings → Agents** (Codex is not required). Turning it off hides new choices while existing tasks can continue.
+Open **Settings → Experiments**, then turn on **Enable collaboration mode**. It works with any agents connected in **Settings → Agents** except omp (Codex is not required). Turning it off hides new choices while existing tasks can continue.
 
 ## Choosing a strategy in a task
 

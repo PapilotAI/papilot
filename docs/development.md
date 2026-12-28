@@ -2,7 +2,7 @@
 
 Developer setup, automated verification, website statistics operations, release procedures and review-engine architecture for Papilot. For everyday writing and troubleshooting, see the [user guide](guide.md) ([简体中文](guide.zh-CN.md)). For pull-request basics, start with [Contributing](../.github/CONTRIBUTING.md).
 
-Papilot is built with TypeScript, React/Vite, Fastify, `node:sqlite`, Electron, the official Codex app-server over stdio, the bundled Pi SDK for Papilot Writer, native Pi over RPC, the Claude and Cursor SDKs, the Antigravity CLI, ZCode CLI, and ACP adapters for Copilot, Grok, Kimi, DeepSeek, Qwen, OpenCode, Qoder, CodeBuddy and WorkBuddy (plus the VS Code extension in `vscode/`).
+Papilot is built with TypeScript, React/Vite, Fastify, `node:sqlite`, Electron, the official Codex app-server over stdio, the bundled Pi SDK for Papilot Writer, native Pi over RPC, the Claude and Cursor SDKs, the Antigravity CLI, ZCode CLI, and ACP adapters for Copilot, Grok, Kimi, DeepSeek, Qwen, OpenCode, Qoder, CodeBuddy, WorkBuddy and omp (plus the VS Code extension in `vscode/`).
 
 ## Local development and checks
 

@@ -98,8 +98,7 @@ export function pageGlyphOutlines(
     outline: GlyphOutline;
     used: boolean;
   };
-  const grid = new Map<string, Entry[]>();
-  const key = (cx: number, cy: number) => `${cx}:${cy}`;
+  const grid = new Map<number, Map<number, Entry[]>>();
   try {
     const view = new DataView(api.memory.buffer, api.output_ptr(), length);
     for (let off = 0; off + 44 <= length; off += 44) {
@@ -117,11 +116,17 @@ export function pageGlyphOutlines(
                 view.getFloat32(off + 40, true),
               ]
             : undefined,
-        k = key(Math.floor(x / cell), Math.floor(y / cell));
-      let bucket = grid.get(k);
+        cx = Math.floor(x / cell),
+        cy = Math.floor(y / cell);
+      let column = grid.get(cx);
+      if (!column) {
+        column = new Map();
+        grid.set(cx, column);
+      }
+      let bucket = column.get(cy);
       if (!bucket) {
         bucket = [];
-        grid.set(k, bucket);
+        column.set(cy, bucket);
       }
       bucket.push({
         x,
@@ -145,9 +150,12 @@ export function pageGlyphOutlines(
             cy = Math.floor(ty / cell);
           let best: Entry | undefined,
             bestDist = tol;
-          for (let dx = -1; dx <= 1; dx++)
+          // Equal distances keep the first match, in column then row order.
+          for (let dx = -1; dx <= 1; dx++) {
+            const column = grid.get(cx + dx);
+            if (!column) continue;
             for (let dy = -1; dy <= 1; dy++) {
-              const bucket = grid.get(key(cx + dx, cy + dy));
+              const bucket = column.get(cy + dy);
               if (!bucket) continue;
               for (const entry of bucket) {
                 if (entry.used) continue;
@@ -161,6 +169,7 @@ export function pageGlyphOutlines(
                 }
               }
             }
+          }
           if (!best) return undefined;
           best.used = true;
           driftX = best.x - ox;

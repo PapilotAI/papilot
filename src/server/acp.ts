@@ -63,6 +63,11 @@ export interface AcpProfile {
   // model); model and effort changes are still confirmed before prompting.
   discoverEfforts?: boolean;
   permissionModes?: Record<string, { value?: string; label: string; detail: string }>;
+  /** Permissions an agent fixes with launch arguments, having no per-session
+   *  setting. SessionAcpAgent runs each choice in a process of its own. */
+  launchPermissions?: Record<string, { args: string[]; label: string; detail: string }>;
+  /** The agent lists models only once a model provider is signed in. */
+  requireModels?: true;
 }
 const permissionModes = {
   default: { label: 'Default', detail: 'Ask before tools' },
@@ -258,6 +263,7 @@ export class AcpAgent extends Adapter {
       const sessionCapabilities = this.capabilities.sessionCapabilities || {};
       if (sessionCapabilities.delete) await this.rpc('session/delete', { sessionId: probe.sessionId });
       else if (sessionCapabilities.close) await this.rpc('session/close', { sessionId: probe.sessionId });
+      if (this.profile.requireModels && !this.catalog.length) throw new Error(`${this.name} has no signed-in model provider`);
       await removeProbe();
       if (generation !== this.generation) throw new Error(`${this.name} disconnected.`);
       this.ready = true;
@@ -548,8 +554,12 @@ export class AcpAgent extends Adapter {
       if (!wait) return;
       if (wait.timer) clearTimeout(wait.timer);
       this.pending.delete(message.id);
-      if (message.error) wait.reject(new Error(message.error.message || `${this.name} request failed.`));
-      else wait.resolve(message.result);
+      if (message.error) {
+        // The ACP SDK reports an unexpected failure as "Internal error" and puts the reason in data.details.
+        const { message: text, data } = message.error;
+        const details = (!text || text === 'Internal error') && typeof data?.details === 'string' ? data.details.trim() : '';
+        wait.reject(new Error(details || text || `${this.name} request failed.`));
+      } else wait.resolve(message.result);
       return;
     }
     if (message.method === 'session/update') { this.update(message.params); return; }

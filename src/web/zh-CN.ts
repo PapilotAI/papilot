@@ -486,6 +486,8 @@ export const zhCN: Record<string, string> = {
   'Uses DeepSeek Harness and the providers configured in dsh.': '使用 DeepSeek Harness，以及在 dsh 中配置的模型服务商。',
   'Uses Qwen Code and its saved login.': '使用 Qwen Code 及其已保存的登录。',
   'Uses OpenCode with the providers and models you have connected.': '使用 OpenCode 中已连接的模型服务商与模型。',
+  'Uses omp with the providers and models you have connected.': '使用 omp 中已连接的模型服务商与模型。',
+  'Run omp in your terminal, then enter /login.': '在终端中运行 omp，然后输入 /login。',
   'Changelog': '更新日志',
   'Contribute': '参与贡献',
 

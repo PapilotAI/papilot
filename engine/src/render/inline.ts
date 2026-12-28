@@ -43,6 +43,7 @@ import { partition, regions } from "./plan.ts";
 import { encodeTextLine } from "../text-lines.ts";
 const RUN_GAP = 3,
   MARGIN = 900;
+const round2 = (n: number) => Math.round(n * 100) / 100;
 // Changed regions closer than this share one crop.
 export const JOIN_GAP = 90;
 export interface Row {
@@ -400,15 +401,32 @@ export function changedLineBounds(
 }
 // White is the page background. A contrast threshold would discard faint
 // coloured ink at a crop edge even though the PDF comparison can see it.
+function rowPixels(image: Raster, row: number) {
+  const start = row * image.stride;
+  return image.pixels.subarray(start, start + image.width * image.channels);
+}
 function inkRows(image: Raster): boolean[] {
   return Array.from({ length: image.height }, (_, row) =>
-    image.pixels
-      .subarray(
-        row * image.stride,
-        row * image.stride + image.width * image.channels,
-      )
-      .some((channel) => channel !== 255),
+    rowPixels(image, row).some((channel) => channel !== 255),
   );
+}
+function inkBounds(image: Raster, width: number, height: number): Rect | undefined {
+  let x0 = image.width, y0 = image.height, x1 = 0, y1 = 0;
+  for (let y = 0; y < image.height; y++) {
+    const row = rowPixels(image, y);
+    let first = 0, last = row.length - 1;
+    while (first <= last && row[first] === 255) first++;
+    if (first > last) continue;
+    while (row[last] === 255) last--;
+    // Either end can fall on any colour channel of the outermost pixel.
+    x0 = Math.min(x0, Math.floor(first / image.channels));
+    x1 = Math.max(x1, Math.floor(last / image.channels) + 1);
+    y0 = Math.min(y0, y);
+    y1 = y + 1;
+  }
+  if (!y1) return;
+  const dx = width / image.width, dy = height / image.height;
+  return [round2(x0 * dx), round2(y0 * dy), round2(x1 * dx), round2(y1 * dy)];
 }
 export function snap(
   document: PdfDocument,
@@ -530,15 +548,32 @@ export class Strips {
     right = Math.min(page.width, right);
     if (bottom - top < 0.1 || right - left < 0.1) return null;
     const clip: Rect = [left, top, right, bottom];
-    // A strip that shows nothing, such as the space above a band printed
-    // across both columns, is not written.
-    if (
-      !page.lines.some((line) =>
-        line.chars.some((char) => containsCenter(clip, char.rect)),
-      ) &&
-      page.raster(clip, 2, false, true, false, true).pixels.every((p) => p === 255)
-    )
-      return null;
+    const text = page.lines
+      .map((line) => {
+        const chars = line.chars
+          .filter((char) => containsCenter(clip, char.rect))
+          .map((char) => ({
+            text: char.text,
+            rect: [
+              char.rect[0] - left,
+              char.rect[1] - top,
+              char.rect[2] - left,
+              char.rect[3] - top,
+            ] as Rect,
+          }));
+        return chars.length ? encodeTextLine(chars) : null;
+      })
+      .filter((line): line is NonNullable<typeof line> => Boolean(line?.text.trim()));
+    const stripWidth = round2(right - left),
+      stripHeight = round2(bottom - top),
+      fullWidth = round2(page.width);
+    // A wordless crop can be a figure, a thin rule or just empty space.
+    let ink: Rect | undefined;
+    if (!text.length) {
+      const image = page.raster(clip, 2, false, true, false, true);
+      ink = inkBounds(image, stripWidth, stripHeight);
+      if (!ink) return null;
+    }
     // Red and green say that words were removed or added; a light blue,
     // that words moved here or away unchanged (see `drawn`).
     // Keep unchanged context readable in the PDF's original colours, even
@@ -559,32 +594,15 @@ export class Strips {
         rect: [x - left, y - top, r - left, b - top],
       }];
     });
-    const text = page.lines
-      .map((line) => {
-        const chars = line.chars
-          .filter((char) => containsCenter(clip, char.rect))
-          .map((char) => ({
-            text: char.text,
-            rect: [
-              char.rect[0] - left,
-              char.rect[1] - top,
-              char.rect[2] - left,
-              char.rect[3] - top,
-            ] as Rect,
-          }));
-        return chars.length ? encodeTextLine(chars) : null;
-      })
-      .filter((line): line is NonNullable<typeof line> => Boolean(line?.text.trim()));
-    const stripWidth = Math.round((right - left) * 100) / 100,
-      fullWidth = Math.round(page.width * 100) / 100;
     return {
       src: clean,
       ...(overlay.length ? { overlay } : {}),
+      ...(ink ? { ink } : {}),
       clean,
       width: stripWidth,
-      height: Math.round((bottom - top) * 100) / 100,
-      top: Math.round(top * 100) / 100,
-      ...(left > 0 ? { left: Math.round(left * 100) / 100 } : {}),
+      height: stripHeight,
+      top: round2(top),
+      ...(left > 0 ? { left: round2(left) } : {}),
       ...(stripWidth < fullWidth - 1 ? { pageWidth: fullWidth } : {}),
       page: number + 1,
       label: page.label,
@@ -1118,7 +1136,6 @@ function collectPageColumns(
   document: PdfDocument,
 ): PageColumnLayout[] | undefined {
   const result: PageColumnLayout[] = [];
-  const round2 = (n: number) => Math.round(n * 100) / 100;
   for (let i = 0; i < document.length; i++) {
     const page = document.page(i);
     if (!page.twoColumns) continue;

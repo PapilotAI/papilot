@@ -310,7 +310,7 @@ function profileFixture(profile: typeof ACP_PROFILES[keyof typeof ACP_PROFILES],
       if (!message.method) return;
       const { id, method, params } = message;
       if (method === 'initialize') rpc.reply(id, { protocolVersion: 1, agentCapabilities: capabilities, authMethods: authMethods.map(id => ({ id })) });
-      else if (method === 'authenticate' && authError) rpc.send({ id, error: { code: -32000, message: 'Authentication required' } });
+      else if (method === 'authenticate' && authError) rpc.send({ id, error: { code: -32000, message: 'Authentication required', data: { details: 'token file missing' } } });
       else if (method === 'session/new' || method === 'session/resume' || method === 'session/load') rpc.reply(id, { sessionId: params.sessionId || `session-${++serial}`, ...structuredClone(session) });
       else if (method === 'session/prompt') onPrompt(message, rpc);
       else if (method === 'session/set_config_option') rpc.reply(id, { configOptions: session.configOptions?.map((option: any) => option.id === params.configId ? { ...option, currentValue: params.value } : option) });

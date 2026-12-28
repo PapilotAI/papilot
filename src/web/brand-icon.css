@@ -13,6 +13,7 @@
 :where(.brand-icon[data-brand=qoder]){--brand-color:#064238}
 :where(.brand-icon[data-brand=codebuddy]){--brand-color:#1a368a}
 :where(.brand-icon[data-brand=workbuddy]){--brand-color:#4c1d95}
+:where(.brand-icon[data-brand=omp]){--brand-color:#701a75}
 :where(.brand-icon[data-brand=zcode]){--brand-color:#6c2d0c}
 :where(.brand-icon[data-brand=git]){--brand-color:#de4c36}
 :where(.brand-icon[data-brand=latex]){--brand-color:var(--text-2)}
@@ -46,6 +47,7 @@
 :where(:root[data-theme="dark"] .brand-icon[data-brand=qoder]){--brand-color:#2dd4bf}
 :where(:root[data-theme="dark"] .brand-icon[data-brand=codebuddy]){--brand-color:#73b2ff}
 :where(:root[data-theme="dark"] .brand-icon[data-brand=workbuddy]){--brand-color:#c4b5fd}
+:where(:root[data-theme="dark"] .brand-icon[data-brand=omp]){--brand-color:#f0abfc}
 :where(:root[data-theme="dark"] .brand-icon[data-brand=zcode]){--brand-color:#fbbf24}
 :where(:root[data-theme="dark"] .brand-icon[data-brand=mistral]){--brand-color:#fb923c}
 :where(:root[data-theme="dark"] .brand-icon[data-brand=minimax]){--brand-color:#fb5b75}

@@ -423,6 +423,15 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
   }, [document, readingPdf, Boolean(reader), crop]);
   const [railSlot, setRailSlot] = useState<HTMLDivElement | null>(null);
   const frame = useRef<HTMLIFrameElement>(null), viewport = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const host = frame.current?.ownerDocument;
+    if (!document || !host) return;
+    // Native popover light dismiss stops at the iframe boundary. Let the
+    // same pointer interaction reach the review (e.g. to select text).
+    const dismissPicker = () => host.querySelector<HTMLElement>('.agent-picker-panel:popover-open')?.hidePopover();
+    document.addEventListener('pointerdown', dismissPicker, true);
+    return () => document.removeEventListener('pointerdown', dismissPicker, true);
+  }, [document]);
   const readyRef = useRef(ready); readyRef.current = ready;
   const following = useRef(onCurrentChange); following.current = onCurrentChange;
   const opening = useRef(onOpenSource); opening.current = onOpenSource;

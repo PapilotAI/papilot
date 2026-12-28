@@ -135,9 +135,8 @@ export function renderedStrips(block: ChangeBlock): Strip[] {
   ];
 }
 
-// True when a strip's actual content box (text glyphs when available, else the
-// strip box) retains enough visible width inside [visLeft, visRight] to be read
-// and acted on instead of exposing only trailing margin/gutter whitespace.
+// True when enough of a strip's content is visible inside [visLeft, visRight]
+// to read and act on the change, beyond the margin or gutter.
 export function stripReadableInCrop(
   strip: Strip,
   visLeft: number,
@@ -920,16 +919,18 @@ export function paperPlan({
 
 // Both versions side by side (ComparePages).
 
-// The lines a crop shows, within it: its words' box, a little wider, or the
-// whole crop when it has no words, such as a figure.
-export function scope(strip: Strip): [number, number, number, number] {
+// Pad the crop's lines or, for a wordless crop, its painted content.
+export function scope(strip: Strip): Rect {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const line of strip.text ?? []) {
     const rect = lineRect(line);
     if (!rect) continue;
     x0 = Math.min(x0, rect[0]); y0 = Math.min(y0, rect[1]); x1 = Math.max(x1, rect[2]); y1 = Math.max(y1, rect[3]);
   }
-  if (!(x1 > x0 && y1 > y0)) return [0, 0, strip.width, strip.height];
+  if (!(x1 > x0 && y1 > y0)) {
+    if (!strip.ink) return [0, 0, strip.width, strip.height];
+    [x0, y0, x1, y1] = strip.ink;
+  }
   return [Math.max(0, x0 - 3), Math.max(0, y0 - 2), Math.min(strip.width, x1 + 3), Math.min(strip.height, y1 + 2)];
 }
 
@@ -995,4 +996,31 @@ export function freeSlot(taken: { top: number; bottom: number }[], from: number)
   for (let top = Math.max(BAR_SPACING, from); top + BAR_HEIGHT <= 1; top += 0.005) if (fits(top)) return top;
   for (let top = Math.min(from, 1 - BAR_HEIGHT); top >= BAR_SPACING; top -= 0.005) if (fits(top)) return top;
   return Math.min(Math.max(from, BAR_SPACING), 1 - BAR_HEIGHT);
+}
+
+// A gap between two crops too low to hold a line of text.
+const CROP_GAP = 8;
+/** One change's crops on a page, grouped in reading order for a shared outline. */
+export function cropRuns(strips: Strip[]) {
+  const runs: { strips: Strip[]; left: number; top: number; width: number; height: number }[] = [];
+  for (const strip of strips) {
+    const left = strip.left ?? 0, top = strip.top ?? 0, run = runs.at(-1),
+      // The renderer writes strip positions and sizes to hundredths of a point.
+      gap = run ? Math.round(Math.abs(top - (run.top + run.height)) * 100) / 100 : Infinity;
+    if (run && gap < CROP_GAP && Math.abs(left - run.left) < 1 && Math.abs(strip.width - run.width) < 1) {
+      run.strips.push(strip);
+      run.height = Math.max(run.height, top + strip.height - run.top);
+    } else runs.push({ strips: [strip], left, top, width: strip.width, height: strip.height });
+  }
+  return runs.map((run) => {
+    const scopes = run.strips.map((strip) => {
+      const [x0, y0, x1, y1] = scope(strip), dx = (strip.left ?? 0) - run.left, dy = (strip.top ?? 0) - run.top;
+      return [x0 + dx, y0 + dy, x1 + dx, y1 + dy] as Rect;
+    });
+    const shade: Rect = [
+      Math.min(...scopes.map((r) => r[0])), Math.min(...scopes.map((r) => r[1])),
+      Math.max(...scopes.map((r) => r[2])), Math.max(...scopes.map((r) => r[3])),
+    ];
+    return { ...run, shade };
+  });
 }

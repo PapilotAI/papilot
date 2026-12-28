@@ -2239,6 +2239,7 @@ export class PdfPage {
     origin = false,
     alpha = false,
     annots = false,
+    raw = false,
   ): Raster {
     const offset = (n: number) =>
       origin ? (n - 0.001) * scale : Math.floor(n * scale);
@@ -2305,6 +2306,9 @@ export class PdfPage {
             );
         }
       });
+      // Pixels that are only compared keep PDFium's own order.
+      if (raw)
+        return { width, height, channels: 4, stride: width * 4, pixels: bitmapBytes(bitmap).slice() };
       const bgra = bitmapBytes(bitmap),
         channels = gray ? 1 : alpha ? 4 : 3,
         stride = width * channels,
