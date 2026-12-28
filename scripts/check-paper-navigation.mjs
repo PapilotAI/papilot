@@ -153,11 +153,18 @@ try {
       await expect(options.first()).toContainText('Proofread');
       await area.press('Tab');
       await expect(page.locator('.composer-skill .skill-chip')).toContainText('Proofread');
-    }
-    await page.setViewportSize({ width: 1024, height: 320 });
+    } else await page.setViewportSize({ width: 1024, height: 320 });
     await area.fill('Draft line\n'.repeat(12) + '@');
-    await area.evaluate(el => el.closest('.composer-wrap').scrollIntoView({ block: 'end', behavior: 'instant' }));
     await expect(options.first()).toContainText('fig:ablation');
+    if (withSkill) {
+      for (let i = 0; i < 4; i++) await area.press('ArrowDown');
+      const discussion = options.nth(4);
+      await expect(discussion).toContainText('@§3');
+      await expect(discussion).toHaveAttribute('aria-selected', 'true');
+      await page.setViewportSize({ width: 1024, height: 320 });
+      await expect(discussion).toHaveAttribute('aria-selected', 'true');
+    }
+    await area.evaluate(el => el.closest('.composer-wrap').scrollIntoView({ block: 'end', behavior: 'instant' }));
     await expect.poll(() => list.evaluate(node => {
       let clipTop = visualViewport.offsetTop, clipBottom = clipTop + visualViewport.height;
       for (let parent = node.parentElement; parent; parent = parent.parentElement) {
@@ -168,9 +175,10 @@ try {
       }
       const rect = node.getBoundingClientRect();
       const option = node.querySelector('[aria-selected=true]').getBoundingClientRect();
+      const top = rect.top + node.clientTop;
       return rect.height >= option.height && rect.top >= clipTop && rect.bottom <= clipBottom &&
         rect.left >= visualViewport.offsetLeft && rect.right <= visualViewport.offsetLeft + visualViewport.width &&
-        option.top >= rect.top && option.bottom <= rect.bottom;
+        option.top >= top && option.bottom <= top + node.clientHeight;
     })).toBe(true);
     if (withSkill) await page.screenshot({ animations: 'disabled', path: 'test-results/chat-mentions-clipped.png' });
     await area.fill('');

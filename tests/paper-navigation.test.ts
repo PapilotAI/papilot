@@ -139,6 +139,20 @@ test('explicit path prefixes immediately after CJK prose keep their scope', () =
   assert.deepEqual(linkedPaths('见/tmp/main.tex:42', 'inlineCode'), [encodeURI('见/tmp/main.tex:42')]);
 });
 
+test('Windows paths keep their drive or relative prefix after CJK prose', () => {
+  const roots = ['C:\\tmp'];
+  for (const path of ['C:\\tmp\\main.tex:42', 'C:/tmp/main.tex:42', '.\\main.tex:42']) {
+    const links = linkedPaths('见' + path + '。');
+    assert.deepEqual(links, [encodeURI(path)]);
+    assert.deepEqual(paperReference(links[0], roots), { file: 'main.tex', lines: [41, 42] });
+  }
+  const parent = linkedPaths('已修改..\\refs.bib:4的内容');
+  assert.deepEqual(parent, [encodeURI('..\\refs.bib:4')]);
+  assert.equal(paperReference(parent[0], roots), null);
+  assert.deepEqual(linkedPaths('main.tex:3和.\\refs.bib:4'), ['main.tex:3', encodeURI('.\\refs.bib:4')]);
+  assert.deepEqual(linkedPaths('见.\\main.tex:42', 'inlineCode'), [encodeURI('见.\\main.tex:42')]);
+});
+
 test('bare references handle unspaced CJK text without rescanning long paragraphs', () => {
   assert.deepEqual(linkedPaths('见main.tex:42。'), ['main.tex:42']);
   assert.deepEqual(linkedPaths('已修改main.tex:42的内容'), ['main.tex:42']);

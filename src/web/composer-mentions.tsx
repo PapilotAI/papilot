@@ -108,6 +108,17 @@ export function replaceTrigger(area: HTMLTextAreaElement, trigger: NonNullable<R
 }
 
 type Choice = Skill | Mention;
+
+function revealActiveOption(menu: HTMLElement) {
+  const option = menu.querySelector<HTMLElement>('[aria-selected=true]');
+  if (!option) return;
+  const rect = option.getBoundingClientRect();
+  const top = menu.getBoundingClientRect().top + menu.clientTop;
+  const bottom = top + menu.clientHeight;
+  if (rect.top < top) menu.scrollTop += rect.top - top - 6;
+  else if (rect.bottom > bottom) menu.scrollTop += rect.bottom - bottom + 6;
+}
+
 const menuHeight = 300;
 export function CompletionMenu({ id, paper, matches, active, onPick, onActive, empty }: {
   id: string; paper: boolean; matches: Choice[]; active: number; onPick: (item: Choice) => void; onActive: (index: number) => void; empty: string;
@@ -156,6 +167,9 @@ export function CompletionMenu({ id, paper, matches, active, onPick, onActive, e
       node.style.bottom = flip ? 'auto' : origin + form.clientHeight - Math.max(edge, top) + 'px';
     };
     position();
+    // A smaller scrollport can hide the current selection without changing it.
+    const menuObserver = new ResizeObserver(() => revealActiveOption(node));
+    menuObserver.observe(node);
     const observer = new ResizeObserver(position);
     observer.observe(form);
     for (const parent of clips) {
@@ -166,6 +180,7 @@ export function CompletionMenu({ id, paper, matches, active, onPick, onActive, e
     view.visualViewport?.addEventListener('resize', position);
     view.visualViewport?.addEventListener('scroll', position);
     return () => {
+      menuObserver.disconnect();
       observer.disconnect();
       for (const parent of clips) parent.removeEventListener('scroll', position);
       view.removeEventListener('resize', position);
@@ -173,13 +188,7 @@ export function CompletionMenu({ id, paper, matches, active, onPick, onActive, e
       view.visualViewport?.removeEventListener('scroll', position);
     };
   }, []);
-  useLayoutEffect(() => {
-    const node = menu.current!, option = node.querySelector<HTMLElement>('[aria-selected=true]');
-    if (!option) return;
-    const top = option.getBoundingClientRect().top - node.getBoundingClientRect().top;
-    if (top < 0) node.scrollTop += top - 6;
-    else if (top + option.offsetHeight > node.clientHeight) node.scrollTop += top + option.offsetHeight - node.clientHeight + 6;
-  }, [active, matches]);
+  useLayoutEffect(() => revealActiveOption(menu.current!), [active, matches]);
   return <div ref={menu} className="skill-menu" role="listbox" id={id} aria-label={paper ? t('Paper') : t('Skills')}
     onScroll={windowed ? event => setFirst(Math.floor(event.currentTarget.scrollTop / row)) : undefined}
     onMouseDown={event => event.preventDefault()} onClick={event => event.stopPropagation()}>
