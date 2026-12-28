@@ -4,6 +4,8 @@
 
 ![逐条审阅排版前后的 PDF 修改对比](../../assets/readme-showcase/why-review.zh-CN.png)
 
+选中改动后，底色标出相关行，红绿标记显示具体改动。例如，行内求和公式的上限从 `N` 改成 `M` 时，原来的 `N` 标红，新的 `M` 标绿，未改动的下限保持原样。
+
 - **逐条拍板或批量决定**：修改会直接在完整 PDF 原位展示并配全篇改动导航条，每张改动卡片展示排版后的 **Before**（修改前）与 **After**（修改后）版面对比，点 **LaTeX** 可在工作区 **Source** 编辑器打开对应文件；包含多处编辑的卡片顶部提供批注编号芯片（`1`、`2`……）或 **N 处编辑** 菜单，支持逐小项独立接受/拒绝或打开其他涉及的文件。审阅工具栏上的 **Accept all** 与 **Reject all** 只作用于**尚未决定**的改动——你已经接受、拒绝或评论过的条目保持不变，且按一次 **Undo**（`⌘Z` / `Ctrl+Z`）即可整批撤回。
 - **双页并排全文对比**：在桌面宽屏（≥ 720 px）的审阅工具栏点击双页按钮，即可将修改前后的完整页面按内容对齐左右并排展示（左删红、右增绿，中间列展示带编号的改动条）；点击改动条或对应修改可同时高亮双侧行并展开接受、拒绝、评论与 LaTeX 源码操作，再次点击或按 `Escape` 取消选中。Papilot 会记住你的布局选择，并在切换时保持当前阅读页、目录、缩放与查找状态同步。
 - **参考文献自动核验**：`.bib` 条目的增删改会按完整条目审阅，并自动向 doi.org、arXiv、Crossref 和 DBLP 核对标题、作者与年份（标记为 **Verified**、**Differs from the record**、**Not verified** 或 **Could not check**；可在 **Settings → Review preferences → Check references online** 开关，或随时在侧边栏 **Research Tools → Reference check** 检查全篇文献）。带警告的条目不会被 **Accept all** 自动放行，可核实后手动确认或标记 **I checked it myself**。
