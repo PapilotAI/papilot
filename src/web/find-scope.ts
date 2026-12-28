@@ -35,6 +35,8 @@ export function isRegionUsable(region: Element | null, doc: Document): region is
   if (region.closest('[hidden], [inert]')) return false;
   const html = region as HTMLElement;
   if (html.clientHeight <= 0 && html.getBoundingClientRect().height <= 0) return false;
+  const style = doc.defaultView?.getComputedStyle(html);
+  if (style && (style.visibility === 'hidden' || style.visibility === 'collapse' || style.display === 'none')) return false;
   const openDialog = topmostOpenDialog(doc);
   if (openDialog && !openDialog.contains(region)) return false;
   return true;

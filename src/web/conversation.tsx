@@ -58,6 +58,13 @@ import { AnsweredQuestions, ComposerNotice, questionsOf, RequestCard, useDockedR
 import type { AnswerDraft } from './question-draft.ts';
 import { distanceFromEnd, RESUME_DISTANCE_PX, ScrollFollow } from './scroll-follow.ts';
 import { apartFromFailures, openTurns, toolState, turnOf, turnProcesses, type TurnProcess } from './turn-process.ts';
+
+const draftSkillClearedListeners = new Map<string, Set<(skillId: string) => void>>();
+function notifyDraftSkillCleared(taskId: string, skillId: string) {
+  const listeners = draftSkillClearedListeners.get(taskId);
+  if (!listeners) return;
+  for (const listener of listeners) listener(skillId);
+}
 import { chatOwnsFind, isFindShortcut, trackFindScope } from './find-scope.ts';
 import { deriveTimelineMinimapItems, TIMELINE_MINIMAP_MIN_ITEMS, TIMELINE_MINIMAP_TARGET_OFFSET, type TimelineMinimapItem } from './timeline-minimap.ts';
 import { TimelineMinimap } from './timeline-minimap.tsx';
@@ -663,6 +670,19 @@ export function createConversation(api: ConversationApi) {
     const [skill, setSkill] = useState<Skill | null>(() => skills.find(item => item.id === browserStorage.getItem('papilot:draft-skill:' + task.id)) || null);
     const restoringSkill = useRef(browserStorage.getItem('papilot:draft-skill:' + task.id));
     useEffect(() => {
+      const clear = (clearedId: string) => {
+        if (restoringSkill.current === clearedId) restoringSkill.current = null;
+        setSkill(current => current?.id === clearedId ? null : current);
+      };
+      let listeners = draftSkillClearedListeners.get(task.id);
+      if (!listeners) draftSkillClearedListeners.set(task.id, listeners = new Set());
+      listeners.add(clear);
+      return () => {
+        listeners.delete(clear);
+        if (!listeners.size) draftSkillClearedListeners.delete(task.id);
+      };
+    }, [task.id]);
+    useEffect(() => {
       const saved = skills.find(item => item.id === restoringSkill.current);
       if (saved) { restoringSkill.current = null; setSkill(saved); }
     }, [skills]);
@@ -1081,8 +1101,9 @@ export function createConversation(api: ConversationApi) {
           if (lastKeystroke.current <= sentAt) lastKeystroke.current = 0;
           if (skill) {
             setSkill(current => current === skill ? null : current);
-            // The chat may have closed since, and would bring the skill back when it opens.
+            // The chat may have closed or remounted since; clear storage and notify any mounted instance for this task.
             if (browserStorage.getItem('papilot:draft-skill:' + task.id) === skill.id) browserStorage.removeItem('papilot:draft-skill:' + task.id);
+            notifyDraftSkillCleared(task.id, skill.id);
           }
           refresh();
         }

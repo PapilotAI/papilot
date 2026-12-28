@@ -114,7 +114,7 @@ test('every failure of a finished group gets a line of its own, in order', () =>
   assert.deepEqual(ids([ok('a'), ok('b'), bad('c'), ok('d'), bad('e')]), [['a', 'b'], ['c'], ['d'], ['e']]);
   const steps = [ok('a'), ok('b')];
   assert.equal(apartFromFailures(steps)[0], steps, 'a group without failures stays as it is');
-  assert.deepEqual(ids([item('route', 'tool', { text: 'workflow_route · 2' }), bad('b')]), [['route', 'b']], 'a dispatch card shows its own');
+  assert.deepEqual(ids([item('route', 'tool', { text: 'workflow_route · 2' }), bad('b')]), [['route'], ['b']], 'failed steps split out of a dispatch group so Details & steps cannot hide them');
 });
 
 test('a held message belongs to the task and is taken once', () => {
