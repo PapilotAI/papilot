@@ -2724,6 +2724,18 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (item.type === 'mcpToolCall') { entry.type = 'tool'; entry.text = `${item.server} / ${item.tool}`; }
     if (item.type === 'toolCall') {
       entry.type = 'tool';
+      if (['failed', 'declined', 'interrupted'].includes(item.status)) {
+        // Even an error message can quote a submitted secret. Keep only the
+        // status for the entire call if any of its answers was private.
+        const secret = previous?.meta?.answered?.some(answer => answer.secret) || [...this.requests.values()].some(request =>
+          request.taskId === task.id && request.method === 'item/tool/requestUserInput' && request.params.itemId === item.id
+          && request.params.questions?.some((question: AgentQuestion) => question.isSecret));
+        if (secret && previous) entry.text = previous.text;
+        if (!secret) {
+          const detail = [item.detail, item.output, item.error?.message, item.error, item.message].find(value => typeof value === 'string' && value.trim());
+          if (detail) entry.detail = detail.slice(-40000);
+        }
+      }
       if (typeof item.kind === 'string') entry.tool = { kind: item.kind, ...(item.target ? { target: String(item.target) } : {}), ...(item.lines ? { lines: String(item.lines) } : {}), ...(item.place && typeof item.place === 'object' ? { place: item.place as ToolPlace } : {}) };
     }
     if (item.type === 'dynamicToolCall') {
@@ -3101,9 +3113,12 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
   private recordAnswers(request: PendingRequest, answered: AnsweredQuestion[]) {
     this.flush();
     const turn = `${request.taskId}:${request.params.turnId || this.store.task(request.taskId).turnId || request.id}:`;
-    const asked = request.params.itemId ? this.store.item(request.taskId, turn + request.params.itemId) : undefined;
+    const callId = request.params.itemId && turn + request.params.itemId;
+    const asked = callId ? this.store.item(request.taskId, callId) : undefined;
+    // A completion can be the first event for a call. Keep its redaction
+    // metadata under the call ID even when no start event was received.
     if (asked?.type === 'tool') this.store.saveItem({ ...asked, meta: { ...asked.meta, answered } });
-    else this.store.saveItem({ id: `${turn}answer-${request.id}`, taskId: request.taskId, type: 'answer', text: answered.map(entry => entry.question).join('\n'), status: 'completed', createdAt: Date.now(), meta: { answered } });
+    else this.store.saveItem({ id: callId && !asked ? callId : `${turn}answer-${request.id}`, taskId: request.taskId, type: 'answer', text: answered.map(entry => entry.question).join('\n'), status: 'completed', createdAt: Date.now(), meta: { answered } });
   }
   private async invokePaperTool(task: Task, tool: string, args: unknown, current: () => boolean, originRpcId?: string | number) {
     if (!this.paperTools) throw agentToolError('Paper tools are unavailable.');

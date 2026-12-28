@@ -199,6 +199,7 @@ export async function activate(context: vscode.ExtensionContext) {
     if (!task?.worktree) throw new Error(t('The task source is not available yet.'));
     return task.worktree;
   }
+  class InactiveTaskError extends Error {}
   function allowed(view: View, route: string, write: boolean) {
     const pathname = routePath(route);
     const projectId = view.kind === 'paper' ? view.paper.project.id : view.kind === 'review' ? view.project.id : undefined;
@@ -214,6 +215,10 @@ export async function activate(context: vscode.ExtensionContext) {
     }
     if (view.kind === 'chat') {
       const task = snapshot?.tasks.find(task => task.id === selectedTask);
+      // openTask changes authorization before its asynchronous state push.
+      // Only this pre-dispatch rejection is safe for a held send to retry.
+      const target = write && /^\/api\/tasks\/([^/]+)\/messages$/.exec(pathname);
+      if (target && target[1] !== selectedTask) throw new InactiveTaskError(t('This request is not available in this view.'));
       const prefix = task && `/api/tasks/${task.id}/`;
       if (prefix && pathname.startsWith(prefix)) {
         const action = pathname.slice(prefix.length);
@@ -274,7 +279,9 @@ export async function activate(context: vscode.ExtensionContext) {
           value = await vscode.commands.executeCommand(message.command, view.kind === 'paper' ? view.paper : undefined, message.notes);
         } else throw new Error(t('Unknown Papilot action.'));
         await webview.postMessage({ id: message.id, value });
-      } catch (error) { await webview.postMessage({ id: message.id, error: error instanceof Error ? error.message : String(error) }); }
+      } catch (error) {
+        await webview.postMessage({ id: message.id, error: error instanceof Error ? error.message : String(error), ...(error instanceof InactiveTaskError ? { code: 'inactiveTask' } : {}) });
+      }
     }, undefined, context.subscriptions);
     const nonce = randomBytes(24).toString('base64');
     const bundle = view.kind === 'taskPdf' ? 'paper' : view.kind;
@@ -295,6 +302,7 @@ export async function activate(context: vscode.ExtensionContext) {
     } else if (view.kind === 'chat') {
       const task = snapshot?.tasks.find(task => task.id === selectedTask);
       const skills = task ? await backend.api(`/api/projects/${task.projectId}/skills`) : { skills: [] };
+      if (task && task.id !== selectedTask) return;
       await webview.postMessage({ type: 'state', view, snapshot, task, skills: skills.skills });
     } else await webview.postMessage({ type: 'state', view });
   }

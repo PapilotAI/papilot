@@ -169,6 +169,9 @@ export const pendingReviewFeedback = (review: ReviewSummary | null) => {
 /** A message sent while a file was still uploading, and the draft it stands for. */
 export interface HeldSend { alternate: boolean; draft: string }
 
+/** A host rejected the message before dispatch because another task is active. */
+export class InactiveTaskError extends Error {}
+
 // Keep the submission identity separate from text being edited while a request
 // is in flight. Feedback is its own submission and never consumes the draft.
 export class ComposerDraft {
@@ -202,6 +205,7 @@ export class ComposerDraft {
   }
 
   edit(text: string) {
+    this.held = null;
     this.text = text;
     this.revision++;
     this.requestKeys.draft = this.newId();
@@ -217,6 +221,8 @@ export class ComposerDraft {
     const requestStorage = this.key + (source === 'draft' ? ':request' : ':feedback-request');
     const requestKeyParts = [text, skill || '', attachments, notes, ...(browserResources.length ? [browserResources.map(r => r.id)] : []), ...(dispatch ? [dispatch] : [])];
     this.requestKeys[source] = requestId(this.storage, requestStorage, JSON.stringify(requestKeyParts), this.newId);
+    const held = this.held;
+    this.held = null;
     this.sending = true; this.sendingSource = source;
     this.changed();
     const revision = this.revision;
@@ -235,6 +241,10 @@ export class ComposerDraft {
       }
       if (source === 'feedback' || this.revision === revision) this.requestKeys[source] = this.newId();
       return true;
+    } catch (error) {
+      if (!held || !(error instanceof InactiveTaskError)) throw error;
+      if (this.revision === revision) this.held = held;
+      return false;
     } finally {
       this.sending = false; this.sendingSource = null;
       this.changed();

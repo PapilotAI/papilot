@@ -1121,12 +1121,11 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
         files.draft.getSnapshot().entries.map(entry => entry.key), browserResources.draft.getSnapshot().entries.map(entry => entry.key)]);
     }
     function sendHeld() {
-      if (!composer.held || !canSendHeld(task.id)) return;
+      if (!composer.held) return;
       const uploads = [files.draft.getSnapshot(), browserResources.draft.getSnapshot()];
       if (uploads.some(upload => upload.failed) || awaitingManual || editingQueued || blocked || composer.held.draft !== heldDraft()) { composer.release(); return; }
-      if (uploads.some(upload => upload.uploading) || composer.sending || savingModel || savingPermissions || returningSkill) return;
-      const send = composer.release();
-      if (send) void submit({ alternate: send.alternate });
+      if (!canSendHeld(task.id) || uploads.some(upload => upload.uploading) || composer.sending || savingModel || savingPermissions || returningSkill) return;
+      void submit({ alternate: composer.held.alternate });
     }
     const sendHeldRef = useRef(sendHeld); sendHeldRef.current = sendHeld;
     useEffect(sendHeld);
@@ -1733,10 +1732,10 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
                 items={entry}
                 steps={steps}
                 turnUserId={turnUserId}
-                renderItem={item => {
-                  const itemSteps = steps.get(item.id);
-                  const itemNested = Boolean(itemSteps?.some(child => steps.has(child.id)));
-                  return <TimelineEntry key={item.id} item={item} agent={agent} root={root} pages={false} steps={itemSteps} allSteps={itemNested ? steps : undefined}/>;
+                renderItem={(item, rowSteps) => {
+                  const itemSteps = rowSteps.get(item.id);
+                  const itemNested = Boolean(itemSteps?.some(child => rowSteps.has(child.id)));
+                  return <TimelineEntry key={item.id} item={item} agent={agent} root={root} pages={false} steps={itemSteps} allSteps={itemNested ? rowSteps : undefined}/>;
                 }}
               />
               <PageStrip items={entry}/>

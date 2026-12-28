@@ -58,6 +58,30 @@ export function apartFromFailures(entry: TimelineItem[]): TimelineItem[][] {
   return parts;
 }
 
+// Keep the complete dispatch for the worker chips, but render a failed
+// candidate only once, alongside the card with its own steps still attached.
+export function dispatchRows(items: TimelineItem[], steps: Map<string, TimelineItem[]>) {
+  const byId = new Map<string, TimelineItem>(), rowSteps = new Map<string, TimelineItem[]>();
+  const failures: TimelineItem[] = [], details: TimelineItem[] = [];
+  for (const item of items) (toolState(item) === 'failed' ? failures : details).push(item);
+  const queue = [...items];
+  for (const item of queue) {
+    if (byId.has(item.id)) continue;
+    byId.set(item.id, item);
+    const children = steps.get(item.id);
+    if (!children) continue;
+    queue.push(...children);
+    const nested = children.filter(child => {
+      const kind = workflowKind(child);
+      if (toolState(child) !== 'failed' || (kind !== 'workflow_racer' && kind !== 'workflow_judge')) return true;
+      failures.push(child);
+      return false;
+    });
+    if (nested.length) rowSteps.set(item.id, nested);
+  }
+  return { byId, failures, details, rowSteps };
+}
+
 /** Which entries of each finished turn fold together, keyed by entry index. */
 export function turnProcesses(entries: readonly TimelineItem[][], open: ReadonlySet<string>): Map<number, TurnProcess> {
   const result = new Map<number, TurnProcess>();

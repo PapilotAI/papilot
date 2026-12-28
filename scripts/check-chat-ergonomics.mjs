@@ -1,6 +1,8 @@
 import { readyRequirements } from './required-tools-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import Fastify from 'fastify';
 import staticFiles from '@fastify/static';
@@ -220,12 +222,68 @@ async function dispatch() {
   console.log('PASS: Dispatch retains both worker states and shows failed steps outside Details');
 }
 
+async function raceFailure() {
+  const race = `${T}:one:race`, workers = ['First', 'Second'].map(model => ({ model, agent: 'codex', itemId: race + ':' + model }));
+  const entries = [{ clusterId: 'proof', notes: [1], file: 'main.tex', laneId: 'edit', laneName: 'Proofs', mode: 'race', itemId: race, workers }];
+  const items = [
+    ...turn().slice(0, 2),
+    at(`${T}:one:route`, 'tool', 'workflow_route · 1', 3000, { meta: { dispatch: { strategy: 'balanced', router: { agent: 'codex', model: 'Router' }, entries } } }),
+    at(race, 'tool', 'workflow_race · Proofs', 4000, { meta: { raceResult: { winnerItemIds: [workers[1].itemId] } } }),
+    ...workers.map(({ itemId, model }, i) => at(itemId, 'tool', 'workflow_racer · ' + model, 5000 + i, {
+      parent: race, status: i ? 'completed' : 'failed', detail: i ? 'Edited' : 'Candidate timed out',
+    })),
+    ...turn().slice(5),
+  ];
+  const { page, panel, context } = await open({ items, theme: 'dark' });
+  const card = panel.locator('.collab-dispatch-card'), details = card.locator('.collab-dispatch-details');
+  await expect(card.locator('.collab-dispatch-status')).toHaveText('1 failed');
+  await expect(card.locator('.collab-agent-chip.is-winner')).toContainText('Second');
+  await expect(details).not.toHaveAttribute('open');
+  await expect(details.locator('.tool-item.failed')).toHaveCount(0);
+  await expect(details.locator('[data-workflow="workflow_racer"]')).toHaveCount(1);
+  const failure = panel.locator('.thread > .tool-item.failed[data-workflow="workflow_racer"]');
+  await expect(failure.locator('summary')).toBeVisible();
+  await failure.locator('summary').click();
+  await expect(failure.locator('pre')).toHaveText('Candidate timed out');
+  await snap(page, 'race-failure');
+  await context.close();
+  console.log('PASS: A winning race retains the failed candidate outside Details');
+}
+
 async function answeredFailure() {
-  const question = at(`${T}:one:ask`, 'tool', 'AskUserQuestion', 55000, {
-    status: 'failed', tool: { kind: 'ask' }, detail: 'Could not deliver answer',
-    meta: { answered: [{ question: 'Which section?', answers: ['Introduction'] }] },
-  });
-  const { page, panel, context } = await open({ items: [...turn().slice(0, 4), question, ...turn().slice(5)] });
+  // Feed the renderer the persisted result of an SDK failure, starting
+  // with the question the author already answered in the timeline.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-chat-answer-'));
+  const previousData = process.env.PAPILOT_DATA;
+  process.env.PAPILOT_DATA = temp;
+  const [{ Store }, { Workspace }, { ClaudeAgent }] = await Promise.all([
+    import('../src/server/store.ts'), import('../src/server/workspace.ts'), import('../src/server/agents.ts'),
+  ]);
+  const store = new Store(':memory:');
+  class InertAgent extends EventEmitter { close() {} }
+  const claude = new ClaudeAgent(async () => async function* () {
+    yield { type: 'assistant', message: { id: 'prompt', content: [{ type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: {} }] } };
+    yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'ask', is_error: true, content: 'Could not deliver answer' }] } };
+  }, () => null);
+  const workspace = new Workspace(store, new InertAgent(), undefined, { claude });
+  let question;
+  try {
+    const { thread } = await claude.request('thread/start', { cwd: temp });
+    const finished = new Promise(resolve => claude.on('notification', event => { if (event.method === 'turn/completed') resolve(); }));
+    const { turn: run } = await claude.request('turn/start', { threadId: thread.id });
+    store.saveTask({ id: T, agent: 'claude', projectId: 'paper', threadId: thread.id, turnId: run.id, status: 'running' });
+    const id = `${T}:${run.id}:ask`;
+    store.saveItem(at(id, 'tool', 'AskUserQuestion', 55000, {
+      status: 'inProgress', meta: { answered: [{ question: 'Which section?', answers: ['Introduction'] }] },
+    }));
+    await finished;
+    question = store.item(T, id);
+  } finally {
+    workspace.close(); store.close(); fs.rmSync(temp, { recursive: true, force: true });
+    if (previousData === undefined) delete process.env.PAPILOT_DATA;
+    else process.env.PAPILOT_DATA = previousData;
+  }
+  const { page, panel, context } = await open({ items: [...turn().slice(0, 4), { ...question, id: `${T}:one:ask` }, ...turn().slice(5)] });
   await expect(panel.locator('.answered-questions dd')).toHaveText('Introduction');
   const failure = panel.locator('.thread > .tool-item.failed');
   await expect(failure.locator('.tool-status')).toHaveText('Failed');
@@ -581,7 +639,7 @@ async function mobile(theme) {
 
 try {
   // Each part has a page of its own; name some on the command line to run only those.
-  const parts = { formulas, folding, openFailures, dispatch, answeredFailure, shortPanels, scrolling, heldSend, heldSwitch, strayKeys, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  const parts = { formulas, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSwitch, strayKeys, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
   // Some scenarios already open several workspaces. Starting all of them
   // together can starve the upload and keyboard timers on shared runners.
   for (const name of named.length ? named : Object.keys(parts)) await parts[name]();

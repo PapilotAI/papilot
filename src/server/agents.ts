@@ -208,6 +208,10 @@ export const CLAUDE_CLI_MODELS = [
   { model: 'sonnet', displayName: 'Sonnet', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
   { model: 'haiku', displayName: 'Haiku', efforts: [] },
 ];
+class ClaudeTools {
+  readonly items = new Map<string, Item>();
+  readonly secret = new Set<string>();
+}
 interface ClaudeLogin { loggedIn?: boolean; authMethod?: string; apiProvider?: string; email?: string; subscriptionType?: string }
 type Launch = (command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => ChildProcess;
 
@@ -402,7 +406,7 @@ export class ClaudeAgent extends Adapter {
   private async print(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[]) {
     let stopped = false, error = '', stderr = '', denied: string[] = [];
     let promptDirectory: string | undefined;
-    const tools = new Map<string, Item>(), texts = new ClaudeText();
+    const tools = new ClaudeTools(), texts = new ClaudeText();
     try {
       const content: Record<string, unknown>[] = [{ type: 'text', text }];
       for (const file of images) {
@@ -456,7 +460,7 @@ export class ClaudeAgent extends Adapter {
   private async execute(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[]) {
     const abort = new AbortController();
     turn.stop = () => abort.abort();
-    const tools = new Map<string, Item>(), texts = new ClaudeText();
+    const tools = new ClaudeTools(), texts = new ClaudeText();
     let error = '';
     try {
       const query = await this.load();
@@ -475,12 +479,13 @@ export class ClaudeAgent extends Adapter {
           // Calls still reaching this callback require a decision, including
           // explicit ask rules and managed approvals in bypassPermissions mode.
           const id = randomUUID(), question = name === 'AskUserQuestion' && Array.isArray(input.questions);
-          const questions = question ? (input.questions as { question: string; header?: string; options?: AgentQuestionOption[]; multiSelect?: boolean }[]) : [];
+          const questions = question ? (input.questions as { question: string; header?: string; options?: AgentQuestionOption[]; multiSelect?: boolean; isSecret?: boolean }[]) : [];
+          if (questions.some(q => q.isSecret)) tools.secret.add(toolUseID);
           this.approvals.set(id, { resolve, input, kind: question ? 'question' : 'tool', questions: questions.map(q => q.question) });
           signal.addEventListener('abort', () => { if (this.approvals.delete(id)) { resolve({ behavior: 'deny', message: 'The turn was stopped.' }); this.notify('serverRequest/resolved', { threadId: turn.threadId, requestId: id }); } }, { once: true });
           const shown = toolItem(id, name, input);
           this.emit('request', question
-            ? { id, method: 'item/tool/requestUserInput', params: { threadId: turn.threadId, turnId: turn.id, itemId: toolUseID, questions: questions.map((q, index) => ({ id: String(index), header: q.header, question: q.question, options: q.options, ...(q.multiSelect ? { multiSelect: true } : {}) })) } }
+            ? { id, method: 'item/tool/requestUserInput', params: { threadId: turn.threadId, turnId: turn.id, itemId: toolUseID, questions: questions.map((q, index) => ({ id: String(index), header: q.header, question: q.question, options: q.options, ...(q.multiSelect ? { multiSelect: true } : {}), ...(q.isSecret ? { isSecret: true } : {}) })) } }
             : { id, method: shown.type === 'fileChange' ? 'item/fileChange/requestApproval' : 'item/commandExecution/requestApproval', params: { threadId: turn.threadId, turnId: turn.id, reason: title || decisionReason || `${this.name} wants to use ${name}.`, command: shown.type === 'commandExecution' ? shown.command : shown.type === 'fileChange' ? `Edit ${(shown.changes as { path: string }[])[0].path}` : shown.text, ...(shown.type === 'fileChange' ? { paths: (shown.changes as { path: string }[]).map(c => c.path) } : {}) } });
         }),
       };
@@ -502,7 +507,7 @@ export class ClaudeAgent extends Adapter {
     }
   }
   protected explain(error: string) { return explain(error); }
-  private translate(turn: Turn, thread: Thread, message: SDKMessage, tools: Map<string, Item>, texts: ClaudeText, fail: (error: string) => void) {
+  private translate(turn: Turn, thread: Thread, message: SDKMessage, tools: ClaudeTools, texts: ClaudeText, fail: (error: string) => void) {
     if (message.type === 'system' && message.subtype === 'init') {
       if (message.effort && thread.model) this.defaults.set(thread.model, message.effort);
     } else if (message.type === 'stream_event' && !message.parent_tool_use_id) {
@@ -514,13 +519,20 @@ export class ClaudeAgent extends Adapter {
     } else if (message.type === 'assistant' && !message.parent_tool_use_id) {
       message.message.content.forEach((block, index) => {
         if (block.type === 'text' && block.text.trim()) this.item(turn, { id: texts.complete(message.message.id, index, block.text, message.uuid), type: 'agentMessage', text: block.text });
-        else if (block.type === 'tool_use') { const item = toolItem(block.id, block.name, block.input as Record<string, any>); tools.set(block.id, item); this.item(turn, item, false); }
+        else if (block.type === 'tool_use') {
+          const input = block.input as Record<string, any>, item = toolItem(block.id, block.name, input);
+          if (block.name === 'AskUserQuestion' && Array.isArray(input.questions) && input.questions.some(q => q?.isSecret)) tools.secret.add(block.id);
+          tools.items.set(block.id, item);
+          this.item(turn, item, false);
+        }
       });
     } else if (message.type === 'user' && !message.parent_tool_use_id && Array.isArray(message.message.content)) {
       for (const block of message.message.content) {
-        if (block.type !== 'tool_result' || !tools.has(block.tool_use_id)) continue;
-        const item = tools.get(block.tool_use_id)!, output = typeof block.content === 'string' ? block.content : (block.content || []).map(part => part.type === 'text' ? part.text : '').join('\n');
-        this.item(turn, { ...item, status: block.is_error ? 'failed' : 'completed', ...(item.type === 'commandExecution' ? { aggregatedOutput: output.slice(-40000) } : {}) });
+        if (block.type !== 'tool_result' || !tools.items.has(block.tool_use_id)) continue;
+        const item = tools.items.get(block.tool_use_id)!, output = typeof block.content === 'string' ? block.content : (block.content || []).map(part => part.type === 'text' ? part.text : '').join('\n');
+        // A failed question can echo the submitted answers in its result.
+        const detail = item.type === 'toolCall' && block.is_error && !tools.secret.has(item.id) ? output.slice(-40000) : '';
+        this.item(turn, { ...item, status: block.is_error ? 'failed' : 'completed', ...(item.type === 'commandExecution' ? { aggregatedOutput: output.slice(-40000) } : {}), ...(detail ? { detail } : {}) });
       }
     } else if (message.type === 'rate_limit_event') {
       if (message.rate_limit_info.rateLimitType) this.rateLimits.set(message.rate_limit_info.rateLimitType, message.rate_limit_info);

@@ -21,7 +21,8 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 - Fix the selected change being outlined as several boxes, or by a stray line across the whole page, in the side-by-side review: parts of one change that touch now share one outline.
 - Copy formulas from the chat as LaTeX. A selection that includes any part of a formula copies all of it, and an annotated excerpt quotes the LaTeX to the agent too.
 - Scrolling up in the chat, however little, now stops it from following new messages, until you scroll back to the end or click **Latest messages**. Resizing the chat keeps the line you are reading in place.
-- Questions from Claude that accept several answers no longer take just one.
+- Questions from Claude that accept several answers no longer take just one. If a tool fails after you answer, its error stays with your answer. Private answers keep only the tool status.
+- Collaboration shows failed candidates below the dispatch card even when another candidate wins the race.
 
 ### Changed
 

@@ -2071,6 +2071,40 @@ test('several answers reach the agent, and answers stay in the conversation once
     for (const item of calls) claude.emit('notification', { method: 'item/completed', params: { threadId: 'claude-thread', turnId: 'turn-new', item: { ...item, status: 'completed' } } });
     assert.deepEqual(recorded().slice(2).map(item => [item.id.split(':').at(-1), item.meta!.answered]), [
       ['ask-2', [{ question: 'Asked by ask-2?', answers: ['Introduction'] }]], ['ask-3', [{ question: 'Asked by ask-3?', answers: ['Model'] }]]]);
+    for (const [status, diagnostic] of [
+      ['failed', { detail: 'Could not deliver answer' }],
+      ['declined', { output: 'Could not deliver answer' }],
+      ['interrupted', { error: { message: 'Could not deliver answer' } }],
+    ] as const) {
+      for (const isSecret of [false, true]) {
+        const id = status + '-' + isSecret, item = { ...call, id };
+        const params = { threadId: 'claude-thread', turnId: 'turn-new' };
+        claude.emit('notification', { method: 'item/started', params: { ...params, item } });
+        f.workspace.answer(ask(id, [{ id: 'q', question: 'Which section?', isSecret }], id).id, { answers: { q: isSecret ? 'secret-value' : 'Model' } });
+        const result = isSecret ? { ...diagnostic, detail: 'Rejected secret-value', output: 'secret-value' } : diagnostic;
+        claude.emit('notification', { method: 'item/completed', params: { ...params, item: { ...item, status, ...result } } });
+        const saved = f.store.item(f.task.id, f.task.id + ':turn-new:' + id)!;
+        assert.equal(saved.status, status);
+        assert.deepEqual(saved.meta!.answered![0].answers, isSecret ? [] : ['Model']);
+        assert.equal(saved.detail, isSecret ? undefined : 'Could not deliver answer');
+      }
+    }
+    assert.doesNotMatch(JSON.stringify(f.store.items(f.task.id)), /secret-value/);
+    // An adapter may emit its result synchronously from respond(), before
+    // recordAnswers attaches the redacted answer to the timeline.
+    const respond = claude.respond.bind(claude);
+    claude.respond = (id, response) => {
+      respond(id, response);
+      claude.emit('notification', { method: 'item/completed', params: { threadId: 'claude-thread', turnId: 'turn-new', item: { ...call, id: 'sync', status: 'failed', output: 'Rejected secret-value' } } });
+    };
+    f.workspace.answer(ask('sync', [{ id: 'q', question: 'Key?', isSecret: true }], 'sync').id, { answers: { q: 'secret-value' } });
+    claude.respond = respond;
+    assert.doesNotMatch(JSON.stringify(f.store.items(f.task.id)), /secret-value/);
+    // A tool can complete without a corresponding start notification.
+    f.workspace.answer(ask('late', [{ id: 'q', question: 'Key?', isSecret: true }], 'late').id, { answers: { q: 'secret-value' } });
+    claude.emit('notification', { method: 'item/completed', params: { threadId: 'claude-thread', turnId: 'turn-new', item: { ...call, id: 'late', status: 'failed', output: 'Rejected secret-value' } } });
+    assert.equal(f.store.item(f.task.id, f.task.id + ':turn-new:late')?.meta?.answered?.[0].secret, true);
+    assert.doesNotMatch(JSON.stringify(f.store.items(f.task.id)), /secret-value/);
     // A question whose call is not in the timeline never takes another's line.
     claude.emit('notification', { method: 'item/started', params: { threadId: 'claude-thread', turnId: 'turn-new', item: { ...call, id: 'ask-4' } } });
     f.workspace.answer(ask('stray', [{ id: 'q', question: 'Elsewhere?', options }], 'unknown').id, { answers: { q: 'Model' } });

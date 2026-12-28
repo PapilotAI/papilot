@@ -52,7 +52,7 @@ await page.exposeFunction('hostRequest', message => {
   }
   if (message.route.endsWith('/discard')) return { value: {} };
   if (/\/messages$/.test(message.route)) return message.route === `/api/tasks/${selected.id}/messages`
-    ? { value: selected } : { error: 'Inactive task', status: 403 };
+    ? { value: selected } : { error: 'Inactive task', code: 'inactiveTask' };
   if (/\/model$/.test(message.route)) return { value: selected };
   if (/\/(?:prepare|reconcile)$/.test(message.route)) return { value: selected };
   if (message.route === '/api/reconnect') return { value: {} };
@@ -152,6 +152,39 @@ try {
     } else {
       await expect(input).toHaveValue(action === 'edit' ? 'Use a different table' : 'Use ' + name);
       await page.getByRole('button', { name: 'Remove attachment ' + name }).click();
+    }
+  }
+  // openTask has changed the host selection, but its state push is still
+  // waiting for project data. The first attempt must never reach the backend.
+  for (const action of ['edit', 'cancel', 'retry']) {
+    const name = 'late-' + action + '.csv', count = uploads.length, before = sent().length;
+    await input.fill('Use ' + name);
+    await page.getByLabel('Choose attachments').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from('a,b\n') });
+    await expect.poll(() => uploads.length).toBe(count + 1);
+    await input.press('Enter');
+    await expect(notice).toBeVisible();
+    selected = second;
+    uploads[count]();
+    await expect.poll(() => sent().length).toBe(before + 1);
+    await expect(notice).toBeVisible();
+    if (action === 'edit') await input.fill('Changed my mind');
+    if (action === 'cancel') await notice.getByRole('button', { name: 'Cancel' }).click();
+    if (action !== 'retry') await expect(notice).toHaveCount(0);
+    await select(second);
+    await expect(input).toHaveValue('');
+    assert.equal(sent().length, before + 1);
+    await select(task);
+    if (action === 'retry') {
+      await expect.poll(() => sent().length).toBe(before + 2);
+      await expect(input).toHaveValue('');
+      assert.deepEqual(sent().at(-1).body, sent()[before].body, 'retry keeps the request key and attachment');
+      assert.deepEqual(sent().at(-1).body.attachments, [name]);
+      await expect(page.locator('.composer-attachments')).toHaveCount(0);
+    } else {
+      await expect(input).toHaveValue(action === 'edit' ? 'Changed my mind' : 'Use ' + name);
+      await expect(notice).toHaveCount(0);
+      await page.getByRole('button', { name: 'Remove attachment ' + name }).click();
+      assert.equal(sent().length, before + 1);
     }
   }
   taskPdf = true;

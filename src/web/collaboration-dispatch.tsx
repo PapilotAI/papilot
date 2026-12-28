@@ -15,6 +15,7 @@ import { BrandIcon } from './brand-icon.tsx';
 import { Icon } from './icons.tsx';
 import { t, useLanguage } from './i18n.ts';
 import { useNoteResults } from './note-results.tsx';
+import { dispatchRows } from './turn-process.ts';
 import { workflowKind } from './tool-calls.ts';
 
 type ItemState = 'running' | 'done' | 'failed' | 'stopped' | 'queued';
@@ -235,34 +236,22 @@ export function CollaborationDispatchCard({
   items: TimelineItem[];
   steps: Map<string, TimelineItem[]>;
   turnUserId?: string;
-  renderItem: (item: TimelineItem) => ReactNode;
+  renderItem: (item: TimelineItem, steps: Map<string, TimelineItem[]>) => ReactNode;
 }) {
   useLanguage();
   const noteResults = useNoteResults();
   const routeItem = items.find(item => workflowKind(item) === 'workflow_route')!;
   const dispatch = routeItem.meta?.dispatch ?? parseFallbackDispatch(routeItem, items, steps);
 
-  // Only walk items belonging to THIS turn and their nested descendants so
-  // concurrent/later turns in the same task never leak into an older card.
-  const byId = new Map<string, TimelineItem>();
-  const queue: TimelineItem[] = [...items];
-  while (queue.length) {
-    const current = queue.shift()!;
-    if (byId.has(current.id)) continue;
-    byId.set(current.id, current);
-    const children = steps.get(current.id);
-    if (children) queue.push(...children);
-  }
-
+  const { byId, failures, details, rowSteps } = dispatchRows(items, steps);
+  const renderRow = (item: TimelineItem) => renderItem(item, rowSteps);
   const routeState = stateOf(routeItem);
   const runningWorkers = [...byId.values()].filter(item => item.id !== routeItem.id && stateOf(item) === 'running' && (
     workflowKind(item) === 'workflow_delegate' || workflowKind(item) === 'workflow_racer' || workflowKind(item) === 'workflow_judge'
   )).length;
   const anyTopRunning = items.some(item => item.id !== routeItem.id && stateOf(item) === 'running');
   const activeCount = runningWorkers || (anyTopRunning ? items.filter(item => item.id !== routeItem.id && stateOf(item) === 'running').length : 0);
-  const failures = items.filter(item => stateOf(item) === 'failed');
   const failedCount = failures.length;
-  const details = failedCount ? items.filter(item => stateOf(item) !== 'failed') : items;
   const hasQueued = routeState === 'done' && dispatch.entries.some(entry => entry.workers.some(w => stateOf(byId.get(w.itemId)) === 'queued'));
   const stoppedOnly = routeState === 'stopped' || (activeCount === 0 && failedCount === 0 && items.some(item => stateOf(item) === 'stopped') && !items.some(item => item.id !== routeItem.id && stateOf(item) === 'done'));
 
@@ -416,10 +405,10 @@ export function CollaborationDispatchCard({
           <span className="collab-dispatch-count">{details.length}</span>
         </summary>
         <div className="tool-group-items">
-          {details.map(renderItem)}
+          {details.map(renderRow)}
         </div>
       </details>}
     </section>
   );
-  return <>{card}{failures.map(renderItem)}</>;
+  return <>{card}{failures.map(renderRow)}</>;
 }

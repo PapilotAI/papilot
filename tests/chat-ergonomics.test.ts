@@ -5,8 +5,8 @@ import { resolveQuoteOffset } from '../src/web/chat-search.ts';
 import { renderedRange, sourceBetween, type TextPiece } from '../src/web/formula-text.ts';
 import { answerPayload, answersTo, chooseOption, digitOf, isAnswered, nextOpenQuestion, takesOwnAnswer, typingPauseLeft, writeAnswer } from '../src/web/question-draft.ts';
 import { ScrollFollow } from '../src/web/scroll-follow.ts';
-import { ComposerDraft } from '../src/web/composer.ts';
-import { answersReplaceTool, apartFromFailures, openTurns, toolState, turnProcesses } from '../src/web/turn-process.ts';
+import { ComposerDraft, InactiveTaskError } from '../src/web/composer.ts';
+import { answersReplaceTool, apartFromFailures, dispatchRows, openTurns, toolState, turnProcesses } from '../src/web/turn-process.ts';
 
 // "The bound α≤1 holds for x2." as KaTeX renders it, with its LaTeX beside it.
 const pieces: TextPiece[] = [
@@ -135,6 +135,22 @@ test('open turns still separate failed commands from collapsible tool groups', (
   }
 });
 
+test('a completed race exposes its failed worker once and preserves both workers and their steps', () => {
+  const route = item('t:1:route', 'tool', { text: 'workflow_route · 1' });
+  const race = item('t:1:race', 'tool', { text: 'workflow_race · Proofs' });
+  const failed = item('t:1:bad', 'tool', { parent: race.id, text: 'workflow_racer · First', status: 'failed', detail: 'Timed out' });
+  const winner = item('t:1:win', 'tool', { parent: race.id, text: 'workflow_racer · Second' });
+  const check = item('t:1:check', 'command', { parent: failed.id, status: 'failed' });
+  const steps = new Map([[race.id, [failed, winner]], [failed.id, [check]], ['other', [failed]]]);
+  const rows = dispatchRows([route, race], steps);
+  assert.deepEqual(rows.failures, [failed]);
+  assert.deepEqual(rows.details, [route, race]);
+  assert.deepEqual(rows.rowSteps.get(race.id), [winner]);
+  assert.deepEqual(rows.rowSteps.get(failed.id), [check]);
+  assert.deepEqual([...rows.byId.values()], [route, race, failed, winner, check]);
+  assert.deepEqual(steps.get(race.id), [failed, winner]);
+});
+
 test('an answer replaces a successful AskUserQuestion but keeps terminal diagnostics', () => {
   const ask = item('t:1:ask', 'tool', { text: 'AskUserQuestion', meta: { answered: [{ question: 'Which?', answers: ['This'] }] } });
   assert.equal(answersReplaceTool(ask), true);
@@ -143,6 +159,22 @@ test('an answer replaces a successful AskUserQuestion but keeps terminal diagnos
     assert.equal(answersReplaceTool(result), false);
     assert.deepEqual(folded([[item('t:1:a', 'command')], [result], [item('t:1:b', 'command')], [user('retry')]]), [['t:1:a', 't:1:b']]);
   }
+});
+
+test('only an inactive task rejection can rearm an unchanged held send', async () => {
+  const saved = new Map<string, string>();
+  const composer = new ComposerDraft('draft', { getItem: key => saved.get(key) ?? null, setItem: (key, value) => { saved.set(key, value); }, removeItem: key => { saved.delete(key); } }, () => 'id');
+  const send = { alternate: true, draft: 'Use this table.' };
+  composer.edit(send.draft);
+  composer.hold(send);
+  assert.equal(await composer.submit('draft', async () => { throw new InactiveTaskError(); }), false);
+  assert.equal(composer.held, send);
+  await assert.rejects(composer.submit('draft', async () => { throw new Error('Forbidden'); }), /Forbidden/);
+  assert.equal(composer.held, null);
+  composer.hold(send);
+  await composer.submit('draft', async () => { composer.edit('Updated'); throw new InactiveTaskError(); });
+  assert.equal(composer.held, null);
+  assert.equal(composer.text, 'Updated');
 });
 
 test('a held message belongs to the task and is taken once', () => {

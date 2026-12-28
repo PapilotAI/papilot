@@ -320,6 +320,36 @@ for (const [current, expected] of [['claude-haiku-5-5', 'haiku'], ['custom-model
   });
 }
 
+test('Claude forwards failed tool diagnostics without echoing secret answers or successful output', async () => {
+  const fake = fakeClaude(async function* (options) {
+    for (const id of ['ask', 'secret', 'success']) {
+      const input = { questions: [{ question: 'Which section?', isSecret: id === 'secret' }] };
+      yield { type: 'assistant', parent_tool_use_id: null, message: { id, content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input }] } };
+      const result = await options.canUseTool('AskUserQuestion', input, { signal: new AbortController().signal, toolUseID: id });
+      const text = id === 'ask' ? 'Could not deliver answer' : result.updatedInput.answers['Which section?'];
+      yield { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: id !== 'success', content: [{ type: 'text', text }] }] } };
+    }
+  });
+  const agent = new ClaudeAgent(fake.load, () => null);
+  try {
+    await agent.start();
+    const seen = events(agent), requests: any[] = [];
+    agent.on('request', request => {
+      requests.push(request);
+      agent.respond(request.id, { answers: { 0: { answers: ['private-value'] } } });
+    });
+    const { thread } = await agent.request('thread/start', { cwd: '/work' });
+    await agent.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: 'Edit' }] });
+    assert.equal((await completed(seen)).status, 'completed');
+    const items = seen.filter(event => event.method === 'item/completed').map(event => event.params.item);
+    assert.deepEqual(items.map(item => [item.id, item.status, item.detail]), [
+      ['ask', 'failed', 'Could not deliver answer'], ['secret', 'failed', undefined], ['success', 'completed', undefined],
+    ]);
+    assert.equal(requests[1].params.questions[0].isSecret, true);
+    assert.doesNotMatch(JSON.stringify(seen), /private-value/);
+  } finally { agent.close(); }
+});
+
 test('Claude turns use the local Claude Code login, resume their session, and report items, approvals and usage', async () => {
   const fake = fakeClaude(async function* (options) {
     yield { type: 'system', subtype: 'init', session_id: options.sessionId || options.resume, effort: 'xhigh' };
