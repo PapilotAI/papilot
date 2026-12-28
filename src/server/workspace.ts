@@ -58,7 +58,7 @@ import { commitChanges, gitCommit, gitRemote, gitStatus, mergeConflicts, mergeIn
 import { Memory, memoryDigest, memoryUpdate } from './memory.ts';
 import { MEMORY_EVIDENCE, MEMORY_LANGUAGE, MEMORY_LEARNING, MEMORY_SINCE, acceptedSuggestions, dismissedKey, evidenceHash, hasEvidence, learningPrompt, memoryLearningInstructions, taskEvidence, type EvidenceRecord, type MemoryEvidence } from './memory-learning.ts';
 import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, MAX_FAVORITE_MODELS, defaultTaskPermissions, isAgentId, isCollaborationStrategy, isManualAgent, normalizeFavoriteModels, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type FavoriteModel, type PreparedNoteOptions } from '../shared.ts';
-import type { Project, HelperChoice, Task, TaskPermissions, Run, TimelineItem, PendingRequest, RuntimeStatus, Snapshot, PendingReview, PendingBuild, AgentModel, Usage, AgentId, MessageMeta, FeedbackSummary, BuildFailure, Annotation, NoteSummary, TaskReconciliation, TaskCommitReview, PageView, ToolPlace, Attachment, BrowserResource, BrowserResourceInput, FollowUpBehavior, QueuedRunSummary } from '../shared.ts';
+import type { AgentQuestion, AnsweredQuestion, Project, HelperChoice, Task, TaskPermissions, Run, TimelineItem, PendingRequest, RuntimeStatus, Snapshot, PendingReview, PendingBuild, AgentModel, Usage, AgentId, MessageMeta, FeedbackSummary, BuildFailure, Annotation, NoteSummary, TaskReconciliation, TaskCommitReview, PageView, ToolPlace, Attachment, BrowserResource, BrowserResourceInput, FollowUpBehavior, QueuedRunSummary } from '../shared.ts';
 
 const execute = promisify(execFile);
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -2811,6 +2811,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       const entry = this.timelineEntry(task, id, item, method === 'item/completed', previous, agent);
       const pages = previous?.pages || this.pendingPages.get(id);
       if (pages) { entry.pages = pages; this.pendingPages.delete(id); }
+      if (previous?.meta?.answered) entry.meta = { ...entry.meta, answered: previous.meta.answered };
       if (entry.text || entry.detail || entry.rawText || previous?.rawText) this.store.saveItem(entry);
       if (method === 'item/completed' && item.type === 'fileChange' && task.mode !== 'review') this.prefetch(task);
     } else if (method === 'serverRequest/resolved') {
@@ -3065,18 +3066,23 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       else { this.pendingPages.set(id, kept); if (this.pendingPages.size > 64) this.pendingPages.delete(this.pendingPages.keys().next().value!); }
     } catch (error) { console.error('Keeping viewed pages:', errorText(error)); }
   }
-  answer(id: string, input: { decision?: string; answers?: Record<string, string> }) {
+  answer(id: string, input: { decision?: string; answers?: Record<string, string | string[]> }) {
     const request = this.requests.get(id); if (!request) throw new Error('This request has ended or the connection has restarted.');
     if (this.store.task(request.taskId).status === 'deleting') throw new Error('This task is being deleted.');
-    let response: unknown;
+    let response: unknown, answered: AnsweredQuestion[] | undefined;
     if (request.method === 'item/tool/requestUserInput') {
-      const questions = request.params.questions || [];
-      response = { answers: Object.fromEntries(questions.map((q: any) => {
-        const answer = input.answers?.[q.id]?.trim(); if (!answer) throw new Error('Answer every question before submitting.');
-        // A question without an "Other" choice only takes one of its options.
-        if (q.isOther === false && q.options?.length && !q.options.some((option: any) => option.label === answer)) throw new Error('Choose one of the offered answers.');
-        return [q.id, { answers: [answer] }];
-      })) };
+      const questions: AgentQuestion[] = request.params.questions || [];
+      const given = questions.map(q => {
+        const raw = input.answers?.[q.id];
+        const answers = (Array.isArray(raw) ? raw : [raw]).map(answer => typeof answer === 'string' ? answer.trim() : '').filter(Boolean);
+        if (!answers.length) throw new Error('Answer every question before submitting.');
+        if (answers.length > 1 && !q.multiSelect) throw new Error('Choose one answer for this question.');
+        // A question without an "Other" choice only takes its own options.
+        if (q.isOther === false && q.options?.length && answers.some(answer => !q.options!.some(option => option.label === answer))) throw new Error('Choose one of the offered answers.');
+        return { q, answers };
+      });
+      response = { answers: Object.fromEntries(given.map(({ q, answers }) => [q.id, { answers }])) };
+      answered = given.map(({ q, answers }) => ({ question: q.question || q.header || '', ...(q.header ? { header: q.header } : {}), answers: q.isSecret ? [] : answers, ...(q.isSecret ? { secret: true as const } : {}) }));
     } else {
       if (!['accept', 'decline', 'cancel'].includes(input.decision || '')) throw new Error('Invalid approval decision.');
       response = request.method === 'item/permissions/requestApproval'
@@ -3086,7 +3092,19 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (request.resolve) request.resolve(response);
     else this.agents[request.agent].respond(request.rpcId, response);
     this.requests.delete(id);
+    if (answered?.length) this.recordAnswers(request, answered);
     if (![...this.requests.values()].some(r => r.taskId === request.taskId)) this.store.updateTask(request.taskId, { status: 'running' });
+  }
+  // Answers stay in the conversation. An agent whose question is already a
+  // tool call in the timeline (Papilot Writer, Claude) gets them on that line;
+  // the others get a line of their own.
+  private recordAnswers(request: PendingRequest, answered: AnsweredQuestion[]) {
+    this.flush();
+    const turn = `${request.taskId}:${request.params.turnId || this.store.task(request.taskId).turnId || request.id}:`;
+    const asked = this.store.items(request.taskId).find(item => item.id.startsWith(turn) && item.type === 'tool' && item.status === 'inProgress' && !item.meta?.answered
+      && (item.tool?.kind === 'ask' || /^AskUserQuestion\b/.test(item.text)));
+    if (asked) this.store.saveItem({ ...asked, meta: { ...asked.meta, answered } });
+    else this.store.saveItem({ id: `${turn}answer-${request.id}`, taskId: request.taskId, type: 'answer', text: answered.map(entry => entry.question).join('\n'), status: 'completed', createdAt: Date.now(), meta: { answered } });
   }
   private async invokePaperTool(task: Task, tool: string, args: unknown, current: () => boolean, originRpcId?: string | number) {
     if (!this.paperTools) throw agentToolError('Paper tools are unavailable.');

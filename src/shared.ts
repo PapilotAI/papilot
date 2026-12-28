@@ -294,13 +294,19 @@ export interface CollaborationRaceResultMeta {
 }
 export type UserMessageIntent = 'steer' | 'promoted_queued_to_steer';
 // request: the author's own overall request sent with notes, which the prompt otherwise only embeds.
-export interface MessageMeta { attachments?: Attachment[]; browserResources?: BrowserResource[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta; intent?: UserMessageIntent }
+export interface MessageMeta { attachments?: Attachment[]; browserResources?: BrowserResource[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta; intent?: UserMessageIntent; answered?: AnsweredQuestion[] }
 // Historical attribution on messages and notes from older shared workspaces.
 export interface Author { id: string; name: string }
 // A failed review build as the engine reports it; log is the compiler log's path.
 export interface BuildFailure { error: string; details: string[]; log?: string }
 export interface FeedbackSummary { round: number | null; accepted: number; rejected: number; undone: number; comments: { where: string; text: string }[]; buildError?: boolean }
 export interface Skill { output?: 'annotations'; id: string; name: string; description: string; hint: string; icon?: SkillIcon; source: 'builtin' | 'user' | 'paper' }
+// A question an agent asks mid-turn. Agents without an "Other" choice send
+// isOther: false; multiSelect lets several options answer one question.
+export interface AgentQuestionOption { label: string; description?: string }
+export interface AgentQuestion { id: string; header?: string; question: string; options?: AgentQuestionOption[]; multiSelect?: boolean; isOther?: boolean; isSecret?: boolean }
+/** What the author answered, kept in the timeline. A secret answer is recorded as given, never as written. */
+export interface AnsweredQuestion { question: string; header?: string; answers: string[]; secret?: true }
 export interface PendingRequest { id: string; taskId: string; method: string; params: Record<string, any>; createdAt: number }
 export type AgentId = 'papilot' | 'pi' | 'codex' | 'claude' | 'antigravity' | 'kimi' | 'cursor' | 'copilot' | 'grok' | 'opencode' | 'qwen' | 'glm' | 'zcode' | 'deepseek' | 'qoder' | 'codebuddy' | 'workbuddy' | 'omp' | 'collaboration' | 'chatgpt';
 // Every agent Papilot can drive, in menu order. Only the ones found on the host are offered.

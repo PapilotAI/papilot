@@ -87,6 +87,7 @@
   "Choose another agent for an AI review. Collaboration mode edits annotations.": "AIレビューには別のエージェントを選択してください。コラボレーションモードは注釈を編集します。",
   "Choose at least one file to upload.": "アップロードするファイルを1つ以上選択してください。",
   "Choose latexmk or PhiTeX.": "latexmk または PhiTeX を選択してください。",
+  "Choose one answer for this question.": "この質問の回答を1つ選択してください。",
   "Choose one folder, ZIP or paper link.": "フォルダー、ZIP、論文リンクのいずれかを 1 つ選んでください。",
   "Choose one of the offered answers.": "提示された選択肢から 1 つ選んでください。",
   "Choose one paper source.": "論文のソースを1つ選んでください。",

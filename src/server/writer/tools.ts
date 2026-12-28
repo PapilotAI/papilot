@@ -1,4 +1,5 @@
 import { PAPER_TOOLS } from '../paper-tools.ts';
+import type { AgentQuestionOption } from '../../shared.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -33,7 +34,7 @@ import {
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 export interface Approval { kind: 'file' | 'command'; title: string; reason: string; command?: string; path?: string }
-export interface Question { header?: string; question: string; options?: { label: string; description?: string }[] }
+export interface Question { header?: string; question: string; options?: AgentQuestionOption[]; multiSelect?: boolean }
 export interface ToolHost {
   cwd: string;
   mode(): WriterMode;
@@ -703,6 +704,7 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
       questions: Type.Array(Type.Object({
         question: Type.String(), header: Type.Optional(Type.String({ maxLength: 24 })),
         options: Type.Optional(Type.Array(Type.Object({ label: Type.String(), description: Type.Optional(Type.String()) }), { maxItems: 4 })),
+        multiSelect: Type.Optional(Type.Boolean({ description: 'Let the author choose several options. Use it only when the options can apply together.' })),
       }), { minItems: 1, maxItems: 3 }),
     }),
     async execute({ questions }, signal) {

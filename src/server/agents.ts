@@ -10,7 +10,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AccountInfo, ModelInfo, Options, PermissionResult, SDKMessage, SDKRateLimitInfo, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { agyEnvironment, listAgyModels, type AgyModel } from '../../bin/agy-cli.mjs';
-import { AGENT_NAMES, type TaskPermissions, type TaskPermissionOption } from '../shared.ts';
+import { AGENT_NAMES, type AgentQuestionOption, type TaskPermissions, type TaskPermissionOption } from '../shared.ts';
 import { DATA, ROOT } from './paths.ts';
 import { readInlineImage } from './attachments.ts';
 import { ClaudeText } from './claude-text.ts';
@@ -131,6 +131,10 @@ export abstract class Adapter extends EventEmitter implements AgentRuntime {
     this.notify('turn/completed', { threadId: turn.threadId, turn: { id: turn.id, status, ...(error ? { error: { message: error } } : {}) } });
   }
 }
+
+// Claude and Papilot Writer take one string per question, with several
+// selections separated by commas.
+export const answerText = (answers: unknown) => (Array.isArray(answers) ? answers : []).map(answer => String(answer ?? '').trim()).filter(Boolean).join(', ');
 
 // Tool calls shown in the conversation: commands, file edits, and the rest by name.
 export function toolItem(id: string, name: string, input: Record<string, any>): Item {
@@ -384,7 +388,7 @@ export class ClaudeAgent extends Adapter {
     if (!wait) throw new Error('This request has ended.');
     this.approvals.delete(String(id));
     if (wait.kind === 'question') {
-      const answers = Object.fromEntries(wait.questions.map((question, index) => [question, String(result?.answers?.[index]?.answers?.[0] || '')]));
+      const answers = Object.fromEntries(wait.questions.map((question, index) => [question, answerText(result?.answers?.[index]?.answers)]));
       wait.resolve({ behavior: 'allow', updatedInput: { ...wait.input, answers } });
     } else wait.resolve(result?.decision === 'accept' ? { behavior: 'allow', updatedInput: wait.input } : { behavior: 'deny', message: 'The user declined this action.', interrupt: result?.decision === 'cancel' });
   }
@@ -471,12 +475,12 @@ export class ClaudeAgent extends Adapter {
           // Calls still reaching this callback require a decision, including
           // explicit ask rules and managed approvals in bypassPermissions mode.
           const id = randomUUID(), question = name === 'AskUserQuestion' && Array.isArray(input.questions);
-          const questions = question ? (input.questions as { question: string; header?: string; options?: { label: string; description?: string }[] }[]) : [];
+          const questions = question ? (input.questions as { question: string; header?: string; options?: AgentQuestionOption[]; multiSelect?: boolean }[]) : [];
           this.approvals.set(id, { resolve, input, kind: question ? 'question' : 'tool', questions: questions.map(q => q.question) });
           signal.addEventListener('abort', () => { if (this.approvals.delete(id)) { resolve({ behavior: 'deny', message: 'The turn was stopped.' }); this.notify('serverRequest/resolved', { threadId: turn.threadId, requestId: id }); } }, { once: true });
           const shown = toolItem(id, name, input);
           this.emit('request', question
-            ? { id, method: 'item/tool/requestUserInput', params: { threadId: turn.threadId, turnId: turn.id, questions: questions.map((q, index) => ({ id: String(index), header: q.header, question: q.question, options: q.options })) } }
+            ? { id, method: 'item/tool/requestUserInput', params: { threadId: turn.threadId, turnId: turn.id, questions: questions.map((q, index) => ({ id: String(index), header: q.header, question: q.question, options: q.options, ...(q.multiSelect ? { multiSelect: true } : {}) })) } }
             : { id, method: shown.type === 'fileChange' ? 'item/fileChange/requestApproval' : 'item/commandExecution/requestApproval', params: { threadId: turn.threadId, turnId: turn.id, reason: title || decisionReason || `${this.name} wants to use ${name}.`, command: shown.type === 'commandExecution' ? shown.command : shown.type === 'fileChange' ? `Edit ${(shown.changes as { path: string }[])[0].path}` : shown.text, ...(shown.type === 'fileChange' ? { paths: (shown.changes as { path: string }[]).map(c => c.path) } : {}) } });
         }),
       };

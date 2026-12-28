@@ -324,6 +324,11 @@
     "textHash": "c9a7795f1c519649f6d564749ce67b4c62f0ae13d384375fd51fac3feb5e68de",
     "model": "gemini-4-argon-medium"
   },
+  "Choose one answer for this question.": {
+    "revision": "32c7c7c2cbdc6a86736660134e18850203984fa62c0cb92e62bf8de7bba88106",
+    "textHash": "2ff03f3134ab8971c3be64a7761d40eddc1387c7ff2846db86e3ba85966a32ca",
+    "model": "gemini-4-neon-medium"
+  },
   "Choose one folder, ZIP or paper link.": {
     "revision": "6cc3f19a7e3b18f58c8e71a449496553a2d360b6ff8432cf1a8e40b4341214e6",
     "textHash": "933eb92c2df7f6311e6e1cfa31b736262ae04163274894b3ef4e8a862f9759e1",

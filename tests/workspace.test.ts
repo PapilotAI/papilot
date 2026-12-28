@@ -2031,6 +2031,40 @@ test('a question without an "Other" choice only accepts one of its options', asy
   } finally { f.close(); }
 });
 
+test('several answers reach the agent, and answers stay in the conversation once', async () => {
+  const claude = new FakeCodex();
+  const f = fixture(undefined, { claude });
+  try {
+    f.codex.ready = true; claude.ready = true;
+    f.workspace.runtimes.claude.authenticated = true;
+    f.store.updateTask(f.task.id, { agent: 'claude', threadId: 'claude-thread' });
+    (f.workspace as any).loaded.add('claude-thread');
+    await f.workspace.enqueue(f.task.id, 'Tighten the abstract.', 'answers-run', false);
+    await tick();
+    const ask = (id: string, questions: object[]) => {
+      claude.emit('request', { id, method: 'item/tool/requestUserInput', params: { threadId: 'claude-thread', turnId: 'turn-new', questions } });
+      return f.workspace.snapshot().requests[0];
+    };
+    const recorded = () => f.store.items(f.task.id).filter(item => item.meta?.answered);
+    const options = [{ label: 'Introduction' }, { label: 'Model' }];
+    const parts = ask('parts', [{ id: 'parts', question: 'Which sections?', multiSelect: true, options }, { id: 'tone', question: 'What tone?', options }, { id: 'key', question: 'API key?', isSecret: true }]);
+    assert.equal(parts.params.questions[0].multiSelect, true);
+    assert.throws(() => f.workspace.answer(parts.id, { answers: { parts: [], tone: 'Plain', key: 'k' } }), /Answer every question/);
+    assert.throws(() => f.workspace.answer(parts.id, { answers: { parts: ['Model'], tone: ['Plain', 'Formal'], key: 'k' } }), /Choose one answer/);
+    f.workspace.answer(parts.id, { answers: { parts: ['Introduction', ' Model '], tone: 'Plain', key: 'secret-value' } });
+    assert.deepEqual((claude.replies.at(-1) as any).result.answers, { parts: { answers: ['Introduction', 'Model'] }, tone: { answers: ['Plain'] }, key: { answers: ['secret-value'] } });
+    assert.deepEqual(recorded().map(item => [item.type, item.meta!.answered]), [['answer', [{ question: 'Which sections?', answers: ['Introduction', 'Model'] }, { question: 'What tone?', answers: ['Plain'] }, { question: 'API key?', answers: [], secret: true }]]]);
+    assert.doesNotMatch(JSON.stringify(f.store.items(f.task.id)), /secret-value/);
+    // An agent that shows its question as a tool call keeps the answer on that line.
+    const call = { type: 'toolCall', id: 'ask-1', text: 'AskUserQuestion', status: 'inProgress' };
+    claude.emit('notification', { method: 'item/started', params: { threadId: 'claude-thread', turnId: 'turn-new', item: call } });
+    f.workspace.answer(ask('one', [{ id: 'one', question: 'Which section?', options }]).id, { answers: { one: 'Model' } });
+    claude.emit('notification', { method: 'item/completed', params: { threadId: 'claude-thread', turnId: 'turn-new', item: { ...call, status: 'completed' } } });
+    assert.deepEqual(recorded().map(item => [item.type, item.status]), [['answer', 'completed'], ['tool', 'completed']]);
+    assert.deepEqual(recorded()[1].meta!.answered, [{ question: 'Which section?', answers: ['Model'] }]);
+  } finally { f.close(); }
+});
+
 test('a task runs on its own agent: turns, approvals and pausing go to that agent only', async () => {
   const claude = new FakeCodex();
   const f = fixture(undefined, { claude });
