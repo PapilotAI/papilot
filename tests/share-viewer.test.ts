@@ -288,10 +288,12 @@ test('a saved comment takes its place in the list', () => {
 
 test('a deleted comment is written again under one new id, however often that is tried', async () => {
   const deleted = 'a3f1c2d4-0b5e-4f6a-8c7d-9e0f1a2b3c4d';
-  const next = await nextClientId(deleted);
+  const next = await nextClientId(deleted, 'edit');
   assert.match(next, /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  assert.equal(await nextClientId(deleted), next);
-  assert.notEqual(await nextClientId(next), next);
+  assert.equal(await nextClientId(deleted, 'edit'), next);
+  assert.notEqual(await nextClientId(next, 'edit'), next);
+  // An edit another tab still held and an Undo here keep both texts.
+  assert.notEqual(await nextClientId(deleted, 'undo'), next);
 });
 
 test('a loaded list replaces the one on screen', () => {

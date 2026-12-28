@@ -759,6 +759,27 @@ try {
     await expect(card(tabB, fromB)).toBeVisible();
     await tabB.locator('.share-banner').getByRole('button', { name: 'Close' }).click();
 
+    // Tab A deletes a comment tab B has an edit of. Tab B saves the edit, and tab A undoes the deletion: both texts stay.
+    await refocus(tabA);
+    await expect(items(tabA)).toHaveCount(1);
+    await editButton(card(tabB, fromB)).click();
+    await card(tabB, fromB).locator('textarea').fill('Rewritten in tab B');
+    await tabA.locator(`.note-tag[data-note="${fromB.clientId}"]`).click();
+    await popover(tabA).locator('.pdf-note-delete').click();
+    await expect(items(tabA)).toHaveCount(0);
+    await card(tabB, fromB).locator('textarea').press('Enter');
+    await expect.poll(bodies).toEqual(['Rewritten in tab B']);
+    await refocus(tabA);
+    await expect(items(tabA)).toHaveCount(1);
+    await tabA.locator('.pdf-suggestion-undo').getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(bodies).toEqual(['From tab B', 'Rewritten in tab B']);
+    await expect(items(tabA)).toHaveCount(2);
+    await deleteButton(items(tabA).filter({ hasText: 'From tab B' })).click();
+    await expect(items(tabA)).toHaveCount(1);
+    await refocus(tabB);
+    await expect(items(tabB)).toHaveCount(1);
+    await tabB.locator('.share-banner').getByRole('button', { name: 'Close' }).click();
+
     // A list the server answered before a save does not take the saved comment off the screen. The held list
     // carries a new name, so the name chip shows when the tab has it.
     reviewer.displayName = 'Ada K.';
@@ -1022,7 +1043,7 @@ try {
     await expect(items(page)).toHaveCount(30);
     await expect(undo).toHaveCount(0);
     assert.equal(live(share).filter(comment => comment.body === 'Comment 11').length, 1);
-    await page.locator('.share-banner').getByRole('button', { name: 'Close' }).click();
+    await expect(page.locator('.share-banner')).toHaveCount(0);
 
     // An edit that Undo reopens does not take the keyboard from a comment the reviewer went on to.
     await editButton(card(page, notes[11])).click();
@@ -1042,6 +1063,31 @@ try {
     await page.keyboard.press('Enter');
     await items(page).last().locator('textarea').press('Enter');
     await expect(items(page).locator('textarea')).toHaveCount(0);
+
+    // A region drawn while an edit is open in the panel takes the keyboard for its own text, also when saving that edit
+    // fails and it stays open.
+    await page.locator('.pdf-container').evaluate(element => { element.scrollTop = 0; });
+    await page.locator('.pdf-rail button[aria-label="Region"]').click();
+    await editButton(card(page, notes[13])).click();
+    await card(page, notes[13]).locator('textarea').fill('Comment 14, being edited');
+    share.failWrites = 1;
+    const sheet = await page.locator('.pdf-container .page[data-page-number="1"]').boundingBox();
+    await page.mouse.move(sheet.x + sheet.width * 0.5, sheet.y + sheet.height * 0.3);
+    await page.mouse.down();
+    await page.mouse.move(sheet.x + sheet.width * 0.7, sheet.y + sheet.height * 0.4, { steps: 5 });
+    await page.mouse.up();
+    await expect(composer(page)).toBeFocused();
+    await page.keyboard.type('A remark on this region');
+    await expect(card(page, notes[13]).locator('[role="alert"]')).toHaveText('Could not save');
+    await expect(composer(page)).toHaveValue('A remark on this region');
+    await expect(card(page, notes[13]).locator('textarea')).toHaveValue('Comment 14, being edited');
+    await composer(page).press('Enter');
+    await expect(items(page)).toHaveCount(31);
+    await card(page, notes[13]).getByRole('button', { name: 'Save comment' }).click();
+    await expect(card(page, notes[13]).locator('.pdf-note-text')).toHaveText('Comment 14, being edited');
+    await page.locator('.pdf-container').focus();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.pdf-rail button[aria-label="Region"]')).toHaveAttribute('aria-pressed', 'false');
 
     // A press whose release the page never sees, as when it opens a system menu, saves nothing by the next one.
     await editButton(card(page, notes[5])).click();

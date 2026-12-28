@@ -101,11 +101,12 @@ export function withComment(comments: ShareGuestComment[], saved: ShareGuestComm
 }
 
 /**
- * The clientId a deleted comment is written again under, since the service never takes a deleted one again. It follows
- * from the deleted one, so writing it again after an answer was lost names the comment that did land.
+ * The clientId a deleted comment is written again under, since the service never takes a deleted one again: by an edit
+ * saved after another tab deleted it, or by undoing the deletion. It follows from the deleted one, so trying again after
+ * an answer was lost names the comment that did land. The two differ, so neither overwrites the other's text.
  */
-export async function nextClientId(clientId: string): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(clientId))).slice(0, 16);
+export async function nextClientId(clientId: string, by: 'edit' | 'undo'): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${by}:${clientId}`))).slice(0, 16);
   // Marked as a UUID of version 8, whose other bits are the application's.
   digest[6] = (digest[6] & 0x0f) | 0x80;
   digest[8] = (digest[8] & 0x3f) | 0x80;

@@ -197,6 +197,12 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
     refocus.current = false;
     text.current?.focus({ preventScroll: true });
   });
+  // Where Undo can bring a note back, with its editor open, after the reader has gone on to write in another one: that
+  // one keeps the keyboard.
+  function writingElsewhere() {
+    const active = saveLabel && card.current?.ownerDocument.activeElement;
+    return Boolean(active) && active !== input.current && (active as Element).matches('input,textarea');
+  }
   function finish() { onDraftChange(null); refocus.current = true; }
   function edit() { if (!busy) onDraftChange(noteDraft(note.comment)); }
   function close(restoreFocus = true) {
@@ -261,10 +267,8 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
     return () => { doc.removeEventListener('pointerdown', outside, true); doc.removeEventListener('keydown', escape, true); };
   }, [inline, saveLabel, editing, draft, busy, note.comment, onClose, onSave, onToggle, onDraftChange]);
   useLayoutEffect(() => {
-    const element = input.current, active = element?.ownerDocument.activeElement;
-    // An editor that opens by itself (Undo brought its note back) does not take the keyboard from another one.
-    if (saveLabel && active !== element && active?.matches('input,textarea')) return;
-    if (element) { element.focus({ preventScroll: true }); element.setSelectionRange(element.value.length, element.value.length); }
+    const element = input.current;
+    if (element && (compose || !writingElsewhere())) { element.focus({ preventScroll: true }); element.setSelectionRange(element.value.length, element.value.length); }
   }, [editing]);
   useLayoutEffect(() => {
     const element = input.current;
@@ -274,7 +278,7 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
   // Enter in the popover sends, like the arrow; a note already in the chat
   // just saves, and the library keeps Enter for saving edits in place.
   const enterAction = !inline && !destination && !selected ? 'quote' : 'keep';
-  useLayoutEffect(() => { if (!inline && (!input.current || input.current.disabled)) card.current?.focus({ preventScroll: true }); }, [inline, note.id]);
+  useLayoutEffect(() => { if (!inline && (!input.current || input.current.disabled) && !writingElsewhere()) card.current?.focus({ preventScroll: true }); }, [inline, note.id]);
 
   const deleteButton = <button type="button" className="icon-button pdf-note-delete" aria-label={ai ? t('Ignore suggestion {n}', { n: number }) : t('Delete note {n}', { n: number })} title={ai ? t('Ignore') : t('Delete note')} disabled={busy} onClick={onDismiss}><Icon name="trash" size={14}/></button>;
   const sendButton = send && <NoteSendButton number={number} ai={ai} selected={selected} busy={busy} label={saveLabel} disabled={busy || typeless.sending || (editing && !draft.text.trim() && !commentOptional)} onClick={() => void save('quote')}/>;
