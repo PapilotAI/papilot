@@ -17,6 +17,7 @@ import { CliRpcServer } from './cli-rpc.ts';
 import { createCliDispatcher } from './cli-handlers.ts';
 import type { LibraryAccess, PaperTools } from './paper-tools.ts';
 import { poolSlots } from '../../engine/src/core/pool.ts';
+import { createCallbackKeepAwakeBackend, createOsKeepAwakeBackend, KeepAwakeController } from './keep-awake.ts';
 
 // Acquire exclusive DATA directory ownership BEFORE any side-effecting runtime
 // initialization (SQLite migrations, Changes directory cleanup, single-paper or
@@ -63,6 +64,16 @@ try {
   throw error;
 }
 const { store, workspace, manuscripts, changes } = runtime;
+const desktopKeepAwakeIpc = desktop && typeof process.send === 'function' && process.env.PAPILOT_DESKTOP_KEEP_AWAKE === '1';
+const keepAwake = new KeepAwakeController({
+  backend: desktopKeepAwakeIpc
+    ? createCallbackKeepAwakeBackend(active => {
+      if (!process.connected) return;
+      try { process.send?.({ type: 'papilot:keep-awake', active }); } catch { /* ignore */ }
+    })
+    : createOsKeepAwakeBackend(),
+});
+process.once('exit', () => keepAwake.close());
 // Packaged desktop updates hand activation to Electron. npm updates belong
 // to the web server.
 const bundleRoot = desktop && process.send ? process.env.PAPILOT_DESKTOP_BUNDLE : undefined, fingerprint = process.env.PAPILOT_DESKTOP_FINGERPRINT || '';
@@ -262,7 +273,10 @@ if (headless && !process.env.PAPILOT_UPDATE_PROBE) {
     console.log('Headless mode · Run "papilot connect login" to link this computer for remote access.');
   }
 }
+const onManuscriptChange = () => workspace.syncKeepAwake();
 if (!process.env.PAPILOT_UPDATE_PROBE) {
+  workspace.attachKeepAwake(keepAwake, () => manuscripts.busyForUpdate || changes.busyForUpdate || shared.serialGit.busy);
+  manuscripts.on('change', onManuscriptChange);
   const fastStart = Boolean(hostChrome || singlePaperPath || process.env.PAPILOT_FAST_START === '1');
   if (fastStart) void manuscripts.warm().catch(() => undefined);
   void workspace.connect();
@@ -271,7 +285,7 @@ if (!process.env.PAPILOT_UPDATE_PROBE) {
 }
 let shuttingDown = false;
 function shutdown() {
-  if (shuttingDown) return; shuttingDown = true; updates.close();
+  if (shuttingDown) return; shuttingDown = true; manuscripts.off('change', onManuscriptChange); keepAwake.close(); updates.close();
   const agentsClosed = workspace.close();
   const connectClosed = connect ? connect.close() : Promise.resolve();
   const cliClosed = cliRpc ? cliRpc.close() : Promise.resolve();
@@ -311,5 +325,5 @@ if (desktop && process.send) {
       }
     }
   });
-  process.send({ type: 'papilot:ready', url: localUrl });
+  process.send({ type: 'papilot:ready', url: localUrl, keepAwake: keepAwake.active });
 }

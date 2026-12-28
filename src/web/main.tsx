@@ -109,6 +109,7 @@ import { NOTE_RETURN_HISTORY, NoteResultsProvider } from './note-results.tsx';
 import { PanelGroups, usePanelLayout, type PanelTab } from './panel-groups.tsx';
 import { browserTab, browserTabId, chatTab, chatTask, frontTab, groupOf, NEW_TASK, normalize, openTab, SOURCE, TASK_SOURCE } from './panel-layout.ts';
 import { BrowserTabView, browserTabLabel, type BrowserPdfImportState } from './browser-panel.tsx';
+import { resolvePendingOpenTask, shouldApplyOpenTask } from './pending-open-task.ts';
 import { buildElementResource, safeHttpUrl, type BrowserResourceCapture } from './browser-workflows.ts';
 import type { BrowserDownloadRecord, ProjectBrowserSnapshot } from '../../desktop/browser/types.ts';
 import type { BrowserControlSnapshot, BrowserPendingDialog } from '../../desktop/browser/protocol.ts';
@@ -1471,9 +1472,9 @@ function App() {
         setDeleteTarget(current => current && !next.tasks.some(t => t.id === current.id) ? null : current);
         setEditingPaper(current => current && !next.projects.some(p => p.id === current.id) ? null : current);
         for (const id of answerDrafts.current.keys()) if (!next.requests.some(r => r.id === id)) answerDrafts.current.delete(id);
-        if (selection && !next.tasks.some(t => t.id === selection)) setSelected('');
+        if (selection && !next.tasks.some(t => t.id === selection)) { autoSelectionRef.current = true; setSelected(''); }
         // An empty saved task is the manuscript, not a missing preference.
-        if (!loaded.current) { loaded.current = true; if (!isPlayground && savedTask === null && !selection) setSelected(next.tasks.filter(task => !task.archivedAt).at(-1)?.id || ''); }
+        if (!loaded.current) { loaded.current = true; if (!isPlayground && savedTask === null && !selection) { autoSelectionRef.current = true; setSelected(next.tasks.filter(task => !task.archivedAt).at(-1)?.id || ''); } }
       });
       const selection = selectedRef.current;
       if (!(document.hidden && !popoutVisible()) && selection && snapshotRef.current?.tasks.some(t => t.id === selection)) await refreshTimeline(selection);
@@ -1685,10 +1686,58 @@ function App() {
     take();
     return window.papilotDesktop?.onNewPaper?.(take);
   }, []);
-  useEffect(() => window.papilotDesktop?.onOpenTask?.(id => {
-    if (!snapshotRef.current?.tasks.some(task => task.id === id && task.status !== 'deleting')) return;
-    setSelected(id); setSidebar(false); setSettings(false);
-  }), []);
+  const [pendingOpenTaskId, setPendingOpenTaskId] = useState<string | null>(null);
+  const manualNavSeqRef = useRef(0);
+  const autoSelectionRef = useRef(false);
+  const prevSelectedForNavRef = useRef(selected);
+  useLayoutEffect(() => {
+    if (selected === prevSelectedForNavRef.current) return;
+    prevSelectedForNavRef.current = selected;
+    if (autoSelectionRef.current) {
+      autoSelectionRef.current = false;
+      return;
+    }
+    // User manually navigated to a different task/manuscript: invalidate any
+    // in-flight or queued cold-window notification delivery.
+    manualNavSeqRef.current += 1;
+    setPendingOpenTaskId(null);
+  }, [selected]);
+  useEffect(() => {
+    const pull = window.papilotDesktop?.takeOpenTask;
+    if (pull) {
+      const take = () => {
+        const startedSeq = manualNavSeqRef.current;
+        void pull().then(
+          id => {
+            if (id && shouldApplyOpenTask(startedSeq, manualNavSeqRef.current)) {
+              setPendingOpenTaskId(id);
+            }
+          },
+          () => undefined,
+        );
+      };
+      take();
+      return window.papilotDesktop?.onOpenTask?.(() => take());
+    }
+    return window.papilotDesktop?.onOpenTask?.(id => {
+      if (id) setPendingOpenTaskId(id);
+    });
+  }, []);
+  useEffect(() => {
+    if (!pendingOpenTaskId) return;
+    const resolution = resolvePendingOpenTask(pendingOpenTaskId, state?.tasks);
+    if (resolution.status === 'wait') return;
+    if (resolution.status === 'open') {
+      if (resolution.projectId) setProjectId(resolution.projectId);
+      if (resolution.taskId !== selected) {
+        autoSelectionRef.current = true;
+        setSelected(resolution.taskId);
+      }
+      setSidebar(false);
+      setSettings(false);
+    }
+    setPendingOpenTaskId(null);
+  }, [pendingOpenTaskId, state]);
   // Fallbacks keep saved preferences intact in case they become available again.
   const runtimes: Partial<Record<AgentId, RuntimeStatus>> = state?.runtimes || (state ? { codex: state.runtime } : {});
   const settled = agentsSettled(runtimes);

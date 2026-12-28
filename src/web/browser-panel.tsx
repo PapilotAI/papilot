@@ -4,6 +4,7 @@ import { BrandIcon, type Brand } from './brand-icon.tsx';
 import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
 import { PapilotMark } from './papilot-mark.tsx';
+import { browserOwnsFind, isFindShortcut } from './find-scope.ts';
 import {
   buildElementResource,
   buildPaperResource,
@@ -11,8 +12,22 @@ import {
   classifyBrowserUrl,
   type BrowserResourceCapture,
 } from './browser-workflows.ts';
-import type { BrowserDownloadRecord, BrowserTabAction, BrowserTabState } from '../../desktop/browser/types.ts';
+import {
+  BROWSER_ZOOM_DEFAULT,
+  BROWSER_ZOOM_MAX,
+  BROWSER_ZOOM_MIN,
+  clampBrowserZoom,
+  mergeBrowserFindResult,
+  stepBrowserZoom,
+  type BrowserDownloadRecord,
+  type BrowserFindState,
+  type BrowserTabAction,
+  type BrowserTabState,
+  type BrowserZoomDirection,
+} from '../../desktop/browser/types.ts';
 import type { BrowserActivityKey, BrowserControlTabState, BrowserPendingDialog } from '../../desktop/browser/protocol.ts';
+
+const ZOOM_INDICATOR_DURATION_MS = 1500;
 
 const ACADEMIC_SHORTCUTS: readonly { name: string; host: string; url: string; brand: Brand }[] = [
   { name: 'Google Scholar', host: 'scholar.google.com', url: 'https://scholar.google.com/', brand: 'googlescholar' },
@@ -66,7 +81,7 @@ function activityLabel(activity: BrowserActivityKey | undefined): string {
   }
 }
 
-type ToolbarControlId = 'back' | 'forward' | 'reload' | 'pick' | 'send' | 'new';
+type ToolbarControlId = 'back' | 'forward' | 'reload' | 'find' | 'pick' | 'send' | 'new';
 
 function cleanIpcError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
@@ -118,6 +133,7 @@ export function BrowserTabView({
 }) {
   const api = window.papilotDesktop?.browser;
   const addressId = useId();
+  const findInputId = useId();
   const promptInputId = useId();
   const [address, setAddress] = useState(tab.url);
   const [editingAddress, setEditingAddress] = useState(false);
@@ -127,20 +143,135 @@ export function BrowserTabView({
   const [clipNotice, setClipNotice] = useState<{ kind: 'info' | 'error'; message: string } | null>(null);
   const [focusedControl, setFocusedControl] = useState<ToolbarControlId>('back');
   const [poppedOut, setPoppedOut] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findState, setFindState] = useState<BrowserFindState | null>(null);
+  const [localZoomFactor, setLocalZoomFactor] = useState(() => clampBrowserZoom(tab.zoomFactor ?? BROWSER_ZOOM_DEFAULT));
+  const [zoomIndicator, setZoomIndicator] = useState<{ percent: number; visible: boolean } | null>(null);
   const activeDialog = dialogs[0];
   const [promptValue, setPromptValue] = useState(activeDialog?.defaultValue ?? '');
 
+  const panelRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
   const navRefs = useRef<Partial<Record<ToolbarControlId, HTMLButtonElement | null>>>({});
   const lastLayoutKey = useRef('');
   const syncRaf = useRef<number | null>(null);
   const clipSeqRef = useRef(0);
   const pickSeqRef = useRef(0);
   const handledPickerTriggerRef = useRef(pickerTrigger);
+  const activeFindRequestIdRef = useRef<number | null>(null);
+  const zoomTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const zoomUnmountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastKnownZoomRef = useRef(clampBrowserZoom(tab.zoomFactor ?? BROWSER_ZOOM_DEFAULT));
+  const lastTabIdRef = useRef(tab.tabId);
+
+  const showZoomIndicator = useCallback((factor: number) => {
+    const percent = Math.round(clampBrowserZoom(factor) * 100);
+    if (zoomTimerRef.current !== null) clearTimeout(zoomTimerRef.current);
+    if (zoomUnmountTimerRef.current !== null) clearTimeout(zoomUnmountTimerRef.current);
+    setZoomIndicator({ percent, visible: true });
+    zoomTimerRef.current = setTimeout(() => {
+      zoomTimerRef.current = null;
+      setZoomIndicator(current => (current ? { ...current, visible: false } : null));
+      zoomUnmountTimerRef.current = setTimeout(() => {
+        zoomUnmountTimerRef.current = null;
+        setZoomIndicator(current => (current && !current.visible ? null : current));
+      }, 220);
+    }, ZOOM_INDICATOR_DURATION_MS);
+  }, []);
+
+  useEffect(() => () => {
+    if (zoomTimerRef.current !== null) clearTimeout(zoomTimerRef.current);
+    if (zoomUnmountTimerRef.current !== null) clearTimeout(zoomUnmountTimerRef.current);
+  }, []);
+
+  // Keep local zoom factor in sync with tab state; flash pill when zoom changes externally.
+  useEffect(() => {
+    const nextZoom = clampBrowserZoom(tab.zoomFactor ?? BROWSER_ZOOM_DEFAULT);
+    const switchedTab = lastTabIdRef.current !== tab.tabId;
+    lastTabIdRef.current = tab.tabId;
+    setLocalZoomFactor(nextZoom);
+    if (!switchedTab && Math.abs(nextZoom - lastKnownZoomRef.current) > 0.005) {
+      showZoomIndicator(nextZoom);
+    }
+    lastKnownZoomRef.current = nextZoom;
+  }, [showZoomIndicator, tab.tabId, tab.zoomFactor]);
 
   useEffect(() => {
     if (!editingAddress) setAddress(tab.url);
   }, [tab.tabId, tab.url, editingAddress]);
+
+  const stopFind = useCallback((clearQuery = false) => {
+    activeFindRequestIdRef.current = null;
+    setFindState(null);
+    if (clearQuery) setFindQuery('');
+    void api?.stopFind?.(projectId, tab.tabId)?.catch(() => undefined);
+  }, [api, projectId, tab.tabId]);
+
+  const closeFind = useCallback(() => {
+    setFindOpen(false);
+    stopFind(false);
+    if (findInputRef.current && document.activeElement === findInputRef.current) {
+      navRefs.current.find?.focus();
+    }
+  }, [stopFind]);
+
+  const runFind = useCallback(async (query: string, options: { forward: boolean; findNext: boolean }) => {
+    if (!api?.find || !tab.url) return;
+    if (!query) {
+      stopFind(false);
+      return;
+    }
+    if (options.findNext) setFindState(null);
+    try {
+      const requestId = await api.find(projectId, tab.tabId, query, {
+        forward: options.forward,
+        findNext: options.findNext,
+        matchCase: false,
+      });
+      if (typeof requestId === 'number' && requestId > 0) {
+        activeFindRequestIdRef.current = requestId;
+      }
+    } catch {
+      /* ignore transient find errors on navigating tabs */
+    }
+  }, [api, projectId, stopFind, tab.tabId, tab.url]);
+
+  const openFind = useCallback(() => {
+    if (!tab.url) return;
+    setFindOpen(true);
+    requestAnimationFrame(() => {
+      const input = findInputRef.current;
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
+    if (findQuery) {
+      void runFind(findQuery, { forward: true, findNext: true });
+    }
+  }, [findQuery, runFind, tab.url]);
+
+  const handleZoom = useCallback(async (direction: BrowserZoomDirection) => {
+    if (!tab.url) return;
+    const optimistic = stepBrowserZoom(lastKnownZoomRef.current, direction);
+    lastKnownZoomRef.current = optimistic;
+    setLocalZoomFactor(optimistic);
+    showZoomIndicator(optimistic);
+    if (!api?.setZoom) return;
+    try {
+      const updated = await api.setZoom(projectId, tab.tabId, direction);
+      if (updated && typeof updated.zoomFactor === 'number') {
+        const applied = clampBrowserZoom(updated.zoomFactor);
+        lastKnownZoomRef.current = applied;
+        setLocalZoomFactor(applied);
+        showZoomIndicator(applied);
+      }
+    } catch {
+      /* keep optimistic indicator if IPC failed */
+    }
+  }, [api, projectId, showZoomIndicator, tab.tabId, tab.url]);
 
   useEffect(() => {
     clipSeqRef.current += 1;
@@ -148,12 +279,94 @@ export function BrowserTabView({
     setClipping(false);
     setPicking(false);
     setClipNotice(null);
+    setFindOpen(false);
+    activeFindRequestIdRef.current = null;
+    setFindState(null);
     return () => {
       clipSeqRef.current += 1;
       pickSeqRef.current += 1;
-      void api?.cancelPicker?.(projectId, tab.tabId);
+      activeFindRequestIdRef.current = null;
+      void api?.cancelPicker?.(projectId, tab.tabId)?.catch(() => undefined);
+      void api?.stopFind?.(projectId, tab.tabId)?.catch(() => undefined);
     };
   }, [api, projectId, tab.tabId, tab.url]);
+
+  // Clear active highlights when tab becomes hidden or popped out.
+  useEffect(() => {
+    if (findOpen && (!visible || poppedOut)) {
+      setFindOpen(false);
+      stopFind(false);
+    }
+  }, [findOpen, poppedOut, stopFind, visible]);
+
+  // Subscribe to Chromium `found-in-page` results and WebContentsView shortcuts.
+  useEffect(() => {
+    if (!api) return;
+    const unsubFind = api.onFindResult?.(result => {
+      if (result.projectId !== projectId || result.tabId !== tab.tabId) return;
+      setFindState(prev => mergeBrowserFindResult(prev, result, activeFindRequestIdRef.current));
+    });
+    const unsubShortcut = api.onShortcut?.(shortcut => {
+      if (shortcut.projectId !== projectId || shortcut.tabId !== tab.tabId) return;
+      if (shortcut.action === 'find') {
+        openFind();
+      } else if (shortcut.action === 'zoom') {
+        const nextZoom = clampBrowserZoom(shortcut.zoomFactor);
+        lastKnownZoomRef.current = nextZoom;
+        setLocalZoomFactor(nextZoom);
+        showZoomIndicator(nextZoom);
+      }
+    });
+    return () => {
+      unsubFind?.();
+      unsubShortcut?.();
+    };
+  }, [api, openFind, projectId, showZoomIndicator, tab.tabId]);
+
+  // Keyboard shortcuts strictly scoped to this browser panel when focused
+  // (WebContentsView focus is forwarded separately via `onShortcut` IPC):
+  // Cmd/Ctrl+F opens In-Page Find; Cmd/Ctrl+=/-/0 zooms this browser tab.
+  useEffect(() => {
+    if (!visible || poppedOut || !tab.url) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (isFindShortcut(event) && api?.find && browserOwnsFind(panelRef.current, event)) {
+        event.preventDefault();
+        openFind();
+        return;
+      }
+      const mod = (event.metaKey || event.ctrlKey) && !event.altKey;
+      if (!mod) return;
+      const inPanel = Boolean(panelRef.current?.contains(event.target as Node | null));
+      if (!inPanel) return;
+      const key = event.key.toLowerCase();
+      if (key === '=' || key === '+' || event.code === 'Equal' || event.code === 'NumpadAdd') {
+        event.preventDefault();
+        void handleZoom('in');
+      } else if (key === '-' || key === '_' || event.code === 'Minus' || event.code === 'NumpadSubtract') {
+        event.preventDefault();
+        void handleZoom('out');
+      } else if (!event.shiftKey && (key === '0' || event.code === 'Digit0' || event.code === 'Numpad0')) {
+        event.preventDefault();
+        void handleZoom('reset');
+      }
+    };
+    const onMenuZoom = (event: Event) => {
+      if (event.defaultPrevented) return;
+      if (!panelRef.current?.contains(document.activeElement)) return;
+      const direction = (event as CustomEvent<BrowserZoomDirection>).detail;
+      if (direction === 'in' || direction === 'out' || direction === 'reset') {
+        event.preventDefault();
+        void handleZoom(direction);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('papilot:browser-zoom', onMenuZoom);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('papilot:browser-zoom', onMenuZoom);
+    };
+  }, [api, handleZoom, openFind, poppedOut, tab.url, visible]);
 
   useEffect(() => {
     setPromptValue(activeDialog?.defaultValue ?? '');
@@ -264,13 +477,22 @@ export function BrowserTabView({
   const controlDetail = activityLabel(control?.activity);
   const pageCategory = classifyBrowserUrl(tab.url);
   const isReviewPage = pageCategory === 'review';
+  const showFindAction = Boolean(tab.url && api?.find);
   const showPickAction = Boolean(onAttachResource && pageCategory && api?.pickElement);
   const showSendAction = Boolean(onAttachResource && pageCategory && api?.academicSnapshot);
   const actionDisabled = loading || clipping;
+  const zoomPercent = Math.round(localZoomFactor * 100);
+  const isZoomed = Boolean(tab.url && zoomPercent !== 100);
+  const findMatches = findState?.matches ?? 0;
+  const findActive = findState?.activeMatchOrdinal ?? 0;
+  const hasFindQuery = findQuery.length > 0;
+  const noFindMatches = Boolean(hasFindQuery && findState && findMatches === 0 && findState.finalUpdate);
+  const canStepFind = Boolean(hasFindQuery && findMatches > 0);
   const controlOrder: ToolbarControlId[] = [
     'back',
     'forward',
     'reload',
+    ...(showFindAction ? ['find' as const] : []),
     ...(showPickAction ? ['pick' as const] : []),
     ...(showSendAction ? ['send' as const] : []),
     'new',
@@ -280,7 +502,7 @@ export function BrowserTabView({
   const cancelPicker = useCallback(() => {
     pickSeqRef.current += 1;
     setPicking(false);
-    void api?.cancelPicker?.(projectId, tab.tabId);
+    void api?.cancelPicker?.(projectId, tab.tabId)?.catch(() => undefined);
   }, [api, projectId, tab.tabId]);
 
   const startPicker = useCallback(async (options?: { allowWhileLoading?: boolean }) => {
@@ -360,7 +582,7 @@ export function BrowserTabView({
     if (picking) {
       pickSeqRef.current += 1;
       setPicking(false);
-      void api.cancelPicker?.(projectId, tab.tabId);
+      void api.cancelPicker?.(projectId, tab.tabId)?.catch(() => undefined);
     }
     const seq = ++clipSeqRef.current;
     setClipping(true);
@@ -404,7 +626,7 @@ export function BrowserTabView({
   };
 
   return (
-    <div className="browser-panel">
+    <div ref={panelRef} className="browser-panel">
       <div className="browser-toolbar" role="toolbar" aria-label={t('Browser navigation')} onKeyDown={handleToolbarKeyDown}>
         <div className="browser-nav-group" role="group" aria-label={t('Page navigation')}>
           <button
@@ -472,7 +694,67 @@ export function BrowserTabView({
               }
             }}
           />
+          {zoomIndicator && (
+            <div
+              className={'browser-zoom-indicator' + (zoomIndicator.visible ? ' is-visible' : '')}
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              {zoomIndicator.percent}%
+            </div>
+          )}
         </form>
+
+        {isZoomed && (
+          <div className="browser-zoom-controls" role="group" aria-label={t('Page zoom')}>
+            <button
+              type="button"
+              className="browser-zoom-step"
+              aria-label={t('Zoom out')}
+              title={t('Zoom out')}
+              disabled={localZoomFactor <= BROWSER_ZOOM_MIN + 0.005}
+              onClick={() => void handleZoom('out')}
+            >
+              <Icon name="minus" size={12}/>
+            </button>
+            <button
+              type="button"
+              className="browser-zoom-reset"
+              aria-label={t('Reset zoom to 100%')}
+              title={t('Reset zoom to 100%')}
+              onClick={() => void handleZoom('reset')}
+            >
+              {zoomPercent}%
+            </button>
+            <button
+              type="button"
+              className="browser-zoom-step"
+              aria-label={t('Zoom in')}
+              title={t('Zoom in')}
+              disabled={localZoomFactor >= BROWSER_ZOOM_MAX - 0.005}
+              onClick={() => void handleZoom('in')}
+            >
+              <Icon name="plus" size={12}/>
+            </button>
+          </div>
+        )}
+
+        {showFindAction && (
+          <button
+            ref={el => { navRefs.current.find = el; }}
+            type="button"
+            className={'browser-nav-btn' + (findOpen ? ' is-active' : '')}
+            aria-label={t('Find in page')}
+            title={t('Find in page')}
+            aria-pressed={findOpen}
+            tabIndex={activeControl === 'find' ? 0 : -1}
+            onFocus={() => setFocusedControl('find')}
+            onClick={() => (findOpen ? closeFind() : openFind())}
+          >
+            <Icon name="search" size={14}/>
+          </button>
+        )}
 
         {showPickAction && (
           <button
@@ -527,6 +809,85 @@ export function BrowserTabView({
           <Icon name="plus" size={15}/>
         </button>
       </div>
+
+      {findOpen && tab.url && (
+        <search className="browser-find-bar" aria-label={t('Find in page')}>
+          <Icon name="search" size={14}/>
+          <label htmlFor={findInputId} className="sr-only">{t('Find in page')}</label>
+          <input
+            ref={findInputRef}
+            id={findInputId}
+            type="search"
+            className="browser-find-input"
+            value={findQuery}
+            placeholder={t('Find in page…')}
+            spellCheck={false}
+            autoComplete="off"
+            onChange={event => {
+              const next = event.target.value;
+              setFindQuery(next);
+              if (!next) {
+                stopFind(false);
+              } else {
+                void runFind(next, { forward: true, findNext: true });
+              }
+            }}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                closeFind();
+                return;
+              }
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                if (!findQuery) return;
+                void runFind(findQuery, { forward: !event.shiftKey, findNext: false });
+              }
+            }}
+          />
+          <span
+            className="browser-find-count"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-empty={noFindMatches ? 'true' : undefined}
+          >
+            {hasFindQuery && findState ? `${findActive}/${findMatches}` : ''}
+          </span>
+          <div className="browser-find-actions">
+            <button
+              type="button"
+              className="browser-find-btn"
+              aria-label={t('Previous match')}
+              title={t('Previous match (Shift+Enter)')}
+              disabled={!canStepFind}
+              onClick={() => void runFind(findQuery, { forward: false, findNext: false })}
+            >
+              <Icon name="chevronUp" size={14}/>
+            </button>
+            <button
+              type="button"
+              className="browser-find-btn"
+              aria-label={t('Next match')}
+              title={t('Next match (Enter)')}
+              disabled={!canStepFind}
+              onClick={() => void runFind(findQuery, { forward: true, findNext: false })}
+            >
+              <Icon name="chevronDown" size={14}/>
+            </button>
+            <button
+              type="button"
+              className="browser-find-btn"
+              aria-label={t('Close find bar')}
+              title={t('Close find bar (Esc)')}
+              onClick={closeFind}
+            >
+              <Icon name="close" size={13}/>
+            </button>
+          </div>
+        </search>
+      )}
 
       {picking && (
         <div className="browser-banner browser-banner-picker" role="status">
@@ -594,6 +955,7 @@ export function BrowserTabView({
                   value={promptValue}
                   onChange={event => setPromptValue(event.target.value)}
                   onKeyDown={event => {
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                     if (event.key === 'Enter') {
                       event.preventDefault();
                       onRespondDialog(activeDialog.dialogId, true, promptValue);

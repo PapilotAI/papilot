@@ -4253,7 +4253,7 @@
     "model": "gemini-4-neon"
   },
   "Next match": {
-    "revision": "617f847bdcce19a8fac3e970a2b092678ea3600492cbf96bedd6017de8f284db",
+    "revision": "8f5a545b561b59e91bfe9eee2b9ad4fac113ab23b2fa7b3396c3ae0accf7e1f7",
     "textHash": "7bf2ff77525cf5c56695677213a34ad4c14c9fdc3fb43b12dcefedc5958d9e93",
     "model": "gemini-4-argon-medium"
   },
@@ -5348,7 +5348,7 @@
     "model": "gemini-4-neon"
   },
   "Previous match": {
-    "revision": "bbfbd254cabd12fa85dc91b2b40529fe3f8f65f2172891385b7c1c41b2191fb2",
+    "revision": "3aa5bceb6996c272432af3f76df4971a7c8ce80e2e0a3550cfcdfd67e917db0f",
     "textHash": "b7f09e8d8d046050ca07de5c372bb63dfdbc962f161f52b16ba2f52dc4aadbb5",
     "model": "gemini-4-argon-medium"
   },
@@ -8802,12 +8802,12 @@
     "model": "gemini-4-argon-medium"
   },
   "Zoom in": {
-    "revision": "5a2a61c138b5648513bb315f88e121dfc15fcc003c62d1d1ca30db1076cde9ab",
+    "revision": "dfc8a7b0d89413f48266d001533e15e4a3ac86cab40700012350842773ffb036",
     "textHash": "258aa45c2d3a997e6a84d1e121264ef0486df44405ff9dff34632144a321fb44",
     "model": "gemini-4-argon-medium"
   },
   "Zoom out": {
-    "revision": "631b125f5a46a0d2f443ec495913f751924f74dfb95fc9322035e1a30642b958",
+    "revision": "5b508af6be848e0fd9229c92afecd731758223823b9a8eec53b4b83f63c5f689",
     "textHash": "9114c4bf166f53f959f92cf93ff17de0ef29b6ffe5d39f25b7a1d720a7c27194",
     "model": "gemini-4-argon-medium"
   },

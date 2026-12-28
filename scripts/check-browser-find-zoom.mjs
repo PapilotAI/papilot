@@ -1,0 +1,393 @@
+import { readyRequirements } from './required-tools-fixture.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import Fastify from 'fastify';
+import staticFiles from '@fastify/static';
+import { chromium } from './playwright.mjs';
+
+// Verifies:
+// 1. Cold-window notification click handoff: with a DIFFERENT saved/newest task
+//    ('task-existing'), takeOpenTask() returning 'task-cold' before /api/state
+//    loads queues and opens 'task-cold' once the snapshot arrives (and does not
+//    replay on a later onOpenTask wake-up once consumed).
+// 2. Sidebar focus protection: with a sidebar task button focused, Cmd+F and
+//    Cmd+= do NOT steal focus into the built-in browser Find bar or browser zoom.
+// 3. Built-in Browser In-Page Find bar (WebContents shortcut & focused panel
+//    Cmd+F, Chromium -1 unchanged-field match counter, Enter/Shift+Enter, 0/0
+//    state, Esc close + stopFind cleanup, and clean closeTab without rejections).
+// 4. Per-tab Browser Zoom controls (hidden at 100%, visible when zoomed) and
+//    transient pointer-events: none ZoomIndicator pill rendered strictly ABOVE
+//    .browser-viewport (never occluded by Electron's native WebContentsView!)
+//    with 1500ms auto-hide across Light, True-Black OLED Dark, and narrow widths.
+const server = Fastify();
+await server.register(staticFiles, { root: path.resolve('dist') });
+await server.listen({ host: '127.0.0.1', port: 0 });
+const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
+
+// Keep 'task-cold' OLDER than 'task-existing' and pre-seed localStorage with
+// 'task-existing' so cold-window notification delivery is strictly required to
+// select 'task-cold'.
+const tasks = [
+  {
+    id: 'task-cold',
+    projectId: 'paper',
+    title: 'Cold notification target',
+    instructions: 'Verify cold-window notification click delivery',
+    status: 'waiting_input',
+    createdAt: 1000,
+    updatedAt: 1000,
+  },
+  {
+    id: 'task-existing',
+    projectId: 'paper',
+    title: 'Polish introduction',
+    instructions: 'Tighten opening paragraph',
+    status: 'done',
+    createdAt: 3000,
+    updatedAt: 3000,
+  },
+];
+
+const git = { branch: 'main', upstream: null, ahead: 0, behind: 0, files: [], head: null };
+const errors = [];
+fs.mkdirSync('test-results', { recursive: true });
+
+function installMock(page) {
+  return page.addInitScript(() => {
+    // Seed a different saved task so the default selection would be 'task-existing'.
+    try { localStorage.setItem('papilot:task', 'task-existing'); } catch {}
+
+    const stateListeners = new Set();
+    const findListeners = new Set();
+    const shortcutListeners = new Set();
+    const openTaskListeners = new Set();
+    let pendingOpenTask = 'task-cold';
+    let nextFindReqId = 1;
+    let findStep = 0;
+    let tabs = [
+      {
+        tabId: 'tab-arxiv',
+        projectId: 'paper',
+        url: 'https://arxiv.org/abs/2401.12345',
+        title: 'Fast Attention — arXiv',
+        loading: false,
+        canGoBack: true,
+        canGoForward: false,
+        zoomFactor: 1,
+        visible: true,
+      },
+    ];
+    let activeTabId = 'tab-arxiv';
+    const zoomSteps = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+    const stepZoom = (current, dir) => {
+      if (dir === 'reset') return 1;
+      if (dir === 'in') return zoomSteps.find(s => s > current + 0.005) ?? 3;
+      for (let i = zoomSteps.length - 1; i >= 0; i--) if (zoomSteps[i] < current - 0.005) return zoomSteps[i];
+      return 0.5;
+    };
+    const emitState = () => {
+      const snap = { projectId: 'paper', tabs: tabs.map(t => ({ ...t })), activeTabId };
+      for (const fn of stateListeners) fn(snap);
+    };
+
+    window.__findCalls = [];
+    window.__stopFindCalls = [];
+    window.__zoomCalls = [];
+    window.__emitBrowserShortcut = payload => {
+      for (const fn of shortcutListeners) fn(payload);
+    };
+    window.__emitOpenTaskWakeup = taskId => {
+      for (const fn of openTaskListeners) fn(taskId);
+    };
+
+    window.papilotDesktop = {
+      platform: 'darwin',
+      minimize() {},
+      maximize() {},
+      close() {},
+      async takeOpenTask() {
+        const value = pendingOpenTask;
+        pendingOpenTask = null;
+        return value;
+      },
+      onOpenTask(listener) {
+        openTaskListeners.add(listener);
+        return () => openTaskListeners.delete(listener);
+      },
+      browser: {
+        async list() { return { projectId: 'paper', tabs: tabs.map(t => ({ ...t })), activeTabId }; },
+        async createTab(_projectId, options = {}) {
+          const tab = {
+            tabId: 'tab-new-' + (tabs.length + 1),
+            projectId: 'paper',
+            url: options.url || '',
+            title: options.url || 'New tab',
+            loading: false,
+            canGoBack: false,
+            canGoForward: false,
+            zoomFactor: 1,
+            visible: true,
+          };
+          tabs = [...tabs, tab];
+          activeTabId = tab.tabId;
+          emitState();
+          return tab;
+        },
+        async selectTab(_projectId, tabId) {
+          activeTabId = tabId;
+          emitState();
+          return { projectId: 'paper', tabs: tabs.map(t => ({ ...t })), activeTabId };
+        },
+        async closeTab(_projectId, tabId) {
+          tabs = tabs.filter(t => t.tabId !== tabId);
+          activeTabId = tabs[0]?.tabId || null;
+          emitState();
+          return { projectId: 'paper', tabs: tabs.map(t => ({ ...t })), activeTabId };
+        },
+        async navigate(_projectId, tabId, address) {
+          tabs = tabs.map(t => t.tabId === tabId ? { ...t, url: address, title: address } : t);
+          emitState();
+          return tabs.find(t => t.tabId === tabId);
+        },
+        async action(_projectId, tabId) { return tabs.find(t => t.tabId === tabId); },
+        async find(projectId, tabId, text, options = {}) {
+          const requestId = nextFindReqId++;
+          window.__findCalls.push({ projectId, tabId, text, options, requestId });
+          setTimeout(() => {
+            if (text === 'zzzz-no-match') {
+              for (const fn of findListeners) {
+                fn({ projectId, tabId, requestId, activeMatchOrdinal: -1, matches: 0, finalUpdate: true });
+              }
+              return;
+            }
+            if (options.findNext) {
+              findStep = 1;
+              for (const fn of findListeners) {
+                fn({ projectId, tabId, requestId, activeMatchOrdinal: 1, matches: 4, finalUpdate: true });
+              }
+            } else {
+              findStep = options.forward === false
+                ? (findStep <= 1 ? 4 : findStep - 1)
+                : (findStep >= 4 ? 1 : findStep + 1);
+              // Simulate Chromium's -1 unchanged matches count on follow-up steps.
+              for (const fn of findListeners) {
+                fn({ projectId, tabId, requestId, activeMatchOrdinal: findStep, matches: -1, finalUpdate: true });
+              }
+            }
+          }, 10);
+          return requestId;
+        },
+        async stopFind(projectId, tabId) {
+          window.__stopFindCalls.push({ projectId, tabId });
+          // Simulate rejecting if tab was already deleted to verify renderer handles it without unhandled rejection.
+          if (!tabs.some(t => t.tabId === tabId)) {
+            throw new Error(`Browser tab "${tabId}" does not exist.`);
+          }
+        },
+        async setZoom(projectId, tabId, zoom) {
+          window.__zoomCalls.push({ projectId, tabId, zoom });
+          tabs = tabs.map(t => {
+            if (t.tabId !== tabId) return t;
+            const nextZoom = typeof zoom === 'number' ? zoom : stepZoom(t.zoomFactor, zoom);
+            return { ...t, zoomFactor: nextZoom };
+          });
+          emitState();
+          return tabs.find(t => t.tabId === tabId);
+        },
+        async setLayout() {},
+        async downloads() { return []; },
+        async controlState() { return { projectId: 'paper', tabs: [] }; },
+        async takeOver() { return { projectId: 'paper', tabs: [] }; },
+        async dialogs() { return []; },
+        async respondDialog() { return true; },
+        async showDownload() { return true; },
+        async readDownload() { return null; },
+        async academicSnapshot() { return null; },
+        async pickElement() { return { status: 'cancelled' }; },
+        async cancelPicker() {},
+        onState(listener) { stateListeners.add(listener); return () => stateListeners.delete(listener); },
+        onDownload() { return () => {}; },
+        onControl() { return () => {}; },
+        onDialogs() { return () => {}; },
+        onRevealTab() { return () => {}; },
+        onFindResult(listener) { findListeners.add(listener); return () => findListeners.delete(listener); },
+        onShortcut(listener) { shortcutListeners.add(listener); return () => shortcutListeners.delete(listener); },
+      },
+    };
+  });
+}
+
+try {
+  const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1360, height: 840 } });
+  let firstState = true;
+  await context.route('**/api/**', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/runtime/requirements') return route.fulfill({ json: readyRequirements });
+    if (url.pathname === '/api/state') {
+      if (firstState) {
+        firstState = false;
+        // Delay first snapshot to verify cold-window takeOpenTask() is queued until loaded!
+        await new Promise(resolve => setTimeout(resolve, 160));
+      }
+      return route.fulfill({
+        json: {
+          version: '0.18.0',
+          csrf: 'fixture',
+          browserBridge: true,
+          projects: [{ id: 'paper', name: 'Fixture paper', path: '/papers/fixture', createdAt: 1 }],
+          tasks,
+          requests: [],
+          runtime: { connected: true, authenticated: true, account: null, error: null, models: [] },
+        },
+      });
+    }
+    if (url.pathname.startsWith('/api/tasks/') && url.pathname.endsWith('/timeline')) return route.fulfill({ json: { items: [], requests: [] } });
+    if (url.pathname === '/api/updates') return route.fulfill({ json: { currentVersion: '0.18.0', latestVersion: '0.18.0', phase: 'idle' } });
+    if (url.pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
+    if (url.pathname.endsWith('/skills')) return route.fulfill({ json: { skills: [] } });
+    if (url.pathname.endsWith('/manuscript')) return route.fulfill({ json: { git, build: { status: 'failed', error: 'Fixture preview' }, annotations: [] } });
+    if (url.pathname.endsWith('/git')) return route.fulfill({ json: git });
+    return route.fulfill({ json: {} });
+  });
+
+  const page = await context.newPage();
+  page.on('pageerror', error => errors.push(error.message));
+  await installMock(page);
+  await page.goto(`http://127.0.0.1:${server.server.address().port}`);
+
+  // 1. Cold-window notification click overrides seeded 'task-existing' and opens 'task-cold'.
+  const coldTaskRow = page.locator('.task-row[data-task="task-cold"] .task-link[aria-current="page"]');
+  await coldTaskRow.waitFor({ timeout: 5000 });
+
+  // Manually switch to 'task-existing', then emit a stale onOpenTask wake-up after slot is already consumed:
+  // it must NOT replay 'task-cold'.
+  const existingTaskBtn = page.locator('.task-row[data-task="task-existing"] .task-link');
+  await existingTaskBtn.click();
+  await page.locator('.task-row[data-task="task-existing"] .task-link[aria-current="page"]').waitFor();
+  await page.evaluate(() => window.__emitOpenTaskWakeup('task-cold'));
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('.task-row[data-task="task-existing"] .task-link[aria-current="page"]').count(), 1, 'Already-consumed notification must not replay');
+
+  // Switch back to manuscript and show the browser tab.
+  await page.getByRole('button', { name: 'Fixture paper' }).first().click().catch(() => {});
+  await page.getByRole('tab', { name: /Fast Attention/ }).click();
+  await page.locator('.browser-panel').waitFor();
+
+  // At 100% zoom, zero zoom controls or indicator clutter at rest.
+  assert.equal(await page.locator('.browser-zoom-controls').count(), 0);
+  assert.equal(await page.locator('.browser-zoom-indicator').count(), 0);
+
+  // 2. Focus a sidebar task button: Cmd+F and Cmd+= must NOT steal shortcuts into Browser Find or Zoom!
+  await existingTaskBtn.focus();
+  await page.keyboard.press('Meta+f');
+  await page.keyboard.press('Meta+Equal');
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator('search.browser-find-bar').count(), 0, 'Cmd+F with sidebar focus must not open browser find');
+  assert.equal(await page.locator('.browser-zoom-controls').count(), 0, 'Cmd+= with sidebar focus must not zoom browser');
+  assert.equal(await page.evaluate(() => window.__zoomCalls.length), 0, 'Sidebar Cmd+= must not invoke browser.setZoom');
+
+  // 3. Open Find bar via WebContentsView shortcut forwarding and wait for actual focus.
+  await page.evaluate(() => {
+    window.__emitBrowserShortcut({ projectId: 'paper', tabId: 'tab-arxiv', action: 'find' });
+  });
+  const findBar = page.locator('search.browser-find-bar');
+  await findBar.waitFor();
+  const findInput = findBar.locator('input[type="search"]');
+  await findInput.waitFor();
+  await page.waitForFunction(() => document.activeElement?.matches('search.browser-find-bar input[type="search"]'));
+
+  // Verify accessible name & typing finds matches.
+  assert.equal(await page.getByRole('searchbox', { name: 'Find in page' }).count(), 1);
+  await findInput.fill('attention');
+  await page.waitForFunction(() => document.querySelector('.browser-find-count[role="status"]')?.textContent?.trim() === '1/4');
+
+  // Enter steps forward and preserves total matches when Chromium sends matches: -1.
+  await findInput.press('Enter');
+  await page.waitForFunction(() => document.querySelector('.browser-find-count')?.textContent?.trim() === '2/4');
+
+  // Shift+Enter steps backward.
+  await findInput.press('Shift+Enter');
+  await page.waitForFunction(() => document.querySelector('.browser-find-count')?.textContent?.trim() === '1/4');
+
+  // 4. With focus inside the browser panel (findInput), Cmd+= zooms the browser tab!
+  await page.keyboard.press('Meta+Equal');
+  const pill = page.locator('.browser-zoom-indicator.is-visible');
+  await pill.waitFor();
+  assert.equal((await pill.textContent())?.trim(), '110%');
+  assert.equal(await pill.evaluate(el => getComputedStyle(el).pointerEvents), 'none');
+
+  // CRITICAL Electron WebContentsView occlusion check: ZoomIndicator MUST sit strictly
+  // above .browser-viewport so native WebContentsView can never cover it!
+  const pillBox = await pill.boundingBox();
+  const viewportBox = await page.locator('.browser-viewport').boundingBox();
+  assert.ok(pillBox && viewportBox, 'Both ZoomIndicator pill and browser viewport should have bounding boxes');
+  assert.ok(
+    pillBox.y + pillBox.height <= viewportBox.y + 1,
+    `ZoomIndicator bottom (${pillBox.y + pillBox.height}) must be above .browser-viewport top (${viewportBox.y}) so Electron WebContentsView never occludes it`,
+  );
+
+  await page.locator('.browser-zoom-controls').waitFor();
+  assert.equal(await page.locator('.browser-zoom-step').first().isVisible(), false);
+  const narrowAddressBox = await page.locator('.browser-address').boundingBox();
+  assert.ok(narrowAddressBox && narrowAddressBox.width >= 48, `Address bar should stay readable at narrow width, got ${narrowAddressBox?.width}`);
+  await page.locator('.browser-panel').screenshot({ path: 'test-results/browser-find-zoom-narrow.png', animations: 'disabled' });
+
+  // Widen side panel to >= 520px to verify full [-][125%][+] zoom controls + Find bar + chrome ZoomIndicator in Light & OLED Dark!
+  const resizer = page.getByRole('separator', { name: 'Resize side panels' });
+  const resizerBox = await resizer.boundingBox();
+  assert.ok(resizerBox, 'Side panel resizer should be visible');
+  await page.mouse.move(resizerBox.x + resizerBox.width / 2, resizerBox.y + resizerBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(resizerBox.x - 260, resizerBox.y + resizerBox.height / 2, { steps: 6 });
+  await page.mouse.up();
+  assert.equal(await page.locator('.browser-zoom-step').first().isVisible(), true);
+
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await page.waitForFunction(() => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent?.trim() === '125%');
+  assert.equal((await page.locator('.browser-zoom-reset').textContent())?.trim(), '125%');
+  await page.locator('.browser-panel').screenshot({ path: 'test-results/browser-find-zoom-light.png', animations: 'disabled' });
+
+  // True-black OLED dark mode screenshot.
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await page.waitForFunction(() => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent?.trim() === '150%');
+  await page.locator('.browser-panel').screenshot({ path: 'test-results/browser-find-zoom-dark.png', animations: 'disabled' });
+
+  // Verify 0/0 zero-match state disables Prev/Next buttons without accent highlight.
+  await findInput.fill('zzzz-no-match');
+  await page.waitForFunction(() => document.querySelector('.browser-find-count[data-empty="true"]')?.textContent?.trim() === '0/0');
+  assert.equal(await page.getByRole('button', { name: 'Next match' }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Previous match' }).isDisabled(), true);
+
+  // Verify ZoomIndicator auto-hides after 1500ms.
+  await page.waitForTimeout(1800);
+  assert.equal(await page.locator('.browser-zoom-indicator.is-visible').count(), 0);
+
+  // Reset zoom to 100% hides toolbar zoom controls cleanly.
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
+  await page.locator('.browser-zoom-reset').click();
+  await page.waitForFunction(() => document.querySelectorAll('.browser-zoom-controls').length === 0);
+
+  // Escape closes Find bar and invokes stopFind to clear highlights.
+  await findInput.focus();
+  await findInput.press('Escape');
+  await page.waitForFunction(() => document.querySelectorAll('search.browser-find-bar').length === 0);
+  const stopCalls = await page.evaluate(() => window.__stopFindCalls.length);
+  assert.ok(stopCalls >= 1, 'Closing find bar should invoke stopFind to clear highlights');
+
+  // Re-open Find bar, then close the browser tab directly: stopFind cleanup on unmount must not throw an unhandled rejection!
+  await page.locator('.browser-toolbar .browser-nav-btn[aria-label="Find in page"]').click();
+  await findBar.waitFor();
+  await page.locator('.panel-tab', { hasText: 'Fast Attention' }).getByRole('button', { name: /Close/i }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.browser-panel').length === 0);
+  await page.waitForTimeout(50);
+
+  assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
+  console.log('PASS: Cold-window notification delivery, sidebar focus safety, Browser Find, Zoom controls & chrome ZoomIndicator pill');
+} finally {
+  await browser.close();
+  await server.close();
+}

@@ -1,6 +1,6 @@
 import { isNode } from './owner-window.ts';
 
-const FIND_REGION_SELECTOR = '.activity-panel, .pdf-view, .review-viewport, .source-panel, .cm-editor';
+const FIND_REGION_SELECTOR = '.activity-panel, .pdf-view, .review-viewport, .source-panel, .cm-editor, .browser-panel';
 const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="searchbox"]';
 
 const trackedDocuments = new WeakSet<Document>();
@@ -99,7 +99,7 @@ export function chatOwnsFind(panel: HTMLElement | null, event: KeyboardEvent): b
   // a single visible Chat panel owns Cmd/Ctrl+F by default when focus is neutral.
   const openDialog = topmostOpenDialog(doc);
   const scope: ParentNode = openDialog ?? doc;
-  const others = Array.from(scope.querySelectorAll('.pdf-view, .review-viewport, .source-panel, .cm-editor'))
+  const others = Array.from(scope.querySelectorAll('.pdf-view, .review-viewport, .source-panel, .cm-editor, .browser-panel'))
     .filter(el => isRegionUsable(el, doc));
   if (others.length > 0) return false;
   const chats = Array.from(scope.querySelectorAll('.activity-panel')).filter(el => isRegionUsable(el, doc));
@@ -115,4 +115,16 @@ export function pdfOwnsFind(root: HTMLElement | null, event: KeyboardEvent): boo
   if (resolved) return resolved === root || root.contains(resolved);
   if (isEditableOutside(event.target, root)) return false;
   return true;
+}
+
+/** Whether a Built-in Browser `.browser-panel` should handle a Cmd/Ctrl+F
+ *  keydown event. Strictly requires focus inside the browser panel itself so
+ *  Cmd/Ctrl+F never steals shortcuts from the sidebar, PDF, Chat, or Source. */
+export function browserOwnsFind(panel: HTMLElement | null, event: KeyboardEvent): boolean {
+  if (!panel || event.defaultPrevented) return false;
+  const doc = panel.ownerDocument;
+  if (!isRegionUsable(panel, doc)) return false;
+  const target = asElement(event.target);
+  const active = asElement(doc.activeElement);
+  return Boolean((target && panel.contains(target)) || (active && panel.contains(active)));
 }

@@ -1,3 +1,4 @@
+import { KeepAwakeController } from './keep-awake.ts';
 import { documentFormat, formatInstructions } from './paper-format.ts';
 import { documentOrigin } from './documents.ts';
 import { AgentToolBridge, agentToolError } from './agent-tool-bridge.ts';
@@ -720,6 +721,9 @@ export class Workspace extends EventEmitter {
   private noViewPdf = false;
   private projectChanges = new Set<string>();
   private projectRequests = new Map<string, number>();
+  private keepAwake: KeepAwakeController | null = null;
+  private keepAwakeExtra: (() => boolean) | null = null;
+  private keepAwakePoll: NodeJS.Timeout | null = null;
   importsBusy = () => false;
   /** Splits active computation from tasks paused on user input so external
    *  supervisors know when a restart or pause will not interrupt work. */
@@ -733,6 +737,26 @@ export class Workspace extends EventEmitter {
       || this.preparing.size || this.publishing.size || this.reviewWrites.size || this.commentWrites.size || this.committing.size || this.deletions.size || this.helperStops.size || this.titles.size
       || tasks.some(task => ['preparing', 'queued', 'running', 'building', 'deleting'].includes(task.status) || task.pendingReview));
     return { computing, waitingForUser };
+  }
+  /** Attaches an OS sleep inhibitor driven solely by `busyStatus().computing`
+   *  (plus optional external compute checks such as standalone manuscript builds).
+   *  Tasks that are only `waitingForUser` release sleep inhibition cleanly. */
+  attachKeepAwake(controller: KeepAwakeController, extraComputing?: () => boolean): void {
+    this.keepAwake?.close();
+    if (this.keepAwakePoll) {
+      clearInterval(this.keepAwakePoll);
+      this.keepAwakePoll = null;
+    }
+    this.keepAwake = controller;
+    this.keepAwakeExtra = extraComputing ?? null;
+    this.syncKeepAwake();
+    this.keepAwakePoll = setInterval(() => this.syncKeepAwake(), 5_000);
+    this.keepAwakePoll.unref?.();
+  }
+  syncKeepAwake(): void {
+    if (!this.keepAwake || this.closing) return;
+    const { computing, waitingForUser } = this.busyStatus();
+    this.keepAwake.update({ computing: computing || Boolean(this.keepAwakeExtra?.()), waitingForUser });
   }
   get busyForUpdate() {
     const { computing, waitingForUser } = this.busyStatus();
@@ -760,6 +784,7 @@ export class Workspace extends EventEmitter {
     this.runtimes.collaboration.hidden = !this.collaborationEnabled;
     this.runtimes.chatgpt.hidden = !this.chatgptProEnabled;
     store.on('change', () => this.emit('change'));
+    this.on('change', () => this.syncKeepAwake());
     for (const id of AGENTS) {
       const agent = this.agents[id];
       agent.on('notification', message => void this.notification(message, id).catch(e => console.error(`${AGENT_NAMES[id]} event:`, errorText(e))));
@@ -4541,6 +4566,13 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
   }
   close() {
     this.closing = true;
+    if (this.keepAwakePoll) {
+      clearInterval(this.keepAwakePoll);
+      this.keepAwakePoll = null;
+    }
+    this.keepAwake?.close();
+    this.keepAwake = null;
+    this.keepAwakeExtra = null;
     this.toolBridge.close();
     for (const key of [...this.requests.keys()]) this.dropRequest(key);
     for (const taskId of this.workflowStops.keys()) this.stopWorkflow(taskId);
