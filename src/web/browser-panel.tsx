@@ -212,10 +212,17 @@ export function BrowserTabView({
   const closeFind = useCallback(() => {
     setFindOpen(false);
     stopFind(false);
-    if (findInputRef.current && document.activeElement === findInputRef.current) {
-      navRefs.current.find?.focus();
-    }
   }, [stopFind]);
+
+  // Ref cleanup runs before removal, while we can still tell which control owns focus.
+  const restoreToolbarFocusOnUnmount = useCallback((group: HTMLElement | null) => {
+    if (!group) return;
+    return () => {
+      if (group.contains(group.ownerDocument.activeElement)) {
+        (navRefs.current.find ?? navRefs.current.reload)?.focus({ preventScroll: true });
+      }
+    };
+  }, []);
 
   const runFind = useCallback(async (query: string, options: { forward: boolean; findNext: boolean }) => {
     if (!api?.find || !tab.url) return;
@@ -707,7 +714,7 @@ export function BrowserTabView({
         </form>
 
         {isZoomed && (
-          <div className="browser-zoom-controls" role="group" aria-label={t('Page zoom')}>
+          <div ref={restoreToolbarFocusOnUnmount} className="browser-zoom-controls" role="group" aria-label={t('Page zoom')}>
             <button
               type="button"
               className="browser-zoom-step"
@@ -811,7 +818,21 @@ export function BrowserTabView({
       </div>
 
       {findOpen && tab.url && (
-        <search className="browser-find-bar" aria-label={t('Find in page')}>
+        <search
+          ref={restoreToolbarFocusOnUnmount}
+          className="browser-find-bar"
+          aria-label={t('Find in page')}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              closeFind();
+            } else if (event.key === 'Enter' && event.target === findInputRef.current) {
+              event.preventDefault();
+              if (findQuery) void runFind(findQuery, { forward: !event.shiftKey, findNext: false });
+            }
+          }}
+        >
           <Icon name="search" size={14}/>
           <label htmlFor={findInputId} className="sr-only">{t('Find in page')}</label>
           <input
@@ -830,19 +851,6 @@ export function BrowserTabView({
                 stopFind(false);
               } else {
                 void runFind(next, { forward: true, findNext: true });
-              }
-            }}
-            onKeyDown={event => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-              if (event.key === 'Escape') {
-                event.preventDefault();
-                closeFind();
-                return;
-              }
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                if (!findQuery) return;
-                void runFind(findQuery, { forward: !event.shiftKey, findNext: false });
               }
             }}
           />

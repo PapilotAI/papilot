@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import staticFiles from '@fastify/static';
-import { afterRender, chromium } from './playwright.mjs';
+import { afterRender, chromium, expect } from './playwright.mjs';
 
 // Verifies:
 // 1. Cold-window notification click handoff: with a DIFFERENT saved/newest task
@@ -107,6 +107,10 @@ function installMock(page, archivedOnly = false) {
       minimize() {},
       maximize() {},
       close() {},
+      onZoom(listener) {
+        window.__menuZoom = listener;
+        return () => { delete window.__menuZoom; };
+      },
       async takeOpenTask() {
         const value = pendingOpenTask;
         pendingOpenTask = null;
@@ -417,11 +421,36 @@ try {
   await findInput.press('Shift+Enter');
   await page.waitForFunction(() => document.querySelector('.browser-find-count')?.textContent?.trim() === '1/4');
 
+  // Escape during IME composition belongs to the input method.
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    await findInput.dispatchEvent('keydown', { key: 'Escape', ...composition });
+    await expect(findInput).toBeFocused();
+  }
+
+  // Close from each button, then reopen without manually refocusing the panel.
+  const findButton = page.locator('.browser-toolbar').getByRole('button', { name: 'Find in page' });
+  for (const name of ['Next match', 'Previous match', 'Close find bar']) {
+    const beforeClose = await page.evaluate(() => window.__stopFindCalls.length);
+    const button = findBar.getByRole('button', { name });
+    if (name === 'Previous match') await page.keyboard.press('Tab');
+    else await button.click();
+    if (name !== 'Close find bar') {
+      await expect(button).toBeFocused();
+      await page.keyboard.press('Escape');
+    }
+    await expect(findBar).toHaveCount(0);
+    assert.equal(await page.evaluate(() => window.__stopFindCalls.length), beforeClose + 1);
+    await expect(findButton).toBeFocused();
+    await page.keyboard.press(name === 'Previous match' ? 'Control+f' : 'Meta+f');
+    await expect(findInput).toBeFocused();
+    await expect(findBar.locator('.browser-find-count')).toHaveText('1/4');
+  }
+
   // Same-URL navigation clears native Find. Reopening runs the retained query afresh.
   const beforeReload = await page.evaluate(() => window.__findCalls.length);
   await page.getByRole('button', { name: 'Reload page' }).click();
   await findBar.waitFor({ state: 'detached', timeout: 3000 });
-  await page.locator('.browser-toolbar [aria-label="Find in page"]').click();
+  await findButton.click();
   await page.waitForFunction(() => document.querySelector('.browser-find-count')?.textContent === '1/4');
   assert.equal(await page.evaluate(() => window.__findCalls.length), beforeReload + 1);
   await findInput.focus();
@@ -459,6 +488,16 @@ try {
   await page.mouse.up();
   assert.equal(await page.locator('.browser-zoom-step').first().isVisible(), true);
 
+  // Returning to 100% removes the focused control. The next shortcut must still zoom the tab.
+  const zoomReset = page.locator('.browser-zoom-reset');
+  for (const name of ['Reset zoom to 100%', 'Zoom out']) {
+    await page.getByRole('button', { name }).click();
+    await expect(zoomReset).toHaveCount(0);
+    await page.keyboard.press(name === 'Zoom out' ? 'Control+Equal' : 'Meta+Equal');
+    await expect(zoomReset).toHaveText('110%');
+    assert.equal(await page.evaluate(() => window.__zoomCalls.at(-1).zoom), 'in');
+  }
+
   await page.getByRole('button', { name: 'Zoom in' }).click();
   await page.waitForFunction(() => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent?.trim() === '125%');
   assert.equal((await page.locator('.browser-zoom-reset').textContent())?.trim(), '125%');
@@ -481,23 +520,32 @@ try {
   await page.waitForTimeout(1800);
   assert.equal(await page.locator('.browser-zoom-indicator.is-visible').count(), 0);
 
-  // Reset zoom to 100% hides toolbar zoom controls cleanly.
+  // Stepping up from 90% also removes the focused button. Desktop menu zoom must stay in the tab.
   await page.emulateMedia({ colorScheme: 'light' });
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
-  await page.locator('.browser-zoom-reset').click();
-  await page.waitForFunction(() => document.querySelectorAll('.browser-zoom-controls').length === 0);
+  await zoomReset.click();
+  await expect(page.locator('.browser-zoom-controls')).toHaveCount(0);
+  await page.keyboard.press('Meta+Minus');
+  await expect(zoomReset).toHaveText('90%');
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await expect(zoomReset).toHaveCount(0);
+  await page.evaluate(() => window.__menuZoom('in'));
+  await expect(zoomReset).toHaveText('110%');
+  await page.keyboard.press('Meta+0');
+  await expect(zoomReset).toHaveCount(0);
 
   // Escape closes Find bar and invokes stopFind to clear highlights.
   await findInput.focus();
+  const beforeEscape = await page.evaluate(() => window.__stopFindCalls.length);
   await findInput.press('Escape');
   await page.waitForFunction(() => document.querySelectorAll('search.browser-find-bar').length === 0);
-  const stopCalls = await page.evaluate(() => window.__stopFindCalls.length);
-  assert.ok(stopCalls >= 1, 'Closing find bar should invoke stopFind to clear highlights');
+  assert.equal(await page.evaluate(() => window.__stopFindCalls.length), beforeEscape + 1);
+  await expect(findButton).toBeFocused();
 
   await checkMinimumToolbar(page);
 
   // Re-open Find bar, then close the browser tab directly: stopFind cleanup on unmount must not throw an unhandled rejection!
-  await page.locator('.browser-toolbar .browser-nav-btn[aria-label="Find in page"]').click();
+  await findButton.click();
   await findBar.waitFor();
   await page.locator('.panel-tab', { hasText: 'Fast Attention' }).getByRole('button', { name: /Close/i }).click();
   await page.waitForFunction(() => document.querySelectorAll('.browser-panel').length === 0);
