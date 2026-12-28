@@ -260,7 +260,9 @@ export function CollaborationDispatchCard({
   )).length;
   const anyTopRunning = items.some(item => item.id !== routeItem.id && stateOf(item) === 'running');
   const activeCount = runningWorkers || (anyTopRunning ? items.filter(item => item.id !== routeItem.id && stateOf(item) === 'running').length : 0);
-  const failedCount = items.filter(item => stateOf(item) === 'failed').length;
+  const failures = items.filter(item => stateOf(item) === 'failed');
+  const failedCount = failures.length;
+  const details = failedCount ? items.filter(item => stateOf(item) !== 'failed') : items;
   const hasQueued = routeState === 'done' && dispatch.entries.some(entry => entry.workers.some(w => stateOf(byId.get(w.itemId)) === 'queued'));
   const stoppedOnly = routeState === 'stopped' || (activeCount === 0 && failedCount === 0 && items.some(item => stateOf(item) === 'stopped') && !items.some(item => item.id !== routeItem.id && stateOf(item) === 'done'));
 
@@ -298,7 +300,7 @@ export function CollaborationDispatchCard({
     return <span key={noteNum} className="collab-note-pill">#{noteNum}</span>;
   };
 
-  return (
+  const card = (
     <section className="collab-dispatch-card" aria-label={t('Routing & dispatch')}>
       <header className="collab-dispatch-head">
         <div className="collab-dispatch-title">
@@ -407,16 +409,17 @@ export function CollaborationDispatchCard({
         </ul>
       )}
 
-      <details className="collab-dispatch-details">
+      {details.length > 0 && <details className="collab-dispatch-details">
         <summary>
           <Icon name="chevronRight" size={12}/>
           <span>{t('Details & steps')}</span>
-          <span className="collab-dispatch-count">{items.length}</span>
+          <span className="collab-dispatch-count">{details.length}</span>
         </summary>
         <div className="tool-group-items">
-          {items.map(renderItem)}
+          {details.map(renderItem)}
         </div>
-      </details>
+      </details>}
     </section>
   );
+  return <>{card}{failures.map(renderItem)}</>;
 }

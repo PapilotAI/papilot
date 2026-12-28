@@ -9,6 +9,12 @@ import { workflowKind } from './tool-calls.ts';
 export const turnOf = (item: TimelineItem) => item.type === 'user' ? null : item.id.split(':')[1] || null;
 export const toolState = (item: TimelineItem) => item.status === 'inProgress' ? 'running' : item.status === 'interrupted' ? 'stopped' : item.status && item.status !== 'completed' ? 'failed' : '';
 
+// An answer replaces routine tool activity, but not a terminal error or stop.
+export function answersReplaceTool(item: TimelineItem) {
+  const state = toolState(item);
+  return Boolean(item.meta?.answered) && state !== 'failed' && state !== 'stopped';
+}
+
 const steered = (item: TimelineItem) => item.meta?.intent === 'steer' || item.meta?.intent === 'promoted_queued_to_steer';
 const stays = (item: TimelineItem) => toolState(item) === 'failed' || Boolean(item.meta?.answered || item.meta?.advisor) || item.type === 'demo-progress';
 
@@ -38,13 +44,14 @@ export function openTurns(entries: readonly TimelineItem[][], task: Pick<Task, '
   return open;
 }
 
-/** A finished turn's group of steps with every failure on a line of its own. */
+// Failures stay visible even in an open turn. The dispatch card needs all
+// workers to compute its status and separates its own failed rows.
 export function apartFromFailures(entry: TimelineItem[]): TimelineItem[][] {
-  if (entry.length < 2 || !entry.some(item => toolState(item) === 'failed' && workflowKind(item) !== 'workflow_route')) return [entry];
+  if (entry.length < 2 || !entry.some(item => toolState(item) === 'failed') || entry.some(item => workflowKind(item) === 'workflow_route')) return [entry];
   const parts: TimelineItem[][] = [];
   let group: TimelineItem[] | null = null;
   for (const item of entry) {
-    if (toolState(item) === 'failed' && workflowKind(item) !== 'workflow_route') { parts.push([item]); group = null; }
+    if (toolState(item) === 'failed') { parts.push([item]); group = null; }
     else if (group) group.push(item);
     else parts.push(group = [item]);
   }

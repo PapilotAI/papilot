@@ -39,6 +39,7 @@ export function useHost<T = any>(): T | undefined {
   useEffect(() => { listeners.add(setState); return () => { listeners.delete(setState); }; }, []);
   return state;
 }
+export const isSelectedTask = (id: string) => current?.task?.id === id;
 export const command = (command: string, values: Record<string, unknown> = {}) => call('command', { command, taskId: current?.task?.id, ...values });
 export const resource = (route: string) => call<string>('resource', { route, taskId: current?.task?.id });
 export const resourceLink = (route: string) => `command:${OPEN_RESOURCE_COMMAND}?${encodeURIComponent(JSON.stringify([route, current?.task?.id]))}`;

@@ -6,7 +6,7 @@ import { renderedRange, sourceBetween, type TextPiece } from '../src/web/formula
 import { answerPayload, answersTo, chooseOption, digitOf, isAnswered, nextOpenQuestion, takesOwnAnswer, typingPauseLeft, writeAnswer } from '../src/web/question-draft.ts';
 import { ScrollFollow } from '../src/web/scroll-follow.ts';
 import { ComposerDraft } from '../src/web/composer.ts';
-import { apartFromFailures, openTurns, turnProcesses } from '../src/web/turn-process.ts';
+import { answersReplaceTool, apartFromFailures, openTurns, toolState, turnProcesses } from '../src/web/turn-process.ts';
 
 // "The bound α≤1 holds for x2." as KaTeX renders it, with its LaTeX beside it.
 const pieces: TextPiece[] = [
@@ -107,14 +107,42 @@ test('failures, answered questions and dispatch cards stay out of the fold', () 
   assert.equal(process.at, 1); assert.deepEqual([...process.folded.keys()], [1, 2, 5]);
 });
 
-test('every failure of a finished group gets a line of its own, in order', () => {
+test('every failure of a group gets a line of its own, in order', () => {
   const ok = (id: string) => item(id, 'command'), bad = (id: string) => item(id, 'command', { status: 'failed' });
   const ids = (entry: TimelineItem[]) => apartFromFailures(entry).map(part => part.map(step => step.id));
   assert.deepEqual(ids([bad('a'), bad('b')]), [['a'], ['b']]);
   assert.deepEqual(ids([ok('a'), ok('b'), bad('c'), ok('d'), bad('e')]), [['a', 'b'], ['c'], ['d'], ['e']]);
   const steps = [ok('a'), ok('b')];
   assert.equal(apartFromFailures(steps)[0], steps, 'a group without failures stays as it is');
-  assert.deepEqual(ids([item('route', 'tool', { text: 'workflow_route · 2' }), bad('b')]), [['route'], ['b']], 'failed steps split out of a dispatch group so Details & steps cannot hide them');
+});
+
+test('a dispatch keeps all worker states, even when the first worker fails', () => {
+  const route = item('t:1:route', 'tool', { text: 'workflow_route · 2' });
+  const workers = ['failed', 'completed'].map((status, i) => item('t:1:w' + i, 'tool', { text: 'workflow_delegate · ' + i, status }));
+  const entry = [route, ...workers];
+  assert.deepEqual(apartFromFailures(entry), [entry]);
+  assert.deepEqual(apartFromFailures(entry)[0].slice(1).map(toolState), ['failed', '']);
+  assert.deepEqual(folded([[item('t:1:a', 'assistant')], entry, [item('t:1:b', 'command')], [item('t:1:c', 'assistant')]]), [['t:1:a', 't:1:b']]);
+});
+
+test('open turns still separate failed commands from collapsible tool groups', () => {
+  const ok = item('t:1:a', 'command'), failed = item('t:1:b', 'command', { status: 'failed' });
+  const entry = [ok, failed, item('t:1:c', 'command')];
+  for (const status of ['failed', 'interrupted', 'running'] as const) {
+    const entries = [[item('t:1:start', 'assistant')], entry, [item('t:1:end', 'assistant')]];
+    assert.deepEqual(folded(entries, { status, turnId: '1' }), []);
+    assert.deepEqual(apartFromFailures(entry), [[ok], [failed], [entry[2]]]);
+  }
+});
+
+test('an answer replaces a successful AskUserQuestion but keeps terminal diagnostics', () => {
+  const ask = item('t:1:ask', 'tool', { text: 'AskUserQuestion', meta: { answered: [{ question: 'Which?', answers: ['This'] }] } });
+  assert.equal(answersReplaceTool(ask), true);
+  for (const status of ['failed', 'declined', 'interrupted']) {
+    const result = { ...ask, status, detail: 'Could not deliver answer' };
+    assert.equal(answersReplaceTool(result), false);
+    assert.deepEqual(folded([[item('t:1:a', 'command')], [result], [item('t:1:b', 'command')], [user('retry')]]), [['t:1:a', 't:1:b']]);
+  }
 });
 
 test('a held message belongs to the task and is taken once', () => {

@@ -179,6 +179,116 @@ async function folding() {
   console.log('PASS: A finished turn folds to its answer; failures stay out, search and links open it');
 }
 
+async function openFailures() {
+  for (const status of ['failed', 'interrupted']) {
+    const { panel, context } = await open({ items: turn(), status });
+    await expect(panel.getByText('The narration in the middle.')).toBeVisible();
+    await expect(panel.locator('.turn-process')).toHaveCount(0);
+    await expect(panel.locator('.thread > .tool-item.failed summary')).toContainText('chktex main.tex');
+    await expect(panel.locator('.tool-group .failed')).toHaveCount(0);
+    await context.close();
+  }
+  console.log('PASS: Failed commands stay visible in failed and interrupted turns');
+}
+
+async function dispatch() {
+  const entries = ['Proofs', 'Figures'].map((laneName, index) => {
+    const itemId = `${T}:one:worker${index}`;
+    return { clusterId: String(index), notes: [index + 1], file: 'main.tex', laneId: 'edit', laneName, mode: 'assign', itemId,
+      workers: [{ itemId, agent: 'codex', model: laneName }] };
+  });
+  const items = [
+    ...turn().slice(0, 2),
+    at(`${T}:one:route`, 'tool', 'workflow_route · 2', 3000, { meta: { dispatch: { strategy: 'balanced', router: { agent: 'codex', model: 'Router' }, entries } } }),
+    ...entries.map(({ itemId, laneName }, i) => at(itemId, 'tool', 'workflow_delegate · ' + laneName, 4000 + i, { status: i ? 'completed' : 'failed', detail: i ? 'Edited' : 'Worker failed' })),
+    ...turn().slice(5),
+  ];
+  const { page, panel, context } = await open({ items });
+  const card = panel.locator('.collab-dispatch-card'), chips = card.locator('.collab-agent-chip');
+  await expect(card.locator('.collab-dispatch-status')).toHaveText('1 failed');
+  await expect(chips).toHaveCount(2);
+  await expect(chips.first()).toHaveAttribute('data-state', 'failed');
+  await expect(chips.last()).toHaveAttribute('data-state', 'done');
+  await expect(card).not.toContainText('Queued');
+  await expect(card.locator('.collab-dispatch-details .tool-item.failed')).toHaveCount(0);
+  await expect(card.locator('.collab-dispatch-count')).toHaveText('2');
+  const failure = panel.locator('.thread > .tool-item.failed');
+  await expect(failure.locator('summary')).toBeVisible();
+  await expect(failure).toContainText('Worker failed');
+  await snap(page, 'dispatch');
+  await context.close();
+  console.log('PASS: Dispatch retains both worker states and shows failed steps outside Details');
+}
+
+async function answeredFailure() {
+  const question = at(`${T}:one:ask`, 'tool', 'AskUserQuestion', 55000, {
+    status: 'failed', tool: { kind: 'ask' }, detail: 'Could not deliver answer',
+    meta: { answered: [{ question: 'Which section?', answers: ['Introduction'] }] },
+  });
+  const { page, panel, context } = await open({ items: [...turn().slice(0, 4), question, ...turn().slice(5)] });
+  await expect(panel.locator('.answered-questions dd')).toHaveText('Introduction');
+  const failure = panel.locator('.thread > .tool-item.failed');
+  await expect(failure.locator('.tool-status')).toHaveText('Failed');
+  await failure.locator('summary').click();
+  await expect(failure.locator('pre')).toHaveText('Could not deliver answer');
+  await snap(page, 'answered-failure');
+  await context.close();
+  console.log('PASS: Answered tools retain failure status and diagnostics');
+}
+
+async function shortPanels() {
+  for (const mobile of [false, true]) {
+    const { page, panel, context, composer } = await open({ mobile, theme: mobile ? 'dark' : 'light',
+      viewport: mobile ? { width: 390, height: 420 } : undefined, items: turn(), status: 'waiting_input', requests: [ask('q1', parts, tone)] });
+    const card = panel.locator('.request-card'), action = card.getByRole('button', { name: 'Continue' });
+    await card.getByRole('checkbox', { name: 'Introduction' }).check();
+    await composer.fill('Another instruction');
+    const check = async name => {
+      await snap(page, name);
+      const bounds = await panel.boundingBox();
+      for (const control of [card.getByRole('checkbox', { name: 'Proofs' }), action, composer, panel.locator('.send-button[type=submit]')]) {
+        // Scroll only the two user-scrollable regions. Scrolling a clipped
+        // ancestor can otherwise make a broken panel appear to fit.
+        await control.evaluate(element => {
+          for (const selector of ['.request-body', '.composer-wrap']) {
+            const scroller = element.closest(selector);
+            if (!scroller) continue;
+            const box = element.getBoundingClientRect(), region = scroller.getBoundingClientRect();
+            scroller.scrollTop += box.top - region.top - (region.height - box.height) / 2;
+          }
+        });
+        const box = await control.boundingBox();
+        assert.ok(box.y >= bounds.y - 1 && box.y + box.height <= bounds.y + bounds.height + 1,
+          `${name}: ${control} outside panel ${JSON.stringify({ box, bounds })}`);
+        await expect(control).toBeInViewport({ ratio: 0.99 });
+      }
+      assert.deepEqual(await panel.boundingBox(), bounds, 'scrolling the controls must not move the panel');
+      await snap(page, name + '-composer');
+    };
+    if (mobile) await check('short-mobile');
+    else {
+      const position = async name => {
+        await page.getByRole('button', { name: /^Panel position/ }).click();
+        await page.getByRole('menuitemradio', { name }).click();
+      };
+      await position('Dock at the bottom');
+      const resize = page.getByRole('separator', { name: 'Resize side panels' });
+      await expect(resize).toHaveAttribute('aria-orientation', 'horizontal');
+      await check('bottom');
+      await resize.press('End');
+      await expect(resize).toHaveAttribute('aria-valuenow', await resize.getAttribute('aria-valuemin'));
+      await check('bottom-min');
+      await position('Float over the page');
+      await expect(page.locator('.panel-group[data-dock=float]')).toBeVisible();
+      await check('float');
+    }
+    await action.click();
+    await expect(card.locator('.question-steps')).toContainText('2/2');
+    await context.close();
+  }
+  console.log('PASS: Short panels keep question options, Continue and composer controls reachable');
+}
+
 async function scrolling() {
   const app = await open({ items: [...long] }), { page, panel, context } = app;
   const box = panel.locator('.messages'), latest = panel.getByRole('button', { name: 'Latest messages' });
@@ -471,9 +581,10 @@ async function mobile(theme) {
 
 try {
   // Each part has a page of its own; name some on the command line to run only those.
-  const parts = { formulas, folding, scrolling, heldSend, heldSwitch, strayKeys, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
-  const results = await Promise.allSettled((named.length ? named : Object.keys(parts)).map(name => parts[name]()));
-  for (const result of results) if (result.status === 'rejected') { console.error(result.reason); process.exitCode = 1; }
+  const parts = { formulas, folding, openFailures, dispatch, answeredFailure, shortPanels, scrolling, heldSend, heldSwitch, strayKeys, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  // Some scenarios already open several workspaces. Starting all of them
+  // together can starve the upload and keyboard timers on shared runners.
+  for (const name of named.length ? named : Object.keys(parts)) await parts[name]();
   assert.deepEqual(errors, []);
 } finally {
   await browser.close(); await server.close();

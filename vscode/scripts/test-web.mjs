@@ -20,7 +20,7 @@ app.get('/thumbnail.svg', async (_, reply) => reply.type('image/svg+xml').send('
 await app.listen({ host: '127.0.0.1', port: 0 });
 const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
 const page = await browser.newPage({ locale: 'en-US', viewport: { width: 360, height: 850 } });
-const errors = [], requests = [];
+const errors = [], requests = [], uploads = [];
 page.on('pageerror', error => errors.push(error.message));
 const task = { id: 'first', projectId: 'project', document: 'paper/main.tex', name: 'first', title: 'Clarify the paper', instructions: '', worktree: '/tmp/test', threadId: null, turnId: null, model: null, agent: 'codex', status: 'reviewing', createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null };
 const second = { ...task, id: 'second', name: 'second', title: 'Revise the slides', document: 'slides/main.tex' };
@@ -46,7 +46,13 @@ await page.exposeFunction('hostRequest', message => {
     ] : []),
     { id: selected.id + '-reply', taskId: selected.id, type: 'assistant', text: 'Ready to revise ' + selected.document, createdAt: 3 },
   ] } };
-  if (/\/messages$/.test(message.route)) return { value: selected };
+  if (message.route === '/api/projects/project/attachments') {
+    const { name } = message.file;
+    return new Promise(resolve => uploads.push(() => resolve({ value: { id: name, projectId: task.projectId, name, size: 4, mime: 'text/csv' } })));
+  }
+  if (message.route.endsWith('/discard')) return { value: {} };
+  if (/\/messages$/.test(message.route)) return message.route === `/api/tasks/${selected.id}/messages`
+    ? { value: selected } : { error: 'Inactive task', status: 403 };
   if (/\/model$/.test(message.route)) return { value: selected };
   if (/\/(?:prepare|reconcile)$/.test(message.route)) return { value: selected };
   if (message.route === '/api/reconnect') return { value: {} };
@@ -112,6 +118,42 @@ try {
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.setViewportSize({ width: 700, height: 850 });
   await page.screenshot({ path: path.join(artifacts, 'chat-light.png') });
+  // Only the selected task may post. Finish each upload at a known point
+  // and wait for the attachment draft to observe the bridge response.
+  const sent = () => requests.filter(request => request.route === '/api/tasks/first/messages');
+  const notice = page.locator('.composer-notice');
+  for (const action of ['edit', 'cancel', 'away']) {
+    const name = action + '.csv', count = uploads.length;
+    await input.fill('Use ' + name);
+    await page.getByLabel('Choose attachments').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from('a,b\n') });
+    await expect.poll(() => uploads.length).toBe(count + 1);
+    await input.press('Enter');
+    await expect(notice).toBeVisible();
+    await select(second);
+    await expect(input).toHaveValue('');
+    await expect(notice).toHaveCount(0);
+    if (action !== 'away') {
+      await select(task);
+      await expect(input).toHaveValue('Use ' + name);
+      await expect(notice).toBeVisible();
+      if (action === 'edit') await input.fill('Use a different table');
+      else await notice.getByRole('button', { name: 'Cancel' }).click();
+      await expect(notice).toHaveCount(0);
+    }
+    uploads[count]();
+    await page.waitForFunction(name => JSON.parse(localStorage.getItem('papilot:files:task:first') || '[]').some(file => file.name === name), name);
+    assert.equal(sent().length, 0, action);
+    if (action === 'away') {
+      await select(task);
+      await expect.poll(() => sent().length).toBe(1);
+      await expect(input).toHaveValue('');
+      assert.deepEqual(sent().map(request => [request.body.text, request.body.attachments]), [['Use away.csv', ['away.csv']]]);
+      await expect(page.locator('.composer-attachments')).toHaveCount(0);
+    } else {
+      await expect(input).toHaveValue(action === 'edit' ? 'Use a different table' : 'Use ' + name);
+      await page.getByRole('button', { name: 'Remove attachment ' + name }).click();
+    }
+  }
   taskPdf = true;
   await page.setViewportSize({ width: 1000, height: 850 });
   await page.goto(`http://127.0.0.1:${app.server.address().port}/task-pdf`);

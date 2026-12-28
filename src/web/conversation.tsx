@@ -57,7 +57,7 @@ import { preserveReadingPosition } from './preserve-reading-position.ts';
 import { AnsweredQuestions, ComposerNotice, questionsOf, RequestCard, useDockedRequests } from './question-card.tsx';
 import type { AnswerDraft } from './question-draft.ts';
 import { distanceFromEnd, RESUME_DISTANCE_PX, ScrollFollow } from './scroll-follow.ts';
-import { apartFromFailures, openTurns, toolState, turnOf, turnProcesses, type TurnProcess } from './turn-process.ts';
+import { answersReplaceTool, apartFromFailures, openTurns, toolState, turnOf, turnProcesses, type TurnProcess } from './turn-process.ts';
 
 const draftSkillClearedListeners = new Map<string, Set<(skillId: string) => void>>();
 function notifyDraftSkillCleared(taskId: string, skillId: string) {
@@ -95,7 +95,7 @@ const PlaygroundProgress = import.meta.env.MODE === 'playground' ? lazy(() => im
 export type ConversationApi = <T = any>(route: string, body?: unknown, signal?: AbortSignal, wait?: number, priority?: RequestPriority, method?: ApiMethod) => Promise<T>;
 
 /** The standalone workspace and embedded clients share the same conversation. */
-export function createConversation(api: ConversationApi) {
+export function createConversation(api: ConversationApi, canSendHeld: (taskId: string) => boolean = () => true) {
   const refreshUsage: RefreshUsage = async agent => import.meta.env.MODE === 'playground' ? null : (await api(`/runtime/${agent}/usage`, {})).usage;
   const uploadAttachment = (projectId: string, file: File, signal: AbortSignal) => api<Attachment>(`/projects/${projectId}/attachments`, file, signal);
   const preventPointerFocus = (event: React.PointerEvent<HTMLElement>) => {
@@ -556,11 +556,12 @@ export function createConversation(api: ConversationApi) {
       const speaker = item.meta?.advisor || agent;
       return <article className="message assistant" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={`${speaker}, ${time(item.createdAt)}`}>{item.meta?.advisor && <div className="message-author"><BrandIcon name="chatgpt" size={14}/>{item.meta.advisor}</div>}<div className="message-body markdown"><Markdown text={item.text} streaming={item.status === 'inProgress'}/></div><AssistantMessageActions item={item} alwaysVisible={isLatestAssistant} canReply={canReply} onReply={onReplyToResponse ? () => onReplyToResponse(item, speaker) : undefined} canFork={canFork} onFork={onForkFromResponse ? () => onForkFromResponse(item) : undefined}/></article>;
     }
-    if (item.meta?.answered) return <AnsweredQuestions item={item}/>;
+    const answers = item.meta?.answered && <AnsweredQuestions item={item}/>;
+    if (answers && answersReplaceTool(item)) return answers;
+    const state = toolState(item);
     const files = item.type === 'files' ? editedFiles(item, root) : [];
     const label = toolLabel(item, root);
     const detail = item.type === 'files' ? null : item.detail;
-    const state = toolState(item);
     // A running worker's latest active step shows on its delegation line, as with a subagent.
     const latest = state === 'running'
       ? (steps?.findLast(step => step.type !== 'assistant' && toolState(step) === 'running') ?? steps?.findLast(step => step.type !== 'assistant'))
@@ -579,7 +580,7 @@ export function createConversation(api: ConversationApi) {
       {isWorkflowRow && item.changes?.length ? <FileDiffs changes={item.changes} files={item.changes.map(change => change.path)}/> : null}
       {stoppable && state === 'running' && <StopWorker item={item}/>}
     </details>;
-    return pages && item.pages?.length ? <>{row}<PageStrip items={[item]}/></> : row;
+    return <>{answers}{row}{pages && Boolean(item.pages?.length) && <PageStrip items={[item]}/>}</>;
   });
 
   // Consecutive commands, edits and tool calls fold into one line that opens to the list.
@@ -1120,7 +1121,7 @@ export function createConversation(api: ConversationApi) {
         files.draft.getSnapshot().entries.map(entry => entry.key), browserResources.draft.getSnapshot().entries.map(entry => entry.key)]);
     }
     function sendHeld() {
-      if (!composer.held) return;
+      if (!composer.held || !canSendHeld(task.id)) return;
       const uploads = [files.draft.getSnapshot(), browserResources.draft.getSnapshot()];
       if (uploads.some(upload => upload.failed) || awaitingManual || editingQueued || blocked || composer.held.draft !== heldDraft()) { composer.release(); return; }
       if (uploads.some(upload => upload.uploading) || composer.sending || savingModel || savingPermissions || returningSkill) return;
@@ -1129,12 +1130,12 @@ export function createConversation(api: ConversationApi) {
     }
     const sendHeldRef = useRef(sendHeld); sendHeldRef.current = sendHeld;
     useEffect(sendHeld);
-    // Opening another task closes this chat; the message still goes when its
-    // file is there, unless the chat is open again by then and sends it itself.
+    // The workspace can send in the background. A host that only authorizes
+    // the selected task leaves the hold on the draft until the chat reopens.
     useEffect(() => {
       composer.unwatch?.();
       return () => {
-        if (!composer.held) return;
+        if (!composer.held || !canSendHeld(task.id)) return;
         const check = () => { sendHeldRef.current(); if (!composer.held) composer.unwatch?.(); };
         const stops = [files.draft, browserResources.draft, composer].map(source => source.subscribe(check));
         composer.unwatch = () => { composer.unwatch = null; for (const stop of stops) stop(); };
@@ -1785,7 +1786,7 @@ export function createConversation(api: ConversationApi) {
           for (const item of entry) if (!process.folded.get(index)!.includes(item)) shown.push(row([item], index, { whole: false }));
         } else {
           if (startsUnread(index)) shown.push(divider);
-          for (const part of open.has(turnOf(entry[0]) ?? '') ? [entry] : apartFromFailures(entry)) shown.push(row(part, index, { whole: part === entry }));
+          for (const part of apartFromFailures(entry)) shown.push(row(part, index, { whole: part === entry }));
         }
         // A finished turn that changed files ends with where it changed the paper.
         const turn = turnOf(entry[0]);
