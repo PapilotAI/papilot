@@ -510,12 +510,12 @@ test('doctor names a signed-out Antigravity CLI from its login status, without i
   const f = fixture();
   try {
     f.baseTools();
-    for (const [version, status, detail] of [['1.6.4', 1, /: not signed in$/], ['1.6.4', 0, /: failed \(1\)$/], ['1.5.27', 1, /: failed \(1\)$/]] as const) {
+    for (const [version, status, detail, listing = 1] of [['1.6.4', 1, /: not signed in$/], ['1.6.4', 0, /: failed \(1\)$/], ['1.5.27', 1, /: failed \(1\)$/], ['1.6.4', 1, /: failed \(2\)$/, 2]] as const) {
       const agy = f.tool('agy', `
         const args = process.argv.slice(2).join(' ');
         if (args === '--version') { console.log('${version}'); process.exit(0); }
         console.error('account-secret-value');
-        process.exit(args === 'login --status' ? ${status} : 1);
+        process.exit(args === 'login --status' ? ${status} : ${listing});
       `);
       const { report } = await f.run(['--json'], { PAPILOT_AGY_BIN: agy });
       const check = item(report, 'agent.antigravity');

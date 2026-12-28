@@ -1206,6 +1206,28 @@ test('a signed-out Antigravity CLI asks for sign-in rather than failing to start
   assert.equal(calls.includes('login --status'), false);
   cli.version = '1.6.4'; cli.error = failure('agy timed out', { timedOut: true });
   await assert.rejects(agent.start(), /timed out/, 'a process deadline is not a sign-in state');
+  cli.error = failure('Error: timed out waiting for available models'); calls = [];
+  await assert.rejects(agent.start(), /timed out waiting/, 'nor is a catalog that timed out twice');
+  cli.error = failure('Error: invalid configuration', { code: 2 });
+  await assert.rejects(agent.start(), /invalid configuration/, 'nor another exit code');
+  cli.models = 'unexpected output';
+  await assert.rejects(agent.start(), /returned no models/, 'nor a listing that could not be read');
+  assert.equal(calls.includes('login --status'), false);
+});
+
+test('a Collaboration worker on a signed-out Antigravity CLI says so instead of launching it', async () => {
+  for (const model of [null, 'gemini-4-argon']) {
+    const fake = fakeAgy([]);
+    const agent = new AntigravityAgent('fake-agy', path.join(os.tmpdir(), 'papilot-agy-signed-out-worker-unused.json'), fake.launch as any, 'read-only', async (_command, args) => {
+      if (args[0] === '--version') return '1.6.4\n';
+      throw Object.assign(new Error('Error: Please sign in.'), { stdout: '', stderr: 'Error: Please sign in.', code: 1 });
+    });
+    agent.detect = () => true;
+    const stop = new AbortController(), deadline = setTimeout(() => stop.abort(), 5_000);
+    try { await assert.rejects(runWorkflowHelper({ agent: 'antigravity', model, effort: null }, 'Check the passage.', stop.signal, undefined, undefined, () => agent), /Antigravity is not signed in on this host/); }
+    finally { clearTimeout(deadline); }
+    assert.equal(fake.launches.length, 0, `no generation with ${model || 'the default model'}`);
+  }
 });
 
 test('Antigravity model probe does not retry a process timeout and stops wrapper descendants', async () => {

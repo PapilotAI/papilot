@@ -330,8 +330,14 @@ export async function runWorkflowHelper(
     stop = () => { cancelled = true; void safeClose(activeRuntime); rejectStopped(new Error('The workflow helper was stopped.')); };
     signal.addEventListener('abort', stop, { once: true });
     const output = await Promise.race([stopped, (async () => {
-      if (activeRuntime.detect && !await activeRuntime.detect()) throw new Error(`Install and sign in to ${AGENT_NAMES[worker.agent]} on the Papilot host, then retry.`);
+      const unavailable = () => new Error(`Install and sign in to ${AGENT_NAMES[worker.agent]} on the Papilot host, then retry.`);
+      if (activeRuntime.detect && !await activeRuntime.detect()) throw unavailable();
       check(); await activeRuntime.start(); check();
+      // A signed-out agent can start without being ready; its account says why.
+      if (!activeRuntime.ready) {
+        const { reason } = await activeRuntime.request('account/read', {});
+        throw reason ? new Error(reason) : unavailable();
+      }
       const catalog: { model?: string; id?: string; isDefault?: boolean; supportedReasoningEfforts?: { reasoningEffort: string }[] }[] = (await activeRuntime.request('model/list', {})).data || [];
       check();
       const entry = worker.model ? catalog.find(item => (item.model || item.id) === worker.model) : !codex ? catalog.find(item => item.isDefault) : undefined;
