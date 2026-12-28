@@ -150,7 +150,52 @@ function baselineGap(a: Glyph, b: Glyph, ux: number, uy: number, step: number) {
 interface TextMetrics {
   size: number;
   dir: [number, number];
-  up: [number, number] | null;
+  /** Across the reading direction, towards the ascenders. */
+  up: [number, number];
+  /** Where upright strokes point: `up`, leaning if the text is slanted. */
+  stroke: [number, number];
+  /** Rotated by other than a quarter turn. */
+  oblique: boolean;
+}
+
+/** One letter's part of its line: its advance along the reading direction, and
+ *  at most a normal line height across it. PDFium's loose box bounds the
+ *  advance by the font's own line height, which in math fonts covers the
+ *  tallest delimiter, after the text matrix has slanted and turned it. The
+ *  centre of that parallelogram is still the centre of its bounds. */
+function letterBox(
+  origin: [number, number],
+  loose: Rect,
+  { size, dir, up, stroke, oblique }: TextMetrics,
+): Rect {
+  const det = dir[0] * stroke[1] - dir[1] * stroke[0];
+  if (Math.abs(det) < 1e-3) return loose;
+  const x = (loose[0] + loose[2]) / 2 - origin[0],
+    y = (loose[1] + loose[3]) / 2 - origin[1],
+    centre = (x * stroke[1] - y * stroke[0]) / det, // of the advance
+    middle = (dir[0] * y - dir[1] * x) / det, // of the line height
+    across = Math.abs(stroke[0]) > Math.abs(stroke[1]) ? 0 : 1,
+    along = 1 - across,
+    extent = (axis: number) => (loose[axis + 2] - loose[axis]) / 2,
+    // Near 45 degrees the bounds cannot tell advance from height, so take an
+    // obliquely rotated letter to start at its origin, as they normally do.
+    from = oblique ? Math.abs(centre) : 0,
+    reach = (extent(across) - from * Math.abs(dir[across])) / Math.abs(stroke[across]),
+    half = oblique ? from : extent(along) - reach * Math.abs(stroke[along]),
+    rise = stroke[0] * up[0] + stroke[1] * up[1],
+    a = (middle - reach) * rise,
+    b = (middle + reach) * rise,
+    bottom = Math.max(Math.min(a, b), -size * 0.25),
+    top = Math.min(Math.max(a, b), size * 0.85),
+    corners = [centre - half, centre + half].flatMap((d) =>
+      [bottom, top].map((u) => [
+        origin[0] + dir[0] * d + up[0] * u,
+        origin[1] + dir[1] * d + up[1] * u,
+      ]),
+    ),
+    xs = corners.map((c) => c[0]),
+    ys = corners.map((c) => c[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
 
 /** Font size and the reading and ascent directions are shared by every
@@ -172,15 +217,14 @@ function textMetrics(objects: PageObject[]) {
         const bytes = pdf.FPDFFont_GetFontData(font, 0, 0, p) && view(p).getUint32(0, true);
         programs.set(font, Boolean(bytes));
       }
-      // A Type 3 font has no font program. Its glyph matrix can undo a flip
-      // (dvips bitmap fonts do), so infer up from the reading direction.
-      const up: [number, number] =
-        font && !programs.get(font)
-          ? [dir[1], -dir[0]]
-          : [(sign * m[2]) / scale, (sign * m[3]) / scale];
-      // An oblique glyph's box says little about its own extent.
-      const oblique = Math.abs(up[0]) > 1e-3 && Math.abs(up[1]) > 1e-3;
-      metrics.set(id, { size: Math.abs(fontSize) * scale, dir, up: oblique ? null : up });
+      // Slanted letters still stand on a level baseline, so up is always
+      // square to the reading direction. A Type 3 font has no font program and
+      // its glyph matrix can undo a flip (dvips bitmap fonts do): ignore flips.
+      const stroke: [number, number] = [(sign * m[2]) / scale, (sign * m[3]) / scale],
+        flipped = programs.get(font) !== false && stroke[0] * dir[1] - stroke[1] * dir[0] < 0,
+        up: [number, number] = flipped ? [-dir[1], dir[0]] : [dir[1], -dir[0]],
+        oblique = Math.abs(dir[0]) > 1e-3 && Math.abs(dir[1]) > 1e-3;
+      metrics.set(id, { size: Math.abs(fontSize) * scale, dir, up, stroke, oblique });
     }
   });
   return metrics;
@@ -235,13 +279,11 @@ function readGlyphs(
         last.text += value;
         continue;
       }
-      // Loose boxes include advances, but some TeX fonts use the tallest
-      // delimiter in the font as the line height even for small symbols.
-      // A landscape page can still have upright text in page coordinates.
-      const { size, up } = metric,
-        upright = Boolean(up && Math.abs(up[1] + 1) < 1e-3),
-        hanging = up && hangingBaseline(origin, ink, size, up),
-        tall = !!hanging || (upright && ink[3] - ink[1] > size);
+      // The ink box of obliquely rotated text says little about its extent.
+      const { size, up, oblique } = metric,
+        hanging = oblique ? null : hangingBaseline(origin, ink, size, up),
+        height = Math.abs(up[0]) > 0.5 ? ink[2] - ink[0] : ink[3] - ink[1],
+        tall = !!hanging || (!oblique && height > size);
       let rect = ink;
       if (!tall) {
         pdf.FPDFText_GetLooseCharBox(text, i, p);
@@ -250,11 +292,9 @@ function readGlyphs(
           box.getFloat32(0, true), box.getFloat32(4, true),
           box.getFloat32(8, true), box.getFloat32(12, true),
         ]);
-        if (upright) {
-          loose[1] = Math.max(loose[1], origin[1] - size * 0.85);
-          loose[3] = Math.min(loose[3], origin[1] + size * 0.25);
-        }
-        rect = union(loose, ink);
+        // Without font metrics PDFium returns the ink box here too.
+        if (loose.some((v, j) => Math.abs(v - ink[j]) > 0.01))
+          rect = union(letterBox(origin, loose, metric), ink);
       }
       run.push({
         text: value,

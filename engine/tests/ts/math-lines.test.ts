@@ -101,10 +101,29 @@ $\Bigg\langle A\Bigg\rangle{\scriptscriptstyle i}$
 \end{document}
 `;
 
+// Text in a font whose line height covers its tallest delimiter, slanted by the
+// text matrix as XeTeX's FakeSlant and Word's synthetic italics do, and turned.
+// Wide spaces keep the leaning ink of capitals from closing the gap between words.
+const turned = [0, 0.2, -0.2].flatMap((slant) => [0, 90, 180, 270, 30].map((angle) => ({ slant, angle })))
+  .map((example, number) => ({ ...example, number }));
+const turnedSource = (word: string) => String.raw`\documentclass{article}
+\usepackage{graphicx}
+\pagestyle{empty}
+\parindent=0pt
+\font\script=cmsy10
+\def\slanted#1#2{\pdfsave\pdfsetmatrix{1 0 #1 1}\rlap{\script #2}\pdfrestore\phantom{\script #2}}
+\begin{document}
+${turned.map(({ slant, angle }) => String.raw`\rotatebox{${angle}}{\begin{minipage}{250pt}plain line above\\
+\slanted{${slant}}{SLANTED}\quad\slanted{${slant}}{${word}}\quad\slanted{${slant}}{HERE}\\
+plain line below\end{minipage}}\clearpage`).join("\n")}
+\end{document}
+`;
+
 describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
   let folder: string;
   let before: PdfDocument, after: PdfDocument, newtxBefore: PdfDocument, newtxAfter: PdfDocument;
   let slotsBefore: PdfDocument, slotsAfter: PdfDocument, standing: PdfDocument, layout: PdfDocument;
+  let turnedBefore: PdfDocument, turnedAfter: PdfDocument;
   beforeAll(() => {
     folder = fs.mkdtempSync(path.join(os.tmpdir(), "papilot-math-"));
     const compile = (name: string, text: string) => {
@@ -118,6 +137,8 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
     slotsAfter = compile("slots-after", slots(NEW));
     standing = compile("standing", slots(OLD, false));
     layout = compile("layout", layoutSource);
+    turnedBefore = compile("turned-before", turnedSource("WORDS"));
+    turnedAfter = compile("turned-after", turnedSource("TERMS"));
     if (newtx) {
       newtxBefore = compile("newtx-before", newtxSource("N"));
       newtxAfter = compile("newtx-after", newtxSource("M"));
@@ -130,6 +151,8 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
     slotsAfter?.close();
     standing?.close();
     layout?.close();
+    turnedBefore?.close();
+    turnedAfter?.close();
     newtxBefore?.close();
     newtxAfter?.close();
     fs.rmSync(folder, { recursive: true, force: true });
@@ -302,6 +325,32 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
         split.push(`${number}: ${lines.map((l) => l.text).join(" | ")}`);
     }
     expect(split).toEqual([]);
+  });
+
+  it.each(turned)("marks only the changed word of tall-font text slanted $slant and turned $angle degrees", ({ angle, number }) => {
+    const positions = [{ page: number, clip: turnedBefore.page(number).bounds, label: "" }],
+      changes = textChanges(turnedBefore, turnedAfter, positions, positions);
+    expect(changes.edits).toEqual([{ old: "WORDS", new: "TERMS", truncated: false }]);
+    for (const [document, marks] of [
+      [turnedBefore, changes.old_marks],
+      [turnedAfter, changes.new_marks],
+    ] as const) {
+      const { lines, words } = document.page(number);
+      expect(lines).toHaveLength(3);
+      expect(words).toHaveLength(9);
+      const { rect } = words[4],
+        size = lines[1].chars[0].size!;
+      if (angle % 90) {
+        // Bounds of a turned line-high box; its neighbours' can overlap it.
+        expect(lines[1].chars[0].rect[3] - lines[1].chars[0].rect[1]).toBeLessThan(size * 1.6);
+        continue;
+      }
+      expect(Object.values(marks).flat().map((m) => m.rect)).toEqual([rect]);
+      const across = angle % 180 ? 0 : 1;
+      expect(rect[across + 2] - rect[across]).toBeLessThan(size * 1.15);
+      // The boxes follow the letters' advances, without the slant's lean.
+      for (const other of [words[3], words[5]]) expect(intersects(rect, other.rect)).toBe(false);
+    }
   });
 
   it("handles text that runs up the page", () => {
