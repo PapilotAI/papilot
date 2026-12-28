@@ -193,7 +193,16 @@ try {
   await expect(macro().locator('.place')).toHaveCount(1);
   await expect(viewer().locator('.change[data-stop="2"] .effects .place')).toHaveCount(1);
   assert.equal(effectRequests, 0);
+  // A click inside the review iframe should dismiss the model picker and
+  // still expand related changes with that same click.
+  const pickerTrigger = page.locator('#conversation-panel').getByRole('button', { name: 'Agent settings', exact: true });
+  const modelPicker = page.getByRole('dialog', { name: 'Agent settings', exact: true });
+  await pickerTrigger.click();
+  await expect(modelPicker).toBeVisible();
   await indirect().getByRole('button', { name: '2 related PDF changes' }).click();
+  await page.screenshot({ path: 'test-results/review-model-picker-dismiss.png', animations: 'disabled' });
+  await expect(modelPicker).toBeHidden();
+  await expect(pickerTrigger).toHaveAttribute('aria-expanded', 'false');
   await expect(indirect().locator('.place')).toHaveCount(1);
   await indirect().getByRole('button', { name: 'Show 1 more' }).click();
   await expect(indirect().locator('.place')).toHaveCount(2);

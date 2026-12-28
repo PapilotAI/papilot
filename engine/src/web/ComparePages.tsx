@@ -6,7 +6,7 @@ import type { PageColumnLayout, Strip } from "../types.ts";
 import { t } from "./i18n.ts";
 import { StripMarks } from "./PdfStrip.tsx";
 import { CMapData } from "./FullPaper.tsx";
-import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, locator, pageReferences, scope, type PagePair, type PlacedChange } from "./paper.ts";
+import { alignPages, BAR_HEIGHT, BAR_SPACING, cropRuns, freeSlot, locator, pageReferences, scope, type PagePair, type PlacedChange } from "./paper.ts";
 import { fullPaperReader } from "./full-paper-reader.ts";
 import { DEFAULT_COMPARE_ZOOM, PDF_COMPARE_ZOOM_STORAGE, type PdfReaderCrop } from "./pdf-reader.ts";
 
@@ -286,6 +286,7 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
   } : undefined;
   const page = (side: Side, doc: Doc, number: number | null, placed: Placed[]) => {
     if (number === null) return <div className="compare-page compare-blank" style={{ aspectRatio: `${doc.width * cw} / ${doc.height * ch}` }} aria-hidden="true" />;
+    const here = placed.filter((item) => item.page === number);
     const { width, height } = doc.sizes[number], pageLabel = doc.labels?.[number] ?? String(number + 1);
     return (
       <div className="compare-page" data-side={side} data-page={number} data-page-label={pageLabel} data-cropped={cropped || undefined}
@@ -306,24 +307,29 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
           <div className="paper-slice compare-reading" data-left={0} data-right={width} data-top={0} data-bottom={height}
             data-pdf-top={0} data-pdf-bottom={height} data-reading-anchor={`${number}:0`} />
         )}
-        {placed.filter((item) => item.page === number).map(({ index, strip }) => (
-          <div key={`${index}:${strip.page}:${strip.top}:${strip.src}`} className={`compare-mark${index === shown ? " current" : ""}`} data-stop={index} data-state={states(index)} data-side={side}
-            style={{
-              left: `${((strip.left ?? 0) / width) * 100}%`, top: `${(strip.top! / height) * 100}%`,
-              width: `${(strip.width / width) * 100}%`, height: `${(strip.height / height) * 100}%`,
-            }}>
-            {strip.src && visiblePages.has(`${side}:${number}`) && <img src={files + strip.src} alt="" decoding="async" draggable={false} />}
-            <StripMarks image={strip} />
-            {(() => {
-              // A light shade over exactly the change's lines.
-              const [x0, y0, x1, y1] = scope(strip);
-              return <div className="compare-shade" style={{
-                left: `${(x0 / strip.width) * 100}%`, top: `${(y0 / strip.height) * 100}%`,
-                width: `${((x1 - x0) / strip.width) * 100}%`, height: `${((y1 - y0) / strip.height) * 100}%`,
-              }} />;
-            })()}
-          </div>
-        ))}
+        {[...new Set(here.map((item) => item.index))].flatMap((index) =>
+          cropRuns(here.filter((item) => item.index === index).map((item) => item.strip)).map((run) => (
+            <div key={`${index}:${run.left}:${run.top}`} className={`compare-run${index === shown ? " current" : ""}`} data-state={states(index)}
+              style={{
+                left: `${(run.left / width) * 100}%`, top: `${(run.top / height) * 100}%`,
+                width: `${(run.width / width) * 100}%`, height: `${(run.height / height) * 100}%`,
+              }}>
+              {run.strips.map((strip) => (
+                <div key={`${strip.top}:${strip.src}`} className="compare-mark" data-stop={index} data-side={side} style={{
+                  left: `${(((strip.left ?? 0) - run.left) / run.width) * 100}%`, top: `${((strip.top! - run.top) / run.height) * 100}%`,
+                  width: `${(strip.width / run.width) * 100}%`, height: `${(strip.height / run.height) * 100}%`,
+                }}>
+                  {strip.src && visiblePages.has(`${side}:${number}`) && <img src={files + strip.src} alt="" decoding="async" draggable={false} />}
+                  <StripMarks image={strip} />
+                </div>
+              ))}
+              {/* A light shade over exactly the change's lines. */}
+              <div className="compare-shade" style={{
+                left: `${(run.shade[0] / run.width) * 100}%`, top: `${(run.shade[1] / run.height) * 100}%`,
+                width: `${((run.shade[2] - run.shade[0]) / run.width) * 100}%`, height: `${((run.shade[3] - run.shade[1]) / run.height) * 100}%`,
+              }} />
+            </div>
+          )))}
         </div>
       </div>
     );

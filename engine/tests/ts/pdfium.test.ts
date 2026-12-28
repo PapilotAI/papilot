@@ -6,6 +6,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { pdfBytes, type Resources } from "../pdf.ts";
 import { point, transform, type Matrix } from "../../src/render/glyphs.ts";
 import { PdfDocument, PdfPage } from "../../src/render/pdf.ts";
+import { buffer, heap, pdf as api, view } from "../../src/render/pdfium.ts";
+import {
+  closeSvgDocument,
+  openSvgDocument,
+  pageGlyphOutlines,
+} from "../../src/render/svg.ts";
 import { paintChanges } from "../../src/render/paint.ts";
 import { changesOf, shownBy } from "../../src/render/effects.ts";
 import { Strips } from "../../src/render/inline.ts";
@@ -112,29 +118,33 @@ it("keeps adjacent columns separate on shared baselines", () => {
   ]);
 });
 
+function nestedForms(color: string): Resources {
+  return (ctx) => {
+    const inner = ctx.register(
+      ctx.stream(color + " rg 0 0 10 20 re f", {
+        Type: "XObject",
+        Subtype: "Form",
+        BBox: [0, 0, 10, 20],
+        Resources: {},
+      }),
+    );
+    const outer = ctx.register(
+      ctx.stream("q 2 0 0 1 5 10 cm /Inner Do Q", {
+        Type: "XObject",
+        Subtype: "Form",
+        BBox: [0, 0, 30, 40],
+        Resources: { XObject: { Inner: inner } },
+      }),
+    );
+    return { XObject: { Outer: outer } };
+  };
+}
+
 it("isolates repeated nested Form placements and restores their visibility", () => {
   const scene = (color: string) =>
     pdf(
       "q 1 0 0 1 20 50 cm /Outer Do Q q 1 0 0 1 160 50 cm /Outer Do Q",
-      (ctx) => {
-        const inner = ctx.register(
-          ctx.stream(color + " rg 0 0 10 20 re f", {
-            Type: "XObject",
-            Subtype: "Form",
-            BBox: [0, 0, 10, 20],
-            Resources: {},
-          }),
-        );
-        const outer = ctx.register(
-          ctx.stream("q 2 0 0 1 5 10 cm /Inner Do Q", {
-            Type: "XObject",
-            Subtype: "Form",
-            BBox: [0, 0, 30, 40],
-            Resources: { XObject: { Inner: inner } },
-          }),
-        );
-        return { XObject: { Outer: outer } };
-      },
+      nestedForms(color),
     );
   const old = scene("1 0 0"),
     next = scene("0 0 1"),
@@ -3298,4 +3308,124 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
       ),
     ).toEqual([]);
   }
+});
+
+it("breaks glyph outline ties by column then row even at large coordinates", () => {
+  const x = 30_000_000;
+  // B is painted first in each pair. Packing the coordinates at large x
+  // merged rows 499 and 500, so B won the tie instead of the upper A.
+  const handle = openSvgDocument(
+    pdfBytes([
+      `BT /F 12 Tf
+       1 0 0 1 20 100 Tm (A) Tj
+       1 0 0 1 ${x} 99.9375 Tm (B) Tj
+       1 0 0 1 ${x} 100.0625 Tm (A) Tj
+       1 0 0 1 100.0625 100.0625 Tm (B) Tj
+       1 0 0 1 99.9375 99.9375 Tm (A) Tj ET`,
+    ], [x + 100, 200]),
+  );
+  try {
+    const outlines = pageGlyphOutlines(handle, 0)!,
+      a = outlines.run().take([20, 100]);
+    expect(a).toBeDefined();
+    for (const column of [x, 100]) {
+      expect(outlines.run().take([column, 100])).toEqual(a);
+      const b = outlines.run().take([column, 100]);
+      expect(b).toBeDefined();
+      expect(b).not.toEqual(a);
+    }
+  } finally {
+    closeSvgDocument(handle);
+  }
+});
+
+it("reads characters and objects directly as the package's wrappers do", () => {
+  const doc = pdf(
+    "BT /F1 12 Tf 40 200 Td (Direct) Tj ET 10 10 30 40 re f /Outer Do",
+    nestedForms("1 0 0"),
+  );
+  const page = doc.page(0).handle,
+    text = api.FPDFText_LoadPage(page);
+  const wrapped = (name: string, type: "number" | "boolean", args: number[]) =>
+    heap.cwrap(name, type, args.map(() => "number" as const))(...args);
+  const setters = [
+    api.FPDFPageObj_SetIsActive,
+    heap.cwrap("FPDFPageObj_SetIsActive", "boolean", ["number", "boolean"]),
+  ];
+  buffer(32, (p) => {
+    const written = () => Array.from({ length: 32 }, (_, i) => view(p).getUint8(i)),
+      same = (name: keyof typeof api, type: "number" | "boolean", args: number[]) => {
+        for (let i = 0; i < 32; i++) view(p).setUint8(i, 0);
+        const direct = (api[name] as unknown as (...args: number[]) => unknown)(...args), bytes = written();
+        for (let i = 0; i < 32; i++) view(p).setUint8(i, 0);
+        expect([name, direct, bytes]).toEqual([name, wrapped(name, type, args), written()]);
+      };
+    try {
+      expect(api.FPDFText_CountChars(text)).toBe(6);
+      // The last index is past the end, where the calls report failure.
+      for (const i of [0, 3, 99]) {
+        for (const name of ["FPDFText_GetTextObject", "FPDFText_GetUnicode", "FPDFText_GetFontSize", "FPDFText_IsGenerated", "FPDFText_HasUnicodeMapError"] as const)
+          same(name, "number", [text, i]);
+        same("FPDFText_GetCharOrigin", "boolean", [text, i, p, p + 8]);
+        same("FPDFText_GetCharBox", "boolean", [text, i, p, p + 16, p + 8, p + 24]);
+        same("FPDFText_GetLooseCharBox", "boolean", [text, i, p]);
+      }
+      for (const i of [0, 1, 2]) {
+        same("FPDFPage_GetObject", "number", [page, i]);
+        const id = api.FPDFPage_GetObject(page, i);
+        same("FPDFPageObj_GetType", "number", [id]);
+        same("FPDFPageObj_GetClipPath", "number", [id]);
+        same("FPDFPageObj_GetBounds", "boolean", [id, p, p + 4, p + 8, p + 12]);
+        same("FPDFPageObj_GetMatrix", "boolean", [id, p]);
+        for (const setActive of setters) {
+          for (const active of [false, true]) {
+            expect(setActive(id, active)).toBe(true);
+            expect(api.FPDFPageObj_GetIsActive(id, p)).toBe(true);
+            expect(view(p).getInt32(0, true)).toBe(Number(active));
+          }
+        }
+      }
+      const outer = api.FPDFPage_GetObject(page, 2),
+        inner = api.FPDFFormObj_GetObject(outer, 0);
+      for (const form of [outer, inner]) {
+        expect(api.FPDFFormObj_CountObjects(form)).toBe(1);
+        same("FPDFFormObj_GetObject", "number", [form, 0]);
+        same("FPDFFormObj_GetObject", "number", [form, 1]);
+      }
+    } finally {
+      api.FPDFText_ClosePage(text);
+    }
+  });
+});
+
+it.each([
+  { width: 240, paint: "1 0 0 rg 10 10 30 40 re f 0 .5 1 rg 30 30 30 40 re f" },
+  { width: 241, paint: "/Half gs 0 .5 1 rg 5 30 110 25 re f" },
+])("keeps raw raster pixels opaque and equivalent to RGB at $width px", ({ width, paint }) => {
+  const doc = new PdfDocument(
+    pdfBytes(
+      [`BT /F 16 Tf 10 35 Td (Unchanged) Tj ET ${paint}`],
+      [width / 2, 80],
+      "Helvetica",
+      () => ({ ExtGState: { Half: { ca: 0.5 } } }),
+    ),
+  );
+  documents.push(doc);
+  const page = doc.page(0),
+    rgb = page.raster(page.bounds),
+    raw = page.raster(page.bounds, 2, false, false, false, false, true);
+  expect(raw.width).toBe(width);
+  expect([raw.width, raw.height, raw.channels, raw.stride]).toEqual([
+    rgb.width, rgb.height, 4, rgb.width * 4,
+  ]);
+  expect(raw.pixels).toHaveLength(raw.stride * raw.height);
+  expect(raw.pixels.every((v, i) => i % 4 !== 3 || v === 255)).toBe(true);
+  const converted = new Uint8Array(rgb.pixels.length);
+  for (let i = 0, j = 0; i < raw.pixels.length; i += 4) {
+    converted[j++] = raw.pixels[i + 2];
+    converted[j++] = raw.pixels[i + 1];
+    converted[j++] = raw.pixels[i];
+  }
+  expect(Buffer.compare(converted, rgb.pixels)).toBe(0);
+  expect(rgb.pixels.some((r, i) => i % 3 === 0 && r !== rgb.pixels[i + 2])).toBe(true);
 });

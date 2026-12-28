@@ -461,6 +461,7 @@ export function paintChanges(
               false,
               false,
               left[anchor.before.page].hasAnnots,
+              true,
             ),
         ),
         cached(fullB, anchor.after.page, () =>
@@ -473,6 +474,7 @@ export function paintChanges(
               false,
               false,
               right[anchor.after.page].hasAnnots,
+              true,
             ),
         ),
         anchor.before.rect,

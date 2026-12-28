@@ -506,9 +506,11 @@ export function OnboardingWizard({
         : isInstalledFlow
           ? id === 'pi'
             ? [t('Run pi in your terminal, then enter /login.'), t('Select Check again after signing in.')]
-            : command
-              ? [t('Run the command below on the host running Papilot to sign in.'), t('Select Check again after signing in.')]
-              : (guide?.steps || [])
+            : id === 'omp'
+              ? [t('Run omp in your terminal, then enter /login.'), t('Select Check again after signing in.')]
+              : command
+                ? [t('Run the command below on the host running Papilot to sign in.'), t('Select Check again after signing in.')]
+                : (guide?.steps || [])
           : (guide?.steps || []);
 
     return (

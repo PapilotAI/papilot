@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, it, expect } from "vitest";
 import { decodeLineChars } from "../../src/text-lines.ts";
+import { cropRuns } from "../../src/web/paper.ts";
 import { PdfDocument, containsCenter } from "../../src/render/pdf.ts";
 import { textChanges, pixelDifference } from "../../src/render/pdfdiff.ts";
 import {
@@ -75,12 +76,40 @@ it("retains faint coloured drawings while omitting truly blank strips", () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-faint-"));
   folders.push(folder);
   const strips = new Strips(folder);
-  for (const color of ["1 0.99 0.99", "0.99 0.99 1", "1 1 1"]) {
-    const doc = drawing(`${color} rg 40 40 20 20 re f`);
+  // Each dot occupies one pixel at 2x. Any single channel can carry ink.
+  for (const color of ["0.99 1 1", "1 0.99 1", "1 1 0.99", "1 1 1"]) {
+    const doc = drawing(`${color} rg 40 40 .5 .5 re f 59.5 59.5 .5 .5 re f`);
     const strip = strips.write(doc, 0, 139, 161, [], "", [39, 61]);
     if (color === "1 1 1") expect(strip).toBeNull();
-    else expect(strip).not.toBeNull();
+    else expect(strip?.ink).toEqual([1, 1, 21, 21]);
   }
+});
+it("outlines a wordless 4pt rule together with its heading", () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-rule-")),
+    doc = new PdfDocument(pdfBytes([
+      "BT /F1 12 Tf 60 485 Td (Heading) Tj ET\n420 475 130 4 re f",
+    ]));
+  folders.push(folder);
+  documents.push(doc);
+  const build = sectioned(doc, []),
+    pairs: Card["pairs"] = [[100, 120], [120, 126]].map(([top, bottom]) => ({
+      old: null, new: { page: 0, clip: [0, top, 600, bottom], label: "1" },
+      group: 0, before_marks: [], after_marks: [],
+    })),
+    cards: Card[] = [{ id: "rule", file: "paper.tex", comparison: "text", aligned: true, pairs }],
+    { after } = renderDocument(build, build, cards, new Strips(folder), () => false).loose[0];
+  expect(after).toHaveLength(2);
+  expect(after[0].ink).toBeUndefined();
+  expect(after[1]).toMatchObject({ height: 6, text: [], marks: [], ink: [420, 1, 550, 5] });
+  expect(cropRuns(after).map((run) => run.shade[2])).toEqual([553]);
+});
+it("skips a crop containing only a space without writing an SVG", () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-space-")),
+    doc = drawing("BT /F1 12 Tf 50 100 Td (A   B) Tj ET"),
+    [left, top, right, bottom] = doc.page(0).search(" ")[0];
+  folders.push(folder);
+  expect(new Strips(folder).write(doc, 0, top, bottom, [], "", [left, right])).toBeNull();
+  expect(fs.readdirSync(folder)).toEqual([]);
 });
 it("keeps faint ink at both crop edges while trimming only blank rows", () => {
   const doc = drawing(
