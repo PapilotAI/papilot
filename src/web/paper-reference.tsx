@@ -46,9 +46,9 @@ export function paperReference(raw: string, roots: string[], literal = false): P
 }
 
 // Preserve Markdown structure. Do not inspect links, fenced code, HTML or math.
-// Start only at the beginning of a path run. Trying every CJK character as
-// another possible start would rescan the rest of a long paragraph each time.
-const inline = /(?<![\p{L}\p{M}\p{N}%_.:/\\@-])(?:file:\/\/(?:localhost|\.)?\/)?(?:[a-z]:[\\/]|\/)?(?:[\p{L}\p{M}\p{N}%_.-]+[\\/])*[\p{L}\p{M}\p{N}%_.-]+\.(?:tex|ltx|typ|md|markdown|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+)?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|(?![\p{L}\p{N}_:/-]))/iu;
+// Only file:// can start inside a path run after CJK prose. Allowing a
+// fresh match at every CJK character would rescan long paragraphs.
+const inline = /(?:(?<![\p{L}\p{M}\p{N}%_.:/\\@-])|(?=file:\/\/)(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]))(?:file:\/\/(?:localhost|\.)?\/)?(?:[a-z]:[\\/]|\/)?(?:[\p{L}\p{M}\p{N}%_.-]+[\\/])*[\p{L}\p{M}\p{N}%_.-]+\.(?:tex|ltx|typ|md|markdown|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+)?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|(?![\p{L}\p{N}_:/-]))/iu;
 export function remarkPaperReferences() {
   function walk(parent: Parent) {
     for (let i = parent.children.length - 1; i >= 0; i--) {
@@ -66,7 +66,7 @@ export function remarkPaperReferences() {
         const end = from + match.index + match[0].length;
         // CJK prose often has no space before an ASCII filename. Keep
         // quoted code literal, including filenames that start with CJK characters.
-        const value = node.type === 'text' ? match[0].replace(/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+(?=[a-z0-9])/iu, '') : match[0];
+        const value = node.type === 'text' ? match[0].replace(/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+(?=[a-z0-9]|\.{0,2}\/)/iu, '') : match[0];
         if (node.type === 'inlineCode' && node.value !== value) break;
         if (end - value.length > from) parts.push({ type: 'text', value: node.value.slice(from, end - value.length) });
         // File URLs already carry URL escapes. Encode only literal filenames

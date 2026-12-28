@@ -134,24 +134,50 @@ try {
     await area.press('Enter');
     await expect(area).toHaveValue(expected);
   }
-  await page.setViewportSize({ width: 1024, height: 320 });
-  await area.fill('Draft line\n'.repeat(12) + '@');
-  await area.evaluate(el => el.closest('.composer-wrap').scrollIntoView({ block: 'end', behavior: 'instant' }));
-  await expect(list).toBeVisible();
-  await expect.poll(() => list.evaluate(node => {
-    let clipTop = visualViewport.offsetTop, clipBottom = clipTop + visualViewport.height;
-    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
-      if (getComputedStyle(parent).overflowY === 'visible') continue;
-      const edge = parent.getBoundingClientRect().top + parent.clientTop;
-      clipTop = Math.max(clipTop, edge);
-      clipBottom = Math.min(clipBottom, edge + parent.clientHeight);
+  for (const key of ['Tab', 'Escape']) {
+    await area.fill('first @fi then @fi');
+    await expect(options.first()).toContainText('fig:ablation');
+    await area.press(key);
+    await expect(list).toHaveCount(0);
+    const second = key === 'Tab' ? '@fig:ablation ' : '@fi';
+    await expect(area).toHaveValue('first @fi then ' + second);
+    await area.evaluate((el, at) => el.setSelectionRange(at, at), 'first @fi'.length);
+    await expect(options.first()).toContainText('fig:ablation');
+    await area.press('Enter');
+    await expect(area).toHaveValue('first @fig:ablation then ' + second);
+    await expect(list).toHaveCount(0);
+  }
+  for (const withSkill of [false, true]) {
+    if (withSkill) {
+      await area.fill('/proof');
+      await expect(options.first()).toContainText('Proofread');
+      await area.press('Tab');
+      await expect(page.locator('.composer-skill .skill-chip')).toContainText('Proofread');
     }
-    const rect = node.getBoundingClientRect();
-    return rect.height > 0 && rect.top >= clipTop && rect.bottom <= clipBottom;
-  })).toBe(true);
-  await page.screenshot({ animations: 'disabled', path: 'test-results/chat-mentions-clipped.png' });
-  await area.fill('');
-  await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1024, height: 320 });
+    await area.fill('Draft line\n'.repeat(12) + '@');
+    await area.evaluate(el => el.closest('.composer-wrap').scrollIntoView({ block: 'end', behavior: 'instant' }));
+    await expect(options.first()).toContainText('fig:ablation');
+    await expect.poll(() => list.evaluate(node => {
+      let clipTop = visualViewport.offsetTop, clipBottom = clipTop + visualViewport.height;
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+        if (getComputedStyle(parent).overflowY === 'visible') continue;
+        const edge = parent.getBoundingClientRect().top + parent.clientTop;
+        clipTop = Math.max(clipTop, edge);
+        clipBottom = Math.min(clipBottom, edge + parent.clientHeight);
+      }
+      const rect = node.getBoundingClientRect();
+      const option = node.querySelector('[aria-selected=true]').getBoundingClientRect();
+      return rect.height >= option.height && rect.top >= clipTop && rect.bottom <= clipBottom &&
+        rect.left >= visualViewport.offsetLeft && rect.right <= visualViewport.offsetLeft + visualViewport.width &&
+        option.top >= rect.top && option.bottom <= rect.bottom;
+    })).toBe(true);
+    if (withSkill) await page.screenshot({ animations: 'disabled', path: 'test-results/chat-mentions-clipped.png' });
+    await area.fill('');
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+  await area.press('Backspace');
+  await expect(page.locator('.composer-skill')).toHaveCount(0);
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(page.locator('.pdf-view .textLayer span', { hasText: 'Opening' }).first()).toBeVisible();

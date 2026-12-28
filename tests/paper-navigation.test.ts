@@ -34,6 +34,23 @@ test('composer triggers are caret-relative and exclude math, email, links and pa
   assert.equal(composerTrigger('@sections/intro.tex', 19)?.query, 'sections/intro.tex');
 });
 
+test('Escape and Tab dismiss only the active trigger until the draft changes', () => {
+  const text = 'first @fi then @fi';
+  const first = composerTrigger(text, 'first @fi'.length)!;
+  const second = composerTrigger(text, text.length)!;
+  const { start, insert } = completionEdit(text, second, 'fig:ablation');
+  for (const value of [text, text.slice(0, start) + insert]) {
+    const dismissed = { value, start };
+    assert.equal(composerTrigger(value, value.trimEnd().length, dismissed), null);
+    assert.deepEqual(composerTrigger(value, first.end, dismissed), first);
+    assert.equal(composerTrigger(text + 'g', text.length + 1, dismissed)?.query, 'fig');
+  }
+  const skills = 'first /pr then /pr';
+  const dismissed = { value: skills, start: skills.lastIndexOf('/') };
+  assert.equal(composerTrigger(skills, skills.length, dismissed), null);
+  assert.equal(composerTrigger(skills, 'first /pr'.length, dismissed)?.query, 'pr');
+});
+
 test('paper completion scan respects the manuscript root and ranks labels, citations, headings and files', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'paper-objects-'));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
@@ -99,22 +116,39 @@ test('completion edits preserve prose and punctuation on both sides of the caret
   }
 });
 
-function linkedPaths(value: string) {
-  const root: Root = { type: 'root', children: [{ type: 'text', value }] };
+function linkedPaths(value: string, type: 'text' | 'inlineCode' = 'text') {
+  const root: Root = { type: 'root', children: [{ type, value }] };
   remarkPaperReferences()(root);
   return root.children.flatMap(node => node.type === 'link' ? [node.url] : []);
 }
+
+test('explicit path prefixes immediately after CJK prose keep their scope', () => {
+  for (const [text, target] of [
+    ['见file:///tmp/main.tex:42。', 'file:///tmp/main.tex:42'],
+    ['见/tmp/main.tex:42。', '/tmp/main.tex:42'],
+    ['已修改./main.tex:42的内容', './main.tex:42'],
+  ]) {
+    assert.deepEqual(linkedPaths(text), [target], text);
+    assert.deepEqual(paperReference(target, ['/tmp']), { file: 'main.tex', lines: [41, 42] });
+  }
+  assert.deepEqual(linkedPaths('main.tex:3和./refs.bib:4'), ['main.tex:3', './refs.bib:4']);
+  assert.deepEqual(linkedPaths('见../main.tex:42'), ['../main.tex:42']);
+  assert.equal(paperReference('../main.tex:42', ['/tmp']), null);
+  assert.deepEqual(linkedPaths('见file:///tmp/a%20b.tex:2'), ['file:///tmp/a%20b.tex:2']);
+  assert.deepEqual(linkedPaths('见file:///tmp/main.tex:42', 'inlineCode'), []);
+  assert.deepEqual(linkedPaths('见/tmp/main.tex:42', 'inlineCode'), [encodeURI('见/tmp/main.tex:42')]);
+});
 
 test('bare references handle unspaced CJK text without rescanning long paragraphs', () => {
   assert.deepEqual(linkedPaths('见main.tex:42。'), ['main.tex:42']);
   assert.deepEqual(linkedPaths('已修改main.tex:42的内容'), ['main.tex:42']);
   assert.deepEqual(linkedPaths('main.tex:3和refs.bib:4'), ['main.tex:3', 'refs.bib:4']);
-  const prose = '文'.repeat(4000);
+  const prose = '文'.repeat(4000) + '.';
   const start = performance.now();
   const links = linkedPaths(prose);
   const elapsed = performance.now() - start;
   assert.deepEqual(links, []);
-  assert.ok(elapsed < 20, 'Scanning 4000 Han characters took ' + elapsed + ' ms');
+  assert.ok(elapsed < 5, 'Scanning 4000 Han characters took ' + elapsed + ' ms');
 });
 
 test('bare file URLs and Markdown hrefs decode once, while literal filenames retain percent signs', () => {

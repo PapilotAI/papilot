@@ -6,12 +6,15 @@ import { Icon } from './icons.tsx';
 import { viewOf } from './owner-window.ts';
 import { skillDescription, skillIcon, skillName } from './skills.tsx';
 
-export function composerTrigger(text: string, caret: number) {
+export type DismissedTrigger = { value: string; start: number };
+
+export function composerTrigger(text: string, caret: number, dismissed?: DismissedTrigger | null) {
   if (caret < 0 || caret > text.length) return null;
   const match = /(?:^|[\s(…，。；：！？、（）【】「」『』《》“”‘’])(@[\p{L}\p{M}\p{N}_§.:/+-]*|\/[\p{L}\p{M}\p{N}_-]*)$/u.exec(text.slice(0, caret));
   if (!match) return null;
-  const token = match[1], paper = token.startsWith('@');
-  return { paper, query: token.slice(1).toLowerCase(), start: caret - token.length, end: caret };
+  const token = match[1], start = caret - token.length;
+  if (dismissed?.value === text && dismissed.start === start) return null;
+  return { paper: token.startsWith('@'), query: token.slice(1).toLowerCase(), start, end: caret };
 }
 
 const TOKEN_CONTINUE = /[\p{L}\p{M}\p{N}_§.:/+-]/u;
@@ -138,11 +141,15 @@ export function CompletionMenu({ id, paper, matches, active, onPick, onActive, e
       // itself is partly scrolled out of the visible area.
       const flip = bottom - box.bottom > box.top - top;
       const origin = box.top + form.clientTop;
-      const edge = flip ? Math.max(top, box.bottom + 6) : Math.min(bottom, box.top - 6);
+      // If neither side fits one row plus padding and borders, overlap
+      // the composer just enough to show one option inside the clip.
+      const minimum = Math.min(row + 14, Math.max(0, bottom - top));
+      const edge = flip ? Math.max(top, Math.min(box.bottom + 6, bottom - minimum))
+        : Math.min(bottom, Math.max(box.top - 6, top + minimum));
       const available = flip ? bottom - edge : edge - top;
       const height = Math.max(0, Math.floor(Math.min(menuHeight, available)));
       // Border-box sizing cannot shrink below the menu's padding and borders.
-      node.style.paddingBlock = height < 14 ? '0' : '';
+      node.style.paddingBlock = height < row + 14 ? '0' : '';
       node.style.borderBlockWidth = height < 2 ? '0' : '';
       node.style.maxHeight = height + 'px';
       node.style.top = flip ? Math.min(edge, bottom) - origin + 'px' : 'auto';

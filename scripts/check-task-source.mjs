@@ -522,6 +522,39 @@ try {
   await sideBySide.click();
   await expect(sideBySide).toHaveAttribute('aria-pressed', 'false');
 
+  // A pre-review buffer is live even while read-only. Keep the new review
+  // from following its first change so only publication refreshes the editor.
+  const removal = app.tasks.create('removal', 'Remove bibliography', [], ['paper'], true);
+  store.saveTask({ ...store.task('sources'), id: removal.name, name: removal.name, title: removal.title, worktree: removal.worktree, review: null });
+  store.saveItem({ id: 'removal:answer', taskId: removal.name, type: 'assistant', text: 'See paper/refs.bib:2', createdAt: 3 });
+  await page.evaluate(name => localStorage.setItem('papilot:task', name), removal.name);
+  await page.reload();
+  await side.getByRole('tab', { name: removal.title }).click();
+  const bibliography = response => response.url().includes('/tasks/removal/source?file=paper%2Frefs.bib');
+  const initial = page.waitForResponse(bibliography).then(response => response.json());
+  await reference('refs.bib').click();
+  assert.equal((await initial).round, 0);
+  await expect(side.locator('.source-panel')).toHaveAttribute('data-readonly', 'true');
+  await expect(side.locator('.cm-activeLine')).toContainText('Demo Reference');
+  await page.route(url => url.pathname === '/review/paper/' && url.searchParams.get('task') === removal.name,
+    route => route.fulfill({ contentType: 'text/html', body: '<html></html>' }));
+  fs.unlinkSync(path.join(removal.worktree, 'paper/refs.bib'));
+  app.publisher.submit(removal.name); await app.publisher.join();
+  assert.equal(app.review.latestRound(removal.name)?.number, 1);
+  const missing = page.waitForResponse(bibliography);
+  await workspace.refresh(removal.name);
+  const response = await missing;
+  assert.equal(response.status(), 404);
+  assert.equal((await response.json()).code, 'SOURCE_NOT_FOUND');
+  await expect(side.locator('.source-panel-error')).toBeVisible();
+  await expect(side.locator('.source-panel-editor')).toBeHidden();
+  await side.getByRole('tab', { name: removal.title }).click();
+  const retry = page.waitForResponse(bibliography);
+  await reference('refs.bib').click();
+  assert.equal((await retry).status(), 404);
+  await expect(side.locator('.source-panel-error')).toBeVisible();
+  await expect(side.locator('.source-panel-editor')).toBeHidden();
+
   // Identical rendered output, figure .tex files (kind: "figure", whole_file,
   // no text_ops), bibliography (.bib), CRLF files, and strip-free unmapped
   // changes never open inline source; explicit inspection always routes to

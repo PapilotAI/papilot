@@ -666,14 +666,15 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       return () => { refreshToken.current++; };
     }
     if (!current) return;
+    // Round zero is the live worktree awaiting its first publication.
+    // Explicit historical reads never enter this refresh (see isFresh).
+    const preReview = (file: SourceFile) => taskId && file.round === 0 && file.readOnly;
     const settle = settler();
     void read(current.file).then(file => {
       if (!isFresh()) return;
       const now = latest.current?.file;
       if (!now || now.file !== file.file) return;
-      // Round zero is the live worktree awaiting its first publication.
-      // Explicit historical reads never enter this refresh (see isFresh).
-      const published = taskId && now.round === 0 && now.readOnly && (file.round ?? 0) > 0 && !file.readOnly;
+      const published = preReview(now) && (file.round ?? 0) > 0 && !file.readOnly;
       if (!published && Boolean(now.readOnly) !== Boolean(file.readOnly)) return;
       // Typing begun while the file was read keeps its text; saving it then
       // reports that the file changed.
@@ -683,7 +684,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     }, error => {
       if (!isFresh() || !isMissingFileError(error)) return;
       const now = latest.current?.file;
-      if (!now || now.file !== current.file || now.readOnly) return;
+      if (!now || now.file !== current.file || (now.readOnly && !preReview(now))) return;
       // Preserve any unsaved draft before clearing the removed buffer so Undo can restore it.
       flushDraft();
       removedFile.current = { file: current.file, scope: ownerScope };

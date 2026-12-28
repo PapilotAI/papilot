@@ -42,7 +42,7 @@ import { isPlayground, requestPlaygroundDownload } from './playground-mode.ts';
 import { visibleTimeline } from './refresh.ts';
 import { ReviewDraftCards } from './review-draft-cards.tsx';
 import { reviewDraft, reviewNoteSummary, reviewSubmission, useReviewDraft } from './review-draft.ts';
-import { CompletionMenu, composerTrigger, rankMentions, replaceTrigger, usePaperObjects, type Mention } from './composer-mentions.tsx';
+import { CompletionMenu, composerTrigger, rankMentions, replaceTrigger, usePaperObjects, type DismissedTrigger, type Mention } from './composer-mentions.tsx';
 import { SkillChip, SkillPicker, matchSkills } from './skills.tsx';
 import { browserStorage } from './storage.ts';
 import { TaskModelPicker } from './task-model-picker.tsx';
@@ -104,7 +104,7 @@ export function createConversation(api: ConversationApi) {
     const canAttach = Boolean(attachments && upload && !readOnly && !filesDisabled);
     const hasFiles = (transfer: DataTransfer | null) => Boolean(transfer && Array.from(transfer.types ?? []).includes('Files'));
     function addFiles(files: File[]) { if (canAttach && files.length) { void attachments!.add(files, upload!); input.current?.focus(); } }
-    const menuId = useId(), [dismissed, setDismissed] = useState<string | null>(null), [active, setActive] = useState(0);
+    const menuId = useId(), [dismissed, setDismissed] = useState<DismissedTrigger | null>(null), [active, setActive] = useState(0);
     const [caret, setCaret] = useState(-1);
     const track = (area: HTMLTextAreaElement) => setCaret(area.ownerDocument.activeElement === area && area.selectionStart === area.selectionEnd ? area.selectionStart : -1);
     useEffect(() => {
@@ -114,13 +114,13 @@ export function createConversation(api: ConversationApi) {
       area.addEventListener('selectionchange', changed);
       return () => area.removeEventListener('selectionchange', changed);
     }, [input]);
-    const trigger = !readOnly && caret >= 0 && dismissed !== value ? composerTrigger(value, caret) : null;
+    const trigger = readOnly ? null : composerTrigger(value, caret, dismissed);
     const paper = Boolean(trigger?.paper);
     const open = Boolean(trigger && (paper ? projectId : skills?.length && onSkill));
     const objects = usePaperObjects(api, open && paper ? `/projects/${projectId}/manuscript/completions?mentions=1${taskId ? '&taskId=' + encodeURIComponent(taskId) : ''}` : null);
     const query = trigger?.query ?? '';
     const matches = useMemo(() => !open ? [] : paper ? rankMentions(objects ?? [], query) : matchSkills(skills!, query), [open, paper, query, skills, objects]);
-    useLayoutEffect(() => setActive(0), [query, paper, open]);
+    useLayoutEffect(() => setActive(0), [query, paper, open, trigger?.start]);
     useEffect(() => { onSkillMenuOpenChange?.(open); }, [open, onSkillMenuOpenChange]);
     useEffect(() => {
       if (!pasted || readOnly) {
@@ -153,8 +153,11 @@ export function createConversation(api: ConversationApi) {
         historyState.current = resetPromptHistory();
       }
     }, [value]);
-    // Escape closes the menu until the text changes.
-    useEffect(() => { if (dismissed !== null && value !== dismissed) setDismissed(null); }, [value, dismissed]);
+    useEffect(() => { if (dismissed && value !== dismissed.value) setDismissed(null); }, [value, dismissed]);
+    function dismissHistoryTrigger(value: string) {
+      const last = composerTrigger(value, value.length);
+      setDismissed(last && { value, start: last.start });
+    }
     useEffect(() => {
       if (!canAttach && dragging) { dragDepth.current = 0; setDragging(false); }
     }, [canAttach, dragging]);
@@ -263,7 +266,7 @@ export function createConversation(api: ConversationApi) {
         onSkill?.(chosen);
       }
       if (fallback !== undefined) edit(fallback);
-      setDismissed(area.value);
+      setDismissed({ value: area.value, start: trigger.start });
     }
     function focusAtEnd(area: HTMLTextAreaElement) {
       area.focus({ preventScroll: true });
@@ -302,10 +305,10 @@ export function createConversation(api: ConversationApi) {
           menuOpen: open,
           editingQueued: Boolean(editingQueued && onCancelEdit),
         });
-        if (escapeAction === 'close-menu') {
+        if (escapeAction === 'close-menu' && trigger) {
           e.preventDefault();
           e.stopPropagation();
-          setDismissed(value);
+          setDismissed({ value, start: trigger.start });
           input.current?.focus();
           return;
         }
@@ -334,7 +337,7 @@ export function createConversation(api: ConversationApi) {
             if (result) {
               e.preventDefault();
               historyState.current = result.state;
-              if (result.changed) { pendingCaret.current = 'up'; setDismissed(result.value); onChange(result.value, true); }
+              if (result.changed) { pendingCaret.current = 'up'; dismissHistoryTrigger(result.value); onChange(result.value, true); }
               return;
             }
           } else if (e.key === 'ArrowDown' && historyState.current.index !== -1 && isCaretOnLastLine(value, area.selectionEnd) && isOnLastVisualLine(area)) {
@@ -342,7 +345,7 @@ export function createConversation(api: ConversationApi) {
             if (result) {
               e.preventDefault();
               historyState.current = result.state;
-              if (result.changed) { pendingCaret.current = 'down'; setDismissed(result.value); onChange(result.value, true); }
+              if (result.changed) { pendingCaret.current = 'down'; dismissHistoryTrigger(result.value); onChange(result.value, true); }
               return;
             }
           }
