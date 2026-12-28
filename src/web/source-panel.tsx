@@ -670,7 +670,11 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     void read(current.file).then(file => {
       if (!isFresh()) return;
       const now = latest.current?.file;
-      if (!now || now.file !== file.file || Boolean(now.readOnly) !== Boolean(file.readOnly)) return;
+      if (!now || now.file !== file.file) return;
+      // Round zero is the live worktree awaiting its first publication.
+      // Explicit historical reads never enter this refresh (see isFresh).
+      const published = taskId && now.round === 0 && now.readOnly && (file.round ?? 0) > 0 && !file.readOnly;
+      if (!published && Boolean(now.readOnly) !== Boolean(file.readOnly)) return;
       // Typing begun while the file was read keeps its text; saving it then
       // reports that the file changed.
       if (dirty || unsaved() || saving.current) return;

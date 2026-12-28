@@ -121,9 +121,11 @@ try {
   await area.press('Escape');
   await expect(page.getByRole('listbox')).toHaveCount(0);
   for (const [before, after, expected] of [
-    ['请修改，@fig', '然后提交', '请修改，@fig:ablation然后提交'],
+    ['请修改，@fig', '然后提交', '请修改，@fig:ablation 然后提交'],
     ['@', 'Fix the intro', '@fig:ablation Fix the intro'],
-    ['(@fi', 'g:ablation', '(@fig:ablation '],
+    ['(@fi', 'g:ablation', '(@fig:ablation'],
+    ['@f', 'ig:ablation.', '@fig:ablation.'],
+    ['@f', 'improve the intro', '@fig:ablation improve the intro'],
     ['…@fig', '。', '…@fig:ablation。'],
   ]) {
     await area.fill(before + after);
@@ -132,6 +134,24 @@ try {
     await area.press('Enter');
     await expect(area).toHaveValue(expected);
   }
+  await page.setViewportSize({ width: 1024, height: 320 });
+  await area.fill('Draft line\n'.repeat(12) + '@');
+  await area.evaluate(el => el.closest('.composer-wrap').scrollIntoView({ block: 'end', behavior: 'instant' }));
+  await expect(list).toBeVisible();
+  await expect.poll(() => list.evaluate(node => {
+    let clipTop = visualViewport.offsetTop, clipBottom = clipTop + visualViewport.height;
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+      if (getComputedStyle(parent).overflowY === 'visible') continue;
+      const edge = parent.getBoundingClientRect().top + parent.clientTop;
+      clipTop = Math.max(clipTop, edge);
+      clipBottom = Math.min(clipBottom, edge + parent.clientHeight);
+    }
+    const rect = node.getBoundingClientRect();
+    return rect.height > 0 && rect.top >= clipTop && rect.bottom <= clipBottom;
+  })).toBe(true);
+  await page.screenshot({ animations: 'disabled', path: 'test-results/chat-mentions-clipped.png' });
+  await area.fill('');
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(page.locator('.pdf-view .textLayer span', { hasText: 'Opening' }).first()).toBeVisible();

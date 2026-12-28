@@ -228,11 +228,40 @@ export function createConversation(api: ConversationApi) {
     }, [input, syncHeight, onTextareaHeight]);
     useEffect(() => { if (autoFocus && !touch()) input.current?.focus(); }, [autoFocus, input]);
     function edit(next: string) { historyState.current = resetPromptHistory(); onChange(next); }
+    // Let the textarea own text undo. Only replay a chip change when the
+    // browser crosses the corresponding slash deletion in this draft.
+    type SkillEdit = { before: string; after: string; previous: Skill | null; chosen: Skill };
+    const skillHistory = useRef<{ undo: SkillEdit[]; redo: SkillEdit[] }>({ undo: [], redo: [] });
+    useLayoutEffect(() => {
+      skillHistory.current = { undo: [], redo: [] };
+    }, [projectId, taskId, editingQueued]);
+    function inputChange(event: React.ChangeEvent<HTMLTextAreaElement>) {
+      const { undo, redo } = skillHistory.current;
+      const next = event.target.value, type = (event.nativeEvent as InputEvent).inputType;
+      if (type === 'historyUndo') {
+        const entry = undo.at(-1);
+        if (entry && value === entry.after && next === entry.before && skill?.id === entry.chosen.id) {
+          redo.push(undo.pop()!);
+          onSkill?.(entry.previous);
+        }
+      } else if (type === 'historyRedo') {
+        const entry = redo.at(-1);
+        if (entry && value === entry.before && next === entry.after && (skill?.id ?? null) === (entry.previous?.id ?? null)) {
+          undo.push(redo.pop()!);
+          onSkill?.(entry.chosen);
+        }
+      } else redo.length = 0;
+      track(event.target);
+      edit(next);
+    }
     function pick(chosen: Skill | Mention) {
       const area = input.current;
       if (!area || !trigger) return;
       const fallback = replaceTrigger(area, trigger, chosen);
-      if (!('token' in chosen)) onSkill?.(chosen);
+      if (!('token' in chosen)) {
+        if (fallback === undefined) skillHistory.current.undo.push({ before: value, after: area.value, previous: skill ?? null, chosen });
+        onSkill?.(chosen);
+      }
       if (fallback !== undefined) edit(fallback);
       setDismissed(area.value);
     }
@@ -379,7 +408,7 @@ export function createConversation(api: ConversationApi) {
       {open && <CompletionMenu id={menuId} paper={paper} matches={matches} active={Math.min(active, matches.length - 1)}
         empty={!paper ? t('No matching skills') : objects === undefined ? t('Loading…') : objects === null ? t('Source unavailable') : t('No matches')} onActive={setActive} onPick={pick}/>}
       {skill && <div className="composer-skill"><SkillChip skill={skill} onRemove={onSkill && !readOnly ? () => { onSkill(null); input.current?.focus(); } : undefined}/></div>}
-      <textarea ref={input} rows={1} aria-label={label} placeholder={skill ? (skill.source !== 'builtin' && skill.hint) || t('Details (optional)') : placeholder} value={value} readOnly={readOnly} onChange={e => { track(e.target); edit(e.target.value); }} onSelect={e => track(e.currentTarget)} onKeyDown={keyDown}
+      <textarea ref={input} rows={1} aria-label={label} placeholder={skill ? (skill.source !== 'builtin' && skill.hint) || t('Details (optional)') : placeholder} value={value} readOnly={readOnly} onChange={inputChange} onSelect={e => track(e.currentTarget)} onKeyDown={keyDown}
         onFocus={e => { track(e.currentTarget); onFocusChange?.(true); }} onBlur={() => { setCaret(-1); onFocusChange?.(false); }}
         {...(projectId || onSkill && skills?.length ? { 'aria-autocomplete': 'list' as const, 'aria-controls': open ? menuId : undefined, 'aria-activedescendant': open && matches.length ? `${menuId}-${Math.min(active, matches.length - 1)}` : undefined } : {})}/>
       <div className="composer-footer">{typeof footer === 'function' ? footer(() => fileInput.current?.click()) : footer}{action}</div>

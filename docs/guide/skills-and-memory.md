@@ -4,9 +4,9 @@ Type `/` at the start of a prompt, after a space or after full-width punctuation
 
 ### Mention and open parts of the paper
 
-Type `@` in a new task or follow-up to find a label, section, citation or file. Search by name, title, author or path. Use ↑ and ↓ to choose, Enter or Tab to insert, and Escape to dismiss. For example, `Check @fig:ablation against @cite:demo2026` keeps both references in your message. You can also insert a skill in the middle of a draft without losing the surrounding text.
+Type `@` in a new task or follow-up to find a label, section, citation or file. Search by name, title, author or path. Use ↑ and ↓ to choose, Enter or Tab to insert, and Escape to dismiss. For example, `Check @fig:ablation against @cite:demo2026` keeps both references in your message. You can also insert a skill in the middle of a draft. Undo restores the slash text and any previous skill. Redo selects the skill again.
 
-Click a source reference such as `sections/method.tex:42` or a **Changes** row in chat to see the matching review change, PDF passage or Markdown block. If the review cannot locate the passage, Papilot opens the task’s own source. Before the first review, a task can use the manuscript preview only when the file matches the compiled version. Its source opens read-only.
+Click a source reference such as `sections/method.tex:42` or a **Changes** row in chat to see the matching review change, PDF passage or Markdown block. Bibliography, code and configuration references open directly in Source. Papilot also opens the task’s own source if the review cannot locate a passage. Before the first review, a task can use the manuscript preview only when the file matches the compiled version. Its source opens read-only and becomes editable when the first review is published. Earlier review rounds stay read-only.
 
 Alt-click (Option-click on Mac) to go straight to the file. Hover over a reference, focus it with the keyboard or tap **…** on mobile to open the source or copy the path and line number. References outside the project can only be copied.
 

@@ -3380,7 +3380,7 @@ function App() {
         });
         return shown ? finish() : source();
       }
-      const typeset = /\.(?:tex|ltx|typ|md|markdown)$/i.test(file);
+      if (!/\.(?:tex|ltx|typ|md|markdown)$/i.test(file)) return source();
       const query = new URLSearchParams({ file, start: String(lines[0]), end: String(lines[1]) });
       const lookup = (route: string) => api<{ place: SourcePlace | null; markdown?: boolean }>(route + query, undefined, signal).catch(() => null);
       if (owner && task?.review?.round) {
@@ -3392,14 +3392,13 @@ function App() {
         if (signal.aborted) return;
         if (taskReview.current?.phase !== 'ready') return source();
         if (taskReview.current.jump(file, lines)) return finish();
-        if (typeset && !isMarkdown(file)) {
+        if (!isMarkdown(file)) {
           const result = await lookup('/tasks/' + item.id + '/source/place?');
           if (signal.aborted) return;
           if (result?.place && taskReview.current?.showPlace(result.place)) return finish();
         }
         return source();
       }
-      if (!typeset) return source();
       // Chat can be interactive before the first manuscript poll completes.
       const build = shownManuscript?.build ?? (await api<Manuscript>('/projects/' + item.projectId + '/manuscript', undefined, signal).catch(() => null))?.build;
       if (signal.aborted) return;

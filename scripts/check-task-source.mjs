@@ -533,14 +533,43 @@ try {
   f.edit(quiet, 'paper/refs.bib', 'year={2026}', 'year={2027}');
   fs.writeFileSync(path.join(quiet.worktree, 'paper/crlf.tex'), 'Windows line one.\r\nWindows line two edited.\r\n');
   fs.writeFileSync(path.join(quiet.worktree, 'paper/added-note.tex'), 'Newly added auxiliary note.\n');
+  store.saveTask({ id: 'quiet', projectId: 'paper', name: quiet.name, title: quiet.title, instructions: '', worktree: quiet.worktree, threadId: null, turnId: null, model: null, status: 'reviewing', deferred: true, createdAt: 2, updatedAt: 2, feedbackCursor: 0, error: null, review: null });
+  store.saveItem({ id: 'quiet:answer', taskId: 'quiet', type: 'assistant', text: 'See paper/refs.bib:2', createdAt: 3 });
+  await page.evaluate(() => localStorage.setItem('papilot:task', 'quiet'));
+  await page.reload();
+  await side.getByRole('tab', { name: quiet.title }).click();
+  await reference('refs.bib').click();
+  await expect(side.locator('.source-panel')).toHaveAttribute('data-readonly', 'true');
+  await expect(side.locator('.cm-activeLine')).toContainText('Demo Reference');
+  // Keep the review frame from moving the editor to the first card. The
+  // open live file must refresh on publication without another navigation.
+  let releaseQuiet;
+  const quietGate = new Promise(resolve => { releaseQuiet = resolve; });
+  await page.route(url => url.pathname === '/review/paper/' && url.searchParams.get('task') === quiet.name,
+    async route => { await quietGate; await route.continue(); }, { times: 1 });
+  f.edit(quiet, 'paper/refs.bib', 'Demo Reference', 'Published Reference');
   app.publisher.submit(quiet.name); await app.publisher.join();
   const quietDetail = app.review.roundDetail(quiet.name, 1);
   assert.equal(app.review.latestRound(quiet.name)?.visuals, 'ready');
   assert.ok(quietDetail.units.some(unit => unit.visual === 'identical'), 'real compile produces an identical unit');
   assert.ok(quietDetail.units.some(unit => unit.visual === 'unmapped'), 'real compile produces an unmapped unit');
   assert.ok(quietDetail.units.some(unit => unit.file === 'paper/figures/table.tex' && unit.kind === 'figure' && unit.whole_file), 'figure .tex produces a whole-file figure unit');
-  store.saveTask({ id: 'quiet', projectId: 'paper', name: quiet.name, title: quiet.title, instructions: '', worktree: quiet.worktree, threadId: null, turnId: null, model: null, status: 'reviewing', deferred: true, createdAt: 2, updatedAt: 2, feedbackCursor: 0, error: null, review: null });
   await workspace.refresh('quiet');
+  await expect(side.locator('.cm-content')).toContainText('Published Reference', { timeout: 30000 });
+  await expect(side.locator('.source-panel')).not.toHaveAttribute('data-readonly', 'true');
+  await expect(side.locator('.cm-content')).not.toHaveAttribute('aria-readonly', 'true');
+  await side.locator('.cm-line', { hasText: 'Published Reference' }).click();
+  await page.keyboard.insertText('Editable');
+  await expect(side.locator('.cm-content')).toContainText('Editable');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(side.locator('.cm-content')).not.toContainText('Editable');
+  releaseQuiet();
+  await expect(viewer.locator('.change').first()).toBeVisible({ timeout: 60000 });
+  await side.locator('[data-tab="task-source"] .panel-tab-close').click();
+  await side.getByRole('tab', { name: quiet.title }).click();
+  await reference('refs.bib').click();
+  await expect(side.locator('.cm-activeLine')).toContainText('Published Reference');
+  await side.locator('[data-tab="task-source"] .panel-tab-close').click();
 
   // Broken-baseline sourceOnly recovery task: baseline cannot compile while
   // the task's fix compiles cleanly.

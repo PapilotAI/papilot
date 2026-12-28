@@ -108,7 +108,8 @@ export class SourceEdits {
   }
 
   /** A whole file of the task, for an editor beside the review. Passing an
-   *  earlier `roundNumber` returns that round's immutable snapshot read-only. */
+   *  earlier `roundNumber` returns that round's immutable snapshot read-only.
+   *  Without a requested round, round 0 is live but read-only until publication. */
   readFile(name: string, file: string, roundNumber?: number): SourceFileRead {
     const task = this.app.tasks.get(name), latest = this.app.review.latestRound(name);
     if (!latest && roundNumber !== undefined) throw new Error("This task has no review yet.");

@@ -18,30 +18,17 @@ const TOKEN_CONTINUE = /[\p{L}\p{M}\p{N}_§.:/+-]/u;
 const SKILL_CONTINUE = /[\p{L}\p{M}\p{N}_-]/u;
 const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
-// A caret can be in the middle of an existing token, or immediately before
-// unrelated prose. A bare trigger never owns any of the following text, and
-// a partial match stops before unrelated same-script text instead of eating it.
+// Only an entire candidate suffix belongs to the trigger. A shared prefix
+// of the next word (including CJK prose) is never enough to replace it.
 export function completionEnd(text: string, { paper, query, end }: NonNullable<ReturnType<typeof composerTrigger>>, candidate: string) {
   const value = candidate.toLowerCase();
   if (!query || !value.startsWith(query)) return end;
-  const continues = paper ? TOKEN_CONTINUE : SKILL_CONTINUE;
-  let matched = query.length;
-  let nextEnd = end;
-  for (const char of text.slice(end)) {
-    const lower = char.toLowerCase();
-    if (!value.startsWith(lower, matched)) {
-      if (continues.test(char) && !CJK_CHAR.test(char)) return end;
-      break;
-    }
-    matched += lower.length;
-    nextEnd += char.length;
-  }
-  if (matched === value.length && nextEnd > end) {
-    const rest = text.slice(nextEnd);
-    const nextChar = rest ? [...rest][0] : '';
-    if (nextChar && continues.test(nextChar) && !CJK_CHAR.test(nextChar)) return end;
-  }
-  return nextEnd;
+  const remainder = value.slice(query.length), next = end + remainder.length;
+  if (text.slice(end, next).toLowerCase() !== remainder) return end;
+  const boundary = text.codePointAt(next);
+  if (boundary === undefined) return next;
+  const char = String.fromCodePoint(boundary);
+  return !(paper ? TOKEN_CONTINUE : SKILL_CONTINUE).test(char) || CJK_CHAR.test(char) || char === '.' ? next : end;
 }
 
 export type Mention = { token: string; detail: string };
@@ -99,17 +86,21 @@ export function usePaperObjects(api: ConversationApi, route: string | null) {
   return result?.route === route ? result.items : undefined;
 }
 
+export function completionEdit(text: string, trigger: NonNullable<ReturnType<typeof composerTrigger>>, candidate: string) {
+  const end = completionEnd(text, trigger, candidate);
+  const after = text.slice(end);
+  const separate = after ? /^[\p{L}\p{N}]/u.test(after) : end === trigger.end;
+  const insert = trigger.paper ? '@' + candidate + (separate ? ' ' : '') : '';
+  return { start: trigger.start, end, insert };
+}
+
 // Native editing keeps a completion in the textarea's undo stack.
 export function replaceTrigger(area: HTMLTextAreaElement, trigger: NonNullable<ReturnType<typeof composerTrigger>>, choice: Choice) {
-  const paper = 'token' in choice;
-  const range = { start: trigger.start, end: completionEnd(area.value, trigger, paper ? choice.token : choice.id) };
-  const token = paper ? '@' + choice.token : '';
-  const after = area.value.slice(range.end);
-  const insert = token && (!after || /^[a-z0-9]/i.test(after)) ? token + ' ' : token;
+  const { start, end, insert } = completionEdit(area.value, trigger, 'token' in choice ? choice.token : choice.id);
   area.focus({ preventScroll: true });
-  area.setSelectionRange(range.start, range.end);
+  area.setSelectionRange(start, end);
   if (area.ownerDocument.execCommand?.(insert ? 'insertText' : 'delete', false, insert)) return;
-  area.setRangeText(insert, range.start, range.end, 'end');
+  area.setRangeText(insert, start, end, 'end');
   return area.value;
 }
 
@@ -143,11 +134,19 @@ export function CompletionMenu({ id, paper, matches, active, onPick, onActive, e
         top = Math.max(top, edge);
         bottom = Math.min(bottom, edge + parent.clientHeight);
       }
-      const above = box.top - top, below = bottom - box.bottom;
-      const flip = above < menuHeight + 16 && below > above;
-      node.style.bottom = flip ? 'auto' : 'calc(100% + 6px)';
-      node.style.top = flip ? 'calc(100% + 6px)' : 'auto';
-      node.style.maxHeight = Math.max(40, Math.min(menuHeight, (flip ? below : above) - 16)) + 'px';
+      // Position relative to the form's padding box, even when the form
+      // itself is partly scrolled out of the visible area.
+      const flip = bottom - box.bottom > box.top - top;
+      const origin = box.top + form.clientTop;
+      const edge = flip ? Math.max(top, box.bottom + 6) : Math.min(bottom, box.top - 6);
+      const available = flip ? bottom - edge : edge - top;
+      const height = Math.max(0, Math.floor(Math.min(menuHeight, available)));
+      // Border-box sizing cannot shrink below the menu's padding and borders.
+      node.style.paddingBlock = height < 14 ? '0' : '';
+      node.style.borderBlockWidth = height < 2 ? '0' : '';
+      node.style.maxHeight = height + 'px';
+      node.style.top = flip ? Math.min(edge, bottom) - origin + 'px' : 'auto';
+      node.style.bottom = flip ? 'auto' : origin + form.clientHeight - Math.max(edge, top) + 'px';
     };
     position();
     const observer = new ResizeObserver(position);

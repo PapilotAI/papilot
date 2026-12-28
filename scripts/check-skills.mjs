@@ -131,6 +131,12 @@ try {
   await expect(page.getByRole('option', { name: /Proofread/ })).toBeVisible();
   await followUp.press('Enter');
   await expect(followUp).toHaveValue('请修改，然后提交');
+  await followUp.press('ControlOrMeta+z');
+  await expect(followUp).toHaveValue('请修改，/pro然后提交');
+  await expect(page.locator('.composer-skill')).toHaveCount(0);
+  await followUp.press('ControlOrMeta+Shift+z');
+  await expect(followUp).toHaveValue('请修改，然后提交');
+  await expect(page.locator('.composer-skill .skill-chip')).toContainText('Proofread');
   await page.locator('.composer-skill button').click();
   await followUp.fill('请修改，/pro with care');
   await followUp.evaluate(area => area.setSelectionRange(8, 8));
@@ -147,6 +153,13 @@ try {
   await expect(page.locator('.composer-skill .skill-chip')).toContainText('Proofread');
   await expect(followUp).toHaveValue('');
   await expect(followUp).toHaveAttribute('placeholder', 'Details (optional)');
+  await followUp.fill('/pol');
+  await followUp.press('Tab');
+  await expect(page.locator('.composer-skill .skill-chip')).toContainText('Polish');
+  await followUp.press('ControlOrMeta+z');
+  await expect(followUp).toHaveValue('/pol');
+  await expect(page.locator('.composer-skill .skill-chip')).toContainText('Proofread');
+  await followUp.fill('');
   await followUp.press('Backspace');
   await expect(page.locator('.composer-skill')).toHaveCount(0);
   await followUp.fill('/ven');

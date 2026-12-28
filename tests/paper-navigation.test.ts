@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { completionEnd, composerTrigger, paperObjects, rankMentions } from '../src/web/composer-mentions.tsx';
-import { paperReference } from '../src/web/paper-reference.tsx';
+import type { Root } from 'mdast';
+import { completionEdit, completionEnd, composerTrigger, paperObjects, rankMentions } from '../src/web/composer-mentions.tsx';
+import { paperReference, remarkPaperReferences } from '../src/web/paper-reference.tsx';
 import { sourceCompletions } from '../src/server/manuscript-completions.ts';
 
 test('workspace links convert one-based ranges to source coordinates, including Windows drives', () => {
@@ -77,4 +78,59 @@ test('completion consumes only the remainder of a matching token after the caret
     const text = example.replace('|', ''), trigger = composerTrigger(text, example.indexOf('|'))!;
     assert.equal(text.slice(completionEnd(text, trigger, candidate)), tail, example);
   }
+});
+
+test('completion edits preserve prose and punctuation on both sides of the caret', () => {
+  for (const [draft, candidate, expected] of [
+    ['/p|roof this', 'proofread', 'roof this'],
+    ['@s|ection 3', 'sections/method.tex', '@sections/method.tex ection 3'],
+    ['@foo:|方法介绍', 'foo:方法分析', '@foo:方法分析 方法介绍'],
+    ['@f|ig:ablation.', 'fig:ablation', '@fig:ablation.'],
+    ['@fi|g:ablation', 'fig:ablation', '@fig:ablation'],
+    ['@fi|g:ablation。', 'fig:ablation', '@fig:ablation。'],
+    ['@fi|g:ablationX', 'fig:ablation', '@fig:ablation g:ablationX'],
+    ['/p|revise the intro', 'proofread', 'revise the intro'],
+    ['@f|improve the intro', 'fig:ablation', '@fig:ablation improve the intro'],
+    ['请修改，@fig|然后提交', 'fig:ablation', '请修改，@fig:ablation 然后提交'],
+  ]) {
+    const text = draft.replace('|', ''), trigger = composerTrigger(text, draft.indexOf('|'))!;
+    const { start, end, insert } = completionEdit(text, trigger, candidate);
+    assert.equal(text.slice(0, start) + insert + text.slice(end), expected, draft);
+  }
+});
+
+function linkedPaths(value: string) {
+  const root: Root = { type: 'root', children: [{ type: 'text', value }] };
+  remarkPaperReferences()(root);
+  return root.children.flatMap(node => node.type === 'link' ? [node.url] : []);
+}
+
+test('bare references handle unspaced CJK text without rescanning long paragraphs', () => {
+  assert.deepEqual(linkedPaths('见main.tex:42。'), ['main.tex:42']);
+  assert.deepEqual(linkedPaths('已修改main.tex:42的内容'), ['main.tex:42']);
+  assert.deepEqual(linkedPaths('main.tex:3和refs.bib:4'), ['main.tex:3', 'refs.bib:4']);
+  const prose = '文'.repeat(4000);
+  const start = performance.now();
+  const links = linkedPaths(prose);
+  const elapsed = performance.now() - start;
+  assert.deepEqual(links, []);
+  assert.ok(elapsed < 20, 'Scanning 4000 Han characters took ' + elapsed + ' ms');
+});
+
+test('bare file URLs and Markdown hrefs decode once, while literal filenames retain percent signs', () => {
+  const roots = ['/tmp'];
+  for (const [text, file] of [
+    ['file:///tmp/my%20file.tex:2', 'my file.tex'],
+    ['file://localhost/tmp/my%20file.tex:2', 'my file.tex'],
+    ['file://./my%20file.tex:2', 'my file.tex'],
+    ['file:///tmp/a%2520b.tex:2', 'a%20b.tex'],
+    ['50%.tex:2', '50%.tex'],
+    ['a%20b.tex:2', 'a%20b.tex'],
+  ]) {
+    const links = linkedPaths(text);
+    assert.equal(links.length, 1, text);
+    assert.deepEqual(paperReference(links[0], roots), { file, lines: [1, 2] }, text);
+  }
+  assert.deepEqual(paperReference('a%20b.tex:2', roots), { file: 'a b.tex', lines: [1, 2] });
+  assert.deepEqual(linkedPaths('file://remote/tmp/main.tex:2 https://host/main.tex:2'), []);
 });
