@@ -45,6 +45,12 @@ On first launch, the desktop app includes a prebuilt **Papilot paper** sample PD
 - **Interface language**: **Settings → General → Language** follows your browser by default and offers {{uiLanguageCount}} languages ({{uiLanguageList}}). Your paper, comments and conversations keep whatever language you write them in. Generated Git commit messages have an independent setting in **Settings → Git → Commit message language**.
 - **Appearance**: **Settings → Appearance** switches between **Light**, **Dark** and **System**, with independent PDF page appearance controls so equations, figures and green/red diff highlights stay legible in dark mode.
 
+## Follow a task in the chat
+
+- **Read while the agent works**: scroll up and the chat stops following new messages; scroll back to the end or click **Latest messages** to follow again. When a turn finishes, its steps fold into one line above the answer. Click the line to see them.
+- **Answer questions**: an agent's question appears above the message box. Click an answer, press its number (**1**–**9**), or type your own. While the cursor is in the message box, hold **⌥** (**Alt** on Windows and Linux) with the number. Your answers stay in the conversation.
+- **Copy formulas**: selecting any part of a formula in a reply copies all of it as LaTeX.
+
 ## Arrange panels and windows
 
 - **Tabs side by side**: New task, the source editor and task chats are tabs in the side panels, around the PDF or a task's review. Opening a task from the list reuses a single italic preview tab rather than piling up tabs; double-click the tab, drag or split it, type or reply in the chat, or right-click and choose **Keep open** to pin it so later tasks open beside it. Right-click a tab to close it or **Close other tabs**. When there are more tabs than fit, they narrow, then scroll. A task that changed files shows its comparison in place of the PDF; one that only answered shows the PDF.

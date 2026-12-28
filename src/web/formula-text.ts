@@ -1,0 +1,141 @@
+import type { ClipboardEvent as ReactClipboardEvent } from 'react';
+
+// KaTeX draws a formula as positioned glyphs, so its rendered text is not
+// something to paste or quote. The LaTeX it was written as sits beside the
+// glyphs in an annotation; copying and quoting use that instead, whole even
+// when only part of the formula was selected.
+
+/** The formula a node is part of: the whole display for display math. */
+export function formulaOf(node: Node | null): HTMLElement | null {
+  const element = node?.nodeType === 1 ? (node as Element) : node?.parentElement;
+  const inline = element?.closest<HTMLElement>('.katex');
+  return inline?.closest<HTMLElement>('.katex-display') ?? inline ?? element?.closest<HTMLElement>('.katex-display') ?? null;
+}
+
+/** A formula as LaTeX with its delimiters, or null when KaTeX kept no source. */
+export function formulaSource(formula: Element): string | null {
+  const tex = formula.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim();
+  if (!tex) return null;
+  return formula.classList.contains('katex-display') ? `\\[${tex}\\]` : `$${tex}$`;
+}
+
+/** Consecutive rendered text of a message: `start`–`end` count rendered
+ *  characters, and `source` is what an agent or a clipboard gets for them. */
+export interface TextPiece { start: number; end: number; source: string; formula: boolean }
+
+export function textPieces(nodes: readonly Text[]): TextPiece[] {
+  const pieces: TextPiece[] = [];
+  let at = 0, open: HTMLElement | null = null;
+  for (const node of nodes) {
+    const start = at, formula = formulaOf(node);
+    at += node.data.length;
+    if (formula && formula === open) { pieces[pieces.length - 1].end = at; continue; }
+    const source: string | null = formula && formulaSource(formula);
+    open = source ? formula : null;
+    pieces.push({ start, end: at, source: source || node.data, formula: Boolean(source) });
+  }
+  return pieces;
+}
+
+/** The rendered range `start`–`end` as source text. */
+export function sourceBetween(pieces: readonly TextPiece[], start: number, end: number): string {
+  return pieces.map(piece => {
+    const from = Math.max(start, piece.start), to = Math.min(end, piece.end);
+    if (to <= from) return '';
+    return piece.formula ? piece.source : piece.source.slice(from - piece.start, to - piece.start);
+  }).join('');
+}
+
+/** Maps a range of the whole source text back to rendered characters. */
+export function renderedRange(pieces: readonly TextPiece[], start: number, end: number): { start: number; end: number } | null {
+  let at = 0, from = -1, to = -1;
+  for (const piece of pieces) {
+    const next = at + piece.source.length;
+    if (from < 0 && start < next) from = piece.formula ? piece.start : piece.start + start - at;
+    if (end <= next) { to = piece.formula ? piece.end : piece.start + end - at; break; }
+    at = next;
+  }
+  return from >= 0 && to > from ? { start: from, end: to } : null;
+}
+
+// Controls and hidden copies inside the thread that are not part of its text.
+const NOT_TEXT = '.message-actions, .markdown-code-actions, .markdown-table-actions, .markdown-mermaid-canvas, .user-message-collapse-footer, .visit-watermark-divider, .sr-only, .spinner, input, img, svg, script, style, noscript, [hidden]';
+const KEPT_ATTRIBUTES = new Set(['colspan', 'rowspan', 'start']);
+
+/** Grows a range so that a formula it cuts through is whole, and one it only touches is out. */
+function withWholeFormulas(selected: Range): Range {
+  const range = selected.cloneRange(), doc = selected.startContainer.ownerDocument!;
+  const first = formulaOf(range.startContainer), last = formulaOf(range.endContainer);
+  if (first) {
+    const inside = doc.createRange();
+    inside.setStart(range.startContainer, range.startOffset); inside.setEndAfter(first);
+    if (inside.toString()) range.setStartBefore(first); else range.setStartAfter(first);
+  }
+  if (last) {
+    const inside = doc.createRange();
+    inside.setStartBefore(last); inside.setEnd(selected.endContainer, selected.endOffset);
+    if (inside.toString()) range.setEndAfter(last); else range.setEndBefore(last);
+  }
+  return range;
+}
+
+function clean(root: HTMLElement) {
+  root.querySelectorAll<HTMLElement>('.message.user .message-body').forEach(body => { body.dataset.keepLines = ''; });
+  root.querySelectorAll(NOT_TEXT).forEach(element => element.remove());
+  // What a folded row holds was not on screen to select.
+  root.querySelectorAll('details').forEach(details => {
+    const row = details.ownerDocument.createElement('div');
+    row.append(...Array.from(details.childNodes).filter(child => details.open || child.nodeName === 'SUMMARY'));
+    details.replaceWith(row);
+  });
+  // A host path is a button in the chat; elsewhere it is only its text.
+  root.querySelectorAll('button').forEach(button => button.replaceWith(...button.childNodes));
+  root.querySelectorAll<HTMLElement>('*').forEach(element => {
+    const keepLines = 'keepLines' in element.dataset;
+    for (const { name, value } of Array.from(element.attributes)) {
+      if (!KEPT_ATTRIBUTES.has(name) && !(name === 'href' && /^(?:https?:|mailto:)/i.test(value))) element.removeAttribute(name);
+    }
+    if (keepLines) element.style.whiteSpace = 'pre-wrap';
+  });
+}
+
+/** The selection as text and HTML with its formulas as LaTeX, or null when it has none. */
+export function selectionWithFormulas(selection: Selection): { text: string; html: string } | null {
+  if (selection.isCollapsed || !selection.rangeCount) return null;
+  const doc = selection.getRangeAt(0).startContainer.ownerDocument!, holder = doc.createElement('div');
+  let found = false;
+  for (let index = 0; index < selection.rangeCount; index++) {
+    const part = doc.createElement('div');
+    part.append(withWholeFormulas(selection.getRangeAt(index)).cloneContents());
+    for (const formula of part.querySelectorAll('.katex-display, .katex')) {
+      if (!part.contains(formula)) continue;
+      const source = formulaSource(formula);
+      if (!source) continue;
+      found = true;
+      const written = doc.createElement(formula.classList.contains('katex-display') ? 'div' : 'span');
+      written.textContent = source;
+      formula.replaceWith(written);
+    }
+    holder.append(part);
+  }
+  if (!found) return null;
+  clean(holder);
+  const html = holder.innerHTML;
+  // Only a rendered element knows its line breaks, table cells and code.
+  holder.style.cssText = 'position:fixed;inset-block-start:0;inset-inline-start:-10000px;inline-size:760px;opacity:0;pointer-events:none';
+  doc.body.append(holder);
+  const text = holder.innerText.replace(/^\n+|\s+$/g, '');
+  holder.remove();
+  return { text, html };
+}
+
+/** Copies a selection that includes a formula as LaTeX; other selections copy natively. */
+export function copyWithFormulas(event: ReactClipboardEvent<HTMLElement>) {
+  if (event.defaultPrevented || (event.target as Element).closest?.('input, textarea')) return;
+  const selection = event.currentTarget.ownerDocument.getSelection();
+  const copied = selection && selectionWithFormulas(selection);
+  if (!copied) return;
+  event.preventDefault();
+  event.clipboardData.setData('text/plain', copied.text);
+  event.clipboardData.setData('text/html', copied.html);
+}

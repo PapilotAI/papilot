@@ -1,0 +1,136 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { AgentQuestion, TimelineItem } from '../src/shared.ts';
+import { resolveQuoteOffset } from '../src/web/chat-search.ts';
+import { renderedRange, sourceBetween, type TextPiece } from '../src/web/formula-text.ts';
+import { answerPayload, answersTo, chooseOption, digitOf, isAnswered, nextOpenQuestion, takesOwnAnswer, typingPauseLeft, writeAnswer } from '../src/web/question-draft.ts';
+import { ScrollFollow } from '../src/web/scroll-follow.ts';
+import { openTurns, turnProcesses } from '../src/web/turn-process.ts';
+
+// "The bound α≤1 holds for x2." as KaTeX renders it, with its LaTeX beside it.
+const pieces: TextPiece[] = [
+  { start: 0, end: 10, source: 'The bound ', formula: false },
+  { start: 10, end: 13, source: '$\\alpha \\le 1$', formula: true },
+  { start: 13, end: 24, source: ' holds for ', formula: false },
+  { start: 24, end: 26, source: '\\[x^2\\]', formula: true },
+  { start: 26, end: 27, source: '.', formula: false },
+];
+const rendered = 'The bound α≤1 holds for x2.';
+
+test('a quote holds the LaTeX of every formula it touches, whole', () => {
+  assert.equal(sourceBetween(pieces, 0, 27), 'The bound $\\alpha \\le 1$ holds for \\[x^2\\].');
+  assert.equal(sourceBetween(pieces, 4, 11), 'bound $\\alpha \\le 1$');
+  assert.equal(sourceBetween(pieces, 14, 19), 'holds');
+  assert.deepEqual(renderedRange(pieces, 4, 24), { start: 4, end: 13 });
+  assert.deepEqual(renderedRange(pieces, 12, 14), { start: 10, end: 13 }, 'part of a formula covers all of it');
+});
+
+test('a LaTeX quote resolves to the rendered characters it was taken from', () => {
+  // The recorded offsets hold, even for part of a formula.
+  assert.deepEqual(resolveQuoteOffset(pieces, rendered, 'bound $\\alpha \\le 1$', 4, 11), { start: 4, end: 11 });
+  // The message changed: the quote is found by its source.
+  assert.deepEqual(resolveQuoteOffset(pieces, rendered, 'bound $\\alpha \\le 1$ holds', 0, 3), { start: 4, end: 19 });
+  // Quotes saved with the rendered characters still resolve, by offset or by text.
+  assert.deepEqual(resolveQuoteOffset(pieces, rendered, 'α≤1 holds', 10, 19), { start: 10, end: 19 });
+  assert.deepEqual(resolveQuoteOffset(pieces, rendered, 'α≤1 holds'), { start: 10, end: 19 });
+  assert.equal(resolveQuoteOffset(pieces, rendered, 'not there', 0, 3), null);
+});
+
+test('any scroll up stops following; only coming back to the end resumes', () => {
+  const box = { scrollTop: 600, scrollHeight: 1000, clientHeight: 400 }, follow = new ScrollFollow(true);
+  follow.moved(box);
+  box.scrollTop = 590; follow.scrolled(box);
+  assert.equal(follow.following, false, 'ten pixels are enough');
+  box.scrollHeight = 1300; follow.scrolled(box);
+  assert.equal(follow.following, false, 'new text does not resume');
+  box.scrollTop = 850; follow.scrolled(box);
+  assert.equal(follow.following, false, '50 px from the end is still reading');
+  box.scrollTop = 862; follow.scrolled(box);
+  assert.equal(follow.following, true);
+});
+
+test('content that shrinks or grows is not the author scrolling', () => {
+  const box = { scrollTop: 600, scrollHeight: 1000, clientHeight: 400 }, follow = new ScrollFollow(true);
+  follow.moved(box);
+  box.scrollHeight = 900; box.scrollTop = 500; follow.scrolled(box);
+  assert.equal(follow.following, true, 'the view stayed at the end');
+  box.scrollHeight = 1200; follow.scrolled(box);
+  assert.equal(follow.following, true);
+});
+
+test('a wheel or finger stops at once, unless there is nowhere to go', () => {
+  const fits = new ScrollFollow(true); fits.up({ scrollTop: 0, scrollHeight: 300, clientHeight: 400 });
+  assert.equal(fits.following, true);
+  const box = { scrollTop: 600, scrollHeight: 1000, clientHeight: 400 }, follow = new ScrollFollow(true);
+  follow.up(box); assert.equal(follow.following, false);
+  follow.down({ ...box, scrollTop: 500 }); assert.equal(follow.following, false);
+  follow.down(box); assert.equal(follow.following, true);
+});
+
+const item = (id: string, type: string, extra: Partial<TimelineItem> = {}) => ({ id, taskId: 't', type, text: id, status: 'completed', createdAt: 1, ...extra }) as TimelineItem;
+const user = (id: string) => item(id, 'user');
+const idle = { status: 'idle', turnId: null } as const;
+const folded = (entries: TimelineItem[][], task: Parameters<typeof openTurns>[1] = idle) =>
+  [...new Set(turnProcesses(entries, openTurns(entries, task)).values())].map(process => process.items.map(entry => entry.id));
+
+test('a finished turn folds its steps and narration, and keeps its answer', () => {
+  const entries = [[user('u')], [item('t:1:a', 'assistant')], [item('t:1:b', 'command'), item('t:1:c', 'files')], [item('t:1:d', 'assistant')], [item('t:1:e', 'command')], [item('t:1:f', 'assistant')], [item('t:1:g', 'assistant')]];
+  assert.deepEqual(folded(entries), [['t:1:a', 't:1:b', 't:1:c', 't:1:d', 't:1:e']], 'an answer in two messages stays whole');
+  assert.deepEqual(folded(entries.slice(0, 4)), [['t:1:a', 't:1:b', 't:1:c']]);
+  assert.deepEqual(folded([[user('u')], [item('t:1:b', 'command'), item('t:1:c', 'files')], [item('t:1:d', 'assistant')]]), [], 'a single line has nothing to save');
+  assert.deepEqual(folded([[user('u')], [item('a', 'assistant')], [item('b', 'command')], [item('c', 'assistant')]]), [], 'items without a turn stay');
+});
+
+test('failures, answered questions and dispatch cards stay out of the fold', () => {
+  const entries = [[user('u')], [item('t:1:a', 'assistant')], [item('t:1:b', 'command'), item('t:1:bad', 'command', { status: 'failed' })],
+    [item('t:1:ask', 'tool', { meta: { answered: [{ question: 'Which?', answers: ['This'] }] } })], [item('t:1:route', 'tool', { text: 'workflow_route · 2' })],
+    [item('t:1:c', 'command')], [item('t:1:d', 'assistant')]];
+  assert.deepEqual(folded(entries), [['t:1:a', 't:1:b', 't:1:c']]);
+  const process = turnProcesses(entries, new Set()).get(5)!;
+  assert.equal(process.at, 1); assert.deepEqual([...process.folded.keys()], [1, 2, 5]);
+});
+
+test('a turn at work or cut short stays open until the next one starts', () => {
+  const entries = [[user('u')], [item('t:1:a', 'assistant')], [item('t:1:b', 'command')], [item('t:1:c', 'assistant')]];
+  assert.equal(folded(entries, { status: 'running', turnId: '1' }).length, 0);
+  assert.equal(folded(entries, { status: 'waiting_input', turnId: null }).length, 0);
+  assert.equal(folded(entries, { status: 'interrupted', turnId: '1' }).length, 0);
+  assert.equal(folded(entries, { status: 'failed', turnId: null }).length, 0);
+  const stopped = [...entries.slice(0, 3), [item('t:1:d', 'command', { status: 'interrupted' })]];
+  assert.equal(folded(stopped).length, 0);
+  assert.equal(folded(stopped, { status: 'running', turnId: '2' }).length, 1, 'a retry folds the turn it replaces');
+  assert.equal(folded([...stopped, [user('v')]], { status: 'running', turnId: null }).length, 1);
+});
+
+const scope: AgentQuestion = { id: 'scope', question: 'Scope?', options: [{ label: 'Intro' }, { label: 'Model' }, { label: 'Proofs' }] };
+const many: AgentQuestion = { ...scope, id: 'many', multiSelect: true };
+
+test('one choice replaces the last, several toggle, and typed answers follow the same rule', () => {
+  let draft = chooseOption({}, scope, 'Intro'); draft = chooseOption(draft, scope, 'Model');
+  assert.deepEqual(answersTo(draft, scope), ['Model']);
+  draft = writeAnswer(draft, scope, ' All of it ');
+  assert.deepEqual(answersTo(draft, scope), ['All of it']);
+  assert.deepEqual(answersTo(chooseOption(draft, scope, 'Intro'), scope), ['Intro']);
+  draft = chooseOption(chooseOption(chooseOption(draft, many, 'Proofs'), many, 'Intro'), many, 'Model');
+  draft = writeAnswer(chooseOption(draft, many, 'Model'), many, 'Figures');
+  assert.deepEqual(answerPayload(draft, [scope, many]), { scope: 'All of it', many: ['Intro', 'Proofs', 'Figures'] }, 'in the order offered');
+  assert.equal(isAnswered(writeAnswer({}, scope, '  '), scope), false);
+});
+
+test('the next open question wraps around and ends when all are answered', () => {
+  const questions = [scope, many, { ...scope, id: 'last' }];
+  assert.equal(nextOpenQuestion({}, questions, 0), 1);
+  assert.equal(nextOpenQuestion(chooseOption({}, many, 'Intro'), questions, 2), 0);
+  assert.equal(nextOpenQuestion({}, [scope], 0), -1);
+  assert.equal(takesOwnAnswer({ ...scope, isOther: false }), false);
+  assert.equal(takesOwnAnswer({ id: 'x', question: 'Why?', isOther: false }), true);
+});
+
+test('digits are read by key place, and a question waits for a pause in typing', () => {
+  assert.equal(digitOf({ code: 'Digit1', key: '¡' }), 0);
+  assert.equal(digitOf({ code: 'Numpad9', key: '9' }), 8);
+  assert.equal(digitOf({ code: 'Digit0', key: '0' }), null);
+  assert.equal(typingPauseLeft(10_000, 10_400), 1_100);
+  assert.equal(typingPauseLeft(10_000, 11_500), 0);
+  assert.equal(typingPauseLeft(0, 10_000), 0);
+});

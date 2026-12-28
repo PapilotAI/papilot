@@ -1,0 +1,340 @@
+import { readyRequirements } from './required-tools-fixture.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import Fastify from 'fastify';
+import staticFiles from '@fastify/static';
+import { chromium, expect } from './playwright.mjs';
+
+// Reading and answering in the chat: formulas copied and quoted as LaTeX,
+// scrolling that follows the author's intent, the reading position across
+// widths, messages held for an upload, finished turns folded to their answer,
+// and questions docked above the composer.
+const screenshotDir = process.env.PAPILOT_CHAT_SCREENSHOTS || '';
+if (screenshotDir) fs.mkdirSync(screenshotDir, { recursive: true });
+const snap = async (page, name) => { if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, `ergonomics-${name}.png`) }); };
+
+const server = Fastify();
+await server.register(staticFiles, { root: path.resolve('dist') });
+await server.listen({ host: '127.0.0.1', port: 0 });
+const origin = `http://127.0.0.1:${server.server.address().port}`;
+const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
+const alt = process.platform === 'darwin' ? '⌥' : 'Alt+';
+const errors = [];
+
+const T = 'chat-ergonomics-1', git = { remote: true, branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, head: null, files: [] };
+const at = (id, type, text, createdAt, extra = {}) => ({ id, taskId: T, type, text, status: 'completed', createdAt, ...extra });
+const FORMULA = 'The step size satisfies $\\alpha \\le \\frac{1}{L}$ throughout.\n\n$$\n\\sum_{k=0}^{K} \\|\\nabla f(x_k)\\|^2 \\le C\n$$\n\nSo the bound is tight.';
+const turn = () => [
+  at('u1', 'user', 'Tighten the convergence proof.', 1_000),
+  at(`${T}:one:a`, 'assistant', 'I will read the proof first.', 2_000),
+  at(`${T}:one:b`, 'command', 'latexmk -pdf main.tex', 5_000, { detail: 'needle-in-output' }),
+  at(`${T}:one:c`, 'files', '/tmp/work/proofs.tex', 40_000, { changes: [{ path: 'proofs.tex', added: 1, removed: 1, diff: '@@ -1 +1 @@\n-old\n+new' }] }),
+  at(`${T}:one:d`, 'command', 'chktex main.tex', 41_000, { status: 'failed', detail: 'exit 1' }),
+  at(`${T}:one:e`, 'assistant', 'The narration in the middle.', 60_000),
+  at(`${T}:one:f`, 'command', 'latexmk -pdf main.tex', 61_000),
+  at(`${T}:one:g`, 'assistant', FORMULA, 74_000),
+];
+const long = Array.from({ length: 40 }, (_, i) => at(`long-${i}`, i ? 'assistant' : 'user', `Paragraph ${i} starts here. ${'The argument continues with another sentence about the bound. '.repeat(6)}`, 100_000 + i));
+const scope = { id: 'scope', header: 'Scope', question: 'Which bound on $\\alpha$ should I keep?', options: [{ label: 'The $1/L$ bound', description: 'Tighter, needs $L$-smoothness.' }, { label: '1. The original' }, { label: 'Neither' }] };
+const parts = { id: 'parts', question: 'Which sections may I edit?', multiSelect: true, options: [{ label: 'Introduction' }, { label: 'Model' }, { label: 'Proofs' }] };
+const tone = { id: 'tone', question: 'What tone?', options: [{ label: 'Plain' }, { label: 'Formal' }] };
+const ask = (id, ...questions) => ({ id, taskId: T, method: 'item/tool/requestUserInput', params: { questions }, createdAt: 1 });
+
+async function open({ theme = 'light', viewport = { width: 1440, height: 900 }, items = [], requests = [], status = 'idle', mobile = false } = {}) {
+  const context = await browser.newContext({ locale: 'en-US', viewport, colorScheme: theme, ...(mobile ? { hasTouch: true, isMobile: true } : {}) });
+  const page = await context.newPage();
+  page.on('pageerror', error => errors.push(error.message));
+  const task = { id: T, projectId: 'paper', name: 'p-ergonomics', title: 'Tighten the proof', instructions: '', worktree: '/tmp/work', threadId: 't', turnId: null, model: null, status, deferred: true, createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null };
+  const app = { page, context, task, items, messages: [], answers: [], uploads: [], snapshot: { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', name: 'Paper', path: '/tmp/paper', createdAt: 1 }], tasks: [task], requests, runtime: { connected: true, authenticated: true, account: null, error: null, models: [] }, inputHistory: [] } };
+  await page.route('**/api/**', async route => {
+    const request = route.request(), url = new URL(request.url()), json = data => route.fulfill({ json: data }), end = name => url.pathname.endsWith(name);
+    if (url.pathname === '/api/updates') return json({ currentVersion: 'test', latestVersion: null, phase: 'idle', checkedAt: 1, error: null, canUpdate: true });
+    if (url.pathname === '/api/runtime/requirements') return json(readyRequirements);
+    if (url.pathname === '/api/state') return json(app.snapshot);
+    if (url.pathname === '/api/note-alternatives') return json({ noteAlternatives: true, noteAlternativeRange: 'few' });
+    if (url.pathname === '/api/indirect-changes') return json({ indirectChanges: false });
+    if (url.pathname === '/api/quick-notes') return json({ quickNotes: null });
+    if (url.pathname === '/api/quick-model') return json({ choice: null });
+    if (url.pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
+    if (url.pathname.startsWith('/api/requests/')) {
+      app.answers.push(request.postDataJSON());
+      app.snapshot.requests = app.snapshot.requests.filter(entry => entry.id !== url.pathname.split('/').pop());
+      return json({ ok: true });
+    }
+    if (end('/attachments') && request.method() === 'POST') {
+      const name = decodeURIComponent(request.headers()['x-papilot-filename']);
+      return new Promise(resolve => app.uploads.push(ok => resolve(ok ? json({ id: `file-${app.uploads.length}`, projectId: 'paper', name, size: 4, mime: 'text/csv' }) : route.fulfill({ status: 503, json: { error: 'Upload interrupted. Please retry.' } }))));
+    }
+    if (end('/discard')) return json({ ok: true });
+    if (end('/files')) return json({ document: null, files: [] });
+    if (end('/skills')) return json({ skills: [] });
+    if (end('/items')) return json({ items: app.items });
+    if (end('/note-results')) return json({ notes: [] });
+    if (end('/git')) return json(git);
+    if (end('/manuscript')) return json({ git, build: { status: 'ready', key: 'fixture', pages: [[612, 792]], builtAt: 1 }, annotations: [] });
+    if (end('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
+    if (end('/manuscript/words')) return json(JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'))[Number(url.searchParams.get('page'))]);
+    if (end('/messages')) { app.messages.push(request.postDataJSON()); return json({ ok: true }); }
+    throw new Error(`Unexpected app request ${url.pathname}`);
+  });
+  await page.addInitScript(theme => localStorage.setItem('papilot:theme', theme), theme);
+  await page.goto(`${origin}/#task=${T}`);
+  app.panel = page.locator('.activity-panel').first();
+  app.composer = page.getByRole('textbox', { name: 'Instructions for Codex' });
+  app.refresh = () => page.evaluate(() => window.dispatchEvent(new Event('online')));
+  if (mobile) await page.getByRole('button', { name: /^Chat/ }).first().click();
+  await expect(app.composer).toBeVisible();
+  return app;
+}
+
+/** Selects from the first match of one string to the end of another, and copies as Cmd/Ctrl+C would. */
+const select = (page, from, to) => page.evaluate(([from, to]) => {
+  const walker = document.createTreeWalker(document.querySelector('.thread'), NodeFilter.SHOW_TEXT), range = document.createRange();
+  let started = false;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement.closest('.katex-mathml')) continue;
+    if (!started && node.data.includes(from)) { range.setStart(node, node.data.indexOf(from)); started = true; }
+    if (started && node.data.includes(to)) { range.setEnd(node, node.data.indexOf(to) + to.length); break; }
+  }
+  const selection = document.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+}, [from, to]);
+const copy = page => page.evaluate(() => {
+  const data = new DataTransfer(), node = document.getSelection().getRangeAt(0).startContainer;
+  const native = (node.nodeType === 1 ? node : node.parentElement).dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+  return { native, text: data.getData('text/plain'), html: data.getData('text/html') };
+});
+
+async function formulas() {
+  const { page, panel, context, messages, composer } = await open({ items: turn() });
+  await expect(panel.locator('.katex-display')).toBeVisible();
+  await select(page, 'satisfies', 'bound is');
+  const whole = await copy(page);
+  assert.equal(whole.native, false);
+  assert.equal(whole.text, 'satisfies $\\alpha \\le \\frac{1}{L}$ throughout.\n\n\\[\\sum_{k=0}^{K} \\|\\nabla f(x_k)\\|^2 \\le C\\]\n\nSo the bound is');
+  assert.doesNotMatch(whole.html, /class=|style=|<math|aria-/);
+  assert.match(whole.html, /\$\\alpha \\le \\frac\{1\}\{L\}\$/);
+  await select(page, 'α', 'α');
+  assert.equal((await copy(page)).text, '$\\alpha \\le \\frac{1}{L}$', 'part of a formula copies all of it');
+  await select(page, 'So the', 'tight');
+  assert.equal((await copy(page)).native, true, 'text without a formula copies natively');
+  // The quote of an annotation is LaTeX, and its highlight still covers the formula.
+  await select(page, 'satisfies', 'throughout');
+  await page.evaluate(() => document.dispatchEvent(new Event('selectionchange')));
+  await panel.getByRole('button', { name: /Annotate/ }).click();
+  await expect.poll(() => page.evaluate(() => [...(CSS.highlights.get('chat-annotation') ?? [])].map(range => [range.startOffset, range.toString().includes('α')]))).toEqual([[14, true]]);
+  await page.keyboard.type('Say why.');
+  await composer.fill('One more thing');
+  await page.getByRole('button', { name: 'Send instructions' }).click();
+  await expect.poll(() => messages.length).toBe(1);
+  assert.equal(messages[0].notes[0].quote, 'satisfies $\\alpha \\le \\frac{1}{L}$ throughout');
+  await context.close();
+  console.log('PASS: Formulas copy and quote as LaTeX, and their highlights hold');
+}
+
+async function folding() {
+  const app = await open({ items: turn() }), { page, panel, context } = app;
+  const process = panel.locator('.turn-process'), thread = panel.locator('.thread');
+  await expect(process.locator('summary').first()).toHaveText('Worked for 1m 12s');
+  await expect(thread.getByText('The narration in the middle.')).toBeHidden();
+  await expect(thread.locator(':scope > .tool-item.failed')).toBeVisible();
+  await expect(thread.getByText('So the bound is tight.')).toBeVisible();
+  assert.ok(await thread.evaluate(thread => [...thread.children].at(-1).className !== 'turn-process'), 'the changes stay last');
+  await snap(page, 'folded-light');
+  // Search and links open the fold.
+  await panel.locator('.message').last().click();
+  await page.keyboard.press(`${globalThis.process.platform === 'darwin' ? 'Meta' : 'Control'}+f`);
+  await panel.locator('.chat-find input').fill('needle-in-output');
+  await expect(thread.getByText('needle-in-output')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await process.evaluate(element => { element.open = false; });
+  await page.evaluate(id => { location.hash = `task=${id}&msg=${encodeURIComponent(`${id}:one:e`)}`; }, T);
+  await expect(thread.getByText('The narration in the middle.')).toBeVisible();
+  await snap(page, 'unfolded-light');
+  // Without times it counts steps; a stopped turn stays open until the next run.
+  app.items = turn().map(item => ({ ...item, createdAt: 1 })); await app.refresh();
+  await expect(process.locator('summary').first()).toHaveText('5 steps');
+  app.task.status = 'interrupted'; app.task.updatedAt = 2; await app.refresh();
+  await expect(process).toHaveCount(0);
+  await expect(thread.getByText('The narration in the middle.')).toBeVisible();
+  app.task.status = 'running'; app.task.turnId = 'two'; app.task.updatedAt = 3; await app.refresh();
+  await expect(process).toHaveCount(1);
+  await context.close();
+  console.log('PASS: A finished turn folds to its answer; failures stay out, search and links open it');
+}
+
+async function scrolling() {
+  const app = await open({ items: [...long] }), { page, panel, context } = app;
+  const box = panel.locator('.messages'), latest = panel.getByRole('button', { name: 'Latest messages' });
+  const fromEnd = () => box.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+  await expect(panel.getByText('Paragraph 39 starts here.')).toBeVisible();
+  await expect.poll(fromEnd).toBeLessThan(2);
+  const grow = async text => { app.items = [...app.items, at(`more-${app.items.length}`, 'assistant', text, 200_000 + app.items.length)]; await app.refresh(); await expect(panel.getByText(text)).toBeAttached(); };
+  await grow('Followed to the end.');
+  await expect.poll(fromEnd).toBeLessThan(2);
+  // A small scroll up is enough, well inside the old 140 px.
+  await box.hover(); await page.mouse.wheel(0, -30);
+  await expect(latest).toBeVisible();
+  const top = await box.evaluate(el => el.scrollTop);
+  await grow('Arrived while reading.');
+  assert.ok(Math.abs(await box.evaluate(el => el.scrollTop) - top) <= 30, 'new text does not move the view');
+  await page.mouse.wheel(0, 5000);
+  await expect(latest).toBeHidden();
+  await grow('Followed again.');
+  await expect.poll(fromEnd).toBeLessThan(2);
+
+  // The line being read stays put while the panel is dragged narrower and back.
+  await box.evaluate(el => { el.scrollTop = el.scrollHeight * .5; });
+  await expect(latest).toBeVisible();
+  const line = () => page.evaluate(() => {
+    const box = document.querySelector('.messages').getBoundingClientRect(), mark = window.anchorRange ??= (() => {
+      for (let y = box.top + 4; ; y += 8) {
+        // The first whole line in view.
+        const caret = document.caretPositionFromPoint(document.querySelector('.thread').getBoundingClientRect().left + 6, y);
+        if (caret?.offsetNode.nodeType !== 3 || !caret.offsetNode.parentElement.closest('.message.assistant')) continue;
+        const range = document.createRange(); range.setStart(caret.offsetNode, caret.offset); range.setEnd(caret.offsetNode, caret.offset + 1);
+        if (range.getClientRects()[0].top >= box.top) return range;
+      }
+    })();
+    return mark.getClientRects()[0].top - box.top;
+  });
+  const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
+  await frames();
+  const before = await line();
+  const width = await box.evaluate(el => el.clientWidth);
+  for (const size of [1300, 1180, 1060, 1240, 1440]) {
+    await page.setViewportSize({ width: size, height: 900 }); await frames();
+    const now = await line();
+    assert.ok(Math.abs(now - before) <= 2, `the line moved ${now - before}px at ${size}`);
+  }
+  assert.equal(await box.evaluate(el => el.clientWidth), width);
+  await panel.evaluate(el => { el.style.width = '290px'; }); await frames();
+  assert.ok(await box.evaluate(el => el.clientWidth) < width - 40, 'the panel became narrower');
+  assert.ok(Math.abs(await line() - before) <= 2, 'the line stays in a narrow panel');
+  await context.close();
+  console.log('PASS: Scrolling up stops following at once, and the line being read stays put across widths');
+}
+
+async function heldSend() {
+  const app = await open({ items: turn() }), { page, panel, context, messages, uploads, composer } = app;
+  const notice = panel.locator('.composer-notice'), add = name => panel.getByLabel('Choose attachments').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from('a,b\n') });
+  await composer.fill('Use this table.');
+  await add('one.csv'); await expect.poll(() => uploads.length).toBe(1);
+  await composer.press('Enter');
+  await expect(notice).toContainText('Sending once the attachment is ready…');
+  await snap(page, 'held-light');
+  assert.equal(messages.length, 0);
+  await composer.press('Escape'); await expect(notice).toHaveCount(0);
+  await composer.press('Enter'); await expect(notice).toBeVisible();
+  await composer.pressSequentially('!'); await expect(notice).toHaveCount(0);
+  await page.getByRole('button', { name: 'Send instructions' }).click(); await expect(notice).toBeVisible();
+  await notice.getByRole('button', { name: 'Cancel' }).click(); await expect(notice).toHaveCount(0);
+  await composer.press('Enter'); await expect(notice).toBeVisible();
+  uploads[0](true);
+  await expect.poll(() => messages.length).toBe(1);
+  assert.deepEqual([messages[0].text, messages[0].attachments], ['Use this table.!', ['file-1']]);
+  await expect(notice).toHaveCount(0); await expect(composer).toHaveValue('');
+  // A failed upload releases the message and says what to do.
+  await composer.fill('And this one.');
+  await add('two.csv'); await expect.poll(() => uploads.length).toBe(2);
+  await composer.press('Enter'); await expect(notice).toBeVisible();
+  uploads[1](false);
+  await expect(notice).toHaveCount(0);
+  await expect(panel.getByText('Retry or remove the failed attachment to send.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Send instructions' })).toBeDisabled();
+  await composer.press('Enter');
+  assert.equal(messages.length, 1);
+  await expect(composer).toHaveValue('And this one.');
+  await context.close();
+  console.log('PASS: A message sent during an upload waits for it, and can be called back');
+}
+
+async function questions(theme) {
+  const app = await open({ theme, items: turn(), status: 'waiting_input', requests: [ask('q1', scope, parts, tone)] }), { page, panel, context, answers, composer } = app;
+  const card = panel.locator('.request-card');
+  await expect(card.getByRole('heading', { name: 'Codex needs your input' })).toBeVisible();
+  assert.equal(await panel.locator('.thread .request-card').count(), 0);
+  await expect(card.locator('.question-text .katex')).toBeVisible();
+  await expect(card.locator('.answer-options .katex').first()).toBeVisible();
+  await expect(card.getByRole('button', { name: '1. The original' })).toBeVisible();
+  await expect(card.locator('.answer-key').first()).toHaveText('1');
+  await snap(page, `question-${theme}`);
+  // In the composer digits are text; with Alt they answer.
+  await composer.focus();
+  await expect(card.locator('.answer-key').first()).toHaveText(`${alt}1`);
+  await page.keyboard.press('2');
+  await expect(composer).toHaveValue('2');
+  await expect(card.locator('[aria-pressed="true"]')).toHaveCount(0);
+  await page.keyboard.press('Alt+Digit1');
+  await expect(card.locator('.question-steps')).toContainText('2/3');
+  await expect(composer).toBeFocused(); await expect(composer).toHaveValue('2');
+  // Several answers toggle and wait for Continue.
+  await panel.locator('.message').last().click();
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('3'); await page.keyboard.press('1'); await page.keyboard.press('2'); await page.keyboard.press('2');
+  await expect(card.getByRole('checkbox', { name: 'Introduction' })).toBeChecked();
+  await expect(card.getByRole('checkbox', { name: 'Model' })).not.toBeChecked();
+  await expect(card.locator('.question-steps')).toContainText('2/3');
+  await snap(page, `question-multi-${theme}`);
+  await card.getByRole('button', { name: 'Continue' }).click();
+  await expect(card.locator('.question-steps')).toContainText('3/3');
+  await expect(card.getByRole('button', { name: 'Plain' })).toBeFocused();
+  const reply = card.getByRole('button', { name: 'Reply to Codex' });
+  await expect(reply).toBeDisabled();
+  await page.keyboard.press('2');
+  await page.waitForTimeout(300);
+  assert.equal(answers.length, 0, 'the last answer waits for Reply');
+  await card.getByRole('button', { name: 'Previous question' }).click();
+  await expect(card.getByRole('checkbox', { name: 'Proofs' })).toBeChecked();
+  await reply.click();
+  await expect.poll(() => answers.length).toBe(1);
+  assert.deepEqual(answers[0].answers, { scope: 'The $1/L$ bound', parts: ['Introduction', 'Proofs'], tone: 'Formal' });
+  await expect(card).toHaveCount(0);
+  await expect(composer).toBeFocused();
+  // The answers stay in the conversation, outside the folded steps.
+  app.items = [...turn().slice(0, 6), at(`${T}:one:answer`, 'answer', scope.question, 61_000, { meta: { answered: [{ question: scope.question, answers: ['The $1/L$ bound'] }, { question: parts.question, answers: ['Introduction', 'Proofs'] }] } }), ...turn().slice(6)];
+  app.task.status = 'idle'; app.task.updatedAt = 5; await app.refresh();
+  const record = panel.locator('.answered-questions');
+  await expect(record).toBeVisible(); await expect(record.locator('.katex')).toHaveCount(2);
+  await expect(record.locator('dd').last()).toHaveText('IntroductionProofs');
+  await snap(page, `answered-${theme}`);
+  // A question that arrives mid-sentence waits, and never takes the focus.
+  await composer.fill(''); await composer.pressSequentially('Still typing');
+  app.snapshot.requests = [ask('q2', tone), ask('q3', scope)]; app.task.status = 'waiting_input'; app.task.updatedAt = 6;
+  await app.refresh();
+  await expect(panel.locator('.composer-notice')).toContainText('Codex has a question for you');
+  await expect(card).toHaveCount(0);
+  await snap(page, `typing-${theme}`);
+  await expect(card).toBeVisible({ timeout: 4000 });
+  await expect(composer).toBeFocused();
+  await expect(card.locator('.request-waiting')).toHaveText('1 more waiting');
+  await expect(panel.locator('.composer-notice')).toHaveCount(0);
+  await context.close();
+  console.log(`PASS: Questions dock above the composer and take keys, steps and several answers (${theme})`);
+}
+
+async function mobile(theme) {
+  const app = await open({ theme, viewport: { width: 390, height: 844 }, mobile: true, items: turn(), status: 'waiting_input', requests: [ask('q1', scope, parts)] }), { page, panel, context } = app;
+  const card = panel.locator('.request-card');
+  await expect(card).toBeVisible();
+  await expect(card.locator('.answer-key').first()).toBeHidden();
+  for (const target of await card.locator('.answer-option, .button, .question-steps button, .question-own').all()) assert.ok((await target.boundingBox()).height >= 43.5, await target.innerText());
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no sideways scrolling');
+  assert.ok((await app.composer.boundingBox()).y + 40 < 844);
+  await snap(page, `mobile-question-${theme}`);
+  app.snapshot.requests = []; app.task.status = 'idle'; app.task.updatedAt = 9; await app.refresh();
+  await expect(card).toHaveCount(0);
+  await snap(page, `mobile-folded-${theme}`);
+  await context.close();
+  console.log(`PASS: The question card fits a phone (${theme})`);
+}
+
+try {
+  // Each part has a page of its own; name some on the command line to run only those.
+  const parts = { formulas, folding, scrolling, heldSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  const results = await Promise.allSettled((named.length ? named : Object.keys(parts)).map(name => parts[name]()));
+  for (const result of results) if (result.status === 'rejected') { console.error(result.reason); process.exitCode = 1; }
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close(); await server.close();
+}
