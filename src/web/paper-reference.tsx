@@ -1,0 +1,122 @@
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { Root, Parent, PhrasingContent } from 'mdast';
+import { Icon } from './icons.tsx';
+import { t, useLanguage } from './i18n.ts';
+import { copyText } from './owner-window.ts';
+
+// Source APIs and review events use zero-based, half-open line ranges.
+export interface PaperTarget { file: string; lines: [number, number] }
+export const PaperNavigation = createContext<{
+  roots: string[];
+  jump: (target: PaperTarget, source: boolean) => void;
+} | null>(null);
+
+const suffix = /(?::|#L)(\d+)(?:[-–]L?(\d+))?$/i;
+const slash = (value: string) => value.replace(/\\/g, '/').replace(/^\/([a-z]:\/)/i, '$1');
+
+function decodedHref(href: string) {
+  try { return decodeURIComponent(href); } catch { return null; }
+}
+
+export function paperReference(raw: string, roots: string[], literal = false): PaperTarget | null {
+  const value = literal ? raw : decodedHref(raw);
+  if (value === null) return null;
+  let file = slash(value);
+  if (/^file:\/\/\.\//i.test(file)) file = file.slice('file://./'.length);
+  else if (/^file:/i.test(file)) {
+    if (!/^file:\/\/(?:localhost)?\//i.test(file)) return null;
+    file = slash(file.replace(/^file:\/\/(?:localhost)?/i, ''));
+  }
+  const range = suffix.exec(file);
+  const first = Number(range?.[1] ?? 1), last = Number(range?.[2] ?? first);
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 1 || last < first) return null;
+  if (range) file = file.slice(0, range.index);
+  if (/^\/\/|[\x00-\x1f?#]|(?:^|\/)\.\.(?:\/|$)/.test(file)) return null;
+  if (/^(?:[a-z]:)?\//i.test(file)) {
+    const windows = /^[a-z]:/i.test(file);
+    const normalize = (path: string) => windows ? path.toLowerCase() : path;
+    const root = roots.filter(Boolean).map(path => slash(path).replace(/\/+$/, '') + '/')
+      .sort((a, b) => b.length - a.length).find(path => normalize(file).startsWith(normalize(path)));
+    if (!root) return null;
+    file = file.slice(root.length);
+  }
+  file = file.replace(/^(?:\.\/)+/, '');
+  if (!file || /:|^\/|\/$|(?:^|\/)\.git(?:\/|$)/i.test(file)) return null;
+  return { file, lines: [first - 1, last] };
+}
+
+// Preserve Markdown structure. Do not inspect links, fenced code, HTML or math.
+const inline = /(?:(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])|(?<![\p{L}\p{N}%_.:/\\@-]))(?:file:\/\/\/)?(?:[a-z]:[\\/]|\/)?(?:[\p{L}\p{M}\p{N}%_.-]+[\\/])*[\p{L}\p{M}\p{N}%_.-]+\.(?:tex|typ|md|markdown|bib|sty|cls|py|csv|txt)(?::|#L)\d+(?:[-–]L?\d+)?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|(?![\p{L}\p{N}_:/-]))/giu;
+export function remarkPaperReferences() {
+  function walk(parent: Parent) {
+    for (let i = parent.children.length - 1; i >= 0; i--) {
+      const node = parent.children[i];
+      if (node.type === 'link' || node.type === 'linkReference') continue;
+      if ('children' in node) { walk(node); continue; }
+      if (node.type !== 'text' && node.type !== 'inlineCode') continue;
+      const parts: PhrasingContent[] = [];
+      let from = 0;
+      for (const match of node.value.matchAll(inline)) {
+        const end = match.index + match[0].length;
+        // CJK prose often has no space before an ASCII filename. Keep
+        // quoted code literal, including filenames that start with CJK characters.
+        const value = node.type === 'text' ? match[0].replace(/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+(?=[a-z0-9])/iu, '') : match[0];
+        if (node.type === 'inlineCode' && node.value !== value) continue;
+        if (end - value.length > from) parts.push({ type: 'text', value: node.value.slice(from, end - value.length) });
+        // The generated Markdown link crosses the same URL boundary as an
+        // explicit href. A literal percent sign must survive that round trip.
+        parts.push({ type: 'link', url: encodeURI(value), children: [{ type: node.type, value }] });
+        from = end;
+      }
+      if (!parts.length) continue;
+      if (from < node.value.length) parts.push({ type: 'text', value: node.value.slice(from) });
+      parent.children.splice(i, 1, ...parts);
+    }
+  }
+  return (root: Root) => walk(root);
+}
+
+export function FileReference({ path, summary, children }: { path: string; summary?: boolean; children: ReactNode }) {
+  useLanguage();
+  const navigation = useContext(PaperNavigation);
+  const raw = summary ? path : decodedHref(path);
+  const target = raw === null ? null : paperReference(raw, navigation?.roots ?? [], true);
+  const [expanded, setExpanded] = useState(false);
+  const [status, setStatus] = useState('');
+  const reset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(reset.current), []);
+  const label = target && raw ? target.file + (suffix.test(raw) ? ':' + (target.lines[0] + 1) +
+    (target.lines[1] > target.lines[0] + 1 ? '-' + target.lines[1] : '') : '') : raw ?? path;
+  async function copy(button: HTMLElement) {
+    const ok = await copyText(label, button);
+    clearTimeout(reset.current);
+    setStatus(ok ? t('Copied') : t('Copy failed'));
+    reset.current = setTimeout(() => setStatus(''), 1800);
+  }
+  // A path supplied in a message can always be copied. Only a scoped path
+  // may trigger a lookup. Keep untrusted absolute URLs out of the DOM.
+  if (!target || !navigation) return <span className="reference-actions">
+    <button type="button" className="reference-copy-only" title={t('Copy')} onClick={event => void copy(event.currentTarget)}>{children}</button>
+    <span role="status">{status}</span>
+  </span>;
+  const jump = (source: boolean) => navigation.jump(target, source);
+  return <span className={'reference-actions' + (summary ? ' summary-actions' : '')} data-expanded={expanded || undefined}
+    onBlur={event => { if (expanded && !event.currentTarget.contains(event.relatedTarget)) setExpanded(false); }}
+    onKeyDown={event => {
+      if (expanded && event.key === 'Escape') {
+        event.stopPropagation();
+        event.currentTarget.querySelector<HTMLButtonElement>('.reference-more')?.focus();
+        setExpanded(false);
+      }
+    }}>
+    <button type="button" className={summary ? 'change-jump' : 'file-reference'} title={t('Show in document') + ' · ' + label}
+      onClick={event => jump(event.altKey)}>{children}</button>
+    <button type="button" className="reference-more" aria-label={t('Actions') + ' · ' + label}
+      aria-expanded={expanded} onClick={() => setExpanded(value => !value)}><Icon name="more" size={16}/></button>
+    <span className="reference-buttons">
+      <button type="button" className="reference-source" title={t('Open source')} aria-label={t('Open source') + ' · ' + label} onClick={() => jump(true)}><Icon name="penLine" size={13}/></button>
+      <button type="button" className="reference-copy" title={t('Copy path: {path}', { path: label })} aria-label={status === t('Copied') ? t('Copied path') : t('Copy path: {path}', { path: label })} onClick={event => void copy(event.currentTarget)}><Icon name={status === t('Copied') ? 'check' : 'copy'} size={13}/></button>
+    </span>
+    <span role="status">{status}</span>
+  </span>;
+}

@@ -1,0 +1,197 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { Skill, SourceCompletionContext } from '../shared.ts';
+import type { ConversationApi } from './conversation.tsx';
+import { t } from './i18n.ts';
+import { Icon } from './icons.tsx';
+import { viewOf } from './owner-window.ts';
+import { skillDescription, skillIcon, skillName } from './skills.tsx';
+
+export function composerTrigger(text: string, caret: number) {
+  if (caret < 0 || caret > text.length) return null;
+  const match = /(?:^|[\s(…，。；：！？、（）【】「」『』《》“”‘’])(@[\p{L}\p{M}\p{N}_§.:/+-]*|\/[\p{L}\p{M}\p{N}_-]*)$/u.exec(text.slice(0, caret));
+  if (!match) return null;
+  const token = match[1], paper = token.startsWith('@');
+  return { paper, query: token.slice(1).toLowerCase(), start: caret - token.length, end: caret };
+}
+
+const TOKEN_CONTINUE = /[\p{L}\p{M}\p{N}_§.:/+-]/u;
+const SKILL_CONTINUE = /[\p{L}\p{M}\p{N}_-]/u;
+const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+// A caret can be in the middle of an existing token, or immediately before
+// unrelated prose. A bare trigger never owns any of the following text, and
+// a partial match stops before unrelated same-script text instead of eating it.
+export function completionEnd(text: string, { paper, query, end }: NonNullable<ReturnType<typeof composerTrigger>>, candidate: string) {
+  const value = candidate.toLowerCase();
+  if (!query || !value.startsWith(query)) return end;
+  const continues = paper ? TOKEN_CONTINUE : SKILL_CONTINUE;
+  let matched = query.length;
+  let nextEnd = end;
+  for (const char of text.slice(end)) {
+    const lower = char.toLowerCase();
+    if (!value.startsWith(lower, matched)) {
+      if (continues.test(char) && !CJK_CHAR.test(char)) return end;
+      break;
+    }
+    matched += lower.length;
+    nextEnd += char.length;
+  }
+  if (matched === value.length && nextEnd > end) {
+    const rest = text.slice(nextEnd);
+    const nextChar = rest ? [...rest][0] : '';
+    if (nextChar && continues.test(nextChar) && !CJK_CHAR.test(nextChar)) return end;
+  }
+  return nextEnd;
+}
+
+export type Mention = { token: string; detail: string };
+export function paperObjects(context: SourceCompletionContext): Mention[] {
+  return [
+    ...context.labels.map(({ label, file, line }) => ({ token: label, detail: line ? file + ':' + line : file })),
+    ...(context.headings ?? []).map(({ title, number, file, line }) => ({
+      token: number ? '§' + number : file + ':' + line, detail: title + ' · ' + file + ':' + line,
+    })),
+    ...context.bibliography.map(({ key, title, author, year }) => ({
+      token: 'cite:' + key, detail: [title, author, year].filter(Boolean).join(' · '),
+    })),
+    ...(context.files ?? []).map(token => ({ token, detail: '' })),
+  ];
+}
+
+function score(text: string, query: string) {
+  const value = text.toLowerCase();
+  if (value === query) return 0;
+  if (value.startsWith(query)) return 1;
+  if (value.includes(query)) return 2;
+  let at = 0;
+  for (const char of query) {
+    at = value.indexOf(char, at);
+    if (at < 0) return Infinity;
+    at += char.length;
+  }
+  return 4;
+}
+
+export function rankMentions(items: Mention[], query: string) {
+  if (!query) return items;
+  // Scores are small integers. Preserve source order within each rank
+  // without sorting thousands of bibliography entries on every keystroke.
+  const buckets: Mention[][] = [];
+  for (const item of items) {
+    const rank = Math.min(score(item.token, query), score(item.detail, query) + 1);
+    if (Number.isFinite(rank)) (buckets[rank] ??= []).push(item);
+  }
+  return buckets.flat();
+}
+
+// One request per opening, never per keystroke. Cache only in this composer.
+export function usePaperObjects(api: ConversationApi, route: string | null) {
+  const [result, setResult] = useState<{ route: string; items: Mention[] | null; at: number }>();
+  useEffect(() => {
+    if (!route || (result?.route === route && result.items && Date.now() - result.at < 15000)) return;
+    const controller = new AbortController();
+    const done = (items: Mention[] | null) => {
+      if (!controller.signal.aborted) setResult({ route, items, at: Date.now() });
+    };
+    void api<SourceCompletionContext>(route, undefined, controller.signal).then(data => done(paperObjects(data))).catch(() => done(null));
+    return () => controller.abort();
+  }, [route, api]);
+  return result?.route === route ? result.items : undefined;
+}
+
+// Native editing keeps a completion in the textarea's undo stack.
+export function replaceTrigger(area: HTMLTextAreaElement, trigger: NonNullable<ReturnType<typeof composerTrigger>>, choice: Choice) {
+  const paper = 'token' in choice;
+  const range = { start: trigger.start, end: completionEnd(area.value, trigger, paper ? choice.token : choice.id) };
+  const token = paper ? '@' + choice.token : '';
+  const after = area.value.slice(range.end);
+  const insert = token && (!after || /^[a-z0-9]/i.test(after)) ? token + ' ' : token;
+  area.focus({ preventScroll: true });
+  area.setSelectionRange(range.start, range.end);
+  if (area.ownerDocument.execCommand?.(insert ? 'insertText' : 'delete', false, insert)) return;
+  area.setRangeText(insert, range.start, range.end, 'end');
+  return area.value;
+}
+
+type Choice = Skill | Mention;
+const menuHeight = 300;
+export function CompletionMenu({ id, paper, matches, active, onPick, onActive, empty }: {
+  id: string; paper: boolean; matches: Choice[]; active: number; onPick: (item: Choice) => void; onActive: (index: number) => void; empty: string;
+}) {
+  const menu = useRef<HTMLDivElement>(null);
+  const [first, setFirst] = useState(0);
+  // A 300px menu fits seven rows. Keep two screens of overscan in either
+  // direction, plus the active descendant even when scrolling by touch.
+  const row = 46, screen = Math.ceil(menuHeight / row), windowed = paper && matches.length > 5 * screen;
+  const start = windowed ? Math.max(0, Math.min(first, matches.length - screen) - 2 * screen) : 0;
+  const end = windowed ? Math.min(matches.length, start + 5 * screen) : matches.length;
+  const indices = Array.from({ length: end - start }, (_, offset) => start + offset);
+  if (active >= 0 && active < start) indices.unshift(active);
+  if (active >= end) indices.push(active);
+  useLayoutEffect(() => {
+    const node = menu.current!, form = node.closest('form')!, view = viewOf(node);
+    // The on-screen keyboard can shrink the visual viewport without a layout resize.
+    const clips: HTMLElement[] = [];
+    for (let parent = form.parentElement; parent; parent = parent.parentElement) {
+      if (view.getComputedStyle(parent).overflowY !== 'visible') clips.push(parent);
+    }
+    const position = () => {
+      const box = form.getBoundingClientRect(), viewport = view.visualViewport;
+      let top = viewport?.offsetTop ?? 0, bottom = top + (viewport?.height ?? view.innerHeight);
+      for (const parent of clips) {
+        const edge = parent.getBoundingClientRect().top + parent.clientTop;
+        top = Math.max(top, edge);
+        bottom = Math.min(bottom, edge + parent.clientHeight);
+      }
+      const above = box.top - top, below = bottom - box.bottom;
+      const flip = above < menuHeight + 16 && below > above;
+      node.style.bottom = flip ? 'auto' : 'calc(100% + 6px)';
+      node.style.top = flip ? 'calc(100% + 6px)' : 'auto';
+      node.style.maxHeight = Math.max(40, Math.min(menuHeight, (flip ? below : above) - 16)) + 'px';
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(form);
+    for (const parent of clips) {
+      observer.observe(parent);
+      parent.addEventListener('scroll', position);
+    }
+    view.addEventListener('resize', position);
+    view.visualViewport?.addEventListener('resize', position);
+    view.visualViewport?.addEventListener('scroll', position);
+    return () => {
+      observer.disconnect();
+      for (const parent of clips) parent.removeEventListener('scroll', position);
+      view.removeEventListener('resize', position);
+      view.visualViewport?.removeEventListener('resize', position);
+      view.visualViewport?.removeEventListener('scroll', position);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const node = menu.current!, option = node.querySelector<HTMLElement>('[aria-selected=true]');
+    if (!option) return;
+    const top = option.getBoundingClientRect().top - node.getBoundingClientRect().top;
+    if (top < 0) node.scrollTop += top - 6;
+    else if (top + option.offsetHeight > node.clientHeight) node.scrollTop += top + option.offsetHeight - node.clientHeight + 6;
+  }, [active, matches]);
+  return <div ref={menu} className="skill-menu" role="listbox" id={id} aria-label={paper ? t('Paper') : t('Skills')}
+    onScroll={windowed ? event => setFirst(Math.floor(event.currentTarget.scrollTop / row)) : undefined}
+    onMouseDown={event => event.preventDefault()} onClick={event => event.stopPropagation()}>
+    {matches.length ? <div style={windowed ? { position: 'relative', height: matches.length * row } : undefined}>
+      {indices.map(index => {
+        const item = matches[index];
+        return <div key={index} role="option" id={id + '-' + index}
+          aria-posinset={index + 1} aria-setsize={matches.length}
+          style={windowed ? { position: 'absolute', top: index * row, insetInline: 0, height: row } : undefined}
+          title={'token' in item ? item.detail || item.token : skillDescription(item)} aria-selected={index === active}
+          className={'skill-option' + (index === active ? ' active' : '')}
+          onClick={() => onPick(item)} onPointerMove={() => onActive(index)}>
+          {'token' in item ? <span className="paper-option"><strong>@{item.token}</strong>{item.detail && <small>{item.detail}</small>}</span> : <>
+            <span className="skill-name" data-skill-icon={skillIcon(item)}><Icon name={skillIcon(item)} size={14}/>{skillName(item)}</span>
+            {item.source !== 'builtin' && <span className="skill-source">{item.source === 'paper' ? t('This document') : t('Yours')}</span>}
+          </>}
+        </div>;
+      })}
+    </div> : <p className="skill-empty">{empty}</p>}
+  </div>;
+}

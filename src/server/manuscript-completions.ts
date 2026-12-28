@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import { buildOutline } from '../../engine/src/core/outline.ts';
+import { typstLabels, typstScan } from '../../engine/src/core/markup.ts';
+import { markdownHeadings } from './manuscript.ts';
 import { ENGINE } from './paths.ts';
 import { realPath } from './real-path.ts';
 import { safeProjectPath } from './repository-files.ts';
@@ -40,7 +43,11 @@ const MACRO_EXT = /\.(?:tex|sty)$/i;
 const BIB_EXT = /\.bib$/i;
 const YAML_EXT = /\.ya?ml$/i;
 
+const PROSE = /\.(?:tex|typ|md|markdown)$/i;
+const MENTION_FILE = /\.(?:typ|md|markdown|cls|bst|csv|tsv|txt|py|r|lua|json)$/i;
+
 export interface SourceCompletionOptions {
+  mentions?: boolean;
   /** Active root document path (repo-relative, e.g. `paper/main.tex`). */
   document?: string;
   /** Explicit base directory override (repo-relative, e.g. `paper`). */
@@ -93,8 +100,8 @@ function isInSkippedFolder(rel: string): boolean {
   return false;
 }
 
-function isRelevantFile(rel: string): boolean {
-  return FIGURE_EXT.test(rel) || TEX_EXT.test(rel) || MACRO_EXT.test(rel) || BIB_EXT.test(rel) || YAML_EXT.test(rel);
+function isRelevantFile(rel: string, mentions: boolean): boolean {
+  return (mentions && MENTION_FILE.test(rel)) || FIGURE_EXT.test(rel) || TEX_EXT.test(rel) || MACRO_EXT.test(rel) || BIB_EXT.test(rel) || YAML_EXT.test(rel);
 }
 
 interface GitignoreRule {
@@ -253,7 +260,7 @@ function remember(key: string, entry: CachedFile) {
   }
 }
 
-async function listSafeFiles(root: string, maxListedFiles: number, maxWalkEntries: number): Promise<string[]> {
+async function listSafeFiles(root: string, maxListedFiles: number, maxWalkEntries: number, mentions: boolean): Promise<string[]> {
   try {
     const { stdout } = await execute('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
       timeout: 15000,
@@ -263,18 +270,18 @@ async function listSafeFiles(root: string, maxListedFiles: number, maxWalkEntrie
     const seen = new Set<string>();
     for (const raw of stdout.split('\0')) {
       if (!raw || seen.has(raw)) continue;
-      if (isInSkippedFolder(raw) || !isRelevantFile(raw)) continue;
+      if (isInSkippedFolder(raw) || !isRelevantFile(raw, mentions)) continue;
       seen.add(raw);
       relevant.push(raw);
     }
     relevant.sort();
     return relevant.slice(0, maxListedFiles);
   } catch {
-    return walkFiles(root, maxListedFiles, maxWalkEntries);
+    return walkFiles(root, maxListedFiles, maxWalkEntries, mentions);
   }
 }
 
-async function walkFiles(root: string, maxListedFiles: number, maxWalkEntries: number): Promise<string[]> {
+async function walkFiles(root: string, maxListedFiles: number, maxWalkEntries: number, mentions: boolean): Promise<string[]> {
   const realRoot = realPath(root);
   const found: string[] = [];
   let visited = 0;
@@ -296,7 +303,7 @@ async function walkFiles(root: string, maxListedFiles: number, maxWalkEntries: n
           if (isGitignored(nextRel, true, rules)) continue;
           subdirs.push({ full: path.join(dir, entry.name), rel: nextRel });
         } else if (entry.isFile()) {
-          if (!isRelevantFile(nextRel)) continue;
+          if (!isRelevantFile(nextRel, mentions)) continue;
           if (isGitignored(nextRel, false, rules)) continue;
           found.push(nextRel);
         }
@@ -392,8 +399,11 @@ export async function sourceCompletions(
   const maxListedFiles = options?.maxListedFiles ?? MAX_LISTED_FILES;
   const maxWalkEntries = options?.maxWalkEntries ?? MAX_WALK_ENTRIES;
 
+  const mentions = Boolean(options?.mentions);
+  const files: string[] = [];
+  const sources = new Map<string, string>();
   const [candidates, baseDir] = await Promise.all([
-    listSafeFiles(root, maxListedFiles, maxWalkEntries),
+    listSafeFiles(root, maxListedFiles, maxWalkEntries, mentions),
     resolveBaseDir(root, options),
   ]);
 
@@ -418,15 +428,15 @@ export async function sourceCompletions(
       const isMacro = MACRO_EXT.test(rel);
       const isBib = BIB_EXT.test(rel);
       const isYaml = YAML_EXT.test(rel);
-      if (!isFig && !isTex && !isMacro && !isBib && !isYaml) return null;
       let safe: { abs: string; rel: string };
       try { safe = safeProjectPath(root, rel); } catch { return null; }
       const stat = await fs.promises.stat(safe.abs).catch(() => undefined);
       if (!stat?.isFile()) return null;
-      return { rel: safe.rel, abs: safe.abs, stat, isFig, isTex, isYaml, needsRead: isMacro || isBib || isYaml };
+      return { rel: safe.rel, abs: safe.abs, stat, isFig, isTex, isYaml, needsRead: isMacro || isBib || isYaml || (mentions && PROSE.test(rel)) };
     }));
     for (const item of resolved) {
       if (!item) continue;
+      if (mentions) files.push(item.rel);
       if (item.isFig) rawFigures.push(item.rel);
       if (item.isTex) rawTexFiles.push(item.rel);
       if (item.needsRead) {
@@ -468,11 +478,20 @@ export async function sourceCompletions(
       const cacheKey = `${root}\0${target.rel}`;
       const stamp = `${target.stat.mtimeMs}:${target.stat.size}`;
       const cached = fileCache.get(cacheKey);
-      if (cached?.stamp === stamp) return { target, cached };
+      const prose = mentions && PROSE.test(target.rel);
+      if (!prose && cached?.stamp === stamp) return { target, cached };
       const { text } = await readTextIfSafe(target.abs, budget);
       const next: CachedFile = { stamp };
       if (text !== null) {
-        if (TEX_EXT.test(target.rel)) {
+        if (prose) sources.set(target.rel, text);
+        if (prose && /\.typ$/i.test(target.rel)) {
+          const { source, codeStrings } = typstScan(text);
+          let offset = 0, line = 1;
+          next.labels = typstLabels(source, codeStrings).map(({ name, at }) => {
+            while (offset < at) if (source[offset++] === '\n') line++;
+            return { label: name, file: target.rel, line };
+          });
+        } else if (TEX_EXT.test(target.rel)) {
           const clean = stripTexComments(text);
           next.labels = extractTexLabels(text, target.rel, 1, clean);
           next.macros = extractTexMacros(text, target.rel, 1, clean);
@@ -514,10 +533,25 @@ export async function sourceCompletions(
     }
   }
 
+  // Follow includes only through the bounded, symlink-checked scan above.
+  const main = options?.document || files.find(file => /(?:^|\/)main\.(?:tex|typ)$/i.test(file)) || files.find(file => PROSE.test(file));
+  const headings: NonNullable<SourceCompletionContext['headings']> = [];
+  if (mentions && main && sources.has(main)) {
+    if (/\.(?:md|markdown)$/i.test(main)) {
+      for (const heading of markdownHeadings(main, sources.get(main)!.split(/\r?\n/))) {
+        headings.push({ title: heading.title, file: main, line: heading.ranges![main][0][0] });
+      }
+    } else {
+      for (const { title, number, file, line } of buildOutline(file => sources.get(file), main, baseDir).nodes) {
+        headings.push({ title, number, file, line });
+      }
+    }
+  }
   const figures = relativizePaths(rawFigures, baseDir);
   const texFiles = relativizePaths(rawTexFiles, baseDir);
 
   return {
+    ...(mentions ? { files, headings } : {}),
     bibliography,
     labels,
     macros,

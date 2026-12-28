@@ -258,3 +258,13 @@ it("edits a change in a worktree checked out with CRLF over the round's LF text"
   await app.publisher.join();
   expect(fs.readFileSync(file, "utf8")).toBe(lf.replace("Agent wording.", "My wording.").replace(/\n/g, "\r\n"));
 });
+
+it("opens a chat reference read-only in its own worktree before the first round", () => {
+  const draft = app.tasks.create("draft", "Draft", [], ["paper"], true);
+  f.edit(draft, METHOD, "Method sentence 2.", "Draft wording.");
+  const file = app.sourceEdits.readFile(draft.name, METHOD);
+  expect(file.readOnly).toBe(true);
+  expect(file.text).toContain("Draft wording.");
+  expect(() => app.sourceEdits.readFile(draft.name, "../paper/main.tex")).toThrow();
+  expect(() => app.sourceEdits.readFile(draft.name, METHOD, 1)).toThrow("no review yet");
+});

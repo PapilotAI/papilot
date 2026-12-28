@@ -605,7 +605,8 @@ export const PdfView = forwardRef<PdfHandle, {
     const middle = box.scrollLeft + pageBox.left - view.left + (rect[0] + rect[2]) / 2 * pageBox.width - box.clientWidth / 2;
     const targetLeft = box.scrollWidth > box.clientWidth ? middle : box.scrollLeft;
     const clamped = clampedScrollPosition(box, top, targetLeft);
-    const instant = Math.abs(clamped.top - box.scrollTop) > box.clientHeight * 2;
+    const instant = window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+      Math.abs(clamped.top - box.scrollTop) > box.clientHeight * 2;
     const smoothTarget = from && !instant ? positionForScrollTarget(page, top, targetLeft, box, from) : null;
     // A far jump lands at once, so the mark is still showing on arrival.
     box.scrollTo({ top, left: targetLeft, behavior: instant ? 'instant' : 'smooth' });

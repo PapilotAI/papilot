@@ -1,0 +1,240 @@
+// Chat links and mentions with real server builds, inert agents and disposable projects.
+import { chooseDocument } from '../engine/src/core/config.ts';
+import { pathToFileURL } from 'node:url';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { chromium, expect } from './playwright.mjs';
+
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-navigation-'));
+process.env.PAPILOT_DATA = path.join(temp, 'data');
+delete process.env.PAPILOT_DESKTOP;
+const [{ Store }, { Workspace }, { Manuscripts }, { buildApp, gitQueue }, { Updates }, { AGENT_IDS }] = await Promise.all([
+  import('../src/server/store.ts'), import('../src/server/workspace.ts'), import('../src/server/manuscript.ts'),
+  import('../src/server/app.ts'), import('../src/server/updates.ts'), import('../src/shared.ts'),
+]);
+class InertAgent extends EventEmitter { ready = false; close() {} }
+const store = new Store(':memory:'), manuscripts = new Manuscripts();
+const noReview = async () => { throw new Error('No review in this fixture'); };
+const workspace = new Workspace(store, new InertAgent(), noReview, Object.fromEntries(AGENT_IDS.filter(id => id !== 'codex').map(id => [id, new InertAgent()])));
+const now = Date.now();
+for (const id of ['paper', 'notes']) {
+  const root = path.join(temp, id);
+  const document = id === 'paper' ? 'main.tex' : 'notes.md';
+  const git = (...args) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+  fs.mkdirSync(root);
+  fs.writeFileSync(path.join(root, 'refs.bib'), '@article{demo2026,\n title={Demo Reference},\n author={Author, A.},\n year={2026}\n}\n');
+  fs.writeFileSync(path.join(root, 'uncompiled.tex'), 'Not included.\n');
+  fs.writeFileSync(path.join(root, document), id === 'paper' ? String.raw`\documentclass{article}
+\begin{document}
+\section{Introduction}
+Opening paragraph.
+\newpage
+\section{Results}\label{fig:ablation}
+A measured result.
+\newpage
+\section{Discussion}\label{sec:discussion}
+A concluding paragraph.
+\end{document}` : '# Introduction\n\n' + 'More text.\n\n'.repeat(65) + '## Discussion\n\nFinal paragraph.');
+  git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost');
+  git('add', '.'); git('commit', '-qm', 'Paper');
+  chooseDocument(root, document);
+  store.saveProject({ id, name: id, path: root, createdAt: now });
+  store.saveTask({ id, projectId: id, name: id, title: 'Check the paper', instructions: '', worktree: '', threadId: null, turnId: null,
+    model: null, status: 'idle', deferred: true, createdAt: now, updatedAt: now, feedbackCursor: 0, error: null, review: null });
+  const url = pathToFileURL(path.join(root, document)).href;
+  if (id === 'paper') store.saveItem({ id: id + ':turn:files', taskId: id, type: 'files', text: document, createdAt: now,
+    changes: [{ path: document, added: 1, removed: 1, diff: '@@ -6,2 +6,2 @@\n context\n-old\n+A measured result.\n' },
+      { path: 'uncompiled.tex', added: 1, removed: 0, places: [{ sections: [{ number: '2', title: 'Appendix' }], lines: '1', page: '2', added: 1, removed: 0 }] }] });
+  store.saveItem({ id: id + ':turn:answer', taskId: id, type: 'assistant', createdAt: now + 1,
+    text: id === 'paper' ? '[Results](main.tex:7) · [Discussion](' + url + '#L10) · refs.bib:2 · uncompiled.tex:1 · [outside](file:///private/outside.tex:1)' : '[Discussion](notes.md:133)' });
+}
+const listener = { kind: 'local', port: 0, publicOrigin: '', owner: '' };
+const updates = new Updates({ root: process.cwd(), data: process.env.PAPILOT_DATA, version: '0.9.2', port: 0, supported: false, busy: () => false, shutdown() {}, latest: async () => '0.9.2' });
+const server = await buildApp({ store, workspace, manuscripts, listener, csrf: 'paper-navigation-test', serialGit: gitQueue(), dist: path.resolve('dist'), version: '0.9.2', connectReview: noReview, updates });
+await server.listen({ host: '127.0.0.1', port: 0 }); listener.port = server.server.address().port;
+const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
+const errors = [];
+async function open(id, mobile = false) {
+  await expect.poll(async () => (await manuscripts.state(id, path.join(temp, id))).build.status, { timeout: 90000 }).toBe('ready');
+  const page = await browser.newPage({ locale: 'en-US', colorScheme: 'light', viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 }, hasTouch: mobile });
+  page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(id => {
+    localStorage.setItem('papilot:project', id);
+    localStorage.setItem('papilot:task', id);
+    localStorage.setItem('papilot:language', 'en');
+  }, id);
+  await page.goto('http://127.0.0.1:' + listener.port);
+  if (mobile) await page.locator('.workspace-view-selector').getByRole('button', { name: /^Chat/ }).click();
+  return page;
+}
+try {
+  const page = await open('paper');
+  const ref = text => page.locator('.file-reference', { hasText: text });
+  await expect(ref('Discussion')).toBeVisible();
+  await expect(page.locator('.pdf-view .textLayer span', { hasText: 'Opening' }).first()).toBeVisible({ timeout: 30000 });
+  await expect(ref('outside')).toHaveCount(0);
+  const outside = page.locator('.reference-copy-only', { hasText: 'outside' });
+  await outside.click();
+  await expect(outside.locator('..').getByRole('status')).toHaveText('Copied');
+  const actions = ref('Results').locator('..');
+  await expect(actions.locator('.reference-copy')).toBeHidden();
+  await ref('Results').focus();
+  await expect(actions.locator('.reference-copy')).toBeVisible();
+  const area = page.locator('#conversation-panel .composer textarea');
+  const options = page.getByRole('option');
+  const list = page.getByRole('listbox');
+  let respond;
+  const delayed = new Promise(resolve => { respond = resolve; });
+  await page.route('**/manuscript/completions?mentions=1', async route => {
+    await delayed;
+    await route.fulfill({ status: 503, json: { error: 'Unavailable' } });
+  }, { times: 1 });
+  await area.fill('@');
+  await expect(list).toHaveText('Loading…');
+  await area.press('Enter');
+  await expect(area).toHaveValue('@');
+  respond();
+  await expect(list).toHaveText('Source unavailable');
+  await area.fill('');
+  await expect(list).toHaveCount(0);
+  await area.fill('@zzzzzzzzz');
+  await expect(list).toHaveText('No matches');
+  await expect(area).not.toHaveAttribute('aria-activedescendant');
+  await area.fill('请修改，@');
+  await expect(options.filter({ hasText: 'fig:ablation' })).toBeVisible();
+  await area.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await expect(area).toHaveValue('请修改，@');
+  await expect(outside.locator('..').getByRole('status')).toHaveText('');
+  await page.screenshot({ animations: 'disabled', path: 'test-results/chat-mentions-light.png' });
+  await area.press('ArrowDown');
+  await expect(area).toHaveAttribute('aria-activedescendant', await options.nth(1).getAttribute('id'));
+  await area.press('ArrowUp');
+  await area.pressSequentially('fig');
+  await area.press('Enter');
+  await expect(area).toHaveValue('请修改，@fig:ablation ');
+  await area.press('ControlOrMeta+z');
+  await expect(area).toHaveValue('请修改，@fig');
+  await area.press('Escape');
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+  for (const [before, after, expected] of [
+    ['请修改，@fig', '然后提交', '请修改，@fig:ablation然后提交'],
+    ['@', 'Fix the intro', '@fig:ablation Fix the intro'],
+    ['(@fi', 'g:ablation', '(@fig:ablation '],
+    ['…@fig', '。', '…@fig:ablation。'],
+  ]) {
+    await area.fill(before + after);
+    await area.evaluate((el, at) => el.setSelectionRange(at, at), before.length);
+    await expect(options.first()).toContainText('fig:ablation');
+    await area.press('Enter');
+    await expect(area).toHaveValue(expected);
+  }
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('.pdf-view .textLayer span', { hasText: 'Opening' }).first()).toBeVisible();
+  await area.fill('Cite @demo');
+  await expect(options.first()).toContainText('Demo Reference');
+  await page.screenshot({ animations: 'disabled', path: 'test-results/chat-mentions-dark.png' });
+  await options.first().click();
+  await expect(area).toHaveValue('Cite @cite:demo2026 ');
+  await area.fill('');
+  await ref('Discussion').click();
+  await expect(page.locator('.manuscript .page[data-page-number="3"] .problem-flash')).toBeInViewport();
+  // Disabling animations would fast-forward the highlight through its fade.
+  await page.screenshot({ path: 'test-results/chat-manuscript-jump.png' });
+  await expect(page.locator('.manuscript .pdf-container')).toBeVisible();
+  // New task sits in a scrolling panel. Measure the actual visible list,
+  // including when a project has thousands of references.
+  await page.setViewportSize({ width: 1440, height: 600 });
+  const newTask = page.locator('.new-task-panel .composer textarea');
+  await page.route('**/manuscript/completions?mentions=1', route => route.fulfill({ json: {
+    labels: [], bibliography: Array.from({ length: 4000 }, (_, i) => ({ key: 'key' + i, title: 'Title ' + i })),
+  } }), { times: 1 });
+  await newTask.fill('@');
+  await expect(options.first()).toHaveAttribute('aria-setsize', '4000');
+  assert.ok(await options.count() < 100);
+  await expect(options.first()).toBeInViewport({ ratio: 1 });
+  await expect(list).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ animations: 'disabled', path: 'test-results/chat-mentions-short.png' });
+  await newTask.press('ArrowUp');
+  const selected = list.locator('[aria-selected=true]');
+  await expect(selected).toHaveText('@cite:key3999Title 3999');
+  await expect(selected).toBeInViewport({ ratio: 1 });
+  await newTask.press('Tab');
+  await expect(newTask).toHaveValue('@cite:key3999 ');
+  await newTask.fill('@key38');
+  await expect(selected).toContainText('key38');
+  await expect(selected).toBeInViewport({ ratio: 1 });
+  await newTask.fill('');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const chat = page.getByRole('tab', { name: 'Check the paper' });
+  await chat.click();
+  await page.locator('.change-jump', { hasText: 'main.tex:7' }).click();
+  await expect(page.locator('.manuscript .page[data-page-number="2"] .problem-flash')).toBeInViewport();
+  await chat.click();
+  await ref('Results').click();
+  await expect(page.locator('.manuscript .page[data-page-number="2"] .problem-flash')).toBeInViewport();
+  await chat.click();
+  // A printed section page is not a physical PDF destination, even when
+  // the lookup fails. The uncompiled file must still open at its source.
+  const failedLookup = page.waitForRequest(request => request.url().includes('/manuscript/source/place?file=uncompiled.tex'));
+  await page.route('**/manuscript/source/place?*', route => route.fulfill({ status: 503, json: { error: 'Offline' } }), { times: 1 });
+  await page.locator('.change-jump', { hasText: 'Appendix' }).click();
+  assert.equal(new URL((await failedLookup).url()).searchParams.has('near'), false);
+  await expect(page.locator('.source-panel .cm-content')).toContainText('Not included.');
+  await chat.click();
+  await ref('uncompiled.tex').click();
+  await expect(page.locator('.source-panel .cm-content')).toContainText('Not included.');
+  await chat.click();
+  await ref('refs.bib').click();
+  await expect(page.locator('.source-panel .cm-activeLine')).toContainText('Demo Reference');
+  await chat.click();
+  await ref('Results').click({ modifiers: ['Alt'] });
+  await expect(page.locator('.source-panel .cm-activeLine')).toContainText('A measured result.');
+  const md = await open('notes');
+  await md.locator('.file-reference').click();
+  await expect(md.locator('.document-reference')).toContainText('Discussion');
+  await expect(md.locator('.document-reference')).toBeInViewport();
+  const phone = await open('paper', true);
+  const draft = phone.locator('#conversation-panel .composer textarea');
+  await draft.fill('Edit @');
+  const menu = phone.getByRole('listbox');
+  await expect(menu.getByRole('option').first()).toContainText('fig:ablation');
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  await phone.screenshot({ animations: 'disabled', path: 'test-results/chat-mentions-mobile.png' });
+  await menu.getByRole('option').first().tap();
+  await expect(draft).toHaveValue('Edit @fig:ablation ');
+  const phoneActions = phone.locator('.file-reference', { hasText: 'Results' }).locator('..');
+  await expect(phoneActions.locator('.reference-copy')).toBeHidden();
+  await phoneActions.locator('.reference-more').tap();
+  await expect(phoneActions.locator('.reference-source')).toBeVisible();
+  await phoneActions.locator('.reference-copy').tap();
+  await expect(phoneActions.getByRole('status')).toHaveText('Copied');
+  // Before any review exists, only an identical worktree file may use
+  // manuscript coordinates. Exercise the guarded API with the real build.
+  const worktree = path.join(temp, 'draft');
+  fs.mkdirSync(worktree);
+  const file = path.join(worktree, 'main.tex');
+  fs.copyFileSync(path.join(temp, 'paper', 'main.tex'), file);
+  store.saveTask({ ...store.task('paper'), id: 'draft', name: 'draft', worktree });
+  const { build } = await manuscripts.state('paper', path.join(temp, 'paper'));
+  const lookup = async () => (await page.request.get(new URL('/api/projects/paper/manuscript/source/place?taskId=draft&file=main.tex&start=6&end=7&key=' + build.key, page.url()).href)).json();
+  assert.equal((await lookup()).place.page, 1);
+  fs.appendFileSync(file, '\nChanged draft');
+  assert.deepEqual(await lookup(), { place: null, stale: true });
+  assert.deepEqual(errors, []);
+  console.log('PASS: manuscript SyncTeX, Markdown, source fallback, scoped references and paper mentions');
+} catch (error) {
+  for (const context of browser.contexts()) for (const page of context.pages()) await page.screenshot({ animations: 'disabled', path: 'test-results/chat-navigation-failure.png' }).catch(() => {});
+  console.error(errors);
+  throw error;
+} finally {
+  await browser.close();
+  await server.close();
+  await manuscripts.stop();
+  workspace.close(); store.close(); updates.close();
+  fs.rmSync(temp, { recursive: true, force: true });
+}

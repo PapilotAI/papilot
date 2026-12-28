@@ -6,6 +6,7 @@ import type { HighlightSpan } from './markdown-highlight.ts';
 import { t, useLanguage } from './i18n.ts';
 import { Icon } from './icons.tsx';
 import { copyText } from './owner-window.ts';
+import { FileReference, remarkPaperReferences } from './paper-reference.tsx';
 import { MarkdownMermaidBlock } from './markdown-mermaid.tsx';
 import { MarkdownTable } from './markdown-table.tsx';
 
@@ -35,20 +36,6 @@ function useCodeHighlighter(wanted: boolean): HighlightModule | null {
 }
 
 const MarkdownStreamingContext = createContext(false);
-
-// Host paths are references, not routes on the Papilot web server. Clicking
-// copies the path, including line numbers, even over Tailscale HTTP.
-function FileReference({ path, children }: { path: string; children: ReactNode }) {
-  // The reply around it is memoized, so its label follows the language itself.
-  useLanguage();
-  const [copied, setCopied] = useState(false);
-  async function copy(button: HTMLElement) {
-    let value = path;
-    try { value = decodeURI(path); } catch { /* Keep literal percent signs. */ }
-    setCopied(await copyText(value, button));
-  }
-  return <button type="button" className="file-reference" title={path} aria-label={copied ? t('Copied path') : t('Copy path: {path}', { path })} onClick={event => void copy(event.currentTarget)}>{children}</button>;
-}
 
 const CODE_COPY_RESET_MS = 1600;
 const CODE_COPY_FAILED_RESET_MS = 2200;
@@ -228,13 +215,20 @@ const components: Components = {
   // Do not load arbitrary images embedded in agent output automatically.
   img: ({ alt }) => <span>{alt}</span>,
 };
-export const urlTransform = (url: string) => /^(?:https?:\/\/|mailto:|#)/i.test(url) || (!/^[a-z][a-z\d+.-]*:/i.test(url) && !url.startsWith('//')) ? url : '';
-const plainPlugins = [remarkGfm];
+export function urlTransform(url: string, key = 'href') {
+  if (/^(?:https?:\/\/|mailto:|#)/i.test(url)) return url;
+  // A bare "main.tex:42" looks like a URL scheme. Keep it (including
+  // Markdown's encoded en dash) for the workspace-scoped reference parser.
+  if (key === 'href' && (/^(?:file:\/\/|[a-z]:(?:\/|%5C))/i.test(url) ||
+    /^[\w.-]+\.[a-z\d]+:\d+(?:(?:[-–]|%E2%80%93)L?\d+)?$/i.test(url))) return url;
+  return /^[a-z][a-z\d+.-]*:/i.test(url) || url.startsWith('//') ? '' : url;
+}
+const plainPlugins = [remarkGfm, remarkPaperReferences];
 
 // Renders agent replies. Raw HTML stays text, only web and mail links open,
 // and mathematics is typeset once KaTeX has loaded (until then it shows as written).
 export const MarkdownView = memo(function MarkdownView({ text, math, streaming = false }: { text: string; math?: MathPlugins | null; streaming?: boolean }) {
-  const remarkPlugins = useMemo(() => math?.remark ? [remarkGfm, ...math.remark] : plainPlugins, [math]);
+  const remarkPlugins = useMemo(() => math?.remark ? [...plainPlugins, ...math.remark] : plainPlugins, [math]);
   const content = <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={math?.rehype} urlTransform={urlTransform} components={components}>{math ? normalizeMath(text) : text}</ReactMarkdown>;
   return streaming ? <MarkdownStreamingContext.Provider value={true}>{content}</MarkdownStreamingContext.Provider> : content;
 });

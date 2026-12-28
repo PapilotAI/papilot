@@ -15,7 +15,7 @@ const page = await browser.newPage({ locale: 'en-US', colorScheme: 'dark', viewp
 page.setDefaultTimeout(15000);
 const errors = []; page.on('pageerror', error => { errors.push(error.message); console.error('PAGE ERROR', error.message); });
 const task = { id: 'review-notes-fixture', projectId: 'paper', name: 'p-notes', title: 'Polish the acknowledgments', status: 'reviewing', createdAt: 1, updatedAt: 1, review: { round: 1, state: 'reviewed', counts: { pending: 0, rejected: 1, accepted: 1 } } };
-const snapshot = { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', name: 'Thesis', path: '/tmp/thesis' }], tasks: [task], requests: [], runtime: { connected: true, authenticated: true, models: [] } };
+const snapshot = { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', name: 'Thesis', path: '/Users/chen/thesis' }], tasks: [task], requests: [], runtime: { connected: true, authenticated: true, models: [] } };
 const markdown = '已润色 [acknowledgments.tex](/Users/chen/thesis/main/frontmatter/acknowledgments.tex:26)。\n\n| Item | Result |\n| --- | --- |\n| Text | **Ready** |\n\n- Parent\n  - Nested *item*\n\n- [x] Reviewed\n\n~~Previous~~';
 let failSend = true;
 const messages = [];
@@ -74,7 +74,9 @@ try {
   assert.equal(await page.locator('.markdown .file-reference').textContent(), 'acknowledgments.tex');
   assert.equal(await page.locator('.markdown table td').last().textContent(), 'Ready');
   assert.equal(await page.locator('.markdown ul ul li').textContent(), 'Nested item');
-  await page.locator('.file-reference').click();
+  await page.locator('.file-reference').hover();
+  await page.locator('.reference-copy').click();
+  await expect(page.locator('.reference-actions [role=status]')).toHaveText('Copied');
   await page.getByRole('button', { name: 'Copied path' }).waitFor();
   await page.getByRole('button', { name: 'Region', exact: true }).click();
   await frame().locator('.review-region-capture').first().waitFor();

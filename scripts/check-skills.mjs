@@ -126,6 +126,19 @@ try {
   // "/" lists skills in the follow-up composer; the chosen one runs without text.
   const followUp = page.getByRole('textbox', { name: 'Instructions for Codex' });
   await expect(page.getByRole('button', { name: 'Add files or skills', exact: true })).toBeVisible();
+  await followUp.fill('请修改，/pro然后提交');
+  await followUp.evaluate(area => area.setSelectionRange(8, 8));
+  await expect(page.getByRole('option', { name: /Proofread/ })).toBeVisible();
+  await followUp.press('Enter');
+  await expect(followUp).toHaveValue('请修改，然后提交');
+  await page.locator('.composer-skill button').click();
+  await followUp.fill('请修改，/pro with care');
+  await followUp.evaluate(area => area.setSelectionRange(8, 8));
+  await expect(page.getByRole('option', { name: /Proofread/ })).toBeVisible();
+  await followUp.press('Tab');
+  await expect(followUp).toHaveValue('请修改， with care');
+  await expect(page.locator('.composer-skill .skill-chip')).toContainText('Proofread');
+  await page.locator('.composer-skill button').click();
   await followUp.fill('/');
   await expect(page.getByRole('option')).toHaveCount(3);
   await followUp.press('ArrowDown');

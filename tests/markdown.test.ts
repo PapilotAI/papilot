@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Markdown, MarkdownView, hasMath, normalizeMath } from '../src/web/markdown.tsx';
+import { FileReference, PaperNavigation } from '../src/web/paper-reference.tsx';
 import { math } from '../src/web/math-plugins.ts';
 
-const render = (text: string) => renderToStaticMarkup(createElement(Markdown, { text }));
+const render = (text: string) => renderToStaticMarkup(createElement(PaperNavigation.Provider,
+  { value: { roots: ['/Users/chen/thesis-tasks/p-123'], jump() {} } }, createElement(Markdown, { text })));
 
 test('Markdown renders blocks, nested styles and code without losing content', () => {
   const result = render('## Summary\n\nUpdated **two *important*** files in `main.tex`.\n\n3. One\n   - Nested _change_\n4. Two\n\n```tex\n\\section{A}\n```\n\n> Quoted\n\n---');
@@ -28,9 +30,9 @@ test('Markdown supports tables, task lists, deletion and reference links', () =>
 
 test('local file references render compactly, including spaces and line numbers', () => {
   const result = render('已润色 [acknowledgments.tex](/Users/chen/thesis-tasks/p-123/main/frontmatter/acknowledgments.tex:26)。 [Other](<main/my file.tex:3>)');
-  assert.match(result, /class="file-reference" title="\/Users\/chen\/thesis-tasks\/p-123\/main\/frontmatter\/acknowledgments.tex:26"/);
+  assert.match(result, /class="file-reference" title="Show in document · main\/frontmatter\/acknowledgments.tex:26"/);
   assert.match(result, />acknowledgments.tex<\/button>/);
-  assert.match(result, /title="main\/my%20file.tex:3"/);
+  assert.match(result, /title="Show in document · main\/my file.tex:3"/);
   assert.doesNotMatch(result, /href="\/Users|\[acknowledgments/);
 });
 
@@ -76,4 +78,39 @@ test('prices stay literal while formulas beside them are typeset', () => {
   const mixed = html('Between $5 and $10 per month, where $x$ is the count and $2x$ the total.');
   assert.equal((mixed.match(/class="katex"/g) || []).length, 2);
   assert.match(mixed, /Between \$5 and \$10 per month/);
+});
+
+test('paper links are scoped, including bare and inline code references, with no nested links or buttons', () => {
+  const result = render('[here](file:///Users/chen/thesis-tasks/p-123/main.tex#L3-L7) main.tex:2 and `intro.tex:5-6`. [web main.tex:5](https://example.com) [outside](file:///etc/private.tex:1)\n\n```\nmain.tex:999\n```');
+  assert.equal(result.match(/class="file-reference"/g)?.length, 3);
+  assert.match(result, /Show in document · main.tex:3-7/);
+  assert.match(result, /Show in document · intro.tex:5-6/);
+  assert.doesNotMatch(result, /file:\/\/|private.tex|Show in document · main.tex:999/);
+  assert.match(result, /<a href="https:\/\/example.com".*?>web main.tex:5<\/a>/);
+  assert.match(render('intro.tex:42–45'), /Show in document · intro.tex:42-45/);
+  assert.match(render('[here](file://./sections/main.tex:5)'), /Show in document · sections\/main.tex:5/);
+});
+
+test('Chinese prose stops at ASCII filenames and bare percent signs stay literal', () => {
+  const result = render('见main.tex:42。已修改main.tex:42的内容 50%.tex:1 a%20b.tex:2 [link](a%20b.tex:3)');
+  assert.equal(result.match(/title="Show in document · main.tex:42"/g)?.length, 2);
+  assert.match(result, /见<span/);
+  assert.match(render('ここmain.tex:4です'), /Show in document · main.tex:4/);
+  assert.match(render('수정main.tex:5확인'), /Show in document · main.tex:5/);
+  const joined = render('main.tex:3和refs.bib:4');
+  assert.match(joined, /Show in document · main.tex:3/);
+  assert.match(joined, /Show in document · refs.bib:4/);
+  assert.match(result, /<\/span>的内容/);
+  for (const label of ['50%.tex:1', 'a%20b.tex:2', 'a b.tex:3']) assert.ok(result.includes('Show in document · ' + label), result);
+  const summary = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots: [], jump() {} } },
+    createElement(FileReference, { path: 'a%20b.tex:8', summary: true, children: 'Changes' })));
+  assert.match(summary, /Show in document · a%20b.tex:8/);
+});
+
+test('outside paths and previews without a navigation provider offer only copy', () => {
+  for (const html of [render('[other](file:///etc/private.tex:2)'), renderToStaticMarkup(createElement(Markdown, { text: '[preview](a.tex:4)' }))]) {
+    assert.match(html, /class="reference-copy-only"/);
+    assert.match(html, /role="status"/);
+    assert.doesNotMatch(html, /Show in document|Open source|private.tex|href=/);
+  }
 });

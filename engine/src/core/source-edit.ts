@@ -111,10 +111,10 @@ export class SourceEdits {
    *  earlier `roundNumber` returns that round's immutable snapshot read-only. */
   readFile(name: string, file: string, roundNumber?: number): SourceFileRead {
     const task = this.app.tasks.get(name), latest = this.app.review.latestRound(name);
-    if (!latest) throw new Error("This task has no review yet.");
+    if (!latest && roundNumber !== undefined) throw new Error("This task has no review yet.");
     // Validate `file` against path traversal even for historical Git blobs.
     const worktreePath = safePath(task.worktree, file);
-    if (roundNumber !== undefined && roundNumber !== latest.number) {
+    if (latest && roundNumber !== undefined && roundNumber !== latest.number) {
       const round = this.app.review.round(name, roundNumber);
       const after = this.app.repo.blob(round.after, file), before = this.app.repo.blob(round.before, file);
       if (after === null) throw Object.assign(new Error("This source file no longer exists in that round."), { statusCode: 404, code: "SOURCE_NOT_FOUND" });
@@ -130,6 +130,9 @@ export class SourceEdits {
     const rawText = textOf(current);
     if (rawText === null) throw new Error("This file is not text that can be edited here.");
     const text = stripBom(rawText);
+    // A chat can name a file before the first review. Until a round exists
+    // there is no review baseline against which the editor could save.
+    if (!round) return { round: 0, file, revision: revision(current), text, base: null, before: null, reviewed: false, reverted: [], readOnly: true };
     const base = this.app.repo.blob(task.base, file), before = this.app.repo.blob(round.before, file), after = this.app.repo.blob(round.after, file);
     const rawBase = base ? textOf(base) : null, rawBefore = before ? textOf(before) : null;
     const editorBase = rawBase === null ? null : stripBom(rawBase), editorBefore = rawBefore === null ? null : stripBom(rawBefore);

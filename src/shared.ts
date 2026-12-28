@@ -858,6 +858,8 @@ export interface SourceCompletionBibEntry { key: string; title?: string; author?
 export interface SourceCompletionLabel { label: string; file: string; line?: number }
 export interface SourceCompletionMacro { name: string; args?: number; file?: string; line?: number }
 export interface SourceCompletionContext {
+  files?: string[];
+  headings?: { title: string; number?: string; file: string; line: number }[];
   bibliography: SourceCompletionBibEntry[];
   labels: SourceCompletionLabel[];
   macros: SourceCompletionMacro[];

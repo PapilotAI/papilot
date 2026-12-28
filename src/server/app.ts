@@ -2230,11 +2230,16 @@ export async function buildApp(options: AppOptions) {
       return { ...saved, source: authored(project.id, saved.source), tree: await manuscripts.written(project.id, project.path), at };
     })));
   });
-  app.get<{ Params: { id: string }; Querystring: { key?: string; file?: string; start?: string; end?: string; near?: string } }>('/api/projects/:id/manuscript/source/place', project(), request => {
+  app.get<{ Params: { id: string }; Querystring: { key?: string; file?: string; start?: string; end?: string; near?: string; taskId?: string } }>('/api/projects/:id/manuscript/source/place', project(), request => {
     const project = store.project(request.params.id), q = request.query;
+    if (q.taskId) {
+      const current = store.task(q.taskId);
+      if (current.projectId !== project.id || !current.worktree || current.review?.round) return { place: null };
+      return placeCompiledSource(manuscripts, manuscripts.compiled(project.id, String(q.key || '')), q.file, q.start, q.end, undefined, undefined, current.worktree);
+    }
     return placeSource(manuscripts, project.id, String(q.key || ''), q.file, q.start, q.end, q.near);
   });
-  app.get<{ Params: { id: string }; Querystring: { taskId?: string; document?: string } }>('/api/projects/:id/manuscript/completions', project(), async request => {
+  app.get<{ Params: { id: string }; Querystring: { taskId?: string; document?: string; mentions?: string } }>('/api/projects/:id/manuscript/completions', project(), async request => {
     const current = store.project(request.params.id);
     let root = current.path;
     let taskDoc: string | undefined;
@@ -2251,7 +2256,7 @@ export async function buildApp(options: AppOptions) {
     const requestedDoc = typeof request.query.document === 'string' && request.query.document.trim()
       ? request.query.document.trim()
       : (taskId ? taskDoc : await manuscripts.document(current.id, root));
-    return sourceCompletions(root, requestedDoc ? { document: requestedDoc } : undefined);
+    return sourceCompletions(root, { document: requestedDoc ?? undefined, mentions: request.query.mentions === '1' });
   });
   // Notes are not automatically included in prompts. Explicit annotation-management
   // requests can also use the task-scoped paper tools to access manuscript notes.

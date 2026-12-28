@@ -218,6 +218,12 @@ test('a task build is placed in a worktree file whose line endings alone differ 
     const compiled = { pdf: path.join(build, 'paper.pdf'), root: build, sourceDir: '' };
     fs.writeFileSync(path.join(worktree, 'main.tex'), 'First line.\r\nSecond line.\r\n');
     assert.deepEqual(await placeCompiledSource(reader, compiled, 'main.tex', 1, 2, 0, undefined, worktree), { place });
+    const markdown = { ...compiled, pdf: path.join(build, 'main.md') };
+    fs.writeFileSync(markdown.pdf, '# Intro');
+    fs.writeFileSync(path.join(worktree, 'main.md'), '# Intro');
+    assert.deepEqual(await placeCompiledSource(reader, markdown, 'main.md', 0, 1, undefined, undefined, worktree), { place: null, markdown: true });
+    fs.writeFileSync(path.join(worktree, 'main.md'), '# Changed');
+    assert.deepEqual(await placeCompiledSource(reader, markdown, 'main.md', 0, 1, undefined, undefined, worktree), { place: null, stale: true });
     fs.writeFileSync(path.join(worktree, 'main.tex'), 'First line.\r\nAn edited line.\r\n');
     assert.deepEqual(await placeCompiledSource(reader, compiled, 'main.tex', 1, 2, 0, undefined, worktree), { place: null, stale: true });
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
