@@ -229,6 +229,39 @@ function installMock(page, archivedOnly = false) {
   }, archivedOnly);
 }
 
+async function checkToolbarGeometry(toolbar) {
+  const { bounds, scrollWidth, clientWidth, form, input, indicator, buttons } = await toolbar.evaluate(el => {
+    const box = node => node.getBoundingClientRect().toJSON();
+    const pill = el.querySelector('.browser-zoom-indicator.is-visible');
+    return {
+      bounds: box(el), scrollWidth: el.scrollWidth, clientWidth: el.clientWidth,
+      form: box(el.querySelector('.browser-address-form')),
+      input: box(el.querySelector('.browser-address')),
+      indicator: pill?.getClientRects().length ? box(pill) : null,
+      buttons: [...el.querySelectorAll('button')].filter(node => node.getClientRects().length)
+        .map(node => ({ name: node.getAttribute('aria-label'), rect: box(node) })),
+    };
+  });
+  assert.ok(form.width >= 40, `Address form shrank to ${form.width}px`);
+  assert.ok(scrollWidth <= clientWidth, `Toolbar overflowed by ${scrollWidth - clientWidth}px`);
+  assert.ok(input.width > 0 && input.left >= form.left && input.right <= form.right, 'Address input must fit its form');
+  const occupied = [{ name: 'address input', rect: input }];
+  if (indicator) occupied.push({ name: 'zoom indicator', rect: indicator });
+  for (const { name, rect } of buttons) {
+    assert.ok(rect.left >= bounds.left && rect.right <= bounds.right, name + ' must fit');
+    for (const other of occupied) {
+      assert.ok(rect.left >= other.rect.right || rect.right <= other.rect.left
+        || rect.top >= other.rect.bottom || rect.bottom <= other.rect.top, name + ' overlaps ' + other.name);
+    }
+    occupied.push({ name, rect });
+  }
+  if (indicator) {
+    assert.ok(indicator.left >= form.left && indicator.right <= form.right
+      && indicator.top >= form.top && indicator.bottom <= form.bottom, 'Zoom indicator must fit inside the address form');
+  }
+  return indicator;
+}
+
 async function checkMinimumToolbar(page) {
   const resizer = page.getByRole('separator', { name: 'Resize side panels' });
   await resizer.press('End');
@@ -246,44 +279,25 @@ async function checkMinimumToolbar(page) {
     await page.evaluate(direction => window.papilotDesktop.browser.setZoom('paper', 'tab-arxiv', direction), direction);
     await page.waitForFunction(percent => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent === percent,
       direction === 'in' ? '110%' : '100%');
-    const { form, indicator, buttons, bounds } = await toolbar.evaluate(el => {
-      const box = node => node.getBoundingClientRect().toJSON();
-      const pill = el.querySelector('.browser-zoom-indicator.is-visible');
-      return {
-        bounds: box(el),
-        form: box(el.querySelector('.browser-address-form')),
-        indicator: pill.getClientRects().length ? box(pill) : null,
-        buttons: [...el.querySelectorAll('button')].filter(button => button.getClientRects().length)
-          .map(button => ({ name: button.getAttribute('aria-label'), rect: box(button) })),
-      };
-    });
-    assert.ok(form && form.width > 0);
+    const indicator = await checkToolbarGeometry(toolbar);
     if (direction === 'in') {
       assert.ok(await toolbar.locator('.browser-zoom-reset').isVisible());
       assert.equal(indicator, null, 'Hide the redundant indicator when the form is too narrow');
     } else {
       assert.ok(indicator, 'Reset feedback fits once the zoom chip disappears');
-      assert.ok(indicator.x >= form.x && indicator.x + indicator.width <= form.x + form.width
-        && indicator.y >= form.y && indicator.y + indicator.height <= form.y + form.height,
-        'The visible indicator must fit entirely inside the address form');
-    }
-    for (const { name, rect } of buttons) {
-      assert.ok(rect.x >= bounds.x && rect.x + rect.width <= bounds.x + bounds.width, name + ' must fit');
-      if (indicator) assert.ok(rect.x >= indicator.x + indicator.width || rect.x + rect.width <= indicator.x
-        || rect.y >= indicator.y + indicator.height || rect.y + rect.height <= indicator.y, name + ' overlaps zoom');
     }
     await panel.screenshot({ path: 'test-results/browser-find-zoom-300-' + direction + '.png', animations: 'disabled' });
   }
 }
 
-try {
-  const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1360, height: 840 } });
-  let firstState = true, archivedOnly = false;
+async function createContext({ locale = 'en-US', hasTouch = false, archivedOnly = false } = {}) {
+  const context = await browser.newContext({ locale, hasTouch, viewport: { width: 1360, height: 840 } });
+  let firstState = true;
   await context.route('**/api/**', async route => {
     const url = new URL(route.request().url());
     if (url.pathname === '/api/runtime/requirements') return route.fulfill({ json: readyRequirements });
     if (url.pathname === '/api/state') {
-      if (firstState) {
+      if (firstState && !archivedOnly) {
         firstState = false;
         // Delay first snapshot to verify cold-window takeOpenTask() is queued until loaded!
         await new Promise(resolve => setTimeout(resolve, 160));
@@ -293,7 +307,10 @@ try {
           version: '0.18.0',
           csrf: 'fixture',
           browserBridge: true,
-          projects: [{ id: 'paper', name: 'Fixture paper', path: '/papers/fixture', createdAt: 1 }],
+          projects: [
+            { id: 'paper', name: 'Fixture paper', path: '/papers/fixture', createdAt: 1 },
+            { id: 'second', name: 'Second paper', path: '/papers/second', createdAt: 2 },
+          ],
           tasks: archivedOnly ? tasks.map(task => ({ ...task, archivedAt: 4000 })) : tasks,
           requests: [],
           runtime: { connected: true, authenticated: true, account: null, error: null, models: [] },
@@ -309,10 +326,42 @@ try {
     return route.fulfill({ json: {} });
   });
 
+  return context;
+}
+
+const url = `http://127.0.0.1:${server.server.address().port}`;
+
+async function checkZoomedToolbar(locale, width, hasTouch) {
+  const context = await createContext({ locale, hasTouch });
   const page = await context.newPage();
   page.on('pageerror', error => errors.push(error.message));
   await installMock(page);
-  await page.goto(`http://127.0.0.1:${server.server.address().port}`);
+  // The right column has a 1px border outside the browser panel.
+  await page.addInitScript(width => localStorage.setItem('papilot:panels', JSON.stringify({
+    groups: [{ id: 'g1', dock: 'right', tabs: ['new'], selected: 'new' }], sizes: { right: width + 1 },
+  })), width);
+  await page.goto(url);
+  await page.getByRole('tab', { name: /Fast Attention/ }).click();
+  const toolbar = page.locator('.browser-toolbar');
+  await toolbar.waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'), locale);
+  assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), hasTouch);
+  assert.equal((await toolbar.boundingBox()).width, width);
+  assert.equal(await toolbar.locator('.browser-action-btn:visible:enabled:not([aria-disabled=true])').count(), 2);
+  await page.evaluate(() => window.papilotDesktop.browser.setZoom('paper', 'tab-arxiv', 'in'));
+  await page.waitForFunction(() => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent === '110%');
+  assert.ok(await toolbar.locator('.browser-zoom-reset').isVisible());
+  await checkToolbarGeometry(toolbar);
+  await toolbar.screenshot({ path: `test-results/browser-find-zoom-${locale}-${width}.png`, animations: 'disabled' });
+  await context.close();
+}
+
+try {
+  const context = await createContext();
+  const page = await context.newPage();
+  page.on('pageerror', error => errors.push(error.message));
+  await installMock(page);
+  await page.goto(url);
 
   // 1. Cold-window notification click overrides seeded 'task-existing' and opens 'task-cold'.
   const coldTaskRow = page.locator('.task-row[data-task="task-cold"] .task-link[aria-current="page"]');
@@ -454,14 +503,14 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.browser-panel').length === 0);
   await page.waitForTimeout(50);
 
-  await page.close();
+  await context.close();
 
   // No saved task, no automatic target. The first manual choice must invalidate the outstanding pull.
-  archivedOnly = true;
-  const archived = await context.newPage();
+  const startup = await createContext({ archivedOnly: true });
+  const archived = await startup.newPage();
   archived.on('pageerror', error => errors.push(error.message));
   await installMock(archived, true);
-  await archived.goto(`http://127.0.0.1:${server.server.address().port}`);
+  await archived.goto(url);
   await archived.waitForFunction(() => typeof window.__releaseStartup === 'function');
   await archived.getByRole('button', { name: 'Show archived tasks' }).click();
   const manual = archived.locator('.task-row[data-task="task-existing"] .task-link');
@@ -471,6 +520,30 @@ try {
   await afterRender(archived);
   await afterRender(archived);
   assert.equal(await manual.getAttribute('aria-current'), 'page', 'Delayed startup pull overrode manual archived task');
+  await archived.close();
+
+  // Switching between manuscripts leaves the selected task empty throughout.
+  const documents = await startup.newPage();
+  documents.on('pageerror', error => errors.push(error.message));
+  await installMock(documents, true);
+  await documents.goto(url);
+  await documents.waitForFunction(() => typeof window.__releaseStartup === 'function');
+  const selection = () => documents.evaluate(() => [localStorage.getItem('papilot:project'), localStorage.getItem('papilot:task')]);
+  await documents.locator('.manuscript-link[aria-current="page"]').waitFor();
+  assert.deepEqual(await selection(), ['paper', '']);
+  await documents.getByRole('button', { name: 'Document: Fixture paper' }).click();
+  await documents.getByRole('menuitemradio', { name: 'Second paper', exact: true }).click();
+  await documents.getByRole('button', { name: 'Document: Second paper' }).waitFor();
+  await afterRender(documents);
+  assert.deepEqual(await selection(), ['second', '']);
+  await documents.evaluate(() => window.__releaseStartup());
+  await afterRender(documents);
+  await afterRender(documents);
+  assert.deepEqual(await selection(), ['second', ''], 'Delayed startup pull overrode manual document switch');
+  await startup.close();
+
+  await checkZoomedToolbar('fr', 520, false);
+  await checkZoomedToolbar('en', 300, true);
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
   console.log('PASS: Cold-window notification delivery, sidebar focus safety, Browser Find, Zoom controls & chrome ZoomIndicator pill');

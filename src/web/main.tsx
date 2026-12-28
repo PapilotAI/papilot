@@ -109,7 +109,7 @@ import { NOTE_RETURN_HISTORY, NoteResultsProvider } from './note-results.tsx';
 import { PanelGroups, usePanelLayout, type PanelTab } from './panel-groups.tsx';
 import { browserTab, browserTabId, chatTab, chatTask, frontTab, groupOf, NEW_TASK, normalize, openTab, SOURCE, TASK_SOURCE } from './panel-layout.ts';
 import { BrowserTabView, browserTabLabel, type BrowserPdfImportState } from './browser-panel.tsx';
-import { resolvePendingOpenTask, shouldApplyOpenTask, startupTaskSelection } from './pending-open-task.ts';
+import { createTaskNavigation, resolvePendingOpenTask, startupTaskSelection } from './pending-open-task.ts';
 import { buildElementResource, safeHttpUrl, type BrowserResourceCapture } from './browser-workflows.ts';
 import type { BrowserDownloadRecord, ProjectBrowserSnapshot } from '../../desktop/browser/types.ts';
 import type { BrowserControlSnapshot, BrowserPendingDialog } from '../../desktop/browser/protocol.ts';
@@ -1118,8 +1118,11 @@ function App() {
   });
   const messageLinkSeq = useRef(pendingMessageLink ? 1 : 0);
   const appliedMessageLinkSeq = useRef(0);
-  const [selected, setSelected] = useState(() => pendingMessageLink?.taskId || savedTask || '');
+  const [selected, setSelectedState] = useState(() => pendingMessageLink?.taskId || savedTask || '');
   const [projectId, setProjectId] = useState(() => browserStorage.getItem('papilot:project') || '');
+  const [pendingOpenTaskId, setPendingOpenTaskId] = useState<string | null>(null);
+  const [{ setSelected, switchProject, takeOpenTask }] = useState(() =>
+    createTaskNavigation(setSelectedState, setProjectId, setPendingOpenTaskId));
   const [timeline, setTimeline] = useState<{ taskId: string; items: TimelineItem[] }>({ taskId: '', items: [] });
   const [itemsLoading, setItemsLoading] = useState(false);
   const [timelineError, setTimelineError] = useState({ taskId: '', message: '' });
@@ -1472,12 +1475,12 @@ function App() {
         setDeleteTarget(current => current && !next.tasks.some(t => t.id === current.id) ? null : current);
         setEditingPaper(current => current && !next.projects.some(p => p.id === current.id) ? null : current);
         for (const id of answerDrafts.current.keys()) if (!next.requests.some(r => r.id === id)) answerDrafts.current.delete(id);
-        if (selection && !next.tasks.some(t => t.id === selection)) { autoSelectionRef.current = true; setSelected(''); }
+        if (selection && !next.tasks.some(t => t.id === selection)) setSelectedState('');
         // An empty saved task is the manuscript, not a missing preference.
         if (!loaded.current) {
           loaded.current = true;
           const initial = !isPlayground && savedTask === null ? startupTaskSelection(next.tasks, selection) : null;
-          if (initial) { autoSelectionRef.current = true; setSelected(initial); }
+          if (initial) setSelectedState(initial);
         }
       });
       const selection = selectedRef.current;
@@ -1677,7 +1680,7 @@ function App() {
       if ('candidates' in opened) { setMainChoice({ path, ...opened }); return; }
       // Select the paper once the state lists it; an unknown ID falls back to the first paper.
       await refresh(true);
-      setMainChoice(null); setProjectId(opened.project.id); setSelected(''); setSidebar(false);
+      setMainChoice(null); switchProject(opened.project.id); setSidebar(false);
     } catch (failure) { if (main) throw failure; setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { folderRequest.current = false; setOpeningFolder(false); }
   }
@@ -1690,36 +1693,10 @@ function App() {
     take();
     return window.papilotDesktop?.onNewPaper?.(take);
   }, []);
-  const [pendingOpenTaskId, setPendingOpenTaskId] = useState<string | null>(null);
-  const manualNavSeqRef = useRef(0);
-  const autoSelectionRef = useRef(false);
-  const prevSelectedForNavRef = useRef(selected);
-  useLayoutEffect(() => {
-    if (selected === prevSelectedForNavRef.current) return;
-    prevSelectedForNavRef.current = selected;
-    if (autoSelectionRef.current) {
-      autoSelectionRef.current = false;
-      return;
-    }
-    // User manually navigated to a different task/manuscript: invalidate any
-    // in-flight or queued cold-window notification delivery.
-    manualNavSeqRef.current += 1;
-    setPendingOpenTaskId(null);
-  }, [selected]);
   useEffect(() => {
     const pull = window.papilotDesktop?.takeOpenTask;
     if (pull) {
-      const take = () => {
-        const startedSeq = manualNavSeqRef.current;
-        void pull().then(
-          id => {
-            if (id && shouldApplyOpenTask(startedSeq, manualNavSeqRef.current)) {
-              setPendingOpenTaskId(id);
-            }
-          },
-          () => undefined,
-        );
-      };
+      const take = () => void takeOpenTask(pull).catch(() => undefined);
       take();
       return window.papilotDesktop?.onOpenTask?.(() => take());
     }
@@ -1733,10 +1710,7 @@ function App() {
     if (resolution.status === 'wait') return;
     if (resolution.status === 'open') {
       if (resolution.projectId) setProjectId(resolution.projectId);
-      if (resolution.taskId !== selected) {
-        autoSelectionRef.current = true;
-        setSelected(resolution.taskId);
-      }
+      setSelectedState(resolution.taskId);
       setSidebar(false);
       setSettings(false);
     }
@@ -3778,10 +3752,7 @@ function App() {
     onDeleteTask: row => { setDeleteTarget(row); },
     onPauseTask: row => { void action('/tasks/' + row.id + '/interrupt'); },
     onSelectProject: id => {
-      if (id !== project?.id) {
-        setProjectId(id);
-        setSelected('');
-      }
+      if (id !== project?.id) switchProject(id);
       setSidebar(false);
     },
     onCreateDocument: createProject,
@@ -3836,7 +3807,7 @@ function App() {
           {state.singlePaper
             ? <button type="button" className="project-switcher single-paper-title" aria-label={t('Edit {name}', { name: project.name })} onClick={() => setEditingPaper(project)}><span className="project-switcher-name">{project.name}</span><Icon name="pen" size={13}/></button>
             : <ActionMenu label={t('Document: {name}', { name: project.name })} title={false} className="project-switcher" menuClassName="paper-menu" align="start" actions={[
-              ...state.projects.map(p => ({ id: p.id, label: p.name, detail: shortPath(p.path), title: p.path, checked: p.id === project.id, select: p.id === project.id ? undefined : () => { setProjectId(p.id); setSelected(''); }, edit: { label: t('Edit {name}', { name: p.name }), select: () => setEditingPaper(p) } })),
+              ...state.projects.map(p => ({ id: p.id, label: p.name, detail: shortPath(p.path), title: p.path, checked: p.id === project.id, select: p.id === project.id ? undefined : () => switchProject(p.id), edit: { label: t('Edit {name}', { name: p.name }), select: () => setEditingPaper(p) } })),
               { label: t('New document…'), icon: 'plus', divider: true, select: createProject },
               { label: t('Import or open'), icon: 'download', select: importProject },
               ...((canSyncOverleaf || overleafSync) ? [{ label: overleafSync ? t('Overleaf sync…') : t('Sync with Overleaf…'), icon: <BrandIcon name="overleaf" size={16}/>, divider: true, select: () => setOverleafOpen(true) }] : []),
@@ -3846,7 +3817,7 @@ function App() {
       </> : <div className="sidebar-header">
         {state?.projects.length && project ? state.singlePaper ? <button type="button" className="project-switcher single-paper-title" aria-label={t('Edit {name}', { name: project.name })} onClick={() => setEditingPaper(project)}><span className="project-switcher-name">{project.name}</span><Icon name="pen" size={13}/></button>
           : <ActionMenu label={t('Document: {name}', { name: project.name })} title={false} className="project-switcher" menuClassName="paper-menu" align="start" actions={[
-            ...state.projects.map(p => ({ id: p.id, label: p.name, detail: shortPath(p.path), title: p.path, checked: p.id === project.id, select: p.id === project.id ? undefined : () => { setProjectId(p.id); setSelected(''); }, edit: { label: t('Edit {name}', { name: p.name }), select: () => setEditingPaper(p) } })),
+            ...state.projects.map(p => ({ id: p.id, label: p.name, detail: shortPath(p.path), title: p.path, checked: p.id === project.id, select: p.id === project.id ? undefined : () => switchProject(p.id), edit: { label: t('Edit {name}', { name: p.name }), select: () => setEditingPaper(p) } })),
             { label: t('New document…'), icon: 'plus', divider: true, select: createProject },
             { label: t('Import or open'), icon: 'download', select: importProject },
             ...((canSyncOverleaf || overleafSync) ? [{ label: overleafSync ? t('Overleaf sync…') : t('Sync with Overleaf…'), icon: <BrandIcon name="overleaf" size={16}/>, divider: true, select: () => setOverleafOpen(true) }] : []),
@@ -4044,7 +4015,7 @@ function App() {
     {modal && <NewPaperDialog key={createPreset ? createPreset.id + '@' + createPreset.version : modal} initialTab={modal === 'create' ? 'blank' : modal === 'templates' || modal === 'example' ? 'templates' : 'import'} source={modal === 'overleaf' ? 'overleaf' : undefined} preset={createPreset ?? undefined} example={modal === 'example' || undefined} api={api} agent={agentChoice} canRepair={Object.values(runtimes).some(runtime => runtime?.connected && runtime.authenticated)} onChooseFolder={nativeFolders ? async () => { const path = await chooseDirectory(); if (path) await openFolder(path); } : undefined} onClose={() => { setModal(null); setCreatePreset(null); }} onDone={async paper => {
       setCreatePreset(null);
       await refresh(true);
-      setProjectId(paper.id); setSelected(''); setPage('manuscript'); setManuscriptView('pdf'); setModal(null); setSidebar(false);
+      switchProject(paper.id); setPage('manuscript'); setManuscriptView('pdf'); setModal(null); setSidebar(false);
     }}/>}
 
     <CommandPalette

@@ -19,12 +19,31 @@ export function resolvePendingOpenTask(
   return { status: 'open', taskId: found.id, projectId: found.projectId };
 }
 
-/**
- * Returns true only when no newer manual navigation happened while an async
- * `takeOpenTask()` IPC request was in flight.
- */
-export function shouldApplyOpenTask(requestedNavSeq: number, currentNavSeq: number): boolean {
-  return requestedNavSeq === currentNavSeq;
+/** Record intent at the time of navigation, even between two manuscripts
+ * (both have an empty task ID). Snapshot defaults bypass manual selection. */
+export function createTaskNavigation(
+  select: (id: string) => void,
+  setProject: (id: string) => void,
+  setPending: (id: string | null) => void,
+) {
+  let manualNavSeq = 0;
+  function setSelected(id: string) {
+    manualNavSeq++;
+    setPending(null);
+    select(id);
+  }
+  return {
+    setSelected,
+    switchProject(id: string) {
+      setProject(id);
+      setSelected('');
+    },
+    async takeOpenTask(pull: () => Promise<string | null>) {
+      const startedSeq = manualNavSeq;
+      const id = await pull();
+      if (id && startedSeq === manualNavSeq) setPending(id);
+    },
+  };
 }
 
 /** An absent default must leave the next manual navigation unmarked. */

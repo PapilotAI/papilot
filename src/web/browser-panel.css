@@ -114,15 +114,6 @@
   display: none;
 }
 
-@container (min-width: 520px) {
-  .browser-action-btn {
-    padding-inline: 8px;
-  }
-  .browser-action-label {
-    display: inline;
-  }
-}
-
 @media (hover: hover) {
   .browser-nav-btn:not([aria-disabled="true"]):hover {
     background: var(--bg-hover);
@@ -152,7 +143,26 @@
   position: relative;
   display: flex;
   flex: 1 1 auto;
-  min-inline-size: 0;
+  min-inline-size: 40px;
+}
+
+/* Let long translations yield to the address field, even with both actions. */
+@container (min-width: 520px) {
+  .browser-address-form { min-inline-size: 96px; }
+  .browser-action-btn {
+    flex-shrink: 1;
+    padding-inline: 8px;
+  }
+  .browser-action-label {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@container (inline-size < 680px) {
+  .browser-zoom-controls ~ .browser-action-btn { padding-inline: 0; }
+  .browser-zoom-controls ~ .browser-action-btn .browser-action-label { display: none; }
 }
 
 .browser-address {
@@ -338,6 +348,7 @@
 @container (inline-size <= 340px) {
   .browser-toolbar { gap: 2px; padding-inline: 4px; }
   .browser-address { padding-inline: 4px; }
+  .browser-zoom-reset { padding-inline: 3px; }
 }
 
 .browser-zoom-indicator.is-visible {
@@ -625,6 +636,15 @@
 }
 
 @media (pointer: coarse) {
+  /* Keep navigation and the address together above the larger touch targets. */
+  @container (inline-size < 400px) {
+    .browser-toolbar { flex-wrap: wrap; justify-content: flex-end; }
+    /* Leave room for the three 36px navigation buttons and their gaps. */
+    .browser-address-form { flex-basis: calc(100% - 120px); }
+    .browser-zoom-controls { margin-inline-end: auto; }
+  }
+
+  .browser-address,
   .browser-nav-btn,
   .browser-action-btn,
   .browser-find-btn,

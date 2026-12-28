@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createPendingTaskSlot, desktopNotifications, type DesktopAlert } from '../desktop/notifications.ts';
-import { resolvePendingOpenTask, shouldApplyOpenTask, startupTaskSelection } from '../src/web/pending-open-task.ts';
+import { createTaskNavigation, resolvePendingOpenTask, startupTaskSelection } from '../src/web/pending-open-task.ts';
 
 const alert: DesktopAlert = { taskId: 'task-1', title: 'Review ready', body: 'Revise the abstract', sound: true };
 class FakeNotification extends EventEmitter {
@@ -126,11 +126,25 @@ test('resolvePendingOpenTask waits until snapshot loads, opens matching tasks wi
   assert.deepEqual(resolvePendingOpenTask('task-deleting', tasks), { status: 'drop' });
   assert.deepEqual(resolvePendingOpenTask('task-missing', tasks), { status: 'drop' });
   assert.deepEqual(resolvePendingOpenTask(null, tasks), { status: 'drop' });
+});
 
-  // Delayed takeOpenTask() resolution is discarded if user manually navigated meanwhile.
-  assert.equal(shouldApplyOpenTask(0, 0), true);
-  assert.equal(shouldApplyOpenTask(0, 1), false);
-  assert.equal(shouldApplyOpenTask(3, 3), true);
+test('switching manuscripts during startup cancels a delayed notification even with no selected task', async () => {
+  const tasks = [{ id: 'task-cold', projectId: 'paper', status: 'done', archivedAt: 1 }];
+  let project = 'paper', selected = startupTaskSelection(tasks, '') ?? '';
+  let pending: string | null = null;
+  const nav = createTaskNavigation(id => { selected = id; }, id => { project = id; }, id => { pending = id; });
+  let release!: (id: string) => void;
+  const startup = nav.takeOpenTask(() => new Promise(resolve => { release = resolve; }));
+  nav.switchProject('second');
+  release('task-cold');
+  await startup;
+  assert.deepEqual([project, selected, pending], ['second', '', null]);
+
+  // A fresh notification is still accepted, and a manual page switch clears it.
+  await nav.takeOpenTask(async () => 'task-cold');
+  assert.equal(pending, 'task-cold');
+  nav.setSelected('');
+  assert.equal(pending, null);
 });
 
 test('startup marks only a real change to an unarchived task as automatic', () => {
