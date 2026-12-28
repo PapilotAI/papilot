@@ -8,8 +8,10 @@ import {
   isPointerActivatedClick,
   type RowVerticalGeometry,
 } from '../src/web/sidebar-shift-guard.ts';
-import { PausableDismissTimer, SIDEBAR_UNDO_DURATION_MS } from '../src/web/sidebar-undo-notice.tsx';
+import { afterArchive, canRestoreUndoFocus, sameNavigation, PausableDismissTimer, SIDEBAR_UNDO_DURATION_MS } from '../src/web/sidebar-undo-notice.tsx';
 import {
+  NoteResultsCache,
+  PREFETCH_FRESH_MS,
   PREFETCH_HOVER_DELAY_MS,
   PREFETCH_LEAVE_GRACE_MS,
   TaskPrefetcher,
@@ -376,4 +378,108 @@ test('hasNoteResultItems and noteResultsCacheKey track note metadata freshness',
   const keyC = noteResultsCacheKey(withNotes, { updatedAt: 100, reviewRound: 2, reviewCounts: { pending: 2 } });
   assert.notEqual(keyA, keyB);
   assert.notEqual(keyA, keyC);
+});
+
+test('selection shares pending notes while the timeline and subsequent polls proceed independently', async () => {
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const calls: AbortSignal[] = [];
+  const notes = new NoteResultsCache(async (_id, signal) => {
+    calls.push(signal);
+    await hold;
+    return { notes: [] };
+  });
+  const items: TimelineItem[] = [{
+    id: 'u1', taskId: 'a', type: 'user', text: 'Review', createdAt: 1,
+    meta: { notes: [{ id: 'n1', where: 'Page 1', quote: 'x', comment: 'y' }] },
+  }];
+  const meta = { updatedAt: 42 };
+  const key = noteResultsCacheKey(items, meta);
+  const prefetcher = new TaskPrefetcher({
+    canPrefetch: () => true,
+    loadTimeline: async () => items,
+    loadNoteResults: async (id, rows, info, signal) => {
+      await notes.read(id, noteResultsCacheKey(rows, info), signal);
+    },
+  });
+  prefetcher.onPointerDown('a', meta);
+  const timeline = prefetcher.getInFlight('a');
+  assert.ok(timeline);
+  await timeline;
+  assert.equal(calls.length, 1);
+  assert.equal(prefetcher.getInFlight('a'), undefined, 'polling no longer waits on speculation');
+  prefetcher.onTaskSelected('a');
+  const selected = notes.read('a', key);
+  assert.equal(selected, notes.read('a', key));
+  assert.equal(calls.length, 1);
+  prefetcher.onTaskSelected('b');
+  assert.equal(calls[0].aborted, false, 'a mounted reader now owns the request');
+  const updated = notes.read('a', noteResultsCacheKey(items, { updatedAt: 43 }));
+  assert.equal(calls.length, 2, 'a changed key must not share the old request');
+  release();
+  await Promise.all([selected, updated]);
+});
+
+test('note prefetch expires even without a task revision and foreground reloads bypass consumed results', async () => {
+  const clock = makeFakeClock();
+  let reads = 0;
+  const notes = new NoteResultsCache(async () => { reads++; return { notes: [] }; }, clock.now);
+  const { signal } = new AbortController();
+  const first = await notes.read('a', 'same', signal);
+  clock.advance(PREFETCH_FRESH_MS - 1);
+  assert.equal(await notes.read('a', 'same', signal), first);
+  clock.advance(1);
+  const second = await notes.read('a', 'same', signal);
+  assert.notEqual(second, first);
+  assert.equal(await notes.read('a', 'same'), second);
+  assert.equal(reads, 2);
+  await notes.read('a', 'same');
+  assert.equal(reads, 3, 'an explicit reload after a local mutation must read again');
+  await notes.read('b', 'same', signal);
+  clock.advance(PREFETCH_FRESH_MS);
+  await notes.read('b', 'same');
+  assert.equal(reads, 5, 'direct selection also revalidates stale notes');
+});
+
+test('a mounted secondary chat receives the winning prefetch before its obsolete final response', () => {
+  const store = new TimelineCacheStore();
+  const initial = [makeItem('a', 'first', 'Draft')];
+  store.applyResponse('a', store.prepareRequest('a'), { items: initial, revision: '1' });
+  const snapshots: TimelineItem[][] = [];
+  const unsubscribe = store.subscribe('a', items => snapshots.push(items));
+  const delayed = store.prepareRequest('a');
+  const reply = makeItem('a', 'final', 'Final reply', 2);
+  store.applyResponse('b', store.prepareRequest('b'), { items: [] });
+  store.applyResponse('a', store.prepareRequest('a'), { items: [reply], revision: '2', partial: true });
+  assert.deepEqual(snapshots, [initial, [...initial, reply]]);
+  assert.equal(store.applyResponse('a', delayed, { items: [], revision: '1', partial: true }).status, 'obsolete');
+  assert.equal(snapshots.at(-1), store.get('a'));
+  unsubscribe();
+  store.applyResponse('a', store.prepareRequest('a'), { items: [] });
+  assert.equal(snapshots.length, 2);
+});
+
+test('Undo accepts only the automatic deselection on the original workspace page', () => {
+  for (const page of ['manuscript', 'library', 'git'] as const) {
+    const origin = { navSeq: 10, projectId: 'paper', selected: 'a', page };
+    const expected = afterArchive(origin);
+    const cleared = { ...origin, navSeq: 11, selected: '' };
+    assert.ok(sameNavigation(expected, cleared));
+    assert.ok(!sameNavigation(expected, { ...cleared, selected: 'b' }));
+    assert.ok(!sameNavigation(expected, { ...cleared, projectId: 'elsewhere' }));
+    assert.ok(!sameNavigation(expected, { ...cleared, page: page === 'library' ? 'git' : 'library' }));
+    assert.ok(!sameNavigation(expected, { ...cleared, navSeq: 13 }), 'leaving and returning counts as navigation');
+  }
+});
+
+test('Undo rechecks current focus and navigation when its animation frame runs', () => {
+  const expected = { navSeq: 12, projectId: 'paper', selected: 'a', page: 'library' as const };
+  const body = {} as HTMLElement;
+  const doc = { body, activeElement: body };
+  const frame = () => canRestoreUndoFocus(expected, expected, doc);
+  assert.equal(frame(), true);
+  doc.activeElement = { closest: () => null } as unknown as HTMLElement;
+  assert.equal(frame(), false, 'Search claimed focus after the notice disappeared');
+  doc.activeElement = body;
+  assert.equal(canRestoreUndoFocus(expected, { ...expected, navSeq: 14 }, doc), false);
 });

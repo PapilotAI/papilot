@@ -13,11 +13,6 @@ export interface PrefetchedTimelineResponse {
   partial?: boolean;
 }
 
-export interface PrefetchedNotesEntry {
-  cacheKey: string;
-  notes: NoteResult[];
-}
-
 export interface TaskPrefetchMeta {
   updatedAt?: number;
   reviewRound?: number | null;
@@ -50,9 +45,22 @@ export class TimelineCacheStore {
   private readonly generations = new Map<string, number>();
   private readonly latestSequence = new Map<string, number>();
   private nextSequence = 1;
+  private readonly listeners = new Map<string, Set<(items: TimelineItem[]) => void>>();
 
   constructor(limit: number = TIMELINE_CACHE_LIMIT) {
     this.limit = Math.max(1, limit);
+  }
+
+  subscribe(taskId: string, receive: (items: TimelineItem[]) => void): () => void {
+    const listeners = this.listeners.get(taskId) ?? new Set();
+    this.listeners.set(taskId, listeners);
+    listeners.add(receive);
+    const current = this.get(taskId);
+    if (current) receive(current);
+    return () => {
+      listeners.delete(receive);
+      if (!listeners.size) this.listeners.delete(taskId);
+    };
   }
 
   get(taskId: string): TimelineItem[] | undefined {
@@ -132,6 +140,7 @@ export class TimelineCacheStore {
     this.items.delete(taskId);
     this.items.set(taskId, nextItems);
     this.evictIfNeeded(taskId, options.protectedTaskId);
+    this.listeners.get(taskId)?.forEach(receive => receive(nextItems));
 
     return { status: 'applied', items: nextItems, changed };
   }
@@ -200,9 +209,61 @@ export function noteResultsCacheKey(
   return JSON.stringify([meta.updatedAt ?? 0, meta.reviewRound ?? null, meta.reviewCounts ?? null, signature]);
 }
 
+type NoteResults = { notes: NoteResult[] };
+
+// Only speculative responses are retained, and only until the first foreground
+// read. Explicit reloads after a decision or a return must see the server state.
+export class NoteResultsCache {
+  private readonly completed = new Map<string, { key: string; at: number; result: NoteResults }>();
+  private readonly pending = new Map<string, {
+    key: string; promise: Promise<NoteResults>; controller: AbortController; claimed: boolean;
+  }>();
+
+  constructor(
+    private readonly load: (taskId: string, signal: AbortSignal, background: boolean) => Promise<NoteResults>,
+    private readonly now: () => number = () => Date.now(),
+  ) {}
+
+  read(taskId: string, key: string, speculative?: AbortSignal): Promise<NoteResults> {
+    const cached = this.completed.get(taskId);
+    if (cached) {
+      const fresh = cached.key === key && this.now() - cached.at < PREFETCH_FRESH_MS;
+      if (!fresh || !speculative) this.completed.delete(taskId);
+      if (fresh) return Promise.resolve(cached.result);
+    }
+    const active = this.pending.get(taskId);
+    if (active?.key === key && !active.controller.signal.aborted) {
+      if (!speculative) active.claimed = true;
+      return active.promise;
+    }
+    const controller = new AbortController();
+    const abort = () => { if (!entry.claimed) controller.abort(); };
+    const promise = this.load(taskId, controller.signal, Boolean(speculative)).then(result => {
+      if (!entry.claimed && !controller.signal.aborted && this.pending.get(taskId) === entry && Array.isArray(result.notes)) {
+        this.completed.set(taskId, { key, at: this.now(), result });
+        if (this.completed.size > TIMELINE_CACHE_LIMIT) this.completed.delete(this.completed.keys().next().value!);
+      }
+      return result;
+    }).finally(() => {
+      speculative?.removeEventListener('abort', abort);
+      if (this.pending.get(taskId) === entry) this.pending.delete(taskId);
+    });
+    const entry = { key, controller, promise, claimed: !speculative };
+    this.pending.set(taskId, entry);
+    speculative?.addEventListener('abort', abort, { once: true });
+    return promise;
+  }
+
+  delete(taskId: string) {
+    this.completed.delete(taskId);
+    this.pending.get(taskId)?.controller.abort();
+    this.pending.delete(taskId);
+  }
+}
+
 interface InFlightPrefetch {
   controller: AbortController;
-  promise: Promise<void>;
+  timeline?: Promise<void>;
   leaveTimer: ReturnType<typeof setTimeout> | null;
   promoted: boolean;
 }
@@ -302,7 +363,7 @@ export class TaskPrefetcher {
   }
 
   getInFlight(taskId: string): Promise<void> | undefined {
-    return this.inFlight.get(taskId)?.promise;
+    return this.inFlight.get(taskId)?.timeline;
   }
 
   isPromoted(taskId: string): boolean {
@@ -365,30 +426,33 @@ export class TaskPrefetcher {
     const controller = new AbortController();
     const entry: InFlightPrefetch = {
       controller,
-      promise: Promise.resolve(),
       leaveTimer: null,
       promoted: false,
     };
     this.inFlight.set(taskId, entry);
 
-    entry.promise = (async () => {
+    // The leave timer still owns speculative notes after the timeline resolves.
+    // Polling only joins the timeline and resumes normal reads as soon as it lands.
+    const finish = () => {
+      if (this.inFlight.get(taskId) !== entry) return;
+      if (entry.leaveTimer !== null) clearTimeout(entry.leaveTimer);
+      this.inFlight.delete(taskId);
+    };
+    entry.timeline = (async () => {
       try {
         const items = await this.callbacks.loadTimeline(taskId, controller.signal);
-        if (controller.signal.aborted || !items) return;
+        if (controller.signal.aborted || !items) return finish();
         this.completed.set(taskId, { at: this.now(), updatedAt: meta.updatedAt ?? 0 });
         if (this.completed.size > 16) this.completed.delete(this.completed.keys().next().value!);
         if (this.callbacks.loadNoteResults && hasNoteResultItems(items) && (entry.promoted || this.callbacks.canPrefetch(taskId))) {
-          await this.callbacks.loadNoteResults(taskId, items, meta, controller.signal);
+          entry.timeline = undefined;
+          void this.callbacks.loadNoteResults(taskId, items, meta, controller.signal).then(finish, finish);
+          return;
         }
       } catch {
-        // Prefetch is strictly speculative and must never raise error toasts or alter offline UI.
-      } finally {
-        const current = this.inFlight.get(taskId);
-        if (current?.controller === controller) {
-          if (current.leaveTimer !== null) clearTimeout(current.leaveTimer);
-          this.inFlight.delete(taskId);
-        }
+        // Speculation must never raise error toasts or alter offline UI.
       }
+      finish();
     })();
   }
 }

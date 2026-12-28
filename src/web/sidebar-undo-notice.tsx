@@ -9,8 +9,29 @@ export interface SidebarUndoItem {
   taskId: string;
   projectId: string;
   title: string;
-  wasSelected: boolean;
-  navigatedAway: boolean;
+  restore: SidebarNavigation | null;
+}
+
+export interface SidebarNavigation {
+  navSeq: number;
+  page: 'manuscript' | 'library' | 'git';
+  projectId: string;
+  selected: string;
+}
+
+// Archiving the selected task clears only its selection. The underlying
+// workspace page stays put, even when it was Library or Version Management.
+export function afterArchive(origin: SidebarNavigation): SidebarNavigation {
+  return { ...origin, selected: '', navSeq: origin.navSeq + 1 };
+}
+
+export function sameNavigation(a: SidebarNavigation, b: SidebarNavigation): boolean {
+  return a.navSeq === b.navSeq && a.page === b.page && a.projectId === b.projectId && a.selected === b.selected;
+}
+
+export function canRestoreUndoFocus(expected: SidebarNavigation, current: SidebarNavigation, doc: Pick<Document, 'activeElement' | 'body'>): boolean {
+  const active = doc.activeElement;
+  return sameNavigation(expected, current) && (!active || active === doc.body || Boolean(active.closest('.sidebar-undo-notice')));
 }
 
 export interface PausableDismissTimerDeps {

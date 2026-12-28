@@ -119,8 +119,8 @@ import { WelcomeHome } from './welcome-home.tsx';
 import { OnboardingWizard } from './onboarding-wizard.tsx';
 import { markOnboardingSeen, readOnboardingSeen, resolveFirstRunOnboarding } from './onboarding.ts';
 import { useSidebarShiftGuard } from './sidebar-shift-guard.ts';
-import { SidebarUndoNotice, type SidebarUndoItem } from './sidebar-undo-notice.tsx';
-import { TaskPrefetcher, TimelineCacheStore, noteResultsCacheKey, type PrefetchedNotesEntry } from './task-prefetch.ts';
+import { afterArchive, canRestoreUndoFocus, sameNavigation, SidebarUndoNotice, type SidebarNavigation, type SidebarUndoItem } from './sidebar-undo-notice.tsx';
+import { NoteResultsCache, TaskPrefetcher, TimelineCacheStore, noteResultsCacheKey } from './task-prefetch.ts';
 import { setPresence } from './overleaf-presence.ts';
 import type { OutlineItem, PdfHandle, PdfHistoryActions, Rect } from './pdf-view.tsx';
 import './style.css';
@@ -1088,6 +1088,12 @@ const NO_REQUESTS: PendingRequest[] = [];
 function ChatItems({ taskId, version, working, store, protectedTaskId, children }: { taskId: string; version: string; working: boolean; store: TimelineCacheStore; protectedTaskId?: string; children: (history: ChatTimeline) => React.ReactNode }) {
   const [items, setItems] = useState(() => store.get(taskId));
   const [error, setError] = useState('');
+  // A newer hover read can win the race with this chat's final refresh.
+  // Keep the last published items mounted even if the LRU later evicts them.
+  useLayoutEffect(() => store.subscribe(taskId, next => {
+    setItems(next);
+    setError('');
+  }), [store, taskId]);
   const [request] = useState(() => new ReadRequest<{ items: TimelineItem[]; revision?: string; partial?: boolean }>());
   const load = useCallback(async (full = false) => {
     const prepared = store.prepareRequest(taskId, { full });
@@ -1099,7 +1105,6 @@ function ChatItems({ taskId, version, working, store, protectedTaskId, children 
           needsFull = true;
           return;
         }
-        if (applied.status === 'applied') { setItems(applied.items); setError(''); }
       });
       if (needsFull && !full) await load(true);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
@@ -1200,7 +1205,8 @@ function App() {
   const [timelineError, setTimelineError] = useState({ taskId: '', message: '' });
   const snapshotRef = useRef<Snapshot | null>(null);
   const [timelineStore] = useState(() => new TimelineCacheStore());
-  const noteResultsCache = useRef(new Map<string, PrefetchedNotesEntry>());
+  const [noteResultsCache] = useState(() => new NoteResultsCache((id, signal, background) =>
+    api<{ notes: NoteResult[] }>(`/tasks/${id}/note-results`, undefined, signal, undefined, background ? 'low' : 'auto')));
   // A tag (or untagged JSON); empty while the app shows a locally changed snapshot.
   const snapshotText = useRef('');
   const composers = useRef(new Map<string, ComposerDraft>());
@@ -1350,9 +1356,7 @@ function App() {
   };
   // Without a task, the main area shows the manuscript or a tool from the
   // sidebar's Tools menu, such as the reference check.
-  const [page, setPage] = useState<'manuscript' | 'library' | 'git'>(() => browserStorage.getItem('papilot:page') === 'git' ? 'git' : 'manuscript');
-  const pageRef = useRef(page);
-  pageRef.current = page;
+  const [page, setPage] = useState<SidebarNavigation['page']>(() => browserStorage.getItem('papilot:page') === 'git' ? 'git' : 'manuscript');
   useEffect(() => { browserStorage.setItem('papilot:page', page); }, [page]);
   const [region, setRegion] = useState(false);
   const [activeNote, setActiveNote] = useState('');
@@ -1480,21 +1484,6 @@ function App() {
     const next = { ...previous, tasks: previous.tasks.some(current => current.id === saved.id) ? previous.tasks.map(current => current.id === saved.id && current.updatedAt <= saved.updatedAt ? saved : current) : [...previous.tasks, saved] };
     snapshotRef.current = next; snapshotText.current = ''; setState(next);
   }, [snapshotRequest]);
-  const storeNoteResultsCache = useCallback((taskId: string, entry: PrefetchedNotesEntry) => {
-    noteResultsCache.current.delete(taskId);
-    noteResultsCache.current.set(taskId, entry);
-    while (noteResultsCache.current.size > 8) {
-      let victim: string | undefined;
-      for (const key of noteResultsCache.current.keys()) {
-        if (key !== selectedRef.current && key !== taskId) {
-          victim = key;
-          break;
-        }
-      }
-      if (!victim) break;
-      noteResultsCache.current.delete(victim);
-    }
-  }, []);
   const [taskPrefetcher] = useState(() => new TaskPrefetcher({
     canPrefetch: taskId => {
       if (!taskId || selectedRef.current === taskId) return false;
@@ -1528,11 +1517,7 @@ function App() {
       return loadAttempt();
     },
     loadNoteResults: async (taskId, items, meta, signal) => {
-      const cacheKey = noteResultsCacheKey(items, meta);
-      if (noteResultsCache.current.get(taskId)?.cacheKey === cacheKey) return;
-      const result = await api<{ notes: NoteResult[] }>(`/tasks/${taskId}/note-results`, undefined, signal, undefined, 'low');
-      if (signal.aborted || !Array.isArray(result.notes)) return;
-      storeNoteResultsCache(taskId, { cacheKey, notes: result.notes });
+      await noteResultsCache.read(taskId, noteResultsCacheKey(items, meta), signal);
     },
   }));
   const refreshTimeline = useCallback(async (selection: string, full = false): Promise<void> => {
@@ -1623,7 +1608,7 @@ function App() {
         }
         // Tell the author what changed while they were in another tab or app.
         if (previous && notifying() && (document.hidden || !document.hasFocus()) && !popoutFocused()) for (const alert of taskAlerts(previous, next, notificationState().events)) void notify(alert, id => { setSelected(id); setSidebar(false); setSettings(false); });
-        for (const id of composers.current.keys()) if (!next.tasks.some(t => t.id === id)) { composers.current.delete(id); timelineStore.delete(id); noteResultsCache.current.delete(id); taskPrefetcher.forget(id); browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); }
+        for (const id of composers.current.keys()) if (!next.tasks.some(t => t.id === id)) { composers.current.delete(id); timelineStore.delete(id); noteResultsCache.delete(id); taskPrefetcher.forget(id); browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); }
         setDeleteTarget(current => current && !next.tasks.some(t => t.id === current.id) ? null : current);
         setEditingPaper(current => current && !next.projects.some(p => p.id === current.id) ? null : current);
         for (const id of answerDrafts.current.keys()) if (!next.requests.some(r => r.id === id)) answerDrafts.current.delete(id);
@@ -1818,26 +1803,26 @@ function App() {
   const taskListResetSignature = `${project?.id || ''}\n${showArchived ? '1' : '0'}\n${taskSearch}\n${sidebarShown ? '1' : '0'}`;
   const shiftGuard = useSidebarShiftGuard(taskListOrderSignature, taskListResetSignature);
   const [archiveUndo, setArchiveUndo] = useState<SidebarUndoItem | null>(null);
-  const archiveUndoRef = useRef(archiveUndo);
-  archiveUndoRef.current = archiveUndo;
   const [archiveUndoBusy, setArchiveUndoBusy] = useState(false);
   const archiveUndoSeq = useRef(0);
-  const navSeqRef = useRef(0);
-  const lastNavKeyRef = useRef('');
-  const navKey = `${project?.id || ''}\n${selected}\n${page}`;
-  if (lastNavKeyRef.current !== navKey) {
-    lastNavKeyRef.current = navKey;
-    navSeqRef.current += 1;
-  }
-  useEffect(() => {
-    setArchiveUndo(current => {
-      if (!current || current.navigatedAway) return current;
-      if ((selected && selected !== current.taskId) || page !== 'manuscript') {
-        return { ...current, navigatedAway: true };
-      }
-      return current;
+  const navigation = useRef<SidebarNavigation>({ navSeq: 0, projectId: project?.id || '', selected, page });
+  useLayoutEffect(() => {
+    const current = navigation.current;
+    const next = { navSeq: current.navSeq, projectId: project?.id || '', selected, page };
+    if (!sameNavigation(current, next)) navigation.current = { ...next, navSeq: current.navSeq + 1 };
+  }, [project?.id, selected, page]);
+  // Queue the frame only after React has committed the restored row and selection.
+  const undoFocus = useRef<{ seq: number; taskId: string; expected: SidebarNavigation } | null>(null);
+  useLayoutEffect(() => {
+    const pending = undoFocus.current;
+    if (!pending || archiveUndo) return;
+    undoFocus.current = null;
+    const frame = requestAnimationFrame(() => {
+      if (archiveUndoSeq.current !== pending.seq || !canRestoreUndoFocus(pending.expected, navigation.current, document)) return;
+      sidebarRef.current?.querySelector<HTMLElement>(`.task-row[data-task="${CSS.escape(pending.taskId)}"] .task-link`)?.focus();
     });
-  }, [selected, page]);
+    return () => cancelAnimationFrame(frame);
+  }, [archiveUndo]);
   useEffect(() => {
     if (!archiveUndo || archiveUndoBusy) return;
     if (project?.id && archiveUndo.projectId !== project.id) {
@@ -2275,55 +2260,35 @@ function App() {
   }
   async function archiveTask(target: Task) {
     const archived = !target.archivedAt;
-    const startSelected = selectedRef.current;
-    const startProjectId = currentProjectRef.current;
-    const startPage = pageRef.current;
-    const startNavSeq = navSeqRef.current;
-    const wasSelected = startSelected === target.id;
+    const origin = navigation.current;
     const endUserAction = shiftGuard.beginUserAction();
     try {
       if (!await action('/tasks/' + target.id + '/archive', { archived }, false)) return;
-      const userNavigatedDuringRequest = navSeqRef.current !== startNavSeq
-        || selectedRef.current !== startSelected
-        || currentProjectRef.current !== startProjectId
-        || pageRef.current !== startPage;
-      const stillViewingTarget = !userNavigatedDuringRequest
-        && selectedRef.current === target.id
-        && currentProjectRef.current === target.projectId
-        && pageRef.current === startPage;
-      if (archived && stillViewingTarget) {
+      const stayed = sameNavigation(origin, navigation.current) && origin.projectId === target.projectId;
+      const restore = archived && stayed && origin.selected === target.id ? origin : null;
+      if (restore) {
         setProjectId(target.projectId);
         setSelected('');
       }
-      if (!userNavigatedDuringRequest && currentProjectRef.current === target.projectId) {
-        setShowArchived(false);
-      }
+      if (stayed) setShowArchived(false);
       await refresh(true);
-      const expectedSelected = archived && stillViewingTarget ? '' : startSelected;
-      const navigatedDuringRefresh = selectedRef.current !== expectedSelected
-        || currentProjectRef.current !== startProjectId
-        || pageRef.current !== startPage;
-      const navigatedAway = userNavigatedDuringRequest
-        || navigatedDuringRefresh
-        || (selectedRef.current !== '' && selectedRef.current !== target.id)
-        || pageRef.current !== 'manuscript';
       if (archived) {
-        if (currentProjectRef.current === target.projectId) {
+        if (navigation.current.projectId === target.projectId) {
           setArchiveUndo({
             seq: ++archiveUndoSeq.current,
             taskId: target.id,
             projectId: target.projectId,
             title: target.title,
-            wasSelected,
-            navigatedAway,
+            restore,
           });
         }
       } else {
         setArchiveUndo(current => current?.taskId === target.id ? null : current);
       }
-      if (!userNavigatedDuringRequest && !navigatedDuringRefresh) {
-        requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.task-search input')?.focus());
-      }
+      const expected = restore ? afterArchive(restore) : origin;
+      if (stayed) requestAnimationFrame(() => {
+        if (sameNavigation(expected, navigation.current)) document.querySelector<HTMLInputElement>('.task-search input')?.focus();
+      });
     } finally {
       endUserAction();
     }
@@ -2331,30 +2296,27 @@ function App() {
   async function undoArchiveTask(notice: SidebarUndoItem) {
     if (archiveUndoBusy) return;
     setArchiveUndoBusy(true);
-    const startSelected = selectedRef.current;
-    const startProjectId = currentProjectRef.current;
-    const startPage = pageRef.current;
-    const startNavSeq = navSeqRef.current;
+    const start = navigation.current;
     const endUserAction = shiftGuard.beginUserAction();
     try {
       if (!await action('/tasks/' + notice.taskId + '/archive', { archived: false }, false)) return;
       await refresh(true);
-      const latestNotice = archiveUndoRef.current?.seq === notice.seq ? archiveUndoRef.current : notice;
-      const stayedInContext = navSeqRef.current === startNavSeq
-        && selectedRef.current === startSelected
-        && currentProjectRef.current === startProjectId
-        && pageRef.current === startPage;
-      const focusStillUnclaimed = !document.activeElement
-        || document.activeElement === document.body
-        || Boolean(document.activeElement.closest('.sidebar-undo-notice'));
       setArchiveUndo(current => current?.seq === notice.seq ? null : current);
-      if (notice.wasSelected && !latestNotice.navigatedAway && stayedInContext) {
-        setProjectId(notice.projectId);
-        setSelected(notice.taskId);
-        setPage('manuscript');
+      if (archiveUndoSeq.current !== notice.seq || !sameNavigation(start, navigation.current)) return;
+      const origin = notice.restore;
+      const restore = origin && sameNavigation(afterArchive(origin), start);
+      if (restore) {
+        // Restore the chat in the same commit. Otherwise the temporary New task
+        // panel can autofocus its composer before the chat comes forward.
+        const restored = snapshotRef.current?.tasks.find(item => item.id === origin.selected);
+        if (restored && restored.mode !== 'citations') panelsRef.current.reveal(chatTab(restored.id), { show: false, preview: true, visible: tabOpen });
+        setProjectId(origin.projectId);
+        setSelected(origin.selected);
+        setPage(origin.page);
       }
-      if (stayedInContext && focusStillUnclaimed) {
-        requestAnimationFrame(() => document.querySelector<HTMLElement>(`.task-row[data-task="${CSS.escape(notice.taskId)}"] .task-link`)?.focus());
+      if (canRestoreUndoFocus(start, navigation.current, document)) {
+        const expected = restore ? { ...origin, navSeq: start.navSeq + 1 } : start;
+        undoFocus.current = { seq: notice.seq, taskId: notice.taskId, expected };
       }
     } finally {
       endUserAction();
@@ -2377,7 +2339,7 @@ function App() {
     shiftGuard.markUserAction();
     if (selectedRef.current === target.id) { setProjectId(target.projectId); setSelected(''); }
     if (bulkTarget?.action === 'delete') {
-      browserStorage.removeItem('papilot:draft:' + target.id); browserStorage.removeItem('papilot:draft-skill:' + target.id); clearTaskStashStorage(target.id); clearTaskPastedStorage(target.id); clearTaskVisitStorage(target.id); composers.current.delete(target.id); timelineStore.delete(target.id); noteResultsCache.current.delete(target.id); taskPrefetcher.forget(target.id);
+      browserStorage.removeItem('papilot:draft:' + target.id); browserStorage.removeItem('papilot:draft-skill:' + target.id); clearTaskStashStorage(target.id); clearTaskPastedStorage(target.id); clearTaskVisitStorage(target.id); composers.current.delete(target.id); timelineStore.delete(target.id); noteResultsCache.delete(target.id); taskPrefetcher.forget(target.id);
     }
     snapshotText.current = '';
     setState(previous => previous ? bulkTarget?.action === 'archive'
@@ -2390,7 +2352,7 @@ function App() {
   function taskDeleted(id: string) {
     shiftGuard.markUserAction();
     const removed = snapshotRef.current?.tasks.find(t => t.id === id);
-    browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); composers.current.delete(id); timelineStore.delete(id); noteResultsCache.current.delete(id); taskPrefetcher.forget(id);
+    browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); composers.current.delete(id); timelineStore.delete(id); noteResultsCache.delete(id); taskPrefetcher.forget(id);
     setDeleteTarget(null);
     setArchiveUndo(current => current?.taskId === id ? null : current);
     if (selectedRef.current === id) { if (removed) setProjectId(removed.projectId); setSelected(''); }
@@ -3534,19 +3496,12 @@ function App() {
   // that is not the open one.
   const noteResultRequests: Pick<ComponentProps<typeof NoteResultsProvider>, 'read' | 'returnRequest' | 'optionsRequest' | 'previewRequest'> = {
     read: id => {
-      const cached = noteResultsCache.current.get(id);
-      if (cached) {
-        const liveTask = snapshotRef.current?.tasks.find(item => item.id === id);
-        const items = timelineStore.get(id) || [];
-        const expectedKey = noteResultsCacheKey(items, {
-          updatedAt: liveTask?.updatedAt,
-          reviewRound: liveTask?.review?.round,
-          reviewCounts: liveTask?.review?.counts,
-        });
-        noteResultsCache.current.delete(id);
-        if (cached.cacheKey === expectedKey) return Promise.resolve({ notes: cached.notes });
-      }
-      return api<{ notes: NoteResult[] }>(`/tasks/${id}/note-results`);
+      const liveTask = snapshotRef.current?.tasks.find(item => item.id === id);
+      return noteResultsCache.read(id, noteResultsCacheKey(timelineStore.get(id) || [], {
+        updatedAt: liveTask?.updatedAt,
+        reviewRound: liveTask?.review?.round,
+        reviewCounts: liveTask?.review?.counts,
+      }));
     },
     returnRequest: isPlayground ? undefined : changeReturnedNote,
     optionsRequest: (id, key, body) => body ? api(`/tasks/${id}/note-options`, { key, ...body }) : api(`/tasks/${id}/note-options?key=${encodeURIComponent(key)}`),

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import staticFiles from '@fastify/static';
-import { chromium, expect } from './playwright.mjs';
+import { afterRender, chromium, expect } from './playwright.mjs';
 
 fs.mkdirSync('test-results', { recursive: true });
 
@@ -38,16 +38,17 @@ const makeTask = (id, overrides = {}) => ({
 const errors = [];
 
 async function setupFixture(options = {}) {
-  const { extraTasks = 0, bumpRenameTimestamp = false, ...contextOptions } = options;
+  const { extraTasks = 0, bumpRenameTimestamp = false, panels, ...contextOptions } = options;
   const context = await browser.newContext({
     locale: 'en-US',
     viewport: { width: 1200, height: 780 },
     ...contextOptions,
   });
-  await context.addInitScript(() => {
+  await context.addInitScript(layout => {
+    if (layout) localStorage.setItem('papilot:panels', JSON.stringify(layout));
     localStorage.setItem('papilot:project', 'paper');
     localStorage.setItem('papilot:task', 't-top');
-  });
+  }, panels);
   const page = await context.newPage();
   page.on('pageerror', err => errors.push(err.message));
 
@@ -136,7 +137,12 @@ async function setupFixture(options = {}) {
     };
   }
 
+  const note = {
+    key: 'm-notes-u1:0', itemId: 'm-notes-u1', index: 0, round: 1, state: 'waiting',
+    note: itemsByTask['t-notes'].items[0].meta.notes[0], changes: [], returned: false,
+  };
   const holds = {
+    notes: null,
     archive: null,
     items: new Map(),
   };
@@ -157,6 +163,12 @@ async function setupFixture(options = {}) {
     if (pathname.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
     if (pathname.endsWith('/files')) return json({ document: null, files: [] });
     if (pathname.endsWith('/skills')) return json({ skills: [] });
+    if (pathname.endsWith('/library')) return json({
+      bibs: [], entries: [], citations: [], absent: [], missing: [], duplicates: [], similar: [], suggestions: [],
+      checks: {}, pending: 0, confirmed: {}, uncited: 0, library: { pending: 0, entries: {} },
+    });
+    if (pathname.endsWith('/git/history')) return json({ versions: [], next: null });
+    if (pathname.endsWith('/git/overview')) return json({ worktrees: [], commits: [], truncated: false });
     if (pathname.endsWith('/git')) return json({ files: [], branch: 'main' });
     if (pathname.endsWith('/manuscript')) return json({ git: { files: [] }, annotations: [], build: { status: 'ready', current: true } });
 
@@ -165,13 +177,13 @@ async function setupFixture(options = {}) {
       const id = decodeURIComponent(itemsMatch[1]);
       const since = url.searchParams.get('since') || '';
       log.items.push({ id, since, at: Date.now() });
+      const entry = itemsByTask[id] || { revision: 'rev-0', items: [] };
       const hold = holds.items.get(id);
       if (hold) {
         if (hold.once) holds.items.delete(id);
         if (hold.delayMs) await new Promise(r => setTimeout(r, hold.delayMs));
         if (hold.promise) await hold.promise;
       }
-      const entry = itemsByTask[id] || { revision: 'rev-0', items: [] };
       if (since && since === entry.revision) {
         return json({ items: [], revision: entry.revision, partial: true });
       }
@@ -182,11 +194,8 @@ async function setupFixture(options = {}) {
     if (notesMatch) {
       const id = decodeURIComponent(notesMatch[1]);
       log.noteResults.push({ id, at: Date.now() });
-      return json({
-        notes: id === 't-notes'
-          ? [{ key: 'note-1', itemId: 'm-notes-u1', index: 0, round: 1, state: 'waiting', note: { id: 'note-1', where: 'Page 1', quote: 'Theorem 1', comment: 'Clarify bound' }, changes: [] }]
-          : [],
-      });
+      if (holds.notes) await holds.notes;
+      return json({ notes: id === 't-notes' ? [note] : [] });
     }
 
     const renameMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/rename$/);
@@ -241,10 +250,138 @@ async function setupFixture(options = {}) {
   await page.goto(baseUrl);
   await expect(page.locator('.task-row')).toHaveCount(tasks.length);
   await expect(page.locator('[data-task="t-top"]')).toHaveClass(/\bactive\b/);
-  return { context, page, snapshot, log, holds };
+  return { context, page, snapshot, log, holds, note, itemsByTask };
+}
+
+async function checkPendingNotes() {
+  const { context, page, snapshot, holds, log } = await setupFixture();
+  const pending = Promise.withResolvers();
+  holds.notes = pending.promise;
+  try {
+    const row = page.locator('[data-task="t-notes"]');
+    await row.hover();
+    await expect.poll(() => log.noteResults.length).toBe(1);
+    await row.locator('.task-link').click();
+    await expect(page.getByText('Prefetched notes response ready.')).toBeVisible();
+    // Two consecutive automatic snapshot polls must complete while notes are held.
+    for (const title of ['First snapshot', 'Second snapshot']) {
+      snapshot.tasks.find(task => task.id === 't-top').title = title;
+      await expect(page.locator('[data-task="t-top"] .task-title')).toHaveText(title);
+    }
+    assert.equal(log.noteResults.length, 1, 'selection must join the pending notes request');
+  } finally {
+    pending.resolve();
+  }
+  await expect(page.locator('.note-return-toggle')).toHaveAccessibleName('Note 1 · Return to manuscript');
+  assert.equal(log.noteResults.length, 1);
+  await context.close();
+}
+
+async function checkExpiredNotes(hoverAgain) {
+  const { context, page, note, log } = await setupFixture();
+  await page.clock.setFixedTime(now);
+  const row = page.locator('[data-task="t-notes"]');
+  const response = page.waitForResponse(res => res.url().endsWith('/t-notes/note-results'));
+  await row.hover();
+  await (await response).finished();
+  await afterRender(page);
+  await page.mouse.move(700, 400);
+  // A different session returned the annotation without updating the task.
+  note.returned = true;
+  note.undoReturnAt = now;
+  await page.clock.setFixedTime(now + 3001);
+  if (hoverAgain) {
+    await row.hover();
+    await expect.poll(() => log.noteResults.length).toBe(2);
+    await row.locator('.task-link').click();
+  } else {
+    // Keyboard selection bypasses speculative pointer reads.
+    await row.locator('.task-link').press('Enter');
+  }
+  await expect(page.locator('.note-return-toggle')).toHaveAccessibleName('Note 1 · Undo return to manuscript');
+  assert.equal(log.noteResults.length, 2);
+  await context.close();
+}
+
+async function checkSecondaryChat() {
+  const { context, page, snapshot, holds, itemsByTask } = await setupFixture({
+    viewport: { width: 1500, height: 900 },
+    panels: { groups: [
+      { id: 'g1', dock: 'right', tabs: ['new', 'chat:t-top'], selected: 'chat:t-top' },
+      { id: 'g2', dock: 'left', tabs: ['chat:t-older'], selected: 'chat:t-older' },
+    ], sizes: {} },
+  });
+  const chat = page.locator('[data-pane="chat:t-older"]');
+  await expect(chat.getByText('Theorem 4 checked.')).toBeVisible();
+  const delayed = Promise.withResolvers();
+  holds.items.set('t-older', { once: true, promise: delayed.promise });
+  try {
+    const task = snapshot.tasks.find(task => task.id === 't-older');
+    task.updatedAt++;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect.poll(() => holds.items.has('t-older')).toBe(false);
+    const previous = itemsByTask['t-older'];
+    itemsByTask['t-older'] = {
+      revision: 'rev-old-2',
+      items: [...previous.items, { id: 'final', taskId: task.id, type: 'assistant', text: 'Final reply.', createdAt: now }],
+    };
+    await page.locator('[data-task="t-older"]').hover();
+    await expect(chat.getByText('Final reply.')).toBeVisible();
+    const older = page.waitForResponse(response => response.url().includes('/t-older/items?'));
+    delayed.resolve();
+    await (await older).finished();
+  } finally {
+    delayed.resolve();
+  }
+  await afterRender(page);
+  await expect(chat.getByText('Final reply.')).toBeVisible();
+  await expect(page.locator('[data-task="t-top"]')).toHaveClass(/\bactive\b/);
+  await context.close();
+}
+
+async function checkUndoContext() {
+  const { context, page } = await setupFixture();
+  const row = page.locator('[data-task="t-older"]');
+  const undo = page.locator('.sidebar-undo-button');
+  const search = page.locator('.task-search input');
+  for (const origin of ['library', 'git']) {
+    const link = page.locator('.' + origin + '-link');
+    await link.click();
+    await expect(link).toHaveAttribute('aria-current', 'page');
+    await row.locator('.task-link').click();
+    await expect(row).toHaveClass(/\bactive\b/);
+    await row.locator('.more-button').click();
+    await page.getByRole('menuitem', { name: 'Archive task', exact: true }).click();
+    await expect(link).toHaveAttribute('aria-current', 'page');
+    await expect(undo).toBeVisible();
+    if (origin === 'git') {
+      // Claim focus between React removing the notice and the next animation frame.
+      await undo.evaluate(button => {
+        const observer = new MutationObserver(() => {
+          if (button.isConnected) return;
+          observer.disconnect();
+          document.querySelector('.task-search input').focus();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+      });
+    }
+    await undo.click();
+    await expect(undo).toHaveCount(0);
+    await afterRender(page);
+    await expect(row).toHaveClass(/\bactive\b/);
+    await expect(link).not.toHaveAttribute('aria-current', 'page');
+    await expect(origin === 'git' ? search : row.locator('.task-link')).toBeFocused();
+  }
+  await context.close();
 }
 
 try {
+  await checkPendingNotes();
+  await checkExpiredNotes(true);
+  await checkExpiredNotes(false);
+  await checkSecondaryChat();
+  await checkUndoContext();
+
   // 1. Core Triage Suite (Desktop Light): Prefetch, Shift Guard (click + dblclick + open menu + rename), IME Rename, Undo (hover + focus real-clock pause + async nav races)
   const f = await setupFixture({ colorScheme: 'light', bumpRenameTimestamp: true });
   const { page, snapshot, log, holds } = f;
