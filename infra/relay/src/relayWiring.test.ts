@@ -804,7 +804,7 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
     );
     const base = shareOrigin + "/api/author/shares/" + created.shareId;
     const headers = { authorization: "Bearer " + created.authorKey };
-    const link = { "X-Share-Token": created.linkUrl.slice((shareOrigin + "/s/#").length) };
+    const link = { "X-Share-Token": created.linkUrl.slice((shareOrigin + "/#").length) };
     const upload = (bytes: string) =>
       handle(
         svc,

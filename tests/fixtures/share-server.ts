@@ -101,7 +101,7 @@ export class FakeShareServer {
       const share: Share = { shareId, ownerUserId: user, title, authorName: body.authorName ?? null, status: 'active',
         linkTokenHash: hash(linkToken), authorKeyHash: hash(authorKey), nextSeq: 0, createdAt: now, expiresAt: new Date(this.now() + days * 86_400_000).toISOString(), revokedAt: null, pdf: null, participants: [], comments: [] };
       this.shares.set(shareId, share);
-      return { status: 201, body: { shareId, authorKey, shareOrigin: this.origin, linkUrl: `${this.linkOrigin ?? this.origin}/s/#${linkToken}`, expiresAt: share.expiresAt } };
+      return { status: 201, body: { shareId, authorKey, shareOrigin: this.origin, linkUrl: `${this.linkOrigin ?? this.origin}/#${linkToken}`, expiresAt: share.expiresAt } };
     }
     const author = /^\/api\/author\/shares\/([^/]+)(\/.*)?$/.exec(path);
     if (author) {

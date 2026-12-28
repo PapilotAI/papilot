@@ -162,7 +162,7 @@ describe("client compatibility", () => {
           shareId: expect.stringMatching(/^shr_[a-z2-7]{20}$/),
           authorKey: expect.stringMatching(/^[\w-]{43}$/),
           shareOrigin: "https://share.papilot.ai",
-          linkUrl: expect.stringMatching(/^https:\/\/share\.papilot\.ai\/s\/#[\w-]{22}$/),
+          linkUrl: expect.stringMatching(/^https:\/\/share\.papilot\.ai\/#[\w-]{22}$/),
           expiresAt: expect.any(String),
         });
         const days = (Date.parse(created.expiresAt) - Date.now()) / 86_400_000;

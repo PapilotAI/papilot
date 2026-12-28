@@ -38,8 +38,8 @@ it("keeps links, PDFs and comments across restarts and gives each run a new deve
       expect(created.status).toBe(201);
       const share = (await created.json()) as ShareCreateResponse;
       expect(share.shareOrigin).toBe(origin);
-      expect(share.linkUrl.startsWith(origin + "/s/#")).toBe(true);
-      link = { [SHARE_HEADER_LINK]: share.linkUrl.slice((origin + "/s/#").length) };
+      expect(share.linkUrl.startsWith(origin + "/#")).toBe(true);
+      link = { [SHARE_HEADER_LINK]: share.linkUrl.slice((origin + "/#").length) };
 
       const upload = (announced: string) =>
         first.fetch(
@@ -107,7 +107,7 @@ it("keeps links, PDFs and comments across restarts and gives each run a new deve
       expect(participant.displayName).toBe("Ada");
       expect(comments.map((comment) => comment.body)).toEqual(["Kept"]);
       // A path that cannot be decoded names no file.
-      expect((await second.fetch(new Request(origin + "/s/%zz.js"))).status).toBe(404);
+      expect((await second.fetch(new Request(origin + "/%zz.js"))).status).toBe(404);
     } finally {
       await second.close();
     }

@@ -131,7 +131,7 @@ const create = async (user = "owner") => {
       }),
     ),
   );
-  const linkToken = share.linkUrl.slice((origin + "/s/#").length);
+  const linkToken = share.linkUrl.slice((origin + "/#").length);
   const author = { authorization: "Bearer " + share.authorKey };
   const path = "/api/author/shares/" + share.shareId;
   const link = { "X-Share-Token": linkToken };
@@ -223,36 +223,26 @@ it("logs safe SQL and object store failure categories without request or driver 
   for (const value of sensitive) expect(logs).not.toContain(value);
 });
 
-it("redirects viewer entry points and limits SPA fallback to extensionless GET and HEAD paths", async () => {
+it("serves the viewer at the root and its files by name, without a fallback for other paths", async () => {
+  const get = (path: string, method: string) =>
+    Effect.runPromise(handle(service, new Request(origin + path, { method })));
   for (const method of ["GET", "HEAD"]) {
-    for (const path of ["/", "/s"]) {
-      const response = await Effect.runPromise(
-        handle(service, new Request(origin + path + "?old=1#secret", { method })),
-      );
-      expect(response.status).toBe(302);
-      expect(response.headers.get("location")).toBe("/s/");
-      expect(response.headers.get("referrer-policy")).toBe("no-referrer");
-      expect(response.body).toBeNull();
-    }
-    for (const path of ["/s/", "/s/deep/link"]) {
-      const response = await Effect.runPromise(
-        handle(service, new Request(origin + path, { method })),
-      );
-      expect(response.status).toBe(200);
-      expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
-      if (method === "HEAD") expect(response.body).toBeNull();
-      else expect(await response.text()).toBe("Viewer");
-    }
-    await send(404, method, "/s/assets/viewer-missing.js?v=1");
-    await send(404, method, "/s/assets/missing%2Ecss");
-    // Only the last segment decides, however long the path before it is.
-    await send(200, method, "/s/v1.2/deep");
-    await send(200, method, "/s/" + ".".repeat(200_000) + "/");
-    await send(404, method, "/s/" + "%2e".repeat(60_000) + "/x.js");
-    await send(404, method, "/api/unknown");
+    const page = await get("/?old=1#secret", method);
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(page.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(page.headers.get("cache-control")).toBeNull();
+    if (method === "HEAD") expect(page.body).toBeNull();
+    else expect(await page.text()).toBe("Viewer");
+    for (const path of ["/s/", "/deep/link", "/assets/viewer-missing.js?v=1", "/assets/missing%2Ecss"])
+      await send(404, method, path);
+    // Nothing under /api/ is ever answered with a file, and no answer there is stored.
+    const unknown = await get("/api/unknown", method);
+    expect(unknown.status).toBe(404);
+    expect(unknown.headers.get("cache-control")).toBe("private, no-store");
   }
-  await send(404, "POST", "/s");
-  await send(404, "POST", "/s/deep/link");
+  await send(404, "POST", "/");
+  await send(404, "POST", "/deep/link");
 });
 
 it("requires the link token, a participant token of the same share, or that share's author key", async () => {

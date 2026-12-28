@@ -96,7 +96,7 @@ test('a reviewer comments through the real share service and the author pulls th
     const shareId: string = created.body.shareId;
     const linkToken = String(created.body.linkUrl).split('#')[1]!;
     assert.match(linkToken, /^[A-Za-z0-9_-]{22}$/);
-    assert.equal(created.body.linkUrl, `${shareServer.origin}/s/#${linkToken}`);
+    assert.equal(created.body.linkUrl, `${shareServer.origin}/#${linkToken}`);
     assert.equal(created.body.uploading, false, 'the link is offered once the PDF is uploaded');
 
     // The reviewer opens the link: the share, then the PDF the author saw.
@@ -211,7 +211,7 @@ test('a reviewer comments through the real share service and the author pulls th
   }
 });
 
-// The share server serves the built viewer at /s/, as the Share Worker does.
+// The share server serves the built viewer at its root, as the Share Worker does.
 const viewerMissing = missing || (fs.existsSync(path.resolve('dist-share/index.html')) ? false : 'the share viewer is not built (npm run build:share)');
 
 test('a reviewer comments in the built viewer and the author\'s notes point at what they marked', { skip: required ? false : viewerMissing, timeout: 600_000 }, async t => {

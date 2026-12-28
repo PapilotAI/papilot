@@ -13,7 +13,7 @@ export function readTokenFromHash(hash: string): string | null {
 
 /**
  * Parse a pasted share link or bare token locally without issuing any network
- * request. Accepts the full link (`https://share.papilot.ai/s/#…`), `#<token>`, or a bare token.
+ * request. Accepts the full link (`https://share.papilot.ai/#…`), `#<token>`, or a bare token.
  */
 export function parseShareLinkInput(raw: string): string | null {
   const trimmed = raw.trim();
@@ -36,12 +36,12 @@ export function parseShareLinkInput(raw: string): string | null {
 
 export function setHashToken(token: string): void {
   if (typeof window === 'undefined') return;
-  const pathname = window.location.pathname || '/s/';
+  const pathname = window.location.pathname;
   window.history.replaceState(null, '', `${pathname}#${token}`);
 }
 
 export function clearHashToken(): void {
   if (typeof window === 'undefined') return;
-  const pathname = window.location.pathname || '/s/';
+  const pathname = window.location.pathname;
   window.history.replaceState(null, '', pathname);
 }

@@ -151,7 +151,7 @@ export class ShareService {
     const named = typeof shareId === 'string' && /^shr_[A-Za-z0-9]+$/.test(shareId) && typeof created.authorKey === 'string' && Boolean(created.authorKey);
     try {
       // The link the author sends opens the viewer on that origin and nowhere else.
-      if (!named || !linkUrl.startsWith(`${origin}/s/#`) || !Number.isFinite(Date.parse(created.expiresAt))) throw unexpected();
+      if (!named || !linkUrl.startsWith(`${origin}/#`) || !Number.isFinite(Date.parse(created.expiresAt))) throw unexpected();
       // Stored with what its upload needs, so a crash leaves an upload to resume.
       this.options.store.transaction(() => {
         this.options.store.project(projectId);

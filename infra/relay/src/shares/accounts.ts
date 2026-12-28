@@ -91,7 +91,7 @@ export function accounts(transaction: Transaction, shareOrigin: string) {
           shareId,
           authorKey,
           shareOrigin,
-          linkUrl: shareOrigin + "/s/#" + linkToken,
+          linkUrl: shareOrigin + "/#" + linkToken,
           expiresAt: expiresAt.toISOString(),
         } satisfies typeof C.ShareCreateResponse.Type;
       }),

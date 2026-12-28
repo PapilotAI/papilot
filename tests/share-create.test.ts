@@ -38,7 +38,7 @@ test('creating a link uploads the PDF shown once, and a failed or lost upload ru
     const share = created.body as PaperShare;
     assert.equal(share.buildKey, first.buildKey);
     assert.equal(share.uploadError, null);
-    assert.ok(share.linkUrl?.startsWith(paper.server.origin + '/s/#'));
+    assert.ok(share.linkUrl?.startsWith(paper.server.origin + '/#'));
     // The development bearer, never a Connect token, creates the share.
     assert.equal(paper.server.requests.find(r => r.path === '/v1/client/shares')?.authorization, 'Bearer papilot-share-dev');
     const remote = paper.server.shares.get(share.shareId)!, stored = row(paper, share.shareId)!;

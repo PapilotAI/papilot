@@ -211,26 +211,18 @@ export function secure(response: Response, api = true) {
   return new Response(response.body, { status: response.status, headers });
 }
 
+const isApi = (url: URL) => url.pathname.startsWith("/api/");
+
 const dispatch = Effect.fnUntraced(function* (svc: Service, request: Request) {
   const url = new URL(request.url);
   if (url.pathname.startsWith("/api/s/")) return yield* guest(svc, request, url);
   const match = /^\/api\/author\/shares\/([^/]+)(\/.*)?$/.exec(url.pathname);
   if (match) return yield* author(svc, request, url, match[1]!, match[2] ?? "");
-  if (request.method === "GET" || request.method === "HEAD") {
-    if (url.pathname === "/" || url.pathname === "/s")
-      return new Response(null, { status: 302, headers: { location: "/s/" } });
-    if (url.pathname.startsWith("/s/")) {
-      return yield* Effect.promise(async () => {
-        const path = url.pathname.slice(3) || "index.html";
-        let response = await svc.asset(path);
-        // A last segment with an extension names a file; anything else is a viewer route.
-        const file = /(?:\.|%2e)./i.test(path.slice(path.lastIndexOf("/") + 1));
-        if (response.status === 404 && !file) response = await svc.asset("index.html");
-        return request.method === "HEAD" ? new Response(null, response) : response;
-      });
-    }
-  }
-  return yield* fail("not_found");
+  if (isApi(url) || (request.method !== "GET" && request.method !== "HEAD"))
+    return yield* fail("not_found");
+  // The viewer is one page, with the link token in its fragment. Any other path names a file.
+  const response = yield* Effect.promise(() => svc.asset(url.pathname.slice(1) || "index.html"));
+  return request.method === "HEAD" ? new Response(null, response) : response;
 });
 
 // Driver messages, query parameters and exception stacks can contain private data.
@@ -262,5 +254,5 @@ export const handle = (svc: Service, request: Request) =>
         return new Response(null, { status: 500 });
       }),
     ),
-    Effect.map((response) => secure(response, !new URL(request.url).pathname.startsWith("/s/"))),
+    Effect.map((response) => secure(response, isApi(new URL(request.url)))),
   );

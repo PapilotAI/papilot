@@ -265,17 +265,16 @@ async function startServer(mock) {
     return reply.code(204).send();
   });
 
-  // The built viewer at /s/, with the SPA fallback for /s/* only and the CSP on its HTML.
+  // The built viewer at the root, with the CSP on its HTML. Any other path is a file or not found.
   const indexHtml = fs.readFileSync(path.join(DIST_SHARE, 'index.html'));
-  await app.register(staticFiles, { root: DIST_SHARE, prefix: '/s/', index: false });
+  await app.register(staticFiles, { root: DIST_SHARE, index: false });
   const serveViewer = async (_request, reply) => reply
     .header('Content-Security-Policy', SHARE_CSP)
     .header('Cache-Control', 'no-cache')
     .type('text/html; charset=utf-8')
     .send(indexHtml);
-  app.get('/s', serveViewer);
-  app.get('/s/', serveViewer);
-  app.setNotFoundHandler((request, reply) => (request.url.startsWith('/s/') ? serveViewer(request, reply) : refuse(reply, 404, 'not_found')));
+  app.get('/', serveViewer);
+  app.setNotFoundHandler((_request, reply) => refuse(reply, 404, 'not_found'));
 
   await app.listen({ host: '127.0.0.1', port: 0 });
   return { app, urls, origin: `http://127.0.0.1:${app.server.address().port}` };
@@ -310,7 +309,7 @@ const live = share => [...share.comments.values()].filter(comment => !comment.de
 // The paper is on screen with its text, ready to be marked.
 const paperShown = page => expect(page.locator('.pdf-container .textLayer span').first()).toBeVisible({ timeout: 20_000 });
 async function openPaper(page, token) {
-  await page.goto(`${origin}/s/#${token}`, { waitUntil: 'networkidle' });
+  await page.goto(`${origin}/#${token}`, { waitUntil: 'networkidle' });
   await paperShown(page);
 }
 
@@ -390,13 +389,13 @@ try {
     });
 
     // A link without its token asks for the whole link, and reads the token from it without sending it anywhere.
-    await page.goto(`${origin}/s/`, { waitUntil: 'networkidle' });
+    await page.goto(`${origin}/`, { waitUntil: 'networkidle' });
     await expect(page.getByRole('heading', { name: 'Open a shared paper' })).toBeVisible();
     await shot(page, '01-missing-token');
-    await page.getByLabel('Share link').fill('https://share.papilot.ai/s/');
+    await page.getByLabel('Share link').fill('https://share.papilot.ai/');
     await page.getByRole('button', { name: 'Open paper' }).click();
     await expect(page.getByText('Paste a valid share link containing a token after #.')).toBeVisible();
-    await page.getByLabel('Share link').fill(`https://share.papilot.ai/s/#${TOKEN}`);
+    await page.getByLabel('Share link').fill(`https://share.papilot.ai/#${TOKEN}`);
     await page.getByRole('button', { name: 'Open paper' }).click();
     await expect(page.locator('.share-header h1')).toHaveText(share.title);
     await paperShown(page);
@@ -838,7 +837,7 @@ try {
 
     const pending = mock.addShare('tok_notready_paper_1234', 'shr_pending01', 'Uploading Manuscript', { authorName: 'Grace Hopper', pdf: null });
     let release = hold(pending, 'view');
-    await page.goto(`${origin}/s/#tok_notready_paper_1234`);
+    await page.goto(`${origin}/#tok_notready_paper_1234`);
     await expect(page.getByText('Opening shared paper…')).toBeVisible();
     await shot(page, '13-loading');
     release();
@@ -852,17 +851,17 @@ try {
     await paperShown(page);
 
     mock.addShare('tok_revoked_paper_12345', 'shr_revoked01', 'Revoked Paper', { status: 'revoked' });
-    await page.goto(`${origin}/s/#tok_revoked_paper_12345`);
+    await page.goto(`${origin}/#tok_revoked_paper_12345`);
     await expect(heading('This share has ended')).toBeVisible();
     await shot(page, '15-revoked');
 
     mock.addShare('tok_expired_paper_12345', 'shr_expired01', 'Expired Paper', { status: 'expired' });
-    await page.goto(`${origin}/s/#tok_expired_paper_12345`);
+    await page.goto(`${origin}/#tok_expired_paper_12345`);
     await expect(heading('This share link has expired')).toBeVisible();
     await page.getByRole('button', { name: 'Switch to dark theme' }).click();
     await shot(page, '16-expired-dark');
 
-    await page.goto(`${origin}/s/#tok_does_not_exist_9999`);
+    await page.goto(`${origin}/#tok_does_not_exist_9999`);
     await expect(heading('Link not found')).toBeVisible();
     await shot(page, '17-not-found-dark');
     await page.getByRole('button', { name: 'Paste a different link' }).click();
@@ -924,7 +923,7 @@ try {
     await expect(page.locator('.share-comments-head h2')).toHaveText('你的批注');
     await expect(page.locator('.pdf-container .textLayer')).toContainText('Standard Font Heading');
     await expect(page.locator('.pdf-container .textLayer')).toContainText('论文审阅测试');
-    assert.ok(urls.some(url => url.startsWith('/s/') && url.endsWith('.bcmap')), 'a CMap was fetched from the viewer origin');
+    assert.ok(urls.some(url => url.endsWith('.bcmap')), 'a CMap was fetched from the viewer origin');
     await shot(page, '19-cjk-zh-CN');
     await context.close();
   }
@@ -1008,7 +1007,7 @@ try {
     assert.deepEqual(live(share).map(comment => comment.body), ['Edited in the popover on a phone.', 'Written on a phone.']);
 
     if (scheme === 'dark') {
-      await page.goto(`${origin}/s/`, { waitUntil: 'networkidle' });
+      await page.goto(`${origin}/`, { waitUntil: 'networkidle' });
       await expect(page.getByRole('heading', { name: 'Open a shared paper' })).toBeVisible();
       await shot(page, '25-phone-missing-token-dark');
     }
@@ -1023,7 +1022,7 @@ try {
     const page = await openTab(context, 'zh-CN');
     const scripts = [];
     page.on('request', request => {
-      if (/\/s\/assets\/[^/]+\.js$/.test(request.url())) scripts.push(request.url().split('/').pop());
+      if (/\/assets\/[^/]+\.js$/.test(request.url())) scripts.push(request.url().split('/').pop());
     });
     await openPaper(page, TOKEN);
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans');

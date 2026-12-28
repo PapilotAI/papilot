@@ -17,7 +17,7 @@ export interface ShareError { error: string; code: ShareErrorCode }
 
 // Relay (account): POST /v1/client/shares
 export interface ShareCreateRequest { title: string; authorName?: string; expiresInDays?: number }
-/** `linkUrl` is `<shareOrigin>/s/#<linkToken>`: the only place the link token appears. */
+/** `linkUrl` is `<shareOrigin>/#<linkToken>`: the only place the link token appears. */
 export interface ShareCreateResponse { shareId: string; authorKey: string; shareOrigin: string; linkUrl: string; expiresAt: string }
 
 // Share Worker author API (Authorization: Bearer <authorKey>)

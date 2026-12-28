@@ -178,7 +178,7 @@ try {
       await shot('upload-failed');
       await firstLink.getByRole('button', { name: 'Retry upload' }).click();
       const link = firstLink.getByLabel('Link', { exact: true });
-      await expect(link).toHaveValue(new RegExp(`^${paper.shares.origin}/s/#`));
+      await expect(link).toHaveValue(new RegExp(`^${paper.shares.origin}/#`));
       await expect(dialog.getByRole('alert')).toHaveCount(0);
       const linkUrl = await link.inputValue();
       const [share] = paper.shares.shares.values();
@@ -218,7 +218,7 @@ try {
       await page.route('**/api/projects/paper/shares', async route => {
         if (route.request().method() !== 'GET') return route.fallback();
         const response = await route.fetch(), body = await response.json();
-        const other = { ...body.shares[0], shareId: 'shr_other', document: 'appendix/main.tex', title: 'Appendix draft', linkUrl: 'https://share.papilot.ai/s/#other' };
+        const other = { ...body.shares[0], shareId: 'shr_other', document: 'appendix/main.tex', title: 'Appendix draft', linkUrl: 'https://share.papilot.ai/#other' };
         await route.fulfill({ response, json: { ...body, shares: [...body.shares, other] } });
       });
       await page.keyboard.press('Escape');
@@ -259,7 +259,7 @@ try {
       await shot('another-link');
       await dialog.getByRole('button', { name: 'Create link' }).click();
       const secondLink = dialog.getByRole('group', { name: 'Second draft' });
-      await expect(secondLink.getByLabel('Link', { exact: true })).toHaveValue(new RegExp(`^${paper.shares.origin}/s/#`));
+      await expect(secondLink.getByLabel('Link', { exact: true })).toHaveValue(new RegExp(`^${paper.shares.origin}/#`));
       await expect(dialog.getByRole('button', { name: 'Create link' })).toHaveCount(0);
       const remote = [...paper.shares.shares.values()];
       assert.equal(remote.length, 2);

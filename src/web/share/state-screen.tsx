@@ -129,7 +129,7 @@ export function ShareStateScreen({
                 enterKeyHint="go"
                 required
                 autoFocus
-                placeholder="https://share.papilot.ai/s/#…"
+                placeholder="https://share.papilot.ai/#…"
                 value={linkInput}
                 aria-invalid={linkError ? 'true' : 'false'}
                 aria-describedby={linkError ? `${hintId} ${errorId}` : hintId}

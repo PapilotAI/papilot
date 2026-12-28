@@ -93,11 +93,11 @@ test('token parsing reads fragments and pasted links locally', () => {
   assert.equal(readTokenFromHash(`#${token}`), token);
   assert.equal(readTokenFromHash(''), null);
   assert.equal(readTokenFromHash('#bad token!'), null);
-  assert.equal(parseShareLinkInput(`https://share.papilot.ai/s/#${token}`), token);
+  assert.equal(parseShareLinkInput(`https://share.papilot.ai/#${token}`), token);
   assert.equal(parseShareLinkInput(`  #${token}  `), token);
   assert.equal(parseShareLinkInput(token), token);
-  assert.equal(parseShareLinkInput('https://share.papilot.ai/s/'), null);
-  assert.equal(parseShareLinkInput(`https://share.papilot.ai/s/?token=${token}`), null, 'a token is only ever read from the fragment');
+  assert.equal(parseShareLinkInput('https://share.papilot.ai/'), null);
+  assert.equal(parseShareLinkInput(`https://share.papilot.ai/?token=${token}`), null, 'a token is only ever read from the fragment');
   assert.equal(parseShareLinkInput('not a link'), null);
 });
 

@@ -53,7 +53,6 @@ export default defineConfig(async ({ mode }) => {
       root: path.join(repoRoot, 'src/web/share'),
       publicDir: path.join(repoRoot, 'public'),
       resolve: { dedupe: ['react', 'react-dom'] },
-      base: '/s/',
       plugins: [shareLocales(), react(), sharePdfAssets()],
       build: { outDir: path.join(repoRoot, 'dist-share'), emptyOutDir: true },
     };

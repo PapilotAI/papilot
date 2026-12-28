@@ -4,7 +4,7 @@
 
 An author wants an advisor or co-author to comment on the compiled PDF without installing Papilot, and the reviewer may open the link days later while the author's computer is off. Papilot Connect tunnels cannot serve this, because they only work while the author's computer is online. Comments therefore go through Papilot's servers:
 
-1. In the workspace, the author signs in to Papilot Connect, picks **Share for review**, and gets a link such as `https://share.papilot.ai/s/#Xk3…`. The PDF currently shown is uploaded once.
+1. In the workspace, the author signs in to Papilot Connect, picks **Share for review**, and gets a link such as `https://share.papilot.ai/#Xk3…`. The PDF currently shown is uploaded once.
 2. The reviewer opens the link in any desktop or mobile browser, enters a display name, and marks text, points or regions on the PDF with comments, using the same marking model as the workspace. The reviewer can come back later in the same browser and edit or delete their own comments.
 3. Whenever the author's Papilot is open, it pulls new, edited and deleted comments and turns them into ordinary notes on the paper. Each note carries the reviewer's name, sits on the PDF build that was shared, and is placed on newer builds by the existing re-anchoring. The author decides which notes to send to an agent, as with any note.
 4. The author can stop sharing at any time. Links expire (default 30 days).
@@ -147,7 +147,7 @@ Share Worker errors: `{ "error": string, "code": string }`. Codes: `not_found` 4
 
 Auth: the existing client bearer middleware (the same credentials `/v1/client/settings-sync` accepts, including the OAuth fallback).
 
-- `POST /v1/client/shares` — `{ title, authorName?, expiresInDays? }` → `201 { shareId, authorKey, shareOrigin, linkUrl, expiresAt }`. `linkUrl` = `<shareOrigin>/s/#<linkToken>`.
+- `POST /v1/client/shares` — `{ title, authorName?, expiresInDays? }` → `201 { shareId, authorKey, shareOrigin, linkUrl, expiresAt }`. `linkUrl` = `<shareOrigin>/#<linkToken>`.
 
 ### Share Worker author API: `<shareOrigin>/api/author/shares/:shareId/…`
 
@@ -175,12 +175,12 @@ Headers: `X-Share-Token`, and `X-Participant-Token` where the matrix requires it
 
 A comment has one writer, the holder of its participant token, so the server applies writes in arrival order and needs no revisions: the last save wins.
 
-Every Share Worker response carries `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, and no CORS headers (the guest API is same-origin; the author API is called server to server). The Worker runs before static assets (`run_worker_first`), so the viewer's HTML and assets get the same headers and `/api/*` never falls back to the SPA.
+Every Share Worker response carries `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, and no CORS headers (the guest API is same-origin; the author API is called server to server). The Worker runs before static assets (`run_worker_first`), so the viewer's HTML and assets get the same headers and nothing under `/api/` is answered with a file.
 
 ## Reviewer viewer (track C)
 
-- Static build served by the Share Worker at `/s/` with SPA fallback for `/s/*` only. CSP on HTML: `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. Inline styles are allowed because `PdfView` and React set them; scripts stay strict. No analytics, third-party requests or remote images.
-- PDF input: `PdfView` opens a PDF from bytes (`data`), so the viewer fetches it with headers; its PDF.js configuration (cmaps, standard fonts, worker) works under the CSP above from same-origin assets, including embedded fonts, CJK text and scanned PDFs. The build carries Papilot's licence and the third-party notices at `/s/licenses.txt`.
+- Static build served by the Share Worker at `/`. It is one page, since the link token is in the fragment, so any other path is a file of the build or `404`. CSP on HTML: `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. Inline styles are allowed because `PdfView` and React set them; scripts stay strict. No analytics, third-party requests or remote images.
+- PDF input: `PdfView` opens a PDF from bytes (`data`), so the viewer fetches it with headers; its PDF.js configuration (cmaps, standard fonts, worker) works under the CSP above from same-origin assets, including embedded fonts, CJK text and scanned PDFs. The build carries Papilot's licence and the third-party notices at `/licenses.txt`.
 - Translations: the workspace bundles every language; the viewer build replaces that module (`src/web/share/locales.ts`) and loads only the reader's language, before it renders.
 - Reads the link token from `location.hash`, keeps the fragment in the address bar so reload works, and sends it only in headers. A link without a token shows a screen where the reviewer can paste the full link (parsed locally).
 - Reuses the workspace's marking model (text, point, region, delete/replace) and note card components so rects and kinds match `Annotation`. Comment composer, own-comment list, edit text and delete work with mouse and touch.
