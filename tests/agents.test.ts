@@ -328,7 +328,7 @@ test('Claude turns use the local Claude Code login, resume their session, and re
     yield { type: 'assistant', parent_tool_use_id: null, session_id: 's', message: { id: 'm1', content: [{ type: 'text', text: 'Checking.' }, { type: 'tool_use', id: 'tool-1', name: 'Bash', input: { command: 'latexmk main.tex' } }, { type: 'tool_use', id: 'tool-2', name: 'Read', input: { file_path: '/work/main.tex' } }] } };
     // An unsandboxed command asks for approval; a question asks the user.
     const decision = await options.canUseTool('Bash', { command: 'rm -rf build' }, { signal: new AbortController().signal, title: 'Claude wants to run rm -rf build' });
-    const answer = await options.canUseTool('AskUserQuestion', { questions: [{ question: 'Which section?', header: 'Scope', multiSelect: true, options: [{ label: 'Intro', description: '' }, { label: 'Model', description: '' }] }] }, { signal: new AbortController().signal });
+    const answer = await options.canUseTool('AskUserQuestion', { questions: [{ question: 'Which section?', header: 'Scope', multiSelect: true, options: [{ label: 'Intro', description: '' }, { label: 'Model', description: '' }] }] }, { signal: new AbortController().signal, toolUseID: 'ask-1' });
     yield { type: 'user', parent_tool_use_id: null, session_id: 's', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'Output written', is_error: false }, { type: 'tool_result', tool_use_id: 'tool-2', content: [{ type: 'text', text: 'file' }], is_error: false }] } };
     yield { type: 'rate_limit_event', session_id: 's', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.42, resetsAt: 1_800_000_000 } };
     yield { type: 'assistant', parent_tool_use_id: null, session_id: 's', message: { id: 'm2', content: [{ type: 'text', text: `Done: ${decision.behavior}, ${answer.updatedInput.answers['Which section?']}.` }] } };
@@ -366,6 +366,7 @@ test('Claude turns use the local Claude Code login, resume their session, and re
   assert.deepEqual(requests.map(r => [r.method, r.params.command || r.params.questions?.[0].question]), [['item/commandExecution/requestApproval', 'rm -rf build'], ['item/tool/requestUserInput', 'Which section?']]);
   assert.equal(requests[0].params.reason, 'Claude wants to run rm -rf build');
   assert.equal(requests[1].params.questions[0].multiSelect, true);
+  assert.equal(requests[1].params.itemId, 'ask-1', 'names the tool call that asked');
   const items = seen.filter(e => e.method === 'item/completed').map(e => e.params.item);
   assert.deepEqual(items.map(item => [item.type, item.text || item.command || item.status]), [['agentMessage', 'Checking.'], ['commandExecution', 'latexmk main.tex'], ['toolCall', 'Read /work/main.tex'], ['agentMessage', 'Done: deny, Intro, Model.']]);
   assert.equal(items[1].aggregatedOutput, 'Output written');

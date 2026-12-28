@@ -57,7 +57,7 @@ import { preserveReadingPosition } from './preserve-reading-position.ts';
 import { AnsweredQuestions, ComposerNotice, questionsOf, RequestCard, useDockedRequests } from './question-card.tsx';
 import type { AnswerDraft } from './question-draft.ts';
 import { distanceFromEnd, RESUME_DISTANCE_PX, ScrollFollow } from './scroll-follow.ts';
-import { openTurns, toolState, turnOf, turnProcesses, type TurnProcess } from './turn-process.ts';
+import { apartFromFailures, openTurns, toolState, turnOf, turnProcesses, type TurnProcess } from './turn-process.ts';
 import { chatOwnsFind, isFindShortcut, trackFindScope } from './find-scope.ts';
 import { deriveTimelineMinimapItems, TIMELINE_MINIMAP_MIN_ITEMS, TIMELINE_MINIMAP_TARGET_OFFSET, type TimelineMinimapItem } from './timeline-minimap.ts';
 import { TimelineMinimap } from './timeline-minimap.tsx';
@@ -621,7 +621,7 @@ export function createConversation(api: ConversationApi) {
     const reviewNotes = reviewDraft(task.id), notes = useReviewDraft(task.id);
     const [savingModel, setSavingModel] = useState(false);
     const [savingPermissions, setSavingPermissions] = useState(false);
-    const { text: draft, sending } = useSyncExternalStore(composer.subscribe, composer.getSnapshot);
+    const { text: draft, sending, held } = useSyncExternalStore(composer.subscribe, composer.getSnapshot);
     const files = useAttachmentDraft(`papilot:files:task:${task.id}`);
     const browserResources = useBrowserResourceDraft(`papilot:browser-resources:task:${task.id}`);
     const pasted = usePastedTextDraft(`papilot:draft:pasted:${task.id}`);
@@ -1039,7 +1039,7 @@ export function createConversation(api: ConversationApi) {
       if (!awaitingManual) {
         const uploads = [files.draft.getSnapshot(), browserResources.draft.getSnapshot()];
         if (uploads.some(upload => upload.failed)) return;
-        if (uploads.some(upload => upload.uploading)) { setHeld({ alternate: Boolean(submitOptions?.alternate), draft: heldDraft() }); return; }
+        if (uploads.some(upload => upload.uploading)) { composer.hold({ alternate: Boolean(submitOptions?.alternate), draft: heldDraft() }); return; }
       }
       if (awaitingManual) {
         const chosenExecutor = manualOverride ?? fallbackManualExecutor;
@@ -1069,14 +1069,21 @@ export function createConversation(api: ConversationApi) {
       });
       const dispatch: FollowUpBehavior | undefined = resolvedMode === 'send' ? undefined : resolvedMode;
       if (canSend) onInteract?.();
+      const sentAt = Date.now();
       reviewNotes.setBusy(true);
       try {
         let sentText = '';
         if (await composer.submit(source, message => { sentText = message.text; return api('/tasks/' + task.id + '/messages', message); }, skill?.id, attached.map(file => file.id), submitted.notes.map(reviewNoteSummary), combinedInstructions, resourceInputs, dispatch)) {
           settleAndDismiss();
           if (source === 'draft' && sentText) composerHistory.record(sentText);
-          reviewNotes.clear(submitted); pasted.draft.clear(submittedPasted); files.draft.clear(attached); browserResources.draft.clear(capturedResources); follow.following = true; lastKeystroke.current = 0;
-          if (skill) setSkill(current => current === skill ? null : current);
+          reviewNotes.clear(submitted); pasted.draft.clear(submittedPasted); files.draft.clear(attached); browserResources.draft.clear(capturedResources); follow.following = true;
+          // The keys of the message just sent no longer hold a question back; those of the next one do.
+          if (lastKeystroke.current <= sentAt) lastKeystroke.current = 0;
+          if (skill) {
+            setSkill(current => current === skill ? null : current);
+            // The chat may have closed since, and would bring the skill back when it opens.
+            if (browserStorage.getItem('papilot:draft-skill:' + task.id) === skill.id) browserStorage.removeItem('papilot:draft-skill:' + task.id);
+          }
           refresh();
         }
       } catch (e) { reportError(e); }
@@ -1084,19 +1091,34 @@ export function createConversation(api: ConversationApi) {
     }
     // Sent while a file was still uploading: it goes once the file is there.
     // Editing the draft means it was not ready after all.
-    const [held, setHeld] = useState<{ alternate: boolean; draft: string } | null>(null);
+    // A chat that just opened gets its skill back once the skills are there.
+    const returningSkill = !skill && restoringSkill.current && (!skills.length || skills.some(item => item.id === restoringSkill.current)) ? restoringSkill.current : null;
     function heldDraft() {
       const draftNotes = reviewNotes.getSnapshot();
-      return JSON.stringify([composer.text, pasted.draft.getSnapshot().chunks, skill?.id, draftNotes.notes, draftNotes.instructions,
+      return JSON.stringify([composer.text, pasted.draft.getSnapshot().chunks, skill?.id ?? returningSkill, draftNotes.notes, draftNotes.instructions,
         files.draft.getSnapshot().entries.map(entry => entry.key), browserResources.draft.getSnapshot().entries.map(entry => entry.key)]);
     }
+    function sendHeld() {
+      if (!composer.held) return;
+      const uploads = [files.draft.getSnapshot(), browserResources.draft.getSnapshot()];
+      if (uploads.some(upload => upload.failed) || awaitingManual || editingQueued || blocked || composer.held.draft !== heldDraft()) { composer.release(); return; }
+      if (uploads.some(upload => upload.uploading) || composer.sending || savingModel || savingPermissions || returningSkill) return;
+      const send = composer.release();
+      if (send) void submit({ alternate: send.alternate });
+    }
+    const sendHeldRef = useRef(sendHeld); sendHeldRef.current = sendHeld;
+    useEffect(sendHeld);
+    // Opening another task closes this chat; the message still goes when its
+    // file is there, unless the chat is open again by then and sends it itself.
     useEffect(() => {
-      if (!held) return;
-      if (failedUpload || awaitingManual || editingQueued || blocked || held.draft !== heldDraft()) { setHeld(null); return; }
-      if (uploading || sending || savingModel || savingPermissions) return;
-      setHeld(null);
-      void submit({ alternate: held.alternate });
-    });
+      composer.unwatch?.();
+      return () => {
+        if (!composer.held) return;
+        const check = () => { sendHeldRef.current(); if (!composer.held) composer.unwatch?.(); };
+        const stops = [files.draft, browserResources.draft, composer].map(source => source.subscribe(check));
+        composer.unwatch = () => { composer.unwatch = null; for (const stop of stops) stop(); };
+      };
+    }, []);
     useEffect(() => {
       const panel = panelRef.current;
       if (!held || !panel) return;
@@ -1105,7 +1127,7 @@ export function createConversation(api: ConversationApi) {
         const target = event.target as Element | null;
         if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event) || panel.ownerDocument.querySelector('dialog[open], :popover-open')) return;
         if (!target || (!panel.contains(target) && target !== panel.ownerDocument.body)) return;
-        event.preventDefault(); event.stopPropagation(); setHeld(null);
+        event.preventDefault(); event.stopPropagation(); composer.release();
       };
       view.addEventListener('keydown', onKeyDown, true);
       return () => view.removeEventListener('keydown', onKeyDown, true);
@@ -1738,11 +1760,11 @@ export function createConversation(api: ConversationApi) {
               <PageStrip key={'pages:' + process.key} items={process.items}/>,
             );
           }
-          const rest = entry.filter(item => !process.folded.get(index)!.includes(item));
-          if (rest.length) shown.push(row(rest, index, { whole: false }));
+          // Each on a line of its own: a group would hide them again.
+          for (const item of entry) if (!process.folded.get(index)!.includes(item)) shown.push(row([item], index, { whole: false }));
         } else {
           if (startsUnread(index)) shown.push(divider);
-          shown.push(row(entry, index));
+          for (const part of open.has(turnOf(entry[0]) ?? '') ? [entry] : apartFromFailures(entry)) shown.push(row(part, index, { whole: part === entry }));
         }
         // A finished turn that changed files ends with where it changed the paper.
         const turn = turnOf(entry[0]);
@@ -1853,7 +1875,7 @@ export function createConversation(api: ConversationApi) {
           respond={answer => api('/requests/' + docked.request!.id, answer)}
           onDone={hadFocus => { refresh(); if (hadFocus && !touch()) viewOf(input.current).requestAnimationFrame(() => input.current?.focus({ preventScroll: true })); }} onInteract={onInteract}/>}
         {docked.held && <ComposerNotice text={waitingText} action={t('Show')} onAction={docked.reveal}/>}
-        {held && <ComposerNotice busy text={t('Sending once the attachment is ready…')} action={t('Cancel')} onAction={() => setHeld(null)}/>}
+        {held && <ComposerNotice busy text={t('Sending once the attachment is ready…')} action={t('Cancel')} onAction={() => composer.release()}/>}
         <div className="composer-shell" onKeyDownCapture={noteKeystroke} onInputCapture={noteKeystroke}>
         {allowPowerComposer && stash.entries.length > 0 && (
           stashMenuOpen ? (

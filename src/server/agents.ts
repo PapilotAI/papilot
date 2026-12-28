@@ -470,7 +470,7 @@ export class ClaudeAgent extends Adapter {
         settingSources: thread.readOnly ? [] : ['project'], ...this.nativePermissions(thread), ...(thread.readOnly ? { tools: [] } : {}),
         ...(allowed(thread).length ? { allowedTools: allowed(thread) } : {}),
         ...(thread.mcp ? { mcpServers: { papilot: { type: 'stdio' as const, ...thread.mcp } } } : {}),
-        canUseTool: (name, input, { signal, title, decisionReason }) => new Promise<PermissionResult>(resolve => {
+        canUseTool: (name, input, { signal, title, decisionReason, toolUseID }) => new Promise<PermissionResult>(resolve => {
           // Native permissionMode/allowedTools handle automatic approvals.
           // Calls still reaching this callback require a decision, including
           // explicit ask rules and managed approvals in bypassPermissions mode.
@@ -480,7 +480,7 @@ export class ClaudeAgent extends Adapter {
           signal.addEventListener('abort', () => { if (this.approvals.delete(id)) { resolve({ behavior: 'deny', message: 'The turn was stopped.' }); this.notify('serverRequest/resolved', { threadId: turn.threadId, requestId: id }); } }, { once: true });
           const shown = toolItem(id, name, input);
           this.emit('request', question
-            ? { id, method: 'item/tool/requestUserInput', params: { threadId: turn.threadId, turnId: turn.id, questions: questions.map((q, index) => ({ id: String(index), header: q.header, question: q.question, options: q.options, ...(q.multiSelect ? { multiSelect: true } : {}) })) } }
+            ? { id, method: 'item/tool/requestUserInput', params: { threadId: turn.threadId, turnId: turn.id, itemId: toolUseID, questions: questions.map((q, index) => ({ id: String(index), header: q.header, question: q.question, options: q.options, ...(q.multiSelect ? { multiSelect: true } : {}) })) } }
             : { id, method: shown.type === 'fileChange' ? 'item/fileChange/requestApproval' : 'item/commandExecution/requestApproval', params: { threadId: turn.threadId, turnId: turn.id, reason: title || decisionReason || `${this.name} wants to use ${name}.`, command: shown.type === 'commandExecution' ? shown.command : shown.type === 'fileChange' ? `Edit ${(shown.changes as { path: string }[])[0].path}` : shown.text, ...(shown.type === 'fileChange' ? { paths: (shown.changes as { path: string }[]).map(c => c.path) } : {}) } });
         }),
       };

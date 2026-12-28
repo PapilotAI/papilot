@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { AgentQuestion, AnsweredQuestion, PendingRequest, TimelineItem } from '../shared.ts';
 import { isImeComposing } from './composer.ts';
-import { resolveFindRegion } from './find-scope.ts';
+import { EDITABLE_SELECTOR, isRegionUsable, resolveFindRegion } from './find-scope.ts';
 import { copyWithFormulas } from './formula-text.ts';
 import { errorText, t, useLanguage } from './i18n.ts';
 import { Icon } from './icons.tsx';
@@ -11,7 +11,6 @@ import { answerPayload, answerTo, answersTo, chooseOption, digitOf, isAnswered, 
 import './question-card.css';
 
 const ADVANCE_MS = 200;
-const EDITABLE = 'input:not([type="checkbox"]), textarea, select, [contenteditable="true"]';
 const OVERLAY = 'dialog, [popover], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
 export const questionsOf = (request: PendingRequest): AgentQuestion[] => request.method.endsWith('requestUserInput') ? request.params.questions || [] : [];
@@ -88,7 +87,11 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
       const digit = digitOf(event), confirms = event.altKey && event.key === 'Enter';
       if (digit === null && !confirms) return;
       const target = event.target as Element | null;
-      if (!target?.closest || doc.querySelector('dialog[open]') || target.closest(OVERLAY)) return;
+      if (!target?.closest || !isRegionUsable(panel, doc) || doc.querySelector('dialog[open]') || target.closest(OVERLAY)) return;
+      // Only the message and the card's own fields share their keys: a search
+      // or a name being typed, in this chat or outside it, keeps all of them.
+      const field = target.closest<HTMLElement & { type?: string }>(EDITABLE_SELECTOR);
+      if (field && field !== composerRef.current && !card.current?.contains(field)) return;
       if (!panel.contains(target)) {
         if (target !== doc.body && target !== doc.documentElement) return;
         // The PDF has digit keys of its own, so the panel used last decides.
@@ -101,7 +104,7 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
         event.preventDefault(); event.stopPropagation(); keys.current.confirm();
         return;
       }
-      if (!event.altKey && target.closest(EDITABLE)) return;
+      if (!event.altKey && field && field.type !== 'checkbox') return;
       const label = keys.current.options[digit!];
       if (label === undefined) return;
       event.preventDefault(); event.stopPropagation(); keys.current.choose(label);

@@ -40,7 +40,8 @@ export interface ToolHost {
   mode(): WriterMode;
   /** Asks the author; resolves true when they accept. */
   approve(request: Approval, signal?: AbortSignal): Promise<boolean>;
-  ask(questions: Question[], signal?: AbortSignal): Promise<string[]>;
+  /** callId: the tool call that asks, whose line in the conversation keeps the answers. */
+  ask(questions: Question[], signal?: AbortSignal, callId?: string): Promise<string[]>;
   /** Runs one of Papilot's own tools (the review engine's build and pages). */
   /** callId is the tool call's own id, so what Papilot keeps for it lands on the right chat line. */
   papilot(tool: string, args: Record<string, unknown>, signal?: AbortSignal, callId?: string): Promise<{ success: boolean; text: string }>;
@@ -707,8 +708,8 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
         multiSelect: Type.Optional(Type.Boolean({ description: 'Let the author choose several options. Use it only when the options can apply together.' })),
       }), { minItems: 1, maxItems: 3 }),
     }),
-    async execute({ questions }, signal) {
-      const answers = await host.ask(questions, signal);
+    async execute({ questions }, signal, id) {
+      const answers = await host.ask(questions, signal, id);
       return text(questions.map((q, index) => `${q.question}\n→ ${answers[index] || '(no answer)'}`).join('\n\n'));
     },
   });

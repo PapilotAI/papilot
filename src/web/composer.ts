@@ -166,24 +166,39 @@ export const pendingReviewFeedback = (review: ReviewSummary | null) => {
   return unsent && ((review?.comments ?? review?.counts?.commented ?? 0) > 0 || (review?.counts?.rejected || 0) > 0) ? unsent : 0;
 };
 
+/** A message sent while a file was still uploading, and the draft it stands for. */
+export interface HeldSend { alternate: boolean; draft: string }
+
 // Keep the submission identity separate from text being edited while a request
 // is in flight. Feedback is its own submission and never consumes the draft.
 export class ComposerDraft {
   text: string;
   sending = false;
   sendingSource: 'draft' | 'feedback' | null = null;
+  /** Waiting for an upload. It belongs to the task: its chat can close in the meantime. */
+  held: HeldSend | null = null;
+  /** Ends the watch a closed chat keeps on its held message. */
+  unwatch: (() => void) | null = null;
   private revision = 0;
   private requestKeys: Record<'draft' | 'feedback', string>;
   private listeners = new Set<() => void>();
-  private snapshot: { text: string; sending: boolean; sendingSource: 'draft' | 'feedback' | null };
+  private snapshot: { text: string; sending: boolean; sendingSource: 'draft' | 'feedback' | null; held: HeldSend | null };
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.snapshot;
-  private changed() { this.snapshot = { text: this.text, sending: this.sending, sendingSource: this.sendingSource }; for (const listener of this.listeners) listener(); }
+  private changed() { this.snapshot = { text: this.text, sending: this.sending, sendingSource: this.sendingSource, held: this.held }; for (const listener of this.listeners) listener(); }
 
   constructor(private key: string, private storage: DraftStorage, private newId: () => string) {
     this.text = storage.getItem(key) || '';
     this.requestKeys = { draft: newId(), feedback: newId() };
-    this.snapshot = { text: this.text, sending: this.sending, sendingSource: this.sendingSource };
+    this.snapshot = { text: this.text, sending: this.sending, sendingSource: this.sendingSource, held: this.held };
+  }
+
+  hold(send: HeldSend) { this.held = send; this.changed(); }
+  /** Takes the held message, to send it or to call it back. Only the first caller gets it. */
+  release(): HeldSend | null {
+    const held = this.held;
+    if (held) { this.held = null; this.changed(); }
+    return held;
   }
 
   edit(text: string) {

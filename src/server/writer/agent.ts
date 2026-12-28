@@ -292,8 +292,8 @@ export class WriterAgent extends Adapter {
       fetch: this.options.fetch,
       approve: (request: Approval, signal) => this.send(turn(), 'approval', request.kind === 'command' ? 'item/commandExecution/requestApproval' : 'item/fileChange/requestApproval',
         { reason: `${request.title}. ${request.reason}`, command: request.kind === 'command' ? request.command : request.title }, false, signal),
-      ask: (questions: Question[], signal) => this.send<string[]>(turn(), 'question', 'item/tool/requestUserInput',
-        { questions: questions.map((q, index) => ({ id: String(index), header: q.header || 'Question', question: q.question, options: q.options, ...(q.multiSelect ? { multiSelect: true } : {}), isOther: true })) }, [], signal, questions.length),
+      ask: (questions: Question[], signal, callId) => this.send<string[]>(turn(), 'question', 'item/tool/requestUserInput',
+        { itemId: callId, questions: questions.map((q, index) => ({ id: String(index), header: q.header || 'Question', question: q.question, options: q.options, ...(q.multiSelect ? { multiSelect: true } : {}), isOther: true })) }, [], signal, questions.length),
       papilot: (tool, args, signal, callId) => this.send(turn(), 'tool', 'item/tool/call', { callId: callId || randomUUID(), tool, arguments: args }, { success: false, text: 'The turn stopped before Papilot answered.' }, signal),
       ...(browserConfig && live.projectId
         ? {

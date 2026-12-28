@@ -38,6 +38,19 @@ export function openTurns(entries: readonly TimelineItem[][], task: Pick<Task, '
   return open;
 }
 
+/** A finished turn's group of steps with every failure on a line of its own. */
+export function apartFromFailures(entry: TimelineItem[]): TimelineItem[][] {
+  if (entry.length < 2 || !entry.some(item => toolState(item) === 'failed') || entry.some(item => workflowKind(item) === 'workflow_route')) return [entry];
+  const parts: TimelineItem[][] = [];
+  let group: TimelineItem[] | null = null;
+  for (const item of entry) {
+    if (toolState(item) === 'failed') { parts.push([item]); group = null; }
+    else if (group) group.push(item);
+    else parts.push(group = [item]);
+  }
+  return parts;
+}
+
 /** Which entries of each finished turn fold together, keyed by entry index. */
 export function turnProcesses(entries: readonly TimelineItem[][], open: ReadonlySet<string>): Map<number, TurnProcess> {
   const result = new Map<number, TurnProcess>();

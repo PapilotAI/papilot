@@ -1755,7 +1755,7 @@
   "Continue": {
     "revision": "82fe5aa19700d530e90e98df824b3837b9e74a744a69994b21018c19b10c0fcf",
     "textHash": "b2b29fbf0186bcbcdd68fa1a5aee8b0fc2207c614a5d77f0200959d49a046b28",
-    "model": "gemini-4-neon-medium"
+    "model": "curated"
   },
   "Continue later": {
     "revision": "a75d0c627ae502183c4831c587c352fd982358ab1aff5f912df783bf72e652a3",

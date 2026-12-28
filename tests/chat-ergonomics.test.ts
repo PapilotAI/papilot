@@ -5,7 +5,8 @@ import { resolveQuoteOffset } from '../src/web/chat-search.ts';
 import { renderedRange, sourceBetween, type TextPiece } from '../src/web/formula-text.ts';
 import { answerPayload, answersTo, chooseOption, digitOf, isAnswered, nextOpenQuestion, takesOwnAnswer, typingPauseLeft, writeAnswer } from '../src/web/question-draft.ts';
 import { ScrollFollow } from '../src/web/scroll-follow.ts';
-import { openTurns, turnProcesses } from '../src/web/turn-process.ts';
+import { ComposerDraft } from '../src/web/composer.ts';
+import { apartFromFailures, openTurns, turnProcesses } from '../src/web/turn-process.ts';
 
 // "The bound α≤1 holds for x2." as KaTeX renders it, with its LaTeX beside it.
 const pieces: TextPiece[] = [
@@ -58,6 +59,22 @@ test('content that shrinks or grows is not the author scrolling', () => {
   assert.equal(follow.following, true);
 });
 
+test('one pixel up is the author, unless shorter content moved the view', () => {
+  const box = { scrollTop: 600, scrollHeight: 1000, clientHeight: 400 }, follow = new ScrollFollow(true);
+  follow.moved(box);
+  box.scrollTop = 599; follow.scrolled(box);
+  assert.equal(follow.following, false);
+  const shrunk = { ...box, scrollTop: 600 }, clamped = new ScrollFollow(true); clamped.moved(shrunk);
+  shrunk.scrollHeight = 999; shrunk.scrollTop = 599; clamped.scrolled(shrunk);
+  assert.equal(clamped.following, true, 'the end itself moved up by a pixel');
+  shrunk.clientHeight = 430; shrunk.scrollTop = 569; clamped.scrolled(shrunk);
+  assert.equal(clamped.following, true, 'a taller chat ends higher');
+  shrunk.scrollTop = 568.5; clamped.scrolled(shrunk);
+  assert.equal(clamped.following, true, 'less than a pixel is rounding');
+  shrunk.scrollTop = 567.5; clamped.scrolled(shrunk);
+  assert.equal(clamped.following, false);
+});
+
 test('a wheel or finger stops at once, unless there is nowhere to go', () => {
   const fits = new ScrollFollow(true); fits.up({ scrollTop: 0, scrollHeight: 300, clientHeight: 400 });
   assert.equal(fits.following, true);
@@ -90,6 +107,27 @@ test('failures, answered questions and dispatch cards stay out of the fold', () 
   assert.equal(process.at, 1); assert.deepEqual([...process.folded.keys()], [1, 2, 5]);
 });
 
+test('every failure of a finished group gets a line of its own, in order', () => {
+  const ok = (id: string) => item(id, 'command'), bad = (id: string) => item(id, 'command', { status: 'failed' });
+  const ids = (entry: TimelineItem[]) => apartFromFailures(entry).map(part => part.map(step => step.id));
+  assert.deepEqual(ids([bad('a'), bad('b')]), [['a'], ['b']]);
+  assert.deepEqual(ids([ok('a'), ok('b'), bad('c'), ok('d'), bad('e')]), [['a', 'b'], ['c'], ['d'], ['e']]);
+  const steps = [ok('a'), ok('b')];
+  assert.equal(apartFromFailures(steps)[0], steps, 'a group without failures stays as it is');
+  assert.deepEqual(ids([item('route', 'tool', { text: 'workflow_route · 2' }), bad('b')]), [['route', 'b']], 'a dispatch card shows its own');
+});
+
+test('a held message belongs to the task and is taken once', () => {
+  const saved = new Map<string, string>();
+  const composer = new ComposerDraft('draft', { getItem: key => saved.get(key) ?? null, setItem: (key, value) => { saved.set(key, value); }, removeItem: key => { saved.delete(key); } }, () => 'id');
+  let changes = 0; composer.subscribe(() => { changes++; });
+  const send = { alternate: true, draft: 'Use this table.' };
+  composer.hold(send);
+  assert.equal(composer.getSnapshot().held, send);
+  assert.equal(composer.release(), send); assert.equal(composer.release(), null);
+  assert.equal(composer.getSnapshot().held, null); assert.equal(changes, 2);
+});
+
 test('a turn at work or cut short stays open until the next one starts', () => {
   const entries = [[user('u')], [item('t:1:a', 'assistant')], [item('t:1:b', 'command')], [item('t:1:c', 'assistant')]];
   assert.equal(folded(entries, { status: 'running', turnId: '1' }).length, 0);
@@ -115,6 +153,15 @@ test('one choice replaces the last, several toggle, and typed answers follow the
   draft = writeAnswer(chooseOption(draft, many, 'Model'), many, 'Figures');
   assert.deepEqual(answerPayload(draft, [scope, many]), { scope: 'All of it', many: ['Intro', 'Proofs', 'Figures'] }, 'in the order offered');
   assert.equal(isAnswered(writeAnswer({}, scope, '  '), scope), false);
+});
+
+test('questions named like built-in properties are questions like any other', () => {
+  const named = ['constructor', 'toString', '__proto__', 'hasOwnProperty'].map(id => ({ ...many, id }));
+  assert.deepEqual(named.map(question => answersTo({}, question)), [[], [], [], []]);
+  assert.equal(nextOpenQuestion({}, named, 0), 1);
+  const draft = named.reduce((draft, question) => chooseOption(draft, question, 'Model'), {});
+  assert.deepEqual(named.map(question => answersTo(draft, question)), named.map(() => ['Model']));
+  assert.deepEqual(Object.entries(answerPayload(draft, named)), named.map(question => [question.id, ['Model']]));
 });
 
 test('the next open question wraps around and ends when all are answered', () => {

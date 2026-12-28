@@ -6,7 +6,8 @@ export interface QuestionAnswer { selected: string[]; custom: string }
 export type AnswerDraft = Record<string, QuestionAnswer>;
 
 const EMPTY: QuestionAnswer = { selected: [], custom: '' };
-export const answerTo = (draft: AnswerDraft, question: AgentQuestion): QuestionAnswer => draft[question.id] ?? EMPTY;
+// Agents name their questions, and "constructor" is a name like any other.
+export const answerTo = (draft: AnswerDraft, question: AgentQuestion): QuestionAnswer => Object.hasOwn(draft, question.id) ? draft[question.id] : EMPTY;
 /** A question without an "Other" choice only takes its own options. */
 export const takesOwnAnswer = (question: AgentQuestion) => question.isOther !== false || !question.options?.length;
 

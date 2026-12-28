@@ -3095,15 +3095,14 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (answered?.length) this.recordAnswers(request, answered);
     if (![...this.requests.values()].some(r => r.taskId === request.taskId)) this.store.updateTask(request.taskId, { status: 'running' });
   }
-  // Answers stay in the conversation. An agent whose question is already a
-  // tool call in the timeline (Papilot Writer, Claude) gets them on that line;
-  // the others get a line of their own.
+  // Answers stay in the conversation: on the line of the tool call that asked,
+  // or on a line of their own when the agent shows none. The call's own id
+  // decides, since several questions can be open in a turn.
   private recordAnswers(request: PendingRequest, answered: AnsweredQuestion[]) {
     this.flush();
     const turn = `${request.taskId}:${request.params.turnId || this.store.task(request.taskId).turnId || request.id}:`;
-    const asked = this.store.items(request.taskId).find(item => item.id.startsWith(turn) && item.type === 'tool' && item.status === 'inProgress' && !item.meta?.answered
-      && (item.tool?.kind === 'ask' || /^AskUserQuestion\b/.test(item.text)));
-    if (asked) this.store.saveItem({ ...asked, meta: { ...asked.meta, answered } });
+    const asked = request.params.itemId ? this.store.item(request.taskId, turn + request.params.itemId) : undefined;
+    if (asked?.type === 'tool') this.store.saveItem({ ...asked, meta: { ...asked.meta, answered } });
     else this.store.saveItem({ id: `${turn}answer-${request.id}`, taskId: request.taskId, type: 'answer', text: answered.map(entry => entry.question).join('\n'), status: 'completed', createdAt: Date.now(), meta: { answered } });
   }
   private async invokePaperTool(task: Task, tool: string, args: unknown, current: () => boolean, originRpcId?: string | number) {

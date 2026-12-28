@@ -2041,9 +2041,9 @@ test('several answers reach the agent, and answers stay in the conversation once
     (f.workspace as any).loaded.add('claude-thread');
     await f.workspace.enqueue(f.task.id, 'Tighten the abstract.', 'answers-run', false);
     await tick();
-    const ask = (id: string, questions: object[]) => {
-      claude.emit('request', { id, method: 'item/tool/requestUserInput', params: { threadId: 'claude-thread', turnId: 'turn-new', questions } });
-      return f.workspace.snapshot().requests[0];
+    const ask = (id: string, questions: object[], itemId?: string) => {
+      claude.emit('request', { id, method: 'item/tool/requestUserInput', params: { threadId: 'claude-thread', turnId: 'turn-new', itemId, questions } });
+      return f.workspace.snapshot().requests.at(-1)!;
     };
     const recorded = () => f.store.items(f.task.id).filter(item => item.meta?.answered);
     const options = [{ label: 'Introduction' }, { label: 'Model' }];
@@ -2058,10 +2058,23 @@ test('several answers reach the agent, and answers stay in the conversation once
     // An agent that shows its question as a tool call keeps the answer on that line.
     const call = { type: 'toolCall', id: 'ask-1', text: 'AskUserQuestion', status: 'inProgress' };
     claude.emit('notification', { method: 'item/started', params: { threadId: 'claude-thread', turnId: 'turn-new', item: call } });
-    f.workspace.answer(ask('one', [{ id: 'one', question: 'Which section?', options }]).id, { answers: { one: 'Model' } });
+    f.workspace.answer(ask('one', [{ id: 'one', question: 'Which section?', options }], 'ask-1').id, { answers: { one: 'Model' } });
     claude.emit('notification', { method: 'item/completed', params: { threadId: 'claude-thread', turnId: 'turn-new', item: { ...call, status: 'completed' } } });
     assert.deepEqual(recorded().map(item => [item.type, item.status]), [['answer', 'completed'], ['tool', 'completed']]);
     assert.deepEqual(recorded()[1].meta!.answered, [{ question: 'Which section?', answers: ['Model'] }]);
+    // Two questions open at once, answered in the other order, stay on their own lines.
+    const calls = ['ask-2', 'ask-3'].map(id => ({ ...call, id }));
+    for (const item of calls) claude.emit('notification', { method: 'item/started', params: { threadId: 'claude-thread', turnId: 'turn-new', item } });
+    const [second, third] = calls.map(item => ask(item.id, [{ id: 'q', question: `Asked by ${item.id}?`, options }], item.id));
+    f.workspace.answer(third.id, { answers: { q: 'Model' } });
+    f.workspace.answer(second.id, { answers: { q: 'Introduction' } });
+    for (const item of calls) claude.emit('notification', { method: 'item/completed', params: { threadId: 'claude-thread', turnId: 'turn-new', item: { ...item, status: 'completed' } } });
+    assert.deepEqual(recorded().slice(2).map(item => [item.id.split(':').at(-1), item.meta!.answered]), [
+      ['ask-2', [{ question: 'Asked by ask-2?', answers: ['Introduction'] }]], ['ask-3', [{ question: 'Asked by ask-3?', answers: ['Model'] }]]]);
+    // A question whose call is not in the timeline never takes another's line.
+    claude.emit('notification', { method: 'item/started', params: { threadId: 'claude-thread', turnId: 'turn-new', item: { ...call, id: 'ask-4' } } });
+    f.workspace.answer(ask('stray', [{ id: 'q', question: 'Elsewhere?', options }], 'unknown').id, { answers: { q: 'Model' } });
+    assert.deepEqual([recorded().at(-1)!.type, recorded().at(-1)!.text], ['answer', 'Elsewhere?']);
   } finally { f.close(); }
 });
 

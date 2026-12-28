@@ -22,7 +22,7 @@ const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHA
 const alt = process.platform === 'darwin' ? '⌥' : 'Alt+';
 const errors = [];
 
-const T = 'chat-ergonomics-1', git = { remote: true, branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, head: null, files: [] };
+const T = 'chat-ergonomics-1', OTHER = 'chat-ergonomics-2', git = { remote: true, branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, head: null, files: [] };
 const at = (id, type, text, createdAt, extra = {}) => ({ id, taskId: T, type, text, status: 'completed', createdAt, ...extra });
 const FORMULA = 'The step size satisfies $\\alpha \\le \\frac{1}{L}$ throughout.\n\n$$\n\\sum_{k=0}^{K} \\|\\nabla f(x_k)\\|^2 \\le C\n$$\n\nSo the bound is tight.';
 const turn = () => [
@@ -41,12 +41,13 @@ const parts = { id: 'parts', question: 'Which sections may I edit?', multiSelect
 const tone = { id: 'tone', question: 'What tone?', options: [{ label: 'Plain' }, { label: 'Formal' }] };
 const ask = (id, ...questions) => ({ id, taskId: T, method: 'item/tool/requestUserInput', params: { questions }, createdAt: 1 });
 
-async function open({ theme = 'light', viewport = { width: 1440, height: 900 }, items = [], requests = [], status = 'idle', mobile = false } = {}) {
+async function open({ theme = 'light', viewport = { width: 1440, height: 900 }, items = [], requests = [], status = 'idle', mobile = false, skills = [] } = {}) {
   const context = await browser.newContext({ locale: 'en-US', viewport, colorScheme: theme, ...(mobile ? { hasTouch: true, isMobile: true } : {}) });
   const page = await context.newPage();
   page.on('pageerror', error => errors.push(error.message));
   const task = { id: T, projectId: 'paper', name: 'p-ergonomics', title: 'Tighten the proof', instructions: '', worktree: '/tmp/work', threadId: 't', turnId: null, model: null, status, deferred: true, createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null };
-  const app = { page, context, task, items, messages: [], answers: [], uploads: [], snapshot: { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', name: 'Paper', path: '/tmp/paper', createdAt: 1 }], tasks: [task], requests, runtime: { connected: true, authenticated: true, account: null, error: null, models: [] }, inputHistory: [] } };
+  const other = { ...task, id: OTHER, name: 'p-other', title: 'Check the references', threadId: 't2', status: 'idle' };
+  const app = { page, context, task, items, messages: [], sentTo: [], delayed: null, answers: [], uploads: [], snapshot: { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', name: 'Paper', path: '/tmp/paper', createdAt: 1 }], tasks: [other, task], requests, runtime: { connected: true, authenticated: true, account: null, error: null, models: [] }, inputHistory: [] } };
   await page.route('**/api/**', async route => {
     const request = route.request(), url = new URL(request.url()), json = data => route.fulfill({ json: data }), end = name => url.pathname.endsWith(name);
     if (url.pathname === '/api/updates') return json({ currentVersion: 'test', latestVersion: null, phase: 'idle', checkedAt: 1, error: null, canUpdate: true });
@@ -68,20 +69,21 @@ async function open({ theme = 'light', viewport = { width: 1440, height: 900 }, 
     }
     if (end('/discard')) return json({ ok: true });
     if (end('/files')) return json({ document: null, files: [] });
-    if (end('/skills')) return json({ skills: [] });
-    if (end('/items')) return json({ items: app.items });
+    if (end('/skills')) return json({ skills });
+    if (end('/items')) return json({ items: url.pathname.includes(OTHER) ? [] : app.items });
     if (end('/note-results')) return json({ notes: [] });
     if (end('/git')) return json(git);
     if (end('/manuscript')) return json({ git, build: { status: 'ready', key: 'fixture', pages: [[612, 792]], builtAt: 1 }, annotations: [] });
     if (end('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
     if (end('/manuscript/words')) return json(JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'))[Number(url.searchParams.get('page'))]);
-    if (end('/messages')) { app.messages.push(request.postDataJSON()); return json({ ok: true }); }
+    if (end('/messages')) { app.messages.push(request.postDataJSON()); app.sentTo.push(url.pathname.split('/').at(-2)); await app.delayed; return json({ ok: true }); }
     throw new Error(`Unexpected app request ${url.pathname}`);
   });
   await page.addInitScript(theme => localStorage.setItem('papilot:theme', theme), theme);
   await page.goto(`${origin}/#task=${T}`);
   app.panel = page.locator('.activity-panel').first();
   app.composer = page.getByRole('textbox', { name: 'Instructions for Codex' });
+  app.show = async id => { const { title } = id === T ? task : other; await page.getByRole('navigation', { name: 'Task list' }).getByRole('button', { name: new RegExp(`^${title}`) }).click(); await expect(page.getByRole('heading', { name: title, level: 1 })).toBeVisible(); };
   app.refresh = () => page.evaluate(() => window.dispatchEvent(new Event('online')));
   if (mobile) await page.getByRole('button', { name: /^Chat/ }).first().click();
   await expect(app.composer).toBeVisible();
@@ -139,7 +141,9 @@ async function folding() {
   await expect(thread.getByText('The narration in the middle.')).toBeHidden();
   await expect(thread.locator(':scope > .tool-item.failed')).toBeVisible();
   await expect(thread.getByText('So the bound is tight.')).toBeVisible();
-  assert.ok(await thread.evaluate(thread => [...thread.children].at(-1).className !== 'turn-process'), 'the changes stay last');
+  const changes = thread.locator(':scope > .change-summary');
+  await expect(changes).toBeVisible(); await expect(changes).toContainText('proofs.tex');
+  assert.ok(await changes.evaluate(changes => changes === changes.parentElement.querySelector(':scope > :last-child')), 'the changes stay last');
   await snap(page, 'folded-light');
   // Search and links open the fold.
   await panel.locator('.message').last().click();
@@ -159,6 +163,18 @@ async function folding() {
   await expect(thread.getByText('The narration in the middle.')).toBeVisible();
   app.task.status = 'running'; app.task.turnId = 'two'; app.task.updatedAt = 3; await app.refresh();
   await expect(process).toHaveCount(1);
+  // Failures in a row each stay in view, whether the rest of the turn folds or not.
+  const bad = (id, text, createdAt) => at(`${T}:one:${id}`, 'command', text, createdAt, { status: 'failed', detail: 'exit 1' });
+  const failures = thread.locator(':scope > .tool-item.failed');
+  app.task.status = 'idle'; app.task.turnId = null; app.task.updatedAt = 4;
+  app.items = [...turn().slice(0, 5), bad('d2', 'lacheck main.tex', 42_000), ...turn().slice(5)]; await app.refresh();
+  await expect(process).toHaveCount(1); await expect(failures).toHaveCount(2);
+  await expect(failures.filter({ hasText: 'chktex main.tex' })).toBeVisible(); await expect(failures.filter({ hasText: 'lacheck main.tex' })).toBeVisible();
+  await snap(page, 'failures-light');
+  app.items = [turn()[0], bad('x', 'chktex main.tex', 2_000), bad('y', 'lacheck main.tex', 3_000), turn().at(-1)]; app.task.updatedAt = 5; await app.refresh();
+  await expect(process).toHaveCount(0); await expect(failures).toHaveCount(2);
+  await expect(failures.first()).toBeVisible(); await expect(failures.last()).toBeVisible();
+  await expect(thread.locator('.tool-group')).toHaveCount(0);
   await context.close();
   console.log('PASS: A finished turn folds to its answer; failures stay out, search and links open it');
 }
@@ -188,13 +204,14 @@ async function scrolling() {
   await expect(latest).toBeVisible();
   const line = () => page.evaluate(() => {
     const box = document.querySelector('.messages').getBoundingClientRect(), mark = window.anchorRange ??= (() => {
-      for (let y = box.top + 4; ; y += 8) {
+      for (let y = box.top + 4; y < box.bottom; y += 8) {
         // The first whole line in view.
         const caret = document.caretPositionFromPoint(document.querySelector('.thread').getBoundingClientRect().left + 6, y);
         if (caret?.offsetNode.nodeType !== 3 || !caret.offsetNode.parentElement.closest('.message.assistant')) continue;
         const range = document.createRange(); range.setStart(caret.offsetNode, caret.offset); range.setEnd(caret.offsetNode, caret.offset + 1);
         if (range.getClientRects()[0].top >= box.top) return range;
       }
+      throw new Error('No line of a reply is in view');
     })();
     return mark.getClientRects()[0].top - box.top;
   });
@@ -247,6 +264,129 @@ async function heldSend() {
   await expect(composer).toHaveValue('And this one.');
   await context.close();
   console.log('PASS: A message sent during an upload waits for it, and can be called back');
+}
+
+/** Another task opened during the upload: the message is still sent, once. */
+async function heldSwitch() {
+  const skill = { id: 'proofread', name: 'Proofread', description: 'Read closely.', hint: '', source: 'builtin' };
+  const hold = async (skills = []) => {
+    const app = await open({ items: turn(), skills }), { page, panel, composer, uploads } = app;
+    if (skills.length) {
+      await composer.pressSequentially('/proof'); await page.getByRole('option', { name: /Proofread/ }).click();
+      await expect(panel.locator('.composer-shell .skill-chip')).toBeVisible();
+    }
+    await composer.fill('Use this table.');
+    await panel.getByLabel('Choose attachments').setInputFiles({ name: 'one.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b\n') });
+    await expect.poll(() => uploads.length).toBe(1);
+    await composer.press('Enter'); await expect(panel.locator('.composer-notice')).toBeVisible();
+    return { ...app, notice: panel.locator('.composer-notice') };
+  };
+  const once = async (app, extra = {}) => {
+    await expect.poll(() => app.messages.length).toBe(1);
+    await expect(app.composer).toHaveValue(''); await expect(app.notice).toHaveCount(0);
+    await app.page.waitForTimeout(300);
+    assert.deepEqual(app.sentTo, [T]);
+    assert.deepEqual([app.messages[0].text, app.messages[0].attachments, app.messages[0].skill], ['Use this table.', ['file-1'], extra.skill]);
+  };
+  await Promise.all([
+    // The upload ends while the other task is open.
+    (async () => {
+      const app = await hold([skill]);
+      await app.show(OTHER); await expect(app.notice).toHaveCount(0);
+      app.uploads[0](true); await expect.poll(() => app.messages.length).toBe(1);
+      await app.show(T); await once(app, { skill: 'proofread' });
+      await expect(app.panel.locator('.composer-shell .skill-chip')).toHaveCount(0);
+      await app.context.close();
+    })(),
+    // It ends after the author is back, and the message still waits, with its skill.
+    (async () => {
+      const app = await hold([skill]);
+      await app.show(OTHER); await app.show(T); await expect(app.notice).toBeVisible();
+      assert.equal(app.messages.length, 0);
+      app.uploads[0](true); await once(app, { skill: 'proofread' });
+      await app.context.close();
+    })(),
+    // Called back after the return, or failed while away, it stays a draft.
+    (async () => {
+      const app = await hold();
+      await app.show(OTHER); await app.show(T); await expect(app.notice).toBeVisible();
+      await app.composer.press('Escape'); await expect(app.notice).toHaveCount(0);
+      await app.show(OTHER); app.uploads[0](true); await app.page.waitForTimeout(300); await app.show(T);
+      await expect(app.composer).toHaveValue('Use this table.');
+      assert.equal(app.messages.length, 0);
+      await app.context.close();
+    })(),
+    (async () => {
+      const app = await hold();
+      await app.show(OTHER); app.uploads[0](false); await app.page.waitForTimeout(300); await app.show(T);
+      await expect(app.panel.getByText('Retry or remove the failed attachment to send.')).toBeVisible();
+      await expect(app.notice).toHaveCount(0); await expect(app.composer).toHaveValue('Use this table.');
+      assert.equal(app.messages.length, 0);
+      await app.context.close();
+    })(),
+  ]);
+  console.log('PASS: A held message is sent once when another task is opened during the upload');
+}
+
+/** Keys pressed for something else never answer a question. */
+async function strayKeys() {
+  const app = await open({ items: turn(), status: 'waiting_input', requests: [ask('q1', tone)] }), { page, panel, context, answers } = app;
+  const card = panel.locator('.request-card'), chosen = card.locator('[aria-pressed="true"]'), reply = card.getByRole('button', { name: 'Reply to Codex' });
+  const press = async () => { for (const key of ['Alt+Digit1', 'Alt+Enter', 'Digit2']) await page.keyboard.press(key); await page.waitForTimeout(100); };
+  await expect(card).toBeVisible();
+  // Searching the chat.
+  const search = async () => { await panel.locator('.message').last().click(); await page.keyboard.press(`${process.platform === 'darwin' ? 'Meta' : 'Control'}+f`); await expect(panel.locator('.chat-find input')).toBeFocused(); };
+  await search();
+  await press(); await expect(chosen).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  // An answer already chosen is not sent from another field either.
+  await card.getByRole('button', { name: 'Plain' }).click();
+  await search();
+  await press(); await expect(card.getByRole('button', { name: 'Plain' })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  // Fields outside the chat, and a dialog over it.
+  await page.evaluate(() => { const input = document.createElement('input'); input.id = 'elsewhere'; document.body.append(input); input.focus(); });
+  await press();
+  await page.evaluate(() => { document.querySelector('#elsewhere').remove(); const dialog = document.createElement('dialog'); dialog.id = 'over'; document.body.append(dialog); dialog.showModal(); dialog.focus(); });
+  await press();
+  await page.evaluate(() => document.querySelector('#over').remove());
+  // A chat that is not shown, or is inert, with nothing focused.
+  for (const attribute of ['hidden', 'inert']) {
+    await panel.evaluate((panel, attribute) => { document.activeElement?.blur(); panel.parentElement.toggleAttribute(attribute, true); }, attribute);
+    assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+    await press();
+    await panel.evaluate((panel, attribute) => panel.parentElement.toggleAttribute(attribute, false), attribute);
+  }
+  await expect(card.getByRole('button', { name: 'Plain' })).toHaveAttribute('aria-pressed', 'true');
+  assert.equal(answers.length, 0);
+  // Shown again, the same keys answer.
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('Digit2'); await expect(card.getByRole('button', { name: 'Formal' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(reply).toBeEnabled(); await page.keyboard.press('Alt+Enter');
+  await expect.poll(() => answers.length).toBe(1);
+  assert.deepEqual(answers[0].answers, { tone: 'Formal' });
+  await context.close();
+  console.log('PASS: Keys meant for a search, another field, a dialog or a hidden chat never answer a question');
+}
+
+/** A slow send that completes while the next message is typed keeps questions waiting. */
+async function slowSend() {
+  const app = await open({ items: turn() }), { page, panel, context, composer, messages } = app;
+  const card = panel.locator('.request-card');
+  let complete; app.delayed = new Promise(resolve => { complete = resolve; });
+  await composer.fill('First message'); await composer.press('Enter');
+  await expect.poll(() => messages.length).toBe(1);
+  await composer.fill('');
+  await composer.pressSequentially('The next one'); const typed = Date.now();
+  // The last key comes before the send completes, so only that key holds the question back.
+  complete(); await expect(page.getByRole('button', { name: 'Send instructions' })).toBeEnabled();
+  app.snapshot.requests = [ask('q1', tone)]; app.task.status = 'waiting_input'; app.task.updatedAt = 6; await app.refresh();
+  await expect(panel.locator('.composer-notice')).toContainText('Codex has a question for you');
+  await expect(card).toBeVisible({ timeout: 4000 });
+  assert.ok(Date.now() - typed >= 1400, `the question came ${Date.now() - typed}ms after a key`);
+  await expect(composer).toHaveValue('The next one');
+  await context.close();
+  console.log('PASS: A send that completes late does not let a question in mid-sentence');
 }
 
 async function questions(theme) {
@@ -331,7 +471,7 @@ async function mobile(theme) {
 
 try {
   // Each part has a page of its own; name some on the command line to run only those.
-  const parts = { formulas, folding, scrolling, heldSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  const parts = { formulas, folding, scrolling, heldSend, heldSwitch, strayKeys, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
   const results = await Promise.allSettled((named.length ? named : Object.keys(parts)).map(name => parts[name]()));
   for (const result of results) if (result.status === 'rejected') { console.error(result.reason); process.exitCode = 1; }
   assert.deepEqual(errors, []);

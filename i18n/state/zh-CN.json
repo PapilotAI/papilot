@@ -565,7 +565,7 @@
   "Continue": {
     "revision": "a981b7a1af32f2fb65e5582d161b0384c6bad82b780a3342608dbfefef9aded6",
     "textHash": "7c9691192f1b73408bbe4c0cb6d00db94375ca9d8fce0a0d5985e7a5178f083f",
-    "model": "gemini-4-neon-medium"
+    "model": "curated"
   },
   "Continue without an agent": {
     "revision": "26f0006707146f17440b740bbdb3c64ed5d94b3fa4b0d23ff123b99ec704e56d",

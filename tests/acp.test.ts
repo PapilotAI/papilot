@@ -284,6 +284,7 @@ for (const [answer, optionId] of [['Model', 'model'], ['Skip', 'skip']]) {
       const requested = new Promise<void>(resolve => f.agent.once('request', m => {
         assert.equal(m.method, 'item/tool/requestUserInput');
         assert.equal(m.params.questions[0].question, 'Which section?');
+        assert.equal(m.params.itemId, `${m.params.turnId}:question`, 'names the tool call that asked');
         assert.deepEqual(m.params.questions[0].options, [{ label: 'Introduction' }, { label: 'Model' }, { label: 'Skip' }]);
         assert.equal(m.params.questions[0].isOther, false, 'ACP cannot carry a typed answer');
         f.agent.respond(m.id, { answers: { choice: { answers: [answer] } } }); resolve();
