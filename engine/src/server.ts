@@ -143,6 +143,7 @@ export class App {
       url: this.page(name),
       viewing: now() - (this.viewers.get(name) ?? 0) < 15,
       scope: {
+        paths: task.scope.paths,
         sections: scope.sections.map((s) => `${s.number} ${s.title}`.trim()),
         files: scope.ranges
           ? Object.entries(scope.ranges).flatMap(([file, spans]) =>

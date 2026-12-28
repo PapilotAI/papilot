@@ -138,8 +138,7 @@ export class TaskSync {
   /** Computes the exact manuscript tree hash using the same scope and exclusion
    *  rules as `syncNow`, without modifying the checkout's index or creating a
    *  commit object. */
-  private async manuscriptTreeAsync(include: string[]): Promise<string> {
-    const repo = this.app.repo;
+  static async manuscriptTreeAsync(repo: Repo, include: string[]): Promise<string> {
     const head = await repo.textAsync(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
     const staged = (await repo.runAsync(["diff", "--cached", "--name-only", "--diff-filter=A", "-z"]))
       .toString().split("\0").filter(Boolean);
@@ -171,11 +170,10 @@ export class TaskSync {
     }
   }
 
-  private async previewFingerprint(base: string, include: string[]): Promise<string> {
-    const repo = this.app.repo;
+  static async previewFingerprint(repo: Repo, base: string, include: string[]): Promise<string> {
     const [head, statusBuf] = await Promise.all([
       repo.textAsync(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).catch(() => ""),
-      repo.runAsync(["status", "--porcelain=v1", "--no-renames", "-uall", "-z"]).catch(() => Buffer.alloc(0)),
+      repo.runAsync(["--no-optional-locks", "status", "--porcelain=v1", "--no-renames", "-uall", "-z"]).catch(() => Buffer.alloc(0)),
     ]);
     const status = statusBuf.toString("utf8");
     const parts: string[] = [];
@@ -200,13 +198,13 @@ export class TaskSync {
     const { task, base } = this.syncBaseOf(name);
     const project = app.projectOf(task);
     const include = [project.source_dir, ...task.scope.paths];
-    const fp = await this.previewFingerprint(base, include);
+    const fp = await TaskSync.previewFingerprint(app.repo, base, include);
     const cached = this.previewCache.get(name);
     if (cached && cached.fingerprint === fp && (!includeDiff || cached.hasDiff)) {
       return includeDiff ? cached.preview : { ...cached.preview, diffs: undefined };
     }
 
-    const tree = await this.manuscriptTreeAsync(include);
+    const tree = await TaskSync.manuscriptTreeAsync(app.repo, include);
     const result = await syncPreview(app.repo, base, tree, includeDiff);
     this.storePreviewCache(name, { fingerprint: fp, preview: result, hasDiff: includeDiff });
     return result;
@@ -258,8 +256,11 @@ export class TaskSync {
     }
 
     const headBefore = await worktree.revAsync("HEAD");
+    if (headBefore !== task.base) {
+      throw new Error("The task worktree HEAD has moved from its base. Preserve local commits before syncing.");
+    }
     const index = new SyncIndex(worktree, indexPath);
-    const indexBefore = await index.tree();
+    const { tree: indexBefore, paths: indexPaths } = await index.snapshot();
     const config = (key: string) => worktree.textAsync(["config", "--bool", key], { check: false });
     const symlinks = await config("core.symlinks");
     const fileMode = await config("core.filemode") !== "false";
@@ -451,7 +452,9 @@ export class TaskSync {
     const files = new SyncFiles(task.worktree, planned, linkPolicy);
     const preview = await syncPreview(app.repo, base, target, true);
     await index.prepare(indexBefore, newIndexTree);
-    const unsafe = files.conflicts();
+    const linkPaths = (await worktree.entriesAsync(newIndexTree)).filter(entry => entry.mode === "120000").map(entry => entry.file);
+    const links = await worktree.blobsAsync(newIndexTree, linkPaths);
+    const unsafe = files.conflicts(indexPaths, links);
     if (unsafe.length) return { status: "conflict", base, target, files: changed, conflicts: unsafe };
     index.check();
 

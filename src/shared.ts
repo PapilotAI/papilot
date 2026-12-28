@@ -159,6 +159,8 @@ export interface ManuscriptSyncMeta {
 }
 export interface PendingManuscriptSync {
   id: string;
+  previousItemIds?: string[];
+  note?: string;
   syncedAt: number;
   base: string;
   target: string;
@@ -244,6 +246,8 @@ export interface Task {
   failedRunId?: string | null;
   /** Follow-up runs queued behind an active turn, in execution order. */
   queuedRuns?: QueuedRunSummary[];
+  /** Additional paths included by the review engine in manuscript snapshots. */
+  syncPaths?: string[];
   /** Synced manuscript delta waiting to be injected into this task's next turn (mode: 'context'). */
   pendingManuscriptSync?: PendingManuscriptSync | null;
   /** Timestamp of the last manuscript sync into this task's worktree. */

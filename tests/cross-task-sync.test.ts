@@ -947,3 +947,62 @@ test('fallback preview includes tracked and staged bibliography files with liter
     assert.match(result.changes!.find(edit => edit.path === staged)!.diff!, /new file/);
   } finally { ws.close(); await disk.close(); }
 });
+
+test('notification retry after another edit retains the note and promotes both events after admission', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    const task = ws.registerTask('t', 'target', 'Target', app.tasks.create('target', 'Target', [], ['paper'], true));
+    disk.write(METHOD, 'First revision.\n');
+    const enqueue = ws.workspace.enqueue.bind(ws.workspace);
+    const events = () => ws.store.items(task.id).filter(item => item.type === 'sync').map(item => item.meta!.manuscriptSync!);
+    ws.workspace.enqueue = async () => { throw new Error('Admission failed'); };
+    await assert.rejects(ws.workspace.syncTaskManuscript(task.id, { mode: 'notify', note: 'CHECK-ABC' }), /Admission failed/);
+    disk.write('paper/more.tex', 'Second revision.\n');
+    ws.workspace.enqueue = async (...args) => {
+      assert.deepEqual(events().map(event => event.mode), ['context', 'context']);
+      return enqueue(...args);
+    };
+    await ws.workspace.syncTaskManuscript(task.id, { mode: 'notify' });
+    await waitFor(() => ws.codex.turns.length === 1 && ws.store.task(task.id).status === 'reviewing', 'retry completes');
+    for (const text of ['First revision.', 'Second revision.', 'CHECK-ABC']) assert.ok(ws.codex.turns[0].text.includes(text), text);
+    assert.deepEqual(events().map(event => event.mode), ['notify', 'notify']);
+    assert.ok(events().every(event => !event.pendingContext));
+    assert.equal(ws.store.task(task.id).pendingManuscriptSync, null);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('a reverted deletion does not claim an independent replacement', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    const source = app.tasks.create('source', 'Source', [], ['paper'], true);
+    ws.registerTask('s', source.name, 'Source', source);
+    ws.registerTask('t', 'target', 'Target', app.tasks.create('target', 'Target', [], ['paper'], true));
+    const original = disk.read(METHOD);
+    disk.edit(source, METHOD, 'Method sentence 3.\n', '');
+    await decide(app, source.name);
+    await app.delivery.apply(source.name);
+    await ws.workspace.refresh('s');
+    assert.deepEqual((await ws.workspace.manuscriptUpdates('t')).sources, [{ taskId: 's', title: 'Source' }]);
+    disk.write(METHOD, original);
+    assert.equal((await ws.workspace.manuscriptUpdates('t')).ahead, false);
+    disk.write(METHOD, original.replace('Method sentence 3.', 'Independent replacement.'));
+    assert.equal((await ws.workspace.manuscriptUpdates('t')).sources, undefined);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('fallback preview uses the engine scope for untracked files and includes staged additions', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    ws.registerTask('t', 'target', 'Target', app.tasks.create('target', 'Target', [], ['paper', 'figures'], true));
+    await ws.workspace.refresh('t');
+    const task = ws.store.task('t');
+    const preview = () => inspectManuscriptUpdates(disk.root, task, [task]);
+    disk.write('notes/outside.md', 'private\n');
+    assert.deepEqual((await preview()).files, (await app.sync.preview(task.name)).files);
+    disk.repo.run(['add', 'notes/outside.md']);
+    disk.write('paper/inside.tex', 'incoming\n');
+    disk.write('figures/diagram.svg', '<svg/>');
+    assert.deepEqual((await preview()).files, ['figures/diagram.svg', 'notes/outside.md', 'paper/inside.tex']);
+    assert.deepEqual((await preview()).files, (await app.sync.preview(task.name)).files);
+  } finally { ws.close(); await disk.close(); }
+});

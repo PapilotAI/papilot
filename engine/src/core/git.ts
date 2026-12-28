@@ -93,20 +93,30 @@ function parseEntries(output: Buffer) {
   });
 }
 // `cat-file --batch` output for these names, in order.
-function parseBlobs(names: string[], output: Buffer) {
-  const result: Record<string, Buffer | null> = {};
+function parseBlobs(rev: string, names: string[], output: Buffer) {
+  const result: Record<string, Buffer | null> = Object.create(null);
   let offset = 0;
+  const invalid = () => new GitError("Malformed git cat-file batch response.");
   for (const name of names) {
-    const end = output.indexOf(10, offset),
-      header = output.subarray(offset, end).toString().split(" ");
-    offset = end + 1;
+    // With -z, missing records echo the entire input, including any embedded
+    // spaces or newlines. Only a successful object header has a byte count.
+    const missing = Buffer.from(`${rev}:${name} missing\n`);
+    if (output.subarray(offset, offset + missing.length).equals(missing)) {
+      result[name] = null;
+      offset += missing.length;
+      continue;
+    }
+    const end = output.indexOf(10, offset);
+    if (end < 0) throw invalid();
+    const header = /^(?:[0-9a-f]{40}|[0-9a-f]{64}) (blob|tree|commit|tag) (\d+)$/.exec(output.toString("utf8", offset, end));
+    if (!header) throw invalid();
     const size = Number(header[2]);
-    result[name] =
-      header[1] === "blob" && Number.isFinite(size)
-        ? output.subarray(offset, offset + size)
-        : null;
-    if (Number.isFinite(size)) offset += size + 1;
+    offset = end + 1;
+    if (!Number.isSafeInteger(size) || output[offset + size] !== 10) throw invalid();
+    result[name] = header[1] === "blob" ? output.subarray(offset, offset + size) : null;
+    offset += size + 1;
   }
+  if (offset !== output.length) throw invalid();
   return result;
 }
 // Copies an index file and keeps its modification time: Git compares a file's
@@ -188,14 +198,14 @@ export class Repo {
   blobs(rev: string, paths: string[]) {
     const names = [...new Set(paths)];
     if (!names.length) return {} as Record<string, Buffer | null>;
-    return parseBlobs(names, this.run(["cat-file", "--batch", "-z"], {
+    return parseBlobs(rev, names, this.run(["cat-file", "--batch", "-z"], {
       input: names.map((p) => `${rev}:${p}\0`).join(""),
     }));
   }
   async blobsAsync(rev: string, paths: string[]) {
     const names = [...new Set(paths)];
     if (!names.length) return {} as Record<string, Buffer | null>;
-    return parseBlobs(names, await this.runAsync(["cat-file", "--batch", "-z"], {
+    return parseBlobs(rev, names, await this.runAsync(["cat-file", "--batch", "-z"], {
       input: names.map((p) => `${rev}:${p}\0`).join(""),
     }));
   }

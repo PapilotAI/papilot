@@ -25,8 +25,13 @@ export class SyncIndex {
     }
   }
 
-  tree() {
-    return this.withCopy((_, env) => this.repo.textAsync(["write-tree"], { env }));
+  snapshot() {
+    return this.withCopy(async (_, env) => {
+      // write-tree omits intent-to-add entries. Retain every index path for
+      // file/directory collision checks before rebuilding the staged tree.
+      const paths = (await this.repo.runAsync(["ls-files", "--cached", "-z"], { env })).toString().split("\0").filter(Boolean);
+      return { paths, tree: await this.repo.textAsync(["write-tree"], { env }) };
+    });
   }
 
   async prepare(before: string, after: string) {

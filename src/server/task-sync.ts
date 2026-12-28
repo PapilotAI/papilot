@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { parsePatch } from 'diff';
@@ -13,18 +12,15 @@ import type {
   Task,
   TaskSyncTarget,
 } from '../shared.ts';
+import { projectFor } from '../../engine/src/core/config.ts';
+import { TaskSync } from '../../engine/src/core/sync.ts';
+import { GENERATED } from '../../engine/src/core/tasks.ts';
 import { Repo } from '../../engine/src/core/git.ts';
 import { syncPreview, type TaskSyncPreview } from '../../engine/src/core/sync-diff.ts';
 import { parseHunks, taskHunks } from './change-origins.ts';
 
 const exec = promisify(execFile);
 const REFS = 'refs/papilot/';
-
-const GENERATED_SUFFIXES = [
-  '.aux', '.log', '.out', '.toc', '.lof', '.lot', '.loe', '.fls',
-  '.fdb_latexmk', '.synctex.gz', '.bbl', '.blg', '.bcf', '.run.xml',
-  '.xdv', '.dvi', '.nav', '.snm', '.vrb', '.idx', '.ilg', '.ind',
-];
 
 const MAX_PROMPT_DIFF_CHARS = 10_000;
 const MAX_CACHE_ENTRIES = 128;
@@ -90,7 +86,7 @@ function isIgnoredSyncPath(file: string): boolean {
   if (!normalized || normalized.startsWith('.papilot/') || normalized === '.papilot' || normalized.startsWith('.git/')) {
     return true;
   }
-  return GENERATED_SUFFIXES.some(suffix => normalized.endsWith(suffix));
+  return GENERATED.some(suffix => normalized.endsWith(suffix));
 }
 
 async function git(
@@ -127,58 +123,6 @@ async function resolveTaskSyncBase(root: string, task: Task): Promise<string | n
     return rev || null;
   } catch {
     return null;
-  }
-}
-
-async function manuscriptFingerprint(root: string, base: string, deliverySignature: string): Promise<string> {
-  const [head, status] = await Promise.all([
-    git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).then(v => v.trim(), () => ''),
-    // Use -uall so nested untracked files inside directories are individually tracked.
-    git(root, ['status', '--porcelain=v1', '--no-renames', '-uall', '-z']).catch(() => ''),
-  ]);
-  const statParts: string[] = [];
-  for (const entry of status.split('\0')) {
-    if (!entry || entry.length < 4) continue;
-    const file = entry.slice(3);
-    if (!file || (entry.startsWith('?? ') && isIgnoredSyncPath(file))) continue;
-    try {
-      const st = fs.lstatSync(path.join(root, file));
-      const link = st.isSymbolicLink() ? fs.readlinkSync(path.join(root, file)) : '';
-      statParts.push(`${entry.slice(0, 2)}:${file}:${st.mode}:${st.size}:${st.mtimeMs}:${link}`);
-    } catch {
-      statParts.push(`${entry.slice(0, 2)}:${file}:missing`);
-    }
-  }
-  return `${base}\n${head}\n${deliverySignature}\n${statParts.join('|')}`;
-}
-
-/** Snapshot the repository's current working tree into a Git tree hash (without
- *  creating a commit or touching the real index), matching engine snapshot semantics. */
-async function fallbackManuscriptTree(root: string): Promise<string | null> {
-  let head = '';
-  try {
-    head = (await git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])).trim();
-  } catch {
-    return null;
-  }
-  if (!head) return null;
-  const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'papilot-sync-detect-'));
-  try {
-    const env = { GIT_INDEX_FILE: path.join(folder, 'index') };
-    await git(root, ['read-tree', head], { env });
-    await git(root, ['add', '-u'], { env });
-    const staged = (await git(root, ['diff', '--cached', '--name-only', '--diff-filter=A', '-z'])).split('\0');
-    const untracked = (await git(root, ['ls-files', '--others', '--exclude-standard', '-z'], { env })).split('\0');
-    const chosen = new Set(untracked.filter(file => file && !isIgnoredSyncPath(file)));
-    for (const file of staged) if (file && fs.lstatSync(path.join(root, file), { throwIfNoEntry: false })) chosen.add(file);
-    if (chosen.size) {
-      await new Repo(root).runAsync(['add', '--pathspec-from-file=-', '--pathspec-file-nul'], {
-        env: { ...process.env, ...env }, input: [...chosen].join('\0') + '\0',
-      });
-    }
-    return (await git(root, ['write-tree'], { env })).trim();
-  } finally {
-    await fs.promises.rm(folder, { recursive: true, force: true });
   }
 }
 
@@ -290,7 +234,7 @@ async function detectUpdateSources(
             if (!old.removed.lines.length && offset !== 0) return false;
             return old.added.lines.length
               ? old.added.lines.some(line => line.trim() && change.added.lines.includes(line))
-              : old.removed.lines.some(line => line.trim());
+              : !change.added.lines.length && old.removed.lines.some(line => line.trim());
           }));
           if (contributes) break;
         }
@@ -369,7 +313,9 @@ export async function inspectManuscriptUpdates(
     .sort()
     .join(',');
   const cacheKey = `${task.projectId}:${task.id}`;
-  const fp = await manuscriptFingerprint(root, base, deliverySig);
+  const repo = new Repo(root);
+  const include = [projectFor(root, task.document).source_dir, ...(task.syncPaths ?? [])];
+  const fp = await TaskSync.previewFingerprint(repo, base, include) + '\n' + deliverySig;
 
   if (!options.bustCache) {
     const cached = updateCache.get(cacheKey);
@@ -380,12 +326,8 @@ export async function inspectManuscriptUpdates(
     }
   }
 
-  const tree = await fallbackManuscriptTree(root);
-  if (!tree) {
-    return { ahead: false, base, files: [], added: 0, removed: 0 };
-  }
-
-  const enginePreview = await syncPreview(new Repo(root), base, tree, Boolean(options.includeDiff));
+  const tree = await TaskSync.manuscriptTreeAsync(repo, include);
+  const enginePreview = await syncPreview(repo, base, tree, Boolean(options.includeDiff));
   const summary = await inspectManuscriptUpdates(root, task, allProjectTasks, { ...options, enginePreview });
   storeCache(cacheKey, { fingerprint: fp, summary, hasDiff: Boolean(options.includeDiff) });
   return summary;
@@ -570,6 +512,8 @@ export function mergePendingManuscriptSync(
   const combinedDiff = [existing.diffSummary, incoming.diffSummary].filter(Boolean).join('\n\n');
   return {
     id: incoming.id,
+    previousItemIds: [...(existing.previousItemIds ?? []), existing.id, ...(incoming.previousItemIds ?? [])],
+    note: incoming.note ?? existing.note,
     syncedAt: incoming.syncedAt,
     base: existing.base,
     target: incoming.target,

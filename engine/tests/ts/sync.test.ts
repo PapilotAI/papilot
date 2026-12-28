@@ -232,3 +232,97 @@ test("a directory replacement conflicts when an independent child remains", asyn
   expect(disk.read("paper/sections/notes.tex", root)).toBe("private");
   expect(disk.read(METHOD, root)).toContain("Method sentence");
 });
+
+test("a missing numeric filename cannot consume the next batch blob", async () => {
+  const file = "paper/a fig 2026 data.tex";
+  disk.write(file, "old figure");
+  disk.repo.run(["add", file]);
+  disk.repo.run(["commit", "-qm", "figure"]);
+  const { repo, root, sync } = setup();
+  fs.unlinkSync(path.join(disk.root, file));
+  disk.write(METHOD, "updated method\n");
+  expect((await sync()).status).toBe("synced");
+  expect(fs.existsSync(path.join(root, file))).toBe(false);
+  expect(disk.read(METHOD, root)).toBe("updated method\n");
+  expect(repo.text(["status", "--porcelain"])).toBe("");
+});
+
+test("sync refuses to move HEAD off a task-local commit", async () => {
+  const { app, repo, root, sync } = setup();
+  const base = app.tasks.get("target").base;
+  disk.write(METHOD, "committed", root);
+  repo.run(["commit", "-qam", "local edit"]);
+  const head = repo.rev("HEAD");
+  disk.write(METHOD, "unstaged", root);
+  disk.write("paper/incoming", "new");
+  await expect(sync()).rejects.toThrow(/HEAD/);
+  expect(repo.rev("HEAD")).toBe(head);
+  expect(app.tasks.get("target").base).toBe(base);
+  expect(repo.text(["show", ":" + METHOD])).toBe("committed");
+  expect(disk.read(METHOD, root)).toBe("unstaged");
+  expect(fs.existsSync(path.join(root, "paper/incoming"))).toBe(false);
+});
+
+for (const intent of [false, true]) {
+  for (const [local, incoming] of [["paper/p", "paper/p/sub"], ["paper/p/sub", "paper/p"]]) {
+    test(`index-only ${intent ? "intent" : "staging"} at ${local} blocks ${incoming}`, async () => {
+      const { repo, root, sync } = setup();
+      disk.write(local, "local", root);
+      repo.run(["add", ...(intent ? ["-N"] : []), local]);
+      fs.rmSync(path.join(root, "paper/p"), { recursive: true });
+      const indexPath = path.resolve(root, repo.text(["rev-parse", "--git-path", "index"]));
+      const before = fs.readFileSync(indexPath);
+      disk.write(incoming, "incoming");
+      expect((await sync()).conflicts).toContain(incoming);
+      expect(fs.readFileSync(indexPath).equals(before)).toBe(true);
+      expect(fs.existsSync(path.join(root, "paper/p"))).toBe(false);
+    });
+  }
+}
+
+test.skipIf(process.platform === "win32")("an incoming alias cannot redirect an existing local link outside the task", async () => {
+  const alias = path.join(disk.root, "paper/alias");
+  fs.symlinkSync("sections", alias);
+  disk.repo.run(["add", "paper/alias"]);
+  disk.repo.run(["commit", "-qm", "alias"]);
+  const { root, sync } = setup();
+  fs.symlinkSync("alias/../sibling", path.join(root, "paper/reference"));
+  fs.unlinkSync(alias);
+  fs.symlinkSync("..", alias);
+  expect((await sync()).conflicts).toContain("paper/reference");
+  expect(fs.readlinkSync(path.join(root, "paper/alias"))).toBe("sections");
+});
+
+test("text checkouts resolve links from earlier syncs before parent traversals", async () => {
+  disk.repo.run(["config", "core.symlinks", "false"]);
+  const { root, sync } = setup();
+  const link = (file: string, target: string) => {
+    disk.write(file, target);
+    disk.repo.run(["update-index", "--add", "--cacheinfo", "120000", disk.repo.hashObject(Buffer.from(target)), file]);
+    disk.repo.run(["commit", "-qm", "link"]);
+  };
+  link("paper/alias", "..");
+  expect((await sync()).status).toBe("synced");
+  expect(disk.read("paper/alias", root)).toBe("..");
+  link("paper/reference", "alias/../sibling");
+  expect((await sync()).conflicts).toContain("paper/reference");
+  expect(fs.existsSync(path.join(root, "paper/reference"))).toBe(false);
+});
+
+test("batch reads reject malformed headers, missing terminators and extra records", () => {
+  const run = vi.spyOn(disk.repo, "run");
+  const header = "a".repeat(40) + " blob 3\n";
+  for (const response of ["invalid blob 3\nabc\n", "unexpected missing\n", header + "ab\n", header + "abc!", header + "abc\nextra"]) {
+    run.mockReturnValueOnce(Buffer.from(response));
+    expect(() => disk.repo.blob("HEAD", METHOD)).toThrow(/Malformed git cat-file/);
+  }
+});
+
+test.skipIf(process.platform === "win32")("a cycle through an ignored task link blocks the entire sync", async () => {
+  const { root, sync } = setup();
+  fs.symlinkSync("incoming", path.join(root, "paper/local.aux"));
+  fs.symlinkSync("local.aux", path.join(disk.root, "paper/incoming"));
+  disk.write(METHOD, "unrelated");
+  expect((await sync()).conflicts).toEqual(["paper/incoming", "paper/local.aux"]);
+  expect(disk.read(METHOD, root)).toContain("Method sentence");
+});

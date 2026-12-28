@@ -1769,7 +1769,7 @@ export class Workspace extends EventEmitter {
     // restart reuses a copy it has already made. An engine that kept running
     // across a restart may still be making the copy asked for before: wait
     // for it rather than failing the task.
-    let info: { worktree: string; deferred?: boolean; document?: string | null };
+    let info: { worktree: string; deferred?: boolean; document?: string | null; scope?: { paths?: string[] } };
     for (;;) {
       // A task that knows its document, such as a retry after a failed copy
       // and a switch of document, is copied for that one again. A switch
@@ -1800,7 +1800,7 @@ export class Workspace extends EventEmitter {
         // An unprepared review from an older version still has its raw request.
         if (run?.status === 'queued' && !run.reviewRequestOnly) this.store.saveRun({ ...run, reviewRequestOnly: true });
       }
-      this.store.updateTask(taskId, { worktree: info.worktree, deferred: info.deferred === true, ...(typeof info.document === 'string' ? { document: info.document } : {}), ...(snapshot ? { aiReview: { key: snapshot.key } } : {}), status: run?.status === 'queued' ? 'queued' : 'idle', preparation: null, error: null });
+      this.store.updateTask(taskId, { worktree: info.worktree, deferred: info.deferred === true, syncPaths: info.scope?.paths, ...(typeof info.document === 'string' ? { document: info.document } : {}), ...(snapshot ? { aiReview: { key: snapshot.key } } : {}), status: run?.status === 'queued' ? 'queued' : 'idle', preparation: null, error: null });
     });
     this.reviewCopies.delete(taskId);
     this.schedule();
@@ -3912,6 +3912,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       const summary = await client.get(taskRoute(task.name));
       const { unsent, comments } = await this.unsentReviewFeedback(client, this.store.task(taskId));
       const deferred = summary.deferred === true || task.deferred;
+      const syncPaths = summary.scope?.paths ?? task.syncPaths;
       const delivery = summary.delivery ?? task.delivery;
       const reconciliation = summary.reconciliation ?? null;
       const files = await acceptedFiles(project.path, task.name, reconciliation?.base ?? effectiveDeliveryBase(delivery));
@@ -3922,11 +3923,12 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       // background refreshes when nothing in the review snapshot changed.
       if (
         current.deferred !== deferred
+        || JSON.stringify(current.syncPaths) !== JSON.stringify(syncPaths)
         || JSON.stringify(current.delivery ?? null) !== JSON.stringify(delivery ?? null)
         || JSON.stringify(current.reconciliation ?? null) !== JSON.stringify(reconciliation ?? null)
         || JSON.stringify(current.review ?? null) !== JSON.stringify(review)
       ) {
-        this.store.updateTask(taskId, { deferred, delivery, reconciliation, review });
+        this.store.updateTask(taskId, { deferred, delivery, reconciliation, review, syncPaths });
       }
       if (!reconciliation && current.mergeReturn) this.returnFromMerge(taskId);
       this.announceSelection(current, review);
@@ -4451,8 +4453,16 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (this.committing.has(task.projectId)) throw new Error('Wait for the current Git operation before sending more instructions.');
   }
   private async notifyPendingSync(taskId: string, pending: PendingManuscriptSync, note?: string, dispatch?: FollowUpBehavior) {
-    const item = this.store.item(taskId, pending.id);
-    note ??= item?.meta?.manuscriptSync?.note;
+    const itemIds = [...(pending.previousItemIds ?? []), pending.id];
+    // Persist an updated instruction even if a retry with no new edits fails.
+    if (note && note !== pending.note) {
+      this.store.updateTask(taskId, { pendingManuscriptSync: { ...pending, note } });
+    }
+    note ??= pending.note;
+    // Older pending records kept the note only on the timeline item.
+    for (let i = itemIds.length - 1; !note && i >= 0; i--) {
+      note = this.store.item(taskId, itemIds[i])?.meta?.manuscriptSync?.note;
+    }
     const { files, added, removed, sources, places, sourceTaskId, sourceTitle } = pending;
     const meta: ManuscriptSyncMeta = { mode: 'notify', files, added, removed, sources, places, sourceTaskId, sourceTitle, note };
     const run = await this.enqueue(taskId, note || '', `sync-notify-${randomUUID()}`, true, {
@@ -4461,7 +4471,9 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       manuscriptSync: meta,
     });
     this.store.transaction(() => {
-      if (item?.type === 'sync' && item.meta?.manuscriptSync) {
+      for (const id of itemIds) {
+        const item = this.store.item(taskId, id);
+        if (item?.type !== 'sync' || item.meta?.manuscriptSync?.mode !== 'context') continue;
         this.store.saveItem({ ...item, meta: { ...item.meta, manuscriptSync: {
           ...item.meta.manuscriptSync, mode: 'notify', note, pendingContext: undefined,
         } } });
@@ -4571,6 +4583,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
 
       const freshPending: PendingManuscriptSync = {
         id: itemId,
+        note,
         syncedAt: now,
         base: engineResult.base,
         target: engineResult.target,

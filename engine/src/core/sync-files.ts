@@ -61,42 +61,33 @@ function equal(a: Entry, b: Entry) {
   return true;
 }
 
+type LinkGraph = Map<string, { file: string; target: string }>;
+
 // Resolve components in kernel traversal order. A link substitutes its target
 // at the current physical parent *before* any remaining ".." components.
-function containedLink(root: string, file: string, target: string, overlay: Map<string, DiskEntry>, keyOf: (file: string) => string): boolean {
-  const physical = fs.realpathSync(root);
+function containedLink(file: string, target: string, graph: LinkGraph, keyOf: (file: string) => string): boolean {
   const parts = file.split("/").slice(0, -1);
   const split = (s: string) => s.split(process.platform === "win32" ? /[\\/]/ : "/");
   const relative = (s: string) => s && !s.includes("\0") && !path.isAbsolute(s) && !/^[a-z]:/i.test(s);
   if (!relative(target)) return false;
   const remaining = split(target).reverse();
   let links = 0;
-  try {
-    while (remaining.length) {
-      const part = remaining.pop()!;
-      if (!part || part === ".") continue;
-      if (part === "..") {
-        if (!parts.length) return false;
-        parts.pop();
-        continue;
-      }
-      const key = [...parts, part].join("/");
-      const next = overlay.get(keyOf(key));
-      let link = next?.kind === "symlink" ? next.target : undefined;
-      if (!next) {
-        const full = path.join(physical, key);
-        if (fs.lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) link = fs.readlinkSync(full);
-      }
-      if (link === undefined) parts.push(part);
-      else {
-        if (++links > 40 || !relative(link)) return false;
-        remaining.push(...split(link).reverse());
-      }
+  while (remaining.length) {
+    const part = remaining.pop()!;
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return false;
+      parts.pop();
+      continue;
     }
-    return true;
-  } catch {
-    return false;
+    const link = graph.get(keyOf([...parts, part].join("/")));
+    if (!link) parts.push(part);
+    else {
+      if (++links > 40 || !relative(link.target)) return false;
+      remaining.push(...split(link.target).reverse());
+    }
   }
+  return true;
 }
 
 function linkText(target: string): DiskEntry {
@@ -113,19 +104,16 @@ export class SyncFiles {
   private removeDirs = new Map<string, Entry>();
   constructor(private root: string, private changes: FileChange[], private links: "native" | "text" | "auto" = "native") {}
 
-  conflicts() {
+  conflicts(indexPaths: string[] = [], indexLinks: Record<string, Buffer | null> = {}) {
     const deletes = new Set(this.changes.filter(c => c.desired.kind === "missing").map(c => c.file));
     const oldDirs = new Set([...deletes].flatMap(parents));
     const git = fs.lstatSync(path.join(this.root, ".git"));
     const variant = fs.lstatSync(path.join(this.root, ".GIT"), { throwIfNoEntry: false });
     const folds = variant?.ino === git.ino && variant.dev === git.dev;
     const keyOf = (file: string) => folds ? file.normalize().toLowerCase() : file;
-    const overlay = new Map<string, DiskEntry>();
-    for (const file of deletes) overlay.set(keyOf(file), { kind: "missing" });
-    for (const c of this.changes) if (c.desired.kind !== "missing") {
-      overlay.set(keyOf(c.file), c.desired);
-      for (const parent of parents(c.file)) overlay.set(keyOf(parent), { kind: "directory", mode: 0o755 });
-    }
+    const indexed = new Set(indexPaths.filter(file => !deletes.has(file)).map(keyOf));
+    const indexedDirs = new Set<string>();
+    for (const file of indexed) for (const parent of parents(file)) indexedDirs.add(parent);
     // A directory may disappear only when every child is part of this change.
     const removable = (file: string): boolean => {
       if (deletes.has(file)) return true;
@@ -142,10 +130,40 @@ export class SyncFiles {
       const { alias, blocked } = inspectPath(this.root, file);
       if ((alias && !removable(alias)) || (blocked && !deletes.has(blocked))
         || (before.kind === "directory" && !removable(file))
-        || (desired.kind === "symlink" && !containedLink(this.root, file, desired.target, overlay, keyOf)))
+        || indexedDirs.has(keyOf(file)) || parents(keyOf(file)).some(parent => indexed.has(parent)))
         conflicts.push(file);
     }
-    return conflicts;
+    if (conflicts.length) return conflicts;
+
+    // The index and working copy can have different targets. Validate both
+    // final graphs, including untouched links whose resolution may change.
+    const staged: LinkGraph = new Map(), working: LinkGraph = new Map();
+    for (const [file, data] of Object.entries(indexLinks)) {
+      staged.set(keyOf(file), { file, target: data?.toString("utf8") ?? "" });
+    }
+    const scan = (dir: string) => {
+      for (const entry of fs.readdirSync(path.join(this.root, dir), { withFileTypes: true })) {
+        if (!dir && entry.name === ".git") continue;
+        const file = dir ? dir + "/" + entry.name : entry.name;
+        const key = keyOf(file);
+        if (entry.isDirectory()) scan(file);
+        else if (entry.isSymbolicLink()) working.set(key, { file, target: fs.readlinkSync(path.join(this.root, file)) });
+        else if (entry.isFile() && this.links !== "native" && staged.has(key))
+          working.set(key, { file, target: fs.readFileSync(path.join(this.root, file), "utf8") });
+      }
+    };
+    scan("");
+    for (const file of deletes) working.delete(keyOf(file));
+    for (const { file, desired } of this.changes) {
+      if (desired.kind === "symlink") working.set(keyOf(file), { file, target: desired.target });
+      else if (desired.kind !== "missing") working.delete(keyOf(file));
+    }
+    for (const graph of [staged, working]) {
+      for (const { file, target } of graph.values()) {
+        if (!containedLink(file, target, graph, keyOf)) conflicts.push(file);
+      }
+    }
+    return [...new Set(conflicts)].sort();
   }
 
   private check(file: string, expected: Entry) {
