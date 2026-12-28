@@ -22,7 +22,7 @@ export interface TaskPrefetchMeta {
 export interface PreparedTimelineRequest {
   since?: string;
   baselineItems?: TimelineItem[];
-  baselineRevision?: string;
+  observedSequence: number;
   generation: number;
   sequence: number;
 }
@@ -42,7 +42,7 @@ export class TimelineCacheStore {
   private readonly limit: number;
   private readonly items = new Map<string, TimelineItem[]>();
   private readonly requests = new Map<string, {
-    generation: number; latestSequence: number; revision?: string; pending: Set<number>;
+    generation: number; latestSequence: number; revision?: string; pending: Set<number>; recovery?: AbortController;
   }>();
   private nextSequence = 1;
   private readonly listeners = new Map<string, Set<(items: TimelineItem[]) => void>>();
@@ -92,8 +92,10 @@ export class TimelineCacheStore {
     }
     state.pending.add(sequence);
     const baselineItems = options.full ? undefined : this.items.get(taskId);
-    const baselineRevision = baselineItems ? state.revision : undefined;
-    return { since: baselineRevision, baselineItems, baselineRevision, generation: state.generation, sequence };
+    return {
+      since: baselineItems ? state.revision : undefined, baselineItems,
+      observedSequence: state.latestSequence, generation: state.generation, sequence,
+    };
   }
 
   // Prepare only when ReadRequest actually starts a fetch. Joined callers,
@@ -101,26 +103,32 @@ export class TimelineCacheStore {
   async read(
     taskId: string,
     signal: AbortSignal,
-    fetch: (since?: string) => Promise<PrefetchedTimelineResponse>,
+    fetch: (since: string | undefined, signal: AbortSignal) => Promise<PrefetchedTimelineResponse>,
     protectedTaskId: () => string | undefined,
   ): Promise<TimelineApplyResult> {
-    for (const full of [false, true]) {
+    let full = false;
+    while (true) {
       const prepared = this.prepareRequest(taskId, { full });
+      // Once two reads conflict, recovery belongs to the task. In particular,
+      // leaving a hovered row cannot strand a mounted chat on an interim reply.
+      const state = this.requests.get(taskId)!;
+      const requestSignal = full ? (state.recovery ??= new AbortController()).signal : signal;
       let response: PrefetchedTimelineResponse;
       try {
-        response = await fetch(prepared.since);
+        response = await fetch(prepared.since, requestSignal);
       } catch (error) {
         this.finishRequest(taskId, prepared.sequence);
         throw error;
       }
-      if (signal.aborted) {
+      if (requestSignal.aborted) {
         this.finishRequest(taskId, prepared.sequence);
         return { status: 'obsolete' };
       }
       const result = this.applyResponse(taskId, prepared, response, { protectedTaskId: protectedTaskId() });
       if (result.status !== 'missing_baseline') return result;
+      if (full && response.partial) throw new Error('Expected a full timeline');
+      full = true;
     }
-    throw new Error('Expected a full timeline');
   }
 
   applyResponse(
@@ -138,7 +146,7 @@ export class TimelineCacheStore {
       let nextItems: TimelineItem[];
       if (response.partial) {
         if (!prepared.since || !prepared.baselineItems) return { status: 'missing_baseline' };
-        if (superseded || state.revision !== prepared.baselineRevision) {
+        if (superseded || state.revision !== prepared.since) {
           // Request order doesn't tell us which snapshot the server read last.
           // A different delta may contain the final reply. Never merge it onto
           // another baseline or wait for a finished task to poll again.
@@ -149,6 +157,11 @@ export class TimelineCacheStore {
         }
         nextItems = mergeTimeline(currentItems ?? prepared.baselineItems, response.items);
       } else {
+        // The server may answer ?since with a full snapshot. Request order
+        // cannot order opaque revisions, even when both responses are full.
+        if (prepared.observedSequence !== state.latestSequence && response.revision !== state.revision) {
+          return { status: 'missing_baseline' };
+        }
         if (superseded) return { status: 'obsolete' };
         nextItems = response.items;
       }
@@ -180,6 +193,8 @@ export class TimelineCacheStore {
     if (state) {
       state.generation = this.nextSequence++;
       state.revision = undefined;
+      state.recovery?.abort();
+      state.recovery = undefined;
       this.retireIfIdle(taskId);
     }
   }
@@ -246,6 +261,7 @@ type NoteResults = { notes: NoteResult[] };
 // Only speculative responses are retained, and only until the first foreground
 // read. Explicit reloads after a decision or a return must see the server state.
 export class NoteResultsCache {
+  private readonly listeners = new Map<string, Set<() => void>>();
   private readonly completed = new Map<string, { key: string; at: number; result: NoteResults }>();
   private readonly pending = new Map<string, {
     key: string; promise: Promise<NoteResults>; controller: AbortController; claimed: boolean;
@@ -255,6 +271,16 @@ export class NoteResultsCache {
     private readonly load: (taskId: string, signal: AbortSignal, background: boolean) => Promise<NoteResults>,
     private readonly now: () => number = () => Date.now(),
   ) {}
+
+  subscribe(taskId: string, reload: () => void): () => void {
+    const listeners = this.listeners.get(taskId) ?? new Set();
+    this.listeners.set(taskId, listeners);
+    listeners.add(reload);
+    return () => {
+      listeners.delete(reload);
+      if (!listeners.size) this.listeners.delete(taskId);
+    };
+  }
 
   read(taskId: string, key: string, speculative?: AbortSignal): Promise<NoteResults> {
     const cached = this.completed.get(taskId);
@@ -287,6 +313,13 @@ export class NoteResultsCache {
   }
 
   invalidateNoteResults(taskId: string): void {
+    this.delete(taskId);
+    // Reload synchronously so providers supersede the aborted read before
+    // its rejection can clear loading state or surface an error.
+    this.listeners.get(taskId)?.forEach(reload => reload());
+  }
+
+  delete(taskId: string): void {
     this.completed.delete(taskId);
     const active = this.pending.get(taskId);
     // Detach before aborting. A late result (even if the transport ignores

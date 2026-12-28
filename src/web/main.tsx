@@ -1082,7 +1082,10 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
 }
 
 function readTimeline(store: TimelineCacheStore, taskId: string, signal: AbortSignal, protectedTaskId: () => string | undefined, priority: RequestPriority = 'auto') {
-  return store.read(taskId, signal, since => api('/tasks/' + taskId + '/items' + (since ? '?since=' + encodeURIComponent(since) : ''), undefined, signal, undefined, priority), protectedTaskId);
+  return store.read(taskId, signal, (since, requestSignal) => {
+    const url = '/tasks/' + taskId + '/items' + (since ? '?since=' + encodeURIComponent(since) : '');
+    return api(url, undefined, requestSignal, undefined, requestSignal === signal ? priority : 'auto');
+  }, protectedTaskId);
 }
 
 interface ChatTimeline { items: TimelineItem[]; loading: boolean; error: string; retry: () => void }
@@ -1382,7 +1385,7 @@ function App() {
     if (annotationHistory.current !== history) return;
     history.undo.push(entry); history.redo = []; historyChanged();
   };
-  const noteEditVersion = useRef(0), noteWrites = useRef(new Map<string, { saved: Annotation; tail: Promise<void> }>()), pendingReturns = useRef(new Set<string>());
+  const noteEditVersion = useRef(0), noteWrites = useRef(new Map<string, { saved: Annotation; tail: Promise<void> }>()), pendingReturns = useRef(new Map<string, { taskId: string; clicked?: NoteResult }>());
   useEffect(() => { setNoteGroup(null); }, [projectId]);
   const [pdfNoteEditing, setNoteEditing] = useState(false);
   const [reviewNoteBusy, setReviewNoteBusy] = useState(false);
@@ -1580,7 +1583,7 @@ function App() {
         }
         // Tell the author what changed while they were in another tab or app.
         if (previous && notifying() && (document.hidden || !document.hasFocus()) && !popoutFocused()) for (const alert of taskAlerts(previous, next, notificationState().events)) void notify(alert, id => { setSelected(id); setSidebar(false); setSettings(false); });
-        for (const id of composers.current.keys()) if (!next.tasks.some(t => t.id === id)) { composers.current.delete(id); timelineStore.delete(id); noteResultsCache.invalidateNoteResults(id); taskPrefetcher.forget(id); browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); }
+        for (const id of composers.current.keys()) if (!next.tasks.some(t => t.id === id)) { composers.current.delete(id); timelineStore.delete(id); noteResultsCache.delete(id); taskPrefetcher.forget(id); browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); }
         setDeleteTarget(current => current && !next.tasks.some(t => t.id === current.id) ? null : current);
         setEditingPaper(current => current && !next.projects.some(p => p.id === current.id) ? null : current);
         for (const id of answerDrafts.current.keys()) if (!next.requests.some(r => r.id === id)) answerDrafts.current.delete(id);
@@ -2319,7 +2322,7 @@ function App() {
     shiftGuard.markUserAction();
     if (selectedRef.current === target.id) { setProjectId(target.projectId); setSelected(''); }
     if (bulkTarget?.action === 'delete') {
-      browserStorage.removeItem('papilot:draft:' + target.id); browserStorage.removeItem('papilot:draft-skill:' + target.id); clearTaskStashStorage(target.id); clearTaskPastedStorage(target.id); clearTaskVisitStorage(target.id); composers.current.delete(target.id); timelineStore.delete(target.id); noteResultsCache.invalidateNoteResults(target.id); taskPrefetcher.forget(target.id);
+      browserStorage.removeItem('papilot:draft:' + target.id); browserStorage.removeItem('papilot:draft-skill:' + target.id); clearTaskStashStorage(target.id); clearTaskPastedStorage(target.id); clearTaskVisitStorage(target.id); composers.current.delete(target.id); timelineStore.delete(target.id); noteResultsCache.delete(target.id); taskPrefetcher.forget(target.id);
     }
     snapshotText.current = '';
     setState(previous => previous ? bulkTarget?.action === 'archive'
@@ -2332,7 +2335,7 @@ function App() {
   function taskDeleted(id: string) {
     shiftGuard.markUserAction();
     const removed = snapshotRef.current?.tasks.find(t => t.id === id);
-    browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); composers.current.delete(id); timelineStore.delete(id); noteResultsCache.invalidateNoteResults(id); taskPrefetcher.forget(id);
+    browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); composers.current.delete(id); timelineStore.delete(id); noteResultsCache.delete(id); taskPrefetcher.forget(id);
     setDeleteTarget(null);
     setArchiveUndo(current => current?.taskId === id ? null : current);
     if (selectedRef.current === id) { if (removed) setProjectId(removed.projectId); setSelected(''); }
@@ -2646,7 +2649,6 @@ function App() {
   const groupDrafts = useGroupInstructions(project?.id || '');
   const groupDirections = groupDrafts.forNotes(noteSelection.selected);
   const missingGroupDirections = !newDraft.trim() && !newSkill && groupsWithoutInstructions(noteSelection.selected, groupDirections).length > 0;
-  const [annotationRevision, setAnnotationRevision] = useState(0);
   function invalidateAnnotationResults(paper: string, changed: readonly Pick<Annotation, 'id' | 'taskId' | 'returnAction'>[]) {
     // Manual returns have a derived copy id and no originating task field.
     // A manuscript edit/delete to such a copy may change any chat on the paper.
@@ -2656,7 +2658,6 @@ function App() {
       for (const item of snapshotRef.current?.tasks ?? []) if (item.projectId === paper) affected.add(item.id);
     }
     for (const id of affected) noteResultsCache.invalidateNoteResults(id);
-    if (affected.size && currentProjectRef.current === paper) setAnnotationRevision(value => value + 1);
   }
   const withNotes = (update: (list: Annotation[]) => Annotation[], document?: string | null) => {
     // A poll started before this write must not put an old comment or a deleted note back.
@@ -3452,7 +3453,7 @@ function App() {
     if (clicked && (history.busy || pendingReturns.current.has(opKey))) {
       return { returned: Boolean(clicked.returned), undoReturnAt: clicked.undoReturnAt };
     }
-    pendingReturns.current.add(opKey);
+    pendingReturns.current.set(opKey, { taskId: id, clicked });
     try {
       const route = `/tasks/${id}/notes/${encodeURIComponent(note)}`;
       let result: NoteReturnState | undefined;
@@ -3497,8 +3498,9 @@ function App() {
   }
   // A paper's note results load from its tasks, also in a chat of a task
   // that is not the open one.
-  const noteResultRequests: Pick<ComponentProps<typeof NoteResultsProvider>, 'annotationRevision' | 'read' | 'returnRequest' | 'optionsRequest' | 'previewRequest'> = {
-    annotationRevision,
+  const noteResultRequests: Pick<ComponentProps<typeof NoteResultsProvider>, 'noteResultsCache' | 'pendingReturns' | 'read' | 'returnRequest' | 'optionsRequest' | 'previewRequest'> = {
+    noteResultsCache,
+    pendingReturns: id => [...pendingReturns.current.values()].flatMap(entry => entry.taskId === id && entry.clicked ? [entry.clicked] : []),
     read: id => {
       const liveTask = snapshotRef.current?.tasks.find(item => item.id === id);
       return noteResultsCache.read(id, noteResultsCacheKey(timelineStore.get(id) || [], {

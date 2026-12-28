@@ -143,6 +143,7 @@ async function setupFixture(options = {}) {
   };
   const holds = {
     notes: null,
+    returnNote: null,
     archive: null,
     items: new Map(),
   };
@@ -200,6 +201,7 @@ async function setupFixture(options = {}) {
       return json({ notes });
     }
     if (pathname === '/api/tasks/t-notes/notes/note-1/return' && route.request().method() === 'POST') {
+      if (holds.returnNote) await holds.returnNote;
       note.returned = true;
       note.undoReturnAt = now;
       return json({ ...note.note, id: 'returned-note-1', projectId: 'paper', createdAt: now, moved: true });
@@ -353,6 +355,43 @@ async function checkNoteMutation(pendingRead) {
   await context.close();
 }
 
+async function checkSelectDuringReturn(pendingRead) {
+  const { context, page, holds, log } = await secondaryChat('t-notes');
+  const toggle = page.locator('[data-pane="chat:t-notes"] .note-return-toggle');
+  const post = Promise.withResolvers(), before = Promise.withResolvers(), after = Promise.withResolvers();
+  holds.returnNote = post.promise;
+  try {
+    await expect(toggle).toHaveAccessibleName('Note 1 · Return to manuscript');
+    const started = page.waitForRequest(req => req.url().endsWith('/notes/note-1/return'));
+    await toggle.click();
+    await started;
+    if (pendingRead) holds.notes = before.promise;
+    const completed = !pendingRead && page.waitForResponse(res => res.url().endsWith('/t-notes/note-results'));
+    const row = page.locator('[data-task="t-notes"]');
+    await row.locator('.task-link').press('Enter');
+    await expect(row).toHaveClass(/\bactive\b/);
+    await expect.poll(() => log.noteResults.length).toBe(2);
+    if (completed) await (await completed).finished();
+    await afterRender(page);
+    await expect(toggle).toHaveAccessibleName('Note 1 · Return to manuscript');
+    holds.notes = after.promise;
+    post.resolve();
+    await expect.poll(() => log.noteResults.length).toBe(3);
+    before.resolve();
+    await afterRender(page);
+    await expect(toggle).toBeVisible();
+    await expect(page.locator('.note-result-retry')).toHaveCount(0);
+    after.resolve();
+    await expect(toggle).toHaveAccessibleName('Note 1 · Undo return to manuscript');
+    await expect(toggle).toBeEnabled();
+  } finally {
+    post.resolve();
+    before.resolve();
+    after.resolve();
+    await context.close();
+  }
+}
+
 async function checkPartialRace(hoverFirst, finalFirst) {
   const { context, page, snapshot, holds, itemsByTask, log } = await secondaryChat('t-older');
   const chat = page.locator('[data-pane="chat:t-older"]');
@@ -361,6 +400,7 @@ async function checkPartialRace(hoverFirst, finalFirst) {
   const interim = { id: 'reply', taskId: 't-older', type: 'assistant', text: 'Interim reply.', createdAt: now };
   const final = { ...interim, text: 'Final reply.' };
   const gates = [Promise.withResolvers(), Promise.withResolvers()];
+  const recovery = Promise.withResolvers();
   const reads = () => log.items.filter(entry => entry.id === 't-older');
   try {
     for (const [index, gate] of gates.entries()) {
@@ -380,8 +420,18 @@ async function checkPartialRace(hoverFirst, finalFirst) {
     itemsByTask['t-older'] = { revision: 'rev-old-3', items: [...initial.items, final] };
     gates[finalFirst ? 1 : 0].resolve();
     await expect(chat.getByText(finalFirst ? final.text : interim.text)).toBeVisible();
-    const resync = page.waitForResponse(res => res.url().endsWith('/t-older/items'));
+    holds.items.set('t-older', { once: true, promise: recovery.promise });
     gates[finalFirst ? 0 : 1].resolve();
+    await expect.poll(() => holds.items.has('t-older')).toBe(false);
+    if (!hoverFirst && !finalFirst) {
+      // The hover delivered rev 3 last. Leave beyond the grace period while
+      // the mounted secondary chat is still waiting for its full snapshot.
+      await page.mouse.move(700, 400);
+      await page.waitForTimeout(1500);
+      await expect(chat.getByText(interim.text)).toBeVisible();
+    }
+    const resync = page.waitForResponse(res => res.url().endsWith('/t-older/items'));
+    recovery.resolve();
     await (await resync).finished();
     await afterRender(page);
     assert.equal(reads().length, 4);
@@ -390,6 +440,7 @@ async function checkPartialRace(hoverFirst, finalFirst) {
     await expect(chat.getByText(interim.text)).toHaveCount(0);
     await expect(chat.getByText('Theorem 4 checked.')).toBeVisible();
   } finally {
+    recovery.resolve();
     for (const gate of gates) gate.resolve();
     await context.close();
   }
@@ -473,6 +524,42 @@ async function checkSecondaryChat() {
   await context.close();
 }
 
+async function checkReplacedUndoPause() {
+  const { context, page, holds, log } = await setupFixture();
+  const archive = async id => {
+    await page.locator(`[data-task="${id}"] .more-button`).click();
+    await page.getByRole('menuitem', { name: 'Archive task', exact: true }).click();
+  };
+  const notice = page.locator('.sidebar-undo-notice');
+  const undo = notice.locator('.sidebar-undo-button');
+  const second = Promise.withResolvers();
+  try {
+    await archive('t-older');
+    await expect(notice).toContainText('Check theorem');
+    holds.archive = second.promise;
+    await archive('t-pointerdown');
+    await expect.poll(() => log.archives.length).toBe(2);
+    await undo.hover();
+    await undo.focus();
+    await expect(notice).toHaveAttribute('data-paused', 'true');
+    second.resolve();
+    await expect(notice).toContainText('Audit appendix');
+    await afterRender(page);
+    await expect(undo).toBeFocused();
+    assert.ok(await undo.evaluate(button => button.matches(':hover')));
+    await expect(notice).toHaveAttribute('data-paused', 'true');
+    await page.waitForTimeout(5200);
+    await expect(notice).toBeVisible();
+    await page.mouse.move(700, 400);
+    await expect(notice).toHaveAttribute('data-paused', 'true');
+    await page.locator('.task-search input').focus();
+    await expect(notice).not.toHaveAttribute('data-paused', 'true');
+  } finally {
+    second.resolve();
+    await context.close();
+  }
+}
+
 async function checkUndoContext() {
   const { context, page } = await setupFixture();
   const row = page.locator('[data-task="t-older"]');
@@ -519,6 +606,9 @@ try {
   }
   await checkNoteMutation(true);
   await checkNoteMutation(false);
+  await checkSelectDuringReturn(false);
+  await checkSelectDuringReturn(true);
+  await checkReplacedUndoPause();
   await checkArchiveDuringRename();
   await checkUndoContext();
 

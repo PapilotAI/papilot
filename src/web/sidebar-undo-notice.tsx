@@ -148,6 +148,7 @@ export function SidebarUndoNotice({
 }: SidebarUndoNoticeProps) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
+  const noticeRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<PausableDismissTimer | null>(null);
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
@@ -156,8 +157,11 @@ export function SidebarUndoNotice({
   pausedRef.current = paused;
 
   useEffect(() => {
-    setHovered(false);
-    setFocused(false);
+    // React can reuse the focused, hovered buttons for the next archive.
+    // No new enter or focus event is guaranteed when only the title changes.
+    const element = noticeRef.current;
+    setHovered(Boolean(element?.matches(':hover')));
+    setFocused(Boolean(element?.contains(element.ownerDocument.activeElement)));
     timerRef.current?.dispose();
     timerRef.current = null;
     if (!notice) return;
@@ -186,6 +190,7 @@ export function SidebarUndoNotice({
 
   return (
     <div
+      ref={noticeRef}
       className="sidebar-undo-notice"
       role="status"
       aria-live="polite"

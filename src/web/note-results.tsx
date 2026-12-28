@@ -1,5 +1,5 @@
 import type { RoundDetail } from '../../engine/src/types.ts';
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import type { Annotation, NoteChange, NoteResult, NoteReturnReceipt, NoteReturnState, NoteOption, NoteOptions, Task, TimelineItem } from '../shared.ts';
 import { readNotesInstructions } from '../notes.ts';
 import { animateSubmittedNotes } from './note-flight.ts';
@@ -7,6 +7,7 @@ import { Icon } from './icons.tsx';
 import { errorText, t, tn } from './i18n.ts';
 import { reviewDraft, useReviewDraft } from './review-draft.ts';
 import { browserStorage } from './storage.ts';
+import type { NoteResultsCache } from './task-prefetch.ts';
 import { NotePreviewCache } from './note-preview-cache.ts';
 import { viewOf } from './owner-window.ts';
 import { popoutDocuments } from './popout-window.ts';
@@ -78,8 +79,8 @@ interface Links {
 const Context = createContext<Links | null>(null);
 export const useNoteResults = () => useContext(Context);
 
-export function NoteResultsProvider({ task, items, annotationRevision, read, optionsRequest, previewRequest, returnRequest, onDecisionReturns, openReview, openChat, children }: {
-  task?: Task; items: TimelineItem[]; annotationRevision?: number; read: (id: string) => Promise<{ notes: NoteResult[] }>;
+export function NoteResultsProvider({ task, items, noteResultsCache, pendingReturns, read, optionsRequest, previewRequest, returnRequest, onDecisionReturns, openReview, openChat, children }: {
+  task?: Task; items: TimelineItem[]; noteResultsCache: NoteResultsCache; pendingReturns: (id: string) => NoteResult[]; read: (id: string) => Promise<{ notes: NoteResult[] }>;
   optionsRequest?: OptionsRequest; previewRequest?: PreviewRequest; returnRequest?: ReturnRequest; onDecisionReturns?: (receipts: NoteReturnReceipt[]) => Set<string>; openReview: () => void; openChat: () => void; children: ReactNode;
 }) {
   const [notes, setNotes] = useState<NoteResult[]>([]), [error, setError] = useState(false), [loading, setLoading] = useState(false);
@@ -91,7 +92,7 @@ export function NoteResultsProvider({ task, items, annotationRevision, read, opt
   const sequence = useRef(0), focusSequence = useRef(0), actions = useRef({ read, openReview, openChat }); actions.current = { read, openReview, openChat };
   const signature = items.filter(item => item.type === 'user' && (item.meta?.notes?.length || readNotesInstructions(item.text))).map(item => item.id).join(',');
   const id = task?.id;
-  const activeTask = useRef(id); activeTask.current = id;
+  const activeTask = useRef(id);
   const runningReturns = useRef(new Set<string>());
   const [returns, setReturns] = useState<Links['returns']>({});
   const reload = useCallback(() => {
@@ -100,8 +101,19 @@ export function NoteResultsProvider({ task, items, annotationRevision, read, opt
     void actions.current.read(id).then(result => { if (!Array.isArray(result.notes)) throw new Error('Invalid note results'); if (sequence.current === request) setNotes(result.notes); }).catch(() => { if (sequence.current === request) setError(true); }).finally(() => { if (sequence.current === request) setLoading(false); });
   }, [id, signature]);
   const decisions = JSON.stringify(task?.review?.counts);
-  useEffect(() => { reload(); return () => { ++sequence.current; }; }, [reload, annotationRevision, task?.review?.round, task?.status, task?.updatedAt, decisions]);
-  useEffect(() => { setNotes([]); setPreview(null); setFocus(null); setSelected(''); setError(false); setAdvance(null); }, [id]);
+  useEffect(() => {
+    const unsubscribe = id && signature ? noteResultsCache.subscribe(id, reload) : undefined;
+    reload();
+    return () => { unsubscribe?.(); ++sequence.current; };
+  }, [id, signature, noteResultsCache, reload, task?.review?.round, task?.status, task?.updatedAt, decisions]);
+  useLayoutEffect(() => {
+    activeTask.current = id;
+    // Selecting a secondary chat transfers its controls to another provider.
+    // Keep pending returns visible until that provider's own read succeeds.
+    setNotes(id ? pendingReturns(id) : []);
+    setPreview(null); setFocus(null); setSelected(''); setError(false); setAdvance(null);
+    return () => { activeTask.current = undefined; };
+  }, [id]);
   const showNote = (key: string) => {
     setSelected(key); setReveal(value => value + 1); actions.current.openChat();
     const find = () => [document, ...popoutDocuments()]

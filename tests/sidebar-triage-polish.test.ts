@@ -19,7 +19,7 @@ import {
   hasNoteResultItems,
   noteResultsCacheKey,
 } from '../src/web/task-prefetch.ts';
-import type { TimelineItem } from '../src/shared.ts';
+import type { NoteResult, TimelineItem } from '../src/shared.ts';
 
 function rowRect(contentTop: number, height = 52): RowVerticalGeometry {
   return { contentTop, height };
@@ -505,39 +505,114 @@ test('disjoint sidebar swaps preserve the first bands and expire independently',
   assert.equal(guard.shouldBlockPointer(185, 'e'), false);
 });
 
-test('conflicting partial replies resync and publish the finished chat in either delivery order', async () => {
-  for (const finalRequestedFirst of [false, true]) {
-    for (const finalDeliveredFirst of [false, true]) {
-      const store = new TimelineCacheStore();
-      const initial = makeItem('a', 'first', 'Draft');
-      const interim = makeItem('a', 'reply', 'Interim', 2);
-      const final = makeItem('a', 'reply', 'Final', 2);
-      store.applyResponse('a', store.prepareRequest('a'), { revision: '1', items: [initial] });
-      const snapshots: TimelineItem[][] = [];
-      const unsubscribe = store.subscribe('a', items => snapshots.push(items));
-      const reads: (string | undefined)[] = [];
-      const start = (item: TimelineItem) => {
-        let release!: () => void;
-        const gate = new Promise<void>(resolve => { release = resolve; });
-        const done = store.read('a', new AbortController().signal, async since => {
-          reads.push(since);
-          if (!since) return { revision: '3', items: [initial, final] };
-          await gate;
-          return { revision: item === final ? '3' : '2', partial: true, items: [item] };
-        }, () => 'b');
-        return async () => { release(); await done; };
-      };
-      const requests = (finalRequestedFirst ? [final, interim] : [interim, final]).map(start);
-      if (finalRequestedFirst !== finalDeliveredFirst) requests.reverse();
-      await requests[0]();
-      assert.deepEqual(snapshots.at(-1), [initial, finalDeliveredFirst ? final : interim]);
-      await requests[1]();
-      assert.deepEqual(reads, ['1', '1', undefined]);
-      assert.equal(store.getRevision('a'), '3');
-      assert.deepEqual(snapshots.at(-1), [initial, final]);
-      unsubscribe();
+for (const partial of [true, false]) {
+  test(`conflicting ${partial ? 'partial' : 'full'} replies resync and publish the finished chat in either delivery order`, async () => {
+    for (const finalRequestedFirst of [false, true]) {
+      for (const finalDeliveredFirst of [false, true]) {
+        const store = new TimelineCacheStore();
+        const initial = makeItem('a', 'first', 'Draft');
+        const interim = makeItem('a', 'reply', 'Interim', 2);
+        const final = makeItem('a', 'reply', 'Final', 2);
+        store.applyResponse('a', store.prepareRequest('a'), { revision: '1', items: [initial] });
+        const snapshots: TimelineItem[][] = [];
+        const unsubscribe = store.subscribe('a', items => snapshots.push(items));
+        const reads: (string | undefined)[] = [];
+        const start = (item: TimelineItem) => {
+          const response = gate();
+          const done = store.read('a', new AbortController().signal, async since => {
+            reads.push(since);
+            if (!since) return { revision: '3', items: [initial, final] };
+            await response.promise;
+            return { revision: item === final ? '3' : '2', partial, items: partial ? [item] : [initial, item] };
+          }, () => 'b');
+          return async () => { response.release(); await done; };
+        };
+        const requests = (finalRequestedFirst ? [final, interim] : [interim, final]).map(start);
+        if (finalRequestedFirst !== finalDeliveredFirst) requests.reverse();
+        await requests[0]();
+        assert.deepEqual(snapshots.at(-1), [initial, finalDeliveredFirst ? final : interim]);
+        await requests[1]();
+        assert.deepEqual(reads, ['1', '1', undefined]);
+        assert.equal(store.getRevision('a'), '3');
+        if (finalDeliveredFirst) assert.ok(snapshots.slice(1).every(items => items[1] === final));
+        assert.deepEqual(snapshots.at(-1), [initial, final]);
+        unsubscribe();
+      }
     }
-  }
+  });
+}
+
+function gate() {
+  let release!: () => void;
+  const promise = new Promise<void>(resolve => { release = resolve; });
+  return { promise, release };
+}
+
+test('leaving the row cannot cancel a mounted chat’s conflict recovery', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = new TimelineCacheStore();
+  const first = makeItem('a', 'first', 'Draft');
+  const final = makeItem('a', 'reply', 'Final', 2);
+  store.applyResponse('a', store.prepareRequest('a'), { revision: '1', items: [first] });
+  const snapshots: TimelineItem[][] = [];
+  const unsubscribe = store.subscribe('a', items => snapshots.push(items));
+  const chat = store.prepareRequest('a');
+  const hover = gate(), recovery = gate(), started = gate();
+  let recoverySignal: AbortSignal | undefined;
+  const prefetcher = new TaskPrefetcher({
+    canPrefetch: () => true,
+    loadTimeline: async (id, signal) => {
+      const result = await store.read(id, signal, async (since, requestSignal) => {
+        if (since) {
+          await hover.promise;
+          return { revision: '3', partial: true, items: [final] };
+        }
+        recoverySignal = requestSignal;
+        started.release();
+        await recovery.promise;
+        return { revision: '3', items: [first, final] };
+      }, () => 'b');
+      return result.status === 'applied' ? result.items : null;
+    },
+  });
+  prefetcher.onPointerEnter('a');
+  t.mock.timers.tick(PREFETCH_HOVER_DELAY_MS);
+  const done = prefetcher.getInFlight('a');
+  assert.ok(done);
+  store.applyResponse('a', chat, { revision: '2', partial: true, items: [{ ...final, text: 'Interim' }] });
+  hover.release();
+  await started.promise;
+  prefetcher.onPointerLeave('a');
+  t.mock.timers.tick(1500);
+  assert.equal(prefetcher.isInFlight('a'), false);
+  assert.equal(recoverySignal?.aborted, false);
+  recovery.release();
+  await done;
+  assert.deepEqual(snapshots.at(-1), [first, final]);
+  unsubscribe();
+});
+
+test('deleting a task cancels recovery after concurrent cold snapshots disagree', async () => {
+  const store = new TimelineCacheStore();
+  const first = store.prepareRequest('a');
+  const recovery = gate(), started = gate();
+  let recoverySignal: AbortSignal | undefined;
+  const read = store.read('a', new AbortController().signal, async (_, signal) => {
+    if (!store.has('a')) {
+      store.applyResponse('a', first, { revision: 'boot-a:3', items: [] });
+      return { revision: 'boot-b:2', items: [] };
+    }
+    recoverySignal = signal;
+    started.release();
+    await recovery.promise;
+    return { revision: 'boot-a:4', items: [] };
+  }, () => 'b');
+  await started.promise;
+  store.delete('a');
+  assert.equal(recoverySignal?.aborted, true);
+  recovery.release();
+  assert.equal((await read).status, 'obsolete');
+  assert.equal(store.has('a'), false);
 });
 
 test('timeline bookkeeping retires after 5,000 evictions and deletions, including cancelled reads', async () => {
@@ -589,5 +664,37 @@ test('note mutation invalidation bypasses a completed prefetch and detaches pend
     assert.notEqual(await before, updated);
     await cache.read('a', 'same');
     assert.equal(signals.length, 3, 'a late result cannot repopulate the cache');
+  }
+});
+
+test('Return invalidates the current note providers after selection, even with a pending foreground read', async () => {
+  for (const pending of [false, true]) {
+    const before = gate();
+    const signals: AbortSignal[] = [];
+    const cache = new NoteResultsCache(async (_id, signal) => {
+      signals.push(signal);
+      const returned = signals.length > 1;
+      if (!returned && pending) await before.promise;
+      return { notes: [{ returned } as NoteResult] };
+    });
+    const unmount = cache.subscribe('a', () => assert.fail('unmounted secondary provider'));
+    unmount();
+    const stale = cache.read('a', 'same');
+    if (!pending) await stale;
+    const reads: Promise<{ notes: NoteResult[] }>[] = [];
+    const unsubscribe = ['primary', 'other'].map(() => cache.subscribe('a', () => {
+      reads.push(cache.read('a', 'same'));
+    }));
+    cache.subscribe('b', () => assert.fail('unrelated task'));
+    cache.invalidateNoteResults('a');
+    assert.equal(signals[0].aborted, pending);
+    assert.equal(reads.length, 2);
+    assert.equal(signals.length, 2, 'providers share the post-mutation request');
+    for (const read of reads) assert.equal((await read).notes[0].returned, true);
+    before.release();
+    assert.equal((await stale).notes[0].returned, false);
+    for (const stop of unsubscribe) stop();
+    cache.invalidateNoteResults('a');
+    assert.equal(reads.length, 2);
   }
 });
