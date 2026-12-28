@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { devRevision, readJson, stableVersion } from '../../bin/installation.mjs';
 import { execCommand, importLoader, linkDirectory, tarCommand } from '../../bin/agent-paths.mjs';
 import { npmCli } from '../../bin/npm-cli.mjs';
-import { downloadBuffer, downloadVerifiedFile, isUpdateCanceled, UpdateCanceledError } from '../../bin/update-download.mjs';
+import { downloadBuffer, downloadVerifiedFile, isUpdateCanceled, UpdateCanceledError, type ReleaseAssetOptions } from '../../bin/update-download.mjs';
 
 export { npmCli } from '../../bin/npm-cli.mjs';
 export { isUpdateCanceled, UpdateCanceledError } from '../../bin/update-download.mjs';
@@ -100,15 +100,16 @@ async function installDev(data: string, version: string) {
   } catch (error) { fs.rmSync(stage, { recursive: true, force: true }); throw error; }
   finally { fs.closeSync(log); }
 }
-// Release assets redirect from github.com to GitHub's download hosts. Each hop
-// stays on HTTPS and on those hosts (or on the smoke test's local source).
-// With missing, a file that does not exist resolves to null.
-export async function download(url: string, fetcher: typeof fetch, limit: number, missing: true): Promise<Buffer | null>;
-export async function download(url: string, fetcher: typeof fetch, limit: number): Promise<Buffer>;
-export async function download(url: string, fetcher: typeof fetch, limit: number, missing = false): Promise<Buffer | null> {
-  return downloadBuffer(url, fetcher, limit, { missing });
+// Release assets redirect from github.com to GitHub's download hosts or come
+// directly from cdn.papilot.ai/releases. Each hop stays on HTTPS and on those
+// trusted hosts (or on the smoke test's local source). With missing, a file
+// that does not exist resolves to null.
+export async function download(url: string, fetcher: typeof fetch, limit: number, missing: true, options?: ReleaseAssetOptions): Promise<Buffer | null>;
+export async function download(url: string, fetcher: typeof fetch, limit: number, missing?: false, options?: ReleaseAssetOptions): Promise<Buffer>;
+export async function download(url: string, fetcher: typeof fetch, limit: number, missing = false, options: ReleaseAssetOptions = {}): Promise<Buffer | null> {
+  return downloadBuffer(url, fetcher, limit, { ...options, missing });
 }
-export interface DesktopLayer { url: string; size: number; sha256: string }
+export interface DesktopLayer { url: string; fallbackUrls?: string[]; size: number; sha256: string }
 export interface LayerInstallOptions {
   signal?: AbortSignal;
   onProgress?: (downloaded: number, total: number) => void;
@@ -129,7 +130,15 @@ export async function installLayer(data: string, version: string, layer: Desktop
   const stage = fs.mkdtempSync(path.join(layers, version + '-')), root = path.join(stage, 'papilot'), archive = path.join(stage, 'layer.tgz');
   const log = fs.openSync(path.join(data, 'updates/desktop/install.log'), 'a', 0o600);
   try {
-    await downloadVerifiedFile(layer.url, archive, { size: layer.size, sha256: layer.sha256, fetcher, signal: options.signal, onProgress: options.onProgress, resume: false });
+    await downloadVerifiedFile(layer.url, archive, {
+      size: layer.size,
+      sha256: layer.sha256,
+      fallbackUrls: layer.fallbackUrls,
+      fetcher,
+      signal: options.signal,
+      onProgress: options.onProgress,
+      resume: false,
+    });
     if (options.signal?.aborted) throw new UpdateCanceledError();
     fs.mkdirSync(root);
     await execCommand(tarCommand(), ['-xzf', archive, '-C', root, '--strip-components=1'], { timeout: 120000 });
