@@ -412,6 +412,32 @@ test('file URLs keep their scope after prefixes outside ordinary reference bound
   assert.deepEqual(linkedPaths('profile:///paper/main.tex:7'), []);
 });
 
+test('apostrophes stay in external file URLs and quoted URLs end at the location', () => {
+  const roots = ['/paper'];
+  for (const name of ["authors'/draft", "René's"]) {
+    for (const separator of [',', ';']) {
+      const url = 'file:///tmp/' + name + separator + 'main.tex:7';
+      for (const prefix of ['', 'path=']) {
+        const links = linkedPaths(prefix + url, 'text', ['main.tex'], roots, true);
+        assert.deepEqual(links, [url]);
+        assert.equal(paperReference(links[0], roots), null);
+      }
+    }
+  }
+  assert.deepEqual(linkedPaths("'file:///paper/main.tex:7'"), ['file:///paper/main.tex:7']);
+});
+
+test('CJK sentence endings separate an unfinished file URL from the next reference', () => {
+  const url = 'file:///paper/main.tex:7';
+  for (const mark of '。！？；') {
+    const external = 'file:///tmp/other' + mark + ',main.tex:7';
+    assert.deepEqual(linkedPaths(external), [external]);
+    for (const cue of ['', '见']) {
+      assert.deepEqual(linkedPaths('file:///tmp/other' + mark + cue + url), [url]);
+    }
+  }
+});
+
 test('full-width filename punctuation cannot expose a local suffix in a file URL', () => {
   for (const [prefix, separator] of [['path=', ','], ['See:', ';']]) {
     const url = 'file:///D:/资料（备份）' + separator + 'main.tex:7';
@@ -433,6 +459,24 @@ test('Windows CJK suffixes resolve the longest indexed path with its original ca
   }
   assert.deepEqual(linkedPaths(text, 'text', files, ['/paper'], true).map(decodeURI),
     ['main.tex:7', 'main.tex:7', '/intro.tex:7']);
+});
+
+test('Windows references use indexed spelling only after resolving the entire scoped path', () => {
+  const files = ['章节/Intro.tex', 'My Paper.tex', 'Part.tex'];
+  const roots = ['C:\\paper'];
+  for (const [text, name] of [['章节/intro.tex', '章节/Intro.tex'], ['part.tex', 'Part.tex']]) {
+    for (const type of ['text', 'inlineCode'] as const) {
+      for (const prefix of ['', 'file:///C:/paper/']) {
+        const [url] = linkedPaths(prefix + text + ':7:3', type, files, roots, true);
+        assert.equal(decodeURI(url), name + ':7:3');
+      }
+    }
+    const [outside] = linkedPaths('file:///D:/paper/' + text + ':7', 'text', files, roots, true);
+    assert.equal(paperReference(outside, roots), null);
+  }
+  assert.deepEqual(linkedPaths('my paper.tex:7', 'inlineCode', files, roots), ['My%20Paper.tex:7']);
+  assert.deepEqual(linkedPaths('my paper.tex:7', 'inlineCode', files, ['/paper']), []);
+  assert.deepEqual(linkedPaths('part.tex:7', 'text', files, ['/paper']), ['part.tex:7']);
 });
 
 test('Windows exact checks return the actual spelling of omitted files', { skip: process.platform !== 'win32' }, async t => {

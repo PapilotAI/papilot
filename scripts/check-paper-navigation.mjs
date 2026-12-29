@@ -41,6 +41,12 @@ for (const id of ['paper', 'notes']) {
     fs.writeFileSync(path.join(root, 'B.tex'), 'B\nB content.\n');
     fs.writeFileSync(path.join(root, '附录A.tex'), 'Appendix\nAppendix content.\n');
     fs.writeFileSync(path.join(root, '章节', '引言.tex'), 'Chapter\nChapter content.\n');
+  } else {
+    fs.mkdirSync(path.join(root, '章节'));
+    fs.mkdirSync(path.join(root, 'chapters'));
+    for (const file of ['main.tex', 'Part.tex', '章节/Intro.tex', 'My Paper.tex', 'chapters/_main.tex', 'chapters_main.tex']) {
+      fs.writeFileSync(path.join(root, file), '\n'.repeat(6) + file);
+    }
   }
   fs.writeFileSync(path.join(root, document), id === 'paper' ? String.raw`\documentclass{article}
 \begin{document}
@@ -78,7 +84,7 @@ const server = await buildApp({ store, workspace, manuscripts, listener, csrf: '
 await server.listen({ host: '127.0.0.1', port: 0 }); listener.port = server.server.address().port;
 const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
 const errors = [];
-async function open(id, mobile = false, taskId = id, { filesReady, forcedListing } = {}) {
+async function open(id, mobile = false, taskId = id, { filesReady, forcedListing, projectRoot } = {}) {
   await expect.poll(async () => (await manuscripts.state(id, path.join(temp, id))).build.status, { timeout: 90000 }).toBe('ready');
   const page = await browser.newPage({ locale: 'en-US', colorScheme: 'light', viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 }, hasTouch: mobile });
   page.on('pageerror', error => errors.push(error.message));
@@ -87,6 +93,14 @@ async function open(id, mobile = false, taskId = id, { filesReady, forcedListing
     localStorage.setItem('papilot:task', taskId);
     localStorage.setItem('papilot:language', 'en');
   }, { id, taskId });
+  // Exercise both path conventions on every host with the same real file listing.
+  if (projectRoot) await page.route('**/api/state*', async route => {
+    const response = await route.fetch();
+    if (response.status() === 304) return route.fulfill({ response });
+    const state = await response.json();
+    state.projects.find(project => project.id === id).path = projectRoot;
+    await route.fulfill({ response, json: state });
+  });
   if (filesReady) await page.route('**/projects/paper/files', async route => {
     await filesReady;
     await route.continue();
@@ -114,6 +128,47 @@ try {
   await answer.locator('strong .file-reference').click({ modifiers: ['Alt'] });
   await expect(formatted.locator('.source-panel .cm-activeLine')).toContainText('Appendix introduction.');
   await formatted.close();
+
+  for (const projectRoot of ['/paper', 'C:\\paper']) {
+    const windows = projectRoot !== '/paper', id = windows ? 'windows' : 'posix';
+    const base = windows ? 'file:///C:/paper/' : 'file:///paper/';
+    const external = ["file:///tmp/authors'/draft,main.tex:7", "file:///tmp/René's,main.tex:7", 'file:///D:/资料（备份）,main.tex:7'];
+    store.saveTask({ ...store.task('notes'), id, name: id, title: id });
+    store.saveItem({ id: id + ':answer', taskId: id, type: 'assistant', createdAt: now, text: [
+      external[0], 'path=' + external[1], 'path=' + external[2], "'" + base + "main.tex:7'",
+      'file:///tmp/other。见' + base + 'main.tex:7', 'Note:\\_main.tex:7',
+      'part.tex:7', '`章节/intro.tex:7`', '[intro](章节/intro.tex:7)', '`my paper.tex:7`', base + '章节/intro.tex:7',
+      ...(windows ? ['chapters\\_main.tex:7', '.\\chapters\\_main.tex:7', '[chapter](C:\\paper\\chapters\\_main.tex:7)'] : []),
+    ].join('\n\n') });
+    const page = await open('notes', false, id, { projectRoot });
+    const reply = page.locator('.message.assistant');
+    await expect(reply.locator('.reference-copy-only')).toHaveText(external);
+    await expect(reply).toContainText('Note:_main.tex:7');
+    const links = reply.locator('.file-reference');
+    const expected = ['main.tex:7', 'main.tex:7', ...(windows
+      ? ['Part.tex:7', '章节/Intro.tex:7', '章节/Intro.tex:7', 'My Paper.tex:7', '章节/Intro.tex:7', ...Array(3).fill('chapters/_main.tex:7')]
+      : ['part.tex:7', '章节/intro.tex:7', '章节/intro.tex:7', '章节/intro.tex:7'])];
+    await expect.poll(() => links.evaluateAll(nodes => nodes.map(node => node.title))).toEqual(expected.map(file => 'Show in document · ' + file));
+    await expect(links.first()).toHaveText(base + 'main.tex:7');
+    await page.screenshot({ animations: 'disabled', path: 'test-results/chat-' + id + '-references.png' });
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    for (const [i, file] of expected.entries()) {
+      await links.nth(i).hover();
+      await links.nth(i).locator('..').locator('.reference-copy').click();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), file);
+    }
+    if (windows) {
+      for (const [i, file] of expected.entries()) {
+        // Reopening chat reloads the index. Wait for the canonical target
+        // before checking the actual seventh line of the selected file.
+        await expect(links.nth(i)).toHaveAttribute('title', 'Show in document · ' + file);
+        await links.nth(i).click({ modifiers: ['Alt'] });
+        await expect(page.locator('.source-panel .cm-activeLine')).toHaveText(file.slice(0, -2));
+        await page.getByRole('tab', { name: id }).click();
+      }
+    }
+    await page.close();
+  }
 
   const mainUrl = pathToFileURL(path.join(temp, 'paper', 'main.tex')).href + ':7';
   const nested = path.join(temp, 'paper', 'chapters', '_main.tex');
@@ -689,7 +744,9 @@ try {
     const batches = requests.filter(request => request.url().endsWith('/tasks/' + id + '/reference-files'))
       .map(request => request.postDataJSON().files);
     const paths = batches.flat();
-    assert.ok(paths.includes(target));
+    // Windows retains ordinary filenames for casing, so the reserved
+    // manuscript is already indexed. All omitted candidates need checking.
+    assert.equal(paths.includes(target), !(windows && files.includes(target)), target);
     await taskPage.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     if (id === 'long') {
       assert.deepEqual(batches.map(batch => batch.length), [64, 2]);

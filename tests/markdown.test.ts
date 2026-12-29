@@ -192,18 +192,40 @@ test('bare Windows paths preserve separators consumed by Markdown escapes', () =
   const roots = ['C:\\paper'];
   const files = ['chapters/_main.tex', 'chapters_main.tex'];
   const drive = 'C:\\paper\\chapters\\_main.tex:7';
-  const text = ['\\_plain\\_', drive, '`' + drive + '`', 'file:///C:/paper/chapters/_main.tex:7', '\\*plain\\*'].join(' ');
+  const text = ['\\_plain\\_', drive, '`' + drive + '`', 'file:///C:/paper/chapters/_main.tex:7',
+    'chapters_main.tex:7', 'chapters\\_main.tex:7', '.\\chapters\\_main.tex:7', '[chapter](' + drive + ')',
+    '[relative](chapters\\_main.tex:7)', '..\\chapters\\_main.tex:7', '\\*plain\\*'].join(' ');
   const html = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots, jump() {} } },
     createElement(PaperReferencePlugin.Provider, { value: () => remarkPaperReferences(files, roots, true) },
       createElement(MarkdownView, { text, math }))));
   assert.deepEqual([...html.matchAll(/title="Show in document · ([^"]+)"/g)].map(match => match[1]),
-    Array(3).fill('chapters/_main.tex:7'));
+    [...Array(3).fill('chapters/_main.tex:7'), 'chapters_main.tex:7', ...Array(4).fill('chapters/_main.tex:7')]);
+  assert.match(html, /class="reference-copy-only"[^>]*>\.\.\\chapters\\_main.tex:7<\/button>/);
   assert.ok(html.includes('_plain_ ') && html.includes(' *plain*') && html.includes('>' + drive + '</button>'));
   for (const punctuation of ['-', '*', '[', ']', '~', '+', '.']) {
     const value = drive.replace('_', punctuation);
     const result = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots, jump() {} } },
       createElement(MarkdownView, { text: value })));
     assert.ok(result.includes('Show in document · chapters/' + punctuation + 'main.tex:7'), value);
+  }
+});
+
+test('ordinary Markdown escapes after a word ending in a colon stay escaped', () => {
+  for (const prefix of ['Note:', '1e:', '_e:']) assert.equal(render(prefix + '\\_main.tex:7'), '<p>' + prefix + '_main.tex:7</p>');
+});
+
+test('indexed Windows spelling applies to bare, code, link and file URL targets only on Windows', () => {
+  const files = ['章节/Intro.tex', 'My Paper.tex', 'Part.tex'];
+  for (const root of ['C:\\paper', '/paper']) {
+    const windows = root !== '/paper', roots = [root];
+    const text = ['part.tex:7', '`章节/intro.tex:7`', '[intro](章节/intro.tex:7)', '`my paper.tex:7`',
+      'file://' + (windows ? '/C:' : '') + '/paper/章节/intro.tex:7', '[spaced](my%20paper.tex:7)'].join(' ');
+    const html = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots, jump() {} } },
+      createElement(PaperReferencePlugin.Provider, { value: () => remarkPaperReferences(files, roots, true) },
+        createElement(MarkdownView, { text, math }))));
+    assert.deepEqual([...html.matchAll(/title="Show in document · ([^"]+)"/g)].map(match => match[1]), windows
+      ? ['Part.tex:7', '章节/Intro.tex:7', '章节/Intro.tex:7', 'My Paper.tex:7', '章节/Intro.tex:7', 'My Paper.tex:7']
+      : ['part.tex:7', '章节/intro.tex:7', '章节/intro.tex:7', '章节/intro.tex:7', 'my paper.tex:7']);
   }
 });
 
