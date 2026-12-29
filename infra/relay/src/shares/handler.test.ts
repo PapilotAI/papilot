@@ -1322,6 +1322,25 @@ it("keeps every version's PDF while the share is stored, with or without comment
   expect((await a.seen()).versions).toEqual(all.map((bytes, at) => versionOf(at + 1, bytes)));
 });
 
+it("checks a new comment's page against the version it is on, not the latest", async () => {
+  const a = await create();
+  // Three versions of three, one and two pages.
+  const pages = [3, 1, 2];
+  for (const [at, count] of pages.entries())
+    await a.upload("%PDF-1.7 v" + at, 200, { "X-Pdf-Pages": String(count) }, at + 1);
+  const who = await a.join();
+  for (const [at, count] of pages.entries()) {
+    const version = at + 1;
+    // The last page of each takes a comment, and the one after it does not.
+    expect(
+      await send(201, "PUT", client(), who, { ...mark, version, page: count - 1 }),
+    ).toMatchObject({ version, page: count - 1 });
+    expect((await send(400, "PUT", client(), who, { ...mark, version, page: count })).code).toBe(
+      "invalid_request",
+    );
+  }
+});
+
 it("counts every version toward the account's stored bytes until the share is purged", async () => {
   const [a, b] = [await create(), await create()];
   const { storedBytesPerAccount: room, pdfBytes } = limits;
@@ -2910,6 +2929,27 @@ const authorHeaders = [
   "referrer-policy",
   "x-content-type-options",
 ];
+
+it("names reviewers by their random ids, in the author's list and in the feed, whoever joined first", async () => {
+  const a = await create();
+  await a.upload();
+  for (const name of ["First", "Second", "Third"]) {
+    const who = await a.join(name);
+    await send(201, "PUT", client(), who, mark);
+    await deliver(who);
+  }
+  // Whatever their ids are, they joined in the opposite order.
+  const ids = (await db.select().from(relayShareParticipants)).map((row) => row.id).sort();
+  for (const [at, id] of ids.entries())
+    await db
+      .update(relayShareParticipants)
+      .set({ createdAt: new Date(Date.UTC(2020, 0, ids.length - at)) })
+      .where(eq(relayShareParticipants.id, id));
+  const named = (list: { participantId: string }[]) => list.map((who) => who.participantId);
+  expect(named((await a.seen()).participants)).toEqual(ids);
+  // The feed names the reviewers of a page's comments the same way.
+  expect(named((await a.changes()).participants)).toEqual(ids);
+});
 
 it("gives the author no time of a reviewer's and no sign of unsent work, in any answer", async () => {
   const a = await create();

@@ -55,6 +55,8 @@ import {
   PublishClientConfig,
 } from "./clientConfig.ts";
 import * as Drizzle from "@alchemy.run/drizzle/Postgres";
+import { sql } from "drizzle-orm";
+import { SHARE_LIMITS } from "../../../src/share-contract.ts";
 import type {
   ShareAuthorView,
   ShareChangesResponse,
@@ -1406,6 +1408,264 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
             admin.query("SELECT 1 FROM relay_shares WHERE id = $1", [owned.shareId]),
           );
           expect(left.rows).toEqual([]);
+        }).pipe(Effect.scoped),
+      );
+    } finally {
+      await admin.query("ROLLBACK").catch(() => undefined);
+      await admin.end();
+    }
+  }, 30000);
+
+  it("reads the author's feed from one snapshot, so nothing that commits meanwhile is skipped", async () => {
+    const admin = await openPgClient("postgres", "postgres");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const { svc, shareOrigin, base, headers, link, upload } = yield* makeShare;
+          // The feed is two scans, comments and then participants. To hold the author's read
+          // between them, the reviewer's writes here keep the participants table to themselves
+          // until they commit.
+          const inner = svc.transaction;
+          const exclusive: Service = {
+            ...svc,
+            transaction: (run) =>
+              inner((db) =>
+                db
+                  .execute(sql`lock table relay_share_participants in access exclusive mode`)
+                  .pipe(Effect.orDie, Effect.andThen(run(db))),
+              ),
+          };
+          expect((yield* upload("%PDF-")).status).toBe(200);
+          const guest = shareOrigin + "/api/s/";
+          const joined = yield* ask<ShareParticipantCreateResponse>(
+            svc,
+            "POST",
+            guest + "participants",
+            link,
+            { displayName: "Reviewer" },
+          );
+          const token = { ...link, "X-Participant-Token": joined.body.participantToken! };
+          const path = guest + "comments/" + crypto.randomUUID();
+          const saved = yield* ask<ShareGuestComment>(svc, "PUT", path, token, {
+            ...mark,
+            body: "First",
+          });
+          yield* ask(svc, "POST", guest + "send", token);
+          const feed = (after: number) =>
+            ask<ShareChangesResponse>(svc, "GET", base + "/changes?after=" + after, headers).pipe(
+              Effect.map((response) => response.body),
+            );
+          // The author has the reviewer as 1 and the comment as 2.
+          expect((yield* feed(0)).cursor).toBe(2);
+          yield* ask(svc, "PUT", path, token, { ...mark, body: "Reworded" });
+
+          // A send stops before it commits, waiting for its comment. A rename queues behind it,
+          // and the author's read behind the rename: it has scanned the comments by then, and
+          // scans the participants once both have committed, as sequence 3 and 4.
+          yield* Effect.promise(() => admin.query("BEGIN"));
+          yield* Effect.promise(() =>
+            admin.query("SELECT 1 FROM relay_share_comments WHERE id = $1 FOR UPDATE", [
+              saved.body.commentId,
+            ]),
+          );
+          const [sent, renamed, page] = yield* Effect.all(
+            [
+              ask<ShareSendResponse>(exclusive, "POST", guest + "send", token),
+              lockWaiters(admin, 1).pipe(
+                Effect.andThen(
+                  ask(exclusive, "PATCH", guest + "participants/me", token, {
+                    displayName: "Renamed",
+                  }),
+                ),
+              ),
+              lockWaiters(admin, 2).pipe(Effect.andThen(feed(2))),
+              lockWaiters(admin, 3).pipe(
+                Effect.andThen(Effect.promise(() => admin.query("COMMIT"))),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
+          expect([sent.body.changes, renamed.status]).toEqual([1, 200]);
+          // Reading on from each page's cursor delivers both. A page with the rename and
+          // without the comment sent before it would leave the comment behind for good.
+          const delivered = page.changes.map((change) => change.seq);
+          for (let cursor = page.cursor; ; ) {
+            const next = yield* feed(cursor);
+            if (next.changes.length === 0) break;
+            delivered.push(...next.changes.map((change) => change.seq));
+            cursor = next.cursor;
+          }
+          expect(delivered).toEqual([3, 4]);
+        }).pipe(Effect.scoped),
+      );
+    } finally {
+      await admin.query("ROLLBACK").catch(() => undefined);
+      await admin.end();
+    }
+  }, 30000);
+
+  it("makes an author's write wait for the share and act on it as it is then", async () => {
+    const admin = await openPgClient("postgres", "postgres");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const { svc, shareOrigin, base, headers, link, upload } = yield* makeShare;
+          expect((yield* upload("%PDF-1.7 first")).status).toBe(200);
+          expect((yield* upload("%PDF-1.7 second", 2)).status).toBe(200);
+          const guest = shareOrigin + "/api/s/";
+          const joined = yield* ask<ShareParticipantCreateResponse>(
+            svc,
+            "POST",
+            guest + "participants",
+            link,
+            { displayName: "Reviewer" },
+          );
+          const token = { ...link, "X-Participant-Token": joined.body.participantToken! };
+          const saved = yield* ask<ShareGuestComment>(
+            svc,
+            "PUT",
+            guest + "comments/" + crypto.randomUUID(),
+            token,
+            { ...mark, body: "On the first version" },
+          );
+          const { commentId } = saved.body;
+          // A reviewer's send is in flight: it has the share's row and waits for its comment,
+          // which another session holds. Stop sharing queues behind it, and behind that a
+          // placement for the second version.
+          yield* Effect.promise(() => admin.query("BEGIN"));
+          yield* Effect.promise(() =>
+            admin.query("SELECT 1 FROM relay_share_comments WHERE id = $1 FOR UPDATE", [commentId]),
+          );
+          let placed = false;
+          const [sent, revoked, placement] = yield* Effect.all(
+            [
+              ask<ShareSendResponse>(svc, "POST", guest + "send", token),
+              lockWaiters(admin, 1).pipe(
+                Effect.andThen(ask(svc, "POST", base + "/revoke", headers)),
+              ),
+              lockWaiters(admin, 2).pipe(
+                Effect.andThen(
+                  ask<{ code: string } | null>(svc, "PUT", base + "/versions/2/placements", headers, {
+                    placements: [{ commentId, page: 0, rect: [0, 0, 1, 1], rects: [] }],
+                  }),
+                ),
+                Effect.tap(() => Effect.sync(() => void (placed = true))),
+              ),
+              lockWaiters(admin, 3, () => placed).pipe(
+                Effect.andThen(Effect.promise(() => admin.query("COMMIT"))),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
+          // Stop sharing waited for the send, so the author's last pull has the comment.
+          expect(sent).toMatchObject({ status: 200, body: { changes: 1 } });
+          expect(revoked.status).toBe(204);
+          const feed = yield* ask<ShareChangesResponse>(svc, "GET", base + "/changes", headers);
+          expect(feed.body.changes.map((change) => change.type)).toEqual(["participant", "comment"]);
+          // The placement found the share ended, and stored nothing.
+          expect(placement).toMatchObject({ status: 410, body: { code: "revoked" } });
+          const stored = yield* Effect.promise(() =>
+            admin.query("SELECT 1 FROM relay_share_placements WHERE comment_id = $1", [commentId]),
+          );
+          expect(stored.rows).toEqual([]);
+        }).pipe(Effect.scoped),
+      );
+    } finally {
+      await admin.query("ROLLBACK").catch(() => undefined);
+      await admin.end();
+    }
+  }, 30000);
+
+  it("stores one of two versions that both need the last room of an account", async () => {
+    const admin = await openPgClient("postgres", "postgres");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const made = yield* makeShare;
+          const { svc, shareOrigin, owner, transaction, sha, shareId } = made;
+          // Another share of the same account.
+          const other = yield* accounts(transaction, shareOrigin).create(
+            owner,
+            new Request(shareOrigin, { method: "POST", body: '{"title":"Other"}' }),
+          );
+          const toOther = (bytes: string, version: number) =>
+            handle(
+              svc,
+              new Request(
+                shareOrigin + "/api/author/shares/" + other.shareId + "/versions/" + version + "/pdf",
+                {
+                  method: "PUT",
+                  headers: {
+                    authorization: "Bearer " + other.authorKey,
+                    "content-length": String(bytes.length),
+                    "X-Pdf-Sha256": sha(bytes),
+                    "X-Pdf-Pages": "1",
+                  },
+                  body: bytes,
+                },
+              ),
+            );
+          // Two PDFs of one size.
+          const [here, there] = ["%PDF-1.7 next (one)", "%PDF-1.7 next (two)"];
+          expect((yield* made.upload("%PDF-1.7 here")).status).toBe(200);
+          expect((yield* toOther("%PDF-1.7 there", 1)).status).toBe(200);
+          // The account has room for one more version of that size, to the byte.
+          const total = () =>
+            admin
+              .query<{ readonly bytes: string }>(
+                `SELECT sum(v.byte_size)::text AS bytes FROM relay_share_versions v
+                 JOIN relay_shares s ON s.id = v.share_id WHERE s.owner_user_id = $1`,
+                [owner],
+              )
+              .then((result) => Number(result.rows[0]!.bytes));
+          yield* Effect.promise(async () => {
+            const room = SHARE_LIMITS.storedBytesPerAccount - (await total()) - here.length;
+            await admin.query(
+              "UPDATE relay_share_versions SET byte_size = byte_size + $1 WHERE share_id = $2",
+              [room, shareId],
+            );
+          });
+          // The first upload passes the quota under the account's lock and stops before it
+          // stores its version: an earlier try of the same bytes left their key in the cleanup
+          // queue, and another session holds that entry. The second has passed the first check
+          // by then, and its bytes are in.
+          yield* Effect.promise(() =>
+            admin.query("INSERT INTO relay_share_gc (object_key, reason) VALUES ($1, 'not_pdf')", [
+              made.key(here, 2),
+            ]),
+          );
+          yield* Effect.promise(() => admin.query("BEGIN"));
+          yield* Effect.promise(() =>
+            admin.query("SELECT 1 FROM relay_share_gc WHERE object_key = $1 FOR UPDATE", [
+              made.key(here, 2),
+            ]),
+          );
+          let finished = false;
+          const [first, second] = yield* Effect.all(
+            [
+              made.upload(here, 2),
+              lockWaiters(admin, 1).pipe(
+                Effect.andThen(toOther(there, 2)),
+                Effect.tap(() => Effect.sync(() => void (finished = true))),
+              ),
+              lockWaiters(admin, 2, () => finished).pipe(
+                Effect.andThen(Effect.promise(() => admin.query("ROLLBACK"))),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
+          expect([first.status, second.status]).toEqual([200, 429]);
+          expect(yield* Effect.promise(total)).toBe(SHARE_LIMITS.storedBytesPerAccount);
+          // The one that lost removes its object.
+          const queued = yield* Effect.promise(() =>
+            admin.query<{ readonly object_key: string; readonly reason: string }>(
+              "SELECT object_key, reason FROM relay_share_gc WHERE object_key LIKE $1",
+              [other.shareId + "/%"],
+            ),
+          );
+          expect(queued.rows).toEqual([
+            { object_key: other.shareId + "/v2-" + sha(there), reason: "quota_exceeded" },
+          ]);
         }).pipe(Effect.scoped),
       );
     } finally {
