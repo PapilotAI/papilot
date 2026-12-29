@@ -192,22 +192,24 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
         </div>
       )}
       {showSummary && summary && (
-        <div className="task-sync-banner-row">
-          <div className="task-sync-banner-info">
+        <div className="task-sync-banner-grid">
+          <div className="task-sync-banner-head">
             <Icon name="pull" size={14}/>
             <span className="task-sync-banner-title">{headline}</span>
-            <span className="task-sync-delta" aria-label={t('{added} added, {removed} removed', { added: summary.added, removed: summary.removed })}>
-              <ins>+{summary.added}</ins>
-              <del>−{summary.removed}</del>
-            </span>
+          </div>
+          <div className="task-sync-banner-sub">
             {detailLabel && (
               <span className="task-sync-banner-meta">
                 <span className="task-sync-sep" aria-hidden="true">·</span>
                 <span className="task-sync-banner-meta-text">{detailLabel}</span>
               </span>
             )}
+            <span className="task-sync-delta" aria-label={t('{added} added, {removed} removed', { added: summary.added, removed: summary.removed })}>
+              <ins>+{summary.added}</ins>
+              <del>−{summary.removed}</del>
+            </span>
           </div>
-          <div className="task-sync-banner-actions">
+          <div className="task-sync-banner-sync">
             <ActionMenu
               align="end"
               label={t('Sync options')}
@@ -232,18 +234,18 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
               <span>{busy === 'notify' ? t('Notifying…') : busy === 'context' ? t('Syncing…') : t('Sync')}</span>
               <Icon name="chevronDown" size={12}/>
             </ActionMenu>
-            <button
-              type="button"
-              className="task-sync-dismiss"
-              data-sync-action="dismiss"
-              aria-label={t('Dismiss')}
-              title={t('Dismiss')}
-              disabled={busy !== null}
-              onClick={dismissSummary}
-            >
-              <Icon name="close" size={14}/>
-            </button>
           </div>
+          <button
+            type="button"
+            className="task-sync-dismiss task-sync-banner-close"
+            data-sync-action="dismiss"
+            aria-label={t('Dismiss')}
+            title={t('Dismiss')}
+            disabled={busy !== null}
+            onClick={dismissSummary}
+          >
+            <Icon name="close" size={14}/>
+          </button>
         </div>
       )}
       {error && <p className="task-sync-alert" role="alert">{error}</p>}

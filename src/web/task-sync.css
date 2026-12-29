@@ -139,12 +139,15 @@
 
 /* 1. Pull banner right above Task B's composer. */
 .task-sync-banner {
+  container-type: inline-size;
+  box-sizing: border-box;
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 6px;
   max-width: 760px;
   margin: 0 auto 8px;
-  padding: 5px 6px 5px 10px;
+  padding: 7px 8px 7px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--bg-muted);
@@ -158,20 +161,29 @@
   gap: 6px 8px;
   min-width: 0;
 }
-.task-sync-banner-info {
-  display: inline-flex;
-  flex-wrap: nowrap;
+.task-sync-banner-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "head close"
+    "sub sync";
+  align-items: center;
+  gap: 5px 8px;
+  min-width: 0;
+}
+.task-sync-banner-head {
+  grid-area: head;
+  display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  flex: 1 1 110px;
 }
-.task-sync-banner-info > svg {
+.task-sync-banner-head > svg {
   flex: none;
   color: var(--text-3);
 }
 .task-sync-banner-title {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
   color: var(--text);
   font-weight: 500;
@@ -179,7 +191,18 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.task-sync-banner-sub {
+  grid-area: sub;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-inline-start: 20px;
+}
 .task-sync-banner-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--text-3);
   font-size: 11px;
   min-width: 0;
@@ -188,12 +211,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.task-sync-banner-info .task-sync-banner-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: 0 1 auto;
-}
 .task-sync-banner-meta-text {
   min-width: 0;
   overflow: hidden;
@@ -201,8 +218,17 @@
   white-space: nowrap;
 }
 .task-sync-sep {
+  display: none;
   flex: none;
   color: var(--text-3);
+}
+.task-sync-banner-sync {
+  grid-area: sync;
+  justify-self: end;
+}
+.task-sync-banner-close {
+  grid-area: close;
+  justify-self: end;
 }
 .task-sync-banner-actions {
   display: inline-flex;
@@ -210,6 +236,19 @@
   align-items: center;
   gap: 4px;
   margin-inline-start: auto;
+}
+@container (min-width: 480px) {
+  .task-sync-banner-grid {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-areas: "head sub sync close";
+    gap: 6px;
+  }
+  .task-sync-banner-sub {
+    padding-inline-start: 0;
+  }
+  .task-sync-sep {
+    display: inline;
+  }
 }
 
 /* 2. Removable pending synced-context chip inside Task B's composer. */
@@ -401,20 +440,9 @@
     min-width: 36px;
     min-height: 36px;
   }
-  .task-sync-banner-info {
-    flex-wrap: wrap;
-    gap: 2px 6px;
-  }
   .task-sync-banner-title {
     white-space: normal;
     overflow-wrap: anywhere;
-  }
-  .task-sync-banner-info .task-sync-banner-meta {
-    flex: 1 0 100%;
-    padding-inline-start: 20px;
-  }
-  .task-sync-sep {
-    display: none;
   }
   .task-sync-banner-actions {
     width: 100%;
