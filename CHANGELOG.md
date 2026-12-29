@@ -11,6 +11,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- Keep loading the conversation when you select the same task again. If a task finishes while you hover over it, opening it shows the final reply without waiting for another refresh.
 - Recheck submitted notes when you open a task after a slow preview or return to it while notes are still loading. If someone has already returned a note to the manuscript, you’ll see **Undo return to manuscript**.
 - Pause the five-second **Undo** timer while another action on the archived task, such as generating a title, temporarily disables **Undo**.
 - Keep the sidebar on the list you choose when **Archive** or **Undo** finishes. You can switch between current and archived tasks while finishing a rename and select another task immediately.

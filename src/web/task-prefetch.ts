@@ -1,4 +1,4 @@
-import type { NoteResult, NoteReturnState, TimelineItem } from '../shared.ts';
+import type { NoteResult, NoteReturnState, TaskStatus, TimelineItem } from '../shared.ts';
 import { readNotesInstructions } from '../notes.ts';
 import { mergeTimeline } from './refresh.ts';
 
@@ -14,6 +14,7 @@ export interface PrefetchedTimelineResponse {
 }
 
 export interface TaskPrefetchMeta {
+  status?: TaskStatus;
   updatedAt?: number;
   reviewRound?: number | null;
   reviewCounts?: unknown;
@@ -291,7 +292,7 @@ export class TimelineCacheStore {
 export interface TaskPrefetchCallbacks {
   canPrefetch: (taskId: string) => boolean;
   loadTimeline: (taskId: string, signal: AbortSignal, isPromoted: () => boolean) => Promise<TimelineItem[] | null>;
-  loadNoteResults?: (taskId: string, items: TimelineItem[], meta: TaskPrefetchMeta, signal: AbortSignal) => Promise<void>;
+  loadNoteResults?: (taskId: string, items: TimelineItem[], meta: TaskPrefetchMeta, signal: AbortSignal, promoted: boolean) => Promise<void>;
   now?: () => number;
   hoverDelayMs?: number;
   leaveGraceMs?: number;
@@ -312,13 +313,13 @@ export function hasNoteResultItems(items: readonly TimelineItem[]): boolean {
  */
 export function noteResultsCacheKey(
   items: readonly TimelineItem[],
-  meta: { updatedAt?: number; reviewRound?: number | null; reviewCounts?: unknown },
+  meta: TaskPrefetchMeta,
 ): string {
   const signature = items
     .filter(item => item.type === 'user' && (item.meta?.notes?.length || readNotesInstructions(item.text)))
     .map(item => item.id)
     .join(',');
-  return JSON.stringify([meta.updatedAt ?? 0, meta.reviewRound ?? null, meta.reviewCounts ?? null, signature]);
+  return JSON.stringify([meta.updatedAt ?? 0, meta.status, meta.reviewRound ?? null, meta.reviewCounts ?? null, signature]);
 }
 
 type NoteResults = { notes: NoteResult[] };
@@ -330,7 +331,7 @@ interface NoteListener { reload: () => void; onReturn?: (update: ReturnUpdate) =
 export class NoteResultsCache {
   private readonly listeners = new Map<string, Set<NoteListener>>();
   private readonly returns = new Map<string, Map<string, ReturnUpdate>>();
-  private readonly completed = new Map<string, { key: string; startedAt: number; result: NoteResults }>();
+  private readonly completed = new Map<string, { key: string; startedAt: number; result?: NoteResults }>();
   private readonly pending = new Map<string, {
     key: string; startedAt: number; promise: Promise<NoteResults>; controller: AbortController; claimed: boolean;
   }>();
@@ -420,6 +421,14 @@ export class NoteResultsCache {
     if (!notes.size) this.returns.delete(taskId);
   }
 
+  async prefetch(taskId: string, key: string, signal: AbortSignal, promoted: boolean): Promise<void> {
+    // The selected chat can finish loading notes from its cached timeline
+    // before the incremental response arrives. Only skip the matching follow-up.
+    const last = this.completed.get(taskId);
+    if (promoted && last?.key === key && this.now() - last.startedAt < PREFETCH_FRESH_MS) return;
+    await this.read(taskId, key, signal);
+  }
+
   read(taskId: string, key: string, speculative?: AbortSignal): Promise<NoteResults> {
     // Hover metadata predates the timeline fetch. A delayed prefetch can join
     // existing work, but only a foreground reader can change its freshness key.
@@ -429,12 +438,14 @@ export class NoteResultsCache {
     const cached = this.completed.get(taskId);
     if (cached) {
       const fresh = startedAt - cached.startedAt < PREFETCH_FRESH_MS;
-      if (speculative && fresh) return Promise.resolve(cached.result);
-      this.completed.delete(taskId);
-      if (fresh && cached.key === key) {
-        this.revalidated(taskId, cached.result);
-        return Promise.resolve(cached.result);
+      if (speculative && fresh && cached.result) return Promise.resolve(cached.result);
+      if (fresh && cached.key === key && cached.result) {
+        const result = cached.result;
+        cached.result = undefined;
+        this.revalidated(taskId, result);
+        return Promise.resolve(result);
       }
+      this.completed.delete(taskId);
     }
     const active = this.pending.get(taskId);
     if (active && !active.controller.signal.aborted) {
@@ -450,11 +461,9 @@ export class NoteResultsCache {
     const abort = () => { if (!entry.claimed) controller.abort(); };
     const promise = this.load(taskId, controller.signal, Boolean(speculative)).then(result => {
       if (!controller.signal.aborted && Array.isArray(result.notes)) {
+        this.completed.set(taskId, { key, startedAt, result: entry.claimed ? undefined : result });
+        if (this.completed.size > TIMELINE_CACHE_LIMIT) this.completed.delete(this.completed.keys().next().value!);
         if (entry.claimed) this.revalidated(taskId, result);
-        else {
-          this.completed.set(taskId, { key, startedAt, result });
-          if (this.completed.size > TIMELINE_CACHE_LIMIT) this.completed.delete(this.completed.keys().next().value!);
-        }
       }
       return result;
     }).finally(() => {
@@ -490,8 +499,14 @@ export class NoteResultsCache {
 
 type TimelinePrefetchResult = { ok: true } | { ok: false; error: unknown } | 'cancelled' | void;
 
-interface InFlightPrefetch {
+interface TimelineStamp {
   startedAt: number;
+  updatedAt?: number;
+  status?: TaskStatus;
+}
+
+interface InFlightPrefetch {
+  stamp: TimelineStamp;
   controller: AbortController;
   timeline?: Promise<TimelinePrefetchResult>;
   leaveTimer: ReturnType<typeof setTimeout> | null;
@@ -517,7 +532,7 @@ export class TaskPrefetcher {
 
   private hoverPending: { taskId: string; timer: ReturnType<typeof setTimeout> } | null = null;
   private inFlight = new Map<string, InFlightPrefetch>();
-  private completed = new Map<string, { startedAt: number; updatedAt: number }>();
+  private completed = new Map<string, TimelineStamp>();
 
   constructor(callbacks: TaskPrefetchCallbacks) {
     this.callbacks = callbacks;
@@ -534,7 +549,7 @@ export class TaskPrefetcher {
       this.hoverPending = null;
     }
     if (!this.callbacks.canPrefetch(taskId)) return;
-    if (this.inFlight.has(taskId) || this.isFresh(taskId, meta.updatedAt)) return;
+    if (this.inFlight.has(taskId) || this.isFresh(this.completed.get(taskId), meta)) return;
     if (this.hoverPending?.taskId === taskId) return;
 
     const timer = setTimeout(() => {
@@ -571,7 +586,7 @@ export class TaskPrefetcher {
     }, this.leaveGraceMs);
   }
 
-  onTaskSelected(taskId: string): void {
+  onTaskSelected(taskId: string, meta: TaskPrefetchMeta = {}): void {
     if (this.hoverPending?.taskId === taskId) {
       clearTimeout(this.hoverPending.timer);
       this.hoverPending = null;
@@ -586,16 +601,15 @@ export class TaskPrefetcher {
     }
     if (!taskId) return;
     const current = this.inFlight.get(taskId);
-    // Only join a recent timeline. Notes that started later have their own
-    // deadline, so leave them for NoteResultsCache to claim independently.
-    if (current?.timeline && this.now() - current.startedAt >= this.freshMs) {
+    // Only speculative timelines expire. Reselecting the active chat does
+    // not restart its selection effect, so it must keep its foreground read.
+    if (!current || current.promoted) return;
+    if (current.timeline && !this.isFresh(current.stamp, meta)) {
       this.forget(taskId);
       return;
     }
-    if (current) {
-      current.promoted = true;
-      this.cancelLeaveTimer(taskId);
-    }
+    current.promoted = true;
+    this.cancelLeaveTimer(taskId);
   }
 
   getInFlight(taskId: string): Promise<TimelinePrefetchResult> | undefined {
@@ -648,20 +662,18 @@ export class TaskPrefetcher {
     }
   }
 
-  private isFresh(taskId: string, updatedAt?: number): boolean {
-    const record = this.completed.get(taskId);
-    if (!record) return false;
-    if ((updatedAt ?? 0) !== record.updatedAt) return false;
-    return this.now() - record.startedAt < this.freshMs;
+  private isFresh(stamp: TimelineStamp | undefined, meta: TaskPrefetchMeta): boolean {
+    return !!stamp && stamp.updatedAt === meta.updatedAt && stamp.status === meta.status
+      && this.now() - stamp.startedAt < this.freshMs;
   }
 
   private start(taskId: string, meta: TaskPrefetchMeta): void {
     if (!this.callbacks.canPrefetch(taskId)) return;
-    if (this.inFlight.has(taskId) || this.isFresh(taskId, meta.updatedAt)) return;
+    if (this.inFlight.has(taskId) || this.isFresh(this.completed.get(taskId), meta)) return;
 
     const controller = new AbortController();
     const entry: InFlightPrefetch = {
-      startedAt: this.now(),
+      stamp: { startedAt: this.now(), updatedAt: meta.updatedAt, status: meta.status },
       controller,
       leaveTimer: null,
       promoted: false,
@@ -682,11 +694,11 @@ export class TaskPrefetcher {
           finish();
           return controller.signal.aborted ? 'cancelled' : undefined;
         }
-        this.completed.set(taskId, { startedAt: entry.startedAt, updatedAt: meta.updatedAt ?? 0 });
+        this.completed.set(taskId, entry.stamp);
         if (this.completed.size > 16) this.completed.delete(this.completed.keys().next().value!);
         if (this.callbacks.loadNoteResults && hasNoteResultItems(items) && (entry.promoted || this.callbacks.canPrefetch(taskId))) {
           entry.timeline = undefined;
-          void this.callbacks.loadNoteResults(taskId, items, meta, controller.signal).then(finish, finish);
+          void this.callbacks.loadNoteResults(taskId, items, meta, controller.signal, entry.promoted).then(finish, finish);
         } else {
           finish();
         }

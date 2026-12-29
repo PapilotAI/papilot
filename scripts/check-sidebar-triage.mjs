@@ -347,8 +347,34 @@ async function checkDelayedNotes(source) {
   }
 }
 
-async function checkDelayedTimeline() {
-  const { context, page, itemsByTask, holds, log } = await setupFixture();
+async function checkReselectedTimeline() {
+  const { context, page, holds, log } = await setupFixture();
+  const pending = Promise.withResolvers();
+  try {
+    await page.clock.setFixedTime(now);
+    const row = page.locator('[data-task="t-older"] .task-link');
+    holds.items.set('t-older', { once: true, promise: pending.promise });
+    const started = page.waitForRequest(req => req.url().endsWith('/t-older/items'));
+    await row.hover();
+    const request = await started;
+    await row.click();
+    await expect(row).toHaveAttribute('aria-current', 'page');
+    await page.clock.setFixedTime(now + 3200);
+    await row.click();
+    pending.resolve();
+    assert.ok(await request.response(), 'reselecting must preserve the foreground request');
+    await expect(page.getByText('Theorem 4 checked.')).toBeVisible();
+    assert.equal(log.items.filter(entry => entry.id === 't-older').length, 1);
+  } finally {
+    pending.resolve();
+    await context.close();
+  }
+}
+
+async function checkDelayedTimeline(changed = false) {
+  const { context, page, snapshot, itemsByTask, holds, log } = await setupFixture({
+    runningTaskId: changed ? 't-older' : undefined,
+  });
   const pending = Promise.withResolvers();
   try {
     await page.clock.setFixedTime(now);
@@ -358,13 +384,55 @@ async function checkDelayedTimeline() {
     await row.hover();
     await expect.poll(() => holds.items.has('t-older')).toBe(false);
     itemsByTask['t-older'] = { revision: 'rev-old-2', items: [{ ...old.items[0], text: 'New theorem reply.' }] };
-    await page.clock.setFixedTime(now + 3500);
+    if (changed) {
+      const task = snapshot.tasks.find(task => task.id === 't-older');
+      Object.assign(task, { updatedAt: now, status: 'reviewing', title: 'Theorem complete' });
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await expect(row.locator('.task-title')).toHaveText(task.title);
+      // Past the reorder guard but still within the hover freshness window.
+      await page.clock.setFixedTime(now + 600);
+    } else {
+      await page.clock.setFixedTime(now + 3500);
+    }
     await row.click();
+    await expect(row).toHaveAttribute('aria-current', 'page');
     await expect(page.getByText('New theorem reply.')).toBeVisible();
     assert.ok(log.items.filter(request => request.id === 't-older').length >= 2);
     pending.resolve();
     await afterRender(page);
     await expect(page.getByText('New theorem reply.')).toBeVisible();
+  } finally {
+    pending.resolve();
+    await context.close();
+  }
+}
+
+async function checkNotesBeforeTimeline() {
+  const { context, page, holds, log } = await setupFixture();
+  const pending = Promise.withResolvers();
+  try {
+    await page.clock.setFixedTime(now);
+    const row = page.locator('[data-task="t-notes"] .task-link');
+    const toggle = page.locator('.note-return-toggle');
+    await row.press('Enter');
+    await expect(toggle).toHaveAccessibleName('Note 1 · Return to manuscript');
+    await page.locator('[data-task="t-top"] .task-link').press('Enter');
+    await expect(page.getByText('Abstract tightened.')).toBeVisible();
+    await afterRender(page);
+    const beforeHover = log.noteResults.length;
+    await page.clock.setFixedTime(now + 3500);
+    holds.items.set('t-notes', { once: true, promise: pending.promise });
+    await row.hover();
+    await expect.poll(() => holds.items.has('t-notes')).toBe(false);
+    await row.click();
+    await expect(toggle).toHaveAccessibleName('Note 1 · Return to manuscript');
+    assert.equal(log.noteResults.length, beforeHover + 1);
+    const timeline = page.waitForResponse(res => res.url().endsWith('/t-notes/items?since=rev-notes-1'));
+    await page.clock.setFixedTime(now + 3700);
+    pending.resolve();
+    await (await timeline).finished();
+    await afterRender(page);
+    assert.equal(log.noteResults.length, beforeHover + 1, 'unchanged timeline must not repeat the foreground notes read');
   } finally {
     pending.resolve();
     await context.close();
@@ -1228,7 +1296,8 @@ async function checkFailedSecondaryRefresh(hoverFirst, failFirst, { selectWhileH
   const refresh = Promise.withResolvers(), hover = Promise.withResolvers();
   const initial = itemsByTask['t-older'];
   const final = { id: 'reply', taskId: 't-older', type: 'assistant', text: 'Final reply.', createdAt: now };
-  const reply = hoverFirst && !retryOrder ? { ...final, text: 'Interim reply.' } : final;
+  const interim = (hoverFirst || selectWhileHeld) && !retryOrder;
+  const reply = interim ? { ...final, text: 'Interim reply.' } : final;
   const delta = { partial: true, revision: 'rev-old-2', items: [reply] };
   const retried = Promise.withResolvers();
   const expectedReads = ['', initial.revision, initial.revision];
@@ -1298,7 +1367,7 @@ async function checkFailedSecondaryRefresh(hoverFirst, failFirst, { selectWhileH
       await expect(chat.getByText(reply.text)).toBeVisible();
       if (!failFirst) await failRefresh();
     }
-    if (hoverFirst && !retryOrder) {
+    if (interim) {
       await expect(alert).toContainText('Timeline unavailable');
       await expect(retry).toBeVisible();
       itemsByTask['t-older'] = { revision: 'rev-old-3', items: [...initial.items, final] };
@@ -2586,16 +2655,21 @@ try {
   await checkPendingNotes();
   for (const source of ['hover', 'foreground', 'completed']) await checkDelayedNotes(source);
   await checkDelayedTimeline();
+  await checkDelayedTimeline(true);
+  await checkReselectedTimeline();
+  await checkNotesBeforeTimeline();
   await checkExpiredNotes(true);
   await checkExpiredNotes(false);
   await checkSecondaryChat();
   for (const hoverFirst of [true, false]) {
     for (const failFirst of [true, false]) await checkFailedSecondaryRefresh(hoverFirst, failFirst);
   }
-  await checkFailedSecondaryRefresh(true, true, { selectWhileHeld: true });
+  // Start held hovers after the update so they remain eligible for promotion
+  // and race the foreground retry instead of being discarded as stale.
+  await checkFailedSecondaryRefresh(false, true, { selectWhileHeld: true });
   for (const retryOrder of ['hover-first', 'retry-first']) {
     await checkFailedSecondaryRefresh(true, true, { retryOrder });
-    await checkFailedSecondaryRefresh(true, true, { retryOrder, selectWhileHeld: true });
+    await checkFailedSecondaryRefresh(false, true, { retryOrder, selectWhileHeld: true });
   }
   await checkSecondaryChatAcrossSelections();
   for (const hoverFirst of [true, false]) {

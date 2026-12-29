@@ -1100,6 +1100,10 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   </>;
 }
 
+function taskPrefetchMeta(task?: Task) {
+  return { updatedAt: task?.updatedAt, status: task?.status, reviewRound: task?.review?.round, reviewCounts: task?.review?.counts };
+}
+
 function readTimeline(store: TimelineCacheStore, taskId: string, signal: AbortSignal, protectedTaskId: () => string | undefined, isPromoted?: () => boolean) {
   return store.read(taskId, signal, (since, requestSignal) => {
     const url = '/tasks/' + taskId + '/items' + (since ? '?since=' + encodeURIComponent(since) : '');
@@ -1611,8 +1615,9 @@ function App() {
       await readTimeline(timelineStore, taskId, signal, getProtectedTaskId, isPromoted);
       return timelineStore.get(taskId) ?? null;
     },
-    loadNoteResults: async (taskId, items, meta, signal) => {
-      await noteResultsCache.read(taskId, noteResultsCacheKey(items, meta), signal);
+    loadNoteResults: (taskId, items, meta, signal, promoted) => {
+      const current = promoted ? taskPrefetchMeta(snapshotRef.current?.tasks.find(item => item.id === taskId)) : meta;
+      return noteResultsCache.prefetch(taskId, noteResultsCacheKey(items, current), signal, promoted);
     },
   }));
   // Recovery can finish in a different reader after a secondary chat becomes
@@ -1804,7 +1809,7 @@ function App() {
   }, [online, connectGated, remoteOffline, taskPrefetcher]);
   useEffect(() => () => taskPrefetcher.cancelAll(), [taskPrefetcher]);
   useEffect(() => {
-    taskPrefetcher.onTaskSelected(selected);
+    taskPrefetcher.onTaskSelected(selected, snapshotRef.current?.tasks.find(item => item.id === selected));
     browserStorage.setItem('papilot:task', selected);
     const cached = timelineStore.has(selected);
     if (!cached) setTimeline({ taskId: selected, items: [] });
@@ -3709,11 +3714,7 @@ function App() {
     noteResultsCache,
     read: id => {
       const liveTask = snapshotRef.current?.tasks.find(item => item.id === id);
-      return noteResultsCache.read(id, noteResultsCacheKey(timelineStore.get(id) || [], {
-        updatedAt: liveTask?.updatedAt,
-        reviewRound: liveTask?.review?.round,
-        reviewCounts: liveTask?.review?.counts,
-      }));
+      return noteResultsCache.read(id, noteResultsCacheKey(timelineStore.get(id) || [], taskPrefetchMeta(liveTask)));
     },
     returnRequest: isPlayground ? undefined : changeReturnedNote,
     optionsRequest: async (id, key, body) => {
@@ -4339,7 +4340,7 @@ function App() {
         const pinDisabled = !online || pendingActions.has('/tasks/' + row.id);
         const pinLabel = pinned ? t('Unpin task') : t('Pin task');
         const taskBrand: AgentId | null = row.agent && isAgentId(row.agent) ? row.agent : (row.mode === 'citations' ? null : 'codex');
-        const prefetchMeta = { updatedAt: row.updatedAt, reviewRound: row.review?.round, reviewCounts: row.review?.counts };
+        const prefetchMeta = taskPrefetchMeta(row);
         return <div
           key={row.id}
           data-task={row.id}
@@ -4365,7 +4366,7 @@ function App() {
           />
           : <button aria-current={row.id === selected ? 'page' : undefined} className={'task-link ' + (row.id === selected ? 'active' : '')} onClick={() => {
             // Promote any in-flight prefetch immediately before React flushes effects.
-            taskPrefetcher.onTaskSelected(row.id);
+            taskPrefetcher.onTaskSelected(row.id, prefetchMeta);
             // The open task, chosen again, brings its chat back.
             if (row.id === selected && !mobile && row.mode !== 'citations') showChat();
             setSelected(row.id); setSidebar(false);

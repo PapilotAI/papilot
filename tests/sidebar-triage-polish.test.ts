@@ -662,7 +662,7 @@ test('TaskPrefetcher honors hover delay, immediate pointerdown, leave grace, for
 
   // 6. Selecting a task promotes its request to foreground ownership so a subsequent pointerleave NEVER aborts it.
   prefetcher.onPointerDown('t-select', { updatedAt: 400 });
-  prefetcher.onTaskSelected('t-select');
+  prefetcher.onTaskSelected('t-select', { updatedAt: 400 });
   assert.equal(prefetcher.isPromoted('t-select'), true);
   prefetcher.onPointerLeave('t-select');
   await new Promise(r => setTimeout(r, 110));
@@ -672,7 +672,7 @@ test('TaskPrefetcher honors hover delay, immediate pointerdown, leave grace, for
 
   // 7. Selecting a new task cancels a previously promoted foreground request.
   prefetcher.onPointerDown('t-prev-selected', { updatedAt: 450 });
-  prefetcher.onTaskSelected('t-prev-selected');
+  prefetcher.onTaskSelected('t-prev-selected', { updatedAt: 450 });
   const promoted = prefetcher.getInFlight('t-prev-selected');
   prefetcher.onTaskSelected('t-other');
   assert.equal(await promoted, 'cancelled');
@@ -870,6 +870,108 @@ test('timeline freshness runs from request start for both completed and pending 
   assert.equal(prefetcher.getInFlight('a'), undefined);
   assert.equal(requests.at(-1)?.aborted, true);
   assert.equal(await stale, 'cancelled');
+});
+
+test('reselecting keeps a promoted foreground timeline even after the hover deadline', async () => {
+  const clock = makeFakeClock();
+  const held = gate();
+  const prefetcher = new TaskPrefetcher({
+    now: clock.now, canPrefetch: () => true,
+    loadTimeline: async () => { await held.promise; return []; },
+  });
+  const meta = { updatedAt: 1 };
+  prefetcher.onPointerDown('a', meta);
+  const foreground = prefetcher.getInFlight('a');
+  prefetcher.onTaskSelected('a', meta);
+  clock.advance(PREFETCH_FRESH_MS + 200);
+  prefetcher.onTaskSelected('a', { updatedAt: 2 });
+  held.release();
+  assert.equal(prefetcher.getInFlight('a'), foreground);
+  assert.deepEqual(await foreground, { ok: true });
+});
+
+for (const change of [{ updatedAt: 2 }, { status: 'reviewing' }] as const) {
+  test(`a change to ${Object.keys(change)[0]} invalidates a recent hover before promotion`, async () => {
+    const clock = makeFakeClock();
+    const held = gate();
+    const requests: AbortSignal[] = [];
+    const prefetcher = new TaskPrefetcher({
+      now: clock.now, canPrefetch: () => true,
+      loadTimeline: async (_id, signal) => { requests.push(signal); await held.promise; return []; },
+    });
+    const meta = { updatedAt: 1, status: 'running' } as const;
+    prefetcher.onPointerDown('a', meta);
+    const stale = prefetcher.getInFlight('a');
+    clock.advance(600);
+    prefetcher.onTaskSelected('a', { ...meta, ...change });
+    held.release();
+    assert.equal(requests[0].aborted, true);
+    assert.equal(prefetcher.getInFlight('a'), undefined);
+    assert.equal(await stale, 'cancelled');
+    prefetcher.onPointerDown('b', meta);
+    await prefetcher.getInFlight('b');
+    prefetcher.onPointerDown('b', { ...meta, ...change });
+    assert.equal(requests.length, 3, 'completed previews use the same metadata check');
+  });
+}
+
+test('a delayed promoted timeline does not repeat fresh foreground note reads', async () => {
+  const clock = makeFakeClock();
+  const calls: boolean[] = [];
+  const cache = new NoteResultsCache(async (_id, _signal, background) => {
+    calls.push(background);
+    return { notes: [] };
+  }, clock.now);
+  const items: TimelineItem[] = [{
+    id: 'u1', taskId: 'a', type: 'user', text: 'Review', createdAt: 1,
+    meta: { notes: [{ id: 'n1', where: 'Page 1', quote: 'x', comment: 'y' }] },
+  }];
+  const held = gate();
+  const prefetcher = new TaskPrefetcher({
+    now: clock.now, canPrefetch: () => true,
+    loadTimeline: async () => { await held.promise; return items; },
+    loadNoteResults: (id, rows, info, signal, promoted) =>
+      cache.prefetch(id, noteResultsCacheKey(rows, info), signal, promoted),
+  });
+  prefetcher.onPointerDown('a');
+  prefetcher.onTaskSelected('a');
+  const timeline = prefetcher.getInFlight('a');
+  const key = noteResultsCacheKey(items, {});
+  await cache.read('a', key);
+  clock.advance(200);
+  held.release();
+  await timeline;
+  assert.deepEqual(calls, [false]);
+  await cache.read('a', key);
+  assert.deepEqual(calls, [false, false], 'explicit reloads still reach the server');
+});
+
+test('promoted note lookups respect the original deadline, key and invalidation', async () => {
+  const clock = makeFakeClock();
+  const calls: boolean[] = [];
+  const cache = new NoteResultsCache(async (_id, _signal, background) => {
+    calls.push(background);
+    return { notes: [] };
+  }, clock.now);
+  const { signal } = new AbortController();
+  const read = cache.read('a', 'initial');
+  const pending = cache.prefetch('a', 'initial', signal, true);
+  clock.advance(PREFETCH_FRESH_MS - 1);
+  await Promise.all([read, pending]);
+  await cache.prefetch('a', 'initial', signal, true);
+  assert.deepEqual(calls, [false], 'pending and freshly completed reads both count');
+  clock.advance(1);
+  await cache.prefetch('a', 'initial', signal, true);
+  assert.deepEqual(calls, [false, true], 'completion does not extend freshness');
+  await cache.read('a', 'initial');
+  await cache.prefetch('a', 'initial', signal, true);
+  assert.equal(calls.length, 2, 'claiming a prefetch keeps its original timestamp');
+  await cache.prefetch('a', 'changed', signal, true);
+  assert.equal(calls.length, 3, 'a different note signature requires a new read');
+  await cache.read('a', 'changed');
+  cache.invalidateNoteResults('a');
+  await cache.prefetch('a', 'changed', signal, true);
+  assert.deepEqual(calls, [false, true, true, true]);
 });
 
 test('a mounted secondary chat receives the winning prefetch before its obsolete final response', () => {
@@ -1759,7 +1861,7 @@ for (const getFirst of [true, false]) {
     t.mock.timers.tick(PREFETCH_HOVER_DELAY_MS);
     const delayed = prefetcher.getInFlight('a');
     assert.ok(delayed);
-    prefetcher.onTaskSelected('a');
+    prefetcher.onTaskSelected('a', meta);
     const updates: { note: NoteResult; pending: boolean; error?: string }[] = [];
     cache.subscribe('a', () => {}, update => updates.push({ ...update }));
     const stale = cache.read('a', noteResultsCacheKey(items, meta));
