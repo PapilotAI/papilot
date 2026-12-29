@@ -196,7 +196,13 @@ export class TimelineCacheStore {
       let nextItems: TimelineItem[];
       if (response.partial) {
         if (!prepared.since || !prepared.baselineItems) return { status: 'missing_baseline' };
-        if (superseded || state.revision !== prepared.since) {
+        if (!superseded && state.revision === prepared.since) {
+          nextItems = mergeTimeline(currentItems ?? prepared.baselineItems, response.items);
+        } else if (!superseded && response.revision && response.revision === state.revision) {
+          // A newer read confirms the winner even if another reader already
+          // applied its delta. Publish the confirmation without replaying it.
+          nextItems = currentItems ?? mergeTimeline(prepared.baselineItems, response.items);
+        } else {
           // Request order doesn't tell us which snapshot the server read last.
           // A different delta may contain the final reply. Never merge it onto
           // another baseline or wait for a finished task to poll again.
@@ -205,7 +211,6 @@ export class TimelineCacheStore {
           }
           return { status: 'missing_baseline' };
         }
-        nextItems = mergeTimeline(currentItems ?? prepared.baselineItems, response.items);
       } else {
         // The server may answer ?since with a full snapshot. Request order
         // cannot order opaque revisions, even when both responses are full.

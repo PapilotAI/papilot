@@ -592,7 +592,9 @@ async function checkPartialRace(hoverFirst, finalFirst, { failRecovery = false, 
     if (selectDuringRecovery) {
       holds.items.set('t-older', {
         once: true, promise: selected.promise,
-        response: { partial: true, revision: 'rev-old-3', items: [final] },
+        response: failRecovery
+          ? { partial: true, revision: 'rev-old-2', items: [] }
+          : { partial: true, revision: 'rev-old-3', items: [final] },
       });
       const row = page.locator('[data-task="t-older"]');
       await row.locator('.task-link').press('Enter');
@@ -607,14 +609,25 @@ async function checkPartialRace(hoverFirst, finalFirst, { failRecovery = false, 
     assert.equal(response.status(), failRecovery ? 503 : 200);
     await response.finished();
     if (failRecovery) {
-      await expect.poll(() => reads().length, { timeout: 8000 }).toBe(5);
-      assert.equal(reads()[3].since, '');
-      await expect(chat.getByRole('button', { name: 'Retry conversation' })).toBeVisible();
+      const button = chat.getByRole('button', { name: 'Retry conversation' });
+      await expect(button).toBeVisible();
+      if (selectDuringRecovery) {
+        // An in-flight incremental confirmation cannot repair a failed full read.
+        const incremental = page.waitForResponse(res => res.url().endsWith('/t-older/items?since=rev-old-2'));
+        selected.resolve();
+        await (await incremental).finished();
+        await afterRender(page);
+        await expect(chat.locator('.conversation-error')).toContainText('Timeline unavailable');
+        await button.click();
+      }
+      await expect.poll(() => reads().length, { timeout: 8000 }).toBe(selectDuringRecovery ? 6 : 5);
+      assert.equal(reads().at(-1).since, '', 'retry must fetch an authoritative snapshot');
+      await expect(button).toBeVisible();
       retry.resolve();
     }
     await afterRender(page);
     assert.equal(reads()[3].since, '', 'conflicting deltas require a full resync');
-    if (selectDuringRecovery) {
+    if (selectDuringRecovery && !failRecovery) {
       // The full snapshot must reach the selected pane before its own read finishes.
       await expect(chat.getByText(final.text)).toBeVisible();
       const incremental = page.waitForResponse(res => res.url().endsWith('/t-older/items?since=rev-old-2'));
@@ -626,7 +639,7 @@ async function checkPartialRace(hoverFirst, finalFirst, { failRecovery = false, 
       await (await poll).finished();
       await afterRender(page);
     } else {
-      assert.equal(reads().length, failRecovery ? 5 : 4);
+      assert.equal(reads().length, 4 + Number(failRecovery) + Number(selectDuringRecovery));
       assert.equal(reads().at(-1).since, '');
     }
     await expect(chat.getByText(final.text)).toBeVisible();
@@ -730,7 +743,7 @@ async function checkSecondaryChatAcrossSelections() {
   }
 }
 
-async function checkFailedSecondaryRefresh(hoverFirst, failFirst, { selectWhileHeld = false } = {}) {
+async function checkFailedSecondaryRefresh(hoverFirst, failFirst, { selectWhileHeld = false, retryOrder } = {}) {
   const { context, page, snapshot, holds, log, itemsByTask } = await secondaryChat('t-older', hoverFirst);
   const chat = page.locator('[data-pane="chat:t-older"]');
   const alert = chat.locator('.conversation-error[role="alert"]');
@@ -738,7 +751,9 @@ async function checkFailedSecondaryRefresh(hoverFirst, failFirst, { selectWhileH
   const refresh = Promise.withResolvers(), hover = Promise.withResolvers();
   const initial = itemsByTask['t-older'];
   const final = { id: 'reply', taskId: 't-older', type: 'assistant', text: 'Final reply.', createdAt: now };
-  const reply = hoverFirst ? { ...final, text: 'Interim reply.' } : final;
+  const reply = hoverFirst && !retryOrder ? { ...final, text: 'Interim reply.' } : final;
+  const delta = { partial: true, revision: 'rev-old-2', items: [reply] };
+  const retried = Promise.withResolvers();
   const expectedReads = ['', initial.revision, initial.revision];
   try {
     await expect(chat.getByText('Theorem 4 checked.')).toBeVisible();
@@ -753,7 +768,7 @@ async function checkFailedSecondaryRefresh(hoverFirst, failFirst, { selectWhileH
     if (!hoverFirst) await startRefresh();
     holds.items.set('t-older', {
       once: true, promise: hover.promise,
-      response: { partial: true, revision: 'rev-old-2', items: [reply] },
+      response: delta,
     });
     await page.locator('[data-task="t-older"]').hover();
     await expect.poll(() => holds.items.has('t-older')).toBe(false);
@@ -781,10 +796,32 @@ async function checkFailedSecondaryRefresh(hoverFirst, failFirst, { selectWhileH
       await (await failed).finished();
       await expect(retry).toBeVisible();
     }
-    hover.resolve();
-    await expect(chat.getByText(reply.text)).toBeVisible();
-    if (!failFirst) await failRefresh();
-    if (hoverFirst) {
+    if (retryOrder) {
+      // Start Retry against the same baseline without moving off the hovered row.
+      expectedReads.push(initial.revision);
+      holds.items.set('t-older', { once: true, promise: retried.promise, response: delta });
+      await retry.press('Enter');
+      await expect.poll(() => holds.items.has('t-older')).toBe(false);
+      const release = async gate => {
+        const success = page.waitForResponse(res => res.url().endsWith('/t-older/items?since=rev-old-1') && res.ok());
+        gate.resolve();
+        await (await success).finished();
+        await afterRender(page);
+      };
+      const hoverWins = retryOrder === 'hover-first';
+      await release(hoverWins ? hover : retried);
+      await expect(chat.getByText(final.text)).toBeVisible();
+      if (hoverWins) await expect(alert).toContainText('Timeline unavailable');
+      else await expect(alert).toHaveCount(0);
+      await release(hoverWins ? retried : hover);
+      await expect(chat.getByText(final.text)).toBeVisible();
+      await expect(retry).toHaveCount(0);
+    } else {
+      hover.resolve();
+      await expect(chat.getByText(reply.text)).toBeVisible();
+      if (!failFirst) await failRefresh();
+    }
+    if (hoverFirst && !retryOrder) {
       await expect(alert).toContainText('Timeline unavailable');
       await expect(retry).toBeVisible();
       itemsByTask['t-older'] = { revision: 'rev-old-3', items: [...initial.items, final] };
@@ -804,6 +841,7 @@ async function checkFailedSecondaryRefresh(hoverFirst, failFirst, { selectWhileH
   } finally {
     refresh.resolve();
     hover.resolve();
+    retried.resolve();
     await context.close();
   }
 }
@@ -1363,12 +1401,17 @@ try {
     for (const failFirst of [true, false]) await checkFailedSecondaryRefresh(hoverFirst, failFirst);
   }
   await checkFailedSecondaryRefresh(true, true, { selectWhileHeld: true });
+  for (const retryOrder of ['hover-first', 'retry-first']) {
+    await checkFailedSecondaryRefresh(true, true, { retryOrder });
+    await checkFailedSecondaryRefresh(true, true, { retryOrder, selectWhileHeld: true });
+  }
   await checkSecondaryChatAcrossSelections();
   for (const hoverFirst of [true, false]) {
     for (const finalFirst of [true, false]) await checkPartialRace(hoverFirst, finalFirst);
   }
   await checkPartialRace(false, false, { failRecovery: true });
   await checkPartialRace(true, false, { selectDuringRecovery: true });
+  await checkPartialRace(true, false, { selectDuringRecovery: true, failRecovery: true });
   await checkNoteMutation(true);
   await checkNoteMutation(false);
   await checkSelectDuringReturn(false);

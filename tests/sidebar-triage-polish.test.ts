@@ -795,6 +795,57 @@ for (const failFirst of [true, false]) {
   }
 }
 
+for (const hoverFirst of [true, false]) {
+  for (const kind of ['delta', 'snapshot', 'unchanged']) {
+    test(`a matching ${kind} clears a 503 when ${hoverFirst ? 'hover' : 'Retry'} finishes first`, async () => {
+      const store = new TimelineCacheStore();
+      const first = makeItem('a', 'first', 'Draft');
+      const final = makeItem('a', 'reply', 'Final reply', 2);
+      const initial = kind === 'unchanged' ? [first, final] : [first];
+      store.applyResponse('a', store.prepareRequest('a'), { revision: '1', items: initial });
+      const publications: (string | undefined)[] = [];
+      const unsubscribe = store.subscribe('a', () => publications.push(store.getError('a')));
+      const hover = store.prepareRequest('a');
+      await assert.rejects(store.read('a', new AbortController().signal, async () => {
+        throw new Error('503');
+      }, () => 'b'), /503/);
+      const retry = store.prepareRequest('a');
+      assert.equal(retry.since, '1');
+      const response = {
+        partial: kind !== 'snapshot', revision: kind === 'unchanged' ? '1' : '2',
+        items: kind === 'unchanged' ? [] : kind === 'snapshot' ? [first, final] : [final],
+      };
+      const [earlier, later] = hoverFirst ? [hover, retry] : [retry, hover];
+      store.applyResponse('a', earlier, response);
+      assert.equal(store.getError('a'), hoverFirst ? '503' : undefined);
+      store.applyResponse('a', later, response);
+      assert.deepEqual(publications, hoverFirst ? [undefined, '503', undefined] : [undefined, undefined]);
+      assert.equal(store.getError('a'), undefined);
+      assert.deepEqual(store.get('a'), [first, final]);
+      assert.equal(store.getRevision('a'), response.revision);
+      unsubscribe();
+    });
+  }
+}
+
+test('a matching delta supersedes an older failure still in flight', async () => {
+  const store = new TimelineCacheStore();
+  store.applyResponse('a', store.prepareRequest('a'), { revision: '1', items: [] });
+  const hover = store.prepareRequest('a');
+  const failure = gate();
+  const delayed = store.read('a', new AbortController().signal, async () => {
+    await failure.promise;
+    throw new Error('503');
+  }, () => 'b');
+  const latest = store.prepareRequest('a');
+  const delta = { partial: true, revision: '2', items: [makeItem('a', 'reply', 'Final reply')] };
+  store.applyResponse('a', hover, delta);
+  store.applyResponse('a', latest, delta);
+  failure.release();
+  assert.equal((await delayed).status, 'obsolete');
+  assert.equal(store.getError('a'), undefined);
+});
+
 test('an older successful read cannot suppress a newer foreground failure', async () => {
   const store = new TimelineCacheStore();
   const hover = store.prepareRequest('a');
@@ -824,7 +875,36 @@ test('a newer incremental commit cannot suppress a failed authoritative recovery
   unsubscribe();
 });
 
-test('selecting a secondary chat during full recovery keeps the winner through obsolete and unchanged polls', async () => {
+test('a matching delta cannot clear a failed full recovery', async () => {
+  const store = new TimelineCacheStore();
+  store.applyResponse('a', store.prepareRequest('a'), { revision: '1', items: [] });
+  const started = gate(), recovery = gate();
+  const read = store.read('a', new AbortController().signal, async since => {
+    if (since) {
+      store.applyResponse('a', store.prepareRequest('a'), { partial: true, revision: '2', items: [] });
+      return { partial: true, revision: '3', items: [] };
+    }
+    started.release();
+    await recovery.promise;
+    throw new Error('Recovery failed');
+  }, () => 'a');
+  await started.promise;
+  const hover = store.prepareRequest('a'), selected = store.prepareRequest('a');
+  const delta = { partial: true, revision: '3', items: [makeItem('a', 'reply', 'Final reply')] };
+  store.applyResponse('a', hover, delta);
+  recovery.release();
+  await assert.rejects(read, /Recovery failed/);
+  store.applyResponse('a', selected, delta);
+  assert.equal(store.getError('a'), 'Recovery failed');
+  assert.equal(store.needsResync('a'), true);
+  const retry = store.prepareRequest('a');
+  assert.equal(retry.since, undefined);
+  store.applyResponse('a', retry, { revision: '3', items: delta.items });
+  assert.equal(store.getError('a'), undefined);
+  assert.equal(store.needsResync('a'), false);
+});
+
+test('selecting a secondary chat during full recovery keeps the winner through matching and unchanged polls', async () => {
   const store = new TimelineCacheStore();
   const first = makeItem('a', 'first', 'Draft');
   const interim = makeItem('a', 'reply', 'Interim reply', 2);
@@ -850,8 +930,10 @@ test('selecting a secondary chat during full recovery keeps the winner through o
   recovery.release();
   await read;
   assert.deepEqual(snapshots.at(-1), [first, final]);
-  assert.equal(store.applyResponse('a', selected, { revision: '3', partial: true, items: [final] }).status, 'obsolete');
   const winner = store.get('a');
+  const confirmation = store.applyResponse('a', selected, { revision: '3', partial: true, items: [final] });
+  assert.ok(confirmation.status === 'applied' && !confirmation.changed);
+  assert.equal(store.get('a'), winner);
   const poll = store.applyResponse('a', store.prepareRequest('a'), { revision: '3', partial: true, items: [] });
   assert.ok(poll.status === 'applied' && !poll.changed);
   assert.equal(snapshots.at(-1), winner);
