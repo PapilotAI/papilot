@@ -19,7 +19,7 @@ const snapshot = { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', n
 const git = { branch: 'main', files: [] };
 const build = { status: 'building', pages: [[612, 792], [612, 792]], current: false };
 const annotations = [];
-let posts = 0, reads = 0, releaseBuild, heldBuild, failRequest = false, holdRead = false, releaseRead;
+let posts = 0, reads = 0, releaseBuild, heldBuild, failRequest = false, failRead = false, holdRead = false, releaseRead;
 function holdNextBuild() { heldBuild = new Promise(resolve => { releaseBuild = resolve; }); }
 await page.route('**/api/**', async route => {
   const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
@@ -42,6 +42,7 @@ await page.route('**/api/**', async route => {
       Object.assign(build, { status: 'building', current: false, error: undefined });
     } else {
       reads++;
+      if (failRead) return route.fulfill({ status: 503, json: { error: 'Host unavailable.' } });
       if (holdRead) {
         holdRead = false; const previous = structuredClone(build);
         await new Promise(resolve => { releaseRead = resolve; });
@@ -63,6 +64,7 @@ await page.route('**/api/**', async route => {
 await page.route('**/review/**', route => route.fulfill({ contentType: 'text/html', body: '<html><head></head><body><div class="bar">Review</div><main id="paper">PDF comparison</main></body></html>' }));
 const compile = page.getByRole('button', { name: 'Recompile PDF', exact: true });
 async function check(button, color, busy = false) {
+  await page.mouse.move(0, 0); // Check the resting color, independent of the last click.
   await expect(button).toHaveCSS('color', color);
   await expect(button).toHaveAttribute('aria-busy', String(busy));
   if (busy) {
@@ -75,7 +77,7 @@ async function check(button, color, busy = false) {
   }
   assert.equal(await button.innerText(), '', 'The toolbar remains icon-only');
 }
-const green = 'rgb(20, 163, 90)', blue = 'rgb(11, 138, 240)', red = 'rgb(229, 72, 45)';
+const green = 'rgb(82, 82, 91)', blue = 'rgb(27, 78, 216)', red = 'rgb(207, 34, 46)';
 try {
   fs.mkdirSync('test-results', { recursive: true });
   await page.goto(`http://127.0.0.1:${server.server.address().port}`);
@@ -87,7 +89,7 @@ try {
     await page.emulateMedia({ colorScheme });
     if (width <= 680) await page.getByRole('group', { name: 'Manuscript view', exact: true }).getByRole('button', { name: 'PDF', exact: true }).click();
     await expect(initialToolbar).toBeVisible();
-    await check(compile, colorScheme === 'dark' ? 'rgb(58, 166, 255)' : blue, true);
+    await check(compile, colorScheme === 'dark' ? 'rgb(52, 107, 241)' : blue, true);
     const spacing = await initialToolbar.evaluate(toolbar => {
       const boxes = [...toolbar.querySelectorAll(':scope > button, :scope > .problems-anchor > button')].map(button => button.getBoundingClientRect());
       const modes = toolbar.querySelector('.pdf-modes').getBoundingClientRect();
@@ -118,6 +120,29 @@ try {
   await expect(initialToolbar).toHaveCount(0);
   await check(compile, green);
   await page.locator('.pdf-toolbar').screenshot({ path: 'test-results/compile-ready.png' });
+
+  // A transient failure retries the same revision, even with no further edits.
+  const refreshState = async () => {
+    const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/state');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await (await refreshed).finished();
+  };
+  const changes = [
+    () => { snapshot.paperRevisions = { paper: (snapshot.paperRevisions?.paper || 0) + 1 }; return refreshState(); },
+    () => { snapshot.manuscriptRevision = (snapshot.manuscriptRevision || 0) + 1; return refreshState(); },
+    () => page.evaluate(() => window.dispatchEvent(new Event('papilot:manuscript'))),
+  ];
+  for (const change of changes) {
+    const initialReads = reads;
+    failRead = true;
+    await change();
+    await check(compile, 'rgb(113, 113, 123)');
+    assert.equal(reads, initialReads + 1);
+    failRead = false;
+    await page.clock.runFor(1100);
+    await check(compile, green);
+    assert.equal(reads, initialReads + 2);
+  }
 
   // A stale read and repeated clicks cannot hide or duplicate a new compile.
   holdRead = true;
@@ -158,8 +183,20 @@ try {
 
   // Transport errors leave the action available instead of claiming success.
   failRequest = true; await compile.click();
-  await check(compile, 'rgb(143, 143, 143)');
+  await check(compile, 'rgb(113, 113, 123)');
   await expect(compile).toHaveAttribute('title', /status unavailable/);
+  // Even a failed manual POST must release a revision received during it.
+  for (const change of changes) {
+    holdNextBuild(); await compile.click();
+    await check(compile, blue, true);
+    const queued = reads;
+    await change();
+    await page.clock.runFor(100);
+    assert.equal(reads, queued);
+    releaseBuild();
+    await check(compile, green);
+    assert.equal(reads, queued + 1);
+  }
   failRequest = false; await compile.click();
   await check(compile, blue, true);
   Object.assign(build, { status: 'ready', current: true });
@@ -192,16 +229,16 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.clock.runFor(300);
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
-  await check(compile, 'rgb(63, 196, 124)');
-  assert.equal((await compile.boundingBox()).width, 44);
+  await check(compile, 'rgb(163, 163, 163)');
+  assert.equal((await compile.boundingBox()).width, 40);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   await page.locator('.workspace-navigation').screenshot({ path: 'test-results/compile-mobile-dark.png' });
   await compile.click();
-  await check(compile, 'rgb(58, 166, 255)', true);
+  await check(compile, 'rgb(52, 107, 241)', true);
   await expect(compile.locator('.spinner')).toHaveCSS('animation-name', 'none');
   Object.assign(build, { status: 'failed', error: 'Compile failed.' });
   await page.clock.runFor(1600);
-  await check(compile, 'rgb(255, 119, 89)');
+  await check(compile, 'rgb(251, 65, 74)');
 
   // Comparison generation uses the task's actual build status, too.
   await page.setViewportSize({ width: 1440, height: 900 });

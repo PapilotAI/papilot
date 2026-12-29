@@ -10,9 +10,15 @@ import { checkPdfLifecycle } from './check-pdf-lifecycle.mjs';
 // A plain file server, with no Papilot server or API handlers.
 const root = path.resolve('_site');
 const version = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
-const mathRound = JSON.parse(fs.readFileSync('examples/playground-paper/preview/example-math/round.json', 'utf8'));
-const mathChanges = mathRound.units.length;
-const mathBlocks = [...mathRound.sections.flatMap(section => section.blocks), ...mathRound.loose].filter(block => block.kind === 'change').length;
+// How many changes each card of a prepared review decides, in the order shown.
+const cards = id => {
+  const round = JSON.parse(fs.readFileSync(`examples/playground-paper/preview/${id}/round.json`, 'utf8'));
+  return [...round.sections.flatMap(section => section.blocks), ...round.loose].filter(block => block.kind === 'change').map(block => block.units.length);
+};
+const total = counts => counts.reduce((sum, count) => sum + count);
+const mathCards = cards('example-math'), mathBlocks = mathCards.length, mathChanges = total(mathCards);
+const clarityChanges = total(cards('example-clarity'));
+const [mathNoteFirst] = cards('example-note-math');
 const server = http.createServer((request, response) => {
   const pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
   const file = path.resolve(root, '.' + pathname, pathname.endsWith('/') ? 'index.html' : '');
@@ -256,14 +262,20 @@ try {
       await page.emulateMedia({ colorScheme });
       await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
       await expect.poll(() => compileTrigger.evaluate(element => {
-        const channels = color => color.match(/[\d.]+/g).map(Number);
+        const canvas = document.createElement('canvas');
+        canvas.width = 1; canvas.height = 1;
+        const ctx = canvas.getContext('2d');
+        const paint = color => { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data]; };
+        const ancestors = [];
+        for (let cur = element; cur; cur = cur.parentElement) ancestors.push(cur);
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 1, 1);
+        for (const cur of ancestors.reverse()) paint(getComputedStyle(cur).backgroundColor);
+        const bg = [...ctx.getImageData(0, 0, 1, 1).data];
+        const fg = paint(getComputedStyle(element.querySelector('.compile-percent')).color);
         const luminance = rgb => rgb.slice(0, 3).map(value => {
           const channel = value / 255;
           return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
         }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
-        const bg = channels(getComputedStyle(element).backgroundColor);
-        const fg = channels(getComputedStyle(element.querySelector('.compile-percent')).color);
-        if ((bg[3] ?? 1) < 0.99 || (fg[3] ?? 1) < 0.99) return 0;
         const background = luminance(bg), foreground = luminance(fg);
         return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
       }), { message: `${colorScheme}: compile-percent contrast must be >= 4.5` }).toBeGreaterThanOrEqual(4.5);
@@ -306,13 +318,24 @@ try {
       else { await page.mouse.move(0, 0); await page.keyboard.press('Escape'); await page.getByRole('button', { name: 'Task list actions', exact: true }).press('ArrowDown'); }
       if (input === 'keyboard') await expect(command).toBeFocused();
       const colors = await command.evaluate(element => {
-        const luminance = color => color.match(/[\d.]+/g).slice(0, 3).map(value => {
-          const channel = Number(value) / 255;
+        const canvas = document.createElement('canvas');
+        canvas.width = 1; canvas.height = 1;
+        const ctx = canvas.getContext('2d');
+        const paint = color => { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data]; };
+        const ancestors = [];
+        for (let cur = element; cur; cur = cur.parentElement) ancestors.push(cur);
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 1, 1);
+        for (const cur of ancestors.reverse()) paint(getComputedStyle(cur).backgroundColor);
+        const bgRgb = [...ctx.getImageData(0, 0, 1, 1).data];
+        const luminance = rgb => rgb.slice(0, 3).map(value => {
+          const channel = value / 255;
           return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
         }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
-        const background = luminance(getComputedStyle(element).backgroundColor);
+        const background = luminance(bgRgb);
         return [element, ...element.querySelectorAll('svg, .menu-detail, .menu-hint')].map(child => {
-          const foreground = luminance(getComputedStyle(child).color);
+          ctx.fillStyle = `rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})`;
+          ctx.fillRect(0, 0, 1, 1);
+          const foreground = luminance(paint(getComputedStyle(child).color));
           return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
         });
       });
@@ -324,39 +347,41 @@ try {
   await page.emulateMedia({ colorScheme: 'light' });
   const modelMenu = page.getByRole('dialog', { name: 'Agent settings', exact: true });
   const modelTrigger = page.getByRole('button', { name: 'Agent settings', exact: true });
-  await expect(modelTrigger).toContainText('GPT-6 Astra');
+  await expect(modelTrigger).toContainText('6 Astra');
   await expect(modelTrigger).toHaveAttribute('title', /Papilot Writer.*GPT-6 Astra.*High/);
   await modelTrigger.click();
-  for (const name of ['Papilot Writer', 'Pi', 'Codex', 'Claude', 'Cursor', 'Copilot', 'Grok', 'Antigravity', 'Kimi', 'GLM', 'ZCode', 'DeepSeek', 'Qwen', 'OpenCode']) await expect(modelMenu.getByRole('group', { name, exact: true })).toHaveCount(1);
-  const effort = modelMenu.getByRole('slider', { name: 'Reasoning effort', exact: true });
-  const fast = modelMenu.getByRole('switch', { name: 'Fast mode', exact: true });
-  await expect(effort).toHaveAttribute('aria-valuetext', 'High');
-  await expect(modelMenu.getByRole('radio', { name: 'Full access', exact: true })).toBeChecked();
-  await expect(fast).toHaveCount(0);
+  for (const name of ['Papilot Writer', 'Pi', 'Codex', 'Claude', 'Cursor', 'Copilot', 'Grok', 'Antigravity', 'Kimi', 'GLM', 'ZCode', 'DeepSeek', 'Qwen', 'OpenCode']) await expect(modelMenu.getByRole('tab', { name, exact: true })).toHaveCount(1);
+  const effortGroup = modelMenu.getByRole('radiogroup', { name: 'Reasoning effort', exact: true });
+  const effortOption = name => effortGroup.getByRole('radio', { name: new RegExp(`^${name}(?:\\s|$)`) });
+  const speedGroup = modelMenu.getByRole('radiogroup', { name: 'Speed', exact: true });
+  const permTrigger = modelMenu.locator('.task-permissions-trigger');
+  await expect(effortOption('High')).toHaveAttribute('aria-checked', 'true');
+  await expect(permTrigger).toContainText('Full access');
+  await expect(speedGroup).toHaveCount(0);
   await expect(modelMenu.getByRole('option', { name: 'GPT-6 Astra · ChatGPT Plus or Pro · Papilot Writer', exact: true })).toHaveAttribute('aria-selected', 'true');
   // Existing agents retain their own model, permission and fast-mode controls.
+  await modelMenu.getByRole('tab', { name: 'Codex', exact: true }).click();
   await modelMenu.getByRole('option', { name: 'GPT-6 Astra · Codex', exact: true }).click();
-  await expect(effort).toHaveAttribute('aria-valuetext', 'Xhigh');
-  await expect(modelMenu.getByRole('radio', { name: 'Full access', exact: true })).toBeChecked();
-  await fast.check();
+  await expect(effortOption('Xhigh')).toHaveAttribute('aria-checked', 'true');
+  await expect(permTrigger).toContainText('Auto');
+  await speedGroup.getByRole('radio', { name: 'Fast', exact: true }).click();
   fs.mkdirSync('test-results', { recursive: true });
   await page.screenshot({ path: 'test-results/demo-models-desktop.png' });
-  await effort.press('End');
-  await expect(effort).toHaveAttribute('aria-valuetext', 'Ultra');
+  await effortOption('Ultra').click();
+  await expect(effortOption('Ultra')).toHaveAttribute('aria-checked', 'true');
   await modelMenu.getByRole('combobox').press('Escape');
   await page.reload(); await modelTrigger.click();
-  await expect(effort).toHaveAttribute('aria-valuetext', 'Ultra');
-  await expect(fast).toBeChecked();
+  await expect(effortOption('Ultra')).toHaveAttribute('aria-checked', 'true');
+  await expect(speedGroup.getByRole('radio', { name: 'Fast', exact: true })).toHaveAttribute('aria-checked', 'true');
   await modelMenu.getByRole('combobox').fill('Kimi');
   await modelMenu.getByRole('option', { name: 'Default model · Kimi', exact: true }).click();
   await expect(modelTrigger).toContainText('Kimi');
-  await expect(fast).toHaveCount(0);
+  await expect(speedGroup).toHaveCount(0);
   await modelMenu.getByRole('combobox').fill('GPT-6 Astra');
   await modelMenu.getByRole('option', { name: 'GPT-6 Astra · Codex', exact: true }).click();
   await modelMenu.getByRole('combobox').fill('');
-  await effort.press('Home');
-  for (let i = 0; i < 3; i++) await effort.press('ArrowRight');
-  await fast.uncheck();
+  await effortOption('Xhigh').click();
+  await speedGroup.getByRole('radio', { name: 'Standard', exact: true }).click();
   await modelMenu.getByRole('combobox').press('Escape');
   await page.locator('.page[data-page-number="1"] .textLayer span').first().waitFor();
   await page.locator('.pdf-container').focus(); await page.keyboard.press('p');
@@ -441,8 +466,13 @@ try {
   await expect(sentNotes.first()).toHaveText(originalNote);
   await expect(sentNotes.first().locator('button')).toHaveCount(0);
   await fillerCard.locator('.source-toggle').click();
-  await expect(fillerCard.locator('.source')).toContainText('of course,');
-  await fillerCard.locator('.source-toggle').click();
+  await expect(fillerCard.locator('.source')).toHaveCount(0);
+  await expect(page.locator('.source-panel .cm-editor')).toBeVisible();
+  await expect(page.locator('.source-panel')).toHaveAttribute('data-readonly', 'true');
+  await expect(page.locator('.source-panel .cm-content')).toContainText('Your manuscript stays under your control.');
+  await expect(page.locator('.source-panel .cm-content')).not.toContainText('of course,');
+  await page.locator('[data-tab="task-source"] .panel-tab-close').click();
+  await expect(page.locator('.source-panel')).toHaveCount(0);
   await page.screenshot({ path: 'test-results/demo-prepared-task.png' });
   await fillerCard.locator('.actions button.reject').click();
   const rejectedChange = fillerFrame.locator('.change[data-state="rejected"]');
@@ -467,7 +497,7 @@ try {
   await sentNotes.nth(1).click();
   await expect(mathFrame.locator('.change.current .papilot-inline-note')).toBeVisible();
   await mathFrame.locator('.change.current .actions button.accept').click();
-  await expect(page.locator('[data-task="example-note-math"] .task-badge')).toHaveText('1');
+  await expect(page.locator('[data-task="example-note-math"] .task-badge')).toHaveText(String(mathNoteFirst));
   await expect(mathFrame.locator('.change[data-state="accepted"]')).toHaveCount(1);
   await expect(mathFrame.locator('.change[data-state="pending"]')).toHaveCount(1);
   await openManuscript();
@@ -482,19 +512,21 @@ try {
   await page.getByRole('button', { name: 'Remove all from task', exact: true }).click();
   await openTask('example-clarity');
   await modelTrigger.click();
-  await modelMenu.getByRole('radio', { name: 'Full access', exact: true }).click();
-  await expect(modelTrigger).toContainText('Full access');
-  await modelTrigger.click();
-  await expect(modelMenu.getByRole('radio', { name: 'Full access', exact: true })).toBeChecked();
-  await effort.press('End');
-  await fast.check();
+  await permTrigger.click();
+  await modelMenu.locator('.task-permissions-menu').getByRole('menuitemradio', { name: 'Full access', exact: true }).click();
+  await expect(modelTrigger).toHaveAttribute('aria-description', /Full access/);
+  await expect(modelTrigger).toBeEnabled();
+  if (!await modelMenu.isVisible()) await modelTrigger.click();
+  await expect(permTrigger).toContainText('Full access');
+  await effortOption('Ultra').click();
+  await speedGroup.getByRole('radio', { name: 'Fast', exact: true }).click();
   await expect(modelTrigger).toHaveAttribute('title', /Ultra.*Fast/);
   await expect(modelMenu.getByText('Next turn', { exact: true })).toBeVisible();
   await modelMenu.getByRole('combobox').press('Escape');
   await page.reload(); await modelTrigger.click();
-  await expect(effort).toHaveAttribute('aria-valuetext', 'Ultra');
-  await expect(fast).toBeChecked();
-  await expect(modelMenu.getByRole('radio', { name: 'Full access', exact: true })).toBeChecked();
+  await expect(effortOption('Ultra')).toHaveAttribute('aria-checked', 'true');
+  await expect(speedGroup.getByRole('radio', { name: 'Fast', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(permTrigger).toContainText('Full access');
   await modelMenu.getByRole('combobox').press('Escape');
   const review = page.frameLocator('iframe.review-frame');
   await expect(review.locator('.change')).toHaveCount(2);
@@ -509,9 +541,11 @@ try {
   const acceptBox = await acceptBatch.boundingBox(), rejectBox = await rejectBatch.boundingBox();
   assert.ok(rejectBox.x > acceptBox.x + acceptBox.width, 'each batch command has its own boundary');
   await expect(review.locator('.change.current .side.before img').first()).toBeVisible();
-  await review.locator('.change.current').getByRole('button', { name: 'LaTeX', exact: true }).click();
-  await expect(review.locator('.change.current .source-code')).toBeVisible();
-  await review.locator('.change.current').getByRole('button', { name: 'LaTeX', exact: true }).click();
+  await review.locator('.change.current .source-toggle').click();
+  await expect(page.locator('.source-panel .cm-editor')).toBeVisible();
+  await expect(review.locator('.change.current .source')).toHaveCount(0);
+  await page.locator('[data-tab="task-source"] .panel-tab-close').click();
+  await expect(page.locator('.source-panel .cm-editor')).toHaveCount(0);
   await expect.poll(toolbarLines).toBe('44');
   await expect(page.locator('.review-host-bar .pdf-modes')).toHaveCount(0);
   await expect(review.locator('.view-switch')).toHaveCount(0);
@@ -760,7 +794,7 @@ try {
     await expect(comparison.locator('.bar .history')).toHaveCount(0);
     await comparison.locator('#paper').focus();
     await tab.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
-    await expect(clarity.locator('.task-badge')).toHaveText('2');
+    await expect(clarity.locator('.task-badge')).toHaveText(String(clarityChanges));
     await temporary.close();
   }
   assert.deepEqual(apiRequests, [], 'static playground must never contact /api');

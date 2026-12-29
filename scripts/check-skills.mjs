@@ -119,8 +119,8 @@ try {
   await placeChat('Fill the window');
   // The accepted changes are saved when the author chooses: applied or committed.
   const commitCard = page.locator('.thread .commit-card');
-  await expect(commitCard.getByRole('button', { name: 'Apply to workspace', exact: true })).toBeEnabled();
-  await expect(commitCard.getByRole('textbox', { name: 'Commit message', exact: true })).toBeVisible();
+  await expect(commitCard.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
+  await expect(commitCard.getByRole('button', { name: 'Apply and commit…', exact: true })).toBeEnabled();
   await placeChat('Dock on the right');
 
   // "/" lists skills in the follow-up composer; the chosen one runs without text.

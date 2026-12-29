@@ -73,40 +73,18 @@ try {
     const darkReview = theme === 'Dark' && (review === 'theme' || (review === 'pdf' && pdf === 'theme'));
     // Review overrides must leave the manuscript PDF and application theme alone.
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme.toLowerCase());
-    assert.equal(await page.locator('html').evaluate(el => getComputedStyle(el).getPropertyValue('--pdf-filter').trim()), darkPaper ? 'invert(.84) hue-rotate(180deg)' : 'none');
+    assert.equal(await page.locator('html').evaluate(el => getComputedStyle(el).getPropertyValue('--pdf-filter').trim()), darkPaper ? 'invert(.92) hue-rotate(180deg)' : 'none');
     await expect(frame.locator('html')).toHaveAttribute('data-review-theme', darkReview ? 'dark' : 'light');
-    await expect(frame.locator('.sheet')).toHaveCSS('background-color', darkReview ? 'rgb(41, 41, 41)' : 'rgb(255, 255, 255)');
+    await expect(frame.locator('.sheet')).toHaveCSS('background-color', darkReview ? 'rgb(20, 20, 20)' : 'rgb(255, 255, 255)');
     await expect(diagnostics).toHaveText(detail.revisedErrors[0]);
     if (pdf === 'theme' && review === 'theme') await diagnostics.locator('..').screenshot({ path: `test-results/revised-errors-${theme.toLowerCase()}.png` });
     for (const kind of ['inline', 'standalone']) {
       const change = frame.locator('.change.' + kind).first();
-      await expect(change.locator('.side.before')).toHaveCSS('background-color', darkReview ? 'rgb(71, 39, 31)' : 'rgb(253, 237, 233)');
-      await expect(change.locator('.side.after')).toHaveCSS('background-color', darkReview ? 'rgb(30, 58, 42)' : 'rgb(230, 246, 236)');
-      await expect(change.locator('.pdf-strip img').first()).toHaveCSS('filter', darkReview ? 'invert(0.84) hue-rotate(180deg)' : 'none');
+      await expect(change.locator('.side.before')).toHaveCSS('background-color', darkReview ? 'rgb(48, 18, 20)' : 'rgb(252, 235, 236)');
+      await expect(change.locator('.side.after')).toHaveCSS('background-color', darkReview ? 'rgb(23, 51, 34)' : 'rgb(230, 246, 236)');
+      await expect(change.locator('.pdf-strip img').first()).toHaveCSS('filter', darkReview ? 'invert(0.92) hue-rotate(180deg)' : 'none');
       const selected = /\bcurrent\b/.test(await change.getAttribute('class'));
-      await expect(change.locator('.change-head')).toHaveCSS('background-color', darkReview ? (selected ? 'rgb(28, 58, 87)' : 'rgb(44, 44, 44)') : (selected ? 'rgb(229, 243, 255)' : 'rgb(255, 255, 255)'));
-      const sourceToggle = change.getByRole('button', { name: /LaTeX$/ });
-      await sourceToggle.click();
-      await expect(change.locator('.source-code').first()).toHaveCSS('background-color', darkReview ? 'rgb(44, 44, 44)' : 'rgb(255, 255, 255)');
-      await expect(change.locator('.source-code').first()).toHaveCSS('color', darkReview ? 'rgb(240, 240, 240)' : 'rgb(30, 30, 30)');
-      // Grouped changes expose per-edit actions. Their hover background must
-      // follow the review surface even when the surrounding workspace is dark.
-      if (kind === 'inline') {
-        for (const [action, light, dark, lightBackground, darkBackground] of [
-          ['accept', 'rgb(20, 163, 90)', 'rgb(63, 196, 124)', 'rgb(230, 246, 236)', 'rgb(30, 58, 42)'],
-          ['reject', 'rgb(229, 72, 45)', 'rgb(255, 119, 89)', 'rgb(253, 237, 233)', 'rgb(71, 39, 31)'],
-          ['comment', 'rgb(11, 138, 240)', 'rgb(58, 166, 255)', 'rgb(229, 243, 255)', 'rgb(28, 58, 87)'],
-        ]) {
-          const button = change.locator('.unit-actions .' + action).first();
-          await button.hover();
-          await expect(button).toHaveCSS('background-color', darkReview ? darkBackground : lightBackground);
-          await expect(button).toHaveCSS('color', darkReview ? 'rgb(240, 240, 240)' : 'rgb(30, 30, 30)');
-          await expect(button).toHaveCSS('font-size', '0px');
-          await expect.poll(() => button.evaluate(el => getComputedStyle(el, '::before').backgroundColor)).toBe(darkReview ? dark : light);
-          assert.notEqual(await button.evaluate(el => getComputedStyle(el, '::before').maskImage), 'none', 'Per-edit actions retain their visible icons');
-        }
-      }
-      await sourceToggle.click();
+      await expect(change.locator('.change-head')).toHaveCSS('background-color', darkReview ? (selected ? 'rgba(52, 107, 241, 0.16)' : 'rgb(0, 0, 0)') : (selected ? 'rgba(27, 78, 216, 0.1)' : 'rgb(252, 252, 252)'));
     }
     if (theme === 'Dark') await page.screenshot({ path: `test-results/review-appearance-pdf-${pdf}-review-${review}.png` });
   }

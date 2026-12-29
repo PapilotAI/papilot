@@ -43,7 +43,7 @@ export function agentDirs(env = process.env) {
     // bundle, off PATH until the author registers it; a dsh found above wins.
     ...['/Applications', path.join(home, 'Applications')].map(apps => path.join(apps, 'DeepSeek Harness.app/Contents/Resources/runtime/cli/bin')),
     ...(WINDOWS ? [path.join(appData, 'npm'), path.join(localAppData, 'Programs'), path.join(home, '.volta/bin'),
-      path.join(localAppData, 'agy/bin'), path.join(localAppData, 'Programs/DeepSeek Harness/resources/runtime/cli/bin'),
+      path.join(localAppData, 'agy/bin'), path.join(localAppData, 'omp'), path.join(localAppData, 'Programs/DeepSeek Harness/resources/runtime/cli/bin'),
       path.join(home, 'scoop/shims'), path.join(programData, 'chocolatey/bin'), path.join(programFiles, 'nodejs'),
       path.join(programFiles, 'Git/cmd'), path.join(programFiles, 'Git/bin'),
       path.join(localAppData, 'Programs/Git/cmd'),

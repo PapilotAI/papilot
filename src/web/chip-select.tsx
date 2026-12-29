@@ -11,7 +11,14 @@ export interface SelectOption { value: string; label: string; detail?: string; s
 // pattern: focus stays on the chip while the arrow keys, Home, End, Page Up,
 // Page Down and typed letters move through the options, Enter, Space or Tab
 // picks one, and Escape closes the list without a change.
-export function ChipSelect({ label, value, options, onChange, disabled, icon, className = '', display }: { label: string; value: string; options: SelectOption[]; onChange: (value: string) => void; disabled?: boolean; icon?: string; className?: string; display?: string }) {
+// steady: as wide as the widest option whatever is chosen, for a toolbar whose
+// layout depends on its width. The two longest labels size it from CSS, so
+// they are not part of its text.
+const widest = (options: SelectOption[]) => {
+  const [first, second] = options.map(option => option.label).sort((a, b) => b.length - a.length);
+  return { 'data-widest': first ?? '', 'data-wide': second ?? '' };
+};
+export function ChipSelect({ label, value, options, onChange, disabled, icon, className = '', display, steady }: { label: string; value: string; options: SelectOption[]; onChange: (value: string) => void; disabled?: boolean; icon?: string; className?: string; display?: string; steady?: boolean }) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null);
   const anchorPosition = useRef<{ left: number; top: number }>(null);
@@ -136,7 +143,7 @@ export function ChipSelect({ label, value, options, onChange, disabled, icon, cl
       onClick={event => { event.preventDefault(); if (shown()) close(); else show(); }} onKeyDown={keyDown}>
       {icon && <Icon name={icon} size={14}/>}
       {current?.swatch && <i className="select-swatch" style={{ background: current.swatch }}/>}
-      <span className="chip-value">{display ?? current?.label ?? value}</span>
+      <span className={'chip-value' + (steady ? ' chip-value-steady' : '')} {...steady && widest(options)}>{steady ? <span>{display ?? current?.label ?? value}</span> : display ?? current?.label ?? value}</span>
       <Icon name="chevronDown" size={13}/>
     </button>
     {/* Clicks pick an option without taking focus from the chip, and are

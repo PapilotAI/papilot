@@ -15,10 +15,10 @@ import { pathToFileURL } from 'node:url';
 import { ENGINE, ROOT } from './paths.ts';
 import { stateDir } from './state.ts';
 import type { Annotation, BuildProblem, BuildProgress, BuildRepairResult, GitDiffScope, GitFile, GitPdfComparison, GitStatus, ManuscriptBuild, ManuscriptProblems, SourcePlace } from '../shared.ts';
-import { ignorePattern } from '../commit.ts';
+import { ignorePattern, uncommittedFiles } from '../commit.ts';
 import { PdfReader } from './pdf-reader.ts';
 import { buildHistoryPair } from './history-build.ts';
-import type { ExportNote } from './annotated-pdf.ts';
+import type { ExportNote, ExtractedAnnotation } from './annotated-pdf.ts';
 import { SynctexIndex } from '../../engine/src/render/synctex.ts';
 import { collectProblems, countProblems, typstProblems, locateProblems, scrubLog, sortProblems, syncViewFrom, type PassageRequest, type StoredProblem } from './build-problems.ts';
 import { parseLatexRepair } from './latex-repair.ts';
@@ -197,15 +197,15 @@ async function git(root: string, args: string[], env: NodeJS.ProcessEnv = {}) {
 
 // Porcelain v2 keeps paths with spaces intact under -z and reports branch,
 // upstream and ahead/behind counts without a second command.
-export function parseStatus(output: string, numstat: string): Omit<GitStatus, 'head'> {
-  const lines = new Map<string, [number, number]>();
-  const stats = numstat.split('\0');
+export function parseStatus(output: string, numstat: string | null): Omit<GitStatus, 'head'> {
+  const lines = new Map<string, [number, number] | undefined>();
+  const stats = (numstat ?? '').split('\0');
   for (let i = 0; i < stats.length; i++) {
-    const [added, deleted, file] = stats[i].split('\t');
+    const [added, deleted, ...name] = stats[i].split('\t');
     if (!added) continue;
     // A rename lists an empty path followed by the old and new paths.
-    const target = file || (i += 2, stats[i]);
-    if (target && added !== '-') lines.set(target, [Number(added), Number(deleted)]);
+    const target = name.join('\t') || (i += 2, stats[i]);
+    if (target) lines.set(target, added === '-' ? undefined : [Number(added), Number(deleted)]);
   }
   const status: Omit<GitStatus, 'head'> = { branch: null, upstream: null, ahead: 0, behind: 0, files: [] };
   const fields = output.split('\0');
@@ -223,7 +223,11 @@ export function parseStatus(output: string, numstat: string): Omit<GitStatus, 'h
       const code = kind === 'u' ? 'U' : xy[1] !== '.' ? xy[1] : xy[0];
       // X is the index against HEAD, Y the working tree against the index. The
       // staged list shows X where it differs, such as a new file edited again.
-      status.files.push({ path: file, status: code, staged: xy[0] !== '.', unstaged: xy[1] !== '.', lines: lines.get(file), ...(from ? { from } : {}), ...(xy[0] !== '.' && xy[0] !== code ? { index: xy[0] } : {}) });
+      const staged = xy[0] !== '.', unstaged = xy[1] !== '.';
+      // Staged and unstaged changes can cancel out. Even binary files have
+      // a numstat entry when they differ from HEAD, just no line counts.
+      const matchesHead = kind === '1' && staged && unstaged && numstat !== null && !lines.has(file);
+      status.files.push({ path: file, status: code, staged, unstaged, lines: lines.get(file), ...(matchesHead ? { matchesHead } : {}), ...(from ? { from } : {}), ...(staged && xy[0] !== code ? { index: xy[0] } : {}) });
     }
   }
   return status;
@@ -232,7 +236,7 @@ export function parseStatus(output: string, numstat: string): Omit<GitStatus, 'h
 export async function gitStatus(root: string): Promise<GitStatus> {
   const [status, numstat, head, remotes] = await Promise.all([
     git(root, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { GIT_OPTIONAL_LOCKS: '0' }),
-    git(root, ['diff', '--numstat', '-z', 'HEAD']).catch(() => ''),
+    git(root, ['diff', '--numstat', '-z', 'HEAD', '--']).catch(() => null),
     git(root, ['log', '--no-show-signature', '-1', '--format=%h%x00%s%x00%ct']).catch(() => ''),
     git(root, ['remote']).catch(() => ''),
   ]);
@@ -492,13 +496,63 @@ export async function gitCommit(root: string, message: string, paths: string[] |
     await gitAction(root, ['commit', ...options, '-m', message]);
     return (await git(root, ['rev-parse', '--short', 'HEAD'])).trim();
   }
-  const files = status.files.filter(item => paths.includes(item.path));
+  const files = uncommittedFiles(status).filter(item => paths.includes(item.path));
   if (!files.length) throw new Error('Select at least one changed file to commit.');
   if (files.some(item => item.status === 'U')) throw new Error('Resolve the merge conflicts in the selected files before committing.');
-  // A rename is already staged, so only its new path is added; the commit
-  // names the old path too, so the removal is part of it.
-  await gitAction(root, ['add', '-A', '--', ...files.map(item => item.path)]);
-  await gitAction(root, ['commit', ...options, '--only', '-m', message, '--', ...new Set(files.flatMap(item => item.from ? [item.from, item.path] : [item.path]))]);
+  // Build the commit from HEAD. A staged deletion can still have an ignored
+  // copy on disk, which commit --only would read back into the repository.
+  const index = path.resolve(root, (await git(root, ['rev-parse', '--git-path', 'index'])).trim());
+  const lock = index + '.lock', env = { GIT_INDEX_FILE: `${index}.${randomUUID()}.tmp` };
+  const removed = new Set<string>(), updates = new Set<string>();
+  for (const file of files) {
+    if (file.from && (file.index ?? file.status) === 'R') removed.add(file.from);
+    if (file.staged && (file.index ?? file.status) === 'D') removed.add(file.path);
+    else updates.add(file.path);
+  }
+  // A visible replacement also appears as an untracked file at the old path.
+  for (const name of updates) removed.delete(name);
+  const excluded = status.files.filter(other => other.staged && !updates.has(other.path) && !removed.has(other.path));
+  for (const other of excluded) for (const name of updates) {
+    if (other.path.startsWith(name + '/') || name.startsWith(other.path + '/')) throw new Error(`Cannot commit ${name} without discarding staged changes to ${other.path}.`);
+  }
+  let committed = false;
+  let indexInfo = '';
+  const updateIndex = (env?: NodeJS.ProcessEnv) => gitAction(root, ['update-index', '-z', '--index-info'], undefined, env, indexInfo);
+  const handle = await fs.promises.open(lock, 'wx');
+  try {
+    await handle.close();
+    const head = status.head ? (await git(root, ['rev-parse', '--verify', 'HEAD'])).trim() : null;
+    await git(root, ['read-tree', head ?? '--empty'], env);
+    if (removed.size) await gitAction(root, ['rm', '--cached', '--ignore-unmatch', '--', ...removed], undefined, env);
+    if (updates.size) await gitAction(root, ['update-index', '--add', '--remove', '--', ...updates], undefined, env);
+    if (!await git(root, ['diff', '--cached', '--no-renames', '--name-only', '-z'], env)) throw new Error('Select at least one changed file to commit.');
+    if (!await copyIndex(index, lock)) await git(root, ['read-tree', '--empty'], { GIT_INDEX_FILE: lock });
+    await gitAction(root, ['commit', ...options, '-m', message], undefined, env);
+    committed = true;
+    // Hooks can stage more files. Compare with the old HEAD even on amend,
+    // so unrelated staged versions survive.
+    const before = head ? [head] : [];
+    const changed = (await git(root, ['diff-tree', '--root', '-r', '--no-commit-id', '--no-renames', '--raw', '--no-abbrev', '-z', ...before, 'HEAD', '--'])).split('\0');
+    // A deleted file can now be a directory. Update exact entries so a reset
+    // of the old path cannot unstage other files below it.
+    for (let i = 0; i + 1 < changed.length; i += 2) {
+      const [, mode, , oid] = changed[i].split(' ');
+      indexInfo += `${mode === '000000' ? '0' : mode} ${oid}\t${changed[i + 1]}\0`;
+    }
+    if (indexInfo) await updateIndex({ GIT_INDEX_FILE: lock });
+    await fs.promises.rename(lock, index);
+  } catch (error) {
+    const unlocked = await fs.promises.rm(lock, { force: true }).then(() => true, () => false);
+    if (!committed) throw error;
+    // HEAD has already advanced. If installing the copy failed, let Git
+    // update those same entries under its own lock without repeating the commit.
+    const stagingError = (cause: unknown) => new Error(`The commit was created, but Git could not update the staging area: ${(cause as Error).message}`);
+    if (!unlocked || !indexInfo) throw stagingError(error);
+    try { await updateIndex(); }
+    catch (failure) { throw stagingError(failure); }
+  } finally {
+    await fs.promises.rm(env.GIT_INDEX_FILE, { force: true }).catch(() => undefined);
+  }
   return (await git(root, ['rev-parse', '--short', 'HEAD'])).trim();
 }
 
@@ -589,9 +643,12 @@ export async function mergeConflicts(root: string) {
 }
 
 // Git's own message, without the usage noise, becomes the error the user sees.
-async function gitAction(root: string, args: string[], timeout = 60_000) {
-  try { return (await exec('git', args, { cwd: root, timeout, env: { ...process.env, ...literal, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 64 * 1024 * 1024 })).stdout; }
-  catch (error) {
+async function gitAction(root: string, args: string[], timeout = 60_000, env: NodeJS.ProcessEnv = {}, input?: string) {
+  try {
+    const command = exec('git', args, { cwd: root, timeout, env: { ...process.env, ...env, ...literal, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 64 * 1024 * 1024 });
+    if (input !== undefined) command.child.stdin?.on('error', () => {}).end(input);
+    return (await command).stdout;
+  } catch (error) {
     const e = error as { stderr?: string; stdout?: string; killed?: boolean; message: string };
     const detail = (e.stderr || e.stdout || '').split('\n').map(line => line.trim()).filter(line => line && !/^(hint|To |From ):?/.test(line)).slice(-4).join(' ');
     throw new Error(e.killed ? `git ${args[0]} timed out.` : detail || e.message);
@@ -602,32 +659,79 @@ async function gitAction(root: string, args: string[], timeout = 60_000) {
 // uncommitted review changes. A private index records it as a Git tree
 // without touching the real index, branches or files. It starts from the
 // previous snapshot's index, or the repository's, so Git rehashes only files
-// whose size or modification time changed.
-export async function workingTree(root: string) {
+// whose size or modification time changed. A snapshot is taken when the
+// folder's watcher saw writes or Papilot wrote itself. An unchanged
+// manuscript should write nothing. Snapshots of one repository take
+// turns: one that found the index locked would rehash every file.
+// The shared memory of the paper and of any paper in a subfolder.
+const SHARED_MEMORY = `**/${MEMORY_PATHS.shared}`;
+const snapshotting = new Map<string, Promise<string>>();
+const lastSnapshotTrees = new Map<string, string>();
+export function workingTree(root: string): Promise<string> {
+  const key = gitDir(root) || path.resolve(root);
+  const run = (snapshotting.get(key) ?? Promise.resolve('')).catch(() => '').then(() => snapshotTree(root));
+  snapshotting.set(key, run);
+  void run.catch(() => undefined).finally(() => { if (snapshotting.get(key) === run) snapshotting.delete(key); });
+  return run;
+}
+async function snapshotTree(root: string) {
   const dir = gitDir(root), saved = dir && path.join(await stateDir(dir), 'working-index');
-  const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'papilot-index-')), index = path.join(folder, 'index'), env = { GIT_INDEX_FILE: index };
-  const snapshot = async (seed: string | null | undefined) => {
-    if (!seed || !await copyIndex(seed, index)) { await fs.promises.rm(index, { force: true }); await git(root, ['read-tree', 'HEAD'], env).catch(() => git(root, ['read-tree', '--empty'], env)); }
-    await git(root, ['add', '-A'], env);
+  const snapshot = async (index: string, seed: string | null) => {
+    const env = { GIT_INDEX_FILE: index };
+    if (seed !== index && !(seed && await copyIndex(seed, index))) { await fs.promises.rm(index, { force: true }); await git(root, ['read-tree', 'HEAD'], env).catch(() => git(root, ['read-tree', '--empty'], env)); }
     // Writing memory is not part of the paper: the snapshot keeps the
-    // committed copy, so saving a shared preference compiles nothing.
-    await git(root, ['reset', '-q', 'HEAD', '--', MEMORY_PATHS.shared], env).catch(() => undefined);
-    return (await git(root, ['write-tree'], env)).trim();
+    // committed copy, so saving a shared preference compiles nothing. Git
+    // never stages it here, and a seed that had it staged is reset once:
+    // resetting rewrites the index even when nothing differs. (Only a glob
+    // leaves it out without failing where .papilot/ is ignored.)
+    await git(root, ['add', '-A', '--', ':/', `:(top,exclude,glob)${SHARED_MEMORY}`], env);
+    if (await git(root, ['diff-index', '--cached', '--quiet', 'HEAD', '--', `:(top,glob)${SHARED_MEMORY}`], env).then(() => false, () => true))
+      await git(root, ['reset', '-q', 'HEAD', '--', `:(top,glob)${SHARED_MEMORY}`], env).catch(() => undefined);
+    // Some versions of Git replace the index on every write-tree. Reuse the
+    // last tree only if Git confirms the freshly staged contents still match.
+    // A missing tree (e.g. after git gc) is rebuilt just like a changed one.
+    const previous = saved && lastSnapshotTrees.get(saved);
+    if (previous && await git(root, ['diff-index', '--cached', '--quiet', '--ignore-submodules=none', previous, '--'], env).then(() => true, () => false))
+      return previous;
+    const tree = (await git(root, ['write-tree'], env)).trim();
+    if (saved) {
+      lastSnapshotTrees.set(saved, tree);
+      if (lastSnapshotTrees.size > 200) lastSnapshotTrees.delete(lastSnapshotTrees.keys().next().value!);
+    }
+    return tree;
   };
+  if (saved) try {
+    await fs.promises.mkdir(path.dirname(saved), { recursive: true });
+    return await snapshot(saved, fs.existsSync(saved) ? saved : dir && path.join(dir, 'index'));
+  } catch {
+    // An unreadable saved index is replaced below, and so is the lock of a
+    // Git process stopped while it was writing it, which no snapshot outlasts.
+    const lock = saved + '.lock', stat = await fs.promises.stat(lock).catch(() => null);
+    if (stat && Date.now() - stat.mtimeMs > 60_000) await fs.promises.rm(lock, { force: true });
+  }
+  const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'papilot-index-')), index = path.join(folder, 'index');
   try {
-    let tree: string;
-    try { tree = await snapshot(saved && fs.existsSync(saved) ? saved : dir && path.join(dir, 'index')); }
-    catch { tree = await snapshot(null); }
+    const tree = await snapshot(index, null);
     if (saved) {
       const temporary = `${saved}.${randomUUID()}.tmp`;
-      try {
-        await fs.promises.mkdir(path.dirname(saved), { recursive: true });
-        if (await copyIndex(index, temporary)) await fs.promises.rename(temporary, saved);
-      } catch { /* The next snapshot rehashes more files. */ }
+      try { if (await copyIndex(index, temporary)) await fs.promises.rename(temporary, saved); }
+      catch { /* The next snapshot rehashes more files. */ }
       finally { await fs.promises.rm(temporary, { force: true }); }
     }
     return tree;
   } finally { await fs.promises.rm(folder, { recursive: true, force: true }); }
+}
+/** The untracked files and folders (ending in a slash) that Git ignores. */
+export async function ignoredPaths(root: string) {
+  const paths = (await git(root, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'])).split('\0').filter(Boolean);
+  // ls-files also lists a folder when only its current contents are ignored.
+  // Check the folders together, without the slash that would match "dir/*".
+  const folders = paths.filter(file => file.endsWith('/')).map(file => file.slice(0, -1));
+  if (!folders.length) return paths;
+  const check = exec('git', ['check-ignore', '-z', '--stdin'], { cwd: root, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+  check.child.stdin?.on('error', () => {}).end(folders.join('\0') + '\0');
+  const ignored = new Set(await check.then(({ stdout }) => stdout.split('\0'), () => []));
+  return paths.filter(file => !file.endsWith('/') || ignored.has(file.slice(0, -1)));
 }
 // Copies an index and keeps its modification time, which Git compares with
 // each file's to catch edits made in the instant the index was written.
@@ -637,7 +741,10 @@ async function copyIndex(from: string, to: string) {
     await fs.promises.copyFile(from, to);
     await fs.promises.utimes(to, stat.atime, stat.mtime);
     return true;
-  } catch { return false; }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
 }
 
 
@@ -656,7 +763,7 @@ async function pageSizes(PdfDocument: typeof import('../../engine/src/render/pdf
 }
 
 async function engine() {
-  const [{ Builder, BuildError, reprioritize }, { Repo, gitBinary, stateOf }, config, { PdfDocument }, { encodePng }, { opcodesWithin }] = await Promise.all([
+  const [{ Builder, BuildError, reprioritize, pinBuilds, pruneBuildCache }, { Repo, gitBinary, stateOf }, config, { PdfDocument }, { encodePng }, { opcodesWithin }] = await Promise.all([
     import(pathToFileURL(path.join(ENGINE, 'src/core/build.ts')).href) as Promise<typeof import('../../engine/src/core/build.ts')>,
     import(pathToFileURL(path.join(ENGINE, 'src/core/git.ts')).href) as Promise<typeof import('../../engine/src/core/git.ts')>,
     import(pathToFileURL(path.join(ENGINE, 'src/core/config.ts')).href) as Promise<typeof import('../../engine/src/core/config.ts')>,
@@ -664,7 +771,7 @@ async function engine() {
     import(pathToFileURL(path.join(ENGINE, 'src/render/pdfium.ts')).href) as Promise<typeof import('../../engine/src/render/pdfium.ts')>,
     import(pathToFileURL(path.join(ENGINE, 'src/core/diff.ts')).href) as Promise<{ opcodesWithin: (a: string[], b: string[], timeout: number) => LineOp[] | null }>,
   ]);
-  return { config, loadProject: config.loadProject, Builder, BuildError, reprioritize, Repo, gitBinary, stateOf, PdfDocument, encodePng, opcodesWithin };
+  return { config, loadProject: config.loadProject, Builder, BuildError, reprioritize, pinBuilds, pruneBuildCache, Repo, gitBinary, stateOf, PdfDocument, encodePng, opcodesWithin };
 }
 
 // Every word on a page with its exact place, for the PDF view's selection
@@ -676,23 +783,14 @@ export async function pdfWords(pdf: string, page: number) {
   const document = new PdfDocument(pdf);
   try {
     if (!Number.isInteger(page) || page < 0 || page >= document.length) throw Object.assign(new Error('That page is not part of the manuscript.'), { statusCode: 400 });
-    const { bounds: [x0, y0, x1, y1], lines } = document.page(page);
-    const words: { text: string; left: number; right: number; baseline: number; size: number; eol: boolean }[] = [];
-    for (const line of lines) {
-      let word: (typeof words)[number] | undefined;
-      for (const { text, rect, origin, size } of line.chars) {
-        if (/\s/u.test(text)) { word = undefined; continue; }
-        if (!word) {
-          word = { text: '', left: rect[0] - x0, right: rect[2] - x0, baseline: origin![1] - y0, size: size!, eol: false };
-          words.push(word);
-        }
-        word.text += text;
-        word.right = Math.max(word.right, rect[2] - x0);
-      }
-      if (words.length) words[words.length - 1].eol = true;
-    }
+    const { bounds: [x0, y0, x1, y1], words } = document.page(page);
     const round = (value: number) => Math.round(value * 100) / 100;
-    return { width: round(x1 - x0), height: round(y1 - y0), words: words.map(w => [w.text, round(w.left), round(w.baseline), round(w.size), round(w.right - w.left), w.eol ? 1 : 0] as [string, number, number, number, number, number]) };
+    return {
+      width: round(x1 - x0), height: round(y1 - y0),
+      words: words.map(({ text, rect, baseline, size, line }, i) => [
+        text, round(rect[0] - x0), round(baseline - y0), round(size), round(rect[2] - rect[0]), words[i + 1]?.line === line ? 0 : 1,
+      ] as [string, number, number, number, number, number]),
+    };
   } finally { document.close(); }
 }
 
@@ -746,6 +844,13 @@ export class Manuscripts extends EventEmitter {
   // The manuscript as applying a task would write it, compiling: a newer
   // prediction cancels it.
   private speculation = new Map<string, AbortController>();
+  // The headings of each paper's latest Markdown build.
+  private markdownHeadings = new Map<string, { key: string; pdf: string; headings: SectionHeading[] }>();
+  // Each folder's latest snapshot, and where its watcher's count of changes
+  // stood when it began.
+  private known = new Map<string, { tree: string; generation?: number }>();
+  /** How many changes the folder's watcher has reported, when one watches it. */
+  watching?: (root: string) => number | undefined;
   // Every open event stream listens for builds.
   constructor() { super(); this.setMaxListeners(0); }
   private sessions = new Map<string, { projectId: string; document: string }>();
@@ -756,6 +861,90 @@ export class Manuscripts extends EventEmitter {
     const id = JSON.stringify([projectId, document]);
     this.sessions.set(id, { projectId, document });
     return id;
+  }
+  /** Pure read-only view of the cached build for a paper/document without starting a build or taking a snapshot. */
+  cachedBuild(projectId: string, document?: string) {
+    const candidates: string[] = [];
+    if (document !== undefined) {
+      const explicit = this.existingSession(projectId, document);
+      candidates.push(explicit);
+      if (explicit !== projectId) candidates.push(projectId);
+    } else {
+      candidates.push(projectId);
+    }
+    let chosenSession: string | null = null;
+    let build: Build | undefined;
+    for (const sid of candidates) {
+      const candidate = this.builds.get(sid);
+      if (!candidate) continue;
+      const doc = candidate.key ? this.documentOf(projectId, candidate.key) : undefined;
+      if (document !== undefined && doc && doc !== document) continue;
+      chosenSession = sid;
+      build = candidate;
+      break;
+    }
+    if (!build || !chosenSession) return null;
+    const doc = build.key ? this.documentOf(projectId, build.key) : document;
+    return {
+      sessionId: chosenSession,
+      status: build.status,
+      key: build.key ?? null,
+      document: doc ?? null,
+      pdf: build.pdf ?? null,
+      pages: build.pages?.length ?? null,
+      builtAt: build.builtAt ?? null,
+      failedAt: build.failedAt ?? null,
+      error: build.error ?? null,
+      tree: build.tree ?? null,
+      problems: build.problems ?? [],
+      problemsSummary: build.problems ? countProblems(build.problems) : { errors: 0, warnings: 0, minor: 0 },
+    };
+  }
+  /** Checks whether the cached build is ready AND matches the current working-tree snapshot. */
+  async isBuildCurrent(projectId: string, root: string, document?: string): Promise<{ current: boolean; key: string | null }> {
+    const cached = this.cachedBuild(projectId, document);
+    if (!cached || cached.status !== 'ready' || !cached.key || !cached.tree) {
+      return { current: false, key: cached?.key ?? null };
+    }
+    const tree = await this.snapshot(root).catch(() => null);
+    return { current: Boolean(tree && tree === cached.tree), key: cached.key };
+  }
+  /** Triggers (or attaches to) a build and optionally waits until compilation settles on the latest working tree. */
+  async runBuild(projectId: string, root: string, options: { document?: string; rebuild?: boolean; wait?: boolean } = {}) {
+    const sessionId = options.document !== undefined ? this.session(projectId, options.document) : projectId;
+    await this.state(sessionId, root, Boolean(options.rebuild));
+    if (options.wait) {
+      const deadline = Date.now() + 170_000;
+      let settled = false;
+      while (Date.now() < deadline) {
+        const current = this.builds.get(sessionId);
+        if (!current || current.status !== 'building') {
+          if (!this.stale.has(sessionId)) {
+            // Re-verify working tree after build settled; if edits landed mid-build (even after a failed earlier build), compile them too.
+            const latestTree = await this.snapshot(root);
+            if (!current || current.tree === latestTree) {
+              settled = true;
+              break;
+            }
+            await this.state(sessionId, root, false);
+          }
+        }
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(() => { this.off('change', onChange); resolve(); }, 250);
+          const onChange = (changedId?: string) => {
+            if (changedId && changedId !== sessionId) return;
+            clearTimeout(timer);
+            this.off('change', onChange);
+            resolve();
+          };
+          this.on('change', onChange);
+        });
+      }
+      if (!settled) {
+        throw Object.assign(new Error('Build timed out before settling on the current working tree.'), { code: 'BUILD_TIMEOUT', statusCode: 504 });
+      }
+    }
+    return this.cachedBuild(projectId, options.document);
   }
   /** Use a registered document preview, otherwise keep the standalone selection. */
   existingSession(projectId: string, document?: string) {
@@ -789,7 +978,7 @@ export class Manuscripts extends EventEmitter {
   forgetProject(id: string) {
     for (const key of [id, ...this.projectSessions(id)]) {
       this.builds.get(key)?.stop?.abort(); this.builds.delete(key); this.documents.delete(key); this.stale.delete(key);
-      this.speculation.get(key)?.abort(); this.speculation.delete(key); this.sessions.delete(key); this.roots.delete(key); this.viewed.delete(key);
+      this.speculation.get(key)?.abort(); this.speculation.delete(key); this.sessions.delete(key); this.roots.delete(key); this.viewed.delete(key); this.markdownHeadings.delete(key);
     }
   }
 
@@ -848,13 +1037,20 @@ export class Manuscripts extends EventEmitter {
   // The working tree as a Git tree. Requests made while a snapshot runs share
   // the next one, which starts when it ends and so sees every edit made
   // before they asked.
-  private snapshot(root: string): Promise<string> {
+  // A view reading its manuscript (reuse) takes the last snapshot again while
+  // the folder's watcher has reported no change since it began; Papilot's own
+  // writes always take a new one, since their events may still be on the way.
+  private snapshot(root: string, reuse = false): Promise<string> {
+    const known = this.known.get(root), generation = reuse ? this.watching?.(root) : undefined;
+    if (known && generation !== undefined && known.generation === generation) return Promise.resolve(known.tree);
     const entry = this.snapshots.get(root);
     if (entry) return entry.next ??= entry.current.then(() => undefined, () => undefined).then(() => this.takeSnapshot(root));
     return this.takeSnapshot(root);
   }
   private takeSnapshot(root: string) {
+    const generation = this.watching?.(root);
     const current = workingTree(root);
+    void current.then(tree => { this.known.set(root, { tree, generation }); }, () => undefined);
     this.snapshots.set(root, { current });
     void current.then(() => undefined, () => undefined).then(() => {
       const entry = this.snapshots.get(root);
@@ -866,10 +1062,9 @@ export class Manuscripts extends EventEmitter {
   // The view polls every second and a half while a build runs; Git's status
   // costs a walk of the working tree, which competes with TeX, so it is
   // read again at most every few seconds then, and after Papilot's own writes.
-  // Between builds the view polls every five seconds to notice other editors:
-  // the status is read again when the working tree or Git's own state moved,
-  // and at least every half minute for what neither shows, such as a push
-  // from a terminal changing how far the branch is ahead.
+  // Between builds the view reads the manuscript when the folder changed: the
+  // status is read again when the working tree or Git's own state moved, and
+  // at least every half minute for what neither shows.
   private statuses = new Map<string, { at: number; value: Promise<GitStatus>; tree?: string; stamp?: string }>();
   private gitStatus(root: string, building: boolean, tree?: string) {
     const cached = this.statuses.get(root), age = cached ? Date.now() - cached.at : Infinity, stamp = building ? undefined : gitStamp(root);
@@ -893,7 +1088,7 @@ export class Manuscripts extends EventEmitter {
     // Polling an in-flight build needs its status, not another source snapshot.
     // Once it finishes, the next read checks for edits made during compilation.
     // The snapshot comes first so an unchanged tree can reuse the last status.
-    let tree = building ? current.tree : await this.snapshot(root);
+    let tree = building ? current.tree : await this.snapshot(root, !rebuild);
     const status = await this.gitStatus(root, building, building ? undefined : tree);
     let build = this.builds.get(projectId);
     if (building && build?.status !== 'building') {
@@ -905,6 +1100,16 @@ export class Manuscripts extends EventEmitter {
     if (!build || (build.status !== 'building' && (build.tree !== tree || rebuild))) build = this.start(projectId, root, tree, build, rebuild);
     const { status: state, key, pages, builtAt, failedAt, error, failureId } = build, document = key ? this.documentOf(projectId, key) : undefined;
     return { git: status, build: { status: state, key, ...(document ? { document } : {}), pages, builtAt, failedAt, error, failureId, tree: build.tree, current: build.tree === tree && state === 'ready', problems: build.problems && countProblems(build.problems), ...(state === 'building' && build.progress ? { progress: build.progress } : {}) } };
+  }
+
+  /** After the folder's watcher saw writes: one new snapshot, and what a
+   *  view would show of it, the working tree and Git's own state. `git` says
+   *  Git's files were written, which may move what neither shows, such as a
+   *  remote branch. Nothing compiles until a view asks. */
+  async observe(root: string, git: boolean) {
+    if (git) this.statuses.delete(root);
+    const tree = await this.snapshot(root);
+    return `${tree}\0${gitStamp(root)}`;
   }
 
   /** Compiles the working tree if it changed, without waiting for anyone to
@@ -1099,8 +1304,51 @@ export class Manuscripts extends EventEmitter {
       this.emit('change', projectId);
       // Edits made while this build ran are compiled next, right away.
       if (this.stale.delete(projectId)) void this.refresh(projectId, root).catch(() => undefined);
+      if (project?.state) this.pruneBuilds(path.join(project.state, 'cache/builds'), this.sessions.get(projectId)?.projectId || projectId);
     })();
     return build;
+  }
+
+  // Every edit compiles into a new build folder holding a copy of the
+  // sources, so the folders the review engine would remove days later are
+  // removed after manuscript builds too. Kept: those the view may show, and
+  // those notes not yet placed on a newer PDF are still on, which they are
+  // placed from.
+  private pruning = new Set<string>();
+  /** Whether the paper has tasks, whose review rounds compare builds. */
+  hasTasks?: (projectId: string) => boolean;
+  /** The PDFs (preview keys) the paper's notes are on. */
+  noteKeys?: (projectId: string) => Iterable<string>;
+  private pruneBuilds(cache: string, projectId: string) {
+    if (this.pruning.has(cache)) return;
+    this.pruning.add(cache);
+    void (async () => {
+      // The review engine records the builds its open rounds compare when it
+      // starts and after each round. Until then, only it prunes them.
+      if (!fs.existsSync(path.join(cache, 'pinned.json')) && fs.existsSync(path.join(path.dirname(path.dirname(cache)), 'state.sqlite3'))
+        && this.hasTasks?.(projectId) !== false) return;
+      const keep = new Set<string>(), notes = new Set(this.noteKeys?.(projectId) ?? []);
+      // A version shown only for comparison is remembered by its PDF alone.
+      // The build is named by its folder below cache/builds, however the
+      // path is spelled (a link such as /var, or a short Windows name).
+      for (const { root, pdf } of this.shown.values()) {
+        const parts = path.resolve(root ?? pdf).split(path.sep), at = parts.lastIndexOf('builds');
+        if (at > 0 && parts[at - 1] === 'cache' && parts[at + 1]) keep.add(parts[at + 1]);
+      }
+      if (notes.size)
+        for (const entry of await fs.promises.readdir(cache, { withFileTypes: true }).catch(() => [])) {
+          if (!entry.isDirectory() || keep.has(entry.name)) continue;
+          try {
+            const saved = JSON.parse(await fs.promises.readFile(path.join(cache, entry.name, 'result.json'), 'utf8'));
+            if (notes.has(previewKey(saved.key, saved.pdf, saved.root)) || notes.has(legacyPreviewKey(saved.key, saved.pdf))) keep.add(entry.name);
+          } catch { /* Not a finished build. */ }
+        }
+      // Recorded for the review engine's cleanup too.
+      const { pinBuilds, pruneBuildCache } = await engine();
+      await pinBuilds(cache, keep, 'preview');
+      await pruneBuildCache(cache, keep);
+    })().catch(error => console.error('Build cache cleanup:', error))
+      .finally(() => this.pruning.delete(cache));
   }
 
   // Old annotations keep their saved content. Only their proven PDF position
@@ -1318,6 +1566,13 @@ export class Manuscripts extends EventEmitter {
     return fs.existsSync(pdf) ? pdf : null;
   }
 
+  /** The PDF an AI review kept goes with its task. */
+  async forgetReviewPdf(root: string, taskId: string) {
+    const pdf = await this.reviewPdfPath(root, taskId);
+    await (this.reviewCopies.get(pdf) ?? Promise.resolve()).catch(() => undefined);
+    await fs.promises.rm(path.dirname(pdf), { recursive: true, force: true });
+  }
+
   private reviewCopies = new Map<string, Promise<string>>();
   async preserveReviewPdf(root: string, taskId: string, source: string, replace = false) {
     const pdf = await this.reviewPdfPath(root, taskId), folder = path.dirname(pdf);
@@ -1339,7 +1594,9 @@ export class Manuscripts extends EventEmitter {
 
   async cachedPdf(root: string, key: string): Promise<string | null> {
     const lookup = `${root}:${key}`;
-    if (this.oldPdfs.has(lookup)) return this.oldPdfs.get(lookup)!;
+    // A PDF found before stays known until the cache prunes its build.
+    const known = this.oldPdfs.get(lookup);
+    if (known === null || (known && fs.existsSync(known))) return known;
     const { stateOf } = await engine();
     const cache = path.join(stateOf(root), 'cache/builds');
     let found: string | null = null;
@@ -1465,9 +1722,15 @@ export class Manuscripts extends EventEmitter {
   async noteSections(projectId: string, key: string, notes: Annotation[]): Promise<NoteSections> {
     const compiled = this.compiled(projectId, key);
     if (MARKDOWN_FILE.test(compiled.pdf)) {
+      // A build's rendered source never changes: each read after the first
+      // groups the notes at once instead of reading the file again.
+      const known = this.markdownHeadings.get(projectId);
+      if (known?.key === key && known.pdf === compiled.pdf) return groupSectionNotes(notes, key, known.headings);
       const file = this.documentOf(projectId, key) || path.basename(compiled.pdf);
       const lines = (await fs.promises.readFile(compiled.pdf, 'utf8')).replace(/\r\n?/g, '\n').split('\n');
-      return groupSectionNotes(notes, key, markdownHeadings(file, lines));
+      const headings = markdownHeadings(file, lines);
+      this.markdownHeadings.set(projectId, { key, pdf: compiled.pdf, headings });
+      return groupSectionNotes(notes, key, headings);
     }
     return this.pdfReader.sections(compiled, key, notes);
   }
@@ -1476,10 +1739,27 @@ export class Manuscripts extends EventEmitter {
   async notePage(pdf: string, page: number, rects: Rect[]) {
     return markedPage(await engine(), pdf, page, rects);
   }
-  // The PDF with the paper's notes drawn on it, to share with people outside Papilot.
+  // The PDF with the paper's notes written as standard PDF annotations, to share with people outside Papilot.
   async annotatedPdf(projectId: string, key: string, notes: ExportNote[]) {
     const { annotatePdf } = await import('./annotated-pdf.ts');
     return annotatePdf(await fs.promises.readFile(this.pdf(projectId, key)), notes);
+  }
+  async extractPdfAnnotations(input: Uint8Array): Promise<ExtractedAnnotation[]> {
+    const { extractPdfAnnotations } = await import('./annotated-pdf.ts');
+    return extractPdfAnnotations(input);
+  }
+  currentKey(projectId: string): string | undefined {
+    const build = this.builds.get(this.existingSession(projectId));
+    return build?.key;
+  }
+  async pageCount(projectId: string, key: string): Promise<number> {
+    const build = this.builds.get(this.existingSession(projectId));
+    if (build?.key === key && build.pages?.length) return build.pages.length;
+    const pdfPath = this.pdf(projectId, key);
+    if (MARKDOWN_FILE.test(pdfPath)) return 0;
+    const { PDFDocument } = await import('pdf-lib');
+    const doc = await PDFDocument.load(await fs.promises.readFile(pdfPath), { updateMetadata: false });
+    return doc.getPageCount();
   }
 
   // A note keeps the text under the marked region and its LaTeX source, so it
@@ -1520,8 +1800,8 @@ export class Manuscripts extends EventEmitter {
     const { pdf, root, cwd, sourceDir } = this.compiled(projectId, key);
     return this.pdfReader.locate({ pdf, page, rect, rects, selected, root, cwd, sourceDir, working });
   }
-  async locate(projectId: string, key: string, page: number, rect: Rect, rects: Rect[] = [], selected = '', lines?: [number, number]): Promise<Located & { rect?: Rect }> {
-    const pdf = this.pdf(projectId, key), build = this.shownBuild(projectId, key)!;
+  async locate(projectId: string, key: string, page: number, rect: Rect, rects: Rect[] = [], selected = '', lines?: [number, number], options?: { point?: boolean }): Promise<Located & { rect?: Rect }> {
+    const pdf = this.pdf(projectId, key), build = this.shownBuild(projectId, key);
     if (MARKDOWN_FILE.test(pdf)) {
       const quote = selected.replace(/\s+/g, ' ').trim();
       const builtLines = (await fs.promises.readFile(pdf, 'utf8')).replace(/\r\n?/g, '\n').split('\n');
@@ -1531,7 +1811,7 @@ export class Manuscripts extends EventEmitter {
         return [start, Math.max(start, Math.min(total, Math.trunc(b)))];
       };
       const initial: [number, number] | null = lines ? clamp(lines) : findMarkdownQuoteLines(builtLines, quote);
-      const file = build.document || path.basename(pdf);
+      const file = build?.document || path.basename(pdf);
       if (!initial) return { quote, source: null, rect: markdownLineRect([1, 1], total) };
       const compiled = { file, input: pdf, lines: initial };
       // Keep source lines and rect in the built snapshot (`key`) coordinate space
@@ -1543,7 +1823,7 @@ export class Manuscripts extends EventEmitter {
         rect: markdownLineRect(initial, total),
       };
     }
-    const located = await this.pdfReader.locate({ pdf, page, rect, rects, selected, root: build.root, cwd: build.cwd, sourceDir: build.sourceDir, working: this.roots.get(projectId) });
+    const located = await this.pdfReader.locate({ pdf, page, rect, rects, selected, ...(options?.point ? { point: true } : {}), root: build?.root, cwd: build?.cwd, sourceDir: build?.sourceDir, working: this.roots.get(projectId) });
     if (!located) throw Object.assign(new Error('That page is not part of the manuscript.'), { statusCode: 400 });
     return located;
   }

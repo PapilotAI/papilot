@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Fixture, METHOD, fakeRound } from '../engine/tests/ts/helpers.ts';
+import { diffUnits } from '../engine/src/core/changes.ts';
+import { changeOrigins } from '../src/server/change-origins.ts';
+import type { Task } from '../src/shared.ts';
 
 async function accept(app: ReturnType<Fixture["app"]>, name: string) {
   const round = fakeRound(app, name);
@@ -53,6 +56,25 @@ test('one task commit updates the current manuscript branch, excludes rejected a
   } finally { await disk.close(); }
 });
 
+test('committing a later round keeps the origin of an earlier uncommitted edit', async () => {
+  const disk = new Fixture(), app = disk.app();
+  try {
+    const task = app.tasks.create('two-rounds', 'Review', [], ['paper'], true);
+    disk.edit(task, METHOD, 'Method sentence 2.', 'Applied earlier.');
+    await accept(app, task.name);
+    await app.delivery.apply(task.name);
+    disk.edit(task, METHOD, 'Detail sentence 15.', 'Committed later.');
+    await accept(app, task.name);
+    await app.delivery.apply(task.name, false, 'commit', 'Later round');
+    const delivery = app.taskInfo(task.name).delivery!;
+    const units = diffUnits(disk.repo, 'HEAD', delivery.accepted, () => false);
+    assert.equal(units.length, 1);
+    assert.match(units[0].new_text, /Applied earlier/);
+    const origins = await changeOrigins(disk.root, 'HEAD', delivery.accepted, units, [{ id: task.name, title: 'Review', delivery } as Task]);
+    assert.deepEqual(origins[units[0].id], [{ task: task.name, title: 'Review' }]);
+  } finally { await disk.close(); }
+});
+
 for (const legacy of [false, true]) test(`commit finishes with a clean manuscript${legacy ? ' for an old task branch too' : ''}`, async () => {
   const disk = new Fixture(), app = disk.app();
   try {
@@ -92,6 +114,62 @@ test('conflict review remembers the commit choice and message across restart and
     assert.equal(disk.repo.text(['log', '-1', '--format=%s']), 'My custom message');
     assert.equal(disk.repo.text(['status', '--porcelain']), '');
     assert.match(disk.read(METHOD), /Reviewed combined wording/);
+  } finally { await disk.close(); }
+});
+
+test('combined commit previews use standard diff headers for Unicode paths regardless of Git configuration', async () => {
+  const disk = new Fixture(), app = disk.app();
+  try {
+    const file = 'paper/正文 draft.tex';
+    disk.write(file, 'Original title.\n');
+    disk.repo.run(['add', '--', file]); disk.repo.run(['commit', '-m', 'Add title']);
+    disk.repo.run(['config', 'diff.noprefix', 'true']);
+    disk.repo.run(['config', 'core.quotePath', 'true']);
+    disk.write(file, 'My earlier title.\n');
+    const task = app.tasks.create('unicode-commit', 'Review', [], ['paper'], true);
+    disk.edit(task, file, 'My earlier title.', 'Reviewed title.');
+    await accept(app, task.name);
+    const preview = (await app.delivery.apply(task.name, false, 'commit', 'Title')).commitReview!;
+    assert.deepEqual(preview.files, [file]);
+    assert.ok(preview.diff.startsWith(`diff --git a/${file} b/${file}\n`), preview.diff);
+  } finally { await disk.close(); }
+});
+
+test('combined commit previews keep every literal path and its own complete patch', async () => {
+  const disk = new Fixture(), app = disk.app();
+  try {
+    const files = ['paper/part b/body.tex', 'paper/part b/intro.tex', 'paper/part[1].tex'];
+    if (process.platform !== 'win32') files.push('paper/my "draft".tex');
+    for (const file of files) disk.write(file, 'Original.\n');
+    disk.repo.run(['add', '.']); disk.repo.run(['commit', '-m', 'Add chapters']);
+    disk.write(files[0], 'Earlier edit.\n');
+    const task = app.tasks.create('literal-commit', 'Review', [], ['paper'], true);
+    for (const [i, file] of files.entries()) disk.edit(task, file, i ? 'Original.' : 'Earlier edit.', `Reviewed chapter ${i}.`);
+    await accept(app, task.name);
+    const preview = (await app.delivery.apply(task.name, false, 'commit', 'Chapters')).commitReview!;
+    assert.deepEqual(preview.files, [files[0]]);
+    assert.deepEqual(preview.patches.map(patch => patch.path), [...files].sort());
+    assert.equal(preview.diff, preview.patches.map(patch => patch.diff).join(''));
+    for (const patch of preview.patches) {
+      assert.deepEqual(patch.diff.match(/^\+Reviewed chapter .+$/gm), [`+Reviewed chapter ${files.indexOf(patch.path)}.`]);
+    }
+    await app.delivery.apply(task.name, false, 'commit', 'Chapters', preview.token);
+    for (const patch of preview.patches) assert.equal(patch.diff, disk.repo.run(['diff', '--no-renames', 'HEAD^', 'HEAD', '--', patch.path]).toString());
+  } finally { await disk.close(); }
+});
+
+test('the combined preview limit counts bytes across all files', async () => {
+  const disk = new Fixture(), app = disk.app();
+  try {
+    disk.write(METHOD, disk.read(METHOD).replace('Method sentence 2.', 'Earlier edit.'));
+    const task = app.tasks.create('large-commit', 'Review', [], ['paper'], true);
+    disk.edit(task, METHOD, 'Earlier edit.', 'Reviewed edit.');
+    for (const file of ['paper/a.tex', 'paper/b.tex']) disk.write(file, '章'.repeat(85000) + '\n', task.worktree);
+    await accept(app, task.name);
+    const head = disk.repo.rev('HEAD');
+    await assert.rejects(app.delivery.apply(task.name, false, 'commit', 'Large review'), /too large to preview/);
+    assert.equal(disk.repo.rev('HEAD'), head);
+    assert.equal(app.delivery.get(task.name), undefined);
   } finally { await disk.close(); }
 });
 

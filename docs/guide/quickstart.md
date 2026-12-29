@@ -31,10 +31,12 @@ On first launch, the desktop app includes a prebuilt **Papilot paper** sample PD
    - Click **Accept** (`✓`) to keep a change in the task, **Reject** (`✕`) to exclude it (which returns any linked manuscript notes back to **Manuscript** so you never lose them), or **Comment** and **Send feedback** for another round.
    - Accepting a change records your decision inside the task; it **does not** modify your manuscript files yet.
 
-6. **Apply or commit to your paper.** Once pending changes are decided, the save bar appears at the top of the review:
-   - Click **Apply** (`Apply to workspace`) to write accepted edits into your paper's working files without creating a Git commit.
-   - Or enter/generate (`✨`) a commit message and click **Commit** (`Commit to manuscript`) to write the accepted edits **and** record a clean local Git commit on your current branch.
-   - Neither button pushes to a Git remote. Open **Version Management** and choose **Sync** (or **Push**) to push or pull Git commits; if linked to Overleaf, applied or committed changes sync automatically in about a second. See [Review & Save](review-and-save.md).
+6. **Apply, then commit when you are ready.** Once every change is decided, the top of the review offers **Apply**:
+   - Click **Apply** to add the accepted edits to your paper's files. No Git commit is made, and the task then says **Added to the paper**.
+   - Or click **Apply and commit…** to also commit only this task's edits, with a message you enter or generate (`✨`). If other uncommitted edits, such as another task's, change the same passages, Papilot shows what the commit will contain and asks before committing it.
+   - After applying, click **Commit…** beside **Added to the paper**. The manuscript opens in **Uncommitted**, which shows everything not yet committed: the task's edits, marked **From task: …**, next to any edits of your own. **Revert** restores the committed text of a change you do not want.
+   - Click **Commit…** in the toolbar, enter or generate (`✨`) a message, and commit. This commits the files listed in the dialog on your current branch. To choose which files to commit, stage whole files in **Version Management**.
+   - Nothing is pushed to a Git remote. Open **Version Management** and choose **Sync** (or **Push**) to push or pull Git commits; if linked to Overleaf, applied edits sync automatically in about a second. If the paper changed in the same passages while the task ran, Papilot prepares a merge suggestion for you to review before you apply. See [Review & Save](review-and-save.md).
 
 ![The six-step Papilot workflow from opening a paper to committing and syncing](../assets/readme-showcase/flow.png)
 

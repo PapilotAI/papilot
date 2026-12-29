@@ -2,13 +2,13 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from "pdfjs-dist";
 type TextContent = Awaited<ReturnType<PDFPageProxy["getTextContent"]>>;
-import type { Strip } from "../types.ts";
+import type { PageColumnLayout, Strip } from "../types.ts";
 import { t } from "./i18n.ts";
 import { StripMarks } from "./PdfStrip.tsx";
 import { CMapData } from "./FullPaper.tsx";
-import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, locator, scope, type PagePair, type PlacedChange } from "./paper.ts";
+import { alignPages, BAR_HEIGHT, BAR_SPACING, cropRuns, freeSlot, locator, pageReferences, scope, type PagePair, type PlacedChange } from "./paper.ts";
 import { fullPaperReader } from "./full-paper-reader.ts";
-import type { PdfReaderCrop } from "./pdf-reader.ts";
+import { DEFAULT_COMPARE_ZOOM, PDF_COMPARE_ZOOM_STORAGE, type PdfReaderCrop } from "./pdf-reader.ts";
 
 const markingActive = () => {
   const tool = document.documentElement.dataset.reviewTool;
@@ -47,8 +47,9 @@ async function open(url: string, tasks: ReturnType<typeof pdfjs.getDocument>[], 
   return { pdf, width: first.width, height: first.height, labels: await pdf.getPageLabels().catch(() => null), words: pages.map((page) => page.words), sizes: pages.map((page) => page.size) };
 }
 
-function place(doc: Doc, changes: PlacedChange[], side: Side): Placed[] {
-  const find = locator(doc.pdf.numPages, doc.labels), placed: Placed[] = [];
+function place(doc: Doc, changes: PlacedChange[], side: Side, pageColumns?: readonly PageColumnLayout[]): Placed[] {
+  const refs = pageReferences(changes, side, pageColumns);
+  const find = locator(doc.pdf.numPages, doc.labels, refs), placed: Placed[] = [];
   for (const { block, index } of changes) {
     // An unchanged passage that only moved or reflowed has nothing to mark.
     if (block.identical) continue;
@@ -74,8 +75,8 @@ function barSpan(index: number, b: number | null, a: number | null, oldLines: Ma
 }
 
 // Where each change prints on both versions' pages, and its bar's extent.
-function layout(docs: { before: Doc; after: Doc }, changes: PlacedChange[], pairs: PagePair[]) {
-  const old = place(docs.before, changes, "before"), next = place(docs.after, changes, "after");
+function layout(docs: { before: Doc; after: Doc }, changes: PlacedChange[], pairs: PagePair[], pageColumns?: readonly PageColumnLayout[]) {
+  const old = place(docs.before, changes, "before"), next = place(docs.after, changes, "after", pageColumns);
   // Each change's lines on a page, as a share of the page's height: where
   // its bar in the middle column runs.
   const extents = (list: Placed[], doc: Doc) => {
@@ -106,7 +107,7 @@ function layout(docs: { before: Doc; after: Doc }, changes: PlacedChange[], pair
   return { old, next, oldLines, newLines };
 }
 
-export function ComparePages({ active, restorePlace = true, before, after, beforeSvg, afterSvg, resource, files, changes, current, states, controls, onSelect, onDeselected, scrollRoot, readingPlace, crop, onCrop, onReady, onUnavailable }: {
+export function ComparePages({ active, restorePlace = true, before, after, beforeSvg, afterSvg, resource, files, changes, pageColumns, current, states, controls, onSelect, onDeselected, scrollRoot, readingPlace, crop, onCrop, onReady, onUnavailable }: {
   /** False while the full paper is shown: both PDFs stay loaded, their pages
    *  are not rendered. */
   active: boolean;
@@ -123,6 +124,7 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
   /** Where the changes' comparison crops are. */
   files: string;
   changes: PlacedChange[];
+  pageColumns?: readonly PageColumnLayout[];
   current: number;
   /** Each change's decision state, for its marks. */
   states: (index: number) => string;
@@ -142,6 +144,7 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
   onUnavailable: () => void;
 }) {
   const [docs, setDocs] = useState<{ before: Doc; after: Doc } | null>(null), [error, setError] = useState(""),
+    [visiblePages, setVisiblePages] = useState<ReadonlySet<string>>(() => new Set()),
     ready = useRef(onReady), unavailable = useRef(onUnavailable), box = useRef<HTMLDivElement>(null);
   ready.current = onReady; unavailable.current = onUnavailable;
   // The change whose decisions are open. A click on its bar again, a click
@@ -200,12 +203,60 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
   const cropRef = useRef(crop); cropRef.current = crop;
   const onCropRef = useRef(onCrop); onCropRef.current = onCrop;
   const cropKey = crop ? crop.join(",") : "";
-  useEffect(() => { if (docs && active) return paint(box.current!, docs, scrollRoot.current, { before: beforeSvg, after: afterSvg }); }, [docs, scrollRoot, active, beforeSvg, afterSvg]);
+  useEffect(() => {
+    if (!docs || !active || !box.current) {
+      setVisiblePages(new Set());
+      return;
+    }
+    const container = box.current;
+    const stopPaint = paint(container, docs, scrollRoot.current, { before: beforeSvg, after: afterSvg });
+    if (typeof IntersectionObserver !== "function") {
+      const all = new Set<string>();
+      container.querySelectorAll<HTMLElement>(".compare-page[data-page]").forEach((el) => {
+        if (el.dataset.side && el.dataset.page) all.add(`${el.dataset.side}:${el.dataset.page}`);
+      });
+      setVisiblePages(all);
+      return stopPaint;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setVisiblePages((prev) => {
+          let next: Set<string> | null = null;
+          for (const entry of entries) {
+            const el = entry.target as HTMLElement;
+            const key = `${el.dataset.side}:${el.dataset.page}`;
+            if (entry.isIntersecting) {
+              if (!prev.has(key)) {
+                next ??= new Set(prev);
+                next.add(key);
+              }
+            } else if (prev.has(key)) {
+              next ??= new Set(prev);
+              next.delete(key);
+            }
+          }
+          return next ?? prev;
+        });
+      },
+      { root: scrollRoot.current, rootMargin: "100% 0px" },
+    );
+    container.querySelectorAll<HTMLElement>(".compare-page[data-page]").forEach((el) => observer.observe(el));
+    return () => {
+      observer.disconnect();
+      stopPaint();
+    };
+  }, [docs, scrollRoot, active, beforeSvg, afterSvg]);
   // The workspace's page, outline, zoom and find controls read the new
-  // version's pages, as in the full paper; fit to width fits both versions.
+  // version's pages, as in the full paper; side by side defaults to fit page
+  // so both full pages stay in view together.
   useLayoutEffect(() => {
     if (!docs || !active) return;
-    const reader = fullPaperReader(box.current!, scrollRoot.current!, docs.after.pdf, readingPlace, restorePlace, undefined, { crop: cropRef.current, onCrop: (next) => onCropRef.current?.(next) });
+    const reader = fullPaperReader(box.current!, scrollRoot.current!, docs.after.pdf, readingPlace, restorePlace, undefined, {
+      crop: cropRef.current,
+      onCrop: (next) => onCropRef.current?.(next),
+      defaultZoom: DEFAULT_COMPARE_ZOOM,
+      zoomStorage: PDF_COMPARE_ZOOM_STORAGE,
+    });
     readerRef.current = reader;
     ready.current(reader.restored);
     return () => { readerRef.current = null; reader.dispose(); };
@@ -214,7 +265,7 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
   // The pages are paired once per pair of PDFs, and the changes placed once
   // per round: a click re-renders the view without either.
   const pairs = useMemo(() => docs && alignPages(docs.before.words, docs.after.words), [docs]);
-  const marks = useMemo(() => docs && pairs && layout(docs, changes, pairs), [docs, changes, pairs]);
+  const marks = useMemo(() => docs && pairs && layout(docs, changes, pairs, pageColumns), [docs, changes, pairs, pageColumns]);
   if (!active) return null;
   if (error) return <p className="empty" role="alert">{error}</p>;
   // Not the full paper's loading status: the review stays shown meanwhile.
@@ -235,6 +286,7 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
   } : undefined;
   const page = (side: Side, doc: Doc, number: number | null, placed: Placed[]) => {
     if (number === null) return <div className="compare-page compare-blank" style={{ aspectRatio: `${doc.width * cw} / ${doc.height * ch}` }} aria-hidden="true" />;
+    const here = placed.filter((item) => item.page === number);
     const { width, height } = doc.sizes[number], pageLabel = doc.labels?.[number] ?? String(number + 1);
     return (
       <div className="compare-page" data-side={side} data-page={number} data-page-label={pageLabel} data-cropped={cropped || undefined}
@@ -255,24 +307,29 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
           <div className="paper-slice compare-reading" data-left={0} data-right={width} data-top={0} data-bottom={height}
             data-pdf-top={0} data-pdf-bottom={height} data-reading-anchor={`${number}:0`} />
         )}
-        {placed.filter((item) => item.page === number).map(({ index, strip }) => (
-          <div key={`${index}:${strip.page}:${strip.top}:${strip.src}`} className={`compare-mark${index === shown ? " current" : ""}`} data-stop={index} data-state={states(index)} data-side={side}
-            style={{
-              left: `${((strip.left ?? 0) / width) * 100}%`, top: `${(strip.top! / height) * 100}%`,
-              width: `${(strip.width / width) * 100}%`, height: `${(strip.height / height) * 100}%`,
-            }}>
-            {strip.src && <img src={files + strip.src} alt="" draggable={false} />}
-            <StripMarks image={strip} />
-            {(() => {
-              // A light shade over exactly the change's lines.
-              const [x0, y0, x1, y1] = scope(strip);
-              return <div className="compare-shade" style={{
-                left: `${(x0 / strip.width) * 100}%`, top: `${(y0 / strip.height) * 100}%`,
-                width: `${((x1 - x0) / strip.width) * 100}%`, height: `${((y1 - y0) / strip.height) * 100}%`,
-              }} />;
-            })()}
-          </div>
-        ))}
+        {[...new Set(here.map((item) => item.index))].flatMap((index) =>
+          cropRuns(here.filter((item) => item.index === index).map((item) => item.strip)).map((run) => (
+            <div key={`${index}:${run.left}:${run.top}`} className={`compare-run${index === shown ? " current" : ""}`} data-state={states(index)}
+              style={{
+                left: `${(run.left / width) * 100}%`, top: `${(run.top / height) * 100}%`,
+                width: `${(run.width / width) * 100}%`, height: `${(run.height / height) * 100}%`,
+              }}>
+              {run.strips.map((strip) => (
+                <div key={`${strip.top}:${strip.src}`} className="compare-mark" data-stop={index} data-side={side} style={{
+                  left: `${(((strip.left ?? 0) - run.left) / run.width) * 100}%`, top: `${((strip.top! - run.top) / run.height) * 100}%`,
+                  width: `${(strip.width / run.width) * 100}%`, height: `${(strip.height / run.height) * 100}%`,
+                }}>
+                  {strip.src && visiblePages.has(`${side}:${number}`) && <img src={files + strip.src} alt="" decoding="async" draggable={false} />}
+                  <StripMarks image={strip} />
+                </div>
+              ))}
+              {/* A light shade over exactly the change's lines. */}
+              <div className="compare-shade" style={{
+                left: `${(run.shade[0] / run.width) * 100}%`, top: `${(run.shade[1] / run.height) * 100}%`,
+                width: `${((run.shade[2] - run.shade[0]) / run.width) * 100}%`, height: `${((run.shade[3] - run.shade[1]) / run.height) * 100}%`,
+              }} />
+            </div>
+          )))}
         </div>
       </div>
     );

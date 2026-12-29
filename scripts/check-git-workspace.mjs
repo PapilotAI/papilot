@@ -32,25 +32,30 @@ page.on('requestfailed', request => {
 const project = { id: 'git-paper', name: 'Example paper', path: '/tmp/git-paper', createdAt: 1 };
 const task = { id: 'git-task', projectId: project.id, title: 'Clarify the introduction', name: 'git-task', instructions: '', agent: 'claude', model: 'model', effort: 'high', status: 'idle', createdAt: 1, updatedAt: 1, review: null };
 const runtime = { connected: true, authenticated: true, models: [{ id: 'model', name: 'Model', isDefault: true, efforts: ['low', 'high'], defaultEffort: 'low', serviceTiers: ['priority'] }, { id: 'other-model', name: 'Other model', isDefault: false, efforts: ['low', 'high'], defaultEffort: 'high' }] };
-const snapshot = { version: 'test', csrf: 'fixture', projects: [project], tasks: [task], requests: [], runtime, runtimes: { codex: runtime, claude: { ...runtime } }, gitAvailable: true };
+const snapshot = { version: 'test', csrf: 'fixture', projects: [project], tasks: [task], requests: [], runtime, runtimes: { codex: runtime, claude: { ...runtime } }, gitAvailable: true, paperRevisions: {} };
+// The server watches the paper's folder and moves its revision when it changed.
+let paperRevision = 0;
+const folderChanged = () => { snapshot.paperRevisions = { [project.id]: ++paperRevision }; };
 const initialFiles = [{ path: 'main.tex', status: 'M', staged: false, unstaged: true, lines: [2, 4] }, { path: 'references.bib', status: '?', staged: false, unstaged: true }];
 const git = { branch: 'main', remote: true, upstream: 'origin/main', ahead: 1, behind: 0, head: { hash: 'abc1234', subject: 'Clarify the introduction', date: 1 }, files: structuredClone(initialFiles) };
 const actions = [], messageRequests = [], resolveRequests = [];
 let resolveGate, releaseResolution, resolveError;
-let messageError = null, messageGate = null;
+let messageError = null, messageGate = null, applyError = null, applyGate;
 const note = { id: 'note-1', projectId: project.id, key: 'fixture', page: 0, rect: [72, 72, 200, 90], rects: [[72, 72, 200, 90]], source: null, quote: 'Fixture', comment: 'Original note', createdAt: 1 };
-let failNoteSave = false, noteSaveGate = null, releaseNoteSave = null, gitRequests = 0;
+let failNoteSave = false, noteSaveGate = null, releaseNoteSave = null, gitRequests = 0, localGitReads = 0;
 let stageGate = null, releaseStage = null, separateAnotherGit = false;
 const cleanGit = { branch: 'main', remote: false, upstream: null, ahead: 0, behind: 0, head: { hash: 'bbb2222', subject: 'Another paper init', date: 2 }, files: [] };
+let statusReads = 0, failStatus = false, holdOverview, releaseOverview;
 let diffText = 'New', diffRequests = 0, diffGate = null, diffError = null;
 const words = JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'));
 const handleApi = async route => {
   const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
   if (/\/git(?:\/|$)/.test(url.pathname)) gitRequests++;
-  if (url.pathname.endsWith('/git/message') || url.pathname.endsWith('/commit-message')) {
+  // Reads of the local repository; fetching the remote stays periodic.
+  if (/\/git(?:\/|$)/.test(url.pathname) && !url.pathname.endsWith('/git/fetch')) localGitReads++;
+  if (url.pathname.endsWith('/git/message')) {
     const body = route.request().postDataJSON(); messageRequests.push(body);
     if (messageGate) await messageGate;
-    if (url.pathname.endsWith('/commit-message') && !messageError && body.language === 'en' && body.agent === 'claude') return json({ message: body.fresh ? 'Rewrite the opening' : 'Clarify the introduction', agent: body.agent });
     return messageError ? route.fulfill({ status: 400, json: { error: messageError } }) : json({ message: body.language === 'auto' ? '改进引言' : `Written by ${body.agent}`, agent: body.agent });
   }
   if (url.pathname === '/api/indirect-changes') return json({ indirectChanges: false });
@@ -69,7 +74,11 @@ const handleApi = async route => {
     if (failNoteSave) return route.fulfill({ status: 503, json: { error: 'Could not save note.' } });
     note.comment = route.request().postDataJSON().comment; return json(note);
   }
-  if (url.pathname.endsWith('/git')) return json(separateAnotherGit && url.pathname.includes('/without-conversation/') ? cleanGit : git);
+  if (url.pathname.endsWith('/git')) {
+    statusReads++;
+    if (failStatus) return route.fulfill({ status: 503, json: { error: 'Status unavailable' } });
+    return json(separateAnotherGit && url.pathname.includes('/without-conversation/') ? cleanGit : git);
+  }
   if (url.pathname.endsWith('/git/resolve')) {
     const choice = route.request().postDataJSON(); resolveRequests.push(choice);
     if (resolveGate) await resolveGate;
@@ -79,7 +88,11 @@ const handleApi = async route => {
   }
   if (url.pathname.endsWith('/git/fetch')) return json({ git });
   if (url.pathname.endsWith('/git/history')) return json({ versions: [], next: null });
-  if (url.pathname.endsWith('/git/overview')) return json({ worktrees: [{ path: project.path, current: true, branch: git.branch, head: git.head.hash, status: git }], commits: [{ ...git.head, parents: [], author: 'Author', refs: ['main'] }], truncated: false });
+  if (url.pathname.endsWith('/git/overview')) {
+    const head = { ...git.head };
+    if (holdOverview) { holdOverview = false; await new Promise(resolve => { releaseOverview = resolve; }); }
+    return json({ worktrees: [{ path: project.path, current: true, branch: git.branch, head: git.head.hash, status: git }], commits: [{ ...head, parents: [], author: 'Author', refs: ['main'] }], truncated: false });
+  }
   if (url.pathname.endsWith('/git/diff')) {
     const file = url.searchParams.get('path'), text = diffText;
     diffRequests++;
@@ -101,7 +114,12 @@ const handleApi = async route => {
     return json({ git, commit: 'def5678' });
   }
   if (url.pathname.endsWith('/git/push')) { actions.push(['push']); git.ahead = 0; return json({ git }); }
-  if (url.pathname.endsWith('/apply')) { const body = route.request().postDataJSON(); actions.push(['apply', body]); return json({}); }
+  if (url.pathname.endsWith('/apply')) {
+    if (applyError) return route.fulfill({ status: 409, json: { error: applyError } });
+    actions.push(['apply', route.request().postDataJSON()]);
+    if (applyGate) await applyGate;
+    return json({});
+  }
   if (url.pathname.endsWith('/manuscript')) return json({ git, build: { status: 'ready', key: 'fixture', pages: [[612, 792], [612, 792]] }, annotations: [note] });
   if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
   if (url.pathname.endsWith('/manuscript/words')) return json(words[Number(url.searchParams.get('page'))]);
@@ -185,99 +203,152 @@ try {
   assert.equal(messageRequests.at(-1).language, 'auto', 'automatic language can be restored');
   await chooseLanguage('en');
 
-  // The staged manuscript dialog reads the same saved preference.
-  git.files[0].staged = true;
+  // Uncommitted's Commit… takes every eligible file, staged or not, and its
+  // message reads the same saved language preference.
+  git.files.push(
+    { path: 'paper.aux', status: '?', staged: false, unstaged: true },
+    { path: 'paper.bbl', from: 'old.bbl', status: 'R', staged: true, unstaged: false },
+    { path: 'restored.tex', status: 'M', staged: true, unstaged: true, matchesHead: true },
+  );
   await page.reload();
   await page.locator('.manuscript-link').click();
-  await page.locator('.manuscript').getByRole('button', { name: 'Changes', exact: true }).click();
-  await page.getByRole('button', { name: 'Commit…', exact: true }).click();
+  await page.locator('.manuscript').getByRole('button', { name: 'Uncommitted', exact: true }).click();
+  const commitAll = page.locator('.commit-all');
+  await expect(commitAll).toHaveAttribute('title', 'Commit all uncommitted changes');
+  await commitAll.click();
   const dialog = page.locator('.commit-dialog');
-  await expect(dialog.getByRole('textbox', { name: 'Commit message', exact: true })).toHaveValue(/^Written by /);
+  const dialogMessage = dialog.getByRole('textbox', { name: 'Commit message', exact: true });
+  await expect(dialog.locator('.modal-description')).toHaveText('Everything uncommitted, in 2 files:');
+  await expect(dialog.locator('.commit-files li')).toHaveText(['main.tex', 'references.bib']);
+  await expect(dialogMessage).toHaveValue(/^Written by /);
   assert.equal(messageRequests.at(-1).language, 'en');
-  assert.equal(messageRequests.at(-1).staged, true);
+  assert.deepEqual(messageRequests.at(-1).paths, ['main.tex', 'references.bib']);
+  assert.equal(messageRequests.at(-1).staged, undefined);
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-  git.files[0].staged = false;
 
-  // A task's inline commit step also uses English, despite its Chinese title.
+  // Apply needs no commit message, even for a task with a Chinese title.
   Object.assign(task, { title: '改进引言', status: 'reviewing', deferred: true, review: { state: 'done', round: 1, counts: { accepted: 1 }, files: ['main.tex'] } });
   const taskLink = page.locator(`.task-row[data-task="${task.id}"] .task-link`);
   const reloadTaskChat = async () => { await page.reload(); await taskLink.click(); await placeChat('Fill the window'); };
+  const taskApply = page.locator('.task-apply');
+  const applyTask = taskApply.getByRole('button', { name: 'Apply', exact: true });
+  const beforeTask = messageRequests.length;
   await reloadTaskChat();
-  const taskCommit = page.locator('.task-apply');
-  const taskMessage = taskCommit.getByRole('textbox', { name: 'Commit message', exact: true });
-  const generateTaskMessage = taskCommit.getByRole('button', { name: 'Generate commit message', exact: true });
-  const commitTask = taskCommit.getByRole('button', { name: 'Commit to document', exact: true });
-  await expect(taskMessage).toHaveValue('Clarify the introduction');
-  assert.equal(messageRequests.at(-1).language, 'en');
-  assert.equal(messageRequests.at(-1).fresh, false);
-  assert.equal(messageRequests.at(-1).agent, task.agent);
-  await page.screenshot({ path: 'test-results/task-commit-initial-language.png', animations: 'disabled' });
-  await commitTask.click();
-  await expect.poll(() => actions.at(-1)).toEqual(['apply', { mode: 'commit', message: 'Clarify the introduction', keepCurrent: false }]);
-
-  let releaseInitial;
-  messageGate = new Promise(resolve => { releaseInitial = resolve; });
-  const beforeManual = messageRequests.length;
-  await reloadTaskChat();
-  await expect.poll(() => messageRequests.length).toBe(beforeManual + 1);
-  await expect(taskCommit.getByRole('progressbar', { name: /is writing a commit message/ })).toBeAttached();
-  await expect(taskCommit.getByRole('button', { name: 'Apply to workspace' })).toBeEnabled();
+  await expect(taskApply).toHaveAttribute('aria-label', 'Apply accepted changes');
+  await expect(applyTask).toBeEnabled();
+  await expect(taskApply.getByRole('button')).toHaveText(['Apply and commit…', 'Apply']);
+  await expect(taskApply.getByRole('textbox')).toHaveCount(0);
+  await expect(taskApply.locator('.task-commit-branch')).toHaveCount(0);
+  await page.screenshot({ path: 'test-results/task-apply-initial.png', animations: 'disabled' });
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(taskMessage).toBeVisible();
-  await page.screenshot({ path: 'test-results/task-commit-loading-mobile-dark.png', animations: 'disabled' });
+  await expect(applyTask).toBeVisible();
+  await page.screenshot({ path: 'test-results/task-apply-mobile-dark.png', animations: 'disabled' });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
-  await taskMessage.fill('My handwritten task draft');
-  const initialResponse = page.waitForResponse(response => response.url().endsWith('/commit-message'));
-  messageGate = null; releaseInitial(); await (await initialResponse).finished(); await afterRender(page);
-  await expect(taskMessage).toHaveValue('My handwritten task draft');
-  await generateTaskMessage.click();
-  await expect(taskMessage).toHaveValue('Rewrite the opening');
-  assert.equal(messageRequests.at(-1).fresh, true);
-  const beforeCleared = messageRequests.length;
-  await taskMessage.fill('');
-  await placeChat('Dock on the right');
-  await placeChat('Fill the window');
-  await expect(taskMessage).toHaveValue('');
-  assert.equal(messageRequests.length, beforeCleared);
+  // A failed apply says why and can be tried again.
+  applyError = 'The paper changed while applying.';
+  await applyTask.click();
+  await expect(taskApply.getByRole('alert')).toHaveText(applyError);
+  await expect(applyTask).toBeEnabled();
+  await page.screenshot({ path: 'test-results/task-apply-error-recovery.png', animations: 'disabled' });
+  applyError = null;
+  await applyTask.click();
+  await expect.poll(() => actions.at(-1)).toEqual(['apply', { mode: 'workspace', keepCurrent: false }]);
+  assert.equal(messageRequests.length, beforeTask, 'Applying a task writes no commit message');
 
-  messageError = 'The commit-message agent is unavailable.';
-  await reloadTaskChat();
-  await expect(taskCommit.getByRole('alert')).toHaveText(messageError);
-  await expect(commitTask).toBeDisabled();
-  await taskMessage.fill('Commit the reviewed introduction');
-  await expect(commitTask).toBeEnabled();
-  await page.screenshot({ path: 'test-results/task-commit-error-recovery.png', animations: 'disabled' });
-  messageError = null;
-
-  task.delivery = { mode: 'commit', accepted: 'accepted', branch: 'main', commit: 'approved', pending: true };
+  // A journal that survived a reload can be retried only at the original
+  // destination, using its saved message. A live request cannot be sent twice.
   task.review.files = [];
-  const beforeCommitRetry = messageRequests.length;
-  await reloadTaskChat();
-  await expect(taskMessage).toHaveCount(0);
-  await commitTask.click();
-  await expect.poll(() => actions.at(-1)).toEqual(['apply', { mode: 'commit', keepCurrent: false }]);
-  assert.equal(messageRequests.length, beforeCommitRetry, 'Retrying a pending commit reuses its recorded message');
+  for (const mode of ['workspace', 'commit']) {
+    task.delivery = { mode, accepted: 'accepted', pending: true, ...(mode === 'commit' ? { branch: 'main', commit: 'approved' } : {}) };
+    await reloadTaskChat();
+    await expect(taskApply.getByRole('button')).toHaveText([mode === 'commit' ? 'Retry commit' : 'Retry apply']);
+    if (mode === 'commit') await page.screenshot({ path: 'test-results/task-commit-retry.png', animations: 'disabled' });
+    const { promise, resolve } = Promise.withResolvers();
+    applyGate = promise;
+    await taskApply.getByRole('button').click();
+    await expect.poll(() => actions.at(-1)).toEqual(['apply', { mode, keepCurrent: false }]);
+    await expect(taskApply.getByRole('button')).toBeDisabled();
+    await expect(taskApply.getByRole('button')).toHaveText(mode === 'commit' ? 'Committing…' : 'Applying…');
+    resolve(); applyGate = null;
+    await expect(taskApply.getByRole('button')).toBeEnabled();
+    await expect(dialog).toHaveCount(0);
+    assert.equal(messageRequests.length, beforeTask, 'a retry reuses the recorded delivery');
+  }
   task.delivery = null;
-  task.review.files = ['main.tex'];
 
-  task.reconciliation = { id: 'merge', round: 1, files: ['main.tex'], ready: true, intent: { mode: 'commit', message: '保留和解提交消息' } };
-  const beforeMerge = messageRequests.length;
+  // Keeping the current wording can leave nothing to commit.
+  task.reconciliation = { id: 'merge', round: 1, files: ['main.tex'], ready: true };
   await reloadTaskChat();
-  await expect(taskMessage).toHaveValue('保留和解提交消息');
-  assert.equal(messageRequests.length, beforeMerge, 'A preserved reconciliation message needs no generation');
-  Object.assign(task, { title: 'Clarify the introduction', status: 'idle', deferred: false, review: null, reconciliation: null });
+  await expect(taskApply.getByRole('button')).toHaveText(['Keep latest wording and apply']);
+  await expect(taskApply.getByRole('button')).toBeEnabled();
+  task.review.files = ['main.tex'];
+  await reloadTaskChat();
+  await expect(taskApply.getByRole('button')).toHaveText(['Keep latest wording and commit…', 'Keep latest wording and apply']);
+  await taskApply.getByRole('button', { name: 'Keep latest wording and apply', exact: true }).click();
+  await expect.poll(() => actions.at(-1)).toEqual(['apply', { mode: 'workspace', keepCurrent: true }]);
+  task.review.round = 2;
+  await reloadTaskChat();
+  await expect(taskApply.getByRole('button')).toHaveText(['Confirm and commit…', 'Confirm and apply']);
+  await taskApply.getByRole('button', { name: 'Confirm and apply', exact: true }).click();
+  await expect.poll(() => actions.at(-1)).toEqual(['apply', { mode: 'workspace', keepCurrent: false }]);
+
+  // Applied edits wait in the paper. Commit… opens Uncommitted, which commits
+  // them together with every other uncommitted edit.
+  Object.assign(task, { reconciliation: null, delivery: { mode: 'workspace', accepted: 'accepted' }, review: { state: 'done', round: 2, counts: { accepted: 1 }, unsent: 0, comments: 0, files: [] } });
+  await reloadTaskChat();
+  const savedTask = page.locator('.task-saved');
+  await expect(savedTask).toContainText('Added to the paper');
+  await expect(savedTask.getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
+  await expect(savedTask.getByRole('button', { name: 'Delete task', exact: true })).toBeVisible();
+  await savedTask.locator('.task-saved-next').click();
+  await expect(page.locator('.manuscript').getByRole('button', { name: 'Uncommitted', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await commitAll.click();
+  await expect(dialogMessage).toHaveValue(/^Written by /);
+  await dialogMessage.fill('Clarify the introduction');
+  await dialog.getByRole('button', { name: 'Commit', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  assert.deepEqual(actions.at(-1), ['commit', { message: 'Clarify the introduction', paths: ['main.tex', 'references.bib'], push: false }]);
+  await expect(commitAll).toHaveCount(0);
+  await reloadTaskChat();
+  await expect(savedTask).toContainText('Added to the paper');
+  await expect(savedTask).not.toContainText('not committed yet');
+  await expect(savedTask.locator('.task-saved-next')).toHaveCount(0);
+  git.files = structuredClone(initialFiles);
+  Object.assign(git, { ahead: 1, head: { hash: 'abc1234', subject: 'Clarify the introduction', date: 1 } });
+  Object.assign(task, { title: 'Clarify the introduction', status: 'idle', deferred: false, review: null, reconciliation: null, delivery: null });
   await openGit();
+  // Focus refreshes deliberately coalesce with any diff still loading.
+  await expect(details.locator('.git-diff-view')).toContainText('New main.tex');
   await message.fill('Keep this commit draft');
   // Same status and line counts must not leave an outdated working-tree diff.
   diffText = 'Updated on focus';
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(details.locator('.git-diff-view')).toContainText('Updated on focus main.tex');
   await expect(message).toBeFocused();
-  diffText = 'Updated by polling';
-  await page.clock.fastForward(5100);
-  await expect(details.locator('.git-diff-view')).toContainText('Updated by polling main.tex');
+  // An idle folder is not read again, however long the diff stays open.
+  diffText = 'Updated elsewhere';
+  const idleDiffs = diffRequests, idleGit = localGitReads;
+  await page.clock.runFor(60_000);
+  assert.equal(diffRequests, idleDiffs, 'An unchanged folder sends no diff requests');
+  assert.equal(localGitReads, idleGit, 'An unchanged folder sends no Git status, diff or overview requests');
+  await expect(details.locator('.git-diff-view')).toContainText('Updated on focus main.tex');
+  // An edit saved by another editor reaches the diff with the next state read.
+  folderChanged();
+  await page.clock.runFor(2600);
+  await expect(details.locator('.git-diff-view')).toContainText('Updated elsewhere main.tex');
+  // A single 503 must recover without another edit or focus change.
+  const beforeStatus = statusReads;
+  failStatus = true;
+  const unavailable = page.waitForResponse(response => response.url().endsWith('/git') && response.status() === 503);
+  folderChanged();
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await (await unavailable).finished(); await afterRender(page);
+  assert.equal(statusReads, beforeStatus + 1);
+  failStatus = false;
+  await page.clock.runFor(1100);
+  await expect.poll(() => statusReads).toBe(beforeStatus + 2);
   await expect(message).toBeFocused();
   // Slow requests are allowed to finish, without overlapping or being aborted
   // by a polling interval or repeated focus/visibility events.
@@ -326,7 +397,21 @@ try {
   await panel.getByRole('button', { name: 'references.bib', exact: true }).click();
   await expect(details.getByRole('region', { name: 'Changes in references.bib', exact: true })).toContainText('New references.bib');
   await details.locator('.git-detail-switcher').getByRole('button', { name: 'Version history', exact: true }).click();
-  await expect(details.locator('.git-graph-row')).toHaveCount(1);
+  const graph = details.locator('.git-graph-row');
+  await expect(graph).toHaveCount(1);
+  // A slow focus read must not overwrite a newer visibility refresh.
+  holdOverview = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect.poll(() => !!releaseOverview).toBe(true);
+  const subject = git.head.subject;
+  git.head.subject = 'Newer history';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(graph).toContainText('Newer history');
+  const stale = page.waitForResponse(response => response.url().endsWith('/git/overview'));
+  releaseOverview();
+  await (await stale).finished(); await afterRender(page);
+  await expect(graph).toContainText('Newer history');
+  git.head.subject = subject;
   await page.reload();
   await expect(workspace).toBeVisible();
   await expect(message).toHaveValue('Keep this commit draft');
@@ -360,7 +445,13 @@ try {
   await expect(details.getByRole('region', { name: 'Changes in main.tex', exact: true })).toBeVisible();
   await toolbar.getByRole('button', { name: 'Push', exact: true }).click();
   await expect(toolbar.getByRole('button', { name: 'Push', exact: true })).toBeDisabled();
-  assert.deepEqual(actions, [['apply', { mode: 'commit', message: 'Clarify the introduction', keepCurrent: false }], ['apply', { mode: 'commit', keepCurrent: false }], ['stage', { paths: ['references.bib'], stage: true }], ['commit', { message: 'Add references', staged: true }], ['push']]);
+  // Retrying a task commit keeps its recorded destination and message.
+  assert.deepEqual(actions, [
+    ['apply', { mode: 'workspace', keepCurrent: false }], ['apply', { mode: 'workspace', keepCurrent: false }], ['apply', { mode: 'commit', keepCurrent: false }],
+    ['apply', { mode: 'workspace', keepCurrent: true }], ['apply', { mode: 'workspace', keepCurrent: false }],
+    ['commit', { message: 'Clarify the introduction', paths: ['main.tex', 'references.bib'], push: false }],
+    ['stage', { paths: ['references.bib'], stage: true }], ['commit', { message: 'Add references', staged: true }], ['push'],
+  ]);
   await page.screenshot({ path: 'test-results/git-workspace-desktop.png' });
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -424,13 +515,13 @@ try {
     if (agent === 'conversation') { await page.getByRole('switch', { name: 'Follow current conversation', exact: true }).check(); return; }
     await picker.click();
     const menu = page.getByRole('dialog', { name: 'Agent settings', exact: true });
-    await menu.getByRole('option', { name: `${model} · ${agent === 'codex' ? 'Codex' : 'Claude'}`, exact: true }).first().click();
-    await menu.getByRole('slider', { name: 'Reasoning effort' }).fill(effort === 'high' ? '1' : '0');
+    const agentName = agent === 'codex' ? 'Codex' : 'Claude';
+    await menu.getByRole('tab', { name: new RegExp(`^${agentName}`) }).click();
+    await menu.getByRole('option', { name: `${model} · ${agentName}`, exact: true }).first().click();
+    const effortLabel = effort === 'high' ? 'High' : 'Low';
+    await menu.getByRole('radiogroup', { name: 'Reasoning effort' }).getByRole('radio', { name: new RegExp(`^${effortLabel}`) }).click();
     if (agent === 'codex' && model === 'Model') {
-      const toggle = menu.getByRole('switch', { name: 'Fast mode' });
-      const box = await toggle.boundingBox();
-      assert.deepEqual([box.width, box.height], [28, 16], 'Settings must not stretch the Fast mode switch');
-      await toggle.setChecked(fast);
+      await menu.getByRole('radiogroup', { name: 'Speed' }).getByRole('radio', { name: fast ? 'Fast' : 'Standard', exact: true }).click();
     }
     await page.keyboard.press('Escape');
   };
@@ -454,8 +545,8 @@ try {
   const commitPicker = await settings();
   await commitPicker.click();
   const commitMenu = page.getByRole('dialog', { name: 'Agent settings', exact: true });
-  await expect(commitMenu.getByRole('group', { name: 'Codex', exact: true })).toBeVisible();
-  await expect(commitMenu.getByRole('group', { name: 'ZCode', exact: true })).toHaveCount(0);
+  await expect(commitMenu.getByRole('tab', { name: 'Codex', exact: true })).toBeVisible();
+  await expect(commitMenu.getByRole('tab', { name: 'ZCode', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await closeSettings();
   const requestsBefore = messageRequests.length;
@@ -538,20 +629,6 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem('papilot:commit:git-paper')), 'New manual draft');
   await expect(message).toHaveValue('New manual draft');
   await page.reload(); await expect(message).toHaveValue('New manual draft');
-  // The task's inline generation obeys the same override.
-  task.status = 'interrupted'; task.deferred = true;
-  task.review = { state: 'done', round: 0, counts: { pending: 0 }, files: ['main.tex'] };
-  await page.reload(); await openTask();
-  await placeChat('Fill the window');
-  const taskGenerate = page.locator('.task-apply:visible').getByRole('button', { name: 'Generate commit message' }).first();
-  await expect(taskGenerate).toHaveAttribute('title', /Codex/);
-  await taskGenerate.click();
-  await expect(page.locator('.task-apply:visible').getByRole('textbox', { name: 'Commit message' }).first()).toHaveValue('Written by codex');
-  assert.equal(messageRequests.at(-1).agent, 'codex');
-  assert.equal(messageRequests.at(-1).model, 'model');
-  assert.equal(messageRequests.at(-1).effort, 'high');
-  assert.equal(messageRequests.at(-1).serviceTier, 'priority');
-  await openGit();
   picker = await settings(); await selectCommit(picker, 'claude'); await closeSettings();
   // An explicit override survives a conversation using another agent.
   task.agent = 'codex'; await page.reload(); await openTask(); await openGit();
@@ -630,9 +707,10 @@ try {
   const resolver = page.getByRole('button', { name: 'Conflict-resolution agent', exact: true });
   await resolver.click();
   const resolverMenu = page.getByRole('dialog', { name: 'Conflict-resolution agent', exact: true });
+  await resolverMenu.getByRole('tab', { name: 'Codex', exact: true }).click();
   await resolverMenu.getByRole('option', { name: 'Model · Codex', exact: true }).first().click();
-  await resolverMenu.getByRole('slider', { name: 'Reasoning effort' }).fill('1');
-  await resolverMenu.getByRole('switch', { name: 'Fast mode' }).setChecked(true);
+  await resolverMenu.getByRole('radiogroup', { name: 'Reasoning effort' }).getByRole('radio', { name: /^High/ }).click();
+  await resolverMenu.getByRole('radiogroup', { name: 'Speed' }).getByRole('radio', { name: 'Fast', exact: true }).click();
   await page.keyboard.press('Escape');
   await expect(followResolver).not.toBeChecked();
   await page.screenshot({ path: 'test-results/git-conflict-agent-settings.png', animations: 'disabled' });
@@ -659,6 +737,7 @@ try {
   await expect(merge.getByRole('button', { name: 'Codex is resolving…', exact: true })).toBeDisabled();
   assert.equal(resolveRequests.length, 2, 'Returning to Git must not offer a second resolve action');
   git.merging = { ...git.merging, conflicts: [] };
+  folderChanged();
   await page.clock.runFor(6000);
   await expect(merge.getByText('Merging: no conflicts left')).toBeVisible();
   await expect(merge.getByRole('button', { name: 'Codex is resolving…', exact: true })).toBeVisible();
@@ -670,10 +749,12 @@ try {
     { agent: 'codex', model: 'model', effort: 'high', serviceTier: 'priority' },
   ]);
   git.merging = null;
+  folderChanged();
   await page.clock.runFor(6000);
   await expect(merge.getByRole('button', { name: 'Commit merge', exact: true })).toHaveCount(0);
   await expect(page.getByText('Conflicts resolved. Read the diffs, then commit the merge.')).toHaveCount(0);
   git.merging = { conflicts: ['main.tex'], head: 'next-merge', message: 'Merge origin/main' };
+  folderChanged();
   await page.clock.runFor(6000);
   await expect(merge.getByLabel('Codex on the merge')).toHaveCount(0);
   await expect(merge.getByRole('button', { name: 'Resolve with Claude', exact: true })).toBeVisible();
@@ -687,7 +768,7 @@ try {
   await page.reload();
   picker = await settings();
   await picker.click();
-  await page.getByRole('dialog', { name: 'Agent settings', exact: true }).getByRole('slider', { name: 'Reasoning effort' }).fill('0');
+  await page.getByRole('dialog', { name: 'Agent settings', exact: true }).getByRole('radiogroup', { name: 'Reasoning effort' }).getByRole('radio', { name: /^Low/ }).click();
   await page.keyboard.press('Escape');
   await closeSettings();
   await expectAgent('codex');

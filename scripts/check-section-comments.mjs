@@ -40,7 +40,7 @@ await page.route('**/api/**', async route => {
   if (url.pathname.endsWith('/git')) return json({ branch: 'main', files: [] });
   if (url.pathname.endsWith('/git/history')) return json({ versions: [], next: null });
   if (url.pathname.endsWith('/git/overview')) return json({ worktrees: [], commits: [], truncated: false });
-  if (url.pathname.endsWith('/manuscript')) return json({ git: { branch: 'main', files: [] }, build: { status: 'ready', key: 'pdf', pages: [[612, 792], [612, 792]] }, annotations: notes, ...(scopeReady ? { noteSections: scope.sections, unplacedSectionNotes: scope.unplaced } : {}) });
+  if (url.pathname.endsWith('/manuscript')) return json({ git: { branch: 'main', files: [] }, build: { status: 'ready', key: 'pdf', pages: [[612, 792], [612, 792]] }, annotations: notes, ...(scopeReady ? { noteSections: scope.sections, unplacedSectionNotes: scope.unplaced } : { noteSectionsPending: true }) });
   if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
   if (url.pathname.endsWith('/manuscript/words')) return json(words[Number(url.searchParams.get('page'))]);
   if (url.pathname.endsWith('/items')) return json({ items: [] });
@@ -129,6 +129,7 @@ try {
   await expect(revisionInput).toHaveValue('Improve these comments together.');
   // Choose Papilot Writer using the normal composer model picker.
   await page.getByRole('button', { name: 'Agent settings', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Agent settings', exact: true }).getByRole('tab', { name: 'Papilot Writer', exact: true }).click();
   await page.getByRole('option', { name: /Writer test.*Papilot Writer/ }).last().click();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Start task', exact: true }).click();

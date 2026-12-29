@@ -346,14 +346,14 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
       .papilot-note-links>span::-webkit-scrollbar{display:none}
       .papilot-note-links button{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:22px;height:22px;padding:0 7px;border:1px dashed color-mix(in srgb,var(--text) 24%,transparent);border-radius:5px;background:transparent;color:var(--text-2);font:500 11.5px/20px var(--sans);font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color .15s,border-color .15s,color .15s,box-shadow .15s}
       .papilot-note-links button:hover{color:var(--text);background:color-mix(in srgb,var(--text) 7%,transparent);border-color:color-mix(in srgb,var(--text) 38%,transparent)}
-      .papilot-note-links button[data-state="pending"][data-unit-match="true"]{color:var(--primary);background:color-mix(in srgb,var(--primary) 12%,transparent);border-color:transparent;box-shadow:inset 0 0 0 1.5px var(--primary);font-weight:600}
+      .papilot-note-links button[data-state="pending"][data-unit-match="true"]{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);border-color:transparent;box-shadow:inset 0 0 0 1.5px var(--accent);font-weight:600}
       .papilot-note-links button[data-state="accepted"]{color:var(--green);background:color-mix(in srgb,var(--green) 15%,transparent);border:1px solid color-mix(in srgb,var(--green) 32%,transparent);font-weight:600}
       .papilot-note-links button[data-state="accepted"][data-unit-match="true"]{border-color:transparent;box-shadow:inset 0 0 0 1.5px var(--green)}
       .papilot-note-links button[data-state="rejected"]{color:var(--red);background:color-mix(in srgb,var(--red) 12%,transparent);border:1px solid color-mix(in srgb,var(--red) 30%,transparent);text-decoration:line-through;text-decoration-thickness:1.25px}
       .papilot-note-links button[data-state="rejected"][data-unit-match="true"]{border-color:transparent;box-shadow:inset 0 0 0 1.5px var(--red);font-weight:600}
       .papilot-note-links button[data-state="commented"]{color:var(--accent);background:color-mix(in srgb,var(--accent) 15%,transparent);border:1px solid color-mix(in srgb,var(--accent) 34%,transparent);border-bottom-width:2px}
       .papilot-note-links button[data-state="commented"][data-unit-match="true"]{border-color:transparent;box-shadow:inset 0 0 0 1.5px var(--accent);font-weight:600}
-      .papilot-note-links button:focus-visible{outline:2px solid var(--primary);outline-offset:-1px}
+      .papilot-note-links button:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
       .papilot-unit-notes{display:flex;flex-direction:column;gap:6px;padding:7px 12px 6px;border-bottom:1px solid var(--line);background:var(--bg-subtle,var(--bg));font:12px/1.45 var(--sans);color:var(--text-2)}
       :root[data-papilot-reader] .change.inline .papilot-unit-notes{padding-right:22px}
       :root[data-papilot-reader][data-papilot-phone] .change.inline .papilot-unit-notes{padding-right:16px}
@@ -361,7 +361,7 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
       .reviewed-change>.papilot-unit-notes{display:none}
       .papilot-inline-note{display:flex;flex-direction:column;gap:4px;min-width:0}
       .papilot-inline-note-main{display:flex;align-items:baseline;gap:6px;min-width:0}
-      .papilot-unit-note-num{flex:none;color:var(--primary);font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums}
+      .papilot-unit-note-num{flex:none;color:var(--accent);font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums}
       .papilot-unit-note-text{flex:1 1 auto;min-width:0;color:var(--text);word-break:break-word}
       .papilot-inline-options{display:flex;flex-direction:column;gap:6px;padding-inline-start:20px;margin-block-start:4px}
       .papilot-inline-tabs{display:inline-flex;align-items:center;align-self:flex-start;max-width:100%;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;gap:2px;padding:3px;border:1px solid color-mix(in srgb,var(--line) 80%,transparent);border-radius:8px;background:var(--bg-muted)}
@@ -378,19 +378,19 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
       .papilot-opt-delta[data-delta="shorter"]{border-color:color-mix(in srgb,var(--green) 26%,transparent);background:var(--green-soft);color:var(--green)}
       .papilot-inline-tab:hover:not(:disabled):not([aria-selected=true]){color:var(--text);background:color-mix(in srgb,var(--text) 5%,transparent)}
       .papilot-inline-tab[aria-selected=true]{background:var(--thumb,var(--bg));color:var(--text);box-shadow:0 0 0 1px var(--line),0 1px 2px rgb(0 0 0/.07)}
-      .papilot-inline-tab:focus-visible{outline:2px solid var(--primary);outline-offset:-1px}
+      .papilot-inline-tab:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
       .papilot-inline-tab:disabled{opacity:.45;cursor:default}
       .papilot-inline-note-detail{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;padding:6px 10px;border:1px solid color-mix(in srgb,var(--line) 85%,transparent);border-radius:6px;background:var(--bg)}
       .papilot-inline-note-detail[data-recommended="true"]{border-inline-start:2.5px solid var(--accent,var(--primary));background:color-mix(in srgb,var(--accent,var(--primary)) 4%,var(--bg))}
       .papilot-inline-note-detail[data-caution="true"]{border-color:var(--amber-line,#fcd99a);border-inline-start:2.5px solid var(--amber,#f5a524);background:var(--amber-soft,#fff5e0)}
       .papilot-inline-caution{display:inline-flex;align-items:center;padding:1px 6px;border:1px solid var(--amber-line,#fcd99a);border-radius:4px;background:var(--bg);color:var(--amber-text,#a15c00);font-size:10.5px;font-weight:600;line-height:1.4}
       .papilot-inline-reason{flex:1 1 200px;min-width:0;font-size:11.5px;line-height:1.45;color:var(--text-2)}
-      .papilot-inline-close:focus-visible,.note-return-toggle:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+      .papilot-inline-close:focus-visible,.note-return-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
       .papilot-inline-comment{display:flex;align-items:flex-start;gap:6px;flex:1 1 100%;margin-top:2px}
       .papilot-inline-comment textarea{flex:1 1 auto;min-width:0;padding:5px 8px;border:1px solid var(--line-strong,var(--line));border-radius:5px;background:var(--bg);color:var(--text);font:12px/1.4 var(--sans);resize:vertical}
       .papilot-inline-close,.note-return-toggle{display:inline-flex;align-items:center;justify-content:center;flex:none;width:24px;height:24px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--text-2);cursor:pointer}
       .papilot-inline-close:hover,.note-return-toggle:hover{background:var(--bg-muted);color:var(--text)}
-      .note-return-toggle[data-returned=true]{color:var(--primary);background:var(--accent-soft)}
+      .note-return-toggle[data-returned=true]{color:var(--accent);background:var(--accent-soft)}
       .note-disposition{display:inline-flex;align-items:center;margin-left:auto;flex:none}
       .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
       .papilot-inline-error,.note-return-error{font-size:11.5px;color:var(--red)}
@@ -399,7 +399,7 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
       .papilot-inline-spinner{display:inline-block;width:10px;height:10px;border:1.5px solid currentColor;border-top-color:transparent;border-radius:50%;animation:papilot-spin .6s linear infinite}
       .papilot-compare-toggle-host{display:contents}
       .compare-actions button.papilot-compare-note-toggle{--compare-icon:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><path d='M15 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'/><path d='M14 3v5h6'/><path d='M8 13h8'/><path d='M8 17h5'/></svg>");color:var(--text-2)}
-      .compare-actions button.papilot-compare-note-toggle[aria-expanded="true"]{background:var(--accent-soft);color:var(--primary)}
+      .compare-actions button.papilot-compare-note-toggle[aria-expanded="true"]{background:var(--accent-soft);color:var(--accent)}
       .papilot-compare-notes{position:absolute;inset-block-start:0;inset-inline-start:calc(100% + 8px);display:flex;flex-direction:column;gap:8px;inline-size:min(290px,max(190px,calc((100vw - var(--papilot-rail,0px))/2 - 52px)));max-block-size:280px;overflow-y:auto;padding:10px 12px;border:1px solid var(--line-strong,var(--line));border-radius:10px;background:var(--bg);box-shadow:0 4px 16px rgb(0 0 0/.14);font:12px/1.45 var(--sans);color:var(--text-2);text-align:start}
       .papilot-compare-notes[data-papilot-flip="up"]{inset-block-start:auto;inset-block-end:0}
       .papilot-compare-notes:empty{display:none}
@@ -412,8 +412,8 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
       .papilot-compare-note-tabs::-webkit-scrollbar{display:none}
       .papilot-compare-note-tabs button{flex:none;min-width:24px;height:20px;padding:0 6px;border:0;border-radius:5px;background:transparent;color:var(--text-3);font:500 11px/20px var(--sans);font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color .15s,color .15s}
       .papilot-compare-note-tabs button:hover:not([aria-pressed=true]){color:var(--text);background:color-mix(in srgb,var(--text) 6%,transparent)}
-      .papilot-compare-note-tabs button[aria-pressed=true]{color:var(--primary);background:var(--accent-soft);font-weight:600}
-      .papilot-compare-note-tabs button:focus-visible{outline:2px solid var(--primary);outline-offset:-1px}
+      .papilot-compare-note-tabs button[aria-pressed=true]{color:var(--accent);background:var(--accent-soft);font-weight:600}
+      .papilot-compare-note-tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
       @keyframes papilot-spin{to{transform:rotate(360deg)}}
       @media(prefers-reduced-motion:reduce){.papilot-inline-spinner{animation:none}.papilot-inline-tab,.papilot-compare-note-tabs button{transition:none}}
       @media(forced-colors:active){

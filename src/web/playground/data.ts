@@ -42,7 +42,42 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
     copied: {}, hiddenSuggestions: [], taskSettings: {}, openedPresets: {}, replays: {}, repository: seedGit(),
   });
   let local = seed();
+  const seedFiles: Record<string, string> = { ...seedGit().versions[0].files };
   const originalMain = local.repository.versions.at(-1)!.files['main.tex'];
+  const findUnitSpan = (sourceText: string, unit: RoundDetail['units'][number]): [number, number] | null => {
+    if (unit.whole_file) return [0, sourceText.length];
+    // A change can be as short as "an", so its recorded offset places it, not a search.
+    const at = unit.text_ops?.[0][1];
+    if (at !== undefined && sourceText.startsWith(unit.old_text, at)) return [at, at + unit.old_text.length];
+    if (!unit.old_text) return null;
+    const matches: number[] = [];
+    for (let at = sourceText.indexOf(unit.old_text); at >= 0; at = sourceText.indexOf(unit.old_text, at + 1)) matches.push(at);
+    if (!matches.length) return null;
+    if (matches.length === 1) return [matches[0], matches[0] + unit.old_text.length];
+    const lineOf = (offset: number) => sourceText.slice(0, offset).split('\n').length;
+    matches.sort((a, b) => Math.abs(lineOf(a) - unit.old_start) - Math.abs(lineOf(b) - unit.old_start));
+    return [matches[0], matches[0] + unit.old_text.length];
+  };
+  const alignedRound = (id: string): RoundDetail => {
+    const detail = rounds[id];
+    const units = detail.units.map(unit => {
+      const before = seedFiles[unit.file];
+      const span = before !== undefined ? findUnitSpan(before, unit) : null;
+      if (!span || unit.whole_file) return unit;
+      const startLine = before.slice(0, span[0]).split('\n').length;
+      const delta = startLine - unit.old_start;
+      if (!delta) return unit;
+      return {
+        ...unit,
+        old_start: unit.old_start + delta,
+        old_end: unit.old_end + delta,
+        new_start: unit.new_start + delta,
+        new_end: unit.new_end + delta,
+        ops: unit.ops.map(([tag, a, b, c, d]) => [tag, a + delta, b + delta, c + delta, d + delta] as typeof unit.ops[number]),
+      };
+    });
+    return { ...detail, units };
+  };
   const notify = () => globalThis.dispatchEvent?.(new Event('papilot:manuscript'));
   const files = ['main.tex', 'assets/agents.tex', 'references.bib', 'README.md'];
   const initial: ManuscriptBuild = { status: 'ready', current: true, document: 'main.tex', key: pdfKey, pages, builtAt: createdAt, tree: tree(local.repository) };
@@ -195,12 +230,15 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
     return { id, where: `Page ${note.page + 1}`, quote: note.quote, comment: note.comment, ...('group' in note ? { group: note.group } : {}), ...('kind' in note ? { kind: note.kind } : {}), ...('stamp' in note ? { stamp: note.stamp } : {}) } as NoteSummary;
   });
   function noteResults(example: { id: string; notes?: string[] }): NoteResult[] {
-    const detail = rounds[example.id], itemId = `${example.id}-prompt`, notes = planNotes(example);
+    const detail = alignedRound(example.id), itemId = `${example.id}-prompt`, notes = planNotes(example);
+    // A change's own text holds only the words it replaces: look for a note's quote in the lines it touches.
+    const touchedText = (unit: RoundDetail['units'][number]) => unit.whole_file ? unit.old_text
+      : seedFiles[unit.file]?.split('\n').slice(unit.old_start - 1, unit.old_end).join('\n') ?? unit.old_text;
     if (progress(example.id) && !progress(example.id)!.done) return notes.map((note, index) => ({ key: `${itemId}:${index}`, itemId, index, note, round: null, state: 'waiting', changes: [] }));
     return notes.map((note, index): NoteResult => {
       const changes: NoteResult['changes'] = [...detail.sections.flatMap(section => section.blocks.filter(block => block.kind === 'change')), ...detail.loose].flatMap((block, stop) => {
         if (block.kind !== 'change') return [];
-        const units = detail.units.filter(unit => block.units.includes(unit.id) && unit.old_text.normalize('NFKC').includes(note.quote.normalize('NFKC'))).map(unit => unit.id);
+        const units = detail.units.filter(unit => block.units.includes(unit.id) && touchedText(unit).normalize('NFKC').includes(note.quote.normalize('NFKC'))).map(unit => unit.id);
         if (!units.length) return [];
         const states = new Set(units.map(id => local.reviews[example.id].decisions[id]));
         return [{ round: 1, stop, units, state: states.size === 1 ? [...states][0] : 'mixed', match: 'quote' }];
@@ -277,7 +315,7 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
       knownPages.set(pdfKey, pages.length);
       build = initial;
       clearBuildAssets();
-      const drafts = storage.keys?.().filter(key => key.startsWith(`papilot:source-draft:${projectId}:`)) || [];
+      const drafts = storage.keys?.().filter(key => key.startsWith(`papilot:source-draft:${projectId}:`) || key.startsWith('papilot:source-draft:task:')) || [];
       // Remove durable edits before saving the seed: quota failures must not
       // resurrect old progress when the reset button reloads the page.
       for (const key of [storageKey, ...drafts, 'papilot:new-task', 'papilot:new-task-request', 'papilot:task', 'papilot:page', 'papilot:panels', 'papilot:selected-notes', `papilot:commit:${projectId}`, ...[...plans, reviewPlan].flatMap(plan => [`papilot:review-notes:${plan.id}`, `papilot:draft:${plan.id}`])]) {
@@ -294,6 +332,23 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
     }
     // The note drawer uses the same prepared comparison and local decision
     // journal as the iframe. Opening a note never calls an AI or asks for a download.
+    const taskSourceRoute = path.match(/^\/tasks\/([^/]+)\/source$/);
+    if (taskSourceRoute && rounds[taskSourceRoute[1]] && body === undefined) {
+      const id = taskSourceRoute[1], detail = rounds[id], review = local.reviews[id];
+      const file = new URLSearchParams(route.split('?')[1]).get('file') || 'main.tex';
+      const before = seedFiles[file];
+      if (before === undefined) throw new Error('Source file not found.');
+      const spans = detail.units
+        .filter(unit => unit.file === file && unit.kind !== 'binary' && review.decisions[unit.id] !== 'rejected')
+        .flatMap(unit => {
+          const span = findUnitSpan(before, unit);
+          return span ? [{ start: span[0], end: span[1], replacement: unit.new_text }] : [];
+        })
+        .sort((a, b) => b.start - a.start);
+      let text = before;
+      for (const { start, end, replacement } of spans) text = text.slice(0, start) + replacement + text.slice(end);
+      return { file, text, revision: hash(text), base: before, before, round: 1, reviewed: false, reverted: [], readOnly: true, focus: [0, 0], passage: [0, 0], drifted: false } satisfies SourceFile;
+    }
     const optionRoute = path.match(/^\/tasks\/([^/]+)\/note-options(\/preview)?$/);
     if (optionRoute && rounds[optionRoute[1]]) {
       const [, id, preview] = optionRoute, query = new URLSearchParams(route.split('?')[1]);
@@ -318,7 +373,7 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
       const [, id, action] = match, review = local.reviews[id];
       if (progress(id) && !progress(id)!.done) throw new Error('The demo is still preparing this comparison.');
       if (body === undefined && action === '/state') return pageState(id);
-      if (body === undefined && action === '/rounds/1') return rounds[id];
+      if (body === undefined && action === '/rounds/1') return alignedRound(id);
       if (body === undefined && action === '/rounds/1/references') return { checks: {}, confirmed: {}, pending: 0 };
       if (action === '/decide' && body !== undefined) {
         const input = body as { id: string; round: number; action: ActionKind; changes: string[]; body?: string };

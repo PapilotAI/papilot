@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import Fastify from 'fastify';
 import staticFiles from '@fastify/static';
-import { chromium, expect } from './playwright.mjs';
+import { afterRender, chromium, expect } from './playwright.mjs';
 import { reviewStrip } from './review-strip-fixture.mjs';
 import { readyRequirements } from './required-tools-fixture.mjs';
 import { annotateReviewState, rewriteReviewHtml } from '../src/server/review.ts';
@@ -60,7 +60,8 @@ try {
     ],
   });
   let detail = makeDetail(1, `${prefix}/files/full-v1.pdf`);
-  let changesDetail = { ...makeDetail(1, `${prefix}/changes/pdf/1`), task: 'changes' };
+  const changeActions = [];
+  let changesDetail = { ...makeDetail(1, `${prefix}/changes/pdf/1`), pdfBefore: `${prefix}/changes/pdf/1`, task: 'changes' };
   await page.addInitScript(() => {
     localStorage.setItem('papilot:task', '');
     localStorage.setItem('papilot:project', 'paper');
@@ -100,7 +101,8 @@ try {
     }
     if (relative.startsWith('/files/')) return route.fulfill(reviewStrip('Revised paragraph.', 612, 35, 12, 60, 24));
     if (relative.startsWith('/api/changes/rounds/')) return route.fulfill({ json: changesDetail });
-    if (relative.startsWith('/api/changes/state')) return route.fulfill({ json: { task: 'changes', title: 'Uncommitted changes', csrf: 'fixture', closed: false, state: 'reviewing', latest: 1, round: 1, revision: 'after', decisions: { edit: 'pending', 'edit-2': 'pending' }, comments: {}, undo: null, job: null } });
+    if (relative === '/api/changes/decide') changeActions.push(route.request().postDataJSON().action);
+    if (relative === '/api/changes/state' || relative === '/api/changes/decide') return route.fulfill({ json: { task: 'changes', title: 'Uncommitted changes', csrf: 'fixture', closed: false, state: 'reviewing', latest: 1, round: 1, revision: 'after', decisions: { edit: 'pending', 'edit-2': 'pending' }, comments: {}, undo: null, job: null } });
     if (/\/rounds\/\d+$/.test(relative)) return route.fulfill({ json: detail });
     if (relative.endsWith('/look')) return route.fulfill({ json: { ok: true } });
     if (relative.endsWith('/state')) return route.fulfill({ json: annotateReviewState({ task: task.name, title: task.title, csrf: 'fixture', closed: false, state: 'reviewing', latest: detail.round, history: [{ number: detail.round, created: 1 }], round: detail.round, revision: 'after', deferred: task.deferred, decisions: { edit: 'pending', 'edit-2': 'pending' }, comments: {}, undo: null, job: null }, [task]) });
@@ -125,14 +127,36 @@ try {
   await healthy(manuscriptBar, 'Manuscript after replacement PDF load');
   await page.screenshot({ path: path.join(output, '01-manuscript-working.png') });
 
-  // Manuscript keeps its PDF | Changes switch, and Changes displays uncommitted diffs directly on the full PDF.
-  await manuscriptBar.locator('.pdf-modes').getByRole('button', { name: 'Changes', exact: true }).click();
+  // Uncommitted displays changes directly on the full PDF.
+  await manuscriptBar.locator('.pdf-modes').getByRole('button', { name: 'Uncommitted', exact: true }).click();
   const manuscriptFrame = page.frameLocator('.manuscript .review-frame');
   await expect(manuscriptFrame.locator('.paper-page')).toHaveCount(2);
   await expect(manuscriptFrame.locator('.change.current')).toBeVisible();
   await expect(page.locator('.manuscript .review-host-bar .pdf-modes')).toBeVisible();
   await healthy(page.locator('.manuscript .review-host-bar'), 'Manuscript uncommitted Changes on FullPaper');
   await page.screenshot({ path: path.join(output, '02-manuscript-changes-full-pdf.png') });
+  // Side by side sits right after the zoom control in the PDF toolbar, not in the viewer's bar.
+  const hostSideBySide = page.locator('.manuscript .review-host-bar').getByRole('button', { name: 'Side by side', exact: true });
+  await expect(hostSideBySide).toHaveAttribute('aria-pressed', 'false');
+  assert.equal(await hostSideBySide.evaluate(el => el.previousElementSibling?.matches('.pdf-zoom') ?? false), true, 'side by side follows the zoom control');
+  await expect(manuscriptFrame.locator('button.layout-toggle')).toHaveCount(0);
+  await hostSideBySide.click();
+  await expect(hostSideBySide).toHaveAttribute('aria-pressed', 'true');
+  await expect(manuscriptFrame.locator('.compare-page').first()).toBeVisible();
+  await page.screenshot({ path: path.join(output, '02b-manuscript-changes-side-by-side.png') });
+  await hostSideBySide.click();
+  await expect(hostSideBySide).toHaveAttribute('aria-pressed', 'false');
+  // Exercise both bindings on the same visible change. Only Reject may revert.
+  const revert = manuscriptFrame.locator('.change.current .actions .reject');
+  await expect(revert).toHaveAttribute('aria-keyshortcuts', 'r');
+  await revert.scrollIntoViewIfNeeded();
+  await expect(revert).toBeInViewport();
+  await afterRender(page);
+  await revert.press('a');
+  await afterRender(page);
+  assert.deepEqual(changeActions, [], 'Accept must never revert an uncommitted edit');
+  await revert.press('r');
+  await expect.poll(() => changeActions).toEqual(['reject']);
   await page.locator('.manuscript .review-host-bar .pdf-modes').getByRole('button', { name: 'PDF', exact: true }).click();
   await expect(page.locator('.manuscript .pdf-view')).toBeVisible();
 

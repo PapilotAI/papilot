@@ -13,6 +13,7 @@ import { findCommand } from '../engine/src/core/platform.mjs';
 import { _electron as electron, expect } from './playwright.mjs';
 import { selectOption, selectedValue } from './select.mjs';
 import { checkDesktopNotifications } from './check-desktop-notifications.mjs';
+import { checkDesktopBrowser, checkDesktopBrowserRestart } from './check-desktop-browser.mjs';
 import { checkWindowsHitRegions } from './check-desktop-windows.mjs';
 import { assertInstalledTools } from './desktop-requirements.mjs';
 
@@ -83,17 +84,29 @@ if (packaged) {
 // disposable Docker container whose kernel disallows nested user namespaces.
 const launch = () => electron.launch({ executablePath: packaged || require('electron'), args: packaged ? [] : ['.desktop/app'], env,
   chromiumSandbox: process.env.PAPILOT_DESKTOP_TEST_CONTAINER !== '1', timeout: 90000 });
-async function dismissInitialSetup(page) {
+async function dismissInitialSetup(page, { expectOnboarding = false } = {}) {
   const requirements = await (await fetch(`${new URL(page.url()).origin}/api/runtime/requirements`)).json();
   assertInstalledTools(requirements, env);
-  if (requirements.checks.some(check => !check.ok)) {
-    const setup = page.getByRole('dialog', { name: /^(Git|LaTeX)$/ });
-    await expect(setup).toBeVisible();
-    await setup.getByRole('button', { name: /^(Close|关闭)$/ }).click();
-    await expect(setup).toHaveCount(0);
+  const onboarding = page.locator('.onboarding-page');
+  if (expectOnboarding) {
+    await expect(onboarding).toBeVisible({ timeout: 30000 });
+  } else {
+    await expect(onboarding.or(page.locator('#task-sidebar'))).toBeVisible({ timeout: 30000 });
+  }
+  if (await onboarding.isVisible()) {
+    await page.getByRole('button', { name: /^(Next|下一步)$/ }).click();
+    const skipAgent = page.getByRole('button', { name: /^(Continue without an agent|暂不配置 Agent 继续)$/ });
+    const nextBtn = page.getByRole('button', { name: /^(Next|下一步)$/ });
+    if (await skipAgent.isVisible()) await skipAgent.click();
+    else await nextBtn.click();
+    const skipStart = page.getByRole('button', { name: /^(Start without an agent|暂不配置 Agent 直接开始)$/ });
+    const startBtn = page.getByRole('button', { name: /^(Start|开始)$/ });
+    if (await skipStart.isVisible()) await skipStart.click();
+    else await startBtn.click();
+    await expect(onboarding).toHaveCount(0);
   }
 }
-let application, origin;
+let application, origin, browserCheck;
 try {
   application = await launch();
   assert.equal(await application.evaluate(() => process.arch), process.arch);
@@ -115,7 +128,7 @@ try {
     assert.equal(connectStatus.tunnel?.cloudflared?.source, 'bundled', 'Packaged desktop reports bundled cloudflared source');
     assert.equal(connectStatus.tunnel?.cloudflared?.version, CLOUDFLARED_VERSION);
   }
-  await dismissInitialSetup(page);
+  await dismissInitialSetup(page, { expectOnboarding: true });
   const demo = state.projects[0];
   const manuscript = await (await fetch(`${origin}/api/projects/${demo.id}/manuscript`)).json();
   assert.equal(manuscript.build.status, 'ready', 'The first PDF is ready without a local TeX build');
@@ -252,11 +265,13 @@ try {
     // and re-clicking it while Settings is open on another page switches back.
     await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('check-updates').click());
     await expect(settings).toBeVisible();
-    await expect(settings.locator('#settings-title')).toHaveText(/^(Updates|版本更新)$/);
+    await expect(settings.locator('#settings-title')).toHaveText(/^(General|常规|通用)$/);
+    await expect(settings.locator('#settings-updates')).toBeFocused();
     await settings.locator('[data-settings-page="git"]').click();
     await expect(settings.locator('#settings-title')).toHaveText('Git');
     await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('check-updates').click());
-    await expect(settings.locator('#settings-title')).toHaveText(/^(Updates|版本更新)$/);
+    await expect(settings.locator('#settings-title')).toHaveText(/^(General|常规|通用)$/);
+    await expect(settings.locator('#settings-updates')).toBeFocused();
     await close();
   }
   // Verify Electron's real net.request adapter handles 302 manual redirects (GitHub Releases pattern).
@@ -425,6 +440,7 @@ try {
   await expect(page.getByRole('menuitemradio', { name: /^(Open in a new window|在新窗口中打开)$/ })).toBeVisible();
   await expect(page.getByRole('menuitemradio', { name: /^(Float over the page|浮动在页面上方)$/ })).toHaveCount(0);
   await page.keyboard.press('Escape');
+  await expect(page.getByRole('menuitemradio', { name: /^(Open in a new window|在新窗口中打开)$/ })).toBeHidden();
   const sourceTab = page.locator('[data-tab="source"] [role=tab]'), from = await sourceTab.boundingBox(), pagesBox = await page.locator('.panel-middle').boundingBox();
   const [floated] = await Promise.all([application.waitForEvent('window'), (async () => {
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2); await page.mouse.down();
@@ -522,7 +538,7 @@ try {
   const settings = page.getByRole('button', { name: /^(Settings|设置)$/ });
   await checkDesktopNotifications(application, page, await (await fetch(`${origin}/api/state`)).json());
   await settings.click();
-  await page.getByRole('button', { name: /^(Updates|版本更新)$/ }).click();
+  await page.locator('[data-settings-page="general"]').click();
   const checkUpdate = page.getByRole('button', { name: /^(Check for updates|检查更新)$/ });
   if (packageManaged) {
     await expect(page.getByText(/^(Updates are managed outside Papilot\.|更新不由 Papilot 管理。)$/)).toBeVisible();
@@ -536,6 +552,7 @@ try {
   fs.mkdirSync('test-results', { recursive: true });
   await page.screenshot({ path: `test-results/desktop-${packaged ? 'packaged' : 'dev'}.png` });
   assert.deepEqual(errors, []);
+  browserCheck = await checkDesktopBrowser(application, page, data, `test-results/desktop-browser-${packaged ? 'packaged' : 'dev'}.png`);
   // View › Zoom In steps the saved interface size, which zooms the whole window.
   await zoomMenu('zoom-in'); await zoomMenu('zoom-in');
   await expect.poll(zoomFactor).toBeCloseTo(1.25);
@@ -567,6 +584,8 @@ try {
   const reopened = await application.firstWindow({ timeout: 90000 });
   await reopened.waitForURL(origin + '/');
   assert.equal(await reopened.evaluate(() => localStorage.getItem('papilot:desktop-smoke')), 'keep draft', 'Local preferences survive a desktop restart');
+  await checkDesktopBrowserRestart(application, reopened, browserCheck);
+  browserCheck = null;
   await expect.poll(zoomFactor, { message: 'Interface size survives a desktop restart' }).toBeCloseTo(1.25);
   await openSource(reopened);
   assert.deepEqual((await popoutWindow()).bounds, quitPlace, 'a pop-out closed with the main window reopens where it was');
@@ -647,7 +666,7 @@ try {
     try {
       const { view, address } = await opened();
       await view.getByRole('button', { name: /^(Settings|设置)$/ }).click();
-      await view.getByRole('button', { name: /^(Updates|版本更新)$/ }).click();
+      await view.locator('[data-settings-page="general"]').click();
       const channel = view.getByRole('combobox', { name: /Update channel|更新通道/ });
       if (await selectedValue(channel) === 'dev') await view.getByRole('button', { name: /^(Check for updates|检查更新)$/ }).click();
       else await selectOption(channel, 'dev');
@@ -688,6 +707,7 @@ try {
   }
   console.log(`Desktop smoke passed (${packaged ? 'packaged app' : 'development'}, ${health.version}).`);
 } finally {
+  await browserCheck?.fixture.close();
   await application?.close();
   fs.rmSync(data, { recursive: true, force: true });
 }

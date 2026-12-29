@@ -20,12 +20,12 @@ export function GitDiffView({ path, scopeLabel, revision, live = false, load, on
   const jumpTarget = useRef<number | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined, pending = false;
-    // Status and line counts can stay identical after an edit. Refresh mutable
-    // diffs directly, waiting for each request before scheduling the next one.
+    let pending = false;
+    // Status and line counts can stay identical after an edit: a live diff
+    // also reloads with the folder's revision, which `revision` includes, and
+    // on return to the window. One request runs at a time.
     const refresh = async () => {
       if (pending || controller.signal.aborted) return;
-      clearTimeout(timer);
       pending = true;
       try {
         const result = await load(path, controller.signal);
@@ -34,15 +34,8 @@ export function GitDiffView({ path, scopeLabel, revision, live = false, load, on
         if (!controller.signal.aborted) setError(error instanceof Error ? error.message : String(error));
       } finally {
         pending = false;
-        if (!controller.signal.aborted) {
-          setLoading(false);
-          if (live) timer = setTimeout(poll, 5000);
-        }
+        if (!controller.signal.aborted) setLoading(false);
       }
-    };
-    const poll = () => {
-      if (document.hidden) timer = setTimeout(poll, 5000);
-      else void refresh();
     };
     const resume = () => { if (!document.hidden) void refresh(); };
     setLoading(true); setError('');
@@ -52,7 +45,7 @@ export function GitDiffView({ path, scopeLabel, revision, live = false, load, on
       document.addEventListener('visibilitychange', resume);
     }
     return () => {
-      controller.abort(); clearTimeout(timer);
+      controller.abort();
       window.removeEventListener('focus', resume);
       document.removeEventListener('visibilitychange', resume);
     };
@@ -87,11 +80,12 @@ export function GitDiffView({ path, scopeLabel, revision, live = false, load, on
         <div className="git-diff-title" title={path}><strong>{path.slice(slash + 1)}</strong>{slash > 0 && <span>{path.slice(0, slash)}</span>}</div>
         {scopeLabel && <span className="git-diff-scope" title={scopeLabel}>{scopeLabel}</span>}
         {diff && <span className="git-diff-totals" aria-label={t('{added} lines added, {deleted} lines removed', { added: parsed.added, deleted: parsed.deleted })}><span className="add">+{parsed.added}</span><span className="del">−{parsed.deleted}</span></span>}
-        <div className="git-diff-navigation">
-          <span className="git-diff-position">{parsed.changes.length ? `${current + 1} / ${parsed.changes.length}` : ''}</span>
+        {/* A single change needs no position or steps. */}
+        {parsed.changes.length > 1 && <div className="git-diff-navigation">
+          <span className="git-diff-position">{`${current + 1} / ${parsed.changes.length}`}</span>
           <button type="button" className="icon-button" aria-label={t('Previous change')} title={t('Previous change')} disabled={!parsed.changes.length || current === 0} onClick={() => jump(current - 1)}><Icon name="arrowUp" size={15}/></button>
           <button type="button" className="icon-button" aria-label={t('Next change')} title={t('Next change')} disabled={!parsed.changes.length || current === parsed.changes.length - 1} onClick={() => jump(current + 1)}><Icon name="arrowDown" size={15}/></button>
-        </div>
+        </div>}
         {tools}
       </div>
     </div>

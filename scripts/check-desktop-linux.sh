@@ -20,6 +20,7 @@ if [[ "${1:-}" == --dir ]]; then exit 0; fi
 # The binary preflight uses the matching build resources; the launched backend
 # and renderer below come from the AppImage's own temporary extraction.
 image=("$PWD"/release/desktop/*.AppImage)
+node scripts/check-desktop-appimage.mjs "${image[0]}"
 APPIMAGE_EXTRACT_AND_RUN=1 PAPILOT_DESKTOP_RESOURCES="$(dirname "$app")/resources" PAPILOT_DESKTOP_EXECUTABLE="${image[0]}" npm run test:desktop
 cp test-results/desktop-demo-packaged.png test-results/desktop-linux-appimage.png
 

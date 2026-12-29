@@ -310,7 +310,7 @@ function profileFixture(profile: typeof ACP_PROFILES[keyof typeof ACP_PROFILES],
       if (!message.method) return;
       const { id, method, params } = message;
       if (method === 'initialize') rpc.reply(id, { protocolVersion: 1, agentCapabilities: capabilities, authMethods: authMethods.map(id => ({ id })) });
-      else if (method === 'authenticate' && authError) rpc.send({ id, error: { code: -32000, message: 'Authentication required' } });
+      else if (method === 'authenticate' && authError) rpc.send({ id, error: { code: -32000, message: 'Authentication required', data: { details: 'token file missing' } } });
       else if (method === 'session/new' || method === 'session/resume' || method === 'session/load') rpc.reply(id, { sessionId: params.sessionId || `session-${++serial}`, ...structuredClone(session) });
       else if (method === 'session/prompt') onPrompt(message, rpc);
       else if (method === 'session/set_config_option') rpc.reply(id, { configOptions: session.configOptions?.map((option: any) => option.id === params.configId ? { ...option, currentValue: params.value } : option) });
@@ -881,6 +881,43 @@ test('DeepSeek desktop launch uses its selected app bundle and loads permissions
     assert.equal(launch.env.ELECTRON_RUN_AS_NODE, '1');
     assert.equal(launch.env.DSH_PERMISSION_MODE, 'workspace-write');
   } finally { f.agent.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('DeepSeek grouped ACP model options preserve group names as source and keep wire IDs', { timeout: 5000 }, async () => {
+  const session = {
+    configOptions: [
+      {
+        id: 'model',
+        category: 'model',
+        currentValue: '["deepseek-official","deepseek-v4-flash"]',
+        options: [
+          {
+            group: 'opengateway',
+            name: 'OpenGateway',
+            options: [{ value: '["opengateway","deepseek/deepseek-v4.1-flash-ultrafast"]', name: 'DeepSeek V4.1 Flash UltraFast' }],
+          },
+          {
+            group: 'deepseek-official',
+            name: 'DeepSeek',
+            options: [{ value: '["deepseek-official","deepseek-v4-flash"]', name: 'deepseek-v4-flash' }],
+          },
+        ],
+      },
+      structuredClone(deepseekPermissionOption),
+    ],
+  };
+  const f = profileFixture(ACP_PROFILES.deepseek, session, () => assert.fail('Discovery must not prompt'));
+  try {
+    await f.agent.start();
+    const models = (await f.agent.request('model/list')).data;
+    assert.deepEqual(
+      models.map((m: any) => ({ model: m.model, displayName: m.displayName, source: m.source, isDefault: m.isDefault })),
+      [
+        { model: '["opengateway","deepseek/deepseek-v4.1-flash-ultrafast"]', displayName: 'DeepSeek V4.1 Flash UltraFast', source: 'OpenGateway', isDefault: false },
+        { model: '["deepseek-official","deepseek-v4-flash"]', displayName: 'deepseek-v4-flash', source: 'DeepSeek', isDefault: true },
+      ],
+    );
+  } finally { f.agent.close(); }
 });
 
 test('DeepSeek keeps its sandbox preset and its "other" tools show as commands and edits', { timeout: 5000 }, async () => {

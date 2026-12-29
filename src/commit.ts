@@ -1,4 +1,5 @@
 import { LANGUAGES, type Language } from '../engine/src/locales.ts';
+import type { GitStatus } from './shared.ts';
 
 // What the Git panel leaves out of a commit unless chosen, and offers to add
 // to .gitignore: LaTeX's build output, minted's cache and macOS folder files.
@@ -10,6 +11,16 @@ export function ignorePattern(file: string): string | null {
   if (/(?:^|\/)_minted[^/]*\//.test(file)) return '_minted*/';
   const build = BUILD.exec(name);
   return build ? `*.${build[1]}` : null;
+}
+
+// The PDF comparison and Commit all skip newly generated files. A build
+// product already tracked in HEAD is part of the paper like any other file.
+export function includeUncommitted(path: string, added: boolean) {
+  return !added || !ignorePattern(path);
+}
+export function uncommittedFiles(git: GitStatus | null | undefined) {
+  if (!Array.isArray(git?.files) || git.merging) return [];
+  return git.files.filter(({ path, status, index, matchesHead }) => !matchesHead && includeUncommitted(path, status === '?' || ['A', 'R', 'C'].includes(index ?? status)));
 }
 
 // An agent's reply as a commit message: without a code fence, a label or

@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { t } from './i18n.ts';
 import { ShortcutKeyboard, shortcutTone } from './shortcut-keyboard.tsx';
 import './shortcut-settings.css';
+import { commandPaletteShortcutLabel } from './command-palette-search.ts';
 import { workspaceModifierLabel, workspaceShortcutLabel } from './workspace-switch.ts';
 import { bindingLabel, defaults, keyBinding, reservedBinding, resolveShortcuts, saveShortcutBindings, saveShortcuts, shortcutActions, useShortcutBindings, useShortcuts, type ShortcutAction } from './shortcuts.ts';
 
@@ -13,8 +14,8 @@ export function ShortcutSettings() {
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   const keyLabel = (binding: string) => mac ? bindingLabel(binding).replace(/⌘\+/g, '⌘').replace(/Ctrl\+/g, '⌃').replace(/Alt\+/g, '⌥').replace(/Shift\+/g, '⇧') : bindingLabel(binding);
   const labels: Record<ShortcutAction, [string, string]> = {
-    accept: [t('Accept change'), t('Accept the current proposal. In Changes, stage or unstage it.')],
-    reject: [t('Reject change'), t('Reject the current proposal. In Changes, revert it.')],
+    accept: [t('Accept change'), t('Accept the current proposal.')],
+    reject: [t('Reject change'), t('Reject the current proposal. In Uncommitted, revert the change.')],
     comment: [t('Request a revision'), t('Write feedback on the current proposed change.')],
     next: [t('Next change'), t('Move to the next visible change.')],
     previous: [t('Previous change'), t('Move to the previous visible change.')],
@@ -50,9 +51,12 @@ export function ShortcutSettings() {
   }
   return <div className="shortcut-settings settings-page">
     <section className="shortcut-system">
-      <h3 className="settings-section-title">{t('Switch tasks and manuscript')}</h3>
+      <h3 className="settings-section-title">{t('Workspace navigation')}</h3>
       <p className="settings-intro">{t('Hold {key} and press ` to cycle. Shift reverses; release {key} to switch. Esc cancels.', { key: workspaceModifierLabel })}</p>
-      <dl><div><dt>{t('Switch tasks and manuscript')}</dt><dd><kbd>{workspaceShortcutLabel}</kbd></dd></div></dl>
+      <dl>
+        <div><dt>{t('Command palette')}</dt><dd><kbd>{commandPaletteShortcutLabel(mac)}</kbd></dd></div>
+        <div><dt>{t('Switch tasks and manuscript')}</dt><dd><kbd>{workspaceShortcutLabel}</kbd></dd></div>
+      </dl>
     </section>
     <section className="shortcut-system">
       <h3 className="settings-section-title">{t('Anchors')}</h3>

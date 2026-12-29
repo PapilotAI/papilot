@@ -15,7 +15,7 @@
 ### 写作与审阅
 
 - **[PDF 批注与阅读](guide/zh-CN/annotate-and-read.md)** — PDF 标注工具（`Q`/`T`/`M`/`P`/`D`/`E`/`V`）、`My notes` 管理、引用预览、阅读锚点、裁切白边与只读 `/ai-review`。
-- **[审阅、应用与提交](guide/zh-CN/review-and-save.md)** — 排版对比审阅、参考文献核验、Accept/Apply/Commit/Sync 边界、被拒批注退回与手动编辑 LaTeX 源码。
+- **[审阅、应用与提交](guide/zh-CN/review-and-save.md)** — 排版对比审阅、参考文献核验、Accept/Apply/Commit 边界、**Uncommitted** 视图、被拒批注退回与手动编辑 LaTeX 源码。
 
 ### 智能体与定制
 

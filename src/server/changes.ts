@@ -1,23 +1,25 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DATA, ENGINE } from './paths.ts';
+import { sameText, withEolOf } from '../../engine/src/core/eol.ts';
 import { mergeInProgress, workingTree } from './manuscript.ts';
-import { ignorePattern } from '../commit.ts';
+import { includeUncommitted } from '../commit.ts';
 import { checker, confirmations, engine as referenceEngine } from './references.ts';
 
 // The manuscript's uncommitted changes as a PDF comparison: the last commit
 // against the working tree, rendered by the review engine like a task's round
-// and shown in its viewer. Each change can be staged or unstaged in the real
-// index, or reverted on disk; a revert can be undone. A commit then takes what
-// is staged, so one set of edits can become several commits.
+// and shown in its viewer. Each change can be reverted on disk, and a revert
+// can be undone. Committing takes every change; choosing what a commit takes,
+// by staging, is left to the Git panel.
 
 type Op = ['equal' | 'replace' | 'insert' | 'delete', number, number, number, number];
 export interface Unit { id: string; file: string; status: 'added' | 'deleted' | 'modified'; kind: string; whole_file: boolean; ops: Op[]; text_ops?: Op[]; old_start: number; old_end: number; new_start: number; new_end: number; old_text: string; new_text: string; truncated: boolean }
 type Decision = 'pending' | 'accepted' | 'rejected' | 'commented';
-export type ChangeAction = 'stage' | 'unstage' | 'revert';
-interface Round { number: number; before: string; after: string; key: string; units: Unit[]; folder: string; warnings: string[]; decisions: Record<string, Decision>; pdf?: string; markdown?: { file: string; before: string; after: string }; baselineErrors?: string[]; revisedErrors?: string[] }
+export type ChangeAction = 'revert';
+interface Round { number: number; before: string; after: string; key: string; units: Unit[]; folder: string; warnings: string[]; decisions: Record<string, Decision>; pdf?: string; pdfBefore?: string; markdown?: { file: string; before: string; after: string }; baselineErrors?: string[]; revisedErrors?: string[] }
 interface Job { key: string; phase: 'build' | 'render'; status: 'running' | 'failed'; created: number; error?: string; details?: string[]; log?: string }
 interface Snapshot { before: string | null; after: string }
 interface Entry { mode: string; sha: string }
@@ -50,29 +52,18 @@ async function engine() {
 // committed lines with the same text; reverting another change leaves both.
 export const signature = (unit: Unit) => createHash('sha256').update(JSON.stringify([unit.file, unit.status, unit.old_start, unit.old_end, unit.old_text, unit.new_text, unit.text_ops?.map(op => [op[1], op[2]])])).digest('hex').slice(0, 24);
 
-// Where a change sits in the committed file and in the working file, as line ranges.
+// Where a change sits in the committed file, as a line range.
 const headRange = (unit: Unit): [number, number] => [unit.ops[0][1], unit.ops[unit.ops.length - 1][2]];
-const workRange = (unit: Unit): [number, number] => [unit.ops[0][3], unit.ops[unit.ops.length - 1][4]];
 // Two line ranges meet when they overlap, or when one is empty and sits inside or at the edge of the other.
 const meets = ([a, b]: [number, number], [c, d]: [number, number]) => a === b || c === d ? a <= d && c <= b : a < d && c < b;
 
-// The index's lines with one change's working-tree lines staged: every
-// difference between the index and the working file inside the change.
-export function stageLines(index: string[], work: string[], range: [number, number], opcodes: (a: string[], b: string[]) => Op[]) {
-  const result = [...index];
-  for (const [tag, i, j, x, y] of opcodes(index, work).reverse()) if (tag !== 'equal' && meets([x, y], range)) result.splice(i, j - i, ...work.slice(x, y));
-  return result;
-}
-// The index's lines with one change unstaged: the committed lines back in its place.
+// The index's lines with one change unstaged: the committed lines back in its
+// place. A reverted change leaves the index too, if the Git panel staged it.
 export function unstageLines(head: string[], index: string[], range: [number, number], opcodes: (a: string[], b: string[]) => Op[]) {
   const result = [...index];
   for (const [tag, i, j, x, y] of opcodes(head, index).reverse()) if (tag !== 'equal' && meets([i, j], range)) result.splice(x, y - x, ...head.slice(i, j));
   return result;
 }
-// A change is staged when the index already has the working tree's text there.
-export const stagedLines = (index: string[], work: string[], range: [number, number], opcodes: (a: string[], b: string[]) => Op[]) =>
-  !opcodes(index, work).some(([tag, , , x, y]) => tag !== 'equal' && meets([x, y], range));
-
 // A path's index entry, if it has one.
 function indexEntry(repo: any, file: string): Entry | null {
   const [mode, sha] = repo.text(['ls-files', '-s', '-z', '--', file]).split(/\s+/);
@@ -151,24 +142,9 @@ export class Changes {
     const comparison = this.comparison(projectId), key = `${snapshot.before}:${snapshot.after}:${comparison.settingsVersion}`;
     if (comparison.current?.key === key) return comparison.current.units;
     const { Repo, loadProject, isFigure, diffUnitsAsync } = await engine(), project = loadProject(root, undefined, this.document);
-    const units = (await diffUnitsAsync(new Repo(root), snapshot.before!, snapshot.after, file => isFigure(project, file))).filter(unit => !(unit.status === 'added' && ignorePattern(unit.file)));
+    const units = (await diffUnitsAsync(new Repo(root), snapshot.before!, snapshot.after, file => isFigure(project, file))).filter(unit => includeUncommitted(unit.file, unit.status === 'added'));
     comparison.current = { key, units };
     return units;
-  }
-
-  // Which of the current changes are staged, read from the index.
-  private async staged(root: string, snapshot: Snapshot, units: Unit[]) {
-    const { Repo, splitLines, textOf, opcodes, textEdits } = await engine(), repo = new Repo(root);
-    const files = [...new Set(units.map(unit => unit.file))];
-    const [work, index] = await Promise.all([repo.blobsAsync(snapshot.after, files), repo.blobsAsync('', files)]);
-    const staged = new Set<string>();
-    for (const unit of units) {
-      const ready = unit.whole_file ? same(index[unit.file], work[unit.file])
-        : unit.text_ops ? !textEdits(textOf(index[unit.file]) ?? '', textOf(work[unit.file]) ?? '').some(op => unit.text_ops!.some(u => meets([op[3], op[4]], [u[3], u[4]])))
-        : index[unit.file] !== null && stagedLines(splitLines(textOf(index[unit.file]) ?? ''), splitLines(textOf(work[unit.file]) ?? ''), workRange(unit), opcodes);
-      if (ready) staged.add(unit.id);
-    }
-    return staged;
   }
 
   // Compile both trees once the working tree, the last commit or the choice
@@ -183,7 +159,7 @@ export class Changes {
       const { Builder, BuildError, buildDate, Repo, loadProject, withUnits, render, sourceComparison } = await engine();
       const project = loadProject(root, undefined, this.document), repo = new Repo(root), number = comparison.next++;
       const units = await this.units(projectId, root, snapshot), folder = path.join(this.dir, projectId, String(number));
-      let warnings: string[] = [], pdf: string | undefined, markdown: Round['markdown'], baselineErrors: string[] | undefined, revisedErrors: string[] | undefined;
+      let warnings: string[] = [], pdf: string | undefined, pdfBefore: string | undefined, markdown: Round['markdown'], baselineErrors: string[] | undefined, revisedErrors: string[] | undefined;
       fs.rmSync(folder, { recursive: true, force: true }); fs.mkdirSync(folder, { recursive: true });
       if (project.format === 'markdown') {
         markdown = {
@@ -212,8 +188,10 @@ export class Changes {
         baselineErrors = old.errors;
         revisedErrors = next.errors;
         pdf = next.pdf;
+        // The last commit compiled in full too, for side by side.
+        pdfBefore = old.pdf;
       } else fs.writeFileSync(path.join(folder, 'round.json'), JSON.stringify({ units: {}, sections: [], loose: [] }));
-      comparison.rounds.push({ number, before: snapshot.before!, after: snapshot.after, key, units, folder, warnings, decisions: {}, pdf, markdown, baselineErrors, revisedErrors });
+      comparison.rounds.push({ number, before: snapshot.before!, after: snapshot.after, key, units, folder, warnings, decisions: {}, pdf, pdfBefore, markdown, baselineErrors, revisedErrors });
       // The viewer may still show the round before; older ones go.
       for (const old of comparison.rounds.splice(0, Math.max(0, comparison.rounds.length - 3))) fs.rmSync(old.folder, { recursive: true, force: true });
       if (comparison.job === job) comparison.job = null;
@@ -224,19 +202,18 @@ export class Changes {
   }
 
   // What the viewer polls, in the review engine's page state shape: the
-  // latest comparison, and for the round it shows, which changes are staged
-  // (accepted), unstaged (pending), reverted (rejected) or edited since.
+  // latest comparison, and for the round it shows, which changes are still on
+  // disk (pending), reverted (rejected) or edited since.
   async state(projectId: string, root: string, csrf: string, number?: number) {
     const comparison = this.comparison(projectId), snapshot = await this.snapshot(projectId, root);
     this.schedule(projectId, root, snapshot);
     const latest = comparison.rounds.at(-1) ?? null, round = comparison.rounds.find(item => item.number === number) ?? latest;
-    let decisionLock: string | null = mergeInProgress(root) ? 'Finish or abort the merge in the Git panel before staging or reverting changes.' : null;
+    let decisionLock: string | null = mergeInProgress(root) ? 'Finish or abort the merge in the Git panel before reverting changes.' : null;
     if (round && snapshot.before && round.before === snapshot.before) {
-      const units = await this.units(projectId, root, snapshot), staged = await this.staged(root, snapshot, units);
-      const current = new Map(units.map(unit => [signature(unit), unit]));
+      const current = new Set((await this.units(projectId, root, snapshot)).map(signature));
       round.decisions = Object.fromEntries(round.units.map(unit => {
-        const key = signature(unit), found = current.get(key);
-        return [unit.id, found ? (staged.has(found.id) ? 'accepted' : 'pending') : comparison.reverted.has(key) ? 'rejected' : 'commented'];
+        const key = signature(unit);
+        return [unit.id, current.has(key) ? 'pending' : comparison.reverted.has(key) ? 'rejected' : 'commented'];
       }));
     } else if (round) decisionLock ??= 'The last commit changed. The comparison is being updated.';
     const job = comparison.job, decisions = round?.decisions ?? {}, values = Object.values(decisions);
@@ -253,6 +230,92 @@ export class Changes {
     };
   }
 
+  private async describeSnapshotForCli(projectId: string, root: string, snapshot: Snapshot) {
+    const comparison = this.comparison(projectId);
+    const { Repo } = await engine();
+    const repo = new Repo(root);
+    const headCommit = (await repo.textAsync(['rev-parse', '--verify', '--quiet', 'HEAD'], { check: false })).trim() || null;
+    const units = snapshot.before ? await this.units(projectId, root, snapshot) : [];
+    const dirtyFiles = [...new Set(units.map(unit => unit.file))];
+    const merging = mergeInProgress(root);
+    const indirect = this.indirectChanges();
+    const targetKey = `${snapshot.before}:${snapshot.after}:${indirect}:${comparison.settingsVersion}`;
+    const matchingRound = comparison.rounds.find(item => item.key === targetKey) ?? null;
+    const latest = comparison.rounds.at(-1) ?? null;
+    const job = comparison.job;
+    const state = !snapshot.before
+      ? 'no_commits'
+      : matchingRound
+        ? 'ready'
+        : job?.status === 'running' && job.key === targetKey
+          ? 'building'
+          : job?.status === 'failed' && job.key === targetKey
+            ? 'build_failed'
+            : 'stale';
+    return {
+      scope: 'head-to-working-tree' as const,
+      base: { kind: 'HEAD' as const, commit: headCommit },
+      beforeTree: snapshot.before,
+      afterTree: snapshot.after,
+      dirty: dirtyFiles.length > 0,
+      dirtyFiles,
+      mergeInProgress: merging,
+      state,
+      round: matchingRound?.number ?? null,
+      latestRound: latest?.number ?? null,
+      unitCount: units.length,
+      units: units.slice(0, 60).map(u => ({ id: u.id, file: u.file, status: u.status, kind: u.kind, oldLines: [u.old_start, u.old_end], newLines: [u.new_start, u.new_end] })),
+      truncatedUnits: units.length > 60,
+      warnings: matchingRound?.warnings ?? [],
+      ...(job?.status === 'failed' && job.key === targetKey ? { error: job.error || 'The comparison could not be built.', errorDetails: job.details ?? [] } : {}),
+    };
+  }
+
+  /**
+   * Read-only CLI status of HEAD-to-working-tree comparison.
+   * Always takes a fresh snapshot (bypassing the 1s cache) without triggering a build.
+   */
+  async statusForCli(projectId: string, root: string, document?: string) {
+    const target = document !== undefined ? this.forDocument(projectId, document) : this;
+    const snapshot = await target.snapshot(projectId, root, true);
+    return target.describeSnapshotForCli(projectId, root, snapshot);
+  }
+
+  /**
+   * Forces a fresh snapshot and schedules a HEAD-to-working-tree comparison build.
+   * When wait=true, waits strictly until the round matching that exact snapshot
+   * finishes and reports status for that exact snapshot (never drifting or timing out silently).
+   */
+  async buildForCli(projectId: string, root: string, wait = false, document?: string) {
+    const target = document !== undefined ? this.forDocument(projectId, document) : this;
+    const comparison = target.comparison(projectId);
+    const snapshot = await target.snapshot(projectId, root, true);
+    if (!snapshot.before) return target.describeSnapshotForCli(projectId, root, snapshot);
+    const indirect = target.indirectChanges();
+    const targetKey = `${snapshot.before}:${snapshot.after}:${indirect}:${comparison.settingsVersion}`;
+    target.schedule(projectId, root, snapshot);
+    if (wait) {
+      const deadline = Date.now() + 170_000;
+      let settled = false;
+      while (Date.now() < deadline) {
+        const matched = comparison.rounds.find(item => item.key === targetKey);
+        if (matched) { settled = true; break; }
+        const job = comparison.job;
+        if (!job) {
+          target.schedule(projectId, root, snapshot);
+        } else if (job.status === 'failed' && job.key === targetKey) {
+          settled = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 150));
+      }
+      if (!settled) {
+        throw Object.assign(new Error('Comparison build timed out before finishing the requested snapshot.'), { code: 'BUILD_TIMEOUT', statusCode: 504 });
+      }
+    }
+    return target.describeSnapshotForCli(projectId, root, snapshot);
+  }
+
   detail(projectId: string, number: number) {
     const round = this.comparison(projectId).rounds.find(item => item.number === number);
     if (!round) throw Object.assign(new Error('This comparison is out of date. Refresh the page.'), { statusCode: 404 });
@@ -265,11 +328,13 @@ export class Changes {
       ...(round.revisedErrors?.length ? { revisedErrors: round.revisedErrors } : {}),
       // The working tree compiles in full, so its PDF shows the whole paper.
       ...(round.pdf ? { pdf: `/review/${projectId}/changes/pdf/${round.number}` } : {}),
+      ...(round.pdf && round.pdfBefore ? { pdfBefore: `/review/${projectId}/changes/pdf/${round.number}?version=before` } : {}),
       ...(round.markdown ? { markdown: round.markdown } : {}),
       ...(render.references ? { references: render.references } : {}),
+      ...(render.pageColumns?.length ? { pageColumns: render.pageColumns } : {}),
     };
   }
-  private rendered(round: Round): { units: Record<string, object>; sections: unknown[]; loose: unknown[]; references?: unknown } {
+  private rendered(round: Round): { units: Record<string, object>; sections: unknown[]; loose: unknown[]; references?: unknown; pageColumns?: unknown[] } {
     try { return JSON.parse(fs.readFileSync(path.join(round.folder, 'round.json'), 'utf8')); } catch { return { units: {}, sections: [], loose: [] }; } // An empty comparison has no render.
   }
 
@@ -301,8 +366,8 @@ export class Changes {
     return { places: await more(round.folder, unit) };
   }
 
-  pdf(projectId: string, number: number) {
-    const file = this.comparison(projectId).rounds.find(item => item.number === number)?.pdf;
+  pdf(projectId: string, number: number, before = false) {
+    const round = this.comparison(projectId).rounds.find(item => item.number === number), file = before ? round?.pdfBefore : round?.pdf;
     if (!file || !fs.existsSync(file)) throw Object.assign(new Error('This comparison is out of date. Refresh the page.'), { statusCode: 404 });
     return file;
   }
@@ -321,7 +386,7 @@ export class Changes {
     if (!round) throw conflict('This comparison is out of date. Wait for it to update.');
     const snapshot = await this.snapshot(projectId, root, true);
     if (round.before !== snapshot.before) throw conflict('The last commit changed. Wait for the comparison to update.');
-    if (mergeInProgress(root)) throw conflict('Finish or abort the merge in the Git panel before staging or reverting changes.');
+    if (mergeInProgress(root)) throw conflict('Finish or abort the merge in the Git panel before reverting changes.');
     const current = new Map((await this.units(projectId, root, snapshot)).map(unit => [signature(unit), unit]));
     const units = ids.map(id => {
       const shown = round.units.find(unit => unit.id === id);
@@ -333,8 +398,8 @@ export class Changes {
     return { comparison, snapshot, units };
   }
 
-  // Stage or unstage writes the index only; revert writes the files too, and
-  // keeps what it replaced for undo.
+  // Revert writes the files, and the index where the Git panel staged the
+  // change, and keeps what it replaced for undo.
   async act(
     projectId: string,
     root: string,
@@ -346,6 +411,7 @@ export class Changes {
   ) {
     const { comparison, snapshot, units } = await this.chosen(projectId, root, number, ids);
     const { Repo, splitLines, textOf, opcodes, textEdits, revertUnits } = await engine(), repo = new Repo(root);
+    if (action !== 'revert') throw new Error('Changes can only be reverted here.');
     const files = [...new Set(units.map(unit => unit.file))];
     const head = repo.blobs(snapshot.before, files), work = repo.blobs(snapshot.after, files), index = repo.blobs('', files);
     const lines = (data: Buffer | null) => splitLines(textOf(data) ?? '');
@@ -369,76 +435,73 @@ export class Changes {
       if (next.join('') !== lines(index[file]).join('')) writeIndex(file, next);
     };
     const revert: Revert = { id: randomUUID(), files: [], signatures: units.map(signature) };
-    if (action === 'revert') {
-      // Validate and compute every file's revert before mutating disk or the index.
-      const planned = files.map(file => {
-        const part = units.filter(unit => unit.file === file), whole = part.some(unit => unit.whole_file);
-        const absolute = path.join(root, file);
-        const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
-        if (stat && !stat.isFile()) throw new Error(`${file} is not a regular file, so it cannot be reverted here.`);
-        const headMode = head[file] === null ? null : repo.mode(snapshot.before, file);
-        if (headMode && headMode !== '100644' && headMode !== '100755') throw new Error(`${file} is not a regular file, so it cannot be reverted here.`);
-        const disk = readBytes(absolute);
-        if (!same(disk, work[file])) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
-        const next = head[file] !== null && !whole ? revertUnits(head[file], work[file], part) : null;
-        if (head[file] !== null && !whole && next === null) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
-        return { file, part, whole, absolute, next };
-      });
-      const applied: Revert['files'] = [];
-      try {
-        for (const item of planned) {
-          // Re-check right before mutating each file so a concurrent edit
-          // during an earlier file's revert is detected and never overwritten.
-          const stat = fs.lstatSync(item.absolute, { throwIfNoEntry: false });
-          if (stat && !stat.isFile()) throw new Error(`${item.file} is not a regular file, so it cannot be reverted here.`);
-          const disk = readBytes(item.absolute);
-          if (!same(disk, work[item.file])) throw conflict(`${item.file} changed on disk since this comparison. Wait for it to update.`);
-          const record: Revert['files'][number] = {
-            path: item.file,
-            disk,
-            diskMode: stat ? stat.mode & 0o777 : null,
-            written: null,
-            index: entry(item.file),
-            indexAfter: null,
-          };
-          applied.push(record);
-          if (head[item.file] === null) { repo.run(['rm', '--cached', '-q', '--ignore-unmatch', '--', item.file]); fs.rmSync(item.absolute, { force: true }); }
-          else if (item.whole) repo.run(['checkout', 'HEAD', '--', item.file]);
-          else { fs.writeFileSync(item.absolute, item.next!); unstage(item.file, item.part); }
-          record.written = readBytes(item.absolute);
-          record.indexAfter = entry(item.file);
+    // The file on disk is the one compared when its bytes are the snapshot's,
+    // or when Git, under the repository's own line-ending rules for it, would
+    // store it as the snapshot's text; then the two differ in line endings alone.
+    const onDisk = (file: string, absolute: string, disk: Buffer | null): 'exact' | 'normalized' | null => {
+      if (same(disk, work[file])) return 'exact';
+      if (!sameText(disk, work[file])) return null;
+      const stored = execFileSync('git', ['hash-object', '--path', file, '--', absolute], { cwd: root }).toString().trim();
+      return stored === repo.text(['rev-parse', `${snapshot.after}:${file}`]) ? 'normalized' : null;
+    };
+    // Validate and compute every file's revert before mutating disk or the index.
+    const planned = files.map(file => {
+      const part = units.filter(unit => unit.file === file), whole = part.some(unit => unit.whole_file);
+      const absolute = path.join(root, file);
+      const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
+      if (stat && !stat.isFile()) throw new Error(`${file} is not a regular file, so it cannot be reverted here.`);
+      const headMode = head[file] === null ? null : repo.mode(snapshot.before, file);
+      if (headMode && headMode !== '100644' && headMode !== '100755') throw new Error(`${file} is not a regular file, so it cannot be reverted here.`);
+      const disk = readBytes(absolute);
+      // The snapshot has Git's stored text, which may differ from disk in line endings alone.
+      const state = onDisk(file, absolute, disk);
+      if (!state) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
+      const next = head[file] !== null && !whole ? revertUnits(head[file], work[file], part) : null;
+      if (head[file] !== null && !whole && next === null) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
+      // Where Git converts this file's line endings, the reverted text takes
+      // the file's; otherwise it is Git's exactly.
+      const normalized = state === 'normalized';
+      return { file, part, whole, absolute, normalized, next: next && normalized ? withEolOf(next, disk) : next };
+    });
+    const applied: Revert['files'] = [];
+    try {
+      for (const item of planned) {
+        // Re-check right before mutating each file so a concurrent edit
+        // during an earlier file's revert is detected and never overwritten.
+        const stat = fs.lstatSync(item.absolute, { throwIfNoEntry: false });
+        if (stat && !stat.isFile()) throw new Error(`${item.file} is not a regular file, so it cannot be reverted here.`);
+        const disk = readBytes(item.absolute);
+        if (!onDisk(item.file, item.absolute, disk)) throw conflict(`${item.file} changed on disk since this comparison. Wait for it to update.`);
+        const record: Revert['files'][number] = {
+          path: item.file,
+          disk,
+          diskMode: stat ? stat.mode & 0o777 : null,
+          written: null,
+          index: entry(item.file),
+          indexAfter: null,
+        };
+        applied.push(record);
+        if (head[item.file] === null) { repo.run(['rm', '--cached', '-q', '--ignore-unmatch', '--', item.file]); fs.rmSync(item.absolute, { force: true }); }
+        else if (item.whole) {
+          repo.run(['checkout', 'HEAD', '--', item.file]);
+          const restored = item.normalized && readBytes(item.absolute), text = restored && withEolOf(restored, disk);
+          if (text && restored && !text.equals(restored)) fs.writeFileSync(item.absolute, text);
         }
-      } catch (error) {
-        comparison.snapshot = undefined;
-        for (const record of applied.reverse()) {
-          try { restoreDisk(root, record); } catch { /* Best-effort rollback of already-mutated files. */ }
-          try { restoreIndex(repo, record, false); } catch { /* Best-effort rollback of already-mutated index entries. */ }
-        }
-        throw error;
+        else { fs.writeFileSync(item.absolute, item.next!); unstage(item.file, item.part); }
+        record.written = readBytes(item.absolute);
+        record.indexAfter = entry(item.file);
       }
-      revert.files.push(...applied);
-    } else {
-      for (const file of files) {
-        const part = units.filter(unit => unit.file === file), whole = part.some(unit => unit.whole_file);
-        if (action === 'stage') {
-          if (whole) repo.run(['add', '-A', '--', file]);
-          else {
-            let next = index[file] === null ? lines(head[file]) : lines(index[file]);
-            for (const unit of part) {
-              if (unit.text_ops) {
-                const target = textOf(work[file]) ?? ''; let text = next.join('');
-                for (const [, i, j, x, y] of textEdits(text, target).reverse())
-                  if (unit.text_ops.some(u => meets([x, y], [u[3], u[4]]))) text = text.slice(0, i) + target.slice(x, y) + text.slice(j);
-                next = [text];
-              } else next = stageLines(next, lines(work[file]), workRange(unit), opcodes);
-            }
-            writeIndex(file, next);
-          }
-        } else unstage(file, part);
+    } catch (error) {
+      comparison.snapshot = undefined;
+      for (const record of applied.reverse()) {
+        try { restoreDisk(root, record); } catch { /* Best-effort rollback of already-mutated files. */ }
+        try { restoreIndex(repo, record, false); } catch { /* Best-effort rollback of already-mutated index entries. */ }
       }
+      throw error;
     }
-    if (action === 'revert') { comparison.undo = revert; revert.signatures.forEach(key => comparison.reverted.add(key)); }
-    onApplied?.({ base: snapshot.before || 'root', signatures: revert.signatures, ...(action === 'revert' ? { revertId: revert.id } : {}) });
+    revert.files.push(...applied);
+    comparison.undo = revert; revert.signatures.forEach(key => comparison.reverted.add(key));
+    onApplied?.({ base: snapshot.before || 'root', signatures: revert.signatures, revertId: revert.id });
     comparison.snapshot = undefined;
     return this.state(projectId, root, csrf, number);
   }

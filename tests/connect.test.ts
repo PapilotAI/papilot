@@ -3669,9 +3669,11 @@ test('Astra Pass 2 account, tunnel ownership, remote browser OAuth, and proxy re
     let forwardedUpstreamCount = 0;
     let lastProxyUrlPassed: string | null | undefined;
     const dnsCheckedHosts: string[] = [];
-    const savedHttpsProxy = process.env.HTTPS_PROXY;
-    const savedNoProxy = process.env.NO_PROXY;
+    const savedProxy = new Map(['HTTPS_PROXY', 'NO_PROXY', 'https_proxy', 'no_proxy'].map(key => [key, process.env[key]]));
     try {
+      // proxy-from-env prefers lowercase variables over the uppercase ones under test.
+      delete process.env.https_proxy;
+      delete process.env.no_proxy;
       process.env.HTTPS_PROXY = 'http://127.0.0.1:6152';
       process.env.NO_PROXY = 'no-proxy.papilot.app';
 
@@ -3791,10 +3793,10 @@ test('Astra Pass 2 account, tunnel ownership, remote browser OAuth, and proxy re
       assert.equal(forwardedUpstreamCount, 0, 'Buffered write must NOT forward to upstream after clearAll()');
       assert.equal(replyCode, 401);
     } finally {
-      if (savedHttpsProxy === undefined) delete process.env.HTTPS_PROXY;
-      else process.env.HTTPS_PROXY = savedHttpsProxy;
-      if (savedNoProxy === undefined) delete process.env.NO_PROXY;
-      else process.env.NO_PROXY = savedNoProxy;
+      for (const [key, value] of savedProxy) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   } finally {
     await connect.close();

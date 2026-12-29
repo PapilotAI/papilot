@@ -31,6 +31,11 @@ const version = name => crypto.createHash('sha256').update(fs.readFileSync(path.
 // rollback or while the next release is still being prepared.
 const release = process.env.PAPILOT_SITE_RELEASE ?? JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(release)) throw new Error('PAPILOT_SITE_RELEASE must be a stable version.');
+// The folder with this release's installers. The deploy passes the CDN's once
+// every file is there; the playground's download menu uses the same links.
+const downloads = process.env.PAPILOT_SITE_DOWNLOADS || `https://github.com/PapilotAI/papilot/releases/download/v${release}`;
+if (!/^https:\/\/[\w.-]+(?:\/[\w.-]+)+$/.test(downloads)) throw new Error('PAPILOT_SITE_DOWNLOADS must be an HTTPS folder without a trailing slash.');
+process.env.VITE_PLAYGROUND_INSTALLERS = `${downloads}/Papilot-${release}-`;
 // The deploy passes the repository's star count, as GitHub abbreviates it
 // (364, 1.2k); local builds stay offline and leave the header button without it.
 const stars = process.env.PAPILOT_SITE_STARS;
@@ -59,6 +64,7 @@ for (const locale of locales) {
     .replace('<!-- wechat-topbar -->', locale === 'zh-CN' ? wechatTopbar : '')
     .replace('<!-- wechat-footer -->', locale === 'zh-CN' ? wechatFooter : '')
     .replace('<!-- analytics -->', analytics)
+    .replaceAll('{{downloads}}', downloads)
     .replaceAll('{{version}}', release)
     .replace('<!-- github-stars -->', starCount)
     .replace(/<link rel="alternate"[^>]*>/g, '')

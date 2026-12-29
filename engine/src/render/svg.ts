@@ -8,6 +8,22 @@ interface HayroExports {
   doc_open(ptr: number, len: number): number;
   doc_close(handle: number): void;
   page_svg(handle: number, pageIndex: number): number;
+  page_svg_crop(
+    handle: number,
+    pageIndex: number,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+  ): number;
+  crop_svg_str(
+    ptr: number,
+    len: number,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+  ): number;
   page_glyphs(handle: number, pageIndex: number): number;
   output_ptr(): number;
   clear_output(): void;
@@ -82,8 +98,7 @@ export function pageGlyphOutlines(
     outline: GlyphOutline;
     used: boolean;
   };
-  const grid = new Map<string, Entry[]>();
-  const key = (cx: number, cy: number) => `${cx}:${cy}`;
+  const grid = new Map<number, Map<number, Entry[]>>();
   try {
     const view = new DataView(api.memory.buffer, api.output_ptr(), length);
     for (let off = 0; off + 44 <= length; off += 44) {
@@ -101,11 +116,17 @@ export function pageGlyphOutlines(
                 view.getFloat32(off + 40, true),
               ]
             : undefined,
-        k = key(Math.floor(x / cell), Math.floor(y / cell));
-      let bucket = grid.get(k);
+        cx = Math.floor(x / cell),
+        cy = Math.floor(y / cell);
+      let column = grid.get(cx);
+      if (!column) {
+        column = new Map();
+        grid.set(cx, column);
+      }
+      let bucket = column.get(cy);
       if (!bucket) {
         bucket = [];
-        grid.set(k, bucket);
+        column.set(cy, bucket);
       }
       bucket.push({
         x,
@@ -129,9 +150,12 @@ export function pageGlyphOutlines(
             cy = Math.floor(ty / cell);
           let best: Entry | undefined,
             bestDist = tol;
-          for (let dx = -1; dx <= 1; dx++)
+          // Equal distances keep the first match, in column then row order.
+          for (let dx = -1; dx <= 1; dx++) {
+            const column = grid.get(cx + dx);
+            if (!column) continue;
             for (let dy = -1; dy <= 1; dy++) {
-              const bucket = grid.get(key(cx + dx, cy + dy));
+              const bucket = column.get(cy + dy);
               if (!bucket) continue;
               for (const entry of bucket) {
                 if (entry.used) continue;
@@ -145,6 +169,7 @@ export function pageGlyphOutlines(
                 }
               }
             }
+          }
           if (!best) return undefined;
           best.used = true;
           driftX = best.x - ox;
@@ -156,7 +181,25 @@ export function pageGlyphOutlines(
   };
 }
 
-export function cropSvg(
+export function renderPageSvgCrop(
+  handle: number,
+  pageIndex: number,
+  [left, top, right, bottom]: Rect,
+): string {
+  const api = hayro();
+  const length = api.page_svg_crop(handle, pageIndex, left, top, right, bottom);
+  if (length < 0)
+    throw new Error(`hayro-svg could not crop page ${pageIndex + 1}`);
+  try {
+    return Buffer.from(api.memory.buffer, api.output_ptr(), length).toString(
+      "utf8",
+    );
+  } finally {
+    api.clear_output();
+  }
+}
+
+function cropSvgHeaderOnly(
   svg: string,
   [left, top, right, bottom]: Rect,
 ): string {
@@ -171,4 +214,28 @@ export function cropSvg(
     .slice(0, selfClosing ? end - 1 : end)
     .replace(/\s+(?:viewBox|width|height)="[^"]*"/g, "");
   return `${open} viewBox="${x} ${y} ${width} ${height}" width="${width}" height="${height}"${selfClosing ? "/>" : ">"}${svg.slice(end + 1)}`;
+}
+
+export function cropSvg(svg: string, [left, top, right, bottom]: Rect): string {
+  const api = hayro();
+  const input = Buffer.from(svg, "utf8");
+  if (!input.length) return svg;
+  const ptr = api.wasm_alloc(input.length);
+  if (!ptr) return cropSvgHeaderOnly(svg, [left, top, right, bottom]);
+  try {
+    new Uint8Array(api.memory.buffer, ptr, input.length).set(input);
+    const length = api.crop_svg_str(ptr, input.length, left, top, right, bottom);
+    if (length < 0) return cropSvgHeaderOnly(svg, [left, top, right, bottom]);
+    try {
+      return Buffer.from(
+        api.memory.buffer,
+        api.output_ptr(),
+        length,
+      ).toString("utf8");
+    } finally {
+      api.clear_output();
+    }
+  } finally {
+    api.wasm_dealloc(ptr, input.length);
+  }
 }

@@ -167,22 +167,23 @@ try {
   await modelsStep('menu');
   assert.equal(await models.locator('.model-menu').isVisible(), true, 'the model menu opens below the chat');
   await modelsStep('switched');
-  assert.equal(await models.locator('.models-chip b').innerText(), 'Claude');
+  assert.equal(await models.locator('.models-chip b').innerText(), 'Opus 5.6');
   assert.equal(await models.locator('.chat-bubble').first().isVisible(), true, 'the conversation stays in the task');
   assert.equal(await models.locator('.chat-reply.chat-old').isVisible(), true, "the first agent's reply stays too");
   await modelsStep('done');
   assert.deepEqual(await models.locator('.chat-thread > *').evaluateAll(items => items.filter(item => item.checkVisibility()).map(item => item.className)), ['chat-bubble', 'chat-reply chat-old', 'chat-bubble models-follow', 'chat-reply models-answer'], 'the next request and its answer follow the same conversation');
   assert.equal(await models.getByText(/Restarted/).count(), 0, 'switching agents does not restart the task');
 
-  // On the phone a tap accepts each change in turn, and the capsule then
-  // gives way to the annotation tools.
+  // On the phone a tap accepts each change in turn. The toolbar counts what is
+  // decided, and the decisions leave once nothing is left, not the tools.
   const handset = page.locator('[data-scene=phone]');
   await handset.scrollIntoViewIfNeeded();
   await page.mouse.move(1, 1);
   await page.waitForFunction(() => document.querySelectorAll('[data-scene=phone] .review-change[data-state=accepted]').length === 1);
-  assert.equal(await handset.locator('.phone-count').innerText(), '2 / 2', 'the next change is current');
+  assert.equal(await handset.locator('.phone-count').innerText(), '1 / 2', 'one of two changes is decided');
+  assert.equal(await handset.locator('.phone-decide').isVisible(), true, 'the next change is still to decide');
   await page.waitForFunction(() => document.querySelectorAll('[data-scene=phone] .review-change[data-state=accepted]').length === 2);
-  assert.equal(await handset.locator('.phone-tools').isVisible(), true, 'the tools return once nothing is left to decide');
+  assert.equal(await handset.locator('.phone-tools').isVisible(), true, 'the tools stay');
   assert.equal(await handset.locator('.phone-decide').isVisible(), false);
 
   // Searching a conference in the New document dialog finds the template its
@@ -366,6 +367,7 @@ try {
   const windowsPage = await windowsContext.newPage();
   watch(windowsPage);
   const version = process.env.PAPILOT_SITE_RELEASE ?? JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
+  const installers = process.env.PAPILOT_SITE_DOWNLOADS || `https://github.com/PapilotAI/papilot/releases/download/v${version}`;
   for (const width of [1440, 320]) {
     await windowsPage.setViewportSize({ width, height: 900 });
     for (const locale of Object.keys(languages)) {
@@ -377,7 +379,7 @@ try {
         await windowsPage.locator(button).click();
         assert.equal(await windowsPage.locator(`${list} .download-group`).first().getAttribute('data-os'), 'windows');
         const downloads = await windowsPage.locator(`${list} [data-download-platform=windows]`).evaluateAll(links => links.map(link => link.href));
-        assert.deepEqual(downloads, ['', '-portable'].map(suffix => `https://github.com/PapilotAI/papilot/releases/download/v${version}/Papilot-${version}-win-x64${suffix}.exe`));
+        assert.deepEqual(downloads, ['', '-portable'].map(suffix => `${installers}/Papilot-${version}-win-x64${suffix}.exe`));
         const box = await windowsPage.locator(list).boundingBox();
         assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 900, `Windows ${locale}/${width}: ${list} fits`);
         if (button === '#download-button' && ['en', 'zh-CN'].includes(locale)) await windowsPage.screenshot({ path: `test-results/site/windows-${locale}-${width}.png` });
@@ -425,6 +427,16 @@ try {
         return { scene: app.dataset.scene, bottom: target.bottom - pane.top, height: pane.height };
       }));
       for (const panel of panels) assert.ok(panel.bottom <= panel.height - 6, `${locale}/${width}: ${panel.scene} content stays inside its pane`);
+      // Feedback waiting in the composer makes it taller: the messages above
+      // give way, so the send button stays in the window.
+      const overhang = await page.locator('[data-scene=revise]').evaluate(app => {
+        const draft = app.querySelector('.chat-draft'), shown = draft.classList.contains('on');
+        draft.classList.add('on');
+        const below = app.querySelector('.chat-composer').getBoundingClientRect().bottom - app.getBoundingClientRect().bottom;
+        draft.classList.toggle('on', shown);
+        return below;
+      });
+      assert.ok(overhang <= 0, `${locale}/${width}: the composer stays in its window while feedback waits`);
       if (width === 390 || width === 1440) {
         await page.screenshot({ path: `test-results/site/${locale}-${width}-hero.png` });
         for (const section of ['features', 'overleaf', 'anywhere']) await page.locator(`#${section}`).screenshot({ style: '.topbar{visibility:hidden!important}', path: `test-results/site/${locale}-${width}-${section}.png` });

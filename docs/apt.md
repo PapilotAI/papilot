@@ -31,7 +31,7 @@ The concrete package is `papilot-desktop`; it provides `papilot`. Upgrade it wit
 
 ## Maintainer architecture
 
-Signed APT metadata (`gpg.key`, `papilot.gpg`, `dists/stable/*`, and `by-hash` indexes) lives in [PapilotAI/apt](https://github.com/PapilotAI/apt) and is served via `https://papilot.ai/apt` by `site/worker.mjs`. Package downloads under `/apt/pool/...` issue an HTTP 302 redirect to the exact verified `.deb` asset on GitHub Releases while APT verifies the signed SHA-256 checksum.
+Signed APT metadata (`gpg.key`, `papilot.gpg`, `dists/stable/*`, and `by-hash` indexes) lives in [PapilotAI/apt](https://github.com/PapilotAI/apt) and is served via `https://papilot.ai/apt` by `site/worker.mjs`. Package downloads under `/apt/pool/...` issue an HTTP 302 redirect to the exact verified `.deb` on `cdn.papilot.ai`, or on GitHub Releases when the CDN does not have that version, while APT verifies the signed SHA-256 checksum.
 
 1. `PapilotAI/apt` holds `APT_GPG_PRIVATE_KEY` (Actions secret) and `APT_GPG_FINGERPRINT` (Actions variable) and syncs automatically every 30 minutes (or immediately when dispatched via `PACKAGES_DISPATCH_TOKEN`).
 2. `PapilotAI/papilot`'s Release workflow calls **Publish APT package** after all desktop installers are uploaded to dispatch an immediate sync (when `PACKAGES_DISPATCH_TOKEN` is set) and verify the live signed APT metadata.

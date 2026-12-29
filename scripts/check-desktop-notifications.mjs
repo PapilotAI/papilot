@@ -19,13 +19,14 @@ export async function checkDesktopNotifications(application, page, snapshot) {
   const calls = () => application.evaluate(() => globalThis.notificationCalls.map(n => ({ title: n.title, body: n.body, silent: n.silent })));
   const openSettings = async () => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await page.getByRole('button', { name: 'Notifications', exact: true }).click();
   };
   const fixture = structuredClone(snapshot);
   const task = { id: 'notification-fixture', projectId: fixture.projects[0].id, name: 'notification-fixture', title: 'Notification fixture', instructions: '', worktree: '/tmp/notification-fixture', threadId: null, turnId: null, model: null, status: 'running', createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null };
   fixture.tasks = [task];
   const route = route => route.fulfill({ json: fixture });
-  await page.route('**/api/state', route);
+  // The app names the paper on screen in a query, so match the path alone.
+  const stateUrl = url => url.pathname === '/api/state';
+  await page.route(stateUrl, route);
   await page.route('**/api/tasks/notification-fixture/items*', route => route.fulfill({ json: { items: [] } }));
   const nativeWindowState = () => application.evaluate(({ BrowserWindow }) => {
     const window = BrowserWindow.getAllWindows()[0];
@@ -136,7 +137,7 @@ export async function checkDesktopNotifications(application, page, snapshot) {
   } finally {
     await restoreWindowState();
     if (focusSession) { await focusSession.send('Emulation.setFocusEmulationEnabled', { enabled: true }); await focusSession.detach(); }
-    await page.unroute('**/api/state', route);
+    await page.unroute(stateUrl, route);
     await page.unroute('**/api/tasks/notification-fixture/items*');
     await page.evaluate(() => { localStorage.removeItem('papilot:notifications'); localStorage.removeItem('papilot:notifications:sound'); localStorage.setItem('papilot:task', ''); });
     await application.evaluate(({ Notification }) => {

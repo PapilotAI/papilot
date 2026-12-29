@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../src/server/store.ts';
+import { Memory } from '../src/server/memory.ts';
 import { Workspace, accountUsage, acceptedFiles, agentModel, lightModel } from '../src/server/workspace.ts';
 import { findSkill } from '../src/server/skills.ts';
 import { reviewInstructions } from '../src/conversation.ts';
@@ -662,7 +663,7 @@ test('concurrent retries with one request key persist only one run and message',
   } finally { f.close(); }
 });
 
-test('parallel distinct messages cannot both occupy the one queued slot', async () => {
+test('parallel distinct messages queue cleanly in FIFO order without overwriting each other', async () => {
   const gate = deferred<typeof feedback>();
   const f = fixture(async () => gate.promise);
   try {
@@ -671,10 +672,12 @@ test('parallel distinct messages cannot both occupy the one queued slot', async 
     const results = Promise.allSettled([first, second]);
     gate.resolve(feedback);
     const settled = await results;
-    assert.equal(settled.filter(result => result.status === 'fulfilled').length, 1);
-    assert.equal(settled.filter(result => result.status === 'rejected').length, 1);
-    assert.equal(f.store.runs().length, 1);
+    assert.equal(settled.filter(result => result.status === 'fulfilled').length, 2);
+    assert.equal(f.store.runs().length, 2);
     assert.equal(f.store.items(f.task.id).length, 1);
+    const snap = f.workspace.snapshot().tasks.find(t => t.id === f.task.id);
+    assert.equal(snap?.queuedRuns?.length, 1);
+    assert.equal(snap?.queuedRuns?.[0]?.text, 'Second instruction.');
   } finally { f.close(); }
 });
 
@@ -1719,6 +1722,17 @@ test('deletion waits for every pending comment and then removes only the selecte
   } finally { first.resolve(); second.resolve(); f.close(); }
 });
 
+test('deleting an AI review also removes the PDF it kept outside its worktree', async () => {
+  const f = fixture(deletionReview);
+  try {
+    const forgotten: string[] = [];
+    f.workspace.forgetReview = async task => { forgotten.push(task.id); };
+    f.store.updateTask(f.task.id, { mode: 'review' });
+    assert.deepEqual(await f.workspace.deleteTask(f.task.id), { ok: true });
+    assert.deepEqual(forgotten, [f.task.id]);
+  } finally { f.close(); }
+});
+
 test('in-flight deletion blocks all task mutations and a duplicate deletion request', async () => {
   const gate = deferred<typeof finishResponse>();
   const f = fixture(async (_method, route) => route.endsWith('/state') ? pageState : gate.promise);
@@ -2761,6 +2775,33 @@ for (const status of ['reviewing', 'interrupted'] as const) for (const mode of [
   } finally { f.close(); await disk.close(); }
 });
 
+test('applying a finished review records what its edits are measured from', async () => {
+  const { Fixture, METHOD, fakeRound } = await import(new URL('../engine/tests/ts/helpers.ts', import.meta.url).href);
+  const disk = new Fixture(), app = disk.app();
+  const f = fixture(async (method, route, body: any) => {
+    if (route.includes('/feedback')) return app.review.feedback('p-task');
+    if (method === 'POST' && route.endsWith('/apply')) return await app.delivery.apply('p-task', body.keepCurrent, body.mode, body.message);
+    return app.taskInfo('p-task');
+  });
+  try {
+    const target = app.tasks.create('p-task', 'Isolated revision', [], ['paper'], true);
+    disk.edit(target, METHOD, 'Method sentence 2.', 'Accepted isolated text.');
+    const round = fakeRound(app, target.name);
+    await app.review.decide(target.name, { id: 'accept-clean', action: 'accept', round: round.number, changes: round.units.map((unit: any) => unit.id) });
+    f.store.saveProject({ id: f.task.projectId, name: 'Paper', path: disk.root, createdAt: 1 });
+    f.store.updateTask(f.task.id, { worktree: target.worktree });
+    await f.workspace.refresh(f.task.id);
+    // Nothing reaches the paper until the author applies the review.
+    assert.doesNotMatch(disk.read(METHOD), /Accepted isolated text/);
+    assert.equal(f.store.task(f.task.id).review?.accepted, app.tasks.get('p-task').accepted);
+    const result = await f.workspace.applyTask(f.task.id);
+    assert.equal(result.delivery?.mode, 'workspace');
+    assert.match(disk.read(METHOD), /Accepted isolated text/);
+    // Measured from the task's base, so the Uncommitted view can trace its edits.
+    assert.equal(f.store.task(f.task.id).delivery?.from, app.tasks.get('p-task').base);
+  } finally { f.close(); await disk.close(); }
+});
+
 test('application conflicts automatically queue one AI suggestion and require review before saving', async () => {
   const { Fixture, METHOD, fakeRound } = await import(new URL('../engine/tests/ts/helpers.ts', import.meta.url).href);
   const disk = new Fixture(), app = disk.app();
@@ -2853,7 +2894,7 @@ test('the chosen conflict-resolution agent takes over a merge suggestion once it
     await wake();
     const merging = f.store.task(f.task.id);
     assert.equal(merging.agent, 'claude'); assert.equal(merging.model, 'opus'); assert.equal(merging.effort, 'high');
-    assert.equal(merging.permissions, 'full', 'the conflict agent starts from its own default permissions, not the task\'s');
+    assert.equal(merging.permissions, 'auto', 'the conflict agent starts from its own default permissions, not the task\'s');
     assert.equal(merging.handoff, true);
     assert.deepEqual(merging.mergeReturn, { agent: 'codex', model: 'codex-model', effort: 'xhigh' });
     assert.ok(claude.calls.some(call => call.method === 'turn/start'), 'the merge turn runs on the chosen agent');
@@ -3301,7 +3342,7 @@ test('creating an AI review skill task persists its snapshot and queues review-o
     await assert.rejects(f.workspace.createTask({ ...input, prepareReview: undefined, instructions: 'Edit it.' }), /Invalid task ID/);
     for (const agent of AGENT_IDS.filter(id => id !== 'collaboration' && id !== 'chatgpt')) {
       const selection = { ...input, id: `ai-review-client-${agent}`, agent };
-      if (['qoder', 'codebuddy', 'workbuddy', 'zcode'].includes(agent)) {
+      if (['qoder', 'codebuddy', 'workbuddy', 'omp', 'zcode'].includes(agent)) {
         await assert.rejects(f.workspace.createTask(selection), /The selected agent does not support read-only AI review\. Select another agent\./);
         assert.equal(f.store.findTask(selection.id), undefined);
         continue;
@@ -3517,6 +3558,247 @@ for (const lifecycle of ['start', 'resume', 'loaded', 'fallback'] as const) {
   });
 }
 
+test('Codex auto permissions override approvalsReviewer to auto_review and reset to user when returning to workspace', async () => {
+  const f = fixture();
+  try {
+    f.codex.ready = true;
+    f.codex.taskPermissionConfig = Codex.prototype.taskPermissionConfig.bind(f.codex);
+    const sandbox = { type: 'workspaceWrite', writableRoots: ['/configured-root'], networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true };
+    f.codex.handler = async (method, params) => {
+      if (method === 'config/read') return { config: { approvals_reviewer: null } };
+      if (method === 'thread/start' && params.ephemeral) return { thread: { id: 'probe' }, sandbox, approvalPolicy: 'on-request' };
+      if (method === 'thread/unsubscribe') return {};
+      return method === 'turn/start' ? { turn: { id: 'turn-auto' } } : { thread: { id: 'thread' } };
+    };
+    f.store.updateTask(f.task.id, { permissions: 'auto' });
+    await f.workspace.enqueue(f.task.id, 'Run with auto.', 'codex-auto-1', false);
+    await tick(); await tick();
+    const firstTurn = f.codex.calls.filter(c => c.method === 'turn/start').at(-1)!;
+    assert.equal(firstTurn.params.approvalsReviewer, 'auto_review');
+    await (f.workspace as any).notification({ method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn-auto', status: 'completed' } } }, 'codex');
+    await tick();
+    f.store.updateTask(f.task.id, { permissions: 'workspace' });
+    await f.workspace.enqueue(f.task.id, 'Run with workspace.', 'codex-auto-2', false);
+    await tick(); await tick();
+    const secondTurn = f.codex.calls.filter(c => c.method === 'turn/start').at(-1)!;
+    assert.equal(secondTurn.params.approvalsReviewer, 'user');
+  } finally { f.close(); }
+});
+
+test('Codex auto reviewer reset survives interrupted starts, reconnects, and cold resumes', async () => {
+  const f = fixture();
+  let restarted: Workspace | null = null;
+  try {
+    const sandbox = { type: 'workspaceWrite', writableRoots: ['/configured-root'], networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true };
+    f.codex.ready = true;
+    f.codex.taskPermissionConfig = Codex.prototype.taskPermissionConfig.bind(f.codex);
+    (f.workspace as any).loaded.clear();
+    f.store.updateTask(f.task.id, { threadId: null, permissions: 'auto' });
+    // Case 1: thread/start succeeds with auto_review, then turn/start fails with an uncertain transport error.
+    f.codex.handler = async (method, params) => {
+      if (method === 'config/read') return { config: { approvals_reviewer: null } };
+      if (method === 'thread/start' && params.ephemeral) return { thread: { id: 'probe' }, sandbox, approvalPolicy: 'on-request' };
+      if (method === 'thread/unsubscribe') return {};
+      if (method === 'thread/start') return { thread: { id: 'thread-interrupted' } };
+      if (method === 'turn/start') throw new Error('socket closed mid-turn');
+      return {};
+    };
+    await f.workspace.enqueue(f.task.id, 'Start auto turn.', 'codex-auto-interrupted', false);
+    await tick(); await tick();
+    assert.equal(f.store.task(f.task.id).threadId, 'thread-interrupted');
+    assert.equal(f.store.task(f.task.id).status, 'uncertain');
+
+    // Case 2: Cold resume in a fresh Workspace instance after restart, now switched to workspace.
+    f.store.updateTask(f.task.id, { status: 'idle', error: null, permissions: 'workspace' });
+    const coldCodex = new FakeCodex();
+    coldCodex.ready = true;
+    coldCodex.taskPermissionConfig = Codex.prototype.taskPermissionConfig.bind(coldCodex);
+    coldCodex.handler = async (method, params) => {
+      if (method === 'config/read') return { config: { approvals_reviewer: null } };
+      if (method === 'thread/start' && params.ephemeral) return { thread: { id: 'probe' }, sandbox, approvalPolicy: 'on-request' };
+      if (method === 'thread/unsubscribe') return {};
+      if (method === 'thread/resume') return { thread: { id: params.threadId } };
+      return { turn: { id: 'turn-reset' } };
+    };
+    const fakeReview: ReviewClient = {
+      url: 'http://unused',
+      token: 'test',
+      get: async <T>(route: string) => (route.includes('/feedback') ? feedback : route.includes('/jobs/') ? { status: 'done' } : summary) as T,
+      post: async <T>(route: string) => (route.endsWith('/publish') ? { job: 'job' } : summary) as T,
+    };
+    restarted = new Workspace(f.store, coldCodex as unknown as Codex, async () => fakeReview);
+    restarted.runtime.authenticated = true;
+    await restarted.enqueue(f.task.id, 'Resume with workspace.', 'codex-cold-resume', false);
+    await tick(); await tick();
+    const resumeCall = coldCodex.calls.find(c => c.method === 'thread/resume')!;
+    const turnCall = coldCodex.calls.find(c => c.method === 'turn/start')!;
+    assert.equal(resumeCall.params.approvalsReviewer, 'user', 'cold resume must reset approvalsReviewer on thread/resume');
+    assert.equal(turnCall.params.approvalsReviewer, 'user', 'cold resume must reset approvalsReviewer on turn/start');
+
+    // Case 3: An untracked thread whose thread/resume reports approvalsReviewer: 'auto_review' still resets on turn/start.
+    await (restarted as any).notification({ method: 'turn/completed', params: { threadId: 'thread-interrupted', turn: { id: 'turn-reset', status: 'completed' } } }, 'codex');
+    await tick();
+    (restarted as any).loaded.clear();
+    f.store.updateTask(f.task.id, { threadId: 'thread-legacy-auto', permissions: 'workspace' });
+    coldCodex.calls.length = 0;
+    coldCodex.handler = async (method, params) => {
+      if (method === 'config/read') return { config: { approvals_reviewer: null } };
+      if (method === 'thread/start' && params.ephemeral) return { thread: { id: 'probe' }, sandbox, approvalPolicy: 'on-request' };
+      if (method === 'thread/unsubscribe') return {};
+      if (method === 'thread/resume') return { thread: { id: params.threadId }, approvalsReviewer: 'auto_review' };
+      return { turn: { id: 'turn-legacy-reset' } };
+    };
+    await restarted.enqueue(f.task.id, 'Resume legacy auto thread.', 'codex-legacy-resume', false);
+    await tick(); await tick();
+    assert.equal(coldCodex.calls.find(c => c.method === 'turn/start')?.params.approvalsReviewer, 'user');
+
+    // Case 4: Disconnecting mid-turn during Auto keeps the persisted marker so reconnecting under Workspace resets approvalsReviewer.
+    await (restarted as any).notification({ method: 'turn/completed', params: { threadId: 'thread-legacy-auto', turn: { id: 'turn-legacy-reset', status: 'completed' } } }, 'codex');
+    await tick();
+    f.store.updateTask(f.task.id, { threadId: 'thread-disconnect-auto', permissions: 'auto' });
+    (restarted as any).loaded.add('thread-disconnect-auto');
+    coldCodex.calls.length = 0;
+    coldCodex.handler = async (method, params) => {
+      if (method === 'config/read') return { config: { approvals_reviewer: null } };
+      if (method === 'thread/start' && params.ephemeral) return { thread: { id: 'probe' }, sandbox, approvalPolicy: 'on-request' };
+      if (method === 'thread/unsubscribe') return {};
+      if (method === 'thread/resume') return { thread: { id: params.threadId } };
+      return { turn: { id: 'turn-disc-auto' } };
+    };
+    await restarted.enqueue(f.task.id, 'Start auto before disconnect.', 'codex-disc-auto', false);
+    await tick(); await tick();
+    assert.equal(coldCodex.calls.find(c => c.method === 'turn/start')?.params.approvalsReviewer, 'auto_review');
+    (restarted as any).disconnected('codex', new Error('connection dropped'));
+    await tick();
+    coldCodex.ready = true;
+    restarted.runtimes.codex.connected = true;
+    f.store.updateTask(f.task.id, { status: 'idle', error: null, permissions: 'workspace' });
+    coldCodex.calls.length = 0;
+    await restarted.enqueue(f.task.id, 'Resume workspace after disconnect.', 'codex-disc-workspace', false);
+    await tick(); await tick();
+    assert.equal(coldCodex.calls.find(c => c.method === 'thread/resume')?.params.approvalsReviewer, 'user', 'reconnect after disconnect must reset approvalsReviewer on thread/resume');
+    assert.equal(coldCodex.calls.find(c => c.method === 'turn/start')?.params.approvalsReviewer, 'user', 'reconnect after disconnect must reset approvalsReviewer on turn/start');
+
+    // Case 5: Permanent thread retirement (deleteTask and removeProject) cleans up codex-auto-thread preferences.
+    await (restarted as any).notification({ method: 'turn/completed', params: { threadId: 'thread-disconnect-auto', turn: { id: 'turn-disc-auto', status: 'completed' } } }, 'codex');
+    await tick();
+    f.store.savePreference('codex-auto-thread:thread-delete-me', true);
+    f.store.updateTask(f.task.id, { status: 'idle', threadId: 'thread-delete-me', error: null });
+    const delReview: ReviewClient = {
+      url: 'http://unused',
+      token: 'test',
+      get: async <T>() => ({ ...pageState, closed: true }) as T,
+      post: async <T>() => ({ task: f.task.name, finished: true }) as T,
+    };
+    const delWs = new Workspace(f.store, coldCodex as unknown as Codex, async () => delReview);
+    try {
+      await delWs.deleteTask(f.task.id);
+      assert.equal(f.store.preference('codex-auto-thread:thread-delete-me'), undefined, 'deleteTask must retire codex-auto-thread marker');
+      f.store.saveTask({ ...f.task, id: 'task-remove-proj', threadId: 'thread-remove-proj', status: 'idle' });
+      f.store.savePreference('codex-auto-thread:thread-remove-proj', true);
+      delWs.removeProject(f.task.projectId);
+      assert.equal(f.store.preference('codex-auto-thread:thread-remove-proj'), undefined, 'removeProject must retire codex-auto-thread markers');
+    } finally { delWs.close(); }
+  } finally { restarted?.close(); f.close(); }
+});
+
+test('restricted hosts preserve favorites belonging to non-allowed agents across subsequent unrestricted edits', () => {
+  const f = fixture();
+  let restricted: Workspace | null = null;
+  try {
+    f.workspace.setFavoriteModels([
+      { agent: 'claude', model: 'opus' },
+      { agent: 'codex', model: 'fast-model' },
+    ]);
+    restricted = new Workspace(f.store, f.codex as unknown as Codex, async () => ({ url: 'http://unused', token: 'test', get: async () => summary as any, post: async () => summary as any }), {}, ['codex']);
+    assert.deepEqual(restricted.favoriteModels, [{ agent: 'codex', model: 'fast-model' }]);
+    const fullCodexFavorites = Array.from({ length: 32 }, (_, idx) => ({ agent: 'codex' as const, model: `codex-model-${idx + 1}` }));
+    restricted.setFavoriteModels(fullCodexFavorites);
+    assert.equal(restricted.favoriteModels.length, 32);
+    assert.equal(f.workspace.favoriteModels.some(item => item.agent === 'claude' && item.model === 'opus'), true, 'filling 32 allowed favorites must not evict preserved non-allowed favorites');
+    assert.equal(f.workspace.favoriteModels.length, 33);
+
+    // Reordering two Codex entries on the unrestricted host preserves the 33rd (Claude) entry.
+    const current = f.workspace.favoriteModels;
+    const reordered = [current[1], current[0], ...current.slice(2)];
+    f.workspace.setFavoriteModels(reordered);
+    assert.equal(f.workspace.favoriteModels.length, 33);
+    assert.equal(f.workspace.favoriteModels[0].model, 'codex-model-2');
+    assert.equal(f.workspace.favoriteModels.some(item => item.agent === 'claude' && item.model === 'opus'), true, 'reordering on unrestricted host must not truncate preserved favorites');
+
+    // Adding a brand-new 34th entry while already at/above capacity is rejected without evicting Claude.
+    f.workspace.setFavoriteModels([...f.workspace.favoriteModels, { agent: 'codex', model: 'codex-model-33' }]);
+    assert.equal(f.workspace.favoriteModels.length, 33);
+    assert.equal(f.workspace.favoriteModels.some(item => item.model === 'codex-model-33'), false);
+    assert.equal(f.workspace.favoriteModels.some(item => item.agent === 'claude' && item.model === 'opus'), true);
+  } finally { restricted?.close(); f.close(); }
+});
+
+test('saved supervised permissions reject turns when unavailable instead of escalating to full access', async () => {
+  const f = fixture();
+  try {
+    f.codex.ready = true;
+    f.codex.permissionOptions = () => [
+      { value: 'workspace', label: 'Workspace access', detail: '' },
+      { value: 'full', label: 'Full access', detail: '' },
+    ];
+    f.store.updateTask(f.task.id, { permissions: 'supervised' });
+    await f.workspace.enqueue(f.task.id, 'Edit paper.', 'supervised-unavailable', false);
+    await tick(); await tick();
+    assert.equal(f.codex.calls.filter(c => c.method === 'turn/start').length, 0);
+    const updated = f.store.task(f.task.id);
+    assert.equal(updated.status, 'failed');
+    assert.match(updated.error || '', /does not support the selected permissions/i);
+  } finally { f.close(); }
+});
+
+test('supervised mode requires interactive approval before file-mutating paper memory tools run', async () => {
+  const f = fixture();
+  try {
+    const writes: string[] = [];
+    f.workspace.paperTools = async (_task, tool, args) => {
+      writes.push(`${tool}:${JSON.stringify(args)}`);
+      return { added: true };
+    };
+    f.store.updateTask(f.task.id, { permissions: 'supervised', threadId: 'thread-sup', turnId: 'turn-sup', status: 'running' });
+    (f.workspace as any).active.set(f.task.id, { id: 'run-sup', taskId: f.task.id, requestKey: 'k-sup', prompt: 'Remember', status: 'running', createdAt: 1 });
+
+    // Declined memory_add must not execute.
+    const declinedPromise = (f.workspace as any).invokePaperTool(f.store.task(f.task.id), 'memory_add', { scope: 'paper', text: 'Use US English.' }, () => true);
+    await tick();
+    const firstReq = [...f.workspace.requests.values()].find(r => r.taskId === f.task.id);
+    assert.ok(firstReq, 'supervised memory_add must create an approval request');
+    assert.equal(firstReq.method, 'item/fileChange/requestApproval');
+    assert.equal(f.store.task(f.task.id).status, 'waiting_input');
+    f.workspace.answer(firstReq.id, { decision: 'decline' });
+    await assert.rejects(declinedPromise, /declined/);
+    assert.deepEqual(writes, []);
+
+    // Accepted memory_add executes cleanly, and personal scope displays the configured memory file path.
+    const customMemoryPath = path.join('/custom/memory/dir', 'prefs.md');
+    f.workspace.memory = new Memory({ user: '/custom/memory/dir', file: 'prefs.md' });
+    const acceptedPromise = (f.workspace as any).invokePaperTool(f.store.task(f.task.id), 'memory_add', { scope: 'personal', text: 'Use US English.' }, () => true);
+    await tick();
+    const secondReq = [...f.workspace.requests.values()].find(r => r.taskId === f.task.id);
+    assert.ok(secondReq);
+    assert.deepEqual(secondReq.params.paths, [customMemoryPath]);
+    assert.ok(String(secondReq.params.command).includes(customMemoryPath));
+    f.workspace.answer(secondReq.id, { decision: 'accept' });
+    assert.deepEqual(await acceptedPromise, { added: true });
+    assert.equal(writes.length, 1);
+
+    // Individual tool cancellation via serverRequest/resolved cancels the pending approval and restores running status.
+    const cancelledPromise = (f.workspace as any).invokePaperTool(f.store.task(f.task.id), 'memory_add', { scope: 'paper', text: 'Never write this.' }, () => true, 'tool-rpc-42');
+    await tick();
+    assert.equal(f.store.task(f.task.id).status, 'waiting_input');
+    await (f.workspace as any).notification({ method: 'serverRequest/resolved', params: { threadId: 'thread-sup', requestId: 'tool-rpc-42' } }, 'codex');
+    await assert.rejects(cancelledPromise, /declined/);
+    assert.equal([...f.workspace.requests.values()].some(r => r.taskId === f.task.id), false);
+    assert.equal(f.store.task(f.task.id).status, 'running');
+    assert.equal(writes.length, 1);
+  } finally { f.close(); }
+});
+
 test('loaded Codex turns re-read reviewer changes while switching permissions without a reconnect', async () => {
   const f = fixture();
   let reviewer = 'auto_review', root = '/configured-first';
@@ -3606,7 +3888,7 @@ test('editing instructions keep manuscript boundaries without pinning mutable ac
       assert.doesNotMatch(instructions('workspace'), /Only edit this isolated task worktree|The user selected full access/);
       assert.match(instructions('full'), /Never edit other task worktrees or Papilot's own source\/state/);
       assert.match(instructions('full'), /explicitly asks you to copy, apply, or edit specified files in the manuscript checkout/);
-      assert.match(instructions('full'), /without requiring Apply to workspace or repeated confirmation/);
+      assert.match(instructions('full'), /without requiring Apply or repeated confirmation/);
       assert.match(instructions('full'), /Do not commit or push without user authorization/);
       assert.match(instructions('full'), /necessary Git fetch\/pull, staging, commit, and push in the manuscript checkout/);
       assert.match(instructions('full'), /include only files within the requested scope, and preserve unrelated work/);
@@ -3967,7 +4249,7 @@ test('switching agents keeps the task and hands its conversation to the first tu
     assert.equal(f.store.tasks().length, 1, 'No other task is created');
     assert.equal(task.id, f.task.id);
     assert.equal(task.agent, 'claude'); assert.equal(task.model, 'opus'); assert.equal(task.effort, 'high');
-    assert.equal(task.serviceTier, undefined); assert.equal(task.permissions, 'full');
+    assert.equal(task.serviceTier, undefined); assert.equal(task.permissions, 'auto');
     assert.equal(task.worktree, '/task-worktree'); assert.deepEqual(task.review, f.store.task(f.task.id).review);
     assert.equal(task.threadId, null); assert.equal(task.handoff, true);
     assert.deepEqual(f.store.items(f.task.id), items);

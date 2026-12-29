@@ -8,7 +8,7 @@ import { more } from "../../src/core/publish.ts";
 import { applyUnits } from "../../src/core/changes.ts";
 import { which } from "../../src/core/process.ts";
 import { prepareDemo, applyDemo } from "../../examples/demo.ts";
-import { Fixture, METHOD } from "./helpers.ts";
+import { Fixture, METHOD, writeNodeCommand } from "./helpers.ts";
 import type { Strip } from "../../src/types.ts";
 const tex = Boolean(which("latexmk") && which("pdflatex"));
 it.skipIf(!tex).each([false, true])("renders text changes in a file loaded by import (nested input %s)", async (nested) => {
@@ -41,7 +41,7 @@ it.skipIf(!tex).each([false, true])("renders text changes in a file loaded by im
   }
 }, 120000);
 
-it.skipIf(!tex)(
+it(
   "retains shell-helper tracebacks in diagnostics and the saved build log",
   async () => {
     const f = new Fixture(),
@@ -50,19 +50,13 @@ it.skipIf(!tex)(
     try {
       const tools = path.join(f.base, "tools");
       fs.mkdirSync(tools);
-      fs.writeFileSync(
-        path.join(tools, "latexmk"),
-        `#!/bin/sh
-cat >&2 <<'FAILURE'
-Traceback (most recent call last):
+      const traceback = `Traceback (most recent call last):
   File "/tex/latexminted.py", line 372, in <module>
     main()
 TypeError: ArgParser.__init__() got an unexpected keyword argument 'color'
-FAILURE
-exit 1
-`,
-        { mode: 0o755 },
-      );
+`;
+      writeNodeCommand(tools, "pdflatex", 'console.log("pdfTeX 3.14 (fake)");');
+      writeNodeCommand(tools, "latexmk", `process.stderr.write(${JSON.stringify(traceback)}); process.exitCode = 1;`);
       process.env.PATH = tools + path.delimiter + previous;
       try {
         await new Builder(app.project, app.repo).build("HEAD");
@@ -653,4 +647,73 @@ The results follow.
     }
   },
   300000,
+);
+it.skipIf(!tex)(
+  "renders PDF diffs for wrapper entry files and macro-expanded inputs via SyncTeX without static body gating",
+  async () => {
+    const f = new Fixture();
+    f.write("paper/entry.tex", "\\def\\variant{full}\n\\input{sub/master.tex}\n");
+    f.write(
+      "paper/sub/master.tex",
+      String.raw`\documentclass{article}
+\input{sub/macros}
+\newcommand{\loadsec}[1]{\input{sub/#1}}
+\begin{document}
+\section{Overview}
+\input{sub/direct}
+\loadsec{dynamic}
+\end{document}
+`,
+    );
+    f.write("paper/sub/macros.tex", "\\newcommand{\\proj}{Alpha}\n");
+    f.write(
+      "paper/sub/direct.tex",
+      "Direct section describing the \\proj{} baseline behavior.\n",
+    );
+    f.write(
+      "paper/sub/dynamic.tex",
+      "Dynamic section loaded through a macro helper.\n",
+    );
+    f.write(
+      "paper/unused.tex",
+      "Unused draft file never compiled into the PDF.\n",
+    );
+    f.write(".git/papilot/settings.json", JSON.stringify({ main: "paper/entry.tex" }) + "\n");
+    f.repo.run(["add", "paper"]);
+    f.repo.run(["commit", "-qm", "wrapper and dynamic input fixture"]);
+    const app = f.app();
+    try {
+      const task = app.tasks.create("wrapper-edits");
+      f.edit(task, "paper/sub/direct.tex", "baseline", "updated");
+      f.edit(task, "paper/sub/dynamic.tex", "macro helper", "custom loader");
+      f.edit(task, "paper/unused.tex", "never compiled", "still unused");
+      const job = app.publisher.submit(task.name, undefined, false);
+      await app.publisher.join();
+      const done = app.publisher.job(job.id);
+      expect(done.status, JSON.stringify(done.result)).toBe("done");
+      const detail = app.review.roundDetail(task.name, 1);
+      const byFile = (file: string) => detail.units.find((u) => u.file === file)!;
+      expect(byFile("paper/sub/direct.tex").visual).toBe("text");
+      expect(byFile("paper/sub/direct.tex").pages?.length).toBeGreaterThan(0);
+      expect(byFile("paper/sub/dynamic.tex").visual).toBe("text");
+      expect(byFile("paper/sub/dynamic.tex").pages?.length).toBeGreaterThan(0);
+      expect(byFile("paper/unused.tex").visual).toBe("unmapped");
+      const allBlocks = [
+        ...detail.sections.flatMap((s) =>
+          s.blocks.filter((b) => b.kind === "change"),
+        ),
+        ...detail.loose,
+      ];
+      for (const file of ["paper/sub/direct.tex", "paper/sub/dynamic.tex"]) {
+        const id = byFile(file).id;
+        const block = allBlocks.find((b) => b.units.includes(id));
+        expect(block, `rendered block for ${file}`).toBeTruthy();
+        expect(block!.before.length).toBeGreaterThan(0);
+        expect(block!.after.length).toBeGreaterThan(0);
+      }
+    } finally {
+      await f.close();
+    }
+  },
+  120000,
 );

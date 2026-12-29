@@ -6,8 +6,9 @@ import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { WORKFLOW_TOOLS, auditWorkflow, delegateWorkflow as delegateTo, sourceEvidence, workflowInstructions, workflowItem, workflowNotes, workflowRequests, workflowSnapshot, runWorkflowHelper, workflowOpenCodeConfig, workflowOpenCodeProfile, type WorkflowGenerate, type WorkflowWorker } from '../src/server/collaboration.ts';
+import { collaborationReady, eligibleModels } from '../src/server/collaboration-auto.ts';
 import { offeredAgents, noAgent, chosenAgent } from '../src/web/agent-choice.ts';
-import { AGENT_IDS, collaborationRoutes, validRoutes, type CollaborationRole, type CollaborationRoutes, type RuntimeStatus } from '../src/shared.ts';
+import { AGENT_IDS, collaborationRoutes, validRacers, validRoutes, type CollaborationRole, type CollaborationRoutes, type RuntimeStatus } from '../src/shared.ts';
 
 function paper() {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-workflow-test-')));
@@ -297,6 +298,12 @@ test('evidence rejects path escapes, symlinks and stale text', () => {
   try {
     fs.writeFileSync(path.join(outside, 'secret'), 'Secret'); fs.symlinkSync(outside, path.join(f.root, 'link'), 'junction');
     for (const file of ['../secret', path.join(outside, 'secret'), 'link/secret', '.git/config']) assert.throws(() => sourceEvidence(f.root, [{ file, quote: 'Secret' }]), /inside this task/);
+    // A model quotes a CRLF file with LF line breaks.
+    fs.writeFileSync(path.join(f.root, 'windows.tex'), 'First line.\r\nSecond line.\r\n');
+    assert.equal(sourceEvidence(f.root, [{ file: 'windows.tex', quote: 'First line.\nSecond line.' }]).length, 1);
+    assert.throws(() => sourceEvidence(f.root, [{ file: 'windows.tex', quote: 'First line.\nThird line.' }]), /no longer matches/);
+    fs.writeFileSync(path.join(f.root, 'sample.tex'), 'Sample size = 10\r\n');
+    assert.throws(() => sourceEvidence(f.root, [{ file: 'sample.tex', quote: 'Sample size = 1\r' }]), /no longer matches/);
   } finally { f.close(); fs.rmSync(outside, { recursive: true, force: true }); }
 });
 test('audit enforces exact coverage and independent verification, including unresolved notes', async () => {
@@ -430,6 +437,17 @@ test('all local ACP task agents are selectable and accepted as collaboration rou
     assert.equal(validRoutes(saved), true);
     assert.deepEqual(collaborationRoutes(saved), saved);
   }
+});
+test('omp runs tasks but is never a collaboration worker', () => {
+  const ready: RuntimeStatus = { connected: true, authenticated: true, models: [{ id: 'anthropic/claude-sonnet-5', name: 'Claude Sonnet 5' }] as RuntimeStatus['models'], account: null, error: null };
+  assert.deepEqual(offeredAgents({ omp: ready }), ['omp']);
+  assert.deepEqual(eligibleModels({ omp: ready }), []);
+  assert.deepEqual(collaborationReady({ omp: ready }), { installed: false, ready: false });
+  assert.deepEqual(eligibleModels({ omp: ready, codebuddy: ready }).map(candidate => candidate.agent), ['codebuddy']);
+  const route = { agent: 'omp', model: null, effort: null };
+  assert.equal(validRoutes({ ...routes, quick: route }), false);
+  assert.equal(collaborationRoutes({ ...routes, quick: route }).quick, null);
+  assert.equal(validRacers([route]), false);
 });
 test('stopping a native helper closes its process and ignores late results', async () => {
   const helper = new Helper(), controller = new AbortController();
