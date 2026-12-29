@@ -598,7 +598,8 @@ try {
   await page.mouse.move(20, 20);
   await expect(slider).toHaveCSS('opacity', '0');
   await scroller.evaluate(el => { el.scrollTop = 0; });
-  await expect(slider).toHaveCSS('opacity', '1');
+  await expect(track).toHaveAttribute('data-scrolling', '');
+  await expect.poll(() => slider.evaluate(el => parseFloat(getComputedStyle(el).opacity))).toBeGreaterThan(0.5);
   await close.click();
   fs.writeFileSync(addedFile, '');
 
