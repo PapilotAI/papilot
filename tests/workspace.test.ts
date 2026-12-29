@@ -2244,6 +2244,91 @@ for (const flag of ['secret', 'isSecret']) {
   }
 }
 
+for (const flag of ['secret', 'isSecret']) {
+  for (const timing of ['late declaration', 'late parent', 'late start', 'private error', 'late error privacy']) {
+    for (const failed of [false, true]) {
+      test(`Claude diagnostic ordering (${flag}, ${timing}, ${failed ? 'failure' : 'success'})`, async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-privacy-')), file = path.join(dir, 'state.db');
+        const key = { question: 'Key?' }, secret = { ...key, [flag]: true };
+        const known = timing === 'late parent' || timing === 'private error';
+        const synthetic = timing.includes('error');
+        let revision: string | undefined;
+        const query = async function* ({ options }: any) {
+          const use = (id: string, parent_tool_use_id: string | null) => ({
+            type: 'assistant', parent_tool_use_id, message: { id, content: [
+              { type: 'tool_use', id, name: id === 'ask' ? 'AskUserQuestion' : 'Agent', input: id === 'ask' ? { questions: [secret] } : { description: 'Lookup' } },
+            ] },
+          });
+          yield use('outer', null);
+          if (timing !== 'late parent') yield use('inner', 'outer');
+          const reply = await options.canUseTool('AskUserQuestion', { questions: [known ? secret : key] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+          const content = 'Rejected ' + reply.updatedInput.answers['Key?'];
+          const failure = (id: string, parent_tool_use_id: string | null) => ({
+            type: 'user', parent_tool_use_id, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content }] },
+          });
+          yield failure('ask', timing === 'late start' ? null : 'inner');
+          if (!synthetic && timing !== 'late start') yield failure('outer', null);
+          if (synthetic) {
+            yield { type: 'assistant', message: { id: 'normal', content: [{ type: 'text', text: 'Still working.' }] } };
+            yield { type: 'assistant', error: 'invalid_request', message: { id: 'plain', content: [{ type: 'text', text: content }] } };
+            yield { type: 'stream_event', event: { type: 'message_start', message: { id: 'stream' } } };
+            yield { type: 'stream_event', event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Partial ' + content } } };
+            yield { type: 'stream_event', event: { type: 'content_block_delta', index: 2, delta: { type: 'text_delta', text: content } } };
+            yield { type: 'assistant', uuid: 'envelope', message: { id: 'stream', error: 'invalid_request', content: [{ type: 'text', text: content }] } };
+          }
+          revision = f.store.itemsSince(f.task.id).revision;
+          if (timing === 'late parent') yield use('inner', 'outer');
+          else yield use('ask', timing === 'late start' ? null : 'inner');
+          if (failed) yield { type: 'result', subtype: 'error_during_execution', errors: [content] };
+        };
+        const claude = new ClaudeAgent(async () => query as any, () => null);
+        const f = fixture(undefined, { file, claude });
+        try {
+          claude.ready = true;
+          f.workspace.runtimes.claude.authenticated = true;
+          f.store.updateTask(f.task.id, { agent: 'claude' });
+          await claude.request('thread/resume', { threadId: 'thread', cwd: f.task.worktree });
+          const finished = deferred<any>(), events: any[] = [];
+          claude.prependListener('notification', event => {
+            events.push(event);
+            if (event.method === 'item/completed' && event.params.item.id === 'outer') {
+              Object.assign(event.params.item, { kind: 'other', target: 'Key private-fixture', text: 'Rejected private-fixture' });
+            }
+            if (event.method === 'turn/completed') finished.resolve(event.params.turn);
+          });
+          claude.on('request', () => f.workspace.answer(f.workspace.snapshot().requests[0].id, { answers: { 0: 'private-fixture' } }));
+          await f.workspace.enqueue(f.task.id, 'Ask for a key.', 'ask', false);
+          const turn = await finished.promise;
+          await tick();
+          assert.equal(turn.status, failed ? 'failed' : 'completed');
+          assert.ok(revision);
+          const updates = f.store.itemsSince(f.task.id, revision).items;
+          const reopened = new Store(file);
+          try {
+            const rows = reopened.items(f.task.id);
+            const row = (id: string) => rows.find(item => item.id === `${f.task.id}:${turn.id}:${id}`)!;
+            assert.equal(row('ask').status, 'failed');
+            assert.deepEqual(row('ask').meta?.answered, [{ question: key.question, answers: [], secret: true }]);
+            if (synthetic) {
+              assert.equal(row('normal:0').text, 'Still working.');
+              if (known) assert.doesNotMatch(JSON.stringify(events), /private-fixture/);
+              else for (const id of ['plain:0', 'stream:1', 'stream:2']) assert.ok(updates.some(item => item.id === row(id).id));
+            } else if (timing !== 'late start') {
+              assert.equal(row('outer').status, 'failed');
+              assert.equal(row('outer').detail, undefined);
+              assert.equal(row('outer').text, 'Agent');
+              assert.equal(row('outer').tool?.target, undefined);
+              assert.deepEqual(events.filter(event => event.method === 'item/diagnosticPrivacy').map(event => event.params.itemId), ['ask', 'inner', 'outer']);
+              assert.ok(updates.some(item => item.id === row('outer').id));
+            }
+            assert.doesNotMatch(JSON.stringify([rows, reopened.task(f.task.id), updates]), /private-fixture/);
+          } finally { reopened.close(); }
+        } finally { f.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+      });
+    }
+  }
+}
+
 test('a private tool failure stays redacted when respond resolves the request before completing the call', async () => {
   const f = fixture();
   try {

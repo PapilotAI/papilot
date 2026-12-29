@@ -2785,6 +2785,16 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     }
     const eventTurn = p.turnId || p.turn?.id;
     if (eventTurn && task.turnId && eventTurn !== task.turnId) return;
+    if (method === 'item/diagnosticPrivacy') {
+      const id = `${task.id}:${p.turnId}:${p.itemId}`;
+      const row = this.liveItems.get(id) || this.store.item(task.id, id);
+      if (row && ['tool', 'assistant', 'reviewOutput'].includes(row.type)) {
+        this.liveItems.delete(id);
+        this.store.saveItem({ ...row, text: p.text, rawText: undefined, detail: undefined, tool: undefined });
+      }
+      this.protectTurn(task);
+      return;
+    }
     if (method === 'item/tool/questionPrivacy') {
       this.questionPrivacy(task, p);
       return;
@@ -2830,6 +2840,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       if (['userMessage', 'reasoning'].includes(item.type)) return;
       this.flush();
       const previous = this.store.item(task.id, id);
+      if (method === 'item/started' && previous?.type === 'tool' && previous.status && previous.status !== 'inProgress') return;
       const entry = this.timelineEntry(task, id, item, method === 'item/completed', previous, agent);
       const pages = previous?.pages || this.pendingPages.get(id);
       if (pages) { entry.pages = pages; this.pendingPages.delete(id); }
@@ -2966,7 +2977,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       const row = this.store.item(task.id, id);
       if (!row?.meta?.answered) continue;
       const answered = row.meta.answered.map((answer, i) => indices.has(i) ? { ...answer, answers: [], secret: true as const } : answer);
-      this.store.saveItem({ ...row, ...(row.type === 'tool' ? { text: 'AskUserQuestion', detail: undefined, tool: undefined } : {}), meta: { ...row.meta, answered } });
+      this.store.saveItem({ ...row, meta: { ...row.meta, answered } });
     }
     this.protectTurn(task);
   }

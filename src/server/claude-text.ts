@@ -13,6 +13,12 @@ export class ClaudeText {
     return id;
   }
 
+  // A synthetic error may replace partial text instead of completing it
+  // verbatim. All its streamed blocks still belong to that message.
+  *streamIds(message: string) {
+    for (const [id, block] of this.blocks) if (block.message === message) yield id;
+  }
+
   complete(message: string, index: number, text: string, envelope?: string) {
     const key = envelope ? `${envelope}:${index}` : undefined;
     if (key && this.finals.has(key)) return this.finals.get(key)!;

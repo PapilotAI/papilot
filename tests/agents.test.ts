@@ -340,6 +340,31 @@ test('Claude redacts private failed tool results even without a permission callb
   } finally { agent.close(); }
 });
 
+for (const duplicate of ['id', 'question'] as const) {
+  test(`Claude denies duplicate ${duplicate === 'id' ? 'question IDs' : 'prompts'} before asking the author`, async () => {
+    const first = { id: 'one', header: 'Intro', question: 'Revise this?' };
+    const second = { id: 'two', header: 'Proof', question: 'Change this?', [duplicate]: first[duplicate] };
+    let reply: any;
+    const fake = fakeClaude(async function* (options) {
+      reply = await options.canUseTool('AskUserQuestion', { questions: [first, second] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+    });
+    const agent = new ClaudeAgent(fake.load, () => null);
+    try {
+      await agent.start();
+      const seen = events(agent), shown: unknown[] = [];
+      agent.on('request', request => {
+        shown.push(request);
+        agent.respond(request.id, { answers: { 0: { answers: ['Keep'] }, 1: { answers: ['Revise'] } } });
+      });
+      const { thread } = await agent.request('thread/start', { cwd: '/work' });
+      await agent.request('turn/start', { threadId: thread.id });
+      assert.equal((await completed(seen)).status, 'completed');
+      assert.equal(reply.behavior, 'deny', JSON.stringify(reply));
+      assert.deepEqual(shown, []);
+    } finally { agent.close(); }
+  });
+}
+
 test('Claude keeps declared privacy across missing, changed and reordered callback fields', async () => {
   const name = { question: 'Name?' };
   const fake = fakeClaude(async function* (options) {
@@ -352,7 +377,7 @@ test('Claude keeps declared privacy across missing, changed and reordered callba
         [{ question: 'Changed?' }, name],
         [{ question: 'Key?' }, {}],
         [name, { question: 'Renamed?' }, { question: 'New?' }],
-        [{ question: 'Key?' }, name, { question: 'Key?' }, { question: 'New?' }],
+        [{ question: 'First?', header: 'Token' }, name, { question: 'Second?', header: 'Token' }, { question: 'New?' }],
       ];
       for (const [index, questions] of cases.entries()) {
         const id = flag + index;

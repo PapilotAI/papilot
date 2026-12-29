@@ -331,12 +331,17 @@ async function privateFailure({ Store, Workspace, ClaudeAgent, InertAgent, temp 
   const claude = new ClaudeAgent(async () => async function* ({ options }) {
     yield { type: 'assistant', message: { id: 'prompt', content: [{ type: 'tool_use', id: 'parent', name: 'Agent', input: {} }] } };
     const reply = options.canUseTool('AskUserQuestion', { questions: [{ question: 'Key?' }] }, { signal: new AbortController().signal, toolUseID: 'ask' });
-    yield { type: 'assistant', parent_tool_use_id: 'parent', message: { id: 'child', content: [
+    yield { type: 'assistant', parent_tool_use_id: 'inner', message: { id: 'child', content: [
       { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions: [{ question: 'Key?', [flag]: true }] } },
     ] } };
     const content = 'Rejected ' + (await reply).updatedInput.answers['Key?'];
-    for (const id of ['ask', 'parent']) yield { type: 'user', parent_tool_use_id: id === 'ask' ? 'parent' : null,
+    for (const id of ['ask', 'parent']) yield { type: 'user', parent_tool_use_id: id === 'ask' ? 'inner' : null,
       message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content }] } };
+    // The outer agent has already failed when the SDK reveals the link.
+    yield { type: 'assistant', parent_tool_use_id: 'parent', message: { id: 'nested', content: [
+      { type: 'tool_use', id: 'inner', name: 'Agent', input: {} },
+    ] } };
+    yield { type: 'assistant', error: 'invalid_request', message: { id: 'diagnostic', content: [{ type: 'text', text: content }] } };
     yield terminal === 'errors' ? { type: 'result', subtype: 'error_during_execution', errors: [content] }
       : { type: 'result', subtype: 'success', is_error: true, result: content };
   }, () => null);
@@ -369,6 +374,8 @@ async function privateFailure({ Store, Workspace, ClaudeAgent, InertAgent, temp 
     await app.refresh();
     await expect(app.panel.locator('.task-error p')).toHaveText(task.error);
     await expect(app.panel.locator('.answered-questions dd')).toHaveText('Answered privately');
+    assert.equal(app.items.find(item => item.id.endsWith(':parent')).status, 'failed');
+    assert.equal(app.items.find(item => item.id.endsWith(':diagnostic:0')).text, task.error);
     assert.doesNotMatch(JSON.stringify([result, task, app.items, await app.panel.innerHTML()]), /private-fixture/);
     await snap(app.page, `private-failure-${flag}-${terminal}`);
     await app.context.close();
@@ -1060,6 +1067,25 @@ async function questions(theme) {
   console.log(`PASS: Questions dock above the composer and take keys, steps and several answers (${theme})`);
 }
 
+async function copyQuestion() {
+  const copies = [];
+  for (const mobile of [false, true]) {
+    const { page, panel, context } = await open({ status: 'waiting_input', requests: [ask('q', { ...scope, multiSelect: mobile })],
+      ...(mobile ? { mobile, viewport: { width: 390, height: 844 }, theme: 'dark' } : {}) });
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+    const body = panel.locator('.request-body.question');
+    await expect(body.locator('.katex')).toHaveCount(3);
+    await expect(body.locator('.answer-key').first()).toBeVisible({ visible: !mobile });
+    await body.evaluate(element => document.getSelection().selectAllChildren(element));
+    await page.keyboard.press('ControlOrMeta+c');
+    copies.push(await page.evaluate(() => navigator.clipboard.readText()));
+    await context.close();
+  }
+  const expected = [scope.question, '', ...scope.options.flatMap(option => [option.label, option.description].filter(Boolean))].join('\n');
+  assert.deepEqual(copies, [expected, expected]);
+  console.log('PASS: Whole question copies separate prompts, labels and descriptions without shortcut keys on desktop and mobile');
+}
+
 async function copyAnswers() {
   const answered = [
     { question: parts.question, answers: ['Introduction', 'Proofs'] },
@@ -1098,7 +1124,7 @@ async function mobile(theme) {
 
 try {
   // Each part has a page of its own; name some on the command line to run only those.
-  const parts = { formulas, adjacentFormulas, structuredFormulas, multilineFormulas, horizontalTouch, copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  const parts = { formulas, adjacentFormulas, structuredFormulas, multilineFormulas, horizontalTouch, copyQuestion, copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
   // Some scenarios already open several workspaces. Starting all of them
   // together can starve the upload and keyboard timers on shared runners.
   for (const name of named.length ? named : Object.keys(parts)) await parts[name]();

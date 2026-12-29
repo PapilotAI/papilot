@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AgentQuestion, TimelineItem } from '../src/shared.ts';
 import { resolveQuoteOffset } from '../src/web/chat-search.ts';
-import { formulaSource, renderedRange, sourceBetween, withWholeFormulas, type TextPiece } from '../src/web/formula-text.ts';
+import { copyLayout, formulaSource, renderedRange, sourceBetween, withWholeFormulas, type TextPiece } from '../src/web/formula-text.ts';
 import { AnsweredQuestions } from '../src/web/question-card.tsx';
 import { answerPayload, answersTo, chooseOption, digitOf, isAnswered, nextOpenQuestion, questionFocusTarget, takesOwnAnswer, typingPauseLeft, writeAnswer } from '../src/web/question-draft.ts';
 import { canScrollInDirection, ScrollFollow, verticalDelta } from '../src/web/scroll-follow.ts';
@@ -20,6 +20,21 @@ const pieces: TextPiece[] = [
   { start: 26, end: 27, source: '.', formula: false },
 ];
 const rendered = 'The bound α≤1 holds for x2.';
+
+test('question clipboard rows keep option text and descriptions separate and omit shortcuts', () => {
+  const element = (tagName: string, name: string, parentElement?: HTMLElement, display = '') => ({
+    tagName, classList: { contains: (value: string) => value === name }, parentElement, style: { display },
+  } as unknown as HTMLElement);
+  for (const tag of ['BUTTON', 'LABEL']) {
+    const option = element(tag, 'answer-option'), text = element('SPAN', 'answer-text', option);
+    assert.equal(copyLayout(option), 'block');
+    assert.equal(copyLayout(text), 'keep');
+    assert.equal(copyLayout(element('SMALL', '', text)), 'block');
+    assert.equal(copyLayout(element('KBD', 'answer-key', option)), 'omit');
+    assert.equal(copyLayout(element('SPAN', '', text, 'none')), 'omit');
+    assert.equal(copyLayout(element('SMALL', '', element('P', ''))), 'keep');
+  }
+});
 
 test('a quote holds the LaTeX of every formula it touches, whole', () => {
   assert.equal(sourceBetween(pieces, 0, 27), 'The bound $\\alpha \\le 1$ holds for \\[x^2\\].');

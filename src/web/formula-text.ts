@@ -99,9 +99,27 @@ export function withWholeFormulas(selected: Range, mode: 'copy' | 'quote' = 'cop
   return range;
 }
 
+// The clipboard loses the card's CSS. Preserve its visible rows in both
+// formats, without copying keyboard hints (even on a touch screen).
+export function copyLayout(element: HTMLElement) {
+  const { classList, style, parentElement, tagName } = element;
+  if (classList.contains('answer-key') || classList.contains('visually-hidden') || style.display === 'none' || style.visibility === 'hidden') return 'omit';
+  if (classList.contains('answer-option') || (tagName === 'SMALL' && parentElement?.classList.contains('answer-text'))) return 'block';
+  return 'keep';
+}
+
 function clean(root: HTMLElement) {
   root.querySelectorAll<HTMLElement>('.message.user .message-body').forEach(body => { body.dataset.keepLines = ''; });
   root.querySelectorAll(NOT_TEXT).forEach(element => element.remove());
+  root.querySelectorAll<HTMLElement>('*').forEach(element => {
+    const layout = copyLayout(element);
+    if (layout === 'omit') element.remove();
+    if (layout === 'block') {
+      const row = root.ownerDocument.createElement('div');
+      row.append(...element.childNodes);
+      element.replaceWith(row);
+    }
+  });
   // What a folded row holds was not on screen to select.
   root.querySelectorAll('details').forEach(details => {
     const row = details.ownerDocument.createElement('div');
