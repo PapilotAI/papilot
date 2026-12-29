@@ -25,6 +25,28 @@ test('CJK prose can touch formatted references without becoming part of the path
   assert.match(html, /<\/span>的内容/);
 });
 
+test('formatting after CJK punctuation keeps URL suffixes scoped and allows a new explicit URL', () => {
+  const url = 'file:///paper/main.tex:7';
+  for (const mark of '。！？；') {
+    const prefix = 'file:///tmp/资料' + mark;
+    for (const [text, expected] of [
+      [prefix + '_备份_,main.tex:7', []],
+      ['**file:///tmp/资料**' + mark + '_备份_,main.tex:7', []],
+      [prefix + '_备份_, main.tex:7', ['main.tex:7']],
+      [prefix + '**' + url + '**', [url]],
+      ['file:///tmp/other' + mark + '见**' + url + '**', [url]],
+      ['`file:///tmp/other' + mark + '见`**' + url + '**', [url]],
+      [prefix + '*请参见*' + url, [url]],
+    ] as const) {
+      const roots = ['/paper'];
+      const html = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots, jump() {} } },
+        createElement(PaperReferencePlugin.Provider, { value: () => remarkPaperReferences(['main.tex'], roots, true) },
+          createElement(MarkdownView, { text }))));
+      assert.deepEqual([...html.matchAll(/class="file-reference"[^>]*>([^<]+)</g)].map(match => match[1]), expected, text);
+    }
+  }
+});
+
 test('CJK phrases separate bare and formatted references only outside paths', () => {
   const files = ['main.tex', 'my paper.tex', '附录章节/intro.tex', 'A.tex', '附录A.tex'];
   for (const [text, expected] of [
@@ -228,12 +250,14 @@ test('Windows definition and angle destinations recover the entire path before r
   const roots = ['C:\\paper'], files = ['chapters/_main.tex', 'chapters_main.tex', 'Part.tex', 'my dir/_main.tex'];
   const text = ['[chapter][c]', '[c]: chapters\\_main.tex:7', '[part][p]', '[p]: part.tex:7',
     '[chapter](<C:\\paper\\my dir\\_main.tex:7>)', '[spaced][s]', '[s]: <my dir\\_MAIN.tex:7> "title"',
-    '[part](part.tex:7 "chapters\\_main.tex:7")'].join('\n\n');
+    '[part](part.tex:7 "chapters\\_main.tex:7")', '[chapter](chapters\\_main.tex)', '[chapter][ch]', '[ch]: chapters\\_main.tex',
+    '[chapter](<my dir\\_MAIN.tex>)', '[part](part.tex)', '[part][pt]', '[pt]: part.tex'].join('\n\n');
   const html = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots, jump() {} } },
     createElement(PaperReferencePlugin.Provider, { value: () => remarkPaperReferences(files, roots, true) },
       createElement(MarkdownView, { text, math }))));
   assert.deepEqual([...html.matchAll(/title="Show in document · ([^"]+)"/g)].map(match => match[1]),
-    ['chapters/_main.tex:7', 'Part.tex:7', 'my dir/_main.tex:7', 'my dir/_main.tex:7', 'Part.tex:7']);
+    ['chapters/_main.tex:7', 'Part.tex:7', 'my dir/_main.tex:7', 'my dir/_main.tex:7', 'Part.tex:7',
+      'chapters/_main.tex', 'chapters/_main.tex', 'my dir/_main.tex', 'Part.tex', 'Part.tex']);
 });
 
 test('ordinary Markdown escapes after a word ending in a colon stay escaped', () => {

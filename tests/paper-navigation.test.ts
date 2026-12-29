@@ -485,14 +485,30 @@ test('Windows references use indexed spelling only after resolving the entire sc
 
 test('truncated Windows listings check each unlisted reference form within its workspace', () => {
   const candidates = (text: string, root = 'C:\\paper') => referenceCandidates([{ text }], ['Main.tex'], [root]);
-  for (const text of ['part.tex:7', '`part.tex:7`', '[part](part.tex:7)', '[part][p]\n\n[p]: part.tex:7', 'file:///C:/paper/part.tex:7']) {
+  for (const text of ['part.tex:7', '`part.tex:7`', '[part](part.tex:7)', '[part][p]\n\n[p]: part.tex:7', 'file:///C:/paper/part.tex:7',
+    '[part](part.tex)', '[part][p]\n\n[p]: part.tex', '[part](<part.tex>)', '[part](part%2Etex)']) {
+    assert.ok(needsPaperFiles(text, true), text);
     assert.deepEqual(candidates(text), ['part.tex'], text);
     assert.deepEqual(candidates(text, '/paper'), [], text);
   }
+  assert.equal(needsPaperFiles('part.tex', true), false);
+  assert.equal(needsPaperFiles('[web](https://example.org/part.tex)', true), false);
+  for (const text of ['[chapter](chapters\\_main.tex)', '[chapter][c]\n\n[c]: chapters\\_main.tex']) {
+    assert.deepEqual(candidates(text), ['chapters/_main.tex'], text);
+  }
+  assert.deepEqual(candidates('[chapter](<my dir\\_MAIN.tex>)'), ['my dir/_MAIN.tex']);
   assert.deepEqual(candidates('main.tex:7和chapters\\_main.tex#L7'), ['和chapters/_main.tex', 'chapters/_main.tex']);
   assert.deepEqual(candidates('[chapter](<C:\\paper\\my dir\\_main.tex:7>)'), ['my dir/_main.tex']);
   assert.deepEqual(candidates('[part][p]\n\n[p]: part.tex:7\n[p]: shadow.tex:7\n[unused]: unused.tex:7'), ['part.tex']);
   assert.deepEqual(candidates('main.tex:7 file:///D:/other。备份,part.tex:7 [x](../part.tex:7) [web](https://example.org/part.tex:7)'), []);
+});
+
+test('truncated Windows listings parse table cells and deletions with literal single tildes', () => {
+  const candidates = (text: string) => referenceCandidates([{ text }], ['Main.tex'], ['C:\\paper']);
+  for (const text of ['|File|\n|---|\n|part.tex:7|', '~~part.tex:7~~']) {
+    assert.deepEqual(candidates(text), ['part.tex'], text);
+  }
+  assert.deepEqual(candidates('~part.tex:7~'), ['~part.tex']);
 });
 
 test('Windows exact checks return the actual spelling of omitted files', { skip: process.platform !== 'win32' }, async t => {

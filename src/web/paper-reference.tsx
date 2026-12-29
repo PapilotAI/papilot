@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Definition, Link, Root, Parent, PhrasingContent } from 'mdast';
-import { fromMarkdown } from 'mdast-util-from-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
 import { MENTION_FILE, type GitFile, type RepositoryFiles, type SourceCompletionContext, type Task, type TimelineItem } from '../shared.ts';
 import type { ConversationApi } from './conversation.tsx';
 import { Icon } from './icons.tsx';
@@ -110,7 +112,13 @@ function indexDefinitions(parent: Parent, definitions = new Map<string, Definiti
 // belong to the path, even if it continues in another Markdown node.
 // Apostrophes belong to the path. The location itself ends a quoted URL
 // before its closing quote. Sentence punctuation may introduce a new URL.
-const urlChar = new RegExp(String.raw`(?:[^\s"<>。！？；]|[。！？；](?!${cjk.source}*file:\/\/|\s|$))`, 'iu');
+// The end of a Markdown node is not the end of the URL. Remember a
+// possible sentence break until we see what follows the formatting.
+const nextUrl = cjk.source + '*file://';
+const urlChar = new RegExp(String.raw`(?:[^\s"<>。！？；]|[。！？；](?!${nextUrl}))`, 'iu');
+const startsUrl = new RegExp('^' + nextUrl, 'iu');
+const sentenceTail = new RegExp('[。！？；]' + cjk.source + '*$', 'u');
+const onlyCjk = new RegExp('^' + cjk.source + '*$', 'u');
 const urlPath = String.raw`(?:localhost|\.)?\/${urlChar.source}*?${fileLocation.source}${referenceEnd}`;
 const fileUrl = String.raw`(?<![a-z0-9+.-])file:\/\/(?:${urlPath}|(?<unresolved>${urlChar.source}*))`;
 const pathBreak = new RegExp(fileUrl + '|' + proseBreak.source + '|' + fileLocation.source + referenceEnd, 'giu');
@@ -209,21 +217,26 @@ const referenceUrl = (value: string) => fileScheme.test(value) ? value : encodeU
 
 // Formatting never ends a path. Skip a continued token up to its first
 // separator or completed location. Only the final token can reach a sibling.
-type Continuation = false | 'path' | 'url';
-function pathBoundaries(value: string, inPath: Continuation) {
-  let start = inPath ? undefined : 0, tail = 0, inUrl = inPath === 'url';
+type Continuation = false | 'path' | 'url' | 'urlSentence';
+function pathBoundaries(value: string, inPath: Continuation, inLink = false) {
+  if (inPath === 'urlSentence' && startsUrl.test(value)) inPath = false;
+  let start = inPath ? undefined : 0, tail = 0, inUrl = inPath === 'url' || inPath === 'urlSentence';
   for (const match of value.matchAll(pathBreak)) {
     if (match.groups?.unresolved !== undefined) {
       inUrl = true;
       continue;
     }
     if (inUrl && /^[,;，：、]$/.test(match[0])) continue;
+    // A separately linked sentence mark ends the label. In ordinary
+    // formatting it can still belong to the unfinished URL.
+    if (inUrl && !inLink && /^[。！？；]$/.test(match[0]) && !startsUrl.test(value.slice(match.index + 1))) continue;
     inUrl = false;
     tail = match.index + match[0].length;
     start ??= tail;
   }
   const path = start === undefined || /[\\/]|(?<![a-z0-9_.])[a-z]:/i.test(value.slice(tail));
-  const continues: Continuation = inUrl ? 'url' : path ? 'path' : false;
+  const sentence = inUrl && (sentenceTail.test(value) || (inPath === 'urlSentence' && onlyCjk.test(value)));
+  const continues: Continuation = sentence ? 'urlSentence' : inUrl ? 'url' : path ? 'path' : false;
   return { start, continues };
 }
 
@@ -253,7 +266,7 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
         // like formatted text, without creating nested links.
         let reference = false;
         const destination = node.type === 'link' ? node : definition(node.identifier);
-        if (destination && codeLocation.test(destination.url)) {
+        if (destination && MENTION_FILE.test((decodedHref(destination.url) ?? '').replace(suffix, ''))) {
           destination.url = indexedUrl(restoreDestination(destination, source, paths.windows));
           reference = !!paperReference(destination.url, roots);
         }
@@ -278,10 +291,10 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
       // Spaces inside a code span belong to the path, including when
       // the last word alone has no slash to carry through to the next node.
       if (node.type === 'inlineCode' && absolutePrefix.test(node.value) && !codeLocation.test(node.value)) {
-        inPath = fileScheme.test(node.value) ? 'url' : 'path';
+        inPath = !fileScheme.test(node.value) ? 'path' : sentenceTail.test(node.value) ? 'urlSentence' : 'url';
         continue;
       }
-      const { start, continues } = pathBoundaries(node.value, inPath);
+      const { start, continues } = pathBoundaries(node.value, inPath, inLink);
       inPath = continues;
       if (inLink || start === undefined || start === node.value.length || !fileLocation.test(node.value)) continue;
       if (node.type === 'inlineCode' && node.value.includes(' ')) {
@@ -330,10 +343,19 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
 // Navigation callbacks change on every render. Keep parsing independent of
 // them and share the same index across all messages until the paths change.
 export const PaperReferencePlugin = createContext(() => remarkPaperReferences());
-// Raw Markdown still has formatting delimiters around paths. Check just the
-// extension and line here, leaving path boundaries to the parsed text nodes.
+// Single tildes are literal filename characters. Use the same syntax for
+// truncated-listing lookups and the rendered chat.
+export const chatGfm: [typeof remarkGfm, { singleTilde: false }] = [remarkGfm, { singleTilde: false }];
+const chatParser = unified().use(remarkParse).use(...chatGfm);
+
+// Bare references require a line. Explicit links and definitions can
+// open at the first line, so Windows also needs their filename spelling.
+const markdownDestination = /(?:\]\(|\]:)(?!\s*<?(?:https?:\/\/|mailto:|#))|<file:\/\//i;
+function hasReferences(text: string, windows: boolean) {
+  return fileLocation.test(text) || (windows && markdownDestination.test(text) && /\.|%2e/i.test(text));
+}
 export function needsPaperFiles(text: string, windows = false) {
-  if (!fileLocation.test(text)) return false;
+  if (!hasReferences(text, windows)) return false;
   if (windows || cjk.test(text)) return true;
   for (const [, code] of text.matchAll(codeSpan)) if (code.includes(' ') && codeLocation.test(code)) return true;
   return false;
@@ -351,7 +373,7 @@ export function referenceCandidates(items: Pick<TimelineItem, 'text'>[], listed:
   const known = new Set(listed.map(key)), candidates = new Set<string>();
   const collect = windows && remarkPaperReferences([], roots, false, candidates);
   for (const { text } of items) {
-    if (!fileLocation.test(text)) continue;
+    if (!hasReferences(text, windows)) continue;
     for (const [value] of text.matchAll(cjkLocation)) {
       const file = slash(value.replace(suffix, ''));
       if (known.has(key(file))) continue;
@@ -376,7 +398,7 @@ export function referenceCandidates(items: Pick<TimelineItem, 'text'>[], listed:
       // A single line without Markdown delimiters is already plain text.
       // Avoid tokenizing long prose again on every chat update.
       const tree: Root = /[\r\n`*_~[\]<>\\&]/.test(text) || /^(?: {4}|\t)/.test(text)
-        ? fromMarkdown(text)
+        ? chatParser.parse(text)
         : { type: 'root', children: [{ type: 'text', value: text }] };
       collect(tree, text);
       continue;

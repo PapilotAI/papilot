@@ -1,12 +1,11 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import type { MathPlugins } from './math-plugins.ts';
 import type { HighlightSpan } from './markdown-highlight.ts';
 import { t, useLanguage } from './i18n.ts';
 import { Icon } from './icons.tsx';
 import { copyText } from './owner-window.ts';
-import { FileReference, PaperReferencePlugin } from './paper-reference.tsx';
+import { chatGfm, FileReference, PaperReferencePlugin } from './paper-reference.tsx';
 import { MarkdownMermaidBlock } from './markdown-mermaid.tsx';
 import { MarkdownTable } from './markdown-table.tsx';
 
@@ -228,9 +227,8 @@ export function urlTransform(url: string, key = 'href') {
 // and mathematics is typeset once KaTeX has loaded (until then it shows as written).
 export const MarkdownView = memo(function MarkdownView({ text, math, streaming = false }: { text: string; math?: MathPlugins | null; streaming?: boolean }) {
   const references = useContext(PaperReferencePlugin);
-  // A single tilde can be part of a path. Only ~~ should split text into deletion nodes.
   const remarkPlugins = useMemo<MathPlugins['remark']>(() => [
-    [remarkGfm, { singleTilde: false }], references, ...(math?.remark ?? []),
+    chatGfm, references, ...(math?.remark ?? []),
   ], [math, references]);
   const content = <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={math?.rehype} urlTransform={urlTransform} components={components}>{math ? normalizeMath(text) : text}</ReactMarkdown>;
   return streaming ? <MarkdownStreamingContext.Provider value={true}>{content}</MarkdownStreamingContext.Provider> : content;
