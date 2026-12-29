@@ -7,6 +7,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { AnsweredQuestions } from '../src/web/question-card.tsx';
+import { ClaudeAgent } from '../src/server/agents.ts';
 import { Store } from '../src/server/store.ts';
 import { Memory } from '../src/server/memory.ts';
 import { Workspace, accountUsage, acceptedFiles, agentModel, lightModel } from '../src/server/workspace.ts';
@@ -203,7 +207,7 @@ class FakeCodex extends EventEmitter {
   close() { this.ready = false; }
 }
 
-function fixture(reviewHandler?: (method: string, route: string, body?: unknown) => Promise<any>, options: { file?: string; reviewUrl?: string; claude?: FakeCodex; collaboration?: FakeCodex } = {}) {
+function fixture(reviewHandler?: (method: string, route: string, body?: unknown) => Promise<any>, options: { file?: string; reviewUrl?: string; claude?: FakeCodex | ClaudeAgent; collaboration?: FakeCodex } = {}) {
   const store = new Store(options.file || ':memory:');
   const codex = new FakeCodex();
   const calls: { method: string; route: string; body?: unknown }[] = [];
@@ -2069,6 +2073,78 @@ test('duplicate question IDs are rejected before display and again before accept
     assert.doesNotMatch(JSON.stringify(f.store.items(f.task.id)), /private-fixture/);
   } finally { f.close(); }
 });
+
+for (const flag of ['secret', 'isSecret']) {
+  for (const source of ['both', 'declaration', 'explicit false', 'callback first', 'callback only']) {
+    test(`Claude private answers survive nested failures and metadata changes (${flag}, ${source})`, async () => {
+      const key = { id: 'key', question: 'Key?' }, name = { id: 'name', question: 'Name?' };
+      const privateKey = { ...key, [flag]: true };
+      const query = async function* ({ options }: any) {
+        const use = (id: string, parent_tool_use_id: string | null, questions?: object[]) => ({
+          type: 'assistant', parent_tool_use_id, message: { id, content: [
+            { type: 'tool_use', id, name: questions ? 'AskUserQuestion' : 'Agent', input: questions ? { questions } : { description: 'Lookup' } },
+          ] },
+        });
+        yield use('delegate', null);
+        const parent = source === 'both' ? 'delegate' : 'nested';
+        if (parent === 'nested') yield use('nested', 'delegate');
+        if (source !== 'callback first' && source !== 'callback only') yield use('ask', parent, [privateKey, name]);
+        const callback = source === 'declaration' ? key : source === 'explicit false' ? { ...key, [flag]: false } : privateKey;
+        const result = await options.canUseTool('AskUserQuestion', { questions: [name, callback] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+        if (source === 'callback first') yield use('ask', parent, [key, name]);
+        assert.equal(result.updatedInput.answers['Key?'], 'private-fixture');
+        const content = 'Rejected ' + result.updatedInput.answers['Key?'];
+        const failed = (id: string, parent_tool_use_id: string | null) => ({
+          type: 'user', parent_tool_use_id, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content }] },
+        });
+        yield failed('ask', parent);
+        if (parent === 'nested') yield failed('nested', 'delegate');
+        yield failed('delegate', null);
+      };
+      const claude = new ClaudeAgent(async () => query as any, () => null);
+      const f = fixture(undefined, { claude });
+      try {
+        claude.ready = true;
+        f.workspace.runtimes.claude.authenticated = true;
+        f.store.updateTask(f.task.id, { agent: 'claude' });
+        await claude.request('thread/resume', { threadId: 'thread', cwd: f.task.worktree });
+        const finished = deferred<any>(), results: any[] = [];
+        claude.prependListener('notification', event => {
+          if (event.method === 'item/completed') {
+            const item = event.params.item;
+            results.push({ ...item });
+            // Check the adapter's original event and independently exercise
+            // Workspace if a label or target also carries the diagnostic.
+            if (item.id === 'delegate') Object.assign(item, {
+              kind: 'other', text: 'Rejected private-fixture', target: 'Key private-fixture', detail: 'Invalid private-fixture',
+            });
+          }
+          if (event.method === 'turn/completed') finished.resolve(event.params.turn);
+        });
+        claude.on('request', () => {
+          const request = f.workspace.snapshot().requests[0];
+          f.workspace.answer(request.id, { answers: { 0: 'Alice', 1: 'private-fixture' } });
+        });
+        await f.workspace.enqueue(f.task.id, 'Ask for a key.', 'private-answer', false);
+        const turn = await finished.promise;
+        await tick(); // Let Workspace finish the fixture's post-turn review before closing the store.
+        assert.equal(turn.status, 'completed', JSON.stringify(turn.error));
+        const saved = (id: string) => f.store.item(f.task.id, `${f.task.id}:${turn.id}:${id}`)!;
+        const question = saved('ask'), parent = saved('delegate');
+        assert.deepEqual(question.meta?.answered, [
+          { question: 'Name?', answers: ['Alice'] }, { question: 'Key?', answers: [], secret: true },
+        ]);
+        const html = renderToStaticMarkup(createElement(AnsweredQuestions, { item: question }));
+        assert.match(html, /Answered privately/);
+        assert.equal(parent.status, 'failed');
+        assert.equal(parent.text, 'Agent');
+        assert.equal(parent.detail, undefined);
+        assert.equal(parent.tool?.target, undefined);
+        assert.doesNotMatch(JSON.stringify([results, f.store.items(f.task.id), html]), /private-fixture/);
+      } finally { f.close(); }
+    });
+  }
+}
 
 test('a private tool failure stays redacted when respond resolves the request before completing the call', async () => {
   const f = fixture();

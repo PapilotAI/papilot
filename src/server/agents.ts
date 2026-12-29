@@ -208,10 +208,64 @@ export const CLAUDE_CLI_MODELS = [
   { model: 'sonnet', displayName: 'Sonnet', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
   { model: 'haiku', displayName: 'Haiku', efforts: [] },
 ];
+type ClaudeQuestion = Omit<AgentQuestion, 'id'> & { id?: string };
+
 class ClaudeTools {
   readonly items = new Map<string, Item>();
   readonly questions = new Set<string>();
-  readonly secret = new Set<string>();
+  private readonly secret = new Set<string>();
+  private readonly parents = new Map<string, string>();
+  private readonly privateQuestions = new Map<string, { id?: string; question: string; header?: string; index: number }[]>();
+
+  // An enclosing Agent can repeat a failed question's diagnostic. Either a
+  // declaration or a result may be the first event to identify its parent.
+  link(id: string, parent: string | null | undefined) {
+    if (!parent) return;
+    this.parents.set(id, parent);
+    if (this.secret.has(id)) this.protect(parent);
+  }
+
+  private protect(id: string | undefined) {
+    while (id && !this.secret.has(id)) {
+      this.secret.add(id);
+      id = this.parents.get(id);
+    }
+  }
+
+  // The SDK can omit flags or reorder questions between tool_use and
+  // canUseTool. Keep both sources' private declarations for the whole turn.
+  remember(id: string, questions: ClaudeQuestion[]) {
+    questions.forEach((question, index) => {
+      if (!isSecretQuestion(question)) return;
+      this.protect(id);
+      const known = this.privateQuestions.get(id) ?? [];
+      known.push({ id: question.id, header: question.header, question: question.question, index });
+      this.privateQuestions.set(id, known);
+    });
+  }
+
+  privateIndices(id: string, questions: ClaudeQuestion[]) {
+    const indices = new Set<number>();
+    const known = this.privateQuestions.get(id);
+    if (!known) return indices;
+    questions.forEach((q, index) => {
+      if (!q.id && !q.question && !q.header) indices.add(index);
+    });
+    for (const declared of known) {
+      // Prefer stable identities to position. Ambiguous matches stay private.
+      const field = (['id', 'question', 'header'] as const).find(key =>
+        declared[key] && questions.some(q => q[key] === declared[key]));
+      if (field) questions.forEach((q, i) => { if (q[field] === declared[field]) indices.add(i); });
+      else indices.add(declared.index);
+    }
+    return indices;
+  }
+
+  redactedFailure(id: string): Item | undefined {
+    if (!this.secret.has(id)) return;
+    const privateDelegate = !this.privateQuestions.has(id);
+    return { id, type: 'toolCall', status: 'failed', text: privateDelegate ? 'Agent' : 'AskUserQuestion', privateDelegate };
+  }
 }
 interface ClaudeLogin { loggedIn?: boolean; authMethod?: string; apiProvider?: string; email?: string; subscriptionType?: string }
 type Launch = (command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => ChildProcess;
@@ -480,19 +534,20 @@ export class ClaudeAgent extends Adapter {
           // Calls still reaching this callback require a decision, including
           // explicit ask rules and managed approvals in bypassPermissions mode.
           const id = randomUUID(), question = name === 'AskUserQuestion' && Array.isArray(input.questions);
-          const questions = question ? (input.questions as Omit<AgentQuestion, 'id'>[]) : [];
+          const questions = question ? (input.questions as ClaudeQuestion[]) : [];
           // The SDK can ask without a top-level tool_use, including from a
           // subagent. Its result still belongs to the author's answer.
           if (question) {
             tools.questions.add(toolUseID);
             tools.items.set(toolUseID, toolItem(toolUseID, name, {}));
-            if (questions.some(isSecretQuestion)) tools.secret.add(toolUseID);
+            tools.remember(toolUseID, questions);
           }
+          const privateIndices = tools.privateIndices(toolUseID, questions);
           this.approvals.set(id, { resolve, input, kind: question ? 'question' : 'tool', questions: questions.map(q => q.question) });
           signal.addEventListener('abort', () => { if (this.approvals.delete(id)) { resolve({ behavior: 'deny', message: 'The turn was stopped.' }); this.notify('serverRequest/resolved', { threadId: turn.threadId, requestId: id }); } }, { once: true });
           const shown = toolItem(id, name, input);
           this.emit('request', question
-            ? { id, method: 'item/tool/requestUserInput', params: { threadId: turn.threadId, turnId: turn.id, itemId: toolUseID, questions: questions.map((q, index) => ({ id: String(index), header: q.header, question: q.question, options: q.options, ...(q.multiSelect ? { multiSelect: true } : {}), ...(isSecretQuestion(q) ? { isSecret: true } : {}) })) } }
+            ? { id, method: 'item/tool/requestUserInput', params: { threadId: turn.threadId, turnId: turn.id, itemId: toolUseID, questions: questions.map((q, index) => ({ id: String(index), header: q.header, question: q.question, options: q.options, ...(q.multiSelect ? { multiSelect: true } : {}), ...(privateIndices.has(index) ? { isSecret: true } : {}) })) } }
             : { id, method: shown.type === 'fileChange' ? 'item/fileChange/requestApproval' : 'item/commandExecution/requestApproval', params: { threadId: turn.threadId, turnId: turn.id, reason: title || decisionReason || `${this.name} wants to use ${name}.`, command: shown.type === 'commandExecution' ? shown.command : shown.type === 'fileChange' ? `Edit ${(shown.changes as { path: string }[])[0].path}` : shown.text, ...(shown.type === 'fileChange' ? { paths: (shown.changes as { path: string }[]).map(c => c.path) } : {}) } });
         }),
       };
@@ -523,24 +578,30 @@ export class ClaudeAgent extends Adapter {
       if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) {
         this.notify('item/agentMessage/delta', { threadId: turn.threadId, turnId: turn.id, itemId: texts.delta(event.index ?? 0, event.delta.text), delta: event.delta.text });
       }
-    } else if (message.type === 'assistant' && !message.parent_tool_use_id) {
+    } else if (message.type === 'assistant') {
       message.message.content.forEach((block, index) => {
-        if (block.type === 'text' && block.text.trim()) this.item(turn, { id: texts.complete(message.message.id, index, block.text, message.uuid), type: 'agentMessage', text: block.text });
+        if (block.type === 'text' && !message.parent_tool_use_id && block.text.trim()) this.item(turn, { id: texts.complete(message.message.id, index, block.text, message.uuid), type: 'agentMessage', text: block.text });
         else if (block.type === 'tool_use') {
-          const input = block.input as Record<string, any>, item = toolItem(block.id, block.name, input);
-          if (block.name === 'AskUserQuestion' && Array.isArray(input.questions) && input.questions.some(isSecretQuestion)) tools.secret.add(block.id);
+          const input = block.input as Record<string, any>;
+          tools.link(block.id, message.parent_tool_use_id);
+          if (block.name === 'AskUserQuestion' && Array.isArray(input.questions)) tools.remember(block.id, input.questions);
+          if (message.parent_tool_use_id) return;
+          const item = toolItem(block.id, block.name, input);
           tools.items.set(block.id, item);
           this.item(turn, item, false);
         }
       });
     } else if (message.type === 'user' && Array.isArray(message.message.content)) {
       for (const block of message.message.content) {
-        if (block.type !== 'tool_result' || (message.parent_tool_use_id && !tools.questions.has(block.tool_use_id))) continue;
+        if (block.type !== 'tool_result') continue;
+        tools.link(block.tool_use_id, message.parent_tool_use_id);
+        if (message.parent_tool_use_id && !tools.questions.has(block.tool_use_id)) continue;
         const item = tools.items.get(block.tool_use_id);
         if (!item) continue;
+        const redacted = block.is_error && tools.redactedFailure(item.id);
+        if (redacted) { this.item(turn, redacted); continue; }
         const output = typeof block.content === 'string' ? block.content : (block.content || []).map(part => part.type === 'text' ? part.text : '').join('\n');
-        // A failed question can echo the submitted answers in its result.
-        const detail = item.type === 'toolCall' && block.is_error && !tools.secret.has(item.id) ? output.slice(-40000) : '';
+        const detail = item.type === 'toolCall' && block.is_error ? output.slice(-40000) : '';
         this.item(turn, { ...item, status: block.is_error ? 'failed' : 'completed', ...(item.type === 'commandExecution' ? { aggregatedOutput: output.slice(-40000) } : {}), ...(detail ? { detail } : {}) });
       }
     } else if (message.type === 'rate_limit_event') {

@@ -48,8 +48,8 @@ On first launch, the desktop app includes a prebuilt **Papilot paper** sample PD
 ## Follow a task in the chat
 
 - **Read while the agent works**: scroll up in the chat to pause following new messages. Scroll back to the end or click **Latest messages** to follow again. You can scroll through command output without pausing or resuming the chat. When a turn finishes, its steps fold into one line above the answer. Click the line to see them. Failed steps stay visible, including candidates that failed in a race. Expand a failed step to read its error.
-- **Answer questions**: an agent's question appears above the message box. Click an answer, press its number (**1**–**9**), or type your own. While the cursor is in the message box, hold **⌥** (**Alt** on Windows and Linux) with the number. Your answers stay in the conversation.
-- **Copy formulas**: selecting any part of a formula in a reply copies all of it as LaTeX. Copies and annotation quotes preserve line breaks and indentation inside formulas.
+- **Answer questions**: an agent's question appears above the message box. Click an answer, press its number (**1**–**9**), or type your own. While the cursor is in the message box, hold **⌥** (**Alt** on Windows and Linux) with the number. Your answers stay in the conversation. For a private answer, the chat shows **Answered privately** and hides errors from the question and its parent agents that could repeat your answer.
+- **Copy formulas**: selecting any visible part of a formula in a reply copies all of it as LaTeX. Copies and annotation quotes preserve line breaks and indentation inside formulas.
 
 ## Arrange panels and windows
 

@@ -340,6 +340,41 @@ test('Claude redacts private failed tool results even without a permission callb
   } finally { agent.close(); }
 });
 
+test('Claude keeps declared privacy across missing, changed and reordered callback fields', async () => {
+  const name = { question: 'Name?' };
+  const fake = fakeClaude(async function* (options) {
+    for (const flag of ['secret', 'isSecret']) {
+      const key = { id: 'key', header: 'Token', question: 'Key?', [flag]: true };
+      const cases = [
+        [name, { id: 'key', question: 'Changed?' }],
+        [name, { header: 'Token', question: 'Changed?', [flag]: false }],
+        [name, { question: 'Key?' }],
+        [{ question: 'Changed?' }, name],
+        [{ question: 'Key?' }, {}],
+      ];
+      for (const [index, questions] of cases.entries()) {
+        const id = flag + index;
+        yield { type: 'assistant', message: { id, content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input: { questions: [key, name] } }] } };
+        await options.canUseTool('AskUserQuestion', { questions }, { signal: new AbortController().signal, toolUseID: id });
+      }
+    }
+  });
+  const agent = new ClaudeAgent(fake.load, () => null);
+  try {
+    await agent.start();
+    const seen = events(agent), privacy: boolean[][] = [];
+    agent.on('request', request => {
+      privacy.push(request.params.questions.map((q: any) => Boolean(q.isSecret)));
+      agent.respond(request.id, { answers: {} });
+    });
+    const { thread } = await agent.request('thread/start', { cwd: '/work' });
+    await agent.request('turn/start', { threadId: thread.id });
+    assert.equal((await completed(seen)).status, 'completed');
+    const expected = [[false, true], [false, true], [false, true], [true, false], [true, true]];
+    assert.deepEqual(privacy, [...expected, ...expected]);
+  } finally { agent.close(); }
+});
+
 for (const source of ['top-level', 'canUseTool only', 'subagent']) {
   test(`Claude forwards failed tool diagnostics without echoing secret answers or successful output (${source})`, async () => {
     const parent = source === 'subagent' ? 'delegate' : null;

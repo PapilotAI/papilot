@@ -157,6 +157,38 @@ async function adjacentFormulas() {
   console.log('PASS: Copy expands a selected glyph but excludes a formula at the selection edge');
 }
 
+async function structuredFormulas() {
+  const results = [], expected = [];
+  for (const tex of ['a_1', '\\frac{1}{2}', '\\sqrt{x}']) {
+    for (const includeGlyph of [false, true]) {
+      const { page, panel, context, messages, composer } = await open({ items: [at('math', 'assistant', 'Before $' + tex + '$ after.', 1)] });
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+      await panel.locator('.katex-html').evaluate((html, includeGlyph) => {
+        const walker = document.createTreeWalker(html, NodeFilter.SHOW_TEXT);
+        let glyph;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (/[a-z0-9]/.test(node.data)) glyph = node;
+        }
+        const after = html.closest('p').lastChild;
+        document.getSelection().setBaseAndExtent(after, after.length, glyph, includeGlyph ? 0 : glyph.length);
+      }, includeGlyph);
+      await page.keyboard.press('ControlOrMeta+c');
+      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      await panel.getByRole('button', { name: /Annotate/ }).click();
+      await page.keyboard.type('Check this.');
+      await composer.fill('Revise');
+      await page.getByRole('button', { name: 'Send instructions' }).click();
+      await expect.poll(() => messages.length).toBe(1);
+      results.push([tex, copied, messages[0].notes[0].quote]);
+      const text = includeGlyph ? '$' + tex + '$ after.' : 'after.';
+      expected.push([tex, text, text]);
+      await context.close();
+    }
+  }
+  assert.deepEqual(results, expected);
+  console.log('PASS: Backward copy and annotation include structured formulas only for selected glyphs');
+}
+
 async function multilineFormulas() {
   const inline = 'x = y % inline step\n+z';
   const display = 'a = b % first step\n  + c % last step';
@@ -995,7 +1027,7 @@ async function mobile(theme) {
 
 try {
   // Each part has a page of its own; name some on the command line to run only those.
-  const parts = { formulas, adjacentFormulas, multilineFormulas, horizontalTouch, copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  const parts = { formulas, adjacentFormulas, structuredFormulas, multilineFormulas, horizontalTouch, copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
   // Some scenarios already open several workspaces. Starting all of them
   // together can starve the upload and keyboard timers on shared runners.
   for (const name of named.length ? named : Object.keys(parts)) await parts[name]();

@@ -1,5 +1,5 @@
 import type { ChatPlace } from '../shared.ts';
-import { renderedRange, sourceBetween, textPieces, type TextPiece } from './formula-text.ts';
+import { renderedRange, sourceBetween, textPieces, withWholeFormulas, type TextPiece } from './formula-text.ts';
 import { viewOf } from './owner-window.ts';
 
 export interface TextMatch {
@@ -407,7 +407,7 @@ export function readMessageSelection(thread: HTMLElement): ChatSelection | null 
   // Clamp selection range to `.message-body` when a drag touches the message edge.
   const bodyRange = doc.createRange();
   bodyRange.selectNodeContents(body);
-  const range = rawRange.cloneRange();
+  const range = withWholeFormulas(rawRange.cloneRange(), 'quote');
   if (range.compareBoundaryPoints(Range.START_TO_START, bodyRange) < 0) {
     range.setStart(bodyRange.startContainer, bodyRange.startOffset);
   }

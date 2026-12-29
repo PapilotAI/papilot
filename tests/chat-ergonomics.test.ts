@@ -78,6 +78,27 @@ test('a selection ending at the first rendered glyph excludes hidden MathML unti
   }
 });
 
+test('backward copy and quote ignore KaTeX layout after the last visible glyph', () => {
+  for (const [tex, last] of [['a_1', '1'], ['\\frac{1}{2}', '1'], ['\\sqrt{x}', 'x']]) {
+    const formula = { closest: () => null, querySelector: () => ({}) };
+    for (const mode of ['copy', 'quote'] as const) {
+      for (const offset of [0, 1]) {
+        const inside = {
+          selectNodeContents() {}, setStart() {}, toString: () => last.slice(offset) + '\u200b',
+        };
+        const startContainer = { ownerDocument: { createRange: () => inside }, parentElement: { closest: () => formula } };
+        let start = 'glyph';
+        const selected = {
+          startContainer, startOffset: offset, endContainer: {},
+          cloneRange: () => ({ startContainer, startOffset: offset, setStartBefore: () => { start = 'before'; }, setStartAfter: () => { start = 'after'; } }),
+        };
+        withWholeFormulas(selected as unknown as Range, mode);
+        assert.equal(start, offset ? 'after' : mode === 'copy' ? 'before' : 'glyph', tex);
+      }
+    }
+  }
+});
+
 test('a LaTeX quote resolves to the rendered characters it was taken from', () => {
   // The recorded offsets hold, even for part of a formula.
   assert.deepEqual(resolveQuoteOffset(pieces, rendered, 'bound $\\alpha \\le 1$', 4, 11), { start: 4, end: 11 });

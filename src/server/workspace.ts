@@ -2729,6 +2729,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (item.type === 'toolCall') {
       entry.type = 'tool';
       // A result can echo a private answer even in its label or target.
+      if (item.privateDelegate) return { ...entry, text: 'Agent' };
       const secret = previous?.meta?.answered?.some(answer => answer.secret) || [...this.requests.values(), ...this.dispatchingPrivateAnswers].some(request =>
         request.taskId === task.id && request.method === 'item/tool/requestUserInput' && request.params.itemId === item.id
         && request.params.questions?.some(isSecretQuestion));

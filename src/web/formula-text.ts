@@ -68,23 +68,33 @@ export function renderedRange(pieces: readonly TextPiece[], start: number, end: 
 const NOT_TEXT = '.message-actions, .markdown-code-actions, .markdown-table-actions, .markdown-mermaid-canvas, .user-message-collapse-footer, .visit-watermark-divider, .sr-only, .spinner, input, img, svg, script, style, noscript, [hidden]';
 const KEPT_ATTRIBUTES = new Set(['colspan', 'rowspan', 'start']);
 
-/** Grows a range so that a formula it cuts through is whole, and one it only touches is out. */
-export function withWholeFormulas(selected: Range): Range {
+// KaTeX inserts zero-width spaces into vertical layout struts.
+const hasGlyph = (text: string) => /[^\s\u200b]/u.test(text);
+
+/** Exclude formulas touched only at an edge. Copy needs the full DOM subtree
+ *  for its source, while quotes keep the exact selected offsets for highlights. */
+export function withWholeFormulas(selected: Range, mode: 'copy' | 'quote' = 'copy'): Range {
   const first = formulaOf(selected.startContainer), last = formulaOf(selected.endContainer);
   if (!first && !last) return selected;
   const range = selected.cloneRange(), doc = selected.startContainer.ownerDocument!;
+  if (first && first === last && !hasGlyph(selected.toString())) {
+    range.collapse(true);
+    return range;
+  }
   if (first) {
     const inside = doc.createRange();
     inside.selectNodeContents(first.querySelector('.katex-html') ?? first);
     inside.setStart(range.startContainer, range.startOffset);
-    if (inside.toString()) range.setStartBefore(first); else range.setStartAfter(first);
+    if (!hasGlyph(inside.toString())) range.setStartAfter(first);
+    else if (mode === 'copy') range.setStartBefore(first);
   }
   if (last) {
     const inside = doc.createRange();
     // The hidden MathML precedes even the first visible glyph.
     inside.selectNodeContents(last.querySelector('.katex-html') ?? last);
     inside.setEnd(selected.endContainer, selected.endOffset);
-    if (inside.toString()) range.setEndAfter(last); else range.setEndBefore(last);
+    if (!hasGlyph(inside.toString())) range.setEndBefore(last);
+    else if (mode === 'copy') range.setEndAfter(last);
   }
   return range;
 }
