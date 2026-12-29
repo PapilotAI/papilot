@@ -40,7 +40,7 @@ import { PaperWatch } from './paper-watch.ts';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion, versionHash } from './git-history.ts';
 import { ServerInputHistory } from './input-history.ts';
 import { locateSource, placeCompiledSource, placeSource, readFile, saveSource } from './manuscript-source.ts';
-import { sourceCompletions } from './manuscript-completions.ts';
+import { referenceFiles, sourceCompletions } from './manuscript-completions.ts';
 import { compileTypstPreview } from './typst-preview.ts';
 import { captureAnchor, resolveAnchors, isSourceAnchor } from './manuscript-anchors.ts';
 import { gitOverview } from './git-overview.ts';
@@ -2238,6 +2238,10 @@ export async function buildApp(options: AppOptions) {
       return placeCompiledSource(manuscripts, manuscripts.compiled(project.id, String(q.key || '')), q.file, q.start, q.end, undefined, undefined, current.worktree);
     }
     return placeSource(manuscripts, project.id, String(q.key || ''), q.file, q.start, q.end, q.near);
+  });
+  app.post<{ Params: { id: string }; Body: { files?: unknown } }>('/api/tasks/:id/reference-files', task, request => {
+    const { worktree } = store.task(request.params.id);
+    return worktree && Array.isArray(request.body?.files) ? referenceFiles(worktree, request.body.files) : [];
   });
   app.get<{ Params: { id: string }; Querystring: { taskId?: string; document?: string; mentions?: string } }>('/api/projects/:id/manuscript/completions', project(), async request => {
     const current = store.project(request.params.id);

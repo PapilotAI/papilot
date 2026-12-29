@@ -13,6 +13,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- Markdown formatting inside external paths no longer opens unrelated local files. Chat recognizes filenames with spaces in backticks and CJK folders in large tasks. Table copy confirmations stay visible, and mention suggestions prioritize the selected manuscript.
 - Click the model button again or click inside the review pane to dismiss the model picker. The same click can still interact with the review. ([#550](https://github.com/PapilotAI/papilot/issues/550))
 - An idle Papilot with a paper open no longer runs Git and walks the paper folder every few seconds: the server now watches the open paper's folder and snapshots it only after files change (at most once every 5 s), and edits saved by another editor, `git pull` or an agent reach the PDF preview, the Git panel and the diff without waiting for the next 5-second poll.
 - Fix CRLF source files on Windows (`core.autocrlf` or `.gitattributes` line-ending rules) being treated as changed throughout: PDF-to-source lookup and note placement now find the exact line instead of the whole file, and reverting a change, editing a review change in source, preparing a merge review, prepared alternatives and Papilot Writer edits no longer fail or turn CRLF files into LF. ([#520](https://github.com/PapilotAI/papilot/issues/520))

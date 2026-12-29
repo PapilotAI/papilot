@@ -45,6 +45,8 @@ const BIB_EXT = /\.bib$/i;
 const YAML_EXT = /\.ya?ml$/i;
 
 const PROSE = /\.(?:tex|typ|md|markdown)$/i;
+const MANUSCRIPT = /\.(?:tex|ltx|typ|bib|sty|cls|bst)$/i;
+const MARKDOWN = /\.(?:md|markdown|mdx|rmd|qmd)$/i;
 
 export interface SourceCompletionOptions {
   mentions?: boolean;
@@ -262,17 +264,24 @@ function remember(key: string, entry: CachedFile) {
   }
 }
 
-// Apply the shared cap after discovery so figures cannot displace source files.
-function limitFiles(files: string[], limit: number, incomplete = false) {
-  if (files.length <= limit) return { candidates: files.sort(), filesTruncated: incomplete };
-  const sources: string[] = [], figures: string[] = [];
-  for (const file of files) (FIGURE_EXT.test(file) ? figures : sources).push(file);
-  const candidates = sources.sort().slice(0, limit);
-  if (candidates.length < limit) candidates.push(...figures.sort().slice(0, limit - candidates.length));
-  return { candidates, filesTruncated: true };
+// A truncated completion list cannot disambiguate paths in chat. Check only
+// the supplied relative names, never a basename or a different workspace.
+export async function referenceFiles(root: string, paths: unknown[]) {
+  const found: string[] = [];
+  for (let start = 0; start < paths.length; start += 64) {
+    const batch = await Promise.all(paths.slice(start, start + 64).map(async file => {
+      if (typeof file !== 'string' || !MENTION_FILE.test(file) || isInSkippedFolder(file)) return;
+      try {
+        const { abs, rel } = safeProjectPath(root, file);
+        if (rel === file && (await fs.promises.lstat(abs)).isFile()) return rel;
+      } catch { /* Missing or outside the worktree. */ }
+    }));
+    for (const file of batch) if (file) found.push(file);
+  }
+  return found;
 }
 
-async function listSafeFiles(root: string, maxListedFiles: number, maxWalkEntries: number, mentions: boolean) {
+async function listSafeFiles(root: string, maxWalkEntries: number, mentions: boolean) {
   try {
     const { stdout } = await execute('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
       timeout: 15000,
@@ -286,13 +295,13 @@ async function listSafeFiles(root: string, maxListedFiles: number, maxWalkEntrie
       seen.add(raw);
       relevant.push(raw);
     }
-    return limitFiles(relevant, maxListedFiles);
+    return { files: relevant, incomplete: false };
   } catch {
-    return walkFiles(root, maxListedFiles, maxWalkEntries, mentions);
+    return walkFiles(root, maxWalkEntries, mentions);
   }
 }
 
-async function walkFiles(root: string, maxListedFiles: number, maxWalkEntries: number, mentions: boolean) {
+async function walkFiles(root: string, maxWalkEntries: number, mentions: boolean) {
   const realRoot = realPath(root);
   const found: string[] = [];
   let visited = 0;
@@ -331,7 +340,7 @@ async function walkFiles(root: string, maxListedFiles: number, maxWalkEntries: n
   };
 
   await walk(realRoot, '', 0, []);
-  return limitFiles(found, maxListedFiles, filesTruncated);
+  return { files: found, incomplete: filesTruncated };
 }
 
 async function readTextIfSafe(abs: string, maxBytes: number): Promise<{ text: string | null; bytesRead: number }> {
@@ -362,11 +371,7 @@ async function readTextIfSafe(abs: string, maxBytes: number): Promise<{ text: st
   }
 }
 
-async function resolveBaseDir(root: string, options?: SourceCompletionOptions): Promise<string> {
-  if (options?.docDir !== undefined) {
-    const cleaned = options.docDir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    return cleaned === '.' ? '' : cleaned;
-  }
+async function resolveDocument(root: string, options?: SourceCompletionOptions) {
   let doc = options?.document;
   if (!doc) {
     try {
@@ -378,14 +383,8 @@ async function resolveBaseDir(root: string, options?: SourceCompletionOptions): 
       doc = undefined;
     }
   }
-  if (!doc) return '';
-  try {
-    const { rel } = safeProjectPath(root, doc);
-    const dir = path.posix.dirname(rel);
-    return dir === '.' ? '' : dir;
-  } catch {
-    return '';
-  }
+  if (!doc) return;
+  try { return safeProjectPath(root, doc).rel; } catch { return; }
 }
 
 function relativizePaths(paths: string[], baseDir: string): string[] {
@@ -414,10 +413,20 @@ export async function sourceCompletions(
   const mentions = Boolean(options?.mentions);
   const files: string[] = [];
   const sources = new Map<string, string>();
-  const [{ candidates, filesTruncated }, baseDir] = await Promise.all([
-    listSafeFiles(root, maxListedFiles, maxWalkEntries, mentions),
-    resolveBaseDir(root, options),
+  const [{ files: discovered, incomplete }, document] = await Promise.all([
+    listSafeFiles(root, maxWalkEntries, mentions),
+    resolveDocument(root, options),
   ]);
+  const dir = options?.docDir?.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') ?? path.posix.dirname(document ?? '');
+  const baseDir = dir === '.' ? '' : dir;
+  discovered.sort();
+  const main = document || discovered.find(file => /(?:^|\/)main\.(?:tex|typ)$/i.test(file)) || discovered.find(file => PROSE.test(file));
+  // Reserve both budgets for the active document and manuscript sources.
+  // Keep the public listing alphabetical regardless of scan order.
+  const priority = (file: string) => file === main ? 0 : MANUSCRIPT.test(file) ? 1 : MARKDOWN.test(file) ? 2 : FIGURE_EXT.test(file) ? 4 : 3;
+  const filesTruncated = incomplete || discovered.length > maxListedFiles;
+  if (discovered.length > maxListedFiles) discovered.sort((a, b) => priority(a) - priority(b));
+  const candidates = discovered.slice(0, maxListedFiles).sort();
 
   const rawFigures: string[] = [];
   const rawTexFiles: string[] = [];
@@ -462,6 +471,7 @@ export async function sourceCompletions(
   // Scan TeX, sty, and .bib files before generic .yml/.yaml files so large
   // non-bibliography YAML configs never starve core manuscript metadata.
   const scanTargets = [...primaryTargets, ...yamlTargets];
+  if (mentions) scanTargets.sort((a, b) => priority(a.rel) - priority(b.rel));
 
   let parser: BibParser | undefined;
   const needBibParser = scanTargets.some(target => BIB_EXT.test(target.rel) || YAML_EXT.test(target.rel));
@@ -546,7 +556,6 @@ export async function sourceCompletions(
   }
 
   // Follow includes only through the bounded, symlink-checked scan above.
-  const main = options?.document || files.find(file => /(?:^|\/)main\.(?:tex|typ)$/i.test(file)) || files.find(file => PROSE.test(file));
   const headings: NonNullable<SourceCompletionContext['headings']> = [];
   if (mentions && main && sources.has(main)) {
     if (/\.(?:md|markdown)$/i.test(main)) {
@@ -554,7 +563,7 @@ export async function sourceCompletions(
         headings.push({ title: heading.title, file: main, line: heading.ranges![main][0][0] });
       }
     } else {
-      for (const { title, number, file, line } of buildOutline(file => sources.get(file), main, baseDir).nodes) {
+      for (const { title, number, file, line } of buildOutline(file => sources.get(file), main, baseDir, { allowFragment: true }).nodes) {
         headings.push({ title, number, file, line });
       }
     }

@@ -10,7 +10,7 @@ Click a source reference such as `sections/method.tex:42` or a **Changes** row i
 
 Alt-click (Option-click on Mac) to go straight to the file. Hover over a reference, focus it with the keyboard or tap **…** on mobile to open the source or copy the path and line number. References outside the project can only be copied.
 
-Filenames and folders can include Chinese, Japanese or Korean characters, as in `附录A.tex:2` and `章节/引言.tex:2`. If the path runs into surrounding text, put the reference in backticks to mark its exact boundaries.
+Filenames and folders can include Chinese, Japanese or Korean characters, as in `附录A.tex:2` and `章节/引言.tex:2`. If the path includes spaces or runs into surrounding text, enclose the full reference in backticks, as in `` `my dir/my paper.tex:7` ``.
 
 ### Built-in skills
 

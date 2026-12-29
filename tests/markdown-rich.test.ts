@@ -164,6 +164,14 @@ test('table exports keep copy-only and navigable reference labels without contro
     mockEl('button', { class: 'reference-more' }, 'Actions'),
     mockEl('span', { class: 'reference-buttons' }, mockEl('button', {}, 'Open source'), mockEl('button', {}, 'Copy')),
     mockEl('span', { role: 'status' }, 'Copied'));
+  const headerOnly = mockEl('table', {},
+    mockEl('tr', {}, mockEl('th', {}, reference('main.tex:7')), mockEl('th', {}, appendix)),
+  ) as unknown as Element;
+  assert.equal(serializeTableToMarkdown(headerOnly), '| main.tex:7 | Appendix |\n| --- | --- |');
+  assert.equal(serializeTableToCsv(headerOnly), 'main.tex:7,Appendix');
+  assert.equal(serializeTableToTsv(headerOnly), 'main.tex:7\tAppendix');
+  assert.match(serializeTableToLatex(headerOnly), /main\.tex:7 & Appendix/);
+  assert.doesNotMatch(serializeTableToLatex(headerOnly), /Copied/);
   const table = mockEl('table', {},
     mockEl('tr', {}, mockEl('th', {}, reference('main.tex:7')), mockEl('th', {}, 'Copied')),
     mockEl('tr', {}, mockEl('td', {}, appendix), mockEl('td', {}, reference('refs.bib:2'))),

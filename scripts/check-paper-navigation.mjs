@@ -32,6 +32,8 @@ for (const id of ['paper', 'notes']) {
   if (id === 'paper') {
     fs.mkdirSync(path.join(root, '章节'));
     fs.mkdirSync(path.join(root, '附录章节'));
+    fs.mkdirSync(path.join(root, 'my dir'));
+    for (const file of ['my paper.tex', 'my dir/my paper.tex']) fs.writeFileSync(path.join(root, file), '\n'.repeat(6) + 'Line seven of ' + file);
     fs.writeFileSync(path.join(root, '附录章节', 'intro.tex'), 'Intro\nAppendix introduction.\n');
     fs.writeFileSync(path.join(root, 'A.tex'), 'A\nUnrelated file.\n');
     fs.writeFileSync(path.join(root, 'B.tex'), 'B\nB content.\n');
@@ -47,7 +49,7 @@ Opening paragraph.
 A measured result.
 \newpage
 \section{Discussion}\label{sec:discussion}
-A concluding paragraph.
+A concluding paragraph. \input{附录章节/intro}
 \end{document}` + '\n'.repeat(31) + '% Main line 42.' : '# Introduction\n\n' + 'More text.\n\n'.repeat(65) + '## Discussion\n\nFinal paragraph.');
   git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost');
   git('add', '.'); git('commit', '-qm', 'Paper');
@@ -107,9 +109,82 @@ try {
   assert.equal((await formatted.requests()).filter(request => request.url().endsWith('/projects/paper/files')).length, 1);
   await expect(answer.locator('.reference-copy-only')).toHaveText([tildePath, tildePath]);
   await formatted.screenshot({ animations: 'disabled', path: 'test-results/chat-formatted-references.png' });
-  await answer.locator('strong .file-reference').click();
+  await answer.locator('strong .file-reference').click({ modifiers: ['Alt'] });
   await expect(formatted.locator('.source-panel .cm-activeLine')).toContainText('Appendix introduction.');
   await formatted.close();
+
+  const spaced = ['my paper.tex:7', 'my dir/my paper.tex:7'];
+  const paired = ['~~', '**', '*', '$'].map(mark => Array(2).fill('/tmp/other' + mark + 'main.tex:7').join(' and '));
+  store.saveTask({ ...store.task('paper'), id: 'inline', name: 'inline', title: 'Inline paths' });
+  store.saveItem({ id: 'inline:answer', taskId: 'inline', type: 'assistant', createdAt: now, text: [
+    ...paired, '~~old~~ **main.tex:7** $x$',
+    [...spaced, '/tmp/my paper.tex:7', 'see my paper.tex:7'].map(value => '`' + value + '`').join(' · '),
+    '| main.tex:7 | /tmp/private.tex:7 |\n| --- | --- |',
+  ].join('\n\n') });
+  const inline = await open('paper', false, 'inline');
+  await inline.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const reply = inline.locator('.message.assistant');
+  await expect(reply.locator('del', { hasText: /^old$/ })).toBeVisible();
+  await expect(reply.locator('.katex').last()).toBeVisible();
+  await expect(reply.locator('p .file-reference')).toHaveText(['main.tex:7', ...spaced]);
+  const clipboard = () => inline.evaluate(() => navigator.clipboard.readText());
+  await reply.locator('p .reference-copy-only', { hasText: '/tmp/my paper.tex:7' }).click();
+  assert.equal(await clipboard(), '/tmp/my paper.tex:7');
+  const headerOnly = reply.locator('.markdown-table-wrap');
+  const startCopy = new Date();
+  await inline.clock.install({ time: startCopy });
+  await inline.clock.pauseAt(new Date(startCopy.getTime() + 1000));
+  for (const [index, value] of ['main.tex:7', '/tmp/private.tex:7'].entries()) {
+    const actions = headerOnly.locator('th .reference-actions').nth(index);
+    await actions.hover();
+    await actions.locator(index ? '.reference-copy-only' : '.reference-copy').click();
+    const feedback = actions.getByRole('status');
+    await expect(feedback).toHaveText('Copied');
+    assert.equal(await clipboard(), value);
+    await expect(feedback).toBeInViewport({ ratio: 1 });
+    const box = await feedback.evaluate(element => {
+      const rect = element.getBoundingClientRect(), scroll = element.closest('.markdown-table');
+      const viewport = scroll.getBoundingClientRect();
+      return { height: rect.height, visible: Math.min(rect.bottom, viewport.top + scroll.clientHeight) - Math.max(rect.top, viewport.top) };
+    });
+    console.log('Header feedback', value, box);
+    assert.ok(box.height > 0 && box.visible === box.height);
+  }
+  await headerOnly.screenshot({ path: 'test-results/chat-header-only.png' });
+  for (const format of ['CSV', 'Markdown', 'LaTeX']) {
+    await expect(headerOnly.locator('th [role=status]')).toHaveText(['Copied', 'Copied']);
+    await headerOnly.locator('.markdown-table-copy').click();
+    await inline.getByRole('menuitem', { name: 'Copy as ' + format }).click();
+    const exported = await clipboard();
+    assert.match(exported, /main\.tex:7.*\/tmp\/private\.tex:7/);
+    assert.doesNotMatch(exported, /Copied/);
+  }
+  await inline.clock.resume();
+  for (const label of spaced) {
+    const link = reply.getByRole('button', { name: label, exact: true });
+    await link.hover();
+    await link.locator('..').locator('.reference-copy').click();
+    assert.equal(await clipboard(), label);
+    await link.click();
+    await expect(inline.locator('.source-panel .cm-activeLine')).toHaveText('Line seven of ' + label.slice(0, -2));
+    await inline.getByRole('tab', { name: 'Inline paths' }).click();
+  }
+  await reply.locator('strong .file-reference').click();
+  await expect(inline.locator('.manuscript .page[data-page-number="2"] .problem-flash')).toBeInViewport();
+  await inline.close();
+
+  const touch = await open('paper', true, 'inline');
+  await touch.emulateMedia({ colorScheme: 'dark' });
+  await expect(touch.locator('html')).toHaveAttribute('data-theme', 'dark');
+  const mobileHeader = touch.locator('.markdown-table-wrap');
+  await mobileHeader.locator('.reference-more').tap();
+  await mobileHeader.locator('.reference-copy').tap();
+  await expect(mobileHeader.locator('th [role=status]').first()).toBeInViewport({ ratio: 1 });
+  await mobileHeader.locator('.reference-copy-only').tap();
+  await expect(mobileHeader.locator('th [role=status]').last()).toBeInViewport({ ratio: 1 });
+  await expect(mobileHeader.locator('th [role=status]')).toHaveText(['Copied', 'Copied']);
+  await mobileHeader.screenshot({ path: 'test-results/chat-header-only-mobile.png' });
+  await touch.close();
 
   const listing = Promise.withResolvers();
   const page = await open('paper', false, 'paper', { filesReady: listing.promise });
@@ -398,23 +473,30 @@ try {
     text: '请阅读草稿A.tex:2 · 附录C.ltx:2 · 已修改C.ltx:2' });
   async function checkWorktreeCopies(id, labels, copyOnly = [], forcedListing) {
     const taskPage = await open('paper', false, id, { forcedListing });
+    if (forcedListing?.filesTruncated) {
+      await expect.poll(async () => (await taskPage.requests()).some(request =>
+        request.url().endsWith('/tasks/' + id + '/reference-files') && request.postDataJSON().files.includes('附录章节/intro.tex') &&
+        request.existingResponse()?.ok())).toBe(true);
+    }
     const links = taskPage.locator('.message.assistant .file-reference');
     // The prose prefix on the first link disappears only once the listing has been indexed.
     await expect(links).toHaveText(labels);
     const external = taskPage.locator('.message.assistant .reference-copy-only');
     await expect(external).toHaveText(copyOnly);
-    await taskPage.evaluate(() => {
-      navigator.clipboard.writeText = async text => { window.copiedPath = text; };
-    });
+    await taskPage.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     for (const [i, label] of labels.entries()) {
       const link = links.nth(i);
       await link.hover();
       await link.locator('..').locator('.reference-copy').click();
-      assert.equal(await taskPage.evaluate(() => window.copiedPath), label);
+      assert.equal(await taskPage.evaluate(() => navigator.clipboard.readText()), label);
     }
     for (const [i, label] of copyOnly.entries()) {
       await external.nth(i).click();
-      assert.equal(await taskPage.evaluate(() => window.copiedPath), label);
+      assert.equal(await taskPage.evaluate(() => navigator.clipboard.readText()), label);
+    }
+    if (id === 'large') {
+      await taskPage.locator('strong .file-reference').click();
+      await expect(taskPage.locator('.manuscript .page[data-page-number="3"] .problem-flash')).toBeInViewport();
     }
     await taskPage.close();
   }
@@ -431,14 +513,16 @@ try {
   for (const name of ['A.tex', '附录A.tex', '章节/引言.tex']) fs.copyFileSync(path.join(temp, 'paper', name), path.join(large, name));
   fs.writeFileSync(path.join(large, '一.tex'), 'One\nFirst chapter.\n');
   const short = ['前言.tex', 'main.tex', 'intro.tex'];
-  const long = ['英文前言.tex', '附录main.tex', '章节/intro.tex'];
+  fs.mkdirSync(path.join(large, '附录章节'));
+  const long = ['英文前言.tex', '附录main.tex', '章节/intro.tex', '附录章节/intro.tex'];
   for (const name of [...short, ...long]) fs.writeFileSync(path.join(large, name), 'Source\n' + name);
-  for (let i = 0; i < 2005; i++) fs.writeFileSync(path.join(large, '图' + i + '.png'), '');
+  fs.copyFileSync(path.join(temp, 'paper', '附录章节/intro.tex'), path.join(large, '附录章节/intro.tex'));
+  for (let i = 0; i < 2001; i++) fs.writeFileSync(path.join(large, i + '.txt'), '');
   execFileSync('git', ['-C', large, 'add', '-f', '.']);
   store.saveTask({ ...store.task('paper'), id: 'large', name: 'large', worktree: large });
   const labels = ['一.tex:2', '附录A.tex:2', '章节/引言.tex:2', ...long.map(name => name + ':2')];
   store.saveItem({ id: 'large:answer', taskId: 'large', type: 'assistant', createdAt: now,
-    text: '请阅读' + labels.join(' · ') + '。已修改/外部/main.tex:42。已修改/outside.tex:42。' +
+    text: '请阅读' + labels.slice(0, -1).join(' · ') + ' · **' + labels.at(-1) + '**。已修改/外部/main.tex:42。已修改/outside.tex:42。' +
       '已修改了/外部/main.tex:42。请查看/outside.tex:42。' });
   const response = await page.request.get(new URL('/api/projects/paper/manuscript/completions?mentions=1&taskId=large', page.url()).href);
   const capped = await response.json();
@@ -446,7 +530,7 @@ try {
   assert.equal(capped.files.length, 2000);
   for (const name of [...short, ...long]) assert.ok(capped.files.includes(name), name);
   const copyOnly = ['/外部/main.tex:42', '/outside.tex:42', '/外部/main.tex:42', '/outside.tex:42'];
-  await checkWorktreeCopies('large', labels, copyOnly, { files: capped.files.filter(name => !name.endsWith('.png')), filesTruncated: false });
+  await checkWorktreeCopies('large', labels, copyOnly, { files: capped.files.filter(name => !name.endsWith('.txt')), filesTruncated: false });
   await checkWorktreeCopies('large', labels, copyOnly);
   await checkWorktreeCopies('large', labels, copyOnly, { files: ['一.tex', 'A.tex', ...short], filesTruncated: true });
   assert.deepEqual(errors, []);

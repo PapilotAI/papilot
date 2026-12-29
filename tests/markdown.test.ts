@@ -9,6 +9,21 @@ import { math } from '../src/web/math-plugins.ts';
 const render = (text: string) => renderToStaticMarkup(createElement(PaperNavigation.Provider,
   { value: { roots: ['/Users/chen/thesis-tasks/p-123'], jump() {} } }, createElement(Markdown, { text })));
 
+test('inline Markdown boundaries cannot turn an external path suffix into a local jump', () => {
+  const formatted = (text: string) => renderToStaticMarkup(createElement(PaperNavigation.Provider,
+    { value: { roots: ['/paper'], jump() {} } }, createElement(MarkdownView, { text, math })));
+  for (const delimiter of ['~~', '**', '*', '_', '__', '$', '`', '***']) {
+    const path = '/tmp/other' + delimiter + 'main.tex:7';
+    const html = formatted(path + ' and ' + path + ' then **main.tex:7**');
+    assert.equal(html.match(/class="file-reference"/g)?.length, 1, html);
+    assert.match(html, /<strong><span class="reference-actions">/);
+  }
+  const html = formatted('~~old~~ **main.tex:7** *main.tex:7* _main.tex:7_ **附录章节/intro.tex:2** $x$');
+  assert.match(html, /<del>old<\/del>/);
+  assert.equal(html.match(/class="file-reference"/g)?.length, 4);
+  assert.match(html, /class="katex"/);
+});
+
 test('Markdown renders blocks, nested styles and code without losing content', () => {
   const result = render('## Summary\n\nUpdated **two *important*** files in `main.tex`.\n\n3. One\n   - Nested _change_\n4. Two\n\n```tex\n\\section{A}\n```\n\n> Quoted\n\n---');
   assert.match(result, /<h4>Summary<\/h4>/);

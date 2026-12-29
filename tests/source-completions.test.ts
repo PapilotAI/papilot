@@ -869,6 +869,22 @@ test('server sourceCompletions resolves figures and texFiles relative to nested 
   }
 });
 
+test('mention scans reserve space for the selected manuscript before unrelated Markdown', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-mention-scan-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'main.tex'), '\\section{Chosen}\\label{sec:chosen}');
+  for (let i = 0; i < 500; i++) fs.writeFileSync(path.join(root, i + '.md'), '# Unrelated');
+  const result = await sourceCompletions(root, { mentions: true, document: 'main.tex' });
+  assert.equal(result.files?.length, 501);
+  assert.equal(result.filesTruncated, false);
+  assert.deepEqual(result.labels.map(item => item.label), ['sec:chosen']);
+  assert.deepEqual(result.headings?.map(item => item.title), ['Chosen']);
+  fs.writeFileSync(path.join(root, 'selected.md'), '# Selected');
+  const selected = await sourceCompletions(root, { mentions: true, document: 'selected.md', maxListedFiles: 2, maxScannedFiles: 1 });
+  assert.deepEqual(selected.files, ['main.tex', 'selected.md']);
+  assert.deepEqual(selected.headings?.map(item => item.title), ['Selected']);
+});
+
 test('mention listings cover paper references and distinguish listing limits from text scan limits', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-mention-files-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -991,6 +1007,15 @@ test('GET /api/projects/:id/manuscript/completions scopes to project, task workt
     const taskRes = await server.inject({ method: 'GET', url: '/api/projects/proj-a/manuscript/completions?taskId=task-a', headers });
     assert.equal(taskRes.statusCode, 200);
     assert.deepEqual(taskRes.json().labels, [{ label: 'sec:task-branch', file: 'main.tex', line: 1 }]);
+
+    fs.mkdirSync(path.join(worktreeA, '附录章节'));
+    fs.writeFileSync(path.join(worktreeA, '附录章节/intro.tex'), 'Draft');
+    for (const id of ['task-a', 'task-missing', 'task-empty']) {
+      const response = await server.inject({ method: 'POST', url: '/api/tasks/' + id + '/reference-files', headers,
+        payload: { files: ['附录章节/intro.tex', 'paper/main.tex', '/main.tex', '../main.tex', '.git/config.tex', null] } });
+      assert.equal(response.statusCode, 200);
+      assert.deepEqual(response.json(), id === 'task-a' ? ['附录章节/intro.tex'] : []);
+    }
 
     // Missing or null task worktree must NOT fall back to the main project's metadata.
     const missingRes = await server.inject({ method: 'GET', url: '/api/projects/proj-a/manuscript/completions?taskId=task-missing', headers });

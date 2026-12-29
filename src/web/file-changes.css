@@ -28,8 +28,8 @@
 .reference-actions button:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
 .reference-actions [role=status]{position:absolute;inset-inline-end:0;bottom:100%;z-index:1;white-space:nowrap;background:var(--raised);color:var(--text);font-size:var(--text-sm)}
 .reference-actions [role=status]:not(:empty){padding:3px 7px;border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow-sm)}
-.markdown-table .reference-actions [role=status]{pointer-events:none}
-.markdown-table th .reference-actions [role=status]{bottom:auto;top:100%}
+.markdown-table .reference-actions{flex-wrap:wrap}
+.markdown-table .reference-actions [role=status]{position:static;pointer-events:none;white-space:normal;overflow-wrap:anywhere}
 @media(min-width:681px) and (hover:hover) and (pointer:fine){
   /* Keep actions in flow inside scrolling tables, including header-only tables. */
   .reference-actions:not(.summary-actions,.markdown-table *) .reference-buttons{position:absolute;bottom:100%;inset-inline-end:0;z-index:1;background:var(--raised);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow-sm)}
