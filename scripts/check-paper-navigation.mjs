@@ -54,11 +54,12 @@ A concluding paragraph.
   const url = pathToFileURL(path.join(root, document)).href;
   if (id === 'paper') store.saveItem({ id: id + ':turn:files', taskId: id, type: 'files', text: document, createdAt: now,
     changes: [{ path: document, added: 1, removed: 1, diff: '@@ -6,2 +6,2 @@\n context\n-old\n+A measured result.\n' },
-      { path: 'A.tex', added: 2, removed: 0 }, { path: '附录A.tex', added: 2, removed: 0 },
+      // Only the ASCII suffix appears in chat changes. Both files exist on disk.
+      { path: 'A.tex', added: 2, removed: 0 },
       { path: 'uncompiled.tex', added: 1, removed: 0, places: [{ sections: [{ number: '2', title: 'Appendix' }], lines: '1', page: '2', added: 1, removed: 0 }] }] });
   store.saveItem({ id: id + ':turn:answer', taskId: id, type: 'assistant', createdAt: now + 1,
     text: id === 'paper' ? '[Results](main.tex:7) · [Discussion](' + url + '#L10) · uncompiled.tex:1 · [outside](file:///private/outside.tex:1)' +
-      '\n\n附录A.tex:2 · 章节/引言.tex:2 · 见附录A.tex:2 · 见main.tex:42。请阅读附录A.tex:2' +
+      '\n\n附录A.tex:2 · 章节/引言.tex:2 · 见附录A.tex:2 · 见main.tex:42。请阅读附录A.tex:2 · 已修改/other/file.tex:4。' +
       '\n\n| main.tex:7 | Citation |\n| --- | --- |\n| [Appendix](/tmp/other.tex:8) | refs.bib:2 |' : '[Discussion](notes.md:133)' });
 }
 const listener = { kind: 'local', port: 0, publicOrigin: '', owner: '' };
@@ -67,15 +68,15 @@ const server = await buildApp({ store, workspace, manuscripts, listener, csrf: '
 await server.listen({ host: '127.0.0.1', port: 0 }); listener.port = server.server.address().port;
 const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
 const errors = [];
-async function open(id, mobile = false) {
+async function open(id, mobile = false, taskId = id) {
   await expect.poll(async () => (await manuscripts.state(id, path.join(temp, id))).build.status, { timeout: 90000 }).toBe('ready');
   const page = await browser.newPage({ locale: 'en-US', colorScheme: 'light', viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 }, hasTouch: mobile });
   page.on('pageerror', error => errors.push(error.message));
-  await page.addInitScript(id => {
+  await page.addInitScript(({ id, taskId }) => {
     localStorage.setItem('papilot:project', id);
-    localStorage.setItem('papilot:task', id);
+    localStorage.setItem('papilot:task', taskId);
     localStorage.setItem('papilot:language', 'en');
-  }, id);
+  }, { id, taskId });
   await page.goto('http://127.0.0.1:' + listener.port);
   if (mobile) await page.locator('.workspace-view-selector').getByRole('button', { name: /^Chat/ }).click();
   return page;
@@ -84,6 +85,9 @@ try {
   const page = await open('paper');
   const ref = text => page.locator('.file-reference', { hasText: text });
   await expect(ref('Discussion')).toBeVisible();
+  const bare = page.locator('.message.assistant p', { hasText: '章节/引言.tex:2' });
+  await expect(bare.locator('.file-reference')).toHaveText(['附录A.tex:2', '章节/引言.tex:2', '附录A.tex:2', 'main.tex:42', '附录A.tex:2']);
+  await expect(bare.locator('.reference-copy-only')).toHaveText('/other/file.tex:4');
   await expect(page.locator('.pdf-view .textLayer span', { hasText: 'Opening' }).first()).toBeVisible({ timeout: 30000 });
   await expect(ref('outside')).toHaveCount(0);
   const outside = page.locator('.reference-copy-only', { hasText: 'outside' });
@@ -261,7 +265,6 @@ try {
   await page.evaluate(() => {
     navigator.clipboard.writeText = async text => { window.copiedPath = text; };
   });
-  const bare = page.locator('.message.assistant p', { hasText: '章节/引言.tex:2' }).locator('.file-reference');
   for (const [index, [label, line]] of [
     ['附录A.tex:2', 'Appendix content.'],
     ['章节/引言.tex:2', 'Chapter content.'],
@@ -269,7 +272,7 @@ try {
     ['main.tex:42', 'Main line 42.'],
     ['附录A.tex:2', 'Appendix content.'],
   ].entries()) {
-    const link = bare.nth(index);
+    const link = bare.locator('.file-reference').nth(index);
     await expect(link).toHaveText(label);
     await link.hover();
     await link.locator('..').locator('.reference-copy').click();
@@ -341,7 +344,11 @@ try {
   fs.mkdirSync(worktree);
   const file = path.join(worktree, 'main.tex');
   fs.copyFileSync(path.join(temp, 'paper', 'main.tex'), file);
+  fs.writeFileSync(path.join(worktree, '草稿A.tex'), 'Draft\nDraft content.\n');
   store.saveTask({ ...store.task('paper'), id: 'draft', name: 'draft', worktree });
+  store.saveItem({ id: 'draft:answer', taskId: 'draft', type: 'assistant', createdAt: now, text: '请阅读草稿A.tex:2' });
+  const taskPage = await open('paper', false, 'draft');
+  await expect(taskPage.locator('.file-reference')).toHaveText('草稿A.tex:2');
   const { build } = await manuscripts.state('paper', path.join(temp, 'paper'));
   const lookup = async () => (await page.request.get(new URL('/api/projects/paper/manuscript/source/place?taskId=draft&file=main.tex&start=6&end=7&key=' + build.key, page.url()).href)).json();
   assert.equal((await lookup()).place.page, 1);

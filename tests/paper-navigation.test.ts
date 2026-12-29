@@ -116,9 +116,9 @@ test('completion edits preserve prose and punctuation on both sides of the caret
   }
 });
 
-function linkedPaths(value: string, type: 'text' | 'inlineCode' = 'text', files: string[] = []) {
+function linkedPaths(value: string, type: 'text' | 'inlineCode' = 'text', files: string[] = [], roots: string[] = []) {
   const root: Root = { type: 'root', children: [{ type, value }] };
-  remarkPaperReferences(files)(root);
+  remarkPaperReferences(files, roots)(root);
   return root.children.flatMap(node => node.type === 'link' ? [node.url] : []);
 }
 
@@ -143,6 +143,34 @@ test('bare CJK references keep filenames and directories, including after prose'
   assert.deepEqual(linkedPaths('请阅读章节\\引言.tex#L2', 'text', files), [encodeURI('章节\\引言.tex#L2')]);
   assert.deepEqual(linkedPaths('见附录A.tex:2', 'text', [...files, '见附录A.tex']), [encodeURI('见附录A.tex:2')]);
   assert.deepEqual(linkedPaths('见附录A.tex:2', 'inlineCode', files), [encodeURI('见附录A.tex:2')]);
+});
+
+test('a changed ASCII suffix cannot replace a CJK file while the workspace list loads', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'paper-paths-'));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+  fs.mkdirSync(path.join(root, '章节'));
+  for (const file of ['A.tex', '附录A.tex', '章节/引言.tex']) fs.writeFileSync(path.join(root, file), '');
+  const changes = ['A.tex'];
+  const workspace = await sourceCompletions(root, { mentions: true });
+  const files = [...changes, ...workspace.files!];
+  for (const known of [changes, files]) {
+    for (const text of ['附录A.tex:2', 'See 附录A.tex:2', '（附录A.tex:2）', '见附录A.tex:2', '附录A.tex:2的内容']) {
+      assert.deepEqual(linkedPaths(text, 'text', known).map(decodeURI), ['附录A.tex:2'], text);
+    }
+    assert.deepEqual(linkedPaths('章节/引言.tex:2', 'text', known).map(decodeURI), ['章节/引言.tex:2']);
+  }
+  assert.deepEqual(linkedPaths('请阅读附录A.tex:2', 'text', files).map(decodeURI), ['附录A.tex:2']);
+});
+
+test('unspaced POSIX paths retain the leading slash for workspace scope checks', () => {
+  const roots = ['/tmp/paper', '/稿件'];
+  for (const path of ['/tmp/paper/main.tex:42', '/稿件/main.tex:42', '/other/file.tex:4', '/etc/hosts.txt:4',
+    '/home/me/file.tex:4', '/Users/me/file.tex:4', '/var/log/file.txt:4', '/other/附录.tex:4']) {
+    const links = linkedPaths('已修改' + path + '。', 'text', [], roots);
+    assert.deepEqual(links.map(decodeURI), [path]);
+    assert.deepEqual(paperReference(links[0], roots), path.endsWith('main.tex:42') ? { file: 'main.tex', lines: [41, 42] } : null);
+  }
+  assert.deepEqual(linkedPaths('章节/tmp/main.tex:2', 'text', ['章节/tmp/main.tex'], roots).map(decodeURI), ['章节/tmp/main.tex:2']);
 });
 
 test('explicit path prefixes immediately after CJK prose keep their scope', () => {
@@ -178,6 +206,8 @@ test('Windows paths keep their drive or relative prefix after CJK prose', () => 
 
 test('bare references handle unspaced CJK text without rescanning long paragraphs', () => {
   assert.deepEqual(linkedPaths('见main.tex:42。'), ['main.tex:42']);
+  assert.deepEqual(linkedPaths('已修改refs.bib:2。'), ['refs.bib:2']);
+  assert.deepEqual(linkedPaths('已修改README.md:2。'), ['README.md:2']);
   assert.deepEqual(linkedPaths('已修改main.tex:42的内容'), ['main.tex:42']);
   assert.deepEqual(linkedPaths('main.tex:3和refs.bib:4'), ['main.tex:3', 'refs.bib:4']);
   const prose = '文'.repeat(4000) + '.';

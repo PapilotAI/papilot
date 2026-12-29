@@ -3426,7 +3426,7 @@ function App() {
     const targetMsgSeq = pendingMessageLink?.taskId === item.id ? pendingMessageLink.seq : 0;
     return <PaperNavigation.Provider key={item.id} value={{ roots: [project?.path ?? '', item.worktree],
       jump: (target, source) => void openReference({ item, target, step: source ? 'source' : 'review' }) }}>
-      <PaperFiles task={item} items={history.items} document={manuscriptData.data?.document} changes={projectGit?.files}>
+      <PaperFiles api={api} task={item} items={history.items} revision={paperRevision} document={manuscriptData.data?.document} changes={projectGit?.files}>
       <Activity key={item.id} primary={primary} runtimes={runtimes} manualSettingsVersion={manualSettingsVersion} relatedTasks={state?.tasks.filter(other => other.id === item.restart?.taskId || other.restart?.taskId === item.id) || []} onOpenTask={openTask} onForkedTask={handleForkedTask} targetMessageId={targetMsgId} targetMessageSeq={targetMsgSeq} onTargetMessageHandled={() => { clearMessageLinkHash(); setPendingMessageLink(current => current?.seq === targetMsgSeq ? null : current); }} onInteract={() => panels.keep(chatTab(item.id))}
       onRevealQuote={primary ? showReview : () => openTask(item.id)} task={item} runtime={runtimes[item.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}
       connection={<AgentConnectionNotice name={agentName(item)} runtime={runtimes[item.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}/>}
