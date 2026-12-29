@@ -1,4 +1,4 @@
-import { CharCategory, EditorState, Text } from '@codemirror/state';
+import { CharCategory, EditorState, Text, findClusterBreak } from '@codemirror/state';
 import { SearchQuery } from '@codemirror/search';
 
 export const MAX_SEARCH_MARKS = 600;
@@ -13,24 +13,12 @@ export interface SearchScanSpec {
 
 const defaultCategorizer = EditorState.create().charCategorizer(0);
 
-function codePointBefore(text: string, pos: number) {
-  if (pos <= 0) return '';
-  const code = text.charCodeAt(pos - 1);
-  if (code >= 0xdc00 && code <= 0xdfff && pos >= 2) {
-    const hi = text.charCodeAt(pos - 2);
-    if (hi >= 0xd800 && hi <= 0xdbff) return text.slice(pos - 2, pos);
-  }
-  return text[pos - 1];
-}
-
-function codePointAtPos(text: string, pos: number) {
-  if (pos >= text.length) return '';
-  return String.fromCodePoint(text.codePointAt(pos)!);
-}
+const charBefore = (text: string, index: number) => text.slice(findClusterBreak(text, index, false), index);
+const charAfter = (text: string, index: number) => text.slice(index, findClusterBreak(text, index));
 
 function isWholeWord(text: string, from: number, to: number, cat: (ch: string) => CharCategory) {
-  return (cat(codePointBefore(text, from)) !== CharCategory.Word || cat(codePointAtPos(text, from)) !== CharCategory.Word)
-    && (cat(codePointAtPos(text, to)) !== CharCategory.Word || cat(codePointBefore(text, to)) !== CharCategory.Word);
+  return (cat(charBefore(text, from)) !== CharCategory.Word || cat(charAfter(text, from)) !== CharCategory.Word)
+    && (cat(charAfter(text, to)) !== CharCategory.Word || cat(charBefore(text, to)) !== CharCategory.Word);
 }
 
 /** Preserve every mark when within budget, or sample evenly from first to last. */
@@ -68,6 +56,9 @@ export function collectSearchMarkOffsets(
     const text = doc.toString();
     const wordAt = spec.wholeWord ? (state ? state.charCategorizer(state.selection.main.head) : defaultCategorizer) : null;
     const testState = test ? (state ?? EditorState.create({ doc })) : null;
+    // Patterns without escapes, negated classes or line breaks cannot cross a
+    // newline, so jumping to the next line after marking a line stays exact.
+    const singleLineOnly = !/\\|\n|\r|\[\^/.test(spec.search);
     let pos = 0;
     while (pos <= text.length) {
       re.lastIndex = pos;
@@ -82,8 +73,12 @@ export function collectSearchMarkOffsets(
           offsets.push(matchFrom);
           lastLine = line.number;
         }
-        if (line.number >= doc.lines) break;
-        pos = Math.max(matchTo, line.to + 1);
+        if (singleLineOnly) {
+          if (line.number >= doc.lines) break;
+          pos = Math.max(matchTo, line.to + 1);
+        } else {
+          pos = matchTo;
+        }
       } else if (matchFrom < matchTo) {
         pos = matchTo;
       } else {

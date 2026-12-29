@@ -342,6 +342,52 @@ function docLines(doc: Text): string[] {
   return lines;
 }
 
+// Patience-style unique-line anchor fallback for large edits beyond Myers'
+// distance cap: O((N+M) log(N+M)) time and space while keeping unchanged lines aligned.
+function diffAnchors(a: string[], b: string[], startA: number, endA: number, startB: number, endB: number): LineBlock[] {
+  const posA = new Map<string, number>(), posB = new Map<string, number>();
+  for (let i = startA; i < endA; i++) posA.set(a[i], posA.has(a[i]) ? -1 : i);
+  for (let j = startB; j < endB; j++) posB.set(b[j], posB.has(b[j]) ? -1 : j);
+  const pairs: { a: number; b: number }[] = [];
+  for (let i = startA; i < endA; i++) {
+    if (posA.get(a[i]) !== i) continue;
+    const j = posB.get(a[i]);
+    if (j !== undefined && j >= 0) pairs.push({ a: i, b: j });
+  }
+  if (!pairs.length) return [{ fromA: startA, toA: endA, fromB: startB, toB: endB }];
+
+  // Longest increasing subsequence by b index.
+  const tails: number[] = [];
+  const prev = new Int32Array(pairs.length).fill(-1);
+  for (let i = 0; i < pairs.length; i++) {
+    let lo = 0, hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pairs[tails[mid]].b < pairs[i].b) lo = mid + 1; else hi = mid;
+    }
+    if (lo > 0) prev[i] = tails[lo - 1];
+    tails[lo] = i;
+  }
+  const anchors: { a: number; b: number }[] = [];
+  for (let idx = tails[tails.length - 1]; idx >= 0; idx = prev[idx]) anchors.push(pairs[idx]);
+  anchors.reverse();
+
+  const blocks: LineBlock[] = [];
+  const pushGap = (fromA: number, toA: number, fromB: number, toB: number) => {
+    while (fromA < toA && fromB < toB && a[fromA] === b[fromB]) { fromA++; fromB++; }
+    while (fromA < toA && fromB < toB && a[toA - 1] === b[toB - 1]) { toA--; toB--; }
+    if (fromA < toA || fromB < toB) blocks.push({ fromA, toA, fromB, toB });
+  };
+  let curA = startA, curB = startB;
+  for (const anchor of anchors) {
+    pushGap(curA, anchor.a, curB, anchor.b);
+    curA = anchor.a + 1;
+    curB = anchor.b + 1;
+  }
+  pushGap(curA, endA, curB, endB);
+  return blocks;
+}
+
 // Myers O(ND) line-level diff so whole-document draft restores align unchanged
 // lines rather than matching shared prefixes across inserted lines.
 function diffLines(a: string[], b: string[]): LineBlock[] {
@@ -372,7 +418,7 @@ function diffLines(a: string[], b: string[]): LineBlock[] {
       if (x >= n && y >= m) { foundD = d; break outer; }
     }
   }
-  if (foundD < 0) return [{ fromA: prefix, toA: prefix + n, fromB: prefix, toB: prefix + m }];
+  if (foundD < 0) return diffAnchors(a, b, prefix, prefix + n, prefix, prefix + m);
 
   const edits: LineBlock[] = [];
   let x = n, y = m;
@@ -550,8 +596,9 @@ function changeRuler() {
           this.draw();
         };
         worker.onerror = () => {
+          if (this.worker !== worker) return;
           if (!replied) this.workerBroken = true;
-          if (this.worker === worker) this.terminateWorker();
+          this.terminateWorker();
         };
         this.worker = worker;
         return worker;
@@ -596,8 +643,12 @@ function changeRuler() {
           worker.postMessage(message);
           return;
         }
-        this.searchOffsets = searchMarkOffsets(current, query);
-        this.draw();
+        // Gracefully skip overview search marks rather than blocking the UI thread
+        // if Web Workers are unavailable or failed to load.
+        if (this.searchOffsets.length) {
+          this.searchOffsets = [];
+          this.draw();
+        }
       };
       const win = this.track.ownerDocument.defaultView;
       if (state.doc.length > 100_000 && win) {

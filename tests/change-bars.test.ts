@@ -133,6 +133,22 @@ test('problem positions survive whole-document draft restoration across file swi
     .update({ changes: { from: 0, to: itemDoc.length, insert: itemDraft }, userEvent: 'input.replace' }).state;
   const itemMarkedAfter = itemRestoredFirst.update({ effects: setProblemLines.of([2]) }).state;
   assert.deepEqual(itemMarkedAfter.field(problemPositions).positions.map(pos => itemMarkedAfter.doc.lineAt(pos).number), [3]);
+
+  // Large edits exceeding Myers' edit-distance cap still preserve unchanged line anchors.
+  const hugeBase = 'A\nbad\nZ';
+  const hugeDraft = 'A\n' + 'new\n'.repeat(511) + 'bad\nchanged';
+  const hugeBefore = EditorState.create({ doc: hugeBase, extensions: changeBars(text(hugeBase)) })
+    .update({ effects: setProblemLines.of([2]) }).state;
+  const hugeRestored = hugeBefore.update({
+    changes: { from: 0, to: hugeBase.length, insert: hugeDraft },
+    userEvent: 'input.replace',
+  }).state;
+  assert.deepEqual(hugeRestored.field(problemPositions).positions.map(pos => hugeRestored.doc.lineAt(pos).number), [513]);
+
+  const hugeRestoredFirst = EditorState.create({ doc: hugeBase, extensions: changeBars(text(hugeBase)) })
+    .update({ changes: { from: 0, to: hugeBase.length, insert: hugeDraft }, userEvent: 'input.replace' }).state;
+  const hugeMarkedAfter = hugeRestoredFirst.update({ effects: setProblemLines.of([2]) }).state;
+  assert.deepEqual(hugeMarkedAfter.field(problemPositions).positions.map(pos => hugeMarkedAfter.doc.lineAt(pos).number), [513]);
 });
 
 test('overview search marks keep full-document literal, NFKD and regex semantics without boundary artifacts', () => {
@@ -158,6 +174,14 @@ test('overview search marks keep full-document literal, NFKD and regex semantics
   const nfkdExpanded = '\uFDFA'.normalize('NFKD');
   const nfkdDoc = EditorState.create({ doc: 'x'.repeat(63_983) + '\uFDFA', extensions: [search()] });
   assert.deepEqual(searchMarkOffsets(nfkdDoc, new SearchQuery({ search: nfkdExpanded, literal: true })), [63_983]);
+
+  // Multiline regex matches consuming subsequent lines do not invent marks on consumed lines.
+  const multilineConsume = EditorState.create({ doc: 'ab\nc', extensions: [search()] });
+  assert.deepEqual(searchMarkOffsets(multilineConsume, new SearchQuery({ search: 'a|b\\nc|c', regexp: true })), [0]);
+
+  // Whole-word regex checks follow CodeMirror's grapheme cluster boundaries (combining marks).
+  const combiningWord = EditorState.create({ doc: 'e\u0301foo', extensions: [search()] });
+  assert.deepEqual(searchMarkOffsets(combiningWord, new SearchQuery({ search: 'foo', regexp: true, wholeWord: true })), []);
 });
 
 test('overview search marks keep all sparse matches and evenly sample dense documents to the tail', () => {
