@@ -205,7 +205,10 @@ test('an update whose upload fails is recorded on its version and retried, and t
     await paper.service.settled();
     assert.equal((await listed(paper))[0].pendingVersion, 2);
     assert.deepEqual(paper.store.annotations('paper').filter(note => note.share).map(note => [note.comment, note.key]), [['While the update waits.', first.buildKey]]);
-    assert.deepEqual(paper.server.placements(share.shareId), [], 'nothing is placed for a version reviewers cannot open');
+    // Nothing is placed for a version reviewers cannot open yet: no place is looked for, sent or recorded.
+    assert.deepEqual(paper.server.placements(share.shareId), []);
+    assert.equal(paper.server.requests.filter(request => request.path.endsWith('/placements')).length, 0);
+    assert.deepEqual(paper.store.db.prepare('SELECT placed_version FROM share_link_notes WHERE share_id=?').all(share.shareId).map(note => note.placed_version), [0]);
 
     // Retry upload sends the PDF of that version, not the one shown now.
     const retried = await paper.request('POST', `/api/projects/paper/shares/${share.shareId}/upload`);

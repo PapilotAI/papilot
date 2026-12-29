@@ -74,8 +74,11 @@ test('share routes answer only the local workspace and are never forwarded to a 
   connect.authenticateRequest = () => ({ id: 's', tokenHash: 'h', kind: 'dpop', proofKeyThumbprint: 't', cloudUserId: 'user_1', createdAt: '', expiresAtMs: Date.now() + 60_000 });
   const tunneled = await server.inject({ url: '/api/projects/paper/shares', headers: { host: tunnelHost } });
   assert.equal(tunneled.statusCode, 403, tunneled.body);
-  const tunneledCreate = await server.inject({ method: 'POST', url: '/api/projects/paper/shares', headers: { host: tunnelHost, authorization: 'DPoP x' }, payload: {} });
-  assert.equal(tunneledCreate.statusCode, 403, tunneledCreate.body);
+  for (const url of ['/api/projects/paper/shares', '/api/projects/paper/shares/sync', '/api/projects/paper/shares/shr_x/versions', '/api/projects/paper/shares/shr_x/upload', '/api/projects/paper/shares/shr_x/revoke']) {
+    const response = await server.inject({ method: 'POST', url, headers: { host: tunnelHost, authorization: 'DPoP x' }, payload: {} });
+    assert.equal(response.statusCode, 403, `POST ${url} → ${response.body}`);
+    assert.match(response.json().error, /Share links can only be managed/, url);
+  }
   // A Tailscale visitor is not the local workspace either.
   const tailscale = await server.inject({ url: '/api/projects/paper/shares', headers: { ...LOCAL, 'tailscale-user-login': 'someone@example.com' } });
   assert.notEqual(tailscale.statusCode, 200);
