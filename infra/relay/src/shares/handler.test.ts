@@ -779,6 +779,174 @@ it("delivers a reviewer's comments to the author when they send, all at once and
   expect(JSON.stringify(await a.changes())).not.toContain(theirs.commentId);
 });
 
+it("takes back a deletion the author does not have, as the same comment and with nothing to send", async () => {
+  const a = await create();
+  await a.upload();
+  await a.upload(other, 200, {}, 2);
+  const who = await a.join();
+  const [same, reworded, edited, strike] = [client(), client(), client(), client()];
+  await send(201, "PUT", same, who, { ...mark, body: "Same" });
+  await send(201, "PUT", reworded, who, { ...mark, page: 1, body: "As sent" });
+  await send(201, "PUT", edited, who, { ...mark, body: "Before the edit" });
+  await send(201, "PUT", strike, who, { ...mark, kind: "delete", body: "" });
+  const sent = await deliver(who);
+  expect(sent.changes).toBe(4);
+  // The author's Papilot has found where two of them sit in the second version.
+  type Mine = { commentId: string; placements: unknown[] };
+  const listed = async () =>
+    (await send(200, "GET", comments, who)) as { comments: Mine[]; unsentDeletions: number };
+  const at = (commentId: string) => ({ commentId, page: 1, rect: [0, 0, 0.5, 0.5], rects: [] });
+  const before = (await listed()).comments;
+  await a.place(2, [at(before[0]!.commentId), at(before[1]!.commentId)]);
+  const [c1, c2, c3, c4] = (await listed()).comments;
+  expect([c1!.placements, c2!.placements, c3!.placements]).toEqual([
+    [{ version: 2, page: 1, rect: [0, 0, 0.5, 0.5], rects: [] }],
+    [{ version: 2, page: 1, rect: [0, 0, 0.5, 0.5], rects: [] }],
+    [],
+  ]);
+  const [feed, people, rows] = [
+    await a.changes(),
+    (await a.seen()).participants,
+    await db.select().from(relayShareComments).orderBy(relayShareComments.id),
+  ];
+  // Nothing the author can ask for, and nothing a send would deliver, has changed.
+  const untouched = async () => {
+    expect(await a.changes()).toEqual(feed);
+    expect((await a.seen()).participants).toEqual(people);
+    expect((await db.select().from(relayShares))[0]!.nextSeq).toBe(feed.cursor);
+  };
+  // The request's mark and version are not read, as in an edit.
+  const elsewhere = { kind: "point", page: 9, rect: [0.5, 0.5, 0.5, 0.5], rects: [], quote: "Other", version: 2 };
+
+  // Deleted, the comment is off the reviewer's list while the author still has it...
+  await send(204, "DELETE", same, who);
+  expect(await listed()).toMatchObject({ comments: [c2, c3, c4], unsentDeletions: 1 });
+  await untouched();
+  // ...and saving it again with the text the author has takes the deletion back: the same
+  // comment, mark, version, quote and placements, and nothing to send.
+  const back = await send(200, "PUT", same, who, { ...elsewhere, body: "Same" });
+  expect(back).toEqual({ ...c1, updatedAt: expect.any(String) });
+  expect(back).toMatchObject({ quote: "Text", version: 1, sentAt: sent.sentAt, pending: false });
+  expect(await listed()).toMatchObject({ comments: [back, c2, c3, c4], unsentDeletions: 0 });
+  expect(await deliver(who)).toEqual({ sentAt: null, changes: 0 });
+  await untouched();
+  // The row is as the send left it, but for the time the reviewer last touched it.
+  const restored = await db.select().from(relayShareComments).orderBy(relayShareComments.id);
+  expect(restored.map(({ updatedAt: _, ...row }) => row)).toEqual(
+    rows.map(({ updatedAt: _, ...row }) => row),
+  );
+  // Restored, it is an ordinary comment: the same request again is a retry.
+  expect(await send(200, "PUT", same, who, { ...mark, body: "Same" })).toEqual(back);
+
+  // The text is checked like an edit's, and a request that is refused restores nothing.
+  await send(204, "DELETE", reworded, who);
+  await send(400, "PUT", reworded, who, { ...mark, body: " " });
+  await send(400, "PUT", reworded, who, { body: "As sent" });
+  await send(413, "PUT", reworded, who, { ...mark, body: "a".repeat(limits.bodyChars + 1) });
+  expect(await listed()).toMatchObject({ comments: [back, c3, c4], unsentDeletions: 1 });
+  // With another text it comes back as that comment, edited: one change for the next send.
+  const changed = await send(200, "PUT", reworded, who, { ...elsewhere, body: "Other words" });
+  expect(changed).toEqual({ ...c2, body: "Other words", pending: true, updatedAt: expect.any(String) });
+  expect(await listed()).toMatchObject({ comments: [back, changed, c3, c4], unsentDeletions: 0 });
+  await untouched();
+
+  // An edit that was not sent went with the deletion. Restoring the text the author has leaves
+  // nothing to send; a strike-through comes back with its empty text.
+  await send(200, "PUT", edited, who, { ...mark, body: "Never sent" });
+  for (const path of [edited, strike]) await send(204, "DELETE", path, who);
+  expect((await listed()).unsentDeletions).toBe(2);
+  expect(await send(200, "PUT", edited, who, { ...mark, body: "Before the edit" })).toEqual({
+    ...c3,
+    updatedAt: expect.any(String),
+  });
+  expect(await send(200, "PUT", strike, who, { ...mark, body: "" })).toEqual({
+    ...c4,
+    updatedAt: expect.any(String),
+  });
+  expect((await listed()).unsentDeletions).toBe(0);
+  await untouched();
+
+  // The send delivers the one edit, as an edit of the comment the author has.
+  const sent2 = await deliver(who);
+  expect(sent2).toEqual({ sentAt: expect.any(String), changes: 1 });
+  const after = await a.changes(feed.cursor);
+  expect(after.changes).toEqual([
+    {
+      type: "comment",
+      seq: feed.cursor + 1,
+      comment: {
+        ...markOnly,
+        page: 1,
+        commentId: c2!.commentId,
+        participantId: feed.participants[0].participantId,
+        version: 1,
+        body: "Other words",
+        sentAt: sent2.sentAt,
+        deleted: false,
+      },
+    },
+  ]);
+  expect((await a.seen()).participants).toEqual(people);
+  expect((await listed()).comments[1]).toEqual({ ...changed, sentAt: sent2.sentAt, pending: false });
+});
+
+it("leaves a comment deleted when the author never had it or has its deletion", async () => {
+  const a = await create();
+  await a.upload();
+  const who = await a.join();
+  const [never, gone, again, kept] = [client(), client(), client(), client()];
+  await send(201, "PUT", gone, who, { ...mark, body: "Sent" });
+  await send(201, "PUT", again, who, { ...mark, body: "Sent too" });
+  await send(201, "PUT", kept, who, { ...mark, body: "Stays" });
+  await deliver(who);
+  const refused = async (path: string, texts: string[]) => {
+    for (const body of texts)
+      expect((await send(409, "PUT", path, who, { ...mark, body })).code).toBe("deleted");
+  };
+
+  // The author never had this one, although they have others of the reviewer's: deleting it
+  // took its text, and no send before or after makes it one the author has.
+  await send(201, "PUT", never, who, { ...mark, body: "Draft" });
+  await send(204, "DELETE", never, who);
+  await refused(never, ["Draft", "Other"]);
+  // The author has this deletion.
+  await send(204, "DELETE", gone, who);
+  expect(await deliver(who)).toEqual({ sentAt: expect.any(String), changes: 1 });
+  await refused(gone, ["Sent", "Other", ""]);
+  await refused(never, ["Draft"]);
+  // A deletion taken back once is still a deletion when it is made again and sent.
+  await send(204, "DELETE", again, who);
+  await send(200, "PUT", again, who, { ...mark, body: "Sent too" });
+  await send(204, "DELETE", again, who);
+  expect(await deliver(who)).toEqual({ sentAt: expect.any(String), changes: 1 });
+  await refused(again, ["Sent too"]);
+
+  // Each refusal left its comment as it was, for the reviewer and for the author.
+  const feed = await a.changes();
+  expect(await send(200, "GET", comments, who)).toMatchObject({
+    comments: [{ body: "Stays", pending: false }],
+    unsentDeletions: 0,
+  });
+  expect(await deliver(who)).toEqual({ sentAt: null, changes: 0 });
+  expect(await a.changes()).toEqual(feed);
+  const states = (feed.changes as Entry[]).flatMap((change) =>
+    change.type === "comment" ? [[change.comment.body, change.comment.deleted]] : [],
+  );
+  expect(states).toEqual([
+    ["Stays", false],
+    ["", true],
+    ["", true],
+  ]);
+  expect(JSON.stringify(feed)).not.toContain("Draft");
+  expect((await a.seen()).participants).toMatchObject([{ commentCount: 1 }]);
+  const stored = await db.select().from(relayShareComments);
+  expect(stored.filter((row) => row.deletedAt !== null).map((row) => [row.body, row.quote])).toEqual([
+    ["", ""],
+    ["", ""],
+    ["", ""],
+  ]);
+});
+
 it("fails a send as a whole and leaves every comment unsent", async () => {
   const a = await create();
   await a.upload();
@@ -1911,9 +2079,16 @@ it("gives an account one participant per share, on every device, ahead of a part
   expect((await send(200, "GET", comments, guest)).comments).toMatchObject([
     { body: "Expand", ...unsent },
   ]);
+  // A deletion made on one device is the account's on the other, to take back or to send.
   await send(204, "DELETE", path, here);
-  expect((await send(409, "PUT", path, laptop, mark)).code).toBe("deleted");
-  expect(await send(200, "GET", comments, laptop)).toMatchObject({
+  expect((await send(200, "GET", comments, laptop)).unsentDeletions).toBe(1);
+  expect(await send(200, "PUT", path, laptop, { ...mark, body: "From the laptop" })).toMatchObject({
+    commentId: created.commentId,
+    pending: false,
+  });
+  expect((await send(200, "GET", comments, here)).unsentDeletions).toBe(0);
+  await send(204, "DELETE", path, laptop);
+  expect(await send(200, "GET", comments, here)).toMatchObject({
     comments: [{ ...mine, sentAt: expect.any(String), pending: false }],
     unsentDeletions: 1,
   });

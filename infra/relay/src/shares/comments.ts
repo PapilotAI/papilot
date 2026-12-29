@@ -324,7 +324,8 @@ export const ownComments = Effect.fnUntraced(function* (
 
 /**
  * Create the comment, or replace the text of the one this participant already saved under
- * `clientId`. Either way the comment stays the reviewer's own until they send.
+ * `clientId`, or take back its deletion while the author still has it. Either way the comment
+ * stays the reviewer's own until they send.
  */
 export const putComment = Effect.fnUntraced(function* (
   db: Db,
@@ -338,15 +339,19 @@ export const putComment = Effect.fnUntraced(function* (
   const key = and(own, eq(comments.clientId, clientId));
   const [current] = yield* db.select().from(comments).where(key);
   if (current) {
-    if (current.deletedAt) return yield* fail("deleted");
+    // A deletion the author does not have can be taken back: to them the comment was never
+    // gone, so it comes back as the same comment. One the author never had, or whose deletion
+    // was sent, is gone for good.
+    const restored = current.deletedAt !== null;
+    if (restored && (!isSent(current) || current.sentDeleted)) return yield* fail("deleted");
     // The mark and its version never change, so only the request's text is read. Saving the
     // stored text again is a retry: it changes nothing.
     yield* textField(input.body, limits.bodyChars, current.kind === "delete");
     const placed = yield* placementsOf(db, [current.id]);
-    if (input.body === current.body) return json(guest(current, placed));
+    if (!restored && input.body === current.body) return json(guest(current, placed));
     const [updated] = yield* db
       .update(comments)
-      .set({ body: input.body, updatedAt: new Date() })
+      .set({ body: input.body, deletedAt: null, updatedAt: new Date() })
       .where(key)
       .returning();
     return json(guest(updated!, placed));
@@ -371,7 +376,11 @@ export const putComment = Effect.fnUntraced(function* (
   return json(guest(created!), 201);
 });
 
-/** Deletion is terminal: the row stays as a tombstone for its `clientId`, without the reviewer's text. */
+/**
+ * The row stays as a tombstone for its `clientId`, without the reviewer's text. A deletion can be
+ * taken back until it is sent (`putComment`); after that, and for a comment the author never had,
+ * it is terminal.
+ */
 export const deleteComment = Effect.fnUntraced(function* (
   db: Db,
   p: Participant,

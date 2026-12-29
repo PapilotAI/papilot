@@ -60,6 +60,7 @@ import type {
   ShareChangesResponse,
   ShareCommentState,
   ShareGuestComment,
+  ShareGuestCommentsResponse,
   ShareGuestView,
   ShareParticipantClaimResponse,
   ShareParticipantCreateResponse,
@@ -973,6 +974,135 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
           expect(
             yield* answer(new Request(shareOrigin + "/api/s/share", { headers: link })),
           ).toBe(410);
+        }).pipe(Effect.scoped),
+      );
+    } finally {
+      await admin.query("ROLLBACK").catch(() => undefined);
+      await admin.end();
+    }
+  }, 30000);
+
+  it("takes back a deletion when the restore gets the share before the send, and refuses it after", async () => {
+    const admin = await openPgClient("postgres", "postgres");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const { svc, shareOrigin, base, headers, link, upload, shareId } = yield* makeShare;
+          const call = <A = null>(
+            method: string,
+            url: string,
+            auth: Record<string, string>,
+            body?: unknown,
+          ) =>
+            handle(
+              svc,
+              new Request(url, {
+                method,
+                headers: auth,
+                ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+              }),
+            ).pipe(
+              Effect.flatMap((response) =>
+                Effect.promise(async () => ({
+                  status: response.status,
+                  body: (response.status === 204 ? null : await response.json()) as A,
+                })),
+              ),
+            );
+          // The number of requests waiting for a lock: every write of a share takes its row.
+          const waiting = (requests: number) =>
+            Effect.gen(function* () {
+              for (let i = 0; i < 1000; i++) {
+                const { rows } = yield* Effect.promise(() =>
+                  admin.query<{ readonly n: number }>(
+                    "SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted",
+                  ),
+                );
+                if (rows[0]!.n >= requests) return;
+                yield* Effect.sleep("10 millis");
+              }
+              yield* Effect.promise(() => admin.query("ROLLBACK"));
+              return yield* Effect.die(
+                new Error(requests + " requests never waited for the share row"),
+              );
+            });
+          // Both requests wait for the share row while another session holds it, the second
+          // from when the first is waiting, so they get the row in that order.
+          const inOrder = <A, B>(first: Effect.Effect<A>, second: Effect.Effect<B>) =>
+            Effect.gen(function* () {
+              yield* Effect.promise(() => admin.query("BEGIN"));
+              yield* Effect.promise(() =>
+                admin.query("SELECT 1 FROM relay_shares WHERE id = $1 FOR UPDATE", [shareId]),
+              );
+              const [a, b] = yield* Effect.all(
+                [
+                  first,
+                  waiting(1).pipe(Effect.andThen(second)),
+                  waiting(2).pipe(Effect.andThen(Effect.promise(() => admin.query("COMMIT")))),
+                ],
+                { concurrency: "unbounded" },
+              );
+              return [a, b] as const;
+            });
+
+          expect((yield* upload("%PDF-")).status).toBe(200);
+          const guest = shareOrigin + "/api/s/";
+          const joined = yield* call<ShareParticipantCreateResponse>(
+            "POST",
+            guest + "participants",
+            link,
+            { displayName: "Reviewer" },
+          );
+          const auth = { ...link, "X-Participant-Token": joined.body.participantToken! };
+          const path = guest + "comments/" + crypto.randomUUID();
+          const mark = { kind: null, page: 0, rect: [0, 0, 1, 1], rects: [], version: 1 };
+          const save = (body: string) =>
+            call<ShareGuestComment>("PUT", path, auth, { ...mark, quote: "Quoted", body });
+          const remove = call("DELETE", path, auth);
+          const deliver = call<ShareSendResponse>("POST", guest + "send", auth);
+          const authorHas = call<ShareChangesResponse>("GET", base + "/changes", headers).pipe(
+            Effect.map((response) => response.body),
+          );
+          const latest = authorHas.pipe(Effect.map((feed) => feed.changes.at(-1)));
+          const { commentId } = (yield* save("Sent")).body;
+          expect((yield* deliver).body.changes).toBe(1);
+          const sent = yield* authorHas;
+
+          // The restore first, with the text the author has: the send that follows has nothing
+          // to deliver, and the author's copy is as it was.
+          expect((yield* remove).status).toBe(204);
+          const [restored, nothing] = yield* inOrder(save("Sent"), deliver);
+          expect(restored).toMatchObject({
+            status: 200,
+            body: { commentId, quote: "Quoted", body: "Sent", pending: false },
+          });
+          expect(nothing.body).toEqual({ sentAt: null, changes: 0 });
+          expect(yield* authorHas).toEqual(sent);
+
+          // The restore first, with another text: the send delivers an edit of that comment.
+          expect((yield* remove).status).toBe(204);
+          const [reworded, edit] = yield* inOrder(save("Reworded"), deliver);
+          expect(reworded).toMatchObject({ status: 200, body: { commentId, body: "Reworded" } });
+          expect(edit.body.changes).toBe(1);
+          expect(yield* latest).toMatchObject({
+            type: "comment",
+            comment: { commentId, quote: "Quoted", body: "Reworded", deleted: false },
+          });
+
+          // The send first: the author has the deletion, and the restore is refused.
+          expect((yield* remove).status).toBe(204);
+          const [deletion, refused] = yield* inOrder(deliver, save("Reworded"));
+          expect(deletion.body.changes).toBe(1);
+          expect(refused).toMatchObject({ status: 409, body: { code: "deleted" } });
+          const gone = yield* authorHas;
+          expect(gone.changes.at(-1)).toMatchObject({
+            type: "comment",
+            comment: { commentId, quote: "", body: "", deleted: true },
+          });
+          const mine = yield* call<ShareGuestCommentsResponse>("GET", guest + "comments", auth);
+          expect(mine.body).toMatchObject({ comments: [], unsentDeletions: 0 });
+          expect((yield* deliver).body).toEqual({ sentAt: null, changes: 0 });
+          expect(yield* authorHas).toEqual(gone);
         }).pipe(Effect.scoped),
       );
     } finally {
