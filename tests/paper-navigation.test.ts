@@ -116,9 +116,9 @@ test('completion edits preserve prose and punctuation on both sides of the caret
   }
 });
 
-function linkedPaths(value: string, type: 'text' | 'inlineCode' = 'text', files: string[] = [], roots: string[] = []) {
+function linkedPaths(value: string, type: 'text' | 'inlineCode' = 'text', files: string[] = [], roots: string[] = [], knownFilesLoaded = false) {
   const root: Root = { type: 'root', children: [{ type, value }] };
-  remarkPaperReferences(files, roots)(root);
+  remarkPaperReferences(files, roots, knownFilesLoaded)(root);
   return root.children.flatMap(node => node.type === 'link' ? [node.url] : []);
 }
 
@@ -145,25 +145,36 @@ test('bare CJK references keep filenames and directories, including after prose'
   assert.deepEqual(linkedPaths('见附录A.tex:2', 'inlineCode', files), [encodeURI('见附录A.tex:2')]);
 });
 
-test('a changed ASCII suffix cannot replace a CJK file while the workspace list loads', async t => {
+test('only a loaded workspace can confirm an ambiguous ASCII suffix after CJK prose', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'paper-paths-'));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   fs.mkdirSync(path.join(root, '章节'));
-  for (const file of ['A.tex', '附录A.tex', '章节/引言.tex']) fs.writeFileSync(path.join(root, file), '');
-  const changes = ['A.tex'];
+  for (const file of ['A.tex', '附录A.tex', 'B.tex', 'C.tex', '章节/引言.tex']) fs.writeFileSync(path.join(root, file), '');
+  const changes = ['A.tex', 'B.tex'];
   const workspace = await sourceCompletions(root, { mentions: true });
   const files = [...changes, ...workspace.files!];
-  for (const known of [changes, files]) {
+  for (const loaded of [false, true]) {
+    const links = (text: string) => linkedPaths(text, 'text', loaded ? files : changes, [], loaded).map(decodeURI);
     for (const text of ['附录A.tex:2', 'See 附录A.tex:2', '（附录A.tex:2）', '见附录A.tex:2', '附录A.tex:2的内容']) {
-      assert.deepEqual(linkedPaths(text, 'text', known).map(decodeURI), ['附录A.tex:2'], text);
+      assert.deepEqual(links(text), ['附录A.tex:2'], text);
     }
-    assert.deepEqual(linkedPaths('章节/引言.tex:2', 'text', known).map(decodeURI), ['章节/引言.tex:2']);
+    assert.deepEqual(links('章节/引言.tex:2'), ['章节/引言.tex:2']);
+    assert.deepEqual(links('已修改B.tex:2。'), [loaded ? 'B.tex:2' : '已修改B.tex:2']);
+    assert.deepEqual(links('已修改C.tex:2。'), [loaded ? 'C.tex:2' : '已修改C.tex:2']);
+    assert.deepEqual(links('附录D.tex:2'), ['附录D.tex:2']);
   }
   assert.deepEqual(linkedPaths('请阅读附录A.tex:2', 'text', files).map(decodeURI), ['附录A.tex:2']);
 });
 
 test('unspaced POSIX paths retain the leading slash for workspace scope checks', () => {
   const roots = ['/tmp/paper', '/稿件'];
+  for (const loaded of [false, true]) {
+    for (const path of ['/外部/main.tex:42', '/outside.tex:42']) {
+      const links = linkedPaths('已修改' + path + '。', 'text', ['main.tex', 'outside.tex'], roots, loaded);
+      assert.deepEqual(links.map(decodeURI), [path]);
+      assert.equal(paperReference(links[0], roots), null);
+    }
+  }
   for (const path of ['/tmp/paper/main.tex:42', '/稿件/main.tex:42', '/other/file.tex:4', '/etc/hosts.txt:4',
     '/home/me/file.tex:4', '/Users/me/file.tex:4', '/var/log/file.txt:4', '/other/附录.tex:4']) {
     const links = linkedPaths('已修改' + path + '。', 'text', [], roots);

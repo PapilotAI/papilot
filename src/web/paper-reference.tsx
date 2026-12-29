@@ -53,6 +53,7 @@ export function paperReference(raw: string, roots: string[], literal = false): P
 const inline = /(?:(?<![\p{L}\p{M}\p{N}%_.:/\\@-])|(?=file:\/\/|[a-z]:[\\/])(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]))(?:file:\/\/(?:localhost|\.)?\/)?(?:[a-z]:[\\/]|\/)?(?:[\p{L}\p{M}\p{N}%_.-]+[\\/])*[\p{L}\p{M}\p{N}%_.-]+\.(?:tex|ltx|typ|md|markdown|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+)?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|(?![\p{L}\p{N}_:/-]))/iu;
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const leadingCjk = new RegExp('^' + cjk.source + '+', 'u');
+const designator = /^(?:[A-Z]\d*|\d+)\./;
 
 // Index paths once per chat. Walking backwards finds the longest matching
 // suffix without retrying the whole filename at each CJK character.
@@ -72,7 +73,7 @@ function indexPaths(files: readonly string[]) {
   return root;
 }
 
-function bareReference(value: string, files: PathNode, roots: string[], afterRange: boolean) {
+function bareReference(value: string, files: PathNode, roots: string[], knownFilesLoaded: boolean, afterRange: boolean) {
   const prefix = leadingCjk.exec(value)?.[0];
   if (!prefix) return value;
   // Only prose in the first segment can be skipped. Never turn a relative
@@ -82,31 +83,34 @@ function bareReference(value: string, files: PathNode, roots: string[], afterRan
   for (let i = path.length - 1; i >= 0; i--) {
     node = node.next?.get(path[i]);
     if (!node) break;
-    // A known ASCII suffix alone cannot establish a CJK word boundary.
-    if (node.file && i < prefix.length) start = i;
+    // Chat changes alone cannot rule out a longer name such as 附录A.tex.
+    if (node.file && (i < prefix.length || (knownFilesLoaded && i === prefix.length))) start = i;
   }
   if (start !== undefined) return value.slice(start);
 
+  const rest = value.slice(prefix.length);
+  // Once the listing rules out a relative CJK directory, retain the slash
+  // so the workspace scope check sees the absolute path.
+  if (knownFilesLoaded && rest.startsWith('/')) return rest;
   // Without a known path, a citation cue can introduce either a CJK name
   // or an absolute path (见/tmp/…).
   const cue = /^[请請]?[参參详詳]?[见見](?=[\p{L}\p{N}]|\.{0,2}[\\/])/u.exec(value);
   if (cue) return value.slice(cue[0].length);
-  const rest = value.slice(prefix.length);
   if (/^\.{1,2}[\\/]/.test(rest)) return rest;
   if (rest.startsWith('/')) {
-    // A real CJK directory wins above. Otherwise preserve rooted paths
-    // (including external ones) so navigation can enforce workspace scope.
-    if (/^\/[a-z0-9._-]+\//i.test(rest) || paperReference(rest, roots, true)) return rest;
-    return value;
+    // While loading, preserve a standalone CJK directory and filename
+    // (章节/引言.tex) unless the suffix is already scoped to a project.
+    const tail = rest.slice(1);
+    return leadingCjk.test(tail) && !tail.includes('/') && !paperReference(rest, roots, true) ? value : rest;
   }
   // A standalone letter/number designator can belong to the CJK stem
   // (附录A.tex), even while the repository listing is still loading.
-  if (!afterRange && /^(?:[A-Z]\d*|\d+)\./.test(rest)) return value;
+  if (!afterRange && designator.test(rest)) return value;
   if (/^[a-z0-9]/i.test(rest)) return rest;
   return value;
 }
 
-export function remarkPaperReferences(files: readonly string[] = [], roots: string[] = []) {
+export function remarkPaperReferences(files: readonly string[] = [], roots: string[] = [], knownFilesLoaded = false) {
   const paths = indexPaths(files);
   function walk(parent: Parent) {
     for (let i = parent.children.length - 1; i >= 0; i--) {
@@ -122,7 +126,7 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
         const match = inline.exec(node.value.slice(from));
         if (!match) break;
         const end = from + match.index + match[0].length;
-        const value = node.type === 'text' ? bareReference(match[0], paths, roots, from > 0 && match.index === 0) : match[0];
+        const value = node.type === 'text' ? bareReference(match[0], paths, roots, knownFilesLoaded, from > 0 && match.index === 0) : match[0];
         if (node.type === 'inlineCode' && node.value !== value) break;
         if (end - value.length > from) parts.push({ type: 'text', value: node.value.slice(from, end - value.length) });
         // File URLs already carry URL escapes. Encode only literal filenames
@@ -158,28 +162,29 @@ export function PaperFiles({ api, task, items, revision, document, changes, chil
     const load = async () => {
       if (task.worktree) {
         const route = project + '/manuscript/completions?mentions=1&taskId=' + encodeURIComponent(task.id);
-        return (await api<SourceCompletionContext>(route, undefined, controller.signal, undefined, 'low')).files ?? [];
+        return (await api<SourceCompletionContext>(route, undefined, controller.signal, undefined, 'low')).files;
       }
       const listing = await api<RepositoryFiles>(project + '/files', undefined, controller.signal, undefined, 'low');
       return listing.files.map(file => file.path);
     };
     void load().then(files => {
-      // Only CJK-initial paths can disambiguate a leading run of prose.
-      if (!controller.signal.aborted) setWorkspace({ root, files: files.filter(file => leadingCjk.test(file)) });
+      // Index only paths that can change an ambiguous boundary.
+      if (files && !controller.signal.aborted) setWorkspace({ root, files: files.filter(file => leadingCjk.test(file) || designator.test(file)) });
     }).catch(() => { /* Keep parsing from chat changes if the listing is unavailable. */ });
     return () => controller.abort();
   }, [api, needsFiles, root, task.id, task.projectId, task.worktree, task.review?.round, revision]);
+  const knownFilesLoaded = workspace?.root === root;
   const paths = useMemo(() => {
     const files = new Set([task.document, document, ...(task.review?.files ?? [])]);
-    if (workspace?.root === root) for (const file of workspace.files) files.add(file);
+    if (knownFilesLoaded) for (const file of workspace.files) files.add(file);
     for (const file of changes ?? []) files.add(file.path);
     for (const entry of items) for (const change of entry.changes ?? []) files.add(change.path);
     return [...files].filter(Boolean).join('\0');
-  }, [workspace, root, task.document, document, task.review?.files, changes, items]);
+  }, [workspace, knownFilesLoaded, task.document, document, task.review?.files, changes, items]);
   const plugin = useMemo(() => {
-    const transform = remarkPaperReferences(paths ? paths.split('\0') : [], [projectRoot, task.worktree]);
+    const transform = remarkPaperReferences(paths ? paths.split('\0') : [], [projectRoot, task.worktree], knownFilesLoaded);
     return () => transform;
-  }, [paths, projectRoot, task.worktree]);
+  }, [paths, projectRoot, task.worktree, knownFilesLoaded]);
   return <PaperReferencePlugin.Provider value={plugin}>{children}</PaperReferencePlugin.Provider>;
 }
 

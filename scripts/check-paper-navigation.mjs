@@ -31,6 +31,7 @@ for (const id of ['paper', 'notes']) {
   if (id === 'paper') {
     fs.mkdirSync(path.join(root, '章节'));
     fs.writeFileSync(path.join(root, 'A.tex'), 'A\nUnrelated file.\n');
+    fs.writeFileSync(path.join(root, 'B.tex'), 'B\nB content.\n');
     fs.writeFileSync(path.join(root, '附录A.tex'), 'Appendix\nAppendix content.\n');
     fs.writeFileSync(path.join(root, '章节', '引言.tex'), 'Chapter\nChapter content.\n');
   }
@@ -56,10 +57,12 @@ A concluding paragraph.
     changes: [{ path: document, added: 1, removed: 1, diff: '@@ -6,2 +6,2 @@\n context\n-old\n+A measured result.\n' },
       // Only the ASCII suffix appears in chat changes. Both files exist on disk.
       { path: 'A.tex', added: 2, removed: 0 },
+      { path: 'B.tex', added: 2, removed: 0 },
       { path: 'uncompiled.tex', added: 1, removed: 0, places: [{ sections: [{ number: '2', title: 'Appendix' }], lines: '1', page: '2', added: 1, removed: 0 }] }] });
   store.saveItem({ id: id + ':turn:answer', taskId: id, type: 'assistant', createdAt: now + 1,
     text: id === 'paper' ? '[Results](main.tex:7) · [Discussion](' + url + '#L10) · uncompiled.tex:1 · [outside](file:///private/outside.tex:1)' +
-      '\n\n附录A.tex:2 · 章节/引言.tex:2 · 见附录A.tex:2 · 见main.tex:42。请阅读附录A.tex:2 · 已修改/other/file.tex:4。' +
+      '\n\n附录A.tex:2 · 章节/引言.tex:2 · 见附录A.tex:2 · 见main.tex:42。请阅读附录A.tex:2 · 已修改B.tex:2。' +
+      '已修改/other/file.tex:4。已修改/外部/main.tex:42。已修改/outside.tex:42。' +
       '\n\n| main.tex:7 | Citation |\n| --- | --- |\n| [Appendix](/tmp/other.tex:8) | refs.bib:2 |' : '[Discussion](notes.md:133)' });
 }
 const listener = { kind: 'local', port: 0, publicOrigin: '', owner: '' };
@@ -68,7 +71,7 @@ const server = await buildApp({ store, workspace, manuscripts, listener, csrf: '
 await server.listen({ host: '127.0.0.1', port: 0 }); listener.port = server.server.address().port;
 const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
 const errors = [];
-async function open(id, mobile = false, taskId = id) {
+async function open(id, mobile = false, taskId = id, filesReady) {
   await expect.poll(async () => (await manuscripts.state(id, path.join(temp, id))).build.status, { timeout: 90000 }).toBe('ready');
   const page = await browser.newPage({ locale: 'en-US', colorScheme: 'light', viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 }, hasTouch: mobile });
   page.on('pageerror', error => errors.push(error.message));
@@ -77,20 +80,30 @@ async function open(id, mobile = false, taskId = id) {
     localStorage.setItem('papilot:task', taskId);
     localStorage.setItem('papilot:language', 'en');
   }, { id, taskId });
+  if (filesReady) await page.route('**/projects/paper/files', async route => {
+    await filesReady;
+    await route.continue();
+  });
   await page.goto('http://127.0.0.1:' + listener.port);
   if (mobile) await page.locator('.workspace-view-selector').getByRole('button', { name: /^Chat/ }).click();
   return page;
 }
 try {
-  const page = await open('paper');
+  const listing = Promise.withResolvers();
+  const page = await open('paper', false, 'paper', listing.promise);
   const ref = text => page.locator('.file-reference', { hasText: text });
   await expect(ref('Discussion')).toBeVisible();
   const bare = page.locator('.message.assistant p', { hasText: '章节/引言.tex:2' });
-  await expect(bare.locator('.file-reference')).toHaveText(['附录A.tex:2', '章节/引言.tex:2', '附录A.tex:2', 'main.tex:42', '附录A.tex:2']);
-  await expect(bare.locator('.reference-copy-only')).toHaveText('/other/file.tex:4');
+  const initial = ['附录A.tex:2', '章节/引言.tex:2', '附录A.tex:2', 'main.tex:42'];
+  const external = ['/other/file.tex:4', '/外部/main.tex:42', '/outside.tex:42'];
+  await expect(bare.locator('.file-reference')).toHaveText([...initial, '请阅读附录A.tex:2', '已修改B.tex:2']);
+  await expect(bare.locator('.reference-copy-only')).toHaveText(external);
+  listing.resolve();
+  await expect(bare.locator('.file-reference')).toHaveText([...initial, '附录A.tex:2', 'B.tex:2']);
+  await expect(bare.locator('.reference-copy-only')).toHaveText(external);
   await expect(page.locator('.pdf-view .textLayer span', { hasText: 'Opening' }).first()).toBeVisible({ timeout: 30000 });
   await expect(ref('outside')).toHaveCount(0);
-  const outside = page.locator('.reference-copy-only', { hasText: 'outside' });
+  const outside = page.locator('.reference-copy-only', { hasText: /^outside$/ });
   await outside.click();
   await expect(outside.locator('..').getByRole('status')).toHaveText('Copied');
   const actions = ref('Results').locator('..');
@@ -265,12 +278,17 @@ try {
   await page.evaluate(() => {
     navigator.clipboard.writeText = async text => { window.copiedPath = text; };
   });
+  for (const label of external) {
+    await bare.getByRole('button', { name: label, exact: true }).click();
+    assert.equal(await page.evaluate(() => window.copiedPath), label);
+  }
   for (const [index, [label, line]] of [
     ['附录A.tex:2', 'Appendix content.'],
     ['章节/引言.tex:2', 'Chapter content.'],
     ['附录A.tex:2', 'Appendix content.'],
     ['main.tex:42', 'Main line 42.'],
     ['附录A.tex:2', 'Appendix content.'],
+    ['B.tex:2', 'B content.'],
   ].entries()) {
     const link = bare.locator('.file-reference').nth(index);
     await expect(link).toHaveText(label);
