@@ -1347,9 +1347,10 @@ function App() {
       const runtime = choice && runtimes[choice.agent];
       if (runtime?.supportsReadOnlyTasks === false) throw new Error(errorText('The selected agent does not support read-only tasks. Select another agent.'));
       if (!choice || runtime?.hidden || runtime?.installed === false || (runtime?.connected && !runtime.authenticated)) throw new Error(errorText(noReadOnlyAgent));
-      shiftGuard.markUserAction();
       await api('/citation-checks', { id, projectId: target, agent: choice.agent, model: choice.model, effort: choice.effort, title: t('Check citations') });
-      await refresh(true);
+      await refresh(true, (next, previous) => {
+        if (!previous.tasks.some(task => task.id === id) && next.tasks.some(task => task.id === id)) shiftGuard.markUserAction(id);
+      });
       if (switchContext.current === context) { setSelected(id); setSidebar(false); }
     } catch (error) {
       if (switchContext.current === context) reportError(error);
@@ -1478,7 +1479,7 @@ function App() {
   const [importNotice, setImportNotice] = useState('');
   const reportError = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
   const acceptSavedTask = useCallback((saved: Task) => {
-    // A snapshot requested before the save must not restore the old permissions.
+    // A snapshot requested before the save must not restore the old task.
     snapshotRequest.cancel();
     const previous = snapshotRef.current;
     if (!previous) return;
@@ -1532,7 +1533,7 @@ function App() {
     } catch (e) { if (selectedRef.current === selection) setTimelineError({ taskId: selection, message: e instanceof Error ? e.message : String(e) }); }
     finally { if (selectedRef.current === selection) setItemsLoading(false); }
   }, [timelineRequest, taskPrefetcher, timelineStore]);
-  const refresh = useCallback(async (fresh = false) => {
+  const refresh = useCallback(async (fresh = false, onSnapshot?: (next: Snapshot, previous: Snapshot) => void) => {
     try {
       if (fresh) snapshotRequest.cancel();
       const historyGen = composerHistory.generation;
@@ -1571,6 +1572,7 @@ function App() {
         token = next.csrf;
         setActiveEnvironmentId(next.connect?.activeRemote?.environmentId || next.connect?.environmentId || '');
         setOfflineMutationsBlocked('');
+        if (previous) onSnapshot?.(next, previous);
         snapshotRef.current = next; if (Array.isArray(next.inputHistory)) composerHistory.sync(next.inputHistory, historyGen); setState(next); setConnectGate(null); setRemoteOffline(null); setOnline(true); setConnectionError('');
         // A text-only follow-up can resume a task whose marks were omitted
         // from the last manuscript read, without moving either revision.
@@ -2151,7 +2153,7 @@ function App() {
       if (sameProject) { setNewSkill(null); setTaskSearch(''); setShowArchived(false); }
       // Add the confirmed task without moving the author away from their draft.
       // Cancel older snapshots before inserting it, so they cannot erase the row.
-      shiftGuard.markUserAction();
+      shiftGuard.markUserAction(created.id);
       snapshotRequest.cancel();
       if (snapshotRef.current) {
         const next = { ...snapshotRef.current, tasks: [...snapshotRef.current.tasks.filter(task => task.id !== created.id), created] };
@@ -2207,18 +2209,22 @@ function App() {
       await refresh(true);
     } catch (e) { if (currentProjectRef.current === target) setCreateError(e instanceof Error ? e.message : String(e)); } finally { setCreating(false); }
   }
-  async function action(route: string, body: Record<string, unknown> = {}, refreshAfter = true) {
+  async function action<T = unknown>(
+    route: string,
+    body: Record<string, unknown> = {},
+    afterSave: (result: T) => void | Promise<void> = () => refresh(true),
+  ) {
     const key = route.startsWith('/tasks/') ? route.split('/').slice(0, 3).join('/') : route;
     if (actionRequests.current.has(key)) return;
     actionRequests.current.add(key); setPendingActions(new Set(actionRequests.current));
     try {
-      const result = await api<{ noteReturns?: Omit<NoteReturnReceipt, 'key'>[] } | null>(route, body);
+      const result = await api<T & { noteReturns?: Omit<NoteReturnReceipt, 'key'>[] }>(route, body);
       if (result?.noteReturns?.length && route.startsWith('/tasks/')) {
         const id = route.split('/')[2];
         noteResultsCache.invalidateNoteResults(id);
         applyReviewReturns(id, result.noteReturns);
       }
-      if (refreshAfter) await refresh(true);
+      await afterSave(result);
       return true;
     } catch (e) { reportError(e); }
     finally { actionRequests.current.delete(key); setPendingActions(new Set(actionRequests.current)); }
@@ -2226,7 +2232,7 @@ function App() {
   const taskActionBusy = Boolean(task && pendingActions.has('/tasks/' + task.id));
   // A task whose result is already in the manuscript is deleted without asking.
   async function deleteSavedTask(target: Task) {
-    if (await action('/tasks/' + target.id + '/delete', { confirm: true }, false)) taskDeleted(target.id);
+    await action('/tasks/' + target.id + '/delete', { confirm: true }, () => taskDeleted(target.id));
   }
   async function pinTask(target: Task, button?: HTMLButtonElement) {
     const taskRoute = '/tasks/' + target.id;
@@ -2235,58 +2241,61 @@ function App() {
     const trigger = button ?? sidebarRef.current?.querySelector<HTMLButtonElement>(`[data-task="${CSS.escape(target.id)}"] .more-button`) ?? null;
     const focus = { id: target.id, pinned, trigger };
     pinFocus.current = focus;
-    const endUserAction = shiftGuard.beginUserAction();
-    try {
-      if (!await action(taskRoute + '/pin', { pinned }) && pinFocus.current === focus) pinFocus.current = null;
-    } finally {
-      endUserAction();
-    }
+    const saved = await action(taskRoute + '/pin', { pinned }, () => refresh(true, (next, previous) => {
+      if (Boolean(previous.pinnedTaskIds?.includes(target.id)) !== pinned && Boolean(next.pinnedTaskIds?.includes(target.id)) === pinned) {
+        shiftGuard.markUserAction(target.id);
+      }
+    }));
+    if (!saved && pinFocus.current === focus) pinFocus.current = null;
+  }
+  function saveArchive(taskId: string, archived: boolean) {
+    return action<Task>('/tasks/' + taskId + '/archive', { archived }, saved => {
+      // Commit the server's archive flag and recency before revalidating.
+      // An older read or failed refresh must not undo the confirmed change.
+      if (!snapshotRef.current?.tasks.some(task => task.id === taskId)) return;
+      shiftGuard.markUserAction(taskId);
+      acceptSavedTask(saved);
+    });
   }
   async function archiveTask(target: Task) {
     const archived = !target.archivedAt;
     const origin = navigation.current;
-    const endUserAction = shiftGuard.beginUserAction();
-    try {
-      if (!await action('/tasks/' + target.id + '/archive', { archived }, false)) return;
-      const stayed = sameNavigation(origin, navigation.current) && origin.projectId === target.projectId;
-      const restore = archived && stayed && origin.selected === target.id ? origin : null;
-      if (restore) {
-        setProjectId(target.projectId);
-        setSelected('');
-      }
-      if (stayed) setShowArchived(false);
-      await refresh(true);
-      if (archived) {
-        if (navigation.current.projectId === target.projectId) {
-          setArchiveUndo({
-            seq: ++archiveUndoSeq.current,
-            taskId: target.id,
-            projectId: target.projectId,
-            title: target.title,
-            restore,
-          });
-        }
-      } else {
-        setArchiveUndo(current => current?.taskId === target.id ? null : current);
-      }
-      const expected = restore ? afterArchive(restore) : origin;
-      if (stayed) requestAnimationFrame(() => {
-        if (!sameNavigation(expected, navigation.current)) return;
-        // The archived control disappeared. Leave any newly focused editor alone.
-        if (document.activeElement && document.activeElement !== document.body) return;
-        document.querySelector<HTMLInputElement>('.task-search input')?.focus();
-      });
-    } finally {
-      endUserAction();
+    if (!await saveArchive(target.id, archived)) return;
+    const stayed = sameNavigation(origin, navigation.current) && origin.projectId === target.projectId;
+    const restore = archived && stayed && origin.selected === target.id ? origin : null;
+    if (restore) {
+      setProjectId(target.projectId);
+      setSelected('');
     }
+    if (stayed) setShowArchived(false);
+    if (archived) {
+      if (navigation.current.projectId === target.projectId) {
+        setArchiveUndo({
+          seq: ++archiveUndoSeq.current,
+          taskId: target.id,
+          projectId: target.projectId,
+          title: target.title,
+          restore,
+        });
+      }
+    } else {
+      setArchiveUndo(current => current?.taskId === target.id ? null : current);
+    }
+    const expected = restore ? afterArchive(restore) : origin;
+    if (stayed) requestAnimationFrame(() => {
+      if (!sameNavigation(expected, navigation.current)) return;
+      // The archived control disappeared. Leave any newly focused editor alone.
+      if (document.activeElement && document.activeElement !== document.body) return;
+      document.querySelector<HTMLInputElement>('.task-search input')?.focus();
+    });
+    await refresh(true);
   }
   async function undoArchiveTask(notice: SidebarUndoItem) {
     if (archiveUndoBusy) return;
     setArchiveUndoBusy(true);
     const start = navigation.current;
-    const endUserAction = shiftGuard.beginUserAction();
     try {
-      if (!await action('/tasks/' + notice.taskId + '/archive', { archived: false }, false)) return;
+      if (!await saveArchive(notice.taskId, false)) return;
       await refresh(true);
       setArchiveUndo(current => current?.seq === notice.seq ? null : current);
       if (archiveUndoSeq.current !== notice.seq || !sameNavigation(start, navigation.current)) return;
@@ -2306,7 +2315,6 @@ function App() {
         undoFocus.current = { seq: notice.seq, taskId: notice.taskId, expected };
       }
     } finally {
-      endUserAction();
       setArchiveUndoBusy(false);
     }
   }
@@ -2323,7 +2331,7 @@ function App() {
     setBulkTarget({ action, archived: showArchived, paper: project.name, tasks: [...listedTasks] });
   }
   function bulkTaskSucceeded(target: Task) {
-    shiftGuard.markUserAction();
+    shiftGuard.markUserAction(target.id);
     if (selectedRef.current === target.id) { setProjectId(target.projectId); setSelected(''); }
     if (bulkTarget?.action === 'delete') {
       browserStorage.removeItem('papilot:draft:' + target.id); browserStorage.removeItem('papilot:draft-skill:' + target.id); clearTaskStashStorage(target.id); clearTaskPastedStorage(target.id); clearTaskVisitStorage(target.id); composers.current.delete(target.id); timelineStore.delete(target.id); noteResultsCache.delete(target.id); taskPrefetcher.forget(target.id);
@@ -2337,7 +2345,7 @@ function App() {
     if (addedTask && sidebarShown) sidebarRef.current?.querySelector('.task-list')?.scrollTo({ top: 0 });
   }, [addedTask, sidebarShown]);
   function taskDeleted(id: string) {
-    shiftGuard.markUserAction();
+    shiftGuard.markUserAction(id);
     const removed = snapshotRef.current?.tasks.find(t => t.id === id);
     browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); composers.current.delete(id); timelineStore.delete(id); noteResultsCache.delete(id); taskPrefetcher.forget(id);
     setDeleteTarget(null);
@@ -2361,7 +2369,7 @@ function App() {
     const title = value.trim().replace(/\s+/g, ' ').slice(0, 120);
     setRenaming('');
     if (!title || title === target.title) return;
-    const endUserAction = shiftGuard.beginUserAction();
+    shiftGuard.markUserAction(target.id);
     snapshotText.current = '';
     setState(previous => previous ? { ...previous, tasks: previous.tasks.map(t => t.id === target.id ? { ...t, title } : t) } : previous);
     try {
@@ -2369,7 +2377,11 @@ function App() {
     } catch (e) {
       reportError(e);
     } finally {
-      try { await refresh(true); } finally { endUserAction(); }
+      await refresh(true, (next, previous) => {
+        const before = previous.tasks.find(task => task.id === target.id);
+        const after = next.tasks.find(task => task.id === target.id);
+        if (before && after?.title === title && before.title !== title) shiftGuard.markUserAction(target.id);
+      });
     }
   }
   // Older backends do not report this capability. A current backend always
@@ -3550,7 +3562,7 @@ function App() {
   };
   const openTask = (id: string) => { setSelected(id); setSidebar(false); };
   const handleForkedTask = (forked: Task, prefill?: { text: string; skillId: string | null }) => {
-    shiftGuard.markUserAction();
+    shiftGuard.markUserAction(forked.id);
     acceptSavedTask(forked);
     if (prefill) {
       composerFor(forked.id).edit(prefill.text);

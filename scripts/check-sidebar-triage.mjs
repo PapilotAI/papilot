@@ -725,6 +725,80 @@ async function checkReplacedUndoPause() {
   }
 }
 
+async function checkArchiveReorder(phase) {
+  const { context, page, snapshot, log, holds } = await setupFixture();
+  const pending = Promise.withResolvers();
+  const start = now + 10_000;
+  try {
+    await page.clock.setFixedTime(start);
+    const top = page.locator('[data-task="t-top"]');
+    await top.locator('.task-title').hover();
+    const box = await top.locator('.task-pin').boundingBox();
+    assert.ok(box);
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.locator('[data-task="t-pointerdown"] .more-button').click();
+    if (phase === 'post') holds.archive = pending.promise;
+    if (phase === 'timeline') holds.items.set('t-top', { promise: pending.promise, once: true });
+    await page.getByRole('menuitem', { name: 'Archive task', exact: true }).click();
+    await expect.poll(() => log.archives).toEqual([{ id: 't-pointerdown', archived: true }]);
+    if (phase === 'post') {
+      await expect(page.locator('[data-task="t-pointerdown"]')).toBeVisible();
+    } else {
+      await expect(page.locator('[data-task="t-pointerdown"]')).toHaveCount(0);
+      await expect.poll(() => holds.items.has('t-top')).toBe(false);
+      await expect(page.locator('.task-list')).not.toHaveAttribute('data-shift-guarded', 'true');
+    }
+    await page.mouse.move(x, y);
+    snapshot.tasks.find(task => task.id === 't-older').updatedAt = start;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(page.locator('.task-row').first()).toHaveAttribute('data-task', 't-older');
+    await page.waitForFunction(({ x, y }) =>
+      document.elementFromPoint(x, y)?.closest('.task-pin')?.closest('.task-row')?.dataset.task === 't-older', { x, y });
+    await page.mouse.click(x, y);
+    await afterRender(page);
+    assert.deepEqual(log.pins, [], 'old Pin coordinates must be guarded during Archive ' + phase);
+    await expect(page.locator('.task-list')).toHaveAttribute('data-shift-guarded', 'true');
+    pending.resolve();
+    await expect(page.locator('.sidebar-undo-button')).toBeVisible();
+    await page.clock.setFixedTime(start + 550);
+    await page.mouse.click(x, y);
+    await expect.poll(() => log.pins).toEqual([{ id: 't-older', pinned: true }]);
+  } finally {
+    pending.resolve();
+    await context.close();
+  }
+}
+
+async function checkArchiveRefreshFailure() {
+  const { context, page, snapshot, log } = await setupFixture();
+  try {
+    const row = page.locator('[data-task="t-top"]');
+    const undo = page.locator('.sidebar-undo-button');
+    let offline = true;
+    await page.route('**/api/state*', route => offline && snapshot.tasks.find(task => task.id === 't-top').archivedAt
+      ? route.fulfill({ status: 503, json: { error: 'State unavailable' } })
+      : route.fallback());
+    await row.locator('.more-button').click();
+    await page.getByRole('menuitem', { name: 'Archive task', exact: true }).click();
+    const retry = page.getByRole('button', { name: 'Retry connection' });
+    await expect(retry).toBeVisible();
+    await afterRender(page);
+    await expect(undo).toBeVisible();
+    await expect(row).toHaveCount(0);
+    offline = false;
+    await retry.click();
+    await expect(retry).toHaveCount(0);
+    await afterRender(page);
+    await expect(undo).toBeVisible();
+    await undo.click();
+    await expect(undo).toHaveCount(0);
+    await expect(row).toHaveClass(/\bactive\b/);
+    assert.deepEqual(log.archives, [{ id: 't-top', archived: true }, { id: 't-top', archived: false }]);
+  } finally {
+    await context.close();
+  }
+}
+
 async function checkHeldPin() {
   const { context, page, snapshot, log } = await setupFixture();
   try {
@@ -789,6 +863,9 @@ async function checkUndoContext() {
 }
 
 try {
+  await checkArchiveReorder('post');
+  await checkArchiveReorder('timeline');
+  await checkArchiveRefreshFailure();
   for (const getFirst of [true, false]) {
     await checkConcurrentReturn(getFirst, true);
     await checkConcurrentReturn(getFirst, false);

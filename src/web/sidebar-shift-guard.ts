@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 
 export const DEFAULT_SHIFT_GUARD_MS = 500;
-export const DEFAULT_USER_ACTION_GRACE_MS = 400;
 export const DEFAULT_BLOCKED_POINTER_CLICK_MS = 350;
 export const DEFAULT_BLOCKED_DBLCLICK_MS = 600;
 const POINTER_MATCH_Y_TOLERANCE = 16;
@@ -105,6 +104,14 @@ export function detectShiftedBands(
     }
   }
 
+  // A removal and an insertion can replace a row in place without moving
+  // any surviving row. Its old slot still needs the same pointer protection.
+  for (const [id, rect] of previous) {
+    if (next.has(id)) continue;
+    const band = clipBand({ top: rect.contentTop, bottom: rect.contentTop + rect.height }, viewport);
+    if (band) visiblePreviousShiftedBands.push(band);
+  }
+
   if (visiblePreviousShiftedBands.length > 0) {
     for (const [id, nextRect] of next) {
       if (shiftedRowIds.has(id)) continue;
@@ -145,7 +152,6 @@ export function isOpenMenuTarget(target: EventTarget | null | undefined): boolea
 
 export interface SidebarShiftGuardOptions {
   guardMs?: number;
-  userActionGraceMs?: number;
   blockedPointerClickMs?: number;
   blockedDblClickMs?: number;
   now?: () => number;
@@ -153,45 +159,20 @@ export interface SidebarShiftGuardOptions {
 
 export class SidebarShiftGuard {
   private readonly guardMs: number;
-  private readonly userActionGraceMs: number;
   private readonly blockedPointerClickMs: number;
   private readonly blockedDblClickMs: number;
   private readonly now: () => number;
 
   private previousRects = new Map<string, RowVerticalGeometry>();
   private shifts: (ShiftDetectionResult & { expiresAt: number })[] = [];
-  private pendingUserActions = 0;
-  private userActionGraceUntil = 0;
   private blockedPointer: (BlockedPointerRecord & { pointerId: number }) | null = null;
   private blockedDblClick: BlockedPointerRecord | null = null;
 
   constructor(options: SidebarShiftGuardOptions = {}) {
     this.guardMs = options.guardMs ?? DEFAULT_SHIFT_GUARD_MS;
-    this.userActionGraceMs = options.userActionGraceMs ?? DEFAULT_USER_ACTION_GRACE_MS;
     this.blockedPointerClickMs = options.blockedPointerClickMs ?? DEFAULT_BLOCKED_POINTER_CLICK_MS;
     this.blockedDblClickMs = options.blockedDblClickMs ?? DEFAULT_BLOCKED_DBLCLICK_MS;
     this.now = options.now ?? (() => Date.now());
-  }
-
-  beginUserAction(): () => void {
-    this.pendingUserActions += 1;
-    this.clearGuard();
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      this.pendingUserActions = Math.max(0, this.pendingUserActions - 1);
-      this.userActionGraceUntil = Math.max(this.userActionGraceUntil, this.now() + this.userActionGraceMs);
-    };
-  }
-
-  markUserAction(graceMs: number = this.userActionGraceMs): void {
-    this.userActionGraceUntil = Math.max(this.userActionGraceUntil, this.now() + graceMs);
-    this.clearGuard();
-  }
-
-  isUserActionActive(): boolean {
-    return this.pendingUserActions > 0 || this.now() < this.userActionGraceUntil;
   }
 
   clearGuard(): void {
@@ -210,14 +191,18 @@ export class SidebarShiftGuard {
     this.previousRects = nextRects;
   }
 
-  reconcile(nextRects: Map<string, RowVerticalGeometry>, viewport?: ListViewportWindow): boolean {
+  reconcile(nextRects: Map<string, RowVerticalGeometry>, viewport?: ListViewportWindow, changedTaskId?: string): boolean {
     const previous = this.previousRects;
     this.previousRects = nextRects;
 
     if (previous.size === 0 || nextRects.size === 0) return false;
-    if (this.isUserActionActive()) {
-      this.clearGuard();
-      return false;
+    // A user edit can insert, remove or move one row. Any other difference
+    // in DOM order is a background change, even in the same React commit.
+    // Existing bands and held presses keep their original lifetimes.
+    if (changedTaskId) {
+      const before = [...previous.keys()].filter(id => id !== changedTaskId);
+      const after = [...nextRects.keys()].filter(id => id !== changedTaskId);
+      if (before.length === after.length && before.every((id, i) => id === after[i])) return false;
     }
 
     const shift = detectShiftedBands(previous, nextRects, viewport);
@@ -354,8 +339,7 @@ function rowIdFromTarget(target: EventTarget | null): string | null {
 export interface UseSidebarShiftGuardResult {
   listRef: RefObject<HTMLElement | null>;
   active: boolean;
-  beginUserAction: () => () => void;
-  markUserAction: (graceMs?: number) => void;
+  markUserAction: (taskId: string) => void;
   reset: () => void;
   onPointerDownCapture: (event: ReactPointerEvent<HTMLElement>) => void;
   onClickCapture: (event: ReactMouseEvent<HTMLElement>) => void;
@@ -365,8 +349,8 @@ export interface UseSidebarShiftGuardResult {
 /**
  * Guards the sidebar task list against accidental pointer misclicks for ~500ms
  * when a background update shifts visible row geometry by at least half a row
- * height. Keyboard activations, open popover/menu actions, non-primary pointer
- * presses, and user-initiated list mutations are never blocked.
+ * height. Keyboard activations, non-primary pointer
+ * presses, and open menus remain usable. A user edit alone does not arm it.
  */
 export function useSidebarShiftGuard(
   orderSignature: string,
@@ -420,21 +404,17 @@ export function useSidebarShiftGuard(
     setActive(false);
   }, [clearTimer]);
 
-  const beginUserAction = useCallback(() => {
-    clearTimer();
-    setActive(false);
-    return guardRef.current!.beginUserAction();
-  }, [clearTimer]);
-
-  const markUserAction = useCallback((graceMs?: number) => {
-    clearTimer();
-    setActive(false);
-    guardRef.current?.markUserAction(graceMs);
-  }, [clearTimer]);
+  // Batch the marker with the state update it describes. Consume it even
+  // when the row order stays the same so no later poll inherits it.
+  const [change, setChange] = useState<{ taskId: string }>();
+  const lastChange = useRef(change);
+  const markUserAction = useCallback((taskId: string) => setChange({ taskId }), []);
 
   useLayoutEffect(() => {
     const guard = guardRef.current!;
     const container = listRef.current;
+    const changedTaskId = lastChange.current === change ? undefined : change?.taskId;
+    lastChange.current = change;
     if (lastResetRef.current !== resetSignature) {
       lastResetRef.current = resetSignature;
       clearTimer();
@@ -448,7 +428,7 @@ export function useSidebarShiftGuard(
     }
     if (!container) return;
     const measured = measureTaskRows(container);
-    const activated = guard.reconcile(measured.rects, measured.viewport);
+    const activated = guard.reconcile(measured.rects, measured.viewport, changedTaskId);
     if (activated) {
       setActive(true);
       clearTimer();
@@ -457,7 +437,7 @@ export function useSidebarShiftGuard(
         if (!guard.isActive()) setActive(false);
       }, guard.remainingMs() + 16);
     }
-  }, [orderSignature, resetSignature, clearTimer]);
+  }, [orderSignature, resetSignature, change, clearTimer]);
 
   const onPointerDownCapture = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     const guard = guardRef.current!;
@@ -506,7 +486,6 @@ export function useSidebarShiftGuard(
   return {
     listRef,
     active,
-    beginUserAction,
     markUserAction,
     reset,
     onPointerDownCapture,

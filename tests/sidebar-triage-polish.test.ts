@@ -201,29 +201,52 @@ test('detectShiftedBands guards newly-inserted visible top row and ignores offsc
   assert.equal(guard.shouldBlockPointer(570, 'visible-stationary'), false);
 });
 
-test('SidebarShiftGuard suppresses user-initiated mutations and excludes open menu targets', () => {
-  let now = 5000;
-  const guard = new SidebarShiftGuard({ now: () => now });
-  const viewport = { visibleTop: 0, visibleBottom: 400 };
-  const initial = new Map<string, RowVerticalGeometry>([
-    ['a', rowRect(0, 52)],
-    ['b', rowRect(55, 52)],
-  ]);
-  guard.reconcile(initial, viewport);
+function orderedRows(ids: string) {
+  return new Map([...ids].map((id, index) => [id, rowRect(index * 55)]));
+}
 
-  // User-initiated pin/archive/rename action suppresses guard during action + grace window.
-  const endAction = guard.beginUserAction();
-  const reordered = new Map<string, RowVerticalGeometry>([
-    ['b', rowRect(0, 52)],
-    ['a', rowRect(55, 52)],
-  ]);
-  assert.equal(guard.reconcile(reordered, viewport), false, 'in-flight user action suppresses guard');
-  endAction();
-  now += 100;
-  assert.equal(guard.reconcile(initial, viewport), false, 'grace window after user action suppresses guard');
-  now += 500;
-  assert.equal(guard.reconcile(reordered, viewport), true, 'background shift after grace window activates guard');
+test('Archive exempts only the removal commit, preserving shifts during the POST and timeline refresh', () => {
+  const clock = makeFakeClock();
+  const guard = new SidebarShiftGuard({ now: clock.now });
+  guard.reconcile(orderedRows('abcd'));
+  // Waiting for Archive c to return cannot disable an unrelated reorder.
+  clock.advance(1200);
+  assert.ok(guard.reconcile(orderedRows('bacd')));
+  assert.ok(guard.shouldBlockPointer(20, 'b'));
+  guard.recordBlockedPointer(null, 'b', 20, 1);
+  clock.advance(100);
+  assert.equal(guard.reconcile(orderedRows('bad'), undefined, 'c'), false);
+  assert.ok(guard.shouldBlockPointer(20, 'b'), 'the removal must preserve an existing guard');
+  assert.equal(guard.shouldBlockPointer(130, 'd'), false, 'only shifted background rows are guarded');
+  clock.advance(401);
+  assert.equal(guard.isActive(), false);
+  guard.releaseBlockedPointer(1);
+  assert.ok(guard.consumeBlockedPointerClick(null, 'b', 20, 1));
+  // The timeline refresh is still pending after the archive was committed.
+  assert.ok(guard.reconcile(orderedRows('dba')));
+  assert.ok(guard.shouldBlockPointer(20, 'd'));
+});
 
+test('SidebarShiftGuard checks the order of all other tasks in the same commit as a user edit', () => {
+  for (const [before, expected, mixed] of [
+    ['abcd', 'abd', 'bad'], // Archive or delete c.
+    ['cad', 'ad', 'bad'], // A new row replaces c in place.
+    ['abd', 'cabd', 'bcad'], // Restore c.
+    ['abcd', 'cabd', 'bcad'], // Pin or rename c.
+  ]) {
+    const guard = new SidebarShiftGuard();
+    guard.reconcile(orderedRows(before));
+    assert.equal(guard.reconcile(orderedRows(expected), undefined, 'c'), false);
+    assert.equal(guard.isActive(), false);
+    assert.ok(guard.reconcile(orderedRows(mixed)), 'the next poll has no grace period');
+    guard.reset();
+    guard.reconcile(orderedRows(before));
+    assert.ok(guard.reconcile(orderedRows(mixed), undefined, 'c'));
+    assert.ok(guard.shouldBlockPointer(20, 'b'), 'unexpected replacement at the top is guarded');
+  }
+});
+
+test('SidebarShiftGuard excludes open menu targets', () => {
   // Open menu target detection excludes menu items while keeping task links guarded.
   const menuTarget = { nodeType: 1, closest: (sel: string) => sel.includes('[role="menuitem"]') ? ({} as Element) : null };
   const rowTarget = { nodeType: 1, closest: () => null };
@@ -565,11 +588,10 @@ test('Undo rechecks current focus and navigation when its animation frame runs',
 test('disjoint sidebar swaps preserve the first bands and expire independently', () => {
   let now = 0;
   const guard = new SidebarShiftGuard({ now: () => now });
-  const rows = (order: string) => new Map([...order].map((id, i) => [id, rowRect(i * 55, 52)]));
-  guard.reconcile(rows('abcde'));
-  guard.reconcile(rows('bacde'));
+  guard.reconcile(orderedRows('abcde'));
+  guard.reconcile(orderedRows('bacde'));
   now = 150;
-  guard.reconcile(rows('baced'));
+  guard.reconcile(orderedRows('baced'));
   now = 250;
   assert.ok(guard.shouldBlockPointer(20));
   assert.ok(guard.isRowGuarded('b'));
