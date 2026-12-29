@@ -935,6 +935,11 @@
     "textHash": "83fcfb4c1f2c16418d8b9f468594d2fd47d3a3f53d6dfbee5f21af6c58198c1b",
     "model": "gpt-6.2-astra"
   },
+  "Find": {
+    "revision": "a0dd2cb38b2f51854dfad57f96496bfc4c97ca1ddf834cc007bec3f4a076658f",
+    "textHash": "3003318e729a860b606ed5cfb6498af51c048b943c922f488c1ecd81fd0aa982",
+    "model": "gpt-6.3-astra"
+  },
   "Find openly available PDFs of these cited works and add each to Papilot's library with library_add. Use legal copies only: the authors' or their institutions' pages, preprint servers, repositories and publishers' open-access pages; never shadow libraries such as Sci-Hub or LibGen. Papilot keeps a PDF only when its first page shows the work's full title or DOI. Do not edit any file. Report which works you added and where each copy came from, and which you could not find.": {
     "revision": "54f111d463ca5949f0d29a32b8590f392d25563ecce96d4b4401f9cdb951cfc3",
     "textHash": "cb15ed7854ca21b637db7fac02fe06a7ac08b1cbf946b6d5bf8eaa062a7ec602",
@@ -1110,6 +1115,11 @@
     "textHash": "7a6847ce16755eefa1f23a97e801ab24c7f4ee4a34189f863bf6645db5ca140e",
     "model": "codex"
   },
+  "Invalid regex": {
+    "revision": "5bdad0a9dea15d17e57031fa2615e7bc87679ebe2024ba0afe814c2157c6b43d",
+    "textHash": "5a492e374c5b20efb55b9b3302405bd8e47b32311de2498ad75dc03a873f3cd4",
+    "model": "gpt-6.3-astra"
+  },
   "Items": {
     "revision": "385ceff6833e8ed954f020d2ce8e2b1f32f9014e6fe8bbfc76ab9a0c95a9ae3f",
     "textHash": "fee60ae594c1109f3d5361906761b90eb18253a9fe93c11a9a8d770e7d00d9e2",
@@ -1234,6 +1244,11 @@
     "revision": "b8e1e5e9bf9c1b426461a6cc09045a16006fe79f9671cc0c4eecff763b6a61b6",
     "textHash": "03890c590556c4aa68cf1323f05ef2a2a0a7639eeb585cc2fee922a289dee968",
     "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Match case": {
+    "revision": "104a8f767190e53d74e93b6310a9ded03b5f8902a74935ce11048f70b04cc606",
+    "textHash": "8c7e3447ec67023e1d9a934eafb046b343c78d4797cdfd705f65e6ff371a4295",
+    "model": "gpt-6.3-astra"
   },
   "Maximum output (tokens)": {
     "revision": "397be36f41e80861b441121d225882b7d14b563b6e7682aca613e08e3cd3f7ea",
@@ -1855,6 +1870,11 @@
     "textHash": "f3d526b9fecd4fc56583e44bb9f5f6feda70a7b0734baa03fba58dc51eb60e9d",
     "model": "codex"
   },
+  "Regular expression": {
+    "revision": "2ee19628fac8e5a8d3701b8f1c89b66f99ce4ae38bcbad0a04abe61017c9d65d",
+    "textHash": "af33e62808ca68373f5df2ac700a5dfed409a91ac4166557aae95c3f8f2fa4a1",
+    "model": "gpt-6.3-astra"
+  },
   "Relay request failed ({status})": {
     "revision": "a42adc3c23e8ece61c6b116f0c4f2f872adb270db8bd6bab930ce09f52ad9411",
     "textHash": "a6d33144b6c0e5eb9638cbb384902f6b4d589d57346365092dac9eacfbba2f59",
@@ -1894,6 +1914,16 @@
     "revision": "ea731c37aa6ff8d76c378b1bfad9aa58be45ba0354c4508dac9c2f647be0700b",
     "textHash": "0d0cbac2eee541136ec2dbba111676952076525a565f02bf688c31970ece1f1a",
     "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Replace": {
+    "revision": "841171cf5673d3d4a427dbf56e8ada6506b3380e275f06950206116fb9e7b159",
+    "textHash": "131b13aa265996df5823e98d08c6e48659c1ff809eb97baefa528ce8e3b48021",
+    "model": "gpt-6.3-astra"
+  },
+  "Replace all": {
+    "revision": "c3df1ed7c85684cd0fd7774f8c4ac5cdfe188edcffeaa4ba83895e12e34f90ab",
+    "textHash": "2357445f30da54fb82a693283834ff9ffe2a80255c52774a4f66cc827968f234",
+    "model": "gpt-6.3-astra"
   },
   "Repository file actions": {
     "revision": "3f089695127553ae6a2f80abe53fffe05f2b5b30e5bf56c31cb1a1a17a0f9583",
@@ -2510,6 +2540,11 @@
     "textHash": "f6bc7816905e32eb6363bca1779441159baa8f30bd6697ecf943cf38dd742974",
     "model": "codex"
   },
+  "Toggle replace": {
+    "revision": "9249d66ac3ef6a723d2fd9faeb880217e8e00a5b803fca7e2e9b94397b3b722d",
+    "textHash": "e1f9ecd5cb1006ce8b4a79d2863cf9499bedd434274b2d5d19467142f57ccc6e",
+    "model": "gpt-6.3-astra"
+  },
   "Top margin": {
     "revision": "ad0e057992e15fe1705cabeb859748c2a5e2bec4cfea50869bb0945d2f08966b",
     "textHash": "15bb07b63b706c6c20ed04b3dd8141cf75759c8c3f9d4d14e53e5eb6bab722bb",
@@ -2739,6 +2774,11 @@
     "revision": "33112435081b703f49be5b3b3bb6f2be270b60797123478c1961682ca25cd08d",
     "textHash": "21f181513a163eac4dd02981a2ced5aed3140192ca3d0e24be19384f0083e52d",
     "model": "gemini-4-argon-medium"
+  },
+  "Whole word": {
+    "revision": "25b8c59a8562b4790ef1d05cff044ce18c111139358855edc833da0a79bcc8a7",
+    "textHash": "9e51de68bf75e1e162845f18fbfdb25958f2fc992195d1a9ceeb64de0d0516d7",
+    "model": "gpt-6.3-astra"
   },
   "Work in the original folder, or open one Markdown file. Changes are saved directly to your files.": {
     "revision": "a03b582cc706c899dbc8f61ea7f4e2ce18decd8195b54014fe1fbefcff986562",

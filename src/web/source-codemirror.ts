@@ -3,7 +3,7 @@ import { Decoration, EditorView, GutterMarker, ViewPlugin, WidgetType, drawSelec
 import { acceptCompletion, autocompletion, closeCompletion, completionKeymap, startCompletion } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, bracketMatching, syntaxHighlighting } from '@codemirror/language';
-import { getSearchQuery, highlightSelectionMatches, search, searchKeymap, searchPanelOpen } from '@codemirror/search';
+import { getSearchQuery, highlightSelectionMatches, searchPanelOpen } from '@codemirror/search';
 import { Chunk } from '@codemirror/merge';
 import { tags } from '@lezer/highlight';
 import type { ProjectSearchHit, SourceCompletionContext } from '../shared.ts';
@@ -18,6 +18,7 @@ import {
   latexCompletionSource,
   shouldActivateAfterCompletion,
 } from './source-completions.ts';
+import { sourceSearch, sourceSearchKeys } from './source-search.ts';
 import { languageFor } from './source-languages.ts';
 import { collectSearchMarkOffsets, type SearchScanSpec } from './source-search-scan.ts';
 import type { SearchWorkerRequest, SearchWorkerResponse } from './source-search-worker.ts';
@@ -78,9 +79,7 @@ const theme = EditorView.theme({
   '.cm-searchMatch': { backgroundColor: 'color-mix(in srgb, var(--amber, #d79b00) 28%, transparent)' },
   '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'color-mix(in srgb, var(--amber, #d79b00) 55%, transparent)' },
   '.cm-panels': { backgroundColor: 'var(--bg-subtle)', color: 'var(--text)', borderColor: 'var(--line)' },
-  '.cm-panels.cm-panels-bottom': { borderTop: '1px solid var(--line)' },
-  '.cm-panel.cm-search': { padding: '6px 10px', fontFamily: 'var(--sans)', fontSize: '12px' },
-  '.cm-panel.cm-search input, .cm-panel.cm-search button': { fontFamily: 'var(--sans)', fontSize: '12px' },
+  '.cm-panels.cm-panels-top': { borderBottom: '1px solid var(--line)' },
   '.cm-textfield': { border: '1px solid var(--line)', borderRadius: '6px', backgroundColor: 'var(--bg)', color: 'var(--text)', padding: '3px 6px' },
   '.cm-button': { backgroundImage: 'none', backgroundColor: 'var(--bg)', border: '1px solid var(--line)', borderRadius: '6px', color: 'var(--text)', padding: '3px 8px' },
   // Context-aware LaTeX / Typst completion menu, using Papilot's floating surface tokens.
@@ -1082,13 +1081,13 @@ export class SourceCodeEditor {
         { key: 'Mod-i', run: startCompletion },
         { key: 'Tab', run: acceptCompletion },
       ])),
-      search({ top: false }), highlightSelectionMatches(), languageFor(file), syntaxHighlighting(highlight), EditorView.lineWrapping, theme, this.font.of(fontTheme(editorFontSize())),
+      sourceSearch, highlightSelectionMatches(), languageFor(file), syntaxHighlighting(highlight), EditorView.lineWrapping, theme, this.font.of(fontTheme(editorFontSize())),
       this.editable.of(EditorState.readOnly.of(false)), changeBars(base, options.onChangeBar), completionOriginField, focusField, flashField, this.review, authorsField, cursorsField, cursorsView,
       EditorView.contentAttributes.of({ 'aria-label': options.label, spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off' }),
       keymap.of([
         { key: 'Mod-s', preventDefault: true, run: () => { options.onSave(); return true; } },
         { key: 'Mod-Enter', preventDefault: true, run: () => { options.onSave(); return true; } },
-        ...searchKeymap, ...historyKeymap, indentWithTab, ...defaultKeymap,
+        ...sourceSearchKeys, ...historyKeymap, indentWithTab, ...defaultKeymap,
         { key: 'Escape', run: view => closeCompletion(view) || options.onEscape() },
       ]),
       EditorView.updateListener.of(update => {
