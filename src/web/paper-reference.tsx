@@ -13,7 +13,8 @@ export const PaperNavigation = createContext<{
   jump: (target: PaperTarget, source: boolean) => void;
 } | null>(null);
 
-const suffix = /(?::|#L)(\d+)(?:[-–]L?(\d+))?$/i;
+// A column completes a location, but navigation selects the containing line.
+const suffix = /(?::|#L)(\d+)(?:[-–]L?(\d+)|:\d+)?$/i;
 const slash = (value: string) => value.replace(/\\/g, '/').replace(/^\/([a-z]:\/)/i, '$1');
 
 function decodedHref(href: string) {
@@ -47,7 +48,7 @@ export function paperReference(raw: string, roots: string[], literal = false): P
   return { file, lines: [first - 1, last] };
 }
 
-// Preserve Markdown structure. Do not inspect links, fenced code, HTML or math.
+// Preserve Markdown structure. Never add links inside existing links, fenced code, HTML or math.
 // Start at a prose boundary, never at an unsupported character inside a
 // path. Only file URLs and drive prefixes can restart directly after CJK.
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -55,20 +56,22 @@ const proseBreak = /[\s，。！？；：、,;]/u;
 const referenceStart = new RegExp(String.raw`(?<=(?:^|${proseBreak.source})[\p{Ps}\p{Pi}"']?|[（【「『“‘])`, 'u');
 const segment = /[\p{L}\p{M}\p{N}%_.+=~&$^-]+/u;
 const fileLocation = /\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+)?/i;
-const codeLocation = new RegExp(fileLocation.source + '$', 'i');
+const urlLocation = fileLocation.source + String.raw`(?::\d+)?`;
+const codeLocation = new RegExp(urlLocation + '$', 'i');
 const codeSpan = /`+([^`\n]+)`+/g;
 const relativeLocation = String.raw`(?:${segment.source}[\\/])*${segment.source}` + fileLocation.source;
 const cjkLocation = new RegExp(String.raw`(?<![\p{L}\p{M}\\/])(?=${cjk.source})` + relativeLocation, 'giu');
 const referenceEnd = String.raw`(?=${cjk.source}|(?![\p{L}\p{N}_:/-]))`;
-// Commas and semicolons are legal inside a file URL. Consume the whole
-// path before looking for prose separators, even for unsupported hosts or
-// an unfinished URL whose remaining text is in the next Markdown node.
-const urlPath = /[\p{L}\p{M}\p{N}%_.!$&'()*+,;=:@~^/\\-]*/u;
-const fileUrl = String.raw`file:\/\/(?:(?:localhost|\.)?\/${urlPath.source}${fileLocation.source}${referenceEnd}|(?<unresolved>${urlPath.source}))`;
-const pathBreak = new RegExp(fileUrl + '|' + proseBreak.source + '|' + fileLocation.source + referenceEnd, 'giu');
+// A file URL can follow e.g. "path=" even where a bare path cannot start.
+// Stop at the first complete location. Until then commas and semicolons
+// belong to the path, even if it continues in another Markdown node.
+const urlChar = /[\p{L}\p{M}\p{N}%_.!$&'()*+,;=:@~^/\\-]/u;
+const urlPath = String.raw`(?:localhost|\.)?\/${urlChar.source}*?${urlLocation}${referenceEnd}`;
+const fileUrl = String.raw`(?<![a-z0-9+.-])file:\/\/(?:${urlPath}|(?<unresolved>${urlChar.source}*))`;
+const pathBreak = new RegExp(fileUrl + '|' + proseBreak.source + '|' + urlLocation + referenceEnd, 'giu');
 const inline = new RegExp(
-  String.raw`(?:${referenceStart.source}|(?=file:\/\/|[a-z]:[\\/])(?<=${cjk.source}))` +
-  String.raw`(?:${fileUrl}|(?:[a-z]:[\\/]|\/)?${relativeLocation}${referenceEnd})`, 'iu',
+  fileUrl + '|' + String.raw`(?:${referenceStart.source}|(?=[a-z]:[\\/])(?<=${cjk.source}))` +
+  String.raw`(?:[a-z]:[\\/]|\/)?${relativeLocation}${referenceEnd}`, 'iu',
 );
 const absolutePrefix = /^(?:file:\/\/|[a-z]:[\\/]|[\\/])/i;
 const leadingCjk = new RegExp('^' + cjk.source + '+', 'u');
@@ -165,33 +168,27 @@ function pathBoundaries(value: string, inPath: Continuation) {
   return { start, continues };
 }
 
-function labelBreak(node: PhrasingContent): boolean {
-  if ('children' in node) return node.children.some(labelBreak);
-  return node.type === 'break' || ('value' in node && proseBreak.test(node.value));
-}
-
 export function remarkPaperReferences(files: readonly string[] = [], roots: string[] = [], coverage?: FileCoverage) {
   const paths = indexPaths(files);
   const spaced = new Set(files.filter(file => file.includes(' ')).map(slash));
-  function walk(parent: Parent, inPath: Continuation = false): Continuation {
+  function walk(parent: Parent, inPath: Continuation = false, inLink = false): Continuation {
     for (let i = 0; i < parent.children.length; i++) {
       const node = parent.children[i];
       if (node.type === 'strong' || node.type === 'emphasis' || node.type === 'delete') {
-        inPath = walk(node, inPath);
+        inPath = walk(node, inPath, inLink);
         continue;
       }
       if (node.type === 'link' || node.type === 'linkReference') {
-        // An ordinary link can be part of a path. Inspect only its visible
-        // separators, without converting any of its contents into links.
+        // Only a resolved reference ends a path. Process ordinary labels
+        // like formatted text, without creating nested links.
         const reference = node.type === 'link' && codeLocation.test(node.url) && paperReference(node.url, roots);
-        if (reference || node.children.some(labelBreak)) inPath = false;
+        inPath = reference ? false : walk(node, inPath, true);
         continue;
       }
       if (node.type !== 'text' && node.type !== 'inlineCode') {
-        // Math can also split a path. Never link its contents or descend
-        // into existing links. Each block starts with independent state.
+        // Math can also split a path. Each block starts with independent state.
         inPath = node.type === 'inlineMath' && pathBoundaries(node.value, inPath).continues;
-        if ('children' in node) walk(node);
+        if ('children' in node) walk(node, false, inLink);
         continue;
       }
       // Spaces inside a code span belong to the path, including when
@@ -202,7 +199,7 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
       }
       const { start, continues } = pathBoundaries(node.value, inPath);
       inPath = continues;
-      if (start === undefined || start === node.value.length || !node.value.includes('.')) continue;
+      if (inLink || start === undefined || start === node.value.length || !node.value.includes('.')) continue;
       if (node.type === 'inlineCode' && node.value.includes(' ')) {
         const value = node.value;
         if (start !== 0 || !codeLocation.test(value)) continue;

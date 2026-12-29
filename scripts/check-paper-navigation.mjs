@@ -113,6 +113,7 @@ try {
   await expect(formatted.locator('.source-panel .cm-activeLine')).toContainText('Appendix introduction.');
   await formatted.close();
 
+  const mainUrl = pathToFileURL(path.join(temp, 'paper', 'main.tex')).href + ':7';
   store.saveTask({ ...store.task('paper'), id: 'cjk', name: 'cjk', title: 'CJK references' });
   store.saveItem({ id: 'cjk:answer', taskId: 'cjk', type: 'assistant', createdAt: now, text: [
     '见`main.tex:7`。', '请查看`my paper.tex:7`的内容', '请阅读**附录章节/intro.tex:2**。', '请查看`/tmp/my paper.tex:7`。',
@@ -123,6 +124,11 @@ try {
     '**/tmp/other**目录**main.tex:7**', '`/tmp/`目录`main.tex:7`',
     '**/tmp/other**[目录](https://example.org)**main.tex:7**', '`/tmp/my dir`目录`main.tex:7`',
     '**file:///tmp/other**,main.tex:7', '`file:///tmp/my dir`[目录](https://example.org);**main.tex:7**',
+    '[/tmp/other](https://example.org)目录**main.tex:7**',
+    '**file:///tmp/other**[,](https://example.org)**main.tex:7**',
+    '**file:///tmp/other**[;](https://example.org)**main.tex:7**',
+    '**file:///tmp/other**[, ](https://example.org)**main.tex:7**',
+    '见' + mainUrl + '和refs.bib:2。', mainUrl + ', refs.bib:2',
   ].join('\n\n') });
   const cjk = await open('paper', false, 'cjk');
   await cjk.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -130,9 +136,11 @@ try {
   const main = ['main.tex:7', 'A measured result.'];
   const spacedFile = ['my paper.tex:7', 'Line seven of my paper.tex'];
   const appendix = ['附录章节/intro.tex:2', 'Appendix introduction.'];
+  const urlMain = [mainUrl, main[1]], bib = ['refs.bib:2', 'title={Demo Reference}'];
   const destinations = [
     main, spacedFile, appendix, main, spacedFile, main, appendix, main, main,
     main, ['附录A.tex:2', 'Appendix content.'], main, spacedFile, ['main', main[1]], spacedFile, main,
+    main, urlMain, bib, urlMain, bib,
   ];
   const expectedLabels = destinations.map(([label]) => label);
   await expect(cjkLinks).toHaveText(expectedLabels);
@@ -162,7 +170,7 @@ try {
   store.saveTask({ ...store.task('paper'), id: 'inline', name: 'inline', title: 'Inline paths' });
   store.saveItem({ id: 'inline:answer', taskId: 'inline', type: 'assistant', createdAt: now, text: [
     ...paired, '~~old~~ **main.tex:7** $x$',
-    ...urls, 'main.tex:7, refs.bib:2', 'main.tex:7;refs.bib:2',
+    ...urls, 'path=' + urls[0], 'See:' + urls[1], 'main.tex:7, refs.bib:2', 'main.tex:7;refs.bib:2',
     [...spaced, '/tmp/my paper.tex:7', 'see my paper.tex:7'].map(value => '`' + value + '`').join(' · '),
     '| main.tex:7 | /tmp/private.tex:7 |\n| --- | --- |',
   ].join('\n\n') });
@@ -176,8 +184,12 @@ try {
   ]);
   const clipboard = () => inline.evaluate(() => navigator.clipboard.readText());
   for (const url of urls) {
-    await reply.getByRole('button', { name: url, exact: true }).click();
-    assert.equal(await clipboard(), url);
+    const buttons = reply.getByRole('button', { name: url, exact: true });
+    await expect(buttons).toHaveCount(2);
+    for (const button of await buttons.all()) {
+      await button.click();
+      assert.equal(await clipboard(), url);
+    }
   }
   await reply.locator('p .reference-copy-only', { hasText: '/tmp/my paper.tex:7' }).click();
   assert.equal(await clipboard(), '/tmp/my paper.tex:7');

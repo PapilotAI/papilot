@@ -399,6 +399,35 @@ test('file URL path punctuation stays scoped while local references can be adjac
   assert.deepEqual(linkedPaths('file://remote/tmp/other,main.tex:7'), []);
 });
 
+test('file URLs keep their scope after prefixes outside ordinary reference boundaries', () => {
+  for (const prefix of ['path=', 'See:', '见', '(']) {
+    for (const mark of [',', ';']) {
+      const url = 'file:///tmp/other' + mark + 'main.tex:7';
+      const links = linkedPaths(prefix + url, 'text', ['main.tex'], ['/paper'], true);
+      assert.deepEqual(links, [url], prefix + url);
+      assert.equal(paperReference(links[0], ['/paper']), null);
+    }
+  }
+  assert.deepEqual(linkedPaths('path=file://remote/tmp/other,main.tex:7'), []);
+  assert.deepEqual(linkedPaths('profile:///paper/main.tex:7'), []);
+});
+
+test('a completed file URL ends before prose or a consecutive reference', () => {
+  const roots = ['/paper'];
+  for (const [location, end] of [[':7', 7], [':7-9', 9], [':7:3', 7], ['#L7-L9', 9]] as const) {
+    const url = 'file:///paper/main.tex' + location;
+    for (const separator of ['和', '及', '与', '、', '。', ', ', ';', ' ']) {
+      const text = '见' + url + separator + 'refs.bib:2。';
+      const links = linkedPaths(text, 'text', ['main.tex', 'refs.bib'], roots, true);
+      assert.deepEqual(links, [url, 'refs.bib:2'], text);
+      assert.deepEqual(links.map(link => paperReference(link, roots)), [
+        { file: 'main.tex', lines: [6, end] }, { file: 'refs.bib', lines: [1, 2] },
+      ]);
+    }
+    assert.deepEqual(linkedPaths(url + ',file:///paper/refs.bib:2'), [url, 'file:///paper/refs.bib:2']);
+  }
+});
+
 test('punctuation in a bare external path cannot redirect to a local suffix', () => {
   const roots = ['/tmp/paper'];
   for (const mark of ['+', '=', '~', '&']) {
