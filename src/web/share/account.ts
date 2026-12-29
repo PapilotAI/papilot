@@ -109,13 +109,13 @@ function readSignInTrip(): SignInTrip | SpentTrip | null {
 }
 
 /**
- * The comment that travels with the trip stays on this page after all: the reviewer saved it here, discarded it, or
- * took it back into its composer. The trip no longer brings it back, so a later reload cannot save its old text
- * over what became of it. The secrets stay, for an answer that may still come.
+ * Something became of this comment on the page: it was saved, discarded, or its composer closed. If the trip holds
+ * it, the trip no longer brings it back, so a later load cannot save its old text over what became of it. Another
+ * comment on the trip stays. The secrets stay too, for an answer that may still come.
  */
-export function keepSignInTripComment(): void {
+export function keepSignInTripComment(clientId: string): void {
   const trip = readSignInTrip();
-  if (!trip?.pending) return;
+  if (trip?.pending?.clientId !== clientId) return;
   const { pending: _stays, ...rest } = trip;
   writeSignInTrip(rest);
 }

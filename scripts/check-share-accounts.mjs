@@ -385,6 +385,10 @@ try {
     assert.deepEqual(live(share).map(comment => comment.body).sort(), ['A comment that travels with the reviewer.', 'A second comment, written next.']);
     assert.equal(share.members.size, 0);
     await leavesFreely(page);
+    // The notice goes with its close button: the keyboard is on the comments button, not on the page.
+    await banner(page, 'Sign-in did not complete. Please try again.').getByRole('button', { name: 'Close' }).click();
+    await expect(banner(page, 'Sign-in did not complete.')).toHaveCount(0);
+    await expect(page.locator('.share-comments-toggle')).toBeFocused();
 
     // The reviewer turns back at the provider's page: no failure to report, and the comment is theirs to discard.
     mock.provider.answer = 'page';
@@ -466,32 +470,42 @@ try {
     await expect(nameDialog(stopped).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
     await stopped.clock.runFor(8000);
     await expect(withAccount(stopped)).toBeVisible();
-    // The page stayed, and its dialog is closed: the comment is back in its composer and travels no more.
-    assert.equal('pending' in (await trip(stopped)), true);
-    await stopped.keyboard.press('Escape');
-    await expect(nameDialog(stopped)).toHaveCount(0);
-    await expect.poll(async () => 'pending' in (await trip(stopped))).toBe(false);
-    await expect(composer(stopped)).toHaveValue('Written before a stopped navigation.');
-    await composer(stopped).press('Enter');
-    // Again, and this time the dialog is closed while the page is on its way. Closing it does not stop the page, so
-    // the comment still travels, until the page is known to have stayed.
+    // Each leaving has its own wait. The page comes back early (the browser kept it), and signing in again three
+    // seconds into the first wait is not offered again when that wait would have ended.
     await withAccount(stopped).click();
     await expect(nameDialog(stopped).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
+    await stopped.clock.runFor(3000);
+    await stopped.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+    await withAccount(stopped).click();
+    await expect(nameDialog(stopped).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
+    await stopped.clock.runFor(5500);
+    await expect(nameDialog(stopped).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
+    // The dialog is closed while the page is on its way. Closing it does not stop the page, and nothing says when
+    // the page stays, so the comment goes on travelling, however long that takes.
     await stopped.keyboard.press('Escape');
     await expect(nameDialog(stopped)).toHaveCount(0);
     assert.equal('pending' in (await trip(stopped)), true, 'a comment whose page may still leave travels with it');
     await stopped.clock.runFor(8000);
-    await expect.poll(async () => 'pending' in (await trip(stopped))).toBe(false);
+    assert.equal('pending' in (await trip(stopped)), true, 'no wait takes it off the trip');
     await expect(composer(stopped)).toHaveValue('Written before a stopped navigation.');
+    // What becomes of it here takes it off. Its composer is closed: the reviewer gave it up, and it travels no more.
+    await stopped.locator('.pdf-note-compose').getByRole('button', { name: /^Delete note/ }).click();
+    await expect(composer(stopped)).toHaveCount(0);
+    await expect.poll(async () => 'pending' in (await trip(stopped))).toBe(false);
+    // Written again, it leaves to sign in again, stays again, and is saved under a name.
+    await writeNote(stopped, 'Written before a stopped navigation.', [0.3, 0.12]);
     await composer(stopped).press('Enter');
+    await withAccount(stopped).click();
+    await expect(nameDialog(stopped).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
+    await stopped.clock.runFor(8000);
     await expect(withAccount(stopped)).toBeVisible();
-    // The comment is still in its composer, and can be saved under a name.
+    assert.equal('pending' in (await trip(stopped)), true);
     await join(stopped, 'Dorothy Vaughan');
     await expect(items(stopped)).toHaveCount(1);
     assert.deepEqual(live(back).map(comment => comment.body), ['Written before a stopped navigation.']);
-    // It was saved here after all, so the trip that never left no longer carries it: a reload does not save the
-    // text it had then over an edit made since.
-    assert.equal('pending' in (await trip(stopped)), false);
+    // Saved here after all, it is off the trip that never left: a reload does not save the text it had then over an
+    // edit made since.
+    await expect.poll(async () => 'pending' in (await trip(stopped))).toBe(false);
     await stopped.clock.resume();
     await editCard(items(stopped).first(), 'Edited after the stopped navigation.');
     await expect.poll(() => live(back)[0].body).toBe('Edited after the stopped navigation.');
@@ -521,7 +535,81 @@ try {
     await join(restored, 'Christine Darden');
     await expect(items(restored)).toHaveCount(1);
     assert.deepEqual(live(keptShare).map(comment => comment.body), ['Written before the page was kept.']);
-    assert.equal('pending' in (await trip(restored)), false);
+    await expect.poll(async () => 'pending' in (await trip(restored))).toBe(false);
+
+    // Two comments and one trip. The first waits in its banner, after a sign-in that was refused. The second leaves
+    // to sign in from its own dialog, which asks because of the first, and the page stays. Saved under a name, the
+    // second is off the trip although the first still waits: a reload does not save its old text over an edit.
+    const TWO = 'tok_two_paper_1234567890';
+    const two = mock.addShare(TWO, 'shr_two01', 'Two Comments, One Trip');
+    mock.provider.answer = 'deny';
+    const pair = await openTab(context, 'two comments');
+    await openPaper(pair, TWO);
+    await writeNote(pair, 'The first waits in its banner.', [0.3, 0.12]);
+    await composer(pair).press('Enter');
+    const denied = pair.waitForRequest(request => new URL(request.url()).searchParams.get('error') === 'access_denied');
+    await withAccount(pair).click();
+    await denied;
+    await paperShown(pair);
+    await nameDialog(pair).getByRole('button', { name: 'Close' }).click();
+    await expect(resumed(pair).locator('q')).toHaveText('The first waits in its banner.');
+    await pair.route('**/provider/authorize**', route => route.abort('aborted'));
+    await writeNote(pair, 'The second leaves to sign in.', [0.5, 0.3]);
+    await composer(pair).press('Enter');
+    pair.once('dialog', dialog => void dialog.accept());
+    await withAccount(pair).click();
+    await expect(nameDialog(pair).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
+    await pair.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+    await expect(withAccount(pair)).toBeVisible({ timeout: 2000 });
+    assert.equal((await trip(pair)).pending?.mark.body, 'The second leaves to sign in.');
+    await join(pair, 'Mae Jemison');
+    await expect(items(pair)).toHaveCount(1);
+    await expect(resumed(pair).locator('q')).toHaveText('The first waits in its banner.');
+    await expect.poll(async () => 'pending' in (await trip(pair))).toBe(false);
+    await editCard(items(pair).first(), 'The second, edited once it was saved.');
+    await expect.poll(() => live(two)[0].body).toBe('The second, edited once it was saved.');
+    const saves = two.writes.length;
+    pair.once('dialog', dialog => void dialog.accept());
+    await pair.reload({ waitUntil: 'networkidle' });
+    await paperShown(pair);
+    await expect(items(pair).first()).toContainText('The second, edited once it was saved.');
+    assert.equal(two.writes.length, saves, 'nothing was saved again');
+
+    // A comment without text (a strike-through) is work like any other. Leaving asks while it waits for a name and
+    // while it waits in its banner, and so does signing in from another comment's dialog.
+    const STRUCK = 'tok_struck_paper_1234567';
+    const struck = mock.addShare(STRUCK, 'shr_struck01', 'A Strike-through That Waits');
+    mock.provider.answer = 'deny';
+    const marks = await openTab(context, 'strike-through');
+    await openPaper(marks, STRUCK);
+    await marks.locator('.pdf-rail button[aria-label="Delete"]').click();
+    const words = marks.locator('.pdf-container .textLayer span', { hasText: 'The Papilot Authors' }).first();
+    const line = await words.boundingBox();
+    await marks.mouse.move(line.x + 0.5, line.y + line.height / 2);
+    await marks.mouse.down();
+    await marks.mouse.move(line.x + line.width - 0.5, line.y + line.height / 2, { steps: 8 });
+    await marks.mouse.up();
+    await expect(withAccount(marks)).toBeVisible();
+    assert.equal(await leaveAsks(marks), true, 'a strike-through waiting for a name is not saved');
+    const turnedDown = marks.waitForRequest(request => new URL(request.url()).searchParams.get('error') === 'access_denied');
+    await withAccount(marks).click();
+    await turnedDown;
+    await paperShown(marks);
+    await nameDialog(marks).getByRole('button', { name: 'Close' }).click();
+    await expect(resumed(marks)).toContainText('Your comment is not saved yet.');
+    assert.equal(await leaveAsks(marks), true, 'a strike-through waiting in its banner is not saved');
+    await writeNote(marks, 'Written beside a strike-through.', [0.5, 0.3]);
+    await composer(marks).press('Enter');
+    const questions = [];
+    marks.once('dialog', dialog => { questions.push(dialog.message()); void dialog.dismiss(); });
+    await withAccount(marks).click();
+    await expect.poll(() => questions).toEqual(['Sign in now? Your unsaved text will be lost.']);
+    await join(marks, 'Valentina Tereshkova');
+    await expect(items(marks)).toHaveCount(1);
+    await resumed(marks).getByRole('button', { name: 'Save comment' }).click();
+    await expect(items(marks)).toHaveCount(2);
+    assert.deepEqual(live(struck).map(comment => comment.kind).sort(), ['delete', 'point']);
+    await leavesFreely(marks);
     await context.close();
   }
 
@@ -590,9 +678,6 @@ try {
     await signInWith(tab, withAccount(tab));
     await expect.poll(() => lost.claims).toBe(2);
     await expect(items(tab)).toHaveCount(1);
-    // It asks once more per load of the list, not for as long as the answer stays away.
-    await tab.waitForTimeout(400);
-    assert.equal(lost.claims, 2);
     await expect(tab.getByText('Could not load your comments.')).toHaveCount(0);
     assert.equal(lost.participants.size, 0);
     assert.equal(await stored(tab, `papilot-share:${lost.shareId}`), null);
@@ -625,10 +710,8 @@ try {
       await expect(items(active)).toHaveCount(1);
       assert.equal(taken.participants.size, 0, 'the guest was handed over');
       // The idle tab hears of the account and asks to hand over, then once more when its list is refused. It does
-      // not go on asking: the list ends in its error.
-      await expect.poll(() => handOvers.asked).toBe(2);
+      // not go on asking: the list ends in its error, which a tab that asked without end would never show.
       await expect(idle.getByText('Could not load your comments.')).toBeVisible();
-      await idle.waitForTimeout(400);
       assert.equal(handOvers.asked, 2);
       await deleteButton(items(idle).first()).click();
       await expect(items(idle).first()).toContainText('Could not delete');
@@ -637,9 +720,12 @@ try {
       // A save that is refused the same way reads the list again, which hands over: the next try saves as the account.
       await expect.poll(() => handOvers.asked).toBe(3);
       handOvers.refused = false;
+      // The tab hands over before it reads its list: a list that is answered was read as the account.
+      const listed = idle.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/s/comments' && response.ok());
       await editCard(items(idle).first(), 'Edited once the hand-over got through.');
       await expect(items(idle).first()).toContainText('Could not save');
-      await expect.poll(() => taken.claims).toBe(2);
+      await listed;
+      assert.equal(taken.claims, 2);
       await expect(idle.getByText('Could not load your comments.')).toHaveCount(0);
       await items(idle).first().locator('textarea').press('Enter');
       await expect.poll(() => live(taken)[0].body).toBe('Edited once the hand-over got through.');

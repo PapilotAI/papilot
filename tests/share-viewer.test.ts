@@ -499,7 +499,7 @@ test('coming back from signing in gives the code with the trip the tab left with
   assert.deepEqual(takeSignInArrival(), { code: null, verifier: '', failed: false, pending });
   assert.equal(page.address(), `/#${LINK}`);
   // The page saved the comment: nothing is brought again, by a reload or by the provider's answer.
-  keepSignInTripComment();
+  keepSignInTripComment(pending.clientId);
   assert.deepEqual(kept(), [{ linkToken: LINK }]);
   page = usePage(`https://share.papilot.ai/#${LINK}`);
   assert.equal(takeSignInArrival(), null);
@@ -547,21 +547,24 @@ test('a comment that stays on the page no longer travels with the trip', () => {
   const items = useTabStorage();
   const kept = () => [...items.values()].map(value => JSON.parse(value));
   // Nothing stored, a trip without a comment, and one whose answer came: nothing to keep back.
-  keepSignInTripComment();
+  keepSignInTripComment(pending.clientId);
   assert.equal(items.size, 0);
   for (const stored of [trip, { linkToken: LINK }]) {
     writeSignInTrip(stored);
-    keepSignInTripComment();
+    keepSignInTripComment(pending.clientId);
     assert.deepEqual(kept(), [stored]);
   }
-  // A trip whose answer came holds the comment until the page has saved it or let it go.
+  // A trip whose answer came holds the comment until the page has saved it or let it go. What becomes of another
+  // comment (one that waited in its banner while this one left) does not take this one off.
   writeSignInTrip({ linkToken: LINK, pending });
-  keepSignInTripComment();
+  keepSignInTripComment('another-comment');
+  assert.deepEqual(kept(), [{ linkToken: LINK, pending }]);
+  keepSignInTripComment(pending.clientId);
   assert.deepEqual(kept(), [{ linkToken: LINK }]);
   // The navigation was stopped and the reviewer saved the comment here, under a name. A reload must not save the
   // text it had then over what it is now; an answer that still comes signs them in.
   writeSignInTrip({ ...trip, pending });
-  keepSignInTripComment();
+  keepSignInTripComment(pending.clientId);
   assert.deepEqual(kept(), [trip]);
   usePage(`https://share.papilot.ai/#${LINK}`);
   assert.deepEqual(takeSignInArrival(), { code: null, verifier: 'verifier-1', failed: false });
