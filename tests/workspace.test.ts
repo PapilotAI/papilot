@@ -2416,6 +2416,64 @@ for (const flag of ['secret', 'isSecret']) {
   }
 }
 
+for (const failure of ['is_error', 'error_during_execution', 'throw', 'privacy after result']) {
+  test(`Claude masks unfinished streams on terminal failure after reopening (${failure})`, async () => {
+    const { turn, task, rows } = await reopenedClaudeTurn(async function* ({ options }) {
+      const key = { question: 'Key?' };
+      const reply = await options.canUseTool('AskUserQuestion', { questions: [key] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+      const text = 'Rejected ' + reply.updatedInput.answers['Key?'];
+      yield { type: 'stream_event', event: { type: 'message_start', message: { id: 'partial' } } };
+      yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } };
+      if (failure === 'privacy after result') {
+        yield { type: 'assistant', message: { id: 'pending', content: [
+          { type: 'tool_use', id: 'write', name: 'Write', input: { file_path: text } },
+        ] } };
+        yield { type: 'result', subtype: 'success', is_error: true, result: text };
+      }
+      yield { type: 'assistant', message: { id: 'late', content: [
+        { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions: [{ ...key, isSecret: true }] } },
+      ] } };
+      if (failure === 'privacy after result') return;
+      if (failure === 'throw') throw new Error(text);
+      if (failure === 'is_error') yield { type: 'result', subtype: 'success', is_error: true, result: text };
+      else yield { type: 'result', subtype: failure, errors: [text] };
+    });
+    assert.equal(turn.status, 'failed');
+    assert.equal(task.error, PRIVATE_TURN_FAILURE.error);
+    assert.doesNotMatch(JSON.stringify([rows, task]), /private-fixture/);
+    assert.equal(rows.find(row => row.type === 'assistant')?.text, PRIVATE_TURN_FAILURE.error);
+    if (failure === 'privacy after result') assert.equal(rows.find(row => row.type === 'files')?.text, 'Write');
+  });
+}
+
+for (const index of [0, 1]) {
+  for (const repeat of ['replay', 'full', 'uuid']) {
+    test(`Claude handles shared-prefix finals after reopening (index ${index}, ${repeat})`, async () => {
+      const first = 'I will inspect the introduction.', next = repeat === 'replay' ? 'I will check the appendix.' : first;
+      const { turn, task, rows } = await reopenedClaudeTurn(async function* () {
+        const id = 'msg_prefix';
+        const delta = (text: string) => ({ type: 'stream_event', event: { type: 'content_block_delta', index, delta: { type: 'text_delta', text } } });
+        const final = (text: string, uuid?: string) => ({ type: 'assistant', uuid, message: { id, content: [{ type: 'text', text }] } });
+        yield { type: 'stream_event', event: { type: 'message_start', message: { id } } };
+        yield delta(first);
+        yield final(first);
+        yield delta(repeat === 'full' ? first : 'I will');
+        if (repeat === 'replay') {
+          yield final(first);
+          yield delta(' check the appendix.');
+        }
+        yield final(next, repeat === 'uuid' ? 'another' : undefined);
+        yield { type: 'result', subtype: 'success', is_error: false };
+      });
+      assert.equal(turn.status, 'completed');
+      assert.deepEqual(rows.filter(row => row.type === 'assistant').map(row => [row.text, row.status]), [
+        [first, 'completed'], [next, 'completed'],
+      ]);
+      assert.equal(openTurns(rows.map(row => [row]), task).has(turn.id), false);
+    });
+  }
+}
+
 for (const flag of ['secret', 'isSecret']) {
   for (const timing of ['early', 'late', 'public']) {
     test(`Claude downstream tool failures respect turn privacy after reopening (${flag}, ${timing})`, async () => {
@@ -2426,8 +2484,9 @@ for (const flag of ['secret', 'isSecret']) {
         yield { type: 'assistant', message: { id: 'check', content: [
           { type: 'tool_use', id: 'verify', name: 'mcp__example__verify', input: { token, query: token } },
           { type: 'tool_use', id: 'check', name: 'Bash', input: { command: 'check-token' } },
+          ...['Edit', 'Write', 'MultiEdit'].map(name => ({ type: 'tool_use', id: name, name, input: { file_path: `sessions/${token}.json` } })),
         ] } };
-        yield { type: 'user', message: { content: ['verify', 'check'].map(tool_use_id => ({
+        yield { type: 'user', message: { content: ['verify', 'check', 'Edit', 'Write', 'MultiEdit'].map(tool_use_id => ({
           type: 'tool_result', tool_use_id, is_error: true, content: 'Invalid token: ' + token,
         })) } };
         if (timing === 'late') yield { type: 'assistant', message: { id: 'late', content: [
@@ -2442,6 +2501,8 @@ for (const flag of ['secret', 'isSecret']) {
       const command = rows.find(item => item.id === `${task.id}:${turn.id}:check`)!;
       assert.equal(command.status, 'failed');
       for (const row of [failed, command]) assert.equal(row.detail, timing === 'public' ? 'Invalid token: private-fixture' : undefined);
+      assert.deepEqual(rows.filter(row => row.type === 'files').map(row => [row.status, row.text]),
+        ['Edit', 'Write', 'MultiEdit'].map(name => ['failed', timing === 'public' ? 'sessions/private-fixture.json' : name]));
       if (timing !== 'public') assert.doesNotMatch(JSON.stringify([rows, task]), /private-fixture/);
     });
   }
@@ -2715,6 +2776,34 @@ test('a late Claude question without a tool result folds with a successful turn 
   assert.deepEqual([...folded.keys()].map(index => rows[index].text), ['Checking the introduction.', 'Checking the model.']);
 });
 
+test('private turn failures drop tool labels, targets, output and file changes from every tool kind', async () => {
+  const f = fixture();
+  try {
+    f.codex.ready = true;
+    await f.workspace.enqueue(f.task.id, 'Ask for a key.', 'private-tools', false);
+    await tick();
+    const params = { threadId: 'thread', turnId: 'turn-new' };
+    f.codex.emit('request', { id: 31, method: 'item/tool/requestUserInput', params: {
+      ...params, itemId: 'ask', questions: [{ id: 'key', question: 'Key?', isSecret: true }],
+    } });
+    const token = 'private-value';
+    f.workspace.answer(f.workspace.snapshot().requests[0].id, { answers: { key: token } });
+    for (const item of [
+      { type: 'toolCall', kind: 'other', text: token, target: token, detail: token },
+      { type: 'commandExecution', command: token, aggregatedOutput: token },
+      { type: 'fileChange', changes: [{ path: token, diff: token }] },
+      { type: 'mcpToolCall', server: token, tool: token },
+      { type: 'dynamicToolCall', tool: token, status: 'completed', success: false },
+    ]) {
+      f.codex.emit('notification', { method: 'item/completed', params: { ...params, item: { id: item.type, status: 'failed', ...item } } });
+      const row = f.store.item(f.task.id, `${f.task.id}:turn-new:${item.type}`)!;
+      assert.equal(row.status, 'failed');
+      assert.equal(row.text, PRIVATE_TURN_FAILURE.error);
+      assert.doesNotMatch(JSON.stringify(row), /private-value/);
+    }
+  } finally { f.close(); }
+});
+
 test('a private tool failure stays redacted when respond resolves the request before completing the call', async () => {
   const f = fixture();
   try {
@@ -2774,10 +2863,11 @@ test('several answers reach the agent, and answers stay in the conversation once
     // An agent that shows its question as a tool call keeps the answer on that line.
     const call = { type: 'toolCall', id: 'ask-1', text: 'AskUserQuestion', status: 'inProgress' };
     claude.emit('notification', { method: 'item/started', params: { threadId: 'claude-thread', turnId: 'turn-new', item: call } });
-    f.workspace.answer(ask('one', [{ id: 'one', question: 'Which section?', options }], 'ask-1').id, { answers: { one: 'Model' } });
+    f.workspace.answer(ask('one', [{ id: 'one', question: 'Which section?', options: [{ label: '[Skip](model)' }, { label: 'Skip' }], literalOptions: true, isOther: false }], 'ask-1').id, { answers: { one: '[Skip](model)' } });
     claude.emit('notification', { method: 'item/completed', params: { threadId: 'claude-thread', turnId: 'turn-new', item: { ...call, status: 'completed' } } });
     assert.deepEqual(recorded().map(item => [item.type, item.status]), [['answer', 'completed'], ['tool', 'completed']]);
-    assert.deepEqual(recorded()[1].meta!.answered, [{ question: 'Which section?', answers: ['Model'] }]);
+    assert.deepEqual(recorded()[1].meta!.answered, [{ question: 'Which section?', answers: ['[Skip](model)'], literalOptions: true }]);
+    assert.match(renderToStaticMarkup(createElement(AnsweredQuestions, { item: recorded()[1] })), /\[Skip\]\(model\)/);
     // Two questions open at once, answered in the other order, stay on their own lines.
     const calls = ['ask-2', 'ask-3'].map(id => ({ ...call, id }));
     for (const item of calls) claude.emit('notification', { method: 'item/started', params: { threadId: 'claude-thread', turnId: 'turn-new', item } });

@@ -578,9 +578,9 @@ export class AcpAgent extends Adapter {
     const question = offered.filter(option => option.kind === 'allow_once').length > 1;
     const options = question ? offered.filter(option => option.kind === 'allow_once' || option.kind === 'reject_once')
       .map(option => ({ ...option, name: option.name?.trim() || option.optionId.trim() })) : offered;
-    // ACP selects a permission ID. A repeated label could mean both
-    // allow and reject, so there is no safe choice to send back.
-    if (question && (options.some(option => !option.name) || new Set(options.map(option => option.name)).size !== options.length)) {
+    // ACP selects a permission ID. Compare labels as the plain-text
+    // buttons display them, including whitespace collapsing.
+    if (question && (options.some(option => !option.name) || new Set(options.map(option => option.name?.replace(/\s+/g, ' '))).size !== options.length)) {
       this.send({ id: message.id, result: { outcome: { outcome: 'cancelled' } } });
       return;
     }
@@ -592,7 +592,7 @@ export class AcpAgent extends Adapter {
       // answer can only select an option, never carry free text.
       const asked = (tool.content || []).map((part: any) => part.type === 'content' && part.content?.type === 'text' ? part.content.text : '').filter(Boolean).join('\n');
       this.emit('request', { id, method: 'item/tool/requestUserInput', params: { threadId: live.turn.threadId, turnId: live.turn.id, itemId: `${live.turn.id}:${tool.toolCallId}`,
-        questions: [{ id: 'choice', question: asked || tool.title || `${this.name} needs your input.`, isOther: false, options: options.map(option => ({ label: option.name })) }] } });
+        questions: [{ id: 'choice', question: asked || tool.title || `${this.name} needs your input.`, isOther: false, literalOptions: true, options: options.map(option => ({ label: option.name })) }] } });
       return;
     }
     const paths = [

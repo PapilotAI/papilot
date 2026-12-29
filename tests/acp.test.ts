@@ -276,16 +276,21 @@ test('concurrent Kimi sessions keep text and permissions attached to their own t
 const ask = (sessionId: string, id: string) => ({ id, method: 'session/request_permission', params: { sessionId,
   toolCall: { toolCallId: id, title: 'AskUserQuestion', content: [{ type: 'content', content: { type: 'text', text: 'Which section?' } }] },
   options: [{ optionId: 'intro', name: 'Introduction', kind: 'allow_once' }, { optionId: 'model', name: 'Model', kind: 'allow_once' }, { optionId: 'skip', name: 'Skip', kind: 'reject_once' }] } });
-for (const [answer, optionId] of [['Model', 'model'], ['Skip', 'skip']]) {
+for (const [answer, optionId] of [['[Skip](model)', 'model'], ['Skip', 'skip']]) {
   test(`Kimi asks its question with its options and passes on ${answer}`, { timeout: 5000 }, async () => {
-    const f = fixture((m, rpc) => rpc.send(ask(m.params.sessionId, 'question')));
+    const f = fixture((m, rpc) => {
+      const request = ask(m.params.sessionId, 'question');
+      request.params.options[1].name = '[Skip](model)';
+      rpc.send(request);
+    });
     try {
       await f.agent.start(); const id = await thread(f.agent);
       const requested = new Promise<void>(resolve => f.agent.once('request', m => {
         assert.equal(m.method, 'item/tool/requestUserInput');
         assert.equal(m.params.questions[0].question, 'Which section?');
         assert.equal(m.params.itemId, `${m.params.turnId}:question`, 'names the tool call that asked');
-        assert.deepEqual(m.params.questions[0].options, [{ label: 'Introduction' }, { label: 'Model' }, { label: 'Skip' }]);
+        assert.deepEqual(m.params.questions[0].options, [{ label: 'Introduction' }, { label: '[Skip](model)' }, { label: 'Skip' }]);
+        assert.equal(m.params.questions[0].literalOptions, true);
         assert.equal(m.params.questions[0].isOther, false, 'ACP cannot carry a typed answer');
         f.agent.respond(m.id, { answers: { choice: { answers: [answer] } } }); resolve();
       }));
@@ -298,10 +303,11 @@ for (const [answer, optionId] of [['Model', 'model'], ['Skip', 'skip']]) {
   });
 }
 
-test('Kimi cancels ambiguous labels instead of choosing between permission IDs', { timeout: 5000 }, async () => {
+for (const [allow, reject] of [[' Skip ', 'Skip'], ['Skip  this', 'Skip this']]) test(`Kimi cancels ambiguous permission labels (${allow})`, { timeout: 5000 }, async () => {
   const f = fixture((m, rpc) => {
     const request = ask(m.params.sessionId, 'question');
-    request.params.options[1].name = ' Skip ';
+    request.params.options[1].name = allow;
+    request.params.options[2].name = reject;
     rpc.send(request);
     rpc.reply(m.id, { stopReason: 'end_turn' });
   });

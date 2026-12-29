@@ -2716,14 +2716,21 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       entry.text = assistantSummary(raw, !completed, { noteLinks: Boolean(activeRun?.noteLinksRequested) });
       if ((!worker && (activeRun?.noteOptionsRequested || activeRun?.noteLinksRequested)) || (!completed && raw !== entry.text)) entry.rawText = raw;
     }
-    const failed = ['failed', 'declined', 'interrupted'].includes(item.status);
+    if (item.type === 'dynamicToolCall' && item.success === false) entry.status = item.contentItems?.[0]?.text === WORKER_STOPPED ? 'interrupted' : 'failed';
+    const failed = entry.status === 'failed' || entry.status === 'declined' || entry.status === 'interrupted';
     const privateFailure = failed && hasPrivateInput(this.active.get(task.id));
+    // Only a tool name supplied separately by the adapter is safe here.
+    // Targets, paths, diffs and even the normal display label may echo input.
+    const privateLabel = item.privateToolName || (privateFailure ? PRIVATE_TURN_FAILURE.error : undefined);
     if (item.type === 'commandExecution') {
       entry.type = 'command';
+      if (privateLabel) entry.text = privateLabel;
       if (!privateFailure) entry.detail = String(item.aggregatedOutput || previous?.detail || '').slice(-40000);
     }
     if (item.type === 'fileChange') {
-      entry.type = 'files'; entry.text = (item.changes || []).map((change: any) => change.path).join('\n');
+      entry.type = 'files';
+      if (privateLabel) return { ...entry, text: privateLabel };
+      entry.text = (item.changes || []).map((change: any) => change.path).join('\n');
       // Each change with its diff and where it is in the paper.
       const changes = (item.changes || []).filter((change: any) => typeof change?.path === 'string');
       if (changes.some((change: any) => typeof change.diff === 'string')) {
@@ -2734,7 +2741,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         });
       } else if (previous?.changes) entry.changes = previous.changes;
     }
-    if (item.type === 'mcpToolCall') { entry.type = 'tool'; entry.text = `${item.server} / ${item.tool}`; }
+    if (item.type === 'mcpToolCall') { entry.type = 'tool'; entry.text = privateLabel || `${item.server} / ${item.tool}`; }
     if (item.type === 'toolCall') {
       entry.type = 'tool';
       // A result can echo a private answer even in its label or target.
@@ -2743,13 +2750,15 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         request.taskId === task.id && request.method === 'item/tool/requestUserInput' && request.params.itemId === item.id
         && request.params.questions?.some(isSecretQuestion));
       if (secret) return { ...entry, text: 'AskUserQuestion' };
-      if (failed && !privateFailure) {
+      if (privateLabel) return { ...entry, text: privateLabel };
+      if (failed) {
         const detail = [item.detail, item.output, item.error?.message, item.error, item.message].find(value => typeof value === 'string' && value.trim());
         if (detail) entry.detail = detail.slice(-40000);
       }
       if (typeof item.kind === 'string') entry.tool = { kind: item.kind, ...(item.target ? { target: String(item.target) } : {}), ...(item.lines ? { lines: String(item.lines) } : {}), ...(item.place && typeof item.place === 'object' ? { place: item.place as ToolPlace } : {}) };
     }
     if (item.type === 'dynamicToolCall') {
+      if (privateLabel) return { ...entry, type: 'tool', text: privateLabel };
       if (agent === 'collaboration' && !worker && (item.tool === 'workflow_delegate' || item.tool === 'workflow_audit')) {
         Object.assign(entry, { type: 'tool' }, workflowItem(item, role => workerName(this.workflowWorker(task, role))));
         // What the worker changed arrives before Codex completes the call.
@@ -2757,7 +2766,6 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       }
       else if (item.tool !== VIEW_PDF) { entry.type = 'tool'; entry.text = item.tool || ''; }
       else { entry.type = 'pdf'; entry.text = viewedPlaces(item.arguments); }
-      if (item.success === false) entry.status = item.contentItems?.[0]?.text === WORKER_STOPPED ? 'interrupted' : 'failed';
     }
     return entry;
   }
@@ -2793,12 +2801,12 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (method === 'item/diagnosticPrivacy') {
       const id = `${task.id}:${p.turnId}:${p.itemId}`;
       const row = this.liveItems.get(id) || this.store.item(task.id, id);
-      if (row && ['tool', 'command', 'assistant', 'reviewOutput'].includes(row.type)) {
+      if (row && ['tool', 'command', 'files', 'pdf', 'assistant', 'reviewOutput'].includes(row.type)) {
         this.liveItems.delete(id);
         // An error envelope can supersede several partial replies. Those
         // streams won't get another completion, but tools still can.
         const status = (row.type === 'assistant' || row.type === 'reviewOutput') && row.status === 'inProgress' ? 'completed' : row.status;
-        this.store.saveItem({ ...row, status, text: p.text, rawText: undefined, detail: undefined, tool: undefined });
+        this.store.saveItem({ ...row, status, text: p.text, rawText: undefined, detail: undefined, tool: undefined, changes: undefined });
       }
       this.protectTurn(task);
       return;
@@ -3172,7 +3180,11 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         return { q, answers };
       });
       response = { answers: Object.fromEntries(given.map(({ q, answers }) => [q.id, { answers }])) };
-      answered = given.map(({ q, answers }) => ({ question: q.question || q.header || '', ...(q.header ? { header: q.header } : {}), ...(privateIds.has(q.id) ? { answers: [], secret: true as const } : { answers }) }));
+      answered = given.map(({ q, answers }) => ({
+        question: q.question || q.header || '', ...(q.header ? { header: q.header } : {}),
+        ...(q.literalOptions ? { literalOptions: true } : {}),
+        ...(privateIds.has(q.id) ? { answers: [], secret: true as const } : { answers }),
+      }));
     } else {
       if (!['accept', 'decline', 'cancel'].includes(input.decision || '')) throw new Error('Invalid approval decision.');
       response = request.method === 'item/permissions/requestApproval'

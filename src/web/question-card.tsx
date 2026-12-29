@@ -184,7 +184,7 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
       {options.length > 0 && <div className="answer-options">{options.map((option, index) => {
         const chosen = answer.selected.includes(option.label);
         const text = <span className="answer-text">
-          <span className="answer-label"><MarkdownInline text={option.label}/></span>
+          <span className="answer-label">{question.literalOptions ? option.label : <MarkdownInline text={option.label}/>}</span>
           {option.description && <small className="answer-description"><MarkdownInline text={option.description}/></small>}
         </span>;
         return question.multiSelect
@@ -246,6 +246,6 @@ export function AnsweredQuestions({ item }: { item: TimelineItem }) {
   const answered: AnsweredQuestion[] = item.meta?.answered ?? [];
   return <section className="answered-questions" aria-label={t('Your answers')}><Icon name="question" size={14}/><dl>{answered.map((entry, index) => <div key={index}>
     <dt className="markdown"><Markdown text={entry.question}/></dt>
-    <dd>{entry.secret ? t('Answered privately') : entry.answers.map((answer, at) => <Fragment key={at}>{at > 0 && ', '}<MarkdownInline text={answer}/></Fragment>)}</dd>
+    <dd>{entry.secret ? t('Answered privately') : entry.answers.map((answer, at) => <Fragment key={at}>{at > 0 && ', '}{entry.literalOptions ? answer : <MarkdownInline text={answer}/>}</Fragment>)}</dd>
   </div>)}</dl></section>;
 }

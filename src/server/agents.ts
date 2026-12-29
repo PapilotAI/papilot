@@ -316,13 +316,12 @@ class ClaudeTools {
     // A sibling tool can repeat an answer in its target or failure. Hide
     // targets from the start of a private call and remember earlier failures
     // by their safe tool name in case privacy is declared later.
-    if (type !== 'toolCall' && type !== 'commandExecution') return;
     if (!this.privateTurn) {
       if (status === 'failed') this.trackDiagnostic(id, name);
       return;
     }
     if (status === 'completed') return;
-    return { id, type, status, ...(type === 'commandExecution' ? { command: name } : { text: name }) };
+    return { id, type, status, privateToolName: name };
   }
 }
 interface ClaudeLogin { loggedIn?: boolean; authMethod?: string; apiProvider?: string; email?: string; subscriptionType?: string }
@@ -517,10 +516,23 @@ export class ClaudeAgent extends Adapter {
   private turnTools(turn: Turn) {
     return new ClaudeTools((itemId, text) => this.notify('item/diagnosticPrivacy', { threadId: turn.threadId, turnId: turn.id, itemId, text }));
   }
+  private finishClaude(turn: Turn, tools: ClaudeTools, texts: ClaudeText, stopped: boolean, error?: string) {
+    if (!stopped && error === undefined) return this.finish(turn, 'completed');
+    // A terminal result or exception can end the stream without an
+    // assistant error envelope. Privacy may only be known at this point.
+    if (tools.privateTurn) {
+      for (const { id } of texts.retirePending()) tools.trackDiagnostic(id);
+      for (const [id, { item, name }] of tools.items) {
+        if (item.status === 'inProgress') tools.trackDiagnostic(id, name);
+      }
+    }
+    if (stopped) this.finish(turn, 'interrupted');
+    else this.finish(turn, 'failed', tools.diagnostic(error || `${this.name} stopped with an error.`));
+  }
   // One `claude -p` process per turn, with only documented options. The
   // thread ID is the Claude session ID, so a later turn resumes it.
   private async print(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[]) {
-    let stopped = false, error = '', stderr = '', denied: string[] = [];
+    let stopped = false, error: string | undefined, stderr = '', denied: string[] = [];
     let promptDirectory: string | undefined;
     const tools = this.turnTools(turn), texts = new ClaudeText();
     try {
@@ -563,12 +575,10 @@ export class ClaudeAgent extends Adapter {
       });
       const code = await new Promise<number | null>((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
       if (denied.length) this.item(turn, { id: `${turn.id}:denied`, type: 'toolCall', status: 'declined', text: `Claude could not use ${[...new Set(denied)].join(', ')}: with claude -p, Papilot cannot ask for approval, so tools requiring approval are declined; managed restrictions also still apply.` });
-      if (stopped) this.finish(turn, 'interrupted');
-      else if (error) this.finish(turn, 'failed', tools.diagnostic(error));
-      else if (code !== 0) this.finish(turn, 'failed', tools.diagnostic(stderr.trim().split('\n').slice(-3).join(' ') || `claude exited with code ${code}.`));
-      else this.finish(turn, 'completed');
+      if (!error && code !== 0) error = stderr.trim().split('\n').slice(-3).join(' ') || `claude exited with code ${code}.`;
+      this.finishClaude(turn, tools, texts, stopped, error);
     } catch (e) {
-      this.finish(turn, stopped ? 'interrupted' : 'failed', stopped ? undefined : tools.diagnostic(e instanceof Error ? e.message : String(e)));
+      this.finishClaude(turn, tools, texts, stopped, e instanceof Error ? e.message : String(e));
     } finally {
       if (promptDirectory) fs.rmSync(promptDirectory, { recursive: true, force: true });
     }
@@ -577,7 +587,7 @@ export class ClaudeAgent extends Adapter {
     const abort = new AbortController();
     turn.stop = () => abort.abort();
     const tools = this.turnTools(turn), texts = new ClaudeText();
-    let error = '';
+    let error: string | undefined;
     try {
       const query = await this.load();
       const options: Options = {
@@ -628,9 +638,9 @@ export class ClaudeAgent extends Adapter {
         if (!thread.started && 'session_id' in message && message.session_id) { thread.started = true; this.threads.set(turn.threadId, { ...thread, started: true }); }
         this.translate(turn, thread, message, tools, texts, value => { error = value; });
       }
-      this.finish(turn, abort.signal.aborted ? 'interrupted' : error ? 'failed' : 'completed', error ? tools.diagnostic(this.explain(error)) : undefined);
+      this.finishClaude(turn, tools, texts, abort.signal.aborted, error && this.explain(error));
     } catch (e) {
-      this.finish(turn, abort.signal.aborted ? 'interrupted' : 'failed', abort.signal.aborted ? undefined : tools.diagnostic(this.explain(e instanceof Error ? e.message : String(e))));
+      this.finishClaude(turn, tools, texts, abort.signal.aborted, this.explain(e instanceof Error ? e.message : String(e)));
     }
   }
   protected explain(error: string) { return explain(error); }

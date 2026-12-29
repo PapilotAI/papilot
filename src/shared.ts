@@ -304,7 +304,7 @@ export interface Skill { output?: 'annotations'; id: string; name: string; descr
 // A question an agent asks mid-turn. Agents without an "Other" choice send
 // isOther: false; multiSelect lets several options answer one question.
 export interface AgentQuestionOption { label: string; description?: string }
-export interface AgentQuestion { id: string; header?: string; question: string; options?: AgentQuestionOption[]; multiSelect?: boolean; isOther?: boolean; isSecret?: boolean; secret?: boolean }
+export interface AgentQuestion { id: string; header?: string; question: string; options?: AgentQuestionOption[]; literalOptions?: boolean; multiSelect?: boolean; isOther?: boolean; isSecret?: boolean; secret?: boolean }
 export const isSecretQuestion = (question: Pick<AgentQuestion, 'isSecret' | 'secret'>) => Boolean(question?.isSecret || question?.secret);
 // The answer protocol sends trimmed labels, without descriptions or IDs.
 // Keep the first occurrence in display order for each possible answer.
@@ -327,7 +327,7 @@ export function hasUniqueQuestionIds(questions: readonly AgentQuestion[]): boole
   return true;
 }
 /** What the author answered, kept in the timeline. A secret answer is recorded as given, never as written. */
-export interface AnsweredQuestion { question: string; header?: string; answers: string[]; secret?: true }
+export interface AnsweredQuestion { question: string; header?: string; answers: string[]; secret?: true; literalOptions?: boolean }
 export interface PendingRequest { id: string; taskId: string; method: string; params: Record<string, any>; createdAt: number }
 export type AgentId = 'papilot' | 'pi' | 'codex' | 'claude' | 'antigravity' | 'kimi' | 'cursor' | 'copilot' | 'grok' | 'opencode' | 'qwen' | 'glm' | 'zcode' | 'deepseek' | 'qoder' | 'codebuddy' | 'workbuddy' | 'omp' | 'collaboration' | 'chatgpt';
 // Every agent Papilot can drive, in menu order. Only the ones found on the host are offered.

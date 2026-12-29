@@ -90,9 +90,10 @@ export class ClaudeText {
     const stream = this.streamId(message, index);
     const match = this.matchingStream(message, stream, text);
     const sameIndex = this.pending.has(stream) ? stream : undefined;
-    // A UUID-less replay can land on an unrelated stream at the same
-    // index. Only a matching prefix takes precedence over a known final.
-    if (!envelope && !match) {
+    // A new reply can share the opening words of a UUID-less replay.
+    // Only a fully streamed repeat outranks a known reply. Diagnostics
+    // can replace partial text, so a matching prefix still suffices there.
+    if (!envelope && (!match || (!diagnostic && this.pending.get(match)?.text !== text))) {
       const existing = [...this.completed].findLast(([, block]) =>
         block.kind === kind && block.message === message && block.index === index && block.text === text);
       if (existing) return { id: existing[0], replayed: true };

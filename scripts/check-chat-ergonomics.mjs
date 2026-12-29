@@ -904,10 +904,22 @@ async function strayKeys() {
   await page.evaluate(() => document.querySelector('#over').remove());
   // A chat that is not shown, or is inert, with nothing focused.
   for (const attribute of ['hidden', 'inert']) {
-    await panel.evaluate((panel, attribute) => { document.activeElement?.blur(); panel.parentElement.toggleAttribute(attribute, true); }, attribute);
+    // The layout effect owns the host's hidden attribute. Keep this
+    // boundary on the chat itself through an actual workspace refresh.
+    await panel.evaluate((panel, attribute) => {
+      document.activeElement?.blur();
+      if (attribute === 'hidden') panel.style.visibility = 'hidden';
+      else panel.inert = true;
+    }, attribute);
+    app.task.title = `Refresh while ${attribute}`;
+    await app.refresh();
+    await expect(page.getByRole('heading', { name: app.task.title, level: 1 })).toBeVisible();
+    if (attribute === 'hidden') await expect(panel).toBeHidden();
+    else await expect(panel).toHaveJSProperty('inert', true);
     assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
     await press();
-    await panel.evaluate((panel, attribute) => panel.parentElement.toggleAttribute(attribute, false), attribute);
+    assert.deepEqual(answers, []);
+    await panel.evaluate(panel => { panel.style.removeProperty('visibility'); panel.inert = false; });
   }
   await expect(card.getByRole('button', { name: 'Plain' })).toHaveAttribute('aria-pressed', 'true');
   assert.equal(answers.length, 0);
@@ -948,6 +960,21 @@ async function slowSend() {
   await expect(composer).toHaveValue('The next one');
   await context.close();
   console.log('PASS: A send that completes late does not let a question in mid-sentence');
+}
+
+async function permissionOptions() {
+  const labels = ['Introduction', '[Skip](model)', 'Skip'];
+  const question = { id: 'choice', question: 'Which section?', isOther: false, literalOptions: true, options: labels.map(label => ({ label })) };
+  const { page, panel, context, answers } = await open({ status: 'waiting_input', requests: [ask('permission', question)] });
+  const card = panel.locator('.request-card');
+  await expect(card.locator('.answer-label')).toHaveText(labels);
+  await snap(page, 'permission-options');
+  await card.getByRole('button', { name: 'Skip', exact: true }).click();
+  await card.getByRole('button', { name: 'Reply to Codex' }).click();
+  await expect.poll(() => answers.length).toBe(1);
+  assert.deepEqual(answers[0].answers, { choice: 'Skip' });
+  await context.close();
+  console.log('PASS: Permission options display their literal labels and submit the selected choice');
 }
 
 async function duplicateOptions() {
@@ -1213,7 +1240,7 @@ async function mobile(theme) {
 
 try {
   // Each part has a page of its own; name some on the command line to run only those.
-  const parts = { formulas, adjacentFormulas, structuredFormulas, multilineFormulas, horizontalTouch, copyQuestion, copyOption, copyPlainOptions: () => copyOption(true), copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldDispatch, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, duplicateOptions, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  const parts = { formulas, adjacentFormulas, structuredFormulas, multilineFormulas, horizontalTouch, copyQuestion, copyOption, copyPlainOptions: () => copyOption(true), copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldDispatch, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, permissionOptions, duplicateOptions, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
   // Some scenarios already open several workspaces. Starting all of them
   // together can starve the upload and keyboard timers on shared runners.
   for (const name of named.length ? named : Object.keys(parts)) await parts[name]();
