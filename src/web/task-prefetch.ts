@@ -391,24 +391,32 @@ export class NoteResultsCache {
   }
 
   read(taskId: string, key: string, speculative?: AbortSignal): Promise<NoteResults> {
+    // Hover metadata predates the timeline fetch. A delayed prefetch can join
+    // existing work, but only a foreground reader can change its freshness key.
     const cached = this.completed.get(taskId);
     if (cached) {
-      const fresh = cached.key === key && this.now() - cached.at < PREFETCH_FRESH_MS;
-      if (!fresh || !speculative) this.completed.delete(taskId);
-      if (fresh) {
-        if (!speculative) this.revalidated(taskId, cached.result);
+      const fresh = this.now() - cached.at < PREFETCH_FRESH_MS;
+      if (speculative && fresh) return Promise.resolve(cached.result);
+      this.completed.delete(taskId);
+      if (fresh && cached.key === key) {
+        this.revalidated(taskId, cached.result);
         return Promise.resolve(cached.result);
       }
     }
     const active = this.pending.get(taskId);
-    if (active?.key === key && !active.controller.signal.aborted) {
-      if (!speculative) active.claimed = true;
-      return active.promise;
+    if (active && !active.controller.signal.aborted) {
+      if (speculative) return active.promise;
+      if (active.key === key) {
+        active.claimed = true;
+        return active.promise;
+      }
+      // Retire the old generation even if its transport ignores cancellation.
+      active.controller.abort();
     }
     const controller = new AbortController();
     const abort = () => { if (!entry.claimed) controller.abort(); };
     const promise = this.load(taskId, controller.signal, Boolean(speculative)).then(result => {
-      if (!controller.signal.aborted && this.pending.get(taskId) === entry && Array.isArray(result.notes)) {
+      if (!controller.signal.aborted && Array.isArray(result.notes)) {
         if (entry.claimed) this.revalidated(taskId, result);
         else {
           this.completed.set(taskId, { key, at: this.now(), result });
@@ -441,8 +449,7 @@ export class NoteResultsCache {
   private discardReads(taskId: string): void {
     this.completed.delete(taskId);
     const active = this.pending.get(taskId);
-    // Detach before aborting. A late result (even if the transport ignores
-    // cancellation) cannot be joined or pass the cache's ownership check.
+    // Detach before aborting so a synchronous reload starts a new generation.
     this.pending.delete(taskId);
     active?.controller.abort();
   }

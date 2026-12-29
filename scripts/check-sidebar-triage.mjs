@@ -96,6 +96,7 @@ async function setupFixture(options = {}) {
     items: [],
     noteResults: [],
     returns: 0,
+    undoReturns: [],
     renames: [],
     pins: [],
     archives: [],
@@ -210,6 +211,13 @@ async function setupFixture(options = {}) {
       note.returned = true;
       note.undoReturnAt = now;
       return json({ ...note.note, id: 'returned-note-1', projectId: 'paper', createdAt: now, moved: true });
+    }
+
+    if (pathname === '/api/tasks/t-notes/notes/note-1/undo-return' && route.request().method() === 'POST') {
+      log.undoReturns.push(route.request().postDataJSON());
+      note.returned = false;
+      delete note.undoReturnAt;
+      return json({ returned: false });
     }
 
     const renameMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/rename$/);
@@ -431,11 +439,12 @@ async function checkSelectDuringReturn(pendingRead, failure) {
   }
 }
 
-async function checkConcurrentReturn(getFirst) {
-  const { context, page, holds, note, log } = await secondaryChat('t-notes');
+async function checkConcurrentReturn(getFirst, delayedHover) {
+  const { context, page, holds, note, log, snapshot } = await secondaryChat('t-notes');
   const toggle = page.locator('[data-pane="chat:t-notes"] .note-return-toggle');
   const error = page.locator('.note-return-error[role="alert"]');
   const post = Promise.withResolvers(), get = Promise.withResolvers();
+  const timeline = Promise.withResolvers(), selection = Promise.withResolvers();
   holds.returnNote = post.promise;
   try {
     await expect(toggle).toHaveAccessibleName('Note 1 · Return to manuscript');
@@ -443,10 +452,33 @@ async function checkConcurrentReturn(getFirst) {
     await expect.poll(() => log.returns).toBe(1);
     // Another session completes the Return before the primary chat reads it.
     note.returned = true;
-    note.undoReturnAt = now;
-    holds.notes = get.promise;
-    await page.locator('[data-task="t-notes"] .task-link').press('Enter');
-    await expect.poll(() => log.noteResults.length).toBe(2);
+    const confirmedAt = now - 1234;
+    note.undoReturnAt = confirmedAt;
+    const row = page.locator('[data-task="t-notes"]');
+    if (delayedHover) {
+      holds.items.set('t-notes', {
+        once: true, promise: timeline.promise,
+        response: { partial: true, revision: 'rev-notes-2', items: [
+          { id: 'late', taskId: 't-notes', type: 'assistant', text: 'Delayed timeline arrived.', createdAt: now },
+        ] },
+      });
+      await row.hover();
+      await expect.poll(() => holds.items.has('t-notes')).toBe(false);
+      holds.notes = selection.promise;
+      await row.locator('.task-link').click();
+      await expect(row).toHaveClass(/\bactive\b/);
+      await expect.poll(() => log.noteResults.length).toBe(2);
+      holds.notes = get.promise;
+      snapshot.tasks.find(task => task.id === 't-notes').updatedAt++;
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await expect.poll(() => log.noteResults.length).toBe(3);
+      timeline.resolve();
+      await expect(page.getByText('Delayed timeline arrived.')).toBeVisible();
+    } else {
+      holds.notes = get.promise;
+      await row.locator('.task-link').press('Enter');
+      await expect.poll(() => log.noteResults.length).toBe(2);
+    }
     await expect(toggle).toHaveAttribute('aria-busy', 'true');
     if (getFirst) {
       get.resolve();
@@ -461,8 +493,14 @@ async function checkConcurrentReturn(getFirst) {
     await expect(toggle).toBeEnabled();
     await expect(toggle).toHaveAccessibleName('Note 1 · Undo return to manuscript');
     await expect(error).toHaveCount(0);
+    assert.equal(log.noteResults.length, delayedHover ? 3 : 2, 'late hover must not start a competing GET');
+    await toggle.click();
+    await expect.poll(() => log.undoReturns).toEqual([{ createdAt: confirmedAt }]);
+    await expect(toggle).toHaveAccessibleName('Note 1 · Return to manuscript');
     assert.equal(log.returns, 1);
   } finally {
+    timeline.resolve();
+    selection.resolve();
     post.resolve();
     get.resolve();
     await context.close();
@@ -751,8 +789,10 @@ async function checkUndoContext() {
 }
 
 try {
-  await checkConcurrentReturn(true);
-  await checkConcurrentReturn(false);
+  for (const getFirst of [true, false]) {
+    await checkConcurrentReturn(getFirst, true);
+    await checkConcurrentReturn(getFirst, false);
+  }
   await checkFailedIncrementalPrefetch();
   await checkPendingNotes();
   await checkExpiredNotes(true);

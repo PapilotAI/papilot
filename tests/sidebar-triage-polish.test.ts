@@ -896,6 +896,81 @@ for (const getFirst of [true, false]) {
   });
 }
 
+test('a late hover cannot replace a claimed read or evict a fresher completed prefetch', async () => {
+  const hold = gate();
+  const calls: AbortSignal[] = [];
+  const cache = new NoteResultsCache(async (_id, signal) => {
+    calls.push(signal);
+    await hold.promise;
+    return { notes: [] };
+  });
+  const hover = new AbortController();
+  const fresh = cache.read('a', 'new', hover.signal);
+  assert.equal(cache.read('a', 'new'), fresh);
+  hover.abort();
+  const late = cache.read('a', 'old', new AbortController().signal);
+  assert.equal(cache.read('a', 'new'), fresh);
+  assert.equal(calls[0].aborted, false);
+  hold.release();
+  await Promise.all([fresh, late]);
+  const completed = await cache.read('b', 'new', new AbortController().signal);
+  await cache.read('b', 'old', new AbortController().signal);
+  assert.equal(await cache.read('b', 'new'), completed);
+  assert.equal(calls.length, 2);
+});
+
+for (const getFirst of [true, false]) {
+  test(`delayed hover preserves Return confirmed ${getFirst ? 'before' : 'after'} a failed POST across selection`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const note = { key: 'item:0', note: { id: 'note' }, returned: false } as NoteResult;
+    const returned = { ...note, returned: true, undoReturnAt: 42 };
+    const items: TimelineItem[] = [{
+      id: 'item', taskId: 'a', type: 'user', text: 'Review', createdAt: 1, meta: { notes: [note.note] },
+    }];
+    const timeline = gate(), selection = gate(), foreground = gate();
+    const calls: boolean[] = [];
+    const cache = new NoteResultsCache(async (_id, _signal, background) => {
+      calls.push(background);
+      const first = calls.length === 1;
+      await (first ? selection : foreground).promise;
+      return { notes: [first ? note : returned] };
+    });
+    const prefetcher = new TaskPrefetcher({
+      canPrefetch: () => true,
+      loadTimeline: async () => { await timeline.promise; return items; },
+      loadNoteResults: async (id, rows, meta, signal) => {
+        await cache.read(id, noteResultsCacheKey(rows, meta), signal);
+      },
+    });
+    const finish = cache.beginReturn('a', note)!;
+    const meta = { updatedAt: 1 };
+    prefetcher.onPointerEnter('a', meta);
+    t.mock.timers.tick(PREFETCH_HOVER_DELAY_MS);
+    const delayed = prefetcher.getInFlight('a');
+    assert.ok(delayed);
+    prefetcher.onTaskSelected('a');
+    const updates: { note: NoteResult; pending: boolean; error?: string }[] = [];
+    cache.subscribe('a', () => {}, update => updates.push({ ...update }));
+    const stale = cache.read('a', noteResultsCacheKey(items, meta));
+    const fresh = cache.read('a', noteResultsCacheKey(items, { updatedAt: 2 }));
+    timeline.release();
+    await delayed;
+    if (!getFirst) finish(undefined, 'Retry the return.');
+    foreground.release();
+    await fresh;
+    // Even a superseded transport that ignores abort cannot undo confirmation.
+    selection.release();
+    await stale;
+    if (getFirst) finish(undefined, 'Retry the return.');
+    assert.deepEqual(updates.at(-1), { note: returned, pending: false });
+    assert.deepEqual(calls, [false, false]);
+    const undo = cache.beginReturn('a', updates.at(-1)!.note);
+    assert.ok(undo);
+    assert.equal(updates.at(-1)!.note.undoReturnAt, 42);
+    undo({ returned: false });
+  });
+}
+
 test('a failed Undo preserves the last receipt and deleting a task retires outstanding Returns', () => {
   const cache = new NoteResultsCache(async () => ({ notes: [] }));
   const note = { key: 'item:0', note: { id: 'note' }, returned: false } as NoteResult;
