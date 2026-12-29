@@ -305,50 +305,6 @@ html, body, #root {
   border-radius: 4px;
 }
 
-/* The account part of the name dialog, under the name it follows. */
-.share-account {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 14px 18px 18px;
-  border-top: 1px solid var(--line);
-}
-
-.share-dialog-head + .share-account {
-  border-top: 0;
-  padding-top: 0;
-}
-
-.share-account-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-}
-
-.share-account p {
-  margin: 0;
-}
-
-.share-account-row p {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  color: var(--text);
-  font-size: 13px;
-}
-
-.share-account [aria-disabled="true"] {
-  opacity: .6;
-  cursor: default;
-}
-
-.share-dialog-actions [aria-disabled="true"] {
-  opacity: .45;
-  cursor: default;
-}
-
 .pdf-reading-notes-foot:has(> .share-brand-link) {
   display: flex;
   justify-content: center;
@@ -435,11 +391,27 @@ html, body, #root {
   font-weight: 600;
 }
 
-.share-dialog-form {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding: 0 18px 18px;
+/* The dialog is one or two groups of the same shape: a label, then a row that ends in the group's one action.
+   The groups share the dialog's two columns, so their actions are one column of equal width. */
+.share-dialog-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 18px 8px;
+  padding: 2px 18px 18px;
+}
+
+.share-dialog-body > .share-field,
+.share-field-row {
+  display: grid;
+  /* Where subgrid is missing each row keeps its own two columns, and only the equal widths are lost. */
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  gap: 6px 8px;
+}
+
+.share-dialog-body > .share-field > * {
+  grid-column: 1 / -1;
 }
 
 .share-field {
@@ -449,10 +421,47 @@ html, body, #root {
 }
 
 .share-field label,
+.share-field-label,
 .share-paste-form label {
+  margin: 0;
   font-size: 12px;
   font-weight: 500;
   color: var(--text);
+}
+
+.share-field-row {
+  align-items: center;
+}
+
+/* What the account is, or who is signed in. */
+.share-field-row > p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.share-field-row > .share-account-who {
+  color: var(--text);
+  font-size: 13px;
+}
+
+/* Both groups' actions are as tall as the name field, so the two rows end alike. */
+.share-field-row > .button {
+  height: 36px;
+  padding-inline: 14px;
+}
+
+.share-field-row > .share-input + .button {
+  align-self: stretch;
+  height: auto;
+}
+
+.share-field-row [aria-disabled="true"] {
+  opacity: .5;
+  cursor: default;
 }
 
 .share-field-hint {
@@ -492,12 +501,6 @@ html, body, #root {
   margin: 0;
   color: var(--red);
   font-size: 12px;
-}
-
-.share-dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
 }
 
 /* On narrow screens the panel is a dialog: a card at the paper's edge, and a sheet at the foot of a phone's screen,
@@ -679,7 +682,6 @@ html, body, #root {
   .share-comments-error .button,
   .share-banner .button,
   .share-sign-in-hint .button,
-  .share-account .button,
   .pdf-note-discard,
   .note-dismissed button {
     min-height: 36px;

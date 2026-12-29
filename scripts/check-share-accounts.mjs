@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { expect } from './playwright.mjs';
 import {
-  card, composer, editCard, items, join, leaveAsks, live, nameDialog, paperShown, popover, refocus, reviewerName, startHarness, writeNote,
+  card, composer, editCard, items, join, leaveAsks, leavesFreely, live, nameDialog, paperShown, popover, refocus, reviewerName, startHarness, writeNote,
 } from './share-viewer-fixture.mjs';
 
 const { mock, app, urls, origin, browser, problems, screenshots, openTab, desktop, shot, openPaper } = await startHarness('share-accounts');
@@ -14,7 +14,7 @@ mock.signIn = true;
 
 const OFFER = 'Sign in or create a Papilot account to edit your comments on any device. The author sees your email address with them.';
 // The one way from the name dialog to the provider, whether the reviewer has an account yet or makes one there.
-const withAccount = page => nameDialog(page).getByRole('button', { name: 'Continue with an account' });
+const withAccount = page => nameDialog(page).getByRole('button', { name: 'Sign in', exact: true });
 const signInEntry = page => page.locator('.pdf-reading-notes-head').getByRole('button', { name: 'Sign in', exact: true });
 const identity = page => page.getByRole('button', { name: 'Your name and account' });
 const hint = page => page.locator('.share-sign-in-hint');
@@ -24,6 +24,29 @@ const brand = page => foot(page).locator('.share-brand-link');
 const banner = (page, text) => page.locator('.share-banner', { hasText: text });
 const resumed = page => page.locator('.share-resumed');
 const stored = (page, key) => page.evaluate(name => localStorage.getItem(name), key);
+// The name dialog is one or two groups of one shape: what the group is about, and its one action ending the same row.
+// Nothing stands under the groups: no second row of buttons, no rule between them.
+async function dialogShape(page, actions) {
+  const dialog = nameDialog(page);
+  const rows = dialog.locator('.share-field-row');
+  await expect(rows).toHaveCount(actions.length);
+  const edge = (await dialog.boundingBox()).x + (await dialog.boundingBox()).width;
+  const ends = [];
+  for (const [index, name] of actions.entries()) {
+    const row = rows.nth(index);
+    await expect(row.getByRole('button')).toHaveCount(1);
+    const button = await row.getByRole('button', { name, exact: true }).boundingBox();
+    const lead = await row.locator(':scope > :first-child').boundingBox();
+    assert.ok(button.x >= lead.x + lead.width, `${name} follows what it acts on`);
+    assert.ok(button.y < lead.y + lead.height && lead.y < button.y + button.height, `${name} is on the row of what it acts on`);
+    assert.ok(button.height <= 44, `${name} is on one line (${button.height}px)`);
+    ends.push(Math.round(button.x + button.width));
+  }
+  assert.equal(new Set(ends).size, 1, `the actions end at one edge (${ends.join(', ')})`);
+  assert.ok(edge - ends[0] >= 12 && edge - ends[0] <= 24, 'the actions stand inside the dialog');
+  await expect(dialog.getByRole('button')).toHaveCount(actions.length + 1); // and the close button
+}
+
 // What the tab keeps of a trip to sign in.
 const trip = page => page.evaluate(() => JSON.parse(sessionStorage.getItem('papilot-share:sign-in') ?? 'null'));
 const address = page => page.evaluate(() => `${location.pathname}${location.search}${location.hash}`);
@@ -60,6 +83,8 @@ try {
     await composer(page).press('Enter');
     await expect(nameDialog(page)).toContainText(OFFER);
     await expect(nameDialog(page).getByLabel('Name')).toBeFocused();
+    await expect(nameDialog(page).getByRole('heading')).toHaveText('Your display name');
+    await dialogShape(page, ['Continue', 'Sign in']);
     await shot(page, '02-name-dialog-sign-in');
     assert.equal(await leaveAsks(page), true, 'the comment is not saved yet');
     await signInWith(page, withAccount(page));
@@ -81,7 +106,7 @@ try {
     assert.deepEqual(Object.keys(JSON.parse(await stored(page, 'papilot-share:account'))).sort(), ['email', 'name', 'sessionToken']);
     assert.equal(await stored(page, `papilot-share:${share.shareId}`), null, 'an account keeps no participant token');
     await expect(hint(page)).toHaveCount(0);
-    assert.equal(await leaveAsks(page), false);
+    await leavesFreely(page);
     // The comment is open where it was written.
     await expect(popover(page).locator('.pdf-note-text')).toHaveText('Define the review loop before this paragraph.');
     await shot(page, '03-signed-in-first-comment');
@@ -289,7 +314,24 @@ try {
     // The name still opens the account offer.
     await identity(page).click();
     await expect(nameDialog(page)).toContainText(OFFER);
+    await expect(nameDialog(page).getByRole('heading')).toHaveText('Your name and account');
+    await dialogShape(page, ['Save name', 'Sign in']);
+    await shot(page, '09c-guest-name-and-account');
+    // Esc is the way out, now that the dialog has no Cancel.
+    await page.keyboard.press('Escape');
+    await expect(nameDialog(page)).toHaveCount(0);
     await context.close();
+
+    // The same dialogs for a reader in Chinese, whose labels are shorter and whose sentences wrap elsewhere.
+    const zh = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', locale: 'zh-CN' });
+    const reader = await openTab(zh, 'zh-CN');
+    await rememberGuest(reader, share, [...share.participants.values()][0]);
+    await openPaper(reader, TOKEN);
+    await expect(items(reader)).toHaveCount(1);
+    await reader.locator('.share-name-chip').click();
+    await dialogShape(reader, ['保存名称', '登录']);
+    await shot(reader, '09d-zh-CN-name-and-account');
+    await zh.close();
   }
 
   // 4. Coming back without an account keeps the comment that was waiting, to be saved under a name or discarded.
@@ -325,7 +367,7 @@ try {
     await expect(resumed(page)).toHaveCount(0);
     assert.deepEqual(live(share).map(comment => comment.body), ['A comment that travels with the reviewer.']);
     assert.equal(share.members.size, 0);
-    assert.equal(await leaveAsks(page), false);
+    await leavesFreely(page);
 
     // The reviewer turns back at the provider's page: no failure to report, and the comment is theirs to discard.
     mock.provider.answer = 'page';
@@ -343,7 +385,7 @@ try {
     await nameDialog(page).getByRole('button', { name: 'Close' }).click();
     await resumed(page).getByRole('button', { name: 'Discard' }).click();
     await expect(resumed(page)).toHaveCount(0);
-    assert.equal(await leaveAsks(page), false);
+    await leavesFreely(page);
     assert.equal(live(back).length, 0);
     assert.equal(mock.exchanges, exchanges);
     assert.equal('pending' in (await trip(page)), false, 'a discarded comment no longer travels');
@@ -468,7 +510,7 @@ try {
     await expect(items(page)).toHaveCount(1);
     await expect(resumed(page)).toHaveCount(0);
     assert.deepEqual(live(retry).map(comment => [comment.body, comment.participantId]), [['Written before a failed way back.', retry.members.get(evelyn.userId).participantId]]);
-    assert.equal(await leaveAsks(page), false);
+    await leavesFreely(page);
     await context.close();
 
     // The hand-over of a guest reaches the service and its answer is lost. The guest's token has ended, so the

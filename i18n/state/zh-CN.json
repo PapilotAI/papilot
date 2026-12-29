@@ -587,11 +587,6 @@
     "textHash": "7c9691192f1b73408bbe4c0cb6d00db94375ca9d8fce0a0d5985e7a5178f083f",
     "model": "curated"
   },
-  "Continue with an account": {
-    "revision": "918c6838a7f3af7bf82a4cdb342649622fd8f77d81e6088d7d8b66dfd5bd009e",
-    "textHash": "533059b84561df92466f3158fa21e4f34c47992cdf460487cda6dfe93bb41d58",
-    "model": "gemini-4-neon-medium"
-  },
   "Continue without an agent": {
     "revision": "26f0006707146f17440b740bbdb3c64ed5d94b3fa4b0d23ff123b99ec704e56d",
     "textHash": "7c2cef22933499e1314ce05989a693d1a9db4d69a8996c484bf339354a749a01",

@@ -211,7 +211,6 @@
   "Context window (tokens)": "上下文窗口（tokens）",
   "Context {percent}% full: {tokens} of {window} tokens": "上下文已用 {percent}%：{window} 个 token 中的 {tokens} 个",
   "Continue": "继续",
-  "Continue with an account": "使用账号继续",
   "Continue without an agent": "暂不配置 Agent 继续",
   "Conversation": "对话",
   "Conversation minimap": "对话导览条",

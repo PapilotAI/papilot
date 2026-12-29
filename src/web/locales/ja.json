@@ -481,7 +481,6 @@
   "Context {percent}% full: {tokens} of {window} tokens": "コンテキスト使用率 {percent}%：{window} トークン中 {tokens}",
   "Continue": "続行",
   "Continue later": "後で続ける",
-  "Continue with an account": "アカウントで続行",
   "Continue without an agent": "エージェントなしで続行",
   "Contribute": "コントリビュート",
   "Contribute an integration": "連携機能をコントリビュート",

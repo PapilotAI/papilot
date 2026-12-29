@@ -1782,11 +1782,6 @@
     "textHash": "e9fb80fac30341a3320f24a6860fc3e71d8b4b644c1c72ff32bbb7e512340ab8",
     "model": "gemini-4-argon-medium"
   },
-  "Continue with an account": {
-    "revision": "e5ce73766dfaf0ffd1c63ec3ae5badf8ef3b8c4e3c368cfa28fe26640afeb6e7",
-    "textHash": "a9ca71b2fef3f24ce9da439681f82d1d99e4fa2ce1029b3c8e046ca7a7d826b8",
-    "model": "gemini-4-neon-medium"
-  },
   "Continue without an agent": {
     "revision": "2d28078f2e4a26455429787e365b654b88ea7629640d2d4f7dec1fe713559cc0",
     "textHash": "7dfa58c130b5f55269fb48dfa99d496b6df3e11e6b4e3ce019d0d5493e6ed175",

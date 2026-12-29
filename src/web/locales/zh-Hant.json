@@ -481,7 +481,6 @@
   "Context {percent}% full: {tokens} of {window} tokens": "上下文已用 {percent}%：{window} 個 token 中的 {tokens} 個",
   "Continue": "繼續",
   "Continue later": "稍後繼續",
-  "Continue with an account": "使用帳號繼續",
   "Continue without an agent": "暫不設定 Agent 繼續",
   "Contribute": "參與貢獻",
   "Contribute an integration": "貢獻整合項目",

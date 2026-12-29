@@ -61,6 +61,11 @@ export function NameDialog({
   const inputId = useId();
   const hintId = useId();
   const errorId = useId();
+  const accountId = useId();
+  const accountShown = !!account && (account.signedIn !== null || account.canSignIn);
+  const title = mode === 'join' ? t('Your display name')
+    : mode === 'account' ? t('Your account')
+      : accountShown ? t('Your name and account') : t('Change your display name');
   const [name, setName] = useState(initialName);
   const [validationError, setValidationError] = useState('');
 
@@ -148,7 +153,7 @@ export function NameDialog({
       }}
     >
       <div className="share-dialog-head">
-        <h2 id={titleId}>{mode === 'join' ? t('Your display name') : mode === 'rename' ? t('Change your display name') : t('Your account')}</h2>
+        <h2 id={titleId}>{title}</h2>
         <button
           type="button"
           className="icon-button"
@@ -159,93 +164,91 @@ export function NameDialog({
           <Icon name="close" size={16}/>
         </button>
       </div>
-      {mode !== 'account' && <form className="share-dialog-form" onSubmit={handleSubmit} noValidate>
-        <div className="share-field">
-          <label htmlFor={inputId}>{t('Name')}</label>
-          {hint && <p id={hintId} className="share-field-hint">{hint}</p>}
-          <input
-            ref={inputRef}
-            id={inputId}
-            name="displayName"
-            type="text"
-            className="share-input"
-            autoComplete="name"
-            enterKeyHint="done"
-            maxLength={SHARE_LIMITS.displayNameChars}
-            required
-            autoFocus
-            readOnly={busy}
-            value={name}
-            aria-invalid={activeError ? 'true' : 'false'}
-            aria-describedby={describedBy}
-            onChange={event => {
-              setName(event.target.value);
-              if (validationError && normalizeDisplayName(event.target.value)) setValidationError('');
-            }}
-            onBlur={() => {
-              if (name && !normalizeDisplayName(name)) setValidationError(t('Please enter your name.'));
-            }}
-          />
-          {activeError && (
-            <p id={errorId} className="share-field-error" role="alert">
-              <Icon name="alert" size={14}/>
-              <span>{activeError}</span>
-            </p>
-          )}
-        </div>
-        <div className="share-dialog-actions">
-          <button
-            type="button"
-            className="button secondary"
-            disabled={busy}
-            onClick={() => dialogRef.current?.close()}
-          >
-            {t('Cancel')}
-          </button>
-          {/* aria-disabled keeps the button focusable while the request is in flight; handleSubmit ignores it then. */}
-          <button type="submit" className="button primary" aria-disabled={busy ? 'true' : undefined}>
-            {busy ? t('Saving…') : mode === 'join' ? t('Continue') : t('Save name')}
-          </button>
-        </div>
-      </form>}
-      {account && (account.signedIn !== null || account.canSignIn) && (
-        <div className="share-account">
-          {account.signedIn !== null ? (
-            <>
-              <div className="share-account-row">
-                <p>{t('Signed in as {email}', { email: account.signedIn })}</p>
-                <button ref={accountActionRef} type="button" className="button secondary compact" disabled={busy} onClick={account.onSignOut}>
-                  {t('Sign out')}
-                </button>
-              </div>
-              <p className="share-field-hint">{t('Your comments stay with the paper. Sign in again to edit them.')}</p>
-            </>
-          ) : (
-            <>
-              <p className="share-field-hint">
-                {t('Sign in or create a Papilot account to edit your comments on any device. The author sees your email address with them.')}
-              </p>
-              {/* aria-disabled keeps the button focusable while the page leaves; a second press does nothing then. */}
-              <button
-                ref={accountActionRef}
-                type="button"
-                className="button secondary"
-                disabled={busy}
-                aria-disabled={account.leaving ? 'true' : undefined}
-                onClick={() => { if (!account.leaving) account.onSignIn(); }}
-              >
-                {account.leaving ? t('Opening sign-in…') : t('Continue with an account')}
+      <div className="share-dialog-body">
+        {mode !== 'account' && (
+          <form className="share-field" onSubmit={handleSubmit} noValidate>
+            <label htmlFor={inputId}>{t('Name')}</label>
+            {hint && <p id={hintId} className="share-field-hint">{hint}</p>}
+            {/* The field and its one action share a row. The way out is the dialog's close button, Esc or a click outside. */}
+            <div className="share-field-row">
+              <input
+                ref={inputRef}
+                id={inputId}
+                name="displayName"
+                type="text"
+                className="share-input"
+                autoComplete="name"
+                enterKeyHint="done"
+                maxLength={SHARE_LIMITS.displayNameChars}
+                required
+                autoFocus
+                readOnly={busy}
+                value={name}
+                aria-invalid={activeError ? 'true' : 'false'}
+                aria-describedby={describedBy}
+                onChange={event => {
+                  setName(event.target.value);
+                  if (validationError && normalizeDisplayName(event.target.value)) setValidationError('');
+                }}
+                onBlur={() => {
+                  if (name && !normalizeDisplayName(name)) setValidationError(t('Please enter your name.'));
+                }}
+              />
+              {/* aria-disabled keeps the button focusable while the request is in flight; handleSubmit ignores it then. */}
+              <button type="submit" className="button primary" aria-disabled={busy ? 'true' : undefined}>
+                {busy ? t('Saving…') : mode === 'join' ? t('Continue') : t('Save name')}
               </button>
-            </>
-          )}
-          {account.error && (
-            <p className="share-field-error" role="alert">
-              <Icon name="alert" size={14}/>
-              <span>{account.error}</span>
-            </p>
-          )}
-        </div>
-      )}
+            </div>
+            {activeError && (
+              <p id={errorId} className="share-field-error" role="alert">
+                <Icon name="alert" size={14}/>
+                <span>{activeError}</span>
+              </p>
+            )}
+          </form>
+        )}
+        {account && accountShown && (
+          // The same shape as the name above it: a label, then what it is beside its one action.
+          <div className="share-field share-account" role="group" aria-labelledby={mode === 'account' ? titleId : accountId}>
+            {mode !== 'account' && <p id={accountId} className="share-field-label">{t('Account')}</p>}
+            <div className="share-field-row">
+              {account.signedIn !== null ? (
+                <>
+                  <p className="share-account-who">{t('Signed in as {email}', { email: account.signedIn })}</p>
+                  <button ref={accountActionRef} type="button" className="button secondary" disabled={busy} onClick={account.onSignOut}>
+                    {t('Sign out')}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p>{t('Sign in or create a Papilot account to edit your comments on any device. The author sees your email address with them.')}</p>
+                  {/* aria-disabled keeps the button focusable while the page leaves; a second press does nothing then. */}
+                  <button
+                    ref={accountActionRef}
+                    type="button"
+                    // Alone in the dialog it is the dialog's action; beside the name it is the other choice.
+                    className={mode === 'account' ? 'button primary' : 'button secondary'}
+                    disabled={busy}
+                    aria-disabled={account.leaving ? 'true' : undefined}
+                    onClick={() => { if (!account.leaving) account.onSignIn(); }}
+                  >
+                    {account.leaving ? t('Opening sign-in…') : t('Sign in')}
+                  </button>
+                </>
+              )}
+            </div>
+            {account.signedIn !== null && (
+              <p className="share-field-hint">{t('Your comments stay with the paper. Sign in again to edit them.')}</p>
+            )}
+            {account.error && (
+              <p className="share-field-error" role="alert">
+                <Icon name="alert" size={14}/>
+                <span>{account.error}</span>
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     </dialog>
   );
 }

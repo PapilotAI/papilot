@@ -1782,11 +1782,6 @@
     "textHash": "99ec41ebd2cc57965451cf002d21dbe8e8a223a9407bf56a53760f0b69c1f2d5",
     "model": "gemini-4-argon-medium"
   },
-  "Continue with an account": {
-    "revision": "ade6385440a92d6d81a24a8f4a266d2ee7367c51572a4d423345cddc49634ee5",
-    "textHash": "1e20be7b38fd70a88f44ccb1f18969c287f0271d1205cfd42b36c3056d51a914",
-    "model": "gemini-4-neon-medium"
-  },
   "Continue without an agent": {
     "revision": "c50aad67c807d2d1b6f815ef5426e204ddb58dfeb7c1dcadcc107fcf77e2a49e",
     "textHash": "9179333e6dde376e652336b81c47b87007a68f41e5e5275156120306ced114c3",
@@ -9052,7 +9047,7 @@
     "model": "Gemini 4 Carbon (Medium)"
   },
   "Your name and account": {
-    "revision": "d43cca3e9d212effa7f9e4064dfe6f7e99ea06adf2ca98e3491a8b2cbf6d37a4",
+    "revision": "91330fe03e4be425df53421fccb19f3fbe1148d0ee60c51e21f6214b4be3d499",
     "textHash": "9ba7a04769b9a09d01793b78942441de7542f608bf679a7926c5f0f171cbfd1b",
     "model": "gemini-4-neon-medium"
   },
