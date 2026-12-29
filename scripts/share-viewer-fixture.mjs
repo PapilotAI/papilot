@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import staticFiles from '@fastify/static';
+import { PDFDocument } from 'pdf-lib';
 import { chromium, expect } from './playwright.mjs';
 import { SHARE_HEADER_ACCOUNT, SHARE_HEADER_LINK, SHARE_HEADER_PARTICIPANT, SHARE_LIMITS, SHARE_SIGN_IN_SCOPE } from '../src/share-contract.ts';
 
@@ -63,12 +64,28 @@ export function buildCjkPdf() {
 export const paperPdf = fs.readFileSync(path.resolve('examples/papilot-paper/preview/main.pdf'));
 export const PAPER_PAGES = 26;
 
+// An earlier draft of the paper: the same PDF without its second page, so two versions tell apart by their page count.
+export const DRAFT_PAGES = PAPER_PAGES - 1;
+export async function buildDraftPdf() {
+  const draft = await PDFDocument.load(paperPdf);
+  draft.removePage(1);
+  return Buffer.from(await draft.save());
+}
+
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const isRect = rect => Array.isArray(rect) && rect.length === 4 && rect.every(Number.isFinite)
   && rect[0] >= 0 && rect[0] <= rect[2] && rect[2] <= 1 && rect[1] >= 0 && rect[1] <= rect[3] && rect[3] <= 1;
 const chars = text => [...text].length;
 const refuse = (reply, status, code) => { reply.code(status).send({ error: code, code }); };
-const guestComment = ({ participantId: _participant, deletedAt: _deleted, ...comment }) => comment;
+// What the author has of a comment is what was last sent: `sentBody` (null: never sent) and `sentDeleted`. A comment is
+// pending while that differs from what the reviewer has.
+const pendingOf = comment => (comment.deletedAt ? comment.sentBody !== null && !comment.sentDeleted : comment.sentBody !== comment.body);
+const guestComment = comment => ({
+  commentId: comment.commentId, clientId: comment.clientId, version: comment.version,
+  kind: comment.kind, page: comment.page, rect: comment.rect, rects: comment.rects, quote: comment.quote, body: comment.body,
+  createdAt: comment.createdAt, updatedAt: comment.updatedAt,
+  sentAt: comment.sentAt, pending: pendingOf(comment), placements: comment.placements,
+});
 
 // The service's state: shares by link token, each with its reviewers and their comments, and the accounts' sessions.
 function createMock() {
@@ -90,22 +107,45 @@ function createMock() {
       codes: new Map(), // code -> { challenge, user }, until it is exchanged
       requests: [], // the query of each authorization request
     },
-    addShare(token, shareId, title, options = {}) {
+    // `pdf` is the share's first version; null leaves it without one, as while the author's first upload runs.
+    addShare(token, shareId, title, { pdf = paperPdf, pageCount = PAPER_PAGES, ...options } = {}) {
       const share = {
-        shareId, title, authorName: 'Cui Chen', status: 'active', pdf: paperPdf, pageCount: PAPER_PAGES, expiresAt: '2027-01-26T00:00:00.000Z',
+        shareId, title, authorName: 'Cui Chen', status: 'active', expiresAt: '2027-01-26T00:00:00.000Z',
         ...options,
+        versions: [], // oldest first: { version, createdAt, pdf, pageCount }; `pdf` is null once the file is no longer kept
         participants: new Map(), // participant token -> { participantId, participantToken, displayName }
         members: new Map(), // account user id -> { participantId, displayName }, the account's participant
         claims: 0, // POST /participants/claim requests answered
-        comments: new Map(), // clientId -> the comment, with its participantId and deletedAt, oldest first
+        comments: new Map(), // clientId -> the comment, with its participantId, deletedAt and what was sent, oldest first
         joins: 0, // POST /participants requests that arrived
         writes: [], // PUT and DELETE requests that arrived
+        sends: [], // POST /send requests answered: how many changes each delivered
+        downloads: [], // the version of each PDF download
         views: 0, // GET /share requests answered
-        failWrites: 0, failLists: 0, // how many of the next ones answer 503
+        failWrites: 0, failLists: 0, failSends: 0, // how many of the next ones answer 503
         gates: {}, held: {},
       };
       shares.set(token, share);
+      if (pdf) this.addVersion(share, pdf, pageCount);
       return share;
+    },
+    // The author uploads a PDF as the share's next version. As the service does, this drops the file of each earlier
+    // version that has no comment; a deleted comment does not count.
+    addVersion(share, pdf = paperPdf, pageCount = PAPER_PAGES) {
+      const commented = new Set([...share.comments.values()].filter(comment => !comment.deletedAt).map(comment => comment.version));
+      for (const earlier of share.versions) {
+        if (!commented.has(earlier.version)) earlier.pdf = null;
+      }
+      const version = { version: share.versions.length + 1, createdAt: now(), pdf, pageCount };
+      share.versions.push(version);
+      return version;
+    },
+    // Where the author's Papilot found a comment's passage in another version: by default where its own mark is.
+    place(comment, version, place = {}) {
+      comment.placements = [
+        ...comment.placements.filter(placement => placement.version !== version),
+        { version, page: comment.page, rect: comment.rect, rects: comment.rects, ...place },
+      ];
     },
     addReviewer(share, displayName) {
       const reviewer = { participantId: `prt_${++ids}`, participantToken: `ptok_${randomUUID()}`, displayName };
@@ -123,11 +163,14 @@ function createMock() {
       sessions.set(token, user);
       return token;
     },
-    addComment(share, reviewer, body, mark = {}, key = undefined) {
+    // A comment on the latest version, which the author has unless `sent` is false.
+    addComment(share, reviewer, body, { sent = true, ...mark } = {}, key = undefined) {
       const at = now();
       const comment = {
         commentId: `cmt_${String(++ids).padStart(6, '0')}`, clientId: randomUUID(), participantId: reviewer.participantId,
-        kind: 'point', page: 0, rect: [0.4, 0.3, 0.4, 0.3], rects: [], quote: '', ...mark, body, createdAt: at, updatedAt: at, deletedAt: null,
+        version: share.versions.at(-1).version, kind: 'point', page: 0, rect: [0.4, 0.3, 0.4, 0.3], rects: [], quote: '', ...mark,
+        body, createdAt: at, updatedAt: at, deletedAt: null, placements: [],
+        sentBody: sent ? body : null, sentDeleted: false, sentAt: sent ? at : null,
       };
       share.comments.set(key ?? comment.clientId, comment);
       return comment;
@@ -135,8 +178,8 @@ function createMock() {
   };
 }
 
-// Holds a share's requests of one kind ('view', 'join', 'write') at the server until released, so a check can act
-// while one is in flight. `share.held[kind]` counts the requests waiting there.
+// Holds a share's requests of one kind ('view', 'pdf', 'join', 'write', 'send') at the server until released, so a
+// check can act while one is in flight. `share.held[kind]` counts the requests waiting there.
 export function hold(share, kind) {
   let release;
   share.gates[kind] = new Promise(resolve => { release = resolve; });
@@ -217,19 +260,25 @@ async function startServer(mock) {
     share.views += 1;
     return {
       shareId: share.shareId, title: share.title, authorName: share.authorName, expiresAt: share.expiresAt,
-      pdf: share.pdf ? { byteSize: share.pdf.length, pageCount: share.pageCount } : null,
+      versions: share.versions.map(({ version, createdAt, pdf, pageCount }) => ({ version, createdAt, pdf: pdf ? { byteSize: pdf.length, pageCount } : null })),
     };
   });
 
+  // One version's PDF: the latest unless the request names one. A version whose file is not kept is not found.
   app.get('/api/s/pdf', async (request, reply) => {
     const share = linked(request, reply);
     if (!share) return;
-    if (!share.pdf) return refuse(reply, 404, 'not_found');
+    const named = request.query.version;
+    if (named !== undefined && !/^[1-9]\d*$/.test(named)) return refuse(reply, 400, 'invalid_request');
+    const version = named === undefined ? share.versions.at(-1) : share.versions.find(item => item.version === Number(named));
+    if (!version?.pdf) return refuse(reply, 404, 'not_found');
+    share.downloads.push(version.version);
+    await pass(share, 'pdf');
     return reply
       .header('Content-Type', 'application/pdf')
       .header('Content-Disposition', 'attachment; filename="paper.pdf"')
       .header('Content-Security-Policy', "sandbox; default-src 'none'")
-      .send(share.pdf);
+      .send(version.pdf);
   });
 
   app.post('/api/s/participants', async (request, reply) => {
@@ -286,17 +335,20 @@ async function startServer(mock) {
     if (user === undefined) return;
     const reviewer = user ? share.members.get(user.userId) : guestOf(share, request);
     // An account that has not commented here has nothing listed; a participant token names a reviewer or nothing.
-    if (!reviewer && user) return { participant: null, comments: [], next: null };
+    if (!reviewer && user) return { participant: null, comments: [], unsentDeletions: 0, next: null };
     if (!reviewer) return refuse(reply, 404, 'not_found');
     if (unavailable(share, reply, 'failLists')) return;
     const limit = Number(request.query.limit ?? SHARE_LIMITS.pageSize);
     if (!Number.isInteger(limit) || limit < 1 || limit > SHARE_LIMITS.pageSize) return refuse(reply, 400, 'invalid_request');
-    const own = [...share.comments.values()].filter(comment => comment.participantId === reviewer.participantId && !comment.deletedAt);
+    const all = [...share.comments.values()].filter(comment => comment.participantId === reviewer.participantId);
+    const own = all.filter(comment => !comment.deletedAt);
     const start = request.query.after ? own.findIndex(comment => comment.commentId === request.query.after) + 1 : 0;
     const listed = own.slice(start, start + limit);
     return {
       participant: participantRef(reviewer),
       comments: listed.map(guestComment),
+      // Comments the author has and the reviewer deleted since: no longer listed, and delivered by the next send.
+      unsentDeletions: all.filter(comment => comment.deletedAt && pendingOf(comment)).length,
       next: start + limit < own.length ? listed.at(-1).commentId : null,
     };
   });
@@ -305,8 +357,8 @@ async function startServer(mock) {
     const { share, reviewer } = reviewerOf(request, reply);
     if (!reviewer) return;
     const { clientId } = request.params;
-    const { kind, page, rect, rects, quote, body } = request.body ?? {};
-    share.writes.push({ method: 'PUT', clientId, body });
+    const { version, kind, page, rect, rects, quote, body } = request.body ?? {};
+    share.writes.push({ method: 'PUT', clientId, body, version });
     await pass(share, 'write');
     if (unavailable(share, reply, 'failWrites')) return;
     if (typeof body !== 'string') return refuse(reply, 400, 'invalid_request');
@@ -318,12 +370,16 @@ async function startServer(mock) {
       if (existing.body !== body) Object.assign(existing, { body, updatedAt: mock.now() });
       return guestComment(existing);
     }
+    // The mark is on a version of the share and on one of its pages. A version whose file was dropped since the page
+    // opened it still takes a comment (docs/share-links.md, "A link has versions": Storage).
+    const marked = share.versions.find(item => item.version === version);
     const valid = UUID.test(clientId) && [null, 'delete', 'point'].includes(kind)
-      && Number.isInteger(page) && page >= 0 && page < share.pageCount
+      && marked !== undefined && Number.isInteger(page) && page >= 0 && page < marked.pageCount
       && isRect(rect) && Array.isArray(rects) && rects.length <= SHARE_LIMITS.rectsPerComment && rects.every(isRect)
       && typeof quote === 'string' && chars(quote) <= SHARE_LIMITS.quoteChars;
     if (!valid) return refuse(reply, 400, 'invalid_request');
-    const created = mock.addComment(share, reviewer, body, { clientId, kind, page, rect, rects, quote }, share.comments.has(clientId) ? ownKey(reviewer, clientId) : clientId);
+    // The author has nothing of a new comment until the reviewer sends.
+    const created = mock.addComment(share, reviewer, body, { clientId, version, kind, page, rect, rects, quote, sent: false }, share.comments.has(clientId) ? ownKey(reviewer, clientId) : clientId);
     return reply.code(201).send(guestComment(created));
   });
 
@@ -338,6 +394,19 @@ async function startServer(mock) {
     if (!existing) return refuse(reply, 404, 'not_found');
     existing.deletedAt ??= mock.now();
     return reply.code(204).send();
+  });
+
+  // Delivers everything the reviewer has that the author has not: new comments, changed text, deletions.
+  app.post('/api/s/send', async (request, reply) => {
+    const { share, reviewer } = reviewerOf(request, reply);
+    if (!reviewer) return;
+    await pass(share, 'send');
+    if (unavailable(share, reply, 'failSends')) return;
+    const pending = [...share.comments.values()].filter(comment => comment.participantId === reviewer.participantId && pendingOf(comment));
+    const sentAt = pending.length ? mock.now() : null;
+    for (const comment of pending) Object.assign(comment, { sentBody: comment.body, sentDeleted: comment.deletedAt !== null, sentAt });
+    share.sends.push(pending.length);
+    return { sentAt, changes: pending.length };
   });
 
   const accountOf = user => ({ name: user.name, email: user.email });
@@ -447,6 +516,24 @@ export const reviewerName = page => page.locator('.share-name-chip > span:last-c
 export const nameDialog = page => page.locator('dialog.share-dialog[open]');
 export const composer = page => page.locator('.pdf-note-compose .pdf-note-input');
 export const live = share => [...share.comments.values()].filter(comment => !comment.deletedAt);
+// The text of each comment as the author has it: what was last sent and not taken back.
+export const delivered = share => [...share.comments.values()].filter(comment => comment.sentBody !== null && !comment.sentDeleted).map(comment => comment.sentBody);
+// The panel's foot, the button that sends, and the toolbar's version menu.
+export const foot = page => page.locator('.pdf-reading-notes-foot');
+export const sendButton = page => foot(page).getByRole('button', { name: 'Send', exact: true });
+export const versionMenu = page => page.locator('.share-version select');
+// The comments that have no place on the version shown, under their heading.
+export const otherVersions = page => page.locator('.share-other-versions .note-list > li');
+// What a card says of its comment's standing with the author: nothing once the author has it as it is.
+export const unsentMark = item => item.locator('.share-comment-unsent');
+// The line that says a send went through.
+export const sentLine = page => foot(page).locator('.share-sent');
+
+// Sends what the reviewer has that the author has not, and waits for the foot to say it went through.
+export async function sendAll(page) {
+  await sendButton(page).click();
+  await expect(sentLine(page)).toHaveText('Sent to the author.');
+}
 
 // The paper is on screen with its text, ready to be marked.
 export const paperShown = page => expect(page.locator('.pdf-container .textLayer span').first()).toBeVisible({ timeout: 20_000 });

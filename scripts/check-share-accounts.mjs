@@ -1,12 +1,14 @@
 // Drives the built reviewer viewer (dist-share) in a browser through optional sign-in, against the mock share
 // service and stand-in account provider of share-viewer-fixture.mjs: signing in from the first comment, on a second
-// device and as a guest who already commented, signing out, and every way of coming back without an account.
+// device and as a guest who already commented, signing out, and every way of coming back without an account. None
+// of it sends a comment to the author.
 // Screenshots go to test-results/share-accounts/.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { expect } from './playwright.mjs';
 import {
-  addNote, card, composer, deleteButton, editCard, items, join, leaveAsks, leavesFreely, live, nameDialog, paperShown, popover, refocus, reviewerName, startHarness, writeNote,
+  addNote, card, composer, deleteButton, delivered, editCard, items, join, leaveAsks, leavesFreely, live, nameDialog, paperShown, popover, refocus, reviewerName, sendAll,
+  sendButton, sentLine, startHarness, unsentMark, writeNote,
 } from './share-viewer-fixture.mjs';
 
 const { mock, app, urls, origin, browser, problems, screenshots, openTab, desktop, shot, openPaper } = await startHarness('share-accounts');
@@ -18,7 +20,7 @@ const withAccount = page => nameDialog(page).getByRole('button', { name: 'Sign i
 const signInEntry = page => page.locator('.pdf-reading-notes-head').getByRole('button', { name: 'Sign in', exact: true });
 const identity = page => page.getByRole('button', { name: 'Your name and account' });
 const hint = page => page.locator('.share-sign-in-hint');
-// The foot of the comments panel, and the brand line it holds when the hint does not.
+// The foot of the comments panel, and the brand line it holds when there is nothing to send and no hint to show.
 const foot = page => page.locator('.pdf-reading-notes-foot');
 const brand = page => foot(page).locator('.share-brand-link');
 const banner = (page, text) => page.locator('.share-banner', { hasText: text });
@@ -127,11 +129,18 @@ try {
     assert.deepEqual(Object.keys(JSON.parse(await stored(page, 'papilot-share:account'))).sort(), ['email', 'name', 'sessionToken']);
     assert.equal(await stored(page, `papilot-share:${share.shareId}`), null, 'an account keeps no participant token');
     await expect(hint(page)).toHaveCount(0);
-    await leavesFreely(page);
+    // Signing in sent nothing. The comment is saved as the account's, and is the reviewer's alone until they send it.
+    await expect(unsentMark(items(page).first())).toHaveText('Not sent');
+    assert.deepEqual(share.sends, []);
+    assert.deepEqual(delivered(share), []);
+    assert.equal(await leaveAsks(page), true, 'the comment is not sent');
     // The comment is open where it was written.
     await expect(popover(page).locator('.pdf-note-text')).toHaveText('Define the review loop before this paragraph.');
     await shot(page, '03-signed-in-first-comment');
     await page.keyboard.press('Escape');
+    await sendAll(page);
+    assert.deepEqual(delivered(share), ['Define the review loop before this paragraph.']);
+    await leavesFreely(page);
 
     // The name opens the reviewer's name and account. A rename is saved as the account.
     await identity(page).click();
@@ -271,23 +280,44 @@ try {
     await expect.poll(() => notes[0].body).toBe('First comment, edited as the account.');
 
     // Another browser where the same person commented as another guest: its comments join the account's.
+    // Its comment there was never sent, so the foot offers to send it, and the hint waits: the name opens the account.
     const laptopGuest = mock.addReviewer(share, 'G. Hopper');
-    const extra = mock.addComment(share, laptopGuest, 'Written on the laptop.', { rect: [0.6, 0.45, 0.6, 0.45] });
+    const extra = mock.addComment(share, laptopGuest, 'Written on the laptop.', { rect: [0.6, 0.45, 0.6, 0.45], sent: false });
     const laptop = await desktop();
     const lap = await openTab(laptop, 'laptop');
     await rememberGuest(lap, share, laptopGuest);
     await openPaper(lap, TOKEN);
     await expect(items(lap)).toHaveCount(1);
-    await hint(lap).getByRole('button', { name: 'Sign in' }).click();
+    await expect(unsentMark(card(lap, extra))).toHaveText('Not sent');
+    await expect(foot(lap).locator('.share-send-count')).toHaveText('1 comment not sent');
+    await expect(hint(lap)).toHaveCount(0);
+    await shot(lap, '10b-guest-with-unsent-comment');
+    await identity(lap).click();
     await signInWith(lap, withAccount(lap));
     await expect(items(lap)).toHaveCount(3);
     await expect(reviewerName(lap)).toHaveText('Grace Hopper');
     assert.equal(share.participants.size, 0, 'the laptop\'s guest is gone');
     assert.deepEqual(live(share).map(comment => comment.participantId), Array(3).fill(grace.participantId));
+    // The hand-over sent nothing. What was not sent is still not sent, now as the account's: the comment from the
+    // laptop, and the edits made on the first device.
+    assert.deepEqual(share.sends, []);
+    assert.deepEqual(delivered(share), ['First comment as a guest.', 'Second comment as a guest.']);
+    await expect(unsentMark(card(lap, extra))).toHaveText('Not sent');
+    await expect(unsentMark(card(lap, notes[0]))).toHaveText('Edited, not sent');
+    await expect(unsentMark(card(lap, notes[1]))).toHaveText('Edited, not sent');
+    await expect(foot(lap).locator('.share-send-count')).toHaveText('3 comments not sent');
+    await leavesFreely(lap, 'this visit changed nothing yet');
+    await shot(lap, '10c-signed-in-with-unsent-comments');
     await editCard(card(lap, extra), 'Written on the laptop, edited as the account.');
     await expect.poll(() => extra.body).toBe('Written on the laptop, edited as the account.');
+    // The account sends them, from either device.
+    await sendAll(lap);
+    assert.deepEqual(share.sends, [3]);
+    assert.deepEqual(delivered(share), ['First comment, edited as the account.', 'Second comment, edited in the idle tab.', 'Written on the laptop, edited as the account.']);
     await refocus(page);
     await expect(items(page)).toHaveCount(3);
+    await expect(page.locator('.share-comment-status')).toHaveCount(0);
+    await leavesFreely(page, 'the other device sent this one\'s edit');
 
     // A session the service ended: the comments stay on screen with the reason, and the browser is signed out.
     mock.sessions.clear();
@@ -304,7 +334,7 @@ try {
     await context.close();
   }
 
-  // 3. The hint appears with a guest's first comment, and is closed for good.
+  // 3. The hint appears once a guest's first comment is sent, and is closed for good.
   {
     const TOKEN = 'tok_hint_paper_123456789';
     const share = mock.addShare(TOKEN, 'shr_hint01', 'A Guest Stays a Guest');
@@ -316,22 +346,32 @@ try {
     await expect(hint(page)).toHaveCount(0);
     await join(page, 'Katherine Johnson');
     await expect(items(page)).toHaveCount(1);
-    await expect(hint(page)).toBeVisible();
     assert.equal(share.participants.size, 1);
     assert.equal(share.members.size, 0);
     await page.keyboard.press('Escape');
+    // The foot holds one thing. While the comment is not sent, that is the offer to send it.
+    await expect(sendButton(page)).toBeVisible();
+    await expect(hint(page)).toHaveCount(0);
+    await expect(foot(page)).toHaveCount(1);
+    await sendAll(page);
+    await expect(hint(page)).toBeVisible();
+    await expect(foot(page)).toHaveCount(1);
     await expect(brand(page)).toHaveCount(0);
-    // Closed from the keyboard: the brand line is back in the foot, and focus is on the panel, not the page.
+    await shot(page, '09a-hint-after-send');
+    // Closed from the keyboard: the hint is gone, what the foot said of the send stays, and focus is on the panel, not
+    // the page.
     await hint(page).getByRole('button', { name: 'Close' }).press('Enter');
     await expect(hint(page)).toHaveCount(0);
     await expect(foot(page)).toHaveCount(1);
-    await expect(brand(page)).toBeVisible();
+    await expect(sentLine(page)).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Your comments' })).toBeFocused();
     await shot(page, '09b-hint-closed');
     await page.reload({ waitUntil: 'networkidle' });
     await paperShown(page);
     await expect(items(page)).toHaveCount(1);
     await expect(hint(page)).toHaveCount(0);
+    // With nothing to send and nothing to say, the foot holds the brand line.
+    await expect(brand(page)).toBeVisible();
     // The name still opens the account offer.
     await identity(page).click();
     await expect(nameDialog(page)).toContainText(OFFER);
@@ -413,6 +453,8 @@ try {
     await expect(resumed(page)).toHaveCount(0);
     assert.deepEqual(live(share).map(comment => comment.body).sort(), ['A comment that travels with the reviewer.', 'A second comment, written next.']);
     assert.equal(share.members.size, 0);
+    assert.equal(await leaveAsks(page), true, 'both are saved, and neither is sent');
+    await sendAll(page);
     await leavesFreely(page);
     // The notice goes with its close button: the keyboard is on the comments button, not on the page.
     await banner(page, 'Sign-in did not complete. Please try again.').getByRole('button', { name: 'Close' }).click();
@@ -638,6 +680,7 @@ try {
     await resumed(marks).getByRole('button', { name: 'Save comment' }).click();
     await expect(items(marks)).toHaveCount(2);
     assert.deepEqual(live(struck).map(comment => comment.kind).sort(), ['delete', 'point']);
+    await sendAll(marks);
     await leavesFreely(marks);
     await context.close();
   }
@@ -675,6 +718,8 @@ try {
     await expect(items(page)).toHaveCount(1);
     await expect(resumed(page)).toHaveCount(0);
     assert.deepEqual(live(retry).map(comment => [comment.body, comment.participantId]), [['Written before a failed way back.', retry.members.get(evelyn.userId).participantId]]);
+    assert.deepEqual(retry.sends, [], 'saved on the way back, and not sent');
+    await sendAll(page);
     await leavesFreely(page);
     // Saved once, and off the trip: another reload saves nothing again.
     await expect.poll(() => trip(page)).toEqual({ linkToken: RETRY });

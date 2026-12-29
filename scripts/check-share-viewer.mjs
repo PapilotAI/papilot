@@ -1,5 +1,6 @@
 // Drives the built reviewer viewer (dist-share) in a browser against the mock share service of
-// share-viewer-fixture.mjs, as guests use it. Reviewer accounts are checked by check-share-accounts.mjs.
+// share-viewer-fixture.mjs, as guests use it: comments, the paper's versions, and sending. Reviewer accounts are
+// checked by check-share-accounts.mjs.
 // Screenshots go to test-results/share-viewer/.
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -7,11 +8,23 @@ import { expect } from './playwright.mjs';
 import { dragPdfText } from './pdf-selection-fixture.mjs';
 import { SHARE_LIMITS } from '../src/share-contract.ts';
 import {
-  PAPER_PAGES, addNote, buildCjkPdf, card, composer, deleteButton, editButton, editCard, hold, holdNextAnswer, holdNextList, items, join, leaveAsks, leavesFreely,
-  live, loseNextAnswer, nameDialog, paperPdf, paperShown, popover, refocus, remember, reviewerName, slowClick, startHarness, writeNote,
+  DRAFT_PAGES, PAPER_PAGES, addNote, buildCjkPdf, buildDraftPdf, card, composer, deleteButton, delivered, editButton, editCard, foot, hold, holdNextAnswer, holdNextList,
+  items, join, leaveAsks, leavesFreely, live, loseNextAnswer, nameDialog, otherVersions, paperShown, popover, refocus, remember, reviewerName, sendAll, sendButton,
+  sentLine, slowClick, startHarness, unsentMark, versionMenu, writeNote,
 } from './share-viewer-fixture.mjs';
 
 const { mock, app, urls, origin, browser, problems, screenshots, openTab, desktop, shot, openPaper } = await startHarness('share-viewer');
+
+// Dates are read from the page, so these contexts fix the time zone.
+const dated = () => browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', locale: 'en-US', timezoneId: 'UTC' });
+// A screenshot of the page as it is, in the dark theme: the page follows the system's scheme, and is left in light.
+const inDark = async (page, file) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await shot(page, file);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+};
 
 // Which cards in the list have the selection ring: a shadow that only spreads, 3px wide, in both themes.
 const ringed = page => items(page).locator('.pdf-note-inline').evaluateAll(cards => cards.map(element => /(^|, )[^,]* 0px 0px 0px 3px($|,)/.test(getComputedStyle(element).boxShadow)));
@@ -42,6 +55,8 @@ try {
     await paperShown(page);
     assert.equal(await page.evaluate(() => location.hash), `#${TOKEN}`);
     await expect(page.locator('.pdf-pages')).toHaveText(`/ ${PAPER_PAGES}`);
+    // A paper with one version has no version menu.
+    await expect(page.locator('.share-version')).toHaveCount(0);
     await expect(page.locator('.share-comments-empty')).toHaveText('Select text or use a marking tool to leave a comment.');
     await expect(page.locator('.share-name-chip')).toHaveCount(0);
     await expect(page.locator('.share-brand-link')).toHaveAttribute('href', 'https://papilot.ai');
@@ -71,6 +86,15 @@ try {
     await expect(page.locator('.note-point')).toHaveCount(1);
     await expect(reviewerName(page)).toHaveText('Dr. Ada Lovelace');
     assert.equal(share.writes.length, 1);
+    // It is saved, and the author does not have it: its card says so, the foot offers to send it, and leaving asks.
+    await expect(unsentMark(items(page).first())).toHaveText('Not sent');
+    await expect(foot(page).locator('.share-send-count')).toHaveText('1 comment not sent');
+    assert.deepEqual(delivered(share), []);
+    assert.equal(await leaveAsks(page), true, 'the comment is not sent');
+    await shot(page, '04b-not-sent');
+    await sendAll(page);
+    assert.deepEqual(delivered(share), ['Tighten the introduction framing here.']);
+    await expect(page.locator('.share-comment-status')).toHaveCount(0);
     await leavesFreely(page);
 
     // The browser keeps who the reviewer is and the name they last used, and nothing of their comments. (The PDF
@@ -105,8 +129,11 @@ try {
     await expect(items(page)).toHaveCount(4);
     assert.deepEqual(live(share).map(comment => comment.kind), ['point', null, 'delete', null]);
     assert.ok(live(share)[3].quote.length > 0 && live(share)[3].rects.length > 0, 'a note on text carries its quote and rects');
-    // No badge says a comment is saved: the state shows only while a save is pending or failed.
-    await expect(page.locator('.share-comment-status, .note-list > li [role="alert"]')).toHaveCount(0);
+    // No badge says a comment is saved or sent: a card speaks up only for a save that is pending or failed, and for a
+    // comment the author does not have.
+    await expect(page.locator('.note-list > li [role="alert"]')).toHaveCount(0);
+    await expect(page.locator('.share-comment-status')).toHaveText(['Not sent', 'Not sent', 'Not sent']);
+    await expect(items(page).first().locator('.share-comment-status')).toHaveCount(0);
     // Each comment is a card. Its tools are dimmed, never hidden, until the card is pointed at or holds focus.
     const strength = control => control.evaluate(element => Number(getComputedStyle(element).opacity));
     const quiet = card(page, live(share)[0]);
@@ -148,7 +175,7 @@ try {
     let writes = share.writes.length;
     release();
     await expect(card(page, first).locator('.pdf-note-text')).toHaveText('Tighten the introduction and cite prior work.');
-    await expect(card(page, first).locator('.share-comment-status')).toHaveCount(0);
+    await expect(card(page, first).locator('.share-comment-status')).toHaveText('Edited, not sent');
     assert.equal(share.writes.length, writes, 'the comment sent one request');
     assert.equal(first.body, 'Tighten the introduction and cite prior work.');
 
@@ -179,6 +206,7 @@ try {
     await expect(card(page, second).locator('.pdf-note-text')).toHaveText('Move this figure next to Section 2.');
     await expect(card(page, second).locator('[role="alert"]')).toHaveCount(0);
     assert.equal(second.body, 'Move this figure next to Section 2.');
+    await sendAll(page);
     await leavesFreely(page);
 
     // A new comment's answer is lost after the server stored it. The text stays in the composer, and saving it
@@ -237,6 +265,14 @@ try {
     release();
     await expect(items(page)).toHaveCount(4);
     assert.ok(struck.deletedAt);
+
+    // The author has the deleted comment, so its deletion is one of the changes a send delivers; the comment written
+    // and deleted in between never reached the author, and is not.
+    await expect(foot(page).locator('.share-send-count')).toHaveText('2 changes not sent');
+    assert.equal(struck.sentDeleted, false, 'the author still has the deleted comment');
+    await sendAll(page);
+    assert.equal(struck.sentDeleted, true);
+    assert.deepEqual(share.sends, [1, 4, 2]);
 
     // Reload: the same reviewer, and their comments as the server has them.
     await page.reload({ waitUntil: 'networkidle' });
@@ -340,8 +376,9 @@ try {
     const again = saved('Edited in tab B after tab A deleted it');
     await expect(card(tabB, again).locator('.pdf-note-text')).toHaveText('Edited in tab B after tab A deleted it');
     await expect(card(tabB, again).locator('.note-number')).toBeFocused();
-    await leavesFreely(tabB);
     await shot(tabB, '11-deleted-in-other-tab');
+    await sendAll(tabB);
+    await leavesFreely(tabB);
     await tabB.locator('.share-banner').getByRole('button', { name: 'Close' }).click();
     await expect(tabB.locator('.share-banner')).toHaveCount(0);
 
@@ -371,6 +408,7 @@ try {
     await expect(items(tabB)).toHaveCount(2);
     assert.deepEqual(bodies(), ['Edited in the note on the paper', 'From tab B']);
     await expect(popover(tabB).locator('.pdf-note-text')).toHaveText('Edited in the note on the paper');
+    await sendAll(tabB);
     await leavesFreely(tabB);
     await tabB.locator('.share-banner').getByRole('button', { name: 'Close' }).click();
 
@@ -434,8 +472,15 @@ try {
     list = await holdNextList(tabB);
     await refocus(tabB);
     await list.answered;
+    // The first paper has a comment of this visit that is not sent, so the tab asks first. The reviewer goes on.
+    const questions = [];
+    tabB.once('dialog', dialog => {
+      questions.push(dialog.message());
+      void dialog.accept();
+    });
     await tabB.evaluate(token => { location.hash = `#${token}`; }, OTHER);
     await expect(tabB.locator('.share-heading h1')).toHaveText('Another Paper');
+    assert.deepEqual(questions, ['Open the other paper? Your comments on this one are not sent yet.']);
     await expect(tabB.locator('.share-name-chip')).toHaveCount(0);
     await list.deliver();
     await paperShown(tabB);
@@ -491,6 +536,7 @@ try {
     await card(page, noteB).locator('.note-number').click();
     await expect(card(page, noteB)).toHaveClass(/active/);
     await expect(popover(page).locator('.pdf-note-text')).toHaveText('Note B');
+    await sendAll(page);
     await leavesFreely(page);
 
     // By keyboard: saving an edit hands focus back to the comment's text; a delete that fails leaves it on Delete;
@@ -550,6 +596,9 @@ try {
     await expect(page.locator('.share-state-unsaved textarea')).toHaveCount(2);
     assert.deepEqual(await page.locator('.share-state-unsaved textarea').evaluateAll(fields => fields.map(field => field.value)),
       ['Note C, rewritten and not saved', 'Ten minutes of careful typing']);
+    // So does the comment that was saved and not sent: the one written again by Undo.
+    await expect(page.locator('.share-state-unsent p')).toHaveText('1 comment was not sent. Copy it to keep it.');
+    await expect(page.locator('.share-state-unsent textarea')).toHaveValue('Page 1\nNote B edited by keyboard');
     await leavesFreely(page, 'nothing is left to save');
     assert.equal(noteC.body, 'Note C');
     await shot(page, '13-expired-with-unsaved-text');
@@ -642,6 +691,7 @@ try {
     await expect(card(page, notes[0]).locator('.pdf-note-text')).toHaveText('Comment 1, edited');
     await expect(items(page).locator('textarea')).toHaveCount(0);
     assert.equal(share.writes.length, 2, 'neither sent a request');
+    await sendAll(page);
     await leavesFreely(page);
 
     // A comment deleted while it is edited comes back with the edit, ready to be written on.
@@ -719,6 +769,8 @@ try {
     await expect(card(page, notes[12]).locator('textarea')).toHaveValue('Comment 13 and more');
     await expect(items(page).last().locator('textarea')).toHaveValue('Comment 12, not saved');
     await page.keyboard.press('Enter');
+    // The saved card takes the keyboard back for its text, so the next key waits for that.
+    await expect(card(page, notes[12]).locator('.pdf-note-text')).toBeFocused();
     await items(page).last().locator('textarea').press('Enter');
     await expect(items(page).locator('textarea')).toHaveCount(0);
 
@@ -787,6 +839,12 @@ try {
     }
     await expect(drawer).toHaveCount(0);
     assert.equal(share.writes.length, writes + 3, 'each edit sent one request');
+    // The drawer has the same foot: what was saved is sent from there.
+    await page.locator('.share-comments-toggle').click();
+    await sendAll(page);
+    await expect(sentLine(page)).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(drawer).toHaveCount(0);
     await leavesFreely(page);
 
     // One that fails as the drawer closes is announced, and the button there opens the drawer on it.
@@ -831,6 +889,7 @@ try {
     await popover(page).locator('.pdf-note-input').fill('Comment 8, short again');
     await popover(page).locator('.pdf-note-input').press('Enter');
     await expect(card(page, notes[7]).locator('.pdf-note-text')).toHaveText('Comment 8, short again');
+    await sendAll(page);
     await leavesFreely(page);
     await context.close();
   }
@@ -885,7 +944,7 @@ try {
     await expect(page.locator('.share-state-meta')).toContainText('Uploading Manuscript');
     await shot(page, '14-not-ready');
     // Once the author's upload has finished, Refresh opens the paper.
-    pending.pdf = paperPdf;
+    mock.addVersion(pending);
     await page.getByRole('button', { name: 'Refresh' }).click();
     await expect(page.locator('.share-heading h1')).toHaveText('Uploading Manuscript');
     await paperShown(page);
@@ -1082,6 +1141,400 @@ try {
     assert.ok(scripts.some(name => name.startsWith('zh-CN-')), 'the reader\'s language is loaded');
     assert.deepEqual(scripts.filter(name => /^(zh-Hant|ja|ko|de|fr|es|pt|it|sv)-/.test(name)), [], 'and no other language');
     await shot(page, '26-zh-CN');
+    await context.close();
+  }
+
+  // 8. Versions of the paper: the page opens the latest, names the others in a menu, and never changes version by
+  //    itself. A comment is made on the version shown, and is shown on another one where the author's Papilot placed it.
+  {
+    const TOKEN = 'tok_versions_paper_12345';
+    const share = mock.addShare(TOKEN, 'shr_versions01', 'Papilot: Structured Review Loops for LaTeX Papers', { pdf: await buildDraftPdf(), pageCount: DRAFT_PAGES });
+    share.versions[0].createdAt = '2026-12-12T09:00:00.000Z';
+    const reviewer = mock.addReviewer(share, 'Ada Lovelace');
+    const carried = mock.addComment(share, reviewer, 'Say what the loop returns.', { kind: null, rect: [0.2, 0.3, 0.6, 0.32], rects: [[0.2, 0.3, 0.6, 0.32]], quote: 'structured review loops' });
+    const left = mock.addComment(share, reviewer, 'This paragraph repeats the abstract.', { rect: [0.7, 0.5, 0.7, 0.5] });
+    mock.addVersion(share).createdAt = '2026-12-20T08:05:00.000Z';
+    mock.place(carried, 2, { rect: [0.2, 0.4, 0.6, 0.42], rects: [[0.2, 0.4, 0.6, 0.42]] });
+    const context = await dated();
+    await remember(context, share, reviewer);
+    const page = await openTab(context, 'versions');
+    const pages = page.locator('.pdf-pages');
+    const where = item => item.locator('.note-where');
+    const tag = comment => page.locator(`.note-tag[data-note="${comment.clientId}"]`);
+    const options = versionMenu(page).locator('option');
+    const notice = page.locator('.share-version-notice');
+
+    // The latest version opens, and only it is downloaded. The menu says which version this is, when each was shared
+    // and which is the latest.
+    await openPaper(page, TOKEN);
+    await expect(pages).toHaveText(`/ ${PAPER_PAGES}`);
+    assert.deepEqual(share.downloads, [2]);
+    await expect(versionMenu(page)).toHaveValue('2');
+    await expect(versionMenu(page)).toHaveAccessibleName('Version');
+    await expect(options).toHaveText(['Version 2 (latest) · Dec 20, 2026', 'Version 1 · Dec 12, 2026']);
+    await expect(page.locator('.share-version-name')).toHaveText('Version 2');
+    await expect(notice).toHaveCount(0);
+    // The comment the author's Papilot placed on this version is at that place, and its card says where it comes from.
+    // The one without a place here is listed apart, with no mark on the page.
+    await expect(items(page)).toHaveCount(2);
+    await expect(where(card(page, carried))).toHaveText('From version 1 · Page 1');
+    await expect(tag(carried)).toHaveCount(1);
+    const markTop = async () => (await page.locator(`.note-mark[data-note="${carried.clientId}"]`).first().boundingBox()).y - (await page.locator('.pdf-container .page[data-page-number="1"]').boundingBox()).y;
+    const placedAt = await markTop();
+    await expect(otherVersions(page)).toHaveCount(1);
+    await expect(page.locator('.share-other-versions h3')).toHaveText('On other versions');
+    await expect(where(otherVersions(page).first())).toHaveText('Version 1 · Page 1 · Sticky note');
+    await expect(tag(left)).toHaveCount(0);
+    await expect(page.locator('.share-comment-status')).toHaveCount(0);
+    await shot(page, '27-versions-latest');
+    await inDark(page, '27-versions-latest-dark');
+
+    // A new comment is made on the version shown.
+    await addNote(page, 'Made on the second version.', [0.5, 0.2]);
+    await expect(items(page)).toHaveCount(3);
+    assert.equal(share.writes.at(-1).version, 2);
+    assert.equal(live(share).at(-1).version, 2);
+    // A carried comment is edited where it is shown, and stays the comment made on version 1.
+    await tag(carried).click();
+    await popover(page).locator('.pdf-note-text').click();
+    await popover(page).locator('.pdf-note-input').fill('Say what the loop returns, in one sentence.');
+    await popover(page).locator('.pdf-note-input').press('Enter');
+    await expect.poll(() => carried.body).toBe('Say what the loop returns, in one sentence.');
+    assert.equal(carried.version, 1);
+    await expect(where(card(page, carried))).toHaveText('From version 1 · Page 1');
+    await expect(tag(carried)).toHaveCount(1);
+    await shot(page, '28-versions-new-comment');
+
+    // Choosing a comment listed under the other versions opens the version it was made on, with its note open.
+    await otherVersions(page).first().getByRole('button', { name: 'Open version 1 to show note 3' }).click();
+    await expect(pages).toHaveText(`/ ${DRAFT_PAGES}`);
+    await expect(versionMenu(page)).toHaveValue('1');
+    assert.deepEqual(share.downloads, [2, 1]);
+    await expect(card(page, left)).toHaveClass(/active/);
+    await expect(popover(page).locator('.pdf-note-text')).toHaveText('This paragraph repeats the abstract.');
+    await expect(popover(page)).toBeFocused();
+    await expect(tag(left)).toHaveCount(1);
+    // On its own version the carried comment is at its own mark, and says nothing about versions.
+    await expect(where(card(page, carried))).toHaveText('Page 1');
+    assert.ok(Math.abs(await markTop() - placedAt) > 20, 'the placement and the mark are different places');
+    await expect(otherVersions(page)).toHaveCount(1);
+    await expect(where(otherVersions(page).first())).toHaveText(/^Version 2 · Page 1/);
+    await shot(page, '29-versions-first');
+
+    // Back by the menu, which keeps the keyboard.
+    await versionMenu(page).selectOption('2');
+    await expect(pages).toHaveText(`/ ${PAPER_PAGES}`);
+    await expect(versionMenu(page)).toBeFocused();
+
+    // The author shares a newer version while a note is being written. The menu has it at once; the notice waits for
+    // the note, so nothing moves under the reviewer's hands, and the note is saved on the version it was written on.
+    await writeNote(page, 'Still typing when the author updates', [0.6, 0.6]);
+    mock.addVersion(share).createdAt = '2026-12-20T15:30:00.000Z';
+    await refocus(page);
+    await expect(options).toHaveCount(3);
+    await expect(notice).toHaveCount(0);
+    await expect(composer(page)).toHaveValue('Still typing when the author updates');
+    await expect(composer(page)).toBeFocused();
+    await composer(page).press('Enter');
+    await expect(items(page)).toHaveCount(4);
+    assert.equal(share.writes.at(-1).version, 2);
+    // The notice says so and offers the version. The page stays on the one it shows.
+    await expect(notice).toContainText('The author shared version 3.');
+    await expect(notice).toHaveAttribute('role', 'status');
+    await expect(pages).toHaveText(`/ ${PAPER_PAGES}`);
+    await expect(versionMenu(page)).toHaveValue('2');
+    assert.deepEqual(share.downloads, [2, 1, 2]);
+    // Two versions shared on one day are told apart by the time.
+    await expect(options).toHaveText(['Version 3 (latest) · Dec 20, 2026, 3:30 PM', 'Version 2 · Dec 20, 2026, 8:05 AM', 'Version 1 · Dec 12, 2026']);
+    await shot(page, '30-version-notice');
+    await inDark(page, '30-version-notice-dark');
+    // An edit open in the panel is not disturbed by a refresh either.
+    await editButton(card(page, left)).click();
+    await card(page, left).locator('textarea').fill('This paragraph repeats the abstract. Cut it.');
+    await refocus(page);
+    await expect.poll(() => share.views).toBeGreaterThan(2);
+    await expect(card(page, left).locator('textarea')).toHaveValue('This paragraph repeats the abstract. Cut it.');
+    await expect(card(page, left).locator('textarea')).toBeFocused();
+    await card(page, left).locator('textarea').press('Enter');
+    await expect.poll(() => left.body).toBe('This paragraph repeats the abstract. Cut it.');
+    assert.equal(left.version, 1);
+    // The notice's button opens the version, and the keyboard goes to the menu that names it.
+    await notice.getByRole('button', { name: 'Open version 3' }).click();
+    await expect(versionMenu(page)).toHaveValue('3');
+    await expect(notice).toHaveCount(0);
+    await expect(versionMenu(page)).toBeFocused();
+    assert.deepEqual(share.downloads, [2, 1, 2, 3]);
+    await shot(page, '31-versions-third');
+
+    // A notice that is closed stays closed; the version is in the menu. The version on screen has no comment, so the
+    // service drops its file when the next one arrives: it stays on screen, named in the menu, and takes a comment.
+    mock.addVersion(share).createdAt = '2026-12-22T10:00:00.000Z';
+    assert.equal(share.versions[2].pdf, null);
+    await refocus(page);
+    await expect(notice).toContainText('The author shared version 4.');
+    await notice.getByRole('button', { name: 'Close' }).click();
+    await expect(notice).toHaveCount(0);
+    await expect(versionMenu(page)).toBeFocused();
+    await expect(versionMenu(page)).toHaveValue('3');
+    const views = share.views;
+    await refocus(page);
+    await expect.poll(() => share.views).toBeGreaterThan(views);
+    await expect(notice).toHaveCount(0);
+    await expect(options).toHaveText(['Version 4 (latest) · Dec 22, 2026', 'Version 3 · Dec 20, 2026, 3:30 PM', 'Version 2 · Dec 20, 2026, 8:05 AM', 'Version 1 · Dec 12, 2026']);
+    assert.deepEqual(await options.evaluateAll(list => list.map(option => option.disabled)), [false, true, false, false]);
+    await addNote(page, 'Written on a version the service no longer keeps', [0.4, 0.45]);
+    await expect(items(page)).toHaveCount(5);
+    assert.equal(share.writes.at(-1).version, 3);
+    const orphan = live(share).at(-1);
+
+    // A download that fails leaves the version on screen, and says why.
+    await page.route(/\/api\/s\/pdf\?version=4$/, route => route.abort('failed'), { times: 1 });
+    await versionMenu(page).selectOption('4');
+    await expect(page.locator('.share-banner[role="alert"]')).toHaveText('Could not open version 4. Check your connection and try again.');
+    await expect(versionMenu(page)).toHaveValue('3');
+    await expect(tag(orphan)).toHaveCount(1);
+    await page.locator('.share-banner[role="alert"]').getByRole('button', { name: 'Close' }).click();
+
+    // While a version downloads, the menu names it and shows that it is on its way. The one on screen stays until then.
+    const release = hold(share, 'pdf');
+    await versionMenu(page).selectOption('4');
+    await expect(page.locator('.share-version')).toHaveAttribute('aria-busy', 'true');
+    await expect(versionMenu(page)).toHaveValue('4');
+    await expect(page.locator('.share-version .spinner')).toHaveCount(1);
+    await expect(tag(orphan)).toHaveCount(1);
+    await shot(page, '32-version-opening');
+    release();
+    await expect(page.locator('.share-version')).not.toHaveAttribute('aria-busy', 'true');
+    await expect(tag(orphan)).toHaveCount(0);
+    assert.deepEqual(share.downloads, [2, 1, 2, 3, 4]);
+    // The version left behind cannot be opened again. The menu no longer has it, and its comment is listed without a
+    // way there, where it is still edited and deleted.
+    await expect(options).toHaveText(['Version 4 (latest) · Dec 22, 2026', 'Version 2 · Dec 20, 2026', 'Version 1 · Dec 12, 2026']);
+    const stranded = card(page, orphan);
+    await expect(otherVersions(page).filter({ hasText: 'Written on a version the service no longer keeps' })).toHaveCount(1);
+    await expect(where(stranded)).toHaveText(/^Version 3 · Page 1/);
+    await expect(stranded.locator('button.note-number')).toHaveCount(0);
+    await expect(stranded.locator('span.note-number')).toHaveCount(1);
+    await stranded.locator('.pdf-note-text').click();
+    await stranded.locator('textarea').fill('Edited from the list of other versions');
+    await stranded.locator('textarea').press('Enter');
+    await expect.poll(() => orphan.body).toBe('Edited from the list of other versions');
+    assert.deepEqual(share.downloads, [2, 1, 2, 3, 4], 'editing it opened nothing');
+    await shot(page, '33-versions-fourth');
+    await inDark(page, '33-versions-fourth-dark');
+    await deleteButton(stranded).click();
+    await expect(items(page)).toHaveCount(4);
+    assert.ok(orphan.deletedAt);
+    // The author stops keeping a version the menu still lists: choosing it says so, and the menu drops it.
+    share.versions[0].pdf = null;
+    await versionMenu(page).selectOption('1');
+    await expect(page.locator('.share-banner[role="alert"]')).toHaveText('Version 1 can no longer be opened.');
+    await expect(versionMenu(page)).toHaveValue('4');
+    await expect(options).toHaveText(['Version 4 (latest) · Dec 22, 2026', 'Version 2 · Dec 20, 2026']);
+    await context.close();
+  }
+
+  // 9. Sending: the author has nothing of a comment, an edit or a deletion until the reviewer sends.
+  {
+    const TOKEN = 'tok_sending_paper_123456';
+    const OTHER = 'tok_sending_other_123456';
+    const share = mock.addShare(TOKEN, 'shr_sending01', 'Papilot: Structured Review Loops for LaTeX Papers');
+    mock.addShare(OTHER, 'shr_sending02', 'Another Paper');
+    const reviewer = mock.addReviewer(share, 'Ada Lovelace');
+    const had = mock.addComment(share, reviewer, 'Define the loop before this paragraph.', { rect: [0.3, 0.2, 0.3, 0.2] });
+    const kept = mock.addComment(share, reviewer, 'Cite the earlier system here.', { rect: [0.6, 0.3, 0.6, 0.3] });
+    const earlier = mock.addComment(share, reviewer, 'Left unsent on an earlier visit.', { rect: [0.4, 0.45, 0.4, 0.45], sent: false });
+    const context = await dated();
+    await remember(context, share, reviewer);
+    const page = await openTab(context, 'sending');
+    const asked = [];
+    page.on('dialog', dialog => {
+      asked.push(`${dialog.type()}: ${dialog.message()}`);
+      void dialog.dismiss();
+    });
+    const count = foot(page).locator('.share-send-count');
+    const failure = foot(page).locator('[role="alert"]');
+    await openPaper(page, TOKEN);
+    await expect(items(page)).toHaveCount(3);
+    await expect(page.locator('.share-version')).toHaveCount(0);
+
+    // A comment the author has says nothing. One it does not have says so, and the foot counts what a send would
+    // deliver, says until when the link works, and has the button. A visit that only reads is free to leave.
+    await expect(unsentMark(card(page, had))).toHaveCount(0);
+    await expect(unsentMark(card(page, earlier))).toHaveText('Not sent');
+    await expect(foot(page)).toHaveCount(1);
+    await expect(count).toHaveText('1 comment not sent');
+    await expect(foot(page)).toContainText('This link works until Jan 26, 2027.');
+    await expect(sendButton(page)).toBeVisible();
+    await expect(foot(page).locator('.share-brand-link')).toHaveCount(0);
+    await leavesFreely(page, 'a visit that wrote nothing does not ask, whatever an earlier one left unsent');
+    await shot(page, '34-send-one-unsent');
+
+    // An edit of a comment the author has reads differently from a comment it never had. Leaving now asks.
+    await editCard(card(page, kept), 'Cite the earlier system, and say how this differs.');
+    await expect(unsentMark(card(page, kept))).toHaveText('Edited, not sent');
+    await expect(count).toHaveText('2 comments not sent');
+    assert.equal(await leaveAsks(page), true, 'this visit changed a comment and has not sent it');
+    // A deletion of a comment the author has is delivered by a send too.
+    await deleteButton(card(page, had)).click();
+    await expect(items(page)).toHaveCount(2);
+    await expect(count).toHaveText('3 changes not sent');
+    assert.deepEqual(delivered(share), ['Define the loop before this paragraph.', 'Cite the earlier system here.'], 'the author has nothing of this yet');
+    assert.deepEqual(share.sends, []);
+    await shot(page, '35-send-changes');
+    await inDark(page, '35-send-changes-dark');
+
+    // A send that fails says so in the foot. Nothing is lost, and the button sends again.
+    share.failSends = 1;
+    await sendButton(page).click();
+    await expect(failure).toHaveText('Could not send your comments.');
+    await expect(count).toHaveText('3 changes not sent');
+    await expect(unsentMark(card(page, kept))).toHaveText('Edited, not sent');
+    assert.deepEqual(share.sends, []);
+    await page.route('**/api/s/send', route => route.abort('failed'), { times: 1 });
+    await sendButton(page).click();
+    await expect(failure).toHaveText('Could not send your comments. Check your connection and try again.');
+    await expect(sendButton(page)).toBeFocused();
+    await shot(page, '36-send-failed');
+    assert.equal(await leaveAsks(page), true);
+
+    // While it sends, the button says so, and a second press sends nothing more. A change made meanwhile waits for it.
+    const release = hold(share, 'send');
+    await sendButton(page).click();
+    const sending = foot(page).getByRole('button', { name: 'Sending…' });
+    await expect(sending).toHaveAttribute('aria-disabled', 'true');
+    await expect(failure).toHaveCount(0);
+    await expect.poll(() => share.held.send).toBe(1);
+    await sending.click({ force: true });
+    await sending.press('Enter');
+    await expect(sending).toBeFocused();
+    assert.equal(await leaveAsks(page), true, 'a send is in flight');
+    const writes = share.writes.length;
+    await editCard(card(page, earlier), 'Left unsent, and changed while the others were sent.');
+    await expect(card(page, earlier).locator('.share-comment-status')).toHaveText('Saving…');
+    await page.waitForTimeout(300);
+    assert.equal(share.held.send, 1, 'one send is in flight');
+    assert.equal(share.writes.length, writes, 'the change waits for the send');
+    await shot(page, '37-sending');
+    release();
+    // The send delivered what the service had; the change made meanwhile is the reviewer's alone again.
+    await expect(card(page, earlier).locator('.pdf-note-text')).toHaveText('Left unsent, and changed while the others were sent.');
+    await expect(unsentMark(card(page, earlier))).toHaveText('Edited, not sent');
+    await expect(unsentMark(card(page, kept))).toHaveCount(0);
+    await expect(count).toHaveText('1 comment not sent');
+    assert.deepEqual(share.sends, [3]);
+    assert.deepEqual(delivered(share), ['Cite the earlier system, and say how this differs.', 'Left unsent on an earlier visit.']);
+
+    // By keyboard, with an edit still open in the panel: it is saved first, so the send delivers what is on screen.
+    // The foot then says the comments were sent, takes the keyboard, and no card says anything.
+    await editButton(card(page, kept)).click();
+    await card(page, kept).locator('textarea').fill('Cite the earlier system. Typed, then sent without saving first.');
+    await sendButton(page).focus();
+    await page.keyboard.press('Enter');
+    await expect(sentLine(page)).toHaveText('Sent to the author.');
+    await expect(sentLine(page)).toHaveAttribute('role', 'status');
+    await expect(sentLine(page)).toBeFocused();
+    await expect(sendButton(page)).toHaveCount(0);
+    await expect(page.locator('.share-comment-status')).toHaveCount(0);
+    assert.deepEqual(share.sends, [3, 2]);
+    assert.deepEqual(delivered(share), ['Cite the earlier system. Typed, then sent without saving first.', 'Left unsent, and changed while the others were sent.']);
+    await leavesFreely(page, 'everything is sent');
+    await shot(page, '38-sent');
+    await inDark(page, '38-sent-dark');
+
+    // The line stays until something is pending again. An edit that cannot be saved stops the send: the author would
+    // get the old text.
+    await editCard(card(page, earlier), 'Changed again.');
+    await expect(sentLine(page)).toHaveCount(0);
+    await expect(count).toHaveText('1 comment not sent');
+    await editButton(card(page, kept)).click();
+    await card(page, kept).locator('textarea').fill('This one does not reach the service.');
+    share.failWrites = 1;
+    await sendButton(page).focus();
+    await page.keyboard.press('Enter');
+    await expect(failure).toHaveText('One of your comments is not saved.');
+    await expect(card(page, kept).locator('[role="alert"]')).toHaveText('Could not save');
+    assert.deepEqual(share.sends, [3, 2]);
+    await card(page, kept).getByRole('button', { name: 'Discard changes' }).click();
+
+    // Another link in this tab asks first while this visit's comments are not sent.
+    await page.evaluate(token => { location.hash = `#${token}`; }, OTHER);
+    await expect.poll(() => asked.splice(0)).toEqual(['confirm: Open the other paper? Your comments on this one are not sent yet.']);
+    await expect.poll(() => page.evaluate(() => location.hash)).toBe(`#${TOKEN}`);
+
+    // The link ends with comments unsent. Its screen keeps them, to be copied, beside text that was not saved.
+    await addNote(page, 'Written just before the link ended.', [0.5, 0.6]);
+    await expect(items(page)).toHaveCount(3);
+    await editButton(card(page, kept)).click();
+    await card(page, kept).locator('textarea').fill('Typed and never saved.');
+    share.status = 'expired';
+    await refocus(page);
+    await expect(page.getByRole('heading', { name: 'This share link has expired' })).toBeFocused();
+    await expect(page.locator('.share-state-unsent p')).toHaveText('2 comments were not sent. Copy them to keep them.');
+    await expect(page.locator('.share-state-unsent textarea')).toHaveValue(/^Page 1\nChanged again\.\n\nPage 1\n(> .+\n)?Written just before the link ended\.$/);
+    await expect(page.locator('.share-state-unsent textarea')).toHaveJSProperty('readOnly', true);
+    await expect(page.locator('.share-state-unsaved textarea')).toHaveValue('Typed and never saved.');
+    await leavesFreely(page, 'nothing is left to send');
+    await shot(page, '39-expired-with-unsent');
+    await inDark(page, '39-expired-with-unsent-dark');
+    await context.close();
+  }
+
+  // 10. Versions and sending on a 360px phone, light and dark, the dark one with reduced motion.
+  for (const scheme of ['light', 'dark']) {
+    const TOKEN = `tok_rounds_phone_${scheme}_12345`;
+    const share = mock.addShare(TOKEN, `shr_rounds_phone_${scheme}`, 'Structured Review Loops for LaTeX Papers', { pdf: await buildDraftPdf(), pageCount: DRAFT_PAGES });
+    share.versions[0].createdAt = '2026-12-12T09:00:00.000Z';
+    const reviewer = mock.addReviewer(share, 'Katherine Johnson');
+    const carried = mock.addComment(share, reviewer, 'Use the full name on first mention.', { kind: null, rect: [0.2, 0.3, 0.6, 0.32], rects: [[0.2, 0.3, 0.6, 0.32]], quote: 'structured review loops' });
+    mock.addComment(share, reviewer, 'This paragraph repeats the abstract.', { rect: [0.7, 0.5, 0.7, 0.5] });
+    mock.addVersion(share).createdAt = '2026-12-20T08:05:00.000Z';
+    mock.place(carried, 2);
+    mock.addComment(share, reviewer, 'Tighten the introduction framing here.', { rect: [0.3, 0.12, 0.3, 0.12], sent: false });
+    const context = await browser.newContext({
+      viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true, colorScheme: scheme, locale: 'en-US', timezoneId: 'UTC',
+      reducedMotion: scheme === 'dark' ? 'reduce' : 'no-preference',
+    });
+    await remember(context, share, reviewer);
+    const page = await openTab(context, `rounds phone ${scheme}`);
+    await openPaper(page, TOKEN);
+    const drawer = page.locator('dialog.share-comments-drawer[open]');
+    const height = async target => Math.round((await target.boundingBox()).height);
+
+    // The toolbar keeps to one line with the version menu in it, and nothing runs off the screen.
+    await expect(versionMenu(page)).toHaveValue('2');
+    await expect(page.locator('.share-version-short')).toHaveText('v2');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'nothing is wider than the screen');
+    assert.ok(await height(page.locator('.pdf-toolbar')) <= 60, 'the toolbar is one line');
+    assert.ok(await height(page.locator('.share-version')) >= 36, 'the version menu is a touch target');
+    await shot(page, `40-phone-versions-${scheme}`);
+
+    await page.locator('.share-comments-toggle').tap();
+    await expect(drawer.locator('.note-list > li')).toHaveCount(3);
+    await expect(drawer.locator('.share-other-versions .note-list > li')).toHaveCount(1);
+    await expect(drawer.locator('.share-send-count')).toHaveText('1 comment not sent');
+    const send = drawer.getByRole('button', { name: 'Send', exact: true });
+    assert.ok(await height(send) >= 36, 'Send is a touch target');
+    await expect(send).toBeInViewport({ ratio: 1 });
+    await shot(page, `41-phone-send-${scheme}`);
+    await send.tap();
+    await expect(drawer.locator('.share-sent')).toHaveText('Sent to the author.');
+    assert.deepEqual(share.sends, [1]);
+    await shot(page, `42-phone-sent-${scheme}`);
+
+    // A newer version is announced in the drawer, which covers the page; its button closes the drawer and opens it.
+    mock.addVersion(share).createdAt = '2026-12-21T08:05:00.000Z';
+    await refocus(page);
+    const notice = drawer.locator('.share-version-notice');
+    await expect(notice).toContainText('The author shared version 3.');
+    const open = notice.getByRole('button', { name: 'Open version 3' });
+    assert.ok(await height(open) >= 36 && await height(notice.getByRole('button', { name: 'Close' })) >= 36, 'the notice has touch targets');
+    await shot(page, `43-phone-version-notice-${scheme}`);
+    await open.tap();
+    await expect(drawer).toHaveCount(0);
+    await expect(versionMenu(page)).toHaveValue('3');
+    await expect(page.locator('.share-version-notice')).toHaveCount(0);
+    await shot(page, `44-phone-versions-third-${scheme}`);
     await context.close();
   }
 
