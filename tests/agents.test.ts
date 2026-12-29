@@ -1263,6 +1263,59 @@ for (const result of [true, false]) test(`Claude publishes public text immediate
   } finally { agent.close(); }
 });
 
+for (const timing of ['delayed', 'replayed', 'interrupted', 'error']) test(`Claude withholds private diagnostics across question declarations (${timing})`, async () => {
+  const fake = fakeClaude(async function* (options) {
+    const questions = [{ question: 'Key?', secret: true }];
+    const declaration = { type: 'assistant', message: { id: 'question', content: [
+      { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions } },
+    ] } };
+    if (timing === 'replayed') yield declaration;
+    await options.canUseTool('AskUserQuestion', { questions }, { signal: new AbortController().signal, toolUseID: 'ask' });
+    const text = 'Rejected private-fixture';
+    yield { type: 'assistant', message: { id: 'diagnostic', content: [{ type: 'text', text }] } };
+    if (timing === 'interrupted') { options.abortController.abort(); return; }
+    if (timing === 'error') {
+      yield { type: 'assistant', error: 'invalid_request', message: { id: 'failure', content: [
+        { type: 'tool_use', name: 'Read', id: 'read', input: {} },
+      ] } };
+    } else yield declaration;
+    yield { type: 'result', subtype: 'success', is_error: true, result: text };
+  });
+  const agent = new ClaudeAgent(fake.load, () => null);
+  const seen = events(agent);
+  try {
+    agent.on('request', request => agent.respond(request.id, { answers: { 0: { answers: ['private-fixture'] } } }));
+    const { thread } = await agent.request('thread/start', { cwd: '/work' });
+    await agent.request('turn/start', { threadId: thread.id });
+    assert.equal((await completed(seen)).status, timing === 'interrupted' ? 'interrupted' : 'failed');
+    assert.doesNotMatch(JSON.stringify(seen), /private-fixture/);
+  } finally { agent.close(); }
+});
+
+test('Claude settles a shorter repeated prefix at stop, preserving the streamed identity', () => {
+  const texts = new ClaudeText();
+  texts.startMessage('msg');
+  texts.complete('msg', 0, 'Done.');
+  assert.equal([...texts.takeReplies()].length, 1);
+  const id = texts.delta(2, '  Done').id;
+  texts.complete('msg', 0, 'Done.');
+  assert.deepEqual([...texts.takeReplies()], []);
+  texts.blockBoundary(2, true);
+  assert.deepEqual([...texts.pendingIds('msg')], []);
+  assert.deepEqual([...texts.takeReplies()].map(row => [row.id, row.text]), [[id, 'Done.']]);
+});
+
+test('Claude masks sibling blocks and compact diagnostic envelopes, preserving independent replies', () => {
+  const texts = new ClaudeText();
+  const group = Symbol();
+  const first = texts.complete('msg', 0, 'Invalid answer', undefined, false, group).id;
+  const second = texts.complete('msg', 1, 'private-fixture', undefined, false, group).id;
+  texts.complete('msg', 0, 'Checked.');
+  const third = texts.complete('next', 0, 'Rejected ', 'a').id;
+  const fourth = texts.complete('next', 0, 'private-fixture', 'b').id;
+  assert.deepEqual([...texts.terminalReplies(['Invalid answer', 'Rejected private-fixture'])], [first, second, third, fourth]);
+});
+
 test('Claude leaves an open exact repeat pending until the stopped block has its own compact final', () => {
   const texts = new ClaudeText();
   texts.startMessage('msg');

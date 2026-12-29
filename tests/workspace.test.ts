@@ -338,6 +338,16 @@ test('Claude streamed replies keep explicit state through completion, recovery a
     await notify('item/completed', { item: { id: 'msg_reply:1', type: 'agentMessage', text: 'Checking the table.' } });
     const first = f.store.items(f.task.id)[0];
     assert.equal(first.status, 'completed');
+    // A replay can be discarded on either side of the flush timer. Clients
+    // that read the duplicate need a full refresh after a persisted delete.
+    await notify('item/agentMessage/delta', { itemId: 'duplicate', delta: first.text });
+    flush();
+    const revision = f.store.itemsSince(f.task.id).revision;
+    await notify('item/agentMessage/discard', { itemId: 'duplicate' });
+    await notify('item/agentMessage/discard', { itemId: 'msg_reply:1' });
+    const update = f.store.itemsSince(f.task.id, revision);
+    assert.equal(update.partial, undefined);
+    assert.deepEqual(update.items, [first]);
     // A resumed block can already exist in storage without the new status.
     const second = { ...first, id: `${f.task.id}:turn-new:msg_reply:2`, text: 'Checking', status: undefined, createdAt: first.createdAt + 1 };
     f.store.saveItem(second);
@@ -2449,6 +2459,94 @@ for (const flag of ['secret', 'isSecret']) {
         assert.doesNotMatch(JSON.stringify([rows, task]), /private-fixture/);
       });
     }
+  }
+}
+
+for (const early of [true, false]) {
+  for (const failure of ['result', 'throw']) {
+    for (const join of ['', ' ', '\n']) {
+      test(`Claude masks split diagnostics after reopening (${early ? 'early' : 'late'}, ${failure}, ${JSON.stringify(join)})`, async () => {
+        const { turn, task, rows } = await reopenedClaudeTurn(async function* ({ options }) {
+          const key = { question: 'Key?', secret: early };
+          const reply = await options.canUseTool('AskUserQuestion', { questions: [key] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+          const answer = reply.updatedInput.answers['Key?'];
+          const parts = join ? ['Rejected', 'key', answer] : ['Rejected ', answer];
+          const error = parts.join(join);
+          const declaration = { type: 'assistant', message: { id: 'late', content: [
+            { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions: [{ ...key, secret: true }] } },
+          ] } };
+          yield { type: 'assistant', uuid: 'other', message: { id: 'm', content: [{ type: 'text', text: 'Checked.' }] } };
+          const final = { type: 'assistant', uuid: 'split', message: { id: 'm', content: parts.map(text => ({ type: 'text', text })) } };
+          yield final;
+          if (failure === 'throw') {
+            if (!early) yield declaration;
+            throw new Error(error);
+          }
+          yield { type: 'result', subtype: 'error_during_execution', errors: [error] };
+          if (!early) yield declaration;
+          yield final;
+        });
+        assert.equal(turn.status, 'failed');
+        assert.equal(task.error, PRIVATE_TURN_FAILURE.error);
+        assert.deepEqual(rows.filter(row => row.type === 'assistant').map(row => row.text),
+          ['Checked.', ...Array(join ? 3 : 2).fill(PRIVATE_TURN_FAILURE.error)]);
+        assert.doesNotMatch(JSON.stringify([rows, task]), /private-fixture/);
+      });
+    }
+  }
+}
+
+for (const index of [0, 1]) {
+  for (const stopped of [true, false]) {
+    test(`Claude discards a complete UUID stream replay after reopening (index ${index}, stopped ${stopped})`, async () => {
+      const { turn, task, rows } = await reopenedClaudeTurn(async function* () {
+        const id = 'msg_replay';
+        const stream = (type: string, extra = {}) => ({ type: 'stream_event', uuid: type, event: { type, index, ...extra } });
+        for (let i = 0; i < 2; i++) {
+          yield stream('message_start', { message: { id } });
+          yield stream('content_block_start', { content_block: { type: 'text', text: '' } });
+          yield stream('content_block_delta', { delta: { type: 'text_delta', text: 'Done.' } });
+          if (stopped) yield stream('content_block_stop');
+          yield { type: 'assistant', uuid: 'u', message: { id, content: [{ type: 'text', text: 'Done.' }] } };
+          yield stream('message_stop');
+        }
+        yield { type: 'result', subtype: 'success', is_error: false };
+      });
+      assert.equal(turn.status, 'completed');
+      assert.deepEqual(rows.filter(row => row.type === 'assistant').map(row => [row.text, row.status]), [['Done.', 'completed']]);
+      assert.equal(openTurns(rows.map(row => [row]), task).has(turn.id), false);
+    });
+  }
+}
+
+for (const [first, second] of [[0, 0], [1, 1], [0, 1], [1, 2]]) {
+  for (const ending of ['stop', 'result', 'continue', 'append']) {
+    test(`Claude settles a shorter prefix before stop after reopening (${first} → ${second}, ${ending})`, async () => {
+      const { turn, task, rows } = await reopenedClaudeTurn(async function* () {
+        const id = 'msg_short';
+        const stream = (type: string, index: number, extra = {}) => ({ type: 'stream_event', event: { type, index, ...extra } });
+        const delta = (index: number, text: string) => stream('content_block_delta', index, { delta: { type: 'text_delta', text } });
+        const final = (text: string) => ({ type: 'assistant', message: { id, content: [{ type: 'text', text }] } });
+        yield stream('message_start', first, { message: { id } });
+        yield stream('content_block_start', first);
+        yield delta(first, 'Done.');
+        yield stream('content_block_stop', first);
+        yield final('Done.');
+        yield stream('content_block_start', second);
+        yield delta(second, 'Done');
+        yield final('Done.');
+        const more = ending === 'continue' || ending === 'append';
+        if (more) yield delta(second, ending === 'continue' ? '. Next.' : ' Next.');
+        if (ending !== 'result') yield stream('content_block_stop', second);
+        if (more) yield final('Done. Next.');
+        yield { type: 'result', subtype: 'success', is_error: false };
+      });
+      assert.equal(turn.status, 'completed');
+      assert.deepEqual(rows.filter(row => row.type === 'assistant').map(row => [row.text, row.status]), [
+        ['Done.', 'completed'], [ending === 'continue' || ending === 'append' ? 'Done. Next.' : 'Done.', 'completed'],
+      ]);
+      assert.equal(openTurns(rows.map(row => [row]), task).has(turn.id), false);
+    });
   }
 }
 

@@ -387,6 +387,8 @@ async function privateAssistant({ Store, Workspace, ClaudeAgent, InertAgent, tem
   const reader = new Store(store.file);
   const app = await open({ status: 'running' });
   const observations = [];
+  const split = terminal.startsWith('split');
+  const delayed = terminal === 'delayed' || terminal === 'declaration' || terminal === 'redeclaration';
   const inspect = async () => {
     app.items = reader.items(T);
     Object.assign(app.task, reader.task(T));
@@ -394,20 +396,26 @@ async function privateAssistant({ Store, Workspace, ClaudeAgent, InertAgent, tem
     await expect(app.panel.locator('.answered-questions dd')).toHaveText('Answered privately');
     if (app.task.status === 'failed') {
       await expect(app.panel.locator('.task-error p')).toHaveText(app.task.error);
-      await expect(app.panel.locator('.message.assistant')).toContainText(app.task.error);
+      await expect(app.panel.locator('.message.assistant').last()).toContainText(app.task.error);
     }
     observations.push([app.items, await app.panel.innerHTML()]);
   };
   const claude = new ClaudeAgent(async () => async function* ({ options }) {
     const questions = [{ question: 'Key?', isSecret: true }];
+    const declaration = { type: 'assistant', message: { id: 'question', content: [
+      { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions } },
+    ] } };
+    if (terminal === 'redeclaration') yield declaration;
     const reply = await options.canUseTool('AskUserQuestion', { questions }, { signal: new AbortController().signal, toolUseID: 'ask' });
     const text = 'Rejected ' + reply.updatedInput.answers['Key?'];
-    const final = { type: 'assistant', uuid: 'final', message: { id: 'm', content: [{ type: 'text', text }] } };
+    const parts = split ? ['Rejected ', reply.updatedInput.answers['Key?']] : [text];
+    const final = { type: 'assistant', uuid: 'final', message: { id: 'm', content: parts.map(text => ({ type: 'text', text })) } };
     yield final;
+    if (terminal === 'declaration' || terminal === 'redeclaration') yield declaration;
     // Keep the generator suspended until Chromium has rendered the snapshot
     // from a separate SQLite connection, however long that takes on CI.
-    if (terminal === 'delayed') await inspect();
-    if (terminal === 'throw') throw new Error(text);
+    if (delayed) await inspect();
+    if (terminal === 'throw' || terminal === 'split-throw') throw new Error(text);
     yield { type: 'result', subtype: 'success', is_error: true, result: text };
     if (terminal === 'replay') yield final;
   }, () => null);
@@ -422,9 +430,9 @@ async function privateAssistant({ Store, Workspace, ClaudeAgent, InertAgent, tem
     await workspace.enqueue(T, 'Ask for a key.', 'ask', false);
     assert.equal((await finished).status, 'failed');
     await inspect();
-    assert.equal(observations.length, terminal === 'delayed' ? 2 : 1);
+    assert.equal(observations.length, delayed ? 2 : 1);
     assert.doesNotMatch(JSON.stringify(observations), /private-fixture/);
-    assert.deepEqual(app.items.filter(row => row.type === 'assistant').map(row => row.text), [app.task.error]);
+    assert.deepEqual(app.items.filter(row => row.type === 'assistant').map(row => row.text), Array(split ? 2 : 1).fill(app.task.error));
   } finally {
     await app.context.close();
     workspace.close(); reader.close(); store.close();
@@ -460,7 +468,7 @@ async function answeredFailure() {
     }));
     await finished;
     question = store.item(T, id);
-    for (const terminal of ['delayed', 'throw', 'replay']) {
+    for (const terminal of ['delayed', 'declaration', 'redeclaration', 'throw', 'replay', 'split-result', 'split-throw']) {
       await privateAssistant({ Store, Workspace, ClaudeAgent, InertAgent, temp }, terminal);
     }
     for (const flag of ['secret', 'isSecret']) for (const terminal of ['errors', 'is_error']) {

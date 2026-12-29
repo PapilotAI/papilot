@@ -2798,6 +2798,16 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     }
     const eventTurn = p.turnId || p.turn?.id;
     if (eventTurn && task.turnId && eventTurn !== task.turnId) return;
+    if (method === 'item/agentMessage/discard') {
+      // Replayed deltas may already have crossed the live-item flush timer.
+      const id = `${task.id}:${p.turnId}:${p.itemId}`;
+      const row = this.liveItems.get(id) || this.store.item(task.id, id);
+      if (row?.type === 'assistant' && row.status === 'inProgress') {
+        this.liveItems.delete(id);
+        this.store.deleteItem(task.id, id);
+      }
+      return;
+    }
     if (method === 'item/diagnosticPrivacy') {
       const id = `${task.id}:${p.turnId}:${p.itemId}`;
       const row = this.liveItems.get(id) || this.store.item(task.id, id);
