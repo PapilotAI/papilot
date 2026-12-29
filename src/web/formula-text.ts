@@ -138,7 +138,7 @@ function clean(root: HTMLElement) {
   });
 }
 
-/** The selection as text and HTML with its formulas as LaTeX, or null to copy natively. */
+/** The selection with formulas and question rows restored, or null to copy natively. */
 export function selectionWithFormulas(selection: Selection): { text: string; html: string } | null {
   if (selection.isCollapsed || !selection.rangeCount) return null;
   const doc = selection.getRangeAt(0).startContainer.ownerDocument!, holder = doc.createElement('div');
@@ -162,7 +162,9 @@ export function selectionWithFormulas(selection: Selection): { text: string; htm
     }
     holder.append(part);
   }
-  if (!found) return null;
+  // A partial question selection can cross rows and shortcuts without
+  // touching the math in the prompt or the other options.
+  if (!found && !holder.querySelector('.answer-option, .answer-label, .answer-description, .answer-key')) return null;
   clean(holder);
   const html = holder.innerHTML;
   // Only a rendered element knows its line breaks, table cells and code.
@@ -173,7 +175,7 @@ export function selectionWithFormulas(selection: Selection): { text: string; htm
   return { text, html };
 }
 
-/** Copies a selection that includes a formula as LaTeX; other selections copy natively. */
+/** Copy formulas as LaTeX and question rows without keyboard hints. */
 export function copyWithFormulas(event: ReactClipboardEvent<HTMLElement>) {
   if (event.defaultPrevented || (event.target as Element).closest?.('input, textarea')) return;
   const selection = event.currentTarget.ownerDocument.getSelection();

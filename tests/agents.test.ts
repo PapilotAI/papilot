@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AntigravityAgent, ClaudeAgent, GlmAgent, findExecutable, glmEndpoint, groupModels } from '../src/server/agents.ts';
+import { ClaudeText } from '../src/server/claude-text.ts';
 import { runWorkflowHelper } from '../src/server/collaboration.ts';
 import { CursorAgent, helpersBesideSdk, type CursorSdk } from '../src/server/cursor.ts';
 import { isAgyCatalogTimeout, listAgyModels, parseAgyModels } from '../bin/agy-cli.mjs';
@@ -1172,6 +1173,18 @@ for (const platform of ['win32', 'darwin', 'linux'] as const) test(`Claude print
       }
     }
   } finally { agent.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Claude keeps reply and diagnostic identities separate across reused and replayed envelopes', () => {
+  const texts = new ClaudeText();
+  const reply = texts.complete('msg', 0, 'Done.', 'same');
+  const error = texts.complete('msg', 0, 'Done.', 'same', true);
+  assert.notEqual(error, reply);
+  assert.equal(texts.complete('msg', 0, 'Done.', 'same', true), error);
+  assert.equal(texts.complete('msg', 0, 'Done.', 'same'), reply);
+  const plain = texts.complete('msg', 0, 'Next.');
+  const diagnostic = texts.complete('msg', 0, 'Next.', undefined, true);
+  assert.equal(new Set([reply, error, plain, diagnostic]).size, 4);
 });
 
 for (const transport of ['sdk', 'cli'] as const) test(`Claude ${transport} matches streamed text blocks after thinking to their final messages`, async () => {

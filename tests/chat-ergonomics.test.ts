@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AgentQuestion, TimelineItem } from '../src/shared.ts';
 import { resolveQuoteOffset } from '../src/web/chat-search.ts';
-import { copyLayout, formulaSource, renderedRange, sourceBetween, withWholeFormulas, type TextPiece } from '../src/web/formula-text.ts';
+import { copyLayout, formulaSource, renderedRange, selectionWithFormulas, sourceBetween, withWholeFormulas, type TextPiece } from '../src/web/formula-text.ts';
 import { AnsweredQuestions } from '../src/web/question-card.tsx';
 import { answerPayload, answersTo, chooseOption, digitOf, isAnswered, nextOpenQuestion, questionFocusTarget, takesOwnAnswer, typingPauseLeft, writeAnswer } from '../src/web/question-draft.ts';
 import { canScrollInDirection, ScrollFollow, verticalDelta } from '../src/web/scroll-follow.ts';
@@ -38,6 +38,29 @@ test('question clipboard rows keep option text and descriptions separate and omi
     assert.equal(copyLayout(element('SPAN', '', text, 'none')), 'omit');
     assert.equal(copyLayout(element('SMALL', '', element('P', ''))), 'keep');
   }
+});
+
+test('plain question selections clean shortcut badges even without a formula', () => {
+  // Model the rows in a cloned range. Only a block replacement starts a new line.
+  const pieces = ['1. The original', '2', 'Neither'];
+  const rows = ['answer-label', 'answer-key', 'answer-label'].map((name, index) => ({
+    name, classList: { contains: (key: string) => key === name }, style: {}, dataset: {}, attributes: [],
+    childNodes: [pieces[index]],
+    remove() { pieces[index] = ''; },
+    replaceWith() { pieces[index] += '\n'; },
+  }));
+  const doc = {
+    body: { append() {} },
+    createElement: () => ({
+      ownerDocument: doc, style: {}, append() {}, remove() {},
+      querySelector: (selector: string) => rows.find(row => selector.split(/,\s*/).includes('.' + row.name)),
+      querySelectorAll: (selector: string) => selector === '*' ? rows : [],
+      get innerText() { return pieces.join(''); },
+    }),
+  };
+  const range = { startContainer: { ownerDocument: doc }, endContainer: {}, cloneContents() {} };
+  const selection = { rangeCount: 1, getRangeAt: () => range } as unknown as Selection;
+  assert.equal(selectionWithFormulas(selection)?.text, '1. The original\nNeither');
 });
 
 test('a quote holds the LaTeX of every formula it touches, whole', () => {

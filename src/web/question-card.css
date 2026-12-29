@@ -167,6 +167,8 @@
 }
 
 .answer-key {
+  -webkit-user-select: none;
+  user-select: none;
   flex: none;
   display: inline-grid;
   place-items: center;

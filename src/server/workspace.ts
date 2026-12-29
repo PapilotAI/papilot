@@ -2933,7 +2933,8 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         data: { role: latestTask.mode === 'review' ? 'review' : 'edit', status, finishedAt, ...(this.projectName(latestTask.projectId) ? { projectName: this.projectName(latestTask.projectId) } : {}) },
       }, true);
       this.settleHandoff(task, eventTurn, status === 'completed');
-      if (status !== 'completed') this.store.settleSteps(task.id);
+      if (status === 'completed') this.store.settleAnsweredQuestions(task.id, eventTurn);
+      else this.store.settleSteps(task.id);
       const ended = { turnId: null, pendingRunId: null, failedRunId: status === 'failed' ? run.id : null, ...(latestTask.manualTurn ? { manualTurn: null } : {}), error: p.turn.error?.message ? turnDiagnostic(run, p.turn.error.message) : null };
       // A completed turn builds; publish() holds that build for the action.
       if (status === 'completed') this.store.updateTask(task.id, { ...ended, status: 'building' });
