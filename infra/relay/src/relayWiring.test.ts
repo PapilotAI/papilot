@@ -1071,7 +1071,8 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
               svc,
               new Request(shareOrigin + path, {
                 method,
-                headers: auth,
+                headers:
+                  body === undefined ? auth : { "Content-Type": "application/json", ...auth },
                 ...(body === undefined ? {} : { body: JSON.stringify(body) }),
               }),
             ).pipe(
@@ -1097,6 +1098,7 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
                   {},
                   { code: "code-" + n, verifier: "v".repeat(43) },
                 );
+                expect(session.status).toBe(201);
                 const guest = yield* send<ShareParticipantCreateResponse>(
                   "POST",
                   "/api/s/participants",
