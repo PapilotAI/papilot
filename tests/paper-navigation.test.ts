@@ -8,6 +8,7 @@ import type { Root } from 'mdast';
 import { completionEdit, completionEnd, composerTrigger, paperObjects, rankMentions } from '../src/web/composer-mentions.tsx';
 import { needsPaperFiles, paperReference, referenceCandidates, remarkPaperReferences } from '../src/web/paper-reference.tsx';
 import { referenceFiles, sourceCompletions } from '../src/server/manuscript-completions.ts';
+import { windowsReferences } from './fixtures/windows-references.ts';
 
 test('workspace links convert one-based ranges to source coordinates, including Windows drives', () => {
   const roots = ['/Users/me/paper', '/tmp/task', 'C:\\Users\\me\\paper'];
@@ -503,6 +504,19 @@ test('truncated Windows listings check each unlisted reference form within its w
   assert.deepEqual(candidates('[chapter](<C:\\paper\\my dir\\_main.tex:7>)'), ['my dir/_main.tex']);
   assert.deepEqual(candidates('[part][p]\n\n[p]: part.tex:7\n[p]: shadow.tex:7\n[unused]: unused.tex:7'), ['part.tex']);
   assert.deepEqual(candidates('main.tex:7 file:///D:/other。备份,part.tex:7 [x](../part.tex:7) [web](https://example.org/part.tex:7)'), []);
+});
+
+test('truncated Windows listings confirm the directory even when the flattened name is listed', () => {
+  const roots = ['C:\\paper'];
+  for (const { text, file } of windowsReferences) {
+    assert.ok(needsPaperFiles(text, true), text);
+    assert.deepEqual(referenceCandidates([{ text }], [file.replace('/', '')], roots), [file], text);
+  }
+  for (const text of ['file://remote/chapters\\_main.tex:7', 'file://../../chapters\\_main.tex:7',
+    'file://./../chapters\\_main.tex:7', '> [x](\n>   <https://example.org/D&#38;E\\_main.tex:7>)',
+    '> ![x](\n>   <file:///D:/D&#38;E\\_main.tex:7>)']) {
+    assert.deepEqual(referenceCandidates([{ text }], [], roots), [], text);
+  }
 });
 
 test('truncated Windows listings confirm decoded CJK filenames before shorter suffixes', () => {

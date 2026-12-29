@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Markdown, MarkdownView, hasMath, normalizeMath } from '../src/web/markdown.tsx';
 import { FileReference, PaperNavigation, PaperReferencePlugin, remarkPaperReferences } from '../src/web/paper-reference.tsx';
 import { math } from '../src/web/math-plugins.ts';
+import { windowsReferences } from './fixtures/windows-references.ts';
 
 const render = (text: string) => renderToStaticMarkup(createElement(PaperNavigation.Provider,
   { value: { roots: ['/Users/chen/thesis-tasks/p-123'], jump() {} } }, createElement(Markdown, { text })));
@@ -294,6 +295,19 @@ test('quoted definitions, file URLs and mixed drives preserve Windows directorie
   assert.deepEqual([...html.matchAll(/title="Show in document · ([^"]+)"/g)].map(match => match[1]),
     ['D&amp;E/_main.tex:7', 'D&amp;E/_main.tex:7', 'chapters/_main.tex:7', 'chapters/_main.tex']);
   assert.ok(html.includes('<p>C:/paper/chapters\\_main.tex</p>'));
+});
+
+test('Windows location escapes, relative URLs and quoted destinations preserve directories', () => {
+  const roots = ['C:\\paper'], files = ['chapters/_main.tex', 'chapters_main.tex', 'D&E/_main.tex', 'D&E_main.tex'];
+  const text = windowsReferences.map(item => item.text).join('\n\n');
+  const html = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots, jump() {} } },
+    createElement(PaperReferencePlugin.Provider, { value: () => remarkPaperReferences(files, roots, true) },
+      createElement(MarkdownView, { text, math }))));
+  assert.deepEqual([...html.matchAll(/title="Show in document · ([^"]+)"/g)].map(match => match[1]),
+    windowsReferences.map(({ file }) => file.replace('&', '&amp;') + ':7'));
+  assert.match(render('chapters\\_main.tex\\#L7'), /Show in document · chapters_main.tex:7/);
+  assert.match(render('> [x](\n>   <D&#38;E\\_main.tex:7>)'), /Show in document · D&amp;E_main.tex:7/);
+  assert.doesNotMatch(render('[![x](main.tex:7)](https://example.org)'), /file-reference/);
 });
 
 test('ordinary Markdown escapes after a word ending in a colon stay escaped', () => {

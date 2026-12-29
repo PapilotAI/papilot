@@ -8,6 +8,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { chromium, expect } from './playwright.mjs';
+import { windowsReferences } from '../tests/fixtures/windows-references.ts';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-navigation-'));
 process.env.PAPILOT_DATA = path.join(temp, 'data');
@@ -175,7 +176,7 @@ try {
         '[part](part.tex)', '[part][pt]', '[pt]: part.tex', '[plain](D&E\\_main.tex)', '[named](D&amp;E\\_main.tex)',
         '[decimal](<D&#38;E\\_main.tex:7>)', '[hex][h]', '[h]: D&#x26;E\\_main.tex:7',
         '> [x][a]\n>\n> [a]:\n>   <D&#38;E\\_main.tex:7>', '[x](file:///C:\\paper\\D&amp;E\\_main.tex:7)',
-        'C:/paper/chapters\\_main.tex:7', '[x](C:/paper/chapters\\_main.tex)'] : []),
+        'C:/paper/chapters\\_main.tex:7', '[x](C:/paper/chapters\\_main.tex)', ...windowsReferences.map(item => item.text)] : []),
     ].join('\n\n') });
     const page = await open('notes', false, id, { projectRoot });
     const reply = page.locator('.message.assistant');
@@ -186,7 +187,8 @@ try {
       ? ['Part.tex:7', '章节/Intro.tex:7', '章节/Intro.tex:7', 'My Paper.tex:7', '章节/Intro.tex:7', ...Array(4).fill('chapters/_main.tex:7'),
         'main.tex:7', ...Array(3).fill('chapters/_main.tex:7'), 'Part.tex:7', 'my dir/_main.tex:7',
         'chapters/_main.tex', 'chapters/_main.tex', 'my dir/_main.tex', 'Part.tex', 'Part.tex',
-        'D&E/_main.tex', 'D&E/_main.tex', ...Array(4).fill('D&E/_main.tex:7'), 'chapters/_main.tex:7', 'chapters/_main.tex']
+        'D&E/_main.tex', 'D&E/_main.tex', ...Array(4).fill('D&E/_main.tex:7'), 'chapters/_main.tex:7', 'chapters/_main.tex',
+        ...windowsReferences.map(({ file }) => file + ':7')]
       : ['part.tex:7', '章节/intro.tex:7', '章节/intro.tex:7', '章节/intro.tex:7'])];
     await expect.poll(() => links.evaluateAll(nodes => nodes.map(node => node.title))).toEqual(expected.map(file => 'Show in document · ' + file));
     await expect(links.first()).toHaveText(base + 'main.tex:7');
@@ -209,6 +211,23 @@ try {
     }
     await page.close();
   }
+
+  // Only the flattened names are listed. Each missing directory must be
+  // confirmed before the renderer can recover its on-disk capitalization.
+  store.saveTask({ ...store.task('notes'), id: 'omitted-dirs', name: 'omitted-dirs', worktree: path.join(temp, 'notes') });
+  store.saveItem({ id: 'omitted-dirs:answer', taskId: 'omitted-dirs', type: 'assistant', createdAt: now,
+    text: windowsReferences.map(({ text }) => text.replace('_main', '_MAIN')).join('\n\n') });
+  const omittedDirs = await open('notes', false, 'omitted-dirs', { projectRoot: 'C:\\paper',
+    forcedListing: { files: ['chapters_main.tex', 'D&E_main.tex'], filesTruncated: true } });
+  const confirmations = () => omittedDirs.requests().then(requests => requests
+    .filter(request => request.url().endsWith('/tasks/omitted-dirs/reference-files'))
+    .flatMap(request => request.postDataJSON().files));
+  await expect.poll(confirmations).toEqual(['chapters/_MAIN.tex', 'D&E/_MAIN.tex']);
+  if (process.platform === 'win32') {
+    await expect.poll(() => omittedDirs.locator('.message.assistant .file-reference').evaluateAll(nodes => nodes.map(node => node.title)))
+      .toEqual(windowsReferences.map(({ file }) => 'Show in document · ' + file + ':7'));
+  }
+  await omittedDirs.close();
 
   // Isolate each spelling so a lookup triggered by another form cannot
   // supply the answer. Keep the confirmation endpoint and filesystem real.

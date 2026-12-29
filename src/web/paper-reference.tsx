@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { Definition, Link, Root, Parent, PhrasingContent } from 'mdast';
+import type { Definition, Image, Link, Root, Parent, PhrasingContent } from 'mdast';
 import { decodeString } from 'micromark-util-decode-string';
 import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
@@ -30,7 +30,10 @@ export function paperReference(raw: string, roots: string[], literal = false): P
   const value = literal ? raw : decodedHref(raw);
   if (value === null) return null;
   let file = slash(value);
-  if (/^file:\/\/\.\//i.test(file)) file = file.slice('file://./'.length);
+  // A dot authority denotes a workspace-relative URL. Windows chat also
+  // uses two dots here. Never remove parent segments from the path itself.
+  const relative = /^file:\/\/(\.{1,2})\//i.exec(file);
+  if (relative && (relative[1] === '.' || roots.some(root => windowsRoot.test(root)))) file = file.slice(relative[0].length);
   else if (/^file:/i.test(file)) {
     if (!/^file:\/\/(?:localhost)?\//i.test(file)) return null;
     file = slash(file.replace(/^file:\/\/(?:localhost)?/i, ''));
@@ -74,8 +77,20 @@ const afterLocation = String.raw`(?=${cjk.source})(?<=${fileLocation.source})`;
 // In the source, a character reference can end immediately before a
 // separator. Its semicolon belongs to the segment until CommonMark decodes it.
 const rawSegment = '(?:' + segmentChar.source + '|&#?[a-z0-9]+;)';
-const rawWindows = new RegExp(rawDrive.source + '|(?:' + referenceStart.source + '|' + afterLocation + ')' +
+const urlStart = String.raw`(?<![a-z0-9+.-])file:\/\/`;
+const relativeUrlStart = urlStart + String.raw`\.{1,2}\/`;
+const rawWindows = new RegExp(rawDrive.source + '|(?:' + referenceStart.source + '|' + afterLocation + '|' + relativeUrlStart + ')' +
   relativeLocation(rawSegment) + referenceEnd, 'giu');
+
+// A backslash before a line marker is a Markdown escape, not a directory
+// separator. Decode only the marker so the filename retains its raw spelling.
+const rawMarker = new RegExp(String.raw`(?<=${fileExtension.source})(?:\\[:#]|&#?[a-z0-9]+;)(?=L?\d)`, 'gi');
+function decodeMarkers(source: string) {
+  return source.replace(rawMarker, raw => {
+    const marker = decodeString(raw);
+    return marker === ':' || marker === '#' ? marker : raw;
+  });
+}
 
 // Decode entities between escapes. Keep a single Windows separator for
 // both \_ and \\_, without turning an escaped ampersand into an entity.
@@ -90,7 +105,7 @@ function windowsPath(raw: string) {
 function restorePaths(value: string, source: string, windows: boolean) {
   if (!source.includes('\\')) return value;
   let from = 0, restored = '';
-  for (const [raw] of source.matchAll(windows ? rawWindows : rawDrive)) {
+  for (const [raw] of decodeMarkers(source).matchAll(windows ? rawWindows : rawDrive)) {
     const unescaped = decodeString(raw);
     const at = value.indexOf(unescaped, from);
     if (at < 0) continue;
@@ -101,15 +116,17 @@ function restorePaths(value: string, source: string, windows: boolean) {
 }
 // CommonMark has already parsed the destination. Recover only its source
 // spelling, excluding the label and title, even for <paths with spaces>.
-function restoreDestination(node: Link | Definition, source: string, windows: boolean) {
+function restoreDestination(node: Link | Image | Definition, source: string, windows: boolean) {
   if (!node.position || (!fileScheme.test(node.url) && /^[a-z][a-z\d+.-]*:\/\//i.test(node.url))) return node.url;
   if (!windows && !/^[a-z]:/i.test(node.url)) return node.url;
-  const end = node.position.end.offset;
-  const tail = node.type === 'definition'
-    ? source.slice(node.position.start.offset, end).replace(/^\[(?:\\.|[^\]\\])*\]:[ \t]*(?:\r?\n[ \t>]*)?/, '')
-    : source.slice(node.children.at(-1)?.position?.end.offset ?? node.position.start.offset, end).replace(/^\[?\]\(\s*/, '').slice(0, -1);
+  const labelEnd = node.type === 'link' ? node.children.at(-1)?.position?.end.offset : undefined;
+  const spelling = source.slice(labelEnd ?? node.position.start.offset, node.position.end.offset);
+  const destination = node.type === 'definition'
+    ? spelling.replace(/^\[(?:\\.|[^\]\\])*\]:/, '')
+    : spelling.replace(/^(?:!?\[.*?)?\]\(/s, '').slice(0, -1);
+  const tail = destination.replace(/^[ \t]*(?:\r?\n[ \t>]*)?/, '');
   const raw = /^<([^>]+)>/.exec(tail)?.[1] ?? /^\S+/.exec(tail)?.[0];
-  return raw?.includes('\\') && decodeString(raw) === node.url ? windowsPath(raw) : node.url;
+  return raw?.includes('\\') && decodeString(raw) === node.url ? windowsPath(decodeMarkers(raw)) : node.url;
 }
 // Resolve forward references and nested definitions using CommonMark's
 // first-definition rule. Unused definitions need no filesystem lookup.
@@ -132,8 +149,8 @@ const urlChar = new RegExp(String.raw`(?:[^\s"<>。！？；]|[。！？；](?!$
 const startsUrl = new RegExp('^' + nextUrl, 'iu');
 const sentenceTail = new RegExp('[。！？；]' + cjk.source + '*$', 'u');
 const onlyCjk = new RegExp('^' + cjk.source + '*$', 'u');
-const urlPath = String.raw`(?:localhost|\.)?\/${urlChar.source}*?${fileLocation.source}${referenceEnd}`;
-const fileUrl = String.raw`(?<![a-z0-9+.-])file:\/\/(?:${urlPath}|(?<unresolved>${urlChar.source}*))`;
+const urlPath = String.raw`(?:localhost|\.{1,2})?\/${urlChar.source}*?${fileLocation.source}${referenceEnd}`;
+const fileUrl = urlStart + String.raw`(?:${urlPath}|(?<unresolved>${urlChar.source}*))`;
 const pathBreak = new RegExp(fileUrl + '|' + proseBreak.source + '|' + fileLocation.source + referenceEnd, 'giu');
 const inline = new RegExp(
   fileUrl + '|' + String.raw`(?:${referenceStart.source}|(?=[a-z]:[\\/])(?<=${cjk.source}))` +
@@ -294,7 +311,16 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
         continue;
       }
       if (node.type === 'image' || node.type === 'imageReference') {
-        // MarkdownView shows only the alt text, just like a plain link label.
+        // A source location written with image syntax can use its alt text
+        // as a link. Never load the image or add controls inside a link.
+        if (!inLink && node.type === 'image' && codeLocation.test(node.url)) {
+          const url = indexedUrl(restoreDestination(node, source, paths.windows));
+          if (paperReference(url, roots)) {
+            parent.children[i] = { type: 'link', url, children: [{ type: 'text', value: node.alt || url }] };
+            inPath = false;
+            continue;
+          }
+        }
         inPath = pathBoundaries(node.alt ?? '', inPath).continues;
         continue;
       }

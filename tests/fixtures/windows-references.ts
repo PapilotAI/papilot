@@ -1,0 +1,8 @@
+export const windowsReferences = [
+  ...['\\#L7', '\\:7', '&#35;L7', '&#58;7', '&#x23;L7', '&#x3a;7', '&num;L7', '&colon;7']
+    .map(location => ({ text: 'chapters\\_main.tex' + location, file: 'chapters/_main.tex' })),
+  ...['file://./', 'file://../'].map(prefix => ({ text: prefix + 'chapters\\_main.tex:7', file: 'chapters/_main.tex' })),
+  ...['> [x](\n>   <D&#38;E\\_main.tex:7>)', '> > [x](\n> >   <D&#38;E\\_main.tex:7>)',
+    '> ![x](\n>   <D&#38;E\\_main.tex:7>)', '> > ![x](\n> >   <D&#38;E\\_main.tex:7>)']
+    .map(text => ({ text, file: 'D&E/_main.tex' })),
+];
