@@ -900,6 +900,14 @@ try {
     await identity(page).tap();
     await expect(nameDialog(page)).toContainText('Signed in as joan.clarke@example.org');
     await shot(page, `15-phone-account-${scheme}`);
+    // A notice shown in the sheet goes with its close button. The sheet is modal, so the comments button behind it
+    // cannot take the keyboard: the sheet's heading does.
+    await nameDialog(page).getByRole('button', { name: 'Close' }).tap();
+    mock.sessions.clear();
+    await refocus(page);
+    await banner(page, 'You were signed out.').getByRole('button', { name: 'Close' }).tap();
+    await expect(banner(page, 'You were signed out.')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Your comments' })).toBeFocused();
     await context.close();
   }
 

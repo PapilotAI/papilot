@@ -1153,8 +1153,18 @@ export function ShareApp() {
     <div className="share-banner" role="alert">
       <Icon name="info" size={14}/>
       <span>{notice}</span>
-      {/* The button goes with its notice: the keyboard is given the comments button, as when the banner below goes. */}
-      <button type="button" className="icon-button" aria-label={t('Close')} onClick={() => { setNotice(''); toggleRef.current?.focus(); }}>
+      {/* The button goes with its notice: the keyboard is given the comments button, as when the banner below goes.
+          Shown in the comments sheet, which is modal, that button is out of reach: the sheet's heading takes it. */}
+      <button
+        type="button"
+        className="icon-button"
+        aria-label={t('Close')}
+        onClick={event => {
+          const heading = event.currentTarget.closest('dialog')?.querySelector<HTMLElement>('h2');
+          setNotice('');
+          (heading ?? toggleRef.current)?.focus();
+        }}
+      >
         <Icon name="close" size={14}/>
       </button>
     </div>
