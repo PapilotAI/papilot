@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_SHIFT_GUARD_MS,
   SidebarShiftGuard,
+  switchArchiveView,
   PendingSidebarMutations,
   detectShiftedBands,
   isOpenMenuTarget,
@@ -205,6 +206,39 @@ test('detectShiftedBands guards newly-inserted visible top row and ignores offsc
 
 function orderedRows(ids: string) {
   return new Map([...ids].map((id, index) => [id, rowRect(index * 55)]));
+}
+
+for (const archived of [true, false]) {
+  const from = archived ? 'archived' : 'current';
+  for (const action of ['immediate', 'Enter', 'Escape']) {
+    test(`automatic switch from ${from} guards replacement rows for 500 ms (${action})`, () => {
+      const clock = makeFakeClock();
+      const guard = new SidebarShiftGuard({ now: clock.now });
+      const view = { archived, navigation: 1 };
+      guard.refreshBaseline(orderedRows('abc'));
+      const next = switchArchiveView(view, !archived, 'refresh');
+      assert.equal(next.archived, !archived);
+      assert.equal(next.navigation, view.navigation, 'keep the old geometry');
+      if (action !== 'immediate') {
+        guard.reconcile(orderedRows('bc'));
+        clock.advance(1000);
+      }
+      const change = action === 'Enter' ? { removed: 'c' } : undefined;
+      assert.ok(guard.reconcile(orderedRows(action === 'immediate' ? 'axy' : 'xay'), undefined, change));
+      clock.advance(499);
+      assert.ok(guard.shouldBlockPointer(action === 'immediate' ? 75 : 20, 'x'));
+      clock.advance(1);
+      assert.equal(guard.shouldBlockPointer(action === 'immediate' ? 75 : 20, 'x'), false);
+    });
+  }
+
+  test(`explicit navigation from ${from} resets the guard only when switching views`, () => {
+    const view = { archived, navigation: 1 };
+    assert.equal(switchArchiveView(view, archived, 'navigation'), view);
+    const next = switchArchiveView(view, !archived, 'navigation');
+    assert.equal(next.navigation, view.navigation + 1);
+    assert.equal(next.archived, !archived);
+  });
 }
 
 for (const kind of ['archive', 'delete']) {

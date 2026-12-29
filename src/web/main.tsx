@@ -118,7 +118,7 @@ import { OverleafLinkDialog, OverleafPanel, OverleafRow } from './overleaf.tsx';
 import { WelcomeHome } from './welcome-home.tsx';
 import { OnboardingWizard } from './onboarding-wizard.tsx';
 import { markOnboardingSeen, readOnboardingSeen, resolveFirstRunOnboarding } from './onboarding.ts';
-import { PendingSidebarMutations, useSidebarShiftGuard, type SidebarChange } from './sidebar-shift-guard.ts';
+import { PendingSidebarMutations, switchArchiveView, useSidebarShiftGuard, type SidebarChange } from './sidebar-shift-guard.ts';
 import { afterArchive, canRestoreUndoFocus, sameNavigation, SidebarUndoNotice, type SidebarNavigation, type SidebarUndoItem } from './sidebar-undo-notice.tsx';
 import { NoteResultsCache, TaskPrefetcher, TimelineCacheStore, noteResultsCacheKey, type TimelineApplyResult } from './task-prefetch.ts';
 import { setPresence } from './overleaf-presence.ts';
@@ -1214,10 +1214,6 @@ function App() {
   const [sidebarMutations] = useState(() => new PendingSidebarMutations());
   const [sidebarChanges, setSidebarChanges] = useState<SidebarChange>();
   const markUserAction = (taskId: string) => setSidebarChanges(new Set([taskId]));
-  const observeSidebarChanges = useCallback((previous: Snapshot, next: Snapshot) => {
-    const ids = sidebarMutations.consume(previous, next);
-    if (ids.size) setSidebarChanges(ids);
-  }, [sidebarMutations]);
   const [timelineStore] = useState(() => new TimelineCacheStore());
   const [noteResultsCache] = useState(() => new NoteResultsCache((id, signal, background) =>
     api<{ notes: NoteResult[] }>(`/tasks/${id}/note-results`, undefined, signal, undefined, background ? 'low' : 'auto')));
@@ -1336,10 +1332,14 @@ function App() {
     sidebarRef.current?.querySelectorAll<HTMLElement>('.task-row[data-task]').forEach((row, index) => order.set(row.dataset.task!, index));
     setRenameSession({ id: target.id, archived: Boolean(target.archivedAt), order });
   }
-  const [taskSearch, setTaskSearch] = useState(''), [archiveView, setShowArchived] = useState(false);
+  const [taskSearch, setTaskSearch] = useState('');
+  const [archiveView, setArchiveView] = useState({ archived: false, navigation: 0 });
+  function setShowArchived(archived: boolean) {
+    setArchiveView(view => switchArchiveView(view, archived, 'navigation'));
+  }
   // Keep following the selection in the background, but don't unmount a
   // live editor until its own task leaves this view or the edit finishes.
-  const showArchived = renameSession?.archived ?? archiveView;
+  const showArchived = renameSession?.archived ?? archiveView.archived;
   // Enter and Escape return focus to the task. Respect a new focus owner.
   const refocus = useRef('');
   useEffect(() => {
@@ -1461,6 +1461,23 @@ function App() {
     return () => { window.removeEventListener('papilot:open-shortcuts', shortcuts); window.removeEventListener('papilot:open-quick-notes', quickNotes); window.removeEventListener(OPEN_MEMORY, memory); };
   }, []);
   const selectedRef = useRef(selected); selectedRef.current = selected;
+  const bulkTargetRef = useRef(bulkTarget); bulkTargetRef.current = bulkTarget;
+  const observeSidebarChanges = useCallback((previous: Snapshot, next: Snapshot) => {
+    const id = selectedRef.current;
+    let userArchive = false;
+    const ids = sidebarMutations.consume(previous, next, change => {
+      if (change.taskId === id && 'archived' in change) userArchive = true;
+    });
+    if (ids.size) setSidebarChanges(ids);
+    if (!id || bulkTargetRef.current) return;
+    // Switch with the snapshot. Measuring an intermediate, possibly empty
+    // list would lose the old pointer slots before the new rows appear.
+    const before = previous.tasks.find(item => item.id === id);
+    const after = next.tasks.find(item => item.id === id);
+    if (before && after && Boolean(before.archivedAt) !== Boolean(after.archivedAt)) {
+      setArchiveView(view => switchArchiveView(view, Boolean(after.archivedAt), userArchive ? 'navigation' : 'refresh'));
+    }
+  }, [sidebarMutations]);
   const loaded = useRef(false);
   useEffect(() => {
     if (!narrow || !sidebar) return;
@@ -1756,7 +1773,7 @@ function App() {
     browserStorage.setItem('papilot:project', id);
   }, [project?.id, Boolean(state)]);
   useEffect(() => { setTaskSearch(''); setShowArchived(false); setCreateError(''); taskPrefetcher.cancelAll(); }, [project?.id, taskPrefetcher]);
-  useEffect(() => { if (task && !bulkTarget) setShowArchived(Boolean(task.archivedAt)); }, [task?.id, Boolean(task?.archivedAt)]);
+  useEffect(() => { if (task && !bulkTarget) setShowArchived(Boolean(task.archivedAt)); }, [task?.id]);
   const requirements = useSystemRequirements(!isPlayground && Boolean(state) && !state?.host && online, loadRequirements);
   const [onboardingState, setOnboardingState] = useState<'idle' | 'first-run' | 'manual'>('idle');
   const onboardingEvaluated = useRef(false);
@@ -1826,7 +1843,7 @@ function App() {
   }, [renaming, renameVisible]);
   const sidebarShown = narrow ? sidebar : sidebarVisible;
   const taskListOrderSignature = visibleTasks.map(row => row.id).join('\n');
-  const taskListResetSignature = `${project?.id || ''}\n${showArchived ? '1' : '0'}\n${taskSearch}\n${sidebarShown ? '1' : '0'}`;
+  const taskListResetSignature = `${project?.id || ''}\n${archiveView.navigation}\n${taskSearch}\n${sidebarShown ? '1' : '0'}`;
   const shiftGuard = useSidebarShiftGuard(taskListOrderSignature, taskListResetSignature, sidebarChanges);
   const [archiveUndo, setArchiveUndo] = useState<SidebarUndoItem | null>(null);
   const [archiveUndoBusySeq, setArchiveUndoBusySeq] = useState<number | null>(null);
@@ -1858,7 +1875,12 @@ function App() {
     }
     if (!state) return;
     const archivedRow = state.tasks.find(item => item.id === archiveUndo.taskId);
-    if (!archivedRow || !archivedRow.archivedAt) setArchiveUndo(null);
+    if (!archivedRow?.archivedAt) {
+      if (document.activeElement?.closest('.sidebar-undo-notice')) {
+        undoFocus.current = { seq: archiveUndo.seq, taskId: archiveUndo.taskId, expected: navigation.current };
+      }
+      setArchiveUndo(null);
+    }
   }, [archiveUndo, archiveUndoBusy, project?.id, state]);
   const running = state?.tasks.filter(t => ['preparing', 'running', 'waiting_input', 'building'].includes(t.status)).length || 0;
   // One import entry offers links, folders and ZIPs. Desktop folder choices
@@ -4193,7 +4215,7 @@ function App() {
           if (event.nativeEvent.isComposing || event.keyCode === 229) { event.preventDefault(); event.stopPropagation(); return; }
           if (taskSearch) { event.preventDefault(); event.stopPropagation(); setTaskSearch(''); }
         }}/>{taskSearch && <button type="button" className="icon-button" aria-label={t('Clear task search')} onClick={() => { setTaskSearch(''); document.querySelector<HTMLInputElement>('.task-search input')?.focus(); }}><Icon name="close" size={13}/></button>}</div>
-        <button type="button" className="icon-button archive-toggle" aria-pressed={showArchived} aria-label={showArchived ? t('Show current tasks') : t('Show archived tasks')} title={showArchived ? t('Show current tasks') : t('Show archived tasks')} onClick={() => setShowArchived(value => !value)}><Icon name="archive" size={15}/></button>
+        <button type="button" className="icon-button archive-toggle" aria-pressed={showArchived} aria-label={showArchived ? t('Show current tasks') : t('Show archived tasks')} title={showArchived ? t('Show current tasks') : t('Show archived tasks')} onClick={() => setShowArchived(!showArchived)}><Icon name="archive" size={15}/></button>
         <ActionMenu label={t('Task list actions')} disabled={!listedTasks.length || !online} actions={[
           ...(!showArchived ? [{ label: t('Archive all tasks…'), icon: 'archive', select: () => openBulkAction('archive') }] : []),
           { label: showArchived ? t('Delete all archived tasks…') : t('Delete all current tasks…'), icon: 'trash', danger: true, select: () => openBulkAction('delete') },

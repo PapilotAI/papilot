@@ -6,6 +6,18 @@ export const DEFAULT_BLOCKED_POINTER_CLICK_MS = 350;
 export const DEFAULT_BLOCKED_DBLCLICK_MS = 600;
 const POINTER_MATCH_Y_TOLERANCE = 16;
 
+export interface SidebarArchiveView {
+  archived: boolean;
+  navigation: number;
+}
+
+// Only deliberate view changes discard the previous geometry. A refresh
+// can change the selected task's archive flag long before a rename ends.
+export function switchArchiveView(view: SidebarArchiveView, archived: boolean, source: 'navigation' | 'refresh'): SidebarArchiveView {
+  if (view.archived === archived) return view;
+  return { archived, navigation: view.navigation + (source === 'navigation' ? 1 : 0) };
+}
+
 export interface RowVerticalGeometry {
   /** Row top relative to the scrollable list content (`box.top - listRect.top + scrollTop`). */
   contentTop: number;
@@ -210,11 +222,12 @@ export class PendingSidebarMutations {
     }
   }
 
-  consume(previous: SidebarSnapshot, next: SidebarSnapshot): Set<string> {
+  consume(previous: SidebarSnapshot, next: SidebarSnapshot, onMatch?: (change: SidebarMutation) => void): Set<string> {
     this.expireIdle();
     const ids = new Set<string>();
     for (const change of this.pending.keys()) {
       if (!matchesMutation(change, previous, next)) continue;
+      onMatch?.(change);
       ids.add(change.taskId);
       this.pending.delete(change);
     }

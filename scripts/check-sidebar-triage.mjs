@@ -38,7 +38,7 @@ const makeTask = (id, overrides = {}) => ({
 const errors = [];
 
 async function setupFixture(options = {}) {
-  const { extraTasks = 0, pinnedTaskIds = [], bumpRenameTimestamp = false, bumpArchiveTimestamp = false, controlledClock = false, runningTaskId, panels, ...contextOptions } = options;
+  const { extraTasks = 0, archived = [], pinnedTaskIds = [], bumpRenameTimestamp = false, bumpArchiveTimestamp = false, controlledClock = false, runningTaskId, panels, ...contextOptions } = options;
   const context = await browser.newContext({
     locale: 'en-US',
     viewport: { width: 1200, height: 780 },
@@ -82,6 +82,7 @@ async function setupFixture(options = {}) {
     }),
   ];
 
+  for (const id of archived) tasks.find(task => task.id === id).archivedAt = now;
   if (runningTaskId) tasks.find(task => task.id === runningTaskId).status = 'running';
   const snapshot = {
     version: 'test',
@@ -276,7 +277,7 @@ async function setupFixture(options = {}) {
   });
 
   await page.goto(baseUrl);
-  await expect(page.locator('.task-row')).toHaveCount(tasks.length);
+  await expect(page.locator('.task-row')).toHaveCount(archived.includes('t-top') ? archived.length : tasks.length - archived.length);
   await expect(page.locator('[data-task="t-top"]')).toHaveClass(/\bactive\b/);
   return { context, page, snapshot, log, holds, note, itemsByTask };
 }
@@ -744,6 +745,127 @@ async function checkSelectedArchiveDuringRename(key) {
     await expect(selected).toHaveClass(/\bactive\b/);
     await expect(page.locator('.task-search input')).toBeFocused();
     await expect.poll(() => log.renames).toEqual(key === 'Enter' ? [{ id: 't-pointerdown', title: 'Halfway您好' }] : []);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkArchiveViewSwitch(fromArchived, action) {
+  const archived = fromArchived ? ['t-top', 't-extra-1', 't-extra-2'] : ['t-pointerdown', 't-notes', 't-older'];
+  const { page, context, snapshot, log } = await setupFixture({ extraTasks: 2, archived });
+  try {
+    await page.clock.setFixedTime(now);
+    const toggle = page.locator('.archive-toggle');
+    const list = page.locator('.task-list');
+    const target = page.locator('[data-task="t-pointerdown"]');
+    if (action === 'toggle') {
+      await toggle.click();
+      await target.locator('.task-link').click();
+      await expect(target).toHaveClass(/\bactive\b/);
+      await expect(list).not.toHaveAttribute('data-shift-guarded', 'true');
+      return;
+    }
+
+    const rename = action !== 'immediate' && await startComposingRename(page, context, 't-extra-2');
+    const refresh = async () => {
+      snapshot.tasks.find(task => task.id === 't-top').archivedAt = fromArchived ? undefined : now;
+      // Keep the replacement action in the slot under the pointer.
+      if (rename) snapshot.tasks.find(task => task.id === 't-pointerdown').updatedAt = now;
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    };
+    if (rename) {
+      await refresh();
+      await expect(page.locator('[data-task="t-top"]')).toHaveCount(0);
+      await expect(rename.input).toBeFocused();
+      // Let any guard for the earlier removal expire before leaving the editor.
+      await page.clock.setFixedTime(now + 1000);
+    }
+    const before = page.locator('[data-task="t-extra-1"]');
+    const box = await before.locator('.more-button').boundingBox();
+    assert.ok(box);
+    // The desktop Pin is one control to the left of More.
+    const x = fromArchived ? box.x - box.width / 2 - 2 : box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    assert.ok(await before.evaluate(row => row.matches(':hover')));
+    if (rename) {
+      await rename.cdp.send('Input.insertText', { text: '您好' });
+      await page.keyboard.press(action);
+    } else {
+      await refresh();
+    }
+    await expect(toggle).toHaveAttribute('aria-pressed', String(!fromArchived));
+    const control = fromArchived ? '.task-pin' : '.more-button';
+    await page.waitForFunction(({ x, y, control }) =>
+      document.elementFromPoint(x, y)?.closest(control)?.closest('.task-row')?.dataset.task === 't-pointerdown', { x, y, control });
+    const start = now + (rename ? 1000 : 0);
+    await page.clock.setFixedTime(start + 100);
+    await page.mouse.down();
+    await page.mouse.up();
+    await afterRender(page);
+    assert.deepEqual(log.pins, [], 'a stationary pointer must not pin the replacement task');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(list).toHaveAttribute('data-shift-guarded', 'true');
+    await expect.poll(() => log.renames).toEqual(action === 'Enter' ? [{ id: 't-extra-2', title: 'Halfway您好' }] : []);
+    await page.clock.setFixedTime(start + 550);
+    await page.mouse.click(x, y);
+    if (fromArchived) await expect.poll(() => log.pins).toEqual([{ id: 't-pointerdown', pinned: true }]);
+    else await expect(page.getByRole('menuitem', { name: 'Restore task' })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkPollFirstRestore() {
+  const { page, context, holds, log } = await setupFixture({ extraTasks: 2, archived: ['t-top', 't-extra-1', 't-extra-2'] });
+  const response = Promise.withResolvers();
+  try {
+    await page.clock.setFixedTime(now);
+    holds.afterCommit = response.promise;
+    await page.locator('[data-task="t-top"] .more-button').click();
+    await page.getByRole('menuitem', { name: 'Restore task' }).click();
+    await expect.poll(() => log.archives).toEqual([{ id: 't-top', archived: false }]);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    const target = page.locator('[data-task="t-pointerdown"]');
+    await target.locator('.task-link').click();
+    await expect(target).toHaveClass(/\bactive\b/);
+    await expect(page.locator('.task-list')).not.toHaveAttribute('data-shift-guarded', 'true');
+  } finally {
+    response.resolve();
+    await context.close();
+  }
+}
+
+async function checkInvalidatedUndo(mobile, restore, moveFocus = false) {
+  const { page, context, snapshot } = await setupFixture(mobile
+    ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
+    : {});
+  try {
+    if (mobile) await page.getByRole('button', { name: 'Show task list' }).tap();
+    await archiveTask(page, 't-pointerdown');
+    const notice = page.locator('.sidebar-undo-notice');
+    const button = notice.getByRole('button', { name: restore ? 'Undo' : 'Dismiss' });
+    await button.focus();
+    await expect(button).toBeFocused();
+    if (moveFocus) await notice.evaluate(el => {
+      const observer = new MutationObserver(() => {
+        if (el.isConnected) return;
+        observer.disconnect();
+        document.querySelector('.archive-toggle').focus();
+      });
+      observer.observe(el.parentElement, { childList: true });
+    });
+    if (restore) snapshot.tasks.find(task => task.id === 't-pointerdown').archivedAt = undefined;
+    else snapshot.tasks = snapshot.tasks.filter(task => task.id !== 't-pointerdown');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(notice).toHaveCount(0);
+    await afterRender(page);
+    const fallback = restore ? '[data-task="t-pointerdown"] .task-link' : '.task-search input';
+    await expect(page.locator(moveFocus ? '.archive-toggle' : fallback)).toBeFocused();
+    if (mobile) {
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#task-sidebar')).toBeHidden();
+    }
   } finally {
     await context.close();
   }
@@ -1644,6 +1766,14 @@ async function checkUndoContext() {
 }
 
 try {
+  await checkPollFirstRestore();
+  for (const fromArchived of [true, false]) {
+    for (const action of ['immediate', 'Enter', 'Escape', 'toggle']) await checkArchiveViewSwitch(fromArchived, action);
+  }
+  for (const mobile of [true, false]) {
+    for (const restore of [true, false]) await checkInvalidatedUndo(mobile, restore);
+  }
+  await checkInvalidatedUndo(false, true, true);
   for (const kind of ['unpin', 'insert', 'remove']) await checkScrollAnchoring(kind);
   for (const kind of ['pin', 'rename']) await checkOverlappingMutations(kind);
   for (const kind of ['archive', 'delete', 'undo expiry']) await checkBottomClamp(kind);
@@ -2051,7 +2181,7 @@ try {
   await de.context.close();
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
-  console.log('PASS: Sidebar triage polish verified (shift guard, scroll anchoring, bottom clamping on removal, Undo expiry, dismissal, restoration and keyboard retry, overlapping Pins and Renames with slow refresh, poll-first and POST-first mutations, dblclick/open-menu/scroll-offscreen/rename, IME rename during reorder and archival, mobile rename focus, 5s pausable Undo + hidden and filtered sidebar focus + async nav races, prefetch + eviction safety + select-then-leave, light/dark/mobile/de).');
+  console.log('PASS: Sidebar triage polish verified (shift guard, scroll anchoring, bottom clamping on removal, Undo expiry, dismissal, restoration and keyboard retry, overlapping Pins and Renames with slow refresh, poll-first and POST-first mutations, dblclick/open-menu/scroll-offscreen/rename, IME rename during reorder and archival, automatic and explicit archive switches, background Undo focus recovery, mobile rename focus, 5s pausable Undo + hidden and filtered sidebar focus + async nav races, prefetch + eviction safety + select-then-leave, light/dark/mobile/de).');
 } catch (err) {
   if (errors.length) console.error('Page errors:', errors);
   throw err;
