@@ -5,6 +5,7 @@ import type {
   TaskSyncResult,
   TimelineItem,
 } from '../shared.ts';
+import { ActionMenu } from './action-menu.tsx';
 import type { ConversationApi } from './conversation.tsx';
 import { FileDiffs } from './file-changes.tsx';
 import { errorText, t, tn } from './i18n.ts';
@@ -199,27 +200,48 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
               <ins>+{summary.added}</ins>
               <del>−{summary.removed}</del>
             </span>
-            {detailLabel && <span className="task-sync-banner-meta">· {detailLabel}</span>}
+            {detailLabel && (
+              <span className="task-sync-banner-meta">
+                <span className="task-sync-sep" aria-hidden="true">·</span>
+                <span className="task-sync-banner-meta-text">{detailLabel}</span>
+              </span>
+            )}
           </div>
           <div className="task-sync-banner-actions">
-            <button
-              type="button"
-              className="task-sync-btn"
-              data-sync-action="context"
-              disabled={busy !== null || disabled}
-              onClick={() => void runSync('context')}
-            >
-              {busy === 'context' ? t('Syncing…') : t('Sync context')}
-            </button>
-            <button
-              type="button"
-              className="task-sync-btn primary"
-              data-sync-action="notify"
-              disabled={busy !== null || disabled}
-              onClick={() => void runSync('notify')}
-            >
-              {busy === 'notify' ? t('Notifying…') : t('Sync & notify')}
-            </button>
+            <div className="task-sync-split">
+              <button
+                type="button"
+                className="task-sync-btn primary task-sync-split-main"
+                data-sync-action="context"
+                disabled={busy !== null || disabled}
+                onClick={() => void runSync('context')}
+              >
+                {busy === 'notify' ? t('Notifying…') : busy === 'context' ? t('Syncing…') : t('Sync')}
+              </button>
+              <ActionMenu
+                align="end"
+                label={t('Sync options')}
+                className="task-sync-btn primary task-sync-split-trigger"
+                menuClassName="task-sync-menu"
+                disabled={busy !== null || disabled}
+                actions={[
+                  {
+                    id: 'context',
+                    label: t('Sync'),
+                    detail: t('Update files for your next message'),
+                    select: () => void runSync('context'),
+                  },
+                  {
+                    id: 'notify',
+                    label: t('Sync & notify agent'),
+                    detail: t('Update files and ask the agent to check them now'),
+                    select: () => void runSync('notify'),
+                  },
+                ]}
+              >
+                <Icon name="chevronDown" size={12}/>
+              </ActionMenu>
+            </div>
             <button
               type="button"
               className="task-sync-dismiss"
@@ -307,7 +329,7 @@ export function PendingSyncChip({
       )}
       <button type="button" className="task-sync-btn ghost" disabled={disabled || busy}
         aria-describedby={retry || error ? alertId : undefined} onClick={() => void notify()}>
-        {busy ? t('Notifying…') : retry ? t('Retry') : t('Sync & notify')}
+        {busy ? t('Notifying…') : retry ? t('Retry') : t('Notify agent')}
       </button>
     </div>
   );
