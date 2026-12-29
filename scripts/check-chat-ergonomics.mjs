@@ -349,14 +349,34 @@ async function shortPanels() {
 }
 
 async function scrolling() {
-  const app = await open({ items: [...long] }), { page, panel, context } = app;
+  const failed = at('check', 'command', 'chktex main.tex', 150_000, { status: 'failed', detail: 'Warning on the next line.\n'.repeat(100) });
+  const app = await open({ items: [...long, failed] }), { page, panel, context } = app;
   const box = panel.locator('.messages'), latest = panel.getByRole('button', { name: 'Latest messages' });
   const fromEnd = () => box.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
   await expect(panel.getByText('Paragraph 39 starts here.')).toBeVisible();
   await expect.poll(fromEnd).toBeLessThan(2);
   const grow = async text => { app.items = [...app.items, at(`more-${app.items.length}`, 'assistant', text, 200_000 + app.items.length)]; await app.refresh(); await expect(panel.getByText(text)).toBeAttached(); };
+
+  // Reading inside command output leaves the chat following new messages.
+  const command = panel.locator('.tool-item.failed'), output = command.locator('pre');
+  const outputTop = () => output.evaluate(el => el.scrollTop);
+  await command.locator('summary').click();
+  await expect(output).toBeVisible();
+  await expect.poll(fromEnd).toBeLessThan(2);
+  await output.hover();
+  await page.mouse.wheel(0, 240);
+  await expect.poll(outputTop).toBe(240);
+  await page.mouse.wheel(0, -80);
+  await expect.poll(outputTop).toBeLessThan(240);
+  await expect(latest).toBeHidden();
+  await expect.poll(fromEnd).toBeLessThan(2);
   await grow('Followed to the end.');
   await expect.poll(fromEnd).toBeLessThan(2);
+  await expect(latest).toBeHidden();
+  await snap(page, 'command-output');
+  await command.locator('summary').click();
+  await expect(output).toBeHidden();
+
   // A small scroll up is enough, well inside the old 140 px.
   await box.hover(); await page.mouse.wheel(0, -30);
   await expect(latest).toBeVisible();
@@ -725,6 +745,15 @@ async function questionFocus() {
   await expect(key).toHaveText('1');
   const keyWidth = (await key.boundingBox()).width;
   await own.fill('Gamma');
+  await expect(key).toHaveText(`${alt}1`);
+  await own.press('Enter');
+  await expect(form.getByRole('button', { name: 'Plain' })).toBeFocused();
+  await expect(form.locator('.answer-key')).toHaveText(['1', '2']);
+  await expect(form.getByRole('button', { name: 'Plain' })).toHaveAttribute('aria-keyshortcuts', '1');
+  await expect(form.getByRole('button', { name: 'Formal' })).toHaveAttribute('aria-keyshortcuts', '2');
+  await snap(custom.page, 'question-after-enter');
+  await form.getByRole('button', { name: 'Previous question' }).click();
+  await expect(own).toBeFocused();
   await form.getByRole('button', { name: 'Continue' }).click();
   await expect(form.getByRole('button', { name: 'Plain' })).toBeFocused();
   await custom.page.keyboard.press('Alt+Digit2');
@@ -738,6 +767,7 @@ async function questionFocus() {
   await form.getByRole('button', { name: 'Previous question' }).click();
   await expect(own).toBeFocused();
   await expect(own).toHaveValue('Gamma');
+  await expect(form.getByRole('button', { name: 'Alpha' })).toHaveAttribute('aria-keyshortcuts', 'Alt+1');
   await expect(key).toHaveText(`${alt}1`);
   const { rect, bounds, overflow } = await own.evaluate(input => {
     const body = input.closest('.request-body');

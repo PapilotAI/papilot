@@ -95,6 +95,18 @@ function time(timestamp: number) { return new Date(timestamp).toLocaleTimeString
 const PlaygroundProgress = import.meta.env.MODE === 'playground' ? lazy(() => import('./playground/progress.tsx').then(module => ({ default: module.PlaygroundProgress }))) : null;
 export type ConversationApi = <T = any>(route: string, body?: unknown, signal?: AbortSignal, wait?: number, priority?: RequestPriority, method?: ApiMethod) => Promise<T>;
 
+// An upward gesture in a command log or code block reaches the chat only at its top.
+function canScrollUpInside(box: HTMLElement, target: EventTarget) {
+  const start = target as Element;
+  if (!box.contains(start)) return false;
+  for (let el: Element | null = start; el && el !== box; el = el.parentElement) {
+    if (el.scrollTop <= 0 || el.scrollHeight <= el.clientHeight) continue;
+    const { overflowY } = viewOf(el).getComputedStyle(el);
+    if (overflowY === 'auto' || overflowY === 'scroll') return true;
+  }
+  return false;
+}
+
 /** The standalone workspace and embedded clients share the same conversation. */
 export function createConversation(api: ConversationApi, canSendHeld: (taskId: string) => boolean = () => true) {
   const refreshUsage: RefreshUsage = async agent => import.meta.env.MODE === 'playground' ? null : (await api(`/runtime/${agent}/usage`, {})).usage;
@@ -742,28 +754,29 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
     }
     // The gesture itself counts, before the scroll it causes: new text would
     // otherwise pull the view down again in between.
-    function scrollIntent(direction: number) {
+    function scrollIntent(direction: number, target: EventTarget) {
       const box = scroller.current;
       if (!box || !direction || back.current !== undefined) return;
+      if (direction < 0 && canScrollUpInside(box, target)) return;
       const before = follow.following;
       if (direction < 0) follow.up(box); else follow.down(box);
       if (follow.following !== before) followScroll();
     }
     function onWheel(event: React.WheelEvent) {
-      if (!event.ctrlKey && Math.abs(event.deltaY) > Math.abs(event.deltaX)) scrollIntent(event.deltaY);
+      if (!event.ctrlKey && Math.abs(event.deltaY) > Math.abs(event.deltaX)) scrollIntent(event.deltaY, event.target);
     }
     const touchY = useRef<number | null>(null);
     function onTouchStart(event: React.TouchEvent) { touchY.current = event.touches.length === 1 ? event.touches[0].clientY : null; }
     function onTouchMove(event: React.TouchEvent) {
       if (touchY.current === null) return;
       const y = event.touches[0].clientY, moved = touchY.current - y;
-      if (Math.abs(moved) > 3) { touchY.current = y; scrollIntent(moved); }
+      if (Math.abs(moved) > 3) { touchY.current = y; scrollIntent(moved, event.target); }
     }
     function onScrollKey(event: React.KeyboardEvent) {
       const target = event.target as Element;
       if (event.defaultPrevented || target.closest('input, textarea, select')) return;
-      if (['PageUp', 'Home', 'ArrowUp'].includes(event.key) || (event.key === ' ' && event.shiftKey && !target.closest('button, summary'))) scrollIntent(-1);
-      else if (['PageDown', 'End', 'ArrowDown'].includes(event.key)) scrollIntent(1);
+      if (['PageUp', 'Home', 'ArrowUp'].includes(event.key) || (event.key === ' ' && event.shiftKey && !target.closest('button, summary'))) scrollIntent(-1, target);
+      else if (['PageDown', 'End', 'ArrowDown'].includes(event.key)) scrollIntent(1, target);
     }
     function onScrolled() {
       const box = scroller.current;

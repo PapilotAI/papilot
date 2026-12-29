@@ -63,13 +63,15 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
   }
   // Focus follows the question only when it was in the card already.
   useLayoutEffect(() => {
+    // Replacing the previous input can skip blur. A restored input fires focus below.
+    setOwnFocused(false);
     if (!moveFocus.current) return;
     moveFocus.current = false;
     if (!card.current) return;
     const options = card.current.querySelectorAll<HTMLElement>(OPTION_CONTROL);
     const own = card.current.querySelector<HTMLInputElement>('.question-own');
     focusAnswer(questionFocusTarget([...options], own));
-  }, [step]);
+  }, [step, question?.id]);
   function choose(label: string) {
     if (!question || busy) return;
     cancelAdvance();
