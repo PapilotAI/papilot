@@ -273,7 +273,14 @@ export async function referenceFiles(root: string, paths: unknown[]) {
       if (typeof file !== 'string' || !MENTION_FILE.test(file) || isInSkippedFolder(file)) return;
       try {
         const { abs, rel } = safeProjectPath(root, file);
-        if (rel === file && (await fs.promises.lstat(abs)).isFile()) return rel;
+        if (rel !== file || !(await fs.promises.lstat(abs)).isFile()) return;
+        if (process.platform === 'win32') {
+          // lstat accepts a different case. Return the on-disk spelling,
+          // without replacing a path through a junction with its destination.
+          const actual = path.relative(realPath(root), realPath(abs)).split(path.sep).join('/');
+          if (actual.toLowerCase() === rel.toLowerCase()) return actual;
+        }
+        return rel;
       } catch { /* Missing or outside the worktree. */ }
     }));
     for (const file of batch) if (file) found.push(file);

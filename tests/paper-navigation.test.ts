@@ -412,6 +412,46 @@ test('file URLs keep their scope after prefixes outside ordinary reference bound
   assert.deepEqual(linkedPaths('profile:///paper/main.tex:7'), []);
 });
 
+test('full-width filename punctuation cannot expose a local suffix in a file URL', () => {
+  for (const [prefix, separator] of [['path=', ','], ['See:', ';']]) {
+    const url = 'file:///D:/资料（备份）' + separator + 'main.tex:7';
+    const links = linkedPaths(prefix + url + ' refs.bib:2', 'text', ['main.tex'], ['C:\\paper'], true);
+    assert.deepEqual(links, [url, 'refs.bib:2']);
+    assert.equal(paperReference(links[0], ['C:\\paper']), null);
+  }
+});
+
+test('Windows CJK suffixes resolve the longest indexed path with its original case', () => {
+  const files = ['main.tex', '附录Main.tex', '章节/Intro.tex'];
+  const text = '附录main.tex:7 见附录main.tex:7。章节/intro.tex:7';
+  for (const roots of [['C:\\paper'], ['\\\\server\\paper']]) {
+    for (const coverage of [true, false, 'confirmed'] as const) {
+      assert.deepEqual(linkedPaths(text, 'text', files, roots, coverage).map(decodeURI),
+        ['附录Main.tex:7', '附录Main.tex:7', '章节/Intro.tex:7']);
+    }
+    assert.deepEqual(linkedPaths('附录main.tex:7', 'text', [...files, '附录main.tex'], roots, true).map(decodeURI), ['附录main.tex:7']);
+  }
+  assert.deepEqual(linkedPaths(text, 'text', files, ['/paper'], true).map(decodeURI),
+    ['main.tex:7', 'main.tex:7', '/intro.tex:7']);
+});
+
+test('Windows exact checks return the actual spelling of omitted files', { skip: process.platform !== 'win32' }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-case-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, '章节'));
+  for (const file of ['附录Main.tex', '章节/Intro.tex']) fs.writeFileSync(path.join(root, file), '');
+  const found = await referenceFiles(root, ['附录main.tex', '章节/intro.tex']);
+  assert.deepEqual(found, ['附录Main.tex', '章节/Intro.tex']);
+});
+
+test('relative column locations select the containing line', () => {
+  for (const kind of ['text', 'inlineCode'] as const) {
+    const links = linkedPaths('main.tex:7:3', kind);
+    assert.deepEqual(links, ['main.tex:7:3']);
+    assert.deepEqual(paperReference(links[0], []), { file: 'main.tex', lines: [6, 7] });
+  }
+});
+
 test('a completed file URL ends before prose or a consecutive reference', () => {
   const roots = ['/paper'];
   for (const [location, end] of [[':7', 7], [':7-9', 9], [':7:3', 7], ['#L7-L9', 9]] as const) {

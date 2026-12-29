@@ -43,6 +43,11 @@ test('CJK phrases separate bare and formatted references only outside paths', ()
     ['[**/tmp/other**](https://example.org)目录**main.tex:7**', []],
     ['**file:///tmp/other**[,](https://example.org)**main.tex:7**', []],
     ['**file:///tmp/other**[;](https://example.org)**main.tex:7**', []],
+    ['![D:/tmp/other](https://example.org/p.png)目录**main.tex:7**', []],
+    ['**file:///D:/other**![,](https://example.org/p.png)**main.tex:7**', []],
+    ['**file:///D:/资料**（备份），**main.tex:7**', []],
+    ['**file:///D:/other**![, ](https://example.org/p.png)**main.tex:7**', ['main.tex:7']],
+    ['![main.tex:7](https://example.org/p.png)', []],
     ['[file:///tmp/other](https://example.org),**main.tex:7**', []],
     ['**file:///tmp/other**[, ](https://example.org)**main.tex:7**', ['main.tex:7']],
     ['**file:///tmp/other**[。](https://example.org)**main.tex:7**', ['main.tex:7']],
@@ -51,7 +56,7 @@ test('CJK phrases separate bare and formatted references only outside paths', ()
     ['**/tmp/other**[**目录**](https://example.org/main.tex:7)`main.tex:7`', []],
     ['**/tmp/other**[目录](ftp://example.org/main.tex:7)`main.tex:7`', []],
     ['**/tmp/other**[目录。](https://example.org)`main.tex:7`', ['main.tex:7']],
-    ['**/tmp/other**[main](file:///paper/main.tex:7:3)和**refs.bib:2**', ['main.tex:7', 'refs.bib:2']],
+    ['**/tmp/other**[main](file:///paper/main.tex:7:3)和**refs.bib:2**', ['main.tex:7:3', 'refs.bib:2']],
     ['**/tmp/other**[main](main.tex:7)和`my paper.tex:7`。', ['main.tex:7', 'my paper.tex:7']],
     ['`/tmp/my dir`目录`main.tex:7`', []],
     ['`C:\\my dir`目录`main.tex:7`', []],
@@ -181,6 +186,34 @@ test('paper links are scoped, including bare and inline code references, with no
   assert.match(result, /<a href="https:\/\/example.com".*?>web main.tex:5<\/a>/);
   assert.match(render('intro.tex:42–45'), /Show in document · intro.tex:42-45/);
   assert.match(render('[here](file://./sections/main.tex:5)'), /Show in document · sections\/main.tex:5/);
+});
+
+test('bare Windows paths preserve separators consumed by Markdown escapes', () => {
+  const roots = ['C:\\paper'];
+  const files = ['chapters/_main.tex', 'chapters_main.tex'];
+  const drive = 'C:\\paper\\chapters\\_main.tex:7';
+  const text = ['\\_plain\\_', drive, '`' + drive + '`', 'file:///C:/paper/chapters/_main.tex:7', '\\*plain\\*'].join(' ');
+  const html = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots, jump() {} } },
+    createElement(PaperReferencePlugin.Provider, { value: () => remarkPaperReferences(files, roots, true) },
+      createElement(MarkdownView, { text, math }))));
+  assert.deepEqual([...html.matchAll(/title="Show in document · ([^"]+)"/g)].map(match => match[1]),
+    Array(3).fill('chapters/_main.tex:7'));
+  assert.ok(html.includes('_plain_ ') && html.includes(' *plain*') && html.includes('>' + drive + '</button>'));
+  for (const punctuation of ['-', '*', '[', ']', '~', '+', '.']) {
+    const value = drive.replace('_', punctuation);
+    const result = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots, jump() {} } },
+      createElement(MarkdownView, { text: value })));
+    assert.ok(result.includes('Show in document · chapters/' + punctuation + 'main.tex:7'), value);
+  }
+});
+
+test('column-qualified references keep the column in the action and copy labels', () => {
+  for (const text of ['main.tex:7:3', '`main.tex:7:3`', '[main](main.tex:7:3)']) {
+    const html = render(text);
+    assert.match(html, /title="Show in document · main\.tex:7:3"/);
+    assert.match(html, /title="Copy path: main\.tex:7:3"/);
+  }
+  assert.doesNotMatch(render('[bad](javascript:7:3)'), /reference-actions|href=/);
 });
 
 test('paired tildes in external paths stay literal beside double-tilde deletion', () => {

@@ -14,7 +14,7 @@ export const PaperNavigation = createContext<{
 } | null>(null);
 
 // A column completes a location, but navigation selects the containing line.
-const suffix = /(?::|#L)(\d+)(?:[-–]L?(\d+)|:\d+)?$/i;
+const suffix = /(?::|#L)(\d+)(?:[-–]L?(\d+)|:(\d+))?$/i;
 const slash = (value: string) => value.replace(/\\/g, '/').replace(/^\/([a-z]:\/)/i, '$1');
 
 function decodedHref(href: string) {
@@ -55,23 +55,39 @@ const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hang
 const proseBreak = /[\s，。！？；：、,;]/u;
 const referenceStart = new RegExp(String.raw`(?<=(?:^|${proseBreak.source})[\p{Ps}\p{Pi}"']?|[（【「『“‘])`, 'u');
 const segment = /[\p{L}\p{M}\p{N}%_.+=~&$^-]+/u;
-const fileLocation = /\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+)?/i;
-const urlLocation = fileLocation.source + String.raw`(?::\d+)?`;
-const codeLocation = new RegExp(urlLocation + '$', 'i');
+const fileLocation = /\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+|:\d+)?/i;
+const codeLocation = new RegExp(fileLocation.source + '$', 'i');
 const codeSpan = /`+([^`\n]+)`+/g;
 const relativeLocation = String.raw`(?:${segment.source}[\\/])*${segment.source}` + fileLocation.source;
 const cjkLocation = new RegExp(String.raw`(?<![\p{L}\p{M}\\/])(?=${cjk.source})` + relativeLocation, 'giu');
 const referenceEnd = String.raw`(?=${cjk.source}|(?![\p{L}\p{N}_:/-]))`;
+const driveSegment = /[\p{L}\p{M}\p{N}%_.+=~&$^\[\]*-]+/u;
+const driveLocation = String.raw`[a-z]:[\\/](?:${driveSegment.source}[\\/])*${driveSegment.source}${fileLocation.source}${referenceEnd}`;
+const rawDrive = new RegExp(String.raw`[a-z]:\\[^\s"<>:]*?${fileLocation.source}${referenceEnd}`, 'giu');
+// CommonMark consumes separators such as \_ in bare Windows paths. Restore
+// only the affected drive paths from this text node's source, leaving other
+// Markdown escapes, code and link destinations alone.
+function restoreDrives(value: string, source: string) {
+  let from = 0, restored = '';
+  for (const [raw] of source.matchAll(rawDrive)) {
+    const unescaped = raw.replace(/\\([!-/:-@[-`{-~])/g, '$1');
+    const at = value.indexOf(unescaped, from);
+    if (at < 0) continue;
+    restored += value.slice(from, at) + raw.replace(/\\\\/g, '\\');
+    from = at + unescaped.length;
+  }
+  return restored + value.slice(from);
+}
 // A file URL can follow e.g. "path=" even where a bare path cannot start.
 // Stop at the first complete location. Until then commas and semicolons
 // belong to the path, even if it continues in another Markdown node.
-const urlChar = /[\p{L}\p{M}\p{N}%_.!$&'()*+,;=:@~^/\\-]/u;
-const urlPath = String.raw`(?:localhost|\.)?\/${urlChar.source}*?${urlLocation}${referenceEnd}`;
+const urlChar = /(?:[^\s"<>']|(?<=\w)'(?=\w))/u;
+const urlPath = String.raw`(?:localhost|\.)?\/${urlChar.source}*?${fileLocation.source}${referenceEnd}`;
 const fileUrl = String.raw`(?<![a-z0-9+.-])file:\/\/(?:${urlPath}|(?<unresolved>${urlChar.source}*))`;
-const pathBreak = new RegExp(fileUrl + '|' + proseBreak.source + '|' + urlLocation + referenceEnd, 'giu');
+const pathBreak = new RegExp(fileUrl + '|' + proseBreak.source + '|' + fileLocation.source + referenceEnd, 'giu');
 const inline = new RegExp(
   fileUrl + '|' + String.raw`(?:${referenceStart.source}|(?=[a-z]:[\\/])(?<=${cjk.source}))` +
-  String.raw`(?:[a-z]:[\\/]|\/)?${relativeLocation}${referenceEnd}`, 'iu',
+  String.raw`(?:${driveLocation}|\/?${relativeLocation}${referenceEnd})`, 'iu',
 );
 const absolutePrefix = /^(?:file:\/\/|[a-z]:[\\/]|[\\/])/i;
 const leadingCjk = new RegExp('^' + cjk.source + '+', 'u');
@@ -84,54 +100,60 @@ const designator = /^(?:[A-Z]\d*|\d+)\./;
 
 // Index paths once per chat. Walking backwards finds the longest matching
 // suffix without retrying the whole filename at each CJK character.
-interface PathNode { next?: Map<string, PathNode>; file?: boolean }
-function indexPaths(files: readonly string[]) {
+interface PathNode { next?: Map<string, PathNode>; files?: string[] }
+function indexPaths(files: readonly string[], windows: boolean) {
   const root: PathNode = {};
   for (const file of files) {
     const path = slash(file);
     let node = root;
     for (let i = path.length - 1; i >= 0; i--) {
       const next = node.next ??= new Map();
-      if (!next.has(path[i])) next.set(path[i], {});
-      node = next.get(path[i])!;
+      const key = windows ? path[i].toLowerCase() : path[i];
+      if (!next.has(key)) next.set(key, {});
+      node = next.get(key)!;
     }
-    node.file = true;
+    (node.files ??= []).push(path);
   }
-  return root;
+  return { root, windows };
 }
 
 // A truncated listing is authoritative for CJK suffixes only once every
 // candidate in the current messages has been checked.
 type FileCoverage = boolean | 'confirmed' | undefined;
-function bareReference(value: string, files: PathNode, roots: string[], coverage: FileCoverage, afterRange: boolean) {
+function bareReference(value: string, files: ReturnType<typeof indexPaths>, roots: string[], coverage: FileCoverage, afterRange: boolean) {
   const prefix = leadingCjk.exec(value)?.[0];
   if (!prefix) return value;
   // Only prose in the first segment can be skipped. Never turn a relative
   // directory into an absolute path by matching just its basename.
   const path = slash(value.replace(suffix, ''));
   const covered = coverage === true && MENTION_FILE.test(path);
-  let node: PathNode | undefined = files, start: number | undefined;
+  let node: PathNode | undefined = files.root, start: number | undefined, matches: string[] | undefined;
   for (let i = path.length - 1; i >= 0; i--) {
-    node = node.next?.get(path[i]);
+    node = node.next?.get(files.windows ? path[i].toLowerCase() : path[i]);
     if (!node) break;
-    if (node.file && i <= prefix.length) start = i;
+    if (node.files && i <= prefix.length) { start = i; matches = node.files; }
   }
+  // Resolve length before case: an exact basename must not hide a longer
+  // Windows filename. Preserve the indexed spelling for navigation and copy.
+  const matched = () => files.windows && matches
+    ? (matches.find(file => file === path.slice(start)) ?? matches[0]) + value.slice(path.length)
+    : value.slice(start);
   const rest = value.slice(prefix.length);
   const cue = cuePrefix.exec(value)?.[0];
   const prose = prosePrefix.exec(prefix)?.[0];
   // The backward walk prefers 附录A.tex over A.tex. Only trust a shorter
   // suffix once the listing or exact checks cover the longer candidates.
-  if (start === 0) return value;
+  if (start === 0) return matched();
   if (rest.startsWith('/') && (cue || prose) === prefix) return rest;
   if (start !== undefined && (covered || coverage === 'confirmed')) {
-    return value.slice(start);
+    return matched();
   }
-  if (cue) return value.slice(cue.length);
+  if (cue) return start === cue.length ? matched() : value.slice(cue.length);
   if (/^\.{1,2}[\\/]/.test(rest)) return rest;
 
   // Explicit prose can also introduce a known CJK name or a POSIX path.
   // Keep the slash for the workspace scope check, even for external files.
-  if (prose && start === prose.length && start < prefix.length) return value.slice(start);
+  if (prose && start === prose.length && start < prefix.length) return matched();
   const boundary = covered || prose === prefix || (afterRange && /^[和与與及或]$/.test(prefix));
   if (rest.startsWith('/')) {
     // Once a listing arrives, require an exact match for a directory.
@@ -158,7 +180,7 @@ function pathBoundaries(value: string, inPath: Continuation) {
       inUrl = true;
       continue;
     }
-    if (inUrl && (match[0] === ',' || match[0] === ';')) continue;
+    if (inUrl && /^[,;，；：、]$/.test(match[0])) continue;
     inUrl = false;
     tail = match.index + match[0].length;
     start ??= tail;
@@ -169,27 +191,36 @@ function pathBoundaries(value: string, inPath: Continuation) {
 }
 
 export function remarkPaperReferences(files: readonly string[] = [], roots: string[] = [], coverage?: FileCoverage) {
-  const paths = indexPaths(files);
+  const paths = indexPaths(files, roots.some(root => /^(?:[a-z]:|\\\\)/i.test(root)));
   const spaced = new Set(files.filter(file => file.includes(' ')).map(slash));
-  function walk(parent: Parent, inPath: Continuation = false, inLink = false): Continuation {
+  function walk(parent: Parent, source: string, inPath: Continuation = false, inLink = false): Continuation {
     for (let i = 0; i < parent.children.length; i++) {
       const node = parent.children[i];
       if (node.type === 'strong' || node.type === 'emphasis' || node.type === 'delete') {
-        inPath = walk(node, inPath, inLink);
+        inPath = walk(node, source, inPath, inLink);
         continue;
       }
       if (node.type === 'link' || node.type === 'linkReference') {
         // Only a resolved reference ends a path. Process ordinary labels
         // like formatted text, without creating nested links.
         const reference = node.type === 'link' && codeLocation.test(node.url) && paperReference(node.url, roots);
-        inPath = reference ? false : walk(node, inPath, true);
+        inPath = reference ? false : walk(node, source, inPath, true);
+        continue;
+      }
+      if (node.type === 'image' || node.type === 'imageReference') {
+        // MarkdownView shows only the alt text, just like a plain link label.
+        inPath = pathBoundaries(node.alt ?? '', inPath).continues;
         continue;
       }
       if (node.type !== 'text' && node.type !== 'inlineCode') {
         // Math can also split a path. Each block starts with independent state.
         inPath = node.type === 'inlineMath' && pathBoundaries(node.value, inPath).continues;
-        if ('children' in node) walk(node, false, inLink);
+        if ('children' in node) walk(node, source, false, inLink);
         continue;
+      }
+      if (node.type === 'text' && node.position && node.value.includes(':') && node.value.includes('.')) {
+        const raw = source.slice(node.position.start.offset, node.position.end.offset);
+        if (raw.includes(':\\')) node.value = restoreDrives(node.value, raw);
       }
       // Spaces inside a code span belong to the path, including when
       // the last word alone has no slash to carry through to the next node.
@@ -199,7 +230,7 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
       }
       const { start, continues } = pathBoundaries(node.value, inPath);
       inPath = continues;
-      if (inLink || start === undefined || start === node.value.length || !node.value.includes('.')) continue;
+      if (inLink || start === undefined || start === node.value.length || !fileLocation.test(node.value)) continue;
       if (node.type === 'inlineCode' && node.value.includes(' ')) {
         const value = node.value;
         if (start !== 0 || !codeLocation.test(value)) continue;
@@ -237,7 +268,7 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
     }
     return inPath;
   }
-  return (root: Root) => { walk(root); };
+  return (root: Root, file?: { toString(): string }) => { walk(root, file?.toString() ?? ''); };
 }
 
 // Navigation callbacks change on every render. Keep parsing independent of
@@ -365,8 +396,9 @@ export function FileReference({ path, summary, children }: { path: string; summa
   const [status, setStatus] = useState('');
   const reset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(reset.current), []);
-  const label = target && raw ? target.file + (suffix.test(raw) ? ':' + (target.lines[0] + 1) +
-    (target.lines[1] > target.lines[0] + 1 ? '-' + target.lines[1] : '') : '') : raw ?? path;
+  const location = raw && suffix.exec(raw);
+  const label = target ? target.file + (location ? ':' + (target.lines[0] + 1) +
+    (location[3] ? ':' + location[3] : target.lines[1] > target.lines[0] + 1 ? '-' + target.lines[1] : '') : '') : raw ?? path;
   async function copy(button: HTMLElement) {
     const ok = await copyText(label, button);
     clearTimeout(reset.current);

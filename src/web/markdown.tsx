@@ -220,7 +220,7 @@ export function urlTransform(url: string, key = 'href') {
   // A bare "main.tex:42" looks like a URL scheme. Keep it (including
   // Markdown's encoded en dash) for the workspace-scoped reference parser.
   if (key === 'href' && (/^(?:file:\/\/|[a-z]:(?:\/(?!\/)|%5C))/i.test(url) ||
-    /^[\w.+-]+\.[a-z\d]+:\d+(?:(?:[-–]|%E2%80%93)L?\d+)?$/i.test(url))) return url;
+    /^[\w.+-]+\.[a-z\d]+:\d+(?:(?:[-–]|%E2%80%93)L?\d+|:\d+)?$/i.test(url))) return url;
   return /^[a-z][a-z\d+.-]*:/i.test(url) || url.startsWith('//') ? '' : url;
 }
 

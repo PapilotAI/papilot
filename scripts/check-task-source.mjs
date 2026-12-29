@@ -995,13 +995,14 @@ try {
     await fBroken.close();
   }
 
-  // The last mobile save starts a real compilation. Its cache cleanup reads
-  // annotations from the fixture store, which must stay open until it finishes.
-  await expect.poll(() => manuscripts.busyForUpdate, { timeout: 30000 }).toBe(false);
   assert.deepEqual(errors, []);
   console.log('PASS: LaTeX on a change opens its whole file in the editor beside the chat, which shows the round\'s changes as the review\'s cards (title, Accept, Reject and Comment over the lines before and after) acting through the review; rejected text comes back and the rest stay placed; the caret and the review follow each other; ⌘S saves into the task and reviews it in a new round; identical, unmapped and baseline-failed changes never auto-open inline source cards; the chat stays as it was');
 } finally {
   await browser.close();
-  await server.close(); await manuscripts.stop(); await engine.close(); workspace.close(); store.close();
+  await server.close();
+  // Stop new requests before draining the last mobile save and its cache
+  // cleanup, which still needs the fixture's annotation store.
+  await manuscripts.waitForBuilds();
+  await manuscripts.stop(); await engine.close(); workspace.close(); store.close();
   await f.close();
 }

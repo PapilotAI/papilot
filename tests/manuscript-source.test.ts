@@ -272,12 +272,9 @@ test('non-ASCII project paths round-trip through PDF click, save, and forward so
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root }).toString().trim();
   const manuscripts = new Manuscripts(), chapter = path.join(root, '章节', '小.tex');
   async function settled() {
-    for (let attempt = 0; attempt < 1200; attempt++) {
-      const { build } = await manuscripts.state('paper-unicode', root);
-      if (build.status !== 'building') return build;
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    throw new Error('Compilation did not finish');
+    await manuscripts.state('paper-unicode', root);
+    await manuscripts.waitForBuilds();
+    return (await manuscripts.state('paper-unicode', root)).build;
   }
   try {
     fs.mkdirSync(path.join(root, '章节'), { recursive: true });
