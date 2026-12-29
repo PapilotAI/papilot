@@ -41,8 +41,13 @@
 .share-reviewers{border-block:1px solid var(--line)}
 .share-reviewers>li{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:6px 0;font-size:var(--text-sm)}
 .share-reviewers>li+li{border-top:1px solid var(--line)}
-.share-reviewer-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
-.share-reviewer-email{margin-inline-start:8px;color:var(--text-3)}
+/* A signed-in reviewer's address follows the name, on a line of its own where the two do not fit on one. */
+.share-reviewer-who{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:8px;flex:1 1 auto;min-width:0}
+.share-reviewer-name{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+/* The address sits on the name's baseline; the mark is centered on it and takes no part in that. */
+.share-reviewer-email{display:inline-flex;align-items:baseline;gap:4px;max-width:100%;color:var(--text-3)}
+.share-reviewer-email>:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.share-reviewer-mark{display:inline-grid;flex:none;align-self:center}
 .share-reviewers .share-meta{flex:none}
 
 .share-confirm{display:flex;flex-direction:column;gap:8px}

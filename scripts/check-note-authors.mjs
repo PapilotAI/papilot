@@ -13,7 +13,8 @@ fs.mkdirSync('test-results', { recursive: true });
 const server = Fastify();
 let browser;
 
-const ada = { id: 'share:prt_ada', name: 'Ada Lovelace', kind: 'guest' };
+// Ada signed in; her notes carry the verified address of her account.
+const ada = { id: 'share:prt_ada', name: 'Ada Lovelace', kind: 'guest', email: 'ada@example.org' };
 const grace = { id: 'share:prt_grace', name: 'Grace Hopper', kind: 'guest' };
 const share = participantId => ({ shareId: 'shr_fixture', commentId: `cmt_${participantId}`, participantId, revision: 1 });
 const note = (id, page, top, extra = {}) => ({ id, projectId: 'paper', key: 'pdf', page, rect: [0.14, top, 0.46, top + 0.02], rects: [[0.14, top, 0.46, top + 0.02]], quote: `Passage ${id}`, comment: `Comment ${id}.`, source: { file: 'main.tex', lines: [10 + page, 10 + page] }, createdAt: 100, ...extra });
@@ -98,6 +99,9 @@ try {
       await tag('ada').click();
       const card = page.locator('.pdf-note-card[role="dialog"]');
       await expect(card.locator('.note-author-chip')).toHaveText('ALAda Lovelace');
+      // A signed-in reviewer carries a mark with the account's address, which hovering the chip shows too.
+      await expect(card.getByRole('img', { name: 'Signed in as ada@example.org' })).toBeVisible();
+      await expect(card.locator('.note-author-chip')).toHaveAttribute('title', 'Ada Lovelace · Signed in as ada@example.org');
       await page.screenshot({ path: `test-results/note-authors-popover-${variant.name}.png`, animations: 'disabled' });
       await page.keyboard.press('Escape');
       await expect(card).toHaveCount(0);
@@ -117,6 +121,10 @@ try {
       await expect(item('ada').locator('.note-head .note-author-chip')).toHaveText('ALAda Lovelace');
       await expect(item('ada-yellow').locator('.note-author-chip')).toHaveText('ALAda Lovelace');
       await expect(item('imported').locator('.note-author-chip')).toHaveText('R2Reviewer 2');
+      // Only the signed-in reviewer has the mark: a guest's name is all there is to a guest.
+      await expect(item('ada').getByRole('img', { name: 'Signed in as ada@example.org' })).toBeVisible();
+      await expect(item('grace').locator('.note-author-chip')).toHaveAttribute('title', 'Grace Hopper');
+      await expect(item('grace').getByRole('img')).toHaveCount(0);
       await expect(item('ada').locator('.note-where')).toHaveText('Page 1 · main.tex:10');
 
       // The author filter.

@@ -303,10 +303,14 @@ export class ShareService {
           // A rename, or an account that took or left the reviewer: their notes say who they are now.
           const who = personOf(change.participant), author = guestAuthor(shareId, change.participant.participantId, who);
           people.set(change.participant.participantId, who);
-          notes = (notes ?? store.annotations(projectId, true)).map(note =>
-            note.share?.shareId === shareId && note.share.participantId === change.participant.participantId && !note.taskId && note.author?.id === author.id
-              && (note.author.name !== who.name || note.author.email !== who.email)
-              ? store.saveAnnotation({ ...note, author: { ...(note.author.color ? { color: note.author.color } : {}), ...author } }) : note);
+          notes = (notes ?? store.annotations(projectId, true)).map(note => {
+            if (note.share?.shareId !== shareId || note.share.participantId !== change.participant.participantId || note.author?.id !== author.id) return note;
+            // A note sent to a task keeps the name it was sent with. The address is in no prompt and follows the
+            // account on every note, so a deleted account leaves its address on none.
+            const name = note.taskId ? note.author.name : who.name;
+            return note.author.name === name && note.author.email === who.email ? note
+              : store.saveAnnotation({ ...note, author: { ...(note.author.color ? { color: note.author.color } : {}), ...author, name } });
+          });
           continue;
         }
         this.applyComment(projectId, share, change.seq, change.comment, people, placed);

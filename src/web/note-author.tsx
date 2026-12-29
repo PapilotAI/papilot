@@ -3,6 +3,7 @@ import { authorHue, authorInitials, contrastOn, type NoteAuthorFacet } from '../
 import type { Author } from '../shared.ts';
 import { ChipSelect } from './chip-select.tsx';
 import { t, tn } from './i18n.ts';
+import { Icon } from './icons.tsx';
 import './note-author.css';
 
 // Initials on a color that follows the author's id; never a remote image.
@@ -14,10 +15,13 @@ export function NoteAuthorAvatar({ author, size = 'sm' }: { author: Author; size
 }
 
 export function NoteAuthorChip({ author }: { author: Author }) {
-  // A reviewer who signed in is named with the verified address of their account.
-  return <span className="note-author-chip" data-author-kind={author.kind} title={author.email ? `${author.name} <${author.email}>` : author.name}>
+  // A reviewer who signed in carries a mark, labelled with the verified address of their account. A name cannot
+  // make the mark, so a guest who types "Ada <ada@example.org>" as a name does not read as signed in.
+  const signedIn = author.email ? t('Signed in as {email}', { email: author.email }) : '';
+  return <span className="note-author-chip" data-author-kind={author.kind} title={signedIn ? `${author.name} · ${signedIn}` : author.name}>
     <NoteAuthorAvatar author={author}/>
     <span className="note-author-name">{author.name}</span>
+    {signedIn && <span className="note-author-mark" role="img" aria-label={signedIn}><Icon name="shield" size={12}/></span>}
   </span>;
 }
 

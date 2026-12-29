@@ -281,9 +281,14 @@ function ActiveShare({ share, first, busy, locked, error, stopping, onStopping, 
 
     {!!share.reviewers.length && <ul className="share-reviewers" aria-label={t('Reviewers')}>
       {share.reviewers.map(reviewer => <li key={reviewer.participantId}>
-        <span className="share-reviewer-name">
-          {reviewer.displayName}
-          {reviewer.email && <span className="share-reviewer-email" title={t('Signed in as {email}', { email: reviewer.email })}>{reviewer.email}</span>}
+        <span className="share-reviewer-who">
+          <span className="share-reviewer-name" title={reviewer.displayName}>{reviewer.displayName}</span>
+          {/* The address is an element of its own behind a mark, which a name cannot make: a guest may type
+              "Ada <ada@example.org>" as a name. The mark's label says all of it, so the text is not read twice. */}
+          {reviewer.email && <span className="share-reviewer-email" title={t('Signed in as {email}', { email: reviewer.email })}>
+            <span className="share-reviewer-mark" role="img" aria-label={t('Signed in as {email}', { email: reviewer.email })}><Icon name="shield" size={12}/></span>
+            <span aria-hidden="true">{reviewer.email}</span>
+          </span>}
         </span>
         <span className="share-meta">{tn(reviewer.commentCount, '{n} comment', '{n} comments')}</span>
       </li>)}

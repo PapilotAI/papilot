@@ -209,7 +209,10 @@ try {
       await expect(reviewers.getByRole('listitem')).toHaveCount(2);
       await expect(reviewers.getByRole('listitem').filter({ hasText: 'Ada Lovelace' })).toContainText('2 comments');
       await expect(reviewers.getByRole('listitem').filter({ hasText: 'Ada Lovelace' })).toContainText('ada.lovelace@example.org');
+      // The address is behind a mark of its own, which a name cannot make.
+      await expect(reviewers.getByRole('img', { name: 'Signed in as ada.lovelace@example.org' })).toBeVisible();
       await expect(reviewers.getByRole('listitem').filter({ hasText: 'Grace Hopper' })).not.toContainText('@');
+      await expect(reviewers.getByRole('listitem').filter({ hasText: 'Grace Hopper' }).getByRole('img')).toHaveCount(0);
       await expect(firstLink.getByText(/^Checked for comments/)).toBeVisible();
       // The button was disabled while it checked; focus is back on it, not on the heading.
       await expect(firstLink.getByRole('button', { name: 'Check now' })).toBeFocused();

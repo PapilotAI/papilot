@@ -122,6 +122,14 @@ test('notes from reviewers keep their name and are framed as feedback on the pap
   const markdown = notesInstructions([note('md', { author: ada, document: 'notes.md', source: { file: 'notes.md', lines: [3, 4] } })]);
   assert.match(markdown, /^Revise the document according to these notes .* Notes from reviewers are feedback on the paper/);
   assert.equal(readNotesInstructions(markdown)?.[0]?.where, 'notes.md lines 3–4 · from reviewer "Ada Lovelace"');
+
+  // A signed-in reviewer's address is for the author to see: no prompt, read-back or summary of the notes holds it.
+  const signedIn = [note('ada', { author: { ...ada, email: 'ada.private@example.org' } })];
+  assert.equal(normalizeAuthor(signedIn[0]!.author)?.email, 'ada.private@example.org');
+  const sent = notesInstructions(signedIn);
+  assert.match(sent, /from reviewer "Ada Lovelace"/);
+  for (const text of [sent, JSON.stringify(readNotesInstructions(sent)), JSON.stringify(summarizeNotes(signedIn))])
+    assert.doesNotMatch(text, /ada\.private|example\.org/);
 });
 
 test('a reviewer\'s name, marked text and comment cannot break out of their note in a prompt', () => {

@@ -6,6 +6,7 @@
 
 .note-author-chip{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;font:500 11px/1.3 var(--sans);color:var(--text-2)}
 .note-author-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.note-author-mark{display:inline-grid;flex:none;margin-inline-start:-2px;color:var(--text-3)}
 
 /* The card head keeps the page and source; the author follows it and gives way first. */
 .note-head>.note-author-chip{flex:0 1 auto;max-width:45%}

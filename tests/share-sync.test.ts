@@ -189,11 +189,12 @@ test('a reviewer who signs in shows their verified address on their notes, and c
     paper.store.saveAnnotation({ ...n2, taskId: 'task-1' });
     paper.store.saveAnnotation({ ...n4, taskId: 'task-1' });
 
-    // Ada signs in on her laptop: her notes carry the address, except the one already sent.
+    // Ada signs in on her laptop: her notes carry the address, the one already sent too. No prompt holds it.
     paper.server.account(s.share.shareId, ada.participantId, 'ada@example.org');
     await s.sync();
     assert.deepEqual(note(n1.id).author, { id: n1.author!.id, name: 'Ada Lovelace', kind: 'guest', email: 'ada@example.org' });
-    assert.equal(note(n2.id).author?.email, undefined);
+    assert.deepEqual(note(n2.id).author, note(n1.id).author);
+    assert.equal(note(n2.id).taskId, 'task-1');
     assert.equal(note(n5.id).author?.email, undefined);
     assert.deepEqual((await s.listed()).shares[0].reviewers.map(r => [r.displayName, r.email]), [['Ada Lovelace', 'ada@example.org'], ['Ada (phone)', undefined], ['Ben', undefined]]);
 
@@ -212,6 +213,7 @@ test('a reviewer who signs in shows their verified address on their notes, and c
     await ada.rename('Ada L.');
     await s.sync();
     assert.equal(note(n3.id).author?.name, 'Ada L.');
+    assert.equal(note(n2.id).author?.name, 'Ada Lovelace', 'a note already sent keeps the name it was sent with');
     const before = JSON.stringify(s.notes());
     s.replay();
     await s.sync();
@@ -233,6 +235,7 @@ test('a reviewer who signs in shows their verified address on their notes, and c
     await s.sync();
     assert.deepEqual(note(n1.id).author, { id: n1.author!.id, name: 'Ada L.', kind: 'guest' });
     assert.equal(note(n3.id).author?.email, undefined);
+    assert.deepEqual(note(n2.id).author, { id: n1.author!.id, name: 'Ada Lovelace', kind: 'guest' }, 'the address leaves a note already sent too');
   } finally { await paper.close(); }
 });
 
