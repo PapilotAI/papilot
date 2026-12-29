@@ -1212,6 +1212,19 @@ test('Claude UUID replays leave the reused stream for its own final', () => {
   assert.deepEqual([...texts.pendingIds('msg')], []);
 });
 
+test('Claude retires every pending block of only the failed message without making partials replayable', () => {
+  const texts = new ClaudeText();
+  texts.current = 'other';
+  const other = texts.delta(1, 'Still working');
+  texts.current = 'retry';
+  const first = texts.delta(0, 'First'), second = texts.delta(1, 'Second');
+  assert.deepEqual([...texts.retirePending('retry')], [{ id: first, text: 'First' }, { id: second, text: 'Second' }]);
+  assert.deepEqual([...texts.pendingIds('retry')], []);
+  assert.deepEqual([...texts.pendingIds('other')], [other]);
+  assert.notEqual(texts.complete('retry', 0, 'First', undefined, true).id, first);
+  assert.notEqual(texts.delta(1, 'Done'), second);
+});
+
 test('Claude keeps successive streams on a reused slot separate through their final envelopes', () => {
   const texts = new ClaudeText();
   texts.current = 'msg';

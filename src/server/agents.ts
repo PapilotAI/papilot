@@ -635,11 +635,12 @@ export class ClaudeAgent extends Adapter {
       }
     } else if (message.type === 'assistant') {
       const diagnostic = Boolean(message.error || ('error' in message.message && message.message.error));
-      let replayedDiagnostic = false;
+      const processText = !message.parent_tool_use_id && !(diagnostic && message.uuid && texts.isDiagnosticReplay(message.uuid));
+      let retirePending = diagnostic && processText;
       message.message.content.forEach((block, index) => {
-        if (block.type === 'text' && !message.parent_tool_use_id && block.text.trim()) {
+        if (block.type === 'text' && processText && block.text.trim()) {
           const { id, replayed } = texts.complete(message.message.id, index, block.text, message.uuid, diagnostic);
-          if (diagnostic && replayed) replayedDiagnostic = true;
+          if (replayed) retirePending = false; // UUID-less replay identified by its text.
           if (diagnostic && !tools.privateTurn) tools.trackDiagnostic(id);
           this.item(turn, { id, type: 'agentMessage', text: diagnostic ? tools.diagnostic(block.text) : block.text });
         } else if (block.type === 'tool_use') {
@@ -658,9 +659,12 @@ export class ClaudeAgent extends Adapter {
           this.item(turn, item, false);
         }
       });
-      // A replay can arrive while a later reply is streaming under the same message ID.
-      if (diagnostic && !message.parent_tool_use_id && !replayedDiagnostic) {
-        for (const id of texts.pendingIds(message.message.id)) tools.trackDiagnostic(id);
+      // A fresh error supersedes any partial text it didn't complete directly.
+      if (retirePending) {
+        for (const { id, text } of texts.retirePending(message.message.id)) {
+          tools.trackDiagnostic(id);
+          if (!tools.privateTurn) this.item(turn, { id, type: 'agentMessage', text });
+        }
       }
     } else if (message.type === 'user' && Array.isArray(message.message.content)) {
       for (const block of message.message.content) {

@@ -4,8 +4,16 @@
 export class ClaudeText {
   current = '';
   private pending = new Map<string, { message: string; text: string }>();
-  private completed = new Map<string, { message: string; index: number; text: string; kind: 'reply' | 'error' }>();
+  private completed = new Map<string, { message: string; index: number; text: string; kind: 'reply' | 'error' } | { kind: 'retired' }>();
   private finals = new Map<string, string>();
+  private diagnosticEnvelopes = new Set<string>();
+
+  // Even a textless error can end a stream. Its replay must not end a retry.
+  isDiagnosticReplay(uuid: string) {
+    if (this.diagnosticEnvelopes.has(uuid)) return true;
+    this.diagnosticEnvelopes.add(uuid);
+    return false;
+  }
 
   // A new stream can reuse a completed slot, even after a UUID-less final.
   // All its deltas share the first unfinished identity.
@@ -28,17 +36,30 @@ export class ClaudeText {
     for (const [id, block] of this.pending) if (block.message === message) yield id;
   }
 
+  *retirePending(message: string) {
+    for (const id of this.pendingIds(message)) {
+      const { text } = this.pending.get(id)!;
+      this.pending.delete(id);
+      // Reserve the ID without treating partial text as a replayable final.
+      this.completed.set(id, { kind: 'retired' });
+      yield { id, text };
+    }
+  }
+
   private activeStream(message: string, index: number, text: string) {
     const stream = this.streamId(message, index);
     if (this.pending.has(stream)) return stream;
 
-    // Compact finals can shift the index and append text. Prefer the most
-    // specific prefix when several pending blocks start the same way.
+    // Compact finals can shift the index, trim whitespace and append text.
+    // Prefer the most specific nonempty prefix.
+    const final = text.trim();
     let match: string | undefined, length = 0;
     for (const [id, block] of this.pending) {
-      if (block.message === message && block.text.length > length && text.startsWith(block.text)) {
+      if (block.message !== message) continue;
+      const prefix = block.text.trim();
+      if (prefix.length > length && final.startsWith(prefix)) {
         match = id;
-        length = block.text.length;
+        length = prefix.length;
       }
     }
     return match;
@@ -55,7 +76,7 @@ export class ClaudeText {
     // Only UUID-less finals need text as a proxy for replay identity.
     if (!active && !envelope) {
       const existing = [...this.completed].findLast(([, block]) =>
-        block.message === message && block.index === index && block.kind === kind && block.text === text);
+        block.kind === kind && block.message === message && block.index === index && block.text === text);
       if (existing) return { id: existing[0], replayed: true };
     }
 
