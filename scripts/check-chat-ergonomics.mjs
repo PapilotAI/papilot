@@ -1086,6 +1086,42 @@ async function copyQuestion() {
   console.log('PASS: Whole question copies separate prompts, labels and descriptions without shortcut keys on desktop and mobile');
 }
 
+async function copyOption() {
+  const copies = [];
+  for (const mobile of [false, true]) {
+    const { page, panel, context } = await open({ status: 'waiting_input', requests: [ask('q', { ...scope, multiSelect: true })],
+      ...(mobile ? { mobile, viewport: { width: 390, height: 844 }, theme: 'dark' } : {}) });
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+    const option = panel.locator('label.answer-option .answer-text').first();
+    await expect(option.locator('.katex')).toHaveCount(2);
+    await option.click({ trial: true }); // Wait until the mobile panel accepts pointer events.
+    // Drag inside the text so cloneContents omits the common .answer-text ancestor.
+    const [start, end] = await option.evaluate(async element => {
+      await document.fonts.ready;
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const rects = range.getClientRects(), first = rects[0], last = rects[rects.length - 1];
+      return [[first.left + 1, first.top + first.height / 2], [last.right - 0.5, last.top + last.height / 2]];
+    });
+    await page.evaluate(() => navigator.clipboard.writeText(''));
+    await page.mouse.move(...start);
+    await page.mouse.down();
+    await page.mouse.move(...end, { steps: 8 });
+    await page.mouse.up();
+    assert.ok(await option.evaluate(element => {
+      const selection = document.getSelection();
+      return !selection.isCollapsed && selection.getRangeAt(0).commonAncestorContainer === element;
+    }), 'drag should select only the label and description');
+    await snap(page, mobile ? 'copy-option-mobile' : 'copy-option-desktop');
+    await page.keyboard.press('ControlOrMeta+c');
+    copies.push(await page.evaluate(() => navigator.clipboard.readText()));
+    await context.close();
+  }
+  const { label, description } = scope.options[0], expected = [label, description].join('\n');
+  assert.deepEqual(copies, [expected, expected]);
+  console.log('PASS: Dragging across one option copies its label and description on separate lines on desktop and mobile');
+}
+
 async function copyAnswers() {
   const answered = [
     { question: parts.question, answers: ['Introduction', 'Proofs'] },
@@ -1124,7 +1160,7 @@ async function mobile(theme) {
 
 try {
   // Each part has a page of its own; name some on the command line to run only those.
-  const parts = { formulas, adjacentFormulas, structuredFormulas, multilineFormulas, horizontalTouch, copyQuestion, copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  const parts = { formulas, adjacentFormulas, structuredFormulas, multilineFormulas, horizontalTouch, copyQuestion, copyOption, copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
   // Some scenarios already open several workspaces. Starting all of them
   // together can starve the upload and keyboard timers on shared runners.
   for (const name of named.length ? named : Object.keys(parts)) await parts[name]();

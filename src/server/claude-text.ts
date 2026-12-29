@@ -14,17 +14,21 @@ export class ClaudeText {
   }
 
   // A synthetic error may replace partial text instead of completing it
-  // verbatim. All its streamed blocks still belong to that message.
-  *streamIds(message: string) {
-    for (const [id, block] of this.blocks) if (block.message === message) yield id;
+  // verbatim. Earlier completed replies can share the same message ID.
+  *pendingIds(message: string) {
+    for (const [id, block] of this.blocks) if (block.message === message && !block.completed) yield id;
   }
 
-  complete(message: string, index: number, text: string, envelope?: string) {
+  complete(message: string, index: number, text: string, envelope?: string, diagnostic = false) {
     const key = envelope ? `${envelope}:${index}` : undefined;
     if (key && this.finals.has(key)) return this.finals.get(key)!;
+    const slot = `${message}:${index}`;
     const matches = [...this.blocks].filter(([, block]) => block.message === message && block.text === text);
-    const match = matches.find(([, block]) => !block.completed) || matches.find(([id]) => id === `${message}:${index}`) || matches[0];
-    const id = match?.[0] || (envelope ? `${message}:${envelope}:${index}` : `${message}:${index}`);
+    // A diagnostic can repeat a reply verbatim or reuse its envelope index.
+    const match = matches.find(([, block]) => !block.completed)
+      ?? (diagnostic ? undefined : matches.find(([id]) => id === slot) ?? matches[0]);
+    const fallback = envelope || (diagnostic && this.blocks.get(slot)?.completed ? 'error' : undefined);
+    const id = match?.[0] || (fallback ? `${message}:${fallback}:${index}` : slot);
     if (match) match[1].completed = true;
     if (key) this.finals.set(key, id);
     return id;

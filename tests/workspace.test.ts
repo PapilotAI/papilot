@@ -10,7 +10,8 @@ import path from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AnsweredQuestions } from '../src/web/question-card.tsx';
-import { ClaudeAgent } from '../src/server/agents.ts';
+import { openTurns } from '../src/web/turn-process.ts';
+import { ClaudeAgent, PRIVATE_TURN_FAILURE } from '../src/server/agents.ts';
 import { Store } from '../src/server/store.ts';
 import { Memory } from '../src/server/memory.ts';
 import { Workspace, accountUsage, acceptedFiles, agentModel, lightModel } from '../src/server/workspace.ts';
@@ -2272,13 +2273,18 @@ for (const flag of ['secret', 'isSecret']) {
             yield { type: 'assistant', message: { id: 'normal', content: [{ type: 'text', text: 'Still working.' }] } };
             yield { type: 'assistant', error: 'invalid_request', message: { id: 'plain', content: [{ type: 'text', text: content }] } };
             yield { type: 'stream_event', event: { type: 'message_start', message: { id: 'stream' } } };
+            yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'The proof is complete.' } } };
+            yield { type: 'assistant', uuid: 'reply', message: { id: 'stream', content: [{ type: 'text', text: 'The proof is complete.' }] } };
             yield { type: 'stream_event', event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Partial ' + content } } };
             yield { type: 'stream_event', event: { type: 'content_block_delta', index: 2, delta: { type: 'text_delta', text: content } } };
             yield { type: 'assistant', uuid: 'envelope', message: { id: 'stream', error: 'invalid_request', content: [{ type: 'text', text: content }] } };
+            // A synthetic envelope with no UUID or matching partial can repeat the reply.
+            yield { type: 'assistant', error: 'invalid_request', message: { id: 'stream', content: [{ type: 'text', text: 'The proof is complete.' }] } };
           }
           revision = f.store.itemsSince(f.task.id).revision;
           if (timing === 'late parent') yield use('inner', 'outer');
           else yield use('ask', timing === 'late start' ? null : 'inner');
+          if (synthetic) yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'outer', content: 'Done.' }] } };
           if (failed) yield { type: 'result', subtype: 'error_during_execution', errors: [content] };
         };
         const claude = new ClaudeAgent(async () => query as any, () => null);
@@ -2291,7 +2297,7 @@ for (const flag of ['secret', 'isSecret']) {
           const finished = deferred<any>(), events: any[] = [];
           claude.prependListener('notification', event => {
             events.push(event);
-            if (event.method === 'item/completed' && event.params.item.id === 'outer') {
+            if (event.method === 'item/completed' && event.params.item.id === 'outer' && event.params.item.status === 'failed') {
               Object.assign(event.params.item, { kind: 'other', target: 'Key private-fixture', text: 'Rejected private-fixture' });
             }
             if (event.method === 'turn/completed') finished.resolve(event.params.turn);
@@ -2312,7 +2318,17 @@ for (const flag of ['secret', 'isSecret']) {
             if (synthetic) {
               assert.equal(row('normal:0').text, 'Still working.');
               if (known) assert.doesNotMatch(JSON.stringify(events), /private-fixture/);
-              else for (const id of ['plain:0', 'stream:1', 'stream:2']) assert.ok(updates.some(item => item.id === row(id).id));
+              const diagnostics = ['plain:0', 'stream:2', 'stream:error:0'];
+              if (!known) diagnostics.push('stream:1');
+              for (const id of diagnostics) {
+                const diagnostic = row(id);
+                if (!known) assert.ok(updates.some(item => item.id === diagnostic.id));
+                assert.equal(diagnostic.text, PRIVATE_TURN_FAILURE.error);
+                assert.equal(diagnostic.status, 'completed', id);
+              }
+              assert.equal(row('stream:0').text, 'The proof is complete.');
+              assert.equal(row('stream:0').status, 'completed');
+              assert.equal(openTurns(rows.map(item => [item]), reopened.task(f.task.id)).has(turn.id), failed);
             } else if (timing !== 'late start') {
               assert.equal(row('outer').status, 'failed');
               assert.equal(row('outer').detail, undefined);

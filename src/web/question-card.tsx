@@ -181,7 +181,10 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
       <div className="question-text markdown" id={label}><Markdown text={question.question || question.header || ''}/></div>
       {question.options && question.options.length > 0 && <div className="answer-options">{question.options.map((option, index) => {
         const chosen = answer.selected.includes(option.label);
-        const text = <span className="answer-text"><MarkdownInline text={option.label}/>{option.description && <small><MarkdownInline text={option.description}/></small>}</span>;
+        const text = <span className="answer-text">
+          <span className="answer-label"><MarkdownInline text={option.label}/></span>
+          {option.description && <small className="answer-description"><MarkdownInline text={option.description}/></small>}
+        </span>;
         return question.multiSelect
           ? <label key={option.label} className={'answer-option' + (chosen ? ' selected' : '')}><input type="checkbox" checked={chosen} disabled={busy} aria-keyshortcuts={shortcut(index)} onChange={() => choose(option.label)}/>{text}{badge(index)}</label>
           : <button key={option.label} type="button" className={'answer-option' + (chosen ? ' selected' : '')} aria-pressed={chosen} aria-keyshortcuts={shortcut(index)} disabled={busy} onClick={() => choose(option.label)}>{text}{badge(index)}</button>;

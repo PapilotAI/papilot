@@ -29,7 +29,11 @@ test('question clipboard rows keep option text and descriptions separate and omi
     const option = element(tag, 'answer-option'), text = element('SPAN', 'answer-text', option);
     assert.equal(copyLayout(option), 'block');
     assert.equal(copyLayout(text), 'keep');
-    assert.equal(copyLayout(element('SMALL', '', text)), 'block');
+    // A drag confined to one option clones its children without .answer-text.
+    for (const parent of [text, undefined]) {
+      assert.equal(copyLayout(element('SPAN', 'answer-label', parent)), 'block');
+      assert.equal(copyLayout(element('SMALL', 'answer-description', parent)), 'block');
+    }
     assert.equal(copyLayout(element('KBD', 'answer-key', option)), 'omit');
     assert.equal(copyLayout(element('SPAN', '', text, 'none')), 'omit');
     assert.equal(copyLayout(element('SMALL', '', element('P', ''))), 'keep');

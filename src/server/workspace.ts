@@ -2790,7 +2790,10 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       const row = this.liveItems.get(id) || this.store.item(task.id, id);
       if (row && ['tool', 'assistant', 'reviewOutput'].includes(row.type)) {
         this.liveItems.delete(id);
-        this.store.saveItem({ ...row, text: p.text, rawText: undefined, detail: undefined, tool: undefined });
+        // An error envelope can supersede several partial replies. Those
+        // streams won't get another completion, but tools still can.
+        const status = row.type !== 'tool' && row.status === 'inProgress' ? 'completed' : row.status;
+        this.store.saveItem({ ...row, status, text: p.text, rawText: undefined, detail: undefined, tool: undefined });
       }
       this.protectTurn(task);
       return;

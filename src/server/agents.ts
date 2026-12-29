@@ -634,13 +634,13 @@ export class ClaudeAgent extends Adapter {
         if (!tools.privateTurn) this.notify('item/agentMessage/delta', { threadId: turn.threadId, turnId: turn.id, itemId, delta: event.delta.text });
       }
     } else if (message.type === 'assistant') {
-      const diagnostic = message.error || ('error' in message.message && message.message.error);
+      const diagnostic = Boolean(message.error || ('error' in message.message && message.message.error));
       if (diagnostic && !message.parent_tool_use_id) {
-        for (const id of texts.streamIds(message.message.id)) tools.trackDiagnostic(id);
+        for (const id of texts.pendingIds(message.message.id)) tools.trackDiagnostic(id);
       }
       message.message.content.forEach((block, index) => {
         if (block.type === 'text' && !message.parent_tool_use_id && block.text.trim()) {
-          const id = texts.complete(message.message.id, index, block.text, message.uuid);
+          const id = texts.complete(message.message.id, index, block.text, message.uuid, diagnostic);
           if (diagnostic && !tools.privateTurn) tools.trackDiagnostic(id);
           this.item(turn, { id, type: 'agentMessage', text: diagnostic ? tools.diagnostic(block.text) : block.text });
         } else if (block.type === 'tool_use') {

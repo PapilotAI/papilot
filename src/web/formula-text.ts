@@ -102,9 +102,10 @@ export function withWholeFormulas(selected: Range, mode: 'copy' | 'quote' = 'cop
 // The clipboard loses the card's CSS. Preserve its visible rows in both
 // formats, without copying keyboard hints (even on a touch screen).
 export function copyLayout(element: HTMLElement) {
-  const { classList, style, parentElement, tagName } = element;
+  const { classList, style } = element;
   if (classList.contains('answer-key') || classList.contains('visually-hidden') || style.display === 'none' || style.visibility === 'hidden') return 'omit';
-  if (classList.contains('answer-option') || (tagName === 'SMALL' && parentElement?.classList.contains('answer-text'))) return 'block';
+  // cloneContents omits the shared .answer-text wrapper for a single option.
+  if (classList.contains('answer-option') || classList.contains('answer-label') || classList.contains('answer-description')) return 'block';
   return 'keep';
 }
 
