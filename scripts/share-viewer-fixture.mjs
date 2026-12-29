@@ -246,7 +246,7 @@ async function startServer(mock) {
     if (!share) return;
     const user = sessionOf(request, reply);
     if (user === undefined) return;
-    if (!user) return refuse(reply, 400, 'invalid_request');
+    if (!user) return refuse(reply, 404, 'not_found');
     const guest = guestOf(share, request);
     let member = share.members.get(user.userId);
     if (guest) share.participants.delete(guest.participantToken);
@@ -335,7 +335,7 @@ async function startServer(mock) {
   const accountOf = user => ({ name: user.name, email: user.email });
   const originOf = request => `http://${request.headers.host}`;
   app.get('/api/account', async request => {
-    const user = mock.sessions.get(request.headers[SHARE_HEADER_ACCOUNT.toLowerCase()]);
+    const user = mock.signIn ? mock.sessions.get(request.headers[SHARE_HEADER_ACCOUNT.toLowerCase()]) : undefined;
     return {
       signIn: mock.signIn ? { authorizeUrl: `${originOf(request)}/provider/authorize`, clientId: PROVIDER_CLIENT, scope: SHARE_SIGN_IN_SCOPE } : null,
       account: user ? accountOf(user) : null,
@@ -345,11 +345,12 @@ async function startServer(mock) {
   // Turns the provider's code into a session, once, and only with the verifier its challenge was made from.
   app.post('/api/account/session', async (request, reply) => {
     mock.exchanges += 1;
+    if (!mock.signIn) return refuse(reply, 404, 'not_found');
     const { code, verifier } = request.body ?? {};
     const grant = mock.provider.codes.get(code);
     mock.provider.codes.delete(code);
     const challenge = typeof verifier === 'string' ? createHash('sha256').update(verifier).digest('base64url') : '';
-    if (!mock.signIn || !grant || grant.challenge !== challenge) return refuse(reply, 400, 'sign_in_failed');
+    if (!grant || grant.challenge !== challenge) return refuse(reply, 400, 'sign_in_failed');
     return reply.code(201).send({ sessionToken: mock.addSession(grant.user), account: accountOf(grant.user) });
   });
 

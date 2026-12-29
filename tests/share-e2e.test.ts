@@ -4,18 +4,21 @@
 // through the guest API as the viewer does; the author's Papilot pulls the
 // comments into notes with source lines, follows edits, renames and deletes,
 // shares a newer PDF with another link, still places comments on the first
-// PDF after a restart, and still pulls once a share is stopped. A second test
-// opens the link in the built viewer in a real browser.
+// PDF after a restart, shows a reviewer who signs in with their address, and
+// still pulls once a share is stopped. A second test opens the link in the
+// built viewer in a real browser, and signs in there.
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import type { ShareGuestComment, ShareGuestView, ShareParticipantCreateResponse, ShareRect } from '../src/share-contract.ts';
+import type {
+  ShareAccountView, ShareGuestComment, ShareGuestView, ShareParticipantClaimResponse, ShareParticipantCreateResponse, ShareRect, ShareSessionCreateResponse,
+} from '../src/share-contract.ts';
 import { latexAvailable, sharePaper } from './fixtures/share-paper.ts';
 
 const relay = path.resolve('infra/relay');
@@ -57,13 +60,17 @@ async function startShareServer() {
   };
 }
 
-/** A reviewer browser: the link token, then its own participant token. */
+/** A reviewer browser: the link token, then its own participant token, or the session of the account it signed in with. */
 function reviewer(origin: string, linkToken: string) {
-  let participant = '';
+  let participant = '', session = '';
   const call = async <T>(method: string, route: string, body?: unknown): Promise<{ status: number; body: T }> => {
     const response = await fetch(`${origin}/api/s${route}`, {
       method,
-      headers: { 'X-Share-Token': linkToken, ...(participant ? { 'X-Participant-Token': participant } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      headers: {
+        'X-Share-Token': linkToken,
+        ...(session ? { 'X-Account-Session': session } : participant ? { 'X-Participant-Token': participant } : {}),
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const text = await response.text();
@@ -71,6 +78,38 @@ function reviewer(origin: string, linkToken: string) {
   };
   return {
     call,
+    /**
+     * Signs in as the viewer does: a PKCE request to the provider the service names, the code exchanged for a
+     * session, and this browser's guest handed to the account. Returns the account, who it is on this share, and
+     * the participant token the browser held.
+     */
+    async signIn(name: string, email: string) {
+      const offered = await (await fetch(`${origin}/api/account`)).json() as ShareAccountView;
+      assert.ok(offered.signIn, 'the service offers sign-in');
+      const verifier = randomBytes(32).toString('base64url'), state = randomUUID();
+      const authorize = new URL(offered.signIn.authorizeUrl);
+      for (const [key, value] of Object.entries({
+        response_type: 'code', client_id: offered.signIn.clientId, redirect_uri: `${origin}/`, scope: offered.signIn.scope, state,
+        code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', name, email,
+      })) authorize.searchParams.set(key, value);
+      const answer = await fetch(authorize, { redirect: 'manual' });
+      assert.equal(answer.status, 302);
+      const back = new URL(answer.headers.get('location')!);
+      assert.equal(`${back.origin}${back.pathname}`, `${origin}/`);
+      assert.equal(back.searchParams.get('state'), state);
+      const created = await fetch(`${origin}/api/account/session`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: back.searchParams.get('code'), verifier }),
+      });
+      assert.equal(created.status, 201);
+      const { sessionToken, account } = await created.json() as ShareSessionCreateResponse;
+      const guestToken = participant;
+      const claimed = await fetch(`${origin}/api/s/participants/claim`, {
+        method: 'POST', headers: { 'X-Share-Token': linkToken, 'X-Account-Session': sessionToken, ...(guestToken ? { 'X-Participant-Token': guestToken } : {}) },
+      });
+      assert.equal(claimed.status, 200);
+      session = sessionToken;
+      return { account, participant: (await claimed.json() as ShareParticipantClaimResponse).participant, guestToken };
+    },
     async join(displayName: string) {
       const created = await call<ShareParticipantCreateResponse>('POST', '/participants', { displayName });
       assert.equal(created.status, 201);
@@ -198,6 +237,38 @@ test('a reviewer comments through the real share service and the author pulls th
     assert.equal(orphanNote.page, 0);
     assert.equal(orphanNote.source ?? null, null);
 
+    // Ada signs in. The guest her browser was becomes her account's participant: the same reviewer to the author,
+    // now with her verified address, and the participant token stops working.
+    const adaId = byComment(zebra.commentId)!.share!.participantId;
+    const signedIn = await ada.signIn('Ada Byron', 'ada@example.org');
+    assert.deepEqual(signedIn.account, { name: 'Ada Byron', email: 'ada@example.org' });
+    assert.deepEqual(signedIn.participant, { participantId: adaId, displayName: 'Ada Lovelace' }, 'she keeps the name she chose here');
+    const asGuest = { 'X-Share-Token': linkToken, 'X-Participant-Token': signedIn.guestToken };
+    assert.equal((await fetch(`${shareServer.origin}/api/s/comments`, { headers: asGuest })).status, 404);
+    await sync();
+    const listed = async () => (await paper.request('GET', '/api/projects/paper/shares')).body.shares.find((share: { shareId: string }) => share.shareId === shareId).reviewers;
+    assert.deepEqual((await listed()).map((who: { displayName: string; email?: string }) => [who.displayName, who.email]), [['Ada Lovelace', 'ada@example.org']]);
+    assert.deepEqual(byComment(zebra.commentId)!.author, { id: zebraNote.author!.id, name: 'Ada Lovelace', kind: 'guest', email: 'ada@example.org' });
+    assert.equal((await ada.call<ShareGuestComment>('PUT', `/comments/${zebra.clientId}`, { ...mark, body: 'Which zebra, exactly?' })).status, 200, 'her comments are hers to edit with the session');
+
+    // On another device she commented as a guest before signing in. Its comments join her account's, and the
+    // author's note follows them to her.
+    const laptop = reviewer(shareServer.origin, linkToken);
+    await laptop.join('A. L.');
+    const fromLaptop = await laptop.comment(finalRect, 'Written on the laptop.');
+    await sync();
+    assert.equal(byComment(fromLaptop.commentId)!.author?.name, 'A. L.');
+    assert.equal(byComment(fromLaptop.commentId)!.author?.email, undefined);
+    assert.equal((await listed()).length, 2);
+    assert.deepEqual((await laptop.signIn('Ada Byron', 'ada@example.org')).participant, { participantId: adaId, displayName: 'Ada Lovelace' });
+    assert.deepEqual((await laptop.call<{ comments: ShareGuestComment[] }>('GET', '/comments')).body.comments.map(comment => comment.body).sort(),
+      ['Or "closing"?', 'Still here?', 'Which zebra, exactly?', 'Written on the laptop.'].sort(), 'both devices see every comment of the account');
+    await sync();
+    assert.deepEqual(byComment(fromLaptop.commentId)!.author, { id: zebraNote.author!.id, name: 'Ada Lovelace', kind: 'guest', email: 'ada@example.org' });
+    assert.equal(byComment(zebra.commentId)!.comment, 'Which zebra, exactly?');
+    assert.deepEqual((await listed()).map((who: { displayName: string; email?: string; commentCount: number }) => [who.displayName, who.email, who.commentCount]), [['Ada Lovelace', 'ada@example.org', 4]]);
+    assert.equal((await sync()).changes, 0);
+
     // Stopping the share ends the link at once; the author can still pull.
     const lateReviewer = await ada.comment(finalRect, 'One more thought.');
     const revoked = await paper.request('POST', `/api/projects/paper/shares/${shareId}/revoke`);
@@ -307,6 +378,23 @@ test('a reviewer comments in the built viewer and the author\'s notes point at w
     await page.reload();
     await expect(cards.locator('.pdf-note-text')).toHaveText(['Which zebra do you mean?', 'Add a figure here.']);
     await expect(page.locator('.share-name-chip > span:last-child')).toHaveText('Prof. Ada');
+
+    // Signing in from the reviewer's name goes to the service's provider and back. The comments are the
+    // account's from then on, and the author sees the address with them.
+    await page.locator('.share-name-chip').click();
+    await name.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByLabel('Name').fill('Ada Byron');
+    await page.getByLabel('Email address').fill('ada@example.org');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await expect(cards.locator('.pdf-note-text')).toHaveText(['Which zebra do you mean?', 'Add a figure here.']);
+    await expect(page.locator('.share-name-chip > span:last-child')).toHaveText('Prof. Ada');
+    assert.equal(new URL(page.url()).search, '', 'the provider\'s answer is out of the address');
+    assert.equal(new URL(page.url()).hash, new URL(created.body.linkUrl).hash);
+    await page.locator('.share-name-chip').click();
+    await expect(name).toContainText('Signed in as ada@example.org');
+    await name.getByRole('button', { name: 'Close' }).click();
+    await sync();
+    assert.deepEqual(notes().map(other => [other.author?.name, other.author?.email]), [['Prof. Ada', 'ada@example.org'], ['Prof. Ada', 'ada@example.org']]);
 
     // Deleting in the viewer removes the author's note.
     await cards.filter({ hasText: 'Add a figure here.' }).getByRole('button', { name: /^Delete note \d+$/ }).click();
