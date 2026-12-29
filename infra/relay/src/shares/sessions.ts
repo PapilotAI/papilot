@@ -25,9 +25,19 @@ export const sessionHash = (headers: Headers) => {
   return token && /^[\w-]{43}$/.test(token) ? hash(token) : Effect.succeed(null);
 };
 
-/** The session a token hash names, unless it has expired. */
-export const findSession = Effect.fnUntraced(function* (db: Db, digest: string, now: Date) {
-  const [session] = yield* db.select().from(sessions).where(eq(sessions.tokenHash, digest));
+/**
+ * The session a token hash names, unless it has expired. A request that writes for the account
+ * holds the session until it commits: deleting the account deletes its sessions first, so that
+ * waits for such a write, and a write that comes after it finds no session.
+ */
+export const findSession = Effect.fnUntraced(function* (
+  db: Db,
+  digest: string,
+  now: Date,
+  held = false,
+) {
+  const named = db.select().from(sessions).where(eq(sessions.tokenHash, digest));
+  const [session] = yield* held ? named.for("share") : named;
   return session && matches(session.tokenHash, digest) && session.expiresAt > now ? session : null;
 });
 

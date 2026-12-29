@@ -1886,7 +1886,7 @@ it("offers no sign-in where the deployment names no identity provider", async ()
   expect(await db.select().from(relayShareSessions)).toEqual([]);
 });
 
-it("reads a session only where a request acts as a participant, after the link and the share's lifecycle", async () => {
+it("answers for a session only where a request acts as a participant, after the link and the share's lifecycle", async () => {
   const a = await create();
   await a.upload();
   const guest = await a.join("Guest");

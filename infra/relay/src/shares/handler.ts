@@ -206,6 +206,11 @@ const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: 
   );
   const result = yield* svc.transaction((db) =>
     Effect.gen(function* () {
+      // A session stands for the account's participant. A write holds it, and takes it before
+      // the share's row, the order in which deleting the account takes them.
+      const session = sessionDigest
+        ? yield* findSession(db, sessionDigest, new Date(), write)
+        : null;
       // Reads take no lock: they see what is committed either way, and a lock
       // that readers share would keep revoke and every write waiting behind them.
       const lookup = db.select().from(shares).where(eq(shares.linkTokenHash, digest));
@@ -232,9 +237,8 @@ const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: 
         return pdf ?? (yield* fail("not_found"));
       }
       if (!asParticipant) return yield* fail("not_found");
-      // A session stands for the account's participant and wins over a participant
-      // token. One the service no longer knows is not a guest: the viewer forgets it.
-      const session = sessionDigest ? yield* findSession(db, sessionDigest, now) : null;
+      // The session wins over a participant token. One the service no longer knows is not a
+      // guest: the viewer forgets it.
       if (sessionDigest && !session) return yield* fail("signed_out");
       if (session && write) {
         // By account, so that signing in again does not start a new allowance.

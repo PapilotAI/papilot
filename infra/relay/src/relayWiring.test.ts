@@ -829,7 +829,96 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
       );
     const key = (bytes: string, version = 1) => created.shareId + "/v" + version + "-" + sha(bytes);
     const { shareId } = created;
-    return { svc, stored, shareOrigin, base, headers, link, upload, key, sha, shareId };
+    return {
+      svc,
+      stored,
+      shareOrigin,
+      base,
+      headers,
+      link,
+      upload,
+      key,
+      sha,
+      shareId,
+      owner,
+      transaction,
+    };
+  });
+
+  // A request to the share service: its status and its JSON body.
+  const ask = <A = null>(
+    svc: Service,
+    method: string,
+    url: string,
+    auth: Record<string, string>,
+    body?: unknown,
+  ) =>
+    handle(
+      svc,
+      new Request(url, {
+        method,
+        headers: body === undefined ? auth : { "Content-Type": "application/json", ...auth },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    ).pipe(
+      Effect.flatMap((response) =>
+        Effect.promise(async () => ({
+          status: response.status,
+          body: (response.status === 204 ? null : await response.json()) as A,
+        })),
+      ),
+    );
+  type Admin = Awaited<ReturnType<typeof openPgClient>>;
+  // Waits until that many requests wait for a lock, which is how these tests hold one request
+  // where another must overtake it or queue behind it. `moot` ends the wait where the request
+  // that should have waited has finished instead.
+  const lockWaiters = (admin: Admin, requests: number, moot: () => boolean = () => false) =>
+    Effect.gen(function* () {
+      for (let i = 0; i < 1000; i++) {
+        const { rows } = yield* Effect.promise(() =>
+          admin.query<{ readonly n: number }>(
+            "SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted",
+          ),
+        );
+        if (rows[0]!.n >= requests || moot()) return;
+        yield* Effect.sleep("10 millis");
+      }
+      yield* Effect.promise(() => admin.query("ROLLBACK"));
+      return yield* Effect.die(new Error(requests + " requests never waited for a lock"));
+    });
+  const mark = { kind: null, page: 0, rect: [0, 0, 1, 1], rects: [], quote: "", version: 1 };
+  // A share with its PDF, and an account that has signed in to the share service.
+  const makeReviewed = Effect.gen(function* () {
+    const made = yield* makeShare;
+    const userId = "user_" + crypto.randomUUID();
+    const svc: Service = {
+      ...made.svc,
+      account: {
+        signIn: {
+          authorizeUrl: "https://accounts.test/oauth/authorize",
+          clientId: "c",
+          scope: "openid",
+        },
+        exchange: async () => ({ userId, name: "Ada", email: "ada@example.org" }),
+      },
+    };
+    expect((yield* made.upload("%PDF-")).status).toBe(200);
+    const guest = made.shareOrigin + "/api/s/";
+    const session = yield* ask<ShareSessionCreateResponse>(
+      svc,
+      "POST",
+      made.shareOrigin + "/api/account/session",
+      {},
+      { code: "code", verifier: "v".repeat(43) },
+    );
+    const account = { ...made.link, "X-Account-Session": session.body.sessionToken };
+    // What the author has of the reviewers.
+    const seen = Effect.gen(function* () {
+      const view = yield* ask<ShareAuthorView>(svc, "GET", made.base, made.headers);
+      const feed = yield* ask<ShareChangesResponse>(svc, "GET", made.base + "/changes", made.headers);
+      return { reviewers: view.body.participants, feed: feed.body };
+    });
+    return { ...made, svc, userId, guest, account, seen };
   });
 
   it("finalizes one PDF per version when uploads race through the Worker database adapter", async () => {
@@ -993,39 +1082,8 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
             url: string,
             auth: Record<string, string>,
             body?: unknown,
-          ) =>
-            handle(
-              svc,
-              new Request(url, {
-                method,
-                headers: auth,
-                ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-              }),
-            ).pipe(
-              Effect.flatMap((response) =>
-                Effect.promise(async () => ({
-                  status: response.status,
-                  body: (response.status === 204 ? null : await response.json()) as A,
-                })),
-              ),
-            );
-          // The number of requests waiting for a lock: every write of a share takes its row.
-          const waiting = (requests: number) =>
-            Effect.gen(function* () {
-              for (let i = 0; i < 1000; i++) {
-                const { rows } = yield* Effect.promise(() =>
-                  admin.query<{ readonly n: number }>(
-                    "SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted",
-                  ),
-                );
-                if (rows[0]!.n >= requests) return;
-                yield* Effect.sleep("10 millis");
-              }
-              yield* Effect.promise(() => admin.query("ROLLBACK"));
-              return yield* Effect.die(
-                new Error(requests + " requests never waited for the share row"),
-              );
-            });
+          ) => ask<A>(svc, method, url, auth, body);
+          const waiting = (requests: number) => lockWaiters(admin, requests);
           // Both requests wait for the share row while another session holds it, the second
           // from when the first is waiting, so they get the row in that order.
           const inOrder = <A, B>(first: Effect.Effect<A>, second: Effect.Effect<B>) =>
@@ -1103,6 +1161,251 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
           expect(mine.body).toMatchObject({ comments: [], unsentDeletions: 0 });
           expect((yield* deliver).body).toEqual({ sentAt: null, changes: 0 });
           expect(yield* authorHas).toEqual(gone);
+        }).pipe(Effect.scoped),
+      );
+    } finally {
+      await admin.query("ROLLBACK").catch(() => undefined);
+      await admin.end();
+    }
+  }, 30000);
+
+  // What the share service has of a share's reviewers.
+  const reviewerRows = (admin: Admin, shareId: string) =>
+    admin
+      .query<{
+        readonly id: string;
+        readonly seq: string | null;
+        readonly account_user_id: string | null;
+        readonly account_email: string | null;
+      }>(
+        "SELECT id, seq, account_user_id, account_email FROM relay_share_participants WHERE share_id = $1",
+        [shareId],
+      )
+      .then((result) => result.rows);
+
+  it("takes the address off a reviewer whose first send was in flight when their account was deleted", async () => {
+    const admin = await openPgClient("postgres", "postgres");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          // The send has the share's row and has numbered the reviewer, and waits for its comment,
+          // which another session holds. The deletion waits for the send, and then finds a
+          // reviewer the author has.
+          const made = yield* makeReviewed;
+          const joined = yield* ask<ShareParticipantCreateResponse>(
+            made.svc,
+            "POST",
+            made.guest + "participants",
+            made.account,
+            { displayName: "Ada" },
+          );
+          const saved = yield* ask<ShareGuestComment>(
+            made.svc,
+            "PUT",
+            made.guest + "comments/" + crypto.randomUUID(),
+            made.account,
+            { ...mark, body: "First" },
+          );
+          expect([joined.status, saved.status]).toEqual([201, 201]);
+          yield* Effect.promise(() => admin.query("BEGIN"));
+          yield* Effect.promise(() =>
+            admin.query("SELECT 1 FROM relay_share_comments WHERE id = $1 FOR UPDATE", [
+              saved.body.commentId,
+            ]),
+          );
+          const [sent] = yield* Effect.all(
+            [
+              ask<ShareSendResponse>(made.svc, "POST", made.guest + "send", made.account),
+              lockWaiters(admin, 1).pipe(
+                Effect.andThen(made.transaction((db) => deleteAccountShares(db, made.userId))),
+              ),
+              lockWaiters(admin, 2).pipe(
+                Effect.andThen(Effect.promise(() => admin.query("COMMIT"))),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
+          expect(sent).toMatchObject({ status: 200, body: { changes: 1 } });
+          const known = { participantId: joined.body.participantId, displayName: "Ada", email: null };
+          const afterSend = yield* made.seen;
+          expect(afterSend.reviewers).toEqual([{ ...known, commentCount: 1 }]);
+          expect(afterSend.feed.changes.map((change) => [change.seq, change.type])).toEqual([
+            [2, "comment"],
+            [3, "participant"],
+          ]);
+          expect(afterSend.feed.participants).toEqual([known]);
+          expect(yield* Effect.promise(() => reviewerRows(admin, made.shareId))).toEqual([
+            { id: known.participantId, seq: "3", account_user_id: null, account_email: null },
+          ]);
+          expect(
+            (yield* ask(made.svc, "GET", made.guest + "comments", made.account)).status,
+          ).toBe(401);
+        }).pipe(Effect.scoped),
+      );
+    } finally {
+      await admin.query("ROLLBACK").catch(() => undefined);
+      await admin.end();
+    }
+  }, 30000);
+
+  it("clears the participant of a claim that had the session before the account's deletion", async () => {
+    const admin = await openPgClient("postgres", "postgres");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          // A browser hands its guest to the account as the account is deleted, and comes first:
+          // it has the session and waits for the share's row. The deletion waits for it, and
+          // finds the participant it made.
+          const made = yield* makeReviewed;
+          const guest = yield* ask<ShareParticipantCreateResponse>(
+            made.svc,
+            "POST",
+            made.guest + "participants",
+            made.link,
+            { displayName: "Guest" },
+          );
+          const token = { ...made.link, "X-Participant-Token": guest.body.participantToken! };
+          yield* ask(made.svc, "PUT", made.guest + "comments/" + crypto.randomUUID(), token, {
+            ...mark,
+            body: "Sent",
+          });
+          expect(
+            (yield* ask<ShareSendResponse>(made.svc, "POST", made.guest + "send", token)).body
+              .changes,
+          ).toBe(1);
+          yield* Effect.promise(() => admin.query("BEGIN"));
+          yield* Effect.promise(() =>
+            admin.query("SELECT 1 FROM relay_shares WHERE id = $1 FOR UPDATE", [made.shareId]),
+          );
+          let deleted = false;
+          const [claimed] = yield* Effect.all(
+            [
+              ask<ShareParticipantClaimResponse>(
+                made.svc,
+                "POST",
+                made.guest + "participants/claim",
+                { ...token, ...made.account },
+              ),
+              lockWaiters(admin, 1).pipe(
+                Effect.andThen(made.transaction((db) => deleteAccountShares(db, made.userId))),
+                Effect.tap(() => Effect.sync(() => void (deleted = true))),
+              ),
+              lockWaiters(admin, 2, () => deleted).pipe(
+                Effect.andThen(Effect.promise(() => admin.query("COMMIT"))),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
+          const guestId = guest.body.participantId;
+          expect(claimed).toMatchObject({
+            status: 200,
+            body: { participant: { participantId: guestId } },
+          });
+          // The author saw the address come with the claim and go with the account.
+          expect(yield* Effect.promise(() => reviewerRows(admin, made.shareId))).toEqual([
+            { id: guestId, seq: "4", account_user_id: null, account_email: null },
+          ]);
+          expect((yield* made.seen).reviewers).toEqual([
+            { participantId: guestId, displayName: "Guest", email: null, commentCount: 1 },
+          ]);
+        }).pipe(Effect.scoped),
+      );
+    } finally {
+      await admin.query("ROLLBACK").catch(() => undefined);
+      await admin.end();
+    }
+  }, 30000);
+
+  it("signs out the requests of a reviewer that arrive while their account is being deleted", async () => {
+    const admin = await openPgClient("postgres", "postgres");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          // The account has sent on one share, has not been on another, and owns a third. Its
+          // deletion has deleted its sessions and waits for the share it owns, which another
+          // session holds, when the reviewer saves a comment on the first and asks for their
+          // participant on the second. Each request waits for its session before it takes
+          // anything, so the deletion is not kept from the first share's row, and finds none.
+          const made = yield* makeReviewed;
+          const other = yield* makeShare;
+          expect((yield* other.upload("%PDF-")).status).toBe(200);
+          const owned = yield* accounts(made.transaction, made.shareOrigin).create(
+            made.userId,
+            new Request(made.shareOrigin, { method: "POST", body: '{"title":"Own"}' }),
+          );
+          const joined = yield* ask<ShareParticipantCreateResponse>(
+            made.svc,
+            "POST",
+            made.guest + "participants",
+            made.account,
+            { displayName: "Ada" },
+          );
+          const comment = () => made.guest + "comments/" + crypto.randomUUID();
+          yield* ask(made.svc, "PUT", comment(), made.account, { ...mark, body: "Sent" });
+          expect(
+            (yield* ask<ShareSendResponse>(made.svc, "POST", made.guest + "send", made.account))
+              .body.changes,
+          ).toBe(1);
+          yield* Effect.promise(() => admin.query("BEGIN"));
+          yield* Effect.promise(() =>
+            admin.query("SELECT 1 FROM relay_shares WHERE id = $1 FOR UPDATE", [owned.shareId]),
+          );
+          let answered = false;
+          const [, late] = yield* Effect.all(
+            [
+              made.transaction((db) => deleteAccountShares(db, made.userId)),
+              lockWaiters(admin, 1).pipe(
+                Effect.andThen(
+                  Effect.all(
+                    [
+                      ask<{ code: string }>(made.svc, "PUT", comment(), made.account, {
+                        ...mark,
+                        body: "Late",
+                      }),
+                      ask<{ code: string }>(
+                        made.svc,
+                        "POST",
+                        made.guest + "participants",
+                        { ...made.account, ...other.link },
+                        { displayName: "Ada" },
+                      ),
+                    ],
+                    { concurrency: "unbounded" },
+                  ),
+                ),
+                Effect.tap(() => Effect.sync(() => void (answered = true))),
+              ),
+              lockWaiters(admin, 3, () => answered).pipe(
+                Effect.andThen(Effect.promise(() => admin.query("COMMIT"))),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
+          expect(late.map((answer) => [answer.status, answer.body.code])).toEqual([
+            [401, "signed_out"],
+            [401, "signed_out"],
+          ]);
+          // The reviewer the author has lost the address, and has the one comment they sent.
+          const { participantId } = joined.body;
+          expect(yield* Effect.promise(() => reviewerRows(admin, made.shareId))).toEqual([
+            { id: participantId, seq: "3", account_user_id: null, account_email: null },
+          ]);
+          expect((yield* made.seen).reviewers).toEqual([
+            { participantId, displayName: "Ada", email: null, commentCount: 1 },
+          ]);
+          const { rows } = yield* Effect.promise(() =>
+            admin.query<{ readonly n: number }>(
+              "SELECT count(*)::int AS n FROM relay_share_comments WHERE share_id = $1",
+              [made.shareId],
+            ),
+          );
+          expect(rows[0]!.n).toBe(1);
+          // The other share never had them, and the one they owned is gone.
+          expect(yield* Effect.promise(() => reviewerRows(admin, other.shareId))).toEqual([]);
+          const left = yield* Effect.promise(() =>
+            admin.query("SELECT 1 FROM relay_shares WHERE id = $1", [owned.shareId]),
+          );
+          expect(left.rows).toEqual([]);
         }).pipe(Effect.scoped),
       );
     } finally {

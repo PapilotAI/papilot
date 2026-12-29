@@ -33,14 +33,11 @@ export class AccountPendingDeletion extends Data.TaggedError("ShareAccountPendin
  */
 export const deleteAccountShares = Effect.fnUntraced(function* (db: Db, owner: string) {
   yield* lockOwner(db, owner);
-  yield* deleteShares(db, eq(shares.ownerUserId, owner), "account");
+  // The sessions go first. Only a request with one of them changes the account's participants,
+  // and it holds the session while it does. So this waits for those in flight, a send or a
+  // claim, and none begins after it: the statements below find what each of them left.
   yield* deleteAccountSessions(db, owner);
-  // Every change to a participant runs under its share's row lock. With the locks held, a send
-  // in flight has ended, so the statement after this one knows whom each author has seen.
-  yield* db.execute(sql`
-    select 1 from relay_shares
-    where id in (select share_id from relay_share_participants where account_user_id = ${owner})
-    order by id for update`);
+  yield* deleteShares(db, eq(shares.ownerUserId, owner), "account");
   // A reviewer the author has seen gets the share's next sequence number, so the author's next
   // pull shows them without an address. One who never sent has none and gets none.
   yield* db.execute(sql`

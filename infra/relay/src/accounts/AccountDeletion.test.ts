@@ -174,14 +174,10 @@ describe("AccountDeletion", () => {
       const fakeDb = {
         execute: (query: SQL) =>
           Effect.sync(() => {
-            // Advisory locks, the row locks on the shares the account reviewed, and the one
-            // statement that takes the account off the participants it has there.
+            // Advisory locks, and the one statement that takes the account off the participants
+            // it has on other people's shares.
             const text = dialect.sqlToQuery(query).sql;
-            const kind = text.includes("pg_advisory_xact_lock")
-              ? "lock"
-              : text.includes("for update")
-                ? "lock-reviewed"
-                : "unbind";
+            const kind = text.includes("pg_advisory_xact_lock") ? "lock" : "unbind";
             calls.push(`${kind} ${params(query).join(",")}`);
           }),
         select: () => ({
@@ -242,9 +238,8 @@ describe("AccountDeletion", () => {
           "delete relay_delivery_attempts user_1",
           "delete relay_managed_tunnel_limits user_1",
           "lock user_1",
-          "delete relay_shares user_1",
           "delete relay_share_sessions user_1",
-          "lock-reviewed user_1",
+          "delete relay_shares user_1",
           "unbind user_1,user_1",
           "delete relay_user_settings_sync user_1",
           "delete relay_user_activity_events user_1",
