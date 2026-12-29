@@ -194,6 +194,9 @@ function ago(timestamp: number) {
 }
 // "5m ago", or "just now".
 const agoText = (timestamp: number) => Date.now() - timestamp < 60000 ? t('just now') : t('{time} ago', { time: ago(timestamp) });
+function sidebarUndoFocused() {
+  return Boolean(document.activeElement?.closest('.sidebar-undo-notice'));
+}
 function useMedia(query: string) {
   const subscribe = useCallback((onStoreChange: () => void) => {
     const media = window.matchMedia(query);
@@ -1531,7 +1534,10 @@ function App() {
     const opener = document.activeElement as HTMLElement | null;
     const panel = sidebarRef.current;
     (panel?.querySelector<HTMLElement>('[aria-current="page"]') || panel?.querySelector<HTMLElement>('button'))?.focus();
-    return () => { if (opener?.isConnected && opener.getClientRects().length) opener.focus(); };
+    return () => {
+      // The notice can keep its focused action outside the closing drawer.
+      if (!sidebarUndoFocused() && opener?.isConnected && opener.getClientRects().length) opener.focus();
+    };
   }, [narrow, sidebar]);
   useEffect(() => { setSidebar(false); }, [narrow]);
   useEffect(() => { browserStorage.setItem('papilot:sidebar', sidebarVisible ? 'visible' : 'hidden'); }, [sidebarVisible]);
@@ -1894,6 +1900,9 @@ function App() {
     }
   }, [renaming, renameVisible]);
   const sidebarShown = narrow ? sidebar : sidebarVisible;
+  // Keep an open drawer visible until React moves Undo. Otherwise the desktop
+  // media query can hide its focused button before the notice ref detaches.
+  const sidebarCollapsed = onboardingOpen || (!sidebarVisible && !sidebarShown);
   const taskListOrderSignature = visibleTasks.map(row => row.id).join('\n');
   const taskListResetSignature = `${project?.id || ''}\n${archiveView.navigation}\n${taskSearch}\n${sidebarShown ? '1' : '0'}`;
   const shiftGuard = useSidebarShiftGuard(taskListOrderSignature, taskListResetSignature, sidebarChanges);
@@ -1931,7 +1940,7 @@ function App() {
     if (!state) return;
     const archivedRow = state.tasks.find(item => item.id === archiveUndo.taskId);
     if (!archivedRow?.archivedAt) {
-      if (document.activeElement?.closest('.sidebar-undo-notice')) {
+      if (sidebarUndoFocused()) {
         undoFocus.current = { seq: archiveUndo.seq, taskId: archiveUndo.taskId, expected: navigation.current };
       }
       setArchiveUndo(null);
@@ -2452,7 +2461,7 @@ function App() {
     }
   }
   function dismissArchiveUndo(reason: 'timeout' | 'manual') {
-    const returnFocus = reason === 'manual' && Boolean(document.activeElement?.closest('.sidebar-undo-notice'));
+    const returnFocus = reason === 'manual' && sidebarUndoFocused();
     // Manual dismissal changes the list height without changing any task.
     if (reason === 'manual' && sidebarShown) setSidebarChanges(new Set());
     setArchiveUndo(null);
@@ -2490,6 +2499,7 @@ function App() {
     scheduleSidebarFocus(() => document.querySelector<HTMLButtonElement>(sidebarShown ? '.sidebar .manuscript-link' : '.main .sidebar-toggle')?.focus());
   }
   function focusSidebarToggle() {
+    if (sidebarUndoFocused()) return;
     // A group filling the window carries its own, over the page's.
     for (const toggle of document.querySelectorAll<HTMLButtonElement>('.main .sidebar-toggle')) {
       toggle.focus();
@@ -4220,7 +4230,7 @@ function App() {
     const fresh = task ? applyReviewReturns(task.id, receipts) : new Set<string>();
     if (fresh.size) void refresh(true);
     return fresh;
-  }} task={task} items={task ? timeline.taskId === task.id ? timeline.items : timelineStore.get(task.id) || [] : []} {...noteResultRequests} openReview={() => { showReview(); }} openChat={() => { showChat(); }}><div className={'app-shell' + (!sidebarVisible || onboardingOpen ? ' sidebar-collapsed' : '') + (onboardingOpen ? ' is-onboarding' : '')}>
+  }} task={task} items={task ? timeline.taskId === task.id ? timeline.items : timelineStore.get(task.id) || [] : []} {...noteResultRequests} openReview={() => { showReview(); }} openChat={() => { showChat(); }}><div className={'app-shell' + (sidebarCollapsed ? ' sidebar-collapsed' : '') + (onboardingOpen ? ' is-onboarding' : '')}>
     <DesktopWindowChrome/>
     {project && !onboardingOpen && <WorkspaceSwitcher key={project.id} active={task?.id ?? (manuscriptOpen ? '' : null)}
       items={[{ id: '', title: t('Manuscript') }, ...[...tasks].reverse().filter(item => item.status !== 'deleting' && (!item.archivedAt || item.id === task?.id)).map(item => ({ id: item.id, title: item.title }))]}
