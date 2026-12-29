@@ -304,7 +304,18 @@ export interface Skill { output?: 'annotations'; id: string; name: string; descr
 // A question an agent asks mid-turn. Agents without an "Other" choice send
 // isOther: false; multiSelect lets several options answer one question.
 export interface AgentQuestionOption { label: string; description?: string }
-export interface AgentQuestion { id: string; header?: string; question: string; options?: AgentQuestionOption[]; multiSelect?: boolean; isOther?: boolean; isSecret?: boolean }
+export interface AgentQuestion { id: string; header?: string; question: string; options?: AgentQuestionOption[]; multiSelect?: boolean; isOther?: boolean; isSecret?: boolean; secret?: boolean }
+export const isSecretQuestion = (question: AgentQuestion) => Boolean(question.isSecret || question.secret);
+// Drafts and replies use object keys, so IDs must be distinct strings.
+export function hasUniqueQuestionIds(questions: readonly AgentQuestion[]): boolean {
+  if (!Array.isArray(questions)) return false;
+  const seen = new Set<string>();
+  for (const question of questions) {
+    if (typeof question?.id !== 'string' || seen.has(question.id)) return false;
+    seen.add(question.id);
+  }
+  return true;
+}
 /** What the author answered, kept in the timeline. A secret answer is recorded as given, never as written. */
 export interface AnsweredQuestion { question: string; header?: string; answers: string[]; secret?: true }
 export interface PendingRequest { id: string; taskId: string; method: string; params: Record<string, any>; createdAt: number }

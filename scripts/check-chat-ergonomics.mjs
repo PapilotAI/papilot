@@ -585,34 +585,53 @@ async function slowSend() {
 
 async function questionFocus() {
   const choice = { id: 'choice', question: 'Which version?', options: [{ label: 'Alpha' }, { label: 'Beta' }] };
-  const { page, panel, context, answers } = await open({ status: 'waiting_input', requests: [ask('q1', choice, tone)] });
+  const duplicate = ask('invalid', { id: 'value', question: 'Key?', isSecret: true }, { id: 'value', question: 'Name?' });
+  const { page, panel, context, answers } = await open({ status: 'waiting_input', requests: [duplicate, ask('q1', choice, tone)] });
   const card = panel.locator('.request-card'), beta = card.getByRole('button', { name: 'Beta' });
+  await expect(card.locator('.request-waiting')).toHaveCount(0);
   await beta.click();
   await expect(card.locator('.question-steps')).toContainText('2/2');
   await card.getByRole('button', { name: 'Previous question' }).click();
   await expect(beta).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(card.locator('.question-steps')).toContainText('2/2');
-  await card.getByRole('button', { name: 'Formal' }).click();
-  await card.getByRole('button', { name: 'Reply to Codex' }).click();
+  await expect(card.getByRole('button', { name: 'Plain' })).toBeFocused();
+  await page.keyboard.press('2');
+  await expect(card.getByRole('button', { name: 'Formal' })).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect.poll(() => answers.length).toBe(1);
   assert.deepEqual(answers[0].answers, { choice: 'Beta', tone: 'Formal' });
   await context.close();
 
-  const custom = await open({ status: 'waiting_input', requests: [ask('q2', choice, tone)] });
+  const options = ['Alpha', 'Beta', 'Delta', 'Epsilon'].map(label => ({
+    label, description: 'Compare the proof and the supporting assumptions in this version. '.repeat(5),
+  }));
+  const custom = await open({ status: 'waiting_input', requests: [ask('q2', { ...choice, options }, tone)] });
   const form = custom.panel.locator('.request-card'), own = form.locator('.question-own');
   await own.fill('Gamma');
   await form.getByRole('button', { name: 'Continue' }).click();
-  await form.getByRole('button', { name: 'Formal' }).click();
+  await expect(form.getByRole('button', { name: 'Plain' })).toBeFocused();
+  await custom.page.keyboard.press('Alt+Digit2');
+  await expect(form.getByRole('button', { name: 'Formal' })).toBeFocused();
+  const outerScroll = () => custom.panel.evaluate(panel =>
+    [window.scrollY, panel.scrollTop, panel.querySelector('.thread').scrollTop, panel.querySelector('.composer-wrap').scrollTop]);
+  const before = await outerScroll();
   await form.getByRole('button', { name: 'Previous question' }).click();
   await expect(own).toBeFocused();
   await expect(own).toHaveValue('Gamma');
+  const { rect, bounds, overflow } = await own.evaluate(input => {
+    const body = input.closest('.request-body');
+    return { rect: input.getBoundingClientRect().toJSON(), bounds: body.getBoundingClientRect().toJSON(), overflow: body.scrollHeight - body.clientHeight };
+  });
+  assert.ok(overflow > 0, 'the long options must overflow the card');
+  assert.ok(rect.bottom <= bounds.bottom && rect.top >= bounds.top, JSON.stringify({ rect, bounds }));
+  assert.deepEqual(await outerScroll(), before, 'restoring focus scrolls only the question body');
   await snap(custom.page, 'question-custom');
   await custom.page.keyboard.press('Enter');
   await expect.poll(() => custom.answers.length).toBe(1);
   assert.deepEqual(custom.answers[0].answers, { choice: 'Gamma', tone: 'Formal' });
   await custom.context.close();
-  console.log('PASS: Previous restores selected and typed answers and Enter preserves both');
+  console.log('PASS: Digits move focus, Enter confirms the selection and Previous reveals the typed answer');
 }
 
 async function questions(theme) {

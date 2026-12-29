@@ -215,6 +215,20 @@ test('one choice replaces the last, several toggle, and typed answers follow the
   assert.equal(isAnswered(writeAnswer({}, scope, '  '), scope), false);
 });
 
+test('a public question cannot read a private draft or submit a duplicate ID in either order', () => {
+  const key = { id: 'value', question: 'Key?', isSecret: true };
+  const name = { id: 'value', question: 'Name?', isSecret: false };
+  const draft = writeAnswer({}, key, 'private-fixture');
+  assert.deepEqual(answersTo(draft, name), []);
+  assert.deepEqual(answersTo(writeAnswer(draft, name, 'private-fixture'), name), []);
+  assert.deepEqual(answerPayload(draft, [key]), { value: 'private-fixture' });
+  const choice = { ...scope, secret: true };
+  assert.deepEqual(answersTo(chooseOption({}, choice, 'Model'), scope), []);
+  for (const questions of [[key, name], [name, key]]) {
+    assert.throws(() => answerPayload(draft, questions), /unique question IDs/i);
+  }
+});
+
 test('questions named like built-in properties are questions like any other', () => {
   const named = ['constructor', 'toString', '__proto__', 'hasOwnProperty'].map(id => ({ ...many, id }));
   assert.deepEqual(named.map(question => answersTo({}, question)), [[], [], [], []]);

@@ -57,9 +57,10 @@ import { canonicalGroup, groupsWithoutInstructions, parseGroupInstructions, type
 import { commitChanges, gitCommit, gitRemote, gitStatus, mergeConflicts, mergeInProgress, recentCommitSubjects } from './manuscript.ts';
 import { Memory, memoryDigest, memoryUpdate } from './memory.ts';
 import { MEMORY_EVIDENCE, MEMORY_LANGUAGE, MEMORY_LEARNING, MEMORY_SINCE, acceptedSuggestions, dismissedKey, evidenceHash, hasEvidence, learningPrompt, memoryLearningInstructions, taskEvidence, type EvidenceRecord, type MemoryEvidence } from './memory-learning.ts';
-import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, MAX_FAVORITE_MODELS, defaultTaskPermissions, isAgentId, isCollaborationStrategy, isManualAgent, normalizeFavoriteModels, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type FavoriteModel, type PreparedNoteOptions } from '../shared.ts';
+import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, MAX_FAVORITE_MODELS, defaultTaskPermissions, hasUniqueQuestionIds, isSecretQuestion, isAgentId, isCollaborationStrategy, isManualAgent, normalizeFavoriteModels, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type FavoriteModel, type PreparedNoteOptions } from '../shared.ts';
 import type { AgentQuestion, AnsweredQuestion, Project, HelperChoice, Task, TaskPermissions, Run, TimelineItem, PendingRequest, RuntimeStatus, Snapshot, PendingReview, PendingBuild, AgentModel, Usage, AgentId, MessageMeta, FeedbackSummary, BuildFailure, Annotation, NoteSummary, TaskReconciliation, TaskCommitReview, PageView, ToolPlace, Attachment, BrowserResource, BrowserResourceInput, FollowUpBehavior, QueuedRunSummary } from '../shared.ts';
 
+const INVALID_QUESTION_IDS = 'Use unique question IDs for each request.';
 const execute = promisify(execFile);
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 // Source saves start a build in the review engine, and so does undoing an
@@ -2730,7 +2731,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       // A result can echo a private answer even in its label or target.
       const secret = previous?.meta?.answered?.some(answer => answer.secret) || [...this.requests.values(), ...this.dispatchingPrivateAnswers].some(request =>
         request.taskId === task.id && request.method === 'item/tool/requestUserInput' && request.params.itemId === item.id
-        && request.params.questions?.some((question: AgentQuestion) => question.isSecret));
+        && request.params.questions?.some(isSecretQuestion));
       if (secret) return { ...entry, text: 'AskUserQuestion' };
       if (['failed', 'declined', 'interrupted'].includes(item.status)) {
         const detail = [item.detail, item.output, item.error?.message, item.error, item.message].find(value => typeof value === 'string' && value.trim());
@@ -2935,6 +2936,10 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const allowed = ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'item/tool/requestUserInput', 'item/tool/call'];
     if (!task || this.runAgentOf(task) !== agent || !this.active.has(task.id) || !allowed.includes(message.method)) { runtime.reject(message.id, 'This request is not supported or its turn is no longer active.'); return; }
     if (message.params?.turnId && task.turnId && message.params.turnId !== task.turnId) { runtime.reject(message.id, 'This turn is no longer active.'); return; }
+    if (message.method === 'item/tool/requestUserInput' && !hasUniqueQuestionIds(message.params.questions)) {
+      runtime.reject(message.id, INVALID_QUESTION_IDS);
+      return;
+    }
     if (!task.turnId && message.params?.turnId) {
       const pending = this.earlyRequests.get(task.id) || [];
       if (pending.length < 32) { pending.push(message); this.earlyRequests.set(task.id, pending); }
@@ -3083,7 +3088,15 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (this.store.task(request.taskId).status === 'deleting') throw new Error('This task is being deleted.');
     let response: unknown, answered: AnsweredQuestion[] | undefined;
     if (request.method === 'item/tool/requestUserInput') {
-      const questions: AgentQuestion[] = request.params.questions || [];
+      const questions: AgentQuestion[] = request.params.questions;
+      if (!hasUniqueQuestionIds(questions)) {
+        // A stale request cannot be repaired by editing the answers.
+        this.dropRequest(id);
+        this.resumeAfterInput(request.taskId);
+        this.agents[request.agent].reject(request.rpcId, INVALID_QUESTION_IDS);
+        throw new Error('This request has ended.');
+      }
+      const privateIds = new Set(questions.filter(isSecretQuestion).map(q => q.id));
       const given = questions.map(q => {
         const raw = input.answers?.[q.id];
         const answers = (Array.isArray(raw) ? raw : [raw]).map(answer => typeof answer === 'string' ? answer.trim() : '').filter(Boolean);
@@ -3094,7 +3107,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         return { q, answers };
       });
       response = { answers: Object.fromEntries(given.map(({ q, answers }) => [q.id, { answers }])) };
-      answered = given.map(({ q, answers }) => ({ question: q.question || q.header || '', ...(q.header ? { header: q.header } : {}), answers: q.isSecret ? [] : answers, ...(q.isSecret ? { secret: true as const } : {}) }));
+      answered = given.map(({ q, answers }) => ({ question: q.question || q.header || '', ...(q.header ? { header: q.header } : {}), ...(privateIds.has(q.id) ? { answers: [], secret: true as const } : { answers }) }));
     } else {
       if (!['accept', 'decline', 'cancel'].includes(input.decision || '')) throw new Error('Invalid approval decision.');
       response = request.method === 'item/permissions/requestApproval'
@@ -3110,7 +3123,10 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     } finally {
       this.dispatchingPrivateAnswers.delete(request);
     }
-    if (![...this.requests.values()].some(r => r.taskId === request.taskId)) this.store.updateTask(request.taskId, { status: 'running' });
+    this.resumeAfterInput(request.taskId);
+  }
+  private resumeAfterInput(taskId: string) {
+    if (![...this.requests.values()].some(request => request.taskId === taskId)) this.store.updateTask(taskId, { status: 'running' });
   }
   // Answers stay in the conversation: on the line of the tool call that asked,
   // or on a line of their own when the agent shows none. The call's own id

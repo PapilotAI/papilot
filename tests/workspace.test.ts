@@ -2031,6 +2031,45 @@ test('a question without an "Other" choice only accepts one of its options', asy
   } finally { f.close(); }
 });
 
+test('duplicate question IDs are rejected before display and again before accepting answers', async () => {
+  const f = fixture();
+  try {
+    f.codex.ready = true;
+    await f.workspace.enqueue(f.task.id, 'Ask for a key.', 'duplicate-questions', false);
+    await tick();
+    const key = { id: 'value', question: 'Key?', isSecret: true };
+    const name = { id: 'value', question: 'Name?', isSecret: false };
+    const ask = (id: number, questions: object[]) => f.codex.emit('request', {
+      id, method: 'item/tool/requestUserInput', params: { threadId: 'thread', turnId: 'turn-new', questions },
+    });
+    ask(31, [key, name]);
+    ask(32, [name, { ...name, secret: true }]);
+    ask(33, [name, name]);
+    assert.deepEqual(f.workspace.snapshot().requests, []);
+    assert.equal(f.store.task(f.task.id).status, 'running');
+    assert.deepEqual(f.codex.rejections.map(r => r.id), [31, 32, 33]);
+    for (const rejection of f.codex.rejections) assert.match(rejection.message, /unique question IDs/i);
+
+    // Even if a pending request changes after validation, never dispatch or record an ambiguous answer.
+    const questions = [key];
+    ask(34, questions);
+    const [pending] = f.workspace.snapshot().requests;
+    questions.push(name);
+    assert.throws(() => f.workspace.answer(pending.id, { answers: { value: 'private-fixture' } }), /request has ended/i);
+    assert.deepEqual(f.codex.replies, []);
+    assert.equal(f.codex.rejections.at(-1)?.id, 34);
+    assert.deepEqual(f.workspace.snapshot().requests, []);
+    assert.equal(f.store.task(f.task.id).status, 'running');
+
+    // A valid private answer still reaches its agent without entering the timeline.
+    ask(35, [{ id: 'token', question: 'Token?', secret: true }]);
+    f.workspace.answer(f.workspace.snapshot().requests.at(-1)!.id, { answers: { token: 'private-fixture' } });
+    assert.deepEqual(f.store.items(f.task.id).find(item => item.type === 'answer')?.meta?.answered,
+      [{ question: 'Token?', secret: true, answers: [] }]);
+    assert.doesNotMatch(JSON.stringify(f.store.items(f.task.id)), /private-fixture/);
+  } finally { f.close(); }
+});
+
 test('a private tool failure stays redacted when respond resolves the request before completing the call', async () => {
   const f = fixture();
   try {

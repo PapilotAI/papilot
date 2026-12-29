@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import type { AgentQuestion, AnsweredQuestion, PendingRequest, TimelineItem } from '../shared.ts';
+import { hasUniqueQuestionIds, isSecretQuestion, type AgentQuestion, type AnsweredQuestion, type PendingRequest, type TimelineItem } from '../shared.ts';
 import { isImeComposing } from './composer.ts';
 import { EDITABLE_SELECTOR, isRegionUsable, resolveFindRegion } from './find-scope.ts';
 import { copyWithFormulas } from './formula-text.ts';
@@ -11,11 +11,23 @@ import { answerPayload, answerTo, answersTo, chooseOption, digitOf, isAnswered, 
 import './question-card.css';
 
 const ADVANCE_MS = 200;
+const OPTION_CONTROL = '.answer-options :is(button, input)';
 const OVERLAY = ':is(dialog[open], [popover]:popover-open, [aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"])';
 
 // A pointer-opened popover can leave focus on its trigger in the chat.
 function hasVisibleOverlay(doc: Document) {
   return [...doc.querySelectorAll(OVERLAY)].some(element => element.checkVisibility({ visibilityProperty: true }));
+}
+
+// Reveal the focused answer without scrolling the composer or the workspace.
+function focusAnswer(control: HTMLElement | undefined) {
+  if (!control) return;
+  control.focus({ preventScroll: true });
+  const body = control.closest<HTMLElement>('.request-body');
+  if (!body) return;
+  const rect = control.getBoundingClientRect(), bounds = body.getBoundingClientRect();
+  if (rect.top < bounds.top || rect.height > bounds.height) body.scrollTop += Math.floor(rect.top - bounds.top);
+  else if (rect.bottom > bounds.bottom) body.scrollTop += Math.ceil(rect.bottom - bounds.bottom);
 }
 
 export const questionsOf = (request: PendingRequest): AgentQuestion[] => request.method.endsWith('requestUserInput') ? request.params.questions || [] : [];
@@ -55,9 +67,9 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
     if (!moveFocus.current) return;
     moveFocus.current = false;
     if (!card.current) return;
-    const options = card.current.querySelectorAll<HTMLElement>('.answer-options :is(button, input)');
+    const options = card.current.querySelectorAll<HTMLElement>(OPTION_CONTROL);
     const own = card.current.querySelector<HTMLInputElement>('.question-own');
-    questionFocusTarget([...options], own)?.focus({ preventScroll: true });
+    focusAnswer(questionFocusTarget([...options], own));
   }, [step]);
   function choose(label: string) {
     if (!question || busy) return;
@@ -91,9 +103,11 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
     const view = viewOf(panel), doc = panel.ownerDocument;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || isImeComposing(event) || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      const digit = digitOf(event), confirms = event.altKey && event.key === 'Enter';
-      if (digit === null && !confirms) return;
       const target = event.target as Element | null;
+      const digit = digitOf(event);
+      // Enter on an already chosen button confirms it. Other buttons keep native activation.
+      const confirms = event.key === 'Enter' && (event.altKey || (card.current?.contains(target) && target?.matches('button.answer-option[aria-pressed="true"]')));
+      if (digit === null && !confirms) return;
       if (!target?.closest || !isRegionUsable(panel, doc)) return;
       if (hasVisibleOverlay(doc)) {
         // Enter can also activate a focused button or submit the form natively.
@@ -120,6 +134,9 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
       const label = keys.current.options[digit!];
       if (label === undefined) return;
       event.preventDefault(); event.stopPropagation(); keys.current.choose(label);
+      if (card.current?.contains(target) && target.matches(OPTION_CONTROL)) {
+        focusAnswer(card.current.querySelectorAll<HTMLElement>(OPTION_CONTROL)[digit!]);
+      }
     };
     view.addEventListener('keydown', onKeyDown, true);
     return () => view.removeEventListener('keydown', onKeyDown, true);
@@ -164,7 +181,7 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
           ? <label key={option.label} className={'answer-option' + (chosen ? ' selected' : '')}><input type="checkbox" checked={chosen} disabled={busy} aria-keyshortcuts={shortcut(index)} onChange={() => choose(option.label)}/>{text}{badge(index)}</label>
           : <button key={option.label} type="button" className={'answer-option' + (chosen ? ' selected' : '')} aria-pressed={chosen} aria-keyshortcuts={shortcut(index)} disabled={busy} onClick={() => choose(option.label)}>{text}{badge(index)}</button>;
       })}</div>}
-      {takesOwnAnswer(question) && <input className="question-own" type={question.isSecret ? 'password' : 'text'} autoComplete="off" aria-labelledby={label} disabled={busy} placeholder={question.options?.length ? t('Or type your own answer') : t('Type your answer')} value={answer.custom}
+      {takesOwnAnswer(question) && <input className="question-own" type={isSecretQuestion(question) ? 'password' : 'text'} autoComplete="off" aria-labelledby={label} disabled={busy} placeholder={question.options?.length ? t('Or type your own answer') : t('Type your answer')} value={answer.custom}
         onFocus={() => setOwnFocused(true)} onBlur={() => setOwnFocused(false)}
         onKeyDown={event => { if (event.key === 'Enter' && isImeComposing(event.nativeEvent)) event.preventDefault(); }}
         onChange={event => { cancelAdvance(); setDraft(writeAnswer(draft, question, event.target.value)); }}/>}
@@ -176,7 +193,8 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
 
 /** The requests to show now. One that arrives while the author is typing
  *  waits for a pause, so a key meant for the message cannot answer it. */
-export function useDockedRequests(requests: PendingRequest[], lastKeystroke: RefObject<number>, panelRef: RefObject<HTMLElement | null>) {
+export function useDockedRequests(incoming: PendingRequest[], lastKeystroke: RefObject<number>, panelRef: RefObject<HTMLElement | null>) {
+  const requests = incoming.filter(request => hasUniqueQuestionIds(questionsOf(request)));
   // Whatever was already waiting when the chat opened shows at once.
   const [shown, setShown] = useState<ReadonlySet<string>>(() => new Set(requests.map(request => request.id)));
   const pending = requests.filter(request => !shown.has(request.id)), key = pending.map(request => request.id).join('\n');
