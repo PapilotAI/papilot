@@ -112,7 +112,7 @@ function createMock() {
       const share = {
         shareId, title, authorName: 'Cui Chen', status: 'active', expiresAt: '2027-01-26T00:00:00.000Z',
         ...options,
-        versions: [], // oldest first: { version, createdAt, pdf, pageCount }; `pdf` is null once the file is no longer kept
+        versions: [], // oldest first: { version, createdAt, pdf, pageCount }; every one is kept while the share lives
         participants: new Map(), // participant token -> { participantId, participantToken, displayName }
         members: new Map(), // account user id -> { participantId, displayName }, the account's participant
         claims: 0, // POST /participants/claim requests answered
@@ -129,23 +129,19 @@ function createMock() {
       if (pdf) this.addVersion(share, pdf, pageCount);
       return share;
     },
-    // The author uploads a PDF as the share's next version. As the service does, this drops the file of each earlier
-    // version that has no comment; a deleted comment does not count.
+    // The author uploads a PDF as the share's next version.
     addVersion(share, pdf = paperPdf, pageCount = PAPER_PAGES) {
-      const commented = new Set([...share.comments.values()].filter(comment => !comment.deletedAt).map(comment => comment.version));
-      for (const earlier of share.versions) {
-        if (!commented.has(earlier.version)) earlier.pdf = null;
-      }
       const version = { version: share.versions.length + 1, createdAt: now(), pdf, pageCount };
       share.versions.push(version);
       return version;
     },
     // Where the author's Papilot found a comment's passage in another version: by default where its own mark is.
+    // Placements are listed in version order, as the service lists them.
     place(comment, version, place = {}) {
       comment.placements = [
         ...comment.placements.filter(placement => placement.version !== version),
         { version, page: comment.page, rect: comment.rect, rects: comment.rects, ...place },
-      ];
+      ].sort((a, b) => a.version - b.version);
     },
     addReviewer(share, displayName) {
       const reviewer = { participantId: `prt_${++ids}`, participantToken: `ptok_${randomUUID()}`, displayName };
@@ -260,18 +256,18 @@ async function startServer(mock) {
     share.views += 1;
     return {
       shareId: share.shareId, title: share.title, authorName: share.authorName, expiresAt: share.expiresAt,
-      versions: share.versions.map(({ version, createdAt, pdf, pageCount }) => ({ version, createdAt, pdf: pdf ? { byteSize: pdf.length, pageCount } : null })),
+      versions: share.versions.map(({ version, createdAt, pdf, pageCount }) => ({ version, createdAt, pdf: { byteSize: pdf.length, pageCount } })),
     };
   });
 
-  // One version's PDF: the latest unless the request names one. A version whose file is not kept is not found.
+  // One version's PDF: the latest unless the request names one.
   app.get('/api/s/pdf', async (request, reply) => {
     const share = linked(request, reply);
     if (!share) return;
     const named = request.query.version;
     if (named !== undefined && !/^[1-9]\d*$/.test(named)) return refuse(reply, 400, 'invalid_request');
     const version = named === undefined ? share.versions.at(-1) : share.versions.find(item => item.version === Number(named));
-    if (!version?.pdf) return refuse(reply, 404, 'not_found');
+    if (!version) return refuse(reply, 404, 'not_found');
     share.downloads.push(version.version);
     await pass(share, 'pdf');
     return reply
@@ -370,8 +366,7 @@ async function startServer(mock) {
       if (existing.body !== body) Object.assign(existing, { body, updatedAt: mock.now() });
       return guestComment(existing);
     }
-    // The mark is on a version of the share and on one of its pages. A version whose file was dropped since the page
-    // opened it still takes a comment (docs/share-links.md, "A link has versions": Storage).
+    // The mark is on a version of the share, whichever is the latest, and on one of its pages.
     const marked = share.versions.find(item => item.version === version);
     const valid = UUID.test(clientId) && [null, 'delete', 'point'].includes(kind)
       && marked !== undefined && Number.isInteger(page) && page >= 0 && page < marked.pageCount

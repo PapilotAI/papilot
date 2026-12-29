@@ -1266,10 +1266,9 @@ try {
     assert.deepEqual(share.downloads, [2, 1, 2, 3]);
     await shot(page, '31-versions-third');
 
-    // A notice that is closed stays closed; the version is in the menu. The version on screen has no comment, so the
-    // service drops its file when the next one arrives: it stays on screen, named in the menu, and takes a comment.
+    // A notice that is closed stays closed; the version is in the menu, which lists every version. The page is still on
+    // the version it showed, and a comment made there is taken, whichever is the latest.
     mock.addVersion(share).createdAt = '2026-12-22T10:00:00.000Z';
-    assert.equal(share.versions[2].pdf, null);
     await refocus(page);
     await expect(notice).toContainText('The author shared version 4.');
     await notice.getByRole('button', { name: 'Close' }).click();
@@ -1280,19 +1279,20 @@ try {
     await refocus(page);
     await expect.poll(() => share.views).toBeGreaterThan(views);
     await expect(notice).toHaveCount(0);
-    await expect(options).toHaveText(['Version 4 (latest) · Dec 22, 2026', 'Version 3 · Dec 20, 2026, 3:30 PM', 'Version 2 · Dec 20, 2026, 8:05 AM', 'Version 1 · Dec 12, 2026']);
-    assert.deepEqual(await options.evaluateAll(list => list.map(option => option.disabled)), [false, true, false, false]);
-    await addNote(page, 'Written on a version the service no longer keeps', [0.4, 0.45]);
+    const four = ['Version 4 (latest) · Dec 22, 2026', 'Version 3 · Dec 20, 2026, 3:30 PM', 'Version 2 · Dec 20, 2026, 8:05 AM', 'Version 1 · Dec 12, 2026'];
+    await expect(options).toHaveText(four);
+    await addNote(page, 'Written on version 3 after version 4 was shared', [0.4, 0.45]);
     await expect(items(page)).toHaveCount(5);
     assert.equal(share.writes.at(-1).version, 3);
-    const orphan = live(share).at(-1);
+    const behind = live(share).at(-1);
+    assert.equal(behind.version, 3);
 
     // A download that fails leaves the version on screen, and says why.
     await page.route(/\/api\/s\/pdf\?version=4$/, route => route.abort('failed'), { times: 1 });
     await versionMenu(page).selectOption('4');
     await expect(page.locator('.share-banner[role="alert"]')).toHaveText('Could not open version 4. Check your connection and try again.');
     await expect(versionMenu(page)).toHaveValue('3');
-    await expect(tag(orphan)).toHaveCount(1);
+    await expect(tag(behind)).toHaveCount(1);
     await page.locator('.share-banner[role="alert"]').getByRole('button', { name: 'Close' }).click();
 
     // While a version downloads, the menu names it and shows that it is on its way. The one on screen stays until then.
@@ -1301,36 +1301,34 @@ try {
     await expect(page.locator('.share-version')).toHaveAttribute('aria-busy', 'true');
     await expect(versionMenu(page)).toHaveValue('4');
     await expect(page.locator('.share-version .spinner')).toHaveCount(1);
-    await expect(tag(orphan)).toHaveCount(1);
+    await expect(tag(behind)).toHaveCount(1);
     await shot(page, '32-version-opening');
     release();
     await expect(page.locator('.share-version')).not.toHaveAttribute('aria-busy', 'true');
-    await expect(tag(orphan)).toHaveCount(0);
+    await expect(tag(behind)).toHaveCount(0);
     assert.deepEqual(share.downloads, [2, 1, 2, 3, 4]);
-    // The version left behind cannot be opened again. The menu no longer has it, and its comment is listed without a
-    // way there, where it is still edited and deleted.
-    await expect(options).toHaveText(['Version 4 (latest) · Dec 22, 2026', 'Version 2 · Dec 20, 2026', 'Version 1 · Dec 12, 2026']);
-    const stranded = card(page, orphan);
-    await expect(otherVersions(page).filter({ hasText: 'Written on a version the service no longer keeps' })).toHaveCount(1);
-    await expect(where(stranded)).toHaveText(/^Version 3 · Page 1/);
-    await expect(stranded.locator('button.note-number')).toHaveCount(0);
-    await expect(stranded.locator('span.note-number')).toHaveCount(1);
-    await stranded.locator('.pdf-note-text').click();
-    await stranded.locator('textarea').fill('Edited from the list of other versions');
-    await stranded.locator('textarea').press('Enter');
-    await expect.poll(() => orphan.body).toBe('Edited from the list of other versions');
+    await expect(options).toHaveText(four);
+    // The comment made on the version left behind is listed under the other versions, where it is edited without
+    // opening anything.
+    await expect(otherVersions(page).filter({ hasText: 'Written on version 3 after version 4 was shared' })).toHaveCount(1);
+    await expect(where(card(page, behind))).toHaveText(/^Version 3 · Page 1/);
+    await card(page, behind).locator('.pdf-note-text').click();
+    await card(page, behind).locator('textarea').fill('Edited from the list of other versions');
+    await card(page, behind).locator('textarea').press('Enter');
+    await expect(card(page, behind).locator('.pdf-note-text')).toHaveText('Edited from the list of other versions');
+    assert.equal(behind.body, 'Edited from the list of other versions');
     assert.deepEqual(share.downloads, [2, 1, 2, 3, 4], 'editing it opened nothing');
     await shot(page, '33-versions-fourth');
     await inDark(page, '33-versions-fourth-dark');
-    await deleteButton(stranded).click();
+    // Its number opens the version it was made on, any version at all, and it is deleted there like any other.
+    await card(page, behind).getByRole('button', { name: /^Open version 3 to show note \d+$/ }).click();
+    await expect(versionMenu(page)).toHaveValue('3');
+    await expect(tag(behind)).toHaveCount(1);
+    await expect(card(page, behind)).toHaveClass(/active/);
+    assert.deepEqual(share.downloads, [2, 1, 2, 3, 4, 3]);
+    await deleteButton(card(page, behind)).click();
     await expect(items(page)).toHaveCount(4);
-    assert.ok(orphan.deletedAt);
-    // The author stops keeping a version the menu still lists: choosing it says so, and the menu drops it.
-    share.versions[0].pdf = null;
-    await versionMenu(page).selectOption('1');
-    await expect(page.locator('.share-banner[role="alert"]')).toHaveText('Version 1 can no longer be opened.');
-    await expect(versionMenu(page)).toHaveValue('4');
-    await expect(options).toHaveText(['Version 4 (latest) · Dec 22, 2026', 'Version 2 · Dec 20, 2026']);
+    assert.ok(behind.deletedAt);
     await context.close();
   }
 
