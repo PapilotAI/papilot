@@ -10,7 +10,7 @@ Click a source reference such as `sections/method.tex:42` or a **Changes** row i
 
 Alt-click (Option-click on Mac) to go straight to the file. Hover over a reference, focus it with the keyboard or tap **…** on mobile to open the source or copy the path and line number. References outside the project can only be copied.
 
-Filenames and folders can include Chinese, Japanese or Korean characters, as in `附录A.tex:2` and `章节/引言.tex:2`. Use backticks around a full path that contains spaces, as in `` `my dir/my paper.tex:7` ``. When a path touches surrounding text, Papilot looks for the longest matching filename or folder. Use backticks to mark each path explicitly, as in `` 见`main.tex:7`和`my paper.tex:7`。 ``.
+Filenames and folders can include Chinese, Japanese or Korean characters, as in `附录A.tex:2` and `章节/引言.tex:2`. Use backticks around a full path that contains spaces, as in `` `my dir/my paper.tex:7` ``. When a path touches surrounding text, Papilot looks for the longest matching filename or folder. You can mix plain and formatted references, as in `` 见main.tex:7和`my paper.tex:7`。 ``.
 
 ### Built-in skills
 

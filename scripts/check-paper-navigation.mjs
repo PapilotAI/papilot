@@ -118,6 +118,9 @@ try {
     '见`main.tex:7`。', '请查看`my paper.tex:7`的内容', '请阅读**附录章节/intro.tex:2**。', '请查看`/tmp/my paper.tex:7`。',
     '见`main.tex:7`和`my paper.tex:7`。', '请查看`main.tex:7`以及**附录章节/intro.tex:2**。',
     '请查看`main.tex:7`及`/tmp/my paper.tex:7`。', '**注意**请查看`main.tex:7`。',
+    '见`main.tex:7`和附录A.tex:2。', '见main.tex:7和`my paper.tex:7`。',
+    '请看[main](main.tex:7)和`my paper.tex:7`。', '**注意**请查看main.tex:7。',
+    '**/tmp/other**目录**main.tex:7**', '`/tmp/`目录`main.tex:7`',
   ].join('\n\n') });
   const cjk = await open('paper', false, 'cjk');
   await cjk.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -125,7 +128,10 @@ try {
   const main = ['main.tex:7', 'A measured result.'];
   const spacedFile = ['my paper.tex:7', 'Line seven of my paper.tex'];
   const appendix = ['附录章节/intro.tex:2', 'Appendix introduction.'];
-  const destinations = [main, spacedFile, appendix, main, spacedFile, main, appendix, main, main];
+  const destinations = [
+    main, spacedFile, appendix, main, spacedFile, main, appendix, main, main,
+    main, ['附录A.tex:2', 'Appendix content.'], main, spacedFile, ['main', main[1]], spacedFile, main,
+  ];
   const expectedLabels = destinations.map(([label]) => label);
   await expect(cjkLinks).toHaveText(expectedLabels);
   await cjk.locator('.message.assistant').screenshot({ animations: 'disabled', path: 'test-results/chat-cjk-references.png' });
@@ -212,6 +218,9 @@ try {
   await touch.emulateMedia({ colorScheme: 'dark' });
   await expect(touch.locator('html')).toHaveAttribute('data-theme', 'dark');
   const mobileHeader = touch.locator('.markdown-table-wrap');
+  const mobileStart = new Date();
+  await touch.clock.install({ time: mobileStart });
+  await touch.clock.pauseAt(new Date(mobileStart.getTime() + 1000));
   await mobileHeader.locator('.reference-more').tap();
   await mobileHeader.locator('.reference-copy').tap();
   await expect(mobileHeader.locator('th [role=status]').first()).toBeInViewport({ ratio: 1 });
@@ -573,7 +582,7 @@ try {
   const omitted = path.join(temp, 'omitted');
   execFileSync('git', ['init', '-q', omitted]);
   fs.mkdirSync(path.join(omitted, '附录章节'));
-  for (const name of ['附录章节/intro.tex', 'my paper.tex', 'main.tex']) {
+  for (const name of ['附录章节/intro.tex', 'my paper.tex', 'main.tex', 'A.tex']) {
     fs.copyFileSync(path.join(temp, 'paper', name), path.join(omitted, name));
   }
   const mixed = ['附录A/intro.tex', '附录1/intro.tex', '附录A.tex', '引言.tex'];
@@ -586,6 +595,8 @@ try {
   execFileSync('git', ['-C', omitted, 'add', '-f', '.']);
   const absolute = path.join(omitted, 'my paper.tex') + ':7';
   for (const [id, text, label, target, line] of [
+    ['ascii', '请阅读A.tex:2。', 'A.tex:2', 'A.tex', 'Unrelated file.'],
+    ['manuscript', '请查阅main.tex:7。', 'main.tex:7', 'main.tex', 'A measured result.'],
     ['directory', '请阅读附录章节/intro.tex:2。', '附录章节/intro.tex:2', '附录章节/intro.tex', 'Appendix introduction.'],
     ...mixed.map((name, i) => ['mixed' + i, '请阅读' + name + ':2。', name + ':2', name, 'Source for ' + name]),
     ['long', '请查阅' + longPath + ':2。', longPath + ':2', longPath, 'Source for ' + longPath],
@@ -600,25 +611,28 @@ try {
     const listing = requests.find(request => request.url().endsWith('mentions=1&taskId=' + id));
     const { files, filesTruncated } = await (await listing.response()).json();
     // The active manuscript has a reserved slot before the numeric files.
-    assert.ok(filesTruncated && files.length === 2000 && !files.includes(target));
+    assert.ok(filesTruncated && files.length === 2000);
+    assert.equal(files.includes(target), target === 'main.tex');
     assert.deepEqual(files.filter(name => !/^\d+\.tex$/.test(name)), ['main.tex']);
     const batches = requests.filter(request => request.url().endsWith('/tasks/' + id + '/reference-files'))
       .map(request => request.postDataJSON().files);
     const paths = batches.flat();
     assert.ok(paths.includes(target));
+    await taskPage.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     if (id === 'long') {
       assert.deepEqual(batches.map(batch => batch.length), [64, 2]);
       assert.ok(paths.includes('章节/intro.tex'));
-    } else if (id !== 'absolute') assert.ok(paths.includes('请阅读' + target));
-    else {
+    } else if (id !== 'absolute') {
+      assert.ok(paths.includes(text.split(':')[0]));
+      if (target === '附录A.tex') assert.ok(paths.includes('A.tex'));
+    } else {
       assert.deepEqual(paths, [target]);
-      await taskPage.context().grantPermissions(['clipboard-read', 'clipboard-write']);
       await taskPage.locator('.message.assistant .reference-copy-only').click();
       assert.equal(await taskPage.evaluate(() => navigator.clipboard.readText()), '/tmp/my paper.tex:7');
-      await link.hover();
-      await link.locator('..').locator('.reference-copy').click();
-      assert.equal(await taskPage.evaluate(() => navigator.clipboard.readText()), 'my paper.tex:7');
     }
+    await link.hover();
+    await link.locator('..').locator('.reference-copy').click();
+    assert.equal(await taskPage.evaluate(() => navigator.clipboard.readText()), id === 'absolute' ? 'my paper.tex:7' : label);
     // This fixture has no review engine. Serve only the requested source
     // from disk, leaving listing, confirmation and navigation on real routes.
     await taskPage.route('**/tasks/' + id + '/source?file=' + encodeURIComponent(target), route => route.fulfill({

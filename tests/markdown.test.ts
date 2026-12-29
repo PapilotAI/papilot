@@ -25,14 +25,28 @@ test('CJK prose can touch formatted references without becoming part of the path
   assert.match(html, /<\/span>的内容/);
 });
 
-test('CJK phrases separate consecutive formatted references only outside paths', () => {
-  const files = ['main.tex', 'my paper.tex', '附录章节/intro.tex'];
+test('CJK phrases separate bare and formatted references only outside paths', () => {
+  const files = ['main.tex', 'my paper.tex', '附录章节/intro.tex', 'A.tex', '附录A.tex'];
   for (const [text, expected] of [
     ['见`main.tex:7`和`my paper.tex:7`。', ['main.tex:7', 'my paper.tex:7']],
     ['请查看`main.tex:7`以及**附录章节/intro.tex:2**。', ['main.tex:7', '附录章节/intro.tex:2']],
     ['请查看`main.tex:7`及`/tmp/my paper.tex:7`。', ['main.tex:7']],
     ['**注意**请查看`main.tex:7`。', ['main.tex:7']],
     ['*注意*请查看~~main.tex:7~~和`my paper.tex:7`。', ['main.tex:7', 'my paper.tex:7']],
+    ['见`main.tex:7`和附录A.tex:2。', ['main.tex:7', '附录A.tex:2']],
+    ['见main.tex:7和`my paper.tex:7`。', ['main.tex:7', 'my paper.tex:7']],
+    ['请看[main](main.tex:7)和`my paper.tex:7`。', ['main.tex:7', 'my paper.tex:7']],
+    ['**注意**请查看main.tex:7。', ['main.tex:7']],
+    ['**附录章节/intro.tex:2**和`my paper.tex:7`。', ['附录章节/intro.tex:2', 'my paper.tex:7']],
+    ['**/tmp/other**目录**main.tex:7**', []],
+    ['**/tmp/other**𠀀main.tex:7', []],
+    ['**/tmp/other**目录main.tex:7和`my paper.tex:7`', ['my paper.tex:7']],
+    ['**/tmp/other**目录main.tex:7和附录A.tex:2。', ['附录A.tex:2']],
+    ['`/tmp/`目录`main.tex:7`', []],
+    ['`C:\\dir\\`目录*main.tex:7*', []],
+    ['**C:**目录`main.tex:7`', []],
+    ['**/tmp/other**目录~~注意~~$x$`main.tex:7`', []],
+    ['**/tmp/other**目录**main.tex:7**和`my paper.tex:7`', ['my paper.tex:7']],
     ['/tmp/other**注意**请查看`main.tex:7`。', []],
   ] as const) {
     const html = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots: ['/paper'], jump() {} } },
@@ -54,6 +68,9 @@ test('inline Markdown boundaries cannot turn an external path suffix into a loca
       assert.match(html, /<strong><span class="reference-actions">/);
       assert.doesNotMatch(formatted(path), /class="file-reference"/);
     }
+  }
+  for (const separator of [' ', '。', '，', ',', ';', '\n\n']) {
+    assert.match(formatted('**/tmp/other**' + separator + 'main.tex:7'), /class="file-reference"/);
   }
   const html = formatted('~~old~~ **main.tex:7** *main.tex:7* _main.tex:7_ **附录章节/intro.tex:2** $x$');
   assert.match(html, /<del>old<\/del>/);

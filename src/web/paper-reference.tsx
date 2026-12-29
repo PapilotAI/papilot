@@ -51,20 +51,20 @@ export function paperReference(raw: string, roots: string[], literal = false): P
 // Start at a prose boundary, never at an unsupported character inside a
 // path. Only file URLs and drive prefixes can restart directly after CJK.
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const referenceStart = /(?<=(?:^|[\s，。！？；：、])[\p{Ps}\p{Pi}"']?|[（【「『“‘])/u;
-// A whole CJK run can introduce a formatted reference. A run inside a
-// path (e.g. /tmp/其他) cannot start at a prose boundary.
-const endsAtBoundary = new RegExp(referenceStart.source + cjk.source + '*$', 'u');
+const proseBreak = /[\s，。！？；：、,;]/u;
+const referenceStart = new RegExp(String.raw`(?<=(?:^|${proseBreak.source})[\p{Ps}\p{Pi}"']?|[（【「『“‘])`, 'u');
 const segment = /[\p{L}\p{M}\p{N}%_.+=~&$^-]+/u;
 const fileLocation = /\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+)?/i;
 const codeLocation = new RegExp(fileLocation.source + '$', 'i');
 const codeSpan = /`+([^`\n]+)`+/g;
 const relativeLocation = String.raw`(?:${segment.source}[\\/])*${segment.source}` + fileLocation.source;
 const cjkLocation = new RegExp(String.raw`(?<![\p{L}\p{M}\\/])(?=${cjk.source})` + relativeLocation, 'giu');
+const referenceEnd = String.raw`(?=${cjk.source}|(?![\p{L}\p{N}_:/-]))`;
+const pathBreak = new RegExp(proseBreak.source + '|' + fileLocation.source + referenceEnd, 'giu');
 const inline = new RegExp(
   String.raw`(?:${referenceStart.source}|(?=file:\/\/|[a-z]:[\\/])(?<=${cjk.source}))` +
   String.raw`(?:file:\/\/(?:localhost|\.)?\/)?(?:[a-z]:[\\/]|\/)?` + relativeLocation +
-  String.raw`(?=${cjk.source}|(?![\p{L}\p{N}_:/-]))`, 'giu',
+  referenceEnd, 'iu',
 );
 const leadingCjk = new RegExp('^' + cjk.source + '+', 'u');
 const cuePrefix = /^[请請]?[参參详詳]?[见見](?=[\p{L}\p{N}]|\.{0,2}[\\/])/u;
@@ -108,11 +108,11 @@ function bareReference(value: string, files: PathNode, roots: string[], coverage
   const rest = value.slice(prefix.length);
   const cue = cuePrefix.exec(value)?.[0];
   const prose = prosePrefix.exec(prefix)?.[0];
-  // With a partial listing, only trim to a confirmed CJK name. An ASCII
-  // suffix alone cannot disambiguate a mixed-script name like 附录A.tex.
+  // The backward walk prefers 附录A.tex over A.tex. Only trust a shorter
+  // suffix once the listing or exact checks cover the longer candidates.
   if (start === 0) return value;
   if (rest.startsWith('/') && (cue || prose) === prefix) return rest;
-  if (start !== undefined && (covered || (coverage === 'confirmed' && start < prefix.length))) {
+  if (start !== undefined && (covered || coverage === 'confirmed')) {
     return value.slice(start);
   }
   if (cue) return value.slice(cue.length);
@@ -136,32 +136,40 @@ function bareReference(value: string, files: PathNode, roots: string[], coverage
 // a percent sign survives the Markdown href round trip.
 const referenceUrl = (value: string) => /^file:\/\//i.test(value) ? value : encodeURI(value);
 
+// Formatting never ends a path. Skip a continued token up to its first
+// separator or completed location. Only the final token can reach a sibling.
+function pathBoundaries(value: string, inPath: boolean) {
+  let start = inPath ? undefined : 0, tail = 0;
+  for (const match of value.matchAll(pathBreak)) {
+    tail = match.index + match[0].length;
+    start ??= tail;
+  }
+  return { start, continues: start === undefined || /[\\/]|(?<![a-z0-9_.])[a-z]:/i.test(value.slice(tail)) };
+}
+
 export function remarkPaperReferences(files: readonly string[] = [], roots: string[] = [], coverage?: FileCoverage) {
   const paths = indexPaths(files);
   const spaced = new Set(files.filter(file => file.includes(' ')).map(slash));
-  function walk(parent: Parent, startsAtBoundary = true) {
-    let nextBoundary = startsAtBoundary, afterFormatted = false;
+  function walk(parent: Parent, inPath = false): boolean {
     for (let i = 0; i < parent.children.length; i++) {
       const node = parent.children[i];
-      const boundary = nextBoundary;
-      const styled = node.type === 'strong' || node.type === 'emphasis' || node.type === 'delete';
-      // A whole CJK phrase can separate formatted spans, but only when
-      // the preceding span itself started outside a path. A closing
-      // delimiter alone never grants a boundary to a bare suffix.
-      const tail = node.type === 'text' && endsAtBoundary.exec(node.value);
-      nextBoundary = node.type === 'break' || (!!tail && (tail.index > 0 ||
-        (i === 0 && startsAtBoundary) || (afterFormatted && tail[0].length > 0)));
-      afterFormatted = boundary && (styled || node.type === 'inlineCode');
-      if (node.type === 'link' || node.type === 'linkReference') continue;
-      if ('children' in node) {
-        walk(node, styled ? boundary : true);
+      if (node.type === 'strong' || node.type === 'emphasis' || node.type === 'delete') {
+        inPath = walk(node, inPath);
         continue;
       }
-      if (node.type !== 'text' && node.type !== 'inlineCode') continue;
-      if (!node.value.includes('.')) continue;
+      if (node.type !== 'text' && node.type !== 'inlineCode') {
+        // Math can also split a path. Never link its contents or descend
+        // into existing links. Each block starts with independent state.
+        inPath = node.type === 'inlineMath' && pathBoundaries(node.value, inPath).continues;
+        if ('children' in node && node.type !== 'link' && node.type !== 'linkReference') walk(node);
+        continue;
+      }
+      const { start, continues } = pathBoundaries(node.value, inPath);
+      inPath = continues;
+      if (start === undefined || start === node.value.length || !node.value.includes('.')) continue;
       if (node.type === 'inlineCode' && node.value.includes(' ')) {
         const value = node.value;
-        if (!boundary || !codeLocation.test(value)) continue;
+        if (start !== 0 || !codeLocation.test(value)) continue;
         // A relative span like "see main.tex:7" is prose unless the entire
         // name exists. Absolute paths still go through the normal scope check.
         const target = paperReference(value, roots, true);
@@ -170,26 +178,27 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
         continue;
       }
       const parts: PhrasingContent[] = [];
-      let from = 0;
+      let from = start;
       // A completed range is itself a boundary, as in main.tex:3和refs.bib:4.
       for (;;) {
-        inline.lastIndex = !boundary && !from ? 1 : 0;
         const match = inline.exec(node.value.slice(from));
         if (!match) break;
         const end = from + match.index + match[0].length;
-        const value = node.type === 'text' ? bareReference(match[0], paths, roots, coverage, from > 0 && match.index === 0) : match[0];
+        const value = node.type === 'text' ? bareReference(match[0], paths, roots, coverage, from > start && match.index === 0) : match[0];
         if (node.type === 'inlineCode' && node.value !== value) break;
         if (end - value.length > from) parts.push({ type: 'text', value: node.value.slice(from, end - value.length) });
         parts.push({ type: 'link', url: referenceUrl(value), children: [{ type: node.type, value }] });
         from = end;
       }
       if (!parts.length) continue;
+      if (start) parts.unshift({ type: 'text', value: node.value.slice(0, start) });
       if (from < node.value.length) parts.push({ type: 'text', value: node.value.slice(from) });
       parent.children.splice(i, 1, ...parts);
       i += parts.length - 1;
     }
+    return inPath;
   }
-  return (root: Root) => walk(root);
+  return (root: Root) => { walk(root); };
 }
 
 // Navigation callbacks change on every render. Keep parsing independent of
@@ -221,7 +230,7 @@ export function referenceCandidates(items: Pick<TimelineItem, 'text'>[], listed:
       // Skip prose that cannot fit even as ASCII. Count the mixed-script
       // tail or extension too. Leading CJK code points take 3 or 4 bytes.
       let offset = Math.max(0, first.length - maxComponentBytes);
-      if (offset >= prefix.length) continue;
+      if (offset > prefix.length) continue;
       let bytes = utf8.encode(first.slice(offset)).length;
       for (const char of prefix.slice(offset)) {
         if (bytes <= maxComponentBytes) candidates.add(file.slice(offset));
@@ -229,6 +238,9 @@ export function referenceCandidates(items: Pick<TimelineItem, 'text'>[], listed:
         bytes -= char.length === 2 ? 4 : 3;
         offset += char.length;
       }
+      // Also check the ASCII suffix, without crossing a directory separator
+      // or treating a bare extension as a filename.
+      if (bytes <= maxComponentBytes && /^[a-z0-9]/i.test(first.slice(offset))) candidates.add(file.slice(offset));
     }
     for (const [, code] of text.matchAll(codeSpan)) {
       if (!code.includes(' ') || !codeLocation.test(code)) continue;

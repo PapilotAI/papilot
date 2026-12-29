@@ -257,16 +257,27 @@ test('truncated listings confirm CJK and mixed-script paths after prose and abso
   const file = '附录章节/intro.tex';
   const mixed = ['附录A/intro.tex', '附录1/intro.tex', '附录A.tex', '引言.tex'];
   const long = '文'.repeat(61) + '章节/intro.tex';
-  for (const name of [file, '章节/intro.tex', 'intro.tex', 'my paper.tex', ...mixed, long, '录A.tex', '言.tex']) {
+  for (const name of [file, '章节/intro.tex', 'intro.tex', 'my paper.tex', ...mixed, long, '录A.tex', '言.tex', 'A.tex', 'main.tex']) {
     fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
     fs.writeFileSync(path.join(root, name), '');
   }
-  const { files, filesTruncated } = await sourceCompletions(root, { mentions: true });
+  const { files, filesTruncated } = await sourceCompletions(root, { mentions: true, document: '0.tex' });
   assert.equal(filesTruncated, true);
   assert.equal(files?.length, 2000);
   assert.ok(files?.every(name => /^\d+\.tex$/.test(name)));
   const roots = [root, 'C:\\worktree'];
   const candidates = (text: string) => referenceCandidates([{ text }], files!, roots);
+  for (const [text, names, expected] of [
+    ['请阅读A.tex:2。', ['A.tex'], 'A.tex:2'],
+    ['请查阅main.tex:7。', ['main.tex'], 'main.tex:7'],
+    ['请阅读附录A.tex:2。', ['附录A.tex', '录A.tex', 'A.tex'], '附录A.tex:2'],
+  ] as const) {
+    const paths = candidates(text);
+    assert.deepEqual(paths.slice(-names.length), names);
+    const found = await referenceFiles(root, paths);
+    assert.deepEqual(found, names);
+    assert.deepEqual(linkedPaths(text, 'text', found, roots, 'confirmed').map(decodeURI), [expected]);
+  }
   for (const prose of ['请阅读', '敬邀各位查阅', '文'.repeat(4000)]) {
     const text = prose + file + ':2。';
     const paths = candidates(text);
