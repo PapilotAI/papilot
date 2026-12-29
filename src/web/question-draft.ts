@@ -69,9 +69,9 @@ export function questionFocusTarget<T extends { matches(selector: string): boole
   return options[0];
 }
 
-/** The option a digit key names, 0-based. The key's place, since Option+1 types “¡” on a Mac. */
+/** Zero-based option index. Option+1 types “¡” on a Mac, but a keypad key may be navigation. */
 export function digitOf(event: Pick<KeyboardEvent, 'code' | 'key'>): number | null {
-  const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code)?.[1] ?? /^[1-9]$/.exec(event.key)?.[0];
+  const digit = /^Digit([1-9])$/.exec(event.code)?.[1] ?? /^[1-9]$/.exec(event.key)?.[0];
   return digit ? Number(digit) - 1 : null;
 }
 

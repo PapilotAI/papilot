@@ -1149,11 +1149,12 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
       const onKeyDown = (event: KeyboardEvent) => {
         if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event)) return;
         const target = event.target as Element | null;
-        if (!target || searchOpenRef.current || !isRegionUsable(input.current, doc)) return;
-        // A click on plain text can leave focus on the body. Use the same
-        // active panel as Find so a PDF click never cancels a message.
-        if (target === doc.body ? !chatOwnsFind(panel, event)
-          : !composerFormRef.current?.contains(target) && !heldNoticeRef.current?.contains(target)) return;
+        // Only fall back to the last active panel when focus is on the body
+        // and Search is closed. Explicit composer focus wins over an open search.
+        const onBody = target === doc.body;
+        if (onBody && (searchOpenRef.current || !chatOwnsFind(panel, event))) return;
+        const regions = [composerFormRef.current, heldNoticeRef.current];
+        if (!regions.some(region => (onBody || region?.contains(target)) && isRegionUsable(region, doc))) return;
         if (hasVisibleOverlay(doc)) return;
         event.preventDefault(); event.stopPropagation(); composer.release();
       };

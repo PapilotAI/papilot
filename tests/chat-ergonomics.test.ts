@@ -292,10 +292,19 @@ test('Previous restores a typed answer so Enter submits it instead of the first 
   assert.equal(questionFocusTarget([...options, selected], own), selected);
 });
 
-test('digits are read by key place, and a question waits for a pause in typing', () => {
+test('question shortcuts use the number row with Option and ignore keypad navigation', () => {
+  const optionTwo = { code: 'Digit2', key: '™', altKey: true };
   assert.equal(digitOf({ code: 'Digit1', key: '¡' }), 0);
+  assert.equal(digitOf(optionTwo), 1);
+  assert.equal(digitOf({ code: 'Numpad2', key: 'ArrowDown' }), null);
+  assert.equal(digitOf({ code: 'Numpad7', key: 'Home' }), null);
+  assert.equal(digitOf({ code: 'Numpad3', key: 'PageDown' }), null);
+  assert.equal(digitOf({ code: 'Numpad2', key: '2' }), 1);
   assert.equal(digitOf({ code: 'Numpad9', key: '9' }), 8);
   assert.equal(digitOf({ code: 'Digit0', key: '0' }), null);
+});
+
+test('a question waits for a pause in typing', () => {
   assert.equal(typingPauseLeft(10_000, 10_400), 1_100);
   assert.equal(typingPauseLeft(10_000, 11_500), 0);
   assert.equal(typingPauseLeft(0, 10_000), 0);

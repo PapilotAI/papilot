@@ -418,10 +418,14 @@ async function showTooltip(page) {
   await expect(page.locator('[role="tooltip"]:popover-open')).toBeVisible();
 }
 
-async function holdUpload(options = {}) {
+async function holdUpload({ draft = 'Use this table.', searchOpen = false, ...options } = {}) {
   const app = await open({ items: turn(), ...options }), { panel, messages, uploads, composer } = app;
   const notice = panel.locator('.composer-notice'), add = name => panel.getByLabel('Choose attachments').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from('a,b\n') });
-  await composer.fill('Use this table.');
+  if (searchOpen) {
+    await composer.press('ControlOrMeta+f');
+    await expect(panel.locator('.chat-find input')).toBeFocused();
+  }
+  await composer.fill(draft);
   await add('one.csv'); await expect.poll(() => uploads.length).toBe(1);
   if (options.mobile) await panel.getByRole('button', { name: 'Send instructions' }).click();
   else await composer.press('Enter');
@@ -459,6 +463,40 @@ async function heldEscape(mobile) {
   assert.deepEqual([messages[0].text, messages[0].attachments], ['Use this table.', ['file-1']]);
   await context.close();
   console.log(`PASS: Escape in ${mobile ? 'mobile Review' : 'Chat Search'} leaves a held message queued`);
+}
+
+async function cancelHeldUpload({ page, panel, notice, uploads, messages, context }, draft) {
+  await page.keyboard.press('Escape');
+  await expect(notice).toHaveCount(0);
+  uploads[0](true);
+  await expect(panel.locator('.composer-attachments .attachment-info small')).toHaveText('1 KB');
+  await expect(panel.locator('form.composer textarea')).toHaveValue(draft);
+  assert.equal(messages.length, 0);
+  await context.close();
+}
+
+async function heldBackgroundSearch() {
+  const app = await holdUpload({ searchOpen: true });
+  await expect(app.panel.locator('.chat-find input')).toBeVisible();
+  await expect(app.composer).toBeFocused();
+  await snap(app.page, 'held-background-search');
+  await cancelHeldUpload(app, 'Use this table.');
+  console.log('PASS: Escape in the composer cancels a held send with Chat Search open');
+}
+
+async function heldCollapsed() {
+  const draft = 'Use this table.\nCheck\neach\ncolumn\nfirst.';
+  const app = await holdUpload({ draft, items: long, theme: 'dark' });
+  const cancel = app.notice.getByRole('button', { name: 'Cancel' });
+  await app.composer.blur();
+  await app.panel.locator('.messages').evaluate(el => { el.scrollTop = 0; });
+  await expect(app.panel.getByRole('button', { name: 'Expand composer' })).toBeVisible();
+  await cancel.focus();
+  await expect(cancel).toBeFocused();
+  await expect(app.composer).toBeHidden();
+  await snap(app.page, 'held-collapsed');
+  await cancelHeldUpload(app, draft);
+  console.log('PASS: Escape on Cancel keeps a collapsed draft unsent after upload');
 }
 
 async function heldSend() {
@@ -591,6 +629,8 @@ async function strayKeys() {
   await page.keyboard.press('Escape');
   // An answer already chosen is not sent from another field either.
   await card.getByRole('button', { name: 'Plain' }).click();
+  await page.keyboard.press('Numpad2'); // ArrowDown with NumLock off.
+  await expect(chosen).toHaveText(/Plain/);
   await meter.click();
   await expect(popover).toBeVisible();
   await page.keyboard.press('Alt+Digit2');
@@ -817,7 +857,7 @@ async function mobile(theme) {
 
 try {
   // Each part has a page of its own; name some on the command line to run only those.
-  const parts = { formulas, copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  const parts = { formulas, copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
   // Some scenarios already open several workspaces. Starting all of them
   // together can starve the upload and keyboard timers on shared runners.
   for (const name of named.length ? named : Object.keys(parts)) await parts[name]();
