@@ -406,10 +406,14 @@ function longestCommonRun(a: string[], b: string[], a0: number, a1: number, b0: 
     for (let t = 0; t < len; t++) if (seqA[ia + t] !== seqB[ib + t]) return false;
     return true;
   };
+  const equalSeqA = (i1: number, i2: number, len: number) => {
+    for (let t = 0; t < len; t++) if (seqA[i1 + t] !== seqA[i2 + t]) return false;
+    return true;
+  };
   const findOfLength = (len: number): { a: number; b: number } | null => {
     let pow1 = 1, pow2 = 1;
     for (let t = 1; t < len; t++) { pow1 = (pow1 * B1) % M1; pow2 = (pow2 * B2) % M2; }
-    const table = new Map<number, number>();
+    const table = new Map<number, number | number[]>();
     let h1 = 0, h2 = 0;
     for (let i = 0; i < n; i++) {
       if (i >= len) {
@@ -419,8 +423,16 @@ function longestCommonRun(a: string[], b: string[], a0: number, a1: number, b0: 
       h1 = (h1 * B1 + seqA[i]) % M1;
       h2 = (h2 * B2 + seqA[i]) % M2;
       if (i >= len - 1) {
+        const start = i - len + 1;
         const key = h1 * M2 + h2;
-        if (!table.has(key)) table.set(key, i - len + 1);
+        const existing = table.get(key);
+        if (existing === undefined) {
+          table.set(key, start);
+        } else if (typeof existing === 'number') {
+          if (!equalSeqA(existing, start, len)) table.set(key, [existing, start]);
+        } else if (!existing.some(prev => equalSeqA(prev, start, len))) {
+          existing.push(start);
+        }
       }
     }
     h1 = 0; h2 = 0;
@@ -432,9 +444,15 @@ function longestCommonRun(a: string[], b: string[], a0: number, a1: number, b0: 
       h1 = (h1 * B1 + seqB[j]) % M1;
       h2 = (h2 * B2 + seqB[j]) % M2;
       if (j >= len - 1) {
-        const ia = table.get(h1 * M2 + h2);
-        if (ia !== undefined && equalRun(ia, j - len + 1, len)) {
-          return { a: a0 + ia, b: b0 + j - len + 1 };
+        const startB = j - len + 1;
+        const entry = table.get(h1 * M2 + h2);
+        if (entry === undefined) continue;
+        if (typeof entry === 'number') {
+          if (equalRun(entry, startB, len)) return { a: a0 + entry, b: b0 + startB };
+        } else {
+          for (const ia of entry) {
+            if (equalRun(ia, startB, len)) return { a: a0 + ia, b: b0 + startB };
+          }
         }
       }
     }

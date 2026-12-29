@@ -203,6 +203,16 @@ test('problem positions survive whole-document draft restoration across file swi
     .update({ effects: setProblemLines.of([3, 5]) }).state
     .update({ changes: { from: 0, to: interiorRepeatBase.length, insert: interiorRepeatDraft }, userEvent: 'input.replace' }).state;
   assert.deepEqual(interiorRepeatRestored.field(problemPositions).positions.map(pos => interiorRepeatRestored.doc.lineAt(pos).number), [1384, 1386]);
+
+  // Rolling-hash collisions still verify every colliding candidate bucket accurately.
+  const collideX = [10, 20, 34, 11, 16, 36, 29, 5, 11, 31, 17, 2];
+  const collideY = Array(12).fill(25);
+  const collideBase = [...Array.from({ length: 36 }, (_, i) => i + 1), ...collideX, 37, ...collideY, 38].join('\n');
+  const collideDraft = [...Array(9000).fill('new'), ...collideY.slice(1), 'new', ...collideY, 'new'].join('\n');
+  const collideRestored = EditorState.create({ doc: collideBase, extensions: changeBars(text(collideBase)) })
+    .update({ effects: setProblemLines.of([50, 61]) }).state
+    .update({ changes: { from: 0, to: collideBase.length, insert: collideDraft }, userEvent: 'input.replace' }).state;
+  assert.deepEqual(collideRestored.field(problemPositions).positions.map(pos => collideRestored.doc.lineAt(pos).number), [9013, 9024]);
 });
 
 test('overview search marks keep full-document literal, NFKD and regex semantics without boundary artifacts', () => {
