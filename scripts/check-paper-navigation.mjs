@@ -31,6 +31,8 @@ for (const id of ['paper', 'notes']) {
   fs.writeFileSync(path.join(root, 'uncompiled.tex'), 'Not included.\n');
   if (id === 'paper') {
     fs.mkdirSync(path.join(root, '章节'));
+    fs.mkdirSync(path.join(root, '附录章节'));
+    fs.writeFileSync(path.join(root, '附录章节', 'intro.tex'), 'Intro\nAppendix introduction.\n');
     fs.writeFileSync(path.join(root, 'A.tex'), 'A\nUnrelated file.\n');
     fs.writeFileSync(path.join(root, 'B.tex'), 'B\nB content.\n');
     fs.writeFileSync(path.join(root, '附录A.tex'), 'Appendix\nAppendix content.\n');
@@ -92,6 +94,23 @@ async function open(id, mobile = false, taskId = id, { filesReady, forcedListing
   return page;
 }
 try {
+  // Keep the formatted reference isolated so no plain text can trigger the listing for it.
+  store.saveTask({ ...store.task('paper'), id: 'formatted', name: 'formatted', title: 'Formatted references' });
+  const tildePath = '/tmp/other~main.tex:7';
+  store.saveItem({ id: 'formatted:answer', taskId: 'formatted', type: 'assistant', createdAt: now,
+    text: '**附录章节/intro.tex:2**' });
+  store.saveItem({ id: 'formatted:paths', taskId: 'formatted', type: 'assistant', createdAt: now + 1,
+    text: tildePath + ' and ' + tildePath });
+  const formatted = await open('paper', false, 'formatted');
+  const answer = formatted.locator('.message.assistant');
+  await expect(answer.locator('.file-reference')).toHaveText(['附录章节/intro.tex:2']);
+  assert.equal((await formatted.requests()).filter(request => request.url().endsWith('/projects/paper/files')).length, 1);
+  await expect(answer.locator('.reference-copy-only')).toHaveText([tildePath, tildePath]);
+  await formatted.screenshot({ animations: 'disabled', path: 'test-results/chat-formatted-references.png' });
+  await answer.locator('strong .file-reference').click();
+  await expect(formatted.locator('.source-panel .cm-activeLine')).toContainText('Appendix introduction.');
+  await formatted.close();
+
   const listing = Promise.withResolvers();
   const page = await open('paper', false, 'paper', { filesReady: listing.promise });
   const ref = text => page.locator('.file-reference', { hasText: text });

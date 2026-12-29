@@ -91,6 +91,25 @@ test('paper links are scoped, including bare and inline code references, with no
   assert.match(render('[here](file://./sections/main.tex:5)'), /Show in document · sections\/main.tex:5/);
 });
 
+test('paired tildes in external paths stay literal beside double-tilde deletion', () => {
+  const html = render('/tmp/other~main.tex:7 and /tmp/other~main.tex:7 ~~old~~');
+  assert.equal(html.match(/class="reference-copy-only"[^>]*>\/tmp\/other~main\.tex:7<\/button>/g)?.length, 2);
+  assert.doesNotMatch(html, /class="file-reference"/);
+  assert.match(html, /<del>old<\/del>/);
+});
+
+test('root filenames with scheme punctuation keep line actions while URL schemes do not', () => {
+  for (const path of ['other+main.tex:7', 'other-main.tex:7', 'other.main.tex:7']) {
+    for (const text of [path, '`' + path + '`', '[here](' + path + ')']) {
+      assert.ok(render(text).includes('title="Show in document · ' + path + '"'), text);
+    }
+  }
+  for (const url of ['http:7', 'https:7', 'mailto:7', 'javascript:7', 'data:7', 'ftp:7', 'tel:7', 'blob:7',
+    'about:7', 'other+main.tex://host/main.tex:7', 'x://host/main.tex:7']) {
+    assert.doesNotMatch(render('[here](' + url + ')'), /reference-actions/, url);
+  }
+});
+
 test('Chinese prose stops at ASCII filenames and bare percent signs stay literal', () => {
   const result = render('见main.tex:42。已修改main.tex:42的内容 50%.tex:1 a%20b.tex:2 [link](a%20b.tex:3)');
   assert.equal(result.match(/title="Show in document · main.tex:42"/g)?.length, 2);

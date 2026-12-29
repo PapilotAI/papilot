@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Root } from 'mdast';
 import { completionEdit, completionEnd, composerTrigger, paperObjects, rankMentions } from '../src/web/composer-mentions.tsx';
-import { paperReference, remarkPaperReferences } from '../src/web/paper-reference.tsx';
+import { needsPaperFiles, paperReference, remarkPaperReferences } from '../src/web/paper-reference.tsx';
 import { sourceCompletions } from '../src/server/manuscript-completions.ts';
 
 test('workspace links convert one-based ranges to source coordinates, including Windows drives', () => {
@@ -122,6 +122,20 @@ function linkedPaths(value: string, type: 'text' | 'inlineCode' = 'text', files:
   remarkPaperReferences(files, roots, knownFilesComplete)(root);
   return root.children.flatMap(node => node.type === 'link' ? [node.url] : []);
 }
+
+test('workspace lookup recognizes CJK paths inside Markdown delimiters', () => {
+  const label = '附录章节/intro.tex:2';
+  for (const mark of ['', '**', '*', '_', '__', '`', '~~', '~']) {
+    const text = mark + label + mark;
+    assert.ok(needsPaperFiles(text), text);
+  }
+  assert.ok(needsPaperFiles('[' + label + ']'));
+  assert.ok(needsPaperFiles('>' + label));
+  assert.ok(needsPaperFiles('**附录章节/intro_file.tex#L2-L4**'));
+  for (const text of ['**intro.tex:2**', '附录章节', '附录章节/intro.tex', '附录章节/no.ext:2']) {
+    assert.equal(needsPaperFiles(text), false, text);
+  }
+});
 
 test('bare CJK references keep filenames and directories, including after prose', () => {
   const files = ['A.tex', '录A.tex', '附录A.tex', '引言.tex', '章节/引言.tex', 'main.tex'];

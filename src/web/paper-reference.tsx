@@ -53,10 +53,11 @@ export function paperReference(raw: string, roots: string[], literal = false): P
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const referenceStart = /(?<=(?:^|[\s，。！？；：、])[\p{Ps}\p{Pi}"']?|[（【「『“‘])/u;
 const segment = /[\p{L}\p{M}\p{N}%_.+=~&$^-]+/u;
+const fileLocation = /\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+)?/i;
 const inline = new RegExp(
   String.raw`(?:${referenceStart.source}|(?=file:\/\/|[a-z]:[\\/])(?<=${cjk.source}))` +
   String.raw`(?:file:\/\/(?:localhost|\.)?\/)?(?:[a-z]:[\\/]|\/)?(?:${segment.source}[\\/])*${segment.source}` +
-  String.raw`\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+)?` +
+  fileLocation.source +
   String.raw`(?=${cjk.source}|(?![\p{L}\p{N}_:/-]))`, 'iu',
 );
 const leadingCjk = new RegExp('^' + cjk.source + '+', 'u');
@@ -155,13 +156,19 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
 // Navigation callbacks change on every render. Keep parsing independent of
 // them and share the same index across all messages until the paths change.
 export const PaperReferencePlugin = createContext(() => remarkPaperReferences());
+// Raw Markdown still has formatting delimiters around paths. Check just the
+// extension and line here, leaving path boundaries to the parsed text nodes.
+export function needsPaperFiles(text: string) {
+  return cjk.test(text) && fileLocation.test(text);
+}
+
 export function PaperFiles({ api, task, items, revision, document, changes, children }: {
   api: ConversationApi; task: Task; items: TimelineItem[]; revision?: number; document?: string; changes?: GitFile[]; children: ReactNode;
 }) {
   const projectRoot = useContext(PaperNavigation)?.roots[0] ?? '';
   // Listing the repository is unnecessary for ordinary chats. Resolve
   // ambiguous references even if neither Files nor @ has been opened.
-  const needsFiles = useMemo(() => items.some(item => cjk.test(item.text) && inline.test(item.text)), [items]);
+  const needsFiles = useMemo(() => items.some(item => needsPaperFiles(item.text)), [items]);
   const root = task.worktree || projectRoot;
   const [workspace, setWorkspace] = useState<{ root: string; files: string[]; complete: boolean }>();
   useEffect(() => {

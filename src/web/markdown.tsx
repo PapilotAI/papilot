@@ -219,8 +219,8 @@ export function urlTransform(url: string, key = 'href') {
   if (/^(?:https?:\/\/|mailto:|#)/i.test(url)) return url;
   // A bare "main.tex:42" looks like a URL scheme. Keep it (including
   // Markdown's encoded en dash) for the workspace-scoped reference parser.
-  if (key === 'href' && (/^(?:file:\/\/|[a-z]:(?:\/|%5C))/i.test(url) ||
-    /^[\w.-]+\.[a-z\d]+:\d+(?:(?:[-–]|%E2%80%93)L?\d+)?$/i.test(url))) return url;
+  if (key === 'href' && (/^(?:file:\/\/|[a-z]:(?:\/(?!\/)|%5C))/i.test(url) ||
+    /^[\w.+-]+\.[a-z\d]+:\d+(?:(?:[-–]|%E2%80%93)L?\d+)?$/i.test(url))) return url;
   return /^[a-z][a-z\d+.-]*:/i.test(url) || url.startsWith('//') ? '' : url;
 }
 
@@ -228,7 +228,10 @@ export function urlTransform(url: string, key = 'href') {
 // and mathematics is typeset once KaTeX has loaded (until then it shows as written).
 export const MarkdownView = memo(function MarkdownView({ text, math, streaming = false }: { text: string; math?: MathPlugins | null; streaming?: boolean }) {
   const references = useContext(PaperReferencePlugin);
-  const remarkPlugins = useMemo(() => [remarkGfm, references, ...(math?.remark ?? [])], [math, references]);
+  // A single tilde can be part of a path. Only ~~ should split text into deletion nodes.
+  const remarkPlugins = useMemo<MathPlugins['remark']>(() => [
+    [remarkGfm, { singleTilde: false }], references, ...(math?.remark ?? []),
+  ], [math, references]);
   const content = <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={math?.rehype} urlTransform={urlTransform} components={components}>{math ? normalizeMath(text) : text}</ReactMarkdown>;
   return streaming ? <MarkdownStreamingContext.Provider value={true}>{content}</MarkdownStreamingContext.Provider> : content;
 });
