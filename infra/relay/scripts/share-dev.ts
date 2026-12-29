@@ -7,6 +7,7 @@ import { dirname, extname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { PGlite } from "@electric-sql/pglite";
+import { readMigrationFiles } from "drizzle-orm/migrator";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import * as Effect from "effect/Effect";
@@ -242,13 +243,40 @@ function identityProvider(origin: string) {
   };
 }
 
+/**
+ * Whether the database was made from the migrations of this checkout. The migrator knows a
+ * migration by its name, so a database made from another text of one keeps the tables it has:
+ * that happens when a migration that was never deployed is rewritten, as the share tables' was.
+ */
+async function madeFromThese(pg: PGlite, migrationsFolder: string) {
+  const known = await pg.query<{ name: string | null }>(
+    "select to_regclass('drizzle.__drizzle_migrations')::text as name",
+  );
+  if (!known.rows[0]?.name) return true;
+  const local = new Map(readMigrationFiles({ migrationsFolder }).map((m) => [m.name, m.hash]));
+  const applied = await pg.query<{ name: string | null; hash: string }>(
+    "select name, hash from drizzle.__drizzle_migrations",
+  );
+  return applied.rows.every((row) => row.name !== null && local.get(row.name) === row.hash);
+}
+
 export async function createShareDev(data: string, origin: string) {
   if (process.env.NODE_ENV === "production")
     throw new Error("Share development server disabled in production");
   await mkdir(data, { recursive: true });
   const pg = await PGlite.create(join(data, "postgres"));
+  const migrationsFolder = resolve(import.meta.dirname, "../migrations/postgres");
+  // Development data is not carried over to other tables: say so, and leave it where it is.
+  if (!(await madeFromThese(pg, migrationsFolder))) {
+    await pg.close();
+    throw new Error(
+      "The share development data in " +
+        data +
+        " was made with other share tables. Delete that directory, or set PAPILOT_SHARE_DATA to a new one.",
+    );
+  }
   const db = drizzle({ client: pg });
-  await migrate(db, { migrationsFolder: resolve(import.meta.dirname, "../migrations/postgres") });
+  await migrate(db, { migrationsFolder });
   const hits = new Map<string, number>();
   let minute = 0;
   const provider = identityProvider(origin);

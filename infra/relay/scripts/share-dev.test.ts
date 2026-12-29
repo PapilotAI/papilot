@@ -3,6 +3,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "@effect/vitest";
+import { PGlite } from "@electric-sql/pglite";
 import { vi } from "vite-plus/test";
 import {
   SHARE_HEADER_ACCOUNT,
@@ -119,6 +120,36 @@ it("keeps links, PDFs and comments across restarts and gives each run a new deve
     } finally {
       await second.close();
     }
+  } finally {
+    await rm(data, { recursive: true, force: true });
+  }
+}, 120000);
+
+it("refuses data made with other share tables and leaves it where it is", async () => {
+  const data = await mkdtemp(join(tmpdir(), "papilot-share-dev-"));
+  const rewrite = async (statement: string) => {
+    const pg = await PGlite.create(join(data, "postgres"));
+    await pg.exec(statement);
+    await pg.close();
+  };
+  const refusal =
+    "The share development data in " +
+    data +
+    " was made with other share tables. Delete that directory, or set PAPILOT_SHARE_DATA to a new one.";
+  try {
+    // Data this checkout made opens again.
+    for (let run = 0; run < 2; run++) await (await createShareDev(data, origin)).close();
+    // A migration of the same name was applied with another text.
+    await rewrite(
+      "update drizzle.__drizzle_migrations set hash = 'another text' where name like '%_share_links'",
+    );
+    await expect(createShareDev(data, origin)).rejects.toThrow(refusal);
+    // Or one was applied that this checkout does not have.
+    await rewrite(
+      "update drizzle.__drizzle_migrations set name = '20000101000000_gone' where name like '%_share_links'",
+    );
+    await expect(createShareDev(data, origin)).rejects.toThrow(refusal);
+    expect(await readdir(data)).toContain("postgres");
   } finally {
     await rm(data, { recursive: true, force: true });
   }

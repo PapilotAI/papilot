@@ -54,6 +54,10 @@ PDF files and existing links persist across restarts. Each run gets a new
 development owner, so the storage quota and rate limits reset. The server refuses
 `NODE_ENV=production`. Use disposable papers and keep this port local.
 
+Development data is not carried over when the share tables' migration changes:
+the server then refuses to start and names the data directory. Delete that
+directory, or point `PAPILOT_SHARE_DATA` at a new one.
+
 Start the local Papilot server with `PAPILOT_SHARE_DEV_URL=http://127.0.0.1:8791`
 or create a share directly with the fixed development bearer. Never send
 Connect credentials to the development service.
