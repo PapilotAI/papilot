@@ -263,17 +263,6 @@ export function CommentsPanel({
         )}
       </div>
 
-      {/* Below the list and outside its scroller: it moves no comment the reviewer is reading. */}
-      {signInHint && (
-        <div className="share-sign-in-hint">
-          <span>{t('Your comments can be edited in this browser only.')}</span>
-          <button type="button" className="button secondary compact" onClick={onAccount}>{t('Sign in')}</button>
-          <button type="button" className="icon-button" aria-label={t('Close')} title={t('Close')} onClick={onDismissSignInHint}>
-            <Icon name="close" size={14}/>
-          </button>
-        </div>
-      )}
-
       {/* Outside the list's scroller, so it is in view wherever the list is scrolled to. */}
       {deleted && (
         <div className="note-dismissed" role="status">
@@ -282,9 +271,27 @@ export function CommentsPanel({
         </div>
       )}
 
-      <footer className="pdf-reading-notes-foot">
-        <SharedWithPapilotLink/>
-      </footer>
+      {/* The panel has one foot. What an account would change takes it until the reviewer closes that or signs in. */}
+      {signInHint ? (
+        <footer className="pdf-reading-notes-foot share-sign-in-hint">
+          <span>{t('Your comments can be edited in this browser only.')}</span>
+          <button type="button" className="button secondary compact" onClick={onAccount}>{t('Sign in')}</button>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={t('Close')}
+            title={t('Close')}
+            // The button goes with the line it closes, so the keyboard is given the panel's heading.
+            onClick={() => { onDismissSignInHint(); titleRef.current?.focus(); }}
+          >
+            <Icon name="close" size={14}/>
+          </button>
+        </footer>
+      ) : (
+        <footer className="pdf-reading-notes-foot">
+          <SharedWithPapilotLink/>
+        </footer>
+      )}
     </>
   );
 }

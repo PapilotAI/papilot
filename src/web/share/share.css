@@ -232,14 +232,12 @@ html, body, #root {
   margin: 0;
 }
 
-/* What an account would change, said once below the list. */
-.share-sign-in-hint {
+/* What an account would change, said once in the panel's foot, where the brand line is otherwise. */
+.pdf-reading-notes-foot.share-sign-in-hint {
   display: flex;
-  flex: none;
   align-items: center;
   gap: 8px;
   padding: 6px 8px 6px 16px;
-  border-top: 1px solid var(--line);
   color: var(--text-2);
   font-size: 12px;
   line-height: 1.4;

@@ -18,6 +18,9 @@ const withAccount = page => nameDialog(page).getByRole('button', { name: 'Contin
 const signInEntry = page => page.locator('.pdf-reading-notes-head').getByRole('button', { name: 'Sign in', exact: true });
 const identity = page => page.getByRole('button', { name: 'Your name and account' });
 const hint = page => page.locator('.share-sign-in-hint');
+// The foot of the comments panel, and the brand line it holds when the hint does not.
+const foot = page => page.locator('.pdf-reading-notes-foot');
+const brand = page => foot(page).locator('.share-brand-link');
 const banner = (page, text) => page.locator('.share-banner', { hasText: text });
 const resumed = page => page.locator('.share-resumed');
 const stored = (page, key) => page.evaluate(name => localStorage.getItem(name), key);
@@ -188,6 +191,9 @@ try {
     await openPaper(page, TOKEN);
     await expect(items(page)).toHaveCount(2);
     await expect(hint(page)).toContainText('Your comments can be edited in this browser only.');
+    // The panel has one foot: the hint takes the brand line's place, not a second bar above it.
+    await expect(foot(page)).toHaveCount(1);
+    await expect(brand(page)).toHaveCount(0);
     await shot(page, '09-sign-in-hint');
     // Another tab of the browser has the paper open as the same guest, and is left alone from here on.
     const idle = await openTab(context, 'idle tab');
@@ -268,8 +274,14 @@ try {
     assert.equal(share.participants.size, 1);
     assert.equal(share.members.size, 0);
     await page.keyboard.press('Escape');
-    await hint(page).getByRole('button', { name: 'Close' }).click();
+    await expect(brand(page)).toHaveCount(0);
+    // Closed from the keyboard: the brand line is back in the foot, and focus is on the panel, not the page.
+    await hint(page).getByRole('button', { name: 'Close' }).press('Enter');
     await expect(hint(page)).toHaveCount(0);
+    await expect(foot(page)).toHaveCount(1);
+    await expect(brand(page)).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Your comments' })).toBeFocused();
+    await shot(page, '09b-hint-closed');
     await page.reload({ waitUntil: 'networkidle' });
     await paperShown(page);
     await expect(items(page)).toHaveCount(1);
