@@ -18,6 +18,7 @@ import {
   type ShareSessionCreateRequest,
   type ShareSessionCreateResponse,
 } from '../../share-contract.ts';
+import { nextClientId } from './comment-model.ts';
 
 /** `network`: no answer arrived, so the request may or may not have reached the service. */
 export type ShareApiErrorCode = ShareErrorCode | 'network' | 'unknown';
@@ -191,9 +192,36 @@ export async function listComments(linkToken: string, auth: ShareAuth): Promise<
   }
 }
 
-/** Creates the comment under `clientId`, or replaces the text of the one that exists there. */
+/**
+ * Creates the comment under `clientId`, or replaces the text of the one that exists there. A deleted comment the
+ * author still has undeleted comes back with that text; any other deleted comment answers `deleted`.
+ */
 export function putComment(linkToken: string, auth: ShareAuth, clientId: string, mark: ShareGuestCommentPut): Promise<ShareGuestComment> {
   return requestJson<ShareGuestComment>(`/api/s/comments/${encodeURIComponent(clientId)}`, { method: 'PUT', linkToken, auth, body: mark });
+}
+
+/**
+ * Saves a comment, and follows a deletion it meets: when the service keeps the comment deleted, the text is written
+ * under the clientId that follows from it (`nextClientId`), until one takes it. The answer says which, in `clientId`.
+ * `follow` hears of each such clientId before it is used, and stops the save by returning false.
+ */
+export async function putCommentFollowing(
+  linkToken: string,
+  auth: ShareAuth,
+  clientId: string,
+  mark: ShareGuestCommentPut,
+  by: 'edit' | 'undo',
+  follow: (next: string) => boolean = () => true,
+): Promise<ShareGuestComment> {
+  for (let savedAs = clientId; ;) {
+    try {
+      return await putComment(linkToken, auth, savedAs, mark);
+    } catch (error) {
+      if (!(error instanceof ShareApiError && error.code === 'deleted')) throw error;
+      savedAs = await nextClientId(savedAs, by);
+      if (!follow(savedAs)) throw error;
+    }
+  }
 }
 
 export async function deleteComment(linkToken: string, auth: ShareAuth, clientId: string): Promise<void> {

@@ -19,7 +19,7 @@ import {
 } from '../src/web/share/account.ts';
 import {
   ShareApiError, claimParticipant, createParticipant, createSession, deleteComment, deleteSession, errorFromResponse, fetchAccount, fetchPdf, fetchShare,
-  linkState, listComments, putComment, renameParticipant, sendComments,
+  linkState, listComments, putComment, putCommentFollowing, renameParticipant, sendComments,
 } from '../src/web/share/api.ts';
 import {
   afterSend,
@@ -40,6 +40,7 @@ import {
   normalizeRects,
   placeOn,
   sendState,
+  undoClientId,
   unsentCount,
   unsentText,
   versionOptions,
@@ -318,6 +319,11 @@ test('a saved comment takes its place in the list', () => {
   assert.deepEqual(withComment(list, comment('c', 'C'), 'a').map(item => item.body), ['C', 'B']);
   assert.deepEqual(withComment([...list, comment('c', 'C')], comment('c', 'C2'), 'a').map(item => item.body), ['C2', 'B']);
   assert.deepEqual(withComment([...list, comment('c', 'C')], comment('c', 'C2'), 'gone').map(item => item.body), ['A', 'B', 'C2']);
+  // A comment whose deletion was taken back returns to where the service lists it, among those made before and after it.
+  const made = [comment('a', 'A', at(1)), comment('c', 'C', at(3))];
+  assert.deepEqual(withComment(made, comment('b', 'B', at(2))).map(item => item.body), ['A', 'B', 'C']);
+  assert.deepEqual(withComment(made, comment('d', 'D', at(3))).map(item => item.body), ['A', 'C', 'D'], 'made at the same moment, it follows');
+  assert.deepEqual(withComment(made, comment('e', 'E', { createdAt: 'unreadable' })).map(item => item.body), ['A', 'C', 'E']);
 });
 
 test('a deleted comment is written again under one new id, however often that is tried', async () => {
@@ -551,6 +557,46 @@ test('the comment list is read page by page, with the reviewer\'s name', async (
   // A cursor that repeats ends the walk instead of looping.
   useFetch(json(200, { participant, comments: [comment('a', 'A')], unsentDeletions: 0, next: 'cmt_a' }), json(200, { participant, comments: [], unsentDeletions: 0, next: 'cmt_a' }));
   assert.equal((await listComments('link-token', guest)).comments.length, 1);
+});
+
+test('undo saves a comment the author has as itself, and writes any other as a new comment', async () => {
+  const id = 'a3f1c2d4-0b5e-4f6a-8c7d-9e0f1a2b3c4d';
+  const again = await nextClientId(id, 'undo');
+  const sent = comment(id, 'Cite the earlier system.', { version: 2, sentAt: '2026-12-21T09:00:00.000Z', pending: false, placements: [{ version: 3, page: 0, rect: [0.1, 0.2, 0.3, 0.4], rects: [] }] });
+  const unsent = comment(id, 'Cite the earlier system.', { version: 2 });
+  // What the page does with a deleted comment when Undo is pressed.
+  const undo = async (deleted: ShareGuestComment) => putCommentFollowing('link-token', guest, await undoClientId(deleted), markOf(deleted), 'undo');
+  const requests = useFetch(
+    json(200, sent),
+    failure(409, 'deleted'), json(201, comment(again, 'Cite the earlier system.', { version: 2 })),
+    json(201, comment(again, 'Cite the earlier system.', { version: 2 })),
+    failure(409, 'deleted'),
+    failure(409, 'deleted'), failure(503, 'unknown'),
+  );
+
+  // The author has it, and its deletion is not sent: the service takes the deletion back. One request, for the comment
+  // itself, which returns with its placements and nothing to send.
+  const back = await undo(sent);
+  assert.deepEqual([back.clientId, back.pending, back.placements.length], [id, false, 1]);
+  // Its deletion was sent in between, here or in another tab: the service keeps it deleted, and the text is written as a
+  // new comment.
+  assert.equal((await undo(sent)).clientId, again);
+  // The author never had it: no request is spent on the old one.
+  assert.equal((await undo(unsent)).clientId, again);
+  assert.deepEqual(requests.map(request => `${request.method} ${request.url}`), [
+    `PUT /api/s/comments/${id}`,
+    `PUT /api/s/comments/${id}`, `PUT /api/s/comments/${again}`,
+    `PUT /api/s/comments/${again}`,
+  ]);
+  // Each request carries the comment's own mark and version, as any save does.
+  for (const request of requests) assert.deepEqual(request.body, markOf(sent));
+
+  // The page can stop following (another paper was opened meanwhile), and any other failure is the save's own.
+  const followed: string[] = [];
+  await assert.rejects(putCommentFollowing('link-token', guest, id, markOf(sent), 'undo', next => { followed.push(next); return false; }), { code: 'deleted' });
+  assert.deepEqual(followed, [again]);
+  await assert.rejects(putCommentFollowing('link-token', guest, id, markOf(sent), 'edit'), { code: 'unknown' });
+  assert.equal(requests.at(-1)?.url, `/api/s/comments/${await nextClientId(id, 'edit')}`, 'an edit follows under another id than an undo');
 });
 
 test('a version\'s PDF is asked for by its number, a save names its version, and a send posts as the reviewer', async () => {

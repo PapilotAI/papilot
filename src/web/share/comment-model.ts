@@ -170,19 +170,21 @@ export function commentToAnnotation(comment: ShareGuestComment, place: SharePlac
 
 /**
  * The list with a saved comment in it, once: in the place of `replaced` (by default the comment itself) when that is
- * there, at the end (the newest) otherwise.
+ * there, and otherwise where the service lists it, in the order the comments were made. That is the end for a new
+ * comment, and the place it had for one whose deletion was taken back.
  */
 export function withComment(comments: ShareGuestComment[], saved: ShareGuestComment, replaced = saved.clientId): ShareGuestComment[] {
   const others = comments.filter(comment => comment.clientId === replaced || comment.clientId !== saved.clientId);
-  return others.some(comment => comment.clientId === replaced)
-    ? others.map(comment => (comment.clientId === replaced ? saved : comment))
-    : [...others, saved];
+  if (others.some(comment => comment.clientId === replaced)) return others.map(comment => (comment.clientId === replaced ? saved : comment));
+  const made = Date.parse(saved.createdAt);
+  const later = others.findIndex(comment => Date.parse(comment.createdAt) > made);
+  return later < 0 ? [...others, saved] : [...others.slice(0, later), saved, ...others.slice(later)];
 }
 
 /**
- * The clientId a deleted comment is written again under, since the service never takes a deleted one again: by an edit
- * saved after another tab deleted it, or by undoing the deletion. It follows from the deleted one, so trying again after
- * an answer was lost names the comment that did land. The two differ, so neither overwrites the other's text.
+ * The clientId a comment is written again under when the service keeps it deleted: by an edit saved after another tab
+ * deleted it, or by undoing the deletion. It follows from the deleted one, so trying again after an answer was lost
+ * names the comment that did land. The two differ, so neither overwrites the other's text.
  */
 export async function nextClientId(clientId: string, by: 'edit' | 'undo'): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${by}:${clientId}`))).slice(0, 16);
@@ -190,6 +192,16 @@ export async function nextClientId(clientId: string, by: 'edit' | 'undo'): Promi
   digest[6] = (digest[6] & 0x0f) | 0x80;
   digest[8] = (digest[8] & 0x3f) | 0x80;
   return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('').replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
+}
+
+/**
+ * The clientId Undo saves a deleted comment under. A comment the author has is saved as itself: while its deletion is
+ * not sent, the service takes the deletion back, and the comment returns with its mark, its placements and nothing
+ * for a send to deliver. A comment the author never had is gone for good, so it is written again as a new one, and
+ * no request is spent on the old one.
+ */
+export async function undoClientId(comment: { clientId: string; sentAt?: string | null }): Promise<string> {
+  return comment.sentAt != null ? comment.clientId : nextClientId(comment.clientId, 'undo');
 }
 
 /**

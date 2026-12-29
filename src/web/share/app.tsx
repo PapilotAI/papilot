@@ -33,7 +33,7 @@ import {
   fetchShare,
   linkState,
   listComments,
-  putComment,
+  putCommentFollowing,
   renameParticipant,
   sendComments,
   type ShareAuth,
@@ -56,6 +56,7 @@ import {
   normalizeRects,
   placeOn,
   toShareKind,
+  undoClientId,
   unsentCount,
   unsentText,
   versionOptions,
@@ -767,33 +768,29 @@ export function ShareApp() {
   }, [setComments]);
 
   /**
-   * Saves a comment with one PUT: a new `clientId` creates it, an existing one replaces its text. A comment another tab
-   * deleted stays deleted, and its text is written as a new comment in its place, which the reviewer is told. Resolves
-   * with the clientId the comment has, once the server has answered with it. Throws the reason otherwise; the caller
-   * keeps the text in its editor to be saved again.
+   * Saves a comment with one PUT: a new `clientId` creates it, an existing one replaces its text. A comment the service
+   * keeps deleted stays deleted, and its text is written as a new comment in its place: an edit of a comment another
+   * tab deleted (`by` 'edit'), which the reviewer is told, or the undoing of a deletion ('undo'). Resolves with the
+   * clientId the comment has, once the server has answered with it. Throws the reason otherwise; the caller keeps the
+   * text in its editor to be saved again.
    */
-  const saveComment = useCallback(async (clientId: string, mark: ShareGuestCommentPut): Promise<string> => {
+  const saveComment = useCallback(async (clientId: string, mark: ShareGuestCommentPut, by: 'edit' | 'undo' = 'edit'): Promise<string> => {
     const session = begin(clientId, 'saving');
     if (!session) throw new Error(t('Could not save'));
     let savedAs = clientId;
     try {
       await deliveringRef.current;
-      let saved: ShareGuestComment | null = null;
-      while (!saved) {
-        try {
-          saved = await putComment(session.linkToken, session.auth, savedAs, mark);
-        } catch (error) {
-          if (session.paper !== paperRef.current || !(error instanceof ShareApiError && error.code === 'deleted')) throw error;
-          if (savedAs !== clientId) end(savedAs);
-          savedAs = await nextClientId(savedAs, 'edit');
-          begin(savedAs, 'saving');
-        }
-      }
+      const answer = await putCommentFollowing(session.linkToken, session.auth, clientId, mark, by, next => {
+        if (session.paper !== paperRef.current) return false;
+        if (savedAs !== clientId) end(savedAs);
+        savedAs = next;
+        begin(savedAs, 'saving');
+        return true;
+      });
       // Saved, so a trip to sign in that still holds it (the page stayed, or came back) must not bring its old text
       // back over an edit made since.
       keepSignInTripComment(clientId);
       if (session.paper !== paperRef.current) return savedAs;
-      const answer = saved;
       // The author does not have what was just saved, so the foot no longer says that everything was sent.
       visitRef.current.comments.add(savedAs);
       if (answer.pending) setSent(false);
@@ -802,7 +799,7 @@ export function ShareApp() {
       // An edit in the comments panel stays with the comment, unless one was begun there already, when a list load had
       // brought it. A deletion that failed no longer matters.
       setCards(({ [clientId]: card, ...rest }) => (card?.edit && !rest[savedAs]?.edit ? { ...rest, [savedAs]: card } : rest));
-      if (savedAs !== clientId) setNotice(t('This comment was deleted in another tab. Your text was added as a new comment.'));
+      if (savedAs !== clientId && by === 'edit') setNotice(t('This comment was deleted in another tab. Your text was added as a new comment.'));
     } catch (error) {
       failuresRef.current += 1;
       const outcome = await settleFailure(error, session, 'save');
@@ -1223,13 +1220,32 @@ export function ShareApp() {
     }
   }, [cardsRef, removeComment, setCard, setCards, setDeleted]);
 
-  /** A deletion is final on the server, so undoing one writes the comment again as a new one, and returns its clientId. */
-  const restoreComment = useCallback(async (comment: ShareGuestCommentPut & { clientId: string }) => {
-    const clientId = await nextClientId(comment.clientId, 'undo');
-    // Back already, by an Undo whose answer was lost: it is not written again over what the reviewer made of it since.
-    if (commentsRef.current.some(item => item.clientId === clientId)) return clientId;
-    return saveComment(clientId, markOf(comment));
-  }, [commentsRef, saveComment]);
+  /**
+   * Undoes a deletion, and returns the clientId the comment has. A comment the author has comes back as itself while
+   * its deletion is not sent: the service takes the deletion back, and a send then has nothing to deliver for it. Any
+   * other comment stays deleted (the author never had it, or has its deletion by now) and is written again as a new one.
+   */
+  const restoreComment = useCallback(async (comment: ShareGuestCommentPut & { clientId: string; sentAt?: string | null }) => {
+    const paper = paperRef.current;
+    const again = await nextClientId(comment.clientId, 'undo');
+    // Back already, by an Undo whose answer was lost or from another tab: it is not written again over what the
+    // reviewer made of it since.
+    const back = commentsRef.current.find(item => item.clientId === comment.clientId || item.clientId === again);
+    if (back) return back.clientId;
+    const asked = await undoClientId(comment);
+    const savedAs = await saveComment(asked, markOf(comment), 'undo');
+    if (paper !== paperRef.current) return savedAs;
+    if (savedAs === comment.clientId) {
+      // The deletion is taken back, so it is no longer among what a send delivers.
+      visitRef.current.deletions = Math.max(0, visitRef.current.deletions - 1);
+      setUnsentDeletions(count => Math.max(0, count - 1));
+      if (loadRef.current) loadRef.current.stale = true;
+    } else if (asked === comment.clientId && unsentDeletionsRef.current > 0) {
+      // The service kept it deleted, so its deletion was sent, and not from here: the list says what is left to send.
+      void loadComments();
+    }
+    return savedAs;
+  }, [commentsRef, loadComments, saveComment, setUnsentDeletions, unsentDeletionsRef]);
 
   /** Brings back the comment last deleted, with the edit that was open in it. A failure leaves it on offer and says why. */
   const handleUndoDelete = useCallback(async (): Promise<string | undefined> => {
@@ -1566,7 +1582,7 @@ export function ShareApp() {
       }}
       loadState={commentsLoad}
       // Nothing is left to undo once the comment is back, as when a list load brings it after Undo's answer was lost.
-      deleted={deleted !== null && (deleted.edit !== undefined || !comments.some(comment => comment.clientId === deleted.restoredAs))}
+      deleted={deleted !== null && (deleted.edit !== undefined || !comments.some(comment => comment.clientId === deleted.restoredAs || comment.clientId === deleted.comment.clientId))}
       undoing={undoing}
       // The drawer is modal, so a notice behind it would be neither seen nor announced.
       notice={narrow && drawerOpen ? <>{noticeNode}{versionNode}</> : null}

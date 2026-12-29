@@ -239,9 +239,10 @@ export function CommentsPanel({
 
   // Undo leaves with the comment it brings back, so that comment takes the focus and is brought into view, unless the
   // reviewer has gone on to something else.
-  const [restored, setRestored] = useState('');
+  // Each Undo is its own event: a comment can come back twice under one clientId.
+  const [restored, setRestored] = useState<{ id: string } | null>(null);
   useLayoutEffect(() => {
-    const row = restored ? listRef.current?.querySelector<HTMLElement>(`[data-note="${restored}"]`) : null;
+    const row = restored ? listRef.current?.querySelector<HTMLElement>(`[data-note="${restored.id}"]`) : null;
     if (!row) return;
     if (!document.activeElement || document.activeElement === document.body) row.querySelector<HTMLElement>('.note-number')?.focus();
     if (row.contains(document.activeElement)) row.scrollIntoView({ block: 'nearest' });
@@ -347,7 +348,7 @@ export function CommentsPanel({
       {deleted && (
         <div className="note-dismissed" role="status">
           {t('Note deleted.')}{' '}
-          <button type="button" aria-disabled={undoing} onClick={() => void onUndoDelete().then(id => { if (id) setRestored(id); })}>{t('Undo')}</button>
+          <button type="button" aria-disabled={undoing} onClick={() => void onUndoDelete().then(id => { if (id) setRestored({ id }); })}>{t('Undo')}</button>
         </div>
       )}
 
