@@ -255,6 +255,40 @@ test('manual dismissal exempts only its own scroll clamp and preserves backgroun
   assert.ok(guard.reconcile(swapped, after, new Set()), 'simultaneous background reorder still guards');
 });
 
+for (const key of ['Enter', 'Escape']) {
+  test(`${key} after a deferred pin protects both sides of the swap with the rename target`, () => {
+    const clock = makeFakeClock();
+    const guard = new SidebarShiftGuard({ now: clock.now });
+    guard.refreshBaseline(orderedRows('abc'));
+    const change = key === 'Enter' ? { removed: 'a' } : undefined;
+    assert.ok(guard.reconcile(orderedRows('bac'), undefined, change));
+    clock.advance(100);
+    assert.ok(guard.shouldBlockPointer(75, 'a'));
+    assert.ok(guard.shouldBlockPointer(20, 'b'));
+    assert.equal(guard.shouldBlockPointer(130, 'c'), false);
+    clock.advance(450);
+    assert.equal(guard.shouldBlockPointer(75, 'a'), false);
+  });
+}
+
+test('a filtered rename and a successful Undo exempt only their own row change and scroll clamp', () => {
+  const guard = new SidebarShiftGuard();
+  const before = { visibleTop: 55, visibleBottom: 220 };
+  const after = { visibleTop: 0, visibleBottom: 220 };
+  for (const [from, to, change] of [
+    ['abcd', 'bcd', { removed: 'a' }],
+    ['bcd', 'abcd', { inserted: 'a' }],
+    ['abcd', 'abcd', { inserted: 'a' }],
+  ] as const) {
+    guard.refreshBaseline(orderedRows(from), before);
+    assert.equal(guard.reconcile(orderedRows(to), after, change), false);
+    guard.refreshBaseline(orderedRows(from), before);
+    assert.ok(guard.reconcile(orderedRows(to.replace('bc', 'cb')), after, change));
+  }
+  guard.refreshBaseline(orderedRows('abcd'));
+  assert.ok(guard.reconcile(orderedRows('bacd'), undefined, { inserted: 'a' }), 'a later reorder of the restored row still guards');
+});
+
 test('removing a row above a clamped viewport leaves the same rows under the pointer', () => {
   const guard = new SidebarShiftGuard();
   guard.reconcile(orderedRows('abcde'), { visibleTop: 165, visibleBottom: 275 });
@@ -1003,6 +1037,24 @@ for (const action of ['Undo', 'Dismiss']) {
     assert.deepEqual(calls, [2]);
   });
 }
+
+test('pending Undo ignores activation and presses held through a failed request', () => {
+  const pressed: UndoButtonPress = {};
+  const busy = undoButtonHandlers(pressed, null, assert.fail);
+  let calls = 0;
+  const retry = undoButtonHandlers(pressed, 1, () => calls++);
+  busy.onClick(keyboardClick);
+  busy.onClick(mouseClick);
+  busy.onPointerDown(mouseDown);
+  retry.onClick(mouseClick);
+  busy.onKeyDown({ key: ' ', repeat: false, preventDefault: assert.fail });
+  let canceled = false;
+  retry.onKeyUp({ key: ' ', preventDefault: () => { canceled = true; } });
+  assert.ok(canceled);
+  assert.equal(calls, 0);
+  retry.onClick(keyboardClick);
+  assert.equal(calls, 1);
+});
 
 test('Undo notice clears canceled presses and accepts clicks without a press', () => {
   const pressed: UndoButtonPress = {};

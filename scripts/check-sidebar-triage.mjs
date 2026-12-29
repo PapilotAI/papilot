@@ -38,7 +38,7 @@ const makeTask = (id, overrides = {}) => ({
 const errors = [];
 
 async function setupFixture(options = {}) {
-  const { extraTasks = 0, pinnedTaskIds = [], bumpRenameTimestamp = false, runningTaskId, panels, ...contextOptions } = options;
+  const { extraTasks = 0, pinnedTaskIds = [], bumpRenameTimestamp = false, bumpArchiveTimestamp = false, controlledClock = false, runningTaskId, panels, ...contextOptions } = options;
   const context = await browser.newContext({
     locale: 'en-US',
     viewport: { width: 1200, height: 780 },
@@ -50,6 +50,7 @@ async function setupFixture(options = {}) {
     localStorage.setItem('papilot:task', 't-top');
   }, panels);
   const page = await context.newPage();
+  if (controlledClock) await page.clock.install({ time: now });
   page.on('pageerror', err => errors.push(err.message));
 
   const tasks = [
@@ -257,9 +258,10 @@ async function setupFixture(options = {}) {
       if (holds.archive) {
         const pending = holds.archive;
         holds.archive = null;
-        await pending;
+        if (await pending === 'fail') return route.fulfill({ status: 503, json: { error: 'Retry the undo.' } });
       }
       const task = snapshot.tasks.find(t => t.id === id);
+      if (task && bumpArchiveTimestamp) task.updatedAt = Date.now();
       if (task) task.archivedAt = body.archived ? Date.now() : undefined;
       if (holds.afterCommit) await holds.afterCommit;
       return json(task || {});
@@ -678,18 +680,102 @@ async function checkArchiveDuringRename() {
   await context.close();
 }
 
+async function startComposingRename(page, context, id) {
+  const cdp = await context.newCDPSession(page);
+  const row = page.locator(`[data-task="${id}"]`);
+  const input = row.locator('.task-rename input');
+  await row.locator('.more-button').click();
+  await page.getByRole('menuitem', { name: 'Rename…', exact: true }).click();
+  await input.fill('Halfway');
+  await cdp.send('Input.imeSetComposition', { text: '你好', selectionStart: 2, selectionEnd: 2 });
+  await expect(input).toHaveValue('Halfway你好');
+  return { cdp, row, input };
+}
+
+async function checkDeferredPin(key) {
+  const { page, context, snapshot, log } = await setupFixture({ bumpRenameTimestamp: true });
+  try {
+    await page.clock.setFixedTime(now);
+    const { input, cdp } = await startComposingRename(page, context, 't-top');
+    const rows = page.locator('.task-row');
+    snapshot.pinnedTaskIds.push('t-pointerdown');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    const pin = rows.nth(1).locator('.task-pin');
+    await expect(pin).toHaveAttribute('aria-pressed', 'true');
+    await expect(input).toBeFocused();
+    await pin.hover();
+    const box = await pin.boundingBox();
+    assert.ok(box);
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await cdp.send('Input.insertText', { text: '您好' });
+    await page.keyboard.press(key);
+    await expect(rows.first()).toHaveAttribute('data-task', 't-pointerdown');
+    await page.waitForFunction(({ x, y }) =>
+      document.elementFromPoint(x, y)?.closest('.task-pin')?.closest('.task-row')?.dataset.task === 't-top', { x, y });
+    await page.clock.setFixedTime(now + 100);
+    await page.mouse.click(x, y);
+    await afterRender(page);
+    assert.deepEqual(log.pins, [], key + ' must guard the replacement Pin');
+    await expect(page.locator('.task-list')).toHaveAttribute('data-shift-guarded', 'true');
+    await expect.poll(() => log.renames).toEqual(key === 'Enter' ? [{ id: 't-top', title: 'Halfway您好' }] : []);
+    await page.clock.setFixedTime(now + 550);
+    await page.mouse.click(x, y);
+    await expect.poll(() => log.pins).toEqual([{ id: 't-top', pinned: true }]);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkSelectedArchiveDuringRename(key) {
+  const { page, context, snapshot, log } = await setupFixture();
+  try {
+    const { input, cdp } = await startComposingRename(page, context, 't-pointerdown');
+    snapshot.tasks.find(task => task.id === 't-top').archivedAt = now;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    const selected = page.locator('[data-task="t-top"]');
+    await expect(selected).toHaveCount(0);
+    await afterRender(page);
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue('Halfway你好');
+    await cdp.send('Input.insertText', { text: '您好' });
+    await expect(input).toHaveValue('Halfway您好');
+    await page.keyboard.press(key);
+    await expect(page.locator('.archive-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await expect(selected).toHaveClass(/\bactive\b/);
+    await expect(page.locator('.task-search input')).toBeFocused();
+    await expect.poll(() => log.renames).toEqual(key === 'Enter' ? [{ id: 't-pointerdown', title: 'Halfway您好' }] : []);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkFilteredMobileRename() {
+  const { page, context, log } = await setupFixture({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  try {
+    await page.getByRole('button', { name: 'Show task list' }).tap();
+    const search = page.locator('.task-search input');
+    await search.fill('appendix');
+    await page.locator('[data-task="t-pointerdown"] .more-button').tap();
+    await page.getByRole('menuitem', { name: 'Rename…', exact: true }).tap();
+    await page.locator('.task-rename input').fill('New name');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.task-row')).toHaveCount(0);
+    await expect(search).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(search).toHaveValue('');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#task-sidebar')).toBeHidden();
+    assert.deepEqual(log.renames, [{ id: 't-pointerdown', title: 'New name' }]);
+  } finally {
+    await context.close();
+  }
+}
+
 async function checkRenameReorder(key) {
   const { page, context, snapshot, log } = await setupFixture();
   try {
-    const cdp = await context.newCDPSession(page);
     const rows = page.locator('.task-row');
-    const row = page.locator('[data-task="t-pointerdown"]');
-    const input = row.locator('.task-rename input');
-    await row.locator('.more-button').click();
-    await page.getByRole('menuitem', { name: 'Rename…', exact: true }).click();
-    await input.fill('Halfway');
-    await cdp.send('Input.imeSetComposition', { text: '你好', selectionStart: 2, selectionEnd: 2 });
-    await expect(input).toHaveValue('Halfway你好');
+    const { cdp, row, input } = await startComposingRename(page, context, 't-pointerdown');
 
     // Wait for the changed title to prove the refresh reached React during conversion.
     const older = snapshot.tasks.find(task => task.id === 't-older');
@@ -727,6 +813,7 @@ async function checkRemovedRename(kind) {
     else snapshot.tasks = snapshot.tasks.filter(task => task !== target);
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await expect(row).toHaveCount(0);
+    await expect(page.locator('.task-search input')).toBeFocused();
     snapshot.tasks.find(task => task.id === 't-older').updatedAt = now;
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await expect(page.locator('.task-row').first()).toHaveAttribute('data-task', 't-older');
@@ -1096,6 +1183,72 @@ async function checkBottomClamp(kind) {
     await page.mouse.click(x, y);
     await expect.poll(() => log.pins).toEqual([{ id: 't-extra-8', pinned: true }]);
   } finally {
+    await context.close();
+  }
+}
+
+async function checkUndoClamp() {
+  const { page, context } = await setupFixture({ extraTasks: 2, viewport: { width: 1200, height: 585 }, bumpArchiveTimestamp: true });
+  try {
+    const list = page.locator('.task-list');
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await archiveTask(page, 't-extra-2');
+    const undo = page.locator('.sidebar-undo-button');
+    await expect(undo).toBeVisible();
+    // Advance past any archive guard, then freeze the clock inside Undo's
+    // guard interval so a slow runner cannot make the next click succeed.
+    await page.clock.setFixedTime(Date.now() + 550);
+    await undo.click();
+    await expect(undo).toHaveCount(0);
+    await expect(list.locator('.task-row').first()).toHaveAttribute('data-task', 't-extra-2');
+    const older = page.locator('[data-task="t-older"]');
+    await older.locator('.task-link').click();
+    await expect(older).toHaveClass(/\bactive\b/);
+    await expect(list).not.toHaveAttribute('data-shift-guarded', 'true');
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkFailedKeyboardUndo(moveFocus) {
+  const { page, context, log, holds } = await setupFixture({ controlledClock: true });
+  const pending = Promise.withResolvers();
+  try {
+    await page.clock.pauseAt(now + min);
+    await archiveTask(page, 't-older');
+    const undo = page.locator('.sidebar-undo-button');
+    const notice = page.locator('.sidebar-undo-notice');
+    await expect(undo).toBeVisible();
+    await page.mouse.move(800, 400);
+    await page.clock.runFor(3650);
+    await undo.focus();
+    holds.archive = pending.promise;
+    await page.keyboard.press('Enter');
+    await expect(undo).toBeDisabled();
+    await expect(undo).toBeFocused();
+    await expect.poll(() => log.archives.length).toBe(2);
+    const search = page.locator('.task-search input');
+    if (moveFocus) await search.click();
+    await page.clock.runFor(350);
+    pending.resolve('fail');
+    await expect(page.getByText('Retry the undo.', { exact: true })).toBeVisible();
+    await expect(undo).toBeEnabled();
+    if (moveFocus) {
+      await expect(search).toBeFocused();
+      await page.clock.runFor(1500);
+      await expect(undo).toHaveCount(0);
+      return;
+    }
+    await expect(undo).toBeFocused();
+    await expect(notice).toHaveAttribute('data-paused', 'true');
+    await page.clock.runFor(5500);
+    await expect(undo).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(undo).toHaveCount(0);
+    await expect(page.locator('[data-task="t-older"]')).toBeVisible();
+    assert.deepEqual(log.archives.map(entry => entry.archived), [true, false, false]);
+  } finally {
+    pending.resolve('fail');
     await context.close();
   }
 }
@@ -1544,7 +1697,14 @@ try {
     for (const input of ['mouse', 'mouse+Tab', 'Space']) await checkReplacedUndo(action, input);
     await checkOverlappingUndo(action);
   }
-  for (const key of ['Escape', 'Enter']) await checkRenameReorder(key);
+  for (const key of ['Escape', 'Enter']) {
+    await checkRenameReorder(key);
+    await checkDeferredPin(key);
+    await checkSelectedArchiveDuringRename(key);
+  }
+  await checkFilteredMobileRename();
+  await checkUndoClamp();
+  for (const moveFocus of [false, true]) await checkFailedKeyboardUndo(moveFocus);
   for (const kind of ['archive', 'delete']) await checkRemovedRename(kind);
   await checkArchiveDuringRename();
   await checkUndoContext();
@@ -1891,7 +2051,7 @@ try {
   await de.context.close();
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
-  console.log('PASS: Sidebar triage polish verified (shift guard, scroll anchoring, bottom clamping on removal, Undo expiry and manual dismissal, overlapping Pins and Renames with slow refresh, poll-first and POST-first mutations, dblclick/open-menu/scroll-offscreen/rename, IME rename during reorder, 5s pausable Undo + hidden and filtered sidebar focus + async nav races, prefetch + eviction safety + select-then-leave, light/dark/mobile/de).');
+  console.log('PASS: Sidebar triage polish verified (shift guard, scroll anchoring, bottom clamping on removal, Undo expiry, dismissal, restoration and keyboard retry, overlapping Pins and Renames with slow refresh, poll-first and POST-first mutations, dblclick/open-menu/scroll-offscreen/rename, IME rename during reorder and archival, mobile rename focus, 5s pausable Undo + hidden and filtered sidebar focus + async nav races, prefetch + eviction safety + select-then-leave, light/dark/mobile/de).');
 } catch (err) {
   if (errors.length) console.error('Page errors:', errors);
   throw err;

@@ -222,6 +222,11 @@ export class PendingSidebarMutations {
   }
 }
 
+// A title-only edit can remove a filtered row, and Undo can insert a row
+// while dismissing its notice. Neither layout change owns a reorder of
+// rows that were already present on both sides of the commit.
+export type SidebarChange = ReadonlySet<string> | { inserted: string } | { removed: string };
+
 export interface SidebarShiftGuardOptions {
   guardMs?: number;
   blockedPointerClickMs?: number;
@@ -266,7 +271,7 @@ export class SidebarShiftGuard {
     this.lastContentOffset = viewport ? viewport.visibleTop - (viewport.screenTop ?? 0) : 0;
   }
 
-  reconcile(nextRects: Map<string, RowVerticalGeometry>, viewport?: ListViewportWindow, changedTaskIds?: ReadonlySet<string>): boolean {
+  reconcile(nextRects: Map<string, RowVerticalGeometry>, viewport?: ListViewportWindow, change?: SidebarChange): boolean {
     const previous = this.previousRects;
     // Anchoring and clamping can both adjust scrollTop during layout,
     // before the scroll event. Account for the list itself moving too.
@@ -279,9 +284,14 @@ export class SidebarShiftGuard {
     // in DOM order is a background change, even in the same React commit.
     // Existing bands and held presses keep their original lifetimes.
     // An empty set marks a manual layout change with no exempt task IDs.
-    if (changedTaskIds) {
-      const before = [...previous.keys()].filter(id => !changedTaskIds.has(id));
-      const after = [...nextRects.keys()].filter(id => !changedTaskIds.has(id));
+    if (change) {
+      const keep = (id: string) => {
+        if ('inserted' in change) return id !== change.inserted || previous.has(id);
+        if ('removed' in change) return id !== change.removed || nextRects.has(id);
+        return !change.has(id);
+      };
+      const before = [...previous.keys()].filter(keep);
+      const after = [...nextRects.keys()].filter(keep);
       if (before.length === after.length && before.every((id, i) => id === after[i])) return false;
     }
 
@@ -436,7 +446,7 @@ export interface UseSidebarShiftGuardResult {
 export function useSidebarShiftGuard(
   orderSignature: string,
   resetSignature: string,
-  change: ReadonlySet<string> | undefined,
+  change: SidebarChange | undefined,
   guardMs: number = DEFAULT_SHIFT_GUARD_MS,
 ): UseSidebarShiftGuardResult {
   const listRef = useRef<HTMLElement | null>(null);
@@ -471,7 +481,7 @@ export function useSidebarShiftGuard(
   }, []);
 
   const listHeight = useRef(0);
-  const measure = useCallback((source: 'layout' | 'viewport' | 'resize', changedTaskIds?: ReadonlySet<string>) => {
+  const measure = useCallback((source: 'layout' | 'viewport' | 'resize', change?: SidebarChange) => {
     const container = listRef.current;
     if (!container) return;
     const guard = guardRef.current!;
@@ -486,7 +496,7 @@ export function useSidebarShiftGuard(
       guard.refreshBaseline(rects, viewport);
       return;
     }
-    const activated = guard.reconcile(rects, viewport, changedTaskIds);
+    const activated = guard.reconcile(rects, viewport, change);
     if (activated) {
       setActive(true);
       clearTimer();
@@ -522,13 +532,13 @@ export function useSidebarShiftGuard(
   const lastChange = useRef(change);
 
   useLayoutEffect(() => {
-    const changedTaskIds = lastChange.current === change ? undefined : change;
+    const currentChange = lastChange.current === change ? undefined : change;
     lastChange.current = change;
     if (lastResetRef.current !== resetSignature) {
       lastResetRef.current = resetSignature;
       reset();
     }
-    measure('layout', changedTaskIds);
+    measure('layout', currentChange);
   }, [orderSignature, resetSignature, change, reset, measure]);
 
   const onPointerDownCapture = useCallback((event: ReactPointerEvent<HTMLElement>) => {

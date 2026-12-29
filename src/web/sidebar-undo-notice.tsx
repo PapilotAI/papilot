@@ -129,8 +129,8 @@ export class PausableDismissTimer {
 }
 
 export interface UndoButtonPress {
-  pointerPressSeq?: { seq: number; pointerId: number };
-  keyboardPressSeq?: number;
+  pointerPressSeq?: { seq: number | null; pointerId: number };
+  keyboardPressSeq?: number | null;
 }
 
 // A release outside the button won't produce a click on it. Keep the original
@@ -146,7 +146,9 @@ export function finishUndoPointer(press: UndoButtonPress, event: Pick<PointerEve
 
 // React can reuse a button across notices. Tab cancels keyboard activation
 // but the browser still sends a click when the held pointer is released.
-export function undoButtonHandlers(press: UndoButtonPress, seq: number, activate: () => void) {
+// A press that starts while busy (null) must not trigger a retry if the
+// request fails before the user releases the pointer or Space key.
+export function undoButtonHandlers(press: UndoButtonPress, seq: number | null, activate: () => void) {
   return {
     onPointerDown(event: Pick<PointerEvent, 'button' | 'pointerId'>) {
       if (event.button === 0) press.pointerPressSeq = { seq, pointerId: event.pointerId };
@@ -172,7 +174,7 @@ export function undoButtonHandlers(press: UndoButtonPress, seq: number, activate
       if (pointer) press.pointerPressSeq = undefined;
       else press.keyboardPressSeq = undefined;
       // Assistive technology can send a click without a preceding press.
-      if (pressed === undefined || pressed === seq) activate();
+      if (seq !== null && (pressed === undefined || pressed === seq)) activate();
     },
   };
 }
@@ -288,9 +290,9 @@ export function SidebarUndoNotice({
         <button
           type="button"
           className="sidebar-undo-button"
-          disabled={busy}
+          aria-disabled={busy || undefined}
           aria-busy={busy || undefined}
-          {...undoButtonHandlers(undoPress.current, notice.seq, () => onUndo(notice))}
+          {...undoButtonHandlers(undoPress.current, busy ? null : notice.seq, () => onUndo(notice))}
         >
           {t('Undo')}
         </button>

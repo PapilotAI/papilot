@@ -118,7 +118,7 @@ import { OverleafLinkDialog, OverleafPanel, OverleafRow } from './overleaf.tsx';
 import { WelcomeHome } from './welcome-home.tsx';
 import { OnboardingWizard } from './onboarding-wizard.tsx';
 import { markOnboardingSeen, readOnboardingSeen, resolveFirstRunOnboarding } from './onboarding.ts';
-import { PendingSidebarMutations, useSidebarShiftGuard } from './sidebar-shift-guard.ts';
+import { PendingSidebarMutations, useSidebarShiftGuard, type SidebarChange } from './sidebar-shift-guard.ts';
 import { afterArchive, canRestoreUndoFocus, sameNavigation, SidebarUndoNotice, type SidebarNavigation, type SidebarUndoItem } from './sidebar-undo-notice.tsx';
 import { NoteResultsCache, TaskPrefetcher, TimelineCacheStore, noteResultsCacheKey, type TimelineApplyResult } from './task-prefetch.ts';
 import { setPresence } from './overleaf-presence.ts';
@@ -1212,7 +1212,7 @@ function App() {
   const [timelineError, setTimelineError] = useState({ taskId: '', message: '' });
   const snapshotRef = useRef<Snapshot | null>(null);
   const [sidebarMutations] = useState(() => new PendingSidebarMutations());
-  const [sidebarChanges, setSidebarChanges] = useState<ReadonlySet<string>>();
+  const [sidebarChanges, setSidebarChanges] = useState<SidebarChange>();
   const markUserAction = (taskId: string) => setSidebarChanges(new Set([taskId]));
   const observeSidebarChanges = useCallback((previous: Snapshot, next: Snapshot) => {
     const ids = sidebarMutations.consume(previous, next);
@@ -1327,21 +1327,24 @@ function App() {
   const narrow = useMedia('(max-width: 900px)'), mobile = useMedia('(max-width: 680px)');
   const [mobileTab, setMobileTab] = useState<'review' | 'conversation' | 'source'>('review');
   const layoutTransition = useRef<ViewTransition | null>(null);
-  const [renameSession, setRenameSession] = useState<{ id: string; order: Map<string, number> } | null>(null);
+  const [renameSession, setRenameSession] = useState<{ id: string; archived: boolean; order: Map<string, number> } | null>(null);
   const renaming = renameSession?.id;
-  function beginRename(id: string) {
+  function beginRename(target: Task) {
     // Capture the rendered order, including when the palette just cleared a filter.
     // Moving even a keyed input can interrupt the browser's live IME conversion.
     const order = new Map<string, number>();
     sidebarRef.current?.querySelectorAll<HTMLElement>('.task-row[data-task]').forEach((row, index) => order.set(row.dataset.task!, index));
-    setRenameSession({ id, order });
+    setRenameSession({ id: target.id, archived: Boolean(target.archivedAt), order });
   }
-  const [taskSearch, setTaskSearch] = useState(''), [showArchived, setShowArchived] = useState(false);
-  // Enter and Escape return focus to the renamed task; clicking elsewhere keeps that focus.
+  const [taskSearch, setTaskSearch] = useState(''), [archiveView, setShowArchived] = useState(false);
+  // Keep following the selection in the background, but don't unmount a
+  // live editor until its own task leaves this view or the edit finishes.
+  const showArchived = renameSession?.archived ?? archiveView;
+  // Enter and Escape return focus to the task. Respect a new focus owner.
   const refocus = useRef('');
   useEffect(() => {
     if (renaming || !refocus.current) return;
-    document.querySelector<HTMLElement>(`.task-row[data-task="${refocus.current}"] .task-link`)?.focus();
+    if (document.activeElement === document.body) focusSidebarControl(refocus.current);
     refocus.current = '';
   }, [renaming]);
   const [editingPaper, setEditingPaper] = useState<Project | null>(null);
@@ -1816,7 +1819,10 @@ function App() {
   });
   const renameVisible = renaming && visibleTasks.some(row => row.id === renaming && row.status !== 'deleting');
   useLayoutEffect(() => {
-    if (renaming && !renameVisible) setRenameSession(null);
+    if (renaming && !renameVisible) {
+      refocus.current = renaming;
+      setRenameSession(null);
+    }
   }, [renaming, renameVisible]);
   const sidebarShown = narrow ? sidebar : sidebarVisible;
   const taskListOrderSignature = visibleTasks.map(row => row.id).join('\n');
@@ -2343,8 +2349,12 @@ function App() {
     try {
       if (!await saveArchive(notice.taskId, false)) return;
       await refresh(true);
+      if (archiveUndoSeq.current !== notice.seq) return;
+      // Removing the notice can clamp scrollTop in a later commit than the
+      // restored row. Exempt that clamp without hiding a concurrent reorder.
+      setSidebarChanges({ inserted: notice.taskId });
       setArchiveUndo(current => current?.seq === notice.seq ? null : current);
-      if (archiveUndoSeq.current !== notice.seq || !sameNavigation(start, navigation.current)) return;
+      if (!sameNavigation(start, navigation.current)) return;
       const origin = notice.restore;
       const restore = origin && sameNavigation(afterArchive(origin), start);
       if (restore) {
@@ -2429,7 +2439,9 @@ function App() {
     const title = value.trim().replace(/\s+/g, ' ').slice(0, 120);
     setRenameSession(null);
     if (!title || title === target.title) return;
-    markUserAction(target.id);
+    // Only the server response changes recency. Any reorder released by
+    // this title-only update was deferred while the editor held the rows.
+    setSidebarChanges({ removed: target.id });
     snapshotText.current = '';
     setState(previous => previous ? { ...previous, tasks: previous.tasks.map(t => t.id === target.id ? { ...t, title } : t) } : previous);
     const mutation = sidebarMutations.register({ taskId: target.id, title });
@@ -4079,7 +4091,7 @@ function App() {
       setShowArchived(Boolean(row.archivedAt));
       setSidebarVisible(true);
       if (narrow) setSidebar(true);
-      requestAnimationFrame(() => beginRename(row.id));
+      requestAnimationFrame(() => beginRename(row));
     },
     onToggleArchiveTask: row => { void archiveTask(row); },
     onDeleteTask: row => { setDeleteTarget(row); },
@@ -4232,7 +4244,7 @@ function App() {
             // The open task, chosen again, brings its chat back.
             if (row.id === selected && !mobile && row.mode !== 'citations') showChat();
             setSelected(row.id); setSidebar(false);
-          }} onDoubleClick={() => { if (row.status !== 'deleting') beginRename(row.id); }}><span className="task-title" id={'task-title-' + row.id} title={row.title}>{row.title}</span><span className="task-meta"><span className="task-time">{ago(row.updatedAt)}</span><Status task={row}/>{taskBrand && <span className="task-agent" title={agentLabel(taskBrand)}><BrandIcon name={taskBrand} size={15}/><span className="sr-only">{agentLabel(taskBrand)}</span></span>}</span></button>}
+          }} onDoubleClick={() => { if (row.status !== 'deleting') beginRename(row); }}><span className="task-title" id={'task-title-' + row.id} title={row.title}>{row.title}</span><span className="task-meta"><span className="task-time">{ago(row.updatedAt)}</span><Status task={row}/>{taskBrand && <span className="task-agent" title={agentLabel(taskBrand)}><BrandIcon name={taskBrand} size={15}/><span className="sr-only">{agentLabel(taskBrand)}</span></span>}</span></button>}
           <div className="task-row-controls">
             {canPin && <button type="button" className="icon-button task-pin"
               aria-label={t('Pin task')} aria-describedby={renaming === row.id ? undefined : 'task-title-' + row.id}
@@ -4242,7 +4254,7 @@ function App() {
             <div className="task-row-actions">
               {row.review?.counts?.pending ? <span className="task-badge" title={tn(row.review.counts.pending, '{n} change to decide', '{n} changes to decide')}>{row.review.counts.pending}</span> : null}
               <ActionMenu label={t('Task actions for {title}', { title: row.title })} actions={[
-                ...(row.status === 'deleting' ? [] : [{ label: t('Rename…'), icon: 'pencil', select: () => beginRename(row.id) }]),
+                ...(row.status === 'deleting' ? [] : [{ label: t('Rename…'), icon: 'pencil', select: () => beginRename(row) }]),
                 ...(row.status === 'deleting' ? [] : [{ label: row.titleGeneration === 'pending' ? t('Generating task title…') : row.titleGeneration === 'failed' ? t('Retry title generation') : t('Generate task title'), icon: 'spark', disabled: row.titleGeneration === 'pending' || pendingActions.has('/tasks/' + row.id), select: () => void action('/tasks/' + row.id + '/title') }]),
                 ...(canPin ? [{ label: pinLabel, icon: pinned ? 'unpin' : 'pin', disabled: pinDisabled, select: () => void pinTask(row) }] : []),
                 ...(row.status === 'deleting' ? [] : [{ label: row.archivedAt ? t('Restore task') : t('Archive task'), icon: row.archivedAt ? 'restore' : 'archive', disabled: pendingActions.has('/tasks/' + row.id), select: () => void archiveTask(row) }]),
