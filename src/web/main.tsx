@@ -2452,7 +2452,7 @@ function App() {
     await refresh(true);
   }
   async function undoArchiveTask(notice: SidebarUndoItem) {
-    if (archiveUndoBusySeq === notice.seq) return;
+    if (archiveUndoBusySeq === notice.seq || actionRequests.current.has('/tasks/' + notice.taskId)) return;
     setArchiveUndoBusySeq(notice.seq);
     const start = navigation.current;
     try {
@@ -4392,7 +4392,8 @@ function App() {
         </div>;
       }) : <div className="task-list-empty" role="status">{searchTerms.length ? t('No matching tasks') : showArchived ? t('No archived tasks') : t('No tasks yet')}</div>}</nav>
       </TaskListFocus>
-      <SidebarUndoNotice floating={!sidebarShown} notice={archiveUndo} busy={archiveUndoBusy} onUndo={item => void undoArchiveTask(item)} onDismiss={dismissArchiveUndo}/>
+      <SidebarUndoNotice floating={!sidebarShown} notice={archiveUndo} busy={archiveUndoBusy}
+        taskLocked={Boolean(archiveUndo && pendingActions.has('/tasks/' + archiveUndo.taskId))} onUndo={item => void undoArchiveTask(item)} onDismiss={dismissArchiveUndo}/>
       <div className="sidebar-status">
         {state && (!online || running > 0) && <div className={'host-status' + (online ? '' : ' reconnecting')} role="status" title={online ? t('Connected') : t('Reconnecting')}>
           <span className={'connection-dot' + (online ? ' connected' : '')} aria-hidden="true"/>

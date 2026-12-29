@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { isPointerActivatedClick } from './sidebar-shift-guard.ts';
 import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
@@ -203,6 +203,7 @@ export interface SidebarUndoNoticeProps {
   notice: SidebarUndoItem | null;
   floating?: boolean;
   busy?: boolean;
+  taskLocked?: boolean;
   durationMs?: number;
   onUndo: (notice: SidebarUndoItem) => void;
   onDismiss: (reason: 'timeout' | 'manual') => void;
@@ -211,12 +212,13 @@ export interface SidebarUndoNoticeProps {
 /**
  * Undo stays in the sidebar when visible and moves into the workspace when
  * hidden. The same countdown follows it between locations, pausing on
- * hover, focus within, or in-flight undo. Never steals focus or intercepts Cmd+Z.
+ * hover, focus within, or an action on the archived task. Never steals focus or intercepts Cmd+Z.
  */
 export function SidebarUndoNotice({
   notice,
   floating = false,
   busy = false,
+  taskLocked = false,
   durationMs = SIDEBAR_UNDO_DURATION_MS,
   onUndo,
   onDismiss,
@@ -230,9 +232,15 @@ export function SidebarUndoNotice({
   const timerRef = useRef<PausableDismissTimer | null>(null);
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
-  const paused = hovered || focused || busy;
+  // Other actions on this task block restoration, but not manual dismissal.
+  const undoDisabled = busy || taskLocked;
+  const paused = hovered || focused || undoDisabled;
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+
+  useLayoutEffect(() => {
+    if (undoDisabled) invalidatePress(undoPress.current);
+  }, [undoDisabled]);
 
   useEffect(() => {
     const finish = (event: PointerEvent) => {
@@ -291,7 +299,7 @@ export function SidebarUndoNotice({
     };
   }, [seq, floating]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     timerRef.current?.dispose();
     timerRef.current = null;
     if (!notice) return;
@@ -309,7 +317,7 @@ export function SidebarUndoNotice({
     };
   }, [notice?.seq, durationMs]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const timer = timerRef.current;
     if (!timer) return;
     if (paused) timer.pause();
@@ -340,9 +348,9 @@ export function SidebarUndoNotice({
         <button
           type="button"
           className="sidebar-undo-button"
-          aria-disabled={busy || undefined}
-          aria-busy={busy || undefined}
-          {...undoButtonHandlers(undoPress.current, busy ? null : notice.seq, () => {
+          aria-disabled={undoDisabled || undefined}
+          aria-busy={undoDisabled || undefined}
+          {...undoButtonHandlers(undoPress.current, undoDisabled ? null : notice.seq, () => {
             invalidatePress(dismissPress.current);
             onUndo(notice);
           })}

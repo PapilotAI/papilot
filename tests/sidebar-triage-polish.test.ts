@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   DEFAULT_SHIFT_GUARD_MS,
   SidebarShiftGuard,
@@ -11,7 +13,7 @@ import {
   type RowVerticalGeometry,
 } from '../src/web/sidebar-shift-guard.ts';
 import { lostTaskListFocus, taskMenuKey } from '../src/web/focus.ts';
-import { afterArchive, canRestoreUndoFocus, sameNavigation, PausableDismissTimer, SIDEBAR_UNDO_DURATION_MS, finishUndoPointer, undoButtonHandlers, type UndoButtonPress } from '../src/web/sidebar-undo-notice.tsx';
+import { afterArchive, canRestoreUndoFocus, sameNavigation, SidebarUndoNotice, PausableDismissTimer, SIDEBAR_UNDO_DURATION_MS, finishUndoPointer, undoButtonHandlers, type UndoButtonPress } from '../src/web/sidebar-undo-notice.tsx';
 import {
   NoteResultsCache,
   PREFETCH_FRESH_MS,
@@ -799,6 +801,77 @@ test('note prefetch expires even without a task revision and foreground reloads 
   assert.equal(reads, 5, 'direct selection also revalidates stale notes');
 });
 
+for (const source of ['hover', 'foreground', 'completed']) {
+  test(`selection revalidates an aged ${source} note read from its start time`, async () => {
+    const clock = makeFakeClock();
+    const held = gate();
+    const calls: { signal: AbortSignal; background: boolean }[] = [];
+    const note = { key: 'item:0', note: { id: 'note' }, returned: false } as NoteResult;
+    const returned = { ...note, returned: true, undoReturnAt: 42 };
+    const cache = new NoteResultsCache(async (_id, signal, background) => {
+      calls.push({ signal, background });
+      if (calls.length === 1) {
+        await held.promise; // Simulate a transport that ignores abort.
+        return { notes: [note] };
+      }
+      return { notes: [returned] };
+    }, clock.now);
+    const old = cache.read('a', 'same', source === 'foreground' ? undefined : new AbortController().signal);
+    clock.advance(PREFETCH_FRESH_MS - 1);
+    if (source === 'completed') {
+      held.release();
+      await old;
+    } else if (source === 'foreground') {
+      assert.equal(cache.read('a', 'same'), old);
+    }
+    clock.advance(1);
+    const finish = cache.beginReturn('a', note)!;
+    const errors: string[] = [];
+    cache.subscribe('a', () => {}, update => { if (update.error) errors.push(update.error); });
+    const fresh = cache.read('a', 'same');
+    assert.notEqual(fresh, old);
+    assert.equal(cache.read('a', 'same'), fresh);
+    assert.deepEqual(calls.map(call => call.background), [source !== 'foreground', false]);
+    assert.equal(calls[0].signal.aborted, source !== 'completed');
+    assert.deepEqual((await fresh).notes, [returned]);
+    held.release();
+    await old;
+    finish(undefined, 'Retry');
+    assert.deepEqual(errors, [], 'the late read cannot roll back a confirmed return');
+    assert.deepEqual((await cache.read('a', 'same')).notes, [returned], 'no obsolete prefetch remains');
+  });
+}
+
+test('timeline freshness runs from request start for both completed and pending hovers', async () => {
+  const clock = makeFakeClock();
+  const held = gate();
+  const requests: AbortSignal[] = [];
+  const prefetcher = new TaskPrefetcher({
+    now: clock.now, canPrefetch: () => true,
+    loadTimeline: async (_id, signal) => {
+      requests.push(signal);
+      await held.promise;
+      return [];
+    },
+  });
+  prefetcher.onPointerDown('a');
+  const completed = prefetcher.getInFlight('a');
+  clock.advance(PREFETCH_FRESH_MS - 1);
+  held.release();
+  await completed;
+  prefetcher.onPointerDown('a');
+  assert.equal(requests.length, 1, 'recently started reads still deduplicate');
+  clock.advance(1);
+  prefetcher.onPointerDown('a');
+  assert.equal(requests.length, 2, 'completion did not restart the freshness window');
+  const stale = prefetcher.getInFlight('a');
+  clock.advance(PREFETCH_FRESH_MS);
+  prefetcher.onTaskSelected('a');
+  assert.equal(prefetcher.getInFlight('a'), undefined);
+  assert.equal(requests.at(-1)?.aborted, true);
+  assert.equal(await stale, 'cancelled');
+});
+
 test('a mounted secondary chat receives the winning prefetch before its obsolete final response', () => {
   const store = new TimelineCacheStore();
   const initial = [makeItem('a', 'first', 'Draft')];
@@ -1168,6 +1241,18 @@ test('fresh Enter works during a stale Space press and blur cancels both keys', 
   assert.equal(press.enterPressSeq, undefined);
   next.onClick(keyboardClick);
   assert.equal(calls, 2);
+});
+
+test('a task action pauses the notice and disables Undo without removing focus or blocking dismissal', () => {
+  const render = (taskLocked: boolean) => renderToStaticMarkup(createElement(SidebarUndoNotice, {
+    notice: { seq: 1, taskId: 'a', projectId: 'p', title: 'Task', restore: null },
+    taskLocked, onUndo: () => assert.fail(), onDismiss: () => assert.fail(),
+  }));
+  const locked = render(true);
+  assert.match(locked, /data-paused="true"/);
+  assert.match(locked, /class="sidebar-undo-button"[^>]*aria-disabled="true"[^>]*aria-busy="true"/);
+  assert.doesNotMatch(locked, / disabled|sidebar-undo-dismiss"[^>]*aria-disabled/);
+  assert.doesNotMatch(render(false), /data-paused|aria-disabled|aria-busy/);
 });
 
 test('pending Undo ignores activation and presses held through a failed request', () => {

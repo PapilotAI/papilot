@@ -306,6 +306,71 @@ async function checkPendingNotes() {
   await context.close();
 }
 
+async function checkDelayedNotes(source) {
+  const { context, page, note, holds, log } = await setupFixture();
+  const pending = Promise.withResolvers();
+  try {
+    await page.clock.setFixedTime(now);
+    const row = page.locator('[data-task="t-notes"] .task-link');
+    const toggle = page.locator('.note-return-toggle');
+    holds.notes = pending.promise;
+    if (source === 'foreground') {
+      await row.press('Enter');
+      await expect.poll(() => log.noteResults.length).toBe(1);
+      await page.locator('[data-task="t-top"] .task-link').press('Enter');
+      await expect(page.locator('[data-task="t-top"]')).toHaveClass(/\bactive\b/);
+    } else {
+      await row.hover();
+      await expect.poll(() => log.noteResults.length).toBe(1);
+    }
+    // Only the held GET saw the old disposition. The task metadata is unchanged.
+    holds.notes = null;
+    note.returned = true;
+    note.undoReturnAt = now;
+    await page.clock.setFixedTime(now + 3500);
+    if (source === 'completed') {
+      const response = page.waitForResponse(res => res.url().endsWith('/t-notes/note-results'));
+      pending.resolve();
+      await (await response).finished();
+      await afterRender(page);
+    }
+    if (source === 'hover') await row.click();
+    else await row.press('Enter');
+    await expect(toggle).toHaveAccessibleName('Note 1 · Undo return to manuscript');
+    pending.resolve();
+    await afterRender(page);
+    await expect(toggle).toHaveAccessibleName('Note 1 · Undo return to manuscript');
+    assert.equal(log.noteResults.length, 2, 'selection must replace an aged read exactly once');
+  } finally {
+    pending.resolve();
+    await context.close();
+  }
+}
+
+async function checkDelayedTimeline() {
+  const { context, page, itemsByTask, holds, log } = await setupFixture();
+  const pending = Promise.withResolvers();
+  try {
+    await page.clock.setFixedTime(now);
+    const row = page.locator('[data-task="t-older"] .task-link');
+    const old = itemsByTask['t-older'];
+    holds.items.set('t-older', { once: true, promise: pending.promise, response: old });
+    await row.hover();
+    await expect.poll(() => holds.items.has('t-older')).toBe(false);
+    itemsByTask['t-older'] = { revision: 'rev-old-2', items: [{ ...old.items[0], text: 'New theorem reply.' }] };
+    await page.clock.setFixedTime(now + 3500);
+    await row.click();
+    await expect(page.getByText('New theorem reply.')).toBeVisible();
+    assert.ok(log.items.filter(request => request.id === 't-older').length >= 2);
+    pending.resolve();
+    await afterRender(page);
+    await expect(page.getByText('New theorem reply.')).toBeVisible();
+  } finally {
+    pending.resolve();
+    await context.close();
+  }
+}
+
 async function checkExpiredNotes(hoverAgain) {
   const { context, page, note, log } = await setupFixture();
   await page.clock.setFixedTime(now);
@@ -1346,6 +1411,62 @@ async function checkReplacedUndo(action, input) {
     assert.deepEqual(log.archives.slice(2), action === 'Undo' ? [{ id: 't-pointerdown', archived: false }] : []);
   } finally {
     second.resolve();
+    await context.close();
+  }
+}
+
+async function checkUndoDuringTitle(reducedMotion, input) {
+  const { page, context, log } = await setupFixture({ controlledClock: true, reducedMotion });
+  const pending = Promise.withResolvers();
+  try {
+    await page.clock.pauseAt(now + min);
+    await page.route('**/tasks/t-older/title', async route => {
+      await pending.promise;
+      await route.fulfill({ json: {} });
+    });
+    await archiveTask(page, 't-older');
+    const notice = page.locator('.sidebar-undo-notice');
+    const undo = notice.getByRole('button', { name: 'Undo' });
+    await expect(undo).toBeEnabled();
+    await page.locator('.archive-toggle').click();
+    const more = page.locator('[data-task="t-older"] .more-button');
+    await more.click();
+    const title = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/t-older/title'));
+    await page.getByRole('menuitem', { name: 'Generate task title' }).click();
+    await title;
+    await more.click();
+    await expect(page.getByRole('menuitem', { name: 'Restore task' })).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await page.mouse.move(700, 400);
+    await expect(more).toBeFocused();
+    await expect(undo).toHaveAttribute('aria-disabled', 'true');
+    await expect(undo).toHaveAttribute('aria-busy', 'true');
+    await expect(notice.getByRole('button', { name: 'Dismiss' })).toBeEnabled();
+    await expect(notice).toHaveAttribute('data-paused', 'true');
+    await page.clock.runFor(5500);
+    await undo.click({ force: true });
+    await expect(undo).toBeFocused();
+    await resizeUndo(page, 820);
+    await expect(undo).toBeFocused();
+    await resizeUndo(page, 1220);
+    await expect(undo).toBeFocused();
+    if (input === 'mouse') {
+      await undo.hover();
+      await page.mouse.down();
+    } else await page.keyboard.down('Space');
+    pending.resolve();
+    await expect(undo).toBeEnabled();
+    await expect(undo).toBeFocused();
+    if (input === 'mouse') await page.mouse.up();
+    else await page.keyboard.up('Space');
+    await page.clock.runFor(32);
+    await expect(undo).toBeFocused();
+    assert.equal(log.archives.length, 1, 'a press while locked must not restore on release');
+    await page.keyboard.press('Enter');
+    await expect(notice).toHaveCount(0);
+    assert.deepEqual(log.archives.filter(entry => !entry.archived), [{ id: 't-older', archived: false }]);
+  } finally {
+    pending.resolve();
     await context.close();
   }
 }
@@ -2406,7 +2527,10 @@ try {
   await checkReducedMotionUndo();
   for (const fromMenu of [false, true]) await checkRestoreAfterMovingFocus(fromMenu);
   for (const motion of ['no-preference', 'reduce']) {
-    for (const input of ['mouse', 'Space']) await checkPressBeforeUndo(input, motion);
+    for (const input of ['mouse', 'Space']) {
+      await checkPressBeforeUndo(input, motion);
+      await checkUndoDuringTitle(motion, input);
+    }
     for (const external of [false, true]) {
       for (const target of ['actions', 'more']) await checkSelectedRestoreMenu(target, motion, external);
     }
@@ -2460,6 +2584,8 @@ try {
   }
   await checkFailedIncrementalPrefetch();
   await checkPendingNotes();
+  for (const source of ['hover', 'foreground', 'completed']) await checkDelayedNotes(source);
+  await checkDelayedTimeline();
   await checkExpiredNotes(true);
   await checkExpiredNotes(false);
   await checkSecondaryChat();

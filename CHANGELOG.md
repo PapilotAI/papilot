@@ -11,6 +11,8 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- Recheck submitted notes when you open a task after a slow preview or return to it while notes are still loading. If someone has already returned a note to the manuscript, you’ll see **Undo return to manuscript**.
+- Pause the five-second **Undo** timer while another action on the archived task, such as generating a title, temporarily disables **Undo**.
 - Keep the sidebar on the list you choose when **Archive** or **Undo** finishes. You can switch between current and archived tasks while finishing a rename and select another task immediately.
 - Stop retrying a task’s conversation when the browser goes offline during a preview. The conversation loads when the connection returns.
 - Keep task order stable during a rename so background updates no longer interrupt text conversion. Press **Enter** to save the finished title or **Escape** to cancel.
