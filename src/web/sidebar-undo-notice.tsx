@@ -205,7 +205,7 @@ export function SidebarUndoNotice({
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const seq = notice?.seq;
-  const relocating = useRef<{ seq: number; selector: string } | null>(null);
+  const relocating = useRef<{ seq: number; action: 'undo' | 'dismiss' } | null>(null);
   const undoPress = useRef<UndoButtonPress>({});
   const dismissPress = useRef<UndoButtonPress>({});
   const timerRef = useRef<PausableDismissTimer | null>(null);
@@ -234,19 +234,41 @@ export function SidebarUndoNotice({
     relocating.current = null;
     if (floating && element.showPopover && !element.matches(':popover-open')) element.showPopover();
     if (previous && previous.seq === seq && doc.activeElement === doc.body) {
-      element.querySelector<HTMLButtonElement>(previous.selector)?.focus({ preventScroll: true });
+      const selector = previous.action === 'undo' ? '.sidebar-undo-button' : '.sidebar-undo-dismiss';
+      element.querySelector<HTMLButtonElement>(selector)?.focus({ preventScroll: true });
     }
-    // React can reuse the focused, hovered buttons for the next archive.
-    // No new enter or focus event is guaranteed when only the title changes.
-    setHovered(element.matches(':hover'));
-    setFocused(element.contains(doc.activeElement));
-    // A portal switch replaces both buttons. Capture focus before removal,
-    // while the browser still identifies the action that owns it.
-    return () => {
+
+    let action: 'undo' | 'dismiss' | null = null;
+    const remember = () => {
       const active = doc.activeElement;
-      if (seq === undefined || !active || !element.contains(active)) return;
-      const selector = ['.sidebar-undo-button', '.sidebar-undo-dismiss'].find(action => active.matches(action));
-      if (selector) relocating.current = { seq, selector };
+      action = active && element.contains(active)
+        ? active.matches('.sidebar-undo-button') ? 'undo' : 'dismiss'
+        : null;
+      setFocused(action !== null);
+    };
+    const forget = () => {
+      action = null;
+      setFocused(false);
+    };
+    const events = new AbortController();
+    const blur = (event: FocusEvent) => {
+      // With reduced motion the drawer can hide before React moves the notice.
+      // Keep the action through that blur, unless the user moves on first.
+      if (!event.relatedTarget && doc.activeElement === doc.body && getComputedStyle(element).visibility === 'hidden') {
+        doc.addEventListener('pointerdown', forget, { capture: true, signal: events.signal });
+        doc.addEventListener('focusin', forget, { capture: true, signal: events.signal });
+      } else {
+        forget();
+      }
+    };
+    // A replacement notice can reuse the focused and hovered buttons.
+    setHovered(element.matches(':hover'));
+    remember();
+    element.addEventListener('focusin', remember, { signal: events.signal });
+    element.addEventListener('focusout', blur, { signal: events.signal });
+    return () => {
+      events.abort();
+      if (seq !== undefined && action) relocating.current = { seq, action };
     };
   }, [seq, floating]);
 
@@ -290,12 +312,6 @@ export function SidebarUndoNotice({
       data-paused={paused ? 'true' : undefined}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
-      onFocus={() => setFocused(true)}
-      onBlur={event => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          setFocused(false);
-        }
-      }}
     >
       <div className="sidebar-undo-copy" title={t('Archived {title}', { title: notice.title })}>
         <span className="sidebar-undo-label">{t('Archived')}{' '}</span>

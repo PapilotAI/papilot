@@ -2438,11 +2438,12 @@ function App() {
       if (archiveUndoSeq.current !== notice.seq) return;
       // Removing the notice can clamp scrollTop in a later commit than the
       // restored row. Exempt that clamp without hiding a concurrent reorder.
-      if (start.archiveSeq === navigation.current.archiveSeq) setSidebarChanges({ inserted: notice.taskId });
-      setArchiveUndo(current => current?.seq === notice.seq ? null : current);
-      if (!sameNavigation(start, navigation.current)) return;
+      const current = navigation.current;
+      if (start.archiveSeq === current.archiveSeq) setSidebarChanges({ inserted: notice.taskId });
+      setArchiveUndo(item => item?.seq === notice.seq ? null : item);
+      const stayed = sameNavigation(start, current);
       const origin = notice.restore;
-      const restore = origin && sameNavigation(afterArchive(origin), start);
+      const restore = stayed && origin && sameNavigation(afterArchive(origin), start);
       if (restore) {
         // Restore the chat in the same commit. Otherwise the temporary New task
         // panel can autofocus its composer before the chat comes forward.
@@ -2452,8 +2453,9 @@ function App() {
         setSelected(origin.selected);
         setPage(origin.page);
       }
-      if (canRestoreUndoFocus(start, navigation.current, document)) {
-        const expected = restore ? { ...origin, navSeq: start.navSeq + 1 } : start;
+      // Keep the chosen view, but recover focus if its notice is disappearing.
+      if (sidebarUndoFocused() || canRestoreUndoFocus(start, current, document)) {
+        const expected = restore ? { ...origin, navSeq: start.navSeq + 1 } : current;
         undoFocus.current = { seq: notice.seq, taskId: notice.taskId, expected };
       }
     } finally {

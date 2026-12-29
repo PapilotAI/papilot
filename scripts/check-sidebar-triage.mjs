@@ -1482,10 +1482,11 @@ async function resizeUndo(page, width) {
   await expect(page.locator(width === 820 ? 'body > .sidebar-undo-notice' : '.sidebar .sidebar-undo-notice')).toBeVisible();
 }
 
-async function checkCollapsedDrawerUndo(actionName, pendingRestore) {
+async function checkCollapsedDrawerUndo(actionName, pendingRestore, reducedMotion) {
   const { page, context, holds, log } = await setupFixture({ controlledClock: true, viewport: { width: 1220, height: 780 } });
   const pending = Promise.withResolvers();
   try {
+    await page.emulateMedia({ reducedMotion });
     await page.clock.pauseAt(now + min);
     const opener = page.getByRole('button', { name: 'Show task list' });
     await page.getByRole('button', { name: 'Hide task list' }).click();
@@ -1522,6 +1523,13 @@ async function checkCollapsedDrawerUndo(actionName, pendingRestore) {
     await expect(notice).toHaveAttribute('data-paused', 'true');
     await page.clock.runFor(5500);
     await expect(action).toBeFocused();
+    // The notice stays floating when returning to a closed drawer.
+    await page.setViewportSize({ width: 820, height: 780 });
+    await expect(opener).toHaveAttribute('aria-expanded', 'false');
+    await expect(action).toBeFocused();
+    await page.setViewportSize({ width: 1220, height: 780 });
+    await expect(page.locator('.sidebar')).toBeHidden();
+    await expect(action).toBeFocused();
     if (pendingRestore && actionName === 'Dismiss') {
       await page.keyboard.press('Shift+Tab');
       await expect(undo).toBeFocused();
@@ -1533,6 +1541,107 @@ async function checkCollapsedDrawerUndo(actionName, pendingRestore) {
     assert.deepEqual(log.archives, expected.map(archived => ({ id: 't-older', archived })));
   } finally {
     pending.resolve('fail');
+    await context.close();
+  }
+}
+
+async function checkReducedMotionUndo() {
+  const { page, context, holds, log } = await setupFixture({ controlledClock: true, viewport: { width: 1220, height: 780 } });
+  const pending = Promise.withResolvers();
+  try {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.clock.pauseAt(now + min);
+    await archiveTask(page, 't-older');
+    const notice = page.locator('.sidebar-undo-notice');
+    const undo = notice.getByRole('button', { name: 'Undo' });
+    const dismiss = notice.getByRole('button', { name: 'Dismiss' });
+    await expect(notice).toBeVisible();
+    await page.mouse.move(700, 400);
+    await page.clock.runFor(32);
+    const roundTrip = async () => {
+      for (const action of [undo, dismiss]) {
+        await action.focus();
+        for (const width of [820, 1220]) {
+          await resizeUndo(page, width);
+          await expect(action).toBeFocused();
+          await expect(notice).toHaveAttribute('data-paused', 'true');
+          await page.clock.runFor(5500);
+          await expect(action).toBeFocused();
+        }
+      }
+    };
+    await roundTrip();
+    holds.archive = pending.promise;
+    await undo.press('Enter');
+    await expect.poll(() => log.archives.length).toBe(2);
+    await expect(undo).toBeDisabled();
+    await roundTrip();
+    pending.resolve('fail');
+    await expect(page.getByText('Retry the undo.', { exact: true })).toBeVisible();
+    await expect(dismiss).toBeEnabled();
+    await expect(dismiss).toBeFocused();
+    await roundTrip();
+
+    // Force CSS to win the race even on frames where React would move
+    // the notice first. Clicking empty space during the gap cancels recovery.
+    const hideBeforeResize = async () => {
+      await notice.evaluate(el => { el.style.visibility = 'hidden'; });
+      await expect(page.locator('body')).toBeFocused();
+      await expect(notice).toHaveAttribute('data-paused', 'true');
+    };
+    await hideBeforeResize();
+    await resizeUndo(page, 820);
+    await expect(dismiss).toBeFocused();
+    await resizeUndo(page, 1220);
+    await undo.focus();
+    await hideBeforeResize();
+    await page.locator('.task-search input').focus();
+    await resizeUndo(page, 820);
+    await expect(notice).not.toHaveAttribute('data-paused', 'true');
+    await resizeUndo(page, 1220);
+    await undo.focus();
+    await hideBeforeResize();
+    const list = page.locator('.task-list');
+    await list.click({ position: { x: 10, y: (await list.boundingBox()).height - 10 } });
+    await expect(page.locator('body')).toBeFocused();
+    await resizeUndo(page, 820);
+    await expect(page.locator('body')).toBeFocused();
+    await page.clock.runFor(5500);
+    await expect(notice).toHaveCount(0);
+  } finally {
+    pending.resolve('fail');
+    await context.close();
+  }
+}
+
+async function checkUndoAfterArchiveSwitch(actionName) {
+  const { page, context, holds, log } = await setupFixture({ viewport: { width: 820, height: 780 } });
+  const pending = Promise.withResolvers();
+  try {
+    const opener = page.getByRole('button', { name: 'Show task list' });
+    await opener.click();
+    await archiveTask(page, 't-older');
+    const notice = page.locator('.sidebar-undo-notice');
+    holds.archive = pending.promise;
+    await notice.getByRole('button', { name: 'Undo' }).press('Enter');
+    await expect.poll(() => log.archives.length).toBe(2);
+    const toggle = page.locator('.archive-toggle');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await page.locator('[data-task="t-older"] .more-button').press('Tab');
+    if (actionName === 'Dismiss') await page.keyboard.press('Tab');
+    const action = notice.getByRole('button', { name: actionName });
+    await expect(action).toBeDisabled();
+    await expect(action).toBeFocused();
+    pending.resolve();
+    await expect(notice).toHaveCount(0);
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.task-search input')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#task-sidebar')).toBeHidden();
+    await expect(opener).toBeFocused();
+  } finally {
+    pending.resolve();
     await context.close();
   }
 }
@@ -2072,8 +2181,12 @@ async function checkUndoContext() {
 
 try {
   await checkResizedUndoFocus();
+  await checkReducedMotionUndo();
   for (const action of ['Undo', 'Dismiss']) {
-    for (const pending of [false, true]) await checkCollapsedDrawerUndo(action, pending);
+    await checkUndoAfterArchiveSwitch(action);
+    for (const motion of ['no-preference', 'reduce']) {
+      for (const pending of [false, true]) await checkCollapsedDrawerUndo(action, pending, motion);
+    }
   }
   for (const width of [820, 1220]) await checkFailedKeyboardUndo(false, width);
   for (const width of [820, 1200]) {
