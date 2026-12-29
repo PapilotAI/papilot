@@ -3,20 +3,39 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Markdown, MarkdownView, hasMath, normalizeMath } from '../src/web/markdown.tsx';
-import { FileReference, PaperNavigation } from '../src/web/paper-reference.tsx';
+import { FileReference, PaperNavigation, PaperReferencePlugin, remarkPaperReferences } from '../src/web/paper-reference.tsx';
 import { math } from '../src/web/math-plugins.ts';
 
 const render = (text: string) => renderToStaticMarkup(createElement(PaperNavigation.Provider,
   { value: { roots: ['/Users/chen/thesis-tasks/p-123'], jump() {} } }, createElement(Markdown, { text })));
 
+test('CJK prose can touch formatted references without becoming part of the path', () => {
+  const roots = ['/paper'];
+  const files = ['main.tex', 'my paper.tex', '附录章节/intro.tex'];
+  const text = [
+    '见`main.tex:7`。', '请查看`my paper.tex:7`的内容', '请阅读**附录章节/intro.tex:2**。',
+    '请查看`/tmp/my paper.tex:7`。', 'ここ*main.tex:7*です', '확인~~main.tex:7~~완료',
+  ].join('\n\n');
+  const html = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots, jump() {} } },
+    createElement(PaperReferencePlugin.Provider, { value: () => remarkPaperReferences(files, roots, true) },
+      createElement(MarkdownView, { text, math }))));
+  assert.deepEqual([...html.matchAll(/title="Show in document · ([^"]+)"/g)].map(match => match[1]),
+    ['main.tex:7', 'my paper.tex:7', '附录章节/intro.tex:2', 'main.tex:7', 'main.tex:7']);
+  assert.match(html, /class="reference-copy-only"[^>]*><code>\/tmp\/my paper\.tex:7<\/code>/);
+  assert.match(html, /<\/span>的内容/);
+});
+
 test('inline Markdown boundaries cannot turn an external path suffix into a local jump', () => {
   const formatted = (text: string) => renderToStaticMarkup(createElement(PaperNavigation.Provider,
     { value: { roots: ['/paper'], jump() {} } }, createElement(MarkdownView, { text, math })));
   for (const delimiter of ['~~', '**', '*', '_', '__', '$', '`', '***']) {
-    const path = '/tmp/other' + delimiter + 'main.tex:7';
-    const html = formatted(path + ' and ' + path + ' then **main.tex:7**');
-    assert.equal(html.match(/class="file-reference"/g)?.length, 1, html);
-    assert.match(html, /<strong><span class="reference-actions">/);
+    for (const prefix of ['/tmp/other', '/tmp/其他', 'C:\\other', 'C:\\其他']) {
+      const path = prefix + delimiter + 'main.tex:7';
+      const html = formatted(path + ' and ' + path + ' then **main.tex:7**');
+      assert.equal(html.match(/class="file-reference"/g)?.length, 1, html);
+      assert.match(html, /<strong><span class="reference-actions">/);
+      assert.doesNotMatch(formatted(path), /class="file-reference"/);
+    }
   }
   const html = formatted('~~old~~ **main.tex:7** *main.tex:7* _main.tex:7_ **附录章节/intro.tex:2** $x$');
   assert.match(html, /<del>old<\/del>/);

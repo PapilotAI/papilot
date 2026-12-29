@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Root } from 'mdast';
 import { completionEdit, completionEnd, composerTrigger, paperObjects, rankMentions } from '../src/web/composer-mentions.tsx';
-import { needsPaperFiles, paperReference, remarkPaperReferences } from '../src/web/paper-reference.tsx';
+import { needsPaperFiles, paperReference, referenceCandidates, remarkPaperReferences } from '../src/web/paper-reference.tsx';
 import { referenceFiles, sourceCompletions } from '../src/server/manuscript-completions.ts';
 
 test('workspace links convert one-based ranges to source coordinates, including Windows drives', () => {
@@ -246,6 +246,57 @@ test('source files precede generic text and exact checks resolve omitted CJK dir
     const links = linkedPaths('附录章节/intro.tex:2。已修改了/外部/main.tex:42。请查看/outside.tex:42', 'text', paths, [], false);
     assert.deepEqual(links.map(decodeURI), ['附录章节/intro.tex:2', '/外部/main.tex:42', '/outside.tex:42']);
     assert.deepEqual(links.map(link => paperReference(link, [])), [{ file: found[0], lines: [1, 2] }, null, null]);
+  }
+});
+
+test('truncated listings confirm CJK directories after prose and absolute code spans with spaces', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'paper-omitted-'));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+  execFileSync('git', ['init', '-q', root]);
+  for (let i = 0; i < 2001; i++) fs.writeFileSync(path.join(root, i + '.tex'), '');
+  const file = '附录章节/intro.tex';
+  for (const name of [file, '章节/intro.tex', 'intro.tex', 'my paper.tex']) {
+    fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+    fs.writeFileSync(path.join(root, name), '');
+  }
+  const { files, filesTruncated } = await sourceCompletions(root, { mentions: true });
+  assert.equal(filesTruncated, true);
+  assert.equal(files?.length, 2000);
+  assert.ok(files?.every(name => /^\d+\.tex$/.test(name)));
+  const roots = [root, 'C:\\worktree'];
+  const candidates = (text: string) => referenceCandidates([{ text }], files!, roots);
+  for (const prose of ['请阅读', '敬邀各位查阅', '文'.repeat(4000)]) {
+    const text = prose + file + ':2。';
+    const paths = candidates(text);
+    assert.ok(paths.includes(prose + file) && paths.includes(file));
+    assert.ok(paths.length <= 64 && paths.every(name => name.indexOf('/') > 0));
+    const found = await referenceFiles(root, paths);
+    assert.deepEqual(found.sort(), [file, '章节/intro.tex'].sort());
+    assert.deepEqual(linkedPaths(text, 'text', found, roots, false).map(decodeURI), [file + ':2']);
+  }
+  const full = '请阅读' + file;
+  fs.mkdirSync(path.join(root, '请阅读附录章节'));
+  fs.writeFileSync(path.join(root, full), '');
+  const found = await referenceFiles(root, candidates(full + ':2'));
+  assert.deepEqual(linkedPaths(full + ':2', 'text', found, roots, false).map(decodeURI), [full + ':2']);
+  for (const [prose, outside] of [['已修改了', '/外部/main.tex:42'], ['请查看', '/outside.tex:42']]) {
+    const text = prose + outside;
+    assert.deepEqual(candidates(text), [text.slice(0, -3)]);
+    const links = linkedPaths(text, 'text', ['了/外部/main.tex', '看/outside.tex'], roots, false);
+    assert.deepEqual(links.map(decodeURI), [outside]);
+    assert.equal(paperReference(links[0], roots), null);
+  }
+  for (const value of [path.join(root, 'my paper.tex') + ':7', 'c:\\worktree\\my paper.tex:7']) {
+    const paths = candidates('`' + value + '`');
+    assert.deepEqual(paths, ['my paper.tex']);
+    const links = linkedPaths(value, 'inlineCode', await referenceFiles(root, paths), roots, false);
+    assert.deepEqual(paperReference(links[0], roots), { file: 'my paper.tex', lines: [6, 7] });
+  }
+  for (const value of ['/tmp/my paper.tex:7', 'D:\\other\\my paper.tex:7']) {
+    assert.deepEqual(candidates('`' + value + '`'), []);
+    const links = linkedPaths(value, 'inlineCode', [], roots, false);
+    assert.deepEqual(links.map(decodeURIComponent), [value]);
+    assert.equal(paperReference(links[0], roots), null);
   }
 });
 

@@ -52,12 +52,14 @@ export function paperReference(raw: string, roots: string[], literal = false): P
 // path. Only file URLs and drive prefixes can restart directly after CJK.
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const referenceStart = /(?<=(?:^|[\s，。！？；：、])[\p{Ps}\p{Pi}"']?|[（【「『“‘])/u;
-const endsAtBoundary = new RegExp(referenceStart.source + '$', 'u');
+// A whole CJK run can introduce a formatted reference. A run inside a
+// path (e.g. /tmp/其他) cannot start at a prose boundary.
+const endsAtBoundary = new RegExp(referenceStart.source + cjk.source + '*$', 'u');
 const segment = /[\p{L}\p{M}\p{N}%_.+=~&$^-]+/u;
 const fileLocation = /\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+)?/i;
 const codeLocation = new RegExp(fileLocation.source + '$', 'i');
 const codeSpan = /`+([^`\n]+)`+/g;
-const directoryLocation = new RegExp(String.raw`(?<!${cjk.source})${cjk.source}+[\\/](?:${segment.source}[\\/])*${segment.source}` + fileLocation.source, 'giu');
+const directoryLocation = new RegExp(String.raw`(?<!${cjk.source}|[\\/])(${cjk.source}+)[\\/](?:${segment.source}[\\/])*${segment.source}` + fileLocation.source, 'giu');
 const inline = new RegExp(
   String.raw`(?:${referenceStart.source}|(?=file:\/\/|[a-z]:[\\/])(?<=${cjk.source}))` +
   String.raw`(?:file:\/\/(?:localhost|\.)?\/)?(?:[a-z]:[\\/]|\/)?(?:${segment.source}[\\/])*${segment.source}` +
@@ -65,6 +67,8 @@ const inline = new RegExp(
   String.raw`(?=${cjk.source}|(?![\p{L}\p{N}_:/-]))`, 'giu',
 );
 const leadingCjk = new RegExp('^' + cjk.source + '+', 'u');
+const cuePrefix = /^[请請]?[参參详詳]?[见見](?=[\p{L}\p{N}]|\.{0,2}[\\/])/u;
+const prosePrefix = /^(?:[已请請]?(?:修改|更新|查看|[阅閱][读讀])了?|ここ|수정)/u;
 const designator = /^(?:[A-Z]\d*|\d+)\./;
 
 // Index paths once per chat. Walking backwards finds the longest matching
@@ -98,18 +102,21 @@ function bareReference(value: string, files: PathNode, roots: string[], knownFil
     if (!node) break;
     if (node.file && i <= prefix.length) start = i;
   }
-  // A partial listing can confirm an exact match, but a shorter suffix
-  // alone cannot establish where prose ends and a filename starts.
-  if (start === 0 || (covered && start !== undefined)) return value.slice(start);
-
   const rest = value.slice(prefix.length);
-  const cue = /^[请請]?[参參详詳]?[见見](?=[\p{L}\p{N}]|\.{0,2}[\\/])/u.exec(value);
-  if (cue) return value.slice(cue[0].length);
+  const cue = cuePrefix.exec(value)?.[0];
+  const prose = prosePrefix.exec(prefix)?.[0];
+  // A partial listing can confirm an entire directory path, but a bare
+  // basename is ambiguous. Never trim prose down to or past the slash.
+  if (start === 0) return value;
+  if (rest.startsWith('/') && (cue || prose) === prefix) return rest;
+  if (start !== undefined && (covered || (knownFilesComplete === false && path[prefix.length] === '/' && start < prefix.length))) {
+    return value.slice(start);
+  }
+  if (cue) return value.slice(cue.length);
   if (/^\.{1,2}[\\/]/.test(rest)) return rest;
 
   // Explicit prose can also introduce a known CJK name or a POSIX path.
   // Keep the slash for the workspace scope check, even for external files.
-  const prose = /^(?:[已请請]?(?:修改|更新|查看|[阅閱][读讀])了?|ここ|수정)/u.exec(prefix)?.[0];
   if (prose && start === prose.length && start < prefix.length) return value.slice(start);
   const boundary = covered || prose === prefix || (afterRange && /^[和与與及或]$/.test(prefix));
   if (rest.startsWith('/')) {
@@ -136,8 +143,9 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
       // Emphasis, deletion, code and math may split one external path into
       // several nodes. Only a real prose boundary can start a new reference.
       const previous = parent.children[i - 1];
+      const tail = previous?.type === 'text' && endsAtBoundary.exec(previous.value);
       const boundary = !previous ? startsAtBoundary : previous.type === 'break' ||
-        (previous.type === 'text' && endsAtBoundary.test(previous.value));
+        (!!tail && (tail.index > 0 || (i === 1 && startsAtBoundary)));
       if ('children' in node) {
         walk(node, node.type === 'strong' || node.type === 'emphasis' || node.type === 'delete' ? boundary : true);
         continue;
@@ -188,18 +196,33 @@ export function needsPaperFiles(text: string) {
   return false;
 }
 
-function referenceCandidates(items: TimelineItem[], listed: string[]) {
+export function referenceCandidates(items: Pick<TimelineItem, 'text'>[], listed: string[], roots: string[]) {
   const known = new Set(listed), candidates = new Set<string>();
   for (const { text } of items) {
     if (!fileLocation.test(text)) continue;
-    for (const [value] of text.matchAll(directoryLocation)) candidates.add(slash(value.replace(suffix, '')));
+    for (const [value, prefix] of text.matchAll(directoryLocation)) {
+      const file = slash(value.replace(suffix, ''));
+      if (known.has(file)) continue;
+      candidates.add(file);
+      const prose = cuePrefix.exec(value)?.[0] ?? prosePrefix.exec(prefix)?.[0];
+      if (prose === prefix) continue;
+      if (prose) candidates.add(file.slice(prose.length));
+      // Stay within one server batch (64 paths) per reference. Keep the
+      // full path and explicit cue, then try directory suffixes nearest
+      // the separator, even when the preceding prose is very long.
+      let offset = 0;
+      for (const char of prefix) {
+        offset += char.length;
+        if (offset < prefix.length && prefix.length - offset <= 62) candidates.add(file.slice(offset));
+      }
+    }
     for (const [, code] of text.matchAll(codeSpan)) {
       if (!code.includes(' ') || !codeLocation.test(code)) continue;
-      const target = paperReference(code, [], true);
+      const target = paperReference(code, roots, true);
       if (target) candidates.add(target.file);
     }
   }
-  return [...candidates].filter(path => !known.has(path)).join('\0');
+  return [...candidates].filter(path => !known.has(path));
 }
 
 export function PaperFiles({ api, task, items, revision, document, changes, children }: {
@@ -232,7 +255,8 @@ export function PaperFiles({ api, task, items, revision, document, changes, chil
   }, [api, needsFiles, root, task.id, task.projectId, task.worktree, task.review?.round, revision]);
   const listing = workspace?.root === root ? workspace : undefined;
   const knownFilesComplete = listing?.complete;
-  const candidates = useMemo(() => task.worktree && listing && !listing.complete ? referenceCandidates(items, listing.files) : '', [task.worktree, listing, items]);
+  const candidates = useMemo(() => task.worktree && listing && !listing.complete
+    ? referenceCandidates(items, listing.files, [projectRoot, task.worktree]).join('\0') : '', [projectRoot, task.worktree, listing, items]);
   const [checked, setChecked] = useState<{ listing: typeof listing; files: string[] }>();
   useEffect(() => {
     if (!candidates) return;

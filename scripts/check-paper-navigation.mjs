@@ -113,8 +113,35 @@ try {
   await expect(formatted.locator('.source-panel .cm-activeLine')).toContainText('Appendix introduction.');
   await formatted.close();
 
+  store.saveTask({ ...store.task('paper'), id: 'cjk', name: 'cjk', title: 'CJK references' });
+  store.saveItem({ id: 'cjk:answer', taskId: 'cjk', type: 'assistant', createdAt: now, text: [
+    '见`main.tex:7`。', '请查看`my paper.tex:7`的内容', '请阅读**附录章节/intro.tex:2**。', '请查看`/tmp/my paper.tex:7`。',
+  ].join('\n\n') });
+  const cjk = await open('paper', false, 'cjk');
+  await cjk.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const cjkLinks = cjk.locator('.message.assistant .file-reference');
+  const destinations = [
+    ['main.tex:7', 'A measured result.'],
+    ['my paper.tex:7', 'Line seven of my paper.tex'],
+    ['附录章节/intro.tex:2', 'Appendix introduction.'],
+  ];
+  await expect(cjkLinks).toHaveText(destinations.map(([label]) => label));
+  await cjk.locator('.message.assistant').screenshot({ animations: 'disabled', path: 'test-results/chat-cjk-references.png' });
+  await cjk.locator('.message.assistant .reference-copy-only').click();
+  assert.equal(await cjk.evaluate(() => navigator.clipboard.readText()), '/tmp/my paper.tex:7');
+  for (const [label, line] of destinations) {
+    await cjk.getByRole('button', { name: label, exact: true }).click({ modifiers: ['Alt'] });
+    await expect(cjk.locator('.source-panel .cm-activeLine')).toContainText(line);
+    await cjk.getByRole('tab', { name: 'CJK references' }).click();
+  }
+  await cjk.close();
+
   const spaced = ['my paper.tex:7', 'my dir/my paper.tex:7'];
-  const paired = ['~~', '**', '*', '$'].map(mark => Array(2).fill('/tmp/other' + mark + 'main.tex:7').join(' and '));
+  const paired = ['/tmp/other', '/tmp/其他', 'C:\\other', 'C:\\其他'].flatMap(prefix =>
+    ['~~', '**', '*', '$', '`'].flatMap(mark => {
+      const value = prefix + mark + 'main.tex:7';
+      return [value, value + ' and ' + value];
+    }));
   store.saveTask({ ...store.task('paper'), id: 'inline', name: 'inline', title: 'Inline paths' });
   store.saveItem({ id: 'inline:answer', taskId: 'inline', type: 'assistant', createdAt: now, text: [
     ...paired, '~~old~~ **main.tex:7** $x$',
@@ -533,6 +560,55 @@ try {
   await checkWorktreeCopies('large', labels, copyOnly, { files: capped.files.filter(name => !name.endsWith('.txt')), filesTruncated: false });
   await checkWorktreeCopies('large', labels, copyOnly);
   await checkWorktreeCopies('large', labels, copyOnly, { files: ['一.tex', 'A.tex', ...short], filesTruncated: true });
+
+  // No other message may supply the missing directory or spaced filename.
+  const omitted = path.join(temp, 'omitted');
+  execFileSync('git', ['init', '-q', omitted]);
+  fs.mkdirSync(path.join(omitted, '附录章节'));
+  for (const name of ['附录章节/intro.tex', 'my paper.tex', 'main.tex']) {
+    fs.copyFileSync(path.join(temp, 'paper', name), path.join(omitted, name));
+  }
+  for (let i = 0; i < 2001; i++) fs.writeFileSync(path.join(omitted, i + '.tex'), '');
+  execFileSync('git', ['-C', omitted, 'add', '-f', '.']);
+  const absolute = path.join(omitted, 'my paper.tex') + ':7';
+  for (const [id, text, label, target, line] of [
+    ['directory', '请阅读附录章节/intro.tex:2。', '附录章节/intro.tex:2', '附录章节/intro.tex', 'Appendix introduction.'],
+    ['absolute', '`' + absolute + '` · `/tmp/my paper.tex:7`', absolute, 'my paper.tex', 'Line seven of my paper.tex'],
+  ]) {
+    store.saveTask({ ...store.task('paper'), id, name: id, worktree: omitted });
+    store.saveItem({ id: id + ':answer', taskId: id, type: 'assistant', createdAt: now, text });
+    const taskPage = await open('paper', false, id);
+    const link = taskPage.locator('.message.assistant .file-reference');
+    await expect(link).toHaveText([label]);
+    const requests = await taskPage.requests();
+    const listing = requests.find(request => request.url().endsWith('mentions=1&taskId=' + id));
+    const { files, filesTruncated } = await (await listing.response()).json();
+    assert.ok(filesTruncated && files.length === 2000 && !files.includes(target));
+    const paths = requests.find(request => request.url().endsWith('/tasks/' + id + '/reference-files')).postDataJSON().files;
+    assert.ok(paths.includes(target));
+    if (id === 'directory') assert.ok(paths.includes('请阅读' + target));
+    else {
+      assert.deepEqual(paths, [target]);
+      await taskPage.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+      await taskPage.locator('.message.assistant .reference-copy-only').click();
+      assert.equal(await taskPage.evaluate(() => navigator.clipboard.readText()), '/tmp/my paper.tex:7');
+      await link.hover();
+      await link.locator('..').locator('.reference-copy').click();
+      assert.equal(await taskPage.evaluate(() => navigator.clipboard.readText()), 'my paper.tex:7');
+    }
+    // This fixture has no review engine. Serve only the requested source
+    // from disk, leaving listing, confirmation and navigation on real routes.
+    await taskPage.route('**/tasks/' + id + '/source?file=' + encodeURIComponent(target), route => route.fulfill({
+      json: { file: target, text: fs.readFileSync(path.join(omitted, target), 'utf8'), base: null, readOnly: true, passage: [0, 0], focus: [0, 0] },
+    }));
+    await link.click({ modifiers: ['Alt'] });
+    await expect(taskPage.locator('.source-panel .cm-activeLine')).toContainText(line);
+    await taskPage.close();
+  }
+  store.saveTask({ ...store.task('paper'), id: 'prose', name: 'prose', worktree: omitted });
+  store.saveItem({ id: 'prose:answer', taskId: 'prose', type: 'assistant', createdAt: now,
+    text: '文'.repeat(4000) + '附录章节/intro.tex:2。已修改了/外部/main.tex:42。请查看/outside.tex:42。' });
+  await checkWorktreeCopies('prose', ['附录章节/intro.tex:2'], ['/外部/main.tex:42', '/outside.tex:42']);
   assert.deepEqual(errors, []);
   console.log('PASS: manuscript SyncTeX, Markdown, source fallback, scoped references and paper mentions');
 } catch (error) {
