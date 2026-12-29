@@ -1177,25 +1177,25 @@ for (const platform of ['win32', 'darwin', 'linux'] as const) test(`Claude print
 
 test('Claude keeps reply and diagnostic identities separate across reused and replayed envelopes', () => {
   const texts = new ClaudeText();
-  const reply = texts.complete('msg', 0, 'Done.', 'same');
-  const error = texts.complete('msg', 0, 'Done.', 'same', true);
+  const reply = texts.complete('msg', 0, 'Done.', 'same').id;
+  const error = texts.complete('msg', 0, 'Done.', 'same', true).id;
   assert.notEqual(error, reply);
-  assert.equal(texts.complete('msg', 0, 'Done.', 'same', true), error);
-  assert.equal(texts.complete('msg', 0, 'Done.', 'same'), reply);
-  const plain = texts.complete('msg', 0, 'Next.');
-  const diagnostic = texts.complete('msg', 0, 'Next.', undefined, true);
+  assert.equal(texts.complete('msg', 0, 'Done.', 'same', true).id, error);
+  assert.equal(texts.complete('msg', 0, 'Done.', 'same').id, reply);
+  const plain = texts.complete('msg', 0, 'Next.').id;
+  const diagnostic = texts.complete('msg', 0, 'Next.', undefined, true).id;
   assert.equal(new Set([reply, error, plain, diagnostic]).size, 4);
 });
 
 test('Claude deduplicates diagnostic-first replays only within the same kind', () => {
   for (const uuid of [undefined, 'shared']) {
     const texts = new ClaudeText();
-    const error = texts.complete('msg', 0, 'Done.', uuid, true);
-    const reply = texts.complete('msg', 0, 'Done.', uuid);
+    const error = texts.complete('msg', 0, 'Done.', uuid, true).id;
+    const reply = texts.complete('msg', 0, 'Done.', uuid).id;
     assert.notEqual(reply, error);
-    assert.equal(texts.complete('msg', 0, 'Done.', uuid, true), error);
-    assert.equal(texts.complete('msg', 0, 'Done.', uuid), reply);
-    assert.notEqual(texts.complete('msg', 0, 'Next.'), reply);
+    assert.equal(texts.complete('msg', 0, 'Done.', uuid, true).id, error);
+    assert.equal(texts.complete('msg', 0, 'Done.', uuid).id, reply);
+    assert.notEqual(texts.complete('msg', 0, 'Next.').id, reply);
   }
 });
 
@@ -1203,26 +1203,26 @@ test('Claude UUID replays leave the reused stream for its own final', () => {
   const texts = new ClaudeText();
   texts.current = 'msg';
   const first = texts.delta(0, 'Done.');
-  assert.equal(texts.complete('msg', 0, 'Done.', 'first'), first);
+  assert.deepEqual(texts.complete('msg', 0, 'Done.', 'first'), { id: first, replayed: false });
   const second = texts.delta(0, 'Done');
-  assert.equal(texts.complete('msg', 0, 'Done.', 'first'), first);
+  assert.deepEqual(texts.complete('msg', 0, 'Done.', 'first'), { id: first, replayed: true });
   assert.deepEqual([...texts.pendingIds('msg')], [second]);
-  assert.equal(texts.complete('msg', 0, 'Done.', 'second'), second);
-  assert.equal(texts.complete('msg', 0, 'Done.'), second);
+  assert.equal(texts.complete('msg', 0, 'Done.', 'second').id, second);
+  assert.deepEqual(texts.complete('msg', 0, 'Done.'), { id: second, replayed: true });
   assert.deepEqual([...texts.pendingIds('msg')], []);
 });
 
 test('Claude keeps successive streams on a reused slot separate through their final envelopes', () => {
   const texts = new ClaudeText();
   texts.current = 'msg';
-  const first = texts.complete('msg', 0, 'Done.');
+  const first = texts.complete('msg', 0, 'Done.').id;
   const second = texts.delta(0, 'N');
   assert.equal(texts.delta(0, 'ext'), second);
-  assert.equal(texts.complete('msg', 0, 'Next.'), second); // The final adds punctuation.
+  assert.equal(texts.complete('msg', 0, 'Next.').id, second); // The final adds punctuation.
   const third = texts.delta(0, 'Rejected');
   assert.equal(new Set([first, second, third]).size, 3);
   assert.deepEqual([...texts.pendingIds('msg')], [third]);
-  assert.equal(texts.complete('msg', 0, 'Rejected', 'error', true), third);
+  assert.equal(texts.complete('msg', 0, 'Rejected', 'error', true).id, third);
   assert.deepEqual([...texts.pendingIds('msg')], []);
 });
 

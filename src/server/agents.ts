@@ -635,12 +635,11 @@ export class ClaudeAgent extends Adapter {
       }
     } else if (message.type === 'assistant') {
       const diagnostic = Boolean(message.error || ('error' in message.message && message.message.error));
-      if (diagnostic && !message.parent_tool_use_id) {
-        for (const id of texts.pendingIds(message.message.id)) tools.trackDiagnostic(id);
-      }
+      let replayedDiagnostic = false;
       message.message.content.forEach((block, index) => {
         if (block.type === 'text' && !message.parent_tool_use_id && block.text.trim()) {
-          const id = texts.complete(message.message.id, index, block.text, message.uuid, diagnostic);
+          const { id, replayed } = texts.complete(message.message.id, index, block.text, message.uuid, diagnostic);
+          if (diagnostic && replayed) replayedDiagnostic = true;
           if (diagnostic && !tools.privateTurn) tools.trackDiagnostic(id);
           this.item(turn, { id, type: 'agentMessage', text: diagnostic ? tools.diagnostic(block.text) : block.text });
         } else if (block.type === 'tool_use') {
@@ -659,6 +658,10 @@ export class ClaudeAgent extends Adapter {
           this.item(turn, item, false);
         }
       });
+      // A replay can arrive while a later reply is streaming under the same message ID.
+      if (diagnostic && !message.parent_tool_use_id && !replayedDiagnostic) {
+        for (const id of texts.pendingIds(message.message.id)) tools.trackDiagnostic(id);
+      }
     } else if (message.type === 'user' && Array.isArray(message.message.content)) {
       for (const block of message.message.content) {
         if (block.type !== 'tool_result') continue;

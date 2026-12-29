@@ -28,29 +28,46 @@ export class ClaudeText {
     for (const [id, block] of this.pending) if (block.message === message) yield id;
   }
 
+  private activeStream(message: string, index: number, text: string) {
+    const stream = this.streamId(message, index);
+    if (this.pending.has(stream)) return stream;
+
+    // Compact finals can shift the index and append text. Prefer the most
+    // specific prefix when several pending blocks start the same way.
+    let match: string | undefined, length = 0;
+    for (const [id, block] of this.pending) {
+      if (block.message === message && block.text.length > length && text.startsWith(block.text)) {
+        match = id;
+        length = block.text.length;
+      }
+    }
+    return match;
+  }
+
   complete(message: string, index: number, text: string, envelope?: string, diagnostic = false) {
     const kind = diagnostic ? 'error' : 'reply';
     const fallback = envelope ? `${message}:${envelope}:${index}` : `${message}:${index}`;
     const key = envelope && `${kind}:${fallback}`;
-    if (key && this.finals.has(key)) return this.finals.get(key)!;
+    const previous = key && this.finals.get(key);
+    if (previous) return { id: previous, replayed: true };
 
-    // The final can revise the active stream's text. Compact envelopes can
-    // also move a streamed block to a different index after thinking or tools.
-    const stream = this.streamId(message, index);
-    const active = this.pending.has(stream) ? stream
-      : [...this.pending].find(([, block]) => block.message === message && block.text === text)?.[0];
-    const existing = active ?? [...this.completed].findLast(([, block]) =>
-      block.message === message && block.index === index && block.kind === kind && block.text === text)?.[0];
+    const active = this.activeStream(message, index, text);
+    // Only UUID-less finals need text as a proxy for replay identity.
+    if (!active && !envelope) {
+      const existing = [...this.completed].findLast(([, block]) =>
+        block.message === message && block.index === index && block.kind === kind && block.text === text);
+      if (existing) return { id: existing[0], replayed: true };
+    }
 
     // Either kind can arrive first and claim the shared fallback.
-    let id = existing ?? fallback;
-    if (!existing && (this.completed.has(id) || this.pending.has(id))) {
+    let id = active ?? fallback;
+    if (!active && (this.completed.has(id) || this.pending.has(id))) {
       id = `${message}:${kind}:${index}`;
-      for (let n = 2; this.completed.has(id); n++) id = `${message}:${kind}:${n}:${index}`;
+      for (let n = 2; this.completed.has(id) || this.pending.has(id); n++) id = `${message}:${kind}:${n}:${index}`;
     }
     this.pending.delete(id);
     this.completed.set(id, { message, index, text, kind });
     if (key) this.finals.set(key, id);
-    return id;
+    return { id, replayed: false };
   }
 }
