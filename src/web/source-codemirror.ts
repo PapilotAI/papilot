@@ -456,10 +456,17 @@ function longestCommonRun(a: string[], b: string[], a0: number, a1: number, b0: 
   return { a: a0 + bestEndA - bestLen + 1, b: b0 + bestEndB - bestLen + 1, len: bestLen };
 }
 
+function alignedLines(a0: number, a1: number, blocks: LineBlock[]) {
+  let deleted = 0;
+  for (const b of blocks) deleted += b.toA - b.fromA;
+  return (a1 - a0) - deleted;
+}
+
 // Anchor split used when edit distance exceeds 2 * MYERS_HALF_LIMIT (1,024):
-// compares unique-line LIS anchors against the longest common contiguous run
-// from the Suffix Automaton and splits on whichever aligns more unchanged lines.
-function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[], depth: number) {
+// aligns unique-line LIS anchors and/or the Suffix Automaton's longest common
+// contiguous run, comparing full aligned line counts when both compete so
+// neither a relocated unique line nor an earlier duplicate block wins wrongly.
+function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[], depth: number, budget: { branches: number }) {
   if (depth >= 32) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
   const posA = new Map<string, number>(), posB = new Map<string, number>();
   for (let i = a0; i < a1; i++) posA.set(a[i], posA.has(a[i]) ? -1 : i);
@@ -486,34 +493,43 @@ function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: 
     for (let idx = tails[tails.length - 1]; idx >= 0; idx = prev[idx]) anchors.push(pairs[idx]);
     anchors.reverse();
   }
-  const run = longestCommonRun(a, b, a0, a1, b0, b1);
-  if (run && run.len > anchors.length) {
-    diffRange(a, b, a0, run.a, b0, run.b, out, depth + 1);
-    diffRange(a, b, run.a + run.len, a1, run.b + run.len, b1, out, depth + 1);
-    return;
-  }
-  if (anchors.length) {
+  const splitAnchors = (target: LineBlock[]) => {
     let curA = a0, curB = b0;
     for (const anchor of anchors) {
-      diffRange(a, b, curA, anchor.a, curB, anchor.b, out, depth + 1);
+      diffRange(a, b, curA, anchor.a, curB, anchor.b, target, depth + 1, budget);
       curA = anchor.a + 1;
       curB = anchor.b + 1;
     }
-    diffRange(a, b, curA, a1, curB, b1, out, depth + 1);
+    diffRange(a, b, curA, a1, curB, b1, target, depth + 1, budget);
+  };
+  const splitRun = (run: { a: number; b: number; len: number }, target: LineBlock[]) => {
+    diffRange(a, b, a0, run.a, b0, run.b, target, depth + 1, budget);
+    diffRange(a, b, run.a + run.len, a1, run.b + run.len, b1, target, depth + 1, budget);
+  };
+
+  const run = longestCommonRun(a, b, a0, a1, b0, b1);
+  if (anchors.length && run && run.len > anchors.length && budget.branches > 0) {
+    budget.branches--;
+    const byAnchors: LineBlock[] = [], byRun: LineBlock[] = [];
+    splitAnchors(byAnchors);
+    splitRun(run, byRun);
+    out.push(...(alignedLines(a0, a1, byRun) > alignedLines(a0, a1, byAnchors) ? byRun : byAnchors));
     return;
   }
+  if (run && (!anchors.length || run.len > anchors.length)) { splitRun(run, out); return; }
+  if (anchors.length) { splitAnchors(out); return; }
   out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 });
 }
 
-function diffRange(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[], depth = 0) {
+function diffRange(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[], depth = 0, budget = { branches: 4 }) {
   while (a0 < a1 && b0 < b1 && a[a0] === b[b0]) { a0++; b0++; }
   while (a0 < a1 && b0 < b1 && a[a1 - 1] === b[b1 - 1]) { a1--; b1--; }
   if (a0 === a1 && b0 === b1) return;
   if (a0 === a1 || b0 === b1) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
   const snake = findMiddleSnake(a, b, a0, a1, b0, b1);
-  if (!snake) { diffLargeAnchors(a, b, a0, a1, b0, b1, out, depth); return; }
-  diffRange(a, b, a0, a0 + snake.x, b0, b0 + snake.y, out, depth);
-  diffRange(a, b, a0 + snake.u, a1, b0 + snake.v, b1, out, depth);
+  if (!snake) { diffLargeAnchors(a, b, a0, a1, b0, b1, out, depth, budget); return; }
+  diffRange(a, b, a0, a0 + snake.x, b0, b0 + snake.y, out, depth, budget);
+  diffRange(a, b, a0 + snake.u, a1, b0 + snake.v, b1, out, depth, budget);
 }
 
 function diffLines(a: string[], b: string[]): LineBlock[] {

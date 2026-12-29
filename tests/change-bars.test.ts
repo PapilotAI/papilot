@@ -236,6 +236,15 @@ test('problem positions survive whole-document draft restoration across file swi
     .update({ effects: setProblemLines.of([2, 21]) }).state
     .update({ changes: { from: 0, to: headingBase.length, insert: headingDraft }, userEvent: 'input.replace' }).state;
   assert.deepEqual(headingRestored.field(problemPositions).positions.map(pos => headingRestored.doc.lineAt(pos).number), [1026, 1045]);
+
+  // An inserted duplicate repeated block before the original lines does not steal unique anchors.
+  const dupBad = Array(20).fill('bad');
+  const dupBase = ['heading', 'intro', ...dupBad, 'old'].join('\n');
+  const dupDraft = [...Array(1025).fill('new'), ...dupBad, 'heading', 'intro', 'inserted', ...dupBad, 'extra', 'old'].join('\n');
+  const dupRestored = EditorState.create({ doc: dupBase, extensions: [problemPositions] })
+    .update({ effects: setProblemLines.of([1, 2, 3, 22]) }).state
+    .update({ changes: { from: 0, to: dupBase.length, insert: dupDraft }, userEvent: 'input.replace' }).state;
+  assert.deepEqual(dupRestored.field(problemPositions).positions.map(pos => dupRestored.doc.lineAt(pos).number), [1046, 1047, 1049, 1068]);
 });
 
 test('overview search marks keep full-document literal, NFKD and regex semantics without boundary artifacts', () => {
