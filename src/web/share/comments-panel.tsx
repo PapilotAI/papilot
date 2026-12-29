@@ -212,7 +212,7 @@ export function CommentsPanel({
               <span>{reviewer.name}</span>
             </button>
           ) : canSignIn && (
-            <button type="button" className="share-name-chip" onClick={onIdentity}>{t('Sign in')}</button>
+            <button type="button" className="button secondary compact" onClick={onIdentity}>{t('Sign in')}</button>
           )}
           <button type="button" className="icon-button" aria-label={t('Close comments')} title={t('Close comments')} onClick={onClose}>
             <Icon name="close" size={16}/>
@@ -257,9 +257,10 @@ export function CommentsPanel({
             ))}
           </ol>
         ) : loadState !== 'error' && !deleted && (
-          <p className="share-comments-empty">
-            {loadState === 'loading' ? t('Loading…') : t('Select text or use a marking tool to leave a comment.')}
-          </p>
+          <div className="share-comments-empty">
+            {loadState !== 'loading' && <span className="share-comments-empty-icon" aria-hidden="true"><Icon name="notes" size={16}/></span>}
+            <p>{loadState === 'loading' ? t('Loading…') : t('Select text or use a marking tool to leave a comment.')}</p>
+          </div>
         )}
       </div>
 

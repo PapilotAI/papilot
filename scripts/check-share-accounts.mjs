@@ -24,25 +24,39 @@ const brand = page => foot(page).locator('.share-brand-link');
 const banner = (page, text) => page.locator('.share-banner', { hasText: text });
 const resumed = page => page.locator('.share-resumed');
 const stored = (page, key) => page.evaluate(name => localStorage.getItem(name), key);
-// The name dialog is one or two groups of one shape: what the group is about, and its one action ending the same row.
-// Nothing stands under the groups: no second row of buttons, no rule between them.
+// The name dialog is one or two groups, each with one action: 'beside' what it acts on, ending the same row, or 'under'
+// it with the group's whole width. Every action ends at the dialog's one inner edge, and nothing else is a button
+// but the dialog's close.
 async function dialogShape(page, actions) {
   const dialog = nameDialog(page);
-  const rows = dialog.locator('.share-field-row');
-  await expect(rows).toHaveCount(actions.length);
-  const edge = (await dialog.boundingBox()).x + (await dialog.boundingBox()).width;
+  // The dialog grows into place as it opens; its parts are measured once it rests.
+  await dialog.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
+  const frame = await dialog.boundingBox();
+  const body = await dialog.locator('.share-dialog-body').evaluate(element => {
+    const style = getComputedStyle(element), box = element.getBoundingClientRect();
+    return { left: box.left + parseFloat(style.paddingLeft), right: box.right - parseFloat(style.paddingRight) };
+  });
   const ends = [];
-  for (const [index, name] of actions.entries()) {
-    const row = rows.nth(index);
-    await expect(row.getByRole('button')).toHaveCount(1);
-    const button = await row.getByRole('button', { name, exact: true }).boundingBox();
-    const lead = await row.locator(':scope > :first-child').boundingBox();
-    assert.ok(button.x >= lead.x + lead.width, `${name} follows what it acts on`);
-    assert.ok(button.y < lead.y + lead.height && lead.y < button.y + button.height, `${name} is on the row of what it acts on`);
+  for (const [name, place] of actions) {
+    const control = dialog.getByRole('button', { name, exact: true });
+    const button = await control.boundingBox();
+    // What the action acts on: the field or text before it in its row or stack.
+    const lead = await control.evaluate(element => {
+      const box = element.parentElement.firstElementChild.getBoundingClientRect();
+      return { x: box.x, y: box.y, width: box.width, height: box.height };
+    });
+    if (place === 'beside') {
+      assert.ok(button.x >= lead.x + lead.width, `${name} follows what it acts on`);
+      assert.ok(button.y < lead.y + lead.height && lead.y < button.y + button.height, `${name} is on the row of what it acts on`);
+    } else {
+      assert.ok(button.y >= lead.y + lead.height, `${name} is under what it acts on`);
+      assert.ok(Math.abs(button.x - body.left) <= 1, `${name} starts at the dialog's inner edge (${button.x} vs ${body.left})`);
+    }
     assert.ok(button.height <= 44, `${name} is on one line (${button.height}px)`);
+    assert.ok(Math.abs(button.x + button.width - body.right) <= 1, `${name} ends at the dialog's inner edge`);
     ends.push(Math.round(button.x + button.width));
   }
-  assert.equal(new Set(ends).size, 1, `the actions end at one edge (${ends.join(', ')})`);
+  const edge = frame.x + frame.width;
   assert.ok(edge - ends[0] >= 12 && edge - ends[0] <= 24, 'the actions stand inside the dialog');
   await expect(dialog.getByRole('button')).toHaveCount(actions.length + 1); // and the close button
 }
@@ -84,7 +98,7 @@ try {
     await expect(nameDialog(page)).toContainText(OFFER);
     await expect(nameDialog(page).getByLabel('Name')).toBeFocused();
     await expect(nameDialog(page).getByRole('heading')).toHaveText('Your display name');
-    await dialogShape(page, ['Continue', 'Sign in']);
+    await dialogShape(page, [['Continue', 'under'], ['Sign in', 'under']]);
     await shot(page, '02-name-dialog-sign-in');
     assert.equal(await leaveAsks(page), true, 'the comment is not saved yet');
     await signInWith(page, withAccount(page));
@@ -316,7 +330,7 @@ try {
     await identity(page).click();
     await expect(nameDialog(page)).toContainText(OFFER);
     await expect(nameDialog(page).getByRole('heading')).toHaveText('Your name and account');
-    await dialogShape(page, ['Save name', 'Sign in']);
+    await dialogShape(page, [['Save name', 'beside'], ['Sign in', 'under']]);
     await shot(page, '09c-guest-name-and-account');
     // Esc is the way out, now that the dialog has no Cancel.
     await page.keyboard.press('Escape');
@@ -330,7 +344,7 @@ try {
     await openPaper(reader, TOKEN);
     await expect(items(reader)).toHaveCount(1);
     await reader.locator('.share-name-chip').click();
-    await dialogShape(reader, ['保存名称', '登录']);
+    await dialogShape(reader, [['保存名称', 'beside'], ['登录', 'under']]);
     await shot(reader, '09d-zh-CN-name-and-account');
     await zh.close();
   }

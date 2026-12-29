@@ -42,6 +42,7 @@ try {
     await expect(page.locator('.share-comments-empty')).toHaveText('Select text or use a marking tool to leave a comment.');
     await expect(page.locator('.share-name-chip')).toHaveCount(0);
     await expect(page.locator('.share-brand-link')).toHaveAttribute('href', 'https://papilot.ai');
+    await expect(page.locator('.share-comments-empty svg')).toHaveCount(1);
     await shot(page, '02-empty');
 
     // The first comment asks who is commenting. Its text is not saved yet, so leaving the page would ask.
@@ -103,7 +104,23 @@ try {
     assert.ok(live(share)[3].quote.length > 0 && live(share)[3].rects.length > 0, 'a note on text carries its quote and rects');
     // No badge says a comment is saved: the state shows only while a save is pending or failed.
     await expect(page.locator('.share-comment-status, .note-list > li [role="alert"]')).toHaveCount(0);
+    // Each comment is a card. Its tools are dimmed, never hidden, until the card is pointed at or holds focus.
+    const strength = control => control.evaluate(element => Number(getComputedStyle(element).opacity));
+    const quiet = card(page, live(share)[0]);
+    const atRest = await strength(editButton(quiet));
+    assert.ok(atRest > 0.4 && atRest < 1, `a card's tools are dimmed at rest (${atRest})`);
+    await quiet.hover();
+    await expect.poll(() => strength(editButton(quiet))).toBe(1);
+    await page.mouse.move(2, 2);
+    await expect.poll(() => strength(editButton(quiet))).toBe(atRest);
+    // The note open on the paper has its tools beside its text, not on a row of their own under it.
+    const openText = await popover(page).locator('.pdf-note-content').boundingBox();
+    const openTools = await popover(page).locator('.pdf-note-tools').boundingBox();
+    assert.ok(openTools.x >= openText.x + openText.width - 1 && openTools.y < openText.y + openText.height, 'the open note\'s tools are beside its text');
     await shot(page, '05-comments');
+    // Focus in a card brings its tools out as the pointer does.
+    await editButton(quiet).focus();
+    await expect.poll(() => strength(deleteButton(quiet))).toBe(1);
 
     // Edit from the list. While the save is held, the card shows it and its text cannot change.
     const [first, second, struck] = live(share);
@@ -950,6 +967,8 @@ try {
 
     await page.locator('.share-comments-toggle').tap();
     await expect(drawer.locator('.note-list > li')).toHaveCount(2);
+    // A touch screen has no pointer to bring a card's tools out: they are at full strength.
+    assert.equal(await editButton(items(page).first()).evaluate(element => getComputedStyle(element).opacity), '1');
     await shot(page, `21-phone-drawer-${scheme}`);
 
     // A save that fails in the drawer keeps its text there, and saves when sent again.
