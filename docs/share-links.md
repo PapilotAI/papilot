@@ -13,7 +13,7 @@ An author wants an advisor or co-author to comment on the compiled PDF without i
 
 ## Versions and review rounds
 
-A link is one review of a paper. The paper changes during it, and a reviewer works on their comments before the author reads them. Two rules follow, and the sections below this one describe the service, the viewer and the author's side with both in place.
+A link is one review of a paper. The paper changes during it, and a reviewer works on their comments before the author reads them. Two rules follow; the sections after this one describe the service, the viewer and the author's side with both in place.
 
 ### A link has versions
 
@@ -31,55 +31,11 @@ A link is one review of a paper. The paper changes during it, and a reviewer wor
 
 - Saving a comment stores it with the service, as before: it is there after a reload and, for a signed-in reviewer, on every device. The author has nothing of it.
 - **Send** (`POST /api/s/send`) delivers everything the reviewer has that the author has not, at once: new comments, changed text, deletions. Later work is again the reviewer's alone until the next send.
+- A deletion can be taken back until it is sent: the comment is again the one the author has, with its placements, and a send has nothing to deliver for it.
 - The author's side sees only sent state. The change feed carries a comment as it was last sent, with `sentAt` and no other time. A reviewer first appears to the author (in the share dialog, in the feed) with their first send. Their name and account changes after that are not held back: they are who the reviewer is, not what they wrote.
 - Nothing the author can read says when a reviewer opened the link, wrote, edited or deleted: no creation or edit time of a comment, no time a reviewer was last seen, no count of unsent work.
 - A reviewer's own view says what is not sent: each comment is marked while the author does not have it as it is now, and the panel's foot counts what a send would deliver, says until when the link works, and has **Send**. Leaving the page asks first when this visit wrote, changed or deleted something that is not sent.
 - A link that ends takes unsent comments with it: a guest request to an ended share is refused, so they can be neither read nor sent. The viewer shows the ones it has loaded on the ended screen so they can be copied.
-
-### What changes where
-
-**Service** (`infra/relay/src/shares/`).
-
-```
-relay_shares                 - object_key, byte_size, sha256, page_count (now per version)
-relay_share_versions         share_id fk cascade, version int, primary key (share_id, version)
-                             object_key text unique
-                             byte_size bigint, sha256 char(64), page_count int, created_at
-relay_share_comments         + version int                 -- the version the mark is on
-                             + sent_body varchar(10000) null  -- what the author has; null: never sent
-                             + sent_deleted boolean        -- the author has the deletion
-                             + sent_at timestamptz null    -- when the author's copy last changed
-                             seq becomes nullable          -- set by a send; null: the author has nothing
-relay_share_placements       comment_id fk cascade, version int, primary key (comment_id, version)
-                             page int, rect jsonb, rects jsonb
-relay_share_participants     seq becomes nullable          -- null until the first send
-```
-
-- A comment is *pending* when the author's copy differs from the reviewer's: never sent and not deleted; sent with another `body`; or sent, deleted since, and that not sent. A comment deleted before it was ever sent is gone for both.
-- `POST /api/s/send` (participant token or session; counted as a write): in one transaction under the share's row lock, each pending comment of the participant gets the next `seq`, `sent_body = body`, `sent_deleted`, `sent_at = now`; the participant gets a `seq` if it has none. → `{ sentAt, changes }`; with nothing pending `{ sentAt: null, changes: 0 }` and no change recorded. Repeating it is safe.
-- Saving, editing and deleting a comment no longer touch `seq`. Deleting a comment the author has keeps `sent_body` until the deletion is sent; deleting one the author never had removes its text at once, as before.
-- A claim or merge ([One account, one participant per share](#one-account-one-participant-per-share)) records a change for the author only for comments the author has and for participants the author has seen.
-- `PUT /api/author/shares/:id/versions/:version/pdf` replaces `PUT …/pdf`, with the same headers and checks. `version` is the latest plus one: stores the file under `<shareId>/v<version>-<sha256>` (two uploads racing for one number cannot overwrite each other) and adds the version. A `version` that exists answers `200` with it when the hash matches and `409 upload_conflict` otherwise; a `version` further ahead is `invalid_request`. → `ShareVersion`.
-- `PUT /api/author/shares/:id/versions/:version/placements` — `{ placements: [{ commentId, page, rect, rects }] }`, at most 100: upserts where comments made on other versions sit in `version`. `page` must be on that version; a comment of another share, or one made on `version` itself, is `invalid_request`. → `204`.
-- `GET /api/author/shares/:id` → `versions: ShareVersion[]` in place of `pdf`; `participants` are those who have sent, with `commentCount` of sent comments not taken back, and no `lastSeenAt`.
-- `GET …/changes`: a comment entry is `ShareCommentState` = the sent state, `{ commentId, participantId, version, kind, page, rect, rects, quote, body, sentAt, deleted }`.
-- `GET /api/s/share` → `versions: [{ version, createdAt, pdf: { byteSize, pageCount } }]` in place of `pdf`.
-- `GET /api/s/pdf?version=<n>` (default: the latest) → `404 not_found` for a version that does not exist.
-- `PUT /api/s/comments/:clientId` takes `version` with the mark: the version must exist, and `page` must be on it.
-- `GET /api/s/comments` → each comment with `version`, `sentAt`, `pending` and `placements: [{ version, page, rect, rects }]`; and `unsentDeletions`.
-
-**Author's Papilot** (`src/server/shares/`, the share dialog).
-
-- Local state: a share has rows per version (`share_link_versions`: version, build key, where the build is, sha256, size, pages, upload state), each version's build stays pinned while the share lives, and `share_link_notes` keeps each comment's version and mark and the latest version it was placed for.
-- `POST /api/projects/:id/shares/:shareId/versions` — `{ document, buildKey }`: uploads the PDF shown as the next version, with the checks link creation has. After an upload, and after each pull, comments made on earlier versions that are not yet placed for the latest are placed and stored with the service; a comment the re-anchoring cannot find is recorded as tried.
-- A comment is located on the build of its own version and becomes a note there, as before; the note's time is `sentAt`. The rules for edits and deletions apply to what was sent.
-- Share dialog: a link says which version it shares; when the PDF shown is not the latest version, it says so and offers **Update shared PDF** on that link. Creating another link stays possible. Reviewers and counts are what was sent.
-
-**Reviewer page** (`src/web/share/`).
-
-- Opens on the latest version. With more than one version, the toolbar has a version menu. A newer version that appears while the page is open is announced with a notice that opens it; the page does not switch by itself.
-- Comments and their marks follow the three cases above. A new comment is made on the version shown.
-- Each pending comment says so on its card ("Not sent", or "Edited, not sent" for one the author has). The panel's one foot is, in this order: what a send would deliver with **Send**, when something is pending; else the sign-in hint; else the brand line. After a send it says so until something is pending again.
 
 ## Domains and origins
 
@@ -503,7 +459,7 @@ After an action, focus returns to the control that started it; when that control
 - Relay tests (Vitest + PGlite): auth matrix, scoping, seq window/cursor (including participant renames between comments), comment create/replace/delete and tombstone rules, quotas, upload retry/finalize races, cleanup, account deletion, contract fixtures, and reviewer sign-in: the code exchange against a fake provider, sessions and their expiry, one participant per account, taking over and merging a guest, and deleting an account that reviewed. Behavior that depends on Postgres concurrency is also exercised against real Postgres where CI provides it, or reported as not covered.
 - Root tests: `node --import tsx --test tests/share-*.test.ts` against a fake share server, and `tests/share-e2e.test.ts` against the real dev handler (CI's **Share links end to end** job sets `PAPILOT_REQUIRE_SHARE_E2E=1`, so missing LaTeX or relay dependencies fail it instead of skipping): create, upload and crash-resume, updating a link (what is refused, a failed upload retried, a lost answer, storage), the builds of every version surviving cache cleanup, a restart and a moved folder and let go when the share is purged, sync/import idempotency of what reviewers sent, comments on earlier versions and their placements on real PDFs (found where the passage moved, none where it is gone, not looked for again once recorded, tried again after a failed request, more than a hundred in several requests, none for deleted comments or comments on the latest version), edit/delete/rename rules, prompt provenance fixtures, route guards (remote proxy, tunnel, encoded paths).
 - Browser: `scripts/check-share-viewer.mjs` (`npm run test:share`) drives the built viewer with Playwright against an in-memory mock of the guest API that follows this document. It covers comment, edit, delete, reload persistence, a failed save kept in its editor and saved again, a create retried after its answer was lost, the leave-page prompt, a failed save in a note's popover staying on that note, keyboard focus through a save and a delete, undoing a deletion (also of a comment being edited, and in a long list), a press on another card while an edit is open, saves as the panel closes, another link asking before it replaces unsaved text, a share that expires showing the unsaved text, a reader in another language loading only that language, two tabs (one reviewer after joining at once, a rename and a new comment showing in the other tab on focus, a comment deleted in the other tab), storage that cannot be written, revoked/expired/missing token/not ready, mobile, dark and no CSP violations; the workspace dialog has its own check (`scripts/check-share-dialog.mjs`, part of `npm run test:ui`), with a real LaTeX build and the fake share server: creating a link, reviewers who show once they have sent, updating the link (uploading, a failed upload retried from the same button, storage full, a paper that does not compile, a PDF that changes behind the open dialog), a link of its own, a sync error and stopping, with where focus goes, at desktop and phone sizes in both themes. `scripts/check-share-accounts.mjs` drives sign-in against the same mock and a stand-in provider (both in `scripts/share-viewer-fixture.mjs`): the first comment saved on the way back from signing in, a second device, a guest's comments handed to the account and another guest's merged into it, signing out here and in another tab, a session the service ended, the one-time hint, a refusal, turning back and a stopped navigation with the waiting comment kept (also when its dialog is closed on the way out, until it is saved or its composer is closed), sign-in asking before it drops a comment waiting in its banner, two comments with one of them on the way to sign in, a strike-through that waits like any other comment, a reload after the paper failed to load on the way back, a hand-over whose answer was lost and one that does not get through (asked once more per load, a deletion not shown as done, a refused save that hands over), a refusal meant for an older session leaving a newer one in place, where focus goes when the banner or its dialog closes, a code the tab did not ask for, a service without accounts, and a phone in both themes. The provider is a stand-in, a page restored from the back/forward cache is a `pageshow` event sent by hand, and both scripts run in Chromium only. Screenshots are inspected. Race checks hold requests at explicit gates rather than relying on elapsed time.
-- End to end: `tests/share-e2e.test.ts` runs the dev share server and a local Papilot with a disposable LaTeX paper. A reviewer comments through the guest API and the author's sync imports notes on the right page with source lines; edits and deletes propagate; everything still resolves after a restart. A reviewer who signs in through the development provider keeps their comments under the account, a second device's guest comments join them, and the author's notes and reviewer list carry the verified address. A second test opens the link in the built viewer in a browser: a note on selected text, an edit, a sticky note, a reload, signing in from the reviewer's name, a deletion and a stopped share, each checked in the author's notes.
+- End to end: `tests/share-e2e.test.ts` runs the dev share server and a local Papilot with a disposable LaTeX paper. A reviewer comments through the guest API: the author's sync has nothing until the reviewer sends, then imports notes on the right page with source lines, timed by the send; sent edits and deletions propagate, and a deletion taken back before it is sent changes nothing. The author updates the link with a recompiled PDF: both versions open, the earlier comments are placed on version 2 where their passage still is and not where it is gone, and a comment written on version 1 afterwards is a note on the first build. Everything still resolves after a restart, and a comment that was not sent ends with the link. A reviewer who signs in through the development provider keeps their comments under the account, a second device's guest comments join them, and the author's notes and reviewer list carry the verified address. A second test opens the link in the built viewer in a browser: a note on selected text, an edit, a sticky note, a reload, signing in from the reviewer's name and a deletion, each checked in the author's notes before and after **Send**; then a newer version that the page announces and opens with the earlier comment at its place, and a stopped share.
 - CI: `relay-ci` also runs when `src/share-contract.ts`, `tests/fixtures/share-contract/**` or `src/web/share/**` change; the relay deploy workflow builds `dist-share/` before planning and deploying.
 
 ## Not in this change
