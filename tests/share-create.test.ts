@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { FakeReviewer, FakeShareServer } from './fixtures/share-server.ts';
 import { INTRO, latexAvailable, sharePaper } from './fixtures/share-paper.ts';
+import { ShareClient } from '../src/server/shares/client.ts';
 import type { PaperShare } from '../src/shared.ts';
 
 const skip = !latexAvailable && 'needs latexmk and pdflatex';
@@ -284,6 +285,34 @@ test('an upload whose answer was lost shows as uploaded after the next pull, and
     assert.ok(done.linkUrl);
     assert.equal(done.uploadError, null);
     assert.equal(done.lastError, null);
+  } finally { await paper.close(); }
+});
+
+test('a version the service holds with another PDF is not taken as uploaded', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const first = await paper.build();
+    const share = await create(paper, first);
+    rewrite(paper);
+    const second = await paper.build();
+    // The update's upload fails, and the service gets another PDF under that number, sent with the share's key from elsewhere.
+    paper.server.fault('PUT', /\/pdf$/, 'fail', { status: 503 });
+    assert.equal((await update(paper, share.shareId, second)).body.pendingVersion, 2);
+    const { author_key: key, share_origin: origin } = paper.store.db.prepare('SELECT author_key, share_origin FROM share_links WHERE share_id=?').get(share.shareId) as { author_key: string; share_origin: string };
+    const other = Buffer.from('%PDF-1.7\nAnother PDF under the same number.\n'), otherSha = createHash('sha256').update(other).digest('hex');
+    await new ShareClient().upload(origin, share.shareId, key, 2, other, otherSha, 1);
+    assert.deepEqual(paper.server.shares.get(share.shareId)!.versions.map(version => [version.version, version.pdf.sha256]), [[1, pdfSha(paper, first.buildKey)], [2, otherSha]]);
+    assert.notEqual(otherSha, row(paper, share.shareId, 2)!.sha256);
+    // A pull finds version 2 there, but not with this computer's PDF: the update still waits here, and the link shares version 1.
+    assert.deepEqual((await paper.request('POST', '/api/projects/paper/shares/sync')).body, { synced: 1, failed: 0, changes: 0 });
+    const [waiting] = await listed(paper);
+    assert.deepEqual([waiting.version, waiting.buildKey, waiting.pendingVersion], [1, first.buildKey, 2]);
+    assert.equal(row(paper, share.shareId, 2)!.uploaded_at, null);
+    // The retry is refused, and the link says why.
+    const refused = 'This link already has another PDF as that version. Create a new link.';
+    const retried = await paper.request('POST', `/api/projects/paper/shares/${share.shareId}/upload`);
+    assert.deepEqual([retried.status, retried.body.error], [409, refused]);
+    assert.deepEqual((await listed(paper)).map(item => [item.version, item.pendingVersion, item.uploadError]), [[1, 2, refused]]);
   } finally { await paper.close(); }
 });
 
