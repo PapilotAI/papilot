@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { isPointerActivatedClick } from './sidebar-shift-guard.ts';
 import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
@@ -204,7 +204,8 @@ export function SidebarUndoNotice({
 }: SidebarUndoNoticeProps) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const noticeRef = useRef<HTMLDivElement>(null);
+  const seq = notice?.seq;
+  const relocating = useRef<{ seq: number; selector: string } | null>(null);
   const undoPress = useRef<UndoButtonPress>({});
   const dismissPress = useRef<UndoButtonPress>({});
   const timerRef = useRef<PausableDismissTimer | null>(null);
@@ -227,14 +228,27 @@ export function SidebarUndoNotice({
     };
   }, []);
 
-  useLayoutEffect(() => {
+  const attachNotice = useCallback((element: HTMLDivElement) => {
+    const doc = element.ownerDocument;
+    const previous = relocating.current;
+    relocating.current = null;
+    if (floating && element.showPopover && !element.matches(':popover-open')) element.showPopover();
+    if (previous && previous.seq === seq && doc.activeElement === doc.body) {
+      element.querySelector<HTMLButtonElement>(previous.selector)?.focus({ preventScroll: true });
+    }
     // React can reuse the focused, hovered buttons for the next archive.
     // No new enter or focus event is guaranteed when only the title changes.
-    const element = noticeRef.current;
-    if (floating && element?.showPopover && !element.matches(':popover-open')) element.showPopover();
-    setHovered(Boolean(element?.matches(':hover')));
-    setFocused(Boolean(element?.contains(element.ownerDocument.activeElement)));
-  }, [notice?.seq, floating]);
+    setHovered(element.matches(':hover'));
+    setFocused(element.contains(doc.activeElement));
+    // A portal switch replaces both buttons. Capture focus before removal,
+    // while the browser still identifies the action that owns it.
+    return () => {
+      const active = doc.activeElement;
+      if (seq === undefined || !active || !element.contains(active)) return;
+      const selector = ['.sidebar-undo-button', '.sidebar-undo-dismiss'].find(action => active.matches(action));
+      if (selector) relocating.current = { seq, selector };
+    };
+  }, [seq, floating]);
 
   useEffect(() => {
     timerRef.current?.dispose();
@@ -265,7 +279,7 @@ export function SidebarUndoNotice({
 
   const content = (
     <div
-      ref={noticeRef}
+      ref={attachNotice}
       className="sidebar-undo-notice"
       data-floating={floating || undefined}
       data-undo-scope="none"
@@ -302,8 +316,8 @@ export function SidebarUndoNotice({
           className="icon-button sidebar-undo-dismiss"
           aria-label={t('Dismiss')}
           title={t('Dismiss')}
-          disabled={busy}
-          {...undoButtonHandlers(dismissPress.current, notice.seq, () => onDismiss('manual'))}
+          aria-disabled={busy || undefined}
+          {...undoButtonHandlers(dismissPress.current, busy ? null : notice.seq, () => onDismiss('manual'))}
         >
           <Icon name="close" size={13}/>
         </button>

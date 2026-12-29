@@ -1477,8 +1477,92 @@ async function checkUndoClamp() {
   }
 }
 
-async function checkFailedKeyboardUndo(moveFocus) {
-  const { page, context, log, holds } = await setupFixture({ controlledClock: true });
+async function resizeUndo(page, width) {
+  await page.setViewportSize({ width, height: 780 });
+  await expect(page.locator(width === 820 ? 'body > .sidebar-undo-notice' : '.sidebar .sidebar-undo-notice')).toBeVisible();
+}
+
+async function checkResizedUndoFocus() {
+  const { page, context, holds, log } = await setupFixture({ controlledClock: true, viewport: { width: 1220, height: 780 } });
+  const pending = Promise.withResolvers();
+  try {
+    await page.clock.pauseAt(now + min);
+    await archiveTask(page, 't-older');
+    const undo = page.locator('.sidebar-undo-button');
+    const dismiss = page.locator('.sidebar-undo-dismiss');
+    await page.mouse.move(700, 400);
+    await page.clock.runFor(32);
+    for (const action of [undo, dismiss]) {
+      await action.focus();
+      for (const width of [820, 1220]) {
+        await resizeUndo(page, width);
+        await expect(action).toBeFocused();
+        await page.clock.runFor(5500);
+        await expect(action).toBeFocused();
+      }
+    }
+    holds.archive = pending.promise;
+    await undo.press('Enter');
+    await expect(dismiss).toBeDisabled();
+    await page.keyboard.press('Tab');
+    await expect(dismiss).toBeFocused();
+    await resizeUndo(page, 820);
+    await expect(dismiss).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => log.archives.length).toBe(2);
+    pending.resolve('fail');
+    await expect(dismiss).toBeEnabled();
+    await expect(dismiss).toBeFocused();
+    // Moving to another control relinquishes focus even when the notice moves again.
+    await page.evaluate(() => Object.defineProperty(navigator, 'platform', { value: 'Linux' }));
+    await page.keyboard.press('Control+k');
+    const search = page.locator('dialog[data-command-palette] input');
+    await expect(search).toBeFocused();
+    await resizeUndo(page, 1220);
+    await expect(search).toBeFocused();
+    await page.clock.runFor(5500);
+    await expect(undo).toHaveCount(0);
+  } finally {
+    pending.resolve('fail');
+    await context.close();
+  }
+}
+
+async function checkPaletteRenameDuringUndo(width, expire) {
+  const { page, context, snapshot } = await setupFixture({ controlledClock: true });
+  try {
+    await page.clock.pauseAt(now + min);
+    await archiveTask(page, 't-older');
+    const notice = page.locator('.sidebar-undo-notice');
+    await expect(notice).toBeVisible();
+    await page.mouse.move(700, 400);
+    if (width === 820) await resizeUndo(page, width);
+    await page.clock.runFor(expire ? 4999 : 32);
+    await page.evaluate(() => Object.defineProperty(navigator, 'platform', { value: 'Linux' }));
+    await page.keyboard.press('Control+k');
+    const palette = page.locator('dialog[data-command-palette]');
+    await palette.getByText('Current task', { exact: true }).click();
+    await palette.getByText('Rename task', { exact: true }).click();
+    await expect(palette).toBeHidden();
+    await expect(notice).toBeVisible();
+    // Remove the other task's notice before releasing the Rename frame.
+    if (expire) await page.clock.runFor(1);
+    else {
+      snapshot.tasks.find(task => task.id === 't-older').archivedAt = undefined;
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    }
+    await expect(notice).toHaveCount(0);
+    const input = page.locator('[data-task="t-top"] .task-rename input');
+    await expect(input).toHaveCount(0);
+    await page.clock.runFor(32);
+    await expect(input).toBeFocused();
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkFailedKeyboardUndo(moveFocus, resizeTo) {
+  const { page, context, log, holds } = await setupFixture({ controlledClock: true, viewport: { width: 1220, height: 780 } });
   const pending = Promise.withResolvers();
   try {
     await page.clock.pauseAt(now + min);
@@ -1488,6 +1572,7 @@ async function checkFailedKeyboardUndo(moveFocus) {
     await expect(undo).toBeVisible();
     await page.mouse.move(800, 400);
     await page.clock.runFor(3650);
+    if (resizeTo === 1220) await resizeUndo(page, 820);
     await undo.focus();
     holds.archive = pending.promise;
     await page.keyboard.press('Enter');
@@ -1496,6 +1581,10 @@ async function checkFailedKeyboardUndo(moveFocus) {
     await expect.poll(() => log.archives.length).toBe(2);
     const search = page.locator('.task-search input');
     if (moveFocus) await search.click();
+    if (resizeTo) {
+      await resizeUndo(page, resizeTo);
+      await expect(undo).toBeFocused();
+    }
     await page.clock.runFor(350);
     pending.resolve('fail');
     await expect(page.getByText('Retry the undo.', { exact: true })).toBeVisible();
@@ -1512,6 +1601,7 @@ async function checkFailedKeyboardUndo(moveFocus) {
     await expect(undo).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(undo).toHaveCount(0);
+    if (resizeTo === 820) await page.setViewportSize({ width: 1220, height: 780 });
     await expect(page.locator('[data-task="t-older"]')).toBeVisible();
     assert.deepEqual(log.archives.map(entry => entry.archived), [true, false, false]);
   } finally {
@@ -1911,6 +2001,11 @@ async function checkUndoContext() {
 }
 
 try {
+  await checkResizedUndoFocus();
+  for (const width of [820, 1220]) await checkFailedKeyboardUndo(false, width);
+  for (const width of [820, 1200]) {
+    for (const expire of [false, true]) await checkPaletteRenameDuringUndo(width, expire);
+  }
   await checkPollFirstRestore();
   for (const undo of [false, true]) await checkDelayedArchiveNavigation(undo);
   await checkOfflineRefresh();

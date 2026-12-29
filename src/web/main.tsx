@@ -4168,7 +4168,10 @@ function App() {
       navigateArchiveView(Boolean(row.archivedAt));
       setSidebarVisible(true);
       if (narrow) setSidebar(true);
-      scheduleSidebarFocus(() => beginRename(row));
+      // Wait for the unfiltered list, but keep this command independent of
+      // focus restoration that an expiring Archive notice can cancel.
+      cancelSidebarFocus();
+      requestAnimationFrame(() => beginRename(row));
     },
     onToggleArchiveTask: row => { void archiveTask(row); },
     onDeleteTask: row => { setDeleteTarget(row); },
