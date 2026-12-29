@@ -1092,15 +1092,15 @@ interface ChatTimeline { items: TimelineItem[]; loading: boolean; error: string;
 const NO_REQUESTS: PendingRequest[] = [];
 // A chat in a tab while another task, or the manuscript, is in view reads its
 // own conversation, and keeps it current while its task is at work.
-function ChatItems({ taskId, version, working, store, protectedTaskId, children }: { taskId: string; version: string; working: boolean; store: TimelineCacheStore; protectedTaskId?: string; children: (history: ChatTimeline) => React.ReactNode }) {
+function ChatItems({ taskId, version, working, store, getProtectedTaskId, children }: { taskId: string; version: string; working: boolean; store: TimelineCacheStore; getProtectedTaskId: () => string; children: (history: ChatTimeline) => React.ReactNode }) {
   const [items, setItems] = useState(() => store.get(taskId));
   const [error, setError] = useState('');
   const [request] = useState(() => new ReadRequest<TimelineApplyResult>());
   const load = useCallback(async () => {
     try {
-      await request.run(taskId, signal => readTimeline(store, taskId, signal, () => protectedTaskId), () => {});
+      await request.run(taskId, signal => readTimeline(store, taskId, signal, getProtectedTaskId), () => {});
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-  }, [taskId, request, store, protectedTaskId]);
+  }, [taskId, request, store, getProtectedTaskId]);
   // A newer hover read can win the race with this chat's final refresh.
   // Keep the last published items mounted even if the LRU later evicts them.
   useLayoutEffect(() => store.subscribe(taskId, next => {
@@ -1493,6 +1493,8 @@ function App() {
     observeSidebarChanges(previous, next);
     snapshotRef.current = next; snapshotText.current = ''; setState(next);
   }, [snapshotRequest, observeSidebarChanges]);
+  // Protect the selection at cache write time without restarting other chats' reads.
+  const getProtectedTaskId = useCallback(() => selectedRef.current, []);
   const [taskPrefetcher] = useState(() => new TaskPrefetcher({
     canPrefetch: taskId => {
       if (!taskId || selectedRef.current === taskId) return false;
@@ -1503,7 +1505,7 @@ function App() {
       return Boolean(candidate && candidate.status !== 'deleting');
     },
     loadTimeline: async (taskId, signal) => {
-      await readTimeline(timelineStore, taskId, signal, () => selectedRef.current, 'low');
+      await readTimeline(timelineStore, taskId, signal, getProtectedTaskId, 'low');
       return timelineStore.get(taskId) ?? null;
     },
     loadNoteResults: async (taskId, items, meta, signal) => {
@@ -1535,11 +1537,11 @@ function App() {
           return;
         }
       }
-      await timelineRequest.run(selection, signal => readTimeline(timelineStore, selection, signal, () => selectedRef.current),
+      await timelineRequest.run(selection, signal => readTimeline(timelineStore, selection, signal, getProtectedTaskId),
         () => syncSelectedTimeline(selection));
     } catch (e) { if (selectedRef.current === selection) setTimelineError({ taskId: selection, message: e instanceof Error ? e.message : String(e) }); }
     finally { if (selectedRef.current === selection) setItemsLoading(false); }
-  }, [timelineRequest, taskPrefetcher, timelineStore, syncSelectedTimeline]);
+  }, [timelineRequest, taskPrefetcher, timelineStore, getProtectedTaskId, syncSelectedTimeline]);
   const refresh = useCallback(async (fresh = false) => {
     try {
       if (fresh) snapshotRequest.cancel();
@@ -3657,7 +3659,7 @@ function App() {
   };
   const chatContent = (item: Task) => item.id === task?.id
     ? chatActivity(item, { items: timeline.taskId === item.id ? timeline.items : timelineStore.get(item.id) || [], loading: timeline.taskId === item.id ? itemsLoading : !timelineStore.has(item.id), error: timelineError.taskId === item.id ? timelineError.message : '', retry: () => void refreshTimeline(item.id) }, true)
-    : <ChatItems key={item.id} taskId={item.id} version={`${item.updatedAt}:${item.status}`} working={ACTIVE.includes(item.status)} store={timelineStore} protectedTaskId={selected}>
+    : <ChatItems key={item.id} taskId={item.id} version={`${item.updatedAt}:${item.status}`} working={ACTIVE.includes(item.status)} store={timelineStore} getProtectedTaskId={getProtectedTaskId}>
       {history => <NoteResultsProvider task={item} items={history.items} {...noteResultRequests} openReview={() => openTask(item.id)} openChat={() => panels.reveal(chatTab(item.id), { preview: true, visible: tabOpen })}>{chatActivity(item, history, false)}</NoteResultsProvider>}
     </ChatItems>;
   // The paper's tabs: New task, its source editor, the open task's, and the
