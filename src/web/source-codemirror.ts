@@ -385,9 +385,8 @@ function findMiddleSnake(a: string[], b: string[], a0: number, a1: number, b0: n
   return null;
 }
 
-// Exact deterministic O(N + M) longest common contiguous line run via a
-// Suffix Automaton built on the shorter range — zero hashing, zero collisions,
-// and linear worst-case time even on all-identical lines.
+// Exact longest common contiguous line run via a Suffix Automaton built on the
+// shorter range — zero hashing, zero collisions, expected O(N + M) time.
 function longestCommonRun(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number): { a: number; b: number; len: number } | null {
   const n = a1 - a0, m = b1 - b0;
   if (!n || !m) return null;
@@ -457,9 +456,9 @@ function longestCommonRun(a: string[], b: string[], a0: number, a1: number, b0: 
   return { a: a0 + bestEndA - bestLen + 1, b: b0 + bestEndB - bestLen + 1, len: bestLen };
 }
 
-// Anchor split used only when edit distance exceeds 2 * MYERS_HALF_LIMIT (8,192):
-// aligns unique common lines via LIS first, then exact longest common contiguous
-// line run via Suffix Automaton so repeated/colliding interior anchors stay linear and exact.
+// Anchor split used when edit distance exceeds 2 * MYERS_HALF_LIMIT (1,024):
+// compares unique-line LIS anchors against the longest common contiguous run
+// from the Suffix Automaton and splits on whichever aligns more unchanged lines.
 function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[], depth: number) {
   if (depth >= 32) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
   const posA = new Map<string, number>(), posB = new Map<string, number>();
@@ -471,6 +470,7 @@ function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: 
     const j = posB.get(a[i]);
     if (j !== undefined && j >= 0) pairs.push({ a: i, b: j });
   }
+  const anchors: { a: number; b: number }[] = [];
   if (pairs.length) {
     const tails: number[] = [];
     const prev = new Int32Array(pairs.length).fill(-1);
@@ -483,9 +483,16 @@ function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: 
       if (lo > 0) prev[i] = tails[lo - 1];
       tails[lo] = i;
     }
-    const anchors: { a: number; b: number }[] = [];
     for (let idx = tails[tails.length - 1]; idx >= 0; idx = prev[idx]) anchors.push(pairs[idx]);
     anchors.reverse();
+  }
+  const run = longestCommonRun(a, b, a0, a1, b0, b1);
+  if (run && run.len > anchors.length) {
+    diffRange(a, b, a0, run.a, b0, run.b, out, depth + 1);
+    diffRange(a, b, run.a + run.len, a1, run.b + run.len, b1, out, depth + 1);
+    return;
+  }
+  if (anchors.length) {
     let curA = a0, curB = b0;
     for (const anchor of anchors) {
       diffRange(a, b, curA, anchor.a, curB, anchor.b, out, depth + 1);
@@ -495,11 +502,7 @@ function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: 
     diffRange(a, b, curA, a1, curB, b1, out, depth + 1);
     return;
   }
-
-  const run = longestCommonRun(a, b, a0, a1, b0, b1);
-  if (!run) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
-  diffRange(a, b, a0, run.a, b0, run.b, out, depth + 1);
-  diffRange(a, b, run.a + run.len, a1, run.b + run.len, b1, out, depth + 1);
+  out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 });
 }
 
 function diffRange(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[], depth = 0) {

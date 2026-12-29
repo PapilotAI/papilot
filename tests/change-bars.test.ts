@@ -228,6 +228,14 @@ test('problem positions survive whole-document draft restoration across file swi
   const repElapsed = performance.now() - repStarted;
   assert.ok(repElapsed < 500, `40k repeated-line restore stayed linear (took ${repElapsed.toFixed(1)}ms)`);
   assert.deepEqual(repRestored.field(problemPositions).positions.map(pos => repRestored.doc.lineAt(pos).number), [10_001, 30_000]);
+
+  // A single relocated unique line does not displace a larger unchanged repeated block.
+  const headingBase = ['heading', ...Array(20).fill('bad'), 'old'].join('\n');
+  const headingDraft = [...Array(1025).fill('new'), ...Array(20).fill('bad'), 'heading', 'changed'].join('\n');
+  const headingRestored = EditorState.create({ doc: headingBase, extensions: [problemPositions] })
+    .update({ effects: setProblemLines.of([2, 21]) }).state
+    .update({ changes: { from: 0, to: headingBase.length, insert: headingDraft }, userEvent: 'input.replace' }).state;
+  assert.deepEqual(headingRestored.field(problemPositions).positions.map(pos => headingRestored.doc.lineAt(pos).number), [1026, 1045]);
 });
 
 test('overview search marks keep full-document literal, NFKD and regex semantics without boundary artifacts', () => {
