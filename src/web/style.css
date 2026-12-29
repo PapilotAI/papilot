@@ -308,6 +308,7 @@ button.icon-button.compile-button-pill>svg.compile-ring{width:14px;height:14px;t
 .sidebar-status:empty{display:none}
 .sidebar-status:not(:empty)+.sidebar-footer{margin-block-start:0}
 .sidebar-undo-notice{display:flex;align-items:center;gap:6px;flex-shrink:0;min-width:0;margin:6px 0 2px;padding:6px 6px 6px 10px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--raised);box-shadow:var(--shadow-xs)}
+.sidebar-undo-notice[data-floating]{position:fixed;z-index:40;inset:auto max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));margin:0;width:auto;max-width:360px;color:var(--text)}
 .sidebar-undo-copy{flex:1 1 64px;min-width:0;display:flex;flex-direction:column;gap:1px}
 .sidebar-undo-label{font-size:11px;line-height:1.25;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sidebar-undo-title{font-size:12px;font-weight:500;line-height:1.3;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

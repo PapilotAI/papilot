@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
 
@@ -128,6 +129,7 @@ export class PausableDismissTimer {
 
 export interface SidebarUndoNoticeProps {
   notice: SidebarUndoItem | null;
+  floating?: boolean;
   busy?: boolean;
   durationMs?: number;
   onUndo: (notice: SidebarUndoItem) => void;
@@ -135,12 +137,13 @@ export interface SidebarUndoNoticeProps {
 }
 
 /**
- * Compact, zero-rest-chrome inline Undo notice anchored at the bottom of the
- * sidebar after archiving a task. Auto-dismisses after ~5s while pausing on
+ * Undo stays in the sidebar when visible and moves into the workspace when
+ * hidden. The same countdown follows it between locations, pausing on
  * hover, focus within, or in-flight undo. Never steals focus or intercepts Cmd+Z.
  */
 export function SidebarUndoNotice({
   notice,
+  floating = false,
   busy = false,
   durationMs = SIDEBAR_UNDO_DURATION_MS,
   onUndo,
@@ -156,12 +159,16 @@ export function SidebarUndoNotice({
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     // React can reuse the focused, hovered buttons for the next archive.
     // No new enter or focus event is guaranteed when only the title changes.
     const element = noticeRef.current;
+    if (floating && element?.showPopover && !element.matches(':popover-open')) element.showPopover();
     setHovered(Boolean(element?.matches(':hover')));
     setFocused(Boolean(element?.contains(element.ownerDocument.activeElement)));
+  }, [notice?.seq, floating]);
+
+  useEffect(() => {
     timerRef.current?.dispose();
     timerRef.current = null;
     if (!notice) return;
@@ -188,10 +195,13 @@ export function SidebarUndoNotice({
 
   if (!notice) return null;
 
-  return (
+  const content = (
     <div
       ref={noticeRef}
       className="sidebar-undo-notice"
+      data-floating={floating || undefined}
+      data-undo-scope="none"
+      popover={floating ? 'manual' : undefined}
       role="status"
       aria-live="polite"
       aria-atomic="true"
@@ -232,4 +242,5 @@ export function SidebarUndoNotice({
       </div>
     </div>
   );
+  return floating ? createPortal(content, document.body) : content;
 }

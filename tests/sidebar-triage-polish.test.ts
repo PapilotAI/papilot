@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_SHIFT_GUARD_MS,
   SidebarShiftGuard,
+  PendingSidebarMutations,
   detectShiftedBands,
   isOpenMenuTarget,
   isPointerActivatedClick,
@@ -197,13 +198,77 @@ test('detectShiftedBands guards newly-inserted visible top row and ignores offsc
 
   const guard = new SidebarShiftGuard();
   guard.reconcile(scrolledPrev, { visibleTop: 0, visibleBottom: 400 });
-  assert.equal(guard.reconcile(scrolledNext, { visibleTop: 500, visibleBottom: 900 }), false, 'offscreen reorder after scroll must not activate guard');
+  guard.recordScroll(500);
+  assert.equal(guard.reconcile(scrolledNext, { visibleTop: 500, visibleBottom: 900, maxScrollTop: 500 }), false, 'offscreen reorder after scroll must not activate guard');
   assert.equal(guard.shouldBlockPointer(570, 'visible-stationary'), false);
 });
 
 function orderedRows(ids: string) {
   return new Map([...ids].map((id, index) => [id, rowRect(index * 55)]));
 }
+
+for (const kind of ['archive', 'delete']) {
+  test(`background ${kind} at the bottom guards a Pin that moved only because scrollTop was clamped`, () => {
+    const guard = new SidebarShiftGuard();
+    const rows = orderedRows('abcdefghijklm');
+    guard.reconcile(rows, { visibleTop: 0, visibleBottom: 220, maxScrollTop: 495 });
+    guard.recordScroll(495);
+    const next = [...rows.keys()].flatMap(id => {
+      if (id !== 'm') return [{ id, archived: false }];
+      return kind === 'archive' ? [{ id, archived: true }] : [];
+    });
+    const visible = orderedRows(next.filter(row => !row.archived).map(row => row.id).join(''));
+    assert.ok(guard.reconcile(visible, { visibleTop: 440, visibleBottom: 660, maxScrollTop: 440 }));
+    assert.ok(guard.isRowGuarded('l'));
+    assert.ok(guard.shouldBlockPointer(440 + 190), 'old pointer position in the new viewport');
+    assert.equal(guard.isRowGuarded('a'), false);
+  });
+}
+
+test('removing a row above a clamped viewport leaves the same rows under the pointer', () => {
+  const guard = new SidebarShiftGuard();
+  guard.reconcile(orderedRows('abcde'), { visibleTop: 165, visibleBottom: 275, maxScrollTop: 165 });
+  assert.equal(guard.reconcile(orderedRows('bcde'), { visibleTop: 110, visibleBottom: 220, maxScrollTop: 110 }), false);
+});
+
+const sidebarSnapshot = { tasks: [...'abcd'].map(id => ({ id, title: id })), pinnedTaskIds: [] as string[] };
+for (const pollFirst of [true, false]) {
+  for (const kind of ['pin', 'archive']) {
+    test(`${kind} exempts its own transition once (${pollFirst ? 'poll' : 'POST'} first)`, () => {
+      const guard = new SidebarShiftGuard();
+      guard.reconcile(orderedRows('abcd'));
+      const mutations = new PendingSidebarMutations();
+      const settle = mutations.register(kind === 'pin' ? { taskId: 'c', pinned: true } : { taskId: 'c', archived: true });
+      const next = kind === 'pin' ? { ...sidebarSnapshot, pinnedTaskIds: ['c'] } :
+        { tasks: sidebarSnapshot.tasks.map(task => task.id === 'c' ? { ...task, archivedAt: 42 } : task) };
+      assert.equal(mutations.consume(sidebarSnapshot, sidebarSnapshot).size, 0);
+      const ids = mutations.consume(sidebarSnapshot, next, pollFirst ? undefined : settle());
+      assert.deepEqual(ids, new Set(['c']));
+      assert.equal(guard.reconcile(orderedRows(kind === 'pin' ? 'cabd' : 'abd'), undefined, ids), false);
+      assert.equal(guard.shouldBlockPointer(75, 'b'), false);
+      assert.equal(settle(), undefined);
+      assert.equal(mutations.consume(sidebarSnapshot, next).size, 0);
+    });
+  }
+}
+
+test('pending mutations require the expected field on the acted task and retire on failure', () => {
+  const mutations = new PendingSidebarMutations();
+  const undo = mutations.register({ taskId: 'c', archived: false });
+  const rename = mutations.register({ taskId: 'b', title: 'renamed' });
+  const fail = mutations.register({ taskId: 'a', pinned: true });
+  const archived = { tasks: sidebarSnapshot.tasks.map(task => task.id === 'c' ? { ...task, archivedAt: 42 } : task) };
+  assert.equal(mutations.consume(sidebarSnapshot, archived).size, 0, 'opposite transition');
+  fail();
+  const next = { tasks: sidebarSnapshot.tasks.map(task => task.id === 'b' ? { ...task, title: 'renamed' } : task), pinnedTaskIds: ['a'] };
+  const ids = mutations.consume(archived, next);
+  assert.deepEqual(ids, new Set(['b', 'c']));
+  assert.equal(undo(), undefined);
+  assert.equal(rename(), undefined);
+  const guard = new SidebarShiftGuard();
+  guard.reconcile(orderedRows('abd'));
+  assert.ok(guard.reconcile(orderedRows('bcda'), undefined, ids), 'unrelated a/d swap stays guarded');
+});
 
 test('Archive exempts only the removal commit, preserving shifts during the POST and timeline refresh', () => {
   const clock = makeFakeClock();
@@ -215,7 +280,7 @@ test('Archive exempts only the removal commit, preserving shifts during the POST
   assert.ok(guard.shouldBlockPointer(20, 'b'));
   guard.recordBlockedPointer(null, 'b', 20, 1);
   clock.advance(100);
-  assert.equal(guard.reconcile(orderedRows('bad'), undefined, 'c'), false);
+  assert.equal(guard.reconcile(orderedRows('bad'), undefined, new Set(['c'])), false);
   assert.ok(guard.shouldBlockPointer(20, 'b'), 'the removal must preserve an existing guard');
   assert.equal(guard.shouldBlockPointer(130, 'd'), false, 'only shifted background rows are guarded');
   clock.advance(401);
@@ -236,12 +301,12 @@ test('SidebarShiftGuard checks the order of all other tasks in the same commit a
   ]) {
     const guard = new SidebarShiftGuard();
     guard.reconcile(orderedRows(before));
-    assert.equal(guard.reconcile(orderedRows(expected), undefined, 'c'), false);
+    assert.equal(guard.reconcile(orderedRows(expected), undefined, new Set(['c'])), false);
     assert.equal(guard.isActive(), false);
     assert.ok(guard.reconcile(orderedRows(mixed)), 'the next poll has no grace period');
     guard.reset();
     guard.reconcile(orderedRows(before));
-    assert.ok(guard.reconcile(orderedRows(mixed), undefined, 'c'));
+    assert.ok(guard.reconcile(orderedRows(mixed), undefined, new Set(['c'])));
     assert.ok(guard.shouldBlockPointer(20, 'b'), 'unexpected replacement at the top is guarded');
   }
 });

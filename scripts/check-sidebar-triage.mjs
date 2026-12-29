@@ -147,6 +147,7 @@ async function setupFixture(options = {}) {
     notes: null,
     returnNote: null,
     archive: null,
+    afterCommit: null,
     items: new Map(),
   };
 
@@ -243,6 +244,7 @@ async function setupFixture(options = {}) {
       } else {
         snapshot.pinnedTaskIds = snapshot.pinnedTaskIds.filter(x => x !== id);
       }
+      if (holds.afterCommit) await holds.afterCommit;
       return json({ pinned: body.pinned });
     }
 
@@ -258,6 +260,7 @@ async function setupFixture(options = {}) {
       }
       const task = snapshot.tasks.find(t => t.id === id);
       if (task) task.archivedAt = body.archived ? Date.now() : undefined;
+      if (holds.afterCommit) await holds.afterCommit;
       return json(task || {});
     }
 
@@ -725,6 +728,116 @@ async function checkReplacedUndoPause() {
   }
 }
 
+async function checkBottomRemoval(kind) {
+  const { context, page, snapshot, log } = await setupFixture({ extraTasks: 9, viewport: { width: 1200, height: 520 } });
+  try {
+    await page.clock.setFixedTime(now);
+    const list = page.locator('.task-list');
+    const before = await list.evaluate(el => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop;
+    });
+    const last = page.locator('[data-task="t-extra-9"]');
+    await last.locator('.task-title').hover();
+    const pin = last.locator('.task-pin');
+    await pin.hover();
+    const box = await pin.boundingBox();
+    assert.ok(box);
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    if (kind === 'archive') snapshot.tasks.find(task => task.id === 't-extra-9').archivedAt = now;
+    else snapshot.tasks = snapshot.tasks.filter(task => task.id !== 't-extra-9');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(last).toHaveCount(0);
+    assert.ok(await list.evaluate(el => el.scrollTop) < before, 'removing the last row clamps scrollTop');
+    await page.waitForFunction(({ x, y }) =>
+      document.elementFromPoint(x, y)?.closest('.task-pin')?.closest('.task-row')?.dataset.task === 't-extra-8', { x, y });
+    await page.mouse.click(x, y);
+    await afterRender(page);
+    assert.deepEqual(log.pins, [], 'background ' + kind + ' must not pin the replacement row');
+    await expect(list).toHaveAttribute('data-shift-guarded', 'true');
+    await page.clock.setFixedTime(now + 550);
+    await page.mouse.click(x, y);
+    await expect.poll(() => log.pins).toEqual([{ id: 't-extra-8', pinned: true }]);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkMutationOrder(kind, pollFirst) {
+  const { context, page, log, holds } = await setupFixture();
+  const response = Promise.withResolvers();
+  try {
+    await page.clock.setFixedTime(now);
+    if (pollFirst) holds.afterCommit = response.promise;
+    const pin = kind === 'pin';
+    const target = page.locator(pin ? '[data-task="t-older"]' : '[data-task="t-pointerdown"]');
+    if (pin) {
+      await target.locator('.task-title').hover();
+      await target.locator('.task-pin').click();
+    } else {
+      await target.locator('.more-button').click();
+      await page.getByRole('menuitem', { name: 'Archive task', exact: true }).click();
+    }
+    await expect.poll(() => (pin ? log.pins : log.archives).length).toBe(1);
+    if (pollFirst) await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    if (pin) await expect(page.locator('.task-row').first()).toHaveAttribute('data-task', 't-older');
+    else await expect(target).toHaveCount(0);
+    const notes = page.locator('[data-task="t-notes"]');
+    await notes.locator('.task-link').click();
+    await expect(notes).toHaveClass(/\bactive\b/);
+    response.resolve();
+    if (pin) await expect(target.locator('.task-pin')).not.toHaveAttribute('aria-disabled', 'true');
+    else await expect(page.locator('.sidebar-undo-notice')).toBeVisible();
+    await expect(page.locator('.task-list')).not.toHaveAttribute('data-shift-guarded', 'true');
+  } finally {
+    response.resolve();
+    await context.close();
+  }
+}
+
+async function checkHiddenUndo(mobile) {
+  const { context, page, log } = await setupFixture(mobile
+    ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, colorScheme: 'dark' }
+    : { colorScheme: 'light' });
+  try {
+    if (!mobile) await page.getByRole('button', { name: 'Hide task list' }).click();
+    await expect(page.locator('.sidebar')).toBeHidden();
+    // Exercise Ctrl+K even on a macOS test host.
+    await page.evaluate(() => Object.defineProperty(navigator, 'platform', { value: 'Linux' }));
+    await page.keyboard.press('Control+k');
+    const palette = page.locator('dialog[data-command-palette]');
+    await palette.getByText('Current task', { exact: true }).click();
+    await palette.getByText('Archive task', { exact: true }).click();
+    await expect(palette).toBeHidden();
+    const notice = page.locator('.sidebar-undo-notice');
+    await expect(notice).toHaveCount(1);
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    await expect(notice).toHaveAttribute('role', 'status');
+    await expect(notice).toHaveAttribute('aria-live', 'polite');
+    await expect(notice).toContainText('Polish abstract');
+    await expect(page.locator('.sidebar')).toBeHidden();
+    await page.screenshot({ animations: 'disabled', path: 'test-results/sidebar-triage-undo-hidden-' + (mobile ? 'mobile' : 'desktop') + '.png' });
+    // Opening and closing the list moves the same notice between locations.
+    await page.getByRole('button', { name: 'Show task list' }).click();
+    await expect(page.locator('.sidebar .sidebar-undo-notice')).toBeInViewport({ ratio: 1 });
+    await page.getByRole('button', { name: 'Hide task list' }).click();
+    await expect(page.locator('.sidebar')).toBeHidden();
+    await expect(notice).toHaveCount(1);
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    const undo = notice.getByRole('button', { name: 'Undo' });
+    if (mobile) await undo.focus();
+    else await undo.hover();
+    await expect(notice).toHaveAttribute('data-paused', 'true');
+    if (mobile) await undo.tap();
+    else await undo.click();
+    await expect(notice).toHaveCount(0);
+    await expect(page.locator('[data-task="t-top"]')).toHaveClass(/\bactive\b/);
+    assert.deepEqual(log.archives, [{ id: 't-top', archived: true }, { id: 't-top', archived: false }]);
+  } finally {
+    await context.close();
+  }
+}
+
 async function checkArchiveReorder(phase) {
   const { context, page, snapshot, log, holds } = await setupFixture();
   const pending = Promise.withResolvers();
@@ -863,6 +976,13 @@ async function checkUndoContext() {
 }
 
 try {
+  for (const kind of ['archive', 'delete']) await checkBottomRemoval(kind);
+  for (const kind of ['pin', 'archive']) {
+    await checkMutationOrder(kind, true);
+    await checkMutationOrder(kind, false);
+  }
+  await checkHiddenUndo(false);
+  await checkHiddenUndo(true);
   await checkArchiveReorder('post');
   await checkArchiveReorder('timeline');
   await checkArchiveRefreshFailure();
@@ -1222,7 +1342,7 @@ try {
   await de.context.close();
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
-  console.log('PASS: Sidebar triage polish verified (shift guard, dblclick/open-menu/scroll-offscreen/rename, IME rename, 5s pausable Undo + async nav races, prefetch + eviction safety + select-then-leave, light/dark/mobile/de).');
+  console.log('PASS: Sidebar triage polish verified (shift guard, bottom clamping, poll-first and POST-first mutations, dblclick/open-menu/scroll-offscreen/rename, IME rename, 5s pausable Undo + hidden sidebar + async nav races, prefetch + eviction safety + select-then-leave, light/dark/mobile/de).');
 } catch (err) {
   if (errors.length) console.error('Page errors:', errors);
   throw err;

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent, type RefObject, type UIEventHandler } from 'react';
+import type { Task } from '../shared.ts';
 
 export const DEFAULT_SHIFT_GUARD_MS = 500;
 export const DEFAULT_BLOCKED_POINTER_CLICK_MS = 350;
@@ -13,6 +14,8 @@ export interface RowVerticalGeometry {
 }
 
 export interface ListViewportWindow {
+  /** Maximum scroll offset after layout. */
+  maxScrollTop?: number;
   /** Visible content start (`container.scrollTop`). */
   visibleTop: number;
   /** Visible content end (`container.scrollTop + container.clientHeight`). */
@@ -63,20 +66,13 @@ function rangesOverlap(aTop: number, aBottom: number, bTop: number, bBottom: num
   return aTop < bBottom && bTop < aBottom;
 }
 
-/**
- * Compares previous and next row vertical geometry in scroll-invariant list
- * content coordinates, projected onto the current visible viewport window.
- *
- * Any row whose `contentTop` shifted by at least half a row height contributes
- * guarded bands for both its previous and new content positions (plus any newly
- * inserted row overlapping a shifted row's previous position). Bands completely
- * outside the current visible viewport are dropped so offscreen reorders after
- * scrolling never block stationary visible rows.
- */
+/** Project the old screen positions into current content coordinates so
+ * both sets of bands can be clipped and hit-tested in the same viewport. */
 export function detectShiftedBands(
   previous: ReadonlyMap<string, RowVerticalGeometry>,
   next: ReadonlyMap<string, RowVerticalGeometry>,
   viewport?: ListViewportWindow,
+  scrollDelta = 0,
 ): ShiftDetectionResult {
   const shiftedRowIds = new Set<string>();
   const visiblePreviousShiftedBands: GuardedContentBand[] = [];
@@ -87,9 +83,10 @@ export function detectShiftedBands(
     if (!prevRect) continue;
     const rowHeight = nextRect.height > 0 ? nextRect.height : prevRect.height;
     if (rowHeight <= 0) continue;
-    const delta = Math.abs(nextRect.contentTop - prevRect.contentTop);
+    const previousTop = prevRect.contentTop + scrollDelta;
+    const delta = Math.abs(nextRect.contentTop - previousTop);
     if (delta >= rowHeight / 2) {
-      const prevBand = clipBand({ top: prevRect.contentTop, bottom: prevRect.contentTop + prevRect.height }, viewport);
+      const prevBand = clipBand({ top: previousTop, bottom: previousTop + prevRect.height }, viewport);
       const nextBand = clipBand({ top: nextRect.contentTop, bottom: nextRect.contentTop + nextRect.height }, viewport);
       if (prevBand || nextBand) {
         if (nextBand) {
@@ -108,7 +105,8 @@ export function detectShiftedBands(
   // any surviving row. Its old slot still needs the same pointer protection.
   for (const [id, rect] of previous) {
     if (next.has(id)) continue;
-    const band = clipBand({ top: rect.contentTop, bottom: rect.contentTop + rect.height }, viewport);
+    const top = rect.contentTop + scrollDelta;
+    const band = clipBand({ top, bottom: top + rect.height }, viewport);
     if (band) visiblePreviousShiftedBands.push(band);
   }
 
@@ -150,6 +148,50 @@ export function isOpenMenuTarget(target: EventTarget | null | undefined): boolea
   return Boolean(element?.closest(OPEN_MENU_TARGET_SELECTOR));
 }
 
+type SidebarSnapshot = { tasks: Pick<Task, 'id' | 'title' | 'archivedAt'>[]; pinnedTaskIds?: string[] };
+export type SidebarMutation = { taskId: string } & (
+  | { pinned: boolean }
+  | { archived: boolean }
+  | { title: string }
+  | { created: true }
+);
+
+function matchesMutation(change: SidebarMutation, previous: SidebarSnapshot, next: SidebarSnapshot): boolean {
+  const { taskId } = change;
+  const before = previous.tasks.find(task => task.id === taskId);
+  const after = next.tasks.find(task => task.id === taskId);
+  if ('created' in change) return !before && Boolean(after);
+  if (!before || !after) return false;
+  if ('pinned' in change) return Boolean(previous.pinnedTaskIds?.includes(taskId)) !== change.pinned &&
+    Boolean(next.pinnedTaskIds?.includes(taskId)) === change.pinned;
+  if ('archived' in change) return Boolean(before.archivedAt) !== change.archived && Boolean(after.archivedAt) === change.archived;
+  return before.title !== change.title && after.title === change.title;
+}
+
+/** A poll can publish the user's change before the POST returns. Only the
+ * first accepted snapshot with the expected transition owns the exemption. */
+export class PendingSidebarMutations {
+  private pending = new Set<SidebarMutation>();
+
+  register(change: SidebarMutation) {
+    this.pending.add(change);
+    // On success, hand an unobserved change to the response's own snapshot.
+    // Failure simply drops it. A later poll cannot inherit the exemption.
+    return () => this.pending.delete(change) ? change : undefined;
+  }
+
+  consume(previous: SidebarSnapshot, next: SidebarSnapshot, confirmed?: SidebarMutation): Set<string> {
+    const ids = new Set<string>();
+    for (const change of this.pending) {
+      if (!matchesMutation(change, previous, next)) continue;
+      this.pending.delete(change);
+      ids.add(change.taskId);
+    }
+    if (confirmed && matchesMutation(confirmed, previous, next)) ids.add(confirmed.taskId);
+    return ids;
+  }
+}
+
 export interface SidebarShiftGuardOptions {
   guardMs?: number;
   blockedPointerClickMs?: number;
@@ -163,6 +205,7 @@ export class SidebarShiftGuard {
   private readonly blockedDblClickMs: number;
   private readonly now: () => number;
 
+  private lastScrollTop = 0;
   private previousRects = new Map<string, RowVerticalGeometry>();
   private shifts: (ShiftDetectionResult & { expiresAt: number })[] = [];
   private blockedPointer: (BlockedPointerRecord & { pointerId: number }) | null = null;
@@ -182,30 +225,40 @@ export class SidebarShiftGuard {
   }
 
   reset(): void {
+    this.lastScrollTop = 0;
     this.previousRects = new Map();
     this.clearGuard();
   }
 
   /** Refreshes stored content geometry without activating the guard (e.g. after resize). */
-  refreshBaseline(nextRects: Map<string, RowVerticalGeometry>): void {
+  refreshBaseline(nextRects: Map<string, RowVerticalGeometry>, viewport?: ListViewportWindow): void {
     this.previousRects = nextRects;
+    this.lastScrollTop = viewport?.visibleTop ?? 0;
   }
 
-  reconcile(nextRects: Map<string, RowVerticalGeometry>, viewport?: ListViewportWindow, changedTaskId?: string): boolean {
+  recordScroll(scrollTop: number): void {
+    this.lastScrollTop = scrollTop;
+  }
+
+  reconcile(nextRects: Map<string, RowVerticalGeometry>, viewport?: ListViewportWindow, changedTaskIds?: ReadonlySet<string>): boolean {
     const previous = this.previousRects;
-    this.previousRects = nextRects;
+    // Layout clamps scrollTop synchronously, before the scroll event. A
+    // genuine scroll within the new range must not look like a row shift.
+    const scrollDelta = viewport?.maxScrollTop !== undefined && this.lastScrollTop > viewport.maxScrollTop
+      ? viewport.visibleTop - this.lastScrollTop : 0;
+    this.refreshBaseline(nextRects, viewport);
 
     if (previous.size === 0 || nextRects.size === 0) return false;
-    // A user edit can insert, remove or move one row. Any other difference
+    // Ignore only rows changed by the user. Any other difference
     // in DOM order is a background change, even in the same React commit.
     // Existing bands and held presses keep their original lifetimes.
-    if (changedTaskId) {
-      const before = [...previous.keys()].filter(id => id !== changedTaskId);
-      const after = [...nextRects.keys()].filter(id => id !== changedTaskId);
+    if (changedTaskIds?.size) {
+      const before = [...previous.keys()].filter(id => !changedTaskIds.has(id));
+      const after = [...nextRects.keys()].filter(id => !changedTaskIds.has(id));
       if (before.length === after.length && before.every((id, i) => id === after[i])) return false;
     }
 
-    const shift = detectShiftedBands(previous, nextRects, viewport);
+    const shift = detectShiftedBands(previous, nextRects, viewport, scrollDelta);
     if (!shift.bands.length) return false;
 
     // Each shift owns its bands and row ids for exactly one guard interval.
@@ -319,6 +372,7 @@ function measureTaskRows(container: HTMLElement): { rects: Map<string, RowVertic
   return {
     rects,
     viewport: {
+      maxScrollTop: Math.max(0, container.scrollHeight - container.clientHeight),
       visibleTop: scrollTop,
       visibleBottom: scrollTop + container.clientHeight,
     },
@@ -339,8 +393,8 @@ function rowIdFromTarget(target: EventTarget | null): string | null {
 export interface UseSidebarShiftGuardResult {
   listRef: RefObject<HTMLElement | null>;
   active: boolean;
-  markUserAction: (taskId: string) => void;
   reset: () => void;
+  onScroll: UIEventHandler<HTMLElement>;
   onPointerDownCapture: (event: ReactPointerEvent<HTMLElement>) => void;
   onClickCapture: (event: ReactMouseEvent<HTMLElement>) => void;
   onDoubleClickCapture: (event: ReactMouseEvent<HTMLElement>) => void;
@@ -355,6 +409,7 @@ export interface UseSidebarShiftGuardResult {
 export function useSidebarShiftGuard(
   orderSignature: string,
   resetSignature: string,
+  change: ReadonlySet<string> | undefined,
   guardMs: number = DEFAULT_SHIFT_GUARD_MS,
 ): UseSidebarShiftGuardResult {
   const listRef = useRef<HTMLElement | null>(null);
@@ -392,7 +447,8 @@ export function useSidebarShiftGuard(
     const container = listRef.current;
     if (!container || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (listRef.current) guardRef.current?.refreshBaseline(measureTaskRows(listRef.current).rects);
+      const { rects, viewport } = measureTaskRows(container);
+      guardRef.current?.refreshBaseline(rects, viewport);
     });
     observer.observe(container);
     return () => observer.disconnect();
@@ -406,14 +462,12 @@ export function useSidebarShiftGuard(
 
   // Batch the marker with the state update it describes. Consume it even
   // when the row order stays the same so no later poll inherits it.
-  const [change, setChange] = useState<{ taskId: string }>();
   const lastChange = useRef(change);
-  const markUserAction = useCallback((taskId: string) => setChange({ taskId }), []);
 
   useLayoutEffect(() => {
     const guard = guardRef.current!;
     const container = listRef.current;
-    const changedTaskId = lastChange.current === change ? undefined : change?.taskId;
+    const changedTaskIds = lastChange.current === change ? undefined : change;
     lastChange.current = change;
     if (lastResetRef.current !== resetSignature) {
       lastResetRef.current = resetSignature;
@@ -428,7 +482,7 @@ export function useSidebarShiftGuard(
     }
     if (!container) return;
     const measured = measureTaskRows(container);
-    const activated = guard.reconcile(measured.rects, measured.viewport, changedTaskId);
+    const activated = guard.reconcile(measured.rects, measured.viewport, changedTaskIds);
     if (activated) {
       setActive(true);
       clearTimer();
@@ -486,7 +540,7 @@ export function useSidebarShiftGuard(
   return {
     listRef,
     active,
-    markUserAction,
+    onScroll: event => guardRef.current?.recordScroll(event.currentTarget.scrollTop),
     reset,
     onPointerDownCapture,
     onClickCapture,
