@@ -306,6 +306,16 @@ export interface Skill { output?: 'annotations'; id: string; name: string; descr
 export interface AgentQuestionOption { label: string; description?: string }
 export interface AgentQuestion { id: string; header?: string; question: string; options?: AgentQuestionOption[]; multiSelect?: boolean; isOther?: boolean; isSecret?: boolean; secret?: boolean }
 export const isSecretQuestion = (question: Pick<AgentQuestion, 'isSecret' | 'secret'>) => Boolean(question?.isSecret || question?.secret);
+// The answer protocol sends trimmed labels, without descriptions or IDs.
+// Keep the first occurrence in display order for each possible answer.
+export function questionOptions(question: AgentQuestion) {
+  const options = new Map<string, AgentQuestionOption>();
+  for (const option of question.options ?? []) {
+    const label = typeof option?.label === 'string' ? option.label.trim() : '';
+    if (label && !options.has(label)) options.set(label, { ...option, label });
+  }
+  return [...options.values()];
+}
 // Drafts and replies use object keys, so IDs must be distinct strings.
 export function hasUniqueQuestionIds(questions: readonly AgentQuestion[]): boolean {
   if (!Array.isArray(questions)) return false;

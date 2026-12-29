@@ -2416,6 +2416,79 @@ for (const flag of ['secret', 'isSecret']) {
   }
 }
 
+for (const flag of ['secret', 'isSecret']) {
+  for (const timing of ['early', 'late', 'public']) {
+    test(`Claude downstream tool failures respect turn privacy after reopening (${flag}, ${timing})`, async () => {
+      const { turn, task, rows } = await reopenedClaudeTurn(async function* ({ options }) {
+        const key = { question: 'Key?', [flag]: timing === 'early' };
+        const reply = await options.canUseTool('AskUserQuestion', { questions: [key] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+        const token = reply.updatedInput.answers['Key?'];
+        yield { type: 'assistant', message: { id: 'check', content: [
+          { type: 'tool_use', id: 'verify', name: 'mcp__example__verify', input: { token, query: token } },
+          { type: 'tool_use', id: 'check', name: 'Bash', input: { command: 'check-token' } },
+        ] } };
+        yield { type: 'user', message: { content: ['verify', 'check'].map(tool_use_id => ({
+          type: 'tool_result', tool_use_id, is_error: true, content: 'Invalid token: ' + token,
+        })) } };
+        if (timing === 'late') yield { type: 'assistant', message: { id: 'late', content: [
+          { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions: [{ ...key, [flag]: true }] } },
+        ] } };
+        yield { type: 'result', subtype: 'success', is_error: false };
+      });
+      assert.equal(turn.status, 'completed');
+      const failed = rows.find(item => item.id === `${task.id}:${turn.id}:verify`)!;
+      assert.equal(failed.status, 'failed');
+      assert.equal(failed.text, timing === 'public' ? 'mcp__example__verify private-fixture' : 'mcp__example__verify');
+      const command = rows.find(item => item.id === `${task.id}:${turn.id}:check`)!;
+      assert.equal(command.status, 'failed');
+      for (const row of [failed, command]) assert.equal(row.detail, timing === 'public' ? 'Invalid token: private-fixture' : undefined);
+      if (timing !== 'public') assert.doesNotMatch(JSON.stringify([rows, task]), /private-fixture/);
+    });
+  }
+}
+
+for (const early of [false, true]) test(`Claude synthetic errors retire streams under other message IDs after reopening (early privacy: ${early})`, async () => {
+  const { turn, task, rows } = await reopenedClaudeTurn(async function* ({ options }) {
+    const key = { question: 'Key?', isSecret: early };
+    const reply = await options.canUseTool('AskUserQuestion', { questions: [key] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+    const text = 'Rejected ' + reply.updatedInput.answers['Key?'];
+    yield { type: 'stream_event', event: { type: 'message_start', message: { id: 'm' } } };
+    yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } };
+    yield { type: 'assistant', error: 'invalid_request', message: { id: 'synthetic', content: [{ type: 'text', text }] } };
+    if (!early) yield { type: 'assistant', message: { id: 'late', content: [
+      { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions: [{ ...key, isSecret: true }] } },
+    ] } };
+    yield { type: 'assistant', message: { id: 'retry', content: [{ type: 'text', text: 'Done.' }] } };
+    yield { type: 'result', subtype: 'success', is_error: false };
+  });
+  assert.equal(turn.status, 'completed');
+  assert.deepEqual(rows.filter(item => item.type === 'assistant').map(item => [item.text, item.status]), [
+    ...Array(early ? 1 : 2).fill([PRIVATE_TURN_FAILURE.error, 'completed']), ['Done.', 'completed'],
+  ]);
+  assert.doesNotMatch(JSON.stringify([rows, task]), /private-fixture/);
+  assert.equal(openTurns(rows.map(item => [item]), task).has(turn.id), false);
+});
+
+test('Claude UUID-less reply replay leaves a different active stream intact after reopening', async () => {
+  const { turn, task, rows } = await reopenedClaudeTurn(async function* () {
+    const id = 'm';
+    const delta = (text: string) => ({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
+    const final = (text: string) => ({ type: 'assistant', message: { id, content: [{ type: 'text', text }] } });
+    yield { type: 'stream_event', event: { type: 'message_start', message: { id } } };
+    yield delta('First.');
+    yield final('First.');
+    yield delta('Second');
+    yield final('First.');
+    yield final('Second reply.');
+    yield { type: 'result', subtype: 'success', is_error: false };
+  });
+  assert.equal(turn.status, 'completed');
+  assert.deepEqual(rows.filter(item => item.type === 'assistant').map(item => [item.text, item.status]), [
+    ['First.', 'completed'], ['Second reply.', 'completed'],
+  ]);
+  assert.equal(openTurns(rows.map(item => [item]), task).has(turn.id), false);
+});
+
 test('Claude repeated final text closes the reused stream after reopening', async () => {
   const { turn, task, rows } = await reopenedClaudeTurn(async function* () {
     const id = 'msg_repeat';
@@ -2694,7 +2767,7 @@ test('several answers reach the agent, and answers stay in the conversation once
     assert.equal(parts.params.questions[0].multiSelect, true);
     assert.throws(() => f.workspace.answer(parts.id, { answers: { parts: [], tone: 'Plain', key: 'k' } }), /Answer every question/);
     assert.throws(() => f.workspace.answer(parts.id, { answers: { parts: ['Model'], tone: ['Plain', 'Formal'], key: 'k' } }), /Choose one answer/);
-    f.workspace.answer(parts.id, { answers: { parts: ['Introduction', ' Model '], tone: 'Plain', key: 'secret-value' } });
+    f.workspace.answer(parts.id, { answers: { parts: ['Introduction', ' Model ', 'Model'], tone: 'Plain', key: 'secret-value' } });
     assert.deepEqual((claude.replies.at(-1) as any).result.answers, { parts: { answers: ['Introduction', 'Model'] }, tone: { answers: ['Plain'] }, key: { answers: ['secret-value'] } });
     assert.deepEqual(recorded().map(item => [item.type, item.meta!.answered]), [['answer', [{ question: 'Which sections?', answers: ['Introduction', 'Model'] }, { question: 'What tone?', answers: ['Plain'] }, { question: 'API key?', answers: [], secret: true }]]]);
     assert.doesNotMatch(JSON.stringify(f.store.items(f.task.id)), /secret-value/);
@@ -2730,7 +2803,8 @@ test('several answers reach the agent, and answers stay in the conversation once
         const saved = f.store.item(f.task.id, f.task.id + ':turn-new:' + id)!;
         assert.equal(saved.status, status);
         assert.deepEqual(saved.meta!.answered![0].answers, isSecret ? [] : ['Model']);
-        assert.equal(saved.detail, isSecret ? undefined : 'Could not deliver answer');
+        // This turn already included the private API key, even for public siblings.
+        assert.equal(saved.detail, undefined);
       }
     }
     assert.doesNotMatch(JSON.stringify(f.store.items(f.task.id)), /secret-value/);

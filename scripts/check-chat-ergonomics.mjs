@@ -950,6 +950,26 @@ async function slowSend() {
   console.log('PASS: A send that completes late does not let a question in mid-sentence');
 }
 
+async function duplicateOptions() {
+  const options = [{ label: 'Model', description: 'First' }, { label: 'Model', description: 'Second' }, { label: 'Proofs' }];
+  const requests = [ask('duplicate-options', { ...parts, options }, { ...tone, options })];
+  const { page, panel, context, answers } = await open({ status: 'waiting_input', requests });
+  const card = panel.locator('.request-card');
+  await expect(card.getByRole('checkbox')).toHaveCount(2);
+  await card.getByRole('checkbox', { name: 'Model First' }).click();
+  await expect(card.locator('input:checked')).toHaveCount(1);
+  await snap(page, 'duplicate-options');
+  await card.getByRole('button', { name: 'Continue' }).click();
+  await page.keyboard.press('2');
+  await expect(card.getByRole('button', { name: 'Proofs' })).toBeFocused();
+  await expect(card.locator('[aria-pressed="true"] .answer-label')).toHaveText(['Proofs']);
+  await card.getByRole('button', { name: 'Reply to Codex' }).click();
+  await expect.poll(() => answers.length).toBe(1);
+  assert.deepEqual(answers[0].answers, { parts: ['Model'], tone: 'Proofs' });
+  await context.close();
+  console.log('PASS: Repeated labels have one control, keyboard shortcut and submitted value');
+}
+
 async function questionFocus() {
   const choice = { id: 'choice', question: 'Which version?', options: [{ label: 'Alpha' }, { label: 'Beta' }] };
   const duplicate = ask('invalid', { id: 'value', question: 'Key?', isSecret: true }, { id: 'value', question: 'Name?' });
@@ -1193,7 +1213,7 @@ async function mobile(theme) {
 
 try {
   // Each part has a page of its own; name some on the command line to run only those.
-  const parts = { formulas, adjacentFormulas, structuredFormulas, multilineFormulas, horizontalTouch, copyQuestion, copyOption, copyPlainOptions: () => copyOption(true), copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldDispatch, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  const parts = { formulas, adjacentFormulas, structuredFormulas, multilineFormulas, horizontalTouch, copyQuestion, copyOption, copyPlainOptions: () => copyOption(true), copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldDispatch, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, duplicateOptions, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
   // Some scenarios already open several workspaces. Starting all of them
   // together can starve the upload and keyboard timers on shared runners.
   for (const name of named.length ? named : Object.keys(parts)) await parts[name]();

@@ -52,9 +52,10 @@ export class ClaudeText {
     for (const [id, block] of this.pending) if (block.message === message) yield id;
   }
 
-  *retirePending(message: string) {
-    for (const id of this.pendingIds(message)) {
-      const { text } = this.pending.get(id)!;
+  // A synthetic error can have its own message ID. All outstanding
+  // top-level streams belong to the interrupted attempt.
+  *retirePending() {
+    for (const [id, { text }] of this.pending) {
       this.pending.delete(id);
       // Reserve the ID without treating partial text as a replayable final.
       this.completed.set(id, { kind: 'retired' });
@@ -89,9 +90,9 @@ export class ClaudeText {
     const stream = this.streamId(message, index);
     const match = this.matchingStream(message, stream, text);
     const sameIndex = this.pending.has(stream) ? stream : undefined;
-    // A UUID-less diagnostic replay can land on an unrelated retry. Check
-    // its identity before using the index as a replacement fallback.
-    if (!envelope && !match && (diagnostic || !sameIndex)) {
+    // A UUID-less replay can land on an unrelated stream at the same
+    // index. Only a matching prefix takes precedence over a known final.
+    if (!envelope && !match) {
       const existing = [...this.completed].findLast(([, block]) =>
         block.kind === kind && block.message === message && block.index === index && block.text === text);
       if (existing) return { id: existing[0], replayed: true };

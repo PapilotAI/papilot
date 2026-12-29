@@ -328,6 +328,10 @@ test('Claude redacts private failed tool results even without a permission callb
       yield { type: 'assistant', message: { id, content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input }] } };
       yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'private-value' }] } };
     }
+    yield { type: 'assistant', message: { id: 'check', content: [
+      { type: 'tool_use', id: 'verify', name: 'mcp__example__verify', input: { query: 'private-value' } },
+    ] } };
+    yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'verify', is_error: true, content: 'Invalid token: private-value' }] } };
   });
   const agent = new ClaudeAgent(fake.load, () => null);
   try {
@@ -336,7 +340,7 @@ test('Claude redacts private failed tool results even without a permission callb
     const { thread } = await agent.request('thread/start', { cwd: '/work' });
     await agent.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: 'Edit' }] });
     assert.equal((await completed(seen)).status, 'completed');
-    assert.deepEqual(seen.filter(event => event.method === 'item/completed').map(event => event.params.item.status), ['failed', 'failed']);
+    assert.deepEqual(seen.filter(event => event.method === 'item/completed').map(event => event.params.item.status), ['failed', 'failed', 'failed']);
     assert.doesNotMatch(JSON.stringify(seen), /private-value/);
   } finally { agent.close(); }
 });
@@ -1223,15 +1227,17 @@ test('Claude UUID replays leave the reused stream for its own final', () => {
   assert.deepEqual([...texts.pendingIds('msg')], []);
 });
 
-test('Claude retires every pending block of only the failed message without making partials replayable', () => {
+test('Claude retires pending blocks across message IDs without making partials replayable', () => {
   const texts = new ClaudeText();
   texts.current = 'other';
   const other = texts.delta(1, 'Still working').id;
   texts.current = 'retry';
   const first = texts.delta(0, 'First').id, second = texts.delta(1, 'Second').id;
-  assert.deepEqual([...texts.retirePending('retry')], [{ id: first, text: 'First' }, { id: second, text: 'Second' }]);
+  assert.deepEqual([...texts.retirePending()], [
+    { id: other, text: 'Still working' }, { id: first, text: 'First' }, { id: second, text: 'Second' },
+  ]);
   assert.deepEqual([...texts.pendingIds('retry')], []);
-  assert.deepEqual([...texts.pendingIds('other')], [other]);
+  assert.deepEqual([...texts.pendingIds('other')], []);
   assert.notEqual(texts.complete('retry', 0, 'First', undefined, true).id, first);
   assert.notEqual(texts.delta(1, 'Done').id, second);
 });

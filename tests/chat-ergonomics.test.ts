@@ -395,6 +395,18 @@ test('one choice replaces the last, several toggle, and typed answers follow the
   assert.equal(isAnswered(writeAnswer({}, scope, '  '), scope), false);
 });
 
+test('duplicate option labels represent one answer for single and multiple choice', () => {
+  const options = [{ label: 'Model', description: 'First' }, { label: 'Model', description: 'Second' }, { label: 'Proofs' }];
+  for (const multiSelect of [true, false]) {
+    const question = { ...scope, options, multiSelect };
+    const draft = chooseOption({}, question, 'Model');
+    assert.deepEqual(answersTo(draft, question), ['Model']);
+    assert.deepEqual(answerPayload(draft, [question]), { scope: multiSelect ? ['Model'] : 'Model' });
+    assert.deepEqual(answersTo(chooseOption(draft, question, 'Proofs'), question), multiSelect ? ['Model', 'Proofs'] : ['Proofs']);
+    assert.deepEqual(answersTo(writeAnswer(draft, question, ' Model '), question), ['Model']);
+  }
+});
+
 test('a public question cannot read a private draft or submit a duplicate ID in either order', () => {
   const key = { id: 'value', question: 'Key?', isSecret: true };
   const name = { id: 'value', question: 'Name?', isSecret: false };

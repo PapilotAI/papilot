@@ -298,6 +298,22 @@ for (const [answer, optionId] of [['Model', 'model'], ['Skip', 'skip']]) {
   });
 }
 
+test('Kimi cancels ambiguous labels instead of choosing between permission IDs', { timeout: 5000 }, async () => {
+  const f = fixture((m, rpc) => {
+    const request = ask(m.params.sessionId, 'question');
+    request.params.options[1].name = ' Skip ';
+    rpc.send(request);
+    rpc.reply(m.id, { stopReason: 'end_turn' });
+  });
+  try {
+    await f.agent.start();
+    await run(f.agent, await thread(f.agent));
+    await tick();
+    assert.deepEqual(f.requests, []);
+    assert.deepEqual(f.calls.find(call => call.id === 'question' && !call.method).result.outcome, { outcome: 'cancelled' });
+  } finally { f.agent.close(); }
+});
+
 // A fake ACP agent for any profile: initialize, session/new with the given
 // session result, and prompts answered by onPrompt.
 function profileFixture(profile: typeof ACP_PROFILES[keyof typeof ACP_PROFILES], session: any, onPrompt: (message: any, rpc: ReturnType<typeof peer>) => void,

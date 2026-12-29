@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { hasUniqueQuestionIds, isSecretQuestion, type AgentQuestion, type AnsweredQuestion, type PendingRequest, type TimelineItem } from '../shared.ts';
+import { hasUniqueQuestionIds, isSecretQuestion, questionOptions, type AgentQuestion, type AnsweredQuestion, type PendingRequest, type TimelineItem } from '../shared.ts';
 import { isImeComposing } from './composer.ts';
 import { EDITABLE_SELECTOR, isRegionUsable, POPOVER_OVERLAY_SELECTOR, resolveFindRegion } from './find-scope.ts';
 import { copyWithFormulas } from './formula-text.ts';
@@ -52,6 +52,7 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
   const [step, setStep] = useState(() => Math.max(0, questions.findIndex(question => !isAnswered(draft, question))));
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [ownFocused, setOwnFocused] = useState(false);
   const question = questions[step] as AgentQuestion | undefined;
+  const options = question ? questionOptions(question) : [];
   const next = nextOpenQuestion(draft, questions, step), answered = Boolean(question && isAnswered(draft, question));
 
   function cancelAdvance() { if (advance.current !== null) viewOf(card.current).clearTimeout(advance.current); advance.current = null; }
@@ -98,7 +99,7 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
   // Digits answer from anywhere in this chat. In a text field they are typed,
   // so there Alt goes with them.
   const keys = useRef({ choose, confirm, options: [] as string[], primary });
-  keys.current = { choose, confirm, options: question?.options?.map(option => option.label) ?? [], primary };
+  keys.current = { choose, confirm, options: options.map(option => option.label), primary };
   useEffect(() => {
     const panel = panelRef.current;
     if (!panel || !questions.length) return;
@@ -180,7 +181,7 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
     </header>
     <div className="request-body question" key={question.id} role="group" aria-labelledby={label}>
       <div className="question-text markdown" id={label}><Markdown text={question.question || question.header || ''}/></div>
-      {question.options && question.options.length > 0 && <div className="answer-options">{question.options.map((option, index) => {
+      {options.length > 0 && <div className="answer-options">{options.map((option, index) => {
         const chosen = answer.selected.includes(option.label);
         const text = <span className="answer-text">
           <span className="answer-label"><MarkdownInline text={option.label}/></span>
@@ -200,7 +201,7 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
                 choose(option.label);
               }}>{text}{badge(index)}</button>;
       })}</div>}
-      {takesOwnAnswer(question) && <input className="question-own" type={isSecretQuestion(question) ? 'password' : 'text'} autoComplete="off" aria-labelledby={label} disabled={busy} placeholder={question.options?.length ? t('Or type your own answer') : t('Type your answer')} value={answer.custom}
+      {takesOwnAnswer(question) && <input className="question-own" type={isSecretQuestion(question) ? 'password' : 'text'} autoComplete="off" aria-labelledby={label} disabled={busy} placeholder={options.length ? t('Or type your own answer') : t('Type your answer')} value={answer.custom}
         onFocus={() => setOwnFocused(true)} onBlur={() => setOwnFocused(false)}
         onKeyDown={event => { if (event.key === 'Enter' && isImeComposing(event.nativeEvent)) event.preventDefault(); }}
         onChange={event => { cancelAdvance(); setDraft(writeAnswer(draft, question, event.target.value)); }}/>}

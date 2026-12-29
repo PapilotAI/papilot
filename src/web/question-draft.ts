@@ -1,4 +1,4 @@
-import { hasUniqueQuestionIds, isSecretQuestion, type AgentQuestion } from '../shared.ts';
+import { hasUniqueQuestionIds, isSecretQuestion, questionOptions, type AgentQuestion } from '../shared.ts';
 
 // The answers being given to an agent's questions, before they are sent.
 export interface QuestionAnswer { selected: string[]; custom: string; secret?: true }
@@ -20,7 +20,7 @@ function setAnswer(draft: AnswerDraft, question: AgentQuestion, answer: Question
 }
 
 /** A question without an "Other" choice only takes its own options. */
-export const takesOwnAnswer = (question: AgentQuestion) => question.isOther !== false || !question.options?.length;
+export const takesOwnAnswer = (question: AgentQuestion) => question.isOther !== false || !questionOptions(question).length;
 
 /** Picks an option. One answer replaces the last; several toggle. */
 export function chooseOption(draft: AnswerDraft, question: AgentQuestion, label: string): AnswerDraft {
@@ -38,7 +38,10 @@ export function writeAnswer(draft: AnswerDraft, question: AgentQuestion, custom:
 /** The answers as given: options in the order they were offered, then the author's own. */
 export function answersTo(draft: AnswerDraft, question: AgentQuestion): string[] {
   const { selected, custom } = answerTo(draft, question);
-  return [...(question.options ?? []).map(option => option.label).filter(label => selected.includes(label)), custom.trim()].filter(Boolean);
+  const answers = questionOptions(question).map(option => option.label).filter(label => selected.includes(label));
+  const own = custom.trim();
+  if (own && !answers.includes(own)) answers.push(own);
+  return answers;
 }
 
 export const isAnswered = (draft: AnswerDraft, question: AgentQuestion) => answersTo(draft, question).length > 0;

@@ -241,12 +241,12 @@ function reconcilePrivacy(declared: ClaudeQuestion[], questions: ClaudeQuestion[
 export const PRIVATE_TURN_FAILURE = { error: 'Error details are hidden to protect a private answer.' };
 
 class ClaudeTools {
-  readonly items = new Map<string, Item>();
+  readonly items = new Map<string, { name: string; item: Item }>();
   readonly questions = new Map<string, { requestId: string; questions: ClaudeQuestion[]; indices: Set<number> }>();
   private readonly secret = new Set<string>();
   private readonly parents = new Map<string, string>();
   private readonly declarations = new Map<string, ClaudeQuestion[][]>();
-  private readonly diagnostics = new Set<string>();
+  private readonly diagnostics = new Map<string, string>();
 
   constructor(private redact: (id: string, text: string) => void) {}
 
@@ -263,11 +263,12 @@ class ClaudeTools {
   private protect(id: string | undefined) {
     while (id && !this.secret.has(id)) {
       this.secret.add(id);
+      this.diagnostics.delete(id);
       // The SDK may identify a question or an ancestor after its failure.
       this.redact(id, this.toolLabel(id));
       id = this.parents.get(id);
     }
-    for (const message of this.diagnostics) this.redact(message, PRIVATE_TURN_FAILURE.error);
+    for (const [id, label] of this.diagnostics) this.redact(id, label);
     this.diagnostics.clear();
   }
 
@@ -297,19 +298,31 @@ class ClaudeTools {
 
   diagnostic(error: string) { return this.privateTurn ? PRIVATE_TURN_FAILURE.error : error; }
 
-  trackDiagnostic(id: string) {
-    if (this.privateTurn) this.redact(id, PRIVATE_TURN_FAILURE.error);
-    else this.diagnostics.add(id);
+  trackDiagnostic(id: string, label = PRIVATE_TURN_FAILURE.error) {
+    if (this.privateTurn) this.redact(id, label);
+    else this.diagnostics.set(id, label);
   }
 
   private toolLabel(id: string) {
     return this.questions.has(id) || this.declarations.has(id) ? 'AskUserQuestion' : 'Agent';
   }
 
-  redactedTool(id: string, status: string): Item | undefined {
-    if (!this.secret.has(id)) return;
-    const text = this.toolLabel(id);
-    return { id, type: 'toolCall', status, text, privateDelegate: text === 'Agent' };
+  redactedTool(item: Item, name: string, status: string): Item | undefined {
+    const { id, type } = item;
+    if (this.secret.has(id)) {
+      const text = this.toolLabel(id);
+      return { id, type: 'toolCall', status, text, privateDelegate: text === 'Agent' };
+    }
+    // A sibling tool can repeat an answer in its target or failure. Hide
+    // targets from the start of a private call and remember earlier failures
+    // by their safe tool name in case privacy is declared later.
+    if (type !== 'toolCall' && type !== 'commandExecution') return;
+    if (!this.privateTurn) {
+      if (status === 'failed') this.trackDiagnostic(id, name);
+      return;
+    }
+    if (status === 'completed') return;
+    return { id, type, status, ...(type === 'commandExecution' ? { command: name } : { text: name }) };
   }
 }
 interface ClaudeLogin { loggedIn?: boolean; authMethod?: string; apiProvider?: string; email?: string; subscriptionType?: string }
@@ -593,7 +606,7 @@ export class ClaudeAgent extends Adapter {
           }
           // The SDK can ask without a top-level tool_use, including from a
           // subagent. Its result still belongs to the author's answer.
-          if (question) tools.items.set(toolUseID, toolItem(toolUseID, name, {}));
+          if (question) tools.items.set(toolUseID, { name, item: toolItem(toolUseID, name, {}) });
           const privateIndices = question ? tools.request(toolUseID, id, questions) : undefined;
           this.approvals.set(id, { resolve, input, kind: question ? 'question' : 'tool', questions: prompts });
           signal.addEventListener('abort', () => { if (this.approvals.delete(id)) { resolve({ behavior: 'deny', message: 'The turn was stopped.' }); this.notify('serverRequest/resolved', { threadId: turn.threadId, requestId: id }); } }, { once: true });
@@ -654,17 +667,18 @@ export class ClaudeAgent extends Adapter {
           }
           if (message.parent_tool_use_id) return;
           // A result may have settled the callback before the declaration.
-          const previous = tools.items.get(block.id);
+          const previous = tools.items.get(block.id)?.item;
           if (previous && previous.status !== 'inProgress') return;
-          const item = tools.redactedTool(block.id, 'inProgress') ?? toolItem(block.id, block.name, input);
-          tools.items.set(block.id, item);
+          const raw = toolItem(block.id, block.name, input);
+          const item = tools.redactedTool(raw, block.name, 'inProgress') ?? raw;
+          tools.items.set(block.id, { name: block.name, item });
           this.item(turn, item, false);
         }
       });
       // A textless error or any fresh block supersedes unmatched streams.
       // Only an entirely replayed diagnostic leaves a retry intact.
       if (diagnostic && processText && (!sawText || freshText)) {
-        for (const { id, text } of texts.retirePending(message.message.id)) {
+        for (const { id, text } of texts.retirePending()) {
           if (!text.trim()) continue;
           tools.trackDiagnostic(id);
           if (!tools.privateTurn) this.item(turn, { id, type: 'agentMessage', text });
@@ -675,11 +689,12 @@ export class ClaudeAgent extends Adapter {
         if (block.type !== 'tool_result') continue;
         tools.link(block.tool_use_id, message.parent_tool_use_id);
         if (message.parent_tool_use_id && !tools.questions.has(block.tool_use_id)) continue;
-        const item = tools.items.get(block.tool_use_id);
-        if (!item) continue;
+        const tool = tools.items.get(block.tool_use_id);
+        if (!tool) continue;
+        const { item, name } = tool;
         const status = block.is_error ? 'failed' : 'completed';
-        tools.items.set(item.id, { ...item, status });
-        const redacted = tools.redactedTool(item.id, status);
+        tool.item = { ...item, status };
+        const redacted = tools.redactedTool(item, name, status);
         if (redacted) { this.item(turn, redacted); continue; }
         const output = typeof block.content === 'string' ? block.content : (block.content || []).map(part => part.type === 'text' ? part.text : '').join('\n');
         const detail = item.type === 'toolCall' && block.is_error ? output.slice(-40000) : '';

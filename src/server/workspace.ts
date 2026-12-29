@@ -57,7 +57,7 @@ import { canonicalGroup, groupsWithoutInstructions, parseGroupInstructions, type
 import { commitChanges, gitCommit, gitRemote, gitStatus, mergeConflicts, mergeInProgress, recentCommitSubjects } from './manuscript.ts';
 import { Memory, memoryDigest, memoryUpdate } from './memory.ts';
 import { MEMORY_EVIDENCE, MEMORY_LANGUAGE, MEMORY_LEARNING, MEMORY_SINCE, acceptedSuggestions, dismissedKey, evidenceHash, hasEvidence, learningPrompt, memoryLearningInstructions, taskEvidence, type EvidenceRecord, type MemoryEvidence } from './memory-learning.ts';
-import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, MAX_FAVORITE_MODELS, defaultTaskPermissions, hasUniqueQuestionIds, isSecretQuestion, isAgentId, isCollaborationStrategy, isManualAgent, normalizeFavoriteModels, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type FavoriteModel, type PreparedNoteOptions } from '../shared.ts';
+import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, MAX_FAVORITE_MODELS, defaultTaskPermissions, hasUniqueQuestionIds, isSecretQuestion, questionOptions, isAgentId, isCollaborationStrategy, isManualAgent, normalizeFavoriteModels, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type FavoriteModel, type PreparedNoteOptions } from '../shared.ts';
 import type { AgentQuestion, AnsweredQuestion, Project, HelperChoice, Task, TaskPermissions, Run, TimelineItem, PendingRequest, RuntimeStatus, Snapshot, PendingReview, PendingBuild, AgentModel, Usage, AgentId, MessageMeta, FeedbackSummary, BuildFailure, Annotation, NoteSummary, TaskReconciliation, TaskCommitReview, PageView, ToolPlace, Attachment, BrowserResource, BrowserResourceInput, FollowUpBehavior, QueuedRunSummary } from '../shared.ts';
 
 const INVALID_QUESTION_IDS = 'Use unique question IDs for each request.';
@@ -2716,7 +2716,12 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       entry.text = assistantSummary(raw, !completed, { noteLinks: Boolean(activeRun?.noteLinksRequested) });
       if ((!worker && (activeRun?.noteOptionsRequested || activeRun?.noteLinksRequested)) || (!completed && raw !== entry.text)) entry.rawText = raw;
     }
-    if (item.type === 'commandExecution') { entry.type = 'command'; entry.detail = String(item.aggregatedOutput || previous?.detail || '').slice(-40000); }
+    const failed = ['failed', 'declined', 'interrupted'].includes(item.status);
+    const privateFailure = failed && hasPrivateInput(this.active.get(task.id));
+    if (item.type === 'commandExecution') {
+      entry.type = 'command';
+      if (!privateFailure) entry.detail = String(item.aggregatedOutput || previous?.detail || '').slice(-40000);
+    }
     if (item.type === 'fileChange') {
       entry.type = 'files'; entry.text = (item.changes || []).map((change: any) => change.path).join('\n');
       // Each change with its diff and where it is in the paper.
@@ -2738,7 +2743,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         request.taskId === task.id && request.method === 'item/tool/requestUserInput' && request.params.itemId === item.id
         && request.params.questions?.some(isSecretQuestion));
       if (secret) return { ...entry, text: 'AskUserQuestion' };
-      if (['failed', 'declined', 'interrupted'].includes(item.status)) {
+      if (failed && !privateFailure) {
         const detail = [item.detail, item.output, item.error?.message, item.error, item.message].find(value => typeof value === 'string' && value.trim());
         if (detail) entry.detail = detail.slice(-40000);
       }
@@ -2788,11 +2793,11 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (method === 'item/diagnosticPrivacy') {
       const id = `${task.id}:${p.turnId}:${p.itemId}`;
       const row = this.liveItems.get(id) || this.store.item(task.id, id);
-      if (row && ['tool', 'assistant', 'reviewOutput'].includes(row.type)) {
+      if (row && ['tool', 'command', 'assistant', 'reviewOutput'].includes(row.type)) {
         this.liveItems.delete(id);
         // An error envelope can supersede several partial replies. Those
         // streams won't get another completion, but tools still can.
-        const status = row.type !== 'tool' && row.status === 'inProgress' ? 'completed' : row.status;
+        const status = (row.type === 'assistant' || row.type === 'reviewOutput') && row.status === 'inProgress' ? 'completed' : row.status;
         this.store.saveItem({ ...row, status, text: p.text, rawText: undefined, detail: undefined, tool: undefined });
       }
       this.protectTurn(task);
@@ -3155,11 +3160,15 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       const privateIds = new Set(questions.filter(isSecretQuestion).map(q => q.id));
       const given = questions.map(q => {
         const raw = input.answers?.[q.id];
-        const answers = (Array.isArray(raw) ? raw : [raw]).map(answer => typeof answer === 'string' ? answer.trim() : '').filter(Boolean);
+        const values = (Array.isArray(raw) ? raw : [raw]).map(answer => typeof answer === 'string' ? answer.trim() : '').filter(Boolean);
+        const answers = [...new Set(values)];
         if (!answers.length) throw new Error('Answer every question before submitting.');
         if (answers.length > 1 && !q.multiSelect) throw new Error('Choose one answer for this question.');
         // A question without an "Other" choice only takes its own options.
-        if (q.isOther === false && q.options?.length && answers.some(answer => !q.options!.some(option => option.label === answer))) throw new Error('Choose one of the offered answers.');
+        if (q.isOther === false) {
+          const options = questionOptions(q);
+          if (options.length && answers.some(answer => !options.some(option => option.label === answer))) throw new Error('Choose one of the offered answers.');
+        }
         return { q, answers };
       });
       response = { answers: Object.fromEntries(given.map(({ q, answers }) => [q.id, { answers }])) };
