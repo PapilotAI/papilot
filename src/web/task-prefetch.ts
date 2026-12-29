@@ -292,7 +292,7 @@ export function noteResultsCacheKey(
 }
 
 type NoteResults = { notes: NoteResult[] };
-interface ReturnUpdate { note: NoteResult; pending: boolean }
+interface ReturnUpdate { note: NoteResult; pending: boolean; error?: string }
 interface NoteListener { reload: () => void; onReturn?: (update: ReturnUpdate) => void }
 
 // Only speculative responses are retained, and only until the first foreground
@@ -330,7 +330,7 @@ export class NoteResultsCache {
   }
 
   // Ownership can transfer between chat providers at either side of the POST.
-  // Keep the clicked note for a new provider, then its receipt until a fresh GET.
+  // Keep receipts until a fresh GET and POST errors until retry or a changed disposition.
   beginReturn(taskId: string, note: NoteResult) {
     const id = note.note.id;
     if (!id) return;
@@ -341,9 +341,11 @@ export class NoteResultsCache {
     this.returns.set(taskId, notes);
     notes.set(id, pending);
     this.listeners.get(taskId)?.forEach(listener => listener.onReturn?.(pending));
-    return (result?: NoteReturnState) => {
+    return (result?: NoteReturnState, error?: string) => {
       if (this.returns.get(taskId)?.get(id) !== pending) return;
-      const update = result ? { note: { ...note, returned: result.returned, undoReturnAt: result.undoReturnAt }, pending: false } : previous;
+      const update = result
+        ? { note: { ...note, returned: result.returned, undoReturnAt: result.undoReturnAt }, pending: false }
+        : error ? { note: previous?.note ?? note, pending: false, error } : previous;
       if (update) notes.set(id, update);
       else notes.delete(id);
       if (!notes.size) this.returns.delete(taskId);
@@ -355,16 +357,27 @@ export class NoteResultsCache {
   retryFailedRevalidations(): void {
     for (const [id, listeners] of this.listeners) {
       const notes = this.returns.get(id);
-      if (notes && !this.pending.has(id) && [...notes.values()].some(update => !update.pending)) {
+      if (notes && !this.pending.has(id) && [...notes.values()].some(update => !update.pending && !update.error)) {
         listeners.forEach(listener => listener.reload());
       }
     }
   }
 
-  private revalidated(taskId: string): void {
+  private revalidated(taskId: string, result: NoteResults): void {
     const notes = this.returns.get(taskId);
     if (!notes) return;
-    for (const [id, update] of notes) if (!update.pending) notes.delete(id);
+    for (const [id, update] of notes) {
+      if (update.pending) continue;
+      if (update.error) {
+        const fresh = result.notes.find(item => item.note.id === id);
+        if (fresh && fresh.returned === update.note.returned) {
+          update.note = fresh;
+          continue;
+        }
+        this.listeners.get(taskId)?.forEach(listener => listener.onReturn?.({ note: fresh ?? update.note, pending: false }));
+      }
+      notes.delete(id);
+    }
     if (!notes.size) this.returns.delete(taskId);
   }
 
@@ -374,7 +387,7 @@ export class NoteResultsCache {
       const fresh = cached.key === key && this.now() - cached.at < PREFETCH_FRESH_MS;
       if (!fresh || !speculative) this.completed.delete(taskId);
       if (fresh) {
-        if (!speculative) this.revalidated(taskId);
+        if (!speculative) this.revalidated(taskId, cached.result);
         return Promise.resolve(cached.result);
       }
     }
@@ -387,7 +400,7 @@ export class NoteResultsCache {
     const abort = () => { if (!entry.claimed) controller.abort(); };
     const promise = this.load(taskId, controller.signal, Boolean(speculative)).then(result => {
       if (!controller.signal.aborted && this.pending.get(taskId) === entry && Array.isArray(result.notes)) {
-        if (entry.claimed) this.revalidated(taskId);
+        if (entry.claimed) this.revalidated(taskId, result);
         else {
           this.completed.set(taskId, { key, at: this.now(), result });
           if (this.completed.size > TIMELINE_CACHE_LIMIT) this.completed.delete(this.completed.keys().next().value!);

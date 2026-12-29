@@ -204,7 +204,9 @@ async function setupFixture(options = {}) {
     }
     if (pathname === '/api/tasks/t-notes/notes/note-1/return' && route.request().method() === 'POST') {
       log.returns++;
-      if (holds.returnNote) await holds.returnNote;
+      if (holds.returnNote && await holds.returnNote === 'fail') {
+        return route.fulfill({ status: 503, json: { error: 'Retry the return.' } });
+      }
       note.returned = true;
       note.undoReturnAt = now;
       return json({ ...note.note, id: 'returned-note-1', projectId: 'paper', createdAt: now, moved: true });
@@ -358,7 +360,8 @@ async function checkNoteMutation(pendingRead) {
   await context.close();
 }
 
-async function checkSelectDuringReturn(pendingRead, failRefresh = false) {
+async function checkSelectDuringReturn(pendingRead, failure) {
+  const failRefresh = failure === 'refresh';
   const { context, page, holds, log } = await secondaryChat('t-notes');
   const toggle = page.locator('[data-pane="chat:t-notes"] .note-return-toggle');
   const post = Promise.withResolvers(), before = Promise.withResolvers(), after = Promise.withResolvers();
@@ -381,6 +384,22 @@ async function checkSelectDuringReturn(pendingRead, failRefresh = false) {
     await expect(toggle).toHaveAttribute('aria-disabled', 'true');
     await toggle.press('Enter');
     assert.equal(log.returns, 1);
+    if (failure === 'post') {
+      const error = page.locator('[data-pane="chat:t-notes"] .note-return-error[role="alert"]');
+      post.resolve('fail');
+      await expect(toggle).toBeEnabled();
+      await expect(error).toHaveText('Retry the return.');
+      await expect(error).toBeVisible();
+      holds.returnNote = after.promise;
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-busy', 'true');
+      await expect(error).toHaveCount(0);
+      after.resolve();
+      await expect(toggle).toHaveAccessibleName('Note 1 · Undo return to manuscript');
+      await expect(error).toHaveCount(0);
+      assert.equal(log.returns, 2);
+      return;
+    }
     holds.notes = after.promise;
     post.resolve();
     await expect.poll(() => log.noteResults.length).toBe(3);
@@ -591,6 +610,33 @@ async function checkReplacedUndoPause() {
   }
 }
 
+async function checkHeldPin() {
+  const { context, page, snapshot, log } = await setupFixture();
+  try {
+    const start = now + 10_000;
+    await page.clock.setFixedTime(start);
+    snapshot.tasks.find(task => task.id === 't-older').updatedAt = start;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    const row = page.locator('[data-task="t-older"]');
+    await expect(page.locator('.task-row').first()).toHaveAttribute('data-task', 't-older');
+    await row.locator('.task-title').hover();
+    const pin = row.locator('.task-pin');
+    await pin.hover();
+    await expect(page.locator('.task-list')).toHaveAttribute('data-shift-guarded', 'true');
+    // Start 100 ms into the 500 ms guard and release 450 ms later, past both deadlines.
+    await page.clock.setFixedTime(start + 100);
+    await page.mouse.down();
+    await page.clock.setFixedTime(start + 550);
+    await page.mouse.up();
+    await afterRender(page);
+    assert.deepEqual(log.pins, [], 'a guarded press must not pin on release');
+    await pin.click();
+    await expect.poll(() => log.pins).toEqual([{ id: 't-older', pinned: true }]);
+  } finally {
+    await context.close();
+  }
+}
+
 async function checkUndoContext() {
   const { context, page } = await setupFixture();
   const row = page.locator('[data-task="t-older"]');
@@ -640,7 +686,9 @@ try {
   await checkNoteMutation(false);
   await checkSelectDuringReturn(false);
   await checkSelectDuringReturn(true);
-  await checkSelectDuringReturn(true, true);
+  await checkSelectDuringReturn(true, 'refresh');
+  await checkSelectDuringReturn(false, 'post');
+  await checkHeldPin();
   await checkReplacedUndoPause();
   await checkArchiveDuringRename();
   await checkUndoContext();

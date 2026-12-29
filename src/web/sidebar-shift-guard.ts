@@ -162,7 +162,7 @@ export class SidebarShiftGuard {
   private shifts: (ShiftDetectionResult & { expiresAt: number })[] = [];
   private pendingUserActions = 0;
   private userActionGraceUntil = 0;
-  private blockedPointer: BlockedPointerRecord | null = null;
+  private blockedPointer: (BlockedPointerRecord & { pointerId: number }) | null = null;
   private blockedDblClick: BlockedPointerRecord | null = null;
 
   constructor(options: SidebarShiftGuardOptions = {}) {
@@ -252,22 +252,36 @@ export class SidebarShiftGuard {
     ));
   }
 
-  recordBlockedPointer(target: EventTarget | null, rowId: string | null, contentY: number): void {
-    const now = this.now();
-    this.blockedPointer = { target, rowId, contentY, until: now + this.blockedPointerClickMs };
-    this.blockedDblClick = { target, rowId, contentY, until: now + this.blockedDblClickMs };
+  recordBlockedPointer(target: EventTarget | null, rowId: string | null, contentY: number, pointerId: number): void {
+    this.blockedPointer = { target, rowId, contentY, pointerId, until: Infinity };
   }
 
-  consumeBlockedPointerClick(target: EventTarget | null, rowId: string | null, contentY: number): boolean {
+  releaseBlockedPointer(pointerId: number): void {
+    if (this.blockedPointer?.pointerId !== pointerId || this.blockedPointer.until !== Infinity) return;
+    this.blockedPointer.until = this.now() + this.blockedPointerClickMs;
+  }
+
+  cancelBlockedPointer(pointerId: number, lostCapture = false): void {
     const record = this.blockedPointer;
-    if (!record) return false;
+    // Touch implicitly releases capture between pointerup and click.
+    if (record?.pointerId === pointerId && (!lostCapture || record.until === Infinity)) this.blockedPointer = null;
+  }
+
+  consumeBlockedPointerClick(target: EventTarget | null, rowId: string | null, contentY: number, pointerId?: number): boolean {
+    const record = this.blockedPointer;
+    if (!record || (pointerId !== undefined && record.pointerId !== pointerId)) return false;
     if (this.now() > record.until) {
       this.blockedPointer = null;
       return false;
     }
     if (!this.matchesBlockedRecord(record, target, rowId, contentY)) return false;
     this.blockedPointer = null;
+    this.recordBlockedClick(target, rowId, contentY);
     return true;
+  }
+
+  recordBlockedClick(target: EventTarget | null, rowId: string | null, contentY: number): void {
+    this.blockedDblClick = { target, rowId, contentY, until: this.now() + this.blockedDblClickMs };
   }
 
   consumeBlockedDoubleClick(target: EventTarget | null, rowId: string | null, contentY: number): boolean {
@@ -283,8 +297,7 @@ export class SidebarShiftGuard {
   }
 
   private matchesBlockedRecord(record: BlockedPointerRecord, target: EventTarget | null, rowId: string | null, contentY: number): boolean {
-    const nearY = Math.abs(contentY - record.contentY) <= POINTER_MATCH_Y_TOLERANCE;
-    if (!nearY) return false;
+    // The same control can move under a held pointer. Only the row fallback needs a position check.
     if (record.target !== null && target !== null) {
       if (target === record.target) return true;
       const recordControl = interactiveControlOf(record.target);
@@ -293,7 +306,8 @@ export class SidebarShiftGuard {
         return recordControl !== null && recordControl === targetControl;
       }
     }
-    return record.rowId !== null && rowId !== null && record.rowId === rowId;
+    return record.rowId !== null && record.rowId === rowId &&
+      Math.abs(contentY - record.contentY) <= POINTER_MATCH_Y_TOLERANCE;
   }
 }
 
@@ -375,6 +389,21 @@ export function useSidebarShiftGuard(
 
   useEffect(() => clearTimer, [clearTimer]);
 
+  // A press can end outside the list or after the original row unmounts.
+  useEffect(() => {
+    const guard = guardRef.current!;
+    const release = (event: PointerEvent) => guard.releaseBlockedPointer(event.pointerId);
+    const cancel = (event: PointerEvent) => guard.cancelBlockedPointer(event.pointerId, event.type === 'lostpointercapture');
+    document.addEventListener('pointerup', release, true);
+    document.addEventListener('pointercancel', cancel, true);
+    document.addEventListener('lostpointercapture', cancel, true);
+    return () => {
+      document.removeEventListener('pointerup', release, true);
+      document.removeEventListener('pointercancel', cancel, true);
+      document.removeEventListener('lostpointercapture', cancel, true);
+    };
+  }, []);
+
   useEffect(() => {
     const container = listRef.current;
     if (!container || typeof ResizeObserver === 'undefined') return;
@@ -431,14 +460,15 @@ export function useSidebarShiftGuard(
   }, [orderSignature, resetSignature, clearTimer]);
 
   const onPointerDownCapture = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    const guard = guardRef.current!;
+    guard.cancelBlockedPointer(event.pointerId);
     // Never block right/middle-click or interactions inside an already-open task menu.
     if (event.pointerType !== 'touch' && event.button !== 0) return;
     if (isOpenMenuTarget(event.target)) return;
-    const guard = guardRef.current!;
     const rowId = rowIdFromTarget(event.target);
     const contentY = contentYFromEvent(listRef.current, event.clientY);
     if (!guard.shouldBlockPointer(contentY, rowId)) return;
-    guard.recordBlockedPointer(event.target, rowId, contentY);
+    guard.recordBlockedPointer(event.target, rowId, contentY, event.pointerId);
     event.preventDefault();
     event.stopPropagation();
   }, []);
@@ -446,18 +476,18 @@ export function useSidebarShiftGuard(
   const onClickCapture = useCallback((event: ReactMouseEvent<HTMLElement>) => {
     if (isOpenMenuTarget(event.target)) return;
     const guard = guardRef.current!;
-    const native = event.nativeEvent as MouseEvent & { pointerType?: string };
+    const native = event.nativeEvent as MouseEvent & { pointerType?: string; pointerId?: number };
     const pointerClick = isPointerActivatedClick({ detail: event.detail, pointerType: native.pointerType });
     if (!pointerClick) return;
     const rowId = rowIdFromTarget(event.target);
     const contentY = contentYFromEvent(listRef.current, event.clientY);
-    if (guard.consumeBlockedPointerClick(event.target, rowId, contentY)) {
+    if (guard.consumeBlockedPointerClick(event.target, rowId, contentY, native.pointerId)) {
       event.preventDefault();
       event.stopPropagation();
       return;
     }
     if (!guard.shouldBlockPointer(contentY, rowId)) return;
-    guard.recordBlockedPointer(event.target, rowId, contentY);
+    guard.recordBlockedClick(event.target, rowId, contentY);
     event.preventDefault();
     event.stopPropagation();
   }, []);

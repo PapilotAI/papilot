@@ -3462,6 +3462,7 @@ function App() {
     const note = original.note.id!, undoReturnAt = original.returned ? original.undoReturnAt : undefined;
     const redo = replayHistory?.redo;
     let result: NoteReturnState | undefined;
+    let failure: string | undefined;
     try {
       const route = `/tasks/${id}/notes/${encodeURIComponent(note)}`;
       if (undoReturnAt === undefined) {
@@ -3500,8 +3501,12 @@ function App() {
       void refresh(true);
       window.dispatchEvent(new Event('papilot:manuscript'));
       return result;
+    } catch (error) {
+      // History replay reports its own errors. Publish button failures to the current chat.
+      if (clicked) failure = error instanceof Error ? error.message : String(error);
+      throw error;
     } finally {
-      finish(result);
+      finish(result, failure);
     }
   }
   // A paper's note results load from its tasks, also in a chat of a task

@@ -105,14 +105,63 @@ test('SidebarShiftGuard activates on background reorder >= half row height, scop
   const targetPinned = {} as EventTarget;
   now += 490;
   assert.equal(guard.isActive(), true);
-  guard.recordBlockedPointer(targetB, 'b', 80);
+  guard.recordBlockedPointer(targetB, 'b', 80, 1);
   now += 20;
+  guard.releaseBlockedPointer(1);
   assert.equal(guard.isActive(), false, 'guard expires after 500ms');
   assert.equal(guard.consumeBlockedPointerClick(targetPinned, 'pinned', 20), false, 'unrelated stationary click must never be swallowed');
   assert.equal(guard.consumeBlockedPointerClick(targetB, 'b', 80), true, 'paired click for blocked pointerdown is suppressed');
   assert.equal(guard.consumeBlockedPointerClick(targetB, 'b', 80), false, 'paired click is consumed once');
   assert.equal(guard.consumeBlockedDoubleClick(targetPinned, 'pinned', 20), false, 'unrelated dblclick is not suppressed');
   assert.equal(guard.consumeBlockedDoubleClick(targetB, 'b', 80), true, 'paired dblclick for blocked pointerdown is suppressed');
+});
+
+test('a guarded Pin press stays blocked through release, regardless of the hold duration', () => {
+  const clock = makeFakeClock();
+  const guard = new SidebarShiftGuard({ now: clock.now });
+  const pin = new EventTarget();
+  guard.reconcile(new Map([['a', rowRect(0)], ['b', rowRect(55)]]));
+  guard.reconcile(new Map([['b', rowRect(0)], ['a', rowRect(55)]]));
+  clock.advance(100);
+  assert.ok(guard.shouldBlockPointer(20, 'b'));
+  guard.recordBlockedPointer(pin, 'b', 20, 1);
+  guard.releaseBlockedPointer(2);
+  clock.advance(450);
+  assert.equal(guard.isActive(), false);
+  guard.releaseBlockedPointer(1);
+  assert.equal(guard.consumeBlockedPointerClick(pin, 'b', 20, 2), false);
+  assert.ok(guard.consumeBlockedPointerClick(pin, 'b', 20, 1));
+  assert.ok(guard.consumeBlockedDoubleClick(pin, 'b', 20));
+  assert.equal(guard.consumeBlockedPointerClick(pin, 'b', 20, 1), false, 'fresh click works');
+
+  guard.recordBlockedPointer(pin, 'b', 20, 1);
+  clock.advance(5000);
+  guard.releaseBlockedPointer(1);
+  guard.cancelBlockedPointer(1, true); // Implicit lostpointercapture after a touch release.
+  assert.ok(guard.consumeBlockedPointerClick(pin, 'b', 40, 1), 'same control after scrolling');
+  assert.ok(guard.consumeBlockedDoubleClick(pin, 'b', 40));
+});
+
+test('cancellation, a new press or post-release expiry retires a blocked press', () => {
+  const clock = makeFakeClock();
+  const guard = new SidebarShiftGuard({ now: clock.now });
+  const pin = new EventTarget();
+  guard.recordBlockedPointer(pin, 'b', 20, 1);
+  guard.cancelBlockedPointer(1);
+  guard.releaseBlockedPointer(1);
+  assert.equal(guard.consumeBlockedPointerClick(pin, 'b', 20, 1), false);
+  assert.equal(guard.consumeBlockedDoubleClick(pin, 'b', 20), false);
+  guard.recordBlockedPointer(pin, 'b', 20, 1);
+  guard.cancelBlockedPointer(1, true); // Lost capture before release cancels this gesture.
+  assert.equal(guard.consumeBlockedPointerClick(pin, 'b', 20, 1), false);
+  guard.recordBlockedPointer(pin, 'b', 20, 1);
+  guard.releaseBlockedPointer(1);
+  guard.cancelBlockedPointer(1);
+  assert.equal(guard.consumeBlockedPointerClick(pin, 'b', 20, 1), false);
+  guard.recordBlockedPointer(pin, 'b', 20, 1);
+  guard.releaseBlockedPointer(1);
+  clock.advance(500);
+  assert.equal(guard.consumeBlockedPointerClick(pin, 'b', 20, 1), false);
 });
 
 test('detectShiftedBands guards newly-inserted visible top row and ignores offscreen reorders after scroll', () => {
@@ -760,6 +809,50 @@ test('a transferred Return stays pending, then confirmed across a delayed 503 an
   assert.equal(reads, 3);
   transferred();
   cache.subscribe('a', reload, () => assert.fail('revalidated receipts must retire'));
+});
+
+test('a failed Return follows the selected chat and clears on retry, success or task deletion', async () => {
+  const note = { key: 'item:0', note: { id: 'note' }, returned: false } as NoteResult;
+  const cache = new NoteResultsCache(async () => ({ notes: [note] }));
+  const updates: unknown[] = [];
+  const secondary = cache.subscribe('a', () => assert.fail('unmounted provider'));
+  const finish = cache.beginReturn('a', note)!;
+  secondary();
+  const primary = cache.subscribe('a', () => assert.fail('a failed POST needs no revalidation'), update => updates.push(update));
+  cache.subscribe('b', () => assert.fail('unrelated task'), () => assert.fail('unrelated note'));
+  finish(undefined, 'Retry the return.');
+  assert.equal(cache.hasPendingReturns(), false);
+  const failed = { note, pending: false, error: 'Retry the return.' };
+  assert.deepEqual(updates, [{ note, pending: true }, failed]);
+  cache.retryFailedRevalidations();
+  await cache.read('a', 'unchanged');
+  primary();
+  const subscribe = () => cache.subscribe('a', () => {}, update => updates.push(update));
+  subscribe();
+  assert.deepEqual(updates[2], failed);
+  const retry = cache.beginReturn('a', note)!;
+  assert.deepEqual(updates.at(-1), { note, pending: true });
+  retry({ returned: true, undoReturnAt: 42 });
+  const returned = { ...note, returned: true, undoReturnAt: 42 };
+  assert.deepEqual(updates.at(-1), { note: returned, pending: false });
+  cache.beginReturn('a', returned)!(undefined, 'Retry undo.');
+  assert.deepEqual(updates.at(-1), { note: returned, pending: false, error: 'Retry undo.' });
+  cache.delete('a');
+  const count = updates.length;
+  subscribe();
+  assert.equal(updates.length, count);
+});
+
+test('a fresh disposition from another session clears the failed Return and allows Undo', async () => {
+  const note = { key: 'item:0', note: { id: 'note' }, returned: false } as NoteResult;
+  const returned = { ...note, returned: true, undoReturnAt: 42 };
+  const cache = new NoteResultsCache(async () => ({ notes: [returned] }));
+  const updates: unknown[] = [];
+  cache.subscribe('a', () => {}, update => updates.push(update));
+  cache.beginReturn('a', note)!(undefined, 'Retry the return.');
+  await cache.read('a', 'fresh');
+  assert.deepEqual(updates.at(-1), { note: returned, pending: false });
+  assert.ok(cache.beginReturn('a', returned));
 });
 
 test('a failed Undo preserves the last receipt and deleting a task retires outstanding Returns', () => {

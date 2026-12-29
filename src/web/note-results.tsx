@@ -108,8 +108,8 @@ export function NoteResultsProvider({ task, items, noteResultsCache, read, optio
   }, [id]);
   useLayoutEffect(() => {
     if (!id) return;
-    return noteResultsCache.subscribe(id, reload, ({ note, pending }) => {
-      setReturns(current => ({ ...current, [note.key]: { pending } }));
+    return noteResultsCache.subscribe(id, reload, ({ note, pending, error }) => {
+      setReturns(current => ({ ...current, [note.key]: { pending, error: error && optionError(error) } }));
       setNotes(current => {
         if (!current.some(item => item.note.id === note.note.id)) return [...current, note];
         if (pending) return current;
@@ -243,9 +243,7 @@ export function NoteResultsProvider({ task, items, noteResultsCache, read, optio
     void returnRequest(id, note).then(result => {
       // The cache already published the receipt and started revalidation.
       if (activeTask.current === id) animateReturns([{ ...result, key }], source);
-    }, error => {
-      if (activeTask.current === id) setReturns(current => ({ ...current, [key]: { pending: false, error: optionError(error instanceof Error ? error.message : String(error)) } }));
-    });
+    }, () => { /* The cache reports failures to whichever provider now owns the task. */ });
   }
   const value: Links = { task, optionsRequest, previewRequest: previewRequest && ((id, key, round, option, retry, version, background = false) => comparisonCache.read(previewKey(id, key, round, option, version),
     background => previewRequest(id, key, round, option, retry, version, background),
