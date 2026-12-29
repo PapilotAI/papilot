@@ -112,6 +112,23 @@ test('zero-width regex navigation wraps and replacement advances past the insert
     assert.ok(replaceAllMatches(view));
     assert.equal(view.state.doc.toString(), expected);
   }
+
+  // Next reaches zero-width matches immediately following a non-empty match (e.g. `.*`).
+  const dotStar = editor('abc', new SearchQuery({ search: '.*', regexp: true }));
+  assert.ok(stepMatch(dotStar, 'next'));
+  assert.deepEqual([dotStar.state.selection.main.from, dotStar.state.selection.main.to], [0, 3]);
+  assert.ok(stepMatch(dotStar, 'next'));
+  assert.deepEqual([dotStar.state.selection.main.from, dotStar.state.selection.main.to], [3, 3]);
+  assert.ok(stepMatch(dotStar, 'next'));
+  assert.deepEqual([dotStar.state.selection.main.from, dotStar.state.selection.main.to], [0, 3]);
+
+  // Single Replace re-evaluates the post-edit document so invalidated lookbehind matches are not selected.
+  const invalidated = editor('ab', new SearchQuery({ search: 'a|(?<=a)b', regexp: true, replace: 'X' }));
+  assert.ok(stepMatch(invalidated, 'next'));
+  assert.deepEqual([invalidated.state.selection.main.from, invalidated.state.selection.main.to], [0, 1]);
+  assert.ok(stepMatch(invalidated, 'replace'));
+  assert.equal(invalidated.state.doc.toString(), 'Xb');
+  assert.deepEqual([invalidated.state.selection.main.from, invalidated.state.selection.main.to], [1, 1]);
 });
 
 test('source counts use CodeMirror word, case and regexp semantics', () => {

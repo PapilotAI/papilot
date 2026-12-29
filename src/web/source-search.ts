@@ -125,7 +125,7 @@ export function stepMatch(view: EditorView, action: 'next' | 'previous' | 'repla
   for (const value of regexMatches(state, query)) {
     if (!first) first = value;
     if (value.from === from && value.to === to) current = value;
-    else if (value.from > to || (value.from === to && value.to > to) || (from === to && value.from > from)) {
+    else if (value.from > to || (value.from === to && (value.to > to || from < to))) {
       next = value;
       break;
     }
@@ -144,9 +144,21 @@ export function stepMatch(view: EditorView, action: 'next' | 'previous' | 'repla
   if (current) {
     const insert = state.toText(expandRegexReplacement(query.replace, current.match));
     const changes = state.changes({ from: current.from, to: current.to, insert });
-    const selection = target && (target.from !== current.from || target.to !== current.to)
-      ? EditorSelection.single(target.from, target.to).map(changes)
-      : EditorSelection.cursor(current.from + insert.length);
+    const after = current.from + insert.length;
+    const nextState = state.update({ changes }).state;
+    let postFirst: RegexMatch | undefined;
+    let postNext: RegexMatch | undefined;
+    for (const value of regexMatches(nextState, query)) {
+      if (!postFirst) postFirst = value;
+      if (value.from > after || (value.from === after && value.to > after)) {
+        postNext = value;
+        break;
+      }
+    }
+    const postTarget = postNext ?? (postFirst && (postFirst.from !== current.from || postFirst.to !== after) ? postFirst : undefined);
+    const selection = postTarget
+      ? EditorSelection.single(postTarget.from, postTarget.to)
+      : EditorSelection.cursor(after);
     view.dispatch({ changes, selection, scrollIntoView: true, userEvent: 'input.replace' });
     return true;
   }
