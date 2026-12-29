@@ -45,7 +45,9 @@ for (const id of ['paper', 'notes']) {
     fs.mkdirSync(path.join(root, '章节'));
     fs.mkdirSync(path.join(root, 'chapters'));
     fs.mkdirSync(path.join(root, 'my dir'));
-    for (const file of ['main.tex', 'Part.tex', '章节/Intro.tex', 'My Paper.tex', 'chapters/_main.tex', 'chapters_main.tex', 'my dir/_main.tex']) {
+    fs.mkdirSync(path.join(root, 'D&E'));
+    for (const file of ['main.tex', 'Part.tex', '章节/Intro.tex', 'My Paper.tex', 'chapters/_main.tex', 'chapters_main.tex', 'my dir/_main.tex',
+      'D&E/_main.tex', 'D&E_main.tex']) {
       fs.writeFileSync(path.join(root, file), 'First line of ' + file + '\n'.repeat(6) + file);
     }
   }
@@ -100,6 +102,8 @@ async function open(id, mobile = false, taskId = id, { filesReady, forcedListing
     if (response.status() === 304) return route.fulfill({ response });
     const state = await response.json();
     state.projects.find(project => project.id === id).path = projectRoot;
+    const task = state.tasks.find(task => task.id === taskId);
+    if (task.worktree) task.worktree = projectRoot + '/task';
     await route.fulfill({ response, json: state });
   });
   if (filesReady) await page.route('**/projects/paper/files', async route => {
@@ -135,15 +139,18 @@ try {
   store.saveTask({ ...store.task('notes'), id: 'punctuation', name: 'punctuation' });
   store.saveItem({ id: 'punctuation:answer', taskId: 'punctuation', type: 'assistant', createdAt: now,
     text: marks.flatMap(mark => ['file:///tmp/资料' + mark + '_备份_,main.tex:7',
+      'file:///tmp/资料' + mark + '`/备份`,main.tex:7', 'file:///tmp/资料[' + mark + '备份](https://example.org),main.tex:7',
       'file:///tmp/other' + mark + '**' + local + '**', 'file:///tmp/other' + mark + '见**' + local + '**']).join('\n\n') });
   const punctuation = await open('notes', false, 'punctuation', { projectRoot: '/paper' });
   const paragraphs = punctuation.locator('.message.assistant p');
-  await expect(paragraphs).toHaveCount(marks.length * 3);
+  await expect(paragraphs).toHaveCount(marks.length * 5);
   for (const [i, mark] of marks.entries()) {
-    await expect(paragraphs.nth(i * 3).locator('em')).toHaveText('备份');
-    await expect(paragraphs.nth(i * 3).locator('.file-reference')).toHaveCount(0);
-    for (const offset of [1, 2]) {
-      const paragraph = paragraphs.nth(i * 3 + offset);
+    await expect(paragraphs.nth(i * 5).locator('em')).toHaveText('备份');
+    await expect(paragraphs.nth(i * 5 + 1).locator('code')).toHaveText('/备份');
+    await expect(paragraphs.nth(i * 5 + 2).locator('a')).toHaveText(mark + '备份');
+    for (const offset of [0, 1, 2]) await expect(paragraphs.nth(i * 5 + offset).locator('.file-reference')).toHaveCount(0);
+    for (const offset of [3, 4]) {
+      const paragraph = paragraphs.nth(i * 5 + offset);
       await expect(paragraph).toContainText('other' + mark);
       await expect(paragraph.locator('strong .file-reference')).toHaveText(local);
     }
@@ -164,7 +171,8 @@ try {
         'chapters\\_main.tex#L7', 'main.tex:7和chapters\\_main.tex:7', '见chapters\\_main.tex:7',
         '[chapter][c]', '[c]: chapters\\_main.tex:7', '[part][p]', '[p]: part.tex:7', '[chapter](<C:\\paper\\my dir\\_main.tex:7>)',
         '[chapter](chapters\\_main.tex)', '[chapter][ch]', '[ch]: chapters\\_main.tex', '[chapter](<my dir\\_MAIN.tex>)',
-        '[part](part.tex)', '[part][pt]', '[pt]: part.tex'] : []),
+        '[part](part.tex)', '[part][pt]', '[pt]: part.tex', '[plain](D&E\\_main.tex)', '[named](D&amp;E\\_main.tex)',
+        '[decimal](<D&#38;E\\_main.tex:7>)', '[hex][h]', '[h]: D&#x26;E\\_main.tex:7'] : []),
     ].join('\n\n') });
     const page = await open('notes', false, id, { projectRoot });
     const reply = page.locator('.message.assistant');
@@ -174,7 +182,8 @@ try {
     const expected = ['main.tex:7', 'main.tex:7', ...(windows
       ? ['Part.tex:7', '章节/Intro.tex:7', '章节/Intro.tex:7', 'My Paper.tex:7', '章节/Intro.tex:7', ...Array(4).fill('chapters/_main.tex:7'),
         'main.tex:7', ...Array(3).fill('chapters/_main.tex:7'), 'Part.tex:7', 'my dir/_main.tex:7',
-        'chapters/_main.tex', 'chapters/_main.tex', 'my dir/_main.tex', 'Part.tex', 'Part.tex']
+        'chapters/_main.tex', 'chapters/_main.tex', 'my dir/_main.tex', 'Part.tex', 'Part.tex',
+        'D&E/_main.tex', 'D&E/_main.tex', 'D&E/_main.tex:7', 'D&E/_main.tex:7']
       : ['part.tex:7', '章节/intro.tex:7', '章节/intro.tex:7', '章节/intro.tex:7'])];
     await expect.poll(() => links.evaluateAll(nodes => nodes.map(node => node.title))).toEqual(expected.map(file => 'Show in document · ' + file));
     await expect(links.first()).toHaveText(base + 'main.tex:7');
@@ -767,6 +776,7 @@ try {
   }
   const mixed = ['附录A/intro.tex', '附录1/intro.tex', '附录A.tex', '引言.tex'];
   const longPath = '文'.repeat(61) + '章节/intro.tex';
+  fs.writeFileSync(path.join(omitted, '附录_A.tex'), '\n'.repeat(6) + 'Escaped appendix');
   for (const name of [...mixed, '章节/intro.tex', longPath]) {
     fs.mkdirSync(path.dirname(path.join(omitted, name)), { recursive: true });
     fs.writeFileSync(path.join(omitted, name), 'Title\nSource for ' + name + '\n');
@@ -776,6 +786,7 @@ try {
   const absolute = path.join(omitted, 'my paper.tex') + ':7';
   for (const [id, text, label, target, line] of [
     ['ascii', '请阅读A.tex:2。', 'A.tex:2', 'A.tex', 'Unrelated file.'],
+    ['escaped', '请阅读附录\\_A.tex:7', '附录_A.tex:7', '附录_A.tex', 'Escaped appendix'],
     ['manuscript', '请查阅main.tex:7。', 'main.tex:7', 'main.tex', 'A measured result.'],
     ['directory', '请阅读附录章节/intro.tex:2。', '附录章节/intro.tex:2', '附录章节/intro.tex', 'Appendix introduction.'],
     ...mixed.map((name, i) => ['mixed' + i, '请阅读' + name + ':2。', name + ':2', name, 'Source for ' + name]),
@@ -784,7 +795,7 @@ try {
   ]) {
     store.saveTask({ ...store.task('paper'), id, name: id, worktree: omitted });
     store.saveItem({ id: id + ':answer', taskId: id, type: 'assistant', createdAt: now, text });
-    const taskPage = await open('paper', false, id);
+    const taskPage = await open('paper', false, id, id === 'escaped' ? { projectRoot: '/paper' } : {});
     const link = taskPage.locator('.message.assistant .file-reference');
     await expect(link).toHaveText([label]);
     const requests = await taskPage.requests();
@@ -804,6 +815,8 @@ try {
     if (id === 'long') {
       assert.deepEqual(batches.map(batch => batch.length), [64, 2]);
       assert.ok(paths.includes('章节/intro.tex'));
+    } else if (id === 'escaped') {
+      assert.ok(!paths.includes('附录/_A.tex'));
     } else if (id !== 'absolute') {
       assert.ok(paths.includes(text.split(':')[0]));
       if (target === '附录A.tex') assert.ok(paths.includes('A.tex'));

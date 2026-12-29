@@ -31,6 +31,15 @@ test('formatting after CJK punctuation keeps URL suffixes scoped and allows a ne
     const prefix = 'file:///tmp/资料' + mark;
     for (const [text, expected] of [
       [prefix + '_备份_,main.tex:7', []],
+      [prefix + '`/备份`,main.tex:7', []],
+      [prefix + '`/备 份`;main.tex:7', []],
+      ['file:///tmp/资料[' + mark + '备份](https://example.org),main.tex:7', []],
+      ['file:///tmp/资料[' + mark + '](https://example.org),main.tex:7', []],
+      ['file:///tmp/资料[' + mark + '](https://example.org)**备份**,main.tex:7', []],
+      ['file:///tmp/资料[' + mark + '**备份**][web],main.tex:7\n\n[web]: https://example.org', []],
+      [prefix + '`/备份`, main.tex:7', ['main.tex:7']],
+      ['file:///tmp/资料[' + mark + '备份](https://example.org) main.tex:7', ['main.tex:7']],
+      ['file:///tmp/资料[' + mark + '见](https://example.org)**' + url + '**', [url]],
       ['**file:///tmp/资料**' + mark + '_备份_,main.tex:7', []],
       [prefix + '_备份_, main.tex:7', ['main.tex:7']],
       [prefix + '**' + url + '**', [url]],
@@ -258,6 +267,18 @@ test('Windows definition and angle destinations recover the entire path before r
   assert.deepEqual([...html.matchAll(/title="Show in document · ([^"]+)"/g)].map(match => match[1]),
     ['chapters/_main.tex:7', 'Part.tex:7', 'my dir/_main.tex:7', 'my dir/_main.tex:7', 'Part.tex:7',
       'chapters/_main.tex', 'chapters/_main.tex', 'my dir/_main.tex', 'Part.tex', 'Part.tex']);
+});
+
+test('Windows destinations retain separators alongside CommonMark character references', () => {
+  const roots = ['C:\\paper'], files = ['D&E/_main.tex', 'D&E_main.tex'];
+  const text = ['[plain](D&E\\_main.tex)', '[named](D&amp;E\\_main.tex)', '[decimal](<D&#38;E\\_main.tex:7>)',
+    '[hex][h]', '[h]: D&#x26;E\\_main.tex "title"', '[angle][a]', '[a]: <D&amp;E\\_main.tex:7>',
+    'C:\\paper\\D&amp;E\\_main.tex:7'].join('\n\n');
+  const html = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots, jump() {} } },
+    createElement(PaperReferencePlugin.Provider, { value: () => remarkPaperReferences(files, roots, true) },
+      createElement(MarkdownView, { text }))));
+  assert.deepEqual([...html.matchAll(/title="Show in document · ([^"]+)"/g)].map(match => match[1]),
+    ['D&amp;E/_main.tex', 'D&amp;E/_main.tex', 'D&amp;E/_main.tex:7', 'D&amp;E/_main.tex', 'D&amp;E/_main.tex:7', 'D&amp;E/_main.tex:7']);
 });
 
 test('ordinary Markdown escapes after a word ending in a colon stay escaped', () => {

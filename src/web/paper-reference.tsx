@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Definition, Link, Root, Parent, PhrasingContent } from 'mdast';
+import { decodeString } from 'micromark-util-decode-string';
 import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
@@ -70,7 +71,14 @@ const driveLocation = String.raw`[a-z]:[\\/](?:${driveSegment.source}[\\/])*${dr
 const rawDrive = new RegExp(String.raw`(?<![a-z0-9_])[a-z]:\\[^\s"<>:]*?` + fileLocation.source + referenceEnd, 'giu');
 const afterLocation = String.raw`(?=${cjk.source})(?<=${fileLocation.source})`;
 const rawWindows = new RegExp(rawDrive.source + '|(?:' + referenceStart.source + '|' + afterLocation + ')' + relativeLocation + referenceEnd, 'giu');
-const unescapeMarkdown = (raw: string) => raw.replace(/\\([!-/:-@[-`{-~])/g, '$1');
+
+// Decode entities between escapes. Keep a single Windows separator for
+// both \_ and \\_, without turning an escaped ampersand into an entity.
+function windowsPath(raw: string) {
+  return raw.split(/(\\[!-/:-@[-`{-~])/).map((part, i) =>
+    i % 2 ? part.replace('\\\\', '\\') : decodeString(part)).join('');
+}
+
 // CommonMark consumes separators such as \_ in both text and destinations.
 // Match plain filenames too so an earlier chapters_main.tex does not receive
 // the separator from a later chapters\_main.tex in the same text node.
@@ -78,10 +86,10 @@ function restorePaths(value: string, source: string, windows: boolean) {
   if (!source.includes('\\')) return value;
   let from = 0, restored = '';
   for (const [raw] of source.matchAll(windows ? rawWindows : rawDrive)) {
-    const unescaped = unescapeMarkdown(raw);
+    const unescaped = decodeString(raw);
     const at = value.indexOf(unescaped, from);
     if (at < 0) continue;
-    restored += value.slice(from, at) + raw.replace(/\\\\/g, '\\');
+    restored += value.slice(from, at) + windowsPath(raw);
     from = at + unescaped.length;
   }
   return restored + value.slice(from);
@@ -96,7 +104,7 @@ function restoreDestination(node: Link | Definition, source: string, windows: bo
     ? source.slice(node.position.start.offset, end).replace(/^\[(?:\\.|[^\]\\])*\]:\s*/, '')
     : source.slice(node.children.at(-1)?.position?.end.offset ?? node.position.start.offset, end).replace(/^\[?\]\(\s*/, '').slice(0, -1);
   const raw = /^<([^>]+)>/.exec(tail)?.[1] ?? /^\S+/.exec(tail)?.[0];
-  return raw && unescapeMarkdown(raw) === node.url ? raw.replace(/\\\\/g, '\\') : node.url;
+  return raw?.includes('\\') && decodeString(raw) === node.url ? windowsPath(raw) : node.url;
 }
 // Resolve forward references and nested definitions using CommonMark's
 // first-definition rule. Unused definitions need no filesystem lookup.
@@ -217,19 +225,21 @@ const referenceUrl = (value: string) => fileScheme.test(value) ? value : encodeU
 
 // Formatting never ends a path. Skip a continued token up to its first
 // separator or completed location. Only the final token can reach a sibling.
-type Continuation = false | 'path' | 'url' | 'urlSentence';
-function pathBoundaries(value: string, inPath: Continuation, inLink = false) {
+type Continuation = false | 'path' | 'url' | 'urlSentence' | 'linkedSentence';
+const continuingUrl = (state: Continuation) => state !== false && state !== 'path';
+function pathBoundaries(value: string, inPath: Continuation) {
+  // A separately linked sentence mark can introduce a complete reference.
+  // A comma or more path text after it still belongs to the unfinished URL.
+  if (inPath === 'linkedSentence') inPath = inline.exec(value)?.index === 0 ? false : 'urlSentence';
   if (inPath === 'urlSentence' && startsUrl.test(value)) inPath = false;
-  let start = inPath ? undefined : 0, tail = 0, inUrl = inPath === 'url' || inPath === 'urlSentence';
+  let start = inPath ? undefined : 0, tail = 0, inUrl = continuingUrl(inPath);
   for (const match of value.matchAll(pathBreak)) {
     if (match.groups?.unresolved !== undefined) {
       inUrl = true;
       continue;
     }
     if (inUrl && /^[,;，：、]$/.test(match[0])) continue;
-    // A separately linked sentence mark ends the label. In ordinary
-    // formatting it can still belong to the unfinished URL.
-    if (inUrl && !inLink && /^[。！？；]$/.test(match[0]) && !startsUrl.test(value.slice(match.index + 1))) continue;
+    if (inUrl && /^[。！？；]$/.test(match[0]) && !startsUrl.test(value.slice(match.index + 1))) continue;
     inUrl = false;
     tail = match.index + match[0].length;
     start ??= tail;
@@ -271,6 +281,10 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
           reference = !!paperReference(destination.url, roots);
         }
         inPath = reference ? false : walk(node, source, definition, inPath, true);
+        const [label] = node.children;
+        if (inPath === 'urlSentence' && node.children.length === 1 && label.type === 'text' && /^[。！？；]$/.test(label.value)) {
+          inPath = 'linkedSentence';
+        }
         continue;
       }
       if (node.type === 'image' || node.type === 'imageReference') {
@@ -291,10 +305,11 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
       // Spaces inside a code span belong to the path, including when
       // the last word alone has no slash to carry through to the next node.
       if (node.type === 'inlineCode' && absolutePrefix.test(node.value) && !codeLocation.test(node.value)) {
-        inPath = !fileScheme.test(node.value) ? 'path' : sentenceTail.test(node.value) ? 'urlSentence' : 'url';
+        const url = continuingUrl(inPath) || fileScheme.test(node.value);
+        inPath = !url ? 'path' : sentenceTail.test(node.value) ? 'urlSentence' : 'url';
         continue;
       }
-      const { start, continues } = pathBoundaries(node.value, inPath, inLink);
+      const { start, continues } = pathBoundaries(node.value, inPath);
       inPath = continues;
       if (inLink || start === undefined || start === node.value.length || !fileLocation.test(node.value)) continue;
       if (node.type === 'inlineCode' && node.value.includes(' ')) {
@@ -374,7 +389,10 @@ export function referenceCandidates(items: Pick<TimelineItem, 'text'>[], listed:
   const collect = windows && remarkPaperReferences([], roots, false, candidates);
   for (const { text } of items) {
     if (!hasReferences(text, windows)) continue;
-    for (const [value] of text.matchAll(cjkLocation)) {
+    // POSIX prose uses CommonMark escapes. Windows restores the original
+    // separators before matching the same filenames in the rendered text.
+    const proseText = windows ? text : decodeString(text);
+    for (const [value] of proseText.matchAll(cjkLocation)) {
       const file = slash(value.replace(suffix, ''));
       if (known.has(key(file))) continue;
       const prefix = leadingCjk.exec(file)![0];

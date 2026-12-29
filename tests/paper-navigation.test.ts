@@ -497,10 +497,23 @@ test('truncated Windows listings check each unlisted reference form within its w
     assert.deepEqual(candidates(text), ['chapters/_main.tex'], text);
   }
   assert.deepEqual(candidates('[chapter](<my dir\\_MAIN.tex>)'), ['my dir/_MAIN.tex']);
+  assert.deepEqual(candidates('[chapter](D&amp;E\\_main.tex)'), ['D&E/_main.tex']);
+  assert.deepEqual(candidates('[chapter][c]\n\n[c]: <D&#x26;E\\+main.tex:7>'), ['D&E/+main.tex']);
   assert.deepEqual(candidates('main.tex:7和chapters\\_main.tex#L7'), ['和chapters/_main.tex', 'chapters/_main.tex']);
   assert.deepEqual(candidates('[chapter](<C:\\paper\\my dir\\_main.tex:7>)'), ['my dir/_main.tex']);
   assert.deepEqual(candidates('[part][p]\n\n[p]: part.tex:7\n[p]: shadow.tex:7\n[unused]: unused.tex:7'), ['part.tex']);
   assert.deepEqual(candidates('main.tex:7 file:///D:/other。备份,part.tex:7 [x](../part.tex:7) [web](https://example.org/part.tex:7)'), []);
+});
+
+test('truncated POSIX listings confirm Markdown-escaped filenames after CJK prose', () => {
+  for (const mark of '_+&-=~.$^%') {
+    const name = '附录' + mark + 'A.tex';
+    const text = '请阅读附录\\' + mark + 'A.tex:7';
+    const paths = referenceCandidates([{ text }], ['notes.md'], ['/paper']);
+    assert.ok(paths.includes(name), JSON.stringify(paths));
+    assert.ok(!paths.includes('附录/' + mark + 'A.tex'));
+  }
+  assert.ok(referenceCandidates([{ text: '请阅读附录\\_A.tex:7' }], [], ['C:\\paper']).includes('附录/_A.tex'));
 });
 
 test('truncated Windows listings parse table cells and deletions with literal single tildes', () => {
