@@ -74,24 +74,18 @@ export function markPlace(mark: ShareGuestCommentPut): string {
   return JSON.stringify([mark.version, mark.kind, mark.page, mark.rect, mark.rects]);
 }
 
-/** The version a link opens on: the newest one whose PDF the service keeps. null until the author's first upload has finished. */
+/** The version a link opens on: the newest one. null until the author's first upload has finished. */
 export function latestVersion(versions: readonly ShareGuestVersion[]): number | null {
-  return versions.filter(version => version.pdf !== null).at(-1)?.version ?? null;
+  return versions.at(-1)?.version ?? null;
 }
 
-/** One entry of the version menu. `openable` is false only for the version on screen once its file is no longer kept: it is named, and cannot be chosen again. */
-export interface VersionOption { version: number; createdAt: string; latest: boolean; openable: boolean }
+/** One entry of the version menu. */
+export interface VersionOption { version: number; createdAt: string; latest: boolean }
 
-/**
- * What the version menu offers, newest first: every version whose PDF is kept, and the one on screen even when its
- * file has gone since it was opened. With one entry there is nothing to choose, and the page shows no menu.
- */
-export function versionOptions(versions: readonly ShareGuestVersion[], shown: number): VersionOption[] {
+/** What the version menu offers: every version, newest first. With one entry there is nothing to choose, and the page shows no menu. */
+export function versionOptions(versions: readonly ShareGuestVersion[]): VersionOption[] {
   const latest = latestVersion(versions);
-  return versions
-    .filter(version => version.pdf !== null || version.version === shown)
-    .map(version => ({ version: version.version, createdAt: version.createdAt, latest: version.version === latest, openable: version.pdf !== null }))
-    .reverse();
+  return versions.map(version => ({ version: version.version, createdAt: version.createdAt, latest: version.version === latest })).reverse();
 }
 
 /** A time as the page says it: the day, and the time of day too with `withTime`. A time that cannot be read says nothing. */

@@ -626,9 +626,9 @@ export function ShareApp() {
         return;
       }
       // The latest version, unless a comment came back from signing in: it was written on the version the page then
-      // showed, which opens again while its PDF is kept. A newer one is then announced, as if it had just appeared.
+      // showed, which opens again. A newer one is then announced, as if it had just appeared.
       const written = resumedRef.current?.mark.version;
-      const first = view.versions.some(version => version.version === written && version.pdf) ? written! : latest;
+      const first = view.versions.some(version => version.version === written) ? written! : latest;
       versionRef.current = first;
       setKnownLatest(first);
       const stored = readReviewer(view.shareId);
@@ -1297,20 +1297,15 @@ export function ShareApp() {
       if (!current()) return;
       const outcome = await settleFailure(error, { paper, linkToken }, 'load');
       if (outcome === 'ended') return;
-      if (outcome === 'missing') {
-        // The link works, so it is this version that is gone: the service no longer keeps its PDF.
-        setNotice(t('Version {n} can no longer be opened.', { n: target }));
-        void refreshShare();
-      } else {
-        setNotice(`${t('Could not open version {n}.', { n: target })} ${outcome}`);
-      }
+      const failed = t('Could not open version {n}.', { n: target });
+      setNotice(outcome === 'missing' ? failed : `${failed} ${outcome}`);
     } finally {
       if (openingRef.current === controller) {
         openingRef.current = null;
         setOpening(null);
       }
     }
-  }, [pdfEditingRef, refreshShare, setShown, settleFailure, shareRef, shownRef]);
+  }, [pdfEditingRef, setShown, settleFailure, shareRef, shownRef]);
 
   // Once the new version is on screen: the comment it was opened for is shown on its pages. The keyboard is given the
   // version menu when the control that asked has gone with the switch (the notice's button, a card that moved).
@@ -1545,8 +1540,6 @@ export function ShareApp() {
     <CommentsPanel
       here={listed.here}
       elsewhere={listed.elsewhere}
-      // A comment on another version can be opened there while the service keeps that version's PDF.
-      openable={new Set(share.versions.filter(version => version.pdf !== null).map(version => version.version))}
       send={unsent > 0 ? {
         count: unsent,
         deletions: unsentDeletions > 0,
@@ -1597,7 +1590,7 @@ export function ShareApp() {
         {share.authorName && <span>{t('Shared by {author}', { author: share.authorName })}</span>}
       </div>
       <VersionMenu
-        options={versionOptions(share.versions, shown.version)}
+        options={versionOptions(share.versions)}
         shown={shown.version}
         opening={opening}
         selectRef={versionMenuRef}

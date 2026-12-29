@@ -380,16 +380,6 @@ html, body, #root {
   font: 500 11px/1.5 var(--sans);
 }
 
-/* One whose version can no longer be opened has no page to show it on: nothing about it invites a click. */
-.pdf-reading-notes .share-note-unshown .note-quote {
-  cursor: auto;
-}
-
-.share-note-unshown .note-number {
-  background: var(--bg-muted);
-  color: var(--text-2);
-}
-
 /* The comment open on the page, and the one being rewritten. */
 .share-app .note-list > li.active > .pdf-note-inline,
 .share-app .note-list > li > .pdf-note-inline:has(.pdf-note-input) {

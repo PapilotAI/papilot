@@ -30,7 +30,7 @@ export function VersionMenu({ options, shown, opening, selectRef, onOpen }: {
           const name = option.latest ? t('Version {n} (latest)', { n: option.version }) : t('Version {n}', { n: option.version });
           // Two versions shared on one day tell apart by the time.
           const when = days.filter(day => day === days[index]).length > 1 ? formatWhen(option.createdAt, true) : days[index];
-          return <option key={option.version} value={option.version} disabled={!option.openable}>{when ? `${name} · ${when}` : name}</option>;
+          return <option key={option.version} value={option.version}>{when ? `${name} · ${when}` : name}</option>;
         })}
       </select>
     </div>

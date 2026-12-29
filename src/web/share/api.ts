@@ -123,7 +123,7 @@ export function fetchShare(linkToken: string, signal?: AbortSignal): Promise<Sha
   return requestJson<ShareGuestView>('/api/s/share', { linkToken, signal });
 }
 
-/** The PDF of one version of the paper. A version the service does not have, or whose file it no longer keeps, answers `not_found`. */
+/** The PDF of one version of the paper. A version the share does not have answers `not_found`. */
 export async function fetchPdf(linkToken: string, version: number, signal?: AbortSignal): Promise<Uint8Array> {
   return new Uint8Array(await (await request(`/api/s/pdf?version=${version}`, { linkToken, signal, timeout: false })).arrayBuffer());
 }

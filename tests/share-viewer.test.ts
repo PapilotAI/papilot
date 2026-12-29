@@ -358,24 +358,20 @@ test('a comment being edited stays when another tab deleted it, until its save i
   assert.deepEqual(mergeLoaded([comment('b', 'B from another tab', at(2))], shown, none, new Set(['b'])).map(item => item.body), ['B from another tab']);
 });
 
-const versions = (...kept: boolean[]): ShareGuestVersion[] => kept.map((file, index) => ({
-  version: index + 1, createdAt: `2026-12-${String(18 + index).padStart(2, '0')}T12:00:00.000Z`, pdf: file ? { byteSize: 1000, pageCount: 10 } : null,
+const versions = (count: number): ShareGuestVersion[] => Array.from({ length: count }, (_, index) => ({
+  version: index + 1, createdAt: `2026-12-${String(18 + index).padStart(2, '0')}T12:00:00.000Z`, pdf: { byteSize: 1000, pageCount: 10 },
 }));
 
-test('a link opens on its newest version, and its menu offers the versions whose PDF is kept', () => {
+test('a link opens on its newest version, and its menu offers every version', () => {
   assert.equal(latestVersion([]), null, 'no version until the first upload has finished');
-  assert.equal(latestVersion(versions(true)), 1);
-  assert.equal(latestVersion(versions(true, false, true)), 3);
+  assert.equal(latestVersion(versions(1)), 1);
+  assert.equal(latestVersion(versions(3)), 3);
 
-  const offered = versionOptions(versions(true, false, true), 3);
-  assert.deepEqual(offered.map(option => option.version), [3, 1], 'newest first, without the version whose file is gone');
-  assert.deepEqual(offered.map(option => option.latest), [true, false]);
-  assert.equal(versionOptions(versions(true), 1).length, 1, 'one version is nothing to choose from');
-  assert.equal(versionOptions(versions(false, true), 2).length, 1);
-
-  // The version on screen is named even after its file was dropped, and cannot be chosen again once left.
-  const left = versionOptions(versions(false, true), 1);
-  assert.deepEqual(left.map(option => [option.version, option.openable]), [[2, true], [1, false]]);
+  const offered = versionOptions(versions(3));
+  assert.deepEqual(offered.map(option => option.version), [3, 2, 1], 'newest first');
+  assert.deepEqual(offered.map(option => option.latest), [true, false, false]);
+  assert.deepEqual(offered.map(option => option.createdAt.slice(0, 10)), ['2026-12-20', '2026-12-19', '2026-12-18']);
+  assert.equal(versionOptions(versions(1)).length, 1, 'one version is nothing to choose from');
 
   assert.match(formatWhen('2026-12-20T12:00:00.000Z'), /^Dec 2[01], 2026$/);
   assert.match(formatWhen('2026-12-20T12:00:00.000Z', true), /^Dec 2[01], 2026, \d{1,2}:00\s[AP]M$/);
@@ -567,14 +563,14 @@ test('a version\'s PDF is asked for by its number, a save names its version, and
     failure(410, 'expired'),
   );
   assert.deepEqual([...await fetchPdf('link-token', 2)], [37, 80, 68, 70]);
-  await assert.rejects(fetchPdf('link-token', 1), { code: 'not_found' }, 'a version whose file is not kept');
+  await assert.rejects(fetchPdf('link-token', 9), { code: 'not_found' }, 'a version the share does not have');
   await putComment('link-token', guest, 'c1', markOf(comment('c1', 'Saved', { version: 2 })));
   assert.deepEqual(await sendComments('link-token', guest), { sentAt: '2026-12-21T09:00:00.000Z', changes: 3 });
   assert.deepEqual(await sendComments('link-token', { sessionToken: 'session-1' }), { sentAt: null, changes: 0 }, 'with nothing to deliver, sending again is safe');
   await assert.rejects(sendComments('link-token', guest), { code: 'expired' });
 
   assert.deepEqual(requests.map(request => `${request.method} ${request.url}`), [
-    'GET /api/s/pdf?version=2', 'GET /api/s/pdf?version=1', 'PUT /api/s/comments/c1', 'POST /api/s/send', 'POST /api/s/send', 'POST /api/s/send',
+    'GET /api/s/pdf?version=2', 'GET /api/s/pdf?version=9', 'PUT /api/s/comments/c1', 'POST /api/s/send', 'POST /api/s/send', 'POST /api/s/send',
   ]);
   assert.equal((requests[2].body as { version: number }).version, 2);
   assert.equal(requests[3].body, undefined, 'a send says nothing but who sends');

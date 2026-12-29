@@ -54,7 +54,6 @@ function commentWhere({ comment, place }: ListedComment): string {
 /** One comment, on the card the workspace lists its notes with. */
 function CommentRow({
   item,
-  canShow,
   active,
   busy,
   state,
@@ -64,8 +63,6 @@ function CommentRow({
   onDelete,
 }: {
   item: ListedComment;
-  /** Whether the comment can be shown on the paper: on the version on screen, or on its own one, which then opens. */
-  canShow: boolean;
   active: boolean;
   busy: CommentBusy | undefined;
   state: CardState | undefined;
@@ -80,7 +77,6 @@ function CommentRow({
   const unsent = sendState(comment);
   // The number is the control that shows the passage; a click on the quote beside it does the same.
   const show = (event: MouseEvent<HTMLElement>) => {
-    if (!canShow) return;
     if (event.target instanceof Element && event.target.closest('button')) return;
     if (window.getSelection()?.isCollapsed === false) return;
     onSelect();
@@ -106,22 +102,18 @@ function CommentRow({
         onDismiss={onDelete}
         saveLabel={t('Save comment')}
         header={
-          <div className={'note-card-context' + (canShow ? '' : ' share-note-unshown')} onClick={show}>
+          <div className="note-card-context" onClick={show}>
             <div className="note-head">
-              {!canShow ? (
-                // Its version's PDF is no longer kept, so there is no page to show it on.
-                <span className="note-number">{number}</span>
-              ) : (
-                <button
-                  type="button"
-                  className="note-number"
-                  aria-label={place ? t('Show note {n} on the page', { n: number }) : t('Open version {version} to show note {n}', { version: comment.version, n: number })}
-                  aria-current={active ? 'true' : undefined}
-                  onClick={onSelect}
-                >
-                  {number}
-                </button>
-              )}
+              {/* A comment that is on another version only is shown there: its number opens that version. */}
+              <button
+                type="button"
+                className="note-number"
+                aria-label={place ? t('Show note {n} on the page', { n: number }) : t('Open version {version} to show note {n}', { version: comment.version, n: number })}
+                aria-current={active ? 'true' : undefined}
+                onClick={onSelect}
+              >
+                {number}
+              </button>
               <span className="note-where" title={where}>{where}</span>
               {/* In a row that is there anyway: a line of its own would move the cards below it with every save. A
                   comment at rest says only what the author does not have of it; one the author has says nothing. */}
@@ -139,7 +131,6 @@ function CommentRow({
 export function CommentsPanel({
   here,
   elsewhere,
-  openable,
   send,
   sent,
   activeId,
@@ -169,8 +160,6 @@ export function CommentsPanel({
   here: ListedComment[];
   /** and those that are on other versions only. */
   elsewhere: ListedComment[];
-  /** The versions whose PDF can be opened. */
-  openable: ReadonlySet<number>;
   /** What a send would deliver, while there is anything: the foot then counts it and has the button. */
   send: SendOffer | null;
   /** Whether a send went through and nothing has been written since. */
@@ -212,8 +201,6 @@ export function CommentsPanel({
   const otherId = useId();
   // In the order they are listed, and so in the order of their numbers.
   const comments = [...here, ...elsewhere].map(item => item.comment);
-  /** The control of a card that takes the focus: its number, or its text where the number shows nothing. */
-  const cardControl = (row: Element | null | undefined) => row?.querySelector<HTMLElement>('button.note-number, .pdf-note-text');
   const leave = useRef(onLeave);
   leave.current = onLeave;
   useEffect(() => () => leave.current(), []);
@@ -245,7 +232,7 @@ export function CommentsPanel({
       if (held.control.isConnected) held.control.focus({ preventScroll: true });
       return;
     }
-    const next = cardControl(listRef.current?.querySelectorAll('[data-note]')[Math.min(held.index, comments.length - 1)]);
+    const next = listRef.current?.querySelectorAll<HTMLElement>('.note-number')[Math.min(held.index, comments.length - 1)];
     (next ?? titleRef.current)?.focus();
   // Every change to the comments is a new list from the viewer, and so new groups here.
   }, [busy, here, elsewhere]);
@@ -256,7 +243,7 @@ export function CommentsPanel({
   useLayoutEffect(() => {
     const row = restored ? listRef.current?.querySelector<HTMLElement>(`[data-note="${restored}"]`) : null;
     if (!row) return;
-    if (!document.activeElement || document.activeElement === document.body) cardControl(row)?.focus();
+    if (!document.activeElement || document.activeElement === document.body) row.querySelector<HTMLElement>('.note-number')?.focus();
     if (row.contains(document.activeElement)) row.scrollIntoView({ block: 'nearest' });
   }, [restored]);
 
@@ -268,7 +255,7 @@ export function CommentsPanel({
       ? listRef.current?.querySelector<HTMLElement>(`[data-note="${openedRef.current}"]`) : null;
     if (!row) return;
     openedRef.current = '';
-    if (!document.activeElement || document.activeElement === document.body) cardControl(row)?.focus({ preventScroll: true });
+    if (!document.activeElement || document.activeElement === document.body) row.querySelector<HTMLElement>('.note-number')?.focus({ preventScroll: true });
     row.scrollIntoView({ block: 'nearest' });
   }, [here]);
 
@@ -286,7 +273,6 @@ export function CommentsPanel({
     <CommentRow
       key={item.comment.clientId}
       item={item}
-      canShow={item.place !== null || openable.has(item.comment.version)}
       active={activeId === item.comment.clientId}
       busy={busy[item.comment.clientId]}
       state={cards[item.comment.clientId]}
