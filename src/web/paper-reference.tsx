@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { Root, Parent, PhrasingContent } from 'mdast';
+import type { Definition, Link, Root, Parent, PhrasingContent } from 'mdast';
+import { fromMarkdown } from 'mdast-util-from-markdown';
 import { MENTION_FILE, type GitFile, type RepositoryFiles, type SourceCompletionContext, type Task, type TimelineItem } from '../shared.ts';
 import type { ConversationApi } from './conversation.tsx';
 import { Icon } from './icons.tsx';
@@ -14,7 +15,8 @@ export const PaperNavigation = createContext<{
 } | null>(null);
 
 // A column completes a location, but navigation selects the containing line.
-const suffix = /(?::|#L)(\d+)(?:[-–]L?(\d+)|:(\d+))?$/i;
+const lineLocation = /(?::|#L)(\d+)(?:[-–]L?(\d+)|(?::|C(?<=#L\d+C))(\d+))?/i;
+const suffix = new RegExp(lineLocation.source + '$', 'i');
 const slash = (value: string) => value.replace(/\\/g, '/').replace(/^\/([a-z]:\/)/i, '$1');
 
 function decodedHref(href: string) {
@@ -55,7 +57,7 @@ const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hang
 const proseBreak = /[\s，。！？；：、,;]/u;
 const referenceStart = new RegExp(String.raw`(?<=(?:^|${proseBreak.source})[\p{Ps}\p{Pi}"']?|[（【「『“‘])`, 'u');
 const segment = /[\p{L}\p{M}\p{N}%_.+=~&$^-]+/u;
-const fileLocation = /\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+|:\d+)?/i;
+const fileLocation = new RegExp(/\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)/.source + lineLocation.source, 'i');
 const codeLocation = new RegExp(fileLocation.source + '$', 'i');
 const codeSpan = /`+([^`\n]+)`+/g;
 const relativeLocation = String.raw`(?:${segment.source}[\\/])*${segment.source}` + fileLocation.source;
@@ -64,7 +66,9 @@ const referenceEnd = String.raw`(?=${cjk.source}|(?![\p{L}\p{N}_:/-]))`;
 const driveSegment = /[\p{L}\p{M}\p{N}%_.+=~&$^\[\]*-]+/u;
 const driveLocation = String.raw`[a-z]:[\\/](?:${driveSegment.source}[\\/])*${driveSegment.source}${fileLocation.source}${referenceEnd}`;
 const rawDrive = new RegExp(String.raw`(?<![a-z0-9_])[a-z]:\\[^\s"<>:]*?` + fileLocation.source + referenceEnd, 'giu');
-const rawWindows = new RegExp(rawDrive.source + '|' + referenceStart.source + relativeLocation + referenceEnd, 'giu');
+const afterLocation = String.raw`(?=${cjk.source})(?<=${fileLocation.source})`;
+const rawWindows = new RegExp(rawDrive.source + '|(?:' + referenceStart.source + '|' + afterLocation + ')' + relativeLocation + referenceEnd, 'giu');
+const unescapeMarkdown = (raw: string) => raw.replace(/\\([!-/:-@[-`{-~])/g, '$1');
 // CommonMark consumes separators such as \_ in both text and destinations.
 // Match plain filenames too so an earlier chapters_main.tex does not receive
 // the separator from a later chapters\_main.tex in the same text node.
@@ -72,7 +76,7 @@ function restorePaths(value: string, source: string, windows: boolean) {
   if (!source.includes('\\')) return value;
   let from = 0, restored = '';
   for (const [raw] of source.matchAll(windows ? rawWindows : rawDrive)) {
-    const unescaped = raw.replace(/\\([!-/:-@[-`{-~])/g, '$1');
+    const unescaped = unescapeMarkdown(raw);
     const at = value.indexOf(unescaped, from);
     if (at < 0) continue;
     restored += value.slice(from, at) + raw.replace(/\\\\/g, '\\');
@@ -80,12 +84,33 @@ function restorePaths(value: string, source: string, windows: boolean) {
   }
   return restored + value.slice(from);
 }
+// CommonMark has already parsed the destination. Recover only its source
+// spelling, excluding the label and title, even for <paths with spaces>.
+function restoreDestination(node: Link | Definition, source: string, windows: boolean) {
+  if (!node.position || /^[a-z][a-z\d+.-]*:\/\//i.test(node.url)) return node.url;
+  if (!windows && !/^[a-z]:/i.test(node.url)) return node.url;
+  const end = node.position.end.offset;
+  const tail = node.type === 'definition'
+    ? source.slice(node.position.start.offset, end).replace(/^\[(?:\\.|[^\]\\])*\]:\s*/, '')
+    : source.slice(node.children.at(-1)?.position?.end.offset ?? node.position.start.offset, end).replace(/^\[?\]\(\s*/, '').slice(0, -1);
+  const raw = /^<([^>]+)>/.exec(tail)?.[1] ?? /^\S+/.exec(tail)?.[0];
+  return raw && unescapeMarkdown(raw) === node.url ? raw.replace(/\\\\/g, '\\') : node.url;
+}
+// Resolve forward references and nested definitions using CommonMark's
+// first-definition rule. Unused definitions need no filesystem lookup.
+function indexDefinitions(parent: Parent, definitions = new Map<string, Definition>()) {
+  for (const node of parent.children) {
+    if (node.type === 'definition' && !definitions.has(node.identifier)) definitions.set(node.identifier, node);
+    if ('children' in node) indexDefinitions(node, definitions);
+  }
+  return definitions;
+}
 // A file URL can follow e.g. "path=" even where a bare path cannot start.
 // Stop at the first complete location. Until then commas and semicolons
 // belong to the path, even if it continues in another Markdown node.
 // Apostrophes belong to the path. The location itself ends a quoted URL
 // before its closing quote. Sentence punctuation may introduce a new URL.
-const urlChar = new RegExp(String.raw`(?:[^\s"<>。！？；]|[。！？；](?!${cjk.source}|file:\/\/|$))`, 'iu');
+const urlChar = new RegExp(String.raw`(?:[^\s"<>。！？；]|[。！？；](?!${cjk.source}*file:\/\/|\s|$))`, 'iu');
 const urlPath = String.raw`(?:localhost|\.)?\/${urlChar.source}*?${fileLocation.source}${referenceEnd}`;
 const fileUrl = String.raw`(?<![a-z0-9+.-])file:\/\/(?:${urlPath}|(?<unresolved>${urlChar.source}*))`;
 const pathBreak = new RegExp(fileUrl + '|' + proseBreak.source + '|' + fileLocation.source + referenceEnd, 'giu');
@@ -202,7 +227,7 @@ function pathBoundaries(value: string, inPath: Continuation) {
   return { start, continues };
 }
 
-export function remarkPaperReferences(files: readonly string[] = [], roots: string[] = [], coverage?: FileCoverage) {
+export function remarkPaperReferences(files: readonly string[] = [], roots: string[] = [], coverage?: FileCoverage, candidates?: Set<string>) {
   const paths = indexPaths(files, roots.some(root => windowsRoot.test(root)));
   // Resolve scope before looking up spelling. In particular, a matching
   // basename must never turn an external URL into a local reference.
@@ -211,33 +236,28 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
     const raw = decodedHref(url);
     const target = raw !== null && paperReference(raw, roots, true);
     if (!target) return requireKnown && !absolutePrefix.test(raw ?? url) ? '' : url;
+    if (candidates && utf8.encode(target.file.split('/', 1)[0]).length <= maxComponentBytes) candidates.add(target.file);
     const match = paths.find(target.file);
     if (!match) return requireKnown ? '' : url;
     return match.file === target.file ? url : encodeURI(match.file + (suffix.exec(raw)?.[0] ?? ''));
   }
-  function walk(parent: Parent, source: string, inPath: Continuation = false, inLink = false): Continuation {
+  function walk(parent: Parent, source: string, definition: (id: string) => Definition | undefined, inPath: Continuation = false, inLink = false): Continuation {
     for (let i = 0; i < parent.children.length; i++) {
       const node = parent.children[i];
       if (node.type === 'strong' || node.type === 'emphasis' || node.type === 'delete') {
-        inPath = walk(node, source, inPath, inLink);
+        inPath = walk(node, source, definition, inPath, inLink);
         continue;
       }
       if (node.type === 'link' || node.type === 'linkReference') {
         // Only a resolved reference ends a path. Process ordinary labels
         // like formatted text, without creating nested links.
         let reference = false;
-        if (node.type === 'link' && codeLocation.test(node.url)) {
-          // Only the inline destination can supply separators, never its
-          // label, title or an unrelated part of an external web address.
-          const end = node.children.at(-1)?.position?.end.offset;
-          if (end !== undefined && !/^[a-z][a-z\d+.-]*:\/\//i.test(node.url)) {
-            const destination = /^\]\(\s*<?([^\s>]+)/.exec(source.slice(end, node.position?.end.offset))?.[1];
-            if (destination) node.url = restorePaths(node.url, destination, paths.windows);
-          }
-          node.url = indexedUrl(node.url);
-          reference = !!paperReference(node.url, roots);
+        const destination = node.type === 'link' ? node : definition(node.identifier);
+        if (destination && codeLocation.test(destination.url)) {
+          destination.url = indexedUrl(restoreDestination(destination, source, paths.windows));
+          reference = !!paperReference(destination.url, roots);
         }
-        inPath = reference ? false : walk(node, source, inPath, true);
+        inPath = reference ? false : walk(node, source, definition, inPath, true);
         continue;
       }
       if (node.type === 'image' || node.type === 'imageReference') {
@@ -248,10 +268,10 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
       if (node.type !== 'text' && node.type !== 'inlineCode') {
         // Math can also split a path. Each block starts with independent state.
         inPath = node.type === 'inlineMath' && pathBoundaries(node.value, inPath).continues;
-        if ('children' in node) walk(node, source, false, inLink);
+        if ('children' in node) walk(node, source, definition, false, inLink);
         continue;
       }
-      if (node.type === 'text' && node.position && node.value.includes(':') && node.value.includes('.')) {
+      if (node.type === 'text' && node.position && fileLocation.test(node.value)) {
         const raw = source.slice(node.position.start.offset, node.position.end.offset);
         node.value = restorePaths(node.value, raw, paths.windows);
       }
@@ -301,7 +321,10 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
     }
     return inPath;
   }
-  return (root: Root, file?: { toString(): string }) => { walk(root, file?.toString() ?? ''); };
+  return (root: Root, file?: { toString(): string }) => {
+    let definitions: Map<string, Definition> | undefined;
+    walk(root, file?.toString() ?? '', id => (definitions ??= indexDefinitions(root)).get(id));
+  };
 }
 
 // Navigation callbacks change on every render. Keep parsing independent of
@@ -321,12 +344,17 @@ const maxComponentBytes = 255;
 const referenceBatchSize = 64;
 
 export function referenceCandidates(items: Pick<TimelineItem, 'text'>[], listed: string[], roots: string[]) {
-  const known = new Set(listed), candidates = new Set<string>();
+  // Only a partial Windows listing needs ordinary paths too. Use the same
+  // Markdown and workspace scope checks as rendering, including definitions.
+  const windows = roots.some(root => windowsRoot.test(root));
+  const key = (path: string) => windows ? path.toLowerCase() : path;
+  const known = new Set(listed.map(key)), candidates = new Set<string>();
+  const collect = windows && remarkPaperReferences([], roots, false, candidates);
   for (const { text } of items) {
     if (!fileLocation.test(text)) continue;
     for (const [value] of text.matchAll(cjkLocation)) {
       const file = slash(value.replace(suffix, ''));
-      if (known.has(file)) continue;
+      if (known.has(key(file))) continue;
       const prefix = leadingCjk.exec(file)![0];
       const first = file.split('/', 1)[0];
       const prose = cuePrefix.exec(value)?.[0] ?? prosePrefix.exec(prefix)?.[0];
@@ -344,13 +372,22 @@ export function referenceCandidates(items: Pick<TimelineItem, 'text'>[], listed:
       const rest = file.slice(prefix.length);
       if (bytes <= maxComponentBytes && hasFilename(rest)) candidates.add(rest);
     }
+    if (collect) {
+      // A single line without Markdown delimiters is already plain text.
+      // Avoid tokenizing long prose again on every chat update.
+      const tree: Root = /[\r\n`*_~[\]<>\\&]/.test(text) || /^(?: {4}|\t)/.test(text)
+        ? fromMarkdown(text)
+        : { type: 'root', children: [{ type: 'text', value: text }] };
+      collect(tree, text);
+      continue;
+    }
     for (const [, code] of text.matchAll(codeSpan)) {
       if (!code.includes(' ') || !codeLocation.test(code)) continue;
       const target = paperReference(code, roots, true);
       if (target) candidates.add(target.file);
     }
   }
-  return [...candidates].filter(path => !known.has(path));
+  return [...candidates].filter(path => !known.has(key(path)));
 }
 
 export function PaperFiles({ api, task, items, revision, document, changes, children }: {

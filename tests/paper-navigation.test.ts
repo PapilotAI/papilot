@@ -432,7 +432,11 @@ test('CJK sentence endings separate an unfinished file URL from the next referen
   for (const mark of '。！？；') {
     const external = 'file:///tmp/other' + mark + ',main.tex:7';
     assert.deepEqual(linkedPaths(external), [external]);
-    for (const cue of ['', '见']) {
+    const path = 'file:///tmp/资料' + mark + '备份,main.tex:7';
+    const links = linkedPaths((mark === '。' ? 'path=' : '') + path, 'text', ['main.tex'], ['/paper'], true);
+    assert.deepEqual(links, [path]);
+    assert.equal(paperReference(links[0], ['/paper']), null);
+    for (const cue of ['', '见', '请参见']) {
       assert.deepEqual(linkedPaths('file:///tmp/other' + mark + cue + url), [url]);
     }
   }
@@ -479,13 +483,25 @@ test('Windows references use indexed spelling only after resolving the entire sc
   assert.deepEqual(linkedPaths('part.tex:7', 'text', files, ['/paper']), ['part.tex:7']);
 });
 
+test('truncated Windows listings check each unlisted reference form within its workspace', () => {
+  const candidates = (text: string, root = 'C:\\paper') => referenceCandidates([{ text }], ['Main.tex'], [root]);
+  for (const text of ['part.tex:7', '`part.tex:7`', '[part](part.tex:7)', '[part][p]\n\n[p]: part.tex:7', 'file:///C:/paper/part.tex:7']) {
+    assert.deepEqual(candidates(text), ['part.tex'], text);
+    assert.deepEqual(candidates(text, '/paper'), [], text);
+  }
+  assert.deepEqual(candidates('main.tex:7和chapters\\_main.tex#L7'), ['和chapters/_main.tex', 'chapters/_main.tex']);
+  assert.deepEqual(candidates('[chapter](<C:\\paper\\my dir\\_main.tex:7>)'), ['my dir/_main.tex']);
+  assert.deepEqual(candidates('[part][p]\n\n[p]: part.tex:7\n[p]: shadow.tex:7\n[unused]: unused.tex:7'), ['part.tex']);
+  assert.deepEqual(candidates('main.tex:7 file:///D:/other。备份,part.tex:7 [x](../part.tex:7) [web](https://example.org/part.tex:7)'), []);
+});
+
 test('Windows exact checks return the actual spelling of omitted files', { skip: process.platform !== 'win32' }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-case-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, '章节'));
-  for (const file of ['附录Main.tex', '章节/Intro.tex']) fs.writeFileSync(path.join(root, file), '');
-  const found = await referenceFiles(root, ['附录main.tex', '章节/intro.tex']);
-  assert.deepEqual(found, ['附录Main.tex', '章节/Intro.tex']);
+  for (const file of ['附录Main.tex', '章节/Intro.tex', 'Part.tex']) fs.writeFileSync(path.join(root, file), '');
+  const found = await referenceFiles(root, ['附录main.tex', '章节/intro.tex', 'part.tex']);
+  assert.deepEqual(found, ['附录Main.tex', '章节/Intro.tex', 'Part.tex']);
 });
 
 test('relative column locations select the containing line', () => {

@@ -210,6 +210,32 @@ test('bare Windows paths preserve separators consumed by Markdown escapes', () =
   }
 });
 
+test('Windows separators survive every location suffix, CJK cues and consecutive references', () => {
+  const roots = ['C:\\paper'], files = ['main.tex', 'chapters/_main.tex', 'chapters_main.tex'];
+  const chapter = 'chapters\\_main.tex';
+  const text = [':7', ':7-10', ':7:3', '#L7', '#L7-L10', '#L7C3'].map(suffix => chapter + suffix)
+    .concat('main.tex:7和' + chapter + ':7', '见' + chapter + ':7', 'Note:\\_main.tex:7').join('\n\n');
+  const html = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots, jump() {} } },
+    createElement(PaperReferencePlugin.Provider, { value: () => remarkPaperReferences(files, roots, true) },
+      createElement(MarkdownView, { text, math }))));
+  const locations = ['chapters/_main.tex:7', 'chapters/_main.tex:7-10', 'chapters/_main.tex:7:3'];
+  assert.deepEqual([...html.matchAll(/title="Show in document · ([^"]+)"/g)].map(match => match[1]),
+    [...locations, ...locations, 'main.tex:7', 'chapters/_main.tex:7', 'chapters/_main.tex:7']);
+  assert.ok(html.includes('<p>Note:_main.tex:7</p>'));
+});
+
+test('Windows definition and angle destinations recover the entire path before resolving its casing', () => {
+  const roots = ['C:\\paper'], files = ['chapters/_main.tex', 'chapters_main.tex', 'Part.tex', 'my dir/_main.tex'];
+  const text = ['[chapter][c]', '[c]: chapters\\_main.tex:7', '[part][p]', '[p]: part.tex:7',
+    '[chapter](<C:\\paper\\my dir\\_main.tex:7>)', '[spaced][s]', '[s]: <my dir\\_MAIN.tex:7> "title"',
+    '[part](part.tex:7 "chapters\\_main.tex:7")'].join('\n\n');
+  const html = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots, jump() {} } },
+    createElement(PaperReferencePlugin.Provider, { value: () => remarkPaperReferences(files, roots, true) },
+      createElement(MarkdownView, { text, math }))));
+  assert.deepEqual([...html.matchAll(/title="Show in document · ([^"]+)"/g)].map(match => match[1]),
+    ['chapters/_main.tex:7', 'Part.tex:7', 'my dir/_main.tex:7', 'my dir/_main.tex:7', 'Part.tex:7']);
+});
+
 test('ordinary Markdown escapes after a word ending in a colon stay escaped', () => {
   for (const prefix of ['Note:', '1e:', '_e:']) assert.equal(render(prefix + '\\_main.tex:7'), '<p>' + prefix + '_main.tex:7</p>');
 });

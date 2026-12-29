@@ -44,7 +44,8 @@ for (const id of ['paper', 'notes']) {
   } else {
     fs.mkdirSync(path.join(root, '章节'));
     fs.mkdirSync(path.join(root, 'chapters'));
-    for (const file of ['main.tex', 'Part.tex', '章节/Intro.tex', 'My Paper.tex', 'chapters/_main.tex', 'chapters_main.tex']) {
+    fs.mkdirSync(path.join(root, 'my dir'));
+    for (const file of ['main.tex', 'Part.tex', '章节/Intro.tex', 'My Paper.tex', 'chapters/_main.tex', 'chapters_main.tex', 'my dir/_main.tex']) {
       fs.writeFileSync(path.join(root, file), '\n'.repeat(6) + file);
     }
   }
@@ -132,13 +133,16 @@ try {
   for (const projectRoot of ['/paper', 'C:\\paper']) {
     const windows = projectRoot !== '/paper', id = windows ? 'windows' : 'posix';
     const base = windows ? 'file:///C:/paper/' : 'file:///paper/';
-    const external = ["file:///tmp/authors'/draft,main.tex:7", "file:///tmp/René's,main.tex:7", 'file:///D:/资料（备份）,main.tex:7'];
+    const external = ["file:///tmp/authors'/draft,main.tex:7", "file:///tmp/René's,main.tex:7", 'file:///D:/资料（备份）,main.tex:7',
+      ...[...'。！？；'].map(mark => 'file:///tmp/资料' + mark + '备份,main.tex:7')];
     store.saveTask({ ...store.task('notes'), id, name: id, title: id });
     store.saveItem({ id: id + ':answer', taskId: id, type: 'assistant', createdAt: now, text: [
-      external[0], 'path=' + external[1], 'path=' + external[2], "'" + base + "main.tex:7'",
+      external[0], 'path=' + external[1], 'path=' + external[2], 'path=' + external[3], ...external.slice(4), "'" + base + "main.tex:7'",
       'file:///tmp/other。见' + base + 'main.tex:7', 'Note:\\_main.tex:7',
       'part.tex:7', '`章节/intro.tex:7`', '[intro](章节/intro.tex:7)', '`my paper.tex:7`', base + '章节/intro.tex:7',
-      ...(windows ? ['chapters\\_main.tex:7', '.\\chapters\\_main.tex:7', '[chapter](C:\\paper\\chapters\\_main.tex:7)'] : []),
+      ...(windows ? ['chapters\\_main.tex:7', '.\\chapters\\_main.tex:7', '[chapter](C:\\paper\\chapters\\_main.tex:7)',
+        'chapters\\_main.tex#L7', 'main.tex:7和chapters\\_main.tex:7', '见chapters\\_main.tex:7',
+        '[chapter][c]', '[c]: chapters\\_main.tex:7', '[part][p]', '[p]: part.tex:7', '[chapter](<C:\\paper\\my dir\\_main.tex:7>)'] : []),
     ].join('\n\n') });
     const page = await open('notes', false, id, { projectRoot });
     const reply = page.locator('.message.assistant');
@@ -146,7 +150,8 @@ try {
     await expect(reply).toContainText('Note:_main.tex:7');
     const links = reply.locator('.file-reference');
     const expected = ['main.tex:7', 'main.tex:7', ...(windows
-      ? ['Part.tex:7', '章节/Intro.tex:7', '章节/Intro.tex:7', 'My Paper.tex:7', '章节/Intro.tex:7', ...Array(3).fill('chapters/_main.tex:7')]
+      ? ['Part.tex:7', '章节/Intro.tex:7', '章节/Intro.tex:7', 'My Paper.tex:7', '章节/Intro.tex:7', ...Array(4).fill('chapters/_main.tex:7'),
+        'main.tex:7', ...Array(3).fill('chapters/_main.tex:7'), 'Part.tex:7', 'my dir/_main.tex:7']
       : ['part.tex:7', '章节/intro.tex:7', '章节/intro.tex:7', '章节/intro.tex:7'])];
     await expect.poll(() => links.evaluateAll(nodes => nodes.map(node => node.title))).toEqual(expected.map(file => 'Show in document · ' + file));
     await expect(links.first()).toHaveText(base + 'main.tex:7');
@@ -167,6 +172,27 @@ try {
         await page.getByRole('tab', { name: id }).click();
       }
     }
+    await page.close();
+  }
+
+  // Isolate each spelling so a lookup triggered by another form cannot
+  // supply the answer. Keep the confirmation endpoint and filesystem real.
+  const caseRoot = path.join(temp, 'case');
+  fs.mkdirSync(caseRoot);
+  fs.writeFileSync(path.join(caseRoot, 'Part.tex'), '\n'.repeat(6) + 'Part.tex');
+  const nativeWindows = process.platform === 'win32';
+  const projectRoot = nativeWindows ? 'C:\\paper' : '/paper';
+  const partUrl = nativeWindows ? 'file:///C:/paper/part.tex:7' : 'file:///paper/part.tex:7';
+  for (const [i, text] of ['part.tex:7', '`part.tex:7`', '[part](part.tex:7)', '[part][p]\n\n[p]: part.tex:7', partUrl].entries()) {
+    const id = 'case-' + i;
+    store.saveTask({ ...store.task('notes'), id, name: id, worktree: caseRoot });
+    store.saveItem({ id: id + ':answer', taskId: id, type: 'assistant', createdAt: now, text });
+    const page = await open('notes', false, id, { projectRoot, forcedListing: { files: ['Main.tex'], filesTruncated: true } });
+    const link = page.locator('.message.assistant .file-reference');
+    await expect(link).toHaveAttribute('title', 'Show in document · ' + (nativeWindows ? 'Part.tex:7' : 'part.tex:7'));
+    const requests = (await page.requests()).filter(request => request.url().endsWith('/tasks/' + id + '/reference-files'));
+    assert.deepEqual(requests.flatMap(request => request.postDataJSON().files), nativeWindows ? ['part.tex'] : []);
+    if (nativeWindows) assert.deepEqual(await (await requests[0].response()).json(), ['Part.tex']);
     await page.close();
   }
 
