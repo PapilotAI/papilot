@@ -232,7 +232,7 @@ Each limit maps to a real constraint; exceeding one returns `413`/`429` with the
 | --- | --- | --- |
 | PDF size, per version | 95 MiB | Workers request bodies are capped at 100 MB; one streamed `PUT` carries the file |
 | Stored PDFs per account (every version of every share, active or ended, until the share is purged) | 1 GiB in total, any number of shares and versions | Bounds retained R2 storage per account. A share waiting for its first PDF counts as 95 MiB. A later version must fit beside all the versions before it: none gives up its room before the share is purged |
-| Participants per share | 200 | Bounds rows and abuse of one link |
+| Participants per share | 200 | Bounds rows and abuse of one link. The limit counts reviewers who have not sent, so it can be read: anyone with the link, the author included, can join as guests until `quota_exceeded` and subtract. That gives the number of reviewers who joined without sending, nothing about who they are or when they came. It costs about 200 joins, counted as guest writes, and the link takes no new reviewer afterwards. Any cap on rows can be read this way; this one is accepted |
 | Comments per participant per share | 2,000, sent or not, deleted ones included | Bounds rows, pulls, one send and abuse |
 | Comment body / quote / display name | 10,000 / 4,000 / 80 chars | Matches local note sizes; bounds rows |
 | `rects` per comment or placement | 64, each `[x0, y0, x1, y1]` finite, `0 ≤ x0 ≤ x1 ≤ 1`, `0 ≤ y0 ≤ y1 ≤ 1` | Bounds rows; rejects garbage |
