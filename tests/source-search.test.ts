@@ -36,6 +36,39 @@ test('zero-width regex navigation wraps and replacement advances past the insert
     }
     assert.equal(view.state.doc.toString(), '>a\n>a\na');
   }
+
+  // Backward navigation from mid-line must not synthesize a fake `$` match at the caret.
+  const endAnchor = editor('abc\ndef', new SearchQuery({ search: '$', regexp: true }));
+  endAnchor.dispatch({ selection: { anchor: 1 } });
+  for (const offset of [7, 3, 7]) {
+    assert.ok(stepMatch(endAnchor, 'previous'));
+    assert.equal(endAnchor.state.selection.main.head, offset);
+  }
+
+  // Multiline zero-width lookarounds must replace at the current match and advance.
+  const lookahead = editor('one\ntwo\nthree', new SearchQuery({ search: '(?=\\n)', regexp: true, replace: '>' }));
+  assert.ok(stepMatch(lookahead, 'next'));
+  assert.equal(lookahead.state.selection.main.head, 3);
+  assert.ok(stepMatch(lookahead, 'replace'));
+  assert.equal(lookahead.state.doc.toString(), 'one>\ntwo\nthree');
+  assert.equal(lookahead.state.selection.main.head, 8);
+  assert.ok(stepMatch(lookahead, 'replace'));
+  assert.equal(lookahead.state.doc.toString(), 'one>\ntwo>\nthree');
+
+  const lookbehind = editor('one\ntwo\nthree', new SearchQuery({ search: '(?<=\\n)', regexp: true, replace: '>' }));
+  assert.ok(stepMatch(lookbehind, 'next'));
+  assert.equal(lookbehind.state.selection.main.head, 4);
+  assert.ok(stepMatch(lookbehind, 'replace'));
+  assert.equal(lookbehind.state.doc.toString(), 'one\n>two\nthree');
+  assert.equal(lookbehind.state.selection.main.head, 9);
+  assert.ok(stepMatch(lookbehind, 'replace'));
+  assert.equal(lookbehind.state.doc.toString(), 'one\n>two\n>three');
+
+  // Regex capture replacement preserves literal LaTeX backslashes.
+  const capture = editor('alpha beta', new SearchQuery({ search: '(alpha)', regexp: true, replace: '\\textbf{$1}' }));
+  assert.ok(stepMatch(capture, 'next'));
+  assert.ok(stepMatch(capture, 'replace'));
+  assert.equal(capture.state.doc.toString(), '\\textbf{alpha} beta');
 });
 
 test('source counts use CodeMirror word, case and regexp semantics', () => {

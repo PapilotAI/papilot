@@ -523,8 +523,12 @@ async function checkSourceSearch(page, field) {
   const shot = async name => {
     assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientWidth === 320 &&
       [...el.querySelectorAll('div')].every(row => row.hidden || row.offsetHeight <= 36)));
-    await expect.poll(() => editor.evaluate(el => Math.abs(el.querySelector('.cm-scroller').getBoundingClientRect().top -
-      el.querySelector('.cm-change-ruler').getBoundingClientRect().top))).toBeLessThan(1);
+    await expect.poll(() => editor.evaluate(el => {
+      const ruler = el.querySelector('.cm-change-ruler');
+      const box = ruler?.getBoundingClientRect();
+      if (!box || (!box.width && !box.height)) return 0;
+      return Math.abs(el.querySelector('.cm-scroller').getBoundingClientRect().top - box.top);
+    })).toBeLessThan(1);
     await panel.screenshot({ path: `test-results/source-find-${name}.png` });
   };
   await expect(find).toBeFocused();

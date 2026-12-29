@@ -1,4 +1,4 @@
-import { EditorState, StateEffect, StateField } from '@codemirror/state';
+import { EditorSelection, EditorState, StateEffect, StateField } from '@codemirror/state';
 import { runScopeHandlers, type EditorView, type Panel } from '@codemirror/view';
 import {
   SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery,
@@ -39,39 +39,90 @@ function openSourceReplace(view: EditorView) {
   return true;
 }
 
-// CodeMirror starts the next regexp search at the selection's end. For an
-// empty match that's the same position. Advance the cursor before wrapping.
+type RegexMatch = { from: number; to: number; match?: RegExpExecArray };
+
+function expandRegexReplacement(replace: string, match?: RegExpExecArray) {
+  if (!match) return replace;
+  return replace.replace(/\$([$&]|\d+)/g, (full, token) => {
+    if (token === '&') return match[0];
+    if (token === '$') return '$';
+    for (let len = token.length; len > 0; len--) {
+      const index = Number(token.slice(0, len));
+      if (index > 0 && index < match.length) return (match[index] ?? '') + token.slice(len);
+    }
+    return full;
+  });
+}
+
+// CodeMirror's backward search slices at the caret (creating fake `$` matches),
+// and its forward/replace cursor can skip or stall on zero-width regex matches
+// such as `^`, `$`, `(?=\n)`, and `(?<=\n)`. Handle regex stepping directly.
 export function stepMatch(view: EditorView, action: 'next' | 'previous' | 'replace') {
   const { state } = view, query = getSearchQuery(state);
-  const { from, empty } = state.selection.main;
   const command = action === 'next' ? findNext : action === 'previous' ? findPrevious : replaceNext;
-  if (!query.valid || !query.regexp || !empty) return command(view);
-  const cursor = query.getCursor(state, from);
-  const current = cursor.next();
-  if (current.done || current.value.from !== from || current.value.to !== from) return command(view);
+  if (!query.valid || !query.regexp) return command(view);
+  if (action === 'replace' && state.readOnly) return false;
+  const { from, to } = state.selection.main;
 
-  let target: { from: number; to: number } | undefined;
   if (action === 'previous') {
-    // Keep the full document as context for lookaheads and end anchors.
+    let before: RegexMatch | undefined;
+    let last: RegexMatch | undefined;
     const all = query.getCursor(state);
     for (let m = all.next(); !m.done; m = all.next()) {
-      if (m.value.from === from && target) break;
-      if (m.value.from !== from) target = m.value;
+      const value = m.value as RegexMatch;
+      if (value.from < from || (value.from === from && value.to < to)) before = value;
+      else if (before) break;
+      last = value;
     }
-  } else {
-    const next = cursor.next();
-    if (!next.done) target = next.value;
-    else {
-      const first = query.getCursor(state).next();
-      if (!first.done && first.value.from < from) target = first.value;
+    const target = before ?? last;
+    if (!target) return false;
+    view.dispatch({
+      selection: { anchor: target.from, head: target.to },
+      scrollIntoView: true, userEvent: 'select.search',
+    });
+    return true;
+  }
+
+  // Start one character before the current line so `\n` lookbehinds/lookaheads
+  // have full surrounding context without scanning from the top of the file.
+  const scanFrom = Math.max(0, state.doc.lineAt(from).from - 1);
+  const cursor = query.getCursor(state, scanFrom);
+  let current: RegexMatch | undefined;
+  let next: RegexMatch | undefined;
+  for (let m = cursor.next(); !m.done; m = cursor.next()) {
+    const value = m.value as RegexMatch;
+    if (value.from === from && value.to === to) current = value;
+    else if (value.from > to || (value.from === to && value.to > to) || (from === to && value.from > from)) {
+      next = value;
+      break;
     }
   }
-  // Let CodeMirror expand capture references and record the replacement.
-  if (action === 'replace' && !replaceNext(view)) return false;
-  const inserted = view.state.doc.length - state.doc.length;
-  const shift = target && target.from < from ? 0 : inserted;
+  if (!next) {
+    const first = query.getCursor(state).next();
+    if (!first.done) next = first.value as RegexMatch;
+  }
+
+  if (action === 'next') {
+    if (!next) return false;
+    view.dispatch({
+      selection: { anchor: next.from, head: next.to },
+      scrollIntoView: true, userEvent: 'select.search',
+    });
+    return true;
+  }
+
+  if (current) {
+    const insert = state.toText(expandRegexReplacement(query.replace, current.match));
+    const changes = state.changes({ from: current.from, to: current.to, insert });
+    const selection = next && (next.from !== current.from || next.to !== current.to)
+      ? EditorSelection.single(next.from, next.to).map(changes)
+      : EditorSelection.cursor(current.from + insert.length);
+    view.dispatch({ changes, selection, scrollIntoView: true, userEvent: 'input.replace' });
+    return true;
+  }
+  if (!next) return false;
   view.dispatch({
-    selection: { anchor: (target?.from ?? from) + shift, head: (target?.to ?? from) + shift },
+    selection: { anchor: next.from, head: next.to },
     scrollIntoView: true, userEvent: 'select.search',
   });
   return true;
