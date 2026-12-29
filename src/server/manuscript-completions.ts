@@ -262,6 +262,16 @@ function remember(key: string, entry: CachedFile) {
   }
 }
 
+// Apply the shared cap after discovery so figures cannot displace source files.
+function limitFiles(files: string[], limit: number, incomplete = false) {
+  if (files.length <= limit) return { candidates: files.sort(), filesTruncated: incomplete };
+  const sources: string[] = [], figures: string[] = [];
+  for (const file of files) (FIGURE_EXT.test(file) ? figures : sources).push(file);
+  const candidates = sources.sort().slice(0, limit);
+  if (candidates.length < limit) candidates.push(...figures.sort().slice(0, limit - candidates.length));
+  return { candidates, filesTruncated: true };
+}
+
 async function listSafeFiles(root: string, maxListedFiles: number, maxWalkEntries: number, mentions: boolean) {
   try {
     const { stdout } = await execute('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
@@ -276,8 +286,7 @@ async function listSafeFiles(root: string, maxListedFiles: number, maxWalkEntrie
       seen.add(raw);
       relevant.push(raw);
     }
-    relevant.sort();
-    return { candidates: relevant.slice(0, maxListedFiles), filesTruncated: relevant.length > maxListedFiles };
+    return limitFiles(relevant, maxListedFiles);
   } catch {
     return walkFiles(root, maxListedFiles, maxWalkEntries, mentions);
   }
@@ -288,7 +297,6 @@ async function walkFiles(root: string, maxListedFiles: number, maxWalkEntries: n
   const found: string[] = [];
   let visited = 0;
   let filesTruncated = false;
-  const atLimit = () => found.length >= maxListedFiles || visited >= maxWalkEntries;
 
   const walk = async (dir: string, rel: string, depth: number, parentRules: GitignoreRule[]) => {
     if (depth > 20) { filesTruncated = true; return; }
@@ -298,7 +306,7 @@ async function walkFiles(root: string, maxListedFiles: number, maxWalkEntries: n
     const subdirs: { full: string; rel: string }[] = [];
     try {
       for (let entry = await handle.read(); entry !== null; entry = await handle.read()) {
-        if (atLimit()) { filesTruncated = true; break; }
+        if (visited >= maxWalkEntries) { filesTruncated = true; break; }
         visited++;
         if (entry.isSymbolicLink()) continue;
         const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
@@ -317,13 +325,13 @@ async function walkFiles(root: string, maxListedFiles: number, maxWalkEntries: n
     }
     subdirs.sort((a, b) => a.rel.localeCompare(b.rel));
     for (const sub of subdirs) {
-      if (atLimit()) { filesTruncated = true; break; }
+      if (visited >= maxWalkEntries) { filesTruncated = true; break; }
       await walk(sub.full, sub.rel, depth + 1, rules);
     }
   };
 
   await walk(realRoot, '', 0, []);
-  return { candidates: found.sort(), filesTruncated };
+  return limitFiles(found, maxListedFiles, filesTruncated);
 }
 
 async function readTextIfSafe(abs: string, maxBytes: number): Promise<{ text: string | null; bytesRead: number }> {

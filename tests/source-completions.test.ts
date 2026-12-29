@@ -876,7 +876,13 @@ test('mention listings cover paper references and distinguish listing limits fro
     .map(ext => '附录C.' + ext).sort();
   for (const file of files) fs.writeFileSync(path.join(root, file), '');
   const options = { mentions: true, maxScannedFiles: 0 };
-  const full = await sourceCompletions(root, options);
+  // Even the non-Git walk must reserve the limited listing for source files.
+  fs.writeFileSync(path.join(root, 'a.png'), '');
+  const capped = await sourceCompletions(root, { ...options, maxListedFiles: files.length });
+  assert.deepEqual(capped.files, files);
+  assert.equal(capped.filesTruncated, true);
+  fs.unlinkSync(path.join(root, 'a.png'));
+  const full = await sourceCompletions(root, { ...options, maxListedFiles: files.length });
   assert.deepEqual(full.files, files);
   assert.equal(full.filesTruncated, false);
   for (const limit of [{ maxListedFiles: 1 }, { maxWalkEntries: 1 }]) {

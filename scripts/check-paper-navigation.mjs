@@ -71,7 +71,7 @@ const server = await buildApp({ store, workspace, manuscripts, listener, csrf: '
 await server.listen({ host: '127.0.0.1', port: 0 }); listener.port = server.server.address().port;
 const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
 const errors = [];
-async function open(id, mobile = false, taskId = id, filesReady) {
+async function open(id, mobile = false, taskId = id, { filesReady, forcedListing } = {}) {
   await expect.poll(async () => (await manuscripts.state(id, path.join(temp, id))).build.status, { timeout: 90000 }).toBe('ready');
   const page = await browser.newPage({ locale: 'en-US', colorScheme: 'light', viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 }, hasTouch: mobile });
   page.on('pageerror', error => errors.push(error.message));
@@ -84,13 +84,15 @@ async function open(id, mobile = false, taskId = id, filesReady) {
     await filesReady;
     await route.continue();
   });
+  if (forcedListing) await page.route('**/manuscript/completions?mentions=1&taskId=' + taskId,
+    route => route.fulfill({ json: forcedListing }));
   await page.goto('http://127.0.0.1:' + listener.port);
   if (mobile) await page.locator('.workspace-view-selector').getByRole('button', { name: /^Chat/ }).click();
   return page;
 }
 try {
   const listing = Promise.withResolvers();
-  const page = await open('paper', false, 'paper', listing.promise);
+  const page = await open('paper', false, 'paper', { filesReady: listing.promise });
   const ref = text => page.locator('.file-reference', { hasText: text });
   await expect(ref('Discussion')).toBeVisible();
   const bare = page.locator('.message.assistant p', { hasText: '章节/引言.tex:2' });
@@ -155,7 +157,11 @@ try {
     ['…@fig', '。', '…@fig:ablation。'],
   ]) {
     await area.fill(before + after);
-    await area.evaluate((el, at) => el.setSelectionRange(at, at), before.length);
+    // The same option can already be visible for the full token at the end.
+    await area.evaluate((el, at) => new Promise(resolve => {
+      el.addEventListener('selectionchange', () => requestAnimationFrame(resolve), { once: true });
+      el.setSelectionRange(at, at);
+    }), before.length);
     await expect(options.first()).toContainText('fig:ablation');
     await area.press('Enter');
     await expect(area).toHaveValue(expected);
@@ -370,11 +376,12 @@ try {
     changes: [{ path: 'C.ltx', added: 2, removed: 0 }] });
   store.saveItem({ id: 'draft:answer', taskId: 'draft', type: 'assistant', createdAt: now + 1,
     text: '请阅读草稿A.tex:2 · 附录C.ltx:2 · 已修改C.ltx:2' });
-  async function checkWorktreeCopies(id, labels) {
-    const taskPage = await open('paper', false, id);
+  async function checkWorktreeCopies(id, labels, copyOnly = [], forcedListing) {
+    const taskPage = await open('paper', false, id, { forcedListing });
     const links = taskPage.locator('.message.assistant .file-reference');
     // The prose prefix on the first link disappears only once the listing has been indexed.
     await expect(links).toHaveText(labels);
+    await expect(taskPage.locator('.message.assistant .reference-copy-only')).toHaveText(copyOnly);
     await taskPage.evaluate(() => {
       navigator.clipboard.writeText = async text => { window.copiedPath = text; };
     });
@@ -392,18 +399,29 @@ try {
   assert.equal((await lookup()).place.page, 1);
   fs.appendFileSync(file, '\nChanged draft');
   assert.deepEqual(await lookup(), { place: null, stale: true });
-  // The first CJK file sorts before the images, both colliding paths after them.
+  // Exercise the real capped listing, then omit the long paths to isolate the parser.
   const large = path.join(temp, 'large');
   execFileSync('git', ['init', '-q', large]);
   fs.mkdirSync(path.join(large, '章节'));
   for (const name of ['A.tex', '附录A.tex', '章节/引言.tex']) fs.copyFileSync(path.join(temp, 'paper', name), path.join(large, name));
   fs.writeFileSync(path.join(large, '一.tex'), 'One\nFirst chapter.\n');
-  for (let i = 0; i < 2001; i++) fs.writeFileSync(path.join(large, '图' + i + '.png'), '');
+  const short = ['前言.tex', 'main.tex', 'intro.tex'];
+  const long = ['英文前言.tex', '附录main.tex', '章节/intro.tex'];
+  for (const name of [...short, ...long]) fs.writeFileSync(path.join(large, name), 'Source\n' + name);
+  for (let i = 0; i < 2005; i++) fs.writeFileSync(path.join(large, '图' + i + '.png'), '');
   execFileSync('git', ['-C', large, 'add', '-f', '.']);
   store.saveTask({ ...store.task('paper'), id: 'large', name: 'large', worktree: large });
+  const labels = ['一.tex:2', '附录A.tex:2', '章节/引言.tex:2', ...long.map(name => name + ':2')];
   store.saveItem({ id: 'large:answer', taskId: 'large', type: 'assistant', createdAt: now,
-    text: '请阅读一.tex:2 · 附录A.tex:2 · 章节/引言.tex:2' });
-  await checkWorktreeCopies('large', ['一.tex:2', '附录A.tex:2', '章节/引言.tex:2']);
+    text: '请阅读' + labels.join(' · ') + '。已修改/外部/main.tex:42。已修改/outside.tex:42。' });
+  const response = await page.request.get(new URL('/api/projects/paper/manuscript/completions?mentions=1&taskId=large', page.url()).href);
+  const capped = await response.json();
+  assert.equal(capped.filesTruncated, true);
+  assert.equal(capped.files.length, 2000);
+  for (const name of [...short, ...long]) assert.ok(capped.files.includes(name), name);
+  const copyOnly = ['/外部/main.tex:42', '/outside.tex:42'];
+  await checkWorktreeCopies('large', labels, copyOnly);
+  await checkWorktreeCopies('large', labels, copyOnly, { files: ['一.tex', 'A.tex', ...short], filesTruncated: true });
   assert.deepEqual(errors, []);
   console.log('PASS: manuscript SyncTeX, Markdown, source fallback, scoped references and paper mentions');
 } catch (error) {

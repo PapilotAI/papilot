@@ -172,7 +172,9 @@ test('worktree references preserve CJK collisions in complete and truncated ment
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   execFileSync('git', ['init', '-q', root]);
   fs.mkdirSync(path.join(root, '章节'));
-  for (const file of ['A.tex', '附录A.tex', '章节/引言.tex', 'C.ltx', '附录C.ltx']) fs.writeFileSync(path.join(root, file), '');
+  const short = ['A.tex', 'C.ltx', '前言.tex', 'main.tex', 'intro.tex'];
+  const long = ['附录A.tex', '章节/引言.tex', '附录C.ltx', '英文前言.tex', '附录main.tex', '章节/intro.tex'];
+  for (const file of [...short, ...long]) fs.writeFileSync(path.join(root, file), '');
 
   execFileSync('git', ['-C', root, 'add', '-f', '.']);
   const small = await sourceCompletions(root, { mentions: true });
@@ -182,14 +184,18 @@ test('worktree references preserve CJK collisions in complete and truncated ment
     linkedPaths(text, 'text', ['C.ltx', ...listing.files!], [], listing.filesTruncated === false).map(decodeURI);
   assert.deepEqual(links('附录C.ltx:2 · 已修改C.ltx:2', small), ['附录C.ltx:2', 'C.ltx:2']);
 
-  // Git sorts A.tex before the images and both CJK paths after them.
-  for (let i = 0; i < 2001; i++) fs.writeFileSync(path.join(root, 'image' + i + '.png'), '');
+  // Images sort before the CJK paths but must not evict source files.
+  for (let i = 0; i < 2005; i++) fs.writeFileSync(path.join(root, 'image' + i + '.png'), '');
   execFileSync('git', ['-C', root, 'add', '-f', '.']);
   const large = await sourceCompletions(root, { mentions: true });
   assert.equal(large.filesTruncated, true);
   assert.equal(large.files!.length, 2000);
-  assert.deepEqual(large.files!.filter(file => !file.endsWith('.png')), ['A.tex', 'C.ltx']);
-  assert.deepEqual(links('附录A.tex:2 · 章节/引言.tex:2 · 附录C.ltx:2', large), ['附录A.tex:2', '章节/引言.tex:2', '附录C.ltx:2']);
+  assert.deepEqual(large.files!.filter(file => !file.endsWith('.png')), small.files);
+  const labels = long.map(file => file + ':2');
+  for (const listing of [large, { ...small, files: short, filesTruncated: true }]) {
+    assert.deepEqual(links(labels.join(' · '), listing), labels);
+    assert.deepEqual(links('已修改/外部/main.tex:42。已修改/outside.tex:42。', listing), ['/外部/main.tex:42', '/outside.tex:42']);
+  }
 });
 
 test('unspaced POSIX paths retain the leading slash for workspace scope checks', () => {
@@ -253,7 +259,10 @@ test('bare references handle unspaced CJK text without rescanning long paragraph
   const elapsed = performance.now() - start;
   assert.deepEqual(links, []);
   assert.ok(elapsed < 5, 'Scanning 4000 Han characters took ' + elapsed + ' ms');
-  assert.deepEqual(linkedPaths('文'.repeat(4000) + '附录A.tex:2', 'text', ['A.tex', '附录A.tex']), [encodeURI('附录A.tex:2')]);
+  const ambiguous = '文'.repeat(4000) + '附录A.tex:2';
+  const files = ['A.tex', '附录A.tex'];
+  assert.deepEqual(linkedPaths(ambiguous, 'text', files, [], true), [encodeURI('附录A.tex:2')]);
+  assert.deepEqual(linkedPaths(ambiguous, 'text', files), [encodeURI(ambiguous)]);
 });
 
 test('bare file URLs and Markdown hrefs decode once, while literal filenames retain percent signs', () => {

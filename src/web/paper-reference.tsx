@@ -84,31 +84,26 @@ function bareReference(value: string, files: PathNode, roots: string[], knownFil
   for (let i = path.length - 1; i >= 0; i--) {
     node = node.next?.get(path[i]);
     if (!node) break;
-    // Partial listings and chat changes cannot rule out a longer name such as 附录A.tex.
-    if (node.file && (i < prefix.length || (covered && i === prefix.length))) start = i;
+    if (node.file && i <= prefix.length) start = i;
   }
-  if (start !== undefined) return value.slice(start);
+  // A partial listing can confirm an exact match, but a shorter suffix
+  // alone cannot establish where prose ends and a filename starts.
+  if (start === 0 || (covered && start !== undefined)) return value.slice(start);
 
   const rest = value.slice(prefix.length);
-  // Once the listing rules out a relative CJK directory, retain the slash
-  // so the workspace scope check sees the absolute path.
-  if (covered && rest.startsWith('/')) return rest;
-  // Without a known path, a citation cue can introduce either a CJK name
-  // or an absolute path (见/tmp/…).
   const cue = /^[请請]?[参參详詳]?[见見](?=[\p{L}\p{N}]|\.{0,2}[\\/])/u.exec(value);
   if (cue) return value.slice(cue[0].length);
   if (/^\.{1,2}[\\/]/.test(rest)) return rest;
-  if (rest.startsWith('/')) {
-    // While loading, preserve a standalone CJK directory and filename
-    // (章节/引言.tex) unless the suffix is already scoped to a project.
-    const tail = rest.slice(1);
-    return leadingCjk.test(tail) && !tail.includes('/') && !paperReference(rest, roots, true) ? value : rest;
-  }
-  // A standalone letter/number designator can belong to the CJK stem
-  // (附录A.tex), even while the repository listing is still loading.
+
+  // Explicit prose can also introduce a known CJK name or a POSIX path.
+  // Keep the slash for the workspace scope check, even for external files.
+  const prose = /^(?:[已请請]?(?:修改|更新|[阅閱][读讀])|ここ|수정)/u.exec(prefix)?.[0];
+  if (prose && start === prose.length && start < prefix.length) return value.slice(start);
+  const boundary = covered || prose === prefix || (afterRange && /^[和与與及或]$/.test(prefix));
+  if (rest.startsWith('/')) return boundary || paperReference(rest, roots, true) ? rest : value;
+  // A standalone designator (附录A.tex) needs a confirmed match.
   if (!afterRange && designator.test(rest)) return value;
-  if (/^[a-z0-9]/i.test(rest)) return rest;
-  return value;
+  return boundary && /^[a-z0-9]/i.test(rest) ? rest : value;
 }
 
 export function remarkPaperReferences(files: readonly string[] = [], roots: string[] = [], knownFilesComplete = false) {
