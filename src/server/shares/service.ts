@@ -10,8 +10,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { SHARE_LIMITS, shareAuthorId, shareDisplayName, type ShareAuthorView, type ShareChangesResponse, type ShareCommentState, type ShareRect } from '../../share-contract.ts';
-import type { Annotation, PaperShare, PaperShares } from '../../shared.ts';
+import { SHARE_LIMITS, shareAuthorId, shareDisplayName, shareEmail, type ShareAuthorView, type ShareChangesResponse, type ShareCommentState, type ShareRect } from '../../share-contract.ts';
+import type { Annotation, Author, PaperShare, PaperShares } from '../../shared.ts';
 import type { KeptBuild, Manuscripts } from '../manuscript.ts';
 import type { Store } from '../store.ts';
 import { ShareApiError, ShareClient, shareOrigin } from './client.ts';
@@ -45,6 +45,13 @@ const errorText = (error: unknown) => String((error as Error)?.message || error)
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 // The service stores names this way already; a name from it is still read as untrusted text.
 const normalizeName = (value: unknown) => shareDisplayName(String(value ?? ''), SHARE_LIMITS.displayNameChars) || 'Reviewer';
+/** A reviewer as their notes name them: `email` only for one who signed in. */
+type Person = { name: string; email?: string };
+const personOf = (reviewer: { displayName?: unknown; email?: unknown } | undefined): Person => {
+  const email = shareEmail(reviewer?.email);
+  return { name: normalizeName(reviewer?.displayName), ...(email ? { email } : {}) };
+};
+const guestAuthor = (shareId: string, participantId: string, who: Person): Author => ({ id: shareAuthorId(shareId, participantId), name: who.name, kind: 'guest', ...(who.email ? { email: who.email } : {}) });
 const unexpected = () => new ShareApiError('The share service answered with something unexpected.', 502);
 const validRect = (rect: unknown): rect is ShareRect => Array.isArray(rect) && rect.length === 4 && rect.every(value => typeof value === 'number' && Number.isFinite(value))
   && 0 <= rect[0] && rect[0] <= rect[2] && rect[2] <= 1 && 0 <= rect[1] && rect[1] <= rect[3] && rect[3] <= 1;
@@ -103,7 +110,10 @@ export class ShareService {
 
   private summary(row: ShareRow): PaperShare {
     const view = row.view ? JSON.parse(row.view) as ShareAuthorView : null;
-    const reviewers = (view?.participants ?? []).map(({ participantId, displayName, commentCount }) => ({ participantId, displayName: normalizeName(displayName), commentCount }));
+    const reviewers = (view?.participants ?? []).map(reviewer => {
+      const who = personOf(reviewer);
+      return { participantId: reviewer.participantId, displayName: who.name, ...(who.email ? { email: who.email } : {}), commentCount: reviewer.commentCount };
+    });
     return {
       shareId: row.share_id, document: row.document, title: row.title, status: this.status(row), buildKey: row.build_key,
       // Reviewers can open the link once the PDF is there.
@@ -257,9 +267,9 @@ export class ShareService {
 
   private async apply(projectId: string, share: ShareRow, page: ShareChangesResponse) {
     const store = this.options.store, shareId = share.share_id;
-    const names = new Map<string, string>();
-    try { for (const reviewer of (share.view ? JSON.parse(share.view) as ShareAuthorView : null)?.participants ?? []) names.set(reviewer.participantId, normalizeName(reviewer.displayName)); } catch { /* Names arrive with the page. */ }
-    for (const reviewer of page.participants ?? []) names.set(reviewer.participantId, normalizeName(reviewer.displayName));
+    const people = new Map<string, Person>();
+    try { for (const reviewer of (share.view ? JSON.parse(share.view) as ShareAuthorView : null)?.participants ?? []) people.set(reviewer.participantId, personOf(reviewer)); } catch { /* Names arrive with the page. */ }
+    for (const reviewer of page.participants ?? []) people.set(reviewer.participantId, personOf(reviewer));
 
     // 1. Outside any transaction: where each new comment is in the source.
     const placed = new Map<string, Place | null>();
@@ -290,14 +300,16 @@ export class ShareService {
       let notes: Annotation[] | null = null;
       for (const change of page.changes ?? []) {
         if (change.type === 'participant') {
-          const name = normalizeName(change.participant.displayName), authorId = `share:${shareId}:${change.participant.participantId}`;
-          names.set(change.participant.participantId, name);
+          // A rename, or an account that took or left the reviewer: their notes say who they are now.
+          const who = personOf(change.participant), author = guestAuthor(shareId, change.participant.participantId, who);
+          people.set(change.participant.participantId, who);
           notes = (notes ?? store.annotations(projectId, true)).map(note =>
-            note.share?.shareId === shareId && note.share.participantId === change.participant.participantId && !note.taskId && note.author?.id === authorId && note.author.name !== name
-              ? store.saveAnnotation({ ...note, author: { ...note.author, name } }) : note);
+            note.share?.shareId === shareId && note.share.participantId === change.participant.participantId && !note.taskId && note.author?.id === author.id
+              && (note.author.name !== who.name || note.author.email !== who.email)
+              ? store.saveAnnotation({ ...note, author: { ...(note.author.color ? { color: note.author.color } : {}), ...author } }) : note);
           continue;
         }
-        this.applyComment(projectId, share, change.seq, change.comment, names, placed);
+        this.applyComment(projectId, share, change.seq, change.comment, people, placed);
         notes = null;
       }
       this.db.prepare('UPDATE share_links SET cursor=MAX(cursor, ?) WHERE share_id=?').run(page.cursor, shareId);
@@ -310,7 +322,7 @@ export class ShareService {
     return note.comment === row.body && !note.taskId && !note.resolution && !this.options.sending?.(note.id);
   }
 
-  private applyComment(projectId: string, share: ShareRow, seq: number, comment: ShareCommentState, names: Map<string, string>, placed: Map<string, Place | null>) {
+  private applyComment(projectId: string, share: ShareRow, seq: number, comment: ShareCommentState, people: Map<string, Person>, placed: Map<string, Place | null>) {
     const store = this.options.store, shareId = share.share_id;
     const row = this.noteRow(shareId, comment.commentId);
     // A replayed or older change does nothing.
@@ -319,7 +331,7 @@ export class ShareService {
       ON CONFLICT(share_id, comment_id) DO UPDATE SET annotation_id=excluded.annotation_id, seq=excluded.seq, body=excluded.body`).run(shareId, comment.commentId, annotationId, seq, body);
     // Unicode's other line breaks become "\n", the one a note and a prompt already handle.
     const body = Array.from(String(comment.body ?? '').replace(/[\u0085\u2028\u2029]/g, '\n')).slice(0, SHARE_LIMITS.bodyChars).join('');
-    const from = { author: { id: shareAuthorId(shareId, comment.participantId), name: names.get(comment.participantId) ?? 'Reviewer', kind: 'guest' as const },
+    const from = { author: guestAuthor(shareId, comment.participantId, people.get(comment.participantId) ?? { name: 'Reviewer' }),
       share: { shareId, commentId: comment.commentId, participantId: comment.participantId } };
     if (!row) {
       const place = placed.get(comment.commentId);
@@ -334,9 +346,11 @@ export class ShareService {
       });
       return void record(note.id, body);
     }
-    const note = row.annotation_id ? store.findAnnotation(projectId, row.annotation_id) : undefined;
+    let note = row.annotation_id ? store.findAnnotation(projectId, row.annotation_id) : undefined;
     // The author deleted the note (or it never was one): it stays that way.
     if (!note || note.deletedAt !== undefined) return void record(row.annotation_id, row.body);
+    // Signing in moved the comment to the reviewer's account: the note follows them, unless it was sent.
+    if (note.share?.participantId !== comment.participantId && !note.taskId) note = store.saveAnnotation({ ...note, ...from });
     const theirs = this.theirs(note, row);
     if (comment.deletedAt) {
       if (theirs) {

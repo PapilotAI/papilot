@@ -281,7 +281,10 @@ function ActiveShare({ share, first, busy, locked, error, stopping, onStopping, 
 
     {!!share.reviewers.length && <ul className="share-reviewers" aria-label={t('Reviewers')}>
       {share.reviewers.map(reviewer => <li key={reviewer.participantId}>
-        <span className="share-reviewer-name">{reviewer.displayName}</span>
+        <span className="share-reviewer-name">
+          {reviewer.displayName}
+          {reviewer.email && <span className="share-reviewer-email" title={t('Signed in as {email}', { email: reviewer.email })}>{reviewer.email}</span>}
+        </span>
         <span className="share-meta">{tn(reviewer.commentCount, '{n} comment', '{n} comments')}</span>
       </li>)}
     </ul>}

@@ -202,16 +202,21 @@ try {
       const first = await ada.comment({ page: 0, rect: [0.2, 0.2, 0.5, 0.23], body: 'Say which reviewers you mean.' });
       await ada.comment({ page: 0, rect: [0.2, 0.3, 0.5, 0.33], body: 'This paragraph could be shorter.' });
       await grace.comment({ page: 0, rect: [0.2, 0.4, 0.4, 0.42], body: 'Typo here.' });
+      // Ada signed in: the author sees the verified address of her account with her name.
+      paper.shares.account([...paper.shares.shares.keys()][0], ada.participantId, 'ada.lovelace@example.org');
       await firstLink.getByRole('button', { name: 'Check now' }).click();
       const reviewers = firstLink.getByRole('list', { name: 'Reviewers' });
       await expect(reviewers.getByRole('listitem')).toHaveCount(2);
       await expect(reviewers.getByRole('listitem').filter({ hasText: 'Ada Lovelace' })).toContainText('2 comments');
+      await expect(reviewers.getByRole('listitem').filter({ hasText: 'Ada Lovelace' })).toContainText('ada.lovelace@example.org');
+      await expect(reviewers.getByRole('listitem').filter({ hasText: 'Grace Hopper' })).not.toContainText('@');
       await expect(firstLink.getByText(/^Checked for comments/)).toBeVisible();
       // The button was disabled while it checked; focus is back on it, not on the heading.
       await expect(firstLink.getByRole('button', { name: 'Check now' })).toBeFocused();
       const imported = () => paper.runtime.store.annotations('paper').filter(note => note.share);
       assert.equal(imported().length, 3, 'each comment is a note');
       assert.equal(imported().find(note => note.comment === 'Typo here.')?.author?.name, 'Grace Hopper');
+      assert.equal(imported().find(note => note.comment === 'This paragraph could be shorter.')?.author?.email, 'ada.lovelace@example.org');
       await shot('active-reviewers');
 
       // Another document of the paper has its own link: named, never offered for copying here.

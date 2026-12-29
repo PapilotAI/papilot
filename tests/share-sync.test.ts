@@ -170,6 +170,72 @@ test('a note the author deleted stays deleted through the reviewer\'s edit, and 
   } finally { await paper.close(); }
 });
 
+test('a reviewer who signs in shows their verified address on their notes, and comments moved to their account follow them', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const s = await shared(paper);
+    // One person on two devices, as two guests, and another reviewer.
+    const ada = await s.reviewer('Ada Lovelace'), phone = await s.reviewer('Ada (phone)'), ben = await s.reviewer('Ben');
+    const c1 = await ada.comment({ page: 0, rect: s.rects.zebra, body: 'Drop the zebra.' });
+    const c2 = await ada.comment({ page: 0, rect: s.rects.final, body: 'Shorten this.' });
+    const c3 = await phone.comment({ page: 0, rect: s.rects.closes, body: 'Typo.' });
+    const c4 = await phone.comment({ page: 0, rect: s.rects.compiled, body: 'Say which compiler.' });
+    const c5 = await ben.comment({ page: 0, rect: s.rects.zebra, body: 'Keep the zebra.' });
+    await s.sync();
+    const [n1] = s.notesOf(c1.clientId), [n2] = s.notesOf(c2.clientId), [n3] = s.notesOf(c3.clientId), [n4] = s.notesOf(c4.clientId), [n5] = s.notesOf(c5.clientId);
+    const note = (id: string) => paper.store.annotation('paper', id);
+    assert.equal(n1.author?.email, undefined);
+    assert.deepEqual((await s.listed()).shares[0].reviewers.map(r => r.email), [undefined, undefined, undefined]);
+    paper.store.saveAnnotation({ ...n2, taskId: 'task-1' });
+    paper.store.saveAnnotation({ ...n4, taskId: 'task-1' });
+
+    // Ada signs in on her laptop: her notes carry the address, except the one already sent.
+    paper.server.account(s.share.shareId, ada.participantId, 'ada@example.org');
+    await s.sync();
+    assert.deepEqual(note(n1.id).author, { id: n1.author!.id, name: 'Ada Lovelace', kind: 'guest', email: 'ada@example.org' });
+    assert.equal(note(n2.id).author?.email, undefined);
+    assert.equal(note(n5.id).author?.email, undefined);
+    assert.deepEqual((await s.listed()).shares[0].reviewers.map(r => [r.displayName, r.email]), [['Ada Lovelace', 'ada@example.org'], ['Ada (phone)', undefined], ['Ben', undefined]]);
+
+    // She signs in on the phone too: its comments are her account's, and the guest is gone.
+    paper.server.merge(s.share.shareId, phone.participantId, ada.participantId);
+    await s.sync();
+    assert.deepEqual(note(n3.id).author, note(n1.id).author);
+    assert.equal(note(n3.id).share?.participantId, ada.participantId);
+    assert.equal(note(n3.id).comment, 'Typo.');
+    assert.equal(note(n4.id).author?.name, 'Ada (phone)', 'a note already sent keeps the author it was sent with');
+    assert.equal(note(n4.id).share?.participantId, phone.participantId);
+    assert.deepEqual((await s.listed()).shares[0].reviewers.map(r => [r.displayName, r.commentCount]), [['Ada Lovelace', 4], ['Ben', 1]]);
+    assert.equal(s.notes().length, 5);
+
+    // A later rename reaches the moved note too, and replaying everything changes nothing.
+    await ada.rename('Ada L.');
+    await s.sync();
+    assert.equal(note(n3.id).author?.name, 'Ada L.');
+    const before = JSON.stringify(s.notes());
+    s.replay();
+    await s.sync();
+    assert.equal(JSON.stringify(s.notes()), before);
+
+    // An address that is not one visible address is not shown as one.
+    for (const bad of ['ada@example.org\u202Egro.live@ada', 'ada at example.org', 'a@b@c', '@example.org', 42, 'x'.repeat(320) + '@example.org']) {
+      paper.server.account(s.share.shareId, ada.participantId, bad);
+      await s.sync();
+      assert.equal(note(n1.id).author?.email, undefined, String(bad));
+      assert.equal((await s.listed()).shares[0].reviewers[0].email, undefined, String(bad));
+    }
+    paper.server.account(s.share.shareId, ada.participantId, 'ada@example.org');
+    await s.sync();
+    assert.equal(note(n1.id).author?.email, 'ada@example.org');
+
+    // Her account is deleted: the notes keep her name and lose the address.
+    paper.server.account(s.share.shareId, ada.participantId, null);
+    await s.sync();
+    assert.deepEqual(note(n1.id).author, { id: n1.author!.id, name: 'Ada L.', kind: 'guest' });
+    assert.equal(note(n3.id).author?.email, undefined);
+  } finally { await paper.close(); }
+});
+
 test('a reviewer edit or deletion never changes a note the author resolved or sent', { skip, timeout: 240_000 }, async () => {
   const paper = await sharePaper();
   try {

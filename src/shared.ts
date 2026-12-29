@@ -1,4 +1,5 @@
 import type { GroupInstructions, NoteGroup } from './note-groups.ts';
+import { shareEmail } from './share-contract.ts';
 import { isSkillIcon, type SkillIcon } from './skill-icons.ts';
 export type TaskStatus = 'preparing' | 'idle' | 'queued' | 'running' | 'waiting_input' | 'building' | 'reviewing' | 'interrupted' | 'failed' | 'uncertain' | 'deleting';
 export interface Project { id: string; name: string; path: string; createdAt: number; /** For a Markdown document, the author's file that Papilot's copy follows. */ origin?: string; /** Automatically seeded bundled desktop demo paper. */ demo?: true }
@@ -304,7 +305,8 @@ export type AuthorKind = 'owner' | 'guest' | 'pdf-import';
 export const AUTHOR_KINDS: readonly AuthorKind[] = ['owner', 'guest', 'pdf-import'];
 export const isAuthorKind = (value: unknown): value is AuthorKind => typeof value === 'string' && (AUTHOR_KINDS as readonly string[]).includes(value);
 /** color: an optional #rrggbb for the author's avatar; without it the color follows the id. */
-export interface Author { id: string; name: string; kind?: AuthorKind; color?: string }
+/** `email`: the verified address of the account a reviewer signed in with (docs/share-links.md). */
+export interface Author { id: string; name: string; kind?: AuthorKind; color?: string; email?: string }
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const cleanId = (value: unknown) => typeof value === 'string' && value.trim() && value.length <= 200 && !CONTROL.test(value) ? value.trim() : '';
 // A display name is one line; a longer one is cut rather than lost.
@@ -317,7 +319,8 @@ export function normalizeAuthor(value: unknown): Author | undefined {
   if (!id || !name) return undefined;
   const kind = isAuthorKind(raw.kind) ? raw.kind : id === 'pdf-import' ? 'pdf-import' : undefined;
   const color = typeof raw.color === 'string' && /^#[0-9a-f]{6}$/i.test(raw.color.trim()) ? raw.color.trim().toLowerCase() : undefined;
-  return { id, name, ...(kind ? { kind } : {}), ...(color ? { color } : {}) };
+  const email = shareEmail(raw.email);
+  return { id, name, ...(kind ? { kind } : {}), ...(color ? { color } : {}), ...(email ? { email } : {}) };
 }
 /** The shared review comment a note was imported from (docs/share-links.md). */
 export interface AnnotationShare { shareId: string; commentId: string; participantId: string }
@@ -863,7 +866,8 @@ export function normalizeAnnotation(note: Annotation): Annotation {
 
 // A paper's share links as the workspace shows them (docs/share-links.md).
 // The links are secrets of the author's own workspace and never leave it.
-export interface PaperShareReviewer { participantId: string; displayName: string; commentCount: number }
+/** `email`: the verified address of the account the reviewer signed in with. */
+export interface PaperShareReviewer { participantId: string; displayName: string; email?: string; commentCount: number }
 export interface PaperShare {
   shareId: string; document: string; title: string; status: 'active' | 'revoked' | 'expired';
   /** The PDF this link shares. */

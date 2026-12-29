@@ -15,7 +15,7 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const id = (prefix: string) => prefix + randomBytes(13).toString('hex').slice(0, 20);
 
 interface Pdf { byteSize: number; sha256: string; pageCount: number; bytes: Buffer }
-interface Participant { participantId: string; tokenHash: string; displayName: string; seq: number; lastSeenAt: string }
+interface Participant { participantId: string; tokenHash: string; displayName: string; email: unknown; seq: number; lastSeenAt: string }
 interface Comment extends ShareCommentState { clientId: string; seq: number }
 interface Share {
   shareId: string; ownerUserId: string; title: string; authorName: string | null; status: 'active' | 'revoked';
@@ -119,8 +119,25 @@ export class FakeShareServer {
       shareId: share.shareId, title: share.title, authorName: share.authorName, status: this.status(share),
       createdAt: share.createdAt, expiresAt: share.expiresAt,
       pdf: share.pdf ? { byteSize: share.pdf.byteSize, sha256: share.pdf.sha256, pageCount: share.pdf.pageCount } : null,
-      participants: share.participants.map(p => ({ participantId: p.participantId, displayName: p.displayName, commentCount: share.comments.filter(c => c.participantId === p.participantId && !c.deletedAt).length, lastSeenAt: p.lastSeenAt })),
+      participants: share.participants.map(p => ({ ...this.person(p), commentCount: share.comments.filter(c => c.participantId === p.participantId && !c.deletedAt).length, lastSeenAt: p.lastSeenAt })),
     };
+  }
+
+  // `email` is whatever a test gave the reviewer, so a test can also send what the service never would.
+  private person(p: Participant) { return { participantId: p.participantId, displayName: p.displayName, email: p.email as string | null }; }
+
+  /** A reviewer signs in (their account's address) or their account is deleted (null), as the service records it. */
+  account(shareId: string, participantId: string, email: unknown) {
+    const share = this.shares.get(shareId)!, participant = share.participants.find(p => p.participantId === participantId)!;
+    participant.email = email;
+    participant.seq = this.bump(share);
+  }
+
+  /** A reviewer signs in where they had commented as a guest: the guest's comments move to their account's participant, and the guest is gone. */
+  merge(shareId: string, guestId: string, intoId: string) {
+    const share = this.shares.get(shareId)!;
+    for (const comment of share.comments.filter(c => c.participantId === guestId).sort((a, b) => a.seq - b.seq)) Object.assign(comment, { participantId: intoId, seq: this.bump(share) });
+    share.participants = share.participants.filter(p => p.participantId !== guestId);
   }
 
   private authorRoute(share: Share, method: string, rest: string, url: URL, headers: http.IncomingHttpHeaders, raw: Buffer): { status: number; body?: unknown } {
@@ -141,13 +158,13 @@ export class FakeShareServer {
       const after = Number(url.searchParams.get('after') || 0), limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') || 500)));
       const rows: ShareChange[] = [
         ...share.comments.filter(c => c.seq > after).map(c => ({ type: 'comment' as const, seq: c.seq, comment: this.state(c) })),
-        ...share.participants.filter(p => p.seq > after).map(p => ({ type: 'participant' as const, seq: p.seq, participant: { participantId: p.participantId, displayName: p.displayName } })),
+        ...share.participants.filter(p => p.seq > after).map(p => ({ type: 'participant' as const, seq: p.seq, participant: this.person(p) })),
       ].sort((a, b) => a.seq - b.seq);
       const changes = rows.slice(0, limit);
       const referenced = new Set(changes.flatMap(change => change.type === 'comment' ? [change.comment.participantId] : []));
       return { status: 200, body: {
         changes, cursor: changes.length ? changes.at(-1)!.seq : after, more: rows.length > limit,
-        participants: share.participants.filter(p => referenced.has(p.participantId)).map(p => ({ participantId: p.participantId, displayName: p.displayName })),
+        participants: share.participants.filter(p => referenced.has(p.participantId)).map(p => this.person(p)),
       } };
     }
     if (rest === '/revoke' && method === 'POST') {
@@ -175,7 +192,7 @@ export class FakeShareServer {
     if (status !== 'active') return this.error(410, status);
     if (rest === '/share' && method === 'GET') return { status: 200, body: { shareId: share.shareId, title: share.title, authorName: share.authorName, expiresAt: share.expiresAt, pdf: share.pdf ? { byteSize: share.pdf.byteSize, pageCount: share.pdf.pageCount } : null } };
     if (rest === '/participants' && method === 'POST') {
-      const participantToken = secret(), participant: Participant = { participantId: id('prt_'), tokenHash: hash(participantToken), displayName: String(json().displayName).slice(0, 80), seq: this.bump(share), lastSeenAt: new Date(this.now()).toISOString() };
+      const participantToken = secret(), participant: Participant = { participantId: id('prt_'), tokenHash: hash(participantToken), displayName: String(json().displayName).slice(0, 80), email: null, seq: this.bump(share), lastSeenAt: new Date(this.now()).toISOString() };
       share.participants.push(participant);
       return { status: 201, body: { participantId: participant.participantId, participantToken, displayName: participant.displayName } };
     }

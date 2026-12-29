@@ -42,6 +42,7 @@
 .share-reviewers>li{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:6px 0;font-size:var(--text-sm)}
 .share-reviewers>li+li{border-top:1px solid var(--line)}
 .share-reviewer-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.share-reviewer-email{margin-inline-start:8px;color:var(--text-3)}
 .share-reviewers .share-meta{flex:none}
 
 .share-confirm{display:flex;flex-direction:column;gap:8px}

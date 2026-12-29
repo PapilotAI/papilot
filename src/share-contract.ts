@@ -80,6 +80,15 @@ export function shareDisplayName(value: string, limit = Infinity): string {
   return /[^\p{Cc}\p{Cf}\p{Z}\p{M}\p{DI}\u2800]/u.test(name) ? name : '';
 }
 
+/**
+ * An account's email address as it is stored and shown: one token with a single `@`, without spaces, control
+ * characters or invisible ones, which could make one address read as another. '' for anything else.
+ */
+export function shareEmail(value: unknown): string {
+  const email = typeof value === 'string' ? value.trim() : '';
+  return email.length <= SHARE_LIMITS.emailChars && /^[^\s@\p{Cc}\p{Cf}]+@[^\s@\p{Cc}\p{Cf}]+$/u.test(email) ? email : '';
+}
+
 /** The author id a reviewer's notes carry in the paper. Their avatar's color follows it, so it is the same on both sides. */
 export const shareAuthorId = (shareId: string, participantId: string) => `share:${shareId}:${participantId}`;
 

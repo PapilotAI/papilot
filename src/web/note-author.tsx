@@ -14,7 +14,8 @@ export function NoteAuthorAvatar({ author, size = 'sm' }: { author: Author; size
 }
 
 export function NoteAuthorChip({ author }: { author: Author }) {
-  return <span className="note-author-chip" data-author-kind={author.kind} title={author.name}>
+  // A reviewer who signed in is named with the verified address of their account.
+  return <span className="note-author-chip" data-author-kind={author.kind} title={author.email ? `${author.name} <${author.email}>` : author.name}>
     <NoteAuthorAvatar author={author}/>
     <span className="note-author-name">{author.name}</span>
   </span>;
