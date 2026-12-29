@@ -113,7 +113,7 @@ test('zero-width regex navigation wraps and replacement advances past the insert
     assert.equal(view.state.doc.toString(), expected);
   }
 
-  // Next reaches zero-width matches immediately following a non-empty match (e.g. `.*`).
+  // Next and Replace reach zero-width matches immediately following a non-empty match (e.g. `.*`).
   const dotStar = editor('abc', new SearchQuery({ search: '.*', regexp: true }));
   assert.ok(stepMatch(dotStar, 'next'));
   assert.deepEqual([dotStar.state.selection.main.from, dotStar.state.selection.main.to], [0, 3]);
@@ -121,6 +121,15 @@ test('zero-width regex navigation wraps and replacement advances past the insert
   assert.deepEqual([dotStar.state.selection.main.from, dotStar.state.selection.main.to], [3, 3]);
   assert.ok(stepMatch(dotStar, 'next'));
   assert.deepEqual([dotStar.state.selection.main.from, dotStar.state.selection.main.to], [0, 3]);
+
+  const dotStarReplace = editor('abc\ndef', new SearchQuery({ search: '.*', regexp: true, replace: 'X' }));
+  assert.ok(stepMatch(dotStarReplace, 'next'));
+  assert.ok(stepMatch(dotStarReplace, 'replace'));
+  assert.equal(dotStarReplace.state.doc.toString(), 'X\ndef');
+  assert.deepEqual([dotStarReplace.state.selection.main.from, dotStarReplace.state.selection.main.to], [1, 1]);
+  assert.ok(stepMatch(dotStarReplace, 'replace'));
+  assert.equal(dotStarReplace.state.doc.toString(), 'XX\ndef');
+  assert.deepEqual([dotStarReplace.state.selection.main.from, dotStarReplace.state.selection.main.to], [3, 6]);
 
   // Single Replace re-evaluates the post-edit document so invalidated lookbehind matches are not selected.
   const invalidated = editor('ab', new SearchQuery({ search: 'a|(?<=a)b', regexp: true, replace: 'X' }));

@@ -150,7 +150,7 @@ export function stepMatch(view: EditorView, action: 'next' | 'previous' | 'repla
     let postNext: RegexMatch | undefined;
     for (const value of regexMatches(nextState, query)) {
       if (!postFirst) postFirst = value;
-      if (value.from > after || (value.from === after && value.to > after)) {
+      if (value.from > after || (value.from === after && (value.to > after || current.to > current.from))) {
         postNext = value;
         break;
       }
