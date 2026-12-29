@@ -505,6 +505,25 @@ test('truncated Windows listings check each unlisted reference form within its w
   assert.deepEqual(candidates('main.tex:7 file:///D:/other。备份,part.tex:7 [x](../part.tex:7) [web](https://example.org/part.tex:7)'), []);
 });
 
+test('truncated Windows listings confirm decoded CJK filenames before shorter suffixes', () => {
+  for (const entity of ['&amp;', '&#38;', '&#x26;']) {
+    const text = '请阅读附录' + entity + 'A.tex:7';
+    const paths = referenceCandidates([{ text }], ['main.tex', '&A.tex'], ['C:\\paper']);
+    assert.ok(paths.includes('附录&A.tex'), JSON.stringify(paths));
+    assert.ok(!paths.some(path => path.includes(entity)));
+    const separated = '请阅读附录' + entity + '\\_A.tex:7';
+    assert.ok(referenceCandidates([{ text: separated }], [], ['C:\\paper']).includes('附录&/_A.tex'));
+  }
+});
+
+test('escaped and encoded location delimiters trigger POSIX confirmation', () => {
+  for (const location of ['\\#L7', '\\:7', '&#35;L7', '&#58;7', '&#x23;L7', '&colon;7']) {
+    const text = '请阅读附录\\_A.tex' + location;
+    assert.ok(needsPaperFiles(text), text);
+    assert.ok(referenceCandidates([{ text }], [], ['/paper']).includes('附录_A.tex'), text);
+  }
+});
+
 test('truncated POSIX listings confirm Markdown-escaped filenames after CJK prose', () => {
   for (const mark of '_+&-=~.$^%') {
     const name = '附录' + mark + 'A.tex';

@@ -59,18 +59,23 @@ export function paperReference(raw: string, roots: string[], literal = false): P
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const proseBreak = /[\s，。！？；：、,;]/u;
 const referenceStart = new RegExp(String.raw`(?<=(?:^|${proseBreak.source})[\p{Ps}\p{Pi}"']?|[（【「『“‘])`, 'u');
-const segment = /[\p{L}\p{M}\p{N}%_.+=~&$^-]+/u;
-const fileLocation = new RegExp(/\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)/.source + lineLocation.source, 'i');
+const segmentChar = /[\p{L}\p{M}\p{N}%_.+=~&$^-]/u;
+const fileExtension = /\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)/i;
+const fileLocation = new RegExp(fileExtension.source + lineLocation.source, 'i');
 const codeLocation = new RegExp(fileLocation.source + '$', 'i');
 const codeSpan = /`+([^`\n]+)`+/g;
-const relativeLocation = String.raw`(?:${segment.source}[\\/])*${segment.source}` + fileLocation.source;
-const cjkLocation = new RegExp(String.raw`(?<![\p{L}\p{M}\\/])(?=${cjk.source})` + relativeLocation, 'giu');
+const relativeLocation = (segment: string) => String.raw`(?:${segment}+[\\/])*${segment}+` + fileLocation.source;
 const referenceEnd = String.raw`(?=${cjk.source}|(?![\p{L}\p{N}_:/-]))`;
 const driveSegment = /[\p{L}\p{M}\p{N}%_.+=~&$^\[\]*-]+/u;
 const driveLocation = String.raw`[a-z]:[\\/](?:${driveSegment.source}[\\/])*${driveSegment.source}${fileLocation.source}${referenceEnd}`;
-const rawDrive = new RegExp(String.raw`(?<![a-z0-9_])[a-z]:\\[^\s"<>:]*?` + fileLocation.source + referenceEnd, 'giu');
+const rawDrive = new RegExp(String.raw`(?<![a-z0-9_])[a-z]:[\\/][^\s"<>:]*?` +
+  fileExtension.source + '(?:' + lineLocation.source + ')?' + referenceEnd, 'giu');
 const afterLocation = String.raw`(?=${cjk.source})(?<=${fileLocation.source})`;
-const rawWindows = new RegExp(rawDrive.source + '|(?:' + referenceStart.source + '|' + afterLocation + ')' + relativeLocation + referenceEnd, 'giu');
+// In the source, a character reference can end immediately before a
+// separator. Its semicolon belongs to the segment until CommonMark decodes it.
+const rawSegment = '(?:' + segmentChar.source + '|&#?[a-z0-9]+;)';
+const rawWindows = new RegExp(rawDrive.source + '|(?:' + referenceStart.source + '|' + afterLocation + ')' +
+  relativeLocation(rawSegment) + referenceEnd, 'giu');
 
 // Decode entities between escapes. Keep a single Windows separator for
 // both \_ and \\_, without turning an escaped ampersand into an entity.
@@ -97,11 +102,11 @@ function restorePaths(value: string, source: string, windows: boolean) {
 // CommonMark has already parsed the destination. Recover only its source
 // spelling, excluding the label and title, even for <paths with spaces>.
 function restoreDestination(node: Link | Definition, source: string, windows: boolean) {
-  if (!node.position || /^[a-z][a-z\d+.-]*:\/\//i.test(node.url)) return node.url;
+  if (!node.position || (!fileScheme.test(node.url) && /^[a-z][a-z\d+.-]*:\/\//i.test(node.url))) return node.url;
   if (!windows && !/^[a-z]:/i.test(node.url)) return node.url;
   const end = node.position.end.offset;
   const tail = node.type === 'definition'
-    ? source.slice(node.position.start.offset, end).replace(/^\[(?:\\.|[^\]\\])*\]:\s*/, '')
+    ? source.slice(node.position.start.offset, end).replace(/^\[(?:\\.|[^\]\\])*\]:[ \t]*(?:\r?\n[ \t>]*)?/, '')
     : source.slice(node.children.at(-1)?.position?.end.offset ?? node.position.start.offset, end).replace(/^\[?\]\(\s*/, '').slice(0, -1);
   const raw = /^<([^>]+)>/.exec(tail)?.[1] ?? /^\S+/.exec(tail)?.[0];
   return raw?.includes('\\') && decodeString(raw) === node.url ? windowsPath(raw) : node.url;
@@ -132,7 +137,7 @@ const fileUrl = String.raw`(?<![a-z0-9+.-])file:\/\/(?:${urlPath}|(?<unresolved>
 const pathBreak = new RegExp(fileUrl + '|' + proseBreak.source + '|' + fileLocation.source + referenceEnd, 'giu');
 const inline = new RegExp(
   fileUrl + '|' + String.raw`(?:${referenceStart.source}|(?=[a-z]:[\\/])(?<=${cjk.source}))` +
-  String.raw`(?:${driveLocation}|\/?${relativeLocation}${referenceEnd})`, 'iu',
+  String.raw`(?:${driveLocation}|\/?${relativeLocation(segmentChar.source)}${referenceEnd})`, 'iu',
 );
 const absolutePrefix = /^(?:file:\/\/|[a-z]:[\\/]|[\\/])/i;
 const leadingCjk = new RegExp('^' + cjk.source + '+', 'u');
@@ -250,7 +255,8 @@ function pathBoundaries(value: string, inPath: Continuation) {
   return { start, continues };
 }
 
-export function remarkPaperReferences(files: readonly string[] = [], roots: string[] = [], coverage?: FileCoverage, candidates?: Set<string>) {
+interface ReferenceCandidates { files: Set<string>; prose(value: string): void }
+export function remarkPaperReferences(files: readonly string[] = [], roots: string[] = [], coverage?: FileCoverage, candidates?: ReferenceCandidates) {
   const paths = indexPaths(files, roots.some(root => windowsRoot.test(root)));
   // Resolve scope before looking up spelling. In particular, a matching
   // basename must never turn an external URL into a local reference.
@@ -259,7 +265,7 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
     const raw = decodedHref(url);
     const target = raw !== null && paperReference(raw, roots, true);
     if (!target) return requireKnown && !absolutePrefix.test(raw ?? url) ? '' : url;
-    if (candidates && utf8.encode(target.file.split('/', 1)[0]).length <= maxComponentBytes) candidates.add(target.file);
+    if (candidates && utf8.encode(target.file.split('/', 1)[0]).length <= maxComponentBytes) candidates.files.add(target.file);
     const match = paths.find(target.file);
     if (!match) return requireKnown ? '' : url;
     return match.file === target.file ? url : encodeURI(match.file + (suffix.exec(raw)?.[0] ?? ''));
@@ -298,13 +304,14 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
         if ('children' in node) walk(node, source, definition, false, inLink);
         continue;
       }
-      if (node.type === 'text' && node.position && fileLocation.test(node.value)) {
+      if (node.type === 'text' && node.position && fileExtension.test(node.value)) {
         const raw = source.slice(node.position.start.offset, node.position.end.offset);
         node.value = restorePaths(node.value, raw, paths.windows);
       }
       // Spaces inside a code span belong to the path, including when
       // the last word alone has no slash to carry through to the next node.
-      if (node.type === 'inlineCode' && absolutePrefix.test(node.value) && !codeLocation.test(node.value)) {
+      if (node.type === 'inlineCode' && !codeLocation.test(node.value) &&
+          (absolutePrefix.test(node.value) || (continuingUrl(inPath) && /\s/.test(node.value)))) {
         const url = continuingUrl(inPath) || fileScheme.test(node.value);
         inPath = !url ? 'path' : sentenceTail.test(node.value) ? 'urlSentence' : 'url';
         continue;
@@ -335,6 +342,7 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
           from = end;
           continue;
         }
+        if (node.type === 'text') candidates?.prose(match[0]);
         const value = node.type === 'text' ? bareReference(match[0], paths, roots, coverage, from > start && match.index === 0) : match[0];
         if (node.type === 'inlineCode' && node.value !== value) break;
         if (end - value.length > from) parts.push({ type: 'text', value: node.value.slice(from, end - value.length) });
@@ -367,7 +375,8 @@ const chatParser = unified().use(remarkParse).use(...chatGfm);
 // open at the first line, so Windows also needs their filename spelling.
 const markdownDestination = /(?:\]\(|\]:)(?!\s*<?(?:https?:\/\/|mailto:|#))|<file:\/\//i;
 function hasReferences(text: string, windows: boolean) {
-  return fileLocation.test(text) || (windows && markdownDestination.test(text) && /\.|%2e/i.test(text));
+  return fileLocation.test(text) || (/[\\&]/.test(text) && fileLocation.test(decodeString(text))) ||
+    (windows && markdownDestination.test(text) && /\.|%2e/i.test(text));
 }
 export function needsPaperFiles(text: string, windows = false) {
   if (!hasReferences(text, windows)) return false;
@@ -386,46 +395,38 @@ export function referenceCandidates(items: Pick<TimelineItem, 'text'>[], listed:
   const windows = roots.some(root => windowsRoot.test(root));
   const key = (path: string) => windows ? path.toLowerCase() : path;
   const known = new Set(listed.map(key)), candidates = new Set<string>();
-  const collect = windows && remarkPaperReferences([], roots, false, candidates);
+  // Enumerate suffixes before stripping prose, on exactly the decoded
+  // text (including any restored separators) that the renderer matched.
+  function collectProse(value: string) {
+    const prefix = leadingCjk.exec(value)?.[0];
+    if (!prefix) return;
+    const file = slash(value.replace(suffix, ''));
+    if (known.has(key(file))) return;
+    const first = file.split('/', 1)[0];
+    const prose = cuePrefix.exec(value)?.[0] ?? prosePrefix.exec(prefix)?.[0];
+    // Skip prose that cannot fit even as ASCII. Count the mixed-script
+    // tail or extension too. Leading CJK code points take 3 or 4 bytes.
+    let offset = Math.max(0, first.length - maxComponentBytes);
+    if (offset > prefix.length) return;
+    let bytes = utf8.encode(first.slice(offset)).length;
+    for (const char of prefix.slice(offset)) {
+      if (bytes <= maxComponentBytes) candidates.add(file.slice(offset));
+      if (prose === first) break; // Keep the slash in 请查看/outside.tex.
+      bytes -= char.length === 2 ? 4 : 3;
+      offset += char.length;
+    }
+    const rest = file.slice(prefix.length);
+    if (bytes <= maxComponentBytes && hasFilename(rest)) candidates.add(rest);
+  }
+  const collect = remarkPaperReferences([], roots, false, { files: candidates, prose: collectProse });
   for (const { text } of items) {
     if (!hasReferences(text, windows)) continue;
-    // POSIX prose uses CommonMark escapes. Windows restores the original
-    // separators before matching the same filenames in the rendered text.
-    const proseText = windows ? text : decodeString(text);
-    for (const [value] of proseText.matchAll(cjkLocation)) {
-      const file = slash(value.replace(suffix, ''));
-      if (known.has(key(file))) continue;
-      const prefix = leadingCjk.exec(file)![0];
-      const first = file.split('/', 1)[0];
-      const prose = cuePrefix.exec(value)?.[0] ?? prosePrefix.exec(prefix)?.[0];
-      // Skip prose that cannot fit even as ASCII. Count the mixed-script
-      // tail or extension too. Leading CJK code points take 3 or 4 bytes.
-      let offset = Math.max(0, first.length - maxComponentBytes);
-      if (offset > prefix.length) continue;
-      let bytes = utf8.encode(first.slice(offset)).length;
-      for (const char of prefix.slice(offset)) {
-        if (bytes <= maxComponentBytes) candidates.add(file.slice(offset));
-        if (prose === first) break; // Keep the slash in 请查看/outside.tex.
-        bytes -= char.length === 2 ? 4 : 3;
-        offset += char.length;
-      }
-      const rest = file.slice(prefix.length);
-      if (bytes <= maxComponentBytes && hasFilename(rest)) candidates.add(rest);
-    }
-    if (collect) {
-      // A single line without Markdown delimiters is already plain text.
-      // Avoid tokenizing long prose again on every chat update.
-      const tree: Root = /[\r\n`*_~[\]<>\\&]/.test(text) || /^(?: {4}|\t)/.test(text)
-        ? chatParser.parse(text)
-        : { type: 'root', children: [{ type: 'text', value: text }] };
-      collect(tree, text);
-      continue;
-    }
-    for (const [, code] of text.matchAll(codeSpan)) {
-      if (!code.includes(' ') || !codeLocation.test(code)) continue;
-      const target = paperReference(code, roots, true);
-      if (target) candidates.add(target.file);
-    }
+    // A single line without Markdown delimiters is already plain text.
+    // Avoid tokenizing long prose again on every chat update.
+    const tree: Root = /[\r\n`*_~[\]<>\\&]/.test(text) || /^(?: {4}|\t)/.test(text)
+      ? chatParser.parse(text)
+      : { type: 'root', children: [{ type: 'text', value: text }] };
+    collect(tree, text);
   }
   return [...candidates].filter(path => !known.has(key(path)));
 }

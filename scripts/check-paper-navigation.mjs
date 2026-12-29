@@ -166,13 +166,16 @@ try {
     store.saveItem({ id: id + ':answer', taskId: id, type: 'assistant', createdAt: now, text: [
       external[0], 'path=' + external[1], 'path=' + external[2], 'path=' + external[3], ...external.slice(4), "'" + base + "main.tex:7'",
       'file:///tmp/other。见' + base + 'main.tex:7', 'Note:\\_main.tex:7',
+      'file:///tmp/资料。/`备 份`,main.tex:7',
       'part.tex:7', '`章节/intro.tex:7`', '[intro](章节/intro.tex:7)', '`my paper.tex:7`', base + '章节/intro.tex:7',
       ...(windows ? ['chapters\\_main.tex:7', '.\\chapters\\_main.tex:7', '[chapter](C:\\paper\\chapters\\_main.tex:7)',
         'chapters\\_main.tex#L7', 'main.tex:7和chapters\\_main.tex:7', '见chapters\\_main.tex:7',
         '[chapter][c]', '[c]: chapters\\_main.tex:7', '[part][p]', '[p]: part.tex:7', '[chapter](<C:\\paper\\my dir\\_main.tex:7>)',
         '[chapter](chapters\\_main.tex)', '[chapter][ch]', '[ch]: chapters\\_main.tex', '[chapter](<my dir\\_MAIN.tex>)',
         '[part](part.tex)', '[part][pt]', '[pt]: part.tex', '[plain](D&E\\_main.tex)', '[named](D&amp;E\\_main.tex)',
-        '[decimal](<D&#38;E\\_main.tex:7>)', '[hex][h]', '[h]: D&#x26;E\\_main.tex:7'] : []),
+        '[decimal](<D&#38;E\\_main.tex:7>)', '[hex][h]', '[h]: D&#x26;E\\_main.tex:7',
+        '> [x][a]\n>\n> [a]:\n>   <D&#38;E\\_main.tex:7>', '[x](file:///C:\\paper\\D&amp;E\\_main.tex:7)',
+        'C:/paper/chapters\\_main.tex:7', '[x](C:/paper/chapters\\_main.tex)'] : []),
     ].join('\n\n') });
     const page = await open('notes', false, id, { projectRoot });
     const reply = page.locator('.message.assistant');
@@ -183,7 +186,7 @@ try {
       ? ['Part.tex:7', '章节/Intro.tex:7', '章节/Intro.tex:7', 'My Paper.tex:7', '章节/Intro.tex:7', ...Array(4).fill('chapters/_main.tex:7'),
         'main.tex:7', ...Array(3).fill('chapters/_main.tex:7'), 'Part.tex:7', 'my dir/_main.tex:7',
         'chapters/_main.tex', 'chapters/_main.tex', 'my dir/_main.tex', 'Part.tex', 'Part.tex',
-        'D&E/_main.tex', 'D&E/_main.tex', 'D&E/_main.tex:7', 'D&E/_main.tex:7']
+        'D&E/_main.tex', 'D&E/_main.tex', ...Array(4).fill('D&E/_main.tex:7'), 'chapters/_main.tex:7', 'chapters/_main.tex']
       : ['part.tex:7', '章节/intro.tex:7', '章节/intro.tex:7', '章节/intro.tex:7'])];
     await expect.poll(() => links.evaluateAll(nodes => nodes.map(node => node.title))).toEqual(expected.map(file => 'Show in document · ' + file));
     await expect(links.first()).toHaveText(base + 'main.tex:7');
@@ -777,6 +780,7 @@ try {
   const mixed = ['附录A/intro.tex', '附录1/intro.tex', '附录A.tex', '引言.tex'];
   const longPath = '文'.repeat(61) + '章节/intro.tex';
   fs.writeFileSync(path.join(omitted, '附录_A.tex'), '\n'.repeat(6) + 'Escaped appendix');
+  for (const name of ['附录&A.tex', '&A.tex']) fs.writeFileSync(path.join(omitted, name), '\n'.repeat(6) + name);
   for (const name of [...mixed, '章节/intro.tex', longPath]) {
     fs.mkdirSync(path.dirname(path.join(omitted, name)), { recursive: true });
     fs.writeFileSync(path.join(omitted, name), 'Title\nSource for ' + name + '\n');
@@ -787,6 +791,9 @@ try {
   for (const [id, text, label, target, line] of [
     ['ascii', '请阅读A.tex:2。', 'A.tex:2', 'A.tex', 'Unrelated file.'],
     ['escaped', '请阅读附录\\_A.tex:7', '附录_A.tex:7', '附录_A.tex', 'Escaped appendix'],
+    ...[['\\#L7', '#L7'], ['\\:7', ':7'], ['&#35;L7', '#L7'], ['&#58;7', ':7']].map(([location, decoded], i) =>
+      ['escaped' + i, '请阅读附录\\_A.tex' + location, '附录_A.tex' + decoded, '附录_A.tex', 'Escaped appendix']),
+    ...['&amp;', '&#38;'].map((entity, i) => ['entity' + i, '请阅读附录' + entity + 'A.tex:7', '附录&A.tex:7', '附录&A.tex', '附录&A.tex']),
     ['manuscript', '请查阅main.tex:7。', 'main.tex:7', 'main.tex', 'A measured result.'],
     ['directory', '请阅读附录章节/intro.tex:2。', '附录章节/intro.tex:2', '附录章节/intro.tex', 'Appendix introduction.'],
     ...mixed.map((name, i) => ['mixed' + i, '请阅读' + name + ':2。', name + ':2', name, 'Source for ' + name]),
@@ -795,7 +802,8 @@ try {
   ]) {
     store.saveTask({ ...store.task('paper'), id, name: id, worktree: omitted });
     store.saveItem({ id: id + ':answer', taskId: id, type: 'assistant', createdAt: now, text });
-    const taskPage = await open('paper', false, id, id === 'escaped' ? { projectRoot: '/paper' } : {});
+    const taskPage = await open('paper', false, id, id.startsWith('escaped') ? { projectRoot: '/paper' }
+      : id.startsWith('entity') ? { projectRoot: 'C:\\paper' } : {});
     const link = taskPage.locator('.message.assistant .file-reference');
     await expect(link).toHaveText([label]);
     const requests = await taskPage.requests();
@@ -804,7 +812,7 @@ try {
     // The active manuscript has a reserved slot before the numeric files.
     assert.ok(filesTruncated && files.length === 2000);
     assert.equal(files.includes(target), target === 'main.tex');
-    assert.deepEqual(files.filter(name => !/^\d+\.tex$/.test(name)), ['main.tex']);
+    assert.deepEqual(files.filter(name => !/^\d+\.tex$/.test(name)), ['&A.tex', 'main.tex']);
     const batches = requests.filter(request => request.url().endsWith('/tasks/' + id + '/reference-files'))
       .map(request => request.postDataJSON().files);
     const paths = batches.flat();
@@ -815,8 +823,10 @@ try {
     if (id === 'long') {
       assert.deepEqual(batches.map(batch => batch.length), [64, 2]);
       assert.ok(paths.includes('章节/intro.tex'));
-    } else if (id === 'escaped') {
+    } else if (id.startsWith('escaped')) {
       assert.ok(!paths.includes('附录/_A.tex'));
+    } else if (id.startsWith('entity')) {
+      assert.ok(paths.includes('请阅读附录&A.tex'));
     } else if (id !== 'absolute') {
       assert.ok(paths.includes(text.split(':')[0]));
       if (target === '附录A.tex') assert.ok(paths.includes('A.tex'));
@@ -827,7 +837,7 @@ try {
     }
     await link.hover();
     await link.locator('..').locator('.reference-copy').click();
-    assert.equal(await taskPage.evaluate(() => navigator.clipboard.readText()), id === 'absolute' ? 'my paper.tex:7' : label);
+    assert.equal(await taskPage.evaluate(() => navigator.clipboard.readText()), id === 'absolute' ? 'my paper.tex:7' : label.replace('#L7', ':7'));
     // This fixture has no review engine. Serve only the requested source
     // from disk, leaving listing, confirmation and navigation on real routes.
     await taskPage.route('**/tasks/' + id + '/source?file=' + encodeURIComponent(target), route => route.fulfill({
