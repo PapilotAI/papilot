@@ -131,7 +131,8 @@ export function PdfPeek({ container, document: pdf, disabled }: {
       leaving = setTimeout(close, opened ? 280 : 100);
     };
     const out = (event: PointerEvent) => {
-      if (!active || !within(event.target) || within(event.relatedTarget)) return;
+      // Lifting a finger fires pointerleave before the tap activates the toggle.
+      if (event.pointerType === 'touch' || !active || !within(event.target) || within(event.relatedTarget)) return;
       // Scrolling and a PDF.js redraw can move the link from under a still
       // pointer. Wait for a mouse move before treating this as a departure.
       if (opened && event.pointerType === 'mouse' && (redrawingLink(active) || (event.relatedTarget && stationary(event)))) {
@@ -377,7 +378,8 @@ function PeekContent({ target, size, id }: { target: Target; size: Size; id: str
       {preview ? <>
         <button type="button" className="pdf-peek-toggle" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(value => !value)}>
           <span className="pdf-peek-label">{t('Page {page}', { page: preview.pageNumber })}</span>
-          <span className="pdf-peek-action">{t('Context')}<Icon name="chevronDown" size={14}/></span>
+          <span className="sr-only">{t('Context')}</span>
+          <Icon name="chevronDown" size={14}/>
         </button>
         <button type="button" className="pdf-peek-close" aria-label={t('Close')} onClick={event => {
           if (event.detail === 0) target.link.focus({ preventScroll: true });

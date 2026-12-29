@@ -14,15 +14,15 @@
 .pdf-peek[data-above] .pdf-peek-header{border-bottom:0;border-top:1px solid var(--line)}
 .pdf-peek-header button{display:flex;align-items:center;padding:0;background:transparent;color:inherit;border:0;cursor:pointer;font:inherit}
 .pdf-peek-header button:focus-visible{outline-offset:-3px}
-.pdf-peek-label{padding:0 12px}
-.pdf-peek-toggle{flex:1;height:100%}
-.pdf-peek-action{display:flex;align-items:center;gap:3px;padding:2px 5px 2px 8px;border:1px solid var(--line);border-radius:6px;color:var(--text);font-weight:500;font-size:11px;line-height:16px}
+.pdf-peek-label{padding-inline-start:12px}
+.pdf-peek-toggle{flex:1;height:100%;gap:4px}
+.pdf-peek-toggle:is(:hover,:focus-visible){color:var(--text)}
 .pdf-peek-close{justify-content:center;width:28px;height:28px;margin:0 4px;border-radius:6px}
-.pdf-peek-toggle:hover .pdf-peek-action,.pdf-peek-close:hover{background:var(--bg-hover);color:var(--text)}
-.pdf-peek[data-above] .pdf-peek-action svg,.pdf-peek-toggle[aria-expanded=true] svg{transform:rotate(180deg)}
+.pdf-peek-close:hover{background:var(--bg-hover);color:var(--text)}
+.pdf-peek[data-above] .pdf-peek-toggle svg,.pdf-peek-toggle[aria-expanded=true] svg{transform:rotate(180deg)}
 .pdf-peek[data-above] .pdf-peek-toggle[aria-expanded=true] svg{transform:none}
 @media (prefers-reduced-motion:no-preference){
-  .pdf-peek-action svg{transition:transform 150ms ease-out}
+  .pdf-peek-toggle svg{transition:transform 150ms ease-out}
 }
 .pdf-peek-content{overflow:hidden}
 .pdf-peek-content[tabindex]{overflow:auto;overscroll-behavior:contain}
