@@ -142,7 +142,17 @@ export class TimelineCacheStore {
         response = await fetch(prepared.since, requestSignal);
         if (full && response.partial && !requestSignal.aborted) throw new Error('Expected a full timeline');
       } catch (error) {
-        if (full && !requestSignal.aborted && state.recovery?.signal === requestSignal) {
+        // Both foreground readers and promoted hovers share this check. Only
+        // an accepted read supersedes an ordinary failure. A newer delta alone
+        // cannot resolve a conflict that still needs an authoritative snapshot.
+        const superseded = full
+          ? state.recovery?.signal !== requestSignal
+          : prepared.sequence < state.latestSequence;
+        if (requestSignal.aborted || prepared.generation !== state.generation || superseded) {
+          this.finishRequest(taskId, prepared.sequence);
+          return { status: 'obsolete' };
+        }
+        if (full) {
           const message = error instanceof Error ? error.message : String(error);
           state.resyncError = message;
           this.listeners.get(taskId)?.forEach(listener => listener.onError?.(message));

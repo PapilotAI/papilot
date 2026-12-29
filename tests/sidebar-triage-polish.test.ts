@@ -725,6 +725,66 @@ test('a mounted secondary chat receives the winning prefetch before its obsolete
   assert.equal(snapshots.length, 2);
 });
 
+for (const failFirst of [true, false]) {
+  test(`a final refresh fails ${failFirst ? 'before' : 'after'} a newer hover commits`, async () => {
+    const store = new TimelineCacheStore();
+    const first = makeItem('a', 'first', 'Draft');
+    const final = makeItem('a', 'final', 'Final reply', 2);
+    store.applyResponse('a', store.prepareRequest('a'), { revision: '1', items: [first] });
+    const events: string[] = [];
+    const unsubscribe = store.subscribe('a', items => events.push(items.at(-1)!.text));
+    const failure = gate();
+    const refresh = store.read('a', new AbortController().signal, async since => {
+      assert.equal(since, '1');
+      await failure.promise;
+      throw new Error('503');
+    }, () => 'b');
+    const hover = store.prepareRequest('a');
+    const commit = () => store.applyResponse('a', hover, { partial: true, revision: '2', items: [final] });
+    if (!failFirst) commit();
+    failure.release();
+    if (failFirst) {
+      await assert.rejects(refresh, /503/, 'a pending hover cannot hide a real failure');
+      commit();
+    } else {
+      assert.equal((await refresh).status, 'obsolete');
+    }
+    assert.deepEqual(events, ['Draft', 'Final reply']);
+    assert.equal(store.getRevision('a'), '2');
+    assert.equal(store.needsResync('a'), false);
+    unsubscribe();
+  });
+}
+
+test('an older successful read cannot suppress a newer foreground failure', async () => {
+  const store = new TimelineCacheStore();
+  const hover = store.prepareRequest('a');
+  const refresh = store.read('a', new AbortController().signal, async () => {
+    store.applyResponse('a', hover, { revision: '1', items: [] });
+    throw new Error('offline');
+  }, () => 'a');
+  await assert.rejects(refresh, /offline/);
+});
+
+test('a newer incremental commit cannot suppress a failed authoritative recovery', async () => {
+  const store = new TimelineCacheStore();
+  store.applyResponse('a', store.prepareRequest('a'), { revision: '1', items: [] });
+  const errors: string[] = [];
+  const unsubscribe = store.subscribe('a', () => {}, { onError: message => errors.push(message) });
+  const read = store.read('a', new AbortController().signal, async since => {
+    if (since) {
+      store.applyResponse('a', store.prepareRequest('a'), { partial: true, revision: '2', items: [] });
+      return { partial: true, revision: '3', items: [] };
+    }
+    store.applyResponse('a', store.prepareRequest('a'), { partial: true, revision: '2', items: [] });
+    throw new Error('Recovery failed');
+  }, () => 'a');
+  await assert.rejects(read, /Recovery failed/);
+  assert.deepEqual(errors, ['Recovery failed']);
+  assert.equal(store.needsResync('a'), true);
+  unsubscribe();
+});
+
 test('selecting a secondary chat during full recovery keeps the winner through obsolete and unchanged polls', async () => {
   const store = new TimelineCacheStore();
   const first = makeItem('a', 'first', 'Draft');

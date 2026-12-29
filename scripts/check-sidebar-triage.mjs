@@ -728,6 +728,53 @@ async function checkSecondaryChatAcrossSelections() {
   }
 }
 
+async function checkFailedSecondaryRefresh(failFirst) {
+  const { context, page, snapshot, holds, log } = await secondaryChat('t-older');
+  const chat = page.locator('[data-pane="chat:t-older"]');
+  const alert = chat.locator('.conversation-error[role="alert"]');
+  const refresh = Promise.withResolvers(), hover = Promise.withResolvers();
+  try {
+    await expect(chat.getByText('Theorem 4 checked.')).toBeVisible();
+    holds.items.set('t-older', { once: true, promise: refresh.promise, fail: true });
+    snapshot.tasks.find(task => task.id === 't-older').updatedAt++;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect.poll(() => holds.items.has('t-older')).toBe(false);
+    holds.items.set('t-older', {
+      once: true, promise: hover.promise,
+      response: { partial: true, revision: 'rev-old-2', items: [
+        { id: 'final', taskId: 't-older', type: 'assistant', text: 'Final reply.', createdAt: now },
+      ] },
+    });
+    await page.locator('[data-task="t-older"]').hover();
+    await expect.poll(() => holds.items.has('t-older')).toBe(false);
+    const failRefresh = async () => {
+      const failed = page.waitForResponse(res => res.url().endsWith('/t-older/items?since=rev-old-1') && res.status() === 503);
+      refresh.resolve();
+      await (await failed).finished();
+      await afterRender(page);
+    };
+    if (failFirst) {
+      await failRefresh();
+      await expect(alert).toContainText('Timeline unavailable');
+      await expect(chat.getByRole('button', { name: 'Retry conversation' })).toBeVisible();
+    }
+    hover.resolve();
+    await expect(chat.getByText('Final reply.')).toBeVisible();
+    if (!failFirst) await failRefresh();
+    await expect(alert).toHaveCount(0);
+    await page.locator('[data-task="t-pointerdown"] .task-link').press('Enter');
+    await expect(page.getByText('Appendix table verified.')).toBeVisible();
+    await expect(chat.getByText('Final reply.')).toBeVisible();
+    await expect(alert).toHaveCount(0);
+    assert.deepEqual(log.items.filter(entry => entry.id === 't-older').map(entry => entry.since),
+      ['', 'rev-old-1', 'rev-old-1']);
+  } finally {
+    refresh.resolve();
+    hover.resolve();
+    await context.close();
+  }
+}
+
 async function checkSecondaryChat() {
   const { context, page, snapshot, holds, itemsByTask } = await secondaryChat('t-older');
   const chat = page.locator('[data-pane="chat:t-older"]');
@@ -1279,6 +1326,7 @@ try {
   await checkExpiredNotes(true);
   await checkExpiredNotes(false);
   await checkSecondaryChat();
+  for (const failFirst of [true, false]) await checkFailedSecondaryRefresh(failFirst);
   await checkSecondaryChatAcrossSelections();
   for (const hoverFirst of [true, false]) {
     for (const finalFirst of [true, false]) await checkPartialRace(hoverFirst, finalFirst);
