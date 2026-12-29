@@ -50,6 +50,8 @@ export interface SignInTrip {
   linkToken: string;
   pending?: PendingComment;
 }
+/** What is left of a trip once its answer came: the paper this tab belongs to, should the provider answer again. */
+interface SpentTrip { linkToken: string }
 
 // sessionStorage belongs to the tab, so another tab's sign-in neither sees nor replaces this one.
 function tabStorage(): Storage | null {
@@ -61,7 +63,7 @@ function tabStorage(): Storage | null {
 }
 
 /** Returns false where the tab keeps nothing: the reviewer could not be brought back, so they are not sent. */
-export function writeSignInTrip(trip: SignInTrip): boolean {
+export function writeSignInTrip(trip: SignInTrip | SpentTrip): boolean {
   try {
     const storage = tabStorage();
     if (!storage) return false;
@@ -91,16 +93,26 @@ function readPending(value: unknown): PendingComment | undefined {
   return { clientId: pending.clientId, mark: { kind: mark.kind, page: mark.page as number, rect: mark.rect, rects: mark.rects, quote: mark.quote, body: mark.body } };
 }
 
-function readSignInTrip(): SignInTrip | null {
+function readSignInTrip(): SignInTrip | SpentTrip | null {
   try {
     const stored = JSON.parse(tabStorage()?.getItem(SIGN_IN_STORAGE_KEY) ?? 'null') as Partial<SignInTrip> | null;
-    if (!stored || typeof stored.state !== 'string' || !stored.state || typeof stored.verifier !== 'string' || !stored.verifier
-      || typeof stored.linkToken !== 'string' || !isValidLinkToken(stored.linkToken)) return null;
+    if (!stored || typeof stored.linkToken !== 'string' || !isValidLinkToken(stored.linkToken)) return null;
+    if (typeof stored.state !== 'string' || !stored.state || typeof stored.verifier !== 'string' || !stored.verifier) return { linkToken: stored.linkToken };
     const pending = readPending(stored.pending);
     return { state: stored.state, verifier: stored.verifier, linkToken: stored.linkToken, ...(pending ? { pending } : {}) };
   } catch {
     return null;
   }
+}
+
+/**
+ * The comment that travels with the trip stays on this page after all: the reviewer saved it here, discarded it, or
+ * took it back into its composer. The trip no longer brings it back, so a later reload cannot save its old text
+ * over what became of it. The secrets stay, for an answer that may still come.
+ */
+export function keepSignInTripComment(): void {
+  const trip = readSignInTrip();
+  if (trip && 'pending' in trip) writeSignInTrip({ state: trip.state, verifier: trip.verifier, linkToken: trip.linkToken });
 }
 
 /**
@@ -115,23 +127,27 @@ export interface SignInArrival { code: string | null; verifier: string; failed: 
  * A code is taken only with the trip this tab stored when it left and the `state` it left with. A link that carries
  * someone else's code (to sign the reader in as them, and so take over the comments this browser holds) has neither,
  * and its query is dropped unread.
+ *
+ * An answer ends the trip. Coming back without one (Back from the provider's page) does not: that page is one
+ * Forward away in this tab, so the trip stays for its answer, with the comment until the page says it stays there
+ * (`keepSignInTripComment`). Once ended, the trip still names its paper, so an answer the provider sends again (Back
+ * to its page after signing in, which sends the browser on) shows the paper rather than a page without a link.
  */
 export function takeSignInArrival(): SignInArrival | null {
   const trip = readSignInTrip();
-  clearSignInTrip();
   const query = new URLSearchParams(window.location.search);
   const answered = query.has('code') || query.has('error') || query.has('state');
-  if (!trip) {
-    if (answered) window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
-    return null;
-  }
   const hashed = readTokenFromHash(window.location.hash);
-  // Another paper was opened in this tab meanwhile: the trip was for the paper before it.
-  if (hashed && hashed !== trip.linkToken) {
+  // The trip is for the paper it left: another paper opened in this tab meanwhile, or the page without a link and
+  // without an answer, has nothing to do with it.
+  if (!trip || (hashed ? hashed !== trip.linkToken : !answered)) {
+    clearSignInTrip();
     if (answered) window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
     return null;
   }
-  window.history.replaceState(null, '', `${window.location.pathname}#${trip.linkToken}`);
+  if (answered) window.history.replaceState(null, '', `${window.location.pathname}#${trip.linkToken}`);
+  if (!('state' in trip)) return null;
+  if (answered) writeSignInTrip({ linkToken: trip.linkToken });
   const code = query.get('code');
   const matched = Boolean(code) && query.get('state') === trip.state;
   return {

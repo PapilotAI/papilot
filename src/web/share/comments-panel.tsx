@@ -117,6 +117,7 @@ export function CommentsPanel({
   onUndoDelete,
   onLeave,
   onIdentity,
+  onAccount,
   onDismissSignInHint,
   onClose,
 }: {
@@ -149,6 +150,7 @@ export function CommentsPanel({
   onLeave: () => void;
   /** Opens the dialog with the reviewer's name and account. */
   onIdentity: () => void;
+  onAccount: () => void;
   onDismissSignInHint: () => void;
   onClose: () => void;
 }) {
@@ -265,7 +267,7 @@ export function CommentsPanel({
       {signInHint && (
         <div className="share-sign-in-hint">
           <span>{t('Your comments can be edited in this browser only.')}</span>
-          <button type="button" className="button secondary compact" onClick={onIdentity}>{t('Sign in')}</button>
+          <button type="button" className="button secondary compact" onClick={onAccount}>{t('Sign in')}</button>
           <button type="button" className="icon-button" aria-label={t('Close')} title={t('Close')} onClick={onDismissSignInHint}>
             <Icon name="close" size={14}/>
           </button>

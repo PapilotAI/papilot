@@ -2,7 +2,7 @@
 // follows docs/share-links.md, served with the Worker's headers and CSP beside the built viewer (dist-share), a
 // stand-in account provider, and the helpers the checks drive the viewer with. A check that depends on the order of
 // two answers holds one of them at a gate.
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
@@ -118,17 +118,18 @@ function createMock() {
       return member;
     },
     addSession(user) {
-      const token = `stok_${randomUUID()}`;
+      // Shaped like the service's, which reads no other shape as a session.
+      const token = randomBytes(32).toString('base64url');
       sessions.set(token, user);
       return token;
     },
-    addComment(share, reviewer, body, mark = {}) {
+    addComment(share, reviewer, body, mark = {}, key = undefined) {
       const at = now();
       const comment = {
         commentId: `cmt_${String(++ids).padStart(6, '0')}`, clientId: randomUUID(), participantId: reviewer.participantId,
         kind: 'point', page: 0, rect: [0.4, 0.3, 0.4, 0.3], rects: [], quote: '', ...mark, body, createdAt: at, updatedAt: at, deletedAt: null,
       };
-      share.comments.set(comment.clientId, comment);
+      share.comments.set(key ?? comment.clientId, comment);
       return comment;
     },
   };
@@ -170,15 +171,22 @@ async function startServer(mock) {
     return null;
   }
   // The account whose session a request carries: null without one, and undefined, after a 401, for one the service
-  // does not know.
+  // does not know. A header that is not shaped like a session is ignored, as a malformed participant token is.
   function sessionOf(request, reply) {
     const token = request.headers[SHARE_HEADER_ACCOUNT.toLowerCase()];
-    if (token === undefined) return null;
+    if (token === undefined || !/^[\w-]{43}$/.test(token)) return null;
     const user = mock.sessions.get(token);
     if (!user) refuse(reply, 401, 'signed_out');
     return user;
   }
   const guestOf = (share, request) => share.participants.get(request.headers[SHARE_HEADER_PARTICIPANT.toLowerCase()]);
+  // A clientId is a reviewer's own: one that another reviewer uses names nothing of this one's, and a comment saved
+  // under it is a new comment. Such a comment is kept under a key of its own.
+  const ownKey = (reviewer, clientId) => `${reviewer.participantId}:${clientId}`;
+  const ownComment = (share, reviewer, clientId) => {
+    const named = share.comments.get(clientId);
+    return named?.participantId === reviewer.participantId ? named : share.comments.get(ownKey(reviewer, clientId));
+  };
   // The share's reviewer a request names: with its participant token, or as the account its session belongs to.
   function reviewerOf(request, reply) {
     const share = linked(request, reply);
@@ -303,8 +311,7 @@ async function startServer(mock) {
     if (unavailable(share, reply, 'failWrites')) return;
     if (typeof body !== 'string') return refuse(reply, 400, 'invalid_request');
     if (chars(body) > SHARE_LIMITS.bodyChars) return refuse(reply, 413, 'too_large');
-    const existing = share.comments.get(clientId);
-    if (existing && existing.participantId !== reviewer.participantId) return refuse(reply, 404, 'not_found');
+    const existing = ownComment(share, reviewer, clientId);
     if (existing?.deletedAt) return refuse(reply, 409, 'deleted');
     if (existing) {
       // Only the text is replaced, and a request with the stored text changes nothing.
@@ -316,7 +323,8 @@ async function startServer(mock) {
       && isRect(rect) && Array.isArray(rects) && rects.length <= SHARE_LIMITS.rectsPerComment && rects.every(isRect)
       && typeof quote === 'string' && chars(quote) <= SHARE_LIMITS.quoteChars;
     if (!valid) return refuse(reply, 400, 'invalid_request');
-    return reply.code(201).send(guestComment(mock.addComment(share, reviewer, body, { clientId, kind, page, rect, rects, quote })));
+    const created = mock.addComment(share, reviewer, body, { clientId, kind, page, rect, rects, quote }, share.comments.has(clientId) ? ownKey(reviewer, clientId) : clientId);
+    return reply.code(201).send(guestComment(created));
   });
 
   app.delete('/api/s/comments/:clientId', async (request, reply) => {
@@ -326,8 +334,8 @@ async function startServer(mock) {
     share.writes.push({ method: 'DELETE', clientId });
     await pass(share, 'write');
     if (unavailable(share, reply, 'failWrites')) return;
-    const existing = share.comments.get(clientId);
-    if (!existing || existing.participantId !== reviewer.participantId) return refuse(reply, 404, 'not_found');
+    const existing = ownComment(share, reviewer, clientId);
+    if (!existing) return refuse(reply, 404, 'not_found');
     existing.deletedAt ??= mock.now();
     return reply.code(204).send();
   });

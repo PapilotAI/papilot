@@ -12,6 +12,7 @@ import {
   readAccount,
   signInHintDismissed,
   signInUrl,
+  keepSignInTripComment,
   takeSignInArrival,
   writeAccount,
   writeSignInTrip,
@@ -483,21 +484,35 @@ const trip = { state: 'state-1', verifier: 'verifier-1', linkToken: LINK };
 
 test('coming back from signing in gives the code with the trip the tab left with, once', () => {
   const items = useTabStorage();
-  const page = usePage('https://share.papilot.ai/?code=code-1&state=state-1');
+  let page = usePage('https://share.papilot.ai/?code=code-1&state=state-1');
   assert.equal(writeSignInTrip({ ...trip, pending }), true);
   assert.deepEqual(takeSignInArrival(), { code: 'code-1', verifier: 'verifier-1', failed: false, pending });
   assert.equal(page.address(), `/#${LINK}`, 'the link is back in the address and the answer is out of it');
-  assert.equal(items.size, 0, 'the trip is used once');
+  // The trip is used once: its secrets and its comment are gone, and what is left names the paper.
+  assert.deepEqual([...items.values()].map(value => JSON.parse(value)), [{ linkToken: LINK }]);
   assert.equal(takeSignInArrival(), null);
+
+  // The provider answers again (Back to its page after signing in, which sends the browser on): nothing is
+  // exchanged, and the tab shows its paper rather than a page without a link.
+  page = usePage('https://share.papilot.ai/?code=code-2&state=state-1');
+  assert.equal(takeSignInArrival(), null);
+  assert.equal(page.address(), `/#${LINK}`);
+  // On the page without a link and without an answer, the tab has left that paper.
+  page = usePage('https://share.papilot.ai/');
+  assert.equal(takeSignInArrival(), null);
+  assert.equal(items.size, 0);
+  assert.equal(page.rewrites(), 0);
 });
 
 test('an answer that is not the one the tab asked for is not a code', () => {
-  useTabStorage();
-  // Another state: the code was not issued for this tab's request.
+  const items = useTabStorage();
+  const kept = () => [...items.values()].map(value => JSON.parse(value));
+  // Another state: the code was not issued for this tab's request. It ends the trip all the same.
   let page = usePage('https://share.papilot.ai/?code=code-1&state=another');
   writeSignInTrip({ ...trip, pending });
   assert.deepEqual(takeSignInArrival(), { code: null, verifier: 'verifier-1', failed: true, pending });
   assert.equal(page.address(), `/#${LINK}`);
+  assert.deepEqual(kept(), [{ linkToken: LINK }]);
 
   // The provider refused.
   usePage('https://share.papilot.ai/?error=access_denied&state=state-1');
@@ -509,10 +524,40 @@ test('an answer that is not the one the tab asked for is not a code', () => {
   writeSignInTrip({ ...trip, pending });
   assert.deepEqual(takeSignInArrival(), { code: null, verifier: 'verifier-1', failed: false, pending });
   assert.equal(page.address(), `/#${LINK}`);
+  assert.equal(page.rewrites(), 0);
+  // The provider's page is one Forward away, so the trip stays for its answer, and the comment with it until the
+  // page says it stays there: a reload brings it again, and so does the answer.
+  assert.deepEqual(kept(), [{ ...trip, pending }]);
+  assert.deepEqual(takeSignInArrival(), { code: null, verifier: 'verifier-1', failed: false, pending });
+  usePage('https://share.papilot.ai/?code=code-1&state=state-1');
+  assert.deepEqual(takeSignInArrival(), { code: 'code-1', verifier: 'verifier-1', failed: false, pending });
+  assert.deepEqual(kept(), [{ linkToken: LINK }]);
+});
+
+test('a comment that stays on the page no longer travels with the trip', () => {
+  const items = useTabStorage();
+  const kept = () => [...items.values()].map(value => JSON.parse(value));
+  // Nothing stored, a trip without a comment, and one whose answer came: nothing to keep back.
+  keepSignInTripComment();
+  assert.equal(items.size, 0);
+  for (const stored of [trip, { linkToken: LINK }]) {
+    writeSignInTrip(stored);
+    keepSignInTripComment();
+    assert.deepEqual(kept(), [stored]);
+  }
+  // The navigation was stopped and the reviewer saved the comment here, under a name. A reload must not save the
+  // text it had then over what it is now; an answer that still comes signs them in.
+  writeSignInTrip({ ...trip, pending });
+  keepSignInTripComment();
+  assert.deepEqual(kept(), [trip]);
+  usePage(`https://share.papilot.ai/#${LINK}`);
+  assert.deepEqual(takeSignInArrival(), { code: null, verifier: 'verifier-1', failed: false });
+  usePage('https://share.papilot.ai/?code=code-1&state=state-1');
+  assert.deepEqual(takeSignInArrival(), { code: 'code-1', verifier: 'verifier-1', failed: false });
 });
 
 test('a code in a link the tab did not leave for is dropped unread', () => {
-  useTabStorage();
+  const items = useTabStorage();
   // No trip: someone else's code, sent as a link to sign the reader in as them.
   let page = usePage(`https://share.papilot.ai/?code=theirs&state=theirs#${LINK}`);
   assert.equal(takeSignInArrival(), null);
@@ -528,15 +573,24 @@ test('a code in a link the tab did not leave for is dropped unread', () => {
   writeSignInTrip({ ...trip, pending });
   assert.equal(takeSignInArrival(), null);
   assert.equal(page.address(), `/#${OTHER_LINK}`);
+  assert.equal(items.size, 0);
 });
 
 test('a stored trip that is damaged is no trip, and a damaged comment in it is left behind', () => {
   const items = useTabStorage();
-  for (const raw of ['{', 'null', '[]', JSON.stringify({ state: 'state-1', linkToken: LINK }), JSON.stringify({ ...trip, state: '' }), JSON.stringify({ ...trip, linkToken: 'not a token!' })]) {
-    usePage('https://share.papilot.ai/?code=code-1&state=state-1');
+  for (const raw of ['{', 'null', '[]', JSON.stringify({ state: 'state-1', verifier: 'verifier-1' }), JSON.stringify({ ...trip, linkToken: 'not a token!' })]) {
+    const page = usePage('https://share.papilot.ai/?code=code-1&state=state-1');
     items.set(SIGN_IN_STORAGE_KEY, raw);
     assert.equal(takeSignInArrival(), null, raw);
     assert.equal(items.size, 0);
+    assert.equal(page.address(), '/');
+  }
+  // Without both secrets it is a trip whose answer came: it names its paper and exchanges nothing.
+  for (const raw of [JSON.stringify({ state: 'state-1', linkToken: LINK }), JSON.stringify({ ...trip, state: '' }), JSON.stringify({ ...trip, verifier: 7 })]) {
+    const page = usePage('https://share.papilot.ai/?code=code-1&state=state-1');
+    items.set(SIGN_IN_STORAGE_KEY, raw);
+    assert.equal(takeSignInArrival(), null, raw);
+    assert.equal(page.address(), `/#${LINK}`);
   }
   for (const damaged of [{ clientId: '', mark: pending.mark }, { clientId: 'c1' }, { clientId: 'c1', mark: { ...pending.mark, rect: [0, 0, 1] } }, { clientId: 'c1', mark: { ...pending.mark, kind: 'other' } }, { clientId: 'c1', mark: { ...pending.mark, body: 7 } }]) {
     usePage('https://share.papilot.ai/?code=code-1&state=state-1');

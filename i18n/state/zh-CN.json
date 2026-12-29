@@ -2305,11 +2305,6 @@
     "textHash": "7d80b5c74f074a8aef62e0f9e12e56801cec32fbda97dd6461b55635fdb1772b",
     "model": "gemini-4-argon-medium"
   },
-  "Sign in again to save your changes.": {
-    "revision": "dfd02a05d0fa0317c292e141d550f3ed89104a3f1593704e16d81c5f63b794b0",
-    "textHash": "375c6eb29aee8b19c6fc0f03ea93096b34ca244ddf051e208fab79e0e6df7329",
-    "model": "gemini-4-neon-medium"
-  },
   "Sign in now? Your unsaved text will be lost.": {
     "revision": "bb995e67f17a3def33201a47d4085f30f6260bb2554ca35fabc1f24eb6efa7e8",
     "textHash": "3bdc0ab2c32c9814bcf2aedf41633a2e27a36e29b0de1e329ace40c5fa4d6ab3",
@@ -2356,7 +2351,7 @@
     "model": "manual"
   },
   "Signed in as {email}": {
-    "revision": "74077381634e7f56546536197d9d608729dc612800465ff3ab18efb099fc1e8f",
+    "revision": "50cd06fe6813ec7457892eaf23b1f4dc8546ed0364552902db2cff31fc4a29a3",
     "textHash": "7b79aad841455297d6da3bd8b9a76eee3bec29df6fb31b899c0f07922f23dbcc",
     "model": "gemini-4-neon-medium"
   },
@@ -2974,6 +2969,11 @@
     "revision": "c8e15aa1ff9a6f94f43b5ef951f371887db6f45f0372fc2614daa8cd4c1ca037",
     "textHash": "a87f5fe21283f65ae5a862b386dc579d934fda6d1e96424c8834ba985e3dbecc",
     "model": "curated"
+  },
+  "You were signed out. Copy your text before you sign in again.": {
+    "revision": "27e42835686db249fb1bda5484e6a52132fa76d407aa54c00fc2fd4dff247196",
+    "textHash": "bff2b3ce5f6423882a52c401e0fa193e32997b854ffe6ab43e322c806cdcef4d",
+    "model": "gemini-4-neon-medium"
   },
   "You were signed out. Sign in again to edit your comments.": {
     "revision": "3a4ecadd92b1b036ff9029d3873627590f0554939cdfca1c1be6d7628a55759e",
