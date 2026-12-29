@@ -777,20 +777,41 @@ async function checkArchiveViewSwitch(fromArchived, action) {
       await refresh();
       await expect(page.locator('[data-task="t-top"]')).toHaveCount(0);
       await expect(rename.input).toBeFocused();
-      if (action === 'click') {
+      // Let any guard for the earlier removal expire before leaving the editor.
+      await page.clock.setFixedTime(now + 1000);
+      if (['click', 'reenter', 'outside'].includes(action)) {
         await rename.cdp.send('Input.insertText', { text: '您好' });
-        await toggle.click();
+        if (action === 'click') {
+          await toggle.click();
+        } else {
+          await toggle.hover();
+          await page.mouse.down();
+          await page.mouse.move(600, 400);
+          if (action === 'reenter') await toggle.hover();
+          await page.mouse.up();
+        }
         await expect(rename.input).toHaveCount(0);
-        await expect.poll(() => log.renames).toEqual([{ id: 't-extra-2', title: 'Halfway您好' }]);
         await expect(toggle).toHaveAttribute('aria-pressed', String(!fromArchived));
+        await page.clock.setFixedTime(now + 1040);
+        if (action === 'outside') {
+          // Blur applied the refresh, but no explicit click reset the guard.
+          await afterRender(page);
+          await expect(list).toHaveAttribute('data-shift-guarded', 'true');
+          // A later click without another pointerdown must not inherit that press.
+          await toggle.dispatchEvent('click', { detail: 1 });
+          await expect(toggle).toHaveAttribute('aria-pressed', String(fromArchived));
+          return;
+        }
+        await target.locator('.task-link').click();
+        await expect(target).toHaveClass(/\bactive\b/);
+        await expect(list).not.toHaveAttribute('data-shift-guarded', 'true');
+        await expect.poll(() => log.renames).toEqual([{ id: 't-extra-2', title: 'Halfway您好' }]);
         await toggle.press('Enter');
         await expect(toggle).toHaveAttribute('aria-pressed', String(fromArchived));
         await toggle.press('Space');
         await expect(toggle).toHaveAttribute('aria-pressed', String(!fromArchived));
         return;
       }
-      // Let any guard for the earlier removal expire before leaving the editor.
-      await page.clock.setFixedTime(now + 1000);
     }
     const before = page.locator('[data-task="t-extra-1"]');
     const box = await before.locator('.more-button').boundingBox();
@@ -869,6 +890,39 @@ async function checkDelayedArchiveNavigation(undo) {
   }
 }
 
+async function checkOfflinePromotion() {
+  const { page, context, holds, log } = await setupFixture();
+  const pending = Promise.withResolvers();
+  try {
+    const row = page.locator('[data-task="t-pointerdown"]');
+    const reads = () => log.items.filter(entry => entry.id === 't-pointerdown');
+    holds.items.set('t-pointerdown', { once: true, promise: pending.promise });
+    await row.hover();
+    await expect.poll(() => reads().length).toBe(1);
+    await row.locator('.task-link').click();
+    await expect(row).toHaveClass(/\bactive\b/);
+    await afterRender(page);
+    const aborted = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === '/api/tasks/t-pointerdown/items');
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+      window.dispatchEvent(new Event('offline'));
+    });
+    await aborted;
+    pending.resolve();
+    await afterRender(page);
+    assert.equal(reads().length, 1, 'cancelling a promoted hover must not start a fallback read offline');
+    await expect(page.getByRole('button', { name: 'Retry conversation' })).toHaveCount(0);
+    await page.evaluate(() => {
+      delete navigator.onLine;
+      window.dispatchEvent(new Event('online'));
+    });
+    await expect(page.getByText('Appendix table verified.')).toBeVisible();
+  } finally {
+    pending.resolve();
+    await context.close();
+  }
+}
+
 async function checkOfflineRefresh() {
   const { page, context, log } = await setupFixture();
   const pending = Promise.withResolvers();
@@ -924,10 +978,14 @@ async function checkPollFirstRestore() {
 
 async function checkInvalidatedUndo(mobile, restore, moveFocus = false) {
   const { page, context, snapshot } = await setupFixture(mobile
-    ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
+    ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, controlledClock: true }
     : {});
   try {
-    if (mobile) await page.getByRole('button', { name: 'Show task list' }).tap();
+    if (mobile) {
+      await page.getByRole('button', { name: 'Show task list' }).tap();
+      // Hold the original Archive focus frame until Undo has disappeared.
+      await page.clock.pauseAt(now + min);
+    }
     await archiveTask(page, 't-pointerdown');
     const notice = page.locator('.sidebar-undo-notice');
     const button = notice.getByRole('button', { name: restore ? 'Undo' : 'Dismiss' });
@@ -945,7 +1003,8 @@ async function checkInvalidatedUndo(mobile, restore, moveFocus = false) {
     else snapshot.tasks = snapshot.tasks.filter(task => task.id !== 't-pointerdown');
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await expect(notice).toHaveCount(0);
-    await afterRender(page);
+    if (mobile) await page.clock.runFor(32);
+    else await afterRender(page);
     const fallback = restore ? '[data-task="t-pointerdown"] .task-link' : '.task-search input';
     await expect(page.locator(moveFocus ? '.archive-toggle' : fallback)).toBeFocused();
     if (mobile) {
@@ -1855,8 +1914,9 @@ try {
   await checkPollFirstRestore();
   for (const undo of [false, true]) await checkDelayedArchiveNavigation(undo);
   await checkOfflineRefresh();
+  await checkOfflinePromotion();
   for (const fromArchived of [true, false]) {
-    for (const action of ['immediate', 'Enter', 'Escape', 'toggle', 'click']) await checkArchiveViewSwitch(fromArchived, action);
+    for (const action of ['immediate', 'Enter', 'Escape', 'toggle', 'click', 'reenter', 'outside']) await checkArchiveViewSwitch(fromArchived, action);
   }
   for (const mobile of [true, false]) {
     for (const restore of [true, false]) await checkInvalidatedUndo(mobile, restore);

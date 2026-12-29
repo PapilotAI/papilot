@@ -1334,13 +1334,31 @@ function App() {
   }
   const [taskSearch, setTaskSearch] = useState('');
   const [archiveView, setArchiveView] = useState({ archived: false, navigation: 0 });
-  const archivePress = useRef<boolean | null>(null);
+  const archivePress = useRef<{ pointerId: number; destination: boolean } | null>(null);
+  useEffect(() => {
+    const clear = () => { archivePress.current = null; };
+    const finish = (event: PointerEvent) => {
+      const press = archivePress.current;
+      if (!press || event.pointerId !== press.pointerId) return;
+      if (event.type === 'pointercancel') return clear();
+      // The native click follows pointerup, even after leaving and re-entering.
+      requestAnimationFrame(() => { if (archivePress.current === press) clear(); });
+    };
+    window.addEventListener('pointerup', finish, true);
+    window.addEventListener('pointercancel', finish, true);
+    window.addEventListener('blur', clear);
+    return () => {
+      window.removeEventListener('pointerup', finish, true);
+      window.removeEventListener('pointercancel', finish, true);
+      window.removeEventListener('blur', clear);
+    };
+  }, []);
   function navigateArchiveView(archived: boolean) {
     // Count explicit choices even if a deferred refresh just reached the
     // same view. Automatic selection changes must not invalidate their own Undo.
     const current = navigation.current;
     navigation.current = { ...current, archiveSeq: current.archiveSeq + 1 };
-    setShowArchived(archived);
+    setArchiveView(view => switchArchiveView(view, archived, 'explicit'));
   }
   function setShowArchived(archived: boolean) {
     setArchiveView(view => switchArchiveView(view, archived, 'navigation'));
@@ -1348,10 +1366,30 @@ function App() {
   // Keep following the selection in the background, but don't unmount a
   // live editor until its own task leaves this view or the edit finishes.
   const showArchived = renameSession?.archived ?? archiveView.archived;
+  // Only the latest sidebar action owns focus. The frame object also serves
+  // as a generation token if an older callback has already been queued.
+  const sidebarFocus = useRef<{ frame: number } | null>(null);
+  function cancelSidebarFocus() {
+    if (sidebarFocus.current) cancelAnimationFrame(sidebarFocus.current.frame);
+    sidebarFocus.current = null;
+  }
+  function scheduleSidebarFocus(focus: () => void) {
+    cancelSidebarFocus();
+    const pending = {
+      frame: requestAnimationFrame(() => {
+        if (sidebarFocus.current !== pending) return;
+        sidebarFocus.current = null;
+        focus();
+      }),
+    };
+    sidebarFocus.current = pending;
+  }
+  useLayoutEffect(() => cancelSidebarFocus, []);
   // Enter and Escape return focus to the task. Respect a new focus owner.
   const refocus = useRef('');
   useEffect(() => {
     if (renaming || !refocus.current) return;
+    cancelSidebarFocus();
     if (document.activeElement === document.body) focusSidebarControl(refocus.current);
     refocus.current = '';
   }, [renaming]);
@@ -1572,12 +1610,14 @@ function App() {
       const pendingPrefetch = !timelineStore.getError(selection) && taskPrefetcher.getInFlight(selection);
       if (pendingPrefetch) {
         const outcome = await pendingPrefetch;
-        if (selectedRef.current !== selection) return;
+        if (selectedRef.current !== selection || outcome === 'cancelled') return;
         if (outcome?.ok === false) throw outcome.error;
         if (outcome?.ok && timelineStore.has(selection) && !timelineStore.getError(selection)) {
           syncSelectedTimeline(selection);
           return;
         }
+        // The connection may have changed while we joined the hover read.
+        if (!isPlayground && (!navigator.onLine || !onlineRef.current || remoteOfflineRef.current)) return;
       }
       await timelineRequest.run(selection, signal => readTimeline(timelineStore, selection, signal, getProtectedTaskId),
         () => syncSelectedTimeline(selection));
@@ -1857,7 +1897,11 @@ function App() {
   const taskListOrderSignature = visibleTasks.map(row => row.id).join('\n');
   const taskListResetSignature = `${project?.id || ''}\n${archiveView.navigation}\n${taskSearch}\n${sidebarShown ? '1' : '0'}`;
   const shiftGuard = useSidebarShiftGuard(taskListOrderSignature, taskListResetSignature, sidebarChanges);
-  const [archiveUndo, setArchiveUndo] = useState<SidebarUndoItem | null>(null);
+  const [archiveUndo, updateArchiveUndo] = useState<SidebarUndoItem | null>(null);
+  function setArchiveUndo(next: Parameters<typeof updateArchiveUndo>[0]) {
+    cancelSidebarFocus();
+    updateArchiveUndo(next);
+  }
   const [archiveUndoBusySeq, setArchiveUndoBusySeq] = useState<number | null>(null);
   const archiveUndoBusy = archiveUndoBusySeq === archiveUndo?.seq;
   const archiveUndoSeq = useRef(0);
@@ -1871,13 +1915,12 @@ function App() {
   const undoFocus = useRef<{ seq: number; taskId: string; expected: SidebarNavigation } | null>(null);
   useLayoutEffect(() => {
     const pending = undoFocus.current;
-    if (!pending || archiveUndo) return;
     undoFocus.current = null;
-    const frame = requestAnimationFrame(() => {
+    if (!pending || archiveUndo) return;
+    scheduleSidebarFocus(() => {
       if (archiveUndoSeq.current !== pending.seq || !canRestoreUndoFocus(pending.expected, navigation.current, document)) return;
       focusSidebarControl(pending.taskId);
     });
-    return () => cancelAnimationFrame(frame);
   }, [archiveUndo]);
   useEffect(() => {
     if (!archiveUndo || archiveUndoBusy) return;
@@ -2368,7 +2411,7 @@ function App() {
       setArchiveUndo(current => current?.taskId === target.id ? null : current);
     }
     const expected = restore ? afterArchive(restore) : origin;
-    if (stayed) requestAnimationFrame(() => {
+    if (stayed) scheduleSidebarFocus(() => {
       if (!sameNavigation(expected, navigation.current)) return;
       // The archived control disappeared. Leave any newly focused editor alone.
       if (document.activeElement && document.activeElement !== document.body) return;
@@ -2413,7 +2456,7 @@ function App() {
     // Manual dismissal changes the list height without changing any task.
     if (reason === 'manual' && sidebarShown) setSidebarChanges(new Set());
     setArchiveUndo(null);
-    if (returnFocus) requestAnimationFrame(() => focusSidebarControl());
+    if (returnFocus) scheduleSidebarFocus(() => focusSidebarControl());
   }
   function openBulkAction(action: BulkTaskAction['action']) {
     if (isPlayground) { requestPlaygroundDownload(); return; }
@@ -2444,7 +2487,7 @@ function App() {
     snapshotText.current = '';
     setState(previous => previous ? { ...previous, tasks: previous.tasks.filter(t => t.id !== id), pinnedTaskIds: previous.pinnedTaskIds?.filter(taskId => taskId !== id), requests: previous.requests.filter(r => r.taskId !== id) } : previous);
     void refresh(true);
-    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(sidebarShown ? '.sidebar .manuscript-link' : '.main .sidebar-toggle')?.focus());
+    scheduleSidebarFocus(() => document.querySelector<HTMLButtonElement>(sidebarShown ? '.sidebar .manuscript-link' : '.main .sidebar-toggle')?.focus());
   }
   function focusSidebarToggle() {
     // A group filling the window carries its own, over the page's.
@@ -2466,7 +2509,7 @@ function App() {
   function hideSidebar() {
     if (narrow) { setSidebar(false); return; }
     setSidebarVisible(false);
-    requestAnimationFrame(focusSidebarToggle);
+    scheduleSidebarFocus(focusSidebarToggle);
   }
 
   async function rename(target: Task, value: string) {
@@ -4125,7 +4168,7 @@ function App() {
       navigateArchiveView(Boolean(row.archivedAt));
       setSidebarVisible(true);
       if (narrow) setSidebar(true);
-      requestAnimationFrame(() => beginRename(row));
+      scheduleSidebarFocus(() => beginRename(row));
     },
     onToggleArchiveTask: row => { void archiveTask(row); },
     onDeleteTask: row => { setDeleteTarget(row); },
@@ -4229,14 +4272,11 @@ function App() {
         }}/>{taskSearch && <button type="button" className="icon-button" aria-label={t('Clear task search')} onClick={() => { setTaskSearch(''); document.querySelector<HTMLInputElement>('.task-search input')?.focus(); }}><Icon name="close" size={13}/></button>}</div>
         <button type="button" className="icon-button archive-toggle" aria-pressed={showArchived} aria-label={showArchived ? t('Show current tasks') : t('Show archived tasks')} title={showArchived ? t('Show current tasks') : t('Show archived tasks')}
           // Blurring the rename field can release a deferred switch before click.
-          onPointerDown={event => { if (event.button === 0 && event.isPrimary) archivePress.current = !showArchived; }}
-          onPointerLeave={event => {
-            // Touch releases implicit capture before its compatibility click.
-            if (event.pointerType !== 'touch' || event.buttons) archivePress.current = null;
+          onPointerDown={event => {
+            if (event.button === 0 && event.isPrimary) archivePress.current = { pointerId: event.pointerId, destination: !showArchived };
           }}
-          onPointerCancel={() => { archivePress.current = null; }}
           onClick={event => {
-            const destination = isPointerActivatedClick(event.nativeEvent) ? archivePress.current : null;
+            const destination = isPointerActivatedClick(event.nativeEvent) ? archivePress.current?.destination : null;
             archivePress.current = null;
             navigateArchiveView(destination ?? !showArchived);
           }}><Icon name="archive" size={15}/></button>

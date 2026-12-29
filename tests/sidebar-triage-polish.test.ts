@@ -232,9 +232,10 @@ for (const archived of [true, false]) {
     });
   }
 
-  test(`explicit navigation from ${from} resets the guard only when switching views`, () => {
+  test(`explicit navigation from ${from} resets the guard even when blur already switched views`, () => {
     const view = { archived, navigation: 1 };
     assert.equal(switchArchiveView(view, archived, 'navigation'), view);
+    assert.deepEqual(switchArchiveView(view, archived, 'explicit'), { archived, navigation: 2 });
     const next = switchArchiveView(view, !archived, 'navigation');
     assert.equal(next.navigation, view.navigation + 1);
     assert.equal(next.archived, !archived);
@@ -669,7 +670,9 @@ test('TaskPrefetcher honors hover delay, immediate pointerdown, leave grace, for
   // 7. Selecting a new task cancels a previously promoted foreground request.
   prefetcher.onPointerDown('t-prev-selected', { updatedAt: 450 });
   prefetcher.onTaskSelected('t-prev-selected');
+  const promoted = prefetcher.getInFlight('t-prev-selected');
   prefetcher.onTaskSelected('t-other');
+  assert.equal(await promoted, 'cancelled');
   assert.equal((aborted as string[]).includes('t-prev-selected'), true, 'switching selection aborts previously promoted task');
 
   // 8. Offline state skips prefetch cleanly.

@@ -13,9 +13,10 @@ export interface SidebarArchiveView {
 
 // Only deliberate view changes discard the previous geometry. A refresh
 // can change the selected task's archive flag long before a rename ends.
-export function switchArchiveView(view: SidebarArchiveView, archived: boolean, source: 'navigation' | 'refresh'): SidebarArchiveView {
-  if (view.archived === archived) return view;
-  return { archived, navigation: view.navigation + (source === 'navigation' ? 1 : 0) };
+export function switchArchiveView(view: SidebarArchiveView, archived: boolean, source: 'explicit' | 'navigation' | 'refresh'): SidebarArchiveView {
+  // Rename blur may have applied the destination just before the click.
+  if (view.archived === archived && source !== 'explicit') return view;
+  return { archived, navigation: view.navigation + (source === 'refresh' ? 0 : 1) };
 }
 
 export interface RowVerticalGeometry {

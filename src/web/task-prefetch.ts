@@ -485,7 +485,7 @@ export class NoteResultsCache {
   }
 }
 
-type TimelinePrefetchResult = { ok: true } | { ok: false; error: unknown } | void;
+type TimelinePrefetchResult = { ok: true } | { ok: false; error: unknown } | 'cancelled' | void;
 
 interface InFlightPrefetch {
   controller: AbortController;
@@ -667,7 +667,10 @@ export class TaskPrefetcher {
     entry.timeline = (async (): Promise<TimelinePrefetchResult> => {
       try {
         const items = await this.callbacks.loadTimeline(taskId, controller.signal, () => entry.promoted);
-        if (controller.signal.aborted || !items) return finish();
+        if (controller.signal.aborted || !items) {
+          finish();
+          return controller.signal.aborted ? 'cancelled' : undefined;
+        }
         this.completed.set(taskId, { at: this.now(), updatedAt: meta.updatedAt ?? 0 });
         if (this.completed.size > 16) this.completed.delete(this.completed.keys().next().value!);
         if (this.callbacks.loadNoteResults && hasNoteResultItems(items) && (entry.promoted || this.callbacks.canPrefetch(taskId))) {
@@ -680,7 +683,8 @@ export class TaskPrefetcher {
       } catch (error) {
         finish();
         // Only the selected chat owns an error. A hover has no UI to update.
-        if (entry.promoted && !controller.signal.aborted) return { ok: false, error };
+        if (controller.signal.aborted) return 'cancelled';
+        if (entry.promoted) return { ok: false, error };
       }
     })();
   }
