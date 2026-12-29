@@ -4803,9 +4803,9 @@
     "model": "gemini-4-argon-medium"
   },
   "Open": {
-    "revision": "84d9c761fc0fbaa5a238da72b37924335454c8859b5a6a540f13dc6a0be2d83c",
+    "revision": "0d494429d52acfd9ffd734fca3c6e0f55f3a2eda6758bce0045d1018ebf1fce7",
     "textHash": "ef4403310793a6e7c5188869ee7cd012a45c53cafaba2a4dc6fb11eda6233a1b",
-    "model": "gemini-4-argon-medium"
+    "model": "gemini-4-neon-medium"
   },
   "Open PDF": {
     "revision": "48991546f7e57cc93a4ea8eb3c1927d083ac370493839a799fa15a44fcac8df1",
@@ -4938,9 +4938,9 @@
     "model": "gemini-4-argon-medium"
   },
   "Opens in a new tab": {
-    "revision": "677af25e3d955dd8df1a1a34de51b3d76d3ad7c4b00bd4a6e670605f7e73622b",
+    "revision": "f438db836f3b64059a5911828b860ef4a29387308a48534c256f21a0c1d6d890",
     "textHash": "b61a772a51c852ae1c4150b275da3b8182e3dbd7e9774bced3dbbbd13aba5768",
-    "model": "gemini-4-argon-medium"
+    "model": "gemini-4-neon-medium"
   },
   "Optional. Needed only to compile Typst documents.": {
     "revision": "dc4ca3590f55588b3cbcd857b5ed54c80f0bc96526f5c00b3f318196f200c1c3",

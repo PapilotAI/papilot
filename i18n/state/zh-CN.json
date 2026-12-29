@@ -1581,9 +1581,9 @@
     "model": "gemini-4-argon-medium"
   },
   "Open": {
-    "revision": "2e5e1af928c7225e3b68e517cd31266445e44f91145e92f303b351f88a304d33",
+    "revision": "0d1034957826ae36c468f5d4b7120ea11aab266484ab93ba248d6b3c214eb695",
     "textHash": "c771248e511fbf9328abdf31f3f2472d14940144c3ef819c3ec3bd8c2631738e",
-    "model": "gemini-4-argon-medium"
+    "model": "gemini-4-neon-medium"
   },
   "Open Source Control": {
     "revision": "fd48f99c7e15af5838f6acc1158718f6d74e0790b07c07bff6007df7d36bbc89",

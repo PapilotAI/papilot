@@ -306,7 +306,7 @@ function ActiveShare({ share, first, busy, locked, error, stopping, onStopping, 
   </div>;
 }
 
-/** A read-only link with a copy button; the field stays selectable when copying fails. */
+/** A read-only link, copied by a button and opened by a link beside it; the field stays selectable when copying fails. */
 function CopyField({ label, value, copyLabel, autoFocus }: { label: string; value: string; copyLabel: string; autoFocus?: boolean }) {
   const id = useId(), input = useRef<HTMLInputElement>(null);
   const [state, setState] = useState<'' | 'copied' | 'failed'>('');
@@ -331,6 +331,10 @@ function CopyField({ label, value, copyLabel, autoFocus }: { label: string; valu
       <button type="button" className="button secondary" aria-label={state === 'copied' ? undefined : copyLabel} data-copied={state === 'copied' || undefined} autoFocus={autoFocus} onClick={() => void copy()}>
         <Icon name={state === 'copied' ? 'check' : 'copy'} size={14}/>{state === 'copied' ? t('Copied') : t('Copy')}
       </button>
+      {/* A link, so the author sees what reviewers see: a new tab in a browser, the system browser from the desktop app. */}
+      <a className="button secondary" href={value} target="_blank" rel="noopener noreferrer">
+        <Icon name="external" size={14}/>{t('Open')}<span className="sr-only">{t('Opens in a new tab')}</span>
+      </a>
     </div>
     <span className="share-copy-status" role="status">{state === 'copied' ? t('Link copied') : state === 'failed' ? t('Could not copy. The link is selected; copy it from the field.') : ''}</span>
   </div>;

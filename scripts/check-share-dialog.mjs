@@ -190,6 +190,14 @@ try {
       await expect(firstLink.getByRole('button', { name: 'Copied', exact: true })).toBeFocused();
       await expect(firstLink.getByRole('button', { name: 'Copy link' })).toBeVisible();
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), linkUrl);
+      // The link can also be opened from here, in a tab of its own that cannot reach back into the workspace.
+      const openLink = firstLink.getByRole('link', { name: /^Open\b/ });
+      await expect(openLink).toHaveAttribute('href', linkUrl);
+      await expect(openLink).toHaveAttribute('rel', 'noopener noreferrer');
+      const [opened] = await Promise.all([page.waitForEvent('popup'), openLink.click()]);
+      assert.equal(opened.url(), linkUrl, 'the new tab is the link reviewers get');
+      assert.equal(await opened.evaluate(() => window.opener), null);
+      await opened.close();
       await expect(firstLink.getByText(/^Shared /)).toBeVisible();
       // The PDF shown is the one shared: nothing more to share.
       await expect(dialog.getByRole('button', { name: 'Share current PDF' })).toHaveCount(0);
