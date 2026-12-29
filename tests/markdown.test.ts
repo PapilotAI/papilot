@@ -25,6 +25,24 @@ test('CJK prose can touch formatted references without becoming part of the path
   assert.match(html, /<\/span>的内容/);
 });
 
+test('CJK phrases separate consecutive formatted references only outside paths', () => {
+  const files = ['main.tex', 'my paper.tex', '附录章节/intro.tex'];
+  for (const [text, expected] of [
+    ['见`main.tex:7`和`my paper.tex:7`。', ['main.tex:7', 'my paper.tex:7']],
+    ['请查看`main.tex:7`以及**附录章节/intro.tex:2**。', ['main.tex:7', '附录章节/intro.tex:2']],
+    ['请查看`main.tex:7`及`/tmp/my paper.tex:7`。', ['main.tex:7']],
+    ['**注意**请查看`main.tex:7`。', ['main.tex:7']],
+    ['*注意*请查看~~main.tex:7~~和`my paper.tex:7`。', ['main.tex:7', 'my paper.tex:7']],
+    ['/tmp/other**注意**请查看`main.tex:7`。', []],
+  ] as const) {
+    const html = renderToStaticMarkup(createElement(PaperNavigation.Provider, { value: { roots: ['/paper'], jump() {} } },
+      createElement(PaperReferencePlugin.Provider, { value: () => remarkPaperReferences(files, ['/paper'], true) },
+        createElement(MarkdownView, { text, math }))));
+    assert.deepEqual([...html.matchAll(/title="Show in document · ([^"]+)"/g)].map(match => match[1]), expected, text);
+    if (text.includes('/tmp/my paper')) assert.match(html, /class="reference-copy-only"[^>]*><code>\/tmp\/my paper\.tex:7<\/code>/);
+  }
+});
+
 test('inline Markdown boundaries cannot turn an external path suffix into a local jump', () => {
   const formatted = (text: string) => renderToStaticMarkup(createElement(PaperNavigation.Provider,
     { value: { roots: ['/paper'], jump() {} } }, createElement(MarkdownView, { text, math })));

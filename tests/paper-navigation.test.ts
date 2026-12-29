@@ -117,9 +117,9 @@ test('completion edits preserve prose and punctuation on both sides of the caret
   }
 });
 
-function linkedPaths(value: string, type: 'text' | 'inlineCode' = 'text', files: string[] = [], roots: string[] = [], knownFilesComplete?: boolean) {
+function linkedPaths(value: string, type: 'text' | 'inlineCode' = 'text', files: string[] = [], roots: string[] = [], coverage?: Parameters<typeof remarkPaperReferences>[2]) {
   const root: Root = { type: 'root', children: [{ type, value }] };
-  remarkPaperReferences(files, roots, knownFilesComplete)(root);
+  remarkPaperReferences(files, roots, coverage)(root);
   return root.children.flatMap(node => node.type === 'link' ? [node.url] : []);
 }
 
@@ -249,13 +249,15 @@ test('source files precede generic text and exact checks resolve omitted CJK dir
   }
 });
 
-test('truncated listings confirm CJK directories after prose and absolute code spans with spaces', async t => {
+test('truncated listings confirm CJK and mixed-script paths after prose and absolute code spans with spaces', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'paper-omitted-'));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   execFileSync('git', ['init', '-q', root]);
   for (let i = 0; i < 2001; i++) fs.writeFileSync(path.join(root, i + '.tex'), '');
   const file = '附录章节/intro.tex';
-  for (const name of [file, '章节/intro.tex', 'intro.tex', 'my paper.tex']) {
+  const mixed = ['附录A/intro.tex', '附录1/intro.tex', '附录A.tex', '引言.tex'];
+  const long = '文'.repeat(61) + '章节/intro.tex';
+  for (const name of [file, '章节/intro.tex', 'intro.tex', 'my paper.tex', ...mixed, long, '录A.tex', '言.tex']) {
     fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
     fs.writeFileSync(path.join(root, name), '');
   }
@@ -268,17 +270,29 @@ test('truncated listings confirm CJK directories after prose and absolute code s
   for (const prose of ['请阅读', '敬邀各位查阅', '文'.repeat(4000)]) {
     const text = prose + file + ':2。';
     const paths = candidates(text);
-    assert.ok(paths.includes(prose + file) && paths.includes(file));
-    assert.ok(paths.length <= 64 && paths.every(name => name.indexOf('/') > 0));
+    assert.ok(paths.includes(file));
+    assert.equal(paths.length, Math.min(85, prose.length + 4));
+    assert.ok(paths.every(name => name.indexOf('/') > 0 && Buffer.byteLength(name.split('/')[0]) <= 255));
     const found = await referenceFiles(root, paths);
     assert.deepEqual(found.sort(), [file, '章节/intro.tex'].sort());
-    assert.deepEqual(linkedPaths(text, 'text', found, roots, false).map(decodeURI), [file + ':2']);
+    assert.deepEqual(linkedPaths(text, 'text', found, roots, 'confirmed').map(decodeURI), [file + ':2']);
+  }
+  for (const target of [...mixed, long]) {
+    const text = (target === long ? '请查阅' : '请阅读') + target + ':2。';
+    const paths = candidates(text);
+    assert.ok(paths.includes(target), target);
+    const found = await referenceFiles(root, paths);
+    if (target === long) {
+      assert.equal(paths.length, 66);
+      assert.deepEqual(found.sort(), [long, '章节/intro.tex'].sort());
+    }
+    assert.deepEqual(linkedPaths(text, 'text', found, roots, 'confirmed').map(decodeURI), [target + ':2']);
   }
   const full = '请阅读' + file;
   fs.mkdirSync(path.join(root, '请阅读附录章节'));
   fs.writeFileSync(path.join(root, full), '');
   const found = await referenceFiles(root, candidates(full + ':2'));
-  assert.deepEqual(linkedPaths(full + ':2', 'text', found, roots, false).map(decodeURI), [full + ':2']);
+  assert.deepEqual(linkedPaths(full + ':2', 'text', found, roots, 'confirmed').map(decodeURI), [full + ':2']);
   for (const [prose, outside] of [['已修改了', '/外部/main.tex:42'], ['请查看', '/outside.tex:42']]) {
     const text = prose + outside;
     assert.deepEqual(candidates(text), [text.slice(0, -3)]);
@@ -297,6 +311,15 @@ test('truncated listings confirm CJK directories after prose and absolute code s
     const links = linkedPaths(value, 'inlineCode', [], roots, false);
     assert.deepEqual(links.map(decodeURIComponent), [value]);
     assert.equal(paperReference(links[0], roots), null);
+  }
+});
+
+test('candidate limits count UTF-8 bytes of the first component independently of request size', () => {
+  for (const name of ['文'.repeat(85) + '/intro.tex', '𠀀'.repeat(63) + '文/intro.tex',
+    '文'.repeat(83) + 'AB.tex', '文' + 'x'.repeat(248) + '.tex']) {
+    const paths = referenceCandidates([{ text: '𠀀'.repeat(4000) + name + ':2。' }], [], []);
+    assert.equal(paths[0], name);
+    assert.ok(paths.every(path => Buffer.byteLength(path.split('/')[0]) <= 255));
   }
 });
 

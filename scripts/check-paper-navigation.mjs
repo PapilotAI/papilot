@@ -116,23 +116,31 @@ try {
   store.saveTask({ ...store.task('paper'), id: 'cjk', name: 'cjk', title: 'CJK references' });
   store.saveItem({ id: 'cjk:answer', taskId: 'cjk', type: 'assistant', createdAt: now, text: [
     '见`main.tex:7`。', '请查看`my paper.tex:7`的内容', '请阅读**附录章节/intro.tex:2**。', '请查看`/tmp/my paper.tex:7`。',
+    '见`main.tex:7`和`my paper.tex:7`。', '请查看`main.tex:7`以及**附录章节/intro.tex:2**。',
+    '请查看`main.tex:7`及`/tmp/my paper.tex:7`。', '**注意**请查看`main.tex:7`。',
   ].join('\n\n') });
   const cjk = await open('paper', false, 'cjk');
   await cjk.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   const cjkLinks = cjk.locator('.message.assistant .file-reference');
-  const destinations = [
-    ['main.tex:7', 'A measured result.'],
-    ['my paper.tex:7', 'Line seven of my paper.tex'],
-    ['附录章节/intro.tex:2', 'Appendix introduction.'],
-  ];
-  await expect(cjkLinks).toHaveText(destinations.map(([label]) => label));
+  const main = ['main.tex:7', 'A measured result.'];
+  const spacedFile = ['my paper.tex:7', 'Line seven of my paper.tex'];
+  const appendix = ['附录章节/intro.tex:2', 'Appendix introduction.'];
+  const destinations = [main, spacedFile, appendix, main, spacedFile, main, appendix, main, main];
+  const expectedLabels = destinations.map(([label]) => label);
+  await expect(cjkLinks).toHaveText(expectedLabels);
   await cjk.locator('.message.assistant').screenshot({ animations: 'disabled', path: 'test-results/chat-cjk-references.png' });
-  await cjk.locator('.message.assistant .reference-copy-only').click();
-  assert.equal(await cjk.evaluate(() => navigator.clipboard.readText()), '/tmp/my paper.tex:7');
-  for (const [label, line] of destinations) {
-    await cjk.getByRole('button', { name: label, exact: true }).click({ modifiers: ['Alt'] });
+  const copies = cjk.locator('.message.assistant .reference-copy-only');
+  await expect(copies).toHaveText(['/tmp/my paper.tex:7', '/tmp/my paper.tex:7']);
+  for (const [i, [, line]] of destinations.entries()) {
+    // Returning from Source reloads the listing that resolves spaced paths.
+    await expect(cjkLinks).toHaveText(expectedLabels);
+    await cjkLinks.nth(i).click({ modifiers: ['Alt'] });
     await expect(cjk.locator('.source-panel .cm-activeLine')).toContainText(line);
     await cjk.getByRole('tab', { name: 'CJK references' }).click();
+  }
+  for (const copy of await copies.all()) {
+    await copy.click();
+    assert.equal(await cjk.evaluate(() => navigator.clipboard.readText()), '/tmp/my paper.tex:7');
   }
   await cjk.close();
 
@@ -568,11 +576,19 @@ try {
   for (const name of ['附录章节/intro.tex', 'my paper.tex', 'main.tex']) {
     fs.copyFileSync(path.join(temp, 'paper', name), path.join(omitted, name));
   }
+  const mixed = ['附录A/intro.tex', '附录1/intro.tex', '附录A.tex', '引言.tex'];
+  const longPath = '文'.repeat(61) + '章节/intro.tex';
+  for (const name of [...mixed, '章节/intro.tex', longPath]) {
+    fs.mkdirSync(path.dirname(path.join(omitted, name)), { recursive: true });
+    fs.writeFileSync(path.join(omitted, name), 'Title\nSource for ' + name + '\n');
+  }
   for (let i = 0; i < 2001; i++) fs.writeFileSync(path.join(omitted, i + '.tex'), '');
   execFileSync('git', ['-C', omitted, 'add', '-f', '.']);
   const absolute = path.join(omitted, 'my paper.tex') + ':7';
   for (const [id, text, label, target, line] of [
     ['directory', '请阅读附录章节/intro.tex:2。', '附录章节/intro.tex:2', '附录章节/intro.tex', 'Appendix introduction.'],
+    ...mixed.map((name, i) => ['mixed' + i, '请阅读' + name + ':2。', name + ':2', name, 'Source for ' + name]),
+    ['long', '请查阅' + longPath + ':2。', longPath + ':2', longPath, 'Source for ' + longPath],
     ['absolute', '`' + absolute + '` · `/tmp/my paper.tex:7`', absolute, 'my paper.tex', 'Line seven of my paper.tex'],
   ]) {
     store.saveTask({ ...store.task('paper'), id, name: id, worktree: omitted });
@@ -583,10 +599,17 @@ try {
     const requests = await taskPage.requests();
     const listing = requests.find(request => request.url().endsWith('mentions=1&taskId=' + id));
     const { files, filesTruncated } = await (await listing.response()).json();
+    // The active manuscript has a reserved slot before the numeric files.
     assert.ok(filesTruncated && files.length === 2000 && !files.includes(target));
-    const paths = requests.find(request => request.url().endsWith('/tasks/' + id + '/reference-files')).postDataJSON().files;
+    assert.deepEqual(files.filter(name => !/^\d+\.tex$/.test(name)), ['main.tex']);
+    const batches = requests.filter(request => request.url().endsWith('/tasks/' + id + '/reference-files'))
+      .map(request => request.postDataJSON().files);
+    const paths = batches.flat();
     assert.ok(paths.includes(target));
-    if (id === 'directory') assert.ok(paths.includes('请阅读' + target));
+    if (id === 'long') {
+      assert.deepEqual(batches.map(batch => batch.length), [64, 2]);
+      assert.ok(paths.includes('章节/intro.tex'));
+    } else if (id !== 'absolute') assert.ok(paths.includes('请阅读' + target));
     else {
       assert.deepEqual(paths, [target]);
       await taskPage.context().grantPermissions(['clipboard-read', 'clipboard-write']);

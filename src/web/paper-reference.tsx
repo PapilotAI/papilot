@@ -59,11 +59,11 @@ const segment = /[\p{L}\p{M}\p{N}%_.+=~&$^-]+/u;
 const fileLocation = /\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+)?/i;
 const codeLocation = new RegExp(fileLocation.source + '$', 'i');
 const codeSpan = /`+([^`\n]+)`+/g;
-const directoryLocation = new RegExp(String.raw`(?<!${cjk.source}|[\\/])(${cjk.source}+)[\\/](?:${segment.source}[\\/])*${segment.source}` + fileLocation.source, 'giu');
+const relativeLocation = String.raw`(?:${segment.source}[\\/])*${segment.source}` + fileLocation.source;
+const cjkLocation = new RegExp(String.raw`(?<![\p{L}\p{M}\\/])(?=${cjk.source})` + relativeLocation, 'giu');
 const inline = new RegExp(
   String.raw`(?:${referenceStart.source}|(?=file:\/\/|[a-z]:[\\/])(?<=${cjk.source}))` +
-  String.raw`(?:file:\/\/(?:localhost|\.)?\/)?(?:[a-z]:[\\/]|\/)?(?:${segment.source}[\\/])*${segment.source}` +
-  fileLocation.source +
+  String.raw`(?:file:\/\/(?:localhost|\.)?\/)?(?:[a-z]:[\\/]|\/)?` + relativeLocation +
   String.raw`(?=${cjk.source}|(?![\p{L}\p{N}_:/-]))`, 'giu',
 );
 const leadingCjk = new RegExp('^' + cjk.source + '+', 'u');
@@ -89,13 +89,16 @@ function indexPaths(files: readonly string[]) {
   return root;
 }
 
-function bareReference(value: string, files: PathNode, roots: string[], knownFilesComplete: boolean | undefined, afterRange: boolean) {
+// A truncated listing is authoritative for CJK suffixes only once every
+// candidate in the current messages has been checked.
+type FileCoverage = boolean | 'confirmed' | undefined;
+function bareReference(value: string, files: PathNode, roots: string[], coverage: FileCoverage, afterRange: boolean) {
   const prefix = leadingCjk.exec(value)?.[0];
   if (!prefix) return value;
   // Only prose in the first segment can be skipped. Never turn a relative
   // directory into an absolute path by matching just its basename.
   const path = slash(value.replace(suffix, ''));
-  const covered = knownFilesComplete && MENTION_FILE.test(path);
+  const covered = coverage === true && MENTION_FILE.test(path);
   let node: PathNode | undefined = files, start: number | undefined;
   for (let i = path.length - 1; i >= 0; i--) {
     node = node.next?.get(path[i]);
@@ -105,11 +108,11 @@ function bareReference(value: string, files: PathNode, roots: string[], knownFil
   const rest = value.slice(prefix.length);
   const cue = cuePrefix.exec(value)?.[0];
   const prose = prosePrefix.exec(prefix)?.[0];
-  // A partial listing can confirm an entire directory path, but a bare
-  // basename is ambiguous. Never trim prose down to or past the slash.
+  // With a partial listing, only trim to a confirmed CJK name. An ASCII
+  // suffix alone cannot disambiguate a mixed-script name like 附录A.tex.
   if (start === 0) return value;
   if (rest.startsWith('/') && (cue || prose) === prefix) return rest;
-  if (start !== undefined && (covered || (knownFilesComplete === false && path[prefix.length] === '/' && start < prefix.length))) {
+  if (start !== undefined && (covered || (coverage === 'confirmed' && start < prefix.length))) {
     return value.slice(start);
   }
   if (cue) return value.slice(cue.length);
@@ -122,7 +125,7 @@ function bareReference(value: string, files: PathNode, roots: string[], knownFil
   if (rest.startsWith('/')) {
     // Once a listing arrives, require an exact match for a directory.
     // Omitted paths in a partial listing are checked separately on disk.
-    return knownFilesComplete !== undefined || boundary || paperReference(rest, roots, true) ? rest : value;
+    return coverage !== undefined || boundary || paperReference(rest, roots, true) ? rest : value;
   }
   // A standalone designator (附录A.tex) needs a confirmed match.
   if (!afterRange && designator.test(rest)) return value;
@@ -133,21 +136,25 @@ function bareReference(value: string, files: PathNode, roots: string[], knownFil
 // a percent sign survives the Markdown href round trip.
 const referenceUrl = (value: string) => /^file:\/\//i.test(value) ? value : encodeURI(value);
 
-export function remarkPaperReferences(files: readonly string[] = [], roots: string[] = [], knownFilesComplete?: boolean) {
+export function remarkPaperReferences(files: readonly string[] = [], roots: string[] = [], coverage?: FileCoverage) {
   const paths = indexPaths(files);
   const spaced = new Set(files.filter(file => file.includes(' ')).map(slash));
   function walk(parent: Parent, startsAtBoundary = true) {
-    for (let i = parent.children.length - 1; i >= 0; i--) {
+    let nextBoundary = startsAtBoundary, afterFormatted = false;
+    for (let i = 0; i < parent.children.length; i++) {
       const node = parent.children[i];
+      const boundary = nextBoundary;
+      const styled = node.type === 'strong' || node.type === 'emphasis' || node.type === 'delete';
+      // A whole CJK phrase can separate formatted spans, but only when
+      // the preceding span itself started outside a path. A closing
+      // delimiter alone never grants a boundary to a bare suffix.
+      const tail = node.type === 'text' && endsAtBoundary.exec(node.value);
+      nextBoundary = node.type === 'break' || (!!tail && (tail.index > 0 ||
+        (i === 0 && startsAtBoundary) || (afterFormatted && tail[0].length > 0)));
+      afterFormatted = boundary && (styled || node.type === 'inlineCode');
       if (node.type === 'link' || node.type === 'linkReference') continue;
-      // Emphasis, deletion, code and math may split one external path into
-      // several nodes. Only a real prose boundary can start a new reference.
-      const previous = parent.children[i - 1];
-      const tail = previous?.type === 'text' && endsAtBoundary.exec(previous.value);
-      const boundary = !previous ? startsAtBoundary : previous.type === 'break' ||
-        (!!tail && (tail.index > 0 || (i === 1 && startsAtBoundary)));
       if ('children' in node) {
-        walk(node, node.type === 'strong' || node.type === 'emphasis' || node.type === 'delete' ? boundary : true);
+        walk(node, styled ? boundary : true);
         continue;
       }
       if (node.type !== 'text' && node.type !== 'inlineCode') continue;
@@ -170,7 +177,7 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
         const match = inline.exec(node.value.slice(from));
         if (!match) break;
         const end = from + match.index + match[0].length;
-        const value = node.type === 'text' ? bareReference(match[0], paths, roots, knownFilesComplete, from > 0 && match.index === 0) : match[0];
+        const value = node.type === 'text' ? bareReference(match[0], paths, roots, coverage, from > 0 && match.index === 0) : match[0];
         if (node.type === 'inlineCode' && node.value !== value) break;
         if (end - value.length > from) parts.push({ type: 'text', value: node.value.slice(from, end - value.length) });
         parts.push({ type: 'link', url: referenceUrl(value), children: [{ type: node.type, value }] });
@@ -179,6 +186,7 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
       if (!parts.length) continue;
       if (from < node.value.length) parts.push({ type: 'text', value: node.value.slice(from) });
       parent.children.splice(i, 1, ...parts);
+      i += parts.length - 1;
     }
   }
   return (root: Root) => walk(root);
@@ -196,24 +204,30 @@ export function needsPaperFiles(text: string) {
   return false;
 }
 
+const utf8 = new TextEncoder();
+const maxComponentBytes = 255;
+const referenceBatchSize = 64;
+
 export function referenceCandidates(items: Pick<TimelineItem, 'text'>[], listed: string[], roots: string[]) {
   const known = new Set(listed), candidates = new Set<string>();
   for (const { text } of items) {
     if (!fileLocation.test(text)) continue;
-    for (const [value, prefix] of text.matchAll(directoryLocation)) {
+    for (const [value] of text.matchAll(cjkLocation)) {
       const file = slash(value.replace(suffix, ''));
       if (known.has(file)) continue;
-      candidates.add(file);
+      const prefix = leadingCjk.exec(file)![0];
+      const first = file.split('/', 1)[0];
       const prose = cuePrefix.exec(value)?.[0] ?? prosePrefix.exec(prefix)?.[0];
-      if (prose === prefix) continue;
-      if (prose) candidates.add(file.slice(prose.length));
-      // Stay within one server batch (64 paths) per reference. Keep the
-      // full path and explicit cue, then try directory suffixes nearest
-      // the separator, even when the preceding prose is very long.
-      let offset = 0;
-      for (const char of prefix) {
+      // Skip prose that cannot fit even as ASCII. Count the mixed-script
+      // tail or extension too. Leading CJK code points take 3 or 4 bytes.
+      let offset = Math.max(0, first.length - maxComponentBytes);
+      if (offset >= prefix.length) continue;
+      let bytes = utf8.encode(first.slice(offset)).length;
+      for (const char of prefix.slice(offset)) {
+        if (bytes <= maxComponentBytes) candidates.add(file.slice(offset));
+        if (prose === first) break; // Keep the slash in 请查看/outside.tex.
+        bytes -= char.length === 2 ? 4 : 3;
         offset += char.length;
-        if (offset < prefix.length && prefix.length - offset <= 62) candidates.add(file.slice(offset));
       }
     }
     for (const [, code] of text.matchAll(codeSpan)) {
@@ -254,20 +268,29 @@ export function PaperFiles({ api, task, items, revision, document, changes, chil
     return () => controller.abort();
   }, [api, needsFiles, root, task.id, task.projectId, task.worktree, task.review?.round, revision]);
   const listing = workspace?.root === root ? workspace : undefined;
-  const knownFilesComplete = listing?.complete;
   const candidates = useMemo(() => task.worktree && listing && !listing.complete
     ? referenceCandidates(items, listing.files, [projectRoot, task.worktree]).join('\0') : '', [projectRoot, task.worktree, listing, items]);
-  const [checked, setChecked] = useState<{ listing: typeof listing; files: string[] }>();
+  const [checked, setChecked] = useState<{ listing: typeof listing; candidates: string; files: string[] }>();
   useEffect(() => {
     if (!candidates) return;
     const controller = new AbortController();
     const files = candidates.split('\0');
-    void api<string[]>('/tasks/' + encodeURIComponent(task.id) + '/reference-files', { files }, controller.signal, undefined, 'low').then(found => {
-      if (!controller.signal.aborted) setChecked({ listing, files: found });
-    }).catch(() => { /* Keep the partial listing if the worktree is unavailable. */ });
+    const confirm = async () => {
+      const route = '/tasks/' + encodeURIComponent(task.id) + '/reference-files';
+      const found: string[] = [];
+      for (let i = 0; i < files.length; i += referenceBatchSize) {
+        const batch = files.slice(i, i + referenceBatchSize);
+        found.push(...await api<string[]>(route, { files: batch }, controller.signal, undefined, 'low'));
+        if (controller.signal.aborted) return;
+      }
+      // Publish together so an earlier batch cannot win with a shorter path.
+      setChecked({ listing, candidates, files: found });
+    };
+    void confirm().catch(() => { /* Keep the partial listing if the worktree is unavailable. */ });
     return () => controller.abort();
   }, [api, task.id, candidates, listing]);
-  const exact = checked?.listing === listing ? checked : undefined;
+  const exact = checked && checked.listing === listing && checked.candidates === candidates ? checked : undefined;
+  const coverage = exact ? 'confirmed' : listing?.complete;
   const paths = useMemo(() => {
     const files = new Set([task.document, document, ...(task.review?.files ?? [])]);
     for (const file of listing?.files ?? []) files.add(file);
@@ -277,9 +300,9 @@ export function PaperFiles({ api, task, items, revision, document, changes, chil
     return [...files].filter(Boolean).join('\0');
   }, [listing, exact, task.document, document, task.review?.files, changes, items]);
   const plugin = useMemo(() => {
-    const transform = remarkPaperReferences(paths ? paths.split('\0') : [], [projectRoot, task.worktree], knownFilesComplete);
+    const transform = remarkPaperReferences(paths ? paths.split('\0') : [], [projectRoot, task.worktree], coverage);
     return () => transform;
-  }, [paths, projectRoot, task.worktree, knownFilesComplete]);
+  }, [paths, projectRoot, task.worktree, coverage]);
   return <PaperReferencePlugin.Provider value={plugin}>{children}</PaperReferencePlugin.Provider>;
 }
 
