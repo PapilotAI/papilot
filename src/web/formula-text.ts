@@ -14,8 +14,8 @@ export function formulaOf(node: Node | null): HTMLElement | null {
 
 /** A formula as LaTeX with its delimiters, or null when KaTeX kept no source. */
 export function formulaSource(formula: Element): string | null {
-  const tex = formula.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim();
-  if (!tex) return null;
+  const tex = formula.querySelector('annotation[encoding="application/x-tex"]')?.textContent;
+  if (!tex?.trim()) return null;
   return formula.classList.contains('katex-display') ? `\\[${tex}\\]` : `$${tex}$`;
 }
 
@@ -113,6 +113,8 @@ export function selectionWithFormulas(selection: Selection): { text: string; htm
       if (!source) continue;
       found = true;
       const written = doc.createElement(formula.classList.contains('katex-display') ? 'div' : 'span');
+      // A collapsed newline after a TeX comment would hide the rest of the formula.
+      if (/[\r\n\t]|  /.test(source)) written.dataset.keepLines = '';
       written.textContent = source;
       formula.replaceWith(written);
     }

@@ -57,7 +57,7 @@ import { preserveReadingPosition } from './preserve-reading-position.ts';
 import { AnsweredQuestions, ComposerNotice, hasVisibleOverlay, questionsOf, RequestCard, useDockedRequests } from './question-card.tsx';
 import './question-card.css';
 import type { AnswerDraft } from './question-draft.ts';
-import { distanceFromEnd, RESUME_DISTANCE_PX, ScrollFollow } from './scroll-follow.ts';
+import { canScrollInDirection, distanceFromEnd, RESUME_DISTANCE_PX, ScrollFollow } from './scroll-follow.ts';
 import { answersReplaceTool, apartFromFailures, openTurns, toolState, turnOf, turnProcesses, type TurnProcess } from './turn-process.ts';
 
 const draftSkillClearedListeners = new Map<string, Set<(skillId: string) => void>>();
@@ -95,12 +95,11 @@ function time(timestamp: number) { return new Date(timestamp).toLocaleTimeString
 const PlaygroundProgress = import.meta.env.MODE === 'playground' ? lazy(() => import('./playground/progress.tsx').then(module => ({ default: module.PlaygroundProgress }))) : null;
 export type ConversationApi = <T = any>(route: string, body?: unknown, signal?: AbortSignal, wait?: number, priority?: RequestPriority, method?: ApiMethod) => Promise<T>;
 
-// An upward gesture in a command log or code block reaches the chat only at its top.
-function canScrollUpInside(box: HTMLElement, target: EventTarget) {
+function canScrollInside(box: HTMLElement, target: EventTarget, direction: number) {
   const start = target as Element;
   if (!box.contains(start)) return false;
   for (let el: Element | null = start; el && el !== box; el = el.parentElement) {
-    if (el.scrollTop <= 0 || el.scrollHeight <= el.clientHeight) continue;
+    if (!canScrollInDirection(el, direction)) continue;
     const { overflowY } = viewOf(el).getComputedStyle(el);
     if (overflowY === 'auto' || overflowY === 'scroll') return true;
   }
@@ -757,7 +756,7 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
     function scrollIntent(direction: number, target: EventTarget) {
       const box = scroller.current;
       if (!box || !direction || back.current !== undefined) return;
-      if (direction < 0 && canScrollUpInside(box, target)) return;
+      if (canScrollInside(box, target, direction)) return;
       const before = follow.following;
       if (direction < 0) follow.up(box); else follow.down(box);
       if (follow.following !== before) followScroll();

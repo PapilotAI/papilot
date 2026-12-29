@@ -136,6 +136,29 @@ async function formulas() {
   console.log('PASS: Formulas copy and quote as LaTeX, and their highlights hold');
 }
 
+async function multilineFormulas() {
+  const inline = 'x = y % inline step\n+z';
+  const display = 'a = b % first step\n  + c';
+  const cases = '\\begin{cases}\n  x & x > 0 \\\\\n  0 & x \\le 0\n\\end{cases}';
+  const text = `Start   with $${inline}$ here.\n\n$$\n${display}\n$$\n\nThen use\n\n$$\n${cases}\n$$\n\nDone.`;
+  const { page, panel, context, messages, composer } = await open({ items: [at('math', 'assistant', text, 1)] });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await expect(panel.locator('.katex')).toHaveCount(3);
+  await select(page, 'Start', 'Done.');
+  await page.keyboard.press('ControlOrMeta+c');
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(copied.replace(/\r\n/g, '\n'), `Start with $${inline}$ here.\n\n\\[${display}\\]\n\nThen use\n\n\\[${cases}\\]\n\nDone.`);
+  await panel.getByRole('button', { name: /Annotate/ }).click();
+  await page.keyboard.type('Check the steps.');
+  await composer.fill('Review');
+  await page.getByRole('button', { name: 'Send instructions' }).click();
+  await expect.poll(() => messages.length).toBe(1);
+  const quote = messages[0].notes[0].quote;
+  for (const source of [`$${inline}$`, `\\[${display}\\]`, `\\[${cases}\\]`]) assert.ok(quote.includes(source), quote);
+  await context.close();
+  console.log('PASS: Clipboard and annotation quotes preserve multiline LaTeX comments and indentation');
+}
+
 async function folding() {
   const app = await open({ items: turn() }), { page, panel, context } = app;
   const process = panel.locator('.turn-process'), thread = panel.locator('.thread');
@@ -374,6 +397,40 @@ async function scrolling() {
   await expect.poll(fromEnd).toBeLessThan(2);
   await expect(latest).toBeHidden();
   await snap(page, 'command-output');
+
+  // Pause within the resume threshold, then scroll down only in the command.
+  await panel.getByText('Followed to the end.').hover();
+  await page.mouse.wheel(0, -30);
+  await expect.poll(fromEnd).toBe(30);
+  await expect(latest).toBeVisible();
+  const paused = await box.evaluate(el => el.scrollTop);
+  await output.hover();
+  await page.mouse.wheel(0, 80);
+  await expect.poll(outputTop).toBe(240);
+  assert.equal(await box.evaluate(el => el.scrollTop), paused);
+  await expect(latest).toBeVisible();
+  await output.evaluate(el => {
+    for (const [type, clientY] of [['touchstart', 120], ['touchmove', 40]]) {
+      const touch = new Touch({ identifier: 1, target: el, clientY });
+      el.dispatchEvent(new TouchEvent(type, { touches: [touch], bubbles: true }));
+    }
+    el.dispatchEvent(new TouchEvent('touchend', { bubbles: true }));
+  });
+  await expect(latest).toBeVisible();
+  await output.press('End');
+  await expect.poll(() => output.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2);
+  await expect(latest).toBeVisible();
+  await grow('Arrived while reading output.');
+  assert.equal(await box.evaluate(el => el.scrollTop), paused);
+  await expect(latest).toBeVisible();
+
+  // The same gesture at the end of the output chains to the chat.
+  await output.hover();
+  await expect.poll(async () => {
+    await page.mouse.wheel(0, 240);
+    return fromEnd();
+  }).toBeLessThan(2);
+  await expect(latest).toBeHidden();
   await command.locator('summary').click();
   await expect(output).toBeHidden();
 
@@ -383,6 +440,10 @@ async function scrolling() {
   const top = await box.evaluate(el => el.scrollTop);
   await grow('Arrived while reading.');
   assert.ok(Math.abs(await box.evaluate(el => el.scrollTop) - top) <= 30, 'new text does not move the view');
+  await latest.click();
+  await expect.poll(fromEnd).toBeLessThan(2);
+  await box.hover(); await page.mouse.wheel(0, -30);
+  await expect(latest).toBeVisible();
   await page.mouse.wheel(0, 5000);
   await expect(latest).toBeHidden();
   await grow('Followed again.');
@@ -887,7 +948,7 @@ async function mobile(theme) {
 
 try {
   // Each part has a page of its own; name some on the command line to run only those.
-  const parts = { formulas, copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  const parts = { formulas, multilineFormulas, copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
   // Some scenarios already open several workspaces. Starting all of them
   // together can starve the upload and keyboard timers on shared runners.
   for (const name of named.length ? named : Object.keys(parts)) await parts[name]();

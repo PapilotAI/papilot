@@ -6,6 +6,11 @@ export const RESUME_DISTANCE_PX = 40;
 export type ScrollPosition = Pick<Element, 'scrollTop' | 'scrollHeight' | 'clientHeight'>;
 export const distanceFromEnd = (box: ScrollPosition) => Math.max(0, box.scrollHeight - box.scrollTop - box.clientHeight);
 
+/** Whether a nested scroller has room to consume the gesture before it chains. */
+export function canScrollInDirection(box: ScrollPosition, direction: number) {
+  return box.scrollHeight > box.clientHeight && (direction < 0 ? box.scrollTop > 0 : distanceFromEnd(box) > 0);
+}
+
 export class ScrollFollow {
   private top: number | null = null;
   private end = 0;

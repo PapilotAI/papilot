@@ -4,10 +4,10 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AgentQuestion, TimelineItem } from '../src/shared.ts';
 import { resolveQuoteOffset } from '../src/web/chat-search.ts';
-import { renderedRange, sourceBetween, type TextPiece } from '../src/web/formula-text.ts';
+import { formulaSource, renderedRange, sourceBetween, type TextPiece } from '../src/web/formula-text.ts';
 import { AnsweredQuestions } from '../src/web/question-card.tsx';
 import { answerPayload, answersTo, chooseOption, digitOf, isAnswered, nextOpenQuestion, questionFocusTarget, takesOwnAnswer, typingPauseLeft, writeAnswer } from '../src/web/question-draft.ts';
-import { ScrollFollow } from '../src/web/scroll-follow.ts';
+import { canScrollInDirection, ScrollFollow } from '../src/web/scroll-follow.ts';
 import { ComposerDraft, InactiveTaskError } from '../src/web/composer.ts';
 import { answersReplaceTool, apartFromFailures, dispatchRows, openTurns, toolState, turnProcesses } from '../src/web/turn-process.ts';
 
@@ -29,6 +29,22 @@ test('a quote holds the LaTeX of every formula it touches, whole', () => {
   assert.deepEqual(renderedRange(pieces, 12, 14), { start: 10, end: 13 }, 'part of a formula covers all of it');
 });
 
+test('copy and quote keep TeX comments, indentation and the final line break inside delimiters', () => {
+  const tex = '  a = b % first step\n    + c % last step\n';
+  for (const display of [false, true]) {
+    const formula = {
+      querySelector: () => ({ textContent: tex }),
+      classList: { contains: (name: string) => name === 'katex-display' && display },
+    } as unknown as Element;
+    const source = formulaSource(formula);
+    const expected = display ? '\\[' + tex + '\\]' : '$' + tex + '$';
+    assert.equal(source, expected);
+    const parts = [{ start: 0, end: 5, source, formula: true }];
+    assert.equal(sourceBetween(parts, 1, 2), expected);
+    assert.deepEqual(resolveQuoteOffset(parts, 'a=b+c', expected), { start: 0, end: 5 });
+  }
+});
+
 test('a LaTeX quote resolves to the rendered characters it was taken from', () => {
   // The recorded offsets hold, even for part of a formula.
   assert.deepEqual(resolveQuoteOffset(pieces, rendered, 'bound $\\alpha \\le 1$', 4, 11), { start: 4, end: 11 });
@@ -38,6 +54,20 @@ test('a LaTeX quote resolves to the rendered characters it was taken from', () =
   assert.deepEqual(resolveQuoteOffset(pieces, rendered, 'α≤1 holds', 10, 19), { start: 10, end: 19 });
   assert.deepEqual(resolveQuoteOffset(pieces, rendered, 'α≤1 holds'), { start: 10, end: 19 });
   assert.equal(resolveQuoteOffset(pieces, rendered, 'not there', 0, 3), null);
+});
+
+test('a nested scroller consumes each direction only until its corresponding edge', () => {
+  const output = { scrollHeight: 640, clientHeight: 240, scrollTop: 160 };
+  assert.equal(canScrollInDirection(output, -80), true);
+  assert.equal(canScrollInDirection(output, 80), true);
+  output.scrollTop = 400;
+  assert.equal(canScrollInDirection(output, -1), true);
+  assert.equal(canScrollInDirection(output, 1), false);
+  output.scrollTop = 0;
+  assert.equal(canScrollInDirection(output, -1), false);
+  assert.equal(canScrollInDirection(output, 1), true);
+  output.clientHeight = output.scrollHeight;
+  assert.equal(canScrollInDirection(output, 1), false);
 });
 
 test('any scroll up stops following; only coming back to the end resumes', () => {
