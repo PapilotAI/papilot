@@ -8,7 +8,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { chromium, expect } from './playwright.mjs';
-import { windowsReferences } from '../tests/fixtures/windows-references.ts';
+import { externalChapter, windowsReferences } from '../tests/fixtures/windows-references.ts';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-navigation-'));
 process.env.PAPILOT_DATA = path.join(temp, 'data');
@@ -180,7 +180,8 @@ try {
     ].join('\n\n') });
     const page = await open('notes', false, id, { projectRoot });
     const reply = page.locator('.message.assistant');
-    await expect(reply.locator('.reference-copy-only')).toHaveText(external);
+    const copyOnly = reply.locator('.reference-copy-only');
+    await expect(copyOnly).toHaveText(windows ? [...external, externalChapter] : external);
     await expect(reply).toContainText('Note:_main.tex:7');
     const links = reply.locator('.file-reference');
     const expected = ['main.tex:7', 'main.tex:7', ...(windows
@@ -188,13 +189,21 @@ try {
         'main.tex:7', ...Array(3).fill('chapters/_main.tex:7'), 'Part.tex:7', 'my dir/_main.tex:7',
         'chapters/_main.tex', 'chapters/_main.tex', 'my dir/_main.tex', 'Part.tex', 'Part.tex',
         'D&E/_main.tex', 'D&E/_main.tex', ...Array(4).fill('D&E/_main.tex:7'), 'chapters/_main.tex:7', 'chapters/_main.tex',
-        ...windowsReferences.map(({ file }) => file + ':7')]
+        ...windowsReferences.map(({ file, location = ':7' }) => file + location)]
       : ['part.tex:7', '章节/intro.tex:7', '章节/intro.tex:7', '章节/intro.tex:7'])];
     await expect.poll(() => links.evaluateAll(nodes => nodes.map(node => node.title))).toEqual(expected.map(file => 'Show in document · ' + file));
     await expect(links.first()).toHaveText(base + 'main.tex:7');
     await page.screenshot({ animations: 'disabled', path: 'test-results/chat-' + id + '-references.png' });
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    // Keep pointer targets clear of the floating jump-to-latest button.
+    const center = locator => locator.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    if (windows) {
+      await center(copyOnly.last());
+      await copyOnly.last().click();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), externalChapter);
+    }
     for (const [i, file] of expected.entries()) {
+      await center(links.nth(i));
       await links.nth(i).hover();
       await links.nth(i).locator('..').locator('.reference-copy').click();
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), file);
@@ -204,8 +213,10 @@ try {
         // Reopening chat reloads the index. Wait for the canonical target
         // before checking the selected file and line.
         await expect(links.nth(i)).toHaveAttribute('title', 'Show in document · ' + file);
+        await center(links.nth(i));
         await links.nth(i).click({ modifiers: ['Alt'] });
-        await expect(page.locator('.source-panel .cm-activeLine')).toHaveText(file.endsWith(':7') ? file.slice(0, -2) : 'First line of ' + file);
+        const path = file.replace(/:7(?::3|-10)?$/, '');
+        await expect(page.locator('.source-panel .cm-activeLine')).toHaveText(path === file ? 'First line of ' + file : path);
         await page.getByRole('tab', { name: id }).click();
       }
     }
@@ -216,7 +227,7 @@ try {
   // confirmed before the renderer can recover its on-disk capitalization.
   store.saveTask({ ...store.task('notes'), id: 'omitted-dirs', name: 'omitted-dirs', worktree: path.join(temp, 'notes') });
   store.saveItem({ id: 'omitted-dirs:answer', taskId: 'omitted-dirs', type: 'assistant', createdAt: now,
-    text: windowsReferences.map(({ text }) => text.replace('_main', '_MAIN')).join('\n\n') });
+    text: windowsReferences.map(({ text }) => text.replaceAll('_main', '_MAIN')).join('\n\n') });
   const omittedDirs = await open('notes', false, 'omitted-dirs', { projectRoot: 'C:\\paper',
     forcedListing: { files: ['chapters_main.tex', 'D&E_main.tex'], filesTruncated: true } });
   const confirmations = () => omittedDirs.requests().then(requests => requests
@@ -225,7 +236,7 @@ try {
   await expect.poll(confirmations).toEqual(['chapters/_MAIN.tex', 'D&E/_MAIN.tex']);
   if (process.platform === 'win32') {
     await expect.poll(() => omittedDirs.locator('.message.assistant .file-reference').evaluateAll(nodes => nodes.map(node => node.title)))
-      .toEqual(windowsReferences.map(({ file }) => 'Show in document · ' + file + ':7'));
+      .toEqual(windowsReferences.map(({ file, location = ':7' }) => 'Show in document · ' + file + location));
   }
   await omittedDirs.close();
 

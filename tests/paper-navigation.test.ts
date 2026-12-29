@@ -512,7 +512,12 @@ test('truncated Windows listings confirm the directory even when the flattened n
     assert.ok(needsPaperFiles(text, true), text);
     assert.deepEqual(referenceCandidates([{ text }], [file.replace('/', '')], roots), [file], text);
   }
-  for (const text of ['file://remote/chapters\\_main.tex:7', 'file://../../chapters\\_main.tex:7',
+  for (const prefix of ['prefix:chapters_main.tex#L7', 'file:///tmp/a,chapters_main.tex#L7', '> A &amp; B\n> file:///tmp/chapters_main.tex#L7']) {
+    const text = prefix + ' chapters\\_main.tex\\#L7';
+    assert.deepEqual(referenceCandidates([{ text }], ['chapters_main.tex'], roots), ['chapters/_main.tex'], text);
+  }
+  for (const text of ['![x][a]\n\n[a]: file:///D:/chapters\\_main.tex:7', '[![x][a]](https://example.org)\n\n[a]: chapters\\_main.tex:7',
+    'file://remote/chapters\\_main.tex:7', 'file://../../chapters\\_main.tex:7',
     'file://./../chapters\\_main.tex:7', '> [x](\n>   <https://example.org/D&#38;E\\_main.tex:7>)',
     '> ![x](\n>   <file:///D:/D&#38;E\\_main.tex:7>)']) {
     assert.deepEqual(referenceCandidates([{ text }], [], roots), [], text);

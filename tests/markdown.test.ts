@@ -304,10 +304,13 @@ test('Windows location escapes, relative URLs and quoted destinations preserve d
     createElement(PaperReferencePlugin.Provider, { value: () => remarkPaperReferences(files, roots, true) },
       createElement(MarkdownView, { text, math }))));
   assert.deepEqual([...html.matchAll(/title="Show in document · ([^"]+)"/g)].map(match => match[1]),
-    windowsReferences.map(({ file }) => file.replace('&', '&amp;') + ':7'));
+    windowsReferences.map(({ file, location = ':7' }) => file.replace('&', '&amp;') + location));
+  assert.match(html, /class="reference-copy-only"[^>]*>file:\/\/\/tmp\/chapters_main\.tex#L7<\/button>/);
+  assert.match(html, /class="file-reference"[^>]*>Figure<\/button>/);
   assert.match(render('chapters\\_main.tex\\#L7'), /Show in document · chapters_main.tex:7/);
   assert.match(render('> [x](\n>   <D&#38;E\\_main.tex:7>)'), /Show in document · D&amp;E_main.tex:7/);
   assert.doesNotMatch(render('[![x](main.tex:7)](https://example.org)'), /file-reference/);
+  assert.doesNotMatch(render('[![x][a]](https://example.org)\n\n[a]: main.tex:7'), /file-reference/);
 });
 
 test('ordinary Markdown escapes after a word ending in a colon stay escaped', () => {

@@ -82,13 +82,15 @@ const relativeUrlStart = urlStart + String.raw`\.{1,2}\/`;
 const rawWindows = new RegExp(rawDrive.source + '|(?:' + referenceStart.source + '|' + afterLocation + '|' + relativeUrlStart + ')' +
   relativeLocation(rawSegment) + referenceEnd, 'giu');
 
-// A backslash before a line marker is a Markdown escape, not a directory
-// separator. Decode only the marker so the filename retains its raw spelling.
-const rawMarker = new RegExp(String.raw`(?<=${fileExtension.source})(?:\\[:#]|&#?[a-z0-9]+;)(?=L?\d)`, 'gi');
+// Decode the entire location together. A second escaped colon or dash
+// belongs to the column or range and must never become a path separator.
+const rawDelimiter = /(?:\\?[:#-]|–|&#?[a-z0-9]+;)/;
+const rawLocation = new RegExp('(?<=' + fileExtension.source + ')' + rawDelimiter.source +
+  'L?\\d+(?:(?:C|' + rawDelimiter.source + ')L?\\d+)?', 'gi');
 function decodeMarkers(source: string) {
-  return source.replace(rawMarker, raw => {
-    const marker = decodeString(raw);
-    return marker === ':' || marker === '#' ? marker : raw;
+  return source.replace(rawLocation, raw => {
+    const location = decodeString(raw);
+    return suffix.exec(location)?.index === 0 ? location : raw;
   });
 }
 
@@ -100,30 +102,46 @@ function windowsPath(raw: string) {
 }
 
 // CommonMark consumes separators such as \_ in both text and destinations.
-// Match plain filenames too so an earlier chapters_main.tex does not receive
-// the separator from a later chapters\_main.tex in the same text node.
+// Decode the gaps between source matches in place. Searching the decoded
+// text by filename could pick an identical suffix inside an earlier URL.
 function restorePaths(value: string, source: string, windows: boolean) {
   if (!source.includes('\\')) return value;
-  let from = 0, restored = '';
-  for (const [raw] of decodeMarkers(source).matchAll(windows ? rawWindows : rawDrive)) {
-    const unescaped = decodeString(raw);
-    const at = value.indexOf(unescaped, from);
-    if (at < 0) continue;
-    restored += value.slice(from, at) + windowsPath(raw);
-    from = at + unescaped.length;
+  const lines = decodeMarkers(source).split('\n');
+  return value.split('\n').map((line, i) => {
+    const raw = lines[i];
+    if (!raw?.includes('\\')) return line;
+    // Continuation lines can still include blockquote or list indentation.
+    const skip = decodeString(raw).length - line.length;
+    const content = raw.slice(skip);
+    if (skip < 0 || decodeString(content) !== line) return line;
+    let from = 0, restored = '';
+    for (const match of content.matchAll(windows ? rawWindows : rawDrive)) {
+      restored += decodeString(content.slice(from, match.index)) + windowsPath(match[0]);
+      from = match.index + match[0].length;
+    }
+    return restored + decodeString(content.slice(from));
+  }).join('\n');
+}
+
+// Images have no child positions. Skip escapes and matched code spans
+// while counting brackets so an inner link cannot supply the destination.
+function afterLabel(spelling: string) {
+  let depth = 0;
+  for (const match of spelling.matchAll(/\\.|(`+)(?!`)(?:[\s\S]*?(?<!`)\1(?!`))?|[\[\]]/g)) {
+    if (match[0] === '[') depth++;
+    if (match[0] === ']' && --depth === 0) return spelling.slice(match.index + 1);
   }
-  return restored + value.slice(from);
+  return '';
 }
 // CommonMark has already parsed the destination. Recover only its source
 // spelling, excluding the label and title, even for <paths with spaces>.
 function restoreDestination(node: Link | Image | Definition, source: string, windows: boolean) {
   if (!node.position || (!fileScheme.test(node.url) && /^[a-z][a-z\d+.-]*:\/\//i.test(node.url))) return node.url;
   if (!windows && !/^[a-z]:/i.test(node.url)) return node.url;
-  const labelEnd = node.type === 'link' ? node.children.at(-1)?.position?.end.offset : undefined;
-  const spelling = source.slice(labelEnd ?? node.position.start.offset, node.position.end.offset);
+  const spelling = source.slice(node.position.start.offset, node.position.end.offset);
   const destination = node.type === 'definition'
     ? spelling.replace(/^\[(?:\\.|[^\]\\])*\]:/, '')
-    : spelling.replace(/^(?:!?\[.*?)?\]\(/s, '').slice(0, -1);
+    : afterLabel(spelling).slice(1, -1);
   const tail = destination.replace(/^[ \t]*(?:\r?\n[ \t>]*)?/, '');
   const raw = /^<([^>]+)>/.exec(tail)?.[1] ?? /^\S+/.exec(tail)?.[0];
   return raw?.includes('\\') && decodeString(raw) === node.url ? windowsPath(decodeMarkers(raw)) : node.url;
@@ -313,8 +331,9 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
       if (node.type === 'image' || node.type === 'imageReference') {
         // A source location written with image syntax can use its alt text
         // as a link. Never load the image or add controls inside a link.
-        if (!inLink && node.type === 'image' && codeLocation.test(node.url)) {
-          const url = indexedUrl(restoreDestination(node, source, paths.windows));
+        const destination = node.type === 'image' ? node : definition(node.identifier);
+        if (!inLink && destination && codeLocation.test(destination.url)) {
+          const url = indexedUrl(restoreDestination(destination, source, paths.windows));
           if (paperReference(url, roots)) {
             parent.children[i] = { type: 'link', url, children: [{ type: 'text', value: node.alt || url }] };
             inPath = false;
