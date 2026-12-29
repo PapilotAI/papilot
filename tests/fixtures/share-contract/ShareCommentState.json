@@ -1,5 +1,5 @@
 {
-  "kind": "delete",
+  "kind": null,
   "page": 0,
   "rect": [
     0.1,
@@ -21,11 +21,11 @@
       0.3
     ]
   ],
-  "quote": "",
-  "body": "",
+  "quote": "Text",
+  "body": "Expand this.",
   "commentId": "cmt_dddddddddddddddddddd",
   "participantId": "prt_cccccccccccccccccccc",
-  "createdAt": "2026-12-01T12:00:00.000Z",
-  "updatedAt": "2026-12-02T09:30:00.000Z",
-  "deletedAt": "2026-12-02T09:30:00.000Z"
+  "version": 1,
+  "sentAt": "2026-12-02T09:30:00.000Z",
+  "deleted": false
 }

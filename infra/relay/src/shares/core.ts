@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import { timingSafeEqual } from "node:crypto";
+import { sql } from "drizzle-orm";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -18,6 +19,12 @@ export const transactionFor =
   (run) =>
     db.$client.withTransaction(run(db));
 export type Share = typeof relayShares.$inferSelect;
+/**
+ * One account's shares at a time, where their stored bytes are counted against its quota and where
+ * they are deleted. Taken before any share row is locked.
+ */
+export const lockOwner = (db: Db, owner: string) =>
+  db.execute(sql`select pg_advisory_xact_lock(7219, hashtext(${owner}))`);
 export const day = 86_400_000;
 export const purgeTime = (end: Date) => new Date(+end + limits.retentionDays * day);
 export const status = (share: Share, now: Date): "revoked" | "expired" | "active" =>
@@ -59,7 +66,7 @@ const errors: Record<Code, [number, string]> = {
   quota_exceeded: [429, "Share quota exceeded."],
   rate_limited: [429, "Too many requests. Please try again later."],
   deleted: [409, "This comment has been deleted."],
-  upload_conflict: [409, "This share already has a different PDF."],
+  upload_conflict: [409, "This version of the share already has a different PDF."],
   signed_out: [401, "This sign-in has ended. Sign in again."],
   sign_in_failed: [400, "Sign-in failed. Please try again."],
 };
@@ -83,11 +90,11 @@ export const textField = (value: string, max: number, optional = false) =>
       ? fail("invalid_request")
       : Effect.void;
 
-export const readBody = (request: Request) =>
+export const readBody = (request: Request, maxBytes: number = limits.jsonBodyBytes) =>
   Effect.tryPromise({
     try: async () => {
       const tooLarge = new Failure({ code: "too_large" });
-      if (Number(request.headers.get("content-length")) > limits.jsonBodyBytes) throw tooLarge;
+      if (Number(request.headers.get("content-length")) > maxBytes) throw tooLarge;
       const reader = request.body?.getReader();
       if (!reader) throw new Failure({ code: "invalid_request" });
       const chunks: Uint8Array[] = [];
@@ -96,7 +103,7 @@ export const readBody = (request: Request) =>
         const chunk = await reader.read();
         if (chunk.done) break;
         size += chunk.value.byteLength;
-        if (size > limits.jsonBodyBytes) {
+        if (size > maxBytes) {
           void reader.cancel();
           throw tooLarge;
         }

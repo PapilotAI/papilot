@@ -60,8 +60,10 @@ import type {
   ShareChangesResponse,
   ShareCommentState,
   ShareGuestComment,
+  ShareGuestView,
   ShareParticipantClaimResponse,
   ShareParticipantCreateResponse,
+  ShareSendResponse,
   ShareSessionCreateResponse,
 } from "../../../src/share-contract.ts";
 import { accounts, deleteAccountShares } from "./shares/accounts.ts";
@@ -809,60 +811,134 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
     const base = shareOrigin + "/api/author/shares/" + created.shareId;
     const headers = { authorization: "Bearer " + created.authorKey };
     const link = { "X-Share-Token": created.linkUrl.slice((shareOrigin + "/#").length) };
-    const upload = (bytes: string) =>
+    const sha = (bytes: string) => NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+    const upload = (bytes: string, version = 1) =>
       handle(
         svc,
-        new Request(base + "/pdf", {
+        new Request(base + "/versions/" + version + "/pdf", {
           method: "PUT",
           headers: {
             ...headers,
             "content-length": String(bytes.length),
-            "X-Pdf-Sha256": NodeCrypto.createHash("sha256").update(bytes).digest("hex"),
+            "X-Pdf-Sha256": sha(bytes),
             "X-Pdf-Pages": "1",
           },
           body: bytes,
         }),
       );
-    const key = (bytes: string) =>
-      created.shareId + "/" + NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+    const key = (bytes: string, version = 1) => created.shareId + "/v" + version + "-" + sha(bytes);
     const { shareId } = created;
-    return { svc, stored, shareOrigin, base, headers, link, upload, key, shareId };
+    return { svc, stored, shareOrigin, base, headers, link, upload, key, sha, shareId };
   });
 
-  it("finalizes one PDF when uploads race through the Worker database adapter", async () => {
+  it("finalizes one PDF per version when uploads race through the Worker database adapter", async () => {
     const admin = await openPgClient("postgres", "postgres");
     try {
       await Effect.runPromise(
         Effect.gen(function* () {
-          const { svc, stored, base, headers, upload, key, shareId } = yield* makeShare;
-          const files = ["%PDF-1.7 a", "%PDF-1.7 b", "%PDF-1.7 a"];
-          const results = yield* Effect.forEach(files, upload, { concurrency: 3 });
-          const view = yield* handle(svc, new Request(base, { headers }));
-          const { pdf } = yield* Effect.promise(() => view.json() as Promise<ShareAuthorView>);
-          const winner = files.find((bytes) => key(bytes).endsWith(pdf!.sha256))!;
-          expect(results.map((response) => response.status)).toEqual(
-            files.map((bytes) => (bytes === winner ? 200 : 409)),
-          );
-          // Every object but the stored PDF's is queued for cleanup.
-          const queue = yield* Effect.promise(() =>
+          const made = yield* makeShare;
+          const { svc, stored, shareOrigin, base, headers, link, upload, key, sha, shareId } = made;
+          const versions = Effect.gen(function* () {
+            const view = yield* handle(svc, new Request(base, { headers }));
+            return (yield* Effect.promise(() => view.json() as Promise<ShareAuthorView>)).versions;
+          });
+          const queued = Effect.promise(() =>
             admin.query<{ readonly object_key: string }>(
               "SELECT object_key FROM relay_share_gc WHERE object_key LIKE $1",
               [shareId + "/%"],
             ),
+          ).pipe(Effect.map((result) => result.rows.map((row) => row.object_key).sort()));
+          const files = ["%PDF-1.7 a", "%PDF-1.7 b", "%PDF-1.7 a"];
+          const results = yield* Effect.forEach(files, (bytes) => upload(bytes), {
+            concurrency: 3,
+          });
+          const [first] = yield* versions;
+          const winner = files.find((bytes) => sha(bytes) === first!.pdf!.sha256)!;
+          expect(results.map((response) => response.status)).toEqual(
+            files.map((bytes) => (bytes === winner ? 200 : 409)),
           );
+          // Every object but the stored PDF's is queued for cleanup.
           expect(stored.has(key(winner))).toBe(true);
-          expect(queue.rows.map((row) => row.object_key)).toEqual(
-            [...stored.keys()].filter((objectKey) => objectKey !== key(winner)),
+          expect(yield* queued).toEqual(
+            [...stored.keys()].filter((objectKey) => objectKey !== key(winner)).sort(),
           );
           expect((yield* handle(svc, new Request(base + "/changes", { headers }))).status).toBe(
             200,
+          );
+
+          // The next version races the same way, while a reviewer comments on the first. A comment
+          // that was saved keeps the first version's file, and one that came too late is refused:
+          // no comment is left on a version nobody can open.
+          const guest = shareOrigin + "/api/s/";
+          const joined = yield* handle(
+            svc,
+            new Request(guest + "participants", {
+              method: "POST",
+              headers: { ...link, "Content-Type": "application/json" },
+              body: '{"displayName":"Reviewer"}',
+            }),
+          );
+          const person = yield* Effect.promise(
+            () => joined.json() as Promise<ShareParticipantCreateResponse>,
+          );
+          const auth = { ...link, "X-Participant-Token": person.participantToken! };
+          const comment = () =>
+            handle(
+              svc,
+              new Request(guest + "comments/" + crypto.randomUUID(), {
+                method: "PUT",
+                headers: { ...auth, "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  ...{ kind: null, page: 0, rect: [0, 0, 1, 1], rects: [], quote: "" },
+                  ...{ body: "On the first version", version: 1 },
+                }),
+              }),
+            ).pipe(Effect.map((response) => response.status));
+          const next = ["%PDF-1.7 c", "%PDF-1.7 d", "%PDF-1.7 c"];
+          const [second, saved] = yield* Effect.all(
+            [
+              Effect.forEach(next, (bytes) => upload(bytes, 2), { concurrency: 3 }),
+              Effect.forEach([1, 2, 3], comment, { concurrency: 3 }),
+            ],
+            { concurrency: 2 },
+          );
+          const stored2 = (yield* versions)[1]!;
+          const winner2 = next.find((bytes) => sha(bytes) === stored2.pdf!.sha256)!;
+          expect(second.map((response) => response.status)).toEqual(
+            next.map((bytes) => (bytes === winner2 ? 200 : 409)),
+          );
+          expect(yield* versions).toHaveLength(2);
+          const kept = saved.filter((status) => status === 201).length;
+          expect(saved.every((status) => status === 201 || status === 400)).toBe(true);
+          const rows = yield* Effect.promise(() =>
+            admin.query<{ readonly version: number; readonly object_key: string | null }>(
+              "SELECT version, object_key FROM relay_share_versions WHERE share_id = $1 ORDER BY version",
+              [shareId],
+            ),
+          );
+          expect(rows.rows).toEqual([
+            { version: 1, object_key: kept > 0 ? key(winner) : null },
+            { version: 2, object_key: key(winner2, 2) },
+          ]);
+          const reviewer = yield* handle(svc, new Request(guest + "share", { headers: link }));
+          const seen = yield* Effect.promise(() => reviewer.json() as Promise<ShareGuestView>);
+          expect(seen.versions.map((version) => version.pdf !== null)).toEqual([kept > 0, true]);
+          // The author is told the same of both versions either way.
+          expect((yield* versions).map((version) => version.pdf?.sha256)).toEqual([
+            sha(winner),
+            sha(winner2),
+          ]);
+          // Whatever no version names any more is queued, and nothing a version names is.
+          const live = rows.rows.flatMap((row) => (row.object_key === null ? [] : [row.object_key]));
+          expect(yield* queued).toEqual(
+            [...stored.keys()].filter((objectKey) => !live.includes(objectKey)).sort(),
           );
         }).pipe(Effect.scoped),
       );
     } finally {
       await admin.end();
     }
-  });
+  }, 30000);
 
   it("answers a reviewer's reads and refuses a wrong author key while the share row is locked", async () => {
     const admin = await openPgClient("postgres", "postgres");
@@ -905,7 +981,7 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
     }
   }, 30000);
 
-  it("pages every sequence once while reviewers concurrently create, edit, delete and rename", async () => {
+  it("pages every sequence once while reviewers concurrently write, send and rename", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         const { svc, shareOrigin, base, headers, link, upload } = yield* makeShare;
@@ -933,7 +1009,7 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
           );
         expect((yield* upload("%PDF-")).status).toBe(200);
         const guest = shareOrigin + "/api/s/";
-        const mark = { kind: null, page: 0, rect: [0, 0, 1, 1], rects: [], quote: "" };
+        const mark = { kind: null, page: 0, rect: [0, 0, 1, 1], rects: [], quote: "", version: 1 };
         const reviewers = yield* Effect.forEach(
           [1, 2, 3],
           (n) =>
@@ -956,7 +1032,10 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
                 );
               const edit = yield* create("original");
               const remove = yield* create("remove");
-              return { n, auth, create, edit, remove, participantId: person.participantId };
+              // Everything the reviewer has that the author has not, in one transaction.
+              const deliver = send<ShareSendResponse>(200, "POST", guest + "send", auth);
+              expect((yield* deliver).changes).toBe(2);
+              return { n, auth, create, edit, remove, deliver, participantId: person.participantId };
             }),
           { concurrency: 3 },
         );
@@ -987,28 +1066,39 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
           }
         });
 
-        // The feed coalesces intermediate edits. Read the initial versions before
-        // racing one mutation per row against a reader on the same connection pool.
+        // Each first send took a number for its reviewer and one for each comment. Read those
+        // before racing one mutation per row, and a send, against a reader on the same
+        // connection pool.
         yield* pull;
         expect(cursor).toBe(3 * reviewers.length);
+        expect(comments.size).toBe(2 * reviewers.length);
         writing = true;
         const writes = Effect.forEach(
           reviewers,
-          ({ n, auth, create, edit, remove }) =>
-            Effect.all(
-              {
-                added: create("new " + n),
-                edited: send(200, "PUT", guest + "comments/" + edit.clientId, auth, {
-                  ...mark,
-                  body: "edited " + n,
-                }),
-                deleted: send(204, "DELETE", guest + "comments/" + remove.clientId, auth),
-                renamed: send(200, "PATCH", guest + "participants/me", auth, {
-                  displayName: "Renamed " + n,
-                }),
-              },
-              { concurrency: "unbounded" },
-            ),
+          ({ n, auth, create, edit, remove, deliver }) =>
+            Effect.gen(function* () {
+              const raced = yield* Effect.all(
+                {
+                  added: create("new " + n),
+                  edited: send(200, "PUT", guest + "comments/" + edit.clientId, auth, {
+                    ...mark,
+                    body: "edited " + n,
+                  }),
+                  deleted: send(204, "DELETE", guest + "comments/" + remove.clientId, auth),
+                  renamed: send(200, "PATCH", guest + "participants/me", auth, {
+                    displayName: "Renamed " + n,
+                  }),
+                  // Delivers whichever of the three changes were saved before it.
+                  early: deliver,
+                },
+                { concurrency: "unbounded" },
+              );
+              // The rest goes with the next send, and each change is delivered once.
+              const rest = yield* deliver;
+              expect(raced.early.changes + rest.changes).toBe(3);
+              expect((yield* deliver).changes).toBe(0);
+              return raced;
+            }),
           { concurrency: "unbounded" },
         ).pipe(
           Effect.tap(() =>
@@ -1025,22 +1115,22 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
           expect(comments.get(edit.commentId)).toMatchObject({
             participantId,
             body: "edited " + n,
-            deletedAt: null,
+            deleted: false,
           });
           expect(comments.get(remove.commentId)).toMatchObject({
             participantId,
             body: "",
-            deletedAt: expect.any(String),
+            deleted: true,
           });
           expect(comments.get(results[i]!.added.commentId)).toMatchObject({
             participantId,
             body: "new " + n,
-            deletedAt: null,
+            deleted: false,
           });
         });
       }).pipe(Effect.scoped),
     );
-  });
+  }, 30000);
 
   it("keeps one participant per account when devices sign in, claim their guests and comment at once", async () => {
     const admin = await openPgClient("postgres", "postgres");
@@ -1084,9 +1174,10 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
               ),
             );
           expect((yield* upload("%PDF-")).status).toBe(200);
-          const mark = { kind: null, page: 0, rect: [0, 0, 1, 1], rects: [], quote: "" };
+          const mark = { kind: null, page: 0, rect: [0, 0, 1, 1], rects: [], quote: "", version: 1 };
           // Four devices of one account. Each commented as a guest first, and all of them
           // used the same client id once, so every merge after the first meets it again.
+          // Two of them sent their comments as guests, and the author has those.
           const sharedClientId = crypto.randomUUID();
           const devices = yield* Effect.forEach(
             [1, 2, 3, 4],
@@ -1113,6 +1204,10 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
                       body: "Device " + n,
                     })).status,
                   ).toBe(201);
+                if (n <= 2)
+                  expect(
+                    (yield* send<ShareSendResponse>("POST", "/api/s/send", token)).body.changes,
+                  ).toBe(3);
                 return { token, account: { "X-Account-Session": session.body.sessionToken } };
               }),
             { concurrency: 4 },
@@ -1122,7 +1217,7 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
             base.slice(shareOrigin.length) + "/changes",
             headers,
           );
-          expect(before.body.cursor).toBe(16);
+          expect(before.body.cursor).toBe(8);
 
           const results = yield* Effect.forEach(
             devices.flatMap(({ token, account }) => [
@@ -1153,24 +1248,43 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
             ),
           );
           expect(rows.rows).toEqual([{ id: participantId, account_user_id: userId }]);
-          // No comment was dropped, each has a client id and a sequence number of its own,
-          // and the account's participant kept the shared client id for exactly one of them.
+          // No comment was dropped, each has a client id of its own, the six that were sent have a
+          // sequence number of their own and the others still have none, and the account's
+          // participant kept the shared client id for exactly one of them.
           const moved = yield* Effect.promise(() =>
-            admin.query<{ readonly client_id: string; readonly seq: string }>(
+            admin.query<{ readonly client_id: string; readonly seq: string | null }>(
               "SELECT client_id, seq FROM relay_share_comments WHERE share_id = $1 AND participant_id = $2",
               [shareId, participantId],
             ),
           );
           expect(moved.rows).toHaveLength(12);
           expect(new Set(moved.rows.map((row) => row.client_id)).size).toBe(12);
-          expect(new Set(moved.rows.map((row) => row.seq)).size).toBe(12);
+          const numbered = moved.rows.flatMap((row) => (row.seq === null ? [] : [row.seq]));
+          expect(numbered).toHaveLength(6);
+          expect(new Set(numbered).size).toBe(6);
           expect(moved.rows.filter((row) => row.client_id === sharedClientId)).toHaveLength(1);
 
-          // The author's pull after the race: every comment under the one participant, with the address.
+          // The author's pull after the race: every comment that was sent under the one
+          // participant, with the address, and nothing of the six that were not.
           const changes = base.slice(shareOrigin.length) + "/changes";
+          const sent = yield* send<ShareChangesResponse>("GET", changes, headers);
+          expect(sent.body.changes.filter((change) => change.type === "comment")).toHaveLength(6);
+          expect(sent.body.changes.filter((change) => change.type === "participant")).toHaveLength(
+            1,
+          );
+          // One send from the account delivers the rest.
+          expect(
+            (yield* send<ShareSendResponse>("POST", "/api/s/send", {
+              ...link,
+              ...devices[3]!.account,
+            })).body.changes,
+          ).toBe(6);
           const feed = yield* send<ShareChangesResponse>("GET", changes, headers);
           const comments = feed.body.changes.filter((change) => change.type === "comment");
           expect(comments).toHaveLength(12);
+          expect(new Set(comments.map((change) => change.comment.participantId))).toEqual(
+            new Set([participantId]),
+          );
           expect(feed.body.participants).toEqual([
             { participantId, displayName: expect.any(String), email: "ada@example.org" },
           ]);

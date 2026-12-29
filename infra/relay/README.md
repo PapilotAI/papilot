@@ -32,8 +32,10 @@ The [Share Worker](./src/shares/worker.ts) serves the reviewer app and API at
 It uses Relay's Hyperdrive connection, a private R2 bucket per stage and a
 15-minute cleanup schedule. Relay only creates shares (`POST /v1/client/shares`,
 with the account's Connect credentials); the author's Papilot and reviewers then
-talk to the Share Worker with the author key or the link. A link shares one PDF,
-uploaded once. See the [share API and lifecycle](../../docs/share-links.md) for
+talk to the Share Worker with the author key or the link. A link has versions:
+the author uploads the paper again as the next one, and the link stays the same.
+A reviewer's comments reach the author when the reviewer sends them, not as they
+are written. See the [share API and lifecycle](../../docs/share-links.md) for
 the token scopes.
 
 To run the local service, start at the repository root with Node 22.22+.
@@ -68,17 +70,21 @@ curl -sS http://127.0.0.1:8791/v1/client/shares \
 ```
 
 The response includes the share id, an author key and a reviewer link. Treat the
-key and the link as secrets. The link shows "not ready yet" until the share's PDF
-is uploaded, with its SHA-256 and page count:
+key and the link as secrets. The link shows "not ready yet" until the share's
+first version is uploaded, with its SHA-256 and page count:
 
 ```bash
-curl -sS -X PUT "http://127.0.0.1:8791/api/author/shares/$SHARE_ID/pdf" \
+curl -sS -X PUT "http://127.0.0.1:8791/api/author/shares/$SHARE_ID/versions/1/pdf" \
   -H "Authorization: Bearer $AUTHOR_KEY" \
   -H "X-Pdf-Sha256: $(shasum -a 256 paper.pdf | cut -d ' ' -f 1)" \
   -H 'X-Pdf-Pages: 12' --data-binary @paper.pdf
 ```
 
-Sending the same file again changes nothing; a share never takes a second PDF.
+Sending the same file for the same version again changes nothing, and a version
+never takes another PDF. A newer PDF goes to `versions/2/pdf`, and so on, one
+after the other. A reviewer's comments show up for the author
+(`GET …/shares/$SHARE_ID/changes`) once the reviewer has pressed **Send**, or
+after `POST /api/s/send` with the reviewer's headers.
 Rebuild the viewer after source changes. For in-process tests, import
 `createShareDev(dataDirectory, origin)` from [share-dev.ts](./scripts/share-dev.ts)
 and call `fetch(request)`, then `close()` when done.

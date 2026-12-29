@@ -39,38 +39,34 @@ export const ShareCreateResponse = S.Struct({
 });
 
 export const SharePdf = S.Struct({ byteSize: int, sha256: str, pageCount: int });
+export const ShareVersion = S.Struct({ version: int, createdAt: str, pdf: S.NullOr(SharePdf) });
 const participant = { participantId: str, displayName: str };
 export const ShareParticipantRef = S.Struct(participant);
 const authorParticipant = { ...participant, email: S.NullOr(str) };
 export const ShareAuthorParticipantRef = S.Struct(authorParticipant);
-export const ShareAuthorParticipant = S.Struct({
-  ...authorParticipant,
-  commentCount: int,
-  lastSeenAt: str,
-});
+export const ShareAuthorParticipant = S.Struct({ ...authorParticipant, commentCount: int });
 const share = { shareId: str, title: str, authorName: S.NullOr(str), expiresAt: str };
 export const ShareAuthorView = S.Struct({
   ...share,
   status: ShareStatus,
   createdAt: str,
-  pdf: S.NullOr(SharePdf),
+  versions: S.Array(ShareVersion),
   participants: S.Array(ShareAuthorParticipant),
 });
-const mark = {
-  kind: ShareCommentKind,
-  page: int,
-  rect: ShareRect,
-  rects: S.Array(ShareRect),
-  quote: str,
-  body: str,
-};
+const place = { page: int, rect: ShareRect, rects: S.Array(ShareRect) };
+export const SharePlace = S.Struct(place);
+const mark = { kind: ShareCommentKind, ...place, quote: str, body: str };
 export const ShareMark = S.Struct(mark);
-const comment = { ...mark, commentId: str, createdAt: str, updatedAt: str };
 export const ShareCommentState = S.Struct({
-  ...comment,
+  ...mark,
+  commentId: str,
   participantId: str,
-  deletedAt: S.NullOr(str),
+  version: int,
+  sentAt: str,
+  deleted: S.Boolean,
 });
+export const SharePlacement = S.Struct({ ...place, commentId: str });
+export const SharePlacementsPut = S.Struct({ placements: S.Array(SharePlacement) });
 export const ShareChange = S.Union([
   S.Struct({ type: S.Literal("comment"), seq: int, comment: ShareCommentState }),
   S.Struct({ type: S.Literal("participant"), seq: int, participant: ShareAuthorParticipantRef }),
@@ -82,10 +78,12 @@ export const ShareChangesResponse = S.Struct({
   more: S.Boolean,
 });
 
-export const ShareGuestView = S.Struct({
-  ...share,
+export const ShareGuestVersion = S.Struct({
+  version: int,
+  createdAt: str,
   pdf: S.NullOr(S.Struct({ byteSize: int, pageCount: int })),
 });
+export const ShareGuestView = S.Struct({ ...share, versions: S.Array(ShareGuestVersion) });
 export const ShareParticipantCreateRequest = S.Struct({ displayName: str });
 export const ShareParticipantCreateResponse = S.Struct({
   ...participant,
@@ -94,13 +92,26 @@ export const ShareParticipantCreateResponse = S.Struct({
 export const ShareParticipantClaimResponse = S.Struct({
   participant: S.NullOr(ShareParticipantRef),
 });
-export const ShareGuestCommentPut = ShareMark;
-export const ShareGuestComment = S.Struct({ ...comment, clientId: str });
+export const ShareGuestCommentPut = S.Struct({ ...mark, version: int });
+export const ShareGuestPlacement = S.Struct({ ...place, version: int });
+export const ShareGuestComment = S.Struct({
+  ...mark,
+  commentId: str,
+  clientId: str,
+  version: int,
+  createdAt: str,
+  updatedAt: str,
+  sentAt: S.NullOr(str),
+  pending: S.Boolean,
+  placements: S.Array(ShareGuestPlacement),
+});
 export const ShareGuestCommentsResponse = S.Struct({
   participant: S.NullOr(ShareParticipantRef),
   comments: S.Array(ShareGuestComment),
+  unsentDeletions: int,
   next: S.NullOr(str),
 });
+export const ShareSendResponse = S.Struct({ sentAt: S.NullOr(str), changes: int });
 
 export const ShareSignIn = S.Struct({ authorizeUrl: str, clientId: str, scope: str });
 export const ShareAccount = S.Struct({ name: str, email: S.NullOr(str) });

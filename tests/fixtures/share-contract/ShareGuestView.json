@@ -3,8 +3,19 @@
   "title": "A paper",
   "authorName": null,
   "expiresAt": "2026-12-31T12:00:00.000Z",
-  "pdf": {
-    "byteSize": 29020,
-    "pageCount": 2
-  }
+  "versions": [
+    {
+      "version": 1,
+      "createdAt": "2026-12-01T12:00:10.000Z",
+      "pdf": null
+    },
+    {
+      "version": 2,
+      "createdAt": "2026-12-03T08:00:00.000Z",
+      "pdf": {
+        "byteSize": 29020,
+        "pageCount": 2
+      }
+    }
+  ]
 }

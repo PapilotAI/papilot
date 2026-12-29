@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, expect, it } from "@effect/vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { vi } from "vite-plus/test";
@@ -15,9 +15,11 @@ import {
   SHARE_SIGN_IN_SCOPE,
   type ShareAccountView,
   type ShareAuthorView,
+  type ShareChangesResponse,
   type ShareCreateResponse,
   type ShareError,
   type ShareGuestCommentsResponse,
+  type ShareGuestView,
   type ShareParticipantClaimResponse,
   type ShareParticipantCreateResponse,
   type ShareSessionCreateResponse,
@@ -37,37 +39,45 @@ const create = (bearer = "papilot-share-dev") =>
 it("keeps links, PDFs and comments across restarts and gives each run a new development owner", async () => {
   const data = await mkdtemp(join(tmpdir(), "papilot-share-dev-"));
   const stored = () => readdir(join(data, "objects"), { recursive: true });
+  type Dev = Awaited<ReturnType<typeof createShareDev>>;
   try {
     const first = await createShareDev(data, origin);
     let link: Record<string, string>;
     let reviewer: Record<string, string>;
+    let share: ShareCreateResponse;
+    const author = () => ({ authorization: "Bearer " + share.authorKey });
+    const upload = (app: Dev, bytes: string, version: number, announced = sha(bytes)) =>
+      app.fetch(
+        new Request(
+          origin + "/api/author/shares/" + share.shareId + "/versions/" + version + "/pdf",
+          {
+            method: "PUT",
+            headers: {
+              ...author(),
+              "content-length": String(bytes.length),
+              [SHARE_HEADER_PDF_SHA256]: announced,
+              [SHARE_HEADER_PDF_PAGES]: "1",
+            },
+            body: bytes,
+          },
+        ),
+      );
+    const file = (version: number, bytes: string) =>
+      join(share.shareId, "v" + version + "-" + sha(bytes));
     try {
       expect((await first.fetch(create("not-the-development-bearer"))).status).toBe(401);
       const created = await first.fetch(create());
       expect(created.status).toBe(201);
-      const share = (await created.json()) as ShareCreateResponse;
+      share = (await created.json()) as ShareCreateResponse;
       expect(share.shareOrigin).toBe(origin);
       expect(share.linkUrl.startsWith(origin + "/#")).toBe(true);
       link = { [SHARE_HEADER_LINK]: share.linkUrl.slice((origin + "/#").length) };
 
-      const upload = (announced: string) =>
-        first.fetch(
-          new Request(origin + "/api/author/shares/" + share.shareId + "/pdf", {
-            method: "PUT",
-            headers: {
-              authorization: "Bearer " + share.authorKey,
-              "content-length": String(pdf.length),
-              [SHARE_HEADER_PDF_SHA256]: announced,
-              [SHARE_HEADER_PDF_PAGES]: "1",
-            },
-            body: pdf,
-          }),
-        );
       // Bytes that do not match the announced hash leave no file behind.
-      expect((await upload(sha("another file"))).status).toBe(400);
+      expect((await upload(first, pdf, 1, sha("another file"))).status).toBe(400);
       expect(await stored()).toEqual([share.shareId]);
-      expect((await upload(sha(pdf))).status).toBe(200);
-      expect(await stored()).toContain(join(share.shareId, sha(pdf)));
+      expect((await upload(first, pdf, 1)).status).toBe(200);
+      expect(await stored()).toContain(file(1, pdf));
 
       const joined = await first.fetch(
         new Request(origin + "/api/s/participants", {
@@ -89,6 +99,7 @@ it("keeps links, PDFs and comments across restarts and gives each run a new deve
             rects: [],
             quote: "",
             body: "Kept",
+            version: 1,
           }),
         }),
       );
@@ -106,15 +117,58 @@ it("keeps links, PDFs and comments across restarts and gives each run a new deve
     const second = await createShareDev(data, origin);
     try {
       expect((await second.fetch(create())).status).toBe(201);
-      const file = await second.fetch(new Request(origin + "/api/s/pdf", { headers: link }));
-      expect(file.status).toBe(200);
-      expect(await file.text()).toBe(pdf);
+      const open = (query = "") =>
+        second.fetch(new Request(origin + "/api/s/pdf" + query, { headers: link }));
+      expect((await open()).status).toBe(200);
+      expect(await (await open()).text()).toBe(pdf);
       const list = await second.fetch(
         new Request(origin + "/api/s/comments", { headers: reviewer }),
       );
       const { participant, comments } = (await list.json()) as ShareGuestCommentsResponse;
       expect(participant?.displayName).toBe("Ada");
-      expect(comments.map((comment) => comment.body)).toEqual(["Kept"]);
+      expect(comments.map((comment) => [comment.body, comment.version, comment.pending])).toEqual([
+        ["Kept", 1, true],
+      ]);
+
+      // The link moves to newer versions. The first keeps its file for the comment made on it;
+      // the second has none when the third arrives, and the cleanup removes its file.
+      const [newer, newest] = ["%PDF-1.7 second", "%PDF-1.7 third"];
+      expect((await upload(second, newer, 2)).status).toBe(200);
+      expect((await stored()).filter((path) => path.startsWith(share.shareId + sep)).sort()).toEqual(
+        [file(1, pdf), file(2, newer)].sort(),
+      );
+      expect((await upload(second, newest, 3)).status).toBe(200);
+      await second.gc();
+      expect((await stored()).filter((path) => path.startsWith(share.shareId + sep)).sort()).toEqual(
+        [file(1, pdf), file(3, newest)].sort(),
+      );
+      expect(await (await open()).text()).toBe(newest);
+      expect(await (await open("?version=1")).text()).toBe(pdf);
+      expect((await open("?version=2")).status).toBe(404);
+      const seen = await second.fetch(new Request(origin + "/api/s/share", { headers: link }));
+      expect(((await seen.json()) as ShareGuestView).versions.map((v) => v.pdf !== null)).toEqual(
+        [true, false, true],
+      );
+
+      // The author has nothing of the reviewer until the reviewer sends.
+      const changes = async () =>
+        (await (
+          await second.fetch(
+            new Request(origin + "/api/author/shares/" + share.shareId + "/changes", {
+              headers: author(),
+            }),
+          )
+        ).json()) as ShareChangesResponse;
+      expect((await changes()).changes).toEqual([]);
+      const sent = await second.fetch(
+        new Request(origin + "/api/s/send", { method: "POST", headers: reviewer }),
+      );
+      expect(await sent.json()).toEqual({ sentAt: expect.any(String), changes: 1 });
+      expect(
+        (await changes()).changes.map((change) =>
+          change.type === "comment" ? change.comment.body : change.participant.displayName,
+        ),
+      ).toEqual(["Ada", "Kept"]);
       // A path that cannot be decoded names no file.
       expect((await second.fetch(new Request(origin + "/%zz.js"))).status).toBe(404);
     } finally {
@@ -410,6 +464,29 @@ it("signs a reviewer in through the development provider, as one account on ever
     );
     const share = (await created.json()) as ShareCreateResponse;
     const link = { [SHARE_HEADER_LINK]: share.linkUrl.slice((devOrigin + "/#").length) };
+    const author = { authorization: "Bearer " + share.authorKey };
+    const uploaded = await dev.app.fetch(
+      new Request(devOrigin + "/api/author/shares/" + share.shareId + "/versions/1/pdf", {
+        method: "PUT",
+        headers: {
+          ...author,
+          "content-length": String(pdf.length),
+          [SHARE_HEADER_PDF_SHA256]: sha(pdf),
+          [SHARE_HEADER_PDF_PAGES]: "1",
+        },
+        body: pdf,
+      }),
+    );
+    expect(uploaded.status).toBe(200);
+    // A reviewer writes a comment and sends it: the author has reviewers from their first send.
+    const comment = async (headers: Record<string, string>) => {
+      const saved = await dev.send("PUT", "/api/s/comments/" + crypto.randomUUID(), headers, {
+        ...{ kind: null, page: 0, rect: [0, 0, 1, 1], rects: [], quote: "" },
+        ...{ body: "Comment", version: 1 },
+      });
+      expect(saved.status).toBe(201);
+      expect((await dev.send("POST", "/api/s/send", headers)).status).toBe(200);
+    };
     // What the viewer does when the provider sends the browser back.
     const session = async (code: string, used = verifier) =>
       dev.send("POST", "/api/account/session", {}, { code, verifier: used });
@@ -465,14 +542,17 @@ it("signs a reviewer in through the development provider, as one account on ever
     );
     expect(unverified.account).toEqual({ name: "Bo", email: null });
     expect((await join(unverified.headers, "Bo")).status).toBe(201);
-    const view = await dev.get("/api/author/shares/" + share.shareId, {
-      authorization: "Bearer " + share.authorKey,
-    });
+    const view = () => dev.get("/api/author/shares/" + share.shareId, author);
+    expect(((await (await view()).json()) as ShareAuthorView).participants).toEqual([]);
+    await comment(laptop.headers);
+    await comment(unverified.headers);
     expect(
-      ((await view.json()) as ShareAuthorView).participants.map((p) => [p.displayName, p.email]),
+      ((await (await view()).json()) as ShareAuthorView).participants
+        .map((p) => [p.displayName, p.email, p.commentCount])
+        .sort(),
     ).toEqual([
-      ["Ada", "ada@example.org"],
-      ["Bo", null],
+      ["Ada", "ada@example.org", 1],
+      ["Bo", null, 1],
     ]);
 
     // Signing out ends that device's session only.

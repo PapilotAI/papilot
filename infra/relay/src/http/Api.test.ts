@@ -176,21 +176,33 @@ describe("client compatibility", () => {
         for (const expiresInDays of [0, 91])
           yield* send("POST", 400, "", JSON.stringify({ title: "a", expiresInDays }));
         const { storedBytesPerAccount, pdfBytes } = SHARE_LIMITS;
+        // `rows` shares, each with a first version of `bytes` whose file is kept, or with none.
         const add = (name: string, rows: number, bytes: number | null, state: string, ends: string) =>
-          Effect.promise(() =>
-            db.execute(sql`insert into relay_shares
-        (id, owner_user_id, title, status, byte_size, link_token_hash, author_key_hash, expires_at, purge_after)
-        select ${name}||i, 'user-1', 'x', ${state}, ${bytes}::bigint, ${name}||i, 'y', now() + ${ends}::interval, now() + '60 days'
-        from generate_series(1, ${rows}::int) i`),
-          );
+          Effect.promise(async () => {
+            await db.execute(sql`insert into relay_shares
+        (id, owner_user_id, title, status, link_token_hash, author_key_hash, expires_at, purge_after)
+        select ${name}||i, 'user-1', 'x', ${state}, ${name}||i, 'y', now() + ${ends}::interval, now() + '60 days'
+        from generate_series(1, ${rows}::int) i`);
+            if (bytes !== null)
+              await db.execute(sql`insert into relay_share_versions
+        (share_id, version, object_key, byte_size, sha256, page_count)
+        select ${name}||i, 1, ${name}||i, ${bytes}::bigint, repeat('0', 64), 1
+        from generate_series(1, ${rows}::int) i`);
+          });
         // The number of links does not matter, nor do ended ones that never got a PDF.
         yield* add("small", 500, 1000, "active", "1 day");
         yield* add("revoked", 100, null, "revoked", "1 day");
         yield* add("expired", 100, null, "active", "-1 day");
         yield* send("POST", 201);
-        // An ended share's PDF counts until it is purged. This one leaves room for exactly one more link.
+        // An ended share's PDF counts until it is purged, and a version whose file was dropped
+        // does not. These leave room for exactly one more link.
         const room = storedBytesPerAccount - 500 * 1000 - 3 * pdfBytes;
         yield* add("ended", 1, room, "revoked", "1 day");
+        yield* Effect.promise(() =>
+          db.execute(sql`insert into relay_share_versions
+        (share_id, version, object_key, byte_size, sha256, page_count)
+        values ('small1', 2, null, ${pdfBytes}::bigint, repeat('1', 64), 1)`),
+        );
         yield* send("POST", 201);
         expect((yield* send("POST", 429)).code).toBe("quota_exceeded");
         yield* Effect.promise(() =>

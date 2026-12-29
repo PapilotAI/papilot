@@ -11,6 +11,7 @@ import {
   fail,
   hash,
   id,
+  lockOwner,
   purgeTime,
   readBody,
   secret,
@@ -19,14 +20,11 @@ import {
   type Share,
   type Transaction,
 } from "./core.ts";
-import { deleteShares } from "./objects.ts";
+import { deleteShares, storedBytes } from "./objects.ts";
 import { deleteAccountSessions } from "./sessions.ts";
 
 /** Share creation is refused while the account is being deleted. */
 export class AccountPendingDeletion extends Data.TaggedError("ShareAccountPendingDeletion") {}
-
-const lockOwner = (db: Db, owner: string) =>
-  db.execute(sql`select pg_advisory_xact_lock(7219, hashtext(${owner}))`);
 
 /**
  * Everything the share service holds for an account. As an author, its shares.
@@ -37,20 +35,27 @@ export const deleteAccountShares = Effect.fnUntraced(function* (db: Db, owner: s
   yield* lockOwner(db, owner);
   yield* deleteShares(db, eq(shares.ownerUserId, owner), "account");
   yield* deleteAccountSessions(db, owner);
-  // Taking a share's next sequence number locks its row, as every change to a
-  // participant does, so the author's next pull shows the reviewer without an address.
+  // Every change to a participant runs under its share's row lock. With the locks held, a send
+  // in flight has ended, so the statement after this one knows whom each author has seen.
+  yield* db.execute(sql`
+    select 1 from relay_shares
+    where id in (select share_id from relay_share_participants where account_user_id = ${owner})
+    order by id for update`);
+  // A reviewer the author has seen gets the share's next sequence number, so the author's next
+  // pull shows them without an address. One who never sent has none and gets none.
   yield* db.execute(sql`
     with numbered as (
       update relay_shares set next_seq = next_seq + 1
       where id in (
-        select share_id from relay_share_participants where account_user_id = ${owner}
+        select share_id from relay_share_participants
+        where account_user_id = ${owner} and seq is not null
       )
       returning id, next_seq
     )
     update relay_share_participants as p
-    set account_user_id = null, account_email = null, seq = numbered.next_seq
-    from numbered
-    where p.share_id = numbered.id and p.account_user_id = ${owner}`);
+    set account_user_id = null, account_email = null,
+        seq = (select next_seq from numbered where numbered.id = p.share_id)
+    where p.account_user_id = ${owner}`);
 });
 
 export const revoke = (db: Db, share: Share, now: Date) =>
@@ -85,16 +90,7 @@ export function accounts(transaction: Transaction, shareOrigin: string) {
           .where(eq(relayAccountDeletions.userId, owner));
         if (deletion) return yield* new AccountPendingDeletion();
         // A share still waiting for its PDF, as the new one will be, counts as the largest PDF allowed.
-        const [stored] = yield* db
-          .select({
-            bytes: sql`coalesce(sum(case
-              when ${shares.byteSize} is not null then ${shares.byteSize}
-              when ${shares.status} = 'active' and ${shares.expiresAt} > now() then ${limits.pdfBytes}
-              else 0 end), 0)`.mapWith(Number),
-          })
-          .from(shares)
-          .where(eq(shares.ownerUserId, owner));
-        if (stored!.bytes + limits.pdfBytes > limits.storedBytesPerAccount)
+        if ((yield* storedBytes(db, owner)) + limits.pdfBytes > limits.storedBytesPerAccount)
           return yield* fail("quota_exceeded");
         const shareId = id("shr");
         const expiresAt = new Date(Date.now() + day * days);

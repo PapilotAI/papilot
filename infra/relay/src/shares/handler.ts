@@ -1,4 +1,4 @@
-import { and, count, eq, isNull, sql } from "drizzle-orm";
+import { and, count, eq, isNotNull, sql } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -21,7 +21,9 @@ import {
   noComments,
   ownComments,
   putComment,
+  putPlacements,
   rename,
+  send,
 } from "./comments.ts";
 import {
   empty,
@@ -39,11 +41,15 @@ import {
 import type { Exchange } from "./identity.ts";
 import {
   announcedPdf,
+  beginUpload,
   download,
+  guestVersionView,
   ObjectStoreError,
-  pdfView,
-  storedPdf,
   upload,
+  versionNumber,
+  versionOf,
+  versionsOf,
+  versionView,
   type Objects,
 } from "./objects.ts";
 import { account, findSession, sessionHash } from "./sessions.ts";
@@ -64,38 +70,41 @@ const summary = (share: Share) => ({
   expiresAt: share.expiresAt.toISOString(),
 });
 
+// What the author reads is what reviewers have sent, and nothing that says when they were at
+// work: no reviewer before their first send, no comment before it is sent or after its deletion
+// is, and no time of a reviewer's.
 const authorView = Effect.fnUntraced(function* (db: Db, share: Share, now: Date) {
   const participants = yield* db
     .select({
       participantId: people.id,
       displayName: people.displayName,
       email: people.accountEmail,
-      lastSeenAt: people.lastSeenAt,
     })
     .from(people)
-    .where(eq(people.shareId, share.id))
-    .orderBy(people.createdAt, people.id);
+    .where(and(eq(people.shareId, share.id), isNotNull(people.seq)))
+    // By id, which is random: an order that does not say who opened the link first.
+    .orderBy(people.id);
   // Grouped rather than correlated: Drizzle leaves a column of the outer
   // table unqualified in a subquery, where it names the comment's own column.
   const counts = yield* db
     .select({ participantId: comments.participantId, n: count() })
     .from(comments)
-    .where(and(eq(comments.shareId, share.id), isNull(comments.deletedAt)))
+    .where(
+      and(eq(comments.shareId, share.id), isNotNull(comments.seq), eq(comments.sentDeleted, false)),
+    )
     .groupBy(comments.participantId);
-  const written = new Map(counts.map(({ participantId, n }) => [participantId, n]));
-  const pdf = storedPdf(share);
+  const sent = new Map(counts.map(({ participantId, n }) => [participantId, n]));
   return json({
     ...summary(share),
     status: status(share, now),
     createdAt: share.createdAt.toISOString(),
-    pdf: pdf && pdfView(pdf),
-    participants: participants.map((p) => ({
-      ...p,
-      lastSeenAt: p.lastSeenAt.toISOString(),
-      commentCount: written.get(p.participantId) ?? 0,
-    })),
+    versions: (yield* versionsOf(db, share.id)).map(versionView),
+    participants: participants.map((p) => ({ ...p, commentCount: sent.get(p.participantId) ?? 0 })),
   } satisfies typeof C.ShareAuthorView.Type);
 });
+
+// A placements request may carry the most its limits allow: every placement with every rect.
+const placementsBodyBytes = 1024 * 1024;
 
 const author = Effect.fnUntraced(function* (
   svc: Service,
@@ -108,6 +117,14 @@ const author = Effect.fnUntraced(function* (
   if (!token) return yield* fail("not_found");
   const digest = yield* hash(token);
   const route = request.method + " " + path;
+  const ofVersion = /^PUT \/versions\/(\d+)\/(pdf|placements)$/.exec(route);
+  // Drain bounded JSON before locking the share, but report validation errors
+  // only after checking the key and lifecycle.
+  const body = yield* Effect.exit(
+    ofVersion?.[2] === "placements"
+      ? readBody(request, placementsBodyBytes)
+      : Effect.succeed(null),
+  );
   const result = yield* svc.transaction((db) =>
     Effect.gen(function* () {
       const read = request.method === "GET";
@@ -128,21 +145,27 @@ const author = Effect.fnUntraced(function* (
         if (lifecycle === "active") yield* revoke(db, share, now);
         return empty();
       }
-      if (route === "PUT /pdf") {
-        if (lifecycle !== "active") return yield* fail(lifecycle);
-        const announced = yield* announcedPdf(shareId, request.headers);
-        const stored = storedPdf(share);
-        if (!stored) return announced;
-        // A share has one PDF. Sending it again changes nothing.
-        if (stored.sha256 !== announced.sha256) return yield* fail("upload_conflict");
-        return json(pdfView(stored));
-      }
-      return yield* fail("not_found");
+      if (!ofVersion) return yield* fail("not_found");
+      // An ended share takes no new version and no placement: no reviewer can open it.
+      if (lifecycle !== "active") return yield* fail(lifecycle);
+      const version = yield* versionNumber(ofVersion[1]!);
+      if (ofVersion[2] === "pdf")
+        return yield* beginUpload(
+          db,
+          share,
+          yield* announcedPdf(shareId, version, request.headers),
+        );
+      return yield* putPlacements(
+        db,
+        shareId,
+        yield* versionOf(db, shareId, version),
+        yield* body,
+      );
     }),
   );
   return result instanceof Response
     ? result
-    : yield* upload(svc.transaction, svc.objects, shareId, result, request.body);
+    : yield* upload(svc.transaction, svc.objects, result, request.body);
 });
 
 // The routes that act as a participant, with the comment writes. Only these read the account session.
@@ -151,6 +174,7 @@ const participantRoutes = new Set([
   "POST /participants/claim",
   "PATCH /participants/me",
   "GET /comments",
+  "POST /send",
 ]);
 
 const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: URL) {
@@ -191,14 +215,24 @@ const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: 
       const lifecycle = status(share, now);
       if (lifecycle !== "active") return yield* fail(lifecycle);
       const shareId = share.id;
-      const pdf = storedPdf(share);
       if (route === "GET /share") {
         return json({
           ...summary(share),
-          pdf: pdf && { byteSize: pdf.byteSize, pageCount: pdf.pageCount },
+          versions: (yield* versionsOf(db, shareId)).map(guestVersionView),
         } satisfies typeof C.ShareGuestView.Type);
       }
-      if (route === "GET /pdf") return pdf ?? (yield* fail("not_found"));
+      if (route === "GET /pdf") {
+        // The version asked for, or the latest. One whose file is no longer kept cannot be opened.
+        const wanted = url.searchParams.get("version");
+        const pdf = yield* versionOf(
+          db,
+          shareId,
+          wanted === null ? undefined : yield* versionNumber(wanted),
+        );
+        return pdf?.objectKey
+          ? { objectKey: pdf.objectKey, byteSize: pdf.byteSize }
+          : yield* fail("not_found");
+      }
       if (!asParticipant) return yield* fail("not_found");
       // A session stands for the account's participant and wins over a participant
       // token. One the service no longer knows is not a guest: the viewer forgets it.
@@ -220,16 +254,11 @@ const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: 
           ? yield* noComments(url.searchParams)
           : yield* fail("not_found");
       if (route === "PATCH /participants/me") return yield* rename(db, person, yield* body);
-      // Reads are not rate limited, so they do not each write a row.
-      if (+now - +person.lastSeenAt >= 60_000)
-        yield* db
-          .update(people)
-          .set({ lastSeenAt: now })
-          .where(and(eq(people.shareId, shareId), eq(people.id, person.id)));
       if (route === "GET /comments") return yield* ownComments(db, person, url.searchParams);
+      if (route === "POST /send") return yield* send(db, person);
       if (!comment) return yield* fail("not_found");
       return yield* comment[1] === "PUT"
-        ? putComment(db, person, pdf?.pageCount ?? null, comment[2]!, yield* body)
+        ? putComment(db, person, comment[2]!, yield* body)
         : deleteComment(db, person, comment[2]!);
     }),
   );

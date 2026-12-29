@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "9ea1ebf2-db04-4643-9935-6a0525943d53",
+  "id": "4eef6a25-81e5-4bef-aca4-ed1e5f1beb27",
   "prevIds": [
     "d15345fb-849c-46c2-9645-9c6570c453af"
   ],
@@ -70,6 +70,64 @@
       "statementTarget": [
         "table",
         "public",
+        "relay_share_placements"
+      ],
+      "writes": [
+        "s|tbl|public.relay_share_placements",
+        "n|tbl|public.relay_share_placements",
+        "e|tbl|public.relay_share_placements",
+        "n|rel|public.relay_share_placements",
+        "n|type|public.relay_share_placements",
+        "n|rel|public.relay_share_placements_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "relay_share_sessions"
+      ],
+      "writes": [
+        "s|tbl|public.relay_share_sessions",
+        "n|tbl|public.relay_share_sessions",
+        "e|tbl|public.relay_share_sessions",
+        "n|rel|public.relay_share_sessions",
+        "n|type|public.relay_share_sessions",
+        "n|rel|public.relay_share_sessions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "relay_share_versions"
+      ],
+      "writes": [
+        "s|tbl|public.relay_share_versions",
+        "n|tbl|public.relay_share_versions",
+        "e|tbl|public.relay_share_versions",
+        "n|rel|public.relay_share_versions",
+        "n|type|public.relay_share_versions",
+        "n|rel|public.relay_share_versions_pkey",
+        "n|rel|public.relay_share_versions_object_key_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
         "relay_shares"
       ],
       "writes": [
@@ -79,8 +137,7 @@
         "n|rel|public.relay_shares",
         "n|type|public.relay_shares",
         "n|rel|public.relay_shares_pkey",
-        "n|rel|public.relay_shares_link_token_hash_key",
-        "n|rel|public.relay_shares_object_key_key"
+        "n|rel|public.relay_shares_link_token_hash_key"
       ],
       "reads": [
         "n|sch|public"
@@ -156,6 +213,27 @@
       "statementTarget": [
         "index",
         "public",
+        "relay_share_comments",
+        "idx_share_comment_version"
+      ],
+      "writes": [
+        "s|idx|public.idx_share_comment_version",
+        "n|idx|public.idx_share_comment_version",
+        "e|idx|public.idx_share_comment_version",
+        "n|rel|public.idx_share_comment_version"
+      ],
+      "reads": [
+        "n|tbl|public.relay_share_comments",
+        "n|sch|public",
+        "n|col|public.relay_share_comments.share_id",
+        "n|col|public.relay_share_comments.version"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
         "relay_share_participants",
         "idx_share_participant_id"
       ],
@@ -191,6 +269,47 @@
         "n|sch|public",
         "n|col|public.relay_share_participants.share_id",
         "n|col|public.relay_share_participants.seq"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_share_participants",
+        "idx_share_participant_account"
+      ],
+      "writes": [
+        "s|idx|public.idx_share_participant_account",
+        "n|idx|public.idx_share_participant_account",
+        "e|idx|public.idx_share_participant_account",
+        "n|rel|public.idx_share_participant_account"
+      ],
+      "reads": [
+        "n|tbl|public.relay_share_participants",
+        "n|sch|public",
+        "n|col|public.relay_share_participants.account_user_id",
+        "n|col|public.relay_share_participants.share_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_share_sessions",
+        "idx_share_session_user"
+      ],
+      "writes": [
+        "s|idx|public.idx_share_session_user",
+        "n|idx|public.idx_share_session_user",
+        "e|idx|public.idx_share_session_user",
+        "n|rel|public.idx_share_session_user"
+      ],
+      "reads": [
+        "n|tbl|public.relay_share_sessions",
+        "n|sch|public",
+        "n|col|public.relay_share_sessions.user_id"
       ]
     },
     {
@@ -286,6 +405,31 @@
       "statementTarget": [
         "table",
         "public",
+        "relay_share_comments"
+      ],
+      "writes": [
+        "s|fk|public.relay_share_comments.relay_share_comments_s94bZDABzoVs_fkey",
+        "n|fk|public.relay_share_comments.relay_share_comments_s94bZDABzoVs_fkey",
+        "e|fk|public.relay_share_comments.relay_share_comments_s94bZDABzoVs_fkey",
+        "n|con|public.relay_share_comments.relay_share_comments_s94bZDABzoVs_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.relay_share_comments",
+        "n|sch|public",
+        "n|tbl|public.relay_share_versions",
+        "n|sch|public",
+        "n|col|public.relay_share_comments.share_id",
+        "n|col|public.relay_share_comments.version",
+        "n|col|public.relay_share_versions.share_id",
+        "n|col|public.relay_share_versions.version",
+        "e|uniqueness|public.relay_share_versions.share_id.version"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
         "relay_share_participants"
       ],
       "writes": [
@@ -300,6 +444,52 @@
         "n|tbl|public.relay_shares",
         "n|sch|public",
         "n|col|public.relay_share_participants.share_id",
+        "n|col|public.relay_shares.id",
+        "e|uniqueness|public.relay_shares.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "relay_share_placements"
+      ],
+      "writes": [
+        "s|fk|public.relay_share_placements.relay_share_placements_comment_id_relay_share_comments_id_fkey",
+        "n|fk|public.relay_share_placements.relay_share_placements_comment_id_relay_share_comments_id_fkey",
+        "e|fk|public.relay_share_placements.relay_share_placements_comment_id_relay_share_comments_id_fkey",
+        "n|con|public.relay_share_placements.relay_share_placements_comment_id_relay_share_comments_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.relay_share_placements",
+        "n|sch|public",
+        "n|tbl|public.relay_share_comments",
+        "n|sch|public",
+        "n|col|public.relay_share_placements.comment_id",
+        "n|col|public.relay_share_comments.id",
+        "e|uniqueness|public.relay_share_comments.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "relay_share_versions"
+      ],
+      "writes": [
+        "s|fk|public.relay_share_versions.relay_share_versions_share_id_relay_shares_id_fkey",
+        "n|fk|public.relay_share_versions.relay_share_versions_share_id_relay_shares_id_fkey",
+        "e|fk|public.relay_share_versions.relay_share_versions_share_id_relay_shares_id_fkey",
+        "n|con|public.relay_share_versions.relay_share_versions_share_id_relay_shares_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.relay_share_versions",
+        "n|sch|public",
+        "n|tbl|public.relay_shares",
+        "n|sch|public",
+        "n|col|public.relay_share_versions.share_id",
         "n|col|public.relay_shares.id",
         "e|uniqueness|public.relay_shares.id"
       ]
@@ -329,6 +519,33 @@
       "row": {
         "schema": "public",
         "name": "relay_share_participants",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "relay_share_placements",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "relay_share_sessions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "relay_share_versions",
         "isRlsEnabled": false,
         "entityType": "tables"
       }
@@ -397,6 +614,22 @@
         "table": "relay_share_comments",
         "name": "client_id",
         "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_comments",
+        "name": "version",
+        "type": "integer",
         "typeSchema": null,
         "notNull": true,
         "dimensions": 0,
@@ -510,7 +743,55 @@
         "name": "seq",
         "type": "bigint",
         "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_comments",
+        "name": "sent_body",
+        "type": "varchar(10000)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_comments",
+        "name": "sent_deleted",
+        "type": "boolean",
+        "typeSchema": null,
         "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_comments",
+        "name": "sent_at",
+        "type": "timestamp(3) with time zone",
+        "typeSchema": null,
+        "notNull": false,
         "dimensions": 0,
         "default": null,
         "generated": null,
@@ -686,7 +967,39 @@
         "name": "token_hash",
         "type": "char(64)",
         "typeSchema": null,
-        "notNull": true,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_participants",
+        "name": "account_user_id",
+        "type": "varchar(191)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_participants",
+        "name": "account_email",
+        "type": "varchar(320)",
+        "typeSchema": null,
+        "notNull": false,
         "dimensions": 0,
         "default": null,
         "generated": null,
@@ -718,7 +1031,7 @@
         "name": "seq",
         "type": "bigint",
         "typeSchema": null,
-        "notNull": true,
+        "notNull": false,
         "dimensions": 0,
         "default": null,
         "generated": null,
@@ -746,8 +1059,280 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "relay_share_participants",
-        "name": "last_seen_at",
+        "table": "relay_share_placements",
+        "name": "comment_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_placements",
+        "name": "version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_placements",
+        "name": "page",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_placements",
+        "name": "rect",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_placements",
+        "name": "rects",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_sessions",
+        "name": "token_hash",
+        "type": "char(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_sessions",
+        "name": "user_id",
+        "type": "varchar(191)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_sessions",
+        "name": "name",
+        "type": "varchar(80)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_sessions",
+        "name": "email",
+        "type": "varchar(320)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_sessions",
+        "name": "created_at",
+        "type": "timestamp(3) with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_sessions",
+        "name": "expires_at",
+        "type": "timestamp(3) with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_versions",
+        "name": "share_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_versions",
+        "name": "version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_versions",
+        "name": "object_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_versions",
+        "name": "byte_size",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_versions",
+        "name": "sha256",
+        "type": "char(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_versions",
+        "name": "page_count",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_versions",
+        "name": "created_at",
         "type": "timestamp(3) with time zone",
         "typeSchema": null,
         "notNull": true,
@@ -881,70 +1466,6 @@
         "notNull": true,
         "dimensions": 0,
         "default": "0",
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "relay_shares",
-        "name": "object_key",
-        "type": "text",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "relay_shares",
-        "name": "byte_size",
-        "type": "bigint",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "relay_shares",
-        "name": "sha256",
-        "type": "char(64)",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "relay_shares",
-        "name": "page_count",
-        "type": "integer",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
         "generated": null,
         "identity": null,
         "entityType": "columns"
@@ -1141,6 +1662,37 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "relay_share_comments",
+        "name": "idx_share_comment_version",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "share_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "version",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "relay_share_participants",
         "name": "idx_share_participant_id",
         "nameExplicit": true,
@@ -1185,6 +1737,61 @@
           },
           {
             "value": "seq",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_participants",
+        "name": "idx_share_participant_account",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "account_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "share_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_sessions",
+        "name": "idx_share_session_user",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "user_id",
             "isExpression": false,
             "asc": true,
             "nullsFirst": false,
@@ -1293,6 +1900,28 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "relay_share_comments",
+        "name": "relay_share_comments_s94bZDABzoVs_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "share_id",
+          "version"
+        ],
+        "schemaTo": "public",
+        "tableTo": "relay_share_versions",
+        "columnsTo": [
+          "share_id",
+          "version"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "relay_share_participants",
         "name": "relay_share_participants_share_id_relay_shares_id_fkey",
         "nameExplicit": false,
@@ -1307,6 +1936,74 @@
         "onUpdate": "NO ACTION",
         "onDelete": "CASCADE",
         "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_placements",
+        "name": "relay_share_placements_comment_id_relay_share_comments_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "comment_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "relay_share_comments",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_versions",
+        "name": "relay_share_versions_share_id_relay_shares_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "share_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "relay_shares",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_placements",
+        "name": "relay_share_placements_pkey",
+        "columns": [
+          "comment_id",
+          "version"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_share_versions",
+        "name": "relay_share_versions_pkey",
+        "columns": [
+          "share_id",
+          "version"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
       }
     },
     {
@@ -1352,6 +2049,19 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "relay_share_sessions",
+        "name": "relay_share_sessions_pkey",
+        "columns": [
+          "token_hash"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "relay_shares",
         "name": "relay_shares_pkey",
         "columns": [
@@ -1379,11 +2089,11 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "relay_shares",
-        "name": "relay_shares_link_token_hash_key",
+        "table": "relay_share_versions",
+        "name": "relay_share_versions_object_key_key",
         "nameExplicit": false,
         "columns": [
-          "link_token_hash"
+          "object_key"
         ],
         "nullsNotDistinct": false,
         "entityType": "uniques"
@@ -1394,10 +2104,10 @@
       "row": {
         "schema": "public",
         "table": "relay_shares",
-        "name": "relay_shares_object_key_key",
+        "name": "relay_shares_link_token_hash_key",
         "nameExplicit": false,
         "columns": [
-          "object_key"
+          "link_token_hash"
         ],
         "nullsNotDistinct": false,
         "entityType": "uniques"
