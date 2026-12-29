@@ -17,7 +17,7 @@ import { ClearAnnotationsDialog } from './clear-annotations-dialog.tsx';
 import { useGroupInstructions, type GroupDraftChange } from './group-instructions.ts';
 import { markText, NoteQuote } from './note-content.tsx';
 import { NoteAttachButton, NoteEditButton, PdfNoteCard, TaskRemoveButton, type PdfNoteActions } from './pdf-suggestion.tsx';
-import { StrictMode, Suspense, lazy, useCallback, type ComponentProps, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Component, StrictMode, Suspense, lazy, useCallback, type ComponentProps, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ignorePattern, uncommittedFiles } from '../commit.ts';
@@ -197,6 +197,24 @@ const agoText = (timestamp: number) => Date.now() - timestamp < 60000 ? t('just 
 function sidebarUndoFocused() {
   return Boolean(document.activeElement?.closest('.sidebar-undo-notice'));
 }
+// Capture the actual focus owner immediately before React mutates the list.
+// A poll can remove it independently of Undo and its timeline refresh.
+type TaskListFocusProps = { shown: boolean; children: React.ReactNode; onLostFocus: () => void };
+class TaskListFocus extends Component<TaskListFocusProps, unknown, Element | null> {
+  getSnapshotBeforeUpdate() {
+    const active = document.activeElement;
+    return this.props.shown && active?.matches('.task-list-tools button, .task-list button') ? active : null;
+  }
+
+  componentDidUpdate(_props: TaskListFocusProps, _state: unknown, previous?: Element | null) {
+    if (!previous || (previous.isConnected && !previous.matches(':disabled'))) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || active === previous) this.props.onLostFocus();
+  }
+
+  render() { return this.props.children; }
+}
+
 function useMedia(query: string) {
   const subscribe = useCallback((onStoreChange: () => void) => {
     const media = window.matchMedia(query);
@@ -2383,8 +2401,8 @@ function App() {
       if (pinFocus.current === focus) pinFocus.current = null;
     }
   }
-  async function saveArchive(taskId: string, archived: boolean, beforeApply?: () => void) {
-    const mutation = sidebarMutations.register({ taskId, archived, archiveSeq: navigation.current.archiveSeq, beforeApply });
+  async function saveArchive(taskId: string, archived: boolean) {
+    const mutation = sidebarMutations.register({ taskId, archived, archiveSeq: navigation.current.archiveSeq });
     const saved = await action<Task>('/tasks/' + taskId + '/archive', { archived }, task => {
       // Commit the server's archive flag and recency before revalidating.
       // An older read or failed refresh must not undo the confirmed change.
@@ -2432,14 +2450,8 @@ function App() {
     if (archiveUndoBusySeq === notice.seq) return;
     setArchiveUndoBusySeq(notice.seq);
     const start = navigation.current;
-    const sidebarHasFocus = () => sidebarRef.current?.contains(document.activeElement) || sidebarUndoFocused();
-    let focusOrigin = start;
     try {
-      // A poll or the save response can remove the focused row or disable
-      // list actions before the refresh finishes and the notice disappears.
-      if (!await saveArchive(notice.taskId, false, () => {
-        if (sidebarHasFocus()) focusOrigin = navigation.current;
-      })) return;
+      if (!await saveArchive(notice.taskId, false)) return;
       await refresh(true);
       if (archiveUndoSeq.current !== notice.seq) return;
       // Removing the notice can clamp scrollTop in a later commit than the
@@ -2459,8 +2471,8 @@ function App() {
         setSelected(origin.selected);
         setPage(origin.page);
       }
-      // Recheck after the notice unmounts so a surviving focus owner wins.
-      if (sidebarHasFocus() || canRestoreUndoFocus(focusOrigin, current, document)) {
+      // The list already recovered its own focus when the snapshot committed.
+      if (sidebarUndoFocused()) {
         const expected = restore ? { ...origin, navSeq: start.navSeq + 1 } : current;
         undoFocus.current = { seq: notice.seq, taskId: notice.taskId, expected };
       }
@@ -4284,6 +4296,7 @@ function App() {
           </>}
         </>}
       </div>
+      <TaskListFocus shown={sidebarShown} onLostFocus={focusSidebarControl}>
       <div className="task-list-tools" role="group" aria-label={showArchived ? t('Archived tasks') : t('Tasks')}>
         <div className="task-search"><Icon name="search" size={14}/><input type="search" aria-label={t('Search tasks')} placeholder={showArchived ? t('Search archived tasks…') : t('Search tasks…')} title={t('Search task titles and instructions')} value={taskSearch} onChange={event => setTaskSearch(event.target.value)} onKeyDown={event => {
           if (event.key !== 'Escape') return;
@@ -4373,6 +4386,7 @@ function App() {
           </div>
         </div>;
       }) : <div className="task-list-empty" role="status">{searchTerms.length ? t('No matching tasks') : showArchived ? t('No archived tasks') : t('No tasks yet')}</div>}</nav>
+      </TaskListFocus>
       <SidebarUndoNotice floating={!sidebarShown} notice={archiveUndo} busy={archiveUndoBusy} onUndo={item => void undoArchiveTask(item)} onDismiss={dismissArchiveUndo}/>
       <div className="sidebar-status">
         {state && (!online || running > 0) && <div className={'host-status' + (online ? '' : ' reconnecting')} role="status" title={online ? t('Connected') : t('Reconnecting')}>

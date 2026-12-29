@@ -1614,17 +1614,20 @@ async function checkReducedMotionUndo() {
   }
 }
 
-async function checkUndoAfterArchiveSwitch(target, reducedMotion) {
-  const { page, context, holds, log } = await setupFixture({ viewport: { width: 820, height: 780 }, reducedMotion });
-  const pending = Promise.withResolvers();
+async function checkUndoAfterArchiveSwitch(target, reducedMotion, timing = 'success') {
+  const { page, context, holds, log, snapshot } = await setupFixture({ viewport: { width: 820, height: 780 }, reducedMotion });
+  const pending = Promise.withResolvers(), timeline = Promise.withResolvers();
   try {
     const opener = page.getByRole('button', { name: 'Show task list' });
     await opener.click();
     await archiveTask(page, 't-older');
     const notice = page.locator('.sidebar-undo-notice');
-    holds.archive = pending.promise;
-    await notice.getByRole('button', { name: 'Undo' }).press('Enter');
-    await expect.poll(() => log.archives.length).toBe(2);
+    await expect(notice).toBeVisible();
+    if (timing !== 'external') {
+      holds.archive = pending.promise;
+      await notice.getByRole('button', { name: 'Undo' }).press('Enter');
+      await expect.poll(() => log.archives.length).toBe(2);
+    }
     const toggle = page.locator('.archive-toggle');
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
@@ -1644,18 +1647,60 @@ async function checkUndoAfterArchiveSwitch(target, reducedMotion) {
     }
     await expect(stops[target]).toBeFocused();
     if (target === 'Undo' || target === 'Dismiss') await expect(stops[target]).toBeDisabled();
-    pending.resolve();
-    await expect(notice).toHaveCount(0);
+    const fallback = target === 'toggle' ? toggle : page.locator('.task-search input');
+    if (timing === 'external' || timing === 'poll-before-failure') {
+      snapshot.tasks.find(task => task.id === 't-older').archivedAt = undefined;
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    } else {
+      if (timing === 'delayed-timeline') holds.items.set('t-top', { once: true, promise: timeline.promise });
+      pending.resolve();
+    }
     await expect(row).toHaveCount(0);
+    if (timing === 'poll-before-failure' || timing === 'delayed-timeline') {
+      // The list already changed. Focus must recover while Undo is still busy.
+      if (timing === 'delayed-timeline') await expect.poll(() => holds.items.has('t-top')).toBe(false);
+      await expect(notice.locator('.sidebar-undo-button')).toBeDisabled();
+      await expect(fallback).toBeFocused();
+      if (timing === 'poll-before-failure') {
+        pending.resolve('fail');
+        await expect(page.getByText('Retry the undo.', { exact: true })).toBeVisible();
+      } else timeline.resolve();
+    }
+    await expect(notice).toHaveCount(0);
     await expect(actions).toBeDisabled();
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
     await afterRender(page);
-    await expect(target === 'toggle' ? toggle : page.locator('.task-search input')).toBeFocused();
+    await expect(fallback).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(page.locator('#task-sidebar')).toBeHidden();
     await expect(opener).toBeFocused();
   } finally {
     pending.resolve();
+    timeline.resolve();
+    await context.close();
+  }
+}
+
+async function checkRestoreAfterLeavingSidebar() {
+  const { page, context, snapshot } = await setupFixture();
+  try {
+    await archiveTask(page, 't-older');
+    const notice = page.locator('.sidebar-undo-notice');
+    await expect(notice).toBeVisible();
+    await page.locator('.archive-toggle').click();
+    const link = page.locator('[data-task="t-older"] .task-link');
+    await link.focus();
+    await expect(link).toBeFocused();
+    // A click on non-interactive text deliberately leaves focus on the body.
+    await page.getByText('Abstract tightened.').click();
+    await expect(page.locator('body')).toBeFocused();
+    snapshot.tasks.find(task => task.id === 't-older').archivedAt = undefined;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(link).toHaveCount(0);
+    await expect(notice).toHaveCount(0);
+    await afterRender(page);
+    await expect(page.locator('body')).toBeFocused();
+  } finally {
     await context.close();
   }
 }
@@ -2196,8 +2241,12 @@ async function checkUndoContext() {
 try {
   await checkResizedUndoFocus();
   await checkReducedMotionUndo();
+  await checkRestoreAfterLeavingSidebar();
   for (const motion of ['no-preference', 'reduce']) {
     for (const target of ['toggle', 'actions', 'link', 'more', 'Undo', 'Dismiss']) await checkUndoAfterArchiveSwitch(target, motion);
+    for (const timing of ['external', 'poll-before-failure', 'delayed-timeline']) {
+      for (const target of ['toggle', 'actions', 'link', 'more']) await checkUndoAfterArchiveSwitch(target, motion, timing);
+    }
     for (const action of ['Undo', 'Dismiss']) {
       for (const pending of [false, true]) await checkCollapsedDrawerUndo(action, pending, motion);
     }

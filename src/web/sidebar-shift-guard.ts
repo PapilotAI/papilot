@@ -164,7 +164,7 @@ export function isOpenMenuTarget(target: EventTarget | null | undefined): boolea
 type SidebarSnapshot = { tasks: Pick<Task, 'id' | 'title' | 'archivedAt'>[]; pinnedTaskIds?: string[] };
 export type SidebarMutation = { taskId: string } & (
   | { pinned: boolean }
-  | { archived: boolean; archiveSeq: number; beforeApply?: () => void }
+  | { archived: boolean; archiveSeq: number }
   | { title: string }
   | { created: true }
 );
@@ -233,7 +233,6 @@ export class PendingSidebarMutations {
         // After a view switch, even this save's insertion or removal can
         // move a different task under the pointer. Retire it without exemption.
         const current = change.archiveSeq === archiveSeq;
-        change.beforeApply?.();
         onArchive?.(change.taskId, current);
         if (!current) continue;
       }
