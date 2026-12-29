@@ -320,12 +320,32 @@ for (const [current, expected] of [['claude-haiku-5-5', 'haiku'], ['custom-model
   });
 }
 
+test('Claude redacts private failed tool results even without a permission callback', async () => {
+  const fake = fakeClaude(async function* () {
+    for (const id of ['secret', 'isSecret']) {
+      const input = { questions: [{ question: 'Key?', [id]: true }] };
+      yield { type: 'assistant', message: { id, content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input }] } };
+      yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'private-value' }] } };
+    }
+  });
+  const agent = new ClaudeAgent(fake.load, () => null);
+  try {
+    await agent.start();
+    const seen = events(agent);
+    const { thread } = await agent.request('thread/start', { cwd: '/work' });
+    await agent.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: 'Edit' }] });
+    assert.equal((await completed(seen)).status, 'completed');
+    assert.deepEqual(seen.filter(event => event.method === 'item/completed').map(event => event.params.item.status), ['failed', 'failed']);
+    assert.doesNotMatch(JSON.stringify(seen), /private-value/);
+  } finally { agent.close(); }
+});
+
 for (const source of ['top-level', 'canUseTool only', 'subagent']) {
   test(`Claude forwards failed tool diagnostics without echoing secret answers or successful output (${source})`, async () => {
     const parent = source === 'subagent' ? 'delegate' : null;
     const fake = fakeClaude(async function* (options) {
-      for (const id of ['ask', 'secret', 'success']) {
-        const input = { questions: [{ question: 'Which section?', isSecret: id === 'secret' }] };
+      for (const id of ['ask', 'secret', 'isSecret', 'success']) {
+        const input = { questions: [{ question: 'Which section?', secret: id === 'secret', isSecret: id === 'isSecret' }] };
         if (source !== 'canUseTool only') yield { type: 'assistant', parent_tool_use_id: parent, message: { id, content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input }] } };
         const result = await options.canUseTool('AskUserQuestion', input, { signal: new AbortController().signal, toolUseID: id });
         const text = id === 'ask' ? 'Could not deliver answer' : result.updatedInput.answers['Which section?'];
@@ -347,9 +367,10 @@ for (const source of ['top-level', 'canUseTool only', 'subagent']) {
       assert.deepEqual(items.map(item => [item.id, item.text, item.status, item.detail]), [
         ['ask', 'AskUserQuestion', 'failed', 'Could not deliver answer'],
         ['secret', 'AskUserQuestion', 'failed', undefined],
+        ['isSecret', 'AskUserQuestion', 'failed', undefined],
         ['success', 'AskUserQuestion', 'completed', undefined],
       ]);
-      assert.equal(requests[1].params.questions[0].isSecret, true);
+      assert.deepEqual(requests.map(request => request.params.questions[0].isSecret), [undefined, true, true, undefined]);
       assert.doesNotMatch(JSON.stringify(seen), /private-value/);
     } finally { agent.close(); }
   });

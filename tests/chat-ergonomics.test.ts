@@ -4,10 +4,10 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AgentQuestion, TimelineItem } from '../src/shared.ts';
 import { resolveQuoteOffset } from '../src/web/chat-search.ts';
-import { formulaSource, renderedRange, sourceBetween, type TextPiece } from '../src/web/formula-text.ts';
+import { formulaSource, renderedRange, sourceBetween, withWholeFormulas, type TextPiece } from '../src/web/formula-text.ts';
 import { AnsweredQuestions } from '../src/web/question-card.tsx';
 import { answerPayload, answersTo, chooseOption, digitOf, isAnswered, nextOpenQuestion, questionFocusTarget, takesOwnAnswer, typingPauseLeft, writeAnswer } from '../src/web/question-draft.ts';
-import { canScrollInDirection, ScrollFollow } from '../src/web/scroll-follow.ts';
+import { canScrollInDirection, ScrollFollow, verticalDelta } from '../src/web/scroll-follow.ts';
 import { ComposerDraft, InactiveTaskError } from '../src/web/composer.ts';
 import { answersReplaceTool, apartFromFailures, dispatchRows, openTurns, toolState, turnProcesses } from '../src/web/turn-process.ts';
 
@@ -42,6 +42,39 @@ test('copy and quote keep TeX comments, indentation and the final line break ins
     const parts = [{ start: 0, end: 5, source, formula: true }];
     assert.equal(sourceBetween(parts, 1, 2), expected);
     assert.deepEqual(resolveQuoteOffset(parts, 'a=b+c', expected), { start: 0, end: 5 });
+  }
+});
+
+test('only an active comment on the last TeX line needs a newline before the delimiter', () => {
+  for (const [tex, comment] of [
+    ['a % first\n  + b % last', true], ['a % first\n  + b', false], ['a % last\n', false],
+    ['a \\%', false], ['a \\\\%', true], ['a \\\\\\%', false], ['a \\% % last', true],
+  ] as const) {
+    for (const display of [false, true]) {
+      const formula = { querySelector: () => ({ textContent: tex }), classList: { contains: () => display } } as unknown as Element;
+      const body = tex + (comment ? '\n' : '');
+      assert.equal(formulaSource(formula), display ? '\\[' + body + '\\]' : '$' + body + '$');
+    }
+  }
+});
+
+test('a selection ending at the first rendered glyph excludes hidden MathML until it takes a character', () => {
+  const glyphs = { textContent: 'a+b' };
+  const formula = { closest: () => null, querySelector: (selector: string) => selector === '.katex-html' ? glyphs : null };
+  for (const endOffset of [0, 1]) {
+    let end = '', prefix = '';
+    const inside = {
+      selectNodeContents(node: unknown) { prefix = node === glyphs ? '' : 'hidden MathML'; },
+      setEnd(_node: unknown, offset: number) { prefix += glyphs.textContent.slice(0, offset); },
+      toString: () => prefix,
+    };
+    const selected = {
+      startContainer: { ownerDocument: { createRange: () => inside } },
+      endContainer: { parentElement: { closest: () => formula } }, endOffset,
+      cloneRange: () => ({ setEndBefore: () => { end = 'before'; }, setEndAfter: () => { end = 'after'; } }),
+    };
+    withWholeFormulas(selected as unknown as Range);
+    assert.equal(end, endOffset ? 'after' : 'before');
   }
 });
 
@@ -81,6 +114,31 @@ test('any scroll up stops following; only coming back to the end resumes', () =>
   assert.equal(follow.following, false, '50 px from the end is still reading');
   box.scrollTop = 862; follow.scrolled(box);
   assert.equal(follow.following, true);
+});
+
+test('touch and wheel gestures ignore vertical drift during horizontal scrolling', () => {
+  assert.equal(verticalDelta(145, -10), 0);
+  assert.equal(verticalDelta(-145, 10), 0);
+  assert.equal(verticalDelta(10, -145), -145);
+  assert.equal(verticalDelta(-10, 145), 145);
+});
+
+test('rebound before scrollend stays paused, while a downward gesture or scrollbar resumes', () => {
+  const box = { scrollTop: 600, scrollHeight: 1000, clientHeight: 400 };
+  for (const gesture of ['down', 'scrollbar']) {
+    const follow = new ScrollFollow(true);
+    follow.moved(box);
+    follow.up(box);
+    for (const distance of [30, 27, 22]) {
+      box.scrollTop = 600 - distance;
+      follow.scrolled(box);
+      assert.equal(follow.following, false);
+    }
+    if (gesture === 'down') follow.down(box);
+    else { follow.settled(); box.scrollTop += 1; follow.scrolled(box); }
+    assert.equal(follow.following, true);
+    box.scrollTop = 600;
+  }
 });
 
 test('content that shrinks or grows is not the author scrolling', () => {

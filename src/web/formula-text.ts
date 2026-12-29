@@ -14,8 +14,14 @@ export function formulaOf(node: Node | null): HTMLElement | null {
 
 /** A formula as LaTeX with its delimiters, or null when KaTeX kept no source. */
 export function formulaSource(formula: Element): string | null {
-  const tex = formula.querySelector('annotation[encoding="application/x-tex"]')?.textContent;
+  let tex = formula.querySelector('annotation[encoding="application/x-tex"]')?.textContent;
   if (!tex?.trim()) return null;
+  // KaTeX may trim the newline ending a comment. Skip escaped characters
+  // in pairs so that \% is literal but \\% starts a comment.
+  for (let i = Math.max(tex.lastIndexOf('\n'), tex.lastIndexOf('\r')) + 1; i < tex.length; i++) {
+    if (tex[i] === '\\') i++;
+    else if (tex[i] === '%') { tex += '\n'; break; }
+  }
   return formula.classList.contains('katex-display') ? `\\[${tex}\\]` : `$${tex}$`;
 }
 
@@ -63,17 +69,21 @@ const NOT_TEXT = '.message-actions, .markdown-code-actions, .markdown-table-acti
 const KEPT_ATTRIBUTES = new Set(['colspan', 'rowspan', 'start']);
 
 /** Grows a range so that a formula it cuts through is whole, and one it only touches is out. */
-function withWholeFormulas(selected: Range): Range {
+export function withWholeFormulas(selected: Range): Range {
+  const first = formulaOf(selected.startContainer), last = formulaOf(selected.endContainer);
+  if (!first && !last) return selected;
   const range = selected.cloneRange(), doc = selected.startContainer.ownerDocument!;
-  const first = formulaOf(range.startContainer), last = formulaOf(range.endContainer);
   if (first) {
     const inside = doc.createRange();
-    inside.setStart(range.startContainer, range.startOffset); inside.setEndAfter(first);
+    inside.selectNodeContents(first.querySelector('.katex-html') ?? first);
+    inside.setStart(range.startContainer, range.startOffset);
     if (inside.toString()) range.setStartBefore(first); else range.setStartAfter(first);
   }
   if (last) {
     const inside = doc.createRange();
-    inside.setStartBefore(last); inside.setEnd(selected.endContainer, selected.endOffset);
+    // The hidden MathML precedes even the first visible glyph.
+    inside.selectNodeContents(last.querySelector('.katex-html') ?? last);
+    inside.setEnd(selected.endContainer, selected.endOffset);
     if (inside.toString()) range.setEndAfter(last); else range.setEndBefore(last);
   }
   return range;
@@ -99,14 +109,17 @@ function clean(root: HTMLElement) {
   });
 }
 
-/** The selection as text and HTML with its formulas as LaTeX, or null when it has none. */
+/** The selection as text and HTML with its formulas as LaTeX, or null to copy natively. */
 export function selectionWithFormulas(selection: Selection): { text: string; html: string } | null {
   if (selection.isCollapsed || !selection.rangeCount) return null;
   const doc = selection.getRangeAt(0).startContainer.ownerDocument!, holder = doc.createElement('div');
   let found = false;
   for (let index = 0; index < selection.rangeCount; index++) {
-    const part = doc.createElement('div');
-    part.append(withWholeFormulas(selection.getRangeAt(index)).cloneContents());
+    const part = doc.createElement('div'), selected = selection.getRangeAt(index);
+    const range = withWholeFormulas(selected);
+    // Even when the only formula was excluded, native copy would include its MathML.
+    if (range !== selected) found = true;
+    part.append(range.cloneContents());
     for (const formula of part.querySelectorAll('.katex-display, .katex')) {
       if (!part.contains(formula)) continue;
       const source = formulaSource(formula);

@@ -136,9 +136,30 @@ async function formulas() {
   console.log('PASS: Formulas copy and quote as LaTeX, and their highlights hold');
 }
 
+async function adjacentFormulas() {
+  const { page, panel, context } = await open({ items: [at('math', 'assistant', 'Before $a + b$ between $c + d$ after.', 1)] });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  const glyph = panel.locator('.katex-html .mathnormal').first();
+  await expect(glyph).toHaveText('a');
+  for (const offset of [0, 1]) {
+    await glyph.evaluate((el, offset) => {
+      const range = document.createRange();
+      range.setStart(el.closest('p').firstChild, 0);
+      range.setEnd(el.firstChild, offset);
+      document.getSelection().removeAllRanges();
+      document.getSelection().addRange(range);
+    }, offset);
+    await page.keyboard.press('ControlOrMeta+c');
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    assert.equal(copied.trim(), offset ? 'Before $a + b$' : 'Before');
+  }
+  await context.close();
+  console.log('PASS: Copy expands a selected glyph but excludes a formula at the selection edge');
+}
+
 async function multilineFormulas() {
   const inline = 'x = y % inline step\n+z';
-  const display = 'a = b % first step\n  + c';
+  const display = 'a = b % first step\n  + c % last step';
   const cases = '\\begin{cases}\n  x & x > 0 \\\\\n  0 & x \\le 0\n\\end{cases}';
   const text = `Start   with $${inline}$ here.\n\n$$\n${display}\n$$\n\nThen use\n\n$$\n${cases}\n$$\n\nDone.`;
   const { page, panel, context, messages, composer } = await open({ items: [at('math', 'assistant', text, 1)] });
@@ -147,14 +168,14 @@ async function multilineFormulas() {
   await select(page, 'Start', 'Done.');
   await page.keyboard.press('ControlOrMeta+c');
   const copied = await page.evaluate(() => navigator.clipboard.readText());
-  assert.equal(copied.replace(/\r\n/g, '\n'), `Start with $${inline}$ here.\n\n\\[${display}\\]\n\nThen use\n\n\\[${cases}\\]\n\nDone.`);
+  assert.equal(copied.replace(/\r\n/g, '\n'), `Start with $${inline}$ here.\n\n\\[${display}\n\\]\n\nThen use\n\n\\[${cases}\\]\n\nDone.`);
   await panel.getByRole('button', { name: /Annotate/ }).click();
   await page.keyboard.type('Check the steps.');
   await composer.fill('Review');
   await page.getByRole('button', { name: 'Send instructions' }).click();
   await expect.poll(() => messages.length).toBe(1);
   const quote = messages[0].notes[0].quote;
-  for (const source of [`$${inline}$`, `\\[${display}\\]`, `\\[${cases}\\]`]) assert.ok(quote.includes(source), quote);
+  for (const source of [`$${inline}$`, `\\[${display}\n\\]`, `\\[${cases}\\]`]) assert.ok(quote.includes(source), quote);
   await context.close();
   console.log('PASS: Clipboard and annotation quotes preserve multiline LaTeX comments and indentation');
 }
@@ -371,6 +392,25 @@ async function shortPanels() {
   console.log('PASS: Short panels keep question options, Continue and composer controls reachable');
 }
 
+async function horizontalTouch() {
+  const code = at('wide', 'assistant', '~~~\n' + 'wide line '.repeat(60) + '\n~~~', 150_000);
+  const { page, panel, context } = await open({ items: [...long, code], mobile: true, viewport: { width: 390, height: 844 } });
+  const pre = panel.locator('.markdown-code pre'), box = panel.locator('.messages');
+  const fromEnd = () => box.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+  await pre.click({ trial: true });
+  await expect.poll(fromEnd).toBeLessThan(2);
+  const touch = await context.newCDPSession(page), rect = await pre.boundingBox();
+  const x = rect.x + rect.width - 25, y = rect.y + rect.height / 2;
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x - 145, y: y + 10 }] });
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect.poll(() => pre.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+  assert.ok(await fromEnd() < 2);
+  await expect(panel.getByRole('button', { name: 'Latest messages' })).toBeHidden();
+  await context.close();
+  console.log('PASS: A horizontal swipe in wide code leaves chat follow enabled');
+}
+
 async function scrolling() {
   const failed = at('check', 'command', 'chktex main.tex', 150_000, { status: 'failed', detail: 'Warning on the next line.\n'.repeat(100) });
   const app = await open({ items: [...long, failed] }), { page, panel, context } = app;
@@ -435,7 +475,14 @@ async function scrolling() {
   await expect(output).toBeHidden();
 
   // A small scroll up is enough, well inside the old 140 px.
-  await box.hover(); await page.mouse.wheel(0, -30);
+  await box.hover();
+  // Wait through the macOS rebound before adding text. A brief pause at
+  // the start of the wheel gesture alone is not enough.
+  await box.evaluate(el => {
+    el.addEventListener('scrollend', () => { el.dataset.settled = 'yes'; }, { once: true });
+  });
+  await page.mouse.wheel(0, -30);
+  await expect(box).toHaveAttribute('data-settled', 'yes');
   await expect(latest).toBeVisible();
   const top = await box.evaluate(el => el.scrollTop);
   await grow('Arrived while reading.');
@@ -948,7 +995,7 @@ async function mobile(theme) {
 
 try {
   // Each part has a page of its own; name some on the command line to run only those.
-  const parts = { formulas, multilineFormulas, copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  const parts = { formulas, adjacentFormulas, multilineFormulas, horizontalTouch, copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
   // Some scenarios already open several workspaces. Starting all of them
   // together can starve the upload and keyboard timers on shared runners.
   for (const name of named.length ? named : Object.keys(parts)) await parts[name]();

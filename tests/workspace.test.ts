@@ -2147,11 +2147,12 @@ test('several answers reach the agent, and answers stay in the conversation once
       ['declined', { output: 'Could not deliver answer' }],
       ['interrupted', { error: { message: 'Could not deliver answer' } }],
     ] as const) {
-      for (const isSecret of [false, true]) {
-        const id = status + '-' + isSecret, item = { ...call, id };
+      for (const flag of ['public', 'secret', 'isSecret']) {
+        const isSecret = flag !== 'public';
+        const id = status + '-' + flag, item = { ...call, id };
         const params = { threadId: 'claude-thread', turnId: 'turn-new' };
         claude.emit('notification', { method: 'item/started', params: { ...params, item } });
-        f.workspace.answer(ask(id, [{ id: 'q', question: 'Which section?', isSecret }], id).id, { answers: { q: isSecret ? 'secret-value' : 'Model' } });
+        f.workspace.answer(ask(id, [{ id: 'q', question: 'Which section?', secret: flag === 'secret', isSecret: flag === 'isSecret' }], id).id, { answers: { q: isSecret ? 'secret-value' : 'Model' } });
         const result = isSecret ? { ...diagnostic, detail: 'Rejected secret-value', output: 'secret-value' } : diagnostic;
         claude.emit('notification', { method: 'item/completed', params: { ...params, item: { ...item, status, ...result } } });
         const saved = f.store.item(f.task.id, f.task.id + ':turn-new:' + id)!;

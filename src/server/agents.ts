@@ -10,7 +10,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AccountInfo, ModelInfo, Options, PermissionResult, SDKMessage, SDKRateLimitInfo, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { agyEnvironment, listAgyModels, type AgyModel } from '../../bin/agy-cli.mjs';
-import { AGENT_NAMES, type AgentQuestionOption, type TaskPermissions, type TaskPermissionOption } from '../shared.ts';
+import { AGENT_NAMES, isSecretQuestion, type AgentQuestion, type TaskPermissions, type TaskPermissionOption } from '../shared.ts';
 import { DATA, ROOT } from './paths.ts';
 import { readInlineImage } from './attachments.ts';
 import { ClaudeText } from './claude-text.ts';
@@ -480,19 +480,19 @@ export class ClaudeAgent extends Adapter {
           // Calls still reaching this callback require a decision, including
           // explicit ask rules and managed approvals in bypassPermissions mode.
           const id = randomUUID(), question = name === 'AskUserQuestion' && Array.isArray(input.questions);
-          const questions = question ? (input.questions as { question: string; header?: string; options?: AgentQuestionOption[]; multiSelect?: boolean; isSecret?: boolean }[]) : [];
+          const questions = question ? (input.questions as Omit<AgentQuestion, 'id'>[]) : [];
           // The SDK can ask without a top-level tool_use, including from a
           // subagent. Its result still belongs to the author's answer.
           if (question) {
             tools.questions.add(toolUseID);
             tools.items.set(toolUseID, toolItem(toolUseID, name, {}));
-            if (questions.some(q => q.isSecret)) tools.secret.add(toolUseID);
+            if (questions.some(isSecretQuestion)) tools.secret.add(toolUseID);
           }
           this.approvals.set(id, { resolve, input, kind: question ? 'question' : 'tool', questions: questions.map(q => q.question) });
           signal.addEventListener('abort', () => { if (this.approvals.delete(id)) { resolve({ behavior: 'deny', message: 'The turn was stopped.' }); this.notify('serverRequest/resolved', { threadId: turn.threadId, requestId: id }); } }, { once: true });
           const shown = toolItem(id, name, input);
           this.emit('request', question
-            ? { id, method: 'item/tool/requestUserInput', params: { threadId: turn.threadId, turnId: turn.id, itemId: toolUseID, questions: questions.map((q, index) => ({ id: String(index), header: q.header, question: q.question, options: q.options, ...(q.multiSelect ? { multiSelect: true } : {}), ...(q.isSecret ? { isSecret: true } : {}) })) } }
+            ? { id, method: 'item/tool/requestUserInput', params: { threadId: turn.threadId, turnId: turn.id, itemId: toolUseID, questions: questions.map((q, index) => ({ id: String(index), header: q.header, question: q.question, options: q.options, ...(q.multiSelect ? { multiSelect: true } : {}), ...(isSecretQuestion(q) ? { isSecret: true } : {}) })) } }
             : { id, method: shown.type === 'fileChange' ? 'item/fileChange/requestApproval' : 'item/commandExecution/requestApproval', params: { threadId: turn.threadId, turnId: turn.id, reason: title || decisionReason || `${this.name} wants to use ${name}.`, command: shown.type === 'commandExecution' ? shown.command : shown.type === 'fileChange' ? `Edit ${(shown.changes as { path: string }[])[0].path}` : shown.text, ...(shown.type === 'fileChange' ? { paths: (shown.changes as { path: string }[]).map(c => c.path) } : {}) } });
         }),
       };
@@ -528,7 +528,7 @@ export class ClaudeAgent extends Adapter {
         if (block.type === 'text' && block.text.trim()) this.item(turn, { id: texts.complete(message.message.id, index, block.text, message.uuid), type: 'agentMessage', text: block.text });
         else if (block.type === 'tool_use') {
           const input = block.input as Record<string, any>, item = toolItem(block.id, block.name, input);
-          if (block.name === 'AskUserQuestion' && Array.isArray(input.questions) && input.questions.some(q => q?.isSecret)) tools.secret.add(block.id);
+          if (block.name === 'AskUserQuestion' && Array.isArray(input.questions) && input.questions.some(isSecretQuestion)) tools.secret.add(block.id);
           tools.items.set(block.id, item);
           this.item(turn, item, false);
         }

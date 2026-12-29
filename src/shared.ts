@@ -305,7 +305,7 @@ export interface Skill { output?: 'annotations'; id: string; name: string; descr
 // isOther: false; multiSelect lets several options answer one question.
 export interface AgentQuestionOption { label: string; description?: string }
 export interface AgentQuestion { id: string; header?: string; question: string; options?: AgentQuestionOption[]; multiSelect?: boolean; isOther?: boolean; isSecret?: boolean; secret?: boolean }
-export const isSecretQuestion = (question: AgentQuestion) => Boolean(question.isSecret || question.secret);
+export const isSecretQuestion = (question: Pick<AgentQuestion, 'isSecret' | 'secret'>) => Boolean(question?.isSecret || question?.secret);
 // Drafts and replies use object keys, so IDs must be distinct strings.
 export function hasUniqueQuestionIds(questions: readonly AgentQuestion[]): boolean {
   if (!Array.isArray(questions)) return false;

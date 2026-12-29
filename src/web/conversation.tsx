@@ -57,7 +57,7 @@ import { preserveReadingPosition } from './preserve-reading-position.ts';
 import { AnsweredQuestions, ComposerNotice, hasVisibleOverlay, questionsOf, RequestCard, useDockedRequests } from './question-card.tsx';
 import './question-card.css';
 import type { AnswerDraft } from './question-draft.ts';
-import { canScrollInDirection, distanceFromEnd, RESUME_DISTANCE_PX, ScrollFollow } from './scroll-follow.ts';
+import { canScrollInDirection, distanceFromEnd, RESUME_DISTANCE_PX, ScrollFollow, verticalDelta } from './scroll-follow.ts';
 import { answersReplaceTool, apartFromFailures, openTurns, toolState, turnOf, turnProcesses, type TurnProcess } from './turn-process.ts';
 
 const draftSkillClearedListeners = new Map<string, Set<(skillId: string) => void>>();
@@ -762,21 +762,38 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
       if (follow.following !== before) followScroll();
     }
     function onWheel(event: React.WheelEvent) {
-      if (!event.ctrlKey && Math.abs(event.deltaY) > Math.abs(event.deltaX)) scrollIntent(event.deltaY, event.target);
+      if (!event.ctrlKey) scrollIntent(verticalDelta(event.deltaX, event.deltaY), event.target);
     }
-    const touchY = useRef<number | null>(null);
-    function onTouchStart(event: React.TouchEvent) { touchY.current = event.touches.length === 1 ? event.touches[0].clientY : null; }
+    const lastTouch = useRef<React.Touch | null>(null);
+    function onTouchStart(event: React.TouchEvent) { lastTouch.current = event.touches.length === 1 ? event.touches[0] : null; }
     function onTouchMove(event: React.TouchEvent) {
-      if (touchY.current === null) return;
-      const y = event.touches[0].clientY, moved = touchY.current - y;
-      if (Math.abs(moved) > 3) { touchY.current = y; scrollIntent(moved, event.target); }
+      if (!lastTouch.current || event.touches.length !== 1) return;
+      const next = event.touches[0], dx = lastTouch.current.clientX - next.clientX, dy = lastTouch.current.clientY - next.clientY;
+      if (Math.max(Math.abs(dx), Math.abs(dy)) > 3) {
+        lastTouch.current = next;
+        scrollIntent(verticalDelta(dx, dy), event.target);
+      }
     }
     function onScrollKey(event: React.KeyboardEvent) {
       const target = event.target as Element;
       if (event.defaultPrevented || target.closest('input, textarea, select')) return;
-      if (['PageUp', 'Home', 'ArrowUp'].includes(event.key) || (event.key === ' ' && event.shiftKey && !target.closest('button, summary'))) scrollIntent(-1, target);
+      if (event.key === ' ' && !target.closest('button, summary')) scrollIntent(event.shiftKey ? -1 : 1, target);
+      else if (['PageUp', 'Home', 'ArrowUp'].includes(event.key)) scrollIntent(-1, target);
       else if (['PageDown', 'End', 'ArrowDown'].includes(event.key)) scrollIntent(1, target);
     }
+    // Older Safari has no scrollend. Keep the same gesture boundary there
+    // by waiting for scroll events to stop.
+    useEffect(() => {
+      const box = scroller.current;
+      if (!box || 'onscrollend' in viewOf(box)) return;
+      let timer: ReturnType<typeof setTimeout>;
+      const scrolling = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => follow.settled(), 100);
+      };
+      box.addEventListener('scroll', scrolling);
+      return () => { clearTimeout(timer); box.removeEventListener('scroll', scrolling); };
+    }, [follow]);
     function onScrolled() {
       const box = scroller.current;
       // A hidden chat has no size, and its scroll is not the author's.
@@ -1874,7 +1891,9 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
     return <ImageLightboxScopeProvider taskId={task.id}><section ref={panelRef} id={primary ? 'conversation-panel' : undefined} className="activity-panel" aria-label={t('{agent} conversation', { agent: agentName(task) })}>
       <div ref={historyRef} className={hasMinimap ? 'conversation-history has-minimap' : 'conversation-history'}>
         {searchOpen && <ChatFind inputRef={searchInputRef} query={searchQuery} matches={{ current: searchTotal ? searchIndex + 1 : 0, total: searchTotal }} onQuery={setSearchQuery} onNext={previous => jumpToSearchMatch(searchIndex + (previous ? -1 : 1))} onClose={closeSearch}/>}
-        <div className="messages" ref={scroller}  onWheel={onWheel} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onKeyDown={onScrollKey} onScroll={onScrolled}><div ref={threadRef} className="thread" onCopy={copyWithFormulas}>
+        <div className="messages" ref={scroller} onPointerDown={() => follow.settled()}
+          onWheel={onWheel} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onKeyDown={onScrollKey} onScroll={onScrolled} onScrollEnd={() => follow.settled()}>
+          <div ref={threadRef} className="thread" onCopy={copyWithFormulas}>
         {loading && <p className="muted" role="status">{t('Loading conversation…')}</p>}
         {loadError && <div className="conversation-error" role="alert"><p>{loadError}</p><button className="button secondary compact" onClick={retry}>{t('Retry conversation')}</button></div>}
         {relatedTasks.map(related => {
