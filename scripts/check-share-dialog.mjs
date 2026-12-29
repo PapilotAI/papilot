@@ -1,11 +1,12 @@
 // Share for review in the real workspace: a real LaTeX build, the app's own
 // share routes and the fake share service in development mode. Drives the
 // dialog through the desktop's Connect sign-in, creating a link whose upload
-// fails and is retried, reviewers commenting, another document's link, a
-// reviewer's edit to a note the author changed, a newer PDF getting a link of
-// its own, a sync error, stopping (with where keyboard focus goes) and a
-// paper that does not compile, at desktop and phone sizes in light and dark
-// themes.
+// fails and is retried, reviewers sending comments, another document's link, a
+// reviewer's edit to a note the author changed, a newer PDF becoming the
+// link's next version (uploading, failed, out of storage, retried), a PDF that
+// does not compile, a link of its own for the PDF shown, a sync error,
+// stopping (with where keyboard focus goes) and a paper that does not compile,
+// at desktop and phone sizes in light and dark themes.
 //   node --import tsx scripts/check-share-dialog.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -195,7 +196,7 @@ try {
       await expect(dialog.getByRole('alert')).toHaveCount(0);
       const linkUrl = await link.inputValue();
       const [share] = paper.shares.shares.values();
-      assert.equal(share.pdf?.pageCount, 1, 'creating a link uploads the PDF shown');
+      assert.deepEqual(share.versions.map(version => [version.version, version.pdf.pageCount]), [[1, 1]], 'creating a link uploads the PDF shown as its first version');
       assert.ok(Date.parse(share.expiresAt) - Date.now() < 8 * 86_400_000, 'the chosen expiry reaches the service');
       await firstLink.getByRole('button', { name: 'Copy link' }).click();
       await expect(firstLink.getByRole('status')).toHaveText('Link copied');
@@ -212,21 +213,30 @@ try {
       assert.equal(await opened.evaluate(() => window.opener), null);
       await opened.close();
       await expect(firstLink.getByText(/^Shared /)).toBeVisible();
-      // The PDF shown is the one shared: nothing more to share.
-      await expect(dialog.getByRole('button', { name: 'Share current PDF' })).toHaveCount(0);
+      // The PDF shown is the one shared: nothing more to share, and a link with one PDF has no version to name.
+      await expect(dialog.getByRole('button', { name: 'Update shared PDF' })).toHaveCount(0);
+      await expect(dialog.getByRole('button', { name: 'New link for this PDF' })).toHaveCount(0);
       await expect(dialog.getByRole('button', { name: 'Create link' })).toHaveCount(0);
+      await expect(firstLink.getByText(/^Version \d/)).toHaveCount(0);
 
-      // Reviewers comment in their browsers; checking brings their comments in as notes.
+      // Reviewers comment in their browsers. Until one sends, the author sees nothing of them: no name, no count.
       const token = FakeShareServer.token(linkUrl);
       const ada = await new FakeReviewer(paper.shares, token).join('Ada Lovelace');
       const grace = await new FakeReviewer(paper.shares, token).join('Grace Hopper');
       const first = await ada.comment({ page: 0, rect: [0.2, 0.2, 0.5, 0.23], body: 'Say which reviewers you mean.' });
       await ada.comment({ page: 0, rect: [0.2, 0.3, 0.5, 0.33], body: 'This paragraph could be shorter.' });
       await grace.comment({ page: 0, rect: [0.2, 0.4, 0.4, 0.42], body: 'Typo here.' });
+      const reviewers = firstLink.getByRole('list', { name: 'Reviewers' });
+      await firstLink.getByRole('button', { name: 'Check now' }).click();
+      await expect(firstLink.getByText(/^Checked for comments/)).toBeVisible();
+      await expect(reviewers).toHaveCount(0);
+      assert.equal(paper.runtime.store.annotations('paper').filter(note => note.share).length, 0, 'nothing unsent is a note');
+      // They send; checking brings their comments in as notes.
+      await ada.send();
+      await grace.send();
       // Ada signed in: the author sees the verified address of her account with her name.
       paper.shares.account([...paper.shares.shares.keys()][0], ada.participantId, 'ada.lovelace@example.org');
       await firstLink.getByRole('button', { name: 'Check now' }).click();
-      const reviewers = firstLink.getByRole('list', { name: 'Reviewers' });
       await expect(reviewers.getByRole('listitem')).toHaveCount(2);
       await expect(reviewers.getByRole('listitem').filter({ hasText: 'Ada Lovelace' })).toContainText('2 comments');
       await expect(reviewers.getByRole('listitem').filter({ hasText: 'Ada Lovelace' })).toContainText('ada.lovelace@example.org');
@@ -273,6 +283,7 @@ try {
       const note = imported().find(item => item.share.commentId === first.body.commentId);
       paper.runtime.store.saveAnnotation({ ...note, comment: 'Say which reviewers you mean (done).' });
       await ada.edit(first.clientId, 'Say which reviewers, and how many.');
+      await ada.send();
       await firstLink.getByRole('button', { name: 'Check now' }).click();
       await expect.poll(() => imported().length).toBe(4);
       assert.equal(paper.runtime.store.findAnnotation('paper', note.id)?.comment, 'Say which reviewers you mean (done).');
@@ -280,19 +291,100 @@ try {
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
 
-      // A newer PDF gets a link of its own; the earlier link keeps its PDF.
-      fs.appendFileSync(path.join(paper.root, 'paper/sections/intro.tex'), '\nA sentence added after sharing.\n');
+      // The author writes on. The link says that the PDF here is not the one it shares, and can take it as its next version.
+      const intro = path.join(paper.root, 'paper/sections/intro.tex');
+      fs.appendFileSync(intro, '\nA sentence added after sharing.\n');
+      await paper.rebuild();
+      await page.reload();
+      await open();
+      await expect(firstLink.getByText('The PDF here differs from the shared one.')).toBeVisible();
+      const update = firstLink.getByRole('button', { name: 'Update shared PDF' });
+      // What updating does is said beside the button, and is the button's description with the link it is on.
+      const promise = 'The link stays the same and reviewers keep their comments. Anyone with the link can still open earlier versions until the link ends.';
+      await expect(firstLink.getByText(promise)).toBeVisible();
+      await expect(update).toHaveAccessibleDescription(`Methods for careful review The PDF here differs from the shared one. ${promise}`);
+      // A link of its own is the quieter way: a plain button after the links.
+      const separate = dialog.getByRole('button', { name: 'New link for this PDF' });
+      await expect(separate).toBeVisible();
+      assert.ok((await separate.boundingBox()).y > (await firstLink.boundingBox()).y + (await firstLink.boundingBox()).height - 1, 'the other way comes after the link');
+      assert.equal(await separate.evaluate(element => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)', 'and is the quieter of the two');
+      await shot('newer-pdf');
+      // The upload fails: the link keeps sharing the version before, and the same button, still focused, retries.
+      let sent;
+      const sending = new Promise(resolve => { sent = resolve; });
+      await page.route('**/api/projects/paper/shares/*/versions', async route => { await sending; await route.fallback(); });
+      paper.shares.fault('PUT', /\/pdf$/, 'fail', { status: 503 });
+      await update.click();
+      await expect(firstLink.getByText('Uploading the PDF…')).toBeVisible();
+      await expect(update).toBeDisabled();
+      await shot('updating');
+      sent();
+      await page.unroute('**/api/projects/paper/shares/*/versions');
+      await expect(firstLink.getByText('The newer PDF has not finished uploading. Reviewers still see version 1.')).toBeVisible();
+      await expect(firstLink.getByRole('alert')).toContainText('busy');
+      const retry = firstLink.getByRole('button', { name: 'Retry upload' });
+      await expect(retry).toBeFocused();
+      await expect(update).toHaveCount(0);
+      await expect(link).toHaveValue(linkUrl);
+      assert.equal(share.versions.length, 1, 'the service has no second version yet');
+      await shot('update-failed');
+      // The account's storage is full: the link says what to do about it.
+      const room = paper.shares.storageLimit;
+      paper.shares.storageLimit = 1;
+      await retry.click();
+      await expect(firstLink.getByRole('alert')).toHaveText('Your shared PDFs have reached the storage limit (1 GB). Stop sharing links you no longer need: their PDFs are deleted 30 days after a link ends.');
+      await expect(retry).toBeFocused();
+      await shot('update-quota');
+      paper.shares.storageLimit = room;
+      // Retried, the PDF is the link's second version: the same link, which now names its version.
+      await retry.click();
+      await expect(firstLink.getByText('Version 2', { exact: true })).toBeVisible();
+      await expect(firstLink.getByText('The PDF here differs from the shared one.')).toHaveCount(0);
+      await expect(dialog.getByRole('alert')).toHaveCount(0);
+      await expect(retry).toHaveCount(0);
+      await expect(separate).toHaveCount(0);
+      await expect(link).toHaveValue(linkUrl);
+      assert.deepEqual(share.versions.map(version => version.version), [1, 2]);
+      assert.notEqual(share.versions[1].pdf.sha256, share.versions[0].pdf.sha256, 'the second version is the newer PDF');
+      // The button left with its message: focus stays in the dialog, on its heading.
+      await expect(dialog.getByRole('heading', { name: 'Share for review' })).toBeFocused();
+      // Reviewers keep their comments: the three that were sent are still counted.
+      await expect(reviewers.getByRole('listitem').filter({ hasText: 'Ada Lovelace' })).toContainText('2 comments');
+      await shot('updated');
+
+      // The author writes on behind the open dialog: once the PDF there is the next draft, the link says so.
+      fs.appendFileSync(intro, '\nAnother sentence, for the next draft.\n');
+      await paper.rebuild();
+      await expect(firstLink.getByText('The PDF here differs from the shared one.')).toBeVisible({ timeout: 20_000 });
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+
+      // A PDF that does not compile is no version: the link says what to do first.
+      const draft = fs.readFileSync(intro, 'utf8');
+      fs.appendFileSync(intro, '\n\\input{no-such-file}\n');
+      assert.equal((await paper.runtime.manuscripts.runBuild('paper', paper.root, { wait: true }))?.status, 'failed');
+      await page.reload();
+      await open();
+      await expect(firstLink.getByText('The PDF here differs from the shared one.')).toBeVisible();
+      await expect(firstLink.getByText('The paper did not compile. Fix the errors, then share it.')).toBeVisible();
+      await expect(update).toBeDisabled();
+      await expect(separate).toHaveCount(0);
+      await shot('update-build-failed');
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      fs.writeFileSync(intro, draft);
       const newer = await paper.rebuild();
       await page.reload();
       await open();
-      await expect(dialog.getByText('The PDF here differs from the shared one.')).toBeVisible();
-      await shot('newer-pdf');
+      await expect(update).toBeEnabled();
+
+      // The PDF shown can also get a link of its own; the earlier link keeps its versions.
       // Closing the form returns focus to the button that opened it.
-      await dialog.getByRole('button', { name: 'Share current PDF' }).click();
+      await separate.click();
       await dialog.getByRole('button', { name: 'Cancel' }).click();
-      await expect(dialog.getByRole('button', { name: 'Share current PDF' })).toBeFocused();
-      await dialog.getByRole('button', { name: 'Share current PDF' }).click();
-      await expect(dialog.getByRole('button', { name: 'Share current PDF' })).toHaveCount(0);
+      await expect(separate).toBeFocused();
+      await separate.click();
+      await expect(separate).toHaveCount(0);
       await dialog.getByLabel('Title reviewers see').fill('Second draft');
       await shot('another-link');
       await dialog.getByRole('button', { name: 'Create link' }).click();
@@ -301,9 +393,14 @@ try {
       await expect(dialog.getByRole('button', { name: 'Create link' })).toHaveCount(0);
       const remote = [...paper.shares.shares.values()];
       assert.equal(remote.length, 2);
-      assert.notEqual(remote[1].pdf.sha256, remote[0].pdf.sha256, 'the new link shares the newer PDF');
+      assert.deepEqual(remote.map(item => item.versions.length), [2, 1]);
+      assert.notEqual(remote[1].versions[0].pdf.sha256, remote[0].versions[1].pdf.sha256, 'the new link shares the newer PDF');
       assert.notEqual(await secondLink.getByLabel('Link', { exact: true }).inputValue(), linkUrl);
       assert.ok(newer);
+      // The new link shares the PDF shown; the earlier one still offers to take it, and no third link is offered.
+      await expect(secondLink.getByRole('button', { name: 'Update shared PDF' })).toHaveCount(0);
+      await expect(update).toBeVisible();
+      await expect(separate).toHaveCount(0);
       await shot('two-links');
 
       // The service fails while checking: the error stays on the links until a check succeeds.

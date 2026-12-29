@@ -33,12 +33,14 @@
 /* A link opens with its title over what it is good for. */
 .share-link-head{display:flex;flex-direction:column;gap:1px;min-width:0}
 .share-link-title{margin:0;font-size:var(--text-base);font-weight:600;line-height:1.4;color:var(--text);overflow-wrap:anywhere}
-.share-upload,.share-newer,.share-sync{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px}
-.share-upload,.share-newer{padding:8px 8px 8px 12px;border-radius:var(--r-md);background:var(--bg-muted);font-size:var(--text-sm);line-height:1.45;color:var(--text)}
-.share-upload>span,.share-newer>span{flex:1 1 200px;min-width:0}
-.share-upload>.button,.share-newer>.button{flex:none}
-.share-dialog .share-upload>.inline-error{flex:1 1 100%;margin:0}
-.share-newer{margin-top:16px}
+.share-upload,.share-sync{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px}
+/* What the link's PDF waits for, with the one thing to do about it. */
+.share-upload{padding:8px 8px 8px 12px;border-radius:var(--r-md);background:var(--bg-muted);font-size:var(--text-sm);line-height:1.45;color:var(--text)}
+.share-upload>span{flex:1 1 200px;min-width:0}
+.share-upload>.button{flex:none}
+.share-dialog .share-upload>.inline-error,.share-upload>.share-note{flex:1 1 100%;margin:0}
+/* A link of its own for the PDF shown: the quieter way, after the links that can take it. */
+.share-separate{display:flex;justify-content:flex-end;margin-top:12px}
 /* At the row's end also when the row wraps, so "Stop sharing" is never where its confirmation appears. */
 .share-sync-actions{display:flex;flex:none;align-items:center;gap:8px;margin-inline-start:auto}
 .share-dialog .share-stop{color:var(--red)}

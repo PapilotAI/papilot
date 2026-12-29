@@ -17,8 +17,8 @@ const timeText = (value: number) => new Date(value).toLocaleString(locale(), { m
 
 /**
  * Share for review: a link reviewers open in their browser to comment on the
- * PDF. Their comments come back as notes on this paper. A link shares one
- * PDF; a newer PDF gets a link of its own.
+ * PDF. Their comments come back as notes on this paper. A link has versions:
+ * the PDF it was created with, then each PDF the author updates it to.
  */
 export function ShareDialog({ projectId, document, buildKey, build, defaultTitle, connect, api, onClose, onNotesChanged }: {
   projectId: string;
@@ -34,7 +34,7 @@ export function ShareDialog({ projectId, document, buildKey, build, defaultTitle
   /** Called after a sync that may have changed notes. */
   onNotesChanged: () => void;
 }) {
-  const id = useId(), dialog = useRef<HTMLDialogElement>(null), heading = useRef<HTMLHeadingElement>(null), shareCurrent = useRef<HTMLButtonElement>(null);
+  const id = useId(), dialog = useRef<HTMLDialogElement>(null), heading = useRef<HTMLHeadingElement>(null), another = useRef<HTMLButtonElement>(null);
   const buildReady = build === 'ready';
   const auth = useConnectAuth();
   const [data, setData] = useState<PaperShares | null>(null);
@@ -93,6 +93,13 @@ export function ShareDialog({ projectId, document, buildKey, build, defaultTitle
     })();
     return () => { live = false; };
   }, []);
+  // Each link says whether the PDF shown is the one it shares, so a PDF that changes behind the dialog is asked about again.
+  const shown = useRef(buildKey + build);
+  useEffect(() => {
+    if (shown.current === buildKey + build) return;
+    shown.current = buildKey + build;
+    void load();
+  }, [buildKey, build, load]);
 
   async function run(action: string, at: string, work: () => Promise<unknown>) {
     if (busy) return;
@@ -138,8 +145,8 @@ export function ShareDialog({ projectId, document, buildKey, build, defaultTitle
   const account = Boolean(data && !data.development);
   const closing = Boolean(busy) && busy?.action !== 'sync';
   const form = Boolean(data?.available) && (!active.length || adding);
-  // The PDF shown has no link yet, while an earlier one does.
-  const newer = buildReady && !adding && active.length > 0 && !active.some(share => share.buildKey === buildKey);
+  // No link shares the PDF shown. Each says so and offers to take it; a link of its own is the other way.
+  const separate = Boolean(data?.available) && buildReady && !adding && active.length > 0 && !active.some(share => share.current);
   const failure = (at: string) => error?.at === at ? error.text : '';
 
   return <dialog ref={dialog} className="modal-backdrop share-dialog-backdrop" aria-labelledby={id + '-title'} aria-describedby={active.length ? undefined : id + '-about'}
@@ -164,15 +171,15 @@ export function ShareDialog({ projectId, document, buildKey, build, defaultTitle
       {data && !data.available && <p className="share-note">{t('Sharing for review needs Papilot Connect, which is not set up on this computer.')}</p>}
 
       {active.map((share, index) => <ActiveShare key={share.shareId} share={share} first={index === 0} busy={busy?.at === share.shareId ? busy.action : ''} locked={Boolean(busy)} error={failure(share.shareId)}
-        stopping={stopping === share.shareId}
+        build={build} stopping={stopping === share.shareId}
         onStopping={on => { setError(null); setStopping(on ? share.shareId : ''); }}
         onUpload={() => void run('upload', share.shareId, () => api(`${base}/${share.shareId}/upload`, {}))}
+        onUpdate={() => void run('update', share.shareId, () => api(`${base}/${share.shareId}/versions`, { document, buildKey }))}
         onSync={() => sync(share.shareId)}
         onRevoke={() => void run('revoke', share.shareId, async () => { await api(`${base}/${share.shareId}/revoke`, {}); onNotesChanged(); })}/>)}
 
-      {newer && <div className="share-newer">
-        <span>{t('The PDF here differs from the shared one.')}</span>
-        <button ref={shareCurrent} type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => { setError(null); setAdding(true); }}>{t('Share current PDF')}</button>
+      {separate && <div className="share-separate">
+        <button ref={another} type="button" className="button ghost compact" disabled={Boolean(busy)} onClick={() => { setError(null); setAdding(true); }}>{t('New link for this PDF')}</button>
       </div>}
 
       {form && (account && !auth.loaded
@@ -208,7 +215,7 @@ export function ShareDialog({ projectId, document, buildKey, build, defaultTitle
           {!buildReady && <p className="share-note">{build === 'failed' ? t('The paper did not compile. Fix the errors, then share it.') : t('Wait for the PDF to finish compiling, then share it.')}</p>}
           {failure('create') && <p className="inline-error" role="alert">{failure('create')}</p>}
           <div className="button-row">
-            {adding && <button type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => { setError(null); setAdding(false); refocus.current = () => shareCurrent.current; }}>{t('Cancel')}</button>}
+            {adding && <button type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => { setError(null); setAdding(false); refocus.current = () => another.current; }}>{t('Cancel')}</button>}
             <button type="submit" className="button primary" disabled={Boolean(busy) || !buildReady}>{busy?.action === 'create' ? t('Creating link…') : t('Create link')}</button>
           </div>
         </form>)}
@@ -237,7 +244,7 @@ export function ShareDialog({ projectId, document, buildKey, build, defaultTitle
   </dialog>;
 }
 
-function ActiveShare({ share, first, busy, locked, error, stopping, onStopping, onUpload, onSync, onRevoke }: {
+function ActiveShare({ share, first, busy, locked, error, build, stopping, onStopping, onUpload, onUpdate, onSync, onRevoke }: {
   share: PaperShare;
   first: boolean;
   /** What this link is doing now. */
@@ -245,9 +252,12 @@ function ActiveShare({ share, first, busy, locked, error, stopping, onStopping, 
   /** Something in the dialog is running. */
   locked: boolean;
   error: string;
+  /** Whether the paper's build is the PDF shown: only a finished build becomes a version. */
+  build: 'building' | 'ready' | 'failed';
   stopping: boolean;
   onStopping: (on: boolean) => void;
   onUpload: () => void;
+  onUpdate: () => void;
   onSync: () => void;
   onRevoke: () => void;
 }) {
@@ -268,23 +278,37 @@ function ActiveShare({ share, first, busy, locked, error, stopping, onStopping, 
       </div>
     </div>;
   }
-  const uploading = share.uploading || busy === 'upload';
+  // What the link's PDF waits for: an upload to finish, or the PDF shown, which is not the one reviewers open.
+  const waiting = share.pendingVersion !== null, differs = !waiting && !share.current;
+  const uploading = share.uploading || busy === 'upload' || busy === 'update';
+  // Why the upload last failed, which a retry that fails again answers with too: said once, where the retry is.
+  const uploadError = share.uploadError && !uploading ? errorText(share.uploadError) : '';
   return <div className="share-active share-link" role="group" aria-labelledby={id + '-title'}>
     <div className="share-link-head">
       <h3 id={id + '-title'} className="share-link-title">{share.title}</h3>
       <p className="share-meta share-facts">
+        {/* A link that was never updated has one PDF, and no number to tell it by. */}
+        {share.version > 1 && <span>{t('Version {n}', { n: share.version })}</span>}
         <span>{t('Link works until {date}', { date: dateText(share.expiresAt) })}</span>
         <span>{t('Shared {date}', { date: dateText(share.createdAt) })}</span>
       </p>
     </div>
-    {/* Reviewers can open the link once the PDF is uploaded; until then it is not offered for copying. */}
-    {share.linkUrl
-      ? <CopyField label={t('Link')} value={share.linkUrl} copyLabel={t('Copy link')} autoFocus={first}/>
-      : <div className="share-upload">
-        <span>{uploading ? t('Uploading the PDF…') : t('The PDF has not finished uploading.')}</span>
-        {!uploading && <button type="button" className="button secondary" disabled={locked} onClick={onUpload}>{t('Retry upload')}</button>}
-        {share.uploadError && !uploading && <p className="inline-error" role="alert">{errorText(share.uploadError)}</p>}
-      </div>}
+    {/* Reviewers can open the link once its first PDF is uploaded; until then it is not offered for copying. */}
+    {share.linkUrl && <CopyField label={t('Link')} value={share.linkUrl} copyLabel={t('Copy link')} autoFocus={first}/>}
+    {(waiting || differs) && <div className="share-upload">
+      <span id={id + '-pdf'}>{uploading ? t('Uploading the PDF…')
+        : differs ? t('The PDF here differs from the shared one.')
+        : share.linkUrl ? t('The newer PDF has not finished uploading. Reviewers still see version {n}.', { n: share.version })
+        : t('The PDF has not finished uploading.')}</span>
+      {/* One button for both, so a failed update leaves focus on the retry. Its link and what it does are its description:
+          each link in the dialog has one. */}
+      {!share.uploading && <button type="button" className="button secondary" disabled={locked || (differs && build !== 'ready')} aria-describedby={`${id}-title ${id}-pdf${differs ? ` ${id}-update` : ''}`}
+        onClick={differs ? onUpdate : onUpload}>{differs ? t('Update shared PDF') : t('Retry upload')}</button>}
+      {uploadError && <p className="inline-error" role="alert">{uploadError}</p>}
+      {differs && <p id={id + '-update'} className="share-note">{build === 'failed' ? t('The paper did not compile. Fix the errors, then share it.')
+        : build === 'building' ? t('Wait for the PDF to finish compiling, then share it.')
+        : t('The link stays the same and reviewers keep their comments. Anyone with the link can still open earlier versions until the link ends.')}</p>}
+    </div>}
 
     {!!share.reviewers.length && <ul className="share-reviewers" aria-label={t('Reviewers')}>
       {share.reviewers.map(reviewer => <li key={reviewer.participantId}>
@@ -311,7 +335,7 @@ function ActiveShare({ share, first, busy, locked, error, stopping, onStopping, 
       </span>
     </div>
     {share.lastError && <p className="inline-error" role="alert">{errorText(share.lastError)}</p>}
-    {error && <p className="inline-error" role="alert">{error}</p>}
+    {error && error !== uploadError && <p className="inline-error" role="alert">{error}</p>}
   </div>;
 }
 
