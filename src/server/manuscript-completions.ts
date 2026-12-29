@@ -10,11 +10,12 @@ import { ENGINE } from './paths.ts';
 import { realPath } from './real-path.ts';
 import { safeProjectPath } from './repository-files.ts';
 import { extractTexLabels, extractTexMacros, stripTexComments } from '../latex-completions.ts';
-import type {
-  SourceCompletionBibEntry,
-  SourceCompletionContext,
-  SourceCompletionLabel,
-  SourceCompletionMacro,
+import {
+  MENTION_FILE,
+  type SourceCompletionBibEntry,
+  type SourceCompletionContext,
+  type SourceCompletionLabel,
+  type SourceCompletionMacro,
 } from '../shared.ts';
 
 export { extractTexLabels, extractTexMacros, stripTexComments };
@@ -44,7 +45,6 @@ const BIB_EXT = /\.bib$/i;
 const YAML_EXT = /\.ya?ml$/i;
 
 const PROSE = /\.(?:tex|typ|md|markdown)$/i;
-const MENTION_FILE = /\.(?:typ|md|markdown|cls|bst|csv|tsv|txt|py|r|lua|json)$/i;
 
 export interface SourceCompletionOptions {
   mentions?: boolean;
@@ -101,7 +101,9 @@ function isInSkippedFolder(rel: string): boolean {
 }
 
 function isRelevantFile(rel: string, mentions: boolean): boolean {
-  return (mentions && MENTION_FILE.test(rel)) || FIGURE_EXT.test(rel) || TEX_EXT.test(rel) || MACRO_EXT.test(rel) || BIB_EXT.test(rel) || YAML_EXT.test(rel);
+  if (FIGURE_EXT.test(rel)) return true;
+  if (mentions) return MENTION_FILE.test(rel);
+  return MACRO_EXT.test(rel) || BIB_EXT.test(rel) || YAML_EXT.test(rel);
 }
 
 interface GitignoreRule {
@@ -260,7 +262,7 @@ function remember(key: string, entry: CachedFile) {
   }
 }
 
-async function listSafeFiles(root: string, maxListedFiles: number, maxWalkEntries: number, mentions: boolean): Promise<string[]> {
+async function listSafeFiles(root: string, maxListedFiles: number, maxWalkEntries: number, mentions: boolean) {
   try {
     const { stdout } = await execute('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
       timeout: 15000,
@@ -275,26 +277,28 @@ async function listSafeFiles(root: string, maxListedFiles: number, maxWalkEntrie
       relevant.push(raw);
     }
     relevant.sort();
-    return relevant.slice(0, maxListedFiles);
+    return { candidates: relevant.slice(0, maxListedFiles), filesTruncated: relevant.length > maxListedFiles };
   } catch {
     return walkFiles(root, maxListedFiles, maxWalkEntries, mentions);
   }
 }
 
-async function walkFiles(root: string, maxListedFiles: number, maxWalkEntries: number, mentions: boolean): Promise<string[]> {
+async function walkFiles(root: string, maxListedFiles: number, maxWalkEntries: number, mentions: boolean) {
   const realRoot = realPath(root);
   const found: string[] = [];
   let visited = 0;
+  let filesTruncated = false;
+  const atLimit = () => found.length >= maxListedFiles || visited >= maxWalkEntries;
 
   const walk = async (dir: string, rel: string, depth: number, parentRules: GitignoreRule[]) => {
-    if (depth > 20 || found.length >= maxListedFiles || visited >= maxWalkEntries) return;
+    if (depth > 20) { filesTruncated = true; return; }
     const rules = await readGitignoreRules(dir, rel, parentRules);
     let handle: fs.Dir;
-    try { handle = await fs.promises.opendir(dir); } catch { return; }
+    try { handle = await fs.promises.opendir(dir); } catch { filesTruncated = true; return; }
     const subdirs: { full: string; rel: string }[] = [];
     try {
       for (let entry = await handle.read(); entry !== null; entry = await handle.read()) {
-        if (visited >= maxWalkEntries || found.length >= maxListedFiles) break;
+        if (atLimit()) { filesTruncated = true; break; }
         visited++;
         if (entry.isSymbolicLink()) continue;
         const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
@@ -313,13 +317,13 @@ async function walkFiles(root: string, maxListedFiles: number, maxWalkEntries: n
     }
     subdirs.sort((a, b) => a.rel.localeCompare(b.rel));
     for (const sub of subdirs) {
-      if (visited >= maxWalkEntries || found.length >= maxListedFiles) break;
+      if (atLimit()) { filesTruncated = true; break; }
       await walk(sub.full, sub.rel, depth + 1, rules);
     }
   };
 
   await walk(realRoot, '', 0, []);
-  return found.sort();
+  return { candidates: found.sort(), filesTruncated };
 }
 
 async function readTextIfSafe(abs: string, maxBytes: number): Promise<{ text: string | null; bytesRead: number }> {
@@ -402,7 +406,7 @@ export async function sourceCompletions(
   const mentions = Boolean(options?.mentions);
   const files: string[] = [];
   const sources = new Map<string, string>();
-  const [candidates, baseDir] = await Promise.all([
+  const [{ candidates, filesTruncated }, baseDir] = await Promise.all([
     listSafeFiles(root, maxListedFiles, maxWalkEntries, mentions),
     resolveBaseDir(root, options),
   ]);
@@ -551,7 +555,7 @@ export async function sourceCompletions(
   const texFiles = relativizePaths(rawTexFiles, baseDir);
 
   return {
-    ...(mentions ? { files, headings } : {}),
+    ...(mentions ? { files, filesTruncated, headings } : {}),
     bibliography,
     labels,
     macros,

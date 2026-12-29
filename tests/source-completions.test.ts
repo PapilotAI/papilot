@@ -869,6 +869,23 @@ test('server sourceCompletions resolves figures and texFiles relative to nested 
   }
 });
 
+test('mention listings cover paper references and distinguish listing limits from text scan limits', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-mention-files-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const files = ['tex', 'ltx', 'bib', 'sty', 'cls', 'typ', 'md', 'markdown', 'mdx', 'Rmd', 'qmd', 'py', 'csv', 'txt', 'yaml', 'yml', 'json']
+    .map(ext => '附录C.' + ext).sort();
+  for (const file of files) fs.writeFileSync(path.join(root, file), '');
+  const options = { mentions: true, maxScannedFiles: 0 };
+  const full = await sourceCompletions(root, options);
+  assert.deepEqual(full.files, files);
+  assert.equal(full.filesTruncated, false);
+  for (const limit of [{ maxListedFiles: 1 }, { maxWalkEntries: 1 }]) {
+    const partial = await sourceCompletions(root, { ...options, ...limit });
+    assert.equal(partial.files!.length, 1);
+    assert.equal(partial.filesTruncated, true);
+  }
+});
+
 test('server sourceCompletions enforces byte/file/walk budgets and respects .gitignore & build/dist ignores in non-Git fallback', async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-completions-budget-'));
   const root = path.join(temp, 'nongit');

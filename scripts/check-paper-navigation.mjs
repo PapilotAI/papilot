@@ -363,15 +363,47 @@ try {
   const file = path.join(worktree, 'main.tex');
   fs.copyFileSync(path.join(temp, 'paper', 'main.tex'), file);
   fs.writeFileSync(path.join(worktree, '草稿A.tex'), 'Draft\nDraft content.\n');
+  fs.writeFileSync(path.join(worktree, 'C.ltx'), 'C\nUnrelated file.\n');
+  fs.writeFileSync(path.join(worktree, '附录C.ltx'), 'Appendix\nAppendix C.\n');
   store.saveTask({ ...store.task('paper'), id: 'draft', name: 'draft', worktree });
-  store.saveItem({ id: 'draft:answer', taskId: 'draft', type: 'assistant', createdAt: now, text: '请阅读草稿A.tex:2' });
-  const taskPage = await open('paper', false, 'draft');
-  await expect(taskPage.locator('.file-reference')).toHaveText('草稿A.tex:2');
+  store.saveItem({ id: 'draft:files', taskId: 'draft', type: 'files', createdAt: now, text: 'C.ltx',
+    changes: [{ path: 'C.ltx', added: 2, removed: 0 }] });
+  store.saveItem({ id: 'draft:answer', taskId: 'draft', type: 'assistant', createdAt: now + 1,
+    text: '请阅读草稿A.tex:2 · 附录C.ltx:2 · 已修改C.ltx:2' });
+  async function checkWorktreeCopies(id, labels) {
+    const taskPage = await open('paper', false, id);
+    const links = taskPage.locator('.message.assistant .file-reference');
+    // The prose prefix on the first link disappears only once the listing has been indexed.
+    await expect(links).toHaveText(labels);
+    await taskPage.evaluate(() => {
+      navigator.clipboard.writeText = async text => { window.copiedPath = text; };
+    });
+    for (const [i, label] of labels.entries()) {
+      const link = links.nth(i);
+      await link.hover();
+      await link.locator('..').locator('.reference-copy').click();
+      assert.equal(await taskPage.evaluate(() => window.copiedPath), label);
+    }
+    await taskPage.close();
+  }
+  await checkWorktreeCopies('draft', ['草稿A.tex:2', '附录C.ltx:2', 'C.ltx:2']);
   const { build } = await manuscripts.state('paper', path.join(temp, 'paper'));
   const lookup = async () => (await page.request.get(new URL('/api/projects/paper/manuscript/source/place?taskId=draft&file=main.tex&start=6&end=7&key=' + build.key, page.url()).href)).json();
   assert.equal((await lookup()).place.page, 1);
   fs.appendFileSync(file, '\nChanged draft');
   assert.deepEqual(await lookup(), { place: null, stale: true });
+  // The first CJK file sorts before the images, both colliding paths after them.
+  const large = path.join(temp, 'large');
+  execFileSync('git', ['init', '-q', large]);
+  fs.mkdirSync(path.join(large, '章节'));
+  for (const name of ['A.tex', '附录A.tex', '章节/引言.tex']) fs.copyFileSync(path.join(temp, 'paper', name), path.join(large, name));
+  fs.writeFileSync(path.join(large, '一.tex'), 'One\nFirst chapter.\n');
+  for (let i = 0; i < 2001; i++) fs.writeFileSync(path.join(large, '图' + i + '.png'), '');
+  execFileSync('git', ['-C', large, 'add', '-f', '.']);
+  store.saveTask({ ...store.task('paper'), id: 'large', name: 'large', worktree: large });
+  store.saveItem({ id: 'large:answer', taskId: 'large', type: 'assistant', createdAt: now,
+    text: '请阅读一.tex:2 · 附录A.tex:2 · 章节/引言.tex:2' });
+  await checkWorktreeCopies('large', ['一.tex:2', '附录A.tex:2', '章节/引言.tex:2']);
   assert.deepEqual(errors, []);
   console.log('PASS: manuscript SyncTeX, Markdown, source fallback, scoped references and paper mentions');
 } catch (error) {

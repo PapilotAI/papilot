@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -116,9 +117,9 @@ test('completion edits preserve prose and punctuation on both sides of the caret
   }
 });
 
-function linkedPaths(value: string, type: 'text' | 'inlineCode' = 'text', files: string[] = [], roots: string[] = [], knownFilesLoaded = false) {
+function linkedPaths(value: string, type: 'text' | 'inlineCode' = 'text', files: string[] = [], roots: string[] = [], knownFilesComplete = false) {
   const root: Root = { type: 'root', children: [{ type, value }] };
-  remarkPaperReferences(files, roots, knownFilesLoaded)(root);
+  remarkPaperReferences(files, roots, knownFilesComplete)(root);
   return root.children.flatMap(node => node.type === 'link' ? [node.url] : []);
 }
 
@@ -164,6 +165,31 @@ test('only a loaded workspace can confirm an ambiguous ASCII suffix after CJK pr
     assert.deepEqual(links('附录D.tex:2'), ['附录D.tex:2']);
   }
   assert.deepEqual(linkedPaths('请阅读附录A.tex:2', 'text', files).map(decodeURI), ['附录A.tex:2']);
+});
+
+test('worktree references preserve CJK collisions in complete and truncated mention listings', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'paper-collisions-'));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+  execFileSync('git', ['init', '-q', root]);
+  fs.mkdirSync(path.join(root, '章节'));
+  for (const file of ['A.tex', '附录A.tex', '章节/引言.tex', 'C.ltx', '附录C.ltx']) fs.writeFileSync(path.join(root, file), '');
+
+  execFileSync('git', ['-C', root, 'add', '-f', '.']);
+  const small = await sourceCompletions(root, { mentions: true });
+  assert.equal(small.filesTruncated, false);
+  assert.ok(small.files!.includes('C.ltx') && small.files!.includes('附录C.ltx'));
+  const links = (text: string, listing: typeof small) =>
+    linkedPaths(text, 'text', ['C.ltx', ...listing.files!], [], listing.filesTruncated === false).map(decodeURI);
+  assert.deepEqual(links('附录C.ltx:2 · 已修改C.ltx:2', small), ['附录C.ltx:2', 'C.ltx:2']);
+
+  // Git sorts A.tex before the images and both CJK paths after them.
+  for (let i = 0; i < 2001; i++) fs.writeFileSync(path.join(root, 'image' + i + '.png'), '');
+  execFileSync('git', ['-C', root, 'add', '-f', '.']);
+  const large = await sourceCompletions(root, { mentions: true });
+  assert.equal(large.filesTruncated, true);
+  assert.equal(large.files!.length, 2000);
+  assert.deepEqual(large.files!.filter(file => !file.endsWith('.png')), ['A.tex', 'C.ltx']);
+  assert.deepEqual(links('附录A.tex:2 · 章节/引言.tex:2 · 附录C.ltx:2', large), ['附录A.tex:2', '章节/引言.tex:2', '附录C.ltx:2']);
 });
 
 test('unspaced POSIX paths retain the leading slash for workspace scope checks', () => {

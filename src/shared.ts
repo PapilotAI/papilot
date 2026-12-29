@@ -857,8 +857,12 @@ export interface SourceFile { file: string; revision: string; text: string; base
 export interface SourceCompletionBibEntry { key: string; title?: string; author?: string; year?: string }
 export interface SourceCompletionLabel { label: string; file: string; line?: number }
 export interface SourceCompletionMacro { name: string; args?: number; file?: string; line?: number }
+// Non-figure paths covered by worktree mention listings.
+export const MENTION_FILE = /\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|bst|py|csv|tsv|txt|r|lua|ya?ml|json)$/iu;
 export interface SourceCompletionContext {
   files?: string[];
+  /** Present with files. Only an explicit false rules out a partial listing. */
+  filesTruncated?: boolean;
   headings?: { title: string; number?: string; file: string; line: number }[];
   bibliography: SourceCompletionBibEntry[];
   labels: SourceCompletionLabel[];
