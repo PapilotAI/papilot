@@ -339,10 +339,12 @@ export class FakeShareServer {
     }
     if (method !== 'PUT') return this.error(404, 'not_found');
     const body = json();
-    if (existing?.deleted) return this.error(409, 'deleted');
     if (existing) {
-      // Only the text changes: the mark and its version are set once.
-      if (existing.body !== String(body.body ?? '')) Object.assign(existing, { body: String(body.body ?? ''), updatedAt: now });
+      // A deletion the author does not have can be taken back: to them the comment was never gone, so it comes back
+      // as the same comment. One the author never had, or whose deletion was sent, is gone for good.
+      if (existing.deleted && (existing.seq === null || existing.sentDeleted)) return this.error(409, 'deleted');
+      // Only the text changes: the mark, its version and its placements are set once.
+      if (existing.deleted || existing.body !== String(body.body ?? '')) Object.assign(existing, { body: String(body.body ?? ''), deleted: false, updatedAt: now });
       return { status: 200, body: this.guest(existing) };
     }
     // On the version the reviewer has open, which need not be the latest.

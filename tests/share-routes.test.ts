@@ -252,6 +252,45 @@ test('the author reads only what reviewers sent, with the time of the send and n
   assert.deepEqual((await client.view(...at)).participants.map(reviewer => reviewer.displayName), ['Ada L.']);
 });
 
+test('a reviewer takes back a deletion the author does not have, and no other', async t => {
+  const { client, at, pdf, reviewer } = await served(t);
+  const one = pdf('one'), two = pdf('two'), rect: ShareRect = [0.1, 0.1, 0.4, 0.2], moved: ShareRect = [0.2, 0.5, 0.5, 0.6];
+  await client.upload(...at, 1, one.bytes, one.sha256, 2);
+  await client.upload(...at, 2, two.bytes, two.sha256, 1);
+  const ada = await reviewer('Ada');
+  const [kept, edited, gone] = await ada.say({ page: 1, rect, body: 'Keep this', quote: 'its words', version: 1 }, { page: 0, rect, body: 'Before', version: 1 }, { page: 0, rect, body: 'Going', version: 1 });
+  const never = await ada.comment({ page: 0, rect, body: 'Never sent', version: 1 });
+  await client.placements(...at, 2, [{ commentId: kept.body.commentId, page: 0, rect: moved, rects: [moved] }]);
+  const { cursor } = await client.changes(...at, 0, 500), [mine] = (await ada.comments()).filter(comment => comment.clientId === kept.clientId);
+  assert.equal(mine.placements.length, 1);
+
+  // Deleted and not sent: the author still has the comment, so saving it again brings the same comment back.
+  for (const made of [kept, edited, never]) assert.equal((await ada.remove(made.clientId)).status, 204);
+  assert.deepEqual((await ada.comments()).map(comment => comment.clientId), [gone.clientId]);
+  const back = await ada.edit(kept.clientId, 'Keep this');
+  assert.equal(back.status, 200);
+  // The same id, mark, version and placements, with the text the author has: nothing is pending.
+  assert.deepEqual(back.body, { ...mine, updatedAt: back.body.updatedAt });
+  assert.equal(back.body.pending, false);
+  // With another text it is an edit of that comment.
+  const changed = await ada.edit(edited.clientId, 'After');
+  assert.deepEqual([changed.status, changed.body.commentId, changed.body.body, changed.body.pending], [200, edited.body.commentId, 'After', true]);
+  const sent = await ada.send();
+  assert.equal(sent.changes, 1, 'only the changed text is delivered');
+  assert.deepEqual((await client.changes(...at, cursor, 500)).changes.map(change => change.type === 'comment' && [change.comment.commentId, change.comment.body, change.comment.deleted, change.comment.sentAt]),
+    [[edited.body.commentId, 'After', false, sent.sentAt]]);
+  assert.equal((await client.view(...at)).participants[0].commentCount, 3);
+
+  // A comment the author never had, and one whose deletion was sent, are gone for good.
+  await ada.remove(gone.clientId);
+  assert.equal((await ada.send()).changes, 1);
+  for (const made of [never, gone]) {
+    const refused = await ada.edit(made.clientId, 'Back again');
+    assert.deepEqual([refused.status, refused.body.code], [409, 'deleted']);
+  }
+  assert.deepEqual((await ada.comments()).map(comment => comment.clientId).sort(), [kept.clientId, edited.clientId].sort());
+});
+
 test('placements say where comments of other versions sit in a version, at most a hundred a request', async t => {
   const { server, client, shareId, at, pdf, reviewer } = await served(t);
   const one = pdf('one'), two = pdf('two'), rect: ShareRect = [0.1, 0.1, 0.4, 0.2], moved: ShareRect = [0.2, 0.5, 0.5, 0.6];

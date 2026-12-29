@@ -299,6 +299,42 @@ test('a reviewer who signs in shows their verified address on their notes, and c
   } finally { await paper.close(); }
 });
 
+test('a deletion the reviewer takes back before sending never reaches the author', { skip, timeout: 240_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const s = await shared(paper);
+    const ada = await s.reviewer('Ada');
+    const [kept, reworded] = await ada.say({ page: 0, rect: s.rects.zebra, body: 'Which zebra?' }, { page: 0, rect: s.rects.final, body: 'Final?' });
+    assert.deepEqual(await s.sync(), { synced: 1, failed: 0, changes: 3 });
+    const [note] = s.notesOf(kept.clientId), stored = s.row(kept.clientId);
+    const cursor = s.cursor();
+
+    // Ada deletes both and takes that back before she sends, each with the text the author has.
+    await ada.remove(kept.clientId);
+    await ada.remove(reworded.clientId);
+    assert.equal((await ada.edit(kept.clientId, 'Which zebra?')).status, 200);
+    assert.equal((await ada.edit(reworded.clientId, 'Final?')).status, 200);
+    // Nothing of it is pending, so a send delivers nothing and the pull brings no change: the notes are as they were.
+    assert.deepEqual(await ada.send(), { sentAt: null, changes: 0 });
+    assert.deepEqual(await s.sync(), { synced: 1, failed: 0, changes: 0 });
+    assert.equal(s.cursor(), cursor);
+    assert.deepEqual(s.notesOf(kept.clientId), [note]);
+    assert.equal(note.deletedAt, undefined);
+    assert.deepEqual(s.row(kept.clientId), stored);
+    assert.equal(s.notes().length, 2);
+
+    // Taken back with another text, it is an edit of the same comment: the note keeps its place and gets the text.
+    await ada.remove(reworded.clientId);
+    assert.equal((await ada.edit(reworded.clientId, 'Is this the final paragraph?')).status, 200);
+    assert.equal((await ada.send()).changes, 1);
+    assert.deepEqual(await s.sync(), { synced: 1, failed: 0, changes: 1 });
+    const [rewordedNote, ...others] = s.notesOf(reworded.clientId);
+    assert.deepEqual([rewordedNote.comment, rewordedNote.deletedAt, rewordedNote.rect, others.length], ['Is this the final paragraph?', undefined, s.rects.final, 0]);
+    assert.deepEqual(s.notesOf(kept.clientId), [note]);
+    assert.deepEqual((await s.listed()).shares[0].reviewers.map(reviewer => reviewer.commentCount), [2]);
+  } finally { await paper.close(); }
+});
+
 test('a reviewer edit or deletion never changes a note the author resolved or sent', { skip, timeout: 240_000 }, async () => {
   const paper = await sharePaper();
   try {
