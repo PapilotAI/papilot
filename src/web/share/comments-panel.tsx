@@ -36,7 +36,8 @@ export interface SendOffer {
   sending: boolean;
   /** Why the last send did not go through. */
   error: string;
-  onSend: () => void;
+  /** Settles when the send has ended, however it went. */
+  onSend: () => Promise<void>;
 }
 
 /**
@@ -260,15 +261,15 @@ export function CommentsPanel({
     row.scrollIntoView({ block: 'nearest' });
   }, [here]);
 
-  // The button that sends goes away with what it sent. The line that says so takes the focus it held.
+  // The button that sends goes away when a send leaves nothing to deliver. The line that says the comments were sent
+  // takes the focus it held. A send can also find nothing to deliver, once it has saved what was open (an edit that
+  // put back the text the author has): no line says anything then, and the panel's heading takes the focus.
   const sentRef = useRef<HTMLParagraphElement>(null);
-  const sendable = send !== null;
-  const wasSendable = useRef(sendable);
+  const [sendEnded, setSendEnded] = useState<object | null>(null);
   useLayoutEffect(() => {
-    const was = wasSendable.current;
-    wasSendable.current = sendable;
-    if (was && !sendable && sent && (!document.activeElement || document.activeElement === document.body)) sentRef.current?.focus();
-  }, [sendable, sent]);
+    if (!sendEnded || send || (document.activeElement && document.activeElement !== document.body)) return;
+    (sentRef.current ?? titleRef.current)?.focus();
+  }, [sendEnded]);
 
   const row = (item: ListedComment) => (
     <CommentRow
@@ -368,7 +369,7 @@ export function CommentsPanel({
             {send.error && <p className="share-send-error" role="alert">{send.error}</p>}
           </div>
           {/* Not disabled while it sends: the button keeps the focus, and a second press does nothing. */}
-          <button type="button" className="button primary" aria-disabled={send.sending} onClick={() => { if (!send.sending) send.onSend(); }}>
+          <button type="button" className="button primary" aria-disabled={send.sending} onClick={() => { if (!send.sending) void send.onSend().then(() => setSendEnded({})); }}>
             {send.sending ? t('Sending…') : t('Send')}
           </button>
         </footer>

@@ -190,9 +190,11 @@ export function ShareApp() {
   // What this visit wrote, changed or deleted and has not sent: leaving the page asks first while there is any.
   const visitRef = useRef({ comments: new Set<string>(), deletions: 0 });
   // A send from its button to its outcome, why the last one failed, and whether one went through with nothing new since.
+  // `sendStopped`: the last one was not made, because a comment could not be saved first.
   const sendingRef = useRef(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
+  const [sendStopped, setSendStopped] = useState(false);
   const [sent, setSent] = useState(false);
   // The send's request while it is in flight. A save or deletion made meanwhile waits for it: it is the reviewer's
   // next change, and what the send delivered is then known exactly.
@@ -598,6 +600,7 @@ export function ShareApp() {
     setUnsentDeletions(0);
     visitRef.current = { comments: new Set(), deletions: 0 };
     setSendError('');
+    setSendStopped(false);
     setSent(false);
     setCommentsLoad('ready');
     setBusy({});
@@ -656,8 +659,8 @@ export function ShareApp() {
     return () => controller.abort();
   }, [token, reloadTick, accountRef, arrival, closeNameDialog, endPaper, identify, loadComments, resumedRef, setBusy, setCards, setComments, setCommentsLoad, setResumed, setReviewer, setShare, setShown]);
 
-  // The share is the author's, so it is read again with the comment list: a newer version may have been shared, or
-  // the link ended. A failure that says nothing about the link leaves the paper as it is.
+  // The share is the author's, so it is read again when the tab comes back to the reviewer and after a send: a newer
+  // version may have been shared, or the link ended. A failure that says nothing about the link leaves the paper as it is.
   const refreshingRef = useRef(0);
   const refreshShare = useCallback(async () => {
     const paper = paperRef.current;
@@ -1045,6 +1048,7 @@ export function ShareApp() {
     setUnsentDeletions(0);
     visitRef.current = { comments: new Set(), deletions: 0 };
     setSendError('');
+    setSendStopped(false);
     setSent(false);
   }, [accountRef, busyRef, closeNameDialog, setAccount, setCards, setComments, setDeleted, setResumed, setReviewer]);
 
@@ -1162,6 +1166,7 @@ export function ShareApp() {
     sendingRef.current = true;
     setSending(true);
     setSendError('');
+    setSendStopped(false);
     try {
       const failures = failuresRef.current;
       const noteSaved = await pdfRef.current?.save() !== false;
@@ -1169,12 +1174,13 @@ export function ShareApp() {
       await whenIdle();
       if (paper !== paperRef.current) return;
       if (!noteSaved || editsSaved.includes(false) || failuresRef.current !== failures) {
-        setSendError(t('One of your comments is not saved.'));
+        setSendStopped(true);
         return;
       }
       const linkToken = tokenRef.current;
       const who = reviewerRef.current;
-      // Saving what was open can leave nothing to deliver: an edit that put back the text the author has.
+      // Saving what was open can leave nothing to deliver: an edit that put back the text the author has. The foot
+      // then has nothing to say, and the panel gives the keyboard its heading.
       if (!linkToken || !who || unsentCount(commentsRef.current, unsentDeletionsRef.current) === 0) return;
       const session: Session = { paper, linkToken, auth: reviewerAuth(who) };
       const request = sendComments(linkToken, session.auth);
@@ -1189,6 +1195,8 @@ export function ShareApp() {
         if (loadRef.current) loadRef.current.stale = true;
         setSent(true);
         void loadComments();
+        // The author may have shared a version while the reviewer wrote: a send is a moment to hear of it.
+        void refreshShare();
       } catch (error) {
         const signedOut = error instanceof ShareApiError && error.code === 'signed_out';
         const outcome = await settleFailure(error, session, 'send');
@@ -1204,7 +1212,7 @@ export function ShareApp() {
       sendingRef.current = false;
       setSending(false);
     }
-  }, [accountRef, commentsRef, loadComments, reviewerRef, saveOpenEdits, setComments, setUnsentDeletions, settleFailure, unsentDeletionsRef, whenIdle]);
+  }, [accountRef, commentsRef, loadComments, refreshShare, reviewerRef, saveOpenEdits, setComments, setUnsentDeletions, settleFailure, unsentDeletionsRef, whenIdle]);
 
   const handleCardDelete = useCallback(async (comment: ShareGuestComment) => {
     const paper = paperRef.current;
@@ -1393,6 +1401,15 @@ export function ShareApp() {
   const pdfNotes = useMemo(() => listed.here.map(({ comment, number, place }) => ({ note: commentToAnnotation(comment, place ?? comment), number })), [listed]);
 
   const shownCards = comments.flatMap(comment => cards[comment.clientId] ?? []);
+  // A send that stopped at a save says so while a comment still shows it: text that is not saved, or the reason on
+  // its card. Once the last of them is saved, discarded or deleted, the foot has nothing left to point at.
+  const unsettled = shownCards.some(card => Boolean(card.error) || edited(card.edit)) || pdfDrafted || pdfEditing;
+  const wasUnsettledRef = useRef(unsettled);
+  useEffect(() => {
+    const was = wasUnsettledRef.current;
+    wasUnsettledRef.current = unsettled;
+    if (was && !unsettled) setSendStopped(false);
+  }, [unsettled]);
   // Every text that is not saved, or, with `carried`, every one but the comment a trip to sign in takes along.
   unsavedTexts.current = carried => {
     const edits = commentsRef.current.flatMap(({ clientId }) => [cardsRef.current[clientId]?.edit, pdfDraftsRef.current[clientId]].filter(edited));
@@ -1562,8 +1579,8 @@ export function ShareApp() {
         // The day the link stops working, with the time once that is less than two days away.
         until: formatWhen(share.expiresAt, expires - Date.now() < 48 * 60 * 60 * 1000),
         sending,
-        error: sendError,
-        onSend: () => void handleSend(),
+        error: sendStopped ? t('One of your comments is not saved.') : sendError,
+        onSend: handleSend,
       } : null}
       sent={sent}
       activeId={selectedId}
