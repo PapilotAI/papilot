@@ -304,10 +304,6 @@
   overflow-wrap: anywhere;
 }
 
-.answered-questions dd > span + span::before {
-  content: ", ";
-}
-
 @media (max-width: 760px) {
   .request-card.docked .answer-option {
     min-height: 44px;

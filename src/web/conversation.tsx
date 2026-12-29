@@ -55,6 +55,7 @@ import { ChatFind, ChatSelectionAction } from './chat-search.tsx';
 import { copyWithFormulas, sourceBetween, textPieces } from './formula-text.ts';
 import { preserveReadingPosition } from './preserve-reading-position.ts';
 import { AnsweredQuestions, ComposerNotice, questionsOf, RequestCard, useDockedRequests } from './question-card.tsx';
+import './question-card.css';
 import type { AnswerDraft } from './question-draft.ts';
 import { distanceFromEnd, RESUME_DISTANCE_PX, ScrollFollow } from './scroll-follow.ts';
 import { answersReplaceTool, apartFromFailures, openTurns, toolState, turnOf, turnProcesses, type TurnProcess } from './turn-process.ts';
@@ -65,7 +66,7 @@ function notifyDraftSkillCleared(taskId: string, skillId: string) {
   if (!listeners) return;
   for (const listener of listeners) listener(skillId);
 }
-import { chatOwnsFind, isFindShortcut, trackFindScope } from './find-scope.ts';
+import { chatOwnsFind, isFindShortcut, POPOVER_OVERLAY_SELECTOR, trackFindScope } from './find-scope.ts';
 import { deriveTimelineMinimapItems, TIMELINE_MINIMAP_MIN_ITEMS, TIMELINE_MINIMAP_TARGET_OFFSET, type TimelineMinimapItem } from './timeline-minimap.ts';
 import { TimelineMinimap } from './timeline-minimap.tsx';
 import {
@@ -1146,7 +1147,8 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
       const view = viewOf(panel);
       const onKeyDown = (event: KeyboardEvent) => {
         const target = event.target as Element | null;
-        if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event) || panel.ownerDocument.querySelector('dialog[open], :popover-open')) return;
+        if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event)) return;
+        if (panel.ownerDocument.querySelector(`dialog[open], ${POPOVER_OVERLAY_SELECTOR}`)) return;
         if (!target || (!panel.contains(target) && target !== panel.ownerDocument.body)) return;
         event.preventDefault(); event.stopPropagation(); composer.release();
       };

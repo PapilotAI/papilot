@@ -401,6 +401,23 @@ async function scrolling() {
   console.log('PASS: Scrolling up stops following at once, and the line being read stays put across widths');
 }
 
+async function hoverMagicPen({ page, composer }) {
+  const pen = page.getByRole('button', { name: 'Magic pen', exact: true });
+  await pen.hover();
+  await expect(pen.locator('.rail-tip:popover-open')).toBeVisible();
+  await expect(composer).toBeFocused();
+}
+
+async function showTooltip(page) {
+  await page.evaluate(() => {
+    const tip = document.createElement('span');
+    tip.role = 'tooltip'; tip.popover = 'manual'; tip.textContent = 'Hint';
+    document.body.append(tip);
+    tip.showPopover();
+  });
+  await expect(page.locator('[role="tooltip"]:popover-open')).toBeVisible();
+}
+
 async function heldSend() {
   const app = await open({ items: turn() }), { page, panel, context, messages, uploads, composer } = app;
   const notice = panel.locator('.composer-notice'), add = name => panel.getByLabel('Choose attachments').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from('a,b\n') });
@@ -410,7 +427,8 @@ async function heldSend() {
   await expect(notice).toContainText('Sending once the attachment is ready…');
   await snap(page, 'held-light');
   assert.equal(messages.length, 0);
-  await composer.press('Escape'); await expect(notice).toHaveCount(0);
+  await hoverMagicPen(app);
+  await page.keyboard.press('Escape'); await expect(notice).toHaveCount(0);
   await composer.press('Enter'); await expect(notice).toBeVisible();
   await composer.pressSequentially('!'); await expect(notice).toHaveCount(0);
   await page.getByRole('button', { name: 'Send instructions' }).click(); await expect(notice).toBeVisible();
@@ -479,7 +497,9 @@ async function heldSwitch() {
     (async () => {
       const app = await hold();
       await app.show(OTHER); await app.show(T); await expect(app.notice).toBeVisible();
-      await app.composer.press('Escape'); await expect(app.notice).toHaveCount(0);
+      await app.composer.focus();
+      await showTooltip(app.page);
+      await app.page.keyboard.press('Escape'); await expect(app.notice).toHaveCount(0);
       await app.show(OTHER); app.uploads[0](true); await app.page.waitForTimeout(300); await app.show(T);
       await expect(app.composer).toHaveValue('Use this table.');
       assert.equal(app.messages.length, 0);
@@ -553,6 +573,15 @@ async function strayKeys() {
   }
   await expect(card.getByRole('button', { name: 'Plain' })).toHaveAttribute('aria-pressed', 'true');
   assert.equal(answers.length, 0);
+  // A passive PDF hint leaves the composer's shortcuts available.
+  await app.composer.focus();
+  await hoverMagicPen(app);
+  await page.keyboard.press('Alt+Digit2');
+  await expect(chosen).toHaveText(/Formal/);
+  await app.composer.hover();
+  await showTooltip(page);
+  await page.keyboard.press('Alt+Digit1');
+  await expect(chosen).toHaveText(/Plain/);
   // Shown again, the same keys answer.
   await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press('Digit2'); await expect(card.getByRole('button', { name: 'Formal' })).toHaveAttribute('aria-pressed', 'true');
@@ -689,7 +718,7 @@ async function questions(theme) {
   app.task.status = 'idle'; app.task.updatedAt = 5; await app.refresh();
   const record = panel.locator('.answered-questions');
   await expect(record).toBeVisible(); await expect(record.locator('.katex')).toHaveCount(2);
-  await expect(record.locator('dd').last()).toHaveText('IntroductionProofs');
+  await expect(record.locator('dd').last()).toHaveText('Introduction, Proofs');
   await snap(page, `answered-${theme}`);
   // A question that arrives mid-sentence waits, and never takes the focus.
   await composer.fill(''); await composer.pressSequentially('Still typing');
@@ -704,6 +733,26 @@ async function questions(theme) {
   await expect(panel.locator('.composer-notice')).toHaveCount(0);
   await context.close();
   console.log(`PASS: Questions dock above the composer and take keys, steps and several answers (${theme})`);
+}
+
+async function copyAnswers() {
+  const answered = [
+    { question: parts.question, answers: ['Introduction', 'Proofs'] },
+    { question: 'Which inequalities?', answers: ['$a < b$', '$c < d$'] },
+  ];
+  const { page, panel, context } = await open({ items: [at('answers', 'answer', parts.question, 1, { meta: { answered } })] });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  const rows = panel.locator('.answered-questions dd');
+  await expect(rows.locator('.katex')).toHaveCount(2);
+  const copied = [];
+  for (const row of await rows.all()) {
+    await row.evaluate(element => document.getSelection().selectAllChildren(element));
+    await page.keyboard.press('ControlOrMeta+c');
+    copied.push(await page.evaluate(() => navigator.clipboard.readText()));
+  }
+  assert.deepEqual(copied, ['Introduction, Proofs', '$a < b$, $c < d$']);
+  await context.close();
+  console.log('PASS: Copying multiple answers keeps the separators between text and formulas');
 }
 
 async function mobile(theme) {
@@ -724,7 +773,7 @@ async function mobile(theme) {
 
 try {
   // Each part has a page of its own; name some on the command line to run only those.
-  const parts = { formulas, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  const parts = { formulas, copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
   // Some scenarios already open several workspaces. Starting all of them
   // together can starve the upload and keyboard timers on shared runners.
   for (const name of named.length ? named : Object.keys(parts)) await parts[name]();

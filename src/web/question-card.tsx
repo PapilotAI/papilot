@@ -1,18 +1,17 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { hasUniqueQuestionIds, isSecretQuestion, type AgentQuestion, type AnsweredQuestion, type PendingRequest, type TimelineItem } from '../shared.ts';
 import { isImeComposing } from './composer.ts';
-import { EDITABLE_SELECTOR, isRegionUsable, resolveFindRegion } from './find-scope.ts';
+import { EDITABLE_SELECTOR, isRegionUsable, POPOVER_OVERLAY_SELECTOR, resolveFindRegion } from './find-scope.ts';
 import { copyWithFormulas } from './formula-text.ts';
 import { errorText, t, useLanguage } from './i18n.ts';
 import { Icon } from './icons.tsx';
 import { Markdown, MarkdownInline } from './markdown.tsx';
 import { viewOf } from './owner-window.ts';
 import { answerPayload, answerTo, answersTo, chooseOption, digitOf, isAnswered, nextOpenQuestion, questionFocusTarget, takesOwnAnswer, typingPauseLeft, writeAnswer, type AnswerDraft } from './question-draft.ts';
-import './question-card.css';
 
 const ADVANCE_MS = 200;
 const OPTION_CONTROL = '.answer-options :is(button, input)';
-const OVERLAY = ':is(dialog[open], [popover]:popover-open, [aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"])';
+const OVERLAY = `:is(dialog[open], ${POPOVER_OVERLAY_SELECTOR}, [aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"])`;
 
 // A pointer-opened popover can leave focus on its trigger in the chat.
 function hasVisibleOverlay(doc: Document) {
@@ -230,6 +229,6 @@ export function AnsweredQuestions({ item }: { item: TimelineItem }) {
   const answered: AnsweredQuestion[] = item.meta?.answered ?? [];
   return <section className="answered-questions" aria-label={t('Your answers')}><Icon name="question" size={14}/><dl>{answered.map((entry, index) => <div key={index}>
     <dt className="markdown"><Markdown text={entry.question}/></dt>
-    <dd>{entry.secret ? t('Answered privately') : entry.answers.map((answer, at) => <span key={at}><MarkdownInline text={answer}/></span>)}</dd>
+    <dd>{entry.secret ? t('Answered privately') : entry.answers.map((answer, at) => <Fragment key={at}>{at > 0 && ', '}<MarkdownInline text={answer}/></Fragment>)}</dd>
   </div>)}</dl></section>;
 }

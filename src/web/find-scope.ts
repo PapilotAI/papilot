@@ -2,6 +2,8 @@ import { isNode } from './owner-window.ts';
 
 const FIND_REGION_SELECTOR = '.activity-panel, .pdf-view, .review-viewport, .source-panel, .cm-editor';
 export const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="searchbox"]';
+// Passive hints in the top layer leave input with the underlying panel.
+export const POPOVER_OVERLAY_SELECTOR = '[popover]:popover-open:not(.rail-tip):not([role="tooltip"])';
 
 const trackedDocuments = new WeakSet<Document>();
 const lastRegionByDoc = new WeakMap<Document, Element>();

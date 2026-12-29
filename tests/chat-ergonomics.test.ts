@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type { AgentQuestion, TimelineItem } from '../src/shared.ts';
 import { resolveQuoteOffset } from '../src/web/chat-search.ts';
 import { renderedRange, sourceBetween, type TextPiece } from '../src/web/formula-text.ts';
+import { AnsweredQuestions } from '../src/web/question-card.tsx';
 import { answerPayload, answersTo, chooseOption, digitOf, isAnswered, nextOpenQuestion, questionFocusTarget, takesOwnAnswer, typingPauseLeft, writeAnswer } from '../src/web/question-draft.ts';
 import { ScrollFollow } from '../src/web/scroll-follow.ts';
 import { ComposerDraft, InactiveTaskError } from '../src/web/composer.ts';
@@ -89,6 +92,16 @@ const user = (id: string) => item(id, 'user');
 const idle = { status: 'idle', turnId: null } as const;
 const folded = (entries: TimelineItem[][], task: Parameters<typeof openTurns>[1] = idle) =>
   [...new Set(turnProcesses(entries, openTurns(entries, task)).values())].map(process => process.items.map(entry => entry.id));
+
+test('recorded answers include selectable separators between independently formatted choices', () => {
+  const answered = [
+    { question: 'Sections?', answers: ['Introduction', 'Proofs'] },
+    { question: 'Bounds?', answers: ['$a < b$', '$c < d$'] },
+  ];
+  const html = renderToStaticMarkup(createElement(AnsweredQuestions, { item: item('ask', 'answer', { meta: { answered } }) }));
+  assert.ok(html.includes('<dd>Introduction, Proofs</dd>'));
+  assert.ok(html.includes('<dd>$a &lt; b$, $c &lt; d$</dd>'));
+});
 
 test('a finished turn folds its steps and narration, and keeps its answer', () => {
   const entries = [[user('u')], [item('t:1:a', 'assistant')], [item('t:1:b', 'command'), item('t:1:c', 'files')], [item('t:1:d', 'assistant')], [item('t:1:e', 'command')], [item('t:1:f', 'assistant')], [item('t:1:g', 'assistant')]];
