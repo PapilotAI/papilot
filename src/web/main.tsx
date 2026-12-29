@@ -2383,8 +2383,8 @@ function App() {
       if (pinFocus.current === focus) pinFocus.current = null;
     }
   }
-  async function saveArchive(taskId: string, archived: boolean) {
-    const mutation = sidebarMutations.register({ taskId, archived, archiveSeq: navigation.current.archiveSeq });
+  async function saveArchive(taskId: string, archived: boolean, beforeApply?: () => void) {
+    const mutation = sidebarMutations.register({ taskId, archived, archiveSeq: navigation.current.archiveSeq, beforeApply });
     const saved = await action<Task>('/tasks/' + taskId + '/archive', { archived }, task => {
       // Commit the server's archive flag and recency before revalidating.
       // An older read or failed refresh must not undo the confirmed change.
@@ -2432,8 +2432,14 @@ function App() {
     if (archiveUndoBusySeq === notice.seq) return;
     setArchiveUndoBusySeq(notice.seq);
     const start = navigation.current;
+    const sidebarHasFocus = () => sidebarRef.current?.contains(document.activeElement) || sidebarUndoFocused();
+    let focusOrigin = start;
     try {
-      if (!await saveArchive(notice.taskId, false)) return;
+      // A poll or the save response can remove the focused row or disable
+      // list actions before the refresh finishes and the notice disappears.
+      if (!await saveArchive(notice.taskId, false, () => {
+        if (sidebarHasFocus()) focusOrigin = navigation.current;
+      })) return;
       await refresh(true);
       if (archiveUndoSeq.current !== notice.seq) return;
       // Removing the notice can clamp scrollTop in a later commit than the
@@ -2453,8 +2459,8 @@ function App() {
         setSelected(origin.selected);
         setPage(origin.page);
       }
-      // Keep the chosen view, but recover focus if its notice is disappearing.
-      if (sidebarUndoFocused() || canRestoreUndoFocus(start, current, document)) {
+      // Recheck after the notice unmounts so a surviving focus owner wins.
+      if (sidebarHasFocus() || canRestoreUndoFocus(focusOrigin, current, document)) {
         const expected = restore ? { ...origin, navSeq: start.navSeq + 1 } : current;
         undoFocus.current = { seq: notice.seq, taskId: notice.taskId, expected };
       }

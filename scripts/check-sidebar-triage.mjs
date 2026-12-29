@@ -1614,8 +1614,8 @@ async function checkReducedMotionUndo() {
   }
 }
 
-async function checkUndoAfterArchiveSwitch(actionName) {
-  const { page, context, holds, log } = await setupFixture({ viewport: { width: 820, height: 780 } });
+async function checkUndoAfterArchiveSwitch(target, reducedMotion) {
+  const { page, context, holds, log } = await setupFixture({ viewport: { width: 820, height: 780 }, reducedMotion });
   const pending = Promise.withResolvers();
   try {
     const opener = page.getByRole('button', { name: 'Show task list' });
@@ -1628,15 +1628,29 @@ async function checkUndoAfterArchiveSwitch(actionName) {
     const toggle = page.locator('.archive-toggle');
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-    await page.locator('[data-task="t-older"] .more-button').press('Tab');
-    if (actionName === 'Dismiss') await page.keyboard.press('Tab');
-    const action = notice.getByRole('button', { name: actionName });
-    await expect(action).toBeDisabled();
-    await expect(action).toBeFocused();
+    const row = page.locator('[data-task="t-older"]');
+    const actions = page.getByRole('button', { name: 'Task list actions' });
+    const stops = {
+      toggle,
+      actions,
+      link: row.locator('.task-link'),
+      more: row.locator('.more-button'),
+      Undo: notice.getByRole('button', { name: 'Undo' }),
+      Dismiss: notice.getByRole('button', { name: 'Dismiss' }),
+    };
+    for (const name of Object.keys(stops)) {
+      if (name === target) break;
+      await page.keyboard.press('Tab');
+    }
+    await expect(stops[target]).toBeFocused();
+    if (target === 'Undo' || target === 'Dismiss') await expect(stops[target]).toBeDisabled();
     pending.resolve();
     await expect(notice).toHaveCount(0);
+    await expect(row).toHaveCount(0);
+    await expect(actions).toBeDisabled();
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('.task-search input')).toBeFocused();
+    await afterRender(page);
+    await expect(target === 'toggle' ? toggle : page.locator('.task-search input')).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(page.locator('#task-sidebar')).toBeHidden();
     await expect(opener).toBeFocused();
@@ -2182,9 +2196,9 @@ async function checkUndoContext() {
 try {
   await checkResizedUndoFocus();
   await checkReducedMotionUndo();
-  for (const action of ['Undo', 'Dismiss']) {
-    await checkUndoAfterArchiveSwitch(action);
-    for (const motion of ['no-preference', 'reduce']) {
+  for (const motion of ['no-preference', 'reduce']) {
+    for (const target of ['toggle', 'actions', 'link', 'more', 'Undo', 'Dismiss']) await checkUndoAfterArchiveSwitch(target, motion);
+    for (const action of ['Undo', 'Dismiss']) {
       for (const pending of [false, true]) await checkCollapsedDrawerUndo(action, pending, motion);
     }
   }

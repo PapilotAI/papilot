@@ -34,7 +34,7 @@ export function sameNavigation(a: SidebarNavigation, b: SidebarNavigation): bool
 
 export function canRestoreUndoFocus(expected: SidebarNavigation, current: SidebarNavigation, doc: Pick<Document, 'activeElement' | 'body'>): boolean {
   const active = doc.activeElement;
-  return sameNavigation(expected, current) && (!active || active === doc.body || Boolean(active.closest('.sidebar-undo-notice')));
+  return sameNavigation(expected, current) && (!active || active === doc.body || !active.isConnected || active.matches(':disabled'));
 }
 
 export interface PausableDismissTimerDeps {

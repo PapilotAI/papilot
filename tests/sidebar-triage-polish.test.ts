@@ -1159,7 +1159,11 @@ test('Undo rechecks current focus and navigation when its animation frame runs',
   const doc = { body, activeElement: body };
   const frame = () => canRestoreUndoFocus(expected, expected, doc);
   assert.equal(frame(), true);
-  doc.activeElement = { closest: () => null } as unknown as HTMLElement;
+  doc.activeElement = { isConnected: false } as HTMLElement;
+  assert.equal(frame(), true, 'the archived task was removed');
+  doc.activeElement = { isConnected: true, matches: (selector: string) => selector === ':disabled' } as unknown as HTMLElement;
+  assert.equal(frame(), true, 'list actions became disabled');
+  doc.activeElement = { isConnected: true, matches: () => false } as unknown as HTMLElement;
   assert.equal(frame(), false, 'Search claimed focus after the notice disappeared');
   doc.activeElement = body;
   assert.equal(canRestoreUndoFocus(expected, { ...expected, navSeq: 14 }, doc), false);
