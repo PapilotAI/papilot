@@ -342,134 +342,62 @@ function docLines(doc: Text): string[] {
   return lines;
 }
 
-// Histogram/Patience anchor fallback for large edits beyond Myers' distance
-// cap: aligns unique lines first via LIS, then falls back to longest common
-// contiguous runs of low-frequency repeated lines so unchanged sequences stay
-// aligned even when every unchanged line appears more than once.
-function diffAnchors(a: string[], b: string[], startA: number, endA: number, startB: number, endB: number, depth = 0): LineBlock[] {
-  while (startA < endA && startB < endB && a[startA] === b[startB]) { startA++; startB++; }
-  while (startA < endA && startB < endB && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
-  if (startA === endA && startB === endB) return [];
-  if (startA === endA || startB === endB || depth >= 32) {
-    return [{ fromA: startA, toA: endA, fromB: startB, toB: endB }];
-  }
-
-  const posA = new Map<string, number>(), posB = new Map<string, number>();
-  for (let i = startA; i < endA; i++) posA.set(a[i], posA.has(a[i]) ? -1 : i);
-  for (let j = startB; j < endB; j++) posB.set(b[j], posB.has(b[j]) ? -1 : j);
-  const pairs: { a: number; b: number }[] = [];
-  for (let i = startA; i < endA; i++) {
-    if (posA.get(a[i]) !== i) continue;
-    const j = posB.get(a[i]);
-    if (j !== undefined && j >= 0) pairs.push({ a: i, b: j });
-  }
-  if (pairs.length) {
-    const tails: number[] = [];
-    const prev = new Int32Array(pairs.length).fill(-1);
-    for (let i = 0; i < pairs.length; i++) {
-      let lo = 0, hi = tails.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (pairs[tails[mid]].b < pairs[i].b) lo = mid + 1; else hi = mid;
+// Linear-space Myers (1986 §4b) middle-snake search: O(N + M) memory and exact
+// shortest-edit-script alignment for large insertions, blank lines and repeated lines.
+function findMiddleSnake(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number) {
+  const n = a1 - a0, m = b1 - b0, delta = n - m, odd = (delta & 1) !== 0;
+  const max = Math.min(Math.ceil((n + m) / 2), 4096);
+  const off = max + 1;
+  const vf = new Int32Array(2 * max + 3);
+  const vb = new Int32Array(2 * max + 3);
+  vf[off + 1] = 0;
+  vb[off - 1] = n;
+  for (let d = 0; d <= max; d++) {
+    for (let k = -d; k <= d; k += 2) {
+      let x = (k === -d || (k !== d && vf[off + k - 1] < vf[off + k + 1]))
+        ? vf[off + k + 1]
+        : vf[off + k - 1] + 1;
+      let y = x - k;
+      const startX = x, startY = y;
+      while (x < n && y < m && a[a0 + x] === b[b0 + y]) { x++; y++; }
+      vf[off + k] = x;
+      if (odd && k >= delta - (d - 1) && k <= delta + (d - 1) && vf[off + k] >= vb[off + k - delta]) {
+        return { x: startX, y: startY, u: x, v: y };
       }
-      if (lo > 0) prev[i] = tails[lo - 1];
-      tails[lo] = i;
     }
-    const anchors: { a: number; b: number }[] = [];
-    for (let idx = tails[tails.length - 1]; idx >= 0; idx = prev[idx]) anchors.push(pairs[idx]);
-    anchors.reverse();
-
-    const blocks: LineBlock[] = [];
-    let curA = startA, curB = startB;
-    for (const anchor of anchors) {
-      blocks.push(...diffAnchors(a, b, curA, anchor.a, curB, anchor.b, depth + 1));
-      curA = anchor.a + 1;
-      curB = anchor.b + 1;
-    }
-    blocks.push(...diffAnchors(a, b, curA, endA, curB, endB, depth + 1));
-    return blocks;
-  }
-
-  // No unique common lines: find the longest common contiguous run anchored on
-  // low-frequency lines in b (bounded occurrence list keeps worst-case linear).
-  const bLists = new Map<string, number[]>();
-  for (let j = startB; j < endB; j++) {
-    const line = b[j];
-    const list = bLists.get(line);
-    if (!list) bLists.set(line, [j]);
-    else if (list.length <= 64) list.push(j);
-  }
-  let bestA = -1, bestB = -1, bestLen = 0, bestFreq = Infinity;
-  for (let i = startA; i < endA; ) {
-    const list = bLists.get(a[i]);
-    if (!list || list.length > 64) { i++; continue; }
-    let maxRunHere = 1;
-    for (const j of list) {
-      if (i > startA && j > startB && a[i - 1] === b[j - 1]) continue;
-      let len = 1;
-      while (i + len < endA && j + len < endB && a[i + len] === b[j + len]) len++;
-      if (len > bestLen || (len === bestLen && list.length < bestFreq)) {
-        bestA = i; bestB = j; bestLen = len; bestFreq = list.length;
+    for (let c = -d; c <= d; c += 2) {
+      let x = (c === d || (c !== -d && vb[off + c - 1] < vb[off + c + 1]))
+        ? vb[off + c - 1]
+        : vb[off + c + 1] - 1;
+      let y = x - (c + delta);
+      const endX = x, endY = y;
+      while (x > 0 && y > 0 && a[a0 + x - 1] === b[b0 + y - 1]) { x--; y--; }
+      vb[off + c] = x;
+      const k = c + delta;
+      if (!odd && k >= -d && k <= d && vf[off + k] >= vb[off + c]) {
+        return { x, y, u: endX, v: endY };
       }
-      if (len > maxRunHere) maxRunHere = len;
     }
-    i += maxRunHere;
   }
-  if (!bestLen) return [{ fromA: startA, toA: endA, fromB: startB, toB: endB }];
-  return [
-    ...diffAnchors(a, b, startA, bestA, startB, bestB, depth + 1),
-    ...diffAnchors(a, b, bestA + bestLen, endA, bestB + bestLen, endB, depth + 1),
-  ];
+  return null;
 }
 
-// Myers O(ND) line-level diff so whole-document draft restores align unchanged
-// lines rather than matching shared prefixes across inserted lines.
+function diffRange(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[]) {
+  while (a0 < a1 && b0 < b1 && a[a0] === b[b0]) { a0++; b0++; }
+  while (a0 < a1 && b0 < b1 && a[a1 - 1] === b[b1 - 1]) { a1--; b1--; }
+  if (a0 === a1 && b0 === b1) return;
+  if (a0 === a1 || b0 === b1) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
+  const snake = findMiddleSnake(a, b, a0, a1, b0, b1);
+  if (!snake) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
+  diffRange(a, b, a0, a0 + snake.x, b0, b0 + snake.y, out);
+  diffRange(a, b, a0 + snake.u, a1, b0 + snake.v, b1, out);
+}
+
 function diffLines(a: string[], b: string[]): LineBlock[] {
-  let prefix = 0;
-  const minLen = Math.min(a.length, b.length);
-  while (prefix < minLen && a[prefix] === b[prefix]) prefix++;
-  let suffix = 0;
-  while (suffix < minLen - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
-  const n = a.length - prefix - suffix;
-  const m = b.length - prefix - suffix;
-  if (!n && !m) return [];
-  if (!n || !m) return [{ fromA: prefix, toA: prefix + n, fromB: prefix, toB: prefix + m }];
-
-  const maxD = Math.min(n + m, 512);
-  const offset = maxD;
-  const v = new Int32Array(2 * maxD + 1);
-  const trace: Int32Array[] = [];
-  let foundD = -1;
-  outer: for (let d = 0; d <= maxD; d++) {
-    trace.push(v.slice(offset - d, offset + d + 1));
-    for (let k = -d; k <= d; k += 2) {
-      let x = (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1]))
-        ? v[offset + k + 1]
-        : v[offset + k - 1] + 1;
-      let y = x - k;
-      while (x < n && y < m && a[prefix + x] === b[prefix + y]) { x++; y++; }
-      v[offset + k] = x;
-      if (x >= n && y >= m) { foundD = d; break outer; }
-    }
-  }
-  if (foundD < 0) return diffAnchors(a, b, prefix, prefix + n, prefix, prefix + m);
-
-  const edits: LineBlock[] = [];
-  let x = n, y = m;
-  for (let d = foundD; d > 0; d--) {
-    const prev = trace[d];
-    const k = x - y;
-    const prevK = (k === -d || (k !== d && prev[d + k - 1] < prev[d + k + 1])) ? k + 1 : k - 1;
-    const prevX = prev[d + prevK];
-    const prevY = prevX - prevK;
-    while (x > prevX && y > prevY) { x--; y--; }
-    edits.push({ fromA: prefix + prevX, toA: prefix + x, fromB: prefix + prevY, toB: prefix + y });
-    x = prevX;
-    y = prevY;
-  }
-  edits.reverse();
+  const raw: LineBlock[] = [];
+  diffRange(a, b, 0, a.length, 0, b.length, raw);
   const blocks: LineBlock[] = [];
-  for (const edit of edits) {
+  for (const edit of raw) {
     const last = blocks[blocks.length - 1];
     if (last && last.toA === edit.fromA && last.toB === edit.fromB) {
       last.toA = edit.toA;

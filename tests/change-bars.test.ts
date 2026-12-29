@@ -160,6 +160,21 @@ test('problem positions survive whole-document draft restoration across file swi
     userEvent: 'input.replace',
   }).state;
   assert.deepEqual(repeatRestored.field(problemPositions).positions.map(pos => repeatRestored.doc.lineAt(pos).number), [513, 514]);
+
+  // Frequent blank lines and high-frequency repeated unchanged lines stay aligned after large insertions.
+  const blankBase = 'A\n\nbad\n\nbad\nZ';
+  const blankDraft = 'A\n' + 'new\n\n'.repeat(256) + 'new\n\nbad\n\nbad\nchanged';
+  const blankRestored = EditorState.create({ doc: blankBase, extensions: changeBars(text(blankBase)) })
+    .update({ effects: setProblemLines.of([3, 5]) }).state
+    .update({ changes: { from: 0, to: blankBase.length, insert: blankDraft }, userEvent: 'input.replace' }).state;
+  assert.deepEqual(blankRestored.field(problemPositions).positions.map(pos => blankRestored.doc.lineAt(pos).number), [516, 518]);
+
+  const manyRepeatBase = 'A\n' + 'bad\n'.repeat(65) + 'Z';
+  const manyRepeatDraft = 'A\n' + 'new\n'.repeat(511) + 'bad\n'.repeat(65) + 'changed';
+  const manyRepeatRestored = EditorState.create({ doc: manyRepeatBase, extensions: changeBars(text(manyRepeatBase)) })
+    .update({ effects: setProblemLines.of([2, 66]) }).state
+    .update({ changes: { from: 0, to: manyRepeatBase.length, insert: manyRepeatDraft }, userEvent: 'input.replace' }).state;
+  assert.deepEqual(manyRepeatRestored.field(problemPositions).positions.map(pos => manyRepeatRestored.doc.lineAt(pos).number), [513, 577]);
 });
 
 test('overview search marks keep full-document literal, NFKD and regex semantics without boundary artifacts', () => {
