@@ -9,7 +9,7 @@ An author wants an advisor or co-author to comment on the compiled PDF without i
 3. Whenever the author's Papilot is open, it pulls new, edited and deleted comments and turns them into ordinary notes on the paper. Each note carries the reviewer's name, sits on the PDF build that was shared, and is placed on newer builds by the existing re-anchoring. The author decides which notes to send to an agent, as with any note.
 4. The author can stop sharing at any time. Links expire (default 30 days).
 
-A link shares one PDF, which never changes. To have a newer PDF reviewed, the author creates another link.
+A link can be updated to a newer PDF, and a reviewer sends their comments when they are ready: see [Versions and review rounds](#versions-and-review-rounds).
 
 ## Versions and review rounds
 
@@ -18,14 +18,14 @@ A link is one review of a paper. The paper changes during it, and a reviewer wor
 ### A link has versions
 
 - The author's Papilot uploads the PDF it shows as the link's next version: version 1 when the link is created, then **Update shared PDF** in the share dialog for each later one. The link does not change. A version's number never changes and its PDF is never replaced.
-- The link opens on the latest version. A reviewer can open any earlier version whose PDF is kept.
-- A comment belongs to the version its mark was made on (`version`), on whichever version the reviewer had open. The service takes a comment on any version whose PDF it keeps; it never refuses one because a newer version exists, so a reviewer who was writing while the author updated loses nothing.
+- The link opens on the latest version. A reviewer can open any earlier version: every version's PDF is kept until the link ends.
+- A comment belongs to the version its mark was made on (`version`), on whichever version the reviewer had open. The service takes a comment on any version; it never refuses one because a newer version exists, so a reviewer who was writing while the author updated loses nothing.
 - **Placements carry comments forward.** Only the author's computer can tell where a passage went: it has the sources and SyncTeX. When it uploads version *n*, and whenever it imports a comment made on a version before the latest, it finds where that comment's mark sits in the latest version with the re-anchoring the workspace already uses to show a note on a newer build, and stores that place with the service (`PUT …/versions/:n/placements`). The viewer shows a comment on the version it is on in three ways:
   - made on this version: at its mark;
   - made on another version and placed on this one: at its placement, labelled with the version it comes from;
-  - neither: listed under "On other versions" without a mark on the page; choosing it opens the version it was made on, if that PDF is kept.
+  - neither: listed under "On other versions" without a mark on the page; choosing it opens the version it was made on.
 - A placement is geometry only (`page`, `rect`, `rects`). The comment's text, its quote and its own mark do not change. A comment whose passage is gone has no placement.
-- **Storage.** Every kept version counts toward the account's 1 GiB. When a version is stored, the service deletes the PDF of each earlier version that has no comment (in any state, of any reviewer; deleted comments do not count) and keeps the version's row with no file. A comment that still arrives for such a version, from a page left open, is stored like any other; the reviewer cannot open its version, and it shows on the latest one once the author's Papilot has placed it.
+- **Storage.** Every version counts toward the account's 1 GiB until the link ends. The service does not drop an earlier version's PDF when a newer one arrives. Dropping the ones nobody commented on would need the unsent comments counted, and then which versions still open would tell anyone with the link, the author included, that a reviewer was writing. An author who needs the room ends the link and creates another.
 
 ### A reviewer sends
 
@@ -43,7 +43,7 @@ A link is one review of a paper. The paper changes during it, and a reviewer wor
 ```
 relay_shares                 - object_key, byte_size, sha256, page_count (now per version)
 relay_share_versions         share_id fk cascade, version int, primary key (share_id, version)
-                             object_key text null unique   -- null: the file is no longer kept
+                             object_key text unique
                              byte_size bigint, sha256 char(64), page_count int, created_at
 relay_share_comments         + version int                 -- the version the mark is on
                              + sent_body varchar(10000) null  -- what the author has; null: never sent
@@ -59,13 +59,13 @@ relay_share_participants     seq becomes nullable          -- null until the fir
 - `POST /api/s/send` (participant token or session; counted as a write): in one transaction under the share's row lock, each pending comment of the participant gets the next `seq`, `sent_body = body`, `sent_deleted`, `sent_at = now`; the participant gets a `seq` if it has none. → `{ sentAt, changes }`; with nothing pending `{ sentAt: null, changes: 0 }` and no change recorded. Repeating it is safe.
 - Saving, editing and deleting a comment no longer touch `seq`. Deleting a comment the author has keeps `sent_body` until the deletion is sent; deleting one the author never had removes its text at once, as before.
 - A claim or merge ([One account, one participant per share](#one-account-one-participant-per-share)) records a change for the author only for comments the author has and for participants the author has seen.
-- `PUT /api/author/shares/:id/versions/:version/pdf` replaces `PUT …/pdf`, with the same headers and checks. `version` is the latest plus one: stores the file under `<shareId>/v<version>` and adds the version. A `version` that exists answers `200` with it when the hash matches and `409 upload_conflict` otherwise; a `version` further ahead is `invalid_request`. Storing a version drops the files of earlier versions without comments, in the same transaction, through the cleanup queue. → `ShareVersion`.
+- `PUT /api/author/shares/:id/versions/:version/pdf` replaces `PUT …/pdf`, with the same headers and checks. `version` is the latest plus one: stores the file under `<shareId>/v<version>-<sha256>` (two uploads racing for one number cannot overwrite each other) and adds the version. A `version` that exists answers `200` with it when the hash matches and `409 upload_conflict` otherwise; a `version` further ahead is `invalid_request`. → `ShareVersion`.
 - `PUT /api/author/shares/:id/versions/:version/placements` — `{ placements: [{ commentId, page, rect, rects }] }`, at most 100: upserts where comments made on other versions sit in `version`. `page` must be on that version; a comment of another share, or one made on `version` itself, is `invalid_request`. → `204`.
 - `GET /api/author/shares/:id` → `versions: ShareVersion[]` in place of `pdf`; `participants` are those who have sent, with `commentCount` of sent comments not taken back, and no `lastSeenAt`.
 - `GET …/changes`: a comment entry is `ShareCommentState` = the sent state, `{ commentId, participantId, version, kind, page, rect, rects, quote, body, sentAt, deleted }`.
-- `GET /api/s/share` → `versions: [{ version, createdAt, pdf: { byteSize, pageCount } | null }]` in place of `pdf`.
-- `GET /api/s/pdf?version=<n>` (default: the latest) → `404 not_found` for a version that does not exist or whose file is not kept.
-- `PUT /api/s/comments/:clientId` takes `version` with the mark: it must have a kept PDF, and `page` must be on it.
+- `GET /api/s/share` → `versions: [{ version, createdAt, pdf: { byteSize, pageCount } }]` in place of `pdf`.
+- `GET /api/s/pdf?version=<n>` (default: the latest) → `404 not_found` for a version that does not exist.
+- `PUT /api/s/comments/:clientId` takes `version` with the mark: the version must exist, and `page` must be on it.
 - `GET /api/s/comments` → each comment with `version`, `sentAt`, `pending` and `placements: [{ version, page, rect, rects }]`; and `unsentDeletions`.
 
 **Author's Papilot** (`src/server/shares/`, the share dialog).
@@ -77,7 +77,7 @@ relay_share_participants     seq becomes nullable          -- null until the fir
 
 **Reviewer page** (`src/web/share/`).
 
-- Opens on the latest version. With more than one kept version, the toolbar has a version menu. A newer version that appears while the page is open is announced with a notice that opens it; the page does not switch by itself.
+- Opens on the latest version. With more than one version, the toolbar has a version menu. A newer version that appears while the page is open is announced with a notice that opens it; the page does not switch by itself.
 - Comments and their marks follow the three cases above. A new comment is made on the version shown.
 - Each pending comment says so on its card ("Not sent", or "Edited, not sent" for one the author has). The panel's one foot is, in this order: what a send would deliver with **Send**, when something is pending; else the sign-in hint; else the brand line. After a send it says so until something is pending again.
 
@@ -110,7 +110,7 @@ Secrets are 32 random bytes, base64url without padding (43 chars), except the li
 | Link token | Anyone with the link (URL fragment only, never path or query) | Read the share and its PDF, create a participant |
 | Participant token | One reviewer browser (`localStorage`, key `papilot-share:<shareId>`) | With the link token: that participant's own name and comments |
 | Account session | A signed-in reviewer's browser (`localStorage`, key `papilot-share:account`) | With a link token: the name and comments of that account's participant on that share. Without a link token: the account's name and email, and signing out |
-| Author key | The author's Papilot (local SQLite) | Upload the PDF, pull changes, revoke |
+| Author key | The author's Papilot (local SQLite) | Upload each version of the PDF, say where earlier comments sit in a version, pull what reviewers sent, revoke |
 
 Relay creates the share with the account's normal Connect credentials, so the Share Worker needs no Clerk secret keys, Cloudflare API tokens or other Relay secrets. For reviewer sign-in it knows two public values: the identity provider's address, which the stage's Clerk publishable key names, and an OAuth client id (`SHARE_OAUTH_CLIENT_ID`). Guest requests authenticate with headers, never cookies; the Share Worker sets no cookies. Only the reviewer who wrote a comment changes it (the author never edits comments on the server): their participant token lives in one browser's storage, or their account session stands in for it.
 

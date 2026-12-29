@@ -25,11 +25,10 @@ export interface ShareCreateResponse { shareId: string; authorKey: string; share
 /** A PDF as stored. */
 export interface SharePdf { byteSize: number; sha256: string; pageCount: number }
 /**
- * One version of the share's PDF. Versions are numbered from 1 in the order the author uploaded them, and a number
- * never changes. `pdf` is null once the service no longer keeps the file: a later version replaced it while it had
- * no comment.
+ * One version of the share's PDF. Versions are numbered from 1 in the order the author uploaded them; a number
+ * never changes, and every version's file is kept while the share lives.
  */
-export interface ShareVersion { version: number; createdAt: string; pdf: SharePdf | null }
+export interface ShareVersion { version: number; createdAt: string; pdf: SharePdf }
 /** A reviewer as the author sees them. `email` is the verified address of the account they signed in with; null for a reviewer who did not sign in. */
 export interface ShareAuthorParticipantRef { participantId: string; displayName: string; email: string | null }
 /** `commentCount` counts what the reviewer has sent and not taken back. Nothing here says when the reviewer was at work. */
@@ -60,8 +59,8 @@ export type ShareChange =
 export interface ShareChangesResponse { changes: ShareChange[]; participants: ShareAuthorParticipantRef[]; cursor: number; more: boolean }
 
 // Share Worker guest API (headers: X-Share-Token, and X-Participant-Token or X-Account-Session)
-/** A version as a reviewer sees it. `pdf` is null for a version whose file is no longer kept: it cannot be opened. */
-export interface ShareGuestVersion { version: number; createdAt: string; pdf: { byteSize: number; pageCount: number } | null }
+/** A version as a reviewer sees it. Every version can be opened while the share lives. */
+export interface ShareGuestVersion { version: number; createdAt: string; pdf: { byteSize: number; pageCount: number } }
 /** `versions` is empty until the author's first upload has finished; the last one is the latest. An ended share answers `revoked` or `expired` instead. */
 export interface ShareGuestView { shareId: string; title: string; authorName: string | null; expiresAt: string; versions: ShareGuestVersion[] }
 export interface ShareParticipantCreateRequest { displayName: string }
