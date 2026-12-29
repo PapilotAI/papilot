@@ -7,8 +7,16 @@ export class ClaudeText {
   private completed = new Set<string>();
   private finals = new Map<string, string>();
 
+  // A new stream can reuse a completed slot, even after a UUID-less final.
+  // All its deltas share the first unfinished identity.
+  private streamId(message: string, index: number) {
+    let id = `${message}:${index}`;
+    for (let n = 1; this.completed.has(id); n++) id = `${message}:stream:${n}:${index}`;
+    return id;
+  }
+
   delta(index: number, text: string) {
-    const id = `${this.current}:${index}`;
+    const id = this.streamId(this.current, index);
     const block = this.blocks.get(id) || { message: this.current, text: '' };
     block.text += text; this.blocks.set(id, block);
     return id;
@@ -29,7 +37,10 @@ export class ClaudeText {
     // A diagnostic can repeat a reply verbatim or reuse its envelope index.
     const match = matches.find(([id]) => !this.completed.has(id))
       ?? (diagnostic ? undefined : matches.find(([id]) => id === slot) ?? matches[0]);
-    let id = match?.[0] ?? fallback;
+    // A final can replace partial text. Never fall back to the completed
+    // reply when a new stream already owns this slot.
+    const stream = this.streamId(message, index);
+    let id = match?.[0] ?? (stream !== slot && this.blocks.has(stream) ? stream : fallback);
     if (diagnostic && this.completed.has(id)) {
       id = `${message}:error:${index}`;
       for (let n = 2; this.completed.has(id); n++) id = `${message}:error:${n}:${index}`;

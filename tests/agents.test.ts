@@ -1187,6 +1187,20 @@ test('Claude keeps reply and diagnostic identities separate across reused and re
   assert.equal(new Set([reply, error, plain, diagnostic]).size, 4);
 });
 
+test('Claude keeps successive streams on a reused slot separate through their final envelopes', () => {
+  const texts = new ClaudeText();
+  texts.current = 'msg';
+  const first = texts.complete('msg', 0, 'Done.');
+  const second = texts.delta(0, 'N');
+  assert.equal(texts.delta(0, 'ext'), second);
+  assert.equal(texts.complete('msg', 0, 'Next.'), second); // The final adds punctuation.
+  const third = texts.delta(0, 'Rejected');
+  assert.equal(new Set([first, second, third]).size, 3);
+  assert.deepEqual([...texts.pendingIds('msg')], [third]);
+  assert.equal(texts.complete('msg', 0, 'Rejected', 'error', true), third);
+  assert.deepEqual([...texts.pendingIds('msg')], []);
+});
+
 for (const transport of ['sdk', 'cli'] as const) test(`Claude ${transport} matches streamed text blocks after thinking to their final messages`, async () => {
   const stream = (event: unknown) => ({ type: 'stream_event', parent_tool_use_id: null, event });
   const final = (uuid: string, text: string) => ({ type: 'assistant', uuid, parent_tool_use_id: null, message: { id: 'msg_reply', content: [{ type: 'text', text }] } });

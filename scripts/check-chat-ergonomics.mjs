@@ -1087,12 +1087,12 @@ async function copyQuestion() {
 }
 
 async function copyOption(plain = false) {
-  const copies = [];
-  for (const mobile of [false, true]) {
-    const { page, panel, context } = await open({ status: 'waiting_input', requests: [ask('q', { ...scope, multiSelect: true })],
+  const { label, description } = scope.options[0], expected = plain ? '1. The original\nNeither' : [label, description].join('\n');
+  for (const multiSelect of [false, true]) for (const mobile of [false, true]) {
+    const { page, panel, context } = await open({ status: 'waiting_input', requests: [ask('q', { ...scope, multiSelect }, tone)],
       ...(mobile ? { mobile, viewport: { width: 390, height: 844 }, theme: 'dark' } : {}) });
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
-    const options = panel.locator('label.answer-option .answer-text');
+    const options = panel.locator('.answer-option .answer-text');
     await expect(options.first().locator('.katex')).toHaveCount(2);
     await expect(panel.locator('.answer-key').first()).toHaveCSS('user-select', 'none');
     await (plain ? options.last() : options.first()).click({ trial: true }); // Wait for the mobile panel.
@@ -1117,13 +1117,24 @@ async function copyOption(plain = false) {
       const selection = document.getSelection();
       return !selection.isCollapsed && selection.getRangeAt(0).commonAncestorContainer === element;
     }), 'drag should select only the label and description');
-    await snap(page, `copy-${plain ? 'plain-options' : 'option'}-${mobile ? 'mobile' : 'desktop'}`);
+    await snap(page, `copy-${multiSelect ? 'multi' : 'single'}-${plain ? 'plain-options' : 'option'}-${mobile ? 'mobile' : 'desktop'}`);
     await page.keyboard.press('ControlOrMeta+c');
-    copies.push(await page.evaluate(() => navigator.clipboard.readText()));
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
+    await expect(panel.locator('.question-steps')).toContainText('1/2');
+    await expect(panel.locator('.answer-option.selected')).toHaveCount(0);
+    // A subsequent click on the selected text still answers normally.
+    const index = plain ? 1 : 0;
+    await options.nth(index).locator('.answer-label').click();
+    if (multiSelect) {
+      await expect(panel.getByRole('checkbox').nth(index)).toBeChecked();
+      await panel.getByRole('button', { name: 'Continue' }).click();
+    }
+    await expect(panel.locator('.question-steps')).toContainText('2/2');
+    const next = panel.getByRole('button', { name: 'Plain', exact: true });
+    await next.press(plain ? 'Enter' : 'Space');
+    await expect(next).toHaveAttribute('aria-pressed', 'true');
     await context.close();
   }
-  const { label, description } = scope.options[0], expected = plain ? '1. The original\nNeither' : [label, description].join('\n');
-  assert.deepEqual(copies, [expected, expected]);
   console.log(plain ? 'PASS: Dragging across plain options preserves numbered labels and omits shortcuts on desktop and mobile'
     : 'PASS: Dragging across one option copies its label and description on separate lines on desktop and mobile');
 }

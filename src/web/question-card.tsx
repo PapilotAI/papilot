@@ -46,6 +46,7 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
   onDone: (hadFocus: boolean) => void; onInteract?: () => void;
 }) {
   const id = useId(), card = useRef<HTMLFormElement>(null), advance = useRef<number | null>(null), moveFocus = useRef(false);
+  const selectionAtPress = useRef<Range | null>(null);
   const questions = questionsOf(request);
   const [draft, updateDraft] = useState<AnswerDraft>(() => answerDrafts.get(request.id) ?? {});
   const [step, setStep] = useState(() => Math.max(0, questions.findIndex(question => !isAnswered(draft, question))));
@@ -187,7 +188,17 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
         </span>;
         return question.multiSelect
           ? <label key={option.label} className={'answer-option' + (chosen ? ' selected' : '')}><input type="checkbox" checked={chosen} disabled={busy} aria-keyshortcuts={shortcut(index)} onChange={() => choose(option.label)}/>{text}{badge(index)}</label>
-          : <button key={option.label} type="button" className={'answer-option' + (chosen ? ' selected' : '')} aria-pressed={chosen} aria-keyshortcuts={shortcut(index)} disabled={busy} onClick={() => choose(option.label)}>{text}{badge(index)}</button>;
+          : <button key={option.label} type="button" className={'answer-option' + (chosen ? ' selected' : '')} aria-pressed={chosen} aria-keyshortcuts={shortcut(index)} disabled={busy}
+              onPointerDown={event => {
+                const selection = event.currentTarget.ownerDocument.getSelection();
+                selectionAtPress.current = selection?.rangeCount ? selection.getRangeAt(0) : null;
+              }}
+              onClick={event => {
+                // A drag inside a button also clicks it. A fresh click can retain the previous selection.
+                const selection = event.currentTarget.ownerDocument.getSelection();
+                if (event.detail && selection && !selection.isCollapsed && selection.getRangeAt(0) !== selectionAtPress.current) return;
+                choose(option.label);
+              }}>{text}{badge(index)}</button>;
       })}</div>}
       {takesOwnAnswer(question) && <input className="question-own" type={isSecretQuestion(question) ? 'password' : 'text'} autoComplete="off" aria-labelledby={label} disabled={busy} placeholder={question.options?.length ? t('Or type your own answer') : t('Type your answer')} value={answer.custom}
         onFocus={() => setOwnFocused(true)} onBlur={() => setOwnFocused(false)}

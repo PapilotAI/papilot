@@ -2275,6 +2275,11 @@ for (const flag of ['secret', 'isSecret']) {
             // Neither envelope has a UUID or a preceding stream delta.
             yield { type: 'assistant', message: { id: 'unstreamed', content: [{ type: 'text', text: 'The proof is complete.' }] } };
             yield { type: 'assistant', error: 'invalid_request', message: { id: 'unstreamed', content: [{ type: 'text', text: content }] } };
+            // A new stream can reuse the slot of a UUID-less completed reply.
+            yield { type: 'assistant', message: { id: 'msg_1', content: [{ type: 'text', text: 'The proof is complete.' }] } };
+            yield { type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1' } } };
+            yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: content } } };
+            yield { type: 'assistant', error: 'invalid_request', message: { id: 'msg_1', content: [{ type: 'text', text: content }] } };
             yield { type: 'stream_event', event: { type: 'message_start', message: { id: 'stream' } } };
             yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'The proof is complete.' } } };
             yield { type: 'assistant', uuid: 'reply', message: { id: 'stream', content: [{ type: 'text', text: 'The proof is complete.' }] } };
@@ -2324,7 +2329,18 @@ for (const flag of ['secret', 'isSecret']) {
               assert.equal(row('unstreamed:0').text, 'The proof is complete.');
               assert.equal(row('unstreamed:0').status, 'completed');
               const diagnostics = ['plain:0', 'unstreamed:error:0', 'stream:2', 'stream:error:0'];
-              if (!known) diagnostics.push('stream:1');
+              assert.equal(row('msg_1:0').text, 'The proof is complete.');
+              assert.equal(row('msg_1:0').status, 'completed');
+              const reused = events.filter(event => event.method === 'item/completed' && event.params.item.id.startsWith('msg_1:'));
+              assert.equal(reused.length, 2);
+              const diagnosticId = reused[1].params.item.id;
+              assert.notEqual(diagnosticId, 'msg_1:0');
+              if (!known) {
+                const delta = events.find(event => event.method === 'item/agentMessage/delta' && event.params.itemId.startsWith('msg_1:'));
+                assert.equal(delta.params.itemId, diagnosticId);
+                diagnostics.push('stream:1');
+              }
+              diagnostics.push(diagnosticId);
               for (const id of diagnostics) {
                 const diagnostic = row(id);
                 if (!known) assert.ok(updates.some(item => item.id === diagnostic.id));
