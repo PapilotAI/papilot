@@ -479,6 +479,9 @@ export async function editCard(item, text) {
 
 // What the viewer's beforeunload listener answers now: whether leaving the page would ask first.
 export const leaveAsks = page => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+// Nothing is unsaved any more. A save in flight counts as unsaved, so this waits for the page to stop asking: read once,
+// right after the saved text appeared, the answer was still yes on a busy machine.
+export const leavesFreely = (page, message) => expect.poll(() => leaveAsks(page), { message }).toBe(false);
 
 // The tab is looked at again. Playwright keeps every page focused and visible, so the event is sent by hand.
 export const refocus = page => page.evaluate(() => { window.dispatchEvent(new Event('focus')); });

@@ -7,7 +7,7 @@ import { expect } from './playwright.mjs';
 import { dragPdfText } from './pdf-selection-fixture.mjs';
 import { SHARE_LIMITS } from '../src/share-contract.ts';
 import {
-  PAPER_PAGES, addNote, buildCjkPdf, card, composer, deleteButton, editButton, editCard, hold, holdNextAnswer, holdNextList, items, join, leaveAsks,
+  PAPER_PAGES, addNote, buildCjkPdf, card, composer, deleteButton, editButton, editCard, hold, holdNextAnswer, holdNextList, items, join, leaveAsks, leavesFreely,
   live, loseNextAnswer, nameDialog, paperPdf, paperShown, popover, refocus, remember, reviewerName, slowClick, startHarness, writeNote,
 } from './share-viewer-fixture.mjs';
 
@@ -45,7 +45,7 @@ try {
     await shot(page, '02-empty');
 
     // The first comment asks who is commenting. Its text is not saved yet, so leaving the page would ask.
-    assert.equal(await leaveAsks(page), false);
+    await leavesFreely(page);
     await writeNote(page, 'Tighten the introduction framing here.', [0.3, 0.12]);
     assert.equal(await leaveAsks(page), true, 'the composer holds unsaved text');
     await composer(page).press('Enter');
@@ -67,7 +67,7 @@ try {
     await expect(page.locator('.note-point')).toHaveCount(1);
     await expect(reviewerName(page)).toHaveText('Dr. Ada Lovelace');
     assert.equal(share.writes.length, 1);
-    assert.equal(await leaveAsks(page), false);
+    await leavesFreely(page);
 
     // The browser keeps who the reviewer is and the name they last used, and nothing of their comments. (The PDF
     // view keeps its zoom under a key of its own.)
@@ -156,7 +156,7 @@ try {
     await expect(card(page, second).locator('.pdf-note-text')).toHaveText('Move this figure next to Section 2.');
     await expect(card(page, second).locator('[role="alert"]')).toHaveCount(0);
     assert.equal(second.body, 'Move this figure next to Section 2.');
-    assert.equal(await leaveAsks(page), false);
+    await leavesFreely(page);
 
     // A new comment's answer is lost after the server stored it. The text stays in the composer, and saving it
     // again repeats the request, which the server answers with the comment it has: one comment, not two.
@@ -238,7 +238,7 @@ try {
     assert.equal([...share.participants.values()][0].displayName, 'Ada Lovelace');
 
     // With nothing unsaved the page closes without asking.
-    assert.equal(await leaveAsks(page), false);
+    await leavesFreely(page);
     const closed = page.waitForEvent('close');
     await page.close({ runBeforeUnload: true });
     await closed;
@@ -316,7 +316,7 @@ try {
     const again = saved('Edited in tab B after tab A deleted it');
     await expect(card(tabB, again).locator('.pdf-note-text')).toHaveText('Edited in tab B after tab A deleted it');
     await expect(card(tabB, again).locator('.note-number')).toBeFocused();
-    assert.equal(await leaveAsks(tabB), false);
+    await leavesFreely(tabB);
     await shot(tabB, '11-deleted-in-other-tab');
     await tabB.locator('.share-banner').getByRole('button', { name: 'Close' }).click();
     await expect(tabB.locator('.share-banner')).toHaveCount(0);
@@ -347,7 +347,7 @@ try {
     await expect(items(tabB)).toHaveCount(2);
     assert.deepEqual(bodies(), ['Edited in the note on the paper', 'From tab B']);
     await expect(popover(tabB).locator('.pdf-note-text')).toHaveText('Edited in the note on the paper');
-    assert.equal(await leaveAsks(tabB), false);
+    await leavesFreely(tabB);
     await tabB.locator('.share-banner').getByRole('button', { name: 'Close' }).click();
 
     // A list that was on its way while the text was saved as a new comment does not take that off the screen.
@@ -467,7 +467,7 @@ try {
     await card(page, noteB).locator('.note-number').click();
     await expect(card(page, noteB)).toHaveClass(/active/);
     await expect(popover(page).locator('.pdf-note-text')).toHaveText('Note B');
-    assert.equal(await leaveAsks(page), false);
+    await leavesFreely(page);
 
     // By keyboard: saving an edit hands focus back to the comment's text; a delete that fails leaves it on Delete;
     // a delete that works moves it to the card now in that place.
@@ -526,7 +526,7 @@ try {
     await expect(page.locator('.share-state-unsaved textarea')).toHaveCount(2);
     assert.deepEqual(await page.locator('.share-state-unsaved textarea').evaluateAll(fields => fields.map(field => field.value)),
       ['Note C, rewritten and not saved', 'Ten minutes of careful typing']);
-    assert.equal(await leaveAsks(page), false, 'nothing is left to save');
+    await leavesFreely(page, 'nothing is left to save');
     assert.equal(noteC.body, 'Note C');
     await shot(page, '13-expired-with-unsaved-text');
 
@@ -596,7 +596,7 @@ try {
     await expect(card(page, notes[0]).locator('.pdf-note-text')).toHaveText('Comment 1, edited');
     await expect(items(page).locator('textarea')).toHaveCount(0);
     assert.equal(share.writes.length, 2, 'neither sent a request');
-    assert.equal(await leaveAsks(page), false);
+    await leavesFreely(page);
 
     // A comment deleted while it is edited comes back with the edit, ready to be written on.
     await editButton(card(page, notes[1])).click();
@@ -741,7 +741,7 @@ try {
     }
     await expect(drawer).toHaveCount(0);
     assert.equal(share.writes.length, writes + 3, 'each edit sent one request');
-    assert.equal(await leaveAsks(page), false);
+    await leavesFreely(page);
 
     // One that fails as the drawer closes is announced, and the button there opens the drawer on it.
     await page.locator('.share-comments-toggle').click();
@@ -785,7 +785,7 @@ try {
     await popover(page).locator('.pdf-note-input').fill('Comment 8, short again');
     await popover(page).locator('.pdf-note-input').press('Enter');
     await expect(card(page, notes[7]).locator('.pdf-note-text')).toHaveText('Comment 8, short again');
-    assert.equal(await leaveAsks(page), false);
+    await leavesFreely(page);
     await context.close();
   }
 
