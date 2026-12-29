@@ -60,15 +60,23 @@ const codeSpan = /`+([^`\n]+)`+/g;
 const relativeLocation = String.raw`(?:${segment.source}[\\/])*${segment.source}` + fileLocation.source;
 const cjkLocation = new RegExp(String.raw`(?<![\p{L}\p{M}\\/])(?=${cjk.source})` + relativeLocation, 'giu');
 const referenceEnd = String.raw`(?=${cjk.source}|(?![\p{L}\p{N}_:/-]))`;
-const pathBreak = new RegExp(proseBreak.source + '|' + fileLocation.source + referenceEnd, 'giu');
+// Commas and semicolons are legal inside a file URL. Consume the whole
+// path before looking for prose separators, even for unsupported hosts or
+// an unfinished URL whose remaining text is in the next Markdown node.
+const urlPath = /[\p{L}\p{M}\p{N}%_.!$&'()*+,;=:@~^/\\-]*/u;
+const fileUrl = String.raw`file:\/\/(?:(?:localhost|\.)?\/${urlPath.source}${fileLocation.source}${referenceEnd}|(?<unresolved>${urlPath.source}))`;
+const pathBreak = new RegExp(fileUrl + '|' + proseBreak.source + '|' + fileLocation.source + referenceEnd, 'giu');
 const inline = new RegExp(
   String.raw`(?:${referenceStart.source}|(?=file:\/\/|[a-z]:[\\/])(?<=${cjk.source}))` +
-  String.raw`(?:file:\/\/(?:localhost|\.)?\/)?(?:[a-z]:[\\/]|\/)?` + relativeLocation +
-  referenceEnd, 'iu',
+  String.raw`(?:${fileUrl}|(?:[a-z]:[\\/]|\/)?${relativeLocation}${referenceEnd})`, 'iu',
 );
+const absolutePrefix = /^(?:file:\/\/|[a-z]:[\\/]|[\\/])/i;
 const leadingCjk = new RegExp('^' + cjk.source + '+', 'u');
 const cuePrefix = /^[请請]?[参參详詳]?[见見](?=[\p{L}\p{N}]|\.{0,2}[\\/])/u;
 const prosePrefix = /^(?:[已请請]?(?:修改|更新|查看|[阅閱][读讀])了?|ここ|수정)/u;
+// The scanner has already validated the characters. Exclude a bare
+// extension (引言.tex) and never drop a leading directory separator.
+const hasFilename = (path: string) => !/^[\\/]/.test(path) && path.lastIndexOf('.') > 0;
 const designator = /^(?:[A-Z]\d*|\d+)\./;
 
 // Index paths once per chat. Walking backwards finds the longest matching
@@ -129,39 +137,67 @@ function bareReference(value: string, files: PathNode, roots: string[], coverage
   }
   // A standalone designator (附录A.tex) needs a confirmed match.
   if (!afterRange && designator.test(rest)) return value;
-  return boundary && /^[a-z0-9]/i.test(rest) ? rest : value;
+  return boundary && hasFilename(rest) ? rest : value;
 }
 
 // File URLs already carry URL escapes. Encode only literal filenames so
 // a percent sign survives the Markdown href round trip.
-const referenceUrl = (value: string) => /^file:\/\//i.test(value) ? value : encodeURI(value);
+const fileScheme = /^file:\/\//i;
+const referenceUrl = (value: string) => fileScheme.test(value) ? value : encodeURI(value);
 
 // Formatting never ends a path. Skip a continued token up to its first
 // separator or completed location. Only the final token can reach a sibling.
-function pathBoundaries(value: string, inPath: boolean) {
-  let start = inPath ? undefined : 0, tail = 0;
+type Continuation = false | 'path' | 'url';
+function pathBoundaries(value: string, inPath: Continuation) {
+  let start = inPath ? undefined : 0, tail = 0, inUrl = inPath === 'url';
   for (const match of value.matchAll(pathBreak)) {
+    if (match.groups?.unresolved !== undefined) {
+      inUrl = true;
+      continue;
+    }
+    if (inUrl && (match[0] === ',' || match[0] === ';')) continue;
+    inUrl = false;
     tail = match.index + match[0].length;
     start ??= tail;
   }
-  return { start, continues: start === undefined || /[\\/]|(?<![a-z0-9_.])[a-z]:/i.test(value.slice(tail)) };
+  const path = start === undefined || /[\\/]|(?<![a-z0-9_.])[a-z]:/i.test(value.slice(tail));
+  const continues: Continuation = inUrl ? 'url' : path ? 'path' : false;
+  return { start, continues };
+}
+
+function labelBreak(node: PhrasingContent): boolean {
+  if ('children' in node) return node.children.some(labelBreak);
+  return node.type === 'break' || ('value' in node && proseBreak.test(node.value));
 }
 
 export function remarkPaperReferences(files: readonly string[] = [], roots: string[] = [], coverage?: FileCoverage) {
   const paths = indexPaths(files);
   const spaced = new Set(files.filter(file => file.includes(' ')).map(slash));
-  function walk(parent: Parent, inPath = false): boolean {
+  function walk(parent: Parent, inPath: Continuation = false): Continuation {
     for (let i = 0; i < parent.children.length; i++) {
       const node = parent.children[i];
       if (node.type === 'strong' || node.type === 'emphasis' || node.type === 'delete') {
         inPath = walk(node, inPath);
         continue;
       }
+      if (node.type === 'link' || node.type === 'linkReference') {
+        // An ordinary link can be part of a path. Inspect only its visible
+        // separators, without converting any of its contents into links.
+        const reference = node.type === 'link' && codeLocation.test(node.url) && paperReference(node.url, roots);
+        if (reference || node.children.some(labelBreak)) inPath = false;
+        continue;
+      }
       if (node.type !== 'text' && node.type !== 'inlineCode') {
         // Math can also split a path. Never link its contents or descend
         // into existing links. Each block starts with independent state.
         inPath = node.type === 'inlineMath' && pathBoundaries(node.value, inPath).continues;
-        if ('children' in node && node.type !== 'link' && node.type !== 'linkReference') walk(node);
+        if ('children' in node) walk(node);
+        continue;
+      }
+      // Spaces inside a code span belong to the path, including when
+      // the last word alone has no slash to carry through to the next node.
+      if (node.type === 'inlineCode' && absolutePrefix.test(node.value) && !codeLocation.test(node.value)) {
+        inPath = fileScheme.test(node.value) ? 'url' : 'path';
         continue;
       }
       const { start, continues } = pathBoundaries(node.value, inPath);
@@ -173,7 +209,7 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
         // A relative span like "see main.tex:7" is prose unless the entire
         // name exists. Absolute paths still go through the normal scope check.
         const target = paperReference(value, roots, true);
-        if (target ? !spaced.has(target.file) : !/^(?:file:\/\/|[a-z]:[\\/]|\/)/i.test(value)) continue;
+        if (target ? !spaced.has(target.file) : !absolutePrefix.test(value)) continue;
         parent.children.splice(i, 1, { type: 'link', url: referenceUrl(value), children: [node] });
         continue;
       }
@@ -184,6 +220,12 @@ export function remarkPaperReferences(files: readonly string[] = [], roots: stri
         const match = inline.exec(node.value.slice(from));
         if (!match) break;
         const end = from + match.index + match[0].length;
+        if (match.groups?.unresolved !== undefined) {
+          if (node.type === 'inlineCode') break;
+          parts.push({ type: 'text', value: node.value.slice(from, end) });
+          from = end;
+          continue;
+        }
         const value = node.type === 'text' ? bareReference(match[0], paths, roots, coverage, from > start && match.index === 0) : match[0];
         if (node.type === 'inlineCode' && node.value !== value) break;
         if (end - value.length > from) parts.push({ type: 'text', value: node.value.slice(from, end - value.length) });
@@ -238,9 +280,8 @@ export function referenceCandidates(items: Pick<TimelineItem, 'text'>[], listed:
         bytes -= char.length === 2 ? 4 : 3;
         offset += char.length;
       }
-      // Also check the ASCII suffix, without crossing a directory separator
-      // or treating a bare extension as a filename.
-      if (bytes <= maxComponentBytes && /^[a-z0-9]/i.test(first.slice(offset))) candidates.add(file.slice(offset));
+      const rest = file.slice(prefix.length);
+      if (bytes <= maxComponentBytes && hasFilename(rest)) candidates.add(rest);
     }
     for (const [, code] of text.matchAll(codeSpan)) {
       if (!code.includes(' ') || !codeLocation.test(code)) continue;

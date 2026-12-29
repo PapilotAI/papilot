@@ -121,6 +121,8 @@ try {
     '见`main.tex:7`和附录A.tex:2。', '见main.tex:7和`my paper.tex:7`。',
     '请看[main](main.tex:7)和`my paper.tex:7`。', '**注意**请查看main.tex:7。',
     '**/tmp/other**目录**main.tex:7**', '`/tmp/`目录`main.tex:7`',
+    '**/tmp/other**[目录](https://example.org)**main.tex:7**', '`/tmp/my dir`目录`main.tex:7`',
+    '**file:///tmp/other**,main.tex:7', '`file:///tmp/my dir`[目录](https://example.org);**main.tex:7**',
   ].join('\n\n') });
   const cjk = await open('paper', false, 'cjk');
   await cjk.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -150,6 +152,7 @@ try {
   }
   await cjk.close();
 
+  const urls = ['file:///tmp/other,main.tex:7', 'file:///tmp/other;main.tex:7'];
   const spaced = ['my paper.tex:7', 'my dir/my paper.tex:7'];
   const paired = ['/tmp/other', '/tmp/其他', 'C:\\other', 'C:\\其他'].flatMap(prefix =>
     ['~~', '**', '*', '$', '`'].flatMap(mark => {
@@ -159,6 +162,7 @@ try {
   store.saveTask({ ...store.task('paper'), id: 'inline', name: 'inline', title: 'Inline paths' });
   store.saveItem({ id: 'inline:answer', taskId: 'inline', type: 'assistant', createdAt: now, text: [
     ...paired, '~~old~~ **main.tex:7** $x$',
+    ...urls, 'main.tex:7, refs.bib:2', 'main.tex:7;refs.bib:2',
     [...spaced, '/tmp/my paper.tex:7', 'see my paper.tex:7'].map(value => '`' + value + '`').join(' · '),
     '| main.tex:7 | /tmp/private.tex:7 |\n| --- | --- |',
   ].join('\n\n') });
@@ -167,8 +171,14 @@ try {
   const reply = inline.locator('.message.assistant');
   await expect(reply.locator('del', { hasText: /^old$/ })).toBeVisible();
   await expect(reply.locator('.katex').last()).toBeVisible();
-  await expect(reply.locator('p .file-reference')).toHaveText(['main.tex:7', ...spaced]);
+  await expect(reply.locator('p .file-reference')).toHaveText([
+    'main.tex:7', 'main.tex:7', 'refs.bib:2', 'main.tex:7', 'refs.bib:2', ...spaced,
+  ]);
   const clipboard = () => inline.evaluate(() => navigator.clipboard.readText());
+  for (const url of urls) {
+    await reply.getByRole('button', { name: url, exact: true }).click();
+    assert.equal(await clipboard(), url);
+  }
   await reply.locator('p .reference-copy-only', { hasText: '/tmp/my paper.tex:7' }).click();
   assert.equal(await clipboard(), '/tmp/my paper.tex:7');
   const headerOnly = reply.locator('.markdown-table-wrap');
@@ -577,6 +587,23 @@ try {
   await checkWorktreeCopies('large', labels, copyOnly, { files: capped.files.filter(name => !name.endsWith('.txt')), filesTruncated: false });
   await checkWorktreeCopies('large', labels, copyOnly);
   await checkWorktreeCopies('large', labels, copyOnly, { files: ['一.tex', 'A.tex', ...short], filesTruncated: true });
+
+  // Exercise the same Git worktree before and after the listing cap.
+  const suffixes = path.join(temp, 'suffixes');
+  execFileSync('git', ['init', '-q', suffixes]);
+  for (const name of ['_main.tex', 'école.tex']) fs.writeFileSync(path.join(suffixes, name), 'Title\n' + name);
+  for (const id of ['complete', 'truncated']) {
+    if (id === 'truncated') for (let i = 0; i < 2001; i++) fs.writeFileSync(path.join(suffixes, i + '.tex'), '');
+    execFileSync('git', ['-C', suffixes, 'add', '-f', '.']);
+    store.saveTask({ ...store.task('paper'), id, name: id, worktree: suffixes });
+    store.saveItem({ id: id + ':answer', taskId: id, type: 'assistant', createdAt: now,
+      text: '请阅读_main.tex:2。请查阅école.tex:2。' });
+    const listing = await page.request.get(new URL('/api/projects/paper/manuscript/completions?mentions=1&taskId=' + id, page.url()).href);
+    const { files, filesTruncated } = await listing.json();
+    assert.equal(filesTruncated, id === 'truncated');
+    if (filesTruncated) assert.ok(files.length === 2000 && files.every(name => /^\d+\.tex$/.test(name)));
+    await checkWorktreeCopies(id, ['_main.tex:2', 'école.tex:2']);
+  }
 
   // No other message may supply the missing directory or spaced filename.
   const omitted = path.join(temp, 'omitted');

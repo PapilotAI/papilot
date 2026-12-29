@@ -249,6 +249,30 @@ test('source files precede generic text and exact checks resolve omitted CJK dir
   }
 });
 
+test('complete and truncated listings separate CJK prose from non-ASCII and punctuated filenames', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'paper-suffix-'));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+  execFileSync('git', ['init', '-q', root]);
+  const names = ['_main.tex', 'école.tex', '-draft.tex', '.notes.tex', '2nd.tex', '附录A.tex', '引言.tex'];
+  for (const name of [...names, 'A.tex', '言.tex']) fs.writeFileSync(path.join(root, name), '');
+  const text = '请阅读_main.tex:2。请查阅école.tex:2。' + names.slice(2).map(name => '请查阅' + name + ':2。').join('');
+  for (const truncated of [false, true]) {
+    if (truncated) for (let i = 0; i < 2001; i++) fs.writeFileSync(path.join(root, i + '.tex'), '');
+    execFileSync('git', ['-C', root, 'add', '-f', '.']);
+    const listing = await sourceCompletions(root, { mentions: true });
+    assert.equal(listing.filesTruncated, truncated);
+    // PaperFiles indexes CJK names and designators, not every ordinary filename.
+    const files = listing.files!.filter(name => /^[\p{Script=Han}]|^[A-Z]\./u.test(name));
+    if (truncated) {
+      const candidates = referenceCandidates([{ text }], files, [root]);
+      assert.ok(!candidates.includes('.tex'));
+      files.push(...await referenceFiles(root, candidates));
+    }
+    assert.deepEqual(linkedPaths(text, 'text', files, [root], truncated ? 'confirmed' : true).map(decodeURI),
+      names.map(name => name + ':2'));
+  }
+});
+
 test('truncated listings confirm CJK and mixed-script paths after prose and absolute code spans with spaces', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'paper-omitted-'));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
@@ -358,6 +382,21 @@ test('unspaced POSIX paths retain the leading slash for workspace scope checks',
     assert.deepEqual(paperReference(links[0], roots), path.endsWith('main.tex:42') ? { file: 'main.tex', lines: [41, 42] } : null);
   }
   assert.deepEqual(linkedPaths('章节/tmp/main.tex:2', 'text', ['章节/tmp/main.tex'], roots).map(decodeURI), ['章节/tmp/main.tex:2']);
+});
+
+test('file URL path punctuation stays scoped while local references can be adjacent', () => {
+  const roots = ['/paper'];
+  for (const mark of ",;!'()*@=+$~&") {
+    const url = 'file:///tmp/other' + mark + 'main.tex:7';
+    const links = linkedPaths('见' + url + '。', 'text', ['main.tex'], roots, true);
+    assert.deepEqual(links, [url]);
+    assert.equal(paperReference(links[0], roots), null);
+    assert.deepEqual(linkedPaths(url + ', refs.bib:2'), [url, 'refs.bib:2']);
+  }
+  for (const separator of [', ', ';', ',', '; ']) {
+    assert.deepEqual(linkedPaths('main.tex:7' + separator + 'refs.bib:2'), ['main.tex:7', 'refs.bib:2']);
+  }
+  assert.deepEqual(linkedPaths('file://remote/tmp/other,main.tex:7'), []);
 });
 
 test('punctuation in a bare external path cannot redirect to a local suffix', () => {
