@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, normalizePath, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { licenseInfoPlugin, licenseNotices } from './scripts/licenses.ts';
 
@@ -35,14 +35,16 @@ function sharePdfAssets(): Plugin {
   };
 }
 
-// The workspace's i18n module imports every language. In the viewer it gets a module that loads one.
+// The workspace's i18n module imports every language. In the viewer it gets a module that loads one. The id is given
+// as Vite writes ids, with forward slashes: with Windows' own separators the build kept two copies of the module, and
+// the page stayed in English whatever the reader's language.
 function shareLocales(): Plugin {
   const i18n = path.join(repoRoot, 'src/web/i18n.ts');
   return {
     name: 'papilot-share-locales',
     enforce: 'pre',
     resolveId(source, importer) {
-      if (source === './locales/index.ts' && importer && path.normalize(importer.split('?')[0]!) === i18n) return path.join(repoRoot, 'src/web/share/locales.ts');
+      if (source === './locales/index.ts' && importer && path.normalize(importer.split('?')[0]!) === i18n) return normalizePath(path.join(repoRoot, 'src/web/share/locales.ts'));
     },
   };
 }
