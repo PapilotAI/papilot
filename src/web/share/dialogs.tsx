@@ -223,7 +223,7 @@ export function NameDialog({
           ) : (
             <>
               <p className="share-field-hint">
-                {t('With a Papilot account, you can edit your comments on any device, and the author sees your email address with them.')}
+                {t('Sign in or create a Papilot account to edit your comments on any device. The author sees your email address with them.')}
               </p>
               {/* aria-disabled keeps the button focusable while the page leaves; a second press does nothing then. */}
               <button
@@ -234,7 +234,7 @@ export function NameDialog({
                 aria-disabled={account.leaving ? 'true' : undefined}
                 onClick={() => { if (!account.leaving) account.onSignIn(); }}
               >
-                {account.leaving ? t('Opening sign-in…') : mode === 'join' ? t('Sign in instead') : t('Sign in')}
+                {account.leaving ? t('Opening sign-in…') : t('Continue with an account')}
               </button>
             </>
           )}

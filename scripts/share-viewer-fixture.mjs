@@ -459,7 +459,7 @@ export async function addNote(page, text, place) {
 
 export async function join(page, name) {
   await nameDialog(page).getByLabel('Name').fill(name);
-  await nameDialog(page).getByRole('button', { name: 'Continue' }).click();
+  await nameDialog(page).getByRole('button', { name: 'Continue', exact: true }).click();
 }
 
 export async function editCard(item, text) {

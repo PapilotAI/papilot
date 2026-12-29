@@ -587,6 +587,11 @@
     "textHash": "7c9691192f1b73408bbe4c0cb6d00db94375ca9d8fce0a0d5985e7a5178f083f",
     "model": "curated"
   },
+  "Continue with an account": {
+    "revision": "918c6838a7f3af7bf82a4cdb342649622fd8f77d81e6088d7d8b66dfd5bd009e",
+    "textHash": "533059b84561df92466f3158fa21e4f34c47992cdf460487cda6dfe93bb41d58",
+    "model": "gemini-4-neon-medium"
+  },
   "Continue without an agent": {
     "revision": "26f0006707146f17440b740bbdb3c64ed5d94b3fa4b0d23ff123b99ec704e56d",
     "textHash": "7c2cef22933499e1314ce05989a693d1a9db4d69a8996c484bf339354a749a01",
@@ -2305,14 +2310,14 @@
     "textHash": "375c6eb29aee8b19c6fc0f03ea93096b34ca244ddf051e208fab79e0e6df7329",
     "model": "gemini-4-neon-medium"
   },
-  "Sign in instead": {
-    "revision": "05cbbedbb270635cd6f7a765fab227356c5af407dd1bb4c8eac94e91847c4d4a",
-    "textHash": "ece5bd43186f7115d73cf5218d8bbdfde204128b242a5b18ac08dd312a2eadc2",
-    "model": "gemini-4-neon-medium"
-  },
   "Sign in now? Your unsaved text will be lost.": {
     "revision": "bb995e67f17a3def33201a47d4085f30f6260bb2554ca35fabc1f24eb6efa7e8",
     "textHash": "3bdc0ab2c32c9814bcf2aedf41633a2e27a36e29b0de1e329ace40c5fa4d6ab3",
+    "model": "gemini-4-neon-medium"
+  },
+  "Sign in or create a Papilot account to edit your comments on any device. The author sees your email address with them.": {
+    "revision": "5fd8184d039df77ddefce9c66fca58780c2f513a486296f976b1b3f8fd287e9f",
+    "textHash": "7c3801612449f10f8cd9c891035ff3016dd263f8bff38b89baa659e0addd684b",
     "model": "gemini-4-neon-medium"
   },
   "Sign in to Papilot Connect to create a review link.": {
@@ -2944,11 +2949,6 @@
     "revision": "33112435081b703f49be5b3b3bb6f2be270b60797123478c1961682ca25cd08d",
     "textHash": "21f181513a163eac4dd02981a2ced5aed3140192ca3d0e24be19384f0083e52d",
     "model": "gemini-4-argon-medium"
-  },
-  "With a Papilot account, you can edit your comments on any device, and the author sees your email address with them.": {
-    "revision": "c75c9d76eef2ca35fa7e0ad28b24769d1f6e1d05e63c1cb5fbdf9ef9b3b8a726",
-    "textHash": "8e8549ed6dd6d8583745dbf922e6c5bd4e6bbe936de9649a489c256e15956d67",
-    "model": "gemini-4-neon-medium"
   },
   "Work in the original folder, or open one Markdown file. Changes are saved directly to your files.": {
     "revision": "a03b582cc706c899dbc8f61ea7f4e2ce18decd8195b54014fe1fbefcff986562",

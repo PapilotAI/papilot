@@ -1782,6 +1782,11 @@
     "textHash": "07c437ed7ac067733a21ccf784a74ffab2f5316488ca4277b8265c3eaf54abb9",
     "model": "gemini-4-argon-medium"
   },
+  "Continue with an account": {
+    "revision": "b8068b4512da7ee715be4d3f2f8e1ee57ad9128d7f5e67ba8396e717911c3d98",
+    "textHash": "ede22e537c5cccaed98666dcfb892df00001ab20051042412703828af2742200",
+    "model": "gemini-4-neon-medium"
+  },
   "Continue without an agent": {
     "revision": "af28dbc65bd3971902e22fa7b1dd0980a1e78ba385f8172ec717075bfb9b3d72",
     "textHash": "ced22fe59ac3a18f0ce98abf12c72b0e820ed139e3b8c96c1e7d23cd5b449906",
@@ -7126,11 +7131,6 @@
     "textHash": "1d2f2b4bcef5452c28166f17b3494cc93e3a6fa0adb3e8d48082812b91eb1bd6",
     "model": "gemini-4-argon-medium"
   },
-  "Sign in instead": {
-    "revision": "106f2c4d8caf1f585ed52203bf6d24c2d8329fb260d0ff7480e02ba27bad026a",
-    "textHash": "ceb02d7690ce03d7f72531bdb39a225bc8f7a096cdc9c0213519ead33a7b3564",
-    "model": "gemini-4-neon-medium"
-  },
   "Sign in now? Your unsaved text will be lost.": {
     "revision": "b7de83530ebd7285ff0b8bea9b44e9b2367947a6b05b0f52ad48c6a5da98c023",
     "textHash": "9b2c35ac9e87f7e364e7a5a17792785ee9ca15a85f468bb5bc61fcb945e24f15",
@@ -7140,6 +7140,11 @@
     "revision": "4da8feeb7b784c75dd01d218258dee34a1a7793d8c914d5e02fed83d043048c0",
     "textHash": "953a653495d03d217a8a5b2341b05b4e4f3b050ab988b6fa4a797dec22489fb0",
     "model": "gemini-4-argon-medium"
+  },
+  "Sign in or create a Papilot account to edit your comments on any device. The author sees your email address with them.": {
+    "revision": "e13305a82abd82142afc8980e455221c3e99f42163d80d55d77efce299630cd6",
+    "textHash": "339ccfdc7a20491c0f573378ea7fc2af93e6e328e65b26dc4594523d2257d02f",
+    "model": "gemini-4-neon-medium"
   },
   "Sign in to Papilot Connect to create a review link.": {
     "revision": "74f6a15962d96497ce5ceb43fa1976023a333334e9e9ca0c9a9998367a4a470d",
@@ -8890,11 +8895,6 @@
     "revision": "be74bfd3f372705e60d81f7af528863af3964a555ed33a9b24ce1bc13fd313f0",
     "textHash": "4c874457222ae1d6f6c1a7f9bd267bf58793e28458459452b71a5bf448da4fc8",
     "model": "Gemini 4 Carbon (Medium)"
-  },
-  "With a Papilot account, you can edit your comments on any device, and the author sees your email address with them.": {
-    "revision": "66c87e7807430ed08f64777f584501c57867805b321b6d220820f84045bc0bcd",
-    "textHash": "cc685e52438955b7a1bb58a3f2243f85651f75f0e843124d9fe129ebe891e72a",
-    "model": "gemini-4-neon-medium"
   },
   "With review feedback": {
     "revision": "0b12f6cd7570b3a73a7946dbe4aeb1849558aa4e406c7035fadbd445473ba1aa",

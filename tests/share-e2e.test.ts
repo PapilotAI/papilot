@@ -332,7 +332,7 @@ test('a reviewer comments in the built viewer and the author\'s notes point at w
     await composer.press('Enter');
     const name = page.locator('dialog.share-dialog[open]');
     await name.getByLabel('Name').fill('Prof. Ada');
-    await name.getByRole('button', { name: 'Continue' }).click();
+    await name.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(cards).toHaveCount(1);
     await expect(cards.locator('.pdf-note-text')).toHaveText('Which zebra?');
 
@@ -382,7 +382,7 @@ test('a reviewer comments in the built viewer and the author\'s notes point at w
     // Signing in from the reviewer's name goes to the service's provider and back. The comments are the
     // account's from then on, and the author sees the address with them.
     await page.locator('.share-name-chip').click();
-    await name.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await name.getByRole('button', { name: 'Continue with an account' }).click();
     await page.getByLabel('Name').fill('Ada Byron');
     await page.getByLabel('Email address').fill('ada@example.org');
     await page.getByRole('button', { name: 'Sign in' }).click();

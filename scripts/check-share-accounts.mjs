@@ -12,7 +12,9 @@ import {
 const { mock, app, urls, origin, browser, problems, screenshots, openTab, desktop, shot, openPaper } = await startHarness('share-accounts');
 mock.signIn = true;
 
-const OFFER = 'With a Papilot account, you can edit your comments on any device, and the author sees your email address with them.';
+const OFFER = 'Sign in or create a Papilot account to edit your comments on any device. The author sees your email address with them.';
+// The one way from the name dialog to the provider, whether the reviewer has an account yet or makes one there.
+const withAccount = page => nameDialog(page).getByRole('button', { name: 'Continue with an account' });
 const signInEntry = page => page.locator('.pdf-reading-notes-head').getByRole('button', { name: 'Sign in', exact: true });
 const identity = page => page.getByRole('button', { name: 'Your name and account' });
 const hint = page => page.locator('.share-sign-in-hint');
@@ -55,7 +57,7 @@ try {
     await expect(nameDialog(page).getByLabel('Name')).toBeFocused();
     await shot(page, '02-name-dialog-sign-in');
     assert.equal(await leaveAsks(page), true, 'the comment is not saved yet');
-    await signInWith(page, nameDialog(page).getByRole('button', { name: 'Sign in instead' }));
+    await signInWith(page, withAccount(page));
 
     await expect(items(page)).toHaveCount(1);
     await expect(items(page).first()).toContainText('Define the review loop before this paragraph.');
@@ -99,9 +101,9 @@ try {
     await signInEntry(second).click();
     await expect(nameDialog(second).getByRole('heading')).toHaveText('Your account');
     await expect(nameDialog(second).getByLabel('Name')).toHaveCount(0);
-    await expect(nameDialog(second).getByRole('button', { name: 'Sign in', exact: true })).toBeFocused();
+    await expect(withAccount(second)).toBeFocused();
     await shot(second, '05-account-dialog-dark');
-    await signInWith(second, nameDialog(second).getByRole('button', { name: 'Sign in', exact: true }));
+    await signInWith(second, withAccount(second));
     await expect(items(second)).toHaveCount(1);
     await expect(reviewerName(second)).toHaveText('Ada L.');
     assert.equal(share.joins, 1, 'the second device joined nothing');
@@ -149,7 +151,7 @@ try {
     });
     await identity(page).click();
     await expect(nameDialog(page)).toContainText(OFFER);
-    await signInWith(page, nameDialog(page).getByRole('button', { name: 'Sign in', exact: true }));
+    await signInWith(page, withAccount(page));
     assert.deepEqual(prompts, ['Sign in now? Your unsaved text will be lost.']);
     await expect(items(page)).toHaveCount(1);
     await expect(reviewerName(page)).toHaveText('Ada L.');
@@ -182,7 +184,7 @@ try {
     await expect(nameDialog(page).getByRole('heading')).toHaveText('Change your display name');
     await expect(nameDialog(page)).toContainText(OFFER);
     await shot(page, '10-name-dialog-offer');
-    await signInWith(page, nameDialog(page).getByRole('button', { name: 'Sign in', exact: true }));
+    await signInWith(page, withAccount(page));
     await expect(items(page)).toHaveCount(2);
     // The guest is the account's participant now: the same reviewer to the author, under the name they chose.
     await expect(reviewerName(page)).toHaveText('Grace Hopper');
@@ -203,7 +205,7 @@ try {
     await openPaper(lap, TOKEN);
     await expect(items(lap)).toHaveCount(1);
     await hint(lap).getByRole('button', { name: 'Sign in' }).click();
-    await signInWith(lap, nameDialog(lap).getByRole('button', { name: 'Sign in', exact: true }));
+    await signInWith(lap, withAccount(lap));
     await expect(items(lap)).toHaveCount(3);
     await expect(reviewerName(lap)).toHaveText('Grace Hopper');
     assert.equal(share.participants.size, 0, 'the laptop\'s guest is gone');
@@ -270,7 +272,7 @@ try {
     await writeNote(page, 'A comment that travels with the reviewer.', [0.3, 0.12]);
     await composer(page).press('Enter');
     const refused = page.waitForRequest(request => new URL(request.url()).searchParams.get('error') === 'access_denied');
-    await nameDialog(page).getByRole('button', { name: 'Sign in instead' }).click();
+    await withAccount(page).click();
     await refused;
     await paperShown(page);
     await expect(banner(page, 'Sign-in did not complete. Please try again.')).toBeVisible();
@@ -298,7 +300,7 @@ try {
     await openPaper(page, BACK);
     await writeNote(page, 'Written before turning back.', [0.3, 0.12]);
     await composer(page).press('Enter');
-    await nameDialog(page).getByRole('button', { name: 'Sign in instead' }).click();
+    await withAccount(page).click();
     await expect(page.getByRole('heading', { name: 'Sign in to Papilot' })).toBeVisible();
     await page.goBack({ waitUntil: 'networkidle' });
     await paperShown(page);
@@ -319,10 +321,10 @@ try {
     await stopped.route('**/provider/authorize**', route => route.abort('aborted'));
     await writeNote(stopped, 'Written before a stopped navigation.', [0.3, 0.12]);
     await composer(stopped).press('Enter');
-    await nameDialog(stopped).getByRole('button', { name: 'Sign in instead' }).click();
+    await withAccount(stopped).click();
     await expect(nameDialog(stopped).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
     await stopped.clock.runFor(8000);
-    await expect(nameDialog(stopped).getByRole('button', { name: 'Sign in instead' })).toBeVisible();
+    await expect(withAccount(stopped)).toBeVisible();
     // The comment is still in its composer, and can be saved under a name.
     await join(stopped, 'Dorothy Vaughan');
     await expect(items(stopped)).toHaveCount(1);
@@ -406,7 +408,7 @@ try {
     await hint(page).getByRole('button', { name: 'Sign in' }).tap();
     await expect(nameDialog(page)).toContainText(OFFER);
     await shot(page, `14-phone-name-dialog-${scheme}`);
-    await signInWith(page, nameDialog(page).getByRole('button', { name: 'Sign in', exact: true }));
+    await signInWith(page, withAccount(page));
     await page.locator('.share-comments-toggle').tap();
     await expect(items(page)).toHaveCount(1);
     await expect(hint(page)).toHaveCount(0);
