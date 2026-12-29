@@ -50,7 +50,8 @@ A concluding paragraph.
     changes: [{ path: document, added: 1, removed: 1, diff: '@@ -6,2 +6,2 @@\n context\n-old\n+A measured result.\n' },
       { path: 'uncompiled.tex', added: 1, removed: 0, places: [{ sections: [{ number: '2', title: 'Appendix' }], lines: '1', page: '2', added: 1, removed: 0 }] }] });
   store.saveItem({ id: id + ':turn:answer', taskId: id, type: 'assistant', createdAt: now + 1,
-    text: id === 'paper' ? '[Results](main.tex:7) · [Discussion](' + url + '#L10) · refs.bib:2 · uncompiled.tex:1 · [outside](file:///private/outside.tex:1)' : '[Discussion](notes.md:133)' });
+    text: id === 'paper' ? '[Results](main.tex:7) · [Discussion](' + url + '#L10) · uncompiled.tex:1 · [outside](file:///private/outside.tex:1)' +
+      '\n\n| main.tex:7 | Citation |\n| --- | --- |\n| [Appendix](/tmp/other.tex:8) | refs.bib:2 |' : '[Discussion](notes.md:133)' });
 }
 const listener = { kind: 'local', port: 0, publicOrigin: '', owner: '' };
 const updates = new Updates({ root: process.cwd(), data: process.env.PAPILOT_DATA, version: '0.9.2', port: 0, supported: false, busy: () => false, shutdown() {}, latest: async () => '0.9.2' });
@@ -248,6 +249,45 @@ try {
   await chat.click();
   await ref('Results').click({ modifiers: ['Alt'] });
   await expect(page.locator('.source-panel .cm-activeLine')).toContainText('A measured result.');
+  await chat.click();
+  const table = page.locator('.markdown-table-wrap');
+  const header = table.locator('th .reference-actions');
+  const citation = table.locator('td .reference-actions', { hasText: 'refs.bib:2' });
+  await header.locator('.file-reference').hover();
+  await table.screenshot({ path: 'test-results/chat-table-reference.png' });
+  await expect(header.locator('.reference-buttons')).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() => {
+    window.tableWrites = [];
+    navigator.clipboard.writeText = async text => { window.tableWrites.push(text); };
+  });
+  // Keep the copy confirmations present throughout all three menu actions.
+  const start = new Date();
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(new Date(start.getTime() + 1000));
+  await table.getByRole('button', { name: 'Appendix' }).click();
+  await citation.locator('.file-reference').hover();
+  await expect(citation.locator('.reference-buttons')).toBeInViewport({ ratio: 1 });
+  await citation.locator('.reference-copy').click();
+  await expect(table.locator('td [role=status]')).toHaveText(['Copied', 'Copied']);
+  for (const format of ['CSV', 'Markdown', 'LaTeX']) {
+    await table.locator('.markdown-table-copy').click();
+    await page.getByRole('menuitem', { name: 'Copy as ' + format }).click();
+  }
+  const writes = await page.evaluate(() => window.tableWrites);
+  assert.deepEqual(writes.slice(0, 2), ['/tmp/other.tex:8', 'refs.bib:2']);
+  assert.equal(writes[2], 'main.tex:7,Citation\nAppendix,refs.bib:2');
+  assert.equal(writes[3], '| main.tex:7 | Citation |\n| --- | --- |\n| Appendix | refs.bib:2 |');
+  assert.equal(writes[4].split('\n')[4], 'Appendix & refs.bib:2 \\\\');
+  await page.clock.resume();
+  for (const [reference, line] of [[citation, 'Demo Reference'], [header, 'A measured result.']]) {
+    await reference.locator('.file-reference').hover();
+    await expect(reference.locator('.reference-buttons')).toBeInViewport({ ratio: 1 });
+    await reference.locator('.reference-copy').click();
+    await expect(reference.getByRole('status')).toHaveText('Copied');
+    await reference.locator('.reference-source').click();
+    await expect(page.locator('.source-panel .cm-activeLine')).toContainText(line);
+    await chat.click();
+  }
   const md = await open('notes');
   await md.locator('.file-reference').click();
   await expect(md.locator('.document-reference')).toContainText('Discussion');

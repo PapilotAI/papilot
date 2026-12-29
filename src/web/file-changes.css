@@ -28,10 +28,13 @@
 .reference-actions button:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
 .reference-actions [role=status]{position:absolute;inset-inline-end:0;bottom:100%;z-index:1;white-space:nowrap;background:var(--raised);color:var(--text);font-size:var(--text-sm)}
 .reference-actions [role=status]:not(:empty){padding:3px 7px;border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow-sm)}
+.markdown-table .reference-actions [role=status]{pointer-events:none}
+.markdown-table th .reference-actions [role=status]{bottom:auto;top:100%}
 @media(min-width:681px) and (hover:hover) and (pointer:fine){
-  .reference-actions:not(.summary-actions) .reference-buttons{position:absolute;bottom:100%;inset-inline-end:0;z-index:1;background:var(--raised);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow-sm)}
+  /* Keep actions in flow inside scrolling tables, including header-only tables. */
+  .reference-actions:not(.summary-actions,.markdown-table *) .reference-buttons{position:absolute;bottom:100%;inset-inline-end:0;z-index:1;background:var(--raised);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow-sm)}
   .reference-actions:not(:hover,:focus-within) .reference-buttons{visibility:hidden}
-  .reference-actions:not(.summary-actions):has(.reference-buttons):is(:hover,:focus-within) [role=status]{bottom:calc(100% + 26px)}
+  .reference-actions:not(.summary-actions,.markdown-table *):has(.reference-buttons):is(:hover,:focus-within) [role=status]{bottom:calc(100% + 26px)}
 }
 @media(max-width:680px),(pointer:coarse){
   .reference-actions button{min-block-size:36px;min-inline-size:36px}
