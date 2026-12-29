@@ -95,6 +95,7 @@ async function setupFixture(options = {}) {
   const log = {
     items: [],
     noteResults: [],
+    returns: 0,
     renames: [],
     pins: [],
     archives: [],
@@ -184,6 +185,7 @@ async function setupFixture(options = {}) {
         if (hold.once) holds.items.delete(id);
         if (hold.delayMs) await new Promise(r => setTimeout(r, hold.delayMs));
         if (hold.promise) await hold.promise;
+        if (hold.fail) return route.fulfill({ status: 503, json: { error: 'Timeline unavailable' } });
         if (hold.response) return json(hold.response);
       }
       if (since && since === entry.revision) {
@@ -197,10 +199,11 @@ async function setupFixture(options = {}) {
       const id = decodeURIComponent(notesMatch[1]);
       log.noteResults.push({ id, at: Date.now() });
       const notes = id === 't-notes' ? [{ ...note }] : [];
-      if (holds.notes) await holds.notes;
+      if (holds.notes && await holds.notes === 'fail') return route.fulfill({ status: 503, json: { error: 'Notes unavailable' } });
       return json({ notes });
     }
     if (pathname === '/api/tasks/t-notes/notes/note-1/return' && route.request().method() === 'POST') {
+      log.returns++;
       if (holds.returnNote) await holds.returnNote;
       note.returned = true;
       note.undoReturnAt = now;
@@ -355,7 +358,7 @@ async function checkNoteMutation(pendingRead) {
   await context.close();
 }
 
-async function checkSelectDuringReturn(pendingRead) {
+async function checkSelectDuringReturn(pendingRead, failRefresh = false) {
   const { context, page, holds, log } = await secondaryChat('t-notes');
   const toggle = page.locator('[data-pane="chat:t-notes"] .note-return-toggle');
   const post = Promise.withResolvers(), before = Promise.withResolvers(), after = Promise.withResolvers();
@@ -374,6 +377,10 @@ async function checkSelectDuringReturn(pendingRead) {
     if (completed) await (await completed).finished();
     await afterRender(page);
     await expect(toggle).toHaveAccessibleName('Note 1 · Return to manuscript');
+    await expect(toggle).toHaveAttribute('aria-busy', 'true');
+    await expect(toggle).toHaveAttribute('aria-disabled', 'true');
+    await toggle.press('Enter');
+    assert.equal(log.returns, 1);
     holds.notes = after.promise;
     post.resolve();
     await expect.poll(() => log.noteResults.length).toBe(3);
@@ -381,9 +388,22 @@ async function checkSelectDuringReturn(pendingRead) {
     await afterRender(page);
     await expect(toggle).toBeVisible();
     await expect(page.locator('.note-result-retry')).toHaveCount(0);
-    after.resolve();
     await expect(toggle).toHaveAccessibleName('Note 1 · Undo return to manuscript');
     await expect(toggle).toBeEnabled();
+    const refreshed = page.waitForResponse(res => res.url().endsWith('/t-notes/note-results'));
+    const retry = failRefresh && page.waitForResponse(res => res.url().endsWith('/t-notes/note-results') && res.ok());
+    holds.notes = null;
+    after.resolve(failRefresh ? 'fail' : undefined);
+    assert.equal((await refreshed).status(), failRefresh ? 503 : 200);
+    if (failRefresh) {
+      await afterRender(page);
+      await expect(toggle).toHaveAccessibleName('Note 1 · Undo return to manuscript');
+      await (await retry).finished();
+      await afterRender(page);
+      assert.equal(log.noteResults.length, 4);
+    }
+    await expect(toggle).toHaveAccessibleName('Note 1 · Undo return to manuscript');
+    assert.equal(log.returns, 1);
   } finally {
     post.resolve();
     before.resolve();
@@ -392,7 +412,7 @@ async function checkSelectDuringReturn(pendingRead) {
   }
 }
 
-async function checkPartialRace(hoverFirst, finalFirst) {
+async function checkPartialRace(hoverFirst, finalFirst, failRecovery = false) {
   const { context, page, snapshot, holds, itemsByTask, log } = await secondaryChat('t-older');
   const chat = page.locator('[data-pane="chat:t-older"]');
   await expect(chat.getByText('Theorem 4 checked.')).toBeVisible();
@@ -400,7 +420,7 @@ async function checkPartialRace(hoverFirst, finalFirst) {
   const interim = { id: 'reply', taskId: 't-older', type: 'assistant', text: 'Interim reply.', createdAt: now };
   const final = { ...interim, text: 'Final reply.' };
   const gates = [Promise.withResolvers(), Promise.withResolvers()];
-  const recovery = Promise.withResolvers();
+  const recovery = Promise.withResolvers(), retry = Promise.withResolvers();
   const reads = () => log.items.filter(entry => entry.id === 't-older');
   try {
     for (const [index, gate] of gates.entries()) {
@@ -420,27 +440,38 @@ async function checkPartialRace(hoverFirst, finalFirst) {
     itemsByTask['t-older'] = { revision: 'rev-old-3', items: [...initial.items, final] };
     gates[finalFirst ? 1 : 0].resolve();
     await expect(chat.getByText(finalFirst ? final.text : interim.text)).toBeVisible();
-    holds.items.set('t-older', { once: true, promise: recovery.promise });
+    holds.items.set('t-older', { once: true, promise: recovery.promise, fail: failRecovery });
     gates[finalFirst ? 0 : 1].resolve();
     await expect.poll(() => holds.items.has('t-older')).toBe(false);
     if (!hoverFirst && !finalFirst) {
       // The hover delivered rev 3 last. Leave beyond the grace period while
       // the mounted secondary chat is still waiting for its full snapshot.
       await page.mouse.move(700, 400);
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1650);
       await expect(chat.getByText(interim.text)).toBeVisible();
     }
     const resync = page.waitForResponse(res => res.url().endsWith('/t-older/items'));
+    if (failRecovery) holds.items.set('t-older', { once: true, promise: retry.promise });
     recovery.resolve();
-    await (await resync).finished();
+    const response = await resync;
+    assert.equal(response.status(), failRecovery ? 503 : 200);
+    await response.finished();
+    if (failRecovery) {
+      await expect.poll(() => reads().length, { timeout: 8000 }).toBe(5);
+      assert.equal(reads()[3].since, '');
+      await expect(chat.getByRole('button', { name: 'Retry conversation' })).toBeVisible();
+      retry.resolve();
+    }
     await afterRender(page);
-    assert.equal(reads().length, 4);
+    assert.equal(reads().length, failRecovery ? 5 : 4);
     assert.equal(reads().at(-1).since, '', 'conflicting deltas require a full resync');
     await expect(chat.getByText(final.text)).toBeVisible();
     await expect(chat.getByText(interim.text)).toHaveCount(0);
+    await expect(chat.locator('.conversation-error')).toHaveCount(0);
     await expect(chat.getByText('Theorem 4 checked.')).toBeVisible();
   } finally {
     recovery.resolve();
+    retry.resolve();
     for (const gate of gates) gate.resolve();
     await context.close();
   }
@@ -604,10 +635,12 @@ try {
   for (const hoverFirst of [true, false]) {
     for (const finalFirst of [true, false]) await checkPartialRace(hoverFirst, finalFirst);
   }
+  await checkPartialRace(false, false, true);
   await checkNoteMutation(true);
   await checkNoteMutation(false);
   await checkSelectDuringReturn(false);
   await checkSelectDuringReturn(true);
+  await checkSelectDuringReturn(true, true);
   await checkReplacedUndoPause();
   await checkArchiveDuringRename();
   await checkUndoContext();

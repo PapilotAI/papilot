@@ -1095,18 +1095,18 @@ const NO_REQUESTS: PendingRequest[] = [];
 function ChatItems({ taskId, version, working, store, protectedTaskId, children }: { taskId: string; version: string; working: boolean; store: TimelineCacheStore; protectedTaskId?: string; children: (history: ChatTimeline) => React.ReactNode }) {
   const [items, setItems] = useState(() => store.get(taskId));
   const [error, setError] = useState('');
-  // A newer hover read can win the race with this chat's final refresh.
-  // Keep the last published items mounted even if the LRU later evicts them.
-  useLayoutEffect(() => store.subscribe(taskId, next => {
-    setItems(next);
-    setError('');
-  }), [store, taskId]);
   const [request] = useState(() => new ReadRequest<TimelineApplyResult>());
   const load = useCallback(async () => {
     try {
       await request.run(taskId, signal => readTimeline(store, taskId, signal, () => protectedTaskId), () => {});
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   }, [taskId, request, store, protectedTaskId]);
+  // A newer hover read can win the race with this chat's final refresh.
+  // Keep the last published items mounted even if the LRU later evicts them.
+  useLayoutEffect(() => store.subscribe(taskId, next => {
+    setItems(next);
+    if (!store.needsResync(taskId)) setError('');
+  }, { onError: setError, retry: load }), [store, taskId, load]);
   // A read already under way may predate the change, such as the task's last
   // reply as it finishes, after which nothing polls: it reads again.
   useEffect(() => { request.cancel(); void load(); }, [load, version]);
@@ -1385,7 +1385,7 @@ function App() {
     if (annotationHistory.current !== history) return;
     history.undo.push(entry); history.redo = []; historyChanged();
   };
-  const noteEditVersion = useRef(0), noteWrites = useRef(new Map<string, { saved: Annotation; tail: Promise<void> }>()), pendingReturns = useRef(new Map<string, { taskId: string; clicked?: NoteResult }>());
+  const noteEditVersion = useRef(0), noteWrites = useRef(new Map<string, { saved: Annotation; tail: Promise<void> }>());
   useEffect(() => { setNoteGroup(null); }, [projectId]);
   const [pdfNoteEditing, setNoteEditing] = useState(false);
   const [reviewNoteBusy, setReviewNoteBusy] = useState(false);
@@ -1515,7 +1515,7 @@ function App() {
       await pendingPrefetch;
       if (selectedRef.current !== selection) return;
       const prefetched = timelineStore.get(selection);
-      if (prefetched) {
+      if (prefetched && !timelineStore.needsResync(selection)) {
         setTimeline(current => current.taskId === selection && current.items === prefetched ? current : { taskId: selection, items: prefetched });
         setTimelineError(error => error.taskId === selection && !error.message ? error : { taskId: selection, message: '' });
         setItemsLoading(false);
@@ -1592,7 +1592,12 @@ function App() {
         if (!loaded.current) { loaded.current = true; if (!isPlayground && savedTask === null && !selection) setSelected(next.tasks.filter(task => !task.archivedAt).at(-1)?.id || ''); }
       });
       const selection = selectedRef.current;
-      if (!(document.hidden && !popoutVisible()) && selection && snapshotRef.current?.tasks.some(t => t.id === selection)) await refreshTimeline(selection);
+      if (!document.hidden || popoutVisible()) {
+        // A failed recovery can outlive the last change to a finished task.
+        timelineStore.retryFailedResyncs();
+        noteResultsCache.retryFailedRevalidations();
+        if (selection && snapshotRef.current?.tasks.some(t => t.id === selection)) await refreshTimeline(selection);
+      }
     } catch (e) {
       const err = e as { connectAuthRequired?: boolean; remoteEnvironmentOffline?: boolean; csrf?: string; activeRemote?: { environmentId?: string; label?: string } };
       if (err?.remoteEnvironmentOffline) {
@@ -1623,7 +1628,7 @@ function App() {
       }
       setOnline(false); setConnectionError(e instanceof Error ? e.message : String(e));
     }
-  }, [snapshotRequest, refreshTimeline, savedTask]);
+  }, [snapshotRequest, refreshTimeline, savedTask, timelineStore, noteResultsCache]);
   const connectGated = Boolean(connectGate && !connectGate.authenticated);
   useEffect(() => {
     if (isPlayground) {
@@ -2860,7 +2865,7 @@ function App() {
     }
     // The note panel can still be releasing focus after moving its rows.
     // Its group transaction has already unlocked the shared history.
-    if (history.busy || creating || marking || reviewNoteBusy || noteWrites.current.size || pendingReturns.current.size ||
+    if (history.busy || creating || marking || reviewNoteBusy || noteWrites.current.size || noteResultsCache.hasPendingReturns() ||
         (noteEditing && entry.kind !== 'groups' && entry.kind !== 'return')) return 'blocked';
     if (entry.kind === 'clear') {
       if (direction !== 'undo' || entry.target.document !== batchDocument || uncertain) return 'blocked';
@@ -2878,7 +2883,9 @@ function App() {
           if (entry.draft && annotationHistory.current === history) groupDrafts.apply(entry.draft, direction);
         } else if (entry.kind === 'return') {
           const redo = direction === 'redo' ? { replay: entry.replay ??= uuid(), expected: entry.createdAt } : undefined;
-          const result = await changeReturnedNote(entry.taskId, entry.original.note.id!, direction === 'undo' ? entry.createdAt : undefined, undefined, redo);
+          const result = await changeReturnedNote(entry.taskId, {
+            ...entry.original, returned: direction === 'undo', undoReturnAt: direction === 'undo' ? entry.createdAt : undefined,
+          }, { redo });
           if (result.returned !== (direction === 'redo') || (result.returned && result.undoReturnAt === undefined)) {
             // A newer generation or a submitted copy can no longer be undone.
             history[direction] = history[direction].filter(item => item !== entry);
@@ -3448,15 +3455,15 @@ function App() {
     if (affected.size) window.dispatchEvent(new Event('papilot:manuscript'));
     return affected;
   }
-  async function changeReturnedNote(id: string, note: string, undoReturnAt?: number, clicked?: NoteResult, redo?: { replay: string; expected: number }) {
-    const opKey = `${id}:${note}`;
-    if (clicked && (history.busy || pendingReturns.current.has(opKey))) {
-      return { returned: Boolean(clicked.returned), undoReturnAt: clicked.undoReturnAt };
-    }
-    pendingReturns.current.set(opKey, { taskId: id, clicked });
+  async function changeReturnedNote(id: string, original: NoteResult, replayHistory?: { redo?: { replay: string; expected: number } }) {
+    const clicked = replayHistory ? undefined : original;
+    const finish = clicked && history.busy ? undefined : noteResultsCache.beginReturn(id, original);
+    if (!finish) return { returned: Boolean(original.returned), undoReturnAt: original.undoReturnAt };
+    const note = original.note.id!, undoReturnAt = original.returned ? original.undoReturnAt : undefined;
+    const redo = replayHistory?.redo;
+    let result: NoteReturnState | undefined;
     try {
       const route = `/tasks/${id}/notes/${encodeURIComponent(note)}`;
-      let result: NoteReturnState | undefined;
       if (undoReturnAt === undefined) {
         const replay = clicked ? returnClicks.current.get(route) ?? uuid() : undefined;
         if (replay) returnClicks.current.set(route, replay);
@@ -3466,15 +3473,16 @@ function App() {
           if (error instanceof TypeError && input.replay) return save();
           throw error;
         });
-        noteResultsCache.invalidateNoteResults(id);
         if (replay) returnClicks.current.delete(route);
-        if (redo && copy.moved === false) return { returned: false };
+        if (redo && copy.moved === false) {
+          result = { returned: false };
+          return result;
+        }
         result = copy.deletedAt === undefined ? { returned: true, undoReturnAt: copy.taskId ? undefined : copy.createdAt } : { returned: false };
         if (result.undoReturnAt !== undefined && rememberReturn(copy) && clicked && copy.moved !== false)
           recordAnnotation({ kind: 'return', taskId: id, original: clicked, copyId: copy.id, createdAt: copy.createdAt, time: Date.now() });
       } else {
         const { removed, ...state } = await api<NoteReturnState & { removed?: string }>(route + '/undo-return', { createdAt: undoReturnAt });
-        noteResultsCache.invalidateNoteResults(id);
         if (removed && project && !forgetReturnedNote(id, {
           id: removed, projectId: project.id, originalId: note, createdAt: undoReturnAt,
         })) {
@@ -3493,14 +3501,13 @@ function App() {
       window.dispatchEvent(new Event('papilot:manuscript'));
       return result;
     } finally {
-      pendingReturns.current.delete(opKey);
+      finish(result);
     }
   }
   // A paper's note results load from its tasks, also in a chat of a task
   // that is not the open one.
-  const noteResultRequests: Pick<ComponentProps<typeof NoteResultsProvider>, 'noteResultsCache' | 'pendingReturns' | 'read' | 'returnRequest' | 'optionsRequest' | 'previewRequest'> = {
+  const noteResultRequests: Pick<ComponentProps<typeof NoteResultsProvider>, 'noteResultsCache' | 'read' | 'returnRequest' | 'optionsRequest' | 'previewRequest'> = {
     noteResultsCache,
-    pendingReturns: id => [...pendingReturns.current.values()].flatMap(entry => entry.taskId === id && entry.clicked ? [entry.clicked] : []),
     read: id => {
       const liveTask = snapshotRef.current?.tasks.find(item => item.id === id);
       return noteResultsCache.read(id, noteResultsCacheKey(timelineStore.get(id) || [], {

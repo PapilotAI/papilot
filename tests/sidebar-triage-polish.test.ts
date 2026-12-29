@@ -548,49 +548,68 @@ function gate() {
   return { promise, release };
 }
 
-test('leaving the row cannot cancel a mounted chat’s conflict recovery', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const store = new TimelineCacheStore();
-  const first = makeItem('a', 'first', 'Draft');
-  const final = makeItem('a', 'reply', 'Final', 2);
-  store.applyResponse('a', store.prepareRequest('a'), { revision: '1', items: [first] });
-  const snapshots: TimelineItem[][] = [];
-  const unsubscribe = store.subscribe('a', items => snapshots.push(items));
-  const chat = store.prepareRequest('a');
-  const hover = gate(), recovery = gate(), started = gate();
-  let recoverySignal: AbortSignal | undefined;
-  const prefetcher = new TaskPrefetcher({
-    canPrefetch: () => true,
-    loadTimeline: async (id, signal) => {
-      const result = await store.read(id, signal, async (since, requestSignal) => {
-        if (since) {
-          await hover.promise;
-          return { revision: '3', partial: true, items: [final] };
-        }
-        recoverySignal = requestSignal;
-        started.release();
-        await recovery.promise;
+for (const failRecovery of [false, true]) {
+  test(`leaving the row preserves a mounted chat’s conflict recovery${failRecovery ? ' after a 503' : ''}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const store = new TimelineCacheStore();
+    const first = makeItem('a', 'first', 'Draft');
+    const final = makeItem('a', 'reply', 'Final', 2);
+    store.applyResponse('a', store.prepareRequest('a'), { revision: '1', items: [first] });
+    const snapshots: TimelineItem[][] = [];
+    const errors: string[] = [];
+    const retries: Promise<unknown>[] = [];
+    const unsubscribe = store.subscribe('a', items => snapshots.push(items), {
+      onError: message => errors.push(message),
+      retry: () => retries.push(store.read('a', new AbortController().signal, async since => {
+        assert.equal(since, undefined, 'the interim revision is not an authoritative baseline');
         return { revision: '3', items: [first, final] };
-      }, () => 'b');
-      return result.status === 'applied' ? result.items : null;
-    },
+      }, () => 'b')),
+    });
+    const chat = store.prepareRequest('a');
+    const hover = gate(), recovery = gate(), started = gate();
+    let recoverySignal: AbortSignal | undefined;
+    const prefetcher = new TaskPrefetcher({
+      canPrefetch: () => true,
+      loadTimeline: async (id, signal) => {
+        const result = await store.read(id, signal, async (since, requestSignal) => {
+          if (since) {
+            await hover.promise;
+            return { revision: '3', partial: true, items: [final] };
+          }
+          recoverySignal = requestSignal;
+          started.release();
+          await recovery.promise;
+          if (failRecovery) throw new Error('503');
+          return { revision: '3', items: [first, final] };
+        }, () => 'b');
+        return result.status === 'applied' ? result.items : null;
+      },
+    });
+    prefetcher.onPointerEnter('a');
+    t.mock.timers.tick(PREFETCH_HOVER_DELAY_MS);
+    const done = prefetcher.getInFlight('a');
+    assert.ok(done);
+    store.applyResponse('a', chat, { revision: '2', partial: true, items: [{ ...final, text: 'Interim' }] });
+    hover.release();
+    await started.promise;
+    prefetcher.onPointerLeave('a');
+    t.mock.timers.tick(1650);
+    assert.equal(prefetcher.isInFlight('a'), false);
+    assert.equal(recoverySignal?.aborted, false);
+    recovery.release();
+    await done;
+    assert.equal(store.needsResync('a'), failRecovery);
+    assert.deepEqual(errors, failRecovery ? ['503'] : []);
+    store.retryFailedResyncs();
+    store.retryFailedResyncs();
+    await Promise.all(retries);
+    store.retryFailedResyncs();
+    assert.equal(retries.length, failRecovery ? 1 : 0);
+    assert.equal(store.needsResync('a'), false);
+    assert.deepEqual(snapshots.at(-1), [first, final]);
+    unsubscribe();
   });
-  prefetcher.onPointerEnter('a');
-  t.mock.timers.tick(PREFETCH_HOVER_DELAY_MS);
-  const done = prefetcher.getInFlight('a');
-  assert.ok(done);
-  store.applyResponse('a', chat, { revision: '2', partial: true, items: [{ ...final, text: 'Interim' }] });
-  hover.release();
-  await started.promise;
-  prefetcher.onPointerLeave('a');
-  t.mock.timers.tick(1500);
-  assert.equal(prefetcher.isInFlight('a'), false);
-  assert.equal(recoverySignal?.aborted, false);
-  recovery.release();
-  await done;
-  assert.deepEqual(snapshots.at(-1), [first, final]);
-  unsubscribe();
-});
+}
 
 test('deleting a task cancels recovery after concurrent cold snapshots disagree', async () => {
   const store = new TimelineCacheStore();
@@ -697,4 +716,64 @@ test('Return invalidates the current note providers after selection, even with a
     cache.invalidateNoteResults('a');
     assert.equal(reads.length, 2);
   }
+});
+
+test('a transferred Return stays pending, then confirmed across a delayed 503 and a stale pre-mutation GET', async () => {
+  const original = { key: 'item:0', note: { id: 'note' }, returned: false } as NoteResult;
+  const confirmed = { ...original, returned: true, undoReturnAt: 42 };
+  const before = gate(), after = gate();
+  let reads = 0;
+  const cache = new NoteResultsCache(async () => {
+    if (++reads === 1) { await before.promise; return { notes: [original] }; }
+    if (reads === 2) { await after.promise; throw new Error('503'); }
+    return { notes: [confirmed] };
+  });
+  const secondary = cache.subscribe('a', () => assert.fail('unmounted provider'));
+  const finish = cache.beginReturn('a', original);
+  assert.ok(finish);
+  secondary();
+  const stale = cache.read('a', 'unchanged');
+  const updates: { note: NoteResult; pending: boolean }[] = [];
+  const requests: Promise<{ notes: NoteResult[] }>[] = [];
+  const reload = () => requests.push(cache.read('a', 'unchanged'));
+  const primary = cache.subscribe('a', reload, update => updates.push(update));
+  cache.subscribe('b', () => assert.fail('unrelated task'), () => assert.fail('unrelated note'));
+  assert.deepEqual(updates, [{ note: original, pending: true }]);
+  assert.equal(cache.hasPendingReturns(), true);
+  assert.equal(cache.beginReturn('a', original), undefined);
+  finish({ returned: true, undoReturnAt: 42 });
+  assert.equal(cache.hasPendingReturns(), false);
+  assert.deepEqual(updates.at(-1), { note: confirmed, pending: false });
+  assert.equal(cache.beginReturn('a', original), undefined, 'a stale control cannot return twice');
+  cache.retryFailedRevalidations();
+  assert.equal(requests.length, 1);
+  before.release();
+  await stale;
+  after.release();
+  await assert.rejects(requests[0], /503/);
+  primary();
+  const transferred = cache.subscribe('a', reload, update => updates.push(update));
+  assert.deepEqual(updates[2], { note: confirmed, pending: false });
+  cache.retryFailedRevalidations();
+  assert.deepEqual(await requests[1], { notes: [confirmed] });
+  cache.retryFailedRevalidations();
+  assert.equal(reads, 3);
+  transferred();
+  cache.subscribe('a', reload, () => assert.fail('revalidated receipts must retire'));
+});
+
+test('a failed Undo preserves the last receipt and deleting a task retires outstanding Returns', () => {
+  const cache = new NoteResultsCache(async () => ({ notes: [] }));
+  const note = { key: 'item:0', note: { id: 'note' }, returned: false } as NoteResult;
+  const returned = { ...note, returned: true, undoReturnAt: 42 };
+  cache.beginReturn('a', note)!({ returned: true, undoReturnAt: 42 });
+  cache.beginReturn('a', returned)!();
+  const updates: unknown[] = [];
+  cache.subscribe('a', () => {}, update => updates.push(update));
+  assert.deepEqual(updates, [{ note: returned, pending: false }]);
+  const finish = cache.beginReturn('a', returned)!;
+  cache.delete('a');
+  finish({ returned: false });
+  assert.equal(cache.hasPendingReturns(), false);
+  assert.equal(updates.length, 2);
 });

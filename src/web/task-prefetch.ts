@@ -1,4 +1,4 @@
-import type { NoteResult, TimelineItem } from '../shared.ts';
+import type { NoteResult, NoteReturnState, TimelineItem } from '../shared.ts';
 import { readNotesInstructions } from '../notes.ts';
 import { mergeTimeline } from './refresh.ts';
 
@@ -27,6 +27,12 @@ export interface PreparedTimelineRequest {
   sequence: number;
 }
 
+interface TimelineListener {
+  receive: (items: TimelineItem[]) => void;
+  onError?: (message: string) => void;
+  retry?: () => void;
+}
+
 export type TimelineApplyResult =
   | { status: 'applied'; items: TimelineItem[]; changed: boolean }
   | { status: 'obsolete' }
@@ -42,25 +48,43 @@ export class TimelineCacheStore {
   private readonly limit: number;
   private readonly items = new Map<string, TimelineItem[]>();
   private readonly requests = new Map<string, {
-    generation: number; latestSequence: number; revision?: string; pending: Set<number>; recovery?: AbortController;
+    generation: number; latestSequence: number; revision?: string; pending: Set<number>; recovery?: AbortController; resyncError?: string;
   }>();
   private nextSequence = 1;
-  private readonly listeners = new Map<string, Set<(items: TimelineItem[]) => void>>();
+  private readonly listeners = new Map<string, Set<TimelineListener>>();
 
   constructor(limit: number = TIMELINE_CACHE_LIMIT) {
     this.limit = Math.max(1, limit);
   }
 
-  subscribe(taskId: string, receive: (items: TimelineItem[]) => void): () => void {
+  subscribe(taskId: string, receive: TimelineListener['receive'], recovery?: Pick<TimelineListener, 'onError' | 'retry'>): () => void {
+    const listener = { receive, ...recovery };
     const listeners = this.listeners.get(taskId) ?? new Set();
     this.listeners.set(taskId, listeners);
-    listeners.add(receive);
+    listeners.add(listener);
     const current = this.get(taskId);
     if (current) receive(current);
+    const error = this.requests.get(taskId)?.resyncError;
+    if (error) listener.onError?.(error);
     return () => {
-      listeners.delete(receive);
+      listeners.delete(listener);
       if (!listeners.size) this.listeners.delete(taskId);
+      this.retireIfIdle(taskId);
     };
+  }
+
+  needsResync(taskId: string): boolean {
+    return this.requests.get(taskId)?.resyncError !== undefined;
+  }
+
+  retryFailedResyncs(): void {
+    for (const [id, listeners] of this.listeners) {
+      if (!this.needsResync(id) || this.requests.get(id)?.pending.size) continue;
+      // One full read publishes to every mounted copy of this conversation.
+      for (const listener of listeners) {
+        if (listener.retry) { listener.retry(); break; }
+      }
+    }
   }
 
   get(taskId: string): TimelineItem[] | undefined {
@@ -91,7 +115,7 @@ export class TimelineCacheStore {
       this.requests.set(taskId, state);
     }
     state.pending.add(sequence);
-    const baselineItems = options.full ? undefined : this.items.get(taskId);
+    const baselineItems = options.full || state.resyncError !== undefined ? undefined : this.items.get(taskId);
     return {
       since: baselineItems ? state.revision : undefined, baselineItems,
       observedSequence: state.latestSequence, generation: state.generation, sequence,
@@ -106,7 +130,7 @@ export class TimelineCacheStore {
     fetch: (since: string | undefined, signal: AbortSignal) => Promise<PrefetchedTimelineResponse>,
     protectedTaskId: () => string | undefined,
   ): Promise<TimelineApplyResult> {
-    let full = false;
+    let full = this.needsResync(taskId);
     while (true) {
       const prepared = this.prepareRequest(taskId, { full });
       // Once two reads conflict, recovery belongs to the task. In particular,
@@ -116,7 +140,13 @@ export class TimelineCacheStore {
       let response: PrefetchedTimelineResponse;
       try {
         response = await fetch(prepared.since, requestSignal);
+        if (full && response.partial && !requestSignal.aborted) throw new Error('Expected a full timeline');
       } catch (error) {
+        if (full && !requestSignal.aborted && state.recovery?.signal === requestSignal) {
+          const message = error instanceof Error ? error.message : String(error);
+          state.resyncError = message;
+          this.listeners.get(taskId)?.forEach(listener => listener.onError?.(message));
+        }
         this.finishRequest(taskId, prepared.sequence);
         throw error;
       }
@@ -126,7 +156,6 @@ export class TimelineCacheStore {
       }
       const result = this.applyResponse(taskId, prepared, response, { protectedTaskId: protectedTaskId() });
       if (result.status !== 'missing_baseline') return result;
-      if (full && response.partial) throw new Error('Expected a full timeline');
       full = true;
     }
   }
@@ -164,6 +193,10 @@ export class TimelineCacheStore {
         }
         if (superseded) return { status: 'obsolete' };
         nextItems = response.items;
+        if (!prepared.since) {
+          state.resyncError = undefined;
+          state.recovery = undefined;
+        }
       }
 
       state.latestSequence = prepared.sequence;
@@ -171,7 +204,7 @@ export class TimelineCacheStore {
       this.items.delete(taskId);
       this.items.set(taskId, nextItems);
       this.evictIfNeeded(taskId, options.protectedTaskId);
-      this.listeners.get(taskId)?.forEach(receive => receive(nextItems));
+      this.listeners.get(taskId)?.forEach(listener => listener.receive(nextItems));
       return { status: 'applied', items: nextItems, changed: currentItems !== nextItems };
     } finally {
       this.finishRequest(taskId, prepared.sequence);
@@ -184,6 +217,7 @@ export class TimelineCacheStore {
   }
 
   private retireIfIdle(taskId: string): void {
+    if (this.needsResync(taskId) && this.listeners.has(taskId)) return;
     if (!this.items.has(taskId) && !this.requests.get(taskId)?.pending.size) this.requests.delete(taskId);
   }
 
@@ -193,6 +227,7 @@ export class TimelineCacheStore {
     if (state) {
       state.generation = this.nextSequence++;
       state.revision = undefined;
+      state.resyncError = undefined;
       state.recovery?.abort();
       state.recovery = undefined;
       this.retireIfIdle(taskId);
@@ -257,11 +292,14 @@ export function noteResultsCacheKey(
 }
 
 type NoteResults = { notes: NoteResult[] };
+interface ReturnUpdate { note: NoteResult; pending: boolean }
+interface NoteListener { reload: () => void; onReturn?: (update: ReturnUpdate) => void }
 
 // Only speculative responses are retained, and only until the first foreground
 // read. Explicit reloads after a decision or a return must see the server state.
 export class NoteResultsCache {
-  private readonly listeners = new Map<string, Set<() => void>>();
+  private readonly listeners = new Map<string, Set<NoteListener>>();
+  private readonly returns = new Map<string, Map<string, ReturnUpdate>>();
   private readonly completed = new Map<string, { key: string; at: number; result: NoteResults }>();
   private readonly pending = new Map<string, {
     key: string; promise: Promise<NoteResults>; controller: AbortController; claimed: boolean;
@@ -272,14 +310,62 @@ export class NoteResultsCache {
     private readonly now: () => number = () => Date.now(),
   ) {}
 
-  subscribe(taskId: string, reload: () => void): () => void {
+  subscribe(taskId: string, reload: () => void, onReturn?: NoteListener['onReturn']): () => void {
+    const listener = { reload, onReturn };
     const listeners = this.listeners.get(taskId) ?? new Set();
     this.listeners.set(taskId, listeners);
-    listeners.add(reload);
+    listeners.add(listener);
+    if (onReturn) this.returns.get(taskId)?.forEach(onReturn);
     return () => {
-      listeners.delete(reload);
+      listeners.delete(listener);
       if (!listeners.size) this.listeners.delete(taskId);
     };
+  }
+
+  hasPendingReturns(): boolean {
+    for (const notes of this.returns.values()) {
+      for (const update of notes.values()) if (update.pending) return true;
+    }
+    return false;
+  }
+
+  // Ownership can transfer between chat providers at either side of the POST.
+  // Keep the clicked note for a new provider, then its receipt until a fresh GET.
+  beginReturn(taskId: string, note: NoteResult) {
+    const id = note.note.id;
+    if (!id) return;
+    const notes = this.returns.get(taskId) ?? new Map<string, ReturnUpdate>();
+    const previous = notes.get(id);
+    if (previous?.pending || (previous && previous.note.returned !== note.returned)) return;
+    const pending = { note, pending: true };
+    this.returns.set(taskId, notes);
+    notes.set(id, pending);
+    this.listeners.get(taskId)?.forEach(listener => listener.onReturn?.(pending));
+    return (result?: NoteReturnState) => {
+      if (this.returns.get(taskId)?.get(id) !== pending) return;
+      const update = result ? { note: { ...note, returned: result.returned, undoReturnAt: result.undoReturnAt }, pending: false } : previous;
+      if (update) notes.set(id, update);
+      else notes.delete(id);
+      if (!notes.size) this.returns.delete(taskId);
+      this.listeners.get(taskId)?.forEach(listener => listener.onReturn?.(update ?? { note, pending: false }));
+      if (result) this.invalidateNoteResults(taskId);
+    };
+  }
+
+  retryFailedRevalidations(): void {
+    for (const [id, listeners] of this.listeners) {
+      const notes = this.returns.get(id);
+      if (notes && !this.pending.has(id) && [...notes.values()].some(update => !update.pending)) {
+        listeners.forEach(listener => listener.reload());
+      }
+    }
+  }
+
+  private revalidated(taskId: string): void {
+    const notes = this.returns.get(taskId);
+    if (!notes) return;
+    for (const [id, update] of notes) if (!update.pending) notes.delete(id);
+    if (!notes.size) this.returns.delete(taskId);
   }
 
   read(taskId: string, key: string, speculative?: AbortSignal): Promise<NoteResults> {
@@ -287,7 +373,10 @@ export class NoteResultsCache {
     if (cached) {
       const fresh = cached.key === key && this.now() - cached.at < PREFETCH_FRESH_MS;
       if (!fresh || !speculative) this.completed.delete(taskId);
-      if (fresh) return Promise.resolve(cached.result);
+      if (fresh) {
+        if (!speculative) this.revalidated(taskId);
+        return Promise.resolve(cached.result);
+      }
     }
     const active = this.pending.get(taskId);
     if (active?.key === key && !active.controller.signal.aborted) {
@@ -297,9 +386,12 @@ export class NoteResultsCache {
     const controller = new AbortController();
     const abort = () => { if (!entry.claimed) controller.abort(); };
     const promise = this.load(taskId, controller.signal, Boolean(speculative)).then(result => {
-      if (!entry.claimed && !controller.signal.aborted && this.pending.get(taskId) === entry && Array.isArray(result.notes)) {
-        this.completed.set(taskId, { key, at: this.now(), result });
-        if (this.completed.size > TIMELINE_CACHE_LIMIT) this.completed.delete(this.completed.keys().next().value!);
+      if (!controller.signal.aborted && this.pending.get(taskId) === entry && Array.isArray(result.notes)) {
+        if (entry.claimed) this.revalidated(taskId);
+        else {
+          this.completed.set(taskId, { key, at: this.now(), result });
+          if (this.completed.size > TIMELINE_CACHE_LIMIT) this.completed.delete(this.completed.keys().next().value!);
+        }
       }
       return result;
     }).finally(() => {
@@ -313,13 +405,18 @@ export class NoteResultsCache {
   }
 
   invalidateNoteResults(taskId: string): void {
-    this.delete(taskId);
+    this.discardReads(taskId);
     // Reload synchronously so providers supersede the aborted read before
     // its rejection can clear loading state or surface an error.
-    this.listeners.get(taskId)?.forEach(reload => reload());
+    this.listeners.get(taskId)?.forEach(listener => listener.reload());
   }
 
   delete(taskId: string): void {
+    this.returns.delete(taskId);
+    this.discardReads(taskId);
+  }
+
+  private discardReads(taskId: string): void {
     this.completed.delete(taskId);
     const active = this.pending.get(taskId);
     // Detach before aborting. A late result (even if the transport ignores
