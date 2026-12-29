@@ -10,7 +10,8 @@ import { deriveRemoteCsrf } from '../src/server/connect/remote-proxy.ts';
 import { createRuntime } from '../src/server/runtime.ts';
 import { loopbackOrigin, ShareClient, shareOrigin } from '../src/server/shares/client.ts';
 import { isShareRoute, shareDevelopmentUrl } from '../src/server/shares/routes.ts';
-import { FakeShareServer } from './fixtures/share-server.ts';
+import { SHARE_LIMITS, type ShareRect } from '../src/share-contract.ts';
+import { FakeReviewer, FakeShareServer } from './fixtures/share-server.ts';
 
 const LOCAL = { host: '127.0.0.1:7274', origin: 'http://127.0.0.1:7274', 'x-papilot-token': 'test' };
 
@@ -44,6 +45,8 @@ test('share routes answer only the local workspace and are never forwarded to a 
     '/api/projects/paper/shares',
     '/api/projects/paper/shares/sync',
     '/api/projects/paper/shares/shr_x/upload',
+    '/api/projects/paper/shares/shr_x/versions',
+    '/api/projects/paper/%73hares/shr_x/versions',
     '/api/projects/paper/%73hares',
     '/api/projects/paper/%73hares/shr_x/revoke',
     '/api/projects/%70aper/shares?x=1',
@@ -107,6 +110,7 @@ test('the development share server is loopback http only and honored only from a
   assert.equal(shareOrigin('http://127.0.0.1:9', true), 'http://127.0.0.1:9');
   assert.ok(isShareRoute('/api/projects/paper/shares'));
   assert.ok(isShareRoute('/api/projects/:id/shares/:shareId/upload'));
+  assert.ok(isShareRoute('/api/projects/:id/shares/:shareId/versions'));
   assert.ok(!isShareRoute('/api/projects/paper/sharesheet'));
 });
 
@@ -122,16 +126,180 @@ test('the client sends the author key only as a bearer header and normalizes ser
     assert.ok(server.requests.every(request => !request.path.includes(created.authorKey) && !request.path.includes(linkToken)));
     await assert.rejects(client.view(server.origin, created.shareId, 'wrong-key'), { statusCode: 404, code: 'not_found', message: 'This share no longer exists.' });
     await assert.rejects(client.create(server.origin, 'not-a-token', { title: 'Draft' }), { statusCode: 401, code: 'auth_invalid' });
-    // The PDF travels with its hash and page count; the same PDF again is answered as stored, another is refused.
+    // No message of an upload names the key or the service's address.
     const pdf = Buffer.from('%PDF-1.7 test'), sha256 = createHash('sha256').update(pdf).digest('hex');
-    await assert.rejects(client.upload(server.origin, created.shareId, created.authorKey, pdf, 'f'.repeat(64), 1), { statusCode: 400, code: 'hash_mismatch' });
-    assert.deepEqual(await client.upload(server.origin, created.shareId, created.authorKey, pdf, sha256, 1), { byteSize: pdf.byteLength, sha256, pageCount: 1 });
-    assert.deepEqual(await client.upload(server.origin, created.shareId, created.authorKey, pdf, sha256, 1), { byteSize: pdf.byteLength, sha256, pageCount: 1 });
-    const other = Buffer.from('%PDF-1.7 other');
-    await assert.rejects(client.upload(server.origin, created.shareId, created.authorKey, other, createHash('sha256').update(other).digest('hex'), 1), { statusCode: 409, code: 'upload_conflict' });
     await client.revoke(server.origin, created.shareId, created.authorKey);
-    await assert.rejects(client.upload(server.origin, created.shareId, created.authorKey, pdf, sha256, 1), { statusCode: 410, code: 'revoked' });
-    const error = await client.upload(server.origin, created.shareId, created.authorKey, pdf, sha256, 1).then(() => new Error(), (e: Error) => e);
+    const error = await client.upload(server.origin, created.shareId, created.authorKey, 1, pdf, sha256, 1).then(() => new Error(), (e: Error) => e);
     assert.ok(!error.message.includes(created.authorKey) && !error.message.includes(server.origin));
   } finally { await server.close(); }
+});
+
+/** A share on a fake service, with the client's arguments that name it and PDFs to upload. */
+async function served(t: test.TestContext) {
+  const server = await new FakeShareServer().start();
+  t.after(() => server.close());
+  const client = new ShareClient();
+  const created = await client.create(server.origin, 'papilot-share-dev', { title: 'Draft' });
+  const pdf = (text: string) => {
+    const bytes = Buffer.from(`%PDF-1.7 ${text}`);
+    return { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
+  };
+  const reviewer = (name: string) => new FakeReviewer(server, FakeShareServer.token(created.linkUrl)).join(name);
+  return { server, client, shareId: created.shareId, at: [server.origin, created.shareId, created.authorKey] as const, pdf, reviewer };
+}
+
+test('a PDF is uploaded as the version after the latest, and a version never takes another PDF', async t => {
+  const { server, client, at, pdf } = await served(t);
+  const one = pdf('one'), two = pdf('two'), three = pdf('three');
+  assert.deepEqual((await client.view(...at)).versions, [], 'no version before the first upload has finished');
+  // The first version is 1: none further ahead, and no version 0.
+  await assert.rejects(client.upload(...at, 2, one.bytes, one.sha256, 1), { statusCode: 400, code: 'invalid_request' });
+  await assert.rejects(client.upload(...at, 0, one.bytes, one.sha256, 1), { statusCode: 400, code: 'invalid_request' });
+  await assert.rejects(client.upload(...at, 1, one.bytes, 'f'.repeat(64), 1), { statusCode: 400, code: 'hash_mismatch' });
+  const first = await client.upload(...at, 1, one.bytes, one.sha256, 2);
+  assert.deepEqual(first, { version: 1, createdAt: first.createdAt, pdf: { byteSize: one.bytes.byteLength, sha256: one.sha256, pageCount: 2 } });
+  assert.equal(server.requests.at(-1)!.path, `/api/author/shares/${at[1]}/versions/1/pdf`);
+  // Its own PDF again is answered as stored, so an upload whose answer was lost can run again; another PDF is refused.
+  assert.deepEqual(await client.upload(...at, 1, one.bytes, one.sha256, 2), first);
+  await assert.rejects(client.upload(...at, 1, two.bytes, two.sha256, 1), { statusCode: 409, code: 'upload_conflict', message: 'This link already has another PDF as that version. Create a new link.' });
+  const second = await client.upload(...at, 2, two.bytes, two.sha256, 1);
+  assert.deepEqual([second.version, second.pdf.sha256], [2, two.sha256]);
+  await assert.rejects(client.upload(...at, 4, three.bytes, three.sha256, 1), { statusCode: 400, code: 'invalid_request' });
+  // The author reads every version, in order, and the first is still its own PDF.
+  assert.deepEqual((await client.view(...at)).versions, [first, second]);
+  assert.deepEqual(server.shares.get(at[1])!.versions.map(version => version.bytes.toString()), ['%PDF-1.7 one', '%PDF-1.7 two']);
+
+  // A later version that does not fit in the account's storage is refused, and says what the author can do.
+  server.storageLimit = one.bytes.byteLength + two.bytes.byteLength + three.bytes.byteLength - 1;
+  await assert.rejects(client.upload(...at, 3, three.bytes, three.sha256, 1), { statusCode: 429, code: 'quota_exceeded', message: /Stop sharing links you no longer need/ });
+  assert.equal((await client.view(...at)).versions.length, 2);
+  server.storageLimit += 1;
+  assert.equal((await client.upload(...at, 3, three.bytes, three.sha256, 1)).version, 3);
+  // A new share holds room for its first PDF, so that one always fits; the account cannot make another share without room.
+  server.storageLimit = 0;
+  await assert.rejects(client.create(server.origin, 'papilot-share-dev', { title: 'No room' }), { statusCode: 429, code: 'quota_exceeded' });
+  server.storageLimit = SHARE_LIMITS.storedBytesPerAccount;
+
+  // An ended share takes no version; the author still reads it.
+  await client.revoke(...at);
+  const four = pdf('four');
+  await assert.rejects(client.upload(...at, 4, four.bytes, four.sha256, 1), { statusCode: 410, code: 'revoked' });
+  await assert.rejects(client.upload(...at, 1, one.bytes, one.sha256, 2), { statusCode: 410, code: 'revoked' });
+  assert.deepEqual([(await client.view(...at)).status, (await client.view(...at)).versions.length], ['revoked', 3]);
+  await client.revoke(...at);
+});
+
+test('the author reads only what reviewers sent, with the time of the send and no other', async t => {
+  const { client, at, pdf, reviewer } = await served(t);
+  const one = pdf('one'), two = pdf('two'), rect: ShareRect = [0.1, 0.1, 0.4, 0.2];
+  await client.upload(...at, 1, one.bytes, one.sha256, 2);
+  const ada = await reviewer('Ada'), ben = await reviewer('Ben');
+  const draft = await ada.comment({ page: 1, rect, body: 'First thoughts', quote: 'a quote' });
+  const dropped = await ada.comment({ page: 0, rect, body: 'Never mind' });
+  assert.deepEqual([draft.status, draft.body.version, draft.body.pending, draft.body.sentAt], [201, 1, true, null]);
+  await ada.rename('Ada L.');
+  // Nothing of a reviewer who has not sent: not their name, not their comments, not that they exist.
+  const feed = async (after = 0) => client.changes(...at, after, 500);
+  assert.deepEqual((await client.view(...at)).participants, []);
+  assert.deepEqual(await feed(), { changes: [], participants: [], cursor: 0, more: false });
+  // A comment deleted before it was sent never reaches the author.
+  await ada.remove(dropped.clientId);
+  const sent = await ada.send();
+  assert.equal(sent.changes, 1);
+  assert.deepEqual(await ada.send(), { sentAt: null, changes: 0 }, 'sending again delivers nothing');
+  const who = { participantId: ada.participantId, displayName: 'Ada L.', email: null };
+  assert.deepEqual((await client.view(...at)).participants, [{ ...who, commentCount: 1 }]);
+  const state = { kind: null, page: 1, rect, rects: [rect], quote: 'a quote', body: 'First thoughts', commentId: draft.body.commentId, participantId: ada.participantId, version: 1, sentAt: sent.sentAt, deleted: false };
+  // The reviewer comes before their first comment, and a comment carries its version and the time it was sent: no other time.
+  assert.deepEqual(await feed(), { changes: [{ type: 'participant', seq: 1, participant: who }, { type: 'comment', seq: 2, comment: state }], participants: [who], cursor: 2, more: false });
+
+  // The author keeps what was sent while the reviewer rewrites it, on a newer version too.
+  await client.upload(...at, 2, two.bytes, two.sha256, 1);
+  assert.equal((await ada.edit(draft.clientId, 'Second thoughts')).status, 200);
+  const late = await ada.comment({ page: 1, rect, body: 'Still on the first version', version: 1 });
+  assert.deepEqual([late.status, late.body.version], [201, 1], 'a comment is taken on any version, also after a newer one exists');
+  const fresh = await ada.comment({ page: 0, rect, body: 'On the new version' });
+  assert.equal(fresh.body.version, 2, 'the link opens on the latest version');
+  assert.equal((await ada.comment({ page: 1, rect, body: 'No such page', version: 2 })).status, 400);
+  assert.equal((await ada.comment({ page: 0, rect, body: 'No such version', version: 3 })).status, 400);
+  assert.deepEqual((await feed(2)).changes, []);
+  assert.equal((await client.view(...at)).participants[0].commentCount, 1);
+  const again = await ada.send();
+  assert.equal(again.changes, 3);
+  // In the order of the paper: version, then page.
+  const changed = (await feed(2)).changes.map(change => change.type === 'comment' ? change.comment : null);
+  assert.deepEqual((await feed(2)).changes.map(change => change.seq), [3, 4, 5]);
+  assert.deepEqual(changed.map(comment => [comment?.version, comment?.sentAt]), [[1, again.sentAt], [1, again.sentAt], [2, again.sentAt]]);
+  assert.deepEqual(changed.slice(0, 2).map(comment => comment?.body).sort(), ['Second thoughts', 'Still on the first version']);
+  assert.equal(changed[2]?.body, 'On the new version');
+  assert.equal((await client.view(...at)).participants[0].commentCount, 3);
+
+  // A deletion reaches the author when it is sent, without the reviewer's words.
+  await ada.remove(fresh.clientId);
+  assert.deepEqual((await feed(5)).changes, []);
+  assert.equal((await client.view(...at)).participants[0].commentCount, 3);
+  const taken = await ada.send();
+  assert.deepEqual((await feed(5)).changes, [{ type: 'comment', seq: 6, comment: { ...state, page: 0, quote: '', body: '', commentId: fresh.body.commentId, version: 2, sentAt: taken.sentAt, deleted: true } }]);
+  assert.equal((await client.view(...at)).participants[0].commentCount, 2);
+  // Nothing the author reads dates a reviewer's work.
+  const read = JSON.stringify([await client.view(...at), await feed()]);
+  for (const key of ['updatedAt', 'deletedAt', 'lastSeenAt', 'pending']) assert.ok(!read.includes(key), key);
+  // Ben wrote nothing he sent: the author does not know of him.
+  await ben.comment({ page: 0, rect, body: 'Unsent' });
+  assert.deepEqual((await client.view(...at)).participants.map(reviewer => reviewer.displayName), ['Ada L.']);
+});
+
+test('placements say where comments of other versions sit in a version, at most a hundred a request', async t => {
+  const { server, client, shareId, at, pdf, reviewer } = await served(t);
+  const one = pdf('one'), two = pdf('two'), rect: ShareRect = [0.1, 0.1, 0.4, 0.2], moved: ShareRect = [0.2, 0.5, 0.5, 0.6];
+  await client.upload(...at, 1, one.bytes, one.sha256, 2);
+  await client.upload(...at, 2, two.bytes, two.sha256, 1);
+  const ada = await reviewer('Ada');
+  const old = (await ada.comment({ page: 1, rect, body: 'On version 1', version: 1 })).body.commentId as string;
+  const now = (await ada.comment({ page: 0, rect, body: 'On version 2' })).body.commentId as string;
+  const place = (commentId: string) => ({ commentId, page: 0, rect: moved, rects: [moved] });
+  // Any comment of the share takes a place, sent or not: the answer says nothing about the reviewer's work.
+  assert.equal(await client.placements(...at, 2, [place(old)]), undefined);
+  assert.equal(server.requests.at(-1)!.path, `/api/author/shares/${shareId}/versions/2/placements`);
+  assert.deepEqual(server.placements(shareId), [{ commentId: old, version: 2, page: 0, rect: moved, rects: [moved] }]);
+  // A place given again replaces the one stored, and the reviewer's own list carries it.
+  await client.placements(...at, 2, [{ ...place(old), rect, rects: [] }]);
+  assert.deepEqual(server.placements(shareId), [{ commentId: old, version: 2, page: 0, rect, rects: [] }]);
+  assert.deepEqual((await ada.comments()).map(comment => comment.placements), [[{ version: 2, page: 0, rect, rects: [] }], []]);
+  // A comment made on version 2 sits in version 1 as well.
+  await client.placements(...at, 1, [{ ...place(now), page: 1 }]);
+  assert.equal(server.placements(shareId).length, 2);
+
+  // Refused, and one refused placement takes its whole request with it.
+  const other = await client.create(server.origin, 'papilot-share-dev', { title: 'Other' });
+  await client.upload(server.origin, other.shareId, other.authorKey, 1, one.bytes, one.sha256, 2);
+  const elsewhere = (await (await new FakeReviewer(server, FakeShareServer.token(other.linkUrl)).join('Eve')).comment({ page: 0, rect, body: 'Another share' })).body.commentId as string;
+  const before = JSON.stringify(server.placements(shareId));
+  const refused = async (version: number, placements: Parameters<ShareClient['placements']>[4], error: { statusCode: number; code: string }, why: string) => {
+    await assert.rejects(client.placements(...at, version, placements), error, why);
+    assert.equal(JSON.stringify(server.placements(shareId)), before, why);
+  };
+  const invalid = { statusCode: 400, code: 'invalid_request' }, tooLarge = { statusCode: 413, code: 'too_large' };
+  await refused(2, [place(old), place(now)], invalid, 'a comment made on that version itself');
+  await refused(2, [place(old), place(elsewhere)], invalid, 'a comment of another share');
+  await refused(2, [place(old), place('cmt_unknown')], invalid, 'a comment that does not exist');
+  await refused(2, [place(old), place(old)], invalid, 'a comment named twice');
+  await refused(2, [{ ...place(old), page: 1 }], invalid, 'a page that version does not have');
+  await refused(2, [{ ...place(old), rect: [0.5, 0.5, 0.1, 2] }], invalid, 'a rect that is none');
+  await refused(3, [place(old)], invalid, 'a version that does not exist');
+  await refused(2, [{ ...place(old), rects: Array(SHARE_LIMITS.rectsPerComment + 1).fill(moved) }], tooLarge, 'more rects than a mark has');
+  // A hundred at once are taken, with every rect a mark can have; one more is not.
+  const many: string[] = [];
+  for (let n = 0; n < SHARE_LIMITS.placementsPerRequest + 1; n++) many.push((await ada.comment({ page: 0, rect, body: `Comment ${n}`, version: 1 })).body.commentId);
+  await refused(2, many.map(place), tooLarge, 'more placements than a request takes');
+  await client.placements(...at, 2, many.slice(0, SHARE_LIMITS.placementsPerRequest).map(commentId => ({ ...place(commentId), rects: Array(SHARE_LIMITS.rectsPerComment).fill(moved) })));
+  assert.equal(server.requests.at(-1)!.placements, SHARE_LIMITS.placementsPerRequest);
+  assert.equal(server.placements(shareId).length, 2 + SHARE_LIMITS.placementsPerRequest);
+
+  // An ended share takes no placement.
+  await client.revoke(...at);
+  await assert.rejects(client.placements(...at, 2, [place(old)]), { statusCode: 410, code: 'revoked' });
+  server.shares.get(shareId)!.status = 'active';
+  server.shares.get(shareId)!.expiresAt = new Date(Date.now() - 1000).toISOString();
+  await assert.rejects(client.placements(...at, 2, [place(old)]), { statusCode: 410, code: 'expired' });
 });

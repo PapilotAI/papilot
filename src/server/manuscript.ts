@@ -1048,6 +1048,15 @@ export class Manuscripts extends EventEmitter {
   async keepShared(cache: string, folders: Iterable<string>) {
     await (await engine()).pinBuilds(cache, folders, 'share');
   }
+  /**
+   * Where marks made on earlier PDFs sit in `pdf`, in order, by the rule that
+   * shows a note on a newer build (`reanchor`); null for a mark whose place is
+   * not proven. `quote` is the text its own PDF has under the mark. A share
+   * link places its reviewers' comments on its latest version with this.
+   */
+  placeMarks(pdf: string, marks: { previous: string; page: number; rect: Rect; rects?: Rect[]; quote: string }[]) {
+    return this.pdfReader.place(pdf, marks.map(({ previous, ...mark }) => ({ note: mark as Annotation, previous })));
+  }
 
   // Demo previews live outside the compiler cache. Register their persisted
   // identities on every startup so notes from before Git installation can

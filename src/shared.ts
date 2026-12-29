@@ -870,14 +870,20 @@ export function normalizeAnnotation(note: Annotation): Annotation {
 export interface PaperShareReviewer { participantId: string; displayName: string; email?: string; commentCount: number }
 export interface PaperShare {
   shareId: string; document: string; title: string; status: 'active' | 'revoked' | 'expired';
-  /** The PDF this link shares. */
+  /** The version the link shares: the latest whose PDF has been uploaded, and the first while that one is on its way. */
+  version: number;
+  /** That version's PDF. */
   buildKey: string;
-  /** The link reviewers open; null until the PDF has been uploaded. */
+  /** Whether the PDF the paper shows is that version. True also while the paper has no PDF to compare. */
+  current: boolean;
+  /** The link reviewers open; null until the first PDF has been uploaded. */
   linkUrl: string | null;
   expiresAt: string; createdAt: string;
-  /** The PDF is uploading right now. */
+  /** A version whose upload has not finished: the first, or a newer PDF for the link. Null when every version is uploaded. */
+  pendingVersion: number | null;
+  /** That upload is running right now. */
   uploading: boolean;
-  /** Why the last upload failed, until one succeeds. */
+  /** Why it last failed, until it succeeds. */
   uploadError: string | null;
   /** Still pulls comments: active, or ended and not yet pulled one last time. */
   pullable: boolean; lastSyncedAt: number | null;

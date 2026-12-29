@@ -78,6 +78,12 @@ export function registerShareRoutes(app: FastifyInstance, { service, store, conn
     local(request, reply);
     return service.syncAll(request.params.id);
   });
+  // The PDF shown becomes the link's next version.
+  app.post<{ Params: Params; Body: Body }>('/api/projects/:id/shares/:shareId/versions', config, async (request, reply) => {
+    local(request, reply);
+    const body = request.body || {};
+    return service.update(request.params.id, request.params.shareId, { document: body.document, buildKey: body.buildKey });
+  });
   // An upload that failed or was interrupted, from the same PDF.
   app.post<{ Params: Params }>('/api/projects/:id/shares/:shareId/upload', config, async (request, reply) => {
     local(request, reply);

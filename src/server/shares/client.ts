@@ -3,7 +3,8 @@
 // a URL, and no message built here includes a link or a key.
 import {
   SHARE_HEADER_PDF_PAGES, SHARE_HEADER_PDF_SHA256,
-  type ShareAuthorView, type ShareChangesResponse, type ShareCreateRequest, type ShareCreateResponse, type ShareErrorCode, type SharePdf,
+  type ShareAuthorView, type ShareChangesResponse, type ShareCreateRequest, type ShareCreateResponse, type ShareErrorCode, type SharePlacement,
+  type SharePlacementsPut, type ShareVersion,
 } from '../../share-contract.ts';
 
 export class ShareApiError extends Error {
@@ -43,9 +44,9 @@ const MESSAGES: Partial<Record<string, { error: string }>> = {
   too_large: { error: 'This PDF is too large to share (the limit is 95 MB).' },
   not_pdf: { error: 'The file to share is not a PDF.' },
   hash_mismatch: { error: 'The PDF changed while it was uploading. Try again.' },
-  quota_exceeded: { error: 'Your share links have reached the storage limit. Space is freed 30 days after a link ends.' },
+  quota_exceeded: { error: 'Your shared PDFs have reached the storage limit (1 GB). Stop sharing links you no longer need: their PDFs are deleted 30 days after a link ends.' },
   rate_limited: { error: 'The share service is busy. Try again in a minute.' },
-  upload_conflict: { error: 'This link already shares another PDF. Create a new link.' },
+  upload_conflict: { error: 'This link already has another PDF as that version. Create a new link.' },
   account_pending_deletion: { error: 'You cannot create a share while your Papilot Connect account is pending deletion.' },
   auth_invalid: { error: 'Sign in to Papilot Connect again to share.' },
 };
@@ -98,14 +99,18 @@ export class ShareClient {
   view(origin: string, shareId: string, key: string) {
     return this.call<ShareAuthorView>(this.author(origin, shareId), this.json('GET', key));
   }
-  /** Uploads the share's PDF; sending the same PDF again is answered as stored. */
-  upload(origin: string, shareId: string, key: string, pdf: Uint8Array, sha256: string, pageCount: number) {
-    return this.call<SharePdf>(this.author(origin, shareId, '/pdf'), {
+  /** Uploads a version of the share's PDF, the latest plus one; a version's own PDF sent again is answered as stored. */
+  upload(origin: string, shareId: string, key: string, version: number, pdf: Uint8Array, sha256: string, pageCount: number) {
+    return this.call<ShareVersion>(this.author(origin, shareId, `/versions/${version}/pdf`), {
       method: 'PUT', timeout: 15 * 60_000,
       headers: { authorization: `Bearer ${key}`, accept: 'application/json', 'content-type': 'application/pdf', 'content-length': String(pdf.byteLength),
         [SHARE_HEADER_PDF_SHA256]: sha256, [SHARE_HEADER_PDF_PAGES]: String(pageCount) },
       body: pdf as unknown as BodyInit,
     });
+  }
+  /** Stores where comments made on other versions sit in `version`: at most SHARE_LIMITS.placementsPerRequest at once. */
+  placements(origin: string, shareId: string, key: string, version: number, placements: SharePlacement[]) {
+    return this.call<void>(this.author(origin, shareId, `/versions/${version}/placements`), this.json('PUT', key, { placements } satisfies SharePlacementsPut));
   }
   changes(origin: string, shareId: string, key: string, after: number, limit: number) {
     return this.call<ShareChangesResponse>(this.author(origin, shareId, `/changes?after=${after}&limit=${limit}`), this.json('GET', key));
