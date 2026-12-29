@@ -1834,8 +1834,12 @@ export function createConversation(api: ConversationApi) {
               pending={task.pendingManuscriptSync}
               notificationError={notificationError}
               onNotify={async () => {
+                setNotificationError('');
                 try {
                   return await api<TaskSyncResult>(`/tasks/${encodeURIComponent(task.id)}/sync-manuscript`, { mode: 'notify', ...notificationPrecondition(task) });
+                } catch (e) {
+                  setNotificationError(errorText(e instanceof Error ? e.message : String(e)));
+                  throw e;
                 } finally { refresh(); }
               }}
               disabled={sending || blocked}

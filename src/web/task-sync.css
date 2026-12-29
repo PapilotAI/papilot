@@ -70,46 +70,6 @@
   cursor: default;
 }
 
-/* Single quiet monochrome Sync menu button. */
-.task-sync-trigger {
-  gap: 4px;
-  padding-inline: 9px 7px;
-}
-.task-sync-trigger > svg {
-  color: var(--text-3);
-  transition: transform .15s, color .15s;
-}
-.task-sync-trigger:hover:not(:disabled) > svg,
-.task-sync-trigger[aria-expanded="true"] > svg {
-  color: var(--text-2);
-}
-.task-sync-trigger[aria-expanded="true"] {
-  border-color: var(--line-hover);
-  background: var(--bg-muted);
-}
-.task-sync-trigger[aria-expanded="true"] > svg {
-  transform: rotate(180deg);
-}
-.task-sync-trigger:active:not(:disabled) {
-  transform: none;
-}
-
-.action-menu.task-sync-menu {
-  min-width: 248px;
-}
-.action-menu.task-sync-menu > button {
-  align-items: flex-start;
-  padding: 6px 10px;
-}
-.action-menu.task-sync-menu .menu-label {
-  gap: 2px;
-  font-weight: 500;
-}
-.action-menu.task-sync-menu .menu-detail {
-  font: 400 11px/1.35 var(--sans);
-  white-space: normal;
-}
-
 .task-sync-dismiss {
   display: inline-flex;
   flex: none;
@@ -270,15 +230,15 @@
   max-width: 100%;
   overflow: hidden;
   padding: 0 4px 0 8px;
-  border: 1px solid var(--accent-line);
+  border: 1px solid var(--line);
   border-radius: 6px;
-  background: var(--accent-soft);
+  background: var(--bg-muted);
   color: var(--text);
   font: 500 11px/1.2 var(--sans);
 }
 .task-sync-chip > svg {
   flex: none;
-  color: var(--accent);
+  color: var(--text-3);
 }
 .task-sync-chip-label {
   min-width: 0;
@@ -403,7 +363,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .task-sync-btn,
-  .task-sync-trigger > svg,
   .task-sync-dismiss,
   .sync-event-chevron {
     transition: none;
@@ -418,9 +377,6 @@
     min-height: 36px;
     padding: 0 12px;
   }
-  .task-sync-trigger {
-    padding-inline: 12px 10px;
-  }
   .task-sync-dismiss {
     min-width: 36px;
     min-height: 36px;
@@ -433,9 +389,6 @@
     padding: 0 12px;
     font-size: 13px;
   }
-  .task-sync-trigger {
-    padding-inline: 12px 10px;
-  }
   .task-sync-dismiss {
     min-width: 36px;
     min-height: 36px;
@@ -447,11 +400,5 @@
   .task-sync-banner-actions {
     width: 100%;
     justify-content: flex-end;
-  }
-  .action-menu.task-sync-menu > button {
-    padding: 8px 12px;
-  }
-  .action-menu.task-sync-menu .menu-detail {
-    font-size: 12px;
   }
 }

@@ -137,12 +137,15 @@ await server.register(staticFiles, { root: path.resolve(process.env.PAPILOT_WEB_
 await server.listen({ host: '127.0.0.1', port: 0 });
 const baseUrl = `http://127.0.0.1:${server.server.address().port}`;
 
-async function clickSyncMenuAction(page, banner, label) {
-  const trigger = banner.getByRole('button', { name: 'Sync options', exact: true });
-  await trigger.click();
-  const menu = page.locator('.action-menu.task-sync-menu:popover-open');
-  await expect(menu).toBeVisible();
-  await menu.getByRole('menuitem', { name: label, exact: true }).click();
+async function clickSync(banner) {
+  await banner.locator('[data-sync-action="sync"]').click();
+}
+
+async function clickSyncAndNotify(page, banner) {
+  await clickSync(banner);
+  const chip = page.locator('[data-pending-sync-chip]');
+  await expect(chip).toBeVisible();
+  await chip.getByRole('button', { name: 'Notify agent', exact: true }).click();
 }
 
 async function placeChat(page, position) {
@@ -307,11 +310,11 @@ async function openTaskPage(taskId, { viewport, colorScheme = 'light' }) {
         state.conflictNextSyncFiles = null;
         return json({ taskId: singleSyncMatch[1], status: 'conflict', mode: req.postDataJSON().mode, files: conflicts, conflicts });
       }
-      if (state.rejectNotification) {
+      if (state.rejectNotification && req.postDataJSON().mode === 'notify') {
         state.rejectNotification = false;
-        assert.equal(req.postDataJSON().mode, 'notify');
-        performSync(singleSyncMatch[1], 'context');
-        state.tasks.find(task => task.id === singleSyncMatch[1]).pendingManuscriptSync.notifyPending = true;
+        const receiver = state.tasks.find(task => task.id === singleSyncMatch[1]);
+        if (!receiver.pendingManuscriptSync) performSync(singleSyncMatch[1], 'context');
+        receiver.pendingManuscriptSync.notifyPending = true;
         return route.fulfill({ status: 409, json: { error: 'Queue unavailable' } });
       }
       if (state.failNextSyncError) {
@@ -395,9 +398,9 @@ try {
     await expect(banner.locator('[data-sync-action="diff"]')).toHaveCount(0);
     await expect(banner.locator('[data-sync-action="notify"]')).toHaveCount(0);
     await expect(page.locator('dialog[data-task-sync-dialog]')).toHaveCount(0);
-    const syncTrigger = banner.getByRole('button', { name: 'Sync options', exact: true });
-    await expect(syncTrigger).toBeVisible();
-    await expect(syncTrigger).toContainText('Sync');
+    const syncBtn = banner.locator('[data-sync-action="sync"]');
+    await expect(syncBtn).toBeVisible();
+    await expect(syncBtn).toHaveText('Sync');
     await expect(banner.getByRole('button', { name: 'Dismiss' })).toBeVisible();
     const bannerBox = await banner.boundingBox();
     assert.ok(bannerBox && bannerBox.x >= 0 && bannerBox.x + bannerBox.width <= viewport.width,
@@ -406,27 +409,6 @@ try {
       animations: 'disabled',
       path: `test-results/cross-task-sync-pull-${label}.png`,
     });
-
-    // Open Sync options dropdown menu and verify both choices + zero viewport clipping.
-    await syncTrigger.click();
-    const syncMenu = page.locator('.action-menu.task-sync-menu:popover-open');
-    await expect(syncMenu).toBeVisible();
-    await expect(syncTrigger).toHaveAttribute('aria-expanded', 'true');
-    await expect(syncMenu.getByRole('menuitem', { name: 'Sync', exact: true })).toBeVisible();
-    await expect(syncMenu.getByRole('menuitem', { name: 'Sync & notify agent', exact: true })).toBeVisible();
-    await expect(syncMenu).toContainText('Update files for your next message');
-    await expect(syncMenu).toContainText('Update files and ask the agent to check them now');
-    const menuBox = await syncMenu.boundingBox();
-    assert.ok(menuBox && menuBox.x >= 0 && menuBox.y >= 0
-      && menuBox.x + menuBox.width <= viewport.width && menuBox.y + menuBox.height <= viewport.height,
-      `Sync menu overflowed ${label} viewport: ${JSON.stringify(menuBox)}`);
-    await page.screenshot({
-      animations: 'disabled',
-      path: `test-results/cross-task-sync-menu-${label}.png`,
-    });
-    await page.keyboard.press('Escape');
-    await expect(syncMenu).toHaveCount(0);
-    await expect(syncTrigger).toHaveAttribute('aria-expanded', 'false');
 
     if (label === 'light') {
       // Dismiss hides the banner for the exact current manuscript revision.
@@ -456,8 +438,8 @@ try {
     }
 
     if (label !== 'mobile') {
-      // Choose Sync from the Sync menu: banner disappears, removable chip (with Notify agent) appears in composer, and compact sync event appears in timeline.
-      await clickSyncMenuAction(page, banner, 'Sync');
+      // Click Sync: banner disappears, removable chip (with Notify agent) appears in composer, and compact sync event appears in timeline.
+      await clickSync(banner);
       await expect(banner).toHaveCount(0);
       const chip = page.locator('[data-pending-sync-chip]');
       await expect(chip).toBeVisible();
@@ -498,7 +480,7 @@ try {
     const banner = page.locator('[data-task-sync-banner]');
     await expect(banner).toContainText('sections/intro.tex');
     state.conflictNextSyncFiles = ['sections/intro.tex'];
-    await clickSyncMenuAction(page, banner, 'Sync & notify agent');
+    await clickSync(banner);
     await expect(banner.getByRole('alert')).toContainText('Overlapping edits in sections/intro.tex');
     await banner.getByRole('button', { name: 'Dismiss' }).click();
     await expect(banner).toHaveCount(0);
@@ -507,9 +489,9 @@ try {
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await expect(banner).toBeVisible();
     await expect(banner.getByRole('alert')).toHaveCount(0);
-    await clickSyncMenuAction(page, banner, 'Sync & notify agent');
+    await clickSyncAndNotify(page, banner);
     await expect(banner).toHaveCount(0);
-    await expect(page.locator('[data-sync-event]')).toContainText('Notified');
+    await expect(page.locator('[data-sync-event]').last()).toContainText('Notified');
     await page.close();
   }
 
@@ -523,7 +505,7 @@ try {
     await expect(banner.getByRole('alert')).toHaveText(failure.json.error);
     await page.screenshot({ animations: 'disabled', path: 'test-results/cross-task-sync-preview-error.png' });
     await page.locator('.task-list .task-title', { hasText: 'Tighten intro claims' }).first().click();
-    await expect(banner.getByRole('button', { name: 'Sync options', exact: true })).toBeVisible();
+    await expect(banner.locator('[data-sync-action="sync"]')).toBeVisible();
     await expect(banner.getByRole('alert')).toHaveCount(0);
     await page.locator('.task-list .task-title', { hasText: 'Revise method section' }).first().click();
     await expect(banner.getByRole('alert')).toHaveText(failure.json.error);
@@ -535,7 +517,7 @@ try {
     await expect(banner.getByRole('alert')).toHaveText(failure.json.error);
     state.previewFailure = undefined;
     await banner.getByRole('button', { name: 'Retry' }).click();
-    await expect(banner.getByRole('button', { name: 'Sync options', exact: true })).toBeVisible();
+    await expect(banner.locator('[data-sync-action="sync"]')).toBeVisible();
     await expect(banner.getByRole('alert')).toHaveCount(0);
     state.previewFailure = { ...failure, status: 404 };
     state.manuscriptRevision++;
@@ -569,7 +551,7 @@ try {
     const page = await openTaskPage(id, { viewport: { width: 1280, height: 820 } });
     const banner = page.locator('[data-task-sync-banner]');
     const row = page.locator('[data-pending-sync-chip]');
-    await clickSyncMenuAction(page, banner, 'Sync & notify agent');
+    await clickSyncAndNotify(page, banner);
     await expect(row.getByRole('alert')).toContainText('Queue unavailable');
     const original = receiver.pendingManuscriptSync.id;
     const updated = { ...receiver.pendingManuscriptSync, revision: 'revised', note: 'Check second edit' };
@@ -587,8 +569,7 @@ try {
     assert.equal(receiver.pendingManuscriptSync.note, 'Check second edit');
     await expect(row.getByRole('button', { name: 'Retry' })).toBeVisible();
     const retry = page.waitForRequest(req => req.url().endsWith('/sync-manuscript'));
-    if (edit) await clickSyncMenuAction(page, banner, 'Sync & notify agent');
-    else await row.getByRole('button', { name: 'Retry' }).click();
+    await row.getByRole('button', { name: 'Retry' }).click();
     assert.deepEqual((await retry).postDataJSON().expectedNotificationIds, { [id]: 'revised' });
     await page.close();
   }
@@ -598,7 +579,7 @@ try {
     state = makeInitialState();
     const page = await openTaskPage('task-b', { viewport: { width: 1280, height: 820 } });
     const banner = page.locator('[data-task-sync-banner]');
-    const pull = banner.getByRole('button', { name: 'Sync options', exact: true });
+    const pull = banner.locator('[data-sync-action="sync"]');
     const gate = Promise.withResolvers();
     await page.route('**/sync-manuscript', async route => {
       await gate.promise;
@@ -606,7 +587,7 @@ try {
     });
     await expect(banner).toContainText('+2');
     const submitted = page.waitForRequest(req => req.url().endsWith('/sync-manuscript'));
-    await clickSyncMenuAction(page, banner, 'Sync');
+    await pull.click();
     await submitted;
     state.added = 9;
     state.tree = 'tree-9';
@@ -635,12 +616,12 @@ try {
     const chip = page.locator('[data-pending-sync-chip]');
     const failure = 'Wait for the current review build to finish before syncing.';
     state.failNextSyncError = failure;
-    await clickSyncMenuAction(page, banner, 'Sync & notify agent');
+    await clickSync(banner);
     await expect(banner.getByRole('alert')).toHaveText(failure);
     if (resolution === 'revert') {
       state.aheadTasks.delete('task-b');
     } else {
-      await clickSyncMenuAction(page, banner, 'Sync');
+      await clickSync(banner);
       await chip.getByRole('button', { name: 'Remove synced context' }).click();
       await expect(chip).toHaveCount(0);
     }
@@ -660,11 +641,11 @@ try {
     const banner = page.locator('[data-task-sync-banner]');
     const chip = page.locator('[data-pending-sync-chip]');
     const preview = () => page.waitForResponse(response => response.url().endsWith('/manuscript-updates'));
-    await expect(banner.getByRole('button', { name: 'Sync options', exact: true })).toBeVisible();
-    const synced = preview();
-    await clickSyncMenuAction(page, banner, 'Sync & notify agent');
-    assert.equal((await (await synced).json()).ahead, false);
+    await expect(banner.locator('[data-sync-action="sync"]')).toBeVisible();
+    await clickSync(banner);
+    await expect(banner).toHaveCount(0);
     await expect(chip).toBeVisible();
+    await chip.getByRole('button', { name: 'Notify agent', exact: true }).click();
     const refreshed = preview();
     state.manuscriptRevision++;
     assert.equal((await (await refreshed).json()).ahead, false);
@@ -673,7 +654,7 @@ try {
     state.aheadTasks.add('task-b');
     state.tree = 'tree-later';
     state.manuscriptRevision++;
-    await clickSyncMenuAction(page, banner, 'Sync');
+    await clickSync(banner);
     await expect(banner).toHaveCount(0);
     await expect(chip.getByRole('alert')).toContainText('Queue unavailable');
     await chip.getByRole('button', { name: 'Remove synced context' }).click();
@@ -695,7 +676,7 @@ try {
     const page = await openTaskPage('task-b', { viewport: { width: 390, height: 844 }, colorScheme: 'light' });
     const banner = page.locator('[data-task-sync-banner]');
     await expect(banner).toBeVisible();
-    await clickSyncMenuAction(page, banner, 'Sync');
+    await clickSync(banner);
     await expect(banner).toHaveCount(0);
     const chip = page.locator('[data-pending-sync-chip] .task-sync-chip');
     const removeBtn = chip.locator('.task-sync-chip-remove');

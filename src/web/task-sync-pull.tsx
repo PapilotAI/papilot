@@ -5,14 +5,12 @@ import type {
   TaskSyncResult,
   TimelineItem,
 } from '../shared.ts';
-import { ActionMenu } from './action-menu.tsx';
 import type { ConversationApi } from './conversation.tsx';
 import { FileDiffs } from './file-changes.tsx';
 import { errorText, t, tn } from './i18n.ts';
 import { Icon } from './icons.tsx';
 import {
   manuscriptUpdateFingerprint,
-  notificationPrecondition,
   pendingSyncNotification,
   pullPreviewError,
   syncResolved,
@@ -42,7 +40,7 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
   const [dismissedFingerprint, setDismissedFingerprint] = useState(() => dismissedUpdates.get(task.id) ?? '');
   const [dismissedErrorKey, setDismissedErrorKey] = useState(() => dismissedPreviewErrors.get(task.id) ?? '');
   const previewRequest = useRef(0);
-  const [busy, setBusy] = useState<'context' | 'notify' | null>(null);
+  const [busy, setBusy] = useState(false);
   const [syncError, setSyncError] = useState('');
   const previewErrorId = useId();
   const [previewError, setPreviewError] = useState('');
@@ -99,19 +97,17 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
   }, [api, task.id, task.lastSyncedAt, revisionKey, retry, onNotificationError]);
 
   const sources = summary?.sources;
-  const runSync = useCallback(async (mode: 'context' | 'notify') => {
+  const runSync = useCallback(async () => {
     if (busy || disabled) return;
     const preview = previewRequest.current;
-    setBusy(mode);
-    if (mode === 'notify') onNotificationError('');
+    setBusy(true);
     setSyncError('');
     try {
       const singleSource = sources?.length === 1 ? sources[0] : null;
       const result = await api<TaskSyncResult>(
         `/tasks/${encodeURIComponent(task.id)}/sync-manuscript`,
         {
-          mode,
-          ...(mode === 'notify' ? notificationPrecondition(task) : {}),
+          mode: 'context',
           ...(singleSource ? { sourceTaskId: singleSource.taskId } : {}),
         },
       );
@@ -128,17 +124,12 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
       setRetry(value => value + 1);
       // A rejected Pull may have failed before syncing any files. Only a
       // saved notification still needs its error beside Retry.
-      if (mode === 'context' && !pendingSyncNotification(task.pendingManuscriptSync)) onNotificationError('');
+      if (!pendingSyncNotification(task.pendingManuscriptSync)) onNotificationError('');
       onSynced();
     } catch (e) {
-      const message = errorText(e instanceof Error ? e.message : String(e));
-      // Refresh may move this failure to the saved context's Retry control.
-      if (mode === 'notify') {
-        onNotificationError(message);
-        onSynced();
-      } else setSyncError(message);
+      setSyncError(errorText(e instanceof Error ? e.message : String(e)));
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   }, [api, busy, disabled, onSynced, onNotificationError, sources, task.id, task.pendingManuscriptSync]);
 
@@ -210,30 +201,15 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
             </span>
           </div>
           <div className="task-sync-banner-sync">
-            <ActionMenu
-              align="end"
-              label={t('Sync options')}
-              className="task-sync-btn task-sync-trigger"
-              menuClassName="task-sync-menu"
-              disabled={busy !== null || disabled}
-              actions={[
-                {
-                  id: 'context',
-                  label: t('Sync'),
-                  detail: t('Update files for your next message'),
-                  select: () => void runSync('context'),
-                },
-                {
-                  id: 'notify',
-                  label: t('Sync & notify agent'),
-                  detail: t('Update files and ask the agent to check them now'),
-                  select: () => void runSync('notify'),
-                },
-              ]}
+            <button
+              type="button"
+              className="task-sync-btn"
+              data-sync-action="sync"
+              disabled={busy || disabled}
+              onClick={() => void runSync()}
             >
-              <span>{busy === 'notify' ? t('Notifying…') : busy === 'context' ? t('Syncing…') : t('Sync')}</span>
-              <Icon name="chevronDown" size={12}/>
-            </ActionMenu>
+              {busy ? t('Syncing…') : t('Sync')}
+            </button>
           </div>
           <button
             type="button"
@@ -241,7 +217,7 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
             data-sync-action="dismiss"
             aria-label={t('Dismiss')}
             title={t('Dismiss')}
-            disabled={busy !== null}
+            disabled={busy}
             onClick={dismissSummary}
           >
             <Icon name="close" size={14}/>
