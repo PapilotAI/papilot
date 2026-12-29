@@ -161,12 +161,55 @@ test('validateInstallerTarget rejects mismatched asset keys, bad filenames and u
     sha256: 'a'.repeat(64),
   };
   assert.deepEqual(validateInstallerTarget(valid, cap), valid);
+  const withCdnFallback = {
+    ...valid,
+    fallbackUrls: ['https://cdn.papilot.ai/releases/v0.17.0/Papilot-0.17.0-win-arm64.exe'],
+  };
+  assert.deepEqual(validateInstallerTarget(withCdnFallback, cap), withCdnFallback);
+  const cdnPrimary = {
+    ...valid,
+    url: 'https://cdn.papilot.ai/releases/v0.17.0/Papilot-0.17.0-win-arm64.exe',
+    fallbackUrls: [valid.url],
+  };
+  assert.deepEqual(validateInstallerTarget(cdnPrimary, cap), cdnPrimary);
   assert.throws(() => validateInstallerTarget({ ...valid, assetKey: 'win-x64-nsis' }, cap), /does not match/);
   assert.throws(() => validateInstallerTarget({ ...valid, name: '../evil.exe' }, cap), /Invalid desktop installer name/);
   assert.throws(() => validateInstallerTarget({ ...valid, url: 'https://example.com/Papilot-0.17.0-win-arm64.exe' }, cap), /Untrusted/);
   assert.throws(() => validateInstallerTarget({ ...valid, url: 'https://github.com/attacker/evil/releases/download/v0.17.0/Papilot-0.17.0-win-arm64.exe' }, cap), /Untrusted/);
   assert.throws(() => validateInstallerTarget({ ...valid, url: 'https://raw.githubusercontent.com/attacker/evil/main/Papilot-0.17.0-win-arm64.exe' }, cap), /Untrusted/);
   assert.throws(() => validateInstallerTarget({ ...valid, url: 'https://github.com/PapilotAI/papilot/releases/download/v0.17.0/other.exe' }, cap), /Untrusted/);
+  assert.throws(() => validateInstallerTarget({ ...valid, url: 'https://cdn.papilot.ai/releases/latest/Papilot-0.17.0-win-arm64.exe' }, cap), /Untrusted/);
+  assert.throws(() => validateInstallerTarget({ ...valid, url: 'https://cdn.papilot.ai/releases/v0.17.0/Papilot-0.17.0-win-arm64.exe?x=1' }, cap), /Untrusted/);
+  assert.throws(() => validateInstallerTarget({ ...valid, fallbackUrls: ['https://example.com/Papilot-0.17.0-win-arm64.exe'] }, cap), /Untrusted/);
+  assert.throws(() => validateInstallerTarget({ ...valid, fallbackUrls: 'https://cdn.papilot.ai/releases/v0.17.0/Papilot-0.17.0-win-arm64.exe' }, cap), /Invalid/);
+  // Stable version, filename, and release tag must all match across primary and fallback URLs.
+  assert.throws(() => validateInstallerTarget({
+    ...valid,
+    name: 'Papilot-0.16.0-win-arm64.exe',
+    url: 'https://github.com/PapilotAI/papilot/releases/download/v0.17.0/Papilot-0.16.0-win-arm64.exe',
+  }, cap), /Invalid desktop installer name/);
+  assert.throws(() => validateInstallerTarget({
+    ...valid,
+    url: 'https://github.com/PapilotAI/papilot/releases/download/v0.16.0/Papilot-0.17.0-win-arm64.exe',
+  }, cap), /Untrusted/);
+  assert.throws(() => validateInstallerTarget({
+    ...valid,
+    fallbackUrls: ['https://cdn.papilot.ai/releases/v0.16.0/Papilot-0.17.0-win-arm64.exe'],
+  }, cap), /Untrusted/);
+  // Dev builds may reuse an earlier dev installer filename from desktop-dev on GitHub, never from CDN.
+  const devValid = {
+    assetKey: 'win-arm64-nsis' as const,
+    version: `0.17.0-dev.${'b'.repeat(40)}`,
+    name: 'Papilot-0.17.0-dev.aaaaaaa-win-arm64.exe',
+    url: 'https://github.com/PapilotAI/papilot/releases/download/desktop-dev/Papilot-0.17.0-dev.aaaaaaa-win-arm64.exe',
+    size: 1024,
+    sha256: 'a'.repeat(64),
+  };
+  assert.deepEqual(validateInstallerTarget(devValid, cap), devValid);
+  assert.throws(() => validateInstallerTarget({
+    ...devValid,
+    fallbackUrls: ['https://cdn.papilot.ai/releases/v0.17.0/Papilot-0.17.0-dev.aaaaaaa-win-arm64.exe'],
+  }, cap), /Untrusted/);
 });
 
 test('createElectronFetch handles manual 302 redirects and streaming abort without rejecting redirects', async () => {
@@ -294,6 +337,21 @@ test('stageDesktopInstaller and openDownloadedInstaller verify DMG and open it i
   assert.deepEqual(secondOpened, [path.join(downloads, second.filename)]);
   assert.equal(fs.readFileSync(path.join(downloads, target.name), 'utf8'), 'keep-existing-file');
   assert.deepEqual(fs.readFileSync(path.join(downloads, second.filename)), bytes);
+
+  // When CDN fails, stageDesktopInstaller transparently falls back to GitHub Releases.
+  const fallbackData = path.join(root, 'data-fallback');
+  const cdnUrl = 'https://cdn.papilot.ai/releases/v0.17.0/Papilot-0.17.0-mac-arm64.dmg';
+  const requested: string[] = [];
+  const fallbackStaged = await stageDesktopInstaller(fallbackData, capability, { ...target, url: cdnUrl, fallbackUrls: [target.url] }, {
+    fetcher: async input => {
+      const href = String(input);
+      requested.push(href);
+      if (href === cdnUrl) throw new TypeError('fetch failed');
+      return new Response(bytes, { status: 200, headers: { 'Content-Length': String(bytes.length) } });
+    },
+  });
+  assert.deepEqual(requested, [cdnUrl, target.url]);
+  assert.deepEqual(fs.readFileSync(fallbackStaged.filePath), bytes);
 });
 
 const posix = { skip: process.platform === 'win32' };
