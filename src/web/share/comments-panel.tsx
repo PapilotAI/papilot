@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import type { ShareGuestComment } from '../../share-contract.ts';
 import type { Author } from '../../shared.ts';
 import { Icon } from '../icons.tsx';
@@ -6,8 +6,8 @@ import { NoteQuote } from '../note-content.tsx';
 import { NoteAuthorAvatar } from '../note-author.tsx';
 import '../note-controls.css';
 import { PdfNoteCard, type NoteDraft } from '../pdf-suggestion.tsx';
-import { t } from '../i18n.ts';
-import { commentToAnnotation } from './comment-model.ts';
+import { t, tn } from '../i18n.ts';
+import { commentToAnnotation, sendState, type ListedComment } from './comment-model.ts';
 import { SharedWithPapilotLink } from './state-screen.tsx';
 
 export type CommentsLoadState = 'loading' | 'ready' | 'error';
@@ -25,16 +25,36 @@ export interface CardState {
   error?: string;
 }
 
-/** Where a comment is, and what marks it when it quotes no text. */
-function commentWhere(comment: ShareGuestComment): string {
-  const page = t('Page {n}', { n: comment.page + 1 });
-  return comment.quote ? page : `${page} · ${comment.kind === 'point' ? t('Sticky note') : t('Marked region')}`;
+/** What the panel's foot needs to offer a send. */
+export interface SendOffer {
+  /** How many changes a send would deliver. */
+  count: number;
+  /** Whether deletions are among them: they are changes, not comments. */
+  deletions: boolean;
+  /** Until when the link works, and so until when a send is possible. */
+  until: string;
+  sending: boolean;
+  /** Why the last send did not go through. */
+  error: string;
+  onSend: () => void;
+}
+
+/**
+ * Where a comment is, and what marks it when it quotes no text. On the version on screen that is its page there, and
+ * the version it comes from when that is another one. A comment that is on other versions only names its own.
+ */
+function commentWhere({ comment, place }: ListedComment): string {
+  const page = t('Page {n}', { n: (place ?? comment).page + 1 });
+  const mark = comment.quote ? page : `${page} · ${comment.kind === 'point' ? t('Sticky note') : t('Marked region')}`;
+  // The version leads: the line is cut short where the card is narrow, and the version is what the reviewer needs of it.
+  if (!place) return `${t('Version {n}', { n: comment.version })} · ${mark}`;
+  return place.from === null ? mark : `${t('From version {n}', { n: place.from })} · ${mark}`;
 }
 
 /** One comment, on the card the workspace lists its notes with. */
 function CommentRow({
-  comment,
-  number,
+  item,
+  canShow,
   active,
   busy,
   state,
@@ -43,8 +63,9 @@ function CommentRow({
   onSave,
   onDelete,
 }: {
-  comment: ShareGuestComment;
-  number: number;
+  item: ListedComment;
+  /** Whether the comment can be shown on the paper: on the version on screen, or on its own one, which then opens. */
+  canShow: boolean;
   active: boolean;
   busy: CommentBusy | undefined;
   state: CardState | undefined;
@@ -53,9 +74,13 @@ function CommentRow({
   onSave: (edit: NoteDraft) => Promise<boolean>;
   onDelete: () => void;
 }) {
+  const { comment, number, place } = item;
   const edit = state?.edit ?? null;
+  const where = commentWhere(item);
+  const unsent = sendState(comment);
   // The number is the control that shows the passage; a click on the quote beside it does the same.
   const show = (event: MouseEvent<HTMLElement>) => {
+    if (!canShow) return;
     if (event.target instanceof Element && event.target.closest('button')) return;
     if (window.getSelection()?.isCollapsed === false) return;
     onSelect();
@@ -68,7 +93,7 @@ function CommentRow({
     <li className={active ? 'active' : undefined} data-note={comment.clientId} aria-busy={busy ? 'true' : undefined} onClickCapture={oneDelete}>
       <PdfNoteCard
         inline
-        note={commentToAnnotation(comment)}
+        note={commentToAnnotation(comment, place ?? comment)}
         number={number}
         index={0}
         total={1}
@@ -81,12 +106,27 @@ function CommentRow({
         onDismiss={onDelete}
         saveLabel={t('Save comment')}
         header={
-          <div className="note-card-context" onClick={show}>
+          <div className={'note-card-context' + (canShow ? '' : ' share-note-unshown')} onClick={show}>
             <div className="note-head">
-              <button type="button" className="note-number" aria-label={t('Show note {n} on the page', { n: number })} aria-current={active ? 'true' : undefined} onClick={onSelect}>{number}</button>
-              <span className="note-where">{commentWhere(comment)}</span>
-              {/* In a row that is there anyway: a line of its own would move the cards below it with every save. */}
-              {busy && <span className="share-comment-status" role="status">{busy === 'deleting' ? t('Deleting…') : t('Saving…')}</span>}
+              {!canShow ? (
+                // Its version's PDF is no longer kept, so there is no page to show it on.
+                <span className="note-number">{number}</span>
+              ) : (
+                <button
+                  type="button"
+                  className="note-number"
+                  aria-label={place ? t('Show note {n} on the page', { n: number }) : t('Open version {version} to show note {n}', { version: comment.version, n: number })}
+                  aria-current={active ? 'true' : undefined}
+                  onClick={onSelect}
+                >
+                  {number}
+                </button>
+              )}
+              <span className="note-where" title={where}>{where}</span>
+              {/* In a row that is there anyway: a line of its own would move the cards below it with every save. A
+                  comment at rest says only what the author does not have of it; one the author has says nothing. */}
+              {busy ? <span className="share-comment-status" role="status">{busy === 'deleting' ? t('Deleting…') : t('Saving…')}</span>
+                : unsent !== 'sent' && <span className="share-comment-status share-comment-unsent" data-unsent={unsent}>{unsent === 'new' ? t('Not sent') : t('Edited, not sent')}</span>}
             </div>
             {comment.quote && <NoteQuote text={comment.quote} kind={comment.kind ?? undefined}/>}
           </div>
@@ -97,7 +137,11 @@ function CommentRow({
 }
 
 export function CommentsPanel({
-  comments,
+  here,
+  elsewhere,
+  openable,
+  send,
+  sent,
   activeId,
   busy,
   cards,
@@ -121,7 +165,16 @@ export function CommentsPanel({
   onDismissSignInHint,
   onClose,
 }: {
-  comments: ShareGuestComment[];
+  /** The comments with a place on the version on screen, */
+  here: ListedComment[];
+  /** and those that are on other versions only. */
+  elsewhere: ListedComment[];
+  /** The versions whose PDF can be opened. */
+  openable: ReadonlySet<number>;
+  /** What a send would deliver, while there is anything: the foot then counts it and has the button. */
+  send: SendOffer | null;
+  /** Whether a send went through and nothing has been written since. */
+  sent: boolean;
   activeId: string;
   busy: Record<string, CommentBusy>;
   cards: Record<string, CardState>;
@@ -154,8 +207,13 @@ export function CommentsPanel({
   onDismissSignInHint: () => void;
   onClose: () => void;
 }) {
-  const listRef = useRef<HTMLOListElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const otherId = useId();
+  // In the order they are listed, and so in the order of their numbers.
+  const comments = [...here, ...elsewhere].map(item => item.comment);
+  /** The control of a card that takes the focus: its number, or its text where the number shows nothing. */
+  const cardControl = (row: Element | null | undefined) => row?.querySelector<HTMLElement>('button.note-number, .pdf-note-text');
   const leave = useRef(onLeave);
   leave.current = onLeave;
   useEffect(() => () => leave.current(), []);
@@ -187,9 +245,10 @@ export function CommentsPanel({
       if (held.control.isConnected) held.control.focus({ preventScroll: true });
       return;
     }
-    const next = listRef.current?.querySelectorAll<HTMLElement>('.note-number')[Math.min(held.index, comments.length - 1)];
+    const next = cardControl(listRef.current?.querySelectorAll('[data-note]')[Math.min(held.index, comments.length - 1)]);
     (next ?? titleRef.current)?.focus();
-  }, [busy, comments]);
+  // Every change to the comments is a new list from the viewer, and so new groups here.
+  }, [busy, here, elsewhere]);
 
   // Undo leaves with the comment it brings back, so that comment takes the focus and is brought into view, unless the
   // reviewer has gone on to something else.
@@ -197,9 +256,49 @@ export function CommentsPanel({
   useLayoutEffect(() => {
     const row = restored ? listRef.current?.querySelector<HTMLElement>(`[data-note="${restored}"]`) : null;
     if (!row) return;
-    if (!document.activeElement || document.activeElement === document.body) row.querySelector<HTMLElement>('.note-number')?.focus();
+    if (!document.activeElement || document.activeElement === document.body) cardControl(row)?.focus();
     if (row.contains(document.activeElement)) row.scrollIntoView({ block: 'nearest' });
   }, [restored]);
+
+  // A comment chosen under "On other versions" opens its version, where its card is among those on the page: a new
+  // card, which takes the focus the old one held.
+  const openedRef = useRef('');
+  useLayoutEffect(() => {
+    const row = openedRef.current && here.some(item => item.comment.clientId === openedRef.current)
+      ? listRef.current?.querySelector<HTMLElement>(`[data-note="${openedRef.current}"]`) : null;
+    if (!row) return;
+    openedRef.current = '';
+    if (!document.activeElement || document.activeElement === document.body) cardControl(row)?.focus({ preventScroll: true });
+    row.scrollIntoView({ block: 'nearest' });
+  }, [here]);
+
+  // The button that sends goes away with what it sent. The line that says so takes the focus it held.
+  const sentRef = useRef<HTMLParagraphElement>(null);
+  const sendable = send !== null;
+  const wasSendable = useRef(sendable);
+  useLayoutEffect(() => {
+    const was = wasSendable.current;
+    wasSendable.current = sendable;
+    if (was && !sendable && sent && (!document.activeElement || document.activeElement === document.body)) sentRef.current?.focus();
+  }, [sendable, sent]);
+
+  const row = (item: ListedComment) => (
+    <CommentRow
+      key={item.comment.clientId}
+      item={item}
+      canShow={item.place !== null || openable.has(item.comment.version)}
+      active={activeId === item.comment.clientId}
+      busy={busy[item.comment.clientId]}
+      state={cards[item.comment.clientId]}
+      onSelect={() => {
+        if (!item.place) openedRef.current = item.comment.clientId;
+        onSelect(item.comment);
+      }}
+      onChange={next => onCardChange(item.comment.clientId, next)}
+      onSave={edit => onSave(item.comment, edit)}
+      onDelete={() => onDelete(item.comment)}
+    />
+  );
 
   return (
     <>
@@ -230,9 +329,9 @@ export function CommentsPanel({
           </div>
         )}
         {comments.length > 0 ? (
-          <ol
+          <div
             ref={listRef}
-            className="note-list"
+            className="share-comment-lists"
             onFocus={event => {
               const control = event.target as HTMLElement;
               const id = control.closest<HTMLElement>('[data-note]')?.dataset.note;
@@ -241,21 +340,15 @@ export function CommentsPanel({
             // Focus that moves to another control leaves the list. An element that is removed or disabled names no next one.
             onBlur={event => { if (event.relatedTarget) focusedRef.current = null; }}
           >
-            {comments.map((comment, index) => (
-              <CommentRow
-                key={comment.clientId}
-                comment={comment}
-                number={index + 1}
-                active={activeId === comment.clientId}
-                busy={busy[comment.clientId]}
-                state={cards[comment.clientId]}
-                onSelect={() => onSelect(comment)}
-                onChange={next => onCardChange(comment.clientId, next)}
-                onSave={edit => onSave(comment, edit)}
-                onDelete={() => onDelete(comment)}
-              />
-            ))}
-          </ol>
+            {here.length > 0 && <ol className="note-list">{here.map(row)}</ol>}
+            {/* Comments without a place on the version on screen: made on another one, and not found here, or not looked for yet. */}
+            {elsewhere.length > 0 && (
+              <section className="share-other-versions" aria-labelledby={otherId}>
+                <h3 id={otherId}>{t('On other versions')}</h3>
+                <ol className="note-list">{elsewhere.map(row)}</ol>
+              </section>
+            )}
+          </div>
         ) : loadState !== 'error' && !deleted && (
           <div className="share-comments-empty">
             {loadState !== 'loading' && <span className="share-comments-empty-icon" aria-hidden="true"><Icon name="notes" size={16}/></span>}
@@ -272,21 +365,45 @@ export function CommentsPanel({
         </div>
       )}
 
-      {/* The panel has one foot. What an account would change takes it until the reviewer closes that or signs in. */}
-      {signInHint ? (
-        <footer className="pdf-reading-notes-foot share-sign-in-hint">
-          <span>{t('Your comments can be edited in this browser only.')}</span>
-          <button type="button" className="button secondary compact" onClick={onAccount}>{t('Sign in')}</button>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={t('Close')}
-            title={t('Close')}
-            // The button goes with the line it closes, so the keyboard is given the panel's heading.
-            onClick={() => { onDismissSignInHint(); titleRef.current?.focus(); }}
-          >
-            <Icon name="close" size={14}/>
+      {/* The panel has one foot. While the author does not have everything, it counts what a send would deliver, says
+          until when the link takes one, and has the button: the panel's one primary action. Otherwise it says that the
+          comments were sent, until something is written again, and what an account would change, until the reviewer
+          closes that or signs in. With neither, the brand line. */}
+      {send ? (
+        <footer className="pdf-reading-notes-foot share-send">
+          <div>
+            <p className="share-send-count">
+              {send.deletions
+                ? tn(send.count, '{n} change not sent', '{n} changes not sent', { n: send.count })
+                : tn(send.count, '{n} comment not sent', '{n} comments not sent', { n: send.count })}
+            </p>
+            {send.until && <p>{t('This link works until {date}.', { date: send.until })}</p>}
+            {send.error && <p className="share-send-error" role="alert">{send.error}</p>}
+          </div>
+          {/* Not disabled while it sends: the button keeps the focus, and a second press does nothing. */}
+          <button type="button" className="button primary" aria-disabled={send.sending} onClick={() => { if (!send.sending) send.onSend(); }}>
+            {send.sending ? t('Sending…') : t('Send')}
           </button>
+        </footer>
+      ) : sent || signInHint ? (
+        <footer className="pdf-reading-notes-foot share-foot-notes">
+          {sent && <p ref={sentRef} tabIndex={-1} className="share-sent" role="status"><Icon name="check" size={14}/>{t('Sent to the author.')}</p>}
+          {signInHint && (
+            <div className="share-sign-in-hint">
+              <span>{t('Your comments can be edited in this browser only.')}</span>
+              <button type="button" className="button secondary compact" onClick={onAccount}>{t('Sign in')}</button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={t('Close')}
+                title={t('Close')}
+                // The button goes with the line it closes, so the keyboard is given the panel's heading.
+                onClick={() => { onDismissSignInHint(); titleRef.current?.focus(); }}
+              >
+                <Icon name="close" size={14}/>
+              </button>
+            </div>
+          )}
         </footer>
       ) : (
         <footer className="pdf-reading-notes-foot">

@@ -92,8 +92,9 @@ function readPending(value: unknown): PendingComment | undefined {
   const mark = pending?.mark as Partial<ShareGuestCommentPut> | undefined;
   if (!pending || typeof pending.clientId !== 'string' || !pending.clientId || !mark) return undefined;
   if (!(mark.kind === null || mark.kind === 'delete' || mark.kind === 'point') || !Number.isInteger(mark.page) || !isRect(mark.rect)
-    || !Array.isArray(mark.rects) || !mark.rects.every(isRect) || typeof mark.quote !== 'string' || typeof mark.body !== 'string') return undefined;
-  return { clientId: pending.clientId, mark: { kind: mark.kind, page: mark.page as number, rect: mark.rect, rects: mark.rects, quote: mark.quote, body: mark.body } };
+    || !Array.isArray(mark.rects) || !mark.rects.every(isRect) || typeof mark.quote !== 'string' || typeof mark.body !== 'string'
+    || !Number.isInteger(mark.version) || (mark.version as number) < 1) return undefined;
+  return { clientId: pending.clientId, mark: { version: mark.version as number, kind: mark.kind, page: mark.page as number, rect: mark.rect, rects: mark.rects, quote: mark.quote, body: mark.body } };
 }
 
 function readSignInTrip(): SignInTrip | SpentTrip | null {

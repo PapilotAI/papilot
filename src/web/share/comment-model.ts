@@ -3,11 +3,13 @@ import {
   shareDisplayName,
   type ShareCommentKind,
   type ShareGuestComment,
-  type ShareMark,
+  type ShareGuestCommentPut,
+  type ShareGuestVersion,
+  type SharePlace,
   type ShareRect,
 } from '../../share-contract.ts';
 import type { Annotation, MarkKind } from '../../shared.ts';
-import { t } from '../i18n.ts';
+import { locale, t } from '../i18n.ts';
 
 const clampUnit = (value: number): number => {
   if (!Number.isFinite(value)) return 0;
@@ -62,25 +64,108 @@ export function toShareKind(kind?: MarkKind): ShareCommentKind {
   return null;
 }
 
-/** The mark and text of a comment, as a save sends them. */
-export function markOf(comment: ShareMark): ShareMark {
-  return { kind: comment.kind, page: comment.page, rect: comment.rect, rects: comment.rects, quote: comment.quote, body: comment.body };
+/** The mark and text of a comment with the version it was made on, as a save sends them. */
+export function markOf(comment: ShareGuestCommentPut): ShareGuestCommentPut {
+  return { version: comment.version, kind: comment.kind, page: comment.page, rect: comment.rect, rects: comment.rects, quote: comment.quote, body: comment.body };
 }
 
-/** Where a mark is on the PDF, whatever its text: two saves from one composer name the same place. */
-export function markPlace(mark: ShareMark): string {
-  return JSON.stringify([mark.kind, mark.page, mark.rect, mark.rects]);
+/** Where a mark is in the paper, whatever its text: two saves from one composer name the same place. */
+export function markPlace(mark: ShareGuestCommentPut): string {
+  return JSON.stringify([mark.version, mark.kind, mark.page, mark.rect, mark.rects]);
 }
 
-export function commentToAnnotation(comment: ShareGuestComment): Annotation {
+/** The version a link opens on: the newest one whose PDF the service keeps. null until the author's first upload has finished. */
+export function latestVersion(versions: readonly ShareGuestVersion[]): number | null {
+  return versions.filter(version => version.pdf !== null).at(-1)?.version ?? null;
+}
+
+/** One entry of the version menu. `openable` is false only for the version on screen once its file is no longer kept: it is named, and cannot be chosen again. */
+export interface VersionOption { version: number; createdAt: string; latest: boolean; openable: boolean }
+
+/**
+ * What the version menu offers, newest first: every version whose PDF is kept, and the one on screen even when its
+ * file has gone since it was opened. With one entry there is nothing to choose, and the page shows no menu.
+ */
+export function versionOptions(versions: readonly ShareGuestVersion[], shown: number): VersionOption[] {
+  const latest = latestVersion(versions);
+  return versions
+    .filter(version => version.pdf !== null || version.version === shown)
+    .map(version => ({ version: version.version, createdAt: version.createdAt, latest: version.version === latest, openable: version.pdf !== null }))
+    .reverse();
+}
+
+/** A time as the page says it: the day, and the time of day too with `withTime`. A time that cannot be read says nothing. */
+export function formatWhen(iso: string, withTime = false): string {
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time)) return '';
+  return new Intl.DateTimeFormat(locale(), withTime ? { dateStyle: 'medium', timeStyle: 'short' } : { dateStyle: 'medium' }).format(time);
+}
+
+/** Where a comment shows on one version. `from` is the version it was made on when that is another one: the place is then where the author's Papilot found its passage. */
+export interface CommentPlace extends SharePlace { from: number | null }
+
+/** Where a comment shows on `version`: at its mark when it was made there, at its placement when it has one for that version, and nowhere (null) otherwise. */
+export function placeOn(comment: ShareGuestComment, version: number): CommentPlace | null {
+  if (comment.version === version) return { page: comment.page, rect: comment.rect, rects: comment.rects, from: null };
+  const placement = comment.placements.find(item => item.version === version);
+  return placement ? { page: placement.page, rect: placement.rect, rects: placement.rects, from: comment.version } : null;
+}
+
+/** A comment as the panel lists it on one version. `place` is null for a comment that is on other versions only. */
+export interface ListedComment { comment: ShareGuestComment; number: number; place: CommentPlace | null }
+
+/**
+ * The reviewer's comments as one version shows them: `here` have a place on it and are marked on its pages,
+ * `elsewhere` are on other versions only. Each group keeps the list's order (oldest first). The numbers run through
+ * both, so the marks on the pages count from 1 and a new comment takes the number after them.
+ */
+export function commentsOn(comments: readonly ShareGuestComment[], version: number): { here: ListedComment[]; elsewhere: ListedComment[] } {
+  const listed = comments.map(comment => ({ comment, place: placeOn(comment, version) }));
+  const here = listed.filter(item => item.place !== null).map((item, index) => ({ ...item, number: index + 1 }));
+  const elsewhere = listed.filter(item => item.place === null).map((item, index) => ({ ...item, number: here.length + index + 1 }));
+  return { here, elsewhere };
+}
+
+/** How a comment stands with the author: 'new' was never sent, 'edited' was sent with another text, 'sent' is what the author has. */
+export function sendState(comment: Pick<ShareGuestComment, 'pending' | 'sentAt'>): 'new' | 'edited' | 'sent' {
+  if (!comment.pending) return 'sent';
+  return comment.sentAt === null ? 'new' : 'edited';
+}
+
+/** What a send would deliver: the comments the author does not have as they are now, and the deletions it has not received. */
+export function unsentCount(comments: readonly ShareGuestComment[], unsentDeletions: number): number {
+  return comments.filter(comment => comment.pending).length + unsentDeletions;
+}
+
+/** The comments as a send that succeeded leaves them: the author has each one as it is, since `sentAt`. */
+export function afterSend(comments: readonly ShareGuestComment[], sentAt: string | null): ShareGuestComment[] {
+  return comments.map(comment => (comment.pending ? { ...comment, pending: false, sentAt: sentAt ?? comment.sentAt } : comment));
+}
+
+/**
+ * The comments the author does not have, as text to copy once the link has ended and they can no longer be sent:
+ * where each one is, the passage it quotes and what it says. `versioned` names the version too, for a paper with several.
+ */
+export function unsentText(comments: readonly ShareGuestComment[], versioned: boolean): string {
+  return comments.filter(comment => comment.pending).map(comment => {
+    const page = t('Page {n}', { n: comment.page + 1 });
+    const where = versioned ? `${t('Version {n}', { n: comment.version })} · ${page}` : page;
+    const quote = comment.quote ? comment.quote.split('\n').map(line => `> ${line}`).join('\n') : '';
+    const body = comment.kind !== 'delete' ? comment.body : comment.body ? t('Replace with: {text}', { text: comment.body }) : t('Delete this text');
+    return [where, quote, body].filter(part => part).join('\n');
+  }).join('\n\n');
+}
+
+/** A comment as the PDF marks it: at `place`, where it shows on the version on screen, or at its own mark. */
+export function commentToAnnotation(comment: ShareGuestComment, place: SharePlace = comment): Annotation {
   return {
     id: comment.clientId,
     projectId: '',
     document: '',
     key: '',
-    page: comment.page,
-    rect: comment.rect,
-    rects: comment.rects,
+    page: place.page,
+    rect: place.rect,
+    rects: place.rects,
     quote: comment.quote,
     comment: comment.body,
     source: null,

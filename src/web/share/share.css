@@ -100,6 +100,77 @@ html, body, #root {
   }
 }
 
+/* Which version of the paper is on screen, beside its title. The toolbar has room for the number; the select, which
+   lies over it and is not seen, lists every version with its date. */
+.share-version {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  height: var(--control-height);
+  margin-inline-start: 6px;
+  padding: 0 6px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  color: var(--text-2);
+  font: 500 12px/1 var(--sans);
+  white-space: nowrap;
+}
+
+.share-version:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.share-version:has(> select:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.share-version > svg {
+  color: var(--text-3);
+}
+
+.share-version-short {
+  display: none;
+}
+
+@media (max-width: 680px) {
+  .share-version {
+    margin-inline-start: 2px;
+    padding-inline: 8px 5px;
+  }
+
+  .share-version-name {
+    display: none;
+  }
+
+  .share-version-short {
+    display: inline;
+  }
+}
+
+.share-version > .spinner {
+  width: 10px;
+  height: 10px;
+  margin-inline: 1px;
+  border-width: 1.5px;
+}
+
+.share-version > select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+  /* 16px: iOS Safari zooms into a control whose text is smaller when it takes the focus. */
+  font: 16px var(--sans);
+}
+
 /* Notices over the page: something failed, or something is not saved yet. */
 .share-banner {
   display: flex;
@@ -131,6 +202,43 @@ html, body, #root {
   display: flex;
   flex: none;
   gap: 8px;
+}
+
+.share-banner [aria-disabled="true"] {
+  opacity: .5;
+  cursor: default;
+}
+
+/* News, not a warning: the author shared a newer version. */
+.share-banner.share-version-notice {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  border-bottom-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+/* The mark and the close button keep to the first line when the button wraps under the text. */
+.share-version-notice > svg {
+  margin-top: 7px;
+}
+
+.share-banner-body {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  min-width: 0;
+  min-height: 28px;
+}
+
+.share-version-notice > svg {
+  color: var(--accent);
+}
+
+:root[data-theme="dark"] .share-version-notice > svg {
+  color: var(--accent-hover);
 }
 
 /* Main workspace */
@@ -257,6 +365,31 @@ html, body, #root {
   background: var(--raised);
 }
 
+/* Comments that have no place on the version on screen, under a heading of their own. */
+.share-other-versions {
+  margin-top: 16px;
+}
+
+.share-other-versions:first-child {
+  margin-top: 0;
+}
+
+.share-other-versions > h3 {
+  margin: 0 2px 8px;
+  color: var(--text-2);
+  font: 500 11px/1.5 var(--sans);
+}
+
+/* One whose version can no longer be opened has no page to show it on: nothing about it invites a click. */
+.pdf-reading-notes .share-note-unshown .note-quote {
+  cursor: auto;
+}
+
+.share-note-unshown .note-number {
+  background: var(--bg-muted);
+  color: var(--text-2);
+}
+
 /* The comment open on the page, and the one being rewritten. */
 .share-app .note-list > li.active > .pdf-note-inline,
 .share-app .note-list > li > .pdf-note-inline:has(.pdf-note-input) {
@@ -381,15 +514,90 @@ html, body, #root {
   margin: 0;
 }
 
-/* What an account would change, said once in the panel's foot, where the brand line is otherwise. */
-.pdf-reading-notes-foot.share-sign-in-hint {
+/* The panel's foot while the author does not have everything: what a send would deliver and until when the link takes
+   one, beside the button that sends. */
+.pdf-reading-notes-foot.share-send {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 12px;
+  padding: 10px 10px 10px 14px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.share-send > div {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.share-send p {
+  margin: 0;
+}
+
+.share-send-count {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.share-send-error {
+  margin-top: 2px;
+  color: var(--red);
+}
+
+.share-send > .button {
+  flex: none;
+  min-width: 68px;
+  height: 30px;
+  padding-inline: 14px;
+}
+
+.share-send > .button[aria-disabled="true"] {
+  opacity: .6;
+  cursor: default;
+}
+
+/* The foot once everything is sent: that it was, and, said once, what an account would change. The brand line is
+   there otherwise. */
+.pdf-reading-notes-foot.share-foot-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   padding: 8px 6px 8px 14px;
   color: var(--text-2);
   font-size: 12px;
   line-height: 1.45;
+}
+
+.share-sent {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding-block: 3px;
+  color: var(--text);
+}
+
+.share-sent > svg {
+  flex: none;
+  color: var(--text-3);
+}
+
+.share-sent:focus {
+  outline: none;
+}
+
+.share-sent:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+.share-sign-in-hint {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .share-sign-in-hint > span {
@@ -464,11 +672,27 @@ html, body, #root {
   cursor: default;
 }
 
-/* Shown only while a comment's request is in flight. */
+/* In a card's title row: the request in flight for the comment, or what the author does not have of it. */
 .share-comment-status {
   flex: none;
   color: var(--text-3);
   font-size: 11px;
+}
+
+/* Marked with a dot, in words that stay quiet: while a reviewer works, most cards say it. */
+.share-comment-unsent {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-2);
+}
+
+.share-comment-unsent::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
 }
 
 .pdf-reading-notes .inline-error {
@@ -835,8 +1059,9 @@ html, body, #root {
   gap: 8px;
 }
 
-/* Text the reviewer could not save before the link stopped working. */
-.share-state-unsaved {
+/* Text the reviewer could not save before the link stopped working, and comments they had saved and not sent. */
+.share-state-unsaved,
+.share-state-unsent {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -845,11 +1070,11 @@ html, body, #root {
   color: var(--text);
 }
 
-.share-state-unsaved p {
+:is(.share-state-unsaved, .share-state-unsent) p {
   margin: 0;
 }
 
-.share-state-unsaved textarea {
+:is(.share-state-unsaved, .share-state-unsent) textarea {
   resize: vertical;
   line-height: 1.5;
 }
@@ -899,6 +1124,7 @@ html, body, #root {
   }
 
   .share-name-chip,
+  .share-version,
   .pdf-reading-notes-head .button,
   .share-comments-error .button,
   .share-banner .button,
@@ -906,5 +1132,17 @@ html, body, #root {
   .pdf-note-discard,
   .note-dismissed button {
     min-height: 36px;
+  }
+
+  .share-send > .button {
+    height: 40px;
+  }
+
+  .share-banner-body {
+    min-height: 36px;
+  }
+
+  .share-version-notice > svg {
+    margin-top: 11px;
   }
 }

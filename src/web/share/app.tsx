@@ -35,12 +35,17 @@ import {
   listComments,
   putComment,
   renameParticipant,
+  sendComments,
   type ShareAuth,
 } from './api.ts';
 import {
+  afterSend,
   bodyLengthMessage,
   bodyTooLong,
   commentToAnnotation,
+  commentsOn,
+  formatWhen,
+  latestVersion,
   markOf,
   markPlace,
   mergeLoaded,
@@ -49,7 +54,11 @@ import {
   normalizeQuote,
   normalizeRect,
   normalizeRects,
+  placeOn,
   toShareKind,
+  unsentCount,
+  unsentText,
+  versionOptions,
   withComment,
 } from './comment-model.ts';
 import { CommentsPanel, type CardState, type CommentBusy, type CommentsLoadState } from './comments-panel.tsx';
@@ -61,6 +70,7 @@ import {
 } from './storage.ts';
 import { useShareTheme } from './theme.ts';
 import { clearHashToken, readTokenFromHash, setHashToken } from './token.ts';
+import { VersionMenu } from './version-menu.tsx';
 
 const PdfView = lazy(() => import('../pdf-view.tsx').then(module => ({ default: module.PdfView })));
 
@@ -84,7 +94,7 @@ function useLatest<T>(initial: T) {
 }
 
 /** Why a request failed, as the reviewer reads it beside what they were doing. */
-function failureReason(error: unknown, doing: 'save' | 'delete' | 'name' | 'load'): string {
+function failureReason(error: unknown, doing: 'save' | 'delete' | 'name' | 'load' | 'send'): string {
   const code = error instanceof ShareApiError ? error.code : 'unknown';
   if (code === 'network') return t('Check your connection and try again.');
   if (code === 'rate_limited') return t('Too many requests. Please wait a moment and try again.');
@@ -92,8 +102,13 @@ function failureReason(error: unknown, doing: 'save' | 'delete' | 'name' | 'load
   if (code === 'quota_exceeded' && doing === 'name') return t('This paper has reached its limit of reviewers.');
   if (code === 'too_large' && doing === 'save') return t('Comment is too long.');
   if (doing === 'load') return t('Request failed. Please try again.');
+  // The foot says that nothing was sent; only a reason the reviewer can act on is added to it.
+  if (doing === 'send') return '';
   return doing === 'delete' ? t('Could not delete') : t('Could not save');
 }
+
+/** What the panel's foot says when a send did not go through. Nothing was sent, and the button sends again. */
+const sendFailure = (reason: string) => (reason ? `${t('Could not send your comments.')} ${reason}` : t('Could not send your comments.'));
 
 const signedOutMessage = () => t('You were signed out. Sign in again to edit your comments.');
 const signInFailedMessage = () => t('Sign-in did not complete. Please try again.');
@@ -121,7 +136,19 @@ export function ShareApp() {
   const paperRef = useRef(0);
 
   const [share, setShare, shareRef] = useLatest<ShareGuestView | null>(null);
-  const [pdf, setPdf] = useState<Uint8Array | null>(null);
+  // The version of the paper on screen, with its PDF. The page opens on the latest one and shows another only when
+  // the reviewer asks for it. `versionRef` names it from the moment the page begins to open it.
+  const [shown, setShown, shownRef] = useLatest<{ version: number; bytes: Uint8Array } | null>(null);
+  const versionRef = useRef(0);
+  // The version being downloaded to be shown next, and the request that downloads it.
+  const [opening, setOpening] = useState<number | null>(null);
+  const openingRef = useRef<AbortController | null>(null);
+  // The newest version the reviewer knows of: the one the page opened on, then each later one once they opened it or
+  // closed its notice.
+  const [knownLatest, setKnownLatest] = useState(0);
+  const versionMenuRef = useRef<HTMLSelectElement>(null);
+  // A comment to open on the pages of the version that is about to show.
+  const revealRef = useRef<string | null>(null);
   const [reviewer, setReviewer, reviewerRef] = useLatest<Reviewer | null>(null);
   // Whether the service offers sign-in, and the account this browser is signed in with. A session being made from
   // the provider's answer replaces the stored one.
@@ -155,6 +182,25 @@ export function ShareApp() {
   // The comment last deleted from the comments panel, with the edit it held. Its deletion can be undone until the next one.
   const [deleted, setDeleted, deletedRef] = useLatest<{ comment: ShareGuestComment; edit?: NoteDraft; restoredAs: string } | null>(null);
   const [undoing, setUndoing, undoingRef] = useLatest(false);
+  // Comments deleted on this page, as they were: undoing a deletion writes the comment again with its own mark.
+  const removedRef = useRef(new Map<string, ShareGuestComment>());
+  // Deletions of comments the author has, which the next send delivers.
+  const [unsentDeletions, setUnsentDeletions, unsentDeletionsRef] = useLatest(0);
+  // What this visit wrote, changed or deleted and has not sent: leaving the page asks first while there is any.
+  const visitRef = useRef({ comments: new Set<string>(), deletions: 0 });
+  // A send from its button to its outcome, why the last one failed, and whether one went through with nothing new since.
+  const sendingRef = useRef(false);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState('');
+  const [sent, setSent] = useState(false);
+  // The send's request while it is in flight. A save or deletion made meanwhile waits for it: it is the reviewer's
+  // next change, and what the send delivered is then known exactly.
+  const deliveringRef = useRef<Promise<void> | null>(null);
+  // Saves and deletions that failed, counted, and what waits for the last one in flight to settle.
+  const failuresRef = useRef(0);
+  const idleRef = useRef<Array<() => void>>([]);
+  // What waits for the note being written on the PDF to close.
+  const editingDoneRef = useRef<Array<() => void>>([]);
 
   const [selectedId, setSelectedId] = useState('');
   const selectedRef = useRef(selectedId);
@@ -197,7 +243,8 @@ export function ShareApp() {
   }, []);
   // The comment list load in flight. One runs at a time; `again` asks for one more after it. `touched` names the
   // comments a save was in flight for during the load and `renamed` a rename: the list may predate their answers.
-  const loadRef = useRef<{ paper: number; again: boolean; touched: Set<string>; renamed: boolean } | null>(null);
+  // `stale`: a send or a deletion went through during the load, so the list may say what is sent as it was before.
+  const loadRef = useRef<{ paper: number; again: boolean; touched: Set<string>; renamed: boolean; stale: boolean } | null>(null);
   // The new comment whose save failed last, by where it marks the paper. Its answer may have been lost, so saving
   // it again uses the same clientId, which the server answers with the comment if it did land.
   const retryRef = useRef<{ place: string; clientId: string } | null>(null);
@@ -221,6 +268,8 @@ export function ShareApp() {
   // Whether anything the reviewer made is not saved: such text, or a comment that waits for a name or in its banner,
   // which may have no text (a strike-through). `carried` is the one comment a trip to sign in takes along.
   const unsavedWork = useRef<(carried?: PendingComment | null) => boolean>(() => false);
+  // Whether this visit saved something the author does not have yet.
+  const unsentWork = useRef<() => boolean>(() => false);
 
   // A link pasted into the address bar, or reached with Back, opens like any other. The browser does not ask before
   // such a change as it does before leaving the page, so the viewer asks, and stays on the paper unless told to go.
@@ -228,7 +277,9 @@ export function ShareApp() {
     const onHash = () => {
       const next = readTokenFromHash(window.location.hash);
       if (next === tokenRef.current) return;
-      if (unsavedWork.current() && !window.confirm(t('Open the other paper? Your unsaved text will be lost.'))) {
+      const question = unsavedWork.current() ? t('Open the other paper? Your unsaved text will be lost.')
+        : unsentWork.current() ? t('Open the other paper? Your comments on this one are not sent yet.') : '';
+      if (question && !window.confirm(question)) {
         if (tokenRef.current) setHashToken(tokenRef.current);
         else clearHashToken();
         return;
@@ -267,21 +318,33 @@ export function ShareApp() {
 
   /**
    * Leaves the paper for a full-page screen. Requests still in flight for it are dropped when they answer. Text the
-   * reviewer had not saved goes to that screen, where it can still be copied.
+   * reviewer had not saved goes to that screen, and so do the comments they had not sent: a link that has ended takes
+   * neither any more, and both can still be copied there.
    */
   const endPaper = useCallback((next: ShareScreenState) => {
     const unsaved = unsavedTexts.current();
+    const unsent = commentsRef.current.filter(comment => comment.pending);
+    const copies = {
+      ...(unsaved.length ? { unsaved } : {}),
+      ...(unsent.length ? { unsent: { count: unsent.length, text: unsentText(unsent, (shareRef.current?.versions.length ?? 0) > 1) } } : {}),
+    };
     paperRef.current += 1;
     closeNameDialog();
+    openingRef.current?.abort();
+    openingRef.current = null;
+    setOpening(null);
     setShare(null);
-    setPdf(null);
+    setShown(null);
     setComments([]);
     setBusy({});
     setCards({});
+    // Nothing of this paper is left to send.
+    setUnsentDeletions(0);
+    visitRef.current = { comments: new Set(), deletions: 0 };
     // A load that failed can be tried again, and the comment that came back from signing in is saved then.
     if (next.kind !== 'error') setResumed(null);
-    setScreen(unsaved.length && (next.kind === 'invalid' || next.kind === 'revoked' || next.kind === 'expired') ? { ...next, unsaved } : next);
-  }, [closeNameDialog, setBusy, setCards, setComments, setResumed, setShare]);
+    setScreen(next.kind === 'invalid' || next.kind === 'revoked' || next.kind === 'expired' ? { ...next, ...copies } : next);
+  }, [closeNameDialog, commentsRef, setBusy, setCards, setComments, setResumed, setShare, setShown, setUnsentDeletions, shareRef]);
 
   /** Forgets a session the service no longer knows. What is on screen stays; saving it needs a new sign-in. */
   const dropAccount = useCallback((sessionToken: string | undefined) => {
@@ -345,7 +408,7 @@ export function ShareApp() {
       loadRef.current.again = true;
       return;
     }
-    const load = { paper, again: true, touched: new Set<string>(), renamed: false, reclaimed: false };
+    const load = { paper, again: true, touched: new Set<string>(), renamed: false, reclaimed: false, stale: false };
     loadRef.current = load;
     try {
       while (load.again && paper === paperRef.current) {
@@ -353,6 +416,7 @@ export function ShareApp() {
         const auth = authNow();
         if (!auth) return;
         load.again = false;
+        load.stale = false;
         load.touched = new Set(Object.keys(busyRef.current));
         load.renamed = nameRequestRef.current !== null;
         if (commentsLoadRef.current === 'error') setCommentsLoad('loading');
@@ -360,7 +424,8 @@ export function ShareApp() {
           const listed = await listComments(linkToken, auth);
           if (paper !== paperRef.current) return;
           // Another reviewer took over during the load (another tab's, or the account's): this list is not theirs.
-          if ((reviewerRef.current?.participantId ?? null) !== (who?.participantId ?? null)) {
+          // Nor is it used when a send or a deletion went through meanwhile: what it says is sent may be older.
+          if ((reviewerRef.current?.participantId ?? null) !== (who?.participantId ?? null) || load.stale) {
             load.again = true;
             continue;
           }
@@ -375,7 +440,8 @@ export function ShareApp() {
             ...Object.keys(pdfDraftsRef.current).filter(id => edited(pdfDraftsRef.current[id]) && pdfDraftsRef.current[id].text.trim()),
           ]);
           if (pdfEditingRef.current) held.add(selectedRef.current);
-          setComments(shown => mergeLoaded(listed.comments, shown, load.touched, held));
+          setComments(onScreen => mergeLoaded(listed.comments, onScreen, load.touched, held));
+          setUnsentDeletions(listed.unsentDeletions);
           setCommentsLoad('ready');
           // The name the server has shows a rename made in another tab.
           const current = reviewerRef.current;
@@ -417,6 +483,8 @@ export function ShareApp() {
     if (!keep) {
       setComments([]);
       setCards({});
+      setUnsentDeletions(0);
+      visitRef.current = { comments: new Set(), deletions: 0 };
     }
     void loadComments();
   }, [loadComments, reviewerRef, setCards, setComments, setReviewer, settleJoin]);
@@ -515,12 +583,21 @@ export function ShareApp() {
     setNameBusy(false);
     retryRef.current = null;
     placeRef.current = null;
+    revealRef.current = null;
+    openingRef.current?.abort();
+    openingRef.current = null;
+    setOpening(null);
     setShare(null);
-    setPdf(null);
+    setShown(null);
     pdfDraftsRef.current = {};
     setPdfDrafted(false);
     setReviewer(null);
     setComments([]);
+    removedRef.current = new Map();
+    setUnsentDeletions(0);
+    visitRef.current = { comments: new Set(), deletions: 0 };
+    setSendError('');
+    setSent(false);
     setCommentsLoad('ready');
     setBusy({});
     setCards({});
@@ -543,10 +620,17 @@ export function ShareApp() {
     void (async () => {
       const view = await fetchShare(token, controller.signal);
       if (paper !== paperRef.current) return;
-      if (!view.pdf) {
+      const latest = latestVersion(view.versions);
+      if (latest === null) {
         setScreen({ kind: 'not_ready', title: view.title, authorName: view.authorName });
         return;
       }
+      // The latest version, unless a comment came back from signing in: it was written on the version the page then
+      // showed, which opens again while its PDF is kept. A newer one is then announced, as if it had just appeared.
+      const written = resumedRef.current?.mark.version;
+      const first = view.versions.some(version => version.version === written && version.pdf) ? written! : latest;
+      versionRef.current = first;
+      setKnownLatest(first);
       const stored = readReviewer(view.shareId);
       setShare(view);
       if (accountRef.current || arrival?.code) {
@@ -559,8 +643,8 @@ export function ShareApp() {
           void loadComments();
         }
       }
-      const bytes = await fetchPdf(token, controller.signal);
-      if (paper === paperRef.current) setPdf(bytes);
+      const bytes = await fetchPdf(token, first, controller.signal);
+      if (paper === paperRef.current) setShown({ version: first, bytes });
     })().catch(error => {
       if (paper !== paperRef.current || (error instanceof DOMException && error.name === 'AbortError')) return;
       const code = error instanceof ShareApiError ? error.code : 'unknown';
@@ -569,7 +653,28 @@ export function ShareApp() {
       else endPaper({ kind: 'error', message: failureReason(error, 'load') });
     });
     return () => controller.abort();
-  }, [token, reloadTick, accountRef, arrival, closeNameDialog, endPaper, identify, loadComments, setBusy, setCards, setComments, setCommentsLoad, setResumed, setReviewer, setShare]);
+  }, [token, reloadTick, accountRef, arrival, closeNameDialog, endPaper, identify, loadComments, resumedRef, setBusy, setCards, setComments, setCommentsLoad, setResumed, setReviewer, setShare, setShown]);
+
+  // The share is the author's, so it is read again with the comment list: a newer version may have been shared, or
+  // the link ended. A failure that says nothing about the link leaves the paper as it is.
+  const refreshingRef = useRef(0);
+  const refreshShare = useCallback(async () => {
+    const paper = paperRef.current;
+    const linkToken = tokenRef.current;
+    if (!linkToken || !shareRef.current || refreshingRef.current === paper) return;
+    refreshingRef.current = paper;
+    try {
+      const view = await fetchShare(linkToken);
+      if (paper === paperRef.current && JSON.stringify(view) !== JSON.stringify(shareRef.current)) setShare(view);
+    } catch (error) {
+      const code = error instanceof ShareApiError ? error.code : 'unknown';
+      if (paper !== paperRef.current) return;
+      if (code === 'not_found') endPaper({ kind: 'invalid' });
+      else if (code === 'revoked' || code === 'expired') endPaper({ kind: code });
+    } finally {
+      if (refreshingRef.current === paper) refreshingRef.current = 0;
+    }
+  }, [endPaper, setShare, shareRef]);
 
   // The list is the server's, so it is read again whenever it may have changed without this tab: the tab is shown
   // or focused again (another tab or device may have saved), or the browser is back online.
@@ -578,6 +683,7 @@ export function ShareApp() {
     const refresh = () => {
       if (document.visibilityState !== 'visible') return;
       void loadComments();
+      void refreshShare();
       // The service never said whether it offers sign-in (offline or failing when the page loaded): asked again.
       if (offerKnownRef.current || offerAskingRef.current || !bootRef.current) return;
       offerAskingRef.current = true;
@@ -596,7 +702,7 @@ export function ShareApp() {
       window.removeEventListener('focus', refresh);
       window.removeEventListener('online', refresh);
     };
-  }, [accountRef, applyOffer, loadComments]);
+  }, [accountRef, applyOffer, loadComments, refreshShare]);
 
   /**
    * Takes over the account another tab signed in with. Signed out there, what is on screen here stays, and saving it
@@ -648,7 +754,12 @@ export function ShareApp() {
   }, [busyRef, reviewerRef, setBusy]);
   const end = useCallback((clientId: string) => {
     setBusy(({ [clientId]: _settled, ...rest }) => rest);
-  }, [setBusy]);
+    if (Object.keys(busyRef.current).length === 0) idleRef.current.splice(0).forEach(resolve => resolve());
+  }, [busyRef, setBusy]);
+  /** Settles once no comment has a request in flight. */
+  const whenIdle = useCallback(() => (Object.keys(busyRef.current).length === 0
+    ? Promise.resolve()
+    : new Promise<void>(resolve => { idleRef.current.push(resolve); })), [busyRef]);
 
   const removeFromList = useCallback((clientId: string) => {
     setComments(list => list.filter(comment => comment.clientId !== clientId));
@@ -666,6 +777,7 @@ export function ShareApp() {
     if (!session) throw new Error(t('Could not save'));
     let savedAs = clientId;
     try {
+      await deliveringRef.current;
       let saved: ShareGuestComment | null = null;
       while (!saved) {
         try {
@@ -682,6 +794,9 @@ export function ShareApp() {
       keepSignInTripComment(clientId);
       if (session.paper !== paperRef.current) return savedAs;
       const answer = saved;
+      // The author does not have what was just saved, so the foot no longer says that everything was sent.
+      visitRef.current.comments.add(savedAs);
+      if (answer.pending) setSent(false);
       setComments(list => withComment(list, answer, clientId));
       setSelectedId(current => (current === clientId ? savedAs : current));
       // An edit in the comments panel stays with the comment, unless one was begun there already, when a list load had
@@ -689,6 +804,7 @@ export function ShareApp() {
       setCards(({ [clientId]: card, ...rest }) => (card?.edit && !rest[savedAs]?.edit ? { ...rest, [savedAs]: card } : rest));
       if (savedAs !== clientId) setNotice(t('This comment was deleted in another tab. Your text was added as a new comment.'));
     } catch (error) {
+      failuresRef.current += 1;
       const outcome = await settleFailure(error, session, 'save');
       // A guest the service no longer knows may be the account's by now: the list finds out, for the next try.
       if (outcome === 'missing' && session.auth.participantToken && accountRef.current) void loadComments();
@@ -718,9 +834,12 @@ export function ShareApp() {
   const removeComment = useCallback(async (clientId: string) => {
     const session = begin(clientId, 'deleting');
     if (!session) throw new Error(t('Could not delete'));
+    let gone = false;
     try {
+      await deliveringRef.current;
       await deleteComment(session.linkToken, session.auth, clientId);
     } catch (error) {
+      failuresRef.current += 1;
       const outcome = await settleFailure(error, session, 'delete');
       if (outcome === 'ended') return;
       // A guest the service no longer knows may be the account's by now, with the comment still there: the list finds
@@ -730,11 +849,26 @@ export function ShareApp() {
         throw new Error(t('Could not delete'));
       }
       if (outcome !== 'missing') throw new Error(outcome);
+      gone = true;
     } finally {
       end(clientId);
     }
-    if (session.paper === paperRef.current) removeFromList(clientId);
-  }, [accountRef, begin, end, loadComments, removeFromList, settleFailure]);
+    if (session.paper !== paperRef.current) return;
+    const comment = commentsRef.current.find(item => item.clientId === clientId);
+    if (comment) removedRef.current.set(clientId, comment);
+    visitRef.current.comments.delete(clientId);
+    if (gone) {
+      // Deleted already, in another tab: the list says whether the author is still to hear of it.
+      void loadComments();
+    } else if (comment && comment.sentAt !== null) {
+      // The author has this comment until the deletion is sent. One it never had is gone for both.
+      visitRef.current.deletions += 1;
+      setUnsentDeletions(count => count + 1);
+      setSent(false);
+      if (loadRef.current) loadRef.current.stale = true;
+    }
+    removeFromList(clientId);
+  }, [accountRef, begin, commentsRef, end, loadComments, removeFromList, settleFailure]);
 
   /**
    * Makes sure the paper has a reviewer before a first comment is saved. Signed in, they join as the account, under
@@ -780,11 +914,14 @@ export function ShareApp() {
     quote: string,
     comment: string,
     _group?: unknown,
-    options?: { kind?: MarkKind },
+    options?: { kind?: MarkKind; key?: string },
   ) => {
     // Throwing keeps the composer open with its text and shows the message.
     if (bodyTooLong(comment)) throw new Error(bodyLengthMessage());
+    // The PDF view names the pages the mark was made on (`pdfKey`), which are the old ones while another version loads.
+    const made = Number(options?.key);
     const mark: ShareGuestCommentPut = {
+      version: Number.isInteger(made) && made > 0 ? made : versionRef.current,
       kind: toShareKind(options?.kind),
       page,
       rect: normalizeRect(rect),
@@ -807,6 +944,7 @@ export function ShareApp() {
   const handlePdfEditing = useCallback((editing: boolean) => {
     setPdfEditing(editing);
     if (editing) return;
+    editingDoneRef.current.splice(0).forEach(resolve => resolve());
     // A composer that closed gave up its comment: a trip to sign in no longer brings it back, and the next one is a
     // new comment.
     if (retryRef.current) keepSignInTripComment(retryRef.current.clientId);
@@ -906,6 +1044,11 @@ export function ShareApp() {
     setSelectedId('');
     pdfDraftsRef.current = {};
     setPdfDrafted(false);
+    // What is not sent stays with the account, to be sent after signing in again. Signing out sends nothing.
+    setUnsentDeletions(0);
+    visitRef.current = { comments: new Set(), deletions: 0 };
+    setSendError('');
+    setSent(false);
   }, [accountRef, busyRef, closeNameDialog, setAccount, setCards, setComments, setDeleted, setResumed, setReviewer]);
 
   /**
@@ -920,9 +1063,12 @@ export function ShareApp() {
       await ensureReviewer(pending);
       const savedAs = await saveComment(pending.clientId, pending.mark);
       setResumed(null);
-      if (commentsRef.current.some(item => item.clientId === savedAs)) {
+      // Opened where it is on the version on screen. On another version only, it is listed under that heading.
+      const saved = commentsRef.current.find(item => item.clientId === savedAs);
+      const place = saved && placeOn(saved, versionRef.current);
+      if (place) {
         setSelectedId(savedAs);
-        showPlace(pending.mark.page, pending.mark.rect);
+        showPlace(place.page, place.rect);
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -993,16 +1139,75 @@ export function ShareApp() {
     }
   }, [saveComment, setCard, setCards]);
 
+  /** Saves every edit open in the panel that has no request in flight. Each result is false when its edit stays open. */
+  const saveOpenEdits = useCallback(() => commentsRef.current.flatMap(comment => {
+    const edit = cardsRef.current[comment.clientId]?.edit;
+    if (!edit || busyRef.current[comment.clientId]) return [];
+    if (edit.text.trim() || comment.kind === 'delete') return [handleCardSave(comment, edit)];
+    setCard(comment.clientId, null);
+    return [];
+  }), [busyRef, cardsRef, commentsRef, handleCardSave, setCard]);
+
   // A click elsewhere saves an edit in the panel. One still open when the panel closes (Escape or the back gesture
   // in the drawer, or the window crossing its width) is saved the same way.
   const handlePanelLeave = useCallback(() => {
-    for (const comment of commentsRef.current) {
-      const edit = cardsRef.current[comment.clientId]?.edit;
-      if (!edit || busyRef.current[comment.clientId]) continue;
-      if (edit.text.trim() || comment.kind === 'delete') void handleCardSave(comment, edit);
-      else setCard(comment.clientId, null);
+    void saveOpenEdits();
+  }, [saveOpenEdits]);
+
+  /**
+   * Sends: the author gets everything the reviewer has that it does not have yet. What is still being written is
+   * saved first, so a send delivers what is on screen, and a save that fails stops it. Until the service has answered,
+   * nothing counts as sent; a send that fails changes nothing and can be repeated.
+   */
+  const handleSend = useCallback(async () => {
+    if (sendingRef.current) return;
+    const paper = paperRef.current;
+    sendingRef.current = true;
+    setSending(true);
+    setSendError('');
+    try {
+      const failures = failuresRef.current;
+      const noteSaved = await pdfRef.current?.save() !== false;
+      const editsSaved = await Promise.all(saveOpenEdits());
+      await whenIdle();
+      if (paper !== paperRef.current) return;
+      if (!noteSaved || editsSaved.includes(false) || failuresRef.current !== failures) {
+        setSendError(t('One of your comments is not saved.'));
+        return;
+      }
+      const linkToken = tokenRef.current;
+      const who = reviewerRef.current;
+      // Saving what was open can leave nothing to deliver: an edit that put back the text the author has.
+      if (!linkToken || !who || unsentCount(commentsRef.current, unsentDeletionsRef.current) === 0) return;
+      const session: Session = { paper, linkToken, auth: reviewerAuth(who) };
+      const request = sendComments(linkToken, session.auth);
+      deliveringRef.current = request.then(() => undefined, () => undefined);
+      try {
+        const answer = await request;
+        if (paper !== paperRef.current) return;
+        // Everything listed is the author's now. The list is read again, and shows the state the service has.
+        setComments(list => afterSend(list, answer.sentAt));
+        setUnsentDeletions(0);
+        visitRef.current = { comments: new Set(), deletions: 0 };
+        if (loadRef.current) loadRef.current.stale = true;
+        setSent(true);
+        void loadComments();
+      } catch (error) {
+        const signedOut = error instanceof ShareApiError && error.code === 'signed_out';
+        const outcome = await settleFailure(error, session, 'send');
+        if (outcome === 'ended') return;
+        // A guest the service no longer knows may be the account's by now: the list finds out, for the next try.
+        if (outcome === 'missing' && session.auth.participantToken && accountRef.current) void loadComments();
+        // Signed out: the notice above the paper says so, and how to go on.
+        setSendError(sendFailure(outcome === 'missing' || signedOut ? '' : outcome));
+      } finally {
+        deliveringRef.current = null;
+      }
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
     }
-  }, [busyRef, cardsRef, commentsRef, handleCardSave, setCard]);
+  }, [accountRef, commentsRef, loadComments, reviewerRef, saveOpenEdits, setComments, setUnsentDeletions, settleFailure, unsentDeletionsRef, whenIdle]);
 
   const handleCardDelete = useCallback(async (comment: ShareGuestComment) => {
     const paper = paperRef.current;
@@ -1058,11 +1263,86 @@ export function ShareApp() {
     return true;
   }, []);
 
+  /**
+   * Shows another version of the paper, once the note open on the PDF is saved and the version has downloaded. The
+   * version on screen stays until then, and stays for good when the download fails, which a notice says. `reveal` is
+   * a comment to open on the new pages. Choosing the version on screen gives up a download that is under way.
+   */
+  const openVersion = useCallback(async (target: number, reveal?: string) => {
+    const paper = paperRef.current;
+    const linkToken = tokenRef.current;
+    if (!linkToken || !shownRef.current) return;
+    openingRef.current?.abort();
+    openingRef.current = null;
+    setOpening(null);
+    if (target === shownRef.current.version) return;
+    // A note being written belongs to the pages it is on: it is saved there first, and stays open if that fails.
+    if (await pdfRef.current?.save() === false || paper !== paperRef.current || openingRef.current) return;
+    const controller = new AbortController();
+    const current = () => paper === paperRef.current && openingRef.current === controller;
+    openingRef.current = controller;
+    setOpening(target);
+    try {
+      const bytes = await fetchPdf(linkToken, target, controller.signal);
+      // A note begun while the PDF downloaded is finished on the pages it was begun on.
+      while (current() && pdfEditingRef.current) await new Promise<void>(resolve => { editingDoneRef.current.push(resolve); });
+      if (!current()) return;
+      versionRef.current = target;
+      revealRef.current = reveal ?? null;
+      setSelectedId('');
+      setShown({ version: target, bytes });
+      const latest = latestVersion(shareRef.current?.versions ?? []);
+      if (target === latest) setKnownLatest(latest);
+    } catch (error) {
+      if (!current()) return;
+      const outcome = await settleFailure(error, { paper, linkToken }, 'load');
+      if (outcome === 'ended') return;
+      if (outcome === 'missing') {
+        // The link works, so it is this version that is gone: the service no longer keeps its PDF.
+        setNotice(t('Version {n} can no longer be opened.', { n: target }));
+        void refreshShare();
+      } else {
+        setNotice(`${t('Could not open version {n}.', { n: target })} ${outcome}`);
+      }
+    } finally {
+      if (openingRef.current === controller) {
+        openingRef.current = null;
+        setOpening(null);
+      }
+    }
+  }, [pdfEditingRef, refreshShare, setShown, settleFailure, shareRef, shownRef]);
+
+  // Once the new version is on screen: the comment it was opened for is shown on its pages. The keyboard is given the
+  // version menu when the control that asked has gone with the switch (the notice's button, a card that moved).
+  const shownVersion = shown?.version ?? 0;
+  const previousVersionRef = useRef(0);
+  useEffect(() => {
+    const previous = previousVersionRef.current;
+    previousVersionRef.current = shownVersion;
+    const reveal = revealRef.current;
+    revealRef.current = null;
+    if (!previous || !shownVersion || previous === shownVersion) return;
+    const comment = reveal ? commentsRef.current.find(item => item.clientId === reveal) : undefined;
+    const place = comment && placeOn(comment, shownVersion);
+    if (comment && place) {
+      setSelectedId(comment.clientId);
+      showPlace(place.page, place.rect);
+    }
+    if (!document.activeElement || document.activeElement === document.body) (versionMenuRef.current ?? toggleRef.current)?.focus();
+  }, [commentsRef, showPlace, shownVersion]);
+
   const handleSelect = useCallback(async (comment: ShareGuestComment) => {
+    const place = placeOn(comment, versionRef.current);
+    if (!place) {
+      // On another version only: that version opens, with the comment shown on it.
+      setDrawerOpen(false);
+      await openVersion(comment.version, comment.clientId);
+      return;
+    }
     if (!await select(comment.clientId)) return;
     setDrawerOpen(false);
-    pdfRef.current?.showPlace(comment.page, comment.rect);
-  }, [select]);
+    pdfRef.current?.showPlace(place.page, place.rect);
+  }, [openVersion, select]);
 
   const noteActions = useMemo<PdfNoteActions>(() => ({
     // The popover's main action saves the text; nothing here is sent to a task.
@@ -1070,8 +1350,11 @@ export function ShareApp() {
     toggle: () => {},
     remove: (note: Annotation) => removeComment(note.id),
     restore: async (note: Annotation) => {
-      const clientId = await restoreComment({
-        clientId: note.id, kind: toShareKind(note.kind), page: note.page, rect: note.rect, rects: note.rects ?? [], quote: note.quote, body: note.comment,
+      // The comment as it was made: on the version it belongs to, at its own mark. The note on the page may have
+      // stood at a placement, which the author's Papilot finds again for the comment that comes back.
+      const removed = removedRef.current.get(note.id);
+      const clientId = await restoreComment(removed ?? {
+        clientId: note.id, version: versionRef.current, kind: toShareKind(note.kind), page: note.page, rect: note.rect, rects: note.rects ?? [], quote: note.quote, body: note.comment,
       });
       // Open again, as it was when it was deleted, unless another comment has been opened since.
       if (commentsRef.current.some(comment => comment.clientId === clientId)) setSelectedId(current => current || clientId);
@@ -1094,7 +1377,9 @@ export function ShareApp() {
     saveLabel: t('Save comment'),
   }), [busy, commentsRef, handlePdfEditing, removeComment, restoreComment, saveComment, selectedId]);
 
-  const pdfNotes = useMemo(() => comments.map((comment, index) => ({ note: commentToAnnotation(comment), number: index + 1 })), [comments]);
+  // The comments as the version on screen shows them: those with a place on it are marked on its pages.
+  const listed = useMemo(() => commentsOn(comments, shownVersion), [comments, shownVersion]);
+  const pdfNotes = useMemo(() => listed.here.map(({ comment, number, place }) => ({ note: commentToAnnotation(comment, place ?? comment), number })), [listed]);
 
   const shownCards = comments.flatMap(comment => cards[comment.clientId] ?? []);
   // Every text that is not saved, or, with `carried`, every one but the comment a trip to sign in takes along.
@@ -1108,15 +1393,22 @@ export function ShareApp() {
   };
   unsavedWork.current = carried => unsavedTexts.current(carried).length > 0
     || [waitingRef.current, resumedRef.current].some(comment => comment !== null && comment.clientId !== carried?.clientId);
-  // Leaving the page asks first while a save is in flight or text is not saved. The listener is there only when one of
-  // them may be so.
-  const mayAsk = Object.keys(busy).length > 0 || shownCards.some(card => edited(card.edit)) || pdfDrafted || pdfEditing || resumed !== null || nameDialog?.mode === 'join';
+  // What this visit made and the author does not have: a comment it saved that is still pending, or a deletion of a
+  // comment the author has. Comments left unsent by an earlier visit are not this visit's to ask about.
+  unsentWork.current = () => (unsentDeletionsRef.current > 0 && visitRef.current.deletions > 0)
+    || commentsRef.current.some(comment => comment.pending && visitRef.current.comments.has(comment.clientId));
+  // Leaving the page asks first while a save is in flight, text is not saved, or this visit's work is not sent. The
+  // listener is there only when one of them may be so. Each change to what the visit made also changes the comments
+  // or the count of deletions, so this is read again when it matters.
+  const mayAsk = Object.keys(busy).length > 0 || shownCards.some(card => edited(card.edit)) || pdfDrafted || pdfEditing || resumed !== null || nameDialog?.mode === 'join'
+    || sending || (unsentDeletions > 0 && visitRef.current.deletions > 0) || comments.some(comment => comment.pending && visitRef.current.comments.has(comment.clientId));
   useEffect(() => {
     if (!mayAsk) return;
     const ask = (event: BeforeUnloadEvent) => {
-      // Leaving to sign in was the reviewer's choice, made knowing what is unsaved.
+      // Leaving to sign in was the reviewer's choice, made knowing what is unsaved. Signing in sends nothing, and
+      // what is saved is there on the way back.
       if (leavingRef.current) return;
-      if (Object.keys(busyRef.current).length || unsavedWork.current()) event.preventDefault();
+      if (Object.keys(busyRef.current).length || sendingRef.current || unsavedWork.current() || unsentWork.current()) event.preventDefault();
     };
     window.addEventListener('beforeunload', ask);
     return () => window.removeEventListener('beforeunload', ask);
@@ -1129,7 +1421,7 @@ export function ShareApp() {
     setReloadTick(tick => tick + 1);
   }, []);
 
-  if (!share || !pdf) {
+  if (!share || !shown) {
     return (
       <ShareStateScreen
         state={screen}
@@ -1163,6 +1455,46 @@ export function ShareApp() {
           const heading = event.currentTarget.closest('dialog')?.querySelector<HTMLElement>('h2');
           setNotice('');
           (heading ?? toggleRef.current)?.focus();
+        }}
+      >
+        <Icon name="close" size={14}/>
+      </button>
+    </div>
+  );
+
+  // A version the author shared since the page opened. The page stays on the one the reviewer is reading until they
+  // open the new one; closing the notice leaves it in the version menu. The notice waits while a note is being
+  // written on the PDF: a bar above the paper resizes it, and the PDF view lays its pages out again, which takes the
+  // keyboard from the note.
+  const latest = latestVersion(share.versions) ?? shown.version;
+  const newer = latest > knownLatest && latest !== shown.version ? latest : 0;
+  const versionNode = newer > 0 && !pdfEditing && (
+    <div className="share-banner share-version-notice" role="status">
+      <Icon name="info" size={14}/>
+      {/* The button wraps under the text where both do not fit, and the close button keeps its corner. */}
+      <div className="share-banner-body">
+        <span>{t('The author shared version {n}.', { n: newer })}</span>
+        <button
+          type="button"
+          className="button secondary compact"
+          aria-disabled={opening === newer}
+          onClick={() => {
+            if (opening === newer) return;
+            setDrawerOpen(false);
+            void openVersion(newer);
+          }}
+        >
+          {t('Open version {n}', { n: newer })}
+        </button>
+      </div>
+      <button
+        type="button"
+        className="icon-button"
+        aria-label={t('Close')}
+        onClick={event => {
+          const heading = event.currentTarget.closest('dialog')?.querySelector<HTMLElement>('h2');
+          setKnownLatest(newer);
+          (heading ?? versionMenuRef.current ?? toggleRef.current)?.focus();
         }}
       >
         <Icon name="close" size={14}/>
@@ -1206,9 +1538,25 @@ export function ShareApp() {
     </div>
   );
 
+  // What a send would deliver. While there is any, the panel's foot counts it and has the button that sends.
+  const unsent = unsentCount(comments, unsentDeletions);
+  const expires = Date.parse(share.expiresAt);
   const commentsPanel = (
     <CommentsPanel
-      comments={comments}
+      here={listed.here}
+      elsewhere={listed.elsewhere}
+      // A comment on another version can be opened there while the service keeps that version's PDF.
+      openable={new Set(share.versions.filter(version => version.pdf !== null).map(version => version.version))}
+      send={unsent > 0 ? {
+        count: unsent,
+        deletions: unsentDeletions > 0,
+        // The day the link stops working, with the time once that is less than two days away.
+        until: formatWhen(share.expiresAt, expires - Date.now() < 48 * 60 * 60 * 1000),
+        sending,
+        error: sendError,
+        onSend: () => void handleSend(),
+      } : null}
+      sent={sent}
       activeId={selectedId}
       busy={busy}
       cards={cards}
@@ -1228,7 +1576,7 @@ export function ShareApp() {
       deleted={deleted !== null && (deleted.edit !== undefined || !comments.some(comment => comment.clientId === deleted.restoredAs))}
       undoing={undoing}
       // The drawer is modal, so a notice behind it would be neither seen nor announced.
-      notice={narrow && drawerOpen ? noticeNode : null}
+      notice={narrow && drawerOpen ? <>{noticeNode}{versionNode}</> : null}
       onReload={() => void loadComments()}
       onSelect={handleSelect}
       onCardChange={setCard}
@@ -1243,10 +1591,19 @@ export function ShareApp() {
   );
 
   const heading = (
-    <div className="share-heading">
-      <h1 title={share.title}>{share.title}</h1>
-      {share.authorName && <span>{t('Shared by {author}', { author: share.authorName })}</span>}
-    </div>
+    <>
+      <div className="share-heading">
+        <h1 title={share.title}>{share.title}</h1>
+        {share.authorName && <span>{t('Shared by {author}', { author: share.authorName })}</span>}
+      </div>
+      <VersionMenu
+        options={versionOptions(share.versions, shown.version)}
+        shown={shown.version}
+        opening={opening}
+        selectRef={versionMenuRef}
+        onOpen={version => void openVersion(version)}
+      />
+    </>
   );
   const controls = (
     <>
@@ -1275,6 +1632,7 @@ export function ShareApp() {
   return (
     <div className="share-app">
       {!(narrow && drawerOpen) && noticeNode}
+      {!(narrow && drawerOpen) && versionNode}
       {resumedNode}
       {failedNode}
 
@@ -1283,9 +1641,10 @@ export function ShareApp() {
           <Suspense fallback={<div className="review-loading"><p role="status">{t('Opening the PDF…')}</p></div>}>
             <PdfView
               ref={attachPdf}
-              url={`share:${share.shareId}`}
-              pdfKey={share.shareId}
-              data={pdf}
+              // Each version is a document of its own; new marks name the version whose pages they were made on.
+              url={`share:${share.shareId}:${shown.version}`}
+              pdfKey={String(shown.version)}
+              data={shown.bytes}
               useWasm={false}
               wasmUrl={wasmUrl}
               railTools={SHARE_RAIL_TOOLS}

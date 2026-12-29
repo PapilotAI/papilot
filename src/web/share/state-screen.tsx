@@ -1,18 +1,23 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Icon } from '../icons.tsx';
 import { PapilotMark } from '../papilot-mark.tsx';
-import { t } from '../i18n.ts';
+import { t, tn } from '../i18n.ts';
 import { parseShareLinkInput } from './token.ts';
 import type { ShareResolvedTheme } from './theme.ts';
 
-/** `unsaved`: what the reviewer had written and not saved when the link stopped working. */
+/** The comments a reviewer had saved and not sent when the link stopped working, as text. */
+export interface UnsentCopy { count: number; text: string }
+
+/** What a link that stopped working leaves to copy: `unsaved`, what the reviewer had written and not saved, and `unsent`. */
+interface Leftovers { unsaved?: string[]; unsent?: UnsentCopy }
+
 export type ShareScreenState =
   | { kind: 'loading' }
   | { kind: 'missing_token' }
-  | { kind: 'invalid'; unsaved?: string[] }
+  | ({ kind: 'invalid' } & Leftovers)
   | { kind: 'not_ready'; title: string; authorName: string | null }
-  | { kind: 'revoked'; unsaved?: string[] }
-  | { kind: 'expired'; unsaved?: string[] }
+  | ({ kind: 'revoked' } & Leftovers)
+  | ({ kind: 'expired' } & Leftovers)
   | { kind: 'error'; message: string };
 
 /** Text that can no longer be saved, kept on screen so it can be copied. */
@@ -25,6 +30,18 @@ function UnsavedText({ texts }: { texts: string[] | undefined }) {
       {texts.map((text, index) => (
         <textarea key={index} className="share-input" readOnly rows={Math.min(8, text.split('\n').length + 1)} value={text} aria-labelledby={labelId} onFocus={event => event.currentTarget.select()}/>
       ))}
+    </div>
+  );
+}
+
+/** Comments the author never got, and now cannot get: the link takes no send. Kept on screen so they can be copied. */
+function UnsentComments({ unsent }: { unsent: UnsentCopy | undefined }) {
+  const labelId = useId();
+  if (!unsent) return null;
+  return (
+    <div className="share-state-unsent">
+      <p id={labelId}>{tn(unsent.count, '{n} comment was not sent. Copy it to keep it.', '{n} comments were not sent. Copy them to keep them.', { n: unsent.count })}</p>
+      <textarea className="share-input" readOnly rows={Math.min(12, unsent.text.split('\n').length + 1)} value={unsent.text} aria-labelledby={labelId} onFocus={event => event.currentTarget.select()}/>
     </div>
   );
 }
@@ -181,6 +198,7 @@ export function ShareStateScreen({
               {t('The author stopped sharing this paper.')}
             </p>
             <UnsavedText texts={state.unsaved}/>
+            <UnsentComments unsent={state.unsent}/>
           </section>
         ) : state.kind === 'expired' ? (
           <section className="share-state-card" aria-labelledby="share-state-heading">
@@ -192,6 +210,7 @@ export function ShareStateScreen({
               {t('Ask the author for a new link if you still need to review this paper.')}
             </p>
             <UnsavedText texts={state.unsaved}/>
+            <UnsentComments unsent={state.unsent}/>
           </section>
         ) : state.kind === 'invalid' ? (
           <section className="share-state-card" aria-labelledby="share-state-heading">
@@ -203,6 +222,7 @@ export function ShareStateScreen({
               {t('Check that the whole link was copied, or ask the author for a new one.')}
             </p>
             <UnsavedText texts={state.unsaved}/>
+            <UnsentComments unsent={state.unsent}/>
             <div className="share-state-actions">
               <button type="button" className="button secondary" onClick={onOpenPasteLink}>
                 {t('Paste a different link')}

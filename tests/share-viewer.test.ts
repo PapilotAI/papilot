@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
-import { SHARE_HEADER_ACCOUNT, SHARE_HEADER_LINK, SHARE_HEADER_PARTICIPANT, SHARE_LIMITS, SHARE_SIGN_IN_SCOPE, type ShareGuestComment } from '../src/share-contract.ts';
+import { SHARE_HEADER_ACCOUNT, SHARE_HEADER_LINK, SHARE_HEADER_PARTICIPANT, SHARE_LIMITS, SHARE_SIGN_IN_SCOPE, type ShareGuestComment, type ShareGuestVersion } from '../src/share-contract.ts';
 import {
   ACCOUNT_STORAGE_KEY,
   SIGN_IN_HINT_STORAGE_KEY,
@@ -19,12 +19,16 @@ import {
 } from '../src/web/share/account.ts';
 import {
   ShareApiError, claimParticipant, createParticipant, createSession, deleteComment, deleteSession, errorFromResponse, fetchAccount, fetchPdf, fetchShare,
-  linkState, listComments, putComment, renameParticipant,
+  linkState, listComments, putComment, renameParticipant, sendComments,
 } from '../src/web/share/api.ts';
 import {
+  afterSend,
   bodyTooLong,
   characterCount,
   commentToAnnotation,
+  commentsOn,
+  formatWhen,
+  latestVersion,
   markOf,
   markPlace,
   mergeLoaded,
@@ -34,6 +38,11 @@ import {
   normalizeQuote,
   normalizeRect,
   normalizeRects,
+  placeOn,
+  sendState,
+  unsentCount,
+  unsentText,
+  versionOptions,
   withComment,
 } from '../src/web/share/comment-model.ts';
 import {
@@ -252,8 +261,13 @@ function comment(clientId: string, body: string, extra: Partial<ShareGuestCommen
     rects: [[0.1, 0.1, 0.4, 0.2]],
     quote: 'Alpha',
     body,
+    // Made on the first version, and never sent.
+    version: 1,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
+    sentAt: null,
+    pending: true,
+    placements: [],
     ...extra,
   };
 }
@@ -281,11 +295,12 @@ test('comment text and marks are normalized to what the service accepts', () => 
 });
 
 test('a comment keeps its mark between saves and maps onto a workspace note', () => {
-  const saved = comment('c1', 'First', { kind: 'point', page: 2, quote: '' });
-  assert.deepEqual(markOf(saved), { kind: 'point', page: 2, rect: saved.rect, rects: saved.rects, quote: '', body: 'First' });
+  const saved = comment('c1', 'First', { kind: 'point', page: 2, quote: '', version: 3 });
+  assert.deepEqual(markOf(saved), { version: 3, kind: 'point', page: 2, rect: saved.rect, rects: saved.rects, quote: '', body: 'First' }, 'a save names the version the mark was made on');
   assert.equal(markPlace(markOf(saved)), markPlace({ ...markOf(saved), body: 'Second', quote: 'changed' }), 'the place ignores the text');
   assert.notEqual(markPlace(markOf(saved)), markPlace({ ...markOf(saved), page: 3 }));
   assert.notEqual(markPlace(markOf(saved)), markPlace({ ...markOf(saved), kind: null }));
+  assert.notEqual(markPlace(markOf(saved)), markPlace({ ...markOf(saved), version: 2 }), 'the same place on another version is another mark');
 
   const note = commentToAnnotation(saved);
   assert.equal(note.id, 'c1');
@@ -341,6 +356,96 @@ test('a comment being edited stays when another tab deleted it, until its save i
   assert.deepEqual(mergeLoaded(loaded, shown, none, none).map(item => item.clientId), ['a', 'c'], 'with nothing open on it, it leaves');
   // One that the server still lists takes the server's text: the editor holds the reviewer's.
   assert.deepEqual(mergeLoaded([comment('b', 'B from another tab', at(2))], shown, none, new Set(['b'])).map(item => item.body), ['B from another tab']);
+});
+
+const versions = (...kept: boolean[]): ShareGuestVersion[] => kept.map((file, index) => ({
+  version: index + 1, createdAt: `2026-12-${String(18 + index).padStart(2, '0')}T12:00:00.000Z`, pdf: file ? { byteSize: 1000, pageCount: 10 } : null,
+}));
+
+test('a link opens on its newest version, and its menu offers the versions whose PDF is kept', () => {
+  assert.equal(latestVersion([]), null, 'no version until the first upload has finished');
+  assert.equal(latestVersion(versions(true)), 1);
+  assert.equal(latestVersion(versions(true, false, true)), 3);
+
+  const offered = versionOptions(versions(true, false, true), 3);
+  assert.deepEqual(offered.map(option => option.version), [3, 1], 'newest first, without the version whose file is gone');
+  assert.deepEqual(offered.map(option => option.latest), [true, false]);
+  assert.equal(versionOptions(versions(true), 1).length, 1, 'one version is nothing to choose from');
+  assert.equal(versionOptions(versions(false, true), 2).length, 1);
+
+  // The version on screen is named even after its file was dropped, and cannot be chosen again once left.
+  const left = versionOptions(versions(false, true), 1);
+  assert.deepEqual(left.map(option => [option.version, option.openable]), [[2, true], [1, false]]);
+
+  assert.match(formatWhen('2026-12-20T12:00:00.000Z'), /^Dec 2[01], 2026$/);
+  assert.match(formatWhen('2026-12-20T12:00:00.000Z', true), /^Dec 2[01], 2026, \d{1,2}:00\s[AP]M$/);
+  assert.equal(formatWhen('not a time'), '');
+});
+
+test('a comment shows at its mark, at its placement, or under other versions', () => {
+  const placement = { version: 2, page: 4, rect: [0.2, 0.5, 0.6, 0.55] as [number, number, number, number], rects: [[0.2, 0.5, 0.6, 0.55] as [number, number, number, number]] };
+  const made = comment('made', 'Made on version 2', { version: 2, page: 1 });
+  const carried = comment('carried', 'Made on version 1, placed on 2', { version: 1, page: 3, placements: [placement] });
+  const lost = comment('lost', 'Made on version 1, not found on 2', { version: 1 });
+
+  assert.deepEqual(placeOn(made, 2), { page: 1, rect: made.rect, rects: made.rects, from: null });
+  assert.deepEqual(placeOn(carried, 2), { page: 4, rect: placement.rect, rects: placement.rects, from: 1 }, 'where the author\'s Papilot placed it, and where it comes from');
+  assert.equal(placeOn(lost, 2), null);
+  assert.equal(placeOn(made, 1), null, 'a comment made on a later version has no place on an earlier one');
+  assert.deepEqual(placeOn(carried, 1), { page: 3, rect: carried.rect, rects: carried.rects, from: null }, 'on its own version it is at its own mark');
+
+  // On version 2: the two with a place are marked on its pages and numbered first, in the list's order.
+  const onTwo = commentsOn([lost, carried, made], 2);
+  assert.deepEqual(onTwo.here.map(item => [item.comment.clientId, item.number]), [['carried', 1], ['made', 2]]);
+  assert.deepEqual(onTwo.elsewhere.map(item => [item.comment.clientId, item.number, item.place]), [['lost', 3, null]]);
+  // On version 1 the same comments group the other way.
+  const onOne = commentsOn([lost, carried, made], 1);
+  assert.deepEqual(onOne.here.map(item => item.comment.clientId), ['lost', 'carried']);
+  assert.deepEqual(onOne.elsewhere.map(item => [item.comment.clientId, item.number]), [['made', 3]]);
+  assert.deepEqual(commentsOn([], 1), { here: [], elsewhere: [] });
+
+  // The mark on the page is at the placement; the comment's own mark is what a save sends.
+  const note = commentToAnnotation(carried, placeOn(carried, 2)!);
+  assert.deepEqual([note.page, note.rect, note.rects], [4, placement.rect, placement.rects]);
+  assert.deepEqual([markOf(carried).version, markOf(carried).page], [1, 3]);
+});
+
+test('what the author does not have is counted, and a send leaves nothing of it', () => {
+  const fresh = comment('new', 'Never sent');
+  const edited = comment('edited', 'Changed since it was sent', { sentAt: '2026-12-20T10:00:00.000Z', pending: true });
+  const sent = comment('sent', 'As the author has it', { sentAt: '2026-12-20T10:00:00.000Z', pending: false });
+  assert.deepEqual([fresh, edited, sent].map(sendState), ['new', 'edited', 'sent']);
+
+  assert.equal(unsentCount([fresh, edited, sent], 0), 2);
+  assert.equal(unsentCount([sent], 0), 0);
+  assert.equal(unsentCount([sent], 2), 2, 'a deletion the author has not received is delivered by a send too');
+  assert.equal(unsentCount([fresh, sent], 1), 2);
+
+  const after = afterSend([fresh, edited, sent], '2026-12-21T09:00:00.000Z');
+  assert.deepEqual(after.map(sendState), ['sent', 'sent', 'sent']);
+  assert.deepEqual(after.map(item => item.sentAt), ['2026-12-21T09:00:00.000Z', '2026-12-21T09:00:00.000Z', '2026-12-20T10:00:00.000Z'], 'a comment the author had already keeps its time');
+  assert.equal(after[2], sent);
+  assert.equal(unsentCount(after, 0), 0);
+  // Nothing was pending on the service (another tab sent): the comments are the author's, with the times they had.
+  assert.deepEqual(afterSend([edited], null).map(item => [item.pending, item.sentAt]), [[false, '2026-12-20T10:00:00.000Z']]);
+});
+
+test('comments that were never sent are kept as text when the link ends', () => {
+  const list = [
+    comment('a', 'Tighten this.', { page: 2, quote: 'two\nlines' }),
+    comment('b', 'As the author has it', { pending: false, sentAt: '2026-12-20T10:00:00.000Z' }),
+    comment('c', 'Note without a quote', { kind: 'point', page: 0, quote: '', version: 2 }),
+    comment('d', '', { kind: 'delete', page: 4, quote: 'struck out' }),
+    comment('e', 'instead', { kind: 'delete', page: 4, quote: 'replaced' }),
+  ];
+  assert.equal(unsentText(list, false), [
+    'Page 3\n> two\n> lines\nTighten this.',
+    'Page 1\nNote without a quote',
+    'Page 5\n> struck out\nDelete this text',
+    'Page 5\n> replaced\nReplace with: instead',
+  ].join('\n\n'));
+  assert.equal(unsentText(list.slice(0, 3), true), 'Version 1 · Page 3\n> two\n> lines\nTighten this.\n\nVersion 2 · Page 1\nNote without a quote', 'a paper with several versions names each comment\'s');
+  assert.equal(unsentText([list[1]], false), '');
 });
 
 /** Answers `fetch` from a list of responses and records each request. */
@@ -418,7 +523,7 @@ test('a request that gets no answer in time fails as a network failure, except t
 
   // The PDF takes as long as it takes, and still stops when the viewer leaves the paper.
   const leaving = new AbortController();
-  const download = fetchPdf('link-token', leaving.signal);
+  const download = fetchPdf('link-token', 1, leaving.signal);
   assert.equal(timeout.mock.callCount(), 4);
   assert.equal(signals[4], leaving.signal);
   leaving.abort();
@@ -438,17 +543,43 @@ test('the link check tells a dead link from a failed check', async () => {
 test('the comment list is read page by page, with the reviewer\'s name', async () => {
   const participant = { participantId: 'prt_1', displayName: 'Ada' };
   const requests = useFetch(
-    json(200, { participant, comments: [comment('a', 'A')], next: 'cmt_a' }),
-    json(200, { participant, comments: [comment('b', 'B')], next: null }),
+    json(200, { participant, comments: [comment('a', 'A')], unsentDeletions: 2, next: 'cmt_a' }),
+    json(200, { participant, comments: [comment('b', 'B')], unsentDeletions: 2, next: null }),
   );
   const listed = await listComments('link-token', guest);
   assert.deepEqual(listed.comments.map(item => item.clientId), ['a', 'b']);
   assert.deepEqual(listed.participant, participant);
+  assert.equal(listed.unsentDeletions, 2);
   assert.deepEqual(requests.map(request => request.url), [`/api/s/comments?limit=${SHARE_LIMITS.pageSize}`, `/api/s/comments?limit=${SHARE_LIMITS.pageSize}&after=cmt_a`]);
 
   // A cursor that repeats ends the walk instead of looping.
-  useFetch(json(200, { participant, comments: [comment('a', 'A')], next: 'cmt_a' }), json(200, { participant, comments: [], next: 'cmt_a' }));
+  useFetch(json(200, { participant, comments: [comment('a', 'A')], unsentDeletions: 0, next: 'cmt_a' }), json(200, { participant, comments: [], unsentDeletions: 0, next: 'cmt_a' }));
   assert.equal((await listComments('link-token', guest)).comments.length, 1);
+});
+
+test('a version\'s PDF is asked for by its number, a save names its version, and a send posts as the reviewer', async () => {
+  const requests = useFetch(
+    new Response(new Uint8Array([37, 80, 68, 70]), { status: 200 }),
+    failure(404, 'not_found'),
+    json(201, comment('c1', 'Saved', { version: 2 })),
+    json(200, { sentAt: '2026-12-21T09:00:00.000Z', changes: 3 }),
+    json(200, { sentAt: null, changes: 0 }),
+    failure(410, 'expired'),
+  );
+  assert.deepEqual([...await fetchPdf('link-token', 2)], [37, 80, 68, 70]);
+  await assert.rejects(fetchPdf('link-token', 1), { code: 'not_found' }, 'a version whose file is not kept');
+  await putComment('link-token', guest, 'c1', markOf(comment('c1', 'Saved', { version: 2 })));
+  assert.deepEqual(await sendComments('link-token', guest), { sentAt: '2026-12-21T09:00:00.000Z', changes: 3 });
+  assert.deepEqual(await sendComments('link-token', { sessionToken: 'session-1' }), { sentAt: null, changes: 0 }, 'with nothing to deliver, sending again is safe');
+  await assert.rejects(sendComments('link-token', guest), { code: 'expired' });
+
+  assert.deepEqual(requests.map(request => `${request.method} ${request.url}`), [
+    'GET /api/s/pdf?version=2', 'GET /api/s/pdf?version=1', 'PUT /api/s/comments/c1', 'POST /api/s/send', 'POST /api/s/send', 'POST /api/s/send',
+  ]);
+  assert.equal((requests[2].body as { version: number }).version, 2);
+  assert.equal(requests[3].body, undefined, 'a send says nothing but who sends');
+  assert.deepEqual([SHARE_HEADER_LINK, SHARE_HEADER_PARTICIPANT, SHARE_HEADER_ACCOUNT].map(name => requests[3].headers[name] ?? null), ['link-token', 'participant-token', null]);
+  assert.deepEqual([SHARE_HEADER_LINK, SHARE_HEADER_PARTICIPANT, SHARE_HEADER_ACCOUNT].map(name => requests[4].headers[name] ?? null), ['link-token', null, 'session-1']);
 });
 
 /** The tab's sessionStorage, in memory. */
@@ -608,7 +739,13 @@ test('a stored trip that is damaged is no trip, and a damaged comment in it is l
     assert.equal(takeSignInArrival(), null, raw);
     assert.equal(page.address(), `/#${LINK}`);
   }
-  for (const damaged of [{ clientId: '', mark: pending.mark }, { clientId: 'c1' }, { clientId: 'c1', mark: { ...pending.mark, rect: [0, 0, 1] } }, { clientId: 'c1', mark: { ...pending.mark, kind: 'other' } }, { clientId: 'c1', mark: { ...pending.mark, body: 7 } }]) {
+  const { version: _version, ...unversioned } = pending.mark;
+  for (const damaged of [
+    { clientId: '', mark: pending.mark }, { clientId: 'c1' }, { clientId: 'c1', mark: { ...pending.mark, rect: [0, 0, 1] } }, { clientId: 'c1', mark: { ...pending.mark, kind: 'other' } },
+    { clientId: 'c1', mark: { ...pending.mark, body: 7 } },
+    // A comment is on a version of the paper: one that names none, or nothing that could be one, cannot be saved.
+    { clientId: 'c1', mark: unversioned }, { clientId: 'c1', mark: { ...pending.mark, version: 0 } }, { clientId: 'c1', mark: { ...pending.mark, version: '1' } },
+  ]) {
     usePage('https://share.papilot.ai/?code=code-1&state=state-1');
     items.set(SIGN_IN_STORAGE_KEY, JSON.stringify({ ...trip, pending: damaged }));
     assert.deepEqual(takeSignInArrival(), { code: 'code-1', verifier: 'verifier-1', failed: false }, JSON.stringify(damaged));
@@ -685,7 +822,7 @@ test('an account\'s requests carry its session in a header, beside the link and 
     json(200, { participant }),
     json(200, { participant: null }),
     json(200, participant),
-    json(200, { participant: null, comments: [], next: null }),
+    json(200, { participant: null, comments: [], unsentDeletions: 0, next: null }),
     json(200, { signIn: null, account }),
     json(200, { signIn: null, account: null }),
     json(201, { sessionToken: 'session-1', account }),
@@ -699,7 +836,7 @@ test('an account\'s requests carry its session in a header, beside the link and 
   assert.deepEqual(await claimParticipant('link-token', 'session-1', 'participant-token'), { participant });
   assert.deepEqual(await claimParticipant('link-token', 'session-1'), { participant: null });
   assert.deepEqual(await renameParticipant('link-token', session, 'Ada'), participant);
-  assert.deepEqual(await listComments('link-token', session), { participant: null, comments: [] });
+  assert.deepEqual(await listComments('link-token', session), { participant: null, comments: [], unsentDeletions: 0 });
   assert.deepEqual((await fetchAccount('session-1')).account, account);
   assert.equal((await fetchAccount()).account, null);
   assert.equal((await createSession('code-1', 'verifier-1')).sessionToken, 'session-1');

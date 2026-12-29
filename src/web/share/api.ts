@@ -14,6 +14,7 @@ import {
   type ShareParticipantCreateRequest,
   type ShareParticipantCreateResponse,
   type ShareParticipantRef,
+  type ShareSendResponse,
   type ShareSessionCreateRequest,
   type ShareSessionCreateResponse,
 } from '../../share-contract.ts';
@@ -122,8 +123,9 @@ export function fetchShare(linkToken: string, signal?: AbortSignal): Promise<Sha
   return requestJson<ShareGuestView>('/api/s/share', { linkToken, signal });
 }
 
-export async function fetchPdf(linkToken: string, signal?: AbortSignal): Promise<Uint8Array> {
-  return new Uint8Array(await (await request('/api/s/pdf', { linkToken, signal, timeout: false })).arrayBuffer());
+/** The PDF of one version of the paper. A version the service does not have, or whose file it no longer keeps, answers `not_found`. */
+export async function fetchPdf(linkToken: string, version: number, signal?: AbortSignal): Promise<Uint8Array> {
+  return new Uint8Array(await (await request(`/api/s/pdf?version=${version}`, { linkToken, signal, timeout: false })).arrayBuffer());
 }
 
 /** What the link alone opens now. Any other failure (offline, a server error) is thrown: it says nothing about the link. */
@@ -170,8 +172,11 @@ export async function deleteSession(sessionToken: string): Promise<void> {
   await request('/api/account/session', { method: 'DELETE', auth: { sessionToken } });
 }
 
-/** The reviewer's comments, oldest first, with the name the service has for them now. `participant` is null for an account that has not commented here. */
-export async function listComments(linkToken: string, auth: ShareAuth): Promise<Pick<ShareGuestCommentsResponse, 'participant' | 'comments'>> {
+/**
+ * The reviewer's comments, oldest first, with the name the service has for them now and the number of deletions the
+ * author has not received. `participant` is null for an account that has not commented here.
+ */
+export async function listComments(linkToken: string, auth: ShareAuth): Promise<Omit<ShareGuestCommentsResponse, 'next'>> {
   const comments: ShareGuestComment[] = [];
   const seen = new Set<string>();
   let after: string | null = null;
@@ -180,7 +185,7 @@ export async function listComments(linkToken: string, auth: ShareAuth): Promise<
     const page: ShareGuestCommentsResponse = await requestJson<ShareGuestCommentsResponse>(`/api/s/comments${query}`, { linkToken, auth });
     comments.push(...page.comments);
     // A cursor that repeats would never end.
-    if (!page.next || seen.has(page.next)) return { participant: page.participant, comments };
+    if (!page.next || seen.has(page.next)) return { participant: page.participant, comments, unsentDeletions: page.unsentDeletions };
     seen.add(page.next);
     after = page.next;
   }
@@ -193,4 +198,12 @@ export function putComment(linkToken: string, auth: ShareAuth, clientId: string,
 
 export async function deleteComment(linkToken: string, auth: ShareAuth, clientId: string): Promise<void> {
   await request(`/api/s/comments/${encodeURIComponent(clientId)}`, { method: 'DELETE', linkToken, auth });
+}
+
+/**
+ * Delivers to the author everything the reviewer has that the author has not: new comments, changed text, deletions.
+ * With nothing to deliver the answer says so, so sending again after a lost answer is safe.
+ */
+export function sendComments(linkToken: string, auth: ShareAuth): Promise<ShareSendResponse> {
+  return requestJson<ShareSendResponse>('/api/s/send', { method: 'POST', linkToken, auth });
 }
