@@ -254,6 +254,15 @@ test('problem positions survive whole-document draft restoration across file swi
     .update({ effects: setProblemLines.of([21, 40]) }).state
     .update({ changes: { from: 0, to: competingBase.length, insert: competingDraft }, userEvent: 'input.replace' }).state;
   assert.deepEqual(competingRestored.field(problemPositions).positions.map(pos => competingRestored.doc.lineAt(pos).number), [1045, 1064]);
+
+  // Merging >130k line blocks never exceeds JS argument limits.
+  const manyIds = Array.from({ length: 130_000 }, (_, i) => String(i));
+  const manyBase = [...manyIds, 'old'].join('\n');
+  const manyDraft = [...manyIds.flatMap(x => ['+', x]), 'changed'].join('\n');
+  const manyRestored = EditorState.create({ doc: manyBase, extensions: [problemPositions] })
+    .update({ effects: setProblemLines.of([1, 130_000]) }).state
+    .update({ changes: { from: 0, to: manyBase.length, insert: manyDraft }, userEvent: 'input.replace' }).state;
+  assert.deepEqual(manyRestored.field(problemPositions).positions.map(pos => manyRestored.doc.lineAt(pos).number), [2, 260_000]);
 });
 
 test('overview search marks keep full-document literal, NFKD and regex semantics without boundary artifacts', () => {

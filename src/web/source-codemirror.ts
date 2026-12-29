@@ -513,7 +513,8 @@ function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: 
     const byAnchors: LineBlock[] = [], byRun: LineBlock[] = [];
     splitAnchors(byAnchors);
     splitRun(run, byRun);
-    out.push(...(alignedLines(a0, a1, byRun) > alignedLines(a0, a1, byAnchors) ? byRun : byAnchors));
+    const chosen = alignedLines(a0, a1, byRun) > alignedLines(a0, a1, byAnchors) ? byRun : byAnchors;
+    for (const block of chosen) out.push(block);
     return;
   }
   if (run && (!anchors.length || run.len > anchors.length)) { splitRun(run, out); return; }
