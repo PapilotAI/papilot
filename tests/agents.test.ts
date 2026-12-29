@@ -1187,6 +1187,31 @@ test('Claude keeps reply and diagnostic identities separate across reused and re
   assert.equal(new Set([reply, error, plain, diagnostic]).size, 4);
 });
 
+test('Claude deduplicates diagnostic-first replays only within the same kind', () => {
+  for (const uuid of [undefined, 'shared']) {
+    const texts = new ClaudeText();
+    const error = texts.complete('msg', 0, 'Done.', uuid, true);
+    const reply = texts.complete('msg', 0, 'Done.', uuid);
+    assert.notEqual(reply, error);
+    assert.equal(texts.complete('msg', 0, 'Done.', uuid, true), error);
+    assert.equal(texts.complete('msg', 0, 'Done.', uuid), reply);
+    assert.notEqual(texts.complete('msg', 0, 'Next.'), reply);
+  }
+});
+
+test('Claude UUID replays leave the reused stream for its own final', () => {
+  const texts = new ClaudeText();
+  texts.current = 'msg';
+  const first = texts.delta(0, 'Done.');
+  assert.equal(texts.complete('msg', 0, 'Done.', 'first'), first);
+  const second = texts.delta(0, 'Done');
+  assert.equal(texts.complete('msg', 0, 'Done.', 'first'), first);
+  assert.deepEqual([...texts.pendingIds('msg')], [second]);
+  assert.equal(texts.complete('msg', 0, 'Done.', 'second'), second);
+  assert.equal(texts.complete('msg', 0, 'Done.'), second);
+  assert.deepEqual([...texts.pendingIds('msg')], []);
+});
+
 test('Claude keeps successive streams on a reused slot separate through their final envelopes', () => {
   const texts = new ClaudeText();
   texts.current = 'msg';

@@ -2366,9 +2366,77 @@ for (const flag of ['secret', 'isSecret']) {
   }
 }
 
+async function reopenedClaudeTurn(query: (input: any) => AsyncGenerator, answer = 'private-fixture') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-claude-')), file = path.join(dir, 'state.db');
+  const claude = new ClaudeAgent(async () => query as any, () => null);
+  const f = fixture(undefined, { file, claude });
+  try {
+    claude.ready = true;
+    f.workspace.runtimes.claude.authenticated = true;
+    f.store.updateTask(f.task.id, { agent: 'claude' });
+    await claude.request('thread/resume', { threadId: 'thread', cwd: f.task.worktree });
+    const finished = deferred<{ id: string; status: string }>();
+    claude.on('notification', event => { if (event.method === 'turn/completed') finished.resolve(event.params.turn); });
+    claude.on('request', () => f.workspace.answer(f.workspace.snapshot().requests[0].id, { answers: { 0: answer } }));
+    await f.workspace.enqueue(f.task.id, 'Check the proof.', 'ask', false);
+    const turn = await finished.promise;
+    await tick();
+    const reopened = new Store(file);
+    try {
+      return { turn, task: reopened.task(f.task.id), rows: reopened.items(f.task.id) };
+    } finally { reopened.close(); }
+  } finally { f.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+for (const flag of ['secret', 'isSecret']) {
+  for (const uuid of [undefined, 'shared']) {
+    for (const failed of [false, true]) {
+      test(`Claude preserves a reply after a diagnostic and late masking (${flag}, ${uuid ?? 'no UUID'}, ${failed ? 'failure' : 'success'})`, async () => {
+        const { turn, task, rows } = await reopenedClaudeTurn(async function* ({ options }) {
+          const key = { question: 'Key?' };
+          const reply = await options.canUseTool('AskUserQuestion', { questions: [key] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+          const content = 'Rejected ' + reply.updatedInput.answers['Key?'];
+          const message = (text: string) => ({ id: 'msg_reverse', content: [{ type: 'text', text }] });
+          yield { type: 'assistant', uuid, error: 'invalid_request', message: message(content) };
+          yield { type: 'assistant', uuid, message: message('The proof is complete.') };
+          yield { type: 'assistant', message: { id: 'late', content: [
+            { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions: [{ ...key, [flag]: true }] } },
+          ] } };
+          if (failed) yield { type: 'result', subtype: 'error_during_execution', errors: [content] };
+          else yield { type: 'result', subtype: 'success', is_error: false };
+        });
+        assert.equal(turn.status, failed ? 'failed' : 'completed');
+        const messages = rows.filter(item => item.id.startsWith(`${task.id}:${turn.id}:msg_reverse:`));
+        assert.deepEqual(messages.map(item => [item.text, item.status]), [
+          [PRIVATE_TURN_FAILURE.error, 'completed'], ['The proof is complete.', 'completed'],
+        ]);
+        assert.doesNotMatch(JSON.stringify([rows, task]), /private-fixture/);
+      });
+    }
+  }
+}
+
+test('Claude repeated final text closes the reused stream after reopening', async () => {
+  const { turn, task, rows } = await reopenedClaudeTurn(async function* () {
+    const id = 'msg_repeat';
+    for (const [uuid, text] of [['first', 'Done.'], ['second', 'Done']]) {
+      yield { type: 'stream_event', event: { type: 'message_start', message: { id } } };
+      yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } };
+      yield { type: 'assistant', uuid, message: { id, content: [{ type: 'text', text: 'Done.' }] } };
+    }
+    yield { type: 'result', subtype: 'success', is_error: false };
+  });
+  assert.equal(turn.status, 'completed');
+  assert.deepEqual(rows.filter(item => item.status === 'inProgress'), []);
+  const prefix = `${task.id}:${turn.id}:msg_repeat:`;
+  assert.deepEqual(rows.filter(item => item.id.startsWith(prefix)).map(item => [item.id, item.text, item.status]), [
+    [prefix + '0', 'Done.', 'completed'], [prefix + 'stream:1:0', 'Done.', 'completed'],
+  ]);
+  assert.equal(openTurns(rows.map(item => [item]), task).has(turn.id), false);
+});
+
 test('a late Claude question without a tool result folds with a successful turn after reopening', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-question-')), file = path.join(dir, 'state.db');
-  const query = async function* ({ options }: any) {
+  const { turn, task, rows } = await reopenedClaudeTurn(async function* ({ options }) {
     const input = { questions: [{ question: 'Which section?' }] };
     const say = (id: string, text: string) => ({ type: 'assistant', message: { id, content: [{ type: 'text', text }] } });
     yield say('first', 'Checking the introduction.');
@@ -2377,33 +2445,15 @@ test('a late Claude question without a tool result folds with a successful turn 
     yield { type: 'assistant', message: { id: 'late', content: [{ type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input }] } };
     yield say('final', 'Updated the model.');
     yield { type: 'result', subtype: 'success', is_error: false };
-  };
-  const claude = new ClaudeAgent(async () => query as any, () => null);
-  const f = fixture(undefined, { file, claude });
-  try {
-    claude.ready = true;
-    f.workspace.runtimes.claude.authenticated = true;
-    f.store.updateTask(f.task.id, { agent: 'claude' });
-    await claude.request('thread/resume', { threadId: 'thread', cwd: f.task.worktree });
-    const finished = deferred<string>();
-    claude.on('notification', event => { if (event.method === 'turn/completed') finished.resolve(event.params.turn.id); });
-    claude.on('request', () => f.workspace.answer(f.workspace.snapshot().requests[0].id, { answers: { 0: 'Model' } }));
-    await f.workspace.enqueue(f.task.id, 'Update a section.', 'ask', false);
-    const turn = await finished.promise;
-    await tick();
-    const reopened = new Store(file);
-    try {
-      const task = reopened.task(f.task.id), rows = reopened.items(task.id);
-      assert.equal(task.status, 'reviewing');
-      const asked = rows.find(item => item.id === `${task.id}:${turn}:ask`)!;
-      assert.equal(asked.status, 'completed');
-      assert.deepEqual(asked.meta?.answered, [{ question: 'Which section?', answers: ['Model'] }]);
-      const entries = rows.map(item => [item]), open = openTurns(entries, task);
-      assert.equal(open.has(turn), false);
-      const folded = turnProcesses(entries, open);
-      assert.deepEqual([...folded.keys()].map(index => rows[index].text), ['Checking the introduction.', 'Checking the model.']);
-    } finally { reopened.close(); }
-  } finally { f.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  }, 'Model');
+  assert.equal(task.status, 'reviewing');
+  const asked = rows.find(item => item.id === `${task.id}:${turn.id}:ask`)!;
+  assert.equal(asked.status, 'completed');
+  assert.deepEqual(asked.meta?.answered, [{ question: 'Which section?', answers: ['Model'] }]);
+  const entries = rows.map(item => [item]), open = openTurns(entries, task);
+  assert.equal(open.has(turn.id), false);
+  const folded = turnProcesses(entries, open);
+  assert.deepEqual([...folded.keys()].map(index => rows[index].text), ['Checking the introduction.', 'Checking the model.']);
 });
 
 test('a private tool failure stays redacted when respond resolves the request before completing the call', async () => {

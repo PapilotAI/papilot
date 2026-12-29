@@ -3,8 +3,8 @@
 // (thinking and tool blocks also occupy indexes in the stream).
 export class ClaudeText {
   current = '';
-  private blocks = new Map<string, { message: string; text: string }>();
-  private completed = new Set<string>();
+  private pending = new Map<string, { message: string; text: string }>();
+  private completed = new Map<string, { message: string; index: number; text: string; kind: 'reply' | 'error' }>();
   private finals = new Map<string, string>();
 
   // A new stream can reuse a completed slot, even after a UUID-less final.
@@ -17,36 +17,39 @@ export class ClaudeText {
 
   delta(index: number, text: string) {
     const id = this.streamId(this.current, index);
-    const block = this.blocks.get(id) || { message: this.current, text: '' };
-    block.text += text; this.blocks.set(id, block);
+    const block = this.pending.get(id) || { message: this.current, text: '' };
+    block.text += text; this.pending.set(id, block);
     return id;
   }
 
   // A synthetic error may replace partial text instead of completing it
   // verbatim. Earlier completed replies can share the same message ID.
   *pendingIds(message: string) {
-    for (const [id, block] of this.blocks) if (block.message === message && !this.completed.has(id)) yield id;
+    for (const [id, block] of this.pending) if (block.message === message) yield id;
   }
 
   complete(message: string, index: number, text: string, envelope?: string, diagnostic = false) {
-    const slot = `${message}:${index}`;
-    const fallback = envelope ? `${message}:${envelope}:${index}` : slot;
-    const key = envelope && `${diagnostic ? 'error' : 'reply'}:${fallback}`;
+    const kind = diagnostic ? 'error' : 'reply';
+    const fallback = envelope ? `${message}:${envelope}:${index}` : `${message}:${index}`;
+    const key = envelope && `${kind}:${fallback}`;
     if (key && this.finals.has(key)) return this.finals.get(key)!;
-    const matches = [...this.blocks].filter(([, block]) => block.message === message && block.text === text);
-    // A diagnostic can repeat a reply verbatim or reuse its envelope index.
-    const match = matches.find(([id]) => !this.completed.has(id))
-      ?? (diagnostic ? undefined : matches.find(([id]) => id === slot) ?? matches[0]);
-    // A final can replace partial text. Never fall back to the completed
-    // reply when a new stream already owns this slot.
+
+    // The final can revise the active stream's text. Compact envelopes can
+    // also move a streamed block to a different index after thinking or tools.
     const stream = this.streamId(message, index);
-    let id = match?.[0] ?? (stream !== slot && this.blocks.has(stream) ? stream : fallback);
-    if (diagnostic && this.completed.has(id)) {
-      id = `${message}:error:${index}`;
-      for (let n = 2; this.completed.has(id); n++) id = `${message}:error:${n}:${index}`;
+    const active = this.pending.has(stream) ? stream
+      : [...this.pending].find(([, block]) => block.message === message && block.text === text)?.[0];
+    const existing = active ?? [...this.completed].findLast(([, block]) =>
+      block.message === message && block.index === index && block.kind === kind && block.text === text)?.[0];
+
+    // Either kind can arrive first and claim the shared fallback.
+    let id = existing ?? fallback;
+    if (!existing && (this.completed.has(id) || this.pending.has(id))) {
+      id = `${message}:${kind}:${index}`;
+      for (let n = 2; this.completed.has(id); n++) id = `${message}:${kind}:${n}:${index}`;
     }
-    // A final without deltas owns its fallback slot just like a streamed reply.
-    this.completed.add(id);
+    this.pending.delete(id);
+    this.completed.set(id, { message, index, text, kind });
     if (key) this.finals.set(key, id);
     return id;
   }
