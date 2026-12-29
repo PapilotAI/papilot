@@ -146,6 +146,14 @@ export function finishUndoPointer(press: UndoButtonPress, event: Pick<PointerEve
   });
 }
 
+// A failed attempt re-enables the same notice. Treat presses already in
+// progress as busy, retaining the pointer identity until its native click.
+function invalidatePress(press: UndoButtonPress) {
+  if (press.pointerPressSeq) press.pointerPressSeq.seq = null;
+  if (press.enterPressSeq !== undefined) press.enterPressSeq = null;
+  if (press.spacePressSeq !== undefined) press.spacePressSeq = null;
+}
+
 // React can reuse a button across notices. Tab cancels keyboard activation
 // but the browser still sends a click when the held pointer is released.
 // A press that starts while busy (null) must not trigger a retry if the
@@ -183,7 +191,10 @@ export function undoButtonHandlers(press: UndoButtonPress, seq: number | null, a
       if (pointer) press.pointerPressSeq = undefined;
       else press.enterPressSeq = undefined;
       // Assistive technology can send a click without a preceding press.
-      if (seq !== null && (pressed === undefined || pressed === seq)) activate();
+      if (seq !== null && (pressed === undefined || pressed === seq)) {
+        invalidatePress(press);
+        activate();
+      }
     },
   };
 }
@@ -331,7 +342,10 @@ export function SidebarUndoNotice({
           className="sidebar-undo-button"
           aria-disabled={busy || undefined}
           aria-busy={busy || undefined}
-          {...undoButtonHandlers(undoPress.current, busy ? null : notice.seq, () => onUndo(notice))}
+          {...undoButtonHandlers(undoPress.current, busy ? null : notice.seq, () => {
+            invalidatePress(dismissPress.current);
+            onUndo(notice);
+          })}
         >
           {t('Undo')}
         </button>

@@ -1350,6 +1350,108 @@ async function checkReplacedUndo(action, input) {
   }
 }
 
+async function checkPressBeforeUndo(input, reducedMotion) {
+  const { context, page, holds, log } = await setupFixture({ reducedMotion });
+  const pending = Promise.withResolvers();
+  const undo = page.locator('.sidebar-undo-button');
+  try {
+    await archiveTask(page, 't-older');
+    await undo.focus();
+    holds.archive = pending.promise;
+    if (input === 'mouse') {
+      await undo.hover();
+      await page.mouse.down();
+    } else await page.keyboard.down('Space');
+    await page.keyboard.press('Enter');
+    await expect(undo).toBeDisabled();
+    await expect.poll(() => log.archives.length).toBe(2);
+    pending.resolve('fail');
+    await expect(page.getByText('Retry the undo.', { exact: true })).toBeVisible();
+    await expect(undo).toBeEnabled();
+    await expect(undo).toBeFocused();
+    if (input === 'mouse') await page.mouse.up();
+    else {
+      await page.keyboard.down('Space'); // autorepeat after the failure
+      await page.keyboard.up('Space');
+    }
+    await afterRender(page);
+    const restores = () => log.archives.filter(entry => !entry.archived).map(entry => entry.id);
+    assert.deepEqual(restores(), ['t-older'], 'a press predating Undo cannot retry it');
+    if (input === 'mouse') await undo.click();
+    else await page.keyboard.press('Space');
+    await expect(undo).toHaveCount(0);
+    assert.deepEqual(restores(), ['t-older', 't-older']);
+  } finally {
+    pending.resolve();
+    await context.close();
+  }
+}
+
+async function checkSelectedRestoreMenu(target, reducedMotion, external) {
+  const { page, context, holds, log, snapshot } = await setupFixture({ viewport: { width: 820, height: 780 }, reducedMotion });
+  const pending = Promise.withResolvers();
+  try {
+    const opener = page.getByRole('button', { name: 'Show task list' });
+    const sidebar = page.locator('#task-sidebar');
+    const row = sidebar.locator('[data-task="t-older"]');
+    const toggle = sidebar.locator('.archive-toggle');
+    await opener.click();
+    await archiveTask(page, 't-older');
+    const undo = page.locator('.sidebar-undo-button');
+    await expect(undo).toBeVisible();
+    await toggle.click();
+    await row.locator('.task-link').press('Enter');
+    await expect(sidebar).toBeHidden();
+    await opener.click();
+    await expect(row).toHaveClass(/\bactive\b/);
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    if (!external) {
+      holds.archive = pending.promise;
+      await undo.press('Enter');
+      await expect.poll(() => log.archives.length).toBe(2);
+    }
+    const trigger = target === 'actions' ? sidebar.locator('.task-list-tools .more-button') : row.locator('.more-button');
+    const menu = sidebar.locator('[role="menu"]:popover-open');
+    await trigger.press('Enter');
+    await expect(menu.getByRole('menuitem').first()).toBeFocused();
+    if (external) {
+      if (target === 'more') {
+        const restore = menu.getByRole('menuitem', { name: 'Restore task' });
+        await restore.focus();
+        await expect(restore).toBeFocused();
+      }
+      snapshot.tasks.find(task => task.id === 't-older').archivedAt = undefined;
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    } else pending.resolve();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(undo).toHaveCount(0);
+    await expect(row).toHaveClass(/\bactive\b/);
+    await expect(menu).toHaveCount(0);
+    await expect(trigger).toBeEnabled();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await expect(sidebar.locator('.task-search input')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(sidebar).toBeHidden();
+    await expect(opener).toBeFocused();
+    // A pointer click would light-dismiss the stale popover on its own.
+    await opener.press('Enter');
+    await expect(sidebar).toBeVisible();
+    await expect(menu).toHaveCount(0);
+    // Escape outside a still-open menu closes the drawer itself.
+    await trigger.press('Enter');
+    await expect(menu).toHaveCount(1);
+    await toggle.focus();
+    await expect(menu).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(sidebar).toBeHidden();
+    await expect(menu).toHaveCount(0);
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  } finally {
+    pending.resolve();
+    await context.close();
+  }
+}
+
 async function checkOverlappingUndoKeys(replace, reducedMotion) {
   const { context, page, holds, log } = await setupFixture({ reducedMotion });
   const archive = Promise.withResolvers(), restore = Promise.withResolvers();
@@ -2304,6 +2406,10 @@ try {
   await checkReducedMotionUndo();
   for (const fromMenu of [false, true]) await checkRestoreAfterMovingFocus(fromMenu);
   for (const motion of ['no-preference', 'reduce']) {
+    for (const input of ['mouse', 'Space']) await checkPressBeforeUndo(input, motion);
+    for (const external of [false, true]) {
+      for (const target of ['actions', 'more']) await checkSelectedRestoreMenu(target, motion, external);
+    }
     for (const replace of [false, true]) await checkOverlappingUndoKeys(replace, motion);
     for (const timing of ['success', 'external', 'poll-before-failure', 'delayed-timeline']) {
       for (const target of ['actions', 'more']) await checkUndoAfterArchiveSwitch(target, motion, timing, true);

@@ -1,3 +1,9 @@
+// Scope both the bulk and row menus to the list they were opened in. A
+// selected row can stay mounted when a refresh switches archive views.
+export function taskMenuKey(projectId: string | undefined, archived: boolean) {
+  return `${projectId ?? ''}:${archived ? 'archived' : 'current'}`;
+}
+
 export function lostTaskListFocus(previous: Element, doc: Pick<Document, 'activeElement' | 'body'>): boolean {
   const active = doc.activeElement;
   if (active && active !== doc.body && active !== previous) return false;

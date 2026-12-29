@@ -10,7 +10,7 @@ import {
   isPointerActivatedClick,
   type RowVerticalGeometry,
 } from '../src/web/sidebar-shift-guard.ts';
-import { lostTaskListFocus } from '../src/web/focus.ts';
+import { lostTaskListFocus, taskMenuKey } from '../src/web/focus.ts';
 import { afterArchive, canRestoreUndoFocus, sameNavigation, PausableDismissTimer, SIDEBAR_UNDO_DURATION_MS, finishUndoPointer, undoButtonHandlers, type UndoButtonPress } from '../src/web/sidebar-undo-notice.tsx';
 import {
   NoteResultsCache,
@@ -1082,6 +1082,45 @@ for (const action of ['Undo', 'Dismiss']) {
   });
 }
 
+for (const input of ['mouse', 'Space', 'Enter']) {
+  test(`a held ${input} cannot retry a failed Undo on the same notice`, () => {
+    const press: UndoButtonPress = {};
+    let calls = 0;
+    const button = undoButtonHandlers(press, 1, () => calls++);
+    const enter = { key: 'Enter', repeat: false, preventDefault: assert.fail };
+    const space = { ...enter, key: ' ' };
+    if (input === 'mouse') button.onPointerDown(mouseDown);
+    else button.onKeyDown(input === 'Space' ? space : enter);
+    // Enter activates with the pointer or Space held. A pointer click can
+    // likewise start the attempt while a keyboard press is outstanding.
+    if (input === 'Enter') {
+      button.onPointerDown(mouseDown);
+      button.onClick(mouseClick);
+    } else {
+      button.onKeyDown(enter);
+      button.onClick(keyboardClick);
+      button.onKeyUp(enter);
+    }
+    assert.equal(calls, 1);
+    if (input === 'mouse') button.onClick(mouseClick);
+    else {
+      let prevented = false;
+      const key = input === 'Space' ? space : enter;
+      button.onKeyDown({ ...key, repeat: true, preventDefault: () => { prevented = true; } });
+      if (input === 'Space') button.onKeyUp({ ...space, preventDefault: () => { prevented = true; } });
+      assert.ok(prevented);
+      if (input === 'Enter') {
+        button.onClick(keyboardClick);
+        button.onKeyUp(enter);
+      }
+    }
+    assert.equal(calls, 1);
+    button.onKeyDown(enter);
+    button.onClick(keyboardClick);
+    assert.equal(calls, 2);
+  });
+}
+
 for (const outcome of ['replacement', 'failure']) {
   test(`releasing Enter cannot unlock Space held through Undo ${outcome}`, () => {
     const press: UndoButtonPress = {};
@@ -1207,6 +1246,13 @@ test('Undo accepts only the automatic deselection on the original workspace page
     assert.ok(!sameNavigation(expected, { ...cleared, page: page === 'library' ? 'git' : 'library' }));
     assert.ok(!sameNavigation(expected, { ...cleared, navSeq: 13 }), 'leaving and returning counts as navigation');
   }
+});
+
+test('bulk and row menu identity changes with the list even when its selected task survives', () => {
+  const archived = taskMenuKey('paper', true);
+  assert.equal(archived, taskMenuKey('paper', true));
+  assert.notEqual(archived, taskMenuKey('paper', false));
+  assert.notEqual(archived, taskMenuKey('other', true));
 });
 
 test('task list recovers focus from closed menus and removed rows without overriding new focus', () => {

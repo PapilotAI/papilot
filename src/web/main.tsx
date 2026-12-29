@@ -38,7 +38,7 @@ import { readPlace, savePlace } from './places.ts';
 import { ModeSwitch, type PdfMode } from './mode-switch.tsx';
 import { ReviewFrame, type ReviewSources } from './review-frame.tsx';
 import { AiReviewView } from './ai-review.tsx';
-import { keepDialogFocus, lostTaskListFocus } from './focus.ts';
+import { keepDialogFocus, lostTaskListFocus, taskMenuKey } from './focus.ts';
 import { DeleteTaskDialog } from './task-dialog.tsx';
 import { BulkTaskDialog, type BulkTaskAction } from './bulk-task-dialog.tsx';
 import { ActionMenu } from './action-menu.tsx';
@@ -1916,6 +1916,13 @@ function App() {
     }
   }, [renaming, renameVisible]);
   const sidebarShown = narrow ? sidebar : sidebarVisible;
+  const menuKey = taskMenuKey(project?.id, showArchived);
+  useLayoutEffect(() => {
+    // Closing the drawer hides its contents but leaves native popovers mounted.
+    if (!sidebarShown && 'popover' in HTMLElement.prototype) {
+      sidebarRef.current?.querySelectorAll<HTMLElement>('.action-menu:popover-open').forEach(menu => menu.hidePopover());
+    }
+  }, [sidebarShown]);
   // Keep an open drawer visible until React moves Undo. Otherwise the desktop
   // media query can hide its focused button before the notice ref detaches.
   const sidebarCollapsed = onboardingOpen || (!sidebarVisible && !sidebarShown);
@@ -4312,7 +4319,7 @@ function App() {
             archivePress.current = null;
             navigateArchiveView(destination ?? !showArchived);
           }}><Icon name="archive" size={15}/></button>
-        <ActionMenu label={t('Task list actions')} disabled={!listedTasks.length || !online} actions={[
+        <ActionMenu key={menuKey} label={t('Task list actions')} disabled={!listedTasks.length || !online} actions={[
           ...(!showArchived ? [{ label: t('Archive all tasks…'), icon: 'archive', select: () => openBulkAction('archive') }] : []),
           { label: showArchived ? t('Delete all archived tasks…') : t('Delete all current tasks…'), icon: 'trash', danger: true, select: () => openBulkAction('delete') },
         ]}/>
@@ -4371,7 +4378,7 @@ function App() {
               onClick={event => { if (!pinDisabled) void pinTask(row, event.currentTarget); }}><Icon name="pin"/></button>}
             <div className="task-row-actions">
               {row.review?.counts?.pending ? <span className="task-badge" title={tn(row.review.counts.pending, '{n} change to decide', '{n} changes to decide')}>{row.review.counts.pending}</span> : null}
-              <ActionMenu label={t('Task actions for {title}', { title: row.title })} actions={[
+              <ActionMenu key={menuKey} label={t('Task actions for {title}', { title: row.title })} actions={[
                 ...(row.status === 'deleting' ? [] : [{ label: t('Rename…'), icon: 'pencil', select: () => beginRename(row) }]),
                 ...(row.status === 'deleting' ? [] : [{ label: row.titleGeneration === 'pending' ? t('Generating task title…') : row.titleGeneration === 'failed' ? t('Retry title generation') : t('Generate task title'), icon: 'spark', disabled: row.titleGeneration === 'pending' || pendingActions.has('/tasks/' + row.id), select: () => void action('/tasks/' + row.id + '/title') }]),
                 ...(canPin ? [{ label: pinLabel, icon: pinned ? 'unpin' : 'pin', disabled: pinDisabled, select: () => void pinTask(row) }] : []),
