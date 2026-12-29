@@ -1,10 +1,10 @@
-import { ChangeSet, Compartment, EditorState, Prec, RangeSet, StateEffect, StateField, Text, type ChangeDesc, type Extension } from '@codemirror/state';
+import { ChangeSet, CharCategory, Compartment, EditorState, Prec, RangeSet, StateEffect, StateField, Text, type ChangeDesc, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, GutterMarker, ViewPlugin, WidgetType, drawSelection, gutter, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { acceptCompletion, autocompletion, closeCompletion, completionKeymap, startCompletion } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, bracketMatching, syntaxHighlighting } from '@codemirror/language';
 import { getSearchQuery, highlightSelectionMatches, search, searchKeymap, searchPanelOpen } from '@codemirror/search';
-import { Chunk } from '@codemirror/merge';
+import { Chunk, diff } from '@codemirror/merge';
 import { tags } from '@lezer/highlight';
 import type { SourceCompletionContext } from '../shared.ts';
 import { personHue } from './overleaf-presence.ts';
@@ -332,17 +332,23 @@ export function changedLines(base: Text, doc: Text, chunks = Chunk.build(base, d
   });
 }
 
-function mapPosition(fromDoc: Text, toDoc: Text, pos: number) {
-  let delta = 0;
-  for (const chunk of Chunk.build(fromDoc, toDoc)) {
-    if (pos < chunk.fromA) break;
-    if (pos < chunk.toA) {
-      const target = chunk.fromB + Math.min(pos - chunk.fromA, Math.max(0, chunk.toB - chunk.fromB));
-      return Math.max(0, Math.min(toDoc.length, target));
+function mapPositions(fromDoc: Text, toDoc: Text, positions: number[]) {
+  if (!positions.length) return positions;
+  const changes = diff(fromDoc.toString(), toDoc.toString(), { timeout: 100 });
+  return positions.map(pos => {
+    let delta = 0;
+    for (const change of changes) {
+      if (pos < change.fromA) break;
+      if (change.fromA === change.toA) {
+        if (pos === change.fromA) return Math.max(0, Math.min(toDoc.length, change.toB));
+      } else if (pos < change.toA) {
+        const target = change.fromB + Math.min(pos - change.fromA, change.toB - change.fromB);
+        return Math.max(0, Math.min(toDoc.length, target));
+      }
+      delta = change.toB - change.toA;
     }
-    delta = chunk.toB - chunk.toA;
-  }
-  return Math.max(0, Math.min(toDoc.length, pos + delta));
+    return Math.max(0, Math.min(toDoc.length, pos + delta));
+  });
 }
 
 export const markCompileBase = StateEffect.define<void>();
@@ -353,7 +359,7 @@ export const problemPositions = StateField.define<{ source: number[]; positions:
     let { source, positions, compileDoc, compileMap } = value;
     if (tr.docChanged) {
       if (tr.isUserEvent('input.replace')) {
-        positions = positions.map(pos => mapPosition(tr.startState.doc, tr.newDoc, pos));
+        positions = mapPositions(tr.startState.doc, tr.newDoc, positions);
         compileMap = null;
       } else {
         positions = positions.map(pos => tr.changes.mapPos(pos, 1));
@@ -366,12 +372,12 @@ export const problemPositions = StateField.define<{ source: number[]; positions:
         compileMap = ChangeSet.empty(tr.newDoc.length);
       } else if (effect.is(setProblemLines)) {
         source = effect.value;
-        positions = source
+        const offsets = source
           .filter(n => n >= 1 && n <= compileDoc.lines)
-          .map(n => {
-            const offset = compileDoc.line(n).from;
-            return compileMap ? compileMap.mapPos(offset, 1) : mapPosition(compileDoc, tr.newDoc, offset);
-          });
+          .map(n => compileDoc.line(n).from);
+        positions = compileMap
+          ? offsets.map(offset => compileMap!.mapPos(offset, 1))
+          : mapPositions(compileDoc, tr.newDoc, offsets);
       }
     }
     if (source === value.source && positions === value.positions && compileDoc === value.compileDoc && compileMap === value.compileMap) return value;
@@ -379,11 +385,47 @@ export const problemPositions = StateField.define<{ source: number[]; positions:
   },
 });
 
+const MAX_SEARCH_MARKS = 600;
 const SEARCH_SLICE = 64_000;
+const flatDocs = new WeakMap<Text, string>();
 
-// Scan at most one time-bounded slice of non-empty search matches with a strict
-// character cap (so multi-MB single lines never stall a frame) and boundary
-// overlap (so matches crossing a slice edge are still found).
+function flatText(doc: Text): string {
+  let text = flatDocs.get(doc);
+  if (text === undefined) {
+    text = doc.toString();
+    flatDocs.set(doc, text);
+  }
+  return text;
+}
+
+function codePointBefore(text: string, pos: number) {
+  if (pos <= 0) return '';
+  const code = text.charCodeAt(pos - 1);
+  if (code >= 0xdc00 && code <= 0xdfff && pos >= 2) {
+    const hi = text.charCodeAt(pos - 2);
+    if (hi >= 0xd800 && hi <= 0xdbff) return text.slice(pos - 2, pos);
+  }
+  return text[pos - 1];
+}
+
+function codePointAtPos(text: string, pos: number) {
+  if (pos >= text.length) return '';
+  return String.fromCodePoint(text.codePointAt(pos)!);
+}
+
+function isWholeWord(text: string, from: number, to: number, cat: (ch: string) => CharCategory) {
+  return (cat(codePointBefore(text, from)) !== CharCategory.Word || cat(codePointAtPos(text, from)) !== CharCategory.Word)
+    && (cat(codePointAtPos(text, to)) !== CharCategory.Word || cat(codePointBefore(text, to)) !== CharCategory.Word);
+}
+
+// Scan one time-bounded slice of non-empty overview search marks.
+// - Literal queries slice CodeMirror's NFKD SearchCursor to 64 KB windows with
+//   full pattern overlap so large documents never stall a frame and long
+//   boundary-crossing matches stay intact.
+// - Regex queries run native RegExp against the cached full-document string so
+//   anchors, lookarounds and multi-line matches keep exact full-document
+//   semantics without artificial slice-boundary artifacts, yielding between
+//   matches when the budget elapses.
 export function scanSearchSlice(
   state: EditorState,
   from: number,
@@ -392,15 +434,55 @@ export function scanSearchSlice(
   budgetMs = 8,
 ): { nextFrom: number; done: boolean } {
   if (!query.valid) return { nextFrom: state.doc.length + 1, done: true };
-  const { doc } = state, stride = Math.max(1, Math.floor(doc.lines / 600));
-  const overlap = query.regexp ? 256 : Math.max(0, Math.min(query.search.length - 1, 2048));
+  const { doc } = state, stride = Math.max(1, Math.ceil(doc.lines / MAX_SEARCH_MARKS));
   const started = performance.now();
-  while (from <= doc.length && offsets.length < 600) {
-    const sliceEnd = Math.min(doc.length, from + SEARCH_SLICE);
-    let pos = from;
-    while (pos <= sliceEnd && offsets.length < 600) {
+
+  if (query.regexp) {
+    let re: RegExp;
+    try {
+      re = new RegExp(query.search, query.caseSensitive ? 'gmu' : 'gmui');
+    } catch {
+      return { nextFrom: doc.length + 1, done: true };
+    }
+    const text = flatText(doc);
+    const wordAt = query.wholeWord ? state.charCategorizer(state.selection.main.head) : null;
+    let pos = from, checks = 0;
+    while (pos <= text.length && offsets.length < MAX_SEARCH_MARKS) {
+      re.lastIndex = pos;
+      const match = re.exec(text);
+      if (!match) return { nextFrom: doc.length + 1, done: true };
+      const matchFrom = match.index, matchTo = matchFrom + match[0].length;
+      if (matchFrom < matchTo
+        && (!wordAt || isWholeWord(text, matchFrom, matchTo, wordAt))
+        && (!query.test || query.test(match[0], state, matchFrom, matchTo))) {
+        const line = doc.lineAt(matchFrom);
+        const prevLine = offsets.length ? doc.lineAt(offsets[offsets.length - 1]).number : 0;
+        if (line.number > prevLine) offsets.push(matchFrom);
+        const nextLine = line.number + stride;
+        if (nextLine > doc.lines) return { nextFrom: doc.length + 1, done: true };
+        pos = Math.max(matchTo, doc.line(nextLine).from);
+      } else if (matchFrom < matchTo) {
+        pos = matchTo;
+      } else {
+        if (matchFrom >= text.length) return { nextFrom: doc.length + 1, done: true };
+        const cp = text.codePointAt(matchFrom)!;
+        pos = matchFrom + (cp > 0xffff ? 2 : 1);
+      }
+      if (((++checks & 15) === 0 || budgetMs <= 0) && performance.now() - started >= budgetMs) {
+        return { nextFrom: pos, done: false };
+      }
+    }
+    return { nextFrom: doc.length + 1, done: true };
+  }
+
+  const overlap = Math.max(16, query.search.length * 3);
+  const sliceSize = Math.max(SEARCH_SLICE, overlap * 2);
+  while (from <= doc.length && offsets.length < MAX_SEARCH_MARKS) {
+    const sliceEnd = Math.min(doc.length, from + sliceSize);
+    let pos = from, exhausted = false;
+    while (pos <= sliceEnd && offsets.length < MAX_SEARCH_MARKS) {
       const match = query.getCursor(state, pos, sliceEnd).next();
-      if (match.done) break;
+      if (match.done) { exhausted = true; break; }
       if (match.value.from < match.value.to) {
         const line = doc.lineAt(match.value.from);
         const prevLine = offsets.length ? doc.lineAt(offsets[offsets.length - 1]).number : 0;
@@ -413,8 +495,10 @@ export function scanSearchSlice(
       }
       if (performance.now() - started >= budgetMs) return { nextFrom: pos, done: false };
     }
-    if (sliceEnd >= doc.length || offsets.length >= 600) return { nextFrom: doc.length + 1, done: true };
-    from = Math.max(from + 1, sliceEnd - overlap);
+    if (offsets.length >= MAX_SEARCH_MARKS || (exhausted && sliceEnd >= doc.length) || pos > doc.length) {
+      return { nextFrom: doc.length + 1, done: true };
+    }
+    from = exhausted ? Math.max(pos, from + 1, sliceEnd - overlap) : pos;
     if (performance.now() - started >= budgetMs) return { nextFrom: from, done: false };
   }
   return { nextFrom: doc.length + 1, done: true };
@@ -424,9 +508,9 @@ export function scanSearchSlice(
 export function searchMarkOffsets(state: EditorState, query = getSearchQuery(state)): number[] {
   const offsets: number[] = [];
   let cursor = 0;
-  for (let steps = 0; steps < 64; steps++) {
-    const { nextFrom, done } = scanSearchSlice(state, cursor, offsets, query, 16);
-    if (done) break;
+  for (;;) {
+    const { nextFrom, done } = scanSearchSlice(state, cursor, offsets, query, Number.POSITIVE_INFINITY);
+    if (done || nextFrom <= cursor) break;
     cursor = nextFrom;
   }
   return offsets;

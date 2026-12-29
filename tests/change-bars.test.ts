@@ -108,6 +108,15 @@ test('problem positions survive whole-document draft restoration across file swi
     userEvent: 'input.replace',
   }).state;
   assert.deepEqual(lengthenedAbove.field(problemPositions).positions.map(pos => lengthenedAbove.doc.lineAt(pos).number), [2]);
+
+  // Unchanged interior lines survive nearby edits merged into the same diff hunk.
+  const interior = EditorState.create({ doc: 'alpha\nx\ngamma', extensions: changeBars(text('alpha\nx\ngamma')) })
+    .update({ effects: setProblemLines.of([2]) }).state;
+  const restoredInterior = interior.update({
+    changes: { from: 0, to: interior.doc.length, insert: 'alpha\nnew\nx\nGAMMA' },
+    userEvent: 'input.replace',
+  }).state;
+  assert.deepEqual(restoredInterior.field(problemPositions).positions.map(pos => restoredInterior.doc.lineAt(pos).number), [3]);
 });
 
 test('absent search slices yield within a tight budget on large documents and huge single lines', () => {
@@ -128,10 +137,55 @@ test('absent search slices yield within a tight budget on large documents and hu
   assert.equal(singleOffsets.length, 0);
   assert.equal(singleFirst.done, false, '1MB single-line absent search yields in slices');
 
-  // Matches crossing a 64 KB slice boundary must still be found in both literal and regex mode.
+  // Regex on a 1MB single line stays fast and finds trailing matches without stalling.
+  const singleRegexDoc = EditorState.create({ doc: 'x'.repeat(1_000_000) + 'Z', extensions: [search()] });
+  const regexStarted = performance.now();
+  const singleRegexMarks = searchMarkOffsets(singleRegexDoc, new SearchQuery({ search: '\\s|Z', regexp: true }));
+  const regexElapsed = performance.now() - regexStarted;
+  assert.deepEqual(singleRegexMarks, [1_000_000]);
+  assert.ok(regexElapsed < 100, `1MB single-line regex stayed fast (took ${regexElapsed.toFixed(1)}ms)`);
+
+  // Matches crossing a 64 KB boundary must be found for both long literals and regexes,
+  // and artificial boundaries must not invent false anchor or lookahead matches.
   const crossing = EditorState.create({ doc: 'x'.repeat(63_999) + 'AB\nCD', extensions: [search()] });
   assert.deepEqual(searchMarkOffsets(crossing, new SearchQuery({ search: 'AB\nCD', literal: true })), [63_999]);
   assert.deepEqual(searchMarkOffsets(crossing, new SearchQuery({ search: 'AB\\nCD', regexp: true })), [63_999]);
+
+  const noFakeBoundary = EditorState.create({ doc: 'x'.repeat(63_999) + 'AZ', extensions: [search()] });
+  assert.deepEqual(searchMarkOffsets(noFakeBoundary, new SearchQuery({ search: 'A$', regexp: true })), []);
+  assert.deepEqual(searchMarkOffsets(noFakeBoundary, new SearchQuery({ search: 'A(?!Z)', regexp: true })), []);
+
+  const longRegex = EditorState.create({ doc: 'x'.repeat(63_700) + 'A' + 'x'.repeat(350) + 'Z', extensions: [search()] });
+  assert.deepEqual(searchMarkOffsets(longRegex, new SearchQuery({ search: 'Ax+Z', regexp: true })), [63_700]);
+
+  const longNeedle = 'A' + 'x'.repeat(3_100) + 'Z';
+  const longLiteral = EditorState.create({ doc: 'x'.repeat(61_000) + longNeedle, extensions: [search()] });
+  assert.deepEqual(searchMarkOffsets(longLiteral, new SearchQuery({ search: longNeedle, literal: true })), [61_000]);
+
+  // Zero-budget stepping through mixed zero-width/multiline regexes preserves matches.
+  const mixedBoundary = EditorState.create({ doc: 'x'.repeat(63_998) + 'A\nB\nZ', extensions: [search()] });
+  const mixedQuery = new SearchQuery({ search: '$|A\\nB', regexp: true });
+  const stepped: number[] = [];
+  let cursor = 0;
+  for (;;) {
+    const res = scanSearchSlice(mixedBoundary, cursor, stepped, mixedQuery, 0);
+    if (res.done || res.nextFrom <= cursor) break;
+    cursor = res.nextFrom;
+  }
+  assert.deepEqual(stepped, [63_998]);
+});
+
+test('dense search marks sample across the full document without dropping the tail', () => {
+  const dense = EditorState.create({ doc: Array.from({ length: 1_199 }, () => 'a').join('\n'), extensions: [search()] });
+  for (const query of [
+    new SearchQuery({ search: 'a', literal: true }),
+    new SearchQuery({ search: 'a', regexp: true }),
+  ]) {
+    const marks = searchMarkOffsets(dense, query);
+    assert.ok(marks.length <= 600);
+    assert.equal(dense.doc.lineAt(marks[0]).number, 1);
+    assert.equal(dense.doc.lineAt(marks[marks.length - 1]).number, 1_199);
+  }
 });
 
 test('mixed zero-width regexes still collect real matches on the same line', () => {
