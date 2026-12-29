@@ -395,10 +395,9 @@ try {
     await expect(banner.locator('[data-sync-action="diff"]')).toHaveCount(0);
     await expect(banner.locator('[data-sync-action="notify"]')).toHaveCount(0);
     await expect(page.locator('dialog[data-task-sync-dialog]')).toHaveCount(0);
-    const syncMain = banner.locator('[data-sync-action="context"]');
     const syncTrigger = banner.getByRole('button', { name: 'Sync options', exact: true });
-    await expect(syncMain).toHaveText('Sync');
     await expect(syncTrigger).toBeVisible();
+    await expect(syncTrigger).toContainText('Sync');
     await expect(banner.getByRole('button', { name: 'Dismiss' })).toBeVisible();
     const bannerBox = await banner.boundingBox();
     assert.ok(bannerBox && bannerBox.x >= 0 && bannerBox.x + bannerBox.width <= viewport.width,
@@ -457,8 +456,8 @@ try {
     }
 
     if (label !== 'mobile') {
-      // Click primary Sync: banner disappears, removable chip (with Notify agent) appears in composer, and compact sync event appears in timeline.
-      await syncMain.click();
+      // Choose Sync from the Sync menu: banner disappears, removable chip (with Notify agent) appears in composer, and compact sync event appears in timeline.
+      await clickSyncMenuAction(page, banner, 'Sync');
       await expect(banner).toHaveCount(0);
       const chip = page.locator('[data-pending-sync-chip]');
       await expect(chip).toBeVisible();
@@ -524,7 +523,7 @@ try {
     await expect(banner.getByRole('alert')).toHaveText(failure.json.error);
     await page.screenshot({ animations: 'disabled', path: 'test-results/cross-task-sync-preview-error.png' });
     await page.locator('.task-list .task-title', { hasText: 'Tighten intro claims' }).first().click();
-    await expect(banner.locator('[data-sync-action="context"]')).toBeVisible();
+    await expect(banner.getByRole('button', { name: 'Sync options', exact: true })).toBeVisible();
     await expect(banner.getByRole('alert')).toHaveCount(0);
     await page.locator('.task-list .task-title', { hasText: 'Revise method section' }).first().click();
     await expect(banner.getByRole('alert')).toHaveText(failure.json.error);
@@ -536,7 +535,7 @@ try {
     await expect(banner.getByRole('alert')).toHaveText(failure.json.error);
     state.previewFailure = undefined;
     await banner.getByRole('button', { name: 'Retry' }).click();
-    await expect(banner.locator('[data-sync-action="context"]')).toBeVisible();
+    await expect(banner.getByRole('button', { name: 'Sync options', exact: true })).toBeVisible();
     await expect(banner.getByRole('alert')).toHaveCount(0);
     state.previewFailure = { ...failure, status: 404 };
     state.manuscriptRevision++;
@@ -599,7 +598,7 @@ try {
     state = makeInitialState();
     const page = await openTaskPage('task-b', { viewport: { width: 1280, height: 820 } });
     const banner = page.locator('[data-task-sync-banner]');
-    const pull = banner.locator('[data-sync-action="context"]');
+    const pull = banner.getByRole('button', { name: 'Sync options', exact: true });
     const gate = Promise.withResolvers();
     await page.route('**/sync-manuscript', async route => {
       await gate.promise;
@@ -607,7 +606,7 @@ try {
     });
     await expect(banner).toContainText('+2');
     const submitted = page.waitForRequest(req => req.url().endsWith('/sync-manuscript'));
-    await pull.click();
+    await clickSyncMenuAction(page, banner, 'Sync');
     await submitted;
     state.added = 9;
     state.tree = 'tree-9';
@@ -641,7 +640,7 @@ try {
     if (resolution === 'revert') {
       state.aheadTasks.delete('task-b');
     } else {
-      await banner.locator('[data-sync-action="context"]').click();
+      await clickSyncMenuAction(page, banner, 'Sync');
       await chip.getByRole('button', { name: 'Remove synced context' }).click();
       await expect(chip).toHaveCount(0);
     }
@@ -674,7 +673,7 @@ try {
     state.aheadTasks.add('task-b');
     state.tree = 'tree-later';
     state.manuscriptRevision++;
-    await banner.locator('[data-sync-action="context"]').click();
+    await clickSyncMenuAction(page, banner, 'Sync');
     await expect(banner).toHaveCount(0);
     await expect(chip.getByRole('alert')).toContainText('Queue unavailable');
     await chip.getByRole('button', { name: 'Remove synced context' }).click();
@@ -696,7 +695,7 @@ try {
     const page = await openTaskPage('task-b', { viewport: { width: 390, height: 844 }, colorScheme: 'light' });
     const banner = page.locator('[data-task-sync-banner]');
     await expect(banner).toBeVisible();
-    await banner.locator('[data-sync-action="context"]').click();
+    await clickSyncMenuAction(page, banner, 'Sync');
     await expect(banner).toHaveCount(0);
     const chip = page.locator('[data-pending-sync-chip] .task-sync-chip');
     const removeBtn = chip.locator('.task-sync-chip-remove');

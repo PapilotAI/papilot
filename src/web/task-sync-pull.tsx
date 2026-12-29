@@ -208,40 +208,30 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
             )}
           </div>
           <div className="task-sync-banner-actions">
-            <div className="task-sync-split">
-              <button
-                type="button"
-                className="task-sync-btn primary task-sync-split-main"
-                data-sync-action="context"
-                disabled={busy !== null || disabled}
-                onClick={() => void runSync('context')}
-              >
-                {busy === 'notify' ? t('Notifying…') : busy === 'context' ? t('Syncing…') : t('Sync')}
-              </button>
-              <ActionMenu
-                align="end"
-                label={t('Sync options')}
-                className="task-sync-btn primary task-sync-split-trigger"
-                menuClassName="task-sync-menu"
-                disabled={busy !== null || disabled}
-                actions={[
-                  {
-                    id: 'context',
-                    label: t('Sync'),
-                    detail: t('Update files for your next message'),
-                    select: () => void runSync('context'),
-                  },
-                  {
-                    id: 'notify',
-                    label: t('Sync & notify agent'),
-                    detail: t('Update files and ask the agent to check them now'),
-                    select: () => void runSync('notify'),
-                  },
-                ]}
-              >
-                <Icon name="chevronDown" size={12}/>
-              </ActionMenu>
-            </div>
+            <ActionMenu
+              align="end"
+              label={t('Sync options')}
+              className="task-sync-btn task-sync-trigger"
+              menuClassName="task-sync-menu"
+              disabled={busy !== null || disabled}
+              actions={[
+                {
+                  id: 'context',
+                  label: t('Sync'),
+                  detail: t('Update files for your next message'),
+                  select: () => void runSync('context'),
+                },
+                {
+                  id: 'notify',
+                  label: t('Sync & notify agent'),
+                  detail: t('Update files and ask the agent to check them now'),
+                  select: () => void runSync('notify'),
+                },
+              ]}
+            >
+              <span>{busy === 'notify' ? t('Notifying…') : busy === 'context' ? t('Syncing…') : t('Sync')}</span>
+              <Icon name="chevronDown" size={12}/>
+            </ActionMenu>
             <button
               type="button"
               className="task-sync-dismiss"

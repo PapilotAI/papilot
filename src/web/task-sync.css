@@ -18,7 +18,7 @@
   color: var(--red);
 }
 
-/* Shared crisp buttons (flat cobalt primary, hairline neutral secondary, 24px min target). */
+/* Shared crisp monochrome buttons (hairline neutral secondary, 24px min target). */
 .task-sync-btn {
   display: inline-flex;
   align-items: center;
@@ -36,8 +36,8 @@
   box-shadow: none;
   transition: background-color .15s, border-color .15s, color .15s, transform .1s;
 }
-:root[data-theme="dark"] .task-sync-btn:not(.primary):not(.ghost) {
-  background: var(--bg-muted);
+:root[data-theme="dark"] .task-sync-btn:not(.ghost) {
+  background: var(--raised);
 }
 .task-sync-btn:hover:not(:disabled) {
   border-color: var(--line-hover);
@@ -45,17 +45,6 @@
 }
 .task-sync-btn:active:not(:disabled) {
   transform: scale(0.97);
-}
-.task-sync-btn.primary {
-  border-color: transparent;
-  background: var(--primary);
-  color: var(--primary-fg);
-  box-shadow: none;
-}
-.task-sync-btn.primary:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--primary-hover);
-  color: var(--primary-fg);
 }
 .task-sync-btn.ghost {
   border-color: transparent;
@@ -81,62 +70,28 @@
   cursor: default;
 }
 
-/* Split button: primary Sync action joined with a native ActionMenu trigger. */
-.task-sync-split {
-  display: inline-flex;
-  align-items: stretch;
-  flex: none;
+/* Single quiet monochrome Sync menu button. */
+.task-sync-trigger {
+  gap: 4px;
+  padding-inline: 9px 7px;
 }
-.task-sync-split > .menu-anchor {
-  display: inline-flex;
-  align-items: stretch;
+.task-sync-trigger > svg {
+  color: var(--text-3);
+  transition: transform .15s, color .15s;
 }
-.task-sync-split-main,
-.task-sync-split-trigger {
-  min-height: var(--control-height, 28px);
+.task-sync-trigger:hover:not(:disabled) > svg,
+.task-sync-trigger[aria-expanded="true"] > svg {
+  color: var(--text-2);
 }
-.task-sync-split-main {
-  padding-inline: 11px;
-  border-start-start-radius: var(--r, 6px);
-  border-end-start-radius: var(--r, 6px);
-  border-start-end-radius: 0;
-  border-end-end-radius: 0;
+.task-sync-trigger[aria-expanded="true"] {
+  border-color: var(--line-hover);
+  background: var(--bg-muted);
 }
-.task-sync-split-trigger {
-  position: relative;
-  min-width: 26px;
-  padding-inline: 6px;
-  border-start-start-radius: 0;
-  border-end-start-radius: 0;
-  border-start-end-radius: var(--r, 6px);
-  border-end-end-radius: var(--r, 6px);
-}
-.task-sync-split-trigger::before {
-  content: "";
-  position: absolute;
-  inset-block: 5px;
-  inset-inline-start: 0;
-  width: 1px;
-  background: color-mix(in srgb, var(--primary-fg) 26%, transparent);
-  pointer-events: none;
-}
-.task-sync-split-trigger > svg {
-  transition: transform .15s;
-}
-.task-sync-split-trigger[aria-expanded="true"] {
-  background: var(--primary-hover);
-}
-.task-sync-split-trigger[aria-expanded="true"] > svg {
+.task-sync-trigger[aria-expanded="true"] > svg {
   transform: rotate(180deg);
 }
-.task-sync-split-main:active:not(:disabled),
-.task-sync-split-trigger:active:not(:disabled) {
+.task-sync-trigger:active:not(:disabled) {
   transform: none;
-}
-.task-sync-split-main:focus-visible,
-.task-sync-split-trigger:focus-visible {
-  position: relative;
-  z-index: 1;
 }
 
 .action-menu.task-sync-menu {
@@ -160,8 +115,8 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  min-width: var(--control-height, 28px);
-  min-height: var(--control-height, 28px);
+  min-width: 24px;
+  min-height: 24px;
   padding: 0;
   border: 0;
   border-radius: 5px;
@@ -171,7 +126,7 @@
   transition: background-color .15s, color .15s;
 }
 .task-sync-dismiss:hover:not(:disabled) {
-  background: var(--bg-muted);
+  background: var(--bg-active, var(--bg-muted));
   color: var(--text);
 }
 .task-sync-alert {
@@ -189,10 +144,10 @@
   gap: 6px;
   max-width: 760px;
   margin: 0 auto 8px;
-  padding: 6px 8px 6px 10px;
+  padding: 5px 6px 5px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--raised);
+  background: var(--bg-muted);
   font: 12px/1.4 var(--sans);
   color: var(--text);
 }
@@ -209,11 +164,11 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  flex: 1 1 200px;
+  flex: 1 1 110px;
 }
 .task-sync-banner-info > svg {
   flex: none;
-  color: var(--accent);
+  color: var(--text-3);
 }
 .task-sync-banner-title {
   flex: 0 1 auto;
@@ -409,7 +364,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .task-sync-btn,
-  .task-sync-split-trigger > svg,
+  .task-sync-trigger > svg,
   .task-sync-dismiss,
   .sync-event-chevron {
     transition: none;
@@ -424,14 +379,8 @@
     min-height: 36px;
     padding: 0 12px;
   }
-  .task-sync-split-main {
-    min-height: 36px;
-    padding-inline: 13px;
-  }
-  .task-sync-split-trigger {
-    min-width: 36px;
-    min-height: 36px;
-    padding-inline: 8px;
+  .task-sync-trigger {
+    padding-inline: 12px 10px;
   }
   .task-sync-dismiss {
     min-width: 36px;
@@ -445,14 +394,8 @@
     padding: 0 12px;
     font-size: 13px;
   }
-  .task-sync-split-main {
-    min-height: 36px;
-    padding-inline: 13px;
-  }
-  .task-sync-split-trigger {
-    min-width: 36px;
-    min-height: 36px;
-    padding-inline: 8px;
+  .task-sync-trigger {
+    padding-inline: 12px 10px;
   }
   .task-sync-dismiss {
     min-width: 36px;

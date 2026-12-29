@@ -124,13 +124,14 @@ try {
   await input.fill('Keep this draft for the paper.');
   const banner = page.locator('[data-task-sync-banner]');
   const syncOptions = () => banner.getByRole('button', { name: 'Sync options', exact: true });
-  const clickSyncNotify = async () => {
+  const clickSyncChoice = async label => {
     await syncOptions().click();
     const menu = page.locator('.action-menu.task-sync-menu:popover-open');
     await expect(menu).toBeVisible();
     await expect(menu.getByRole('menuitem', { name: 'Sync', exact: true })).toBeVisible();
-    await menu.getByRole('menuitem', { name: 'Sync & notify agent', exact: true }).click();
+    await menu.getByRole('menuitem', { name: label, exact: true }).click();
   };
+  const clickSyncNotify = () => clickSyncChoice('Sync & notify agent');
   const previews = () => requests.filter(request => request.route === '/api/tasks/first/manuscript-updates').length;
   await expect.poll(previews).toBe(1);
   await expect(banner).toHaveCount(0);
@@ -149,7 +150,7 @@ try {
   await expect(banner.locator('[data-sync-action="diff"]')).toHaveCount(0);
   await expect(banner.locator('[data-sync-action="notify"]')).toHaveCount(0);
   await expect(page.locator('dialog[data-task-sync-dialog]')).toHaveCount(0);
-  await expect(banner.locator('[data-sync-action="context"]')).toHaveText('Sync');
+  await expect(syncOptions()).toContainText('Sync');
   await page.screenshot({ animations: 'disabled', path: path.join(artifacts, 'chat-sync-banner.png') });
   await syncOptions().click();
   const syncMenu = page.locator('.action-menu.task-sync-menu:popover-open');
@@ -163,10 +164,8 @@ try {
   await page.keyboard.press('Escape');
   await expect(syncMenu).toHaveCount(0);
   await select({ ...task, status: 'uncertain' });
-  await expect(banner.locator('[data-sync-action="context"]')).toBeDisabled();
   await expect(syncOptions()).toBeDisabled();
   await select(task);
-  await expect(banner.locator('[data-sync-action="context"]')).toBeEnabled();
   await expect(syncOptions()).toBeEnabled();
   // Dismiss hides the banner for the current update across task switches and resurfaces on newer manuscript edits.
   await banner.getByRole('button', { name: 'Dismiss' }).click();
@@ -208,7 +207,7 @@ try {
     await expect(banner.getByRole('alert')).toHaveText(buildError);
     if (resolution === 'local') {
       building = false;
-      await banner.locator('[data-sync-action="context"]').click();
+      await clickSyncChoice('Sync');
       await expect(chip.getByRole('button', { name: 'Notify agent', exact: true })).toBeVisible();
     } else {
       synced = true;
@@ -244,7 +243,7 @@ try {
   await page.screenshot({ path: path.join(artifacts, 'chat-sync-retry.png') });
   synced = false;
   await refreshPreview();
-  await banner.locator('[data-sync-action="context"]').click();
+  await clickSyncChoice('Sync');
   await expect(banner).toHaveCount(0);
   await expect(chip.getByRole('alert')).toContainText('Queue unavailable');
   await select(second);
@@ -285,8 +284,8 @@ try {
     await expect(banner).toContainText('+2');
     const gate = Promise.withResolvers();
     pullResponse = gate.promise;
-    const pull = banner.locator('[data-sync-action="context"]');
-    await pull.click();
+    const pull = syncOptions();
+    await clickSyncChoice('Sync');
     await expect(pull).toBeDisabled();
     added = 9;
     await refreshPreview();
