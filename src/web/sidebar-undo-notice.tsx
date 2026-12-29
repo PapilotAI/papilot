@@ -16,6 +16,7 @@ export interface SidebarUndoItem {
 
 export interface SidebarNavigation {
   navSeq: number;
+  archiveSeq: number;
   page: 'manuscript' | 'library' | 'git';
   projectId: string;
   selected: string;
@@ -28,7 +29,7 @@ export function afterArchive(origin: SidebarNavigation): SidebarNavigation {
 }
 
 export function sameNavigation(a: SidebarNavigation, b: SidebarNavigation): boolean {
-  return a.navSeq === b.navSeq && a.page === b.page && a.projectId === b.projectId && a.selected === b.selected;
+  return a.navSeq === b.navSeq && a.archiveSeq === b.archiveSeq && a.page === b.page && a.projectId === b.projectId && a.selected === b.selected;
 }
 
 export function canRestoreUndoFocus(expected: SidebarNavigation, current: SidebarNavigation, doc: Pick<Document, 'activeElement' | 'body'>): boolean {

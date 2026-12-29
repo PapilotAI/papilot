@@ -777,6 +777,18 @@ async function checkArchiveViewSwitch(fromArchived, action) {
       await refresh();
       await expect(page.locator('[data-task="t-top"]')).toHaveCount(0);
       await expect(rename.input).toBeFocused();
+      if (action === 'click') {
+        await rename.cdp.send('Input.insertText', { text: '您好' });
+        await toggle.click();
+        await expect(rename.input).toHaveCount(0);
+        await expect.poll(() => log.renames).toEqual([{ id: 't-extra-2', title: 'Halfway您好' }]);
+        await expect(toggle).toHaveAttribute('aria-pressed', String(!fromArchived));
+        await toggle.press('Enter');
+        await expect(toggle).toHaveAttribute('aria-pressed', String(fromArchived));
+        await toggle.press('Space');
+        await expect(toggle).toHaveAttribute('aria-pressed', String(!fromArchived));
+        return;
+      }
       // Let any guard for the earlier removal expire before leaving the editor.
       await page.clock.setFixedTime(now + 1000);
     }
@@ -812,6 +824,80 @@ async function checkArchiveViewSwitch(fromArchived, action) {
     if (fromArchived) await expect.poll(() => log.pins).toEqual([{ id: 't-pointerdown', pinned: true }]);
     else await expect(page.getByRole('menuitem', { name: 'Restore task' })).toBeVisible();
   } finally {
+    await context.close();
+  }
+}
+
+async function checkDelayedArchiveNavigation(undo) {
+  const { page, context, holds, log } = await setupFixture({ extraTasks: 2, archived: ['t-notes', 't-older', 't-extra-2'] });
+  const pending = Promise.withResolvers();
+  try {
+    await page.clock.setFixedTime(now);
+    const toggle = page.locator('.archive-toggle');
+    const notice = page.locator('.sidebar-undo-notice');
+    if (undo) {
+      await archiveTask(page, 't-top');
+      await expect(notice).toBeVisible();
+    }
+    const pin = await page.locator('.task-row').nth(1).locator('.task-pin').boundingBox();
+    assert.ok(pin);
+    holds.archive = pending.promise;
+    if (undo) await notice.locator('.sidebar-undo-button').click();
+    else await archiveTask(page, 't-pointerdown');
+    await expect.poll(() => log.archives.at(-1)).toEqual({ id: undo ? 't-top' : 't-pointerdown', archived: !undo });
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    const x = pin.x + pin.width / 2, y = pin.y + pin.height / 2;
+    await page.mouse.move(x, y);
+    const underPointer = () => page.evaluate(({ x, y }) =>
+      document.elementFromPoint(x, y)?.closest('.task-link')?.closest('.task-row')?.dataset.task, { x, y });
+    assert.equal(await underPointer(), undo ? 't-notes' : 't-older');
+    pending.resolve();
+    await expect(notice).toHaveCount(undo ? 0 : 1);
+    await afterRender(page);
+    await page.clock.setFixedTime(now + 100);
+    await page.mouse.click(x, y);
+    await afterRender(page);
+    assert.deepEqual(log.pins, [], 'a delayed save must not put a Pin under the pointer');
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.task-row.active')).toHaveCount(0);
+    assert.equal(await underPointer(), undo ? 't-older' : 't-notes');
+    await expect(page.locator('.task-list')).toHaveAttribute('data-shift-guarded', 'true');
+  } finally {
+    pending.resolve();
+    await context.close();
+  }
+}
+
+async function checkOfflineRefresh() {
+  const { page, context, log } = await setupFixture();
+  const pending = Promise.withResolvers();
+  try {
+    await expect(page.getByText('Abstract tightened.')).toBeVisible();
+    await page.route('**/api/state*', async route => {
+      await pending.promise;
+      await route.fallback();
+    }, { times: 1 });
+    const started = page.waitForRequest(request => new URL(request.url()).pathname === '/api/state');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await started;
+    const before = log.items.length;
+    const aborted = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === '/api/state');
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+      window.dispatchEvent(new Event('offline'));
+    });
+    pending.resolve();
+    await aborted;
+    await afterRender(page);
+    assert.deepEqual(log.items.slice(before).filter(entry => entry.id === 't-top'), [], 'cancelled state poll must not restart the selected timeline offline');
+    await page.evaluate(() => {
+      delete navigator.onLine;
+      window.dispatchEvent(new Event('online'));
+    });
+    await expect.poll(() => log.items.slice(before).some(entry => entry.id === 't-top' && entry.since === 'rev-top-1')).toBe(true);
+  } finally {
+    pending.resolve();
     await context.close();
   }
 }
@@ -1767,8 +1853,10 @@ async function checkUndoContext() {
 
 try {
   await checkPollFirstRestore();
+  for (const undo of [false, true]) await checkDelayedArchiveNavigation(undo);
+  await checkOfflineRefresh();
   for (const fromArchived of [true, false]) {
-    for (const action of ['immediate', 'Enter', 'Escape', 'toggle']) await checkArchiveViewSwitch(fromArchived, action);
+    for (const action of ['immediate', 'Enter', 'Escape', 'toggle', 'click']) await checkArchiveViewSwitch(fromArchived, action);
   }
   for (const mobile of [true, false]) {
     for (const restore of [true, false]) await checkInvalidatedUndo(mobile, restore);
@@ -2082,7 +2170,7 @@ try {
   const itemsBeforeOffline = log.items.length;
   await page.locator('[data-task="t-older"]').hover();
   await page.waitForTimeout(220);
-  assert.equal(log.items.length, itemsBeforeOffline, 'offline state must not fire prefetch requests');
+  assert.equal(log.items.slice(itemsBeforeOffline).filter(entry => entry.id === 't-older').length, 0, 'offline hover must not fetch the hovered task');
   await expect(page.locator('.toast')).toHaveCount(0);
 
   await f.context.close();

@@ -1330,6 +1330,10 @@ try {
   gitState.files.push({ path: 'main.aux', status: '?', staged: false, unstaged: true }, { path: 'main.log', status: '?', staged: false, unstaged: true });
   await pdfLink.click();
   await page.getByRole('heading', { name: 'Manuscript', exact: true }).waitFor();
+  // The fixture removed a task in the background. Wait until clicks on
+  // the rows that moved are accepted before opening the task and its menu.
+  await expect(page.locator(`.task-row[data-task="${notesTask}"]`)).toHaveCount(0);
+  await expect(page.locator('.task-list')).not.toHaveAttribute('data-shift-guarded', 'true');
   await page.locator(`.task-row[data-task="${task.id}"] .task-link`).click();
   await page.locator('.git-link').click();
   const gitPanel = page.getByRole('region', { name: 'Version Management' });

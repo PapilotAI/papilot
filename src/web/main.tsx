@@ -118,7 +118,7 @@ import { OverleafLinkDialog, OverleafPanel, OverleafRow } from './overleaf.tsx';
 import { WelcomeHome } from './welcome-home.tsx';
 import { OnboardingWizard } from './onboarding-wizard.tsx';
 import { markOnboardingSeen, readOnboardingSeen, resolveFirstRunOnboarding } from './onboarding.ts';
-import { PendingSidebarMutations, switchArchiveView, useSidebarShiftGuard, type SidebarChange } from './sidebar-shift-guard.ts';
+import { isPointerActivatedClick, PendingSidebarMutations, switchArchiveView, useSidebarShiftGuard, type SidebarChange } from './sidebar-shift-guard.ts';
 import { afterArchive, canRestoreUndoFocus, sameNavigation, SidebarUndoNotice, type SidebarNavigation, type SidebarUndoItem } from './sidebar-undo-notice.tsx';
 import { NoteResultsCache, TaskPrefetcher, TimelineCacheStore, noteResultsCacheKey, type TimelineApplyResult } from './task-prefetch.ts';
 import { setPresence } from './overleaf-presence.ts';
@@ -1334,6 +1334,14 @@ function App() {
   }
   const [taskSearch, setTaskSearch] = useState('');
   const [archiveView, setArchiveView] = useState({ archived: false, navigation: 0 });
+  const archivePress = useRef<boolean | null>(null);
+  function navigateArchiveView(archived: boolean) {
+    // Count explicit choices even if a deferred refresh just reached the
+    // same view. Automatic selection changes must not invalidate their own Undo.
+    const current = navigation.current;
+    navigation.current = { ...current, archiveSeq: current.archiveSeq + 1 };
+    setShowArchived(archived);
+  }
   function setShowArchived(archived: boolean) {
     setArchiveView(view => switchArchiveView(view, archived, 'navigation'));
   }
@@ -1464,18 +1472,19 @@ function App() {
   const bulkTargetRef = useRef(bulkTarget); bulkTargetRef.current = bulkTarget;
   const observeSidebarChanges = useCallback((previous: Snapshot, next: Snapshot) => {
     const id = selectedRef.current;
-    let userArchive = false;
-    const ids = sidebarMutations.consume(previous, next, change => {
-      if (change.taskId === id && 'archived' in change) userArchive = true;
+    let selectedArchive: boolean | undefined;
+    const ids = sidebarMutations.consume(previous, next, navigation.current.archiveSeq, (taskId, current) => {
+      if (taskId === id) selectedArchive = current;
     });
     if (ids.size) setSidebarChanges(ids);
-    if (!id || bulkTargetRef.current) return;
+    // A poll can reveal a stale save before the POST returns.
+    if (!id || bulkTargetRef.current || selectedArchive === false) return;
     // Switch with the snapshot. Measuring an intermediate, possibly empty
     // list would lose the old pointer slots before the new rows appear.
     const before = previous.tasks.find(item => item.id === id);
     const after = next.tasks.find(item => item.id === id);
     if (before && after && Boolean(before.archivedAt) !== Boolean(after.archivedAt)) {
-      setArchiveView(view => switchArchiveView(view, Boolean(after.archivedAt), userArchive ? 'navigation' : 'refresh'));
+      setArchiveView(view => switchArchiveView(view, Boolean(after.archivedAt), selectedArchive ? 'navigation' : 'refresh'));
     }
   }, [sidebarMutations]);
   const loaded = useRef(false);
@@ -1636,6 +1645,9 @@ function App() {
         if (!loaded.current) { loaded.current = true; if (!isPlayground && savedTask === null && !selection) setSelected(next.tasks.filter(task => !task.archivedAt).at(-1)?.id || ''); }
       });
       await sidebarMutations.trackRefresh(stateRead);
+      // Cancelling a state read resolves its promise. Don't restart the
+      // timeline or failed background reads after the offline handler ran.
+      if (!isPlayground && navigator.onLine === false) return;
       const selection = selectedRef.current;
       if (!document.hidden || popoutVisible()) {
         // A failed recovery can outlive the last change to a finished task.
@@ -1849,10 +1861,10 @@ function App() {
   const [archiveUndoBusySeq, setArchiveUndoBusySeq] = useState<number | null>(null);
   const archiveUndoBusy = archiveUndoBusySeq === archiveUndo?.seq;
   const archiveUndoSeq = useRef(0);
-  const navigation = useRef<SidebarNavigation>({ navSeq: 0, projectId: project?.id || '', selected, page });
+  const navigation = useRef<SidebarNavigation>({ navSeq: 0, archiveSeq: 0, projectId: project?.id || '', selected, page });
   useLayoutEffect(() => {
     const current = navigation.current;
-    const next = { navSeq: current.navSeq, projectId: project?.id || '', selected, page };
+    const next = { ...current, projectId: project?.id || '', selected, page };
     if (!sameNavigation(current, next)) navigation.current = { ...next, navSeq: current.navSeq + 1 };
   }, [project?.id, selected, page]);
   // Queue the frame only after React has committed the restored row and selection.
@@ -2320,7 +2332,7 @@ function App() {
     }
   }
   async function saveArchive(taskId: string, archived: boolean) {
-    const mutation = sidebarMutations.register({ taskId, archived });
+    const mutation = sidebarMutations.register({ taskId, archived, archiveSeq: navigation.current.archiveSeq });
     const saved = await action<Task>('/tasks/' + taskId + '/archive', { archived }, task => {
       // Commit the server's archive flag and recency before revalidating.
       // An older read or failed refresh must not undo the confirmed change.
@@ -2374,7 +2386,7 @@ function App() {
       if (archiveUndoSeq.current !== notice.seq) return;
       // Removing the notice can clamp scrollTop in a later commit than the
       // restored row. Exempt that clamp without hiding a concurrent reorder.
-      setSidebarChanges({ inserted: notice.taskId });
+      if (start.archiveSeq === navigation.current.archiveSeq) setSidebarChanges({ inserted: notice.taskId });
       setArchiveUndo(current => current?.seq === notice.seq ? null : current);
       if (!sameNavigation(start, navigation.current)) return;
       const origin = notice.restore;
@@ -4110,7 +4122,7 @@ function App() {
     onTogglePinTask: row => { void pinTask(row); },
     onRenameTask: row => {
       setTaskSearch('');
-      setShowArchived(Boolean(row.archivedAt));
+      navigateArchiveView(Boolean(row.archivedAt));
       setSidebarVisible(true);
       if (narrow) setSidebar(true);
       requestAnimationFrame(() => beginRename(row));
@@ -4215,7 +4227,19 @@ function App() {
           if (event.nativeEvent.isComposing || event.keyCode === 229) { event.preventDefault(); event.stopPropagation(); return; }
           if (taskSearch) { event.preventDefault(); event.stopPropagation(); setTaskSearch(''); }
         }}/>{taskSearch && <button type="button" className="icon-button" aria-label={t('Clear task search')} onClick={() => { setTaskSearch(''); document.querySelector<HTMLInputElement>('.task-search input')?.focus(); }}><Icon name="close" size={13}/></button>}</div>
-        <button type="button" className="icon-button archive-toggle" aria-pressed={showArchived} aria-label={showArchived ? t('Show current tasks') : t('Show archived tasks')} title={showArchived ? t('Show current tasks') : t('Show archived tasks')} onClick={() => setShowArchived(!showArchived)}><Icon name="archive" size={15}/></button>
+        <button type="button" className="icon-button archive-toggle" aria-pressed={showArchived} aria-label={showArchived ? t('Show current tasks') : t('Show archived tasks')} title={showArchived ? t('Show current tasks') : t('Show archived tasks')}
+          // Blurring the rename field can release a deferred switch before click.
+          onPointerDown={event => { if (event.button === 0 && event.isPrimary) archivePress.current = !showArchived; }}
+          onPointerLeave={event => {
+            // Touch releases implicit capture before its compatibility click.
+            if (event.pointerType !== 'touch' || event.buttons) archivePress.current = null;
+          }}
+          onPointerCancel={() => { archivePress.current = null; }}
+          onClick={event => {
+            const destination = isPointerActivatedClick(event.nativeEvent) ? archivePress.current : null;
+            archivePress.current = null;
+            navigateArchiveView(destination ?? !showArchived);
+          }}><Icon name="archive" size={15}/></button>
         <ActionMenu label={t('Task list actions')} disabled={!listedTasks.length || !online} actions={[
           ...(!showArchived ? [{ label: t('Archive all tasks…'), icon: 'archive', select: () => openBulkAction('archive') }] : []),
           { label: showArchived ? t('Delete all archived tasks…') : t('Delete all current tasks…'), icon: 'trash', danger: true, select: () => openBulkAction('delete') },

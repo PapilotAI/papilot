@@ -360,7 +360,7 @@ for (const pollFirst of [true, false]) {
       const guard = new SidebarShiftGuard();
       guard.reconcile(orderedRows('abcd'));
       const mutations = new PendingSidebarMutations();
-      const mutation = mutations.register(kind === 'pin' ? { taskId: 'c', pinned: true } : { taskId: 'c', archived: true });
+      const mutation = mutations.register(kind === 'pin' ? { taskId: 'c', pinned: true } : { taskId: 'c', archived: true, archiveSeq: 0 });
       const next = kind === 'pin' ? { ...sidebarSnapshot, pinnedTaskIds: ['c'] } :
         { tasks: sidebarSnapshot.tasks.map(task => task.id === 'c' ? { ...task, archivedAt: 42 } : task) };
       assert.equal(mutations.consume(sidebarSnapshot, sidebarSnapshot).size, 0);
@@ -439,7 +439,7 @@ test('unobserved saves expire from confirmation, independently of later saves', 
 
 test('pending mutations require the expected field on the acted task and retire on failure', () => {
   const mutations = new PendingSidebarMutations();
-  const undo = mutations.register({ taskId: 'c', archived: false });
+  const undo = mutations.register({ taskId: 'c', archived: false, archiveSeq: 0 });
   const rename = mutations.register({ taskId: 'b', title: 'renamed' });
   const fail = mutations.register({ taskId: 'a', pinned: true });
   const archived = { tasks: sidebarSnapshot.tasks.map(task => task.id === 'c' ? { ...task, archivedAt: 42 } : task) };
@@ -1113,9 +1113,33 @@ test('Undo notice clears canceled presses and accepts clicks without a press', (
   assert.equal(clicks, 3);
 });
 
+for (const action of ['Archive', 'Undo'] as const) {
+  test(`delayed ${action} cannot override explicit archive navigation or exempt shifted rows`, () => {
+    const origin = { navSeq: 4, archiveSeq: 1, projectId: 'paper', selected: 'a', page: 'manuscript' as const };
+    const archived = action === 'Archive';
+    const start = archived ? origin : afterArchive(origin);
+    const current = { ...start, archiveSeq: start.archiveSeq + 1 };
+    assert.ok(!sameNavigation(start, current));
+    assert.ok(!sameNavigation(start, { ...current, archiveSeq: current.archiveSeq + 1 }), 'switching back is still navigation');
+    const mutations = new PendingSidebarMutations();
+    const taskId = archived ? 'b' : 'a';
+    mutations.register({ taskId, archived, archiveSeq: start.archiveSeq });
+    const saved = { tasks: sidebarSnapshot.tasks.map(task => task.id === taskId ? { ...task, archivedAt: 42 } : task) };
+    const matches: string[] = [];
+    const ids = mutations.consume(archived ? sidebarSnapshot : saved, archived ? saved : sidebarSnapshot, current.archiveSeq,
+      (id, fresh) => { if (!fresh) matches.push(id); });
+    assert.deepEqual(matches, [taskId]);
+    assert.equal(ids.size, 0);
+    const guard = new SidebarShiftGuard();
+    guard.reconcile(orderedRows(archived ? 'cd' : 'acd'));
+    assert.ok(guard.reconcile(orderedRows(archived ? 'bcd' : 'cd'), undefined, ids));
+    assert.ok(guard.isRowGuarded('c'));
+  });
+}
+
 test('Undo accepts only the automatic deselection on the original workspace page', () => {
   for (const page of ['manuscript', 'library', 'git'] as const) {
-    const origin = { navSeq: 10, projectId: 'paper', selected: 'a', page };
+    const origin = { navSeq: 10, archiveSeq: 0, projectId: 'paper', selected: 'a', page };
     const expected = afterArchive(origin);
     const cleared = { ...origin, navSeq: 11, selected: '' };
     assert.ok(sameNavigation(expected, cleared));
@@ -1127,7 +1151,7 @@ test('Undo accepts only the automatic deselection on the original workspace page
 });
 
 test('Undo rechecks current focus and navigation when its animation frame runs', () => {
-  const expected = { navSeq: 12, projectId: 'paper', selected: 'a', page: 'library' as const };
+  const expected = { navSeq: 12, archiveSeq: 0, projectId: 'paper', selected: 'a', page: 'library' as const };
   const body = {} as HTMLElement;
   const doc = { body, activeElement: body };
   const frame = () => canRestoreUndoFocus(expected, expected, doc);

@@ -11,6 +11,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- Keep the sidebar on the list you choose when **Archive** or **Undo** finishes. Switching between current and archived tasks while finishing a rename now takes one click.
 - Keep task order stable during a rename so background updates no longer interrupt text conversion. Press **Enter** to save the finished title or **Escape** to cancel.
 - Keep **Undo** visible after archiving a task with the sidebar closed. If **Undo** fails, you can retry from the keyboard without losing focus. After a successful Undo, focus returns to the restored task, the search field if the task is filtered out, or **Show task list** if the sidebar is closed.
 - Prevent a click from pinning the wrong task when a background update or an expiring **Undo** notice shifts the list. You can still select another task immediately after you pin, archive or restore a task or dismiss the notice.
