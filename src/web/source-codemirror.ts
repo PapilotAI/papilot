@@ -342,11 +342,14 @@ function docLines(doc: Text): string[] {
   return lines;
 }
 
+const MYERS_HALF_LIMIT = 4096;
+
 // Linear-space Myers (1986 §4b) middle-snake search: O(N + M) memory and exact
 // shortest-edit-script alignment for large insertions, blank lines and repeated lines.
 function findMiddleSnake(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number) {
   const n = a1 - a0, m = b1 - b0, delta = n - m, odd = (delta & 1) !== 0;
-  const max = Math.min(Math.ceil((n + m) / 2), 4096);
+  if (Math.ceil(Math.abs(delta) / 2) > MYERS_HALF_LIMIT) return null;
+  const max = Math.min(Math.ceil((n + m) / 2), MYERS_HALF_LIMIT);
   const off = max + 1;
   const vf = new Int32Array(2 * max + 3);
   const vb = new Int32Array(2 * max + 3);
@@ -382,15 +385,94 @@ function findMiddleSnake(a: string[], b: string[], a0: number, a1: number, b0: n
   return null;
 }
 
-function diffRange(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[]) {
+// Anchor split used only when edit distance exceeds 2 * MYERS_HALF_LIMIT (8,192):
+// aligns unique common lines via LIS first, then longest contiguous run of the
+// rarest common line (expanding both directions so blank/repeated predecessors
+// never hide a valid anchor).
+function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[], depth: number) {
+  if (depth >= 32) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
+  const posA = new Map<string, number>(), posB = new Map<string, number>();
+  for (let i = a0; i < a1; i++) posA.set(a[i], posA.has(a[i]) ? -1 : i);
+  for (let j = b0; j < b1; j++) posB.set(b[j], posB.has(b[j]) ? -1 : j);
+  const pairs: { a: number; b: number }[] = [];
+  for (let i = a0; i < a1; i++) {
+    if (posA.get(a[i]) !== i) continue;
+    const j = posB.get(a[i]);
+    if (j !== undefined && j >= 0) pairs.push({ a: i, b: j });
+  }
+  if (pairs.length) {
+    const tails: number[] = [];
+    const prev = new Int32Array(pairs.length).fill(-1);
+    for (let i = 0; i < pairs.length; i++) {
+      let lo = 0, hi = tails.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (pairs[tails[mid]].b < pairs[i].b) lo = mid + 1; else hi = mid;
+      }
+      if (lo > 0) prev[i] = tails[lo - 1];
+      tails[lo] = i;
+    }
+    const anchors: { a: number; b: number }[] = [];
+    for (let idx = tails[tails.length - 1]; idx >= 0; idx = prev[idx]) anchors.push(pairs[idx]);
+    anchors.reverse();
+    let curA = a0, curB = b0;
+    for (const anchor of anchors) {
+      diffRange(a, b, curA, anchor.a, curB, anchor.b, out, depth + 1);
+      curA = anchor.a + 1;
+      curB = anchor.b + 1;
+    }
+    diffRange(a, b, curA, a1, curB, b1, out, depth + 1);
+    return;
+  }
+
+  // No unique common lines: anchor on the rarest common line in b.
+  const bLists = new Map<string, number[]>();
+  for (let j = b0; j < b1; j++) {
+    const list = bLists.get(b[j]);
+    if (list) list.push(j); else bLists.set(b[j], [j]);
+  }
+  let rarestFreq = Infinity;
+  for (let i = a0; i < a1; i++) {
+    const list = bLists.get(a[i]);
+    if (list && list.length < rarestFreq) rarestFreq = list.length;
+  }
+  if (!Number.isFinite(rarestFreq)) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
+  const maxFreq = Math.max(rarestFreq, 64);
+  let bestA = -1, bestB = -1, bestLen = 0, bestFreq = Infinity;
+  let scanned = 0;
+  for (let i = a0; i < a1 && scanned < 200_000; i++) {
+    const list = bLists.get(a[i]);
+    if (!list || list.length > maxFreq) continue;
+    const step = Math.max(1, Math.floor(list.length / 64));
+    let maxEndA = i + 1;
+    for (let idx = 0; idx < list.length && scanned < 200_000; idx += step) {
+      const j = list[idx];
+      let startA = i, startB = j, endA = i + 1, endB = j + 1;
+      while (startA > a0 && startB > b0 && a[startA - 1] === b[startB - 1]) { startA--; startB--; scanned++; }
+      while (endA < a1 && endB < b1 && a[endA] === b[endB]) { endA++; endB++; scanned++; }
+      scanned++;
+      const len = endA - startA;
+      if (len > bestLen || (len === bestLen && list.length < bestFreq)) {
+        bestA = startA; bestB = startB; bestLen = len; bestFreq = list.length;
+      }
+      if (endA > maxEndA) maxEndA = endA;
+    }
+    i = maxEndA - 1;
+  }
+  if (!bestLen) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
+  diffRange(a, b, a0, bestA, b0, bestB, out, depth + 1);
+  diffRange(a, b, bestA + bestLen, a1, bestB + bestLen, b1, out, depth + 1);
+}
+
+function diffRange(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[], depth = 0) {
   while (a0 < a1 && b0 < b1 && a[a0] === b[b0]) { a0++; b0++; }
   while (a0 < a1 && b0 < b1 && a[a1 - 1] === b[b1 - 1]) { a1--; b1--; }
   if (a0 === a1 && b0 === b1) return;
   if (a0 === a1 || b0 === b1) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
   const snake = findMiddleSnake(a, b, a0, a1, b0, b1);
-  if (!snake) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
-  diffRange(a, b, a0, a0 + snake.x, b0, b0 + snake.y, out);
-  diffRange(a, b, a0 + snake.u, a1, b0 + snake.v, b1, out);
+  if (!snake) { diffLargeAnchors(a, b, a0, a1, b0, b1, out, depth); return; }
+  diffRange(a, b, a0, a0 + snake.x, b0, b0 + snake.y, out, depth);
+  diffRange(a, b, a0 + snake.u, a1, b0 + snake.v, b1, out, depth);
 }
 
 function diffLines(a: string[], b: string[]): LineBlock[] {

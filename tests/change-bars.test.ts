@@ -175,6 +175,21 @@ test('problem positions survive whole-document draft restoration across file swi
     .update({ effects: setProblemLines.of([2, 66]) }).state
     .update({ changes: { from: 0, to: manyRepeatBase.length, insert: manyRepeatDraft }, userEvent: 'input.replace' }).state;
   assert.deepEqual(manyRepeatRestored.field(problemPositions).positions.map(pos => manyRepeatRestored.doc.lineAt(pos).number), [513, 577]);
+
+  // Even beyond the 8,192-edit Myers cap, unique and repeated unchanged anchors stay aligned.
+  const beyondBase = 'A\nbad\nZ';
+  const beyondDraft = 'A\n' + 'new\n'.repeat(8191) + 'bad\nchanged';
+  const beyondRestored = EditorState.create({ doc: beyondBase, extensions: changeBars(text(beyondBase)) })
+    .update({ effects: setProblemLines.of([2]) }).state
+    .update({ changes: { from: 0, to: beyondBase.length, insert: beyondDraft }, userEvent: 'input.replace' }).state;
+  assert.deepEqual(beyondRestored.field(problemPositions).positions.map(pos => beyondRestored.doc.lineAt(pos).number), [8193]);
+
+  const beyondRepeatBase = 'A\n\nbad\n\nbad\nZ';
+  const beyondRepeatDraft = 'A\n' + 'new\n\n'.repeat(4100) + 'new\n\nbad\n\nbad\nchanged';
+  const beyondRepeatRestored = EditorState.create({ doc: beyondRepeatBase, extensions: changeBars(text(beyondRepeatBase)) })
+    .update({ effects: setProblemLines.of([3, 5]) }).state
+    .update({ changes: { from: 0, to: beyondRepeatBase.length, insert: beyondRepeatDraft }, userEvent: 'input.replace' }).state;
+  assert.deepEqual(beyondRepeatRestored.field(problemPositions).positions.map(pos => beyondRepeatRestored.doc.lineAt(pos).number), [8204, 8206]);
 });
 
 test('overview search marks keep full-document literal, NFKD and regex semantics without boundary artifacts', () => {
