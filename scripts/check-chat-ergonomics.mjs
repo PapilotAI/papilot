@@ -598,7 +598,21 @@ async function questionFocus() {
   await expect.poll(() => answers.length).toBe(1);
   assert.deepEqual(answers[0].answers, { choice: 'Beta', tone: 'Formal' });
   await context.close();
-  console.log('PASS: Previous restores the selected option and Enter keeps that choice');
+
+  const custom = await open({ status: 'waiting_input', requests: [ask('q2', choice, tone)] });
+  const form = custom.panel.locator('.request-card'), own = form.locator('.question-own');
+  await own.fill('Gamma');
+  await form.getByRole('button', { name: 'Continue' }).click();
+  await form.getByRole('button', { name: 'Formal' }).click();
+  await form.getByRole('button', { name: 'Previous question' }).click();
+  await expect(own).toBeFocused();
+  await expect(own).toHaveValue('Gamma');
+  await snap(custom.page, 'question-custom');
+  await custom.page.keyboard.press('Enter');
+  await expect.poll(() => custom.answers.length).toBe(1);
+  assert.deepEqual(custom.answers[0].answers, { choice: 'Gamma', tone: 'Formal' });
+  await custom.context.close();
+  console.log('PASS: Previous restores selected and typed answers and Enter preserves both');
 }
 
 async function questions(theme) {

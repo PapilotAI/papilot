@@ -48,8 +48,13 @@ export function answerPayload(draft: AnswerDraft, questions: readonly AgentQuest
 
 // A selector list alone would pick the first control in document order,
 // even when a later control is selected.
-export function questionFocusTarget<T extends { matches(selector: string): boolean }>(options: readonly T[]): T | undefined {
-  return options.find(option => option.matches('[aria-checked="true"], input:checked, [aria-pressed="true"], .selected')) ?? options[0];
+export function questionFocusTarget<T extends { matches(selector: string): boolean }, U extends { value: string } = never>(
+  options: readonly T[], own?: U | null,
+): T | U | undefined {
+  const selected = options.find(option => option.matches('[aria-checked="true"], input:checked, [aria-pressed="true"], .selected'));
+  if (selected) return selected;
+  if (own && (own.value.trim() || !options.length)) return own;
+  return options[0];
 }
 
 /** The option a digit key names, 0-based. The key's place, since Option+1 types “¡” on a Mac. */

@@ -205,6 +205,9 @@ export class Workspace extends EventEmitter {
   runtime = this.runtimes.codex;
   agents: Record<AgentId, AgentRuntime>;
   requests = new Map<string, PendingRequest & { rpcId: string | number; agent: AgentId; resolve?: (response: unknown) => void }>();
+  // respond() can resolve a request and then emit its tool result before
+  // recordAnswers runs. Keep the question metadata available across both events.
+  private dispatchingPrivateAnswers = new Set<PendingRequest>();
   private dropRequest(key: string) {
     const request = this.requests.get(key);
     if (!request) return false;
@@ -2724,9 +2727,8 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (item.type === 'mcpToolCall') { entry.type = 'tool'; entry.text = `${item.server} / ${item.tool}`; }
     if (item.type === 'toolCall') {
       entry.type = 'tool';
-      // A result can echo a private answer even in its label. During a
-      // synchronous respond() the pending request is the only record of it.
-      const secret = previous?.meta?.answered?.some(answer => answer.secret) || [...this.requests.values()].some(request =>
+      // A result can echo a private answer even in its label or target.
+      const secret = previous?.meta?.answered?.some(answer => answer.secret) || [...this.requests.values(), ...this.dispatchingPrivateAnswers].some(request =>
         request.taskId === task.id && request.method === 'item/tool/requestUserInput' && request.params.itemId === item.id
         && request.params.questions?.some((question: AgentQuestion) => question.isSecret));
       if (secret) return { ...entry, text: 'AskUserQuestion' };
@@ -3099,10 +3101,15 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         ? { permissions: input.decision === 'accept' ? request.params.permissions : {}, scope: 'turn' }
         : { decision: input.decision };
     }
-    if (request.resolve) request.resolve(response);
-    else this.agents[request.agent].respond(request.rpcId, response);
-    this.requests.delete(id);
-    if (answered?.length) this.recordAnswers(request, answered);
+    if (answered?.some(answer => answer.secret)) this.dispatchingPrivateAnswers.add(request);
+    try {
+      if (request.resolve) request.resolve(response);
+      else this.agents[request.agent].respond(request.rpcId, response);
+      this.requests.delete(id);
+      if (answered?.length) this.recordAnswers(request, answered);
+    } finally {
+      this.dispatchingPrivateAnswers.delete(request);
+    }
     if (![...this.requests.values()].some(r => r.taskId === request.taskId)) this.store.updateTask(request.taskId, { status: 'running' });
   }
   // Answers stay in the conversation: on the line of the tool call that asked,

@@ -56,7 +56,8 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
     moveFocus.current = false;
     if (!card.current) return;
     const options = card.current.querySelectorAll<HTMLElement>('.answer-options :is(button, input)');
-    (questionFocusTarget([...options]) ?? card.current.querySelector<HTMLElement>('.question-own'))?.focus({ preventScroll: true });
+    const own = card.current.querySelector<HTMLInputElement>('.question-own');
+    questionFocusTarget([...options], own)?.focus({ preventScroll: true });
   }, [step]);
   function choose(label: string) {
     if (!question || busy) return;

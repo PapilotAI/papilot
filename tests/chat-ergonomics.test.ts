@@ -247,6 +247,24 @@ test('returning to a question puts Enter on the selected option before the first
   assert.equal(questionFocusTarget([]), undefined);
 });
 
+test('Previous restores a typed answer so Enter submits it instead of the first option', () => {
+  const choice = { id: 'choice', question: 'Which version?', options: [{ label: 'Alpha' }, { label: 'Beta' }] };
+  const questions = [choice, scope];
+  let draft = writeAnswer({}, choice, 'Gamma');
+  assert.equal(nextOpenQuestion(draft, questions, 0), 1);
+  draft = chooseOption(draft, scope, 'Model');
+  const options = choice.options.map(({ label }) => ({ value: label, matches: () => false }));
+  const own = { value: draft.choice.custom };
+  assert.equal(questionFocusTarget(options, own), own);
+  assert.equal(nextOpenQuestion(draft, questions, 0), -1);
+  assert.deepEqual(answerPayload(draft, questions), { choice: 'Gamma', scope: 'Model' });
+  assert.equal(questionFocusTarget(options, { value: ' ' }), options[0]);
+  const blank = { value: '' };
+  assert.equal(questionFocusTarget([], blank), blank);
+  const selected = { value: 'Beta', matches: () => true };
+  assert.equal(questionFocusTarget([...options, selected], own), selected);
+});
+
 test('digits are read by key place, and a question waits for a pause in typing', () => {
   assert.equal(digitOf({ code: 'Digit1', key: '¡' }), 0);
   assert.equal(digitOf({ code: 'Numpad9', key: '9' }), 8);

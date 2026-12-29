@@ -2031,6 +2031,38 @@ test('a question without an "Other" choice only accepts one of its options', asy
   } finally { f.close(); }
 });
 
+test('a private tool failure stays redacted when respond resolves the request before completing the call', async () => {
+  const f = fixture();
+  try {
+    f.codex.ready = true;
+    await f.workspace.enqueue(f.task.id, 'Ask for a key.', 'private-answer', false);
+    await tick();
+    const params = { threadId: 'thread', turnId: 'turn-new' }, itemId = 'ask-key';
+    const callId = f.task.id + ':turn-new:' + itemId;
+    f.codex.emit('request', { id: 31, method: 'item/tool/requestUserInput', params: {
+      ...params, itemId, questions: [{ id: 'key', question: 'Key?', isSecret: true }],
+    } });
+    f.codex.respond = (requestId, response) => {
+      assert.deepEqual(response, { answers: { key: { answers: ['private-value'] } } });
+      f.codex.emit('notification', { method: 'serverRequest/resolved', params: { ...params, requestId } });
+      // No item/started. The first write must already be safe before answer() resumes.
+      f.codex.emit('notification', { method: 'item/completed', params: { ...params, item: {
+        id: itemId, type: 'toolCall', status: 'failed', kind: 'other',
+        text: 'Rejected private-value', detail: 'Invalid private-value', target: 'Key private-value',
+      } } });
+      assert.doesNotMatch(JSON.stringify(f.store.item(f.task.id, callId)), /private-value/);
+    };
+    f.workspace.answer(f.workspace.snapshot().requests[0].id, { answers: { key: 'private-value' } });
+    const saved = f.store.item(f.task.id, callId)!;
+    assert.equal(saved.status, 'failed');
+    assert.equal(saved.text, 'AskUserQuestion');
+    assert.equal(saved.detail, undefined);
+    assert.equal(saved.tool?.target, undefined);
+    assert.deepEqual(saved.meta?.answered, [{ question: 'Key?', answers: [], secret: true }]);
+    assert.doesNotMatch(JSON.stringify(f.store.items(f.task.id)), /private-value/);
+  } finally { f.close(); }
+});
+
 test('several answers reach the agent, and answers stay in the conversation once', async () => {
   const claude = new FakeCodex();
   const f = fixture(undefined, { claude });
