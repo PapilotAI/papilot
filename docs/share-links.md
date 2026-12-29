@@ -123,7 +123,7 @@ The PDF and the comments are stored on Papilot's share service without end-to-en
 | `GET /api/s/share`, `GET /api/s/pdf` | required | — | — |
 | `POST /api/s/participants` | required | optional session: the participant is the account's | — |
 | `POST /api/s/participants/claim` | required | session required; the participant token names the guest to take over | — |
-| `PATCH /api/s/participants/me`, `GET/PUT/DELETE /api/s/comments…` | required | one required: a token that belongs to that share, or a session, which stands for the account's participant on that share | — |
+| `PATCH /api/s/participants/me`, `GET/PUT/DELETE /api/s/comments…`, `POST /api/s/send` | required | one required: a token that belongs to that share, or a session, which stands for the account's participant on that share | — |
 | `GET /api/account`, `DELETE /api/account/session` | — | optional session | — |
 | `POST /api/account/session` | — | — (an authorization code and its PKCE verifier) | — |
 | `/api/author/shares/:shareId/…` | — | — | required, and must match `:shareId` |
@@ -160,13 +160,13 @@ Where the deployment has no client id, `GET /api/account` answers `signIn: null`
 A participant either has a token (a guest in one browser) or belongs to an account (`account_user_id`, no token). An account has at most one participant per share.
 
 - **First comment while signed in.** `POST /api/s/participants` with a session creates the account's participant, with no token in the answer. If the account already has one on this share, that one is returned unchanged (200), so two devices that comment at the same moment become one reviewer.
-- **Signing in after commenting** (`POST /api/s/participants/claim`, sent when a signed-in viewer opens a share on which the browser holds a guest): with the browser's participant token, the guest becomes the account's participant. It keeps its id, name and comments, gets the account and its email, loses its token, and its `seq` is set so the author sees the address.
-- **Signing in on a second device that also commented as a guest.** The account already has a participant, so the guest's comments move to it (each gets a new `seq`, deleted ones move too, so their `clientId`s stay taken), and the guest's row is deleted. A moved comment whose `clientId` the account's participant already uses gets a new random one. A move counts against the comment limit per participant like new comments do, deleted ones included: one that would take the account's participant past it is refused with `quota_exceeded` and changes nothing, so the browser stays the guest it was on this share. Without that, a guest filled and handed over again and again would put any number of rows on one share.
+- **Signing in after commenting** (`POST /api/s/participants/claim`, sent when a signed-in viewer opens a share on which the browser holds a guest): with the browser's participant token, the guest becomes the account's participant. It keeps its id, name and comments, sent or not, gets the account and its email, and loses its token. If the author has this reviewer (the guest has sent), its `seq` is set so the author sees the address. Otherwise nothing is recorded, and the author gets the reviewer with the address at their first send.
+- **Signing in on a second device that also commented as a guest.** The account already has a participant, so the guest's comments move to it, sent or not, and the guest's row is deleted. Deleted comments move too, so their `clientId`s stay taken. A moved comment whose `clientId` the account's participant already uses gets a new random one. The author learns what concerns the comments they have: each comment the guest had sent gets a new `seq`, in the order of the old ones, and still reads as it was sent. If these are the first comments of the account's participant that the author gets, the participant gets a `seq` before them. What the guest had not sent stays unsent and goes with the account's next send, and a move of comments nobody sent records nothing. A move counts against the comment limit per participant like new comments do, deleted ones included: one that would take the account's participant past it is refused with `quota_exceeded` and changes nothing, so the browser stays the guest it was on this share. Without that, a guest filled and handed over again and again would put any number of rows on one share.
 - A participant token that matches no guest of this share is ignored: the answer is the account's participant, or null when it has none. Sending `claim` again is therefore harmless.
 
-`GET /api/s/comments` with a session whose account has no participant here answers `{ participant: null, comments: [], next: null }` (and `invalid_request` to a bad `limit` or to any `after`, which could only name a comment of theirs); the other participant routes answer `not_found`.
+`GET /api/s/comments` with a session whose account has no participant here answers `{ participant: null, comments: [], unsentDeletions: 0, next: null }` (and `invalid_request` to a bad `limit` or to any `after`, which could only name a comment of theirs); the other participant routes, `POST /api/s/send` among them, answer `not_found`.
 
-Deleting the account (Relay `AccountDeletion`) deletes its sessions and takes the account and its email off its participants, with a new `seq` so the author's next pull shows the reviewer without an address. Their comments stay with the papers, and no one can change them any more.
+Deleting the account (Relay `AccountDeletion`) deletes its sessions and takes the account and its email off its participants. A participant the author has gets a new `seq`, so the author's next pull shows the reviewer without an address; one that never sent gets none. Their comments stay with the papers, and no one can change or send them any more: what was not sent is never delivered and goes with the share.
 
 ## Data model (Relay Postgres, Drizzle)
 
@@ -180,11 +180,16 @@ relay_shares
   link_token_hash    char(64) unique
   author_key_hash    char(64)
   next_seq           bigint default 0   -- per-share change counter
-  object_key         text null unique   -- R2 key of the PDF, set when its upload is finalized
-  byte_size bigint null, sha256 char(64) null, page_count int null
   created_at, updated_at, expires_at timestamptz
   revoked_at         timestamptz null
   purge_after        timestamptz        -- revoked_at/expires_at + 30 days
+
+relay_share_versions
+  share_id           fk cascade
+  version            int                -- 1, 2, … without gaps; primary key (share_id, version)
+  object_key         text null unique   -- R2 key of the PDF, "<shareId>/v<version>-<sha256>"; null once the file is no longer kept
+  byte_size bigint, sha256 char(64), page_count int -- what was uploaded; they stay when the file goes
+  created_at         timestamptz        -- when the upload was finalized
 
 relay_share_participants
   id                 text pk            -- "prt_" + 20 base32
@@ -193,22 +198,31 @@ relay_share_participants
   account_user_id    varchar(191) null  -- Clerk user id; unique (account_user_id, share_id)
   account_email      varchar(320) null  -- the account's verified address when it took the participant
   display_name       varchar(80)        -- one visible line (shareDisplayName)
-  seq                bigint             -- set on creation, on every rename to another name, and when an account takes or leaves it
-  created_at, last_seen_at timestamptz  -- last_seen_at is written at most once a minute
+  seq                bigint null        -- null until the first send; after it, set on every rename to another name and when an account takes or leaves it
+  created_at         timestamptz
 
 relay_share_comments
   id                 text pk            -- "cmt_" + 20 base32
   share_id           fk cascade; index (share_id, seq)
   participant_id                        -- same share (composite fk)
   client_id          uuid               -- unique (participant_id, client_id)
+  version            int                -- the version the mark was made on (composite fk to relay_share_versions); index (share_id, version); immutable
   kind               text null          -- null | 'delete' | 'point'
-  page               int                -- 0-based, < the share's page_count
+  page               int                -- 0-based, < that version's page_count
   rect               jsonb, rects jsonb -- immutable after creation
   quote              varchar(4000)      -- what the viewer read; untrusted, never treated as verified PDF text
-  body               varchar(10000)     -- may be empty only for kind 'delete'; body and quote are emptied on deletion
-  seq                bigint
-  created_at, updated_at timestamptz
+  body               varchar(10000)     -- the reviewer's text as it is now; may be empty only for kind 'delete'
+  seq                bigint null        -- set by a send; null: the author has nothing of this comment
+  sent_body          varchar(10000) null -- the text the author has; null: never sent
+  sent_deleted       boolean            -- the author has the deletion
+  sent_at            timestamptz null   -- when the author's copy last changed: the time of that send
+  created_at, updated_at timestamptz    -- the reviewer's own times; in no author response
   deleted_at         timestamptz null   -- terminal tombstone for that client_id
+
+relay_share_placements
+  comment_id         fk cascade
+  version            int                -- primary key (comment_id, version): where the comment sits in that version's PDF
+  page int, rect jsonb, rects jsonb     -- geometry only, as the author's Papilot found it
 
 relay_share_sessions
   token_hash         char(64) pk
@@ -222,23 +236,38 @@ relay_share_gc
   reason text, enqueued_at timestamptz, attempts int, last_error text null
 ```
 
-Every change to a comment or participant runs in one transaction that locks the share row, does `UPDATE relay_shares SET next_seq = next_seq + 1 WHERE id = $1 RETURNING next_seq` and stores the value in that row's `seq`. Writers to one share are serialized by that lock, so `seq` order is commit order. Pulls deliver the latest state of each changed row (intermediate edits coalesce).
+The share tables have one migration (`20261218181332_share_links`). The service was never deployed, so the migration was rewritten in place when versions and sending were added, and there is no data to carry over.
+
+Every write to a share's comments or participants runs in one transaction that locks the share row, so writers to one share are serialized. Saving, editing and deleting a comment take no number: they change what the reviewer has. What the author is to see takes numbers from the share's counter (`UPDATE relay_shares SET next_seq = next_seq + n WHERE id = $1 RETURNING next_seq`) and stores them in the rows' `seq`, so `seq` order is commit order:
+
+- A send takes one number for each pending comment of the participant, and one before them for the participant on its first send, and sets `sent_body = body`, `sent_deleted`, `sent_at` and `seq` in one statement. A comment is pending when it was never sent and is not deleted, was sent with another `body`, or was sent and deleted since without that being sent. Within a send the numbers follow the paper (version, page, then the comments' random ids), which says nothing about the order the reviewer worked in.
+- A rename, a claim, a merge and an account deletion take a number only for participants and comments the author has ([One account, one participant per share](#one-account-one-participant-per-share)).
+
+Pulls deliver the latest sent state of each changed row (a comment sent twice between two pulls arrives once).
 
 Reads take no lock on the share row. A reviewer's `GET` and the author's `GET` see what is committed, so an open page, a comment list or the start of a PDF download never keeps a save or **Stop sharing** waiting. The author's requests find the share by its id and key hash together, so a request with a wrong key finds no row and waits for no lock either.
 
-Display names are stored as one visible line: `shareDisplayName` (`src/share-contract.ts`, used by the service, the viewer and the author's Papilot) removes zero-width spaces and direction controls (marks, embeddings, overrides and isolates), turns control characters and whitespace runs into single spaces, and refuses a name with nothing visible left; joiners, fillers and other characters that draw nothing do not count as visible. Joiners inside a name stay, because emoji sequences and some scripts need them. Renaming to the stored name records no change. A deleted comment keeps its row as a tombstone and loses its text: `body` and `quote` become empty.
+The author's side reads only sent state, and nothing that dates a reviewer's work:
+
+- The change feed and the share summary are built from `seq`, `sent_body`, `sent_deleted` and `sent_at`. No author response carries a comment's `created_at`, `updated_at` or `deleted_at`, or a participant's `created_at`; the service keeps no time a reviewer was last seen. The summary lists reviewers by participant id, which is random.
+- The author is told what each version was (`pdf` is never `null` in an author response), not whether its file is still kept, because that depends on comments that are not sent.
+- Placements are accepted for any comment of the share, whatever the reviewer has done with it since, so the answer says nothing either.
+- One thing remains visible to anyone with the link, the author included: which versions can still be opened (`GET /api/s/share`). An earlier version that stays open while the author has no comment on it means some reviewer had an unsent comment there when the next version was stored. The rule that keeps a version for unsent comments cannot hide this.
+
+Display names are stored as one visible line: `shareDisplayName` (`src/share-contract.ts`, used by the service, the viewer and the author's Papilot) removes zero-width spaces and direction controls (marks, embeddings, overrides and isolates), turns control characters and whitespace runs into single spaces, and refuses a name with nothing visible left; joiners, fillers and other characters that draw nothing do not count as visible. Joiners inside a name stay, because emoji sequences and some scripts need them. Renaming to the stored name records no change. A deleted comment keeps its row as a tombstone and loses its text. One the author never had loses `body` and `quote` at once and never reaches the author. One the author has loses `body` at once, and `quote` and the author's copy (`sent_body`) when the deletion is sent.
 
 ### Lifecycle
 
-- **Revoke and expiry** end all guest access at once and refuse the author's upload; a revoked share never reopens. The author can read the share and pull changes until `purge_after` (30 days), so a final sync still runs after the share ends.
-- **Cleanup** (Share Worker cron, every 15 minutes): deletes expired sessions; for shares past `purge_after`, enqueues everything stored under the share (`<shareId>/`) and hard-deletes the share rows (cascade); then deletes what is enqueued from R2, keeping each `relay_share_gc` row until R2 deletion succeeds. Deleting by the share's prefix also removes an object that an interrupted upload stored without recording it on the share.
-- **Account deletion** (Relay `AccountDeletion`): in the same transaction as the rest of the account, enqueue everything stored under each of the user's shares and hard-delete the share rows. Share creation is refused for accounts pending deletion. As a reviewer, the account's sessions are deleted and its participants on other people's shares lose the account and its email ([Reviewer accounts](#reviewer-accounts)).
+- **Versions.** Storing a version drops, in the same transaction, the file of each earlier version that no live comment is on (of any reviewer, sent or not; deleted comments do not count): its `object_key` becomes null and the key is enqueued (`superseded`). The row stays, so the numbers and what was uploaded stay known. A version with a live comment keeps its file for as long as the share is stored, so a reviewer can open their comment where they made it.
+- **Revoke and expiry** end all guest access at once and refuse the author's uploads and placements; a revoked share never reopens. Unsent comments end with the share: they can be neither read nor sent. The author can read the share and pull changes until `purge_after` (30 days), so a final sync still runs after the share ends.
+- **Cleanup** (Share Worker cron, every 15 minutes): deletes expired sessions; for shares past `purge_after`, enqueues everything stored under the share (`<shareId>/`) and hard-deletes the share rows (cascade: versions, participants, comments, placements); then deletes what is enqueued from R2, keeping each `relay_share_gc` row until R2 deletion succeeds. Deleting by the share's prefix removes the PDFs of all its versions and any object that an interrupted upload stored without recording it.
+- **Account deletion** (Relay `AccountDeletion`): in the same transaction as the rest of the account, enqueue everything stored under each of the user's shares and hard-delete the share rows. Share creation is refused for accounts pending deletion. As a reviewer, the account's sessions are deleted and its participants on other people's shares lose the account and its email ([Reviewer accounts](#reviewer-accounts)); the rows of the shares it reviewed are locked first, so a send in flight has ended when the service decides which authors have seen the reviewer.
 
 Known limits of the lifecycle:
 
-- A request reads the share's status once, in its own transaction, against the clock of the Worker that serves it. A request that began just before the share ended can finish just after: a PDF download that had started runs to its end, and a comment saved at that moment is kept. After **Stop sharing** the author's final sync brings that comment in, because revoking waits for the writes in flight. After an expiry it is brought in unless it committed after the author's last pull had read the changes: one pull that sees the share expired is the final one.
+- A request reads the share's status once, in its own transaction, against the clock of the Worker that serves it. A request that began just before the share ended can finish just after: a PDF download that had started runs to its end, and a send made at that moment is delivered. After **Stop sharing** the author's final sync brings it in, because revoking waits for the writes in flight. After an expiry it is brought in unless it committed after the author's last pull had read the changes: one pull that sees the share expired is the final one.
 - An upload whose Worker stops between storing the object and recording it leaves the object without a row. It is deleted with everything else under the share when the share is purged.
-- Cleanup reads its queue, then deletes each object. An upload that stores the same bytes again in between takes its key off the queue, and cleanup still deletes the object it had read, so the share would record a PDF that is gone. This needs an earlier upload of those bytes that lost with a size different from its `Content-Length`, a malformed request that should not reach the Worker.
+- Cleanup reads its queue, then deletes each object. An upload that stores the same bytes for the same version again in between takes its key off the queue, and cleanup still deletes the object it had read, so the version would record a PDF that is gone. This needs an earlier upload of those bytes that lost and can win when sent again: one whose size differed from its `Content-Length` (a malformed request that should not reach the Worker), or one that finished while another upload of the account had just taken the last room, sent again after room was made.
 
 ## Limits
 
@@ -246,17 +275,18 @@ Each limit maps to a real constraint; exceeding one returns `413`/`429` with the
 
 | Limit | Value | Reason |
 | --- | --- | --- |
-| PDF size | 95 MiB | Workers request bodies are capped at 100 MB; one streamed `PUT` carries the file |
-| Stored PDFs per account (active shares, and ended ones until they are purged) | 1 GiB in total, any number of shares | Bounds retained R2 storage per account. A share waiting for its PDF counts as 95 MiB |
+| PDF size, per version | 95 MiB | Workers request bodies are capped at 100 MB; one streamed `PUT` carries the file |
+| Stored PDFs per account (every version whose file is kept, on active shares and on ended ones until they are purged) | 1 GiB in total, any number of shares and versions | Bounds retained R2 storage per account. A share waiting for its first PDF counts as 95 MiB. A later version must fit beside the files kept when it arrives: earlier ones are dropped once it is stored |
 | Participants per share | 200 | Bounds rows and abuse of one link |
-| Comments per participant per share | 2,000 | Bounds rows, pulls and abuse |
+| Comments per participant per share | 2,000, sent or not, deleted ones included | Bounds rows, pulls, one send and abuse |
 | Comment body / quote / display name | 10,000 / 4,000 / 80 chars | Matches local note sizes; bounds rows |
-| `rects` per comment | 64, each `[x0, y0, x1, y1]` finite, `0 ≤ x0 ≤ x1 ≤ 1`, `0 ≤ y0 ≤ y1 ≤ 1` | Bounds rows; rejects garbage |
-| JSON request body | 64 KiB | Bounds parsing |
-| Guest writes | Workers rate-limit binding (approximate), 60/min per IP and 120/min per participant (per account for a signed-in reviewer, on all of its sessions), distinct namespaces per stage | Abuse; the hard caps above are the real bound |
+| `rects` per comment or placement | 64, each `[x0, y0, x1, y1]` finite, `0 ≤ x0 ≤ x1 ≤ 1`, `0 ≤ y0 ≤ y1 ≤ 1` | Bounds rows; rejects garbage |
+| Placements per request | 100 | Bounds one transaction; the author's Papilot sends the rest in further requests |
+| JSON request body | 64 KiB; 1 MiB for a placements request | Bounds parsing. A hundred placements with all their rects do not fit in 64 KiB |
+| Guest writes, sends included | Workers rate-limit binding (approximate), 60/min per IP and 120/min per participant (per account for a signed-in reviewer, on all of its sessions), distinct namespaces per stage | Abuse; the hard caps above are the real bound |
 | Expiry | 1–90 days, default 30 | Storage retention |
 
-Quota checks happen inside the transaction that creates the row.
+Quota checks happen inside the transaction that creates the row. A version's size is checked against the account's storage before its bytes are taken, and again under the account's lock when it is stored.
 
 ## HTTP API
 
@@ -272,28 +302,33 @@ Auth: the existing client bearer middleware (the same credentials `/v1/client/se
 
 ### Share Worker author API: `<shareOrigin>/api/author/shares/:shareId/…`
 
-Auth: `Authorization: Bearer <authorKey>`; a wrong key or unknown share → `404 not_found`.
+Auth: `Authorization: Bearer <authorKey>`; a wrong key or unknown share → `404 not_found`. An ended share answers `410 revoked` or `410 expired` to an upload and to placements, and still answers the two reads and `revoke` until it is purged.
 
-- `PUT …/pdf` — raw PDF body with `Content-Length`, `X-Pdf-Sha256` (hex) and `X-Pdf-Pages`. Streams to the R2 key `<shareId>/<sha256>` with the SHA-256 checksum, verifies the stored size and the `%PDF-` magic with a range read, then stores the key, size, hash and page count on the share in one transaction that re-reads the share row. → `{ byteSize, sha256, pageCount }`. A share whose PDF is already stored answers `200` with the same body when the hash matches and `409 upload_conflict` otherwise; an upload that loses (the share ended meanwhile, another PDF was stored first, or the bytes are not a PDF) enqueues its object for cleanup.
-- `GET …` → `{ shareId, title, authorName, status, createdAt, expiresAt, pdf: { byteSize, sha256, pageCount } | null, participants: [{ participantId, displayName, email, commentCount, lastSeenAt }] }`. `email` is the verified address of a signed-in reviewer's account, or `null`.
-- `GET …/changes?after=<seq>&limit=<1..500>` → `{ changes: ShareChange[], participants: ShareAuthorParticipantRef[], cursor, more }`. `changes` is one ordered window over comment and participant rows with `seq > after`, read in one snapshot (`REPEATABLE READ`), at most `limit` entries; each entry is either `{ type: 'comment', seq, comment: ShareCommentState }` or `{ type: 'participant', seq, participant: { participantId, displayName, email } }`. A comment entry can name another participant than an earlier one did: signing in moved the comment to the reviewer's account. A participant that was merged away is no longer listed. `cursor` is the last entry's `seq` (or `after` when empty); `participants` adds the names of participants referenced by comments in the window and never affects the cursor. `ShareCommentState = { commentId, participantId, kind, page, rect, rects, quote, body, createdAt, updatedAt, deletedAt }`.
+- `PUT …/versions/:version/pdf` — raw PDF body with `Content-Length`, `X-Pdf-Sha256` (hex) and `X-Pdf-Pages`. `version` is the latest plus one, 1 for the first. Streams to the R2 key `<shareId>/v<version>-<sha256>` with the SHA-256 checksum, verifies the stored size and the `%PDF-` magic with a range read, then adds the version in one transaction that re-reads the share row and drops the files of earlier versions without a live comment ([Lifecycle](#lifecycle)). → `ShareVersion = { version, createdAt, pdf: { byteSize, sha256, pageCount } }`.
+  - A `version` that exists answers `200` with it when the hash matches, also after its file was dropped, and `409 upload_conflict` otherwise, so an upload whose answer was lost can be sent again. A `version` further ahead is `invalid_request`, and so is 0.
+  - A later version that does not fit in the account's storage → `429 quota_exceeded`, before the bytes are taken when it is known then.
+  - An upload that loses (the share ended meanwhile, another PDF was stored as that version first, the account's storage filled up, or the bytes are not a PDF of the announced size) enqueues its object for cleanup. The key holds the hash, so a losing upload never touches the object of the one that won.
+- `PUT …/versions/:version/placements` — `{ placements: [{ commentId, page, rect, rects }] }` → `204`: where comments made on other versions sit in `version`, as the author's Papilot found them. A place given again for the same comment and version replaces the stored one. More than 100 placements, or more than 64 `rects` in one → `413 too_large`. `invalid_request`: `version` does not exist, a `page` is not on it, a rect is not valid, a comment is named twice, is not of this share, or was made on `version` itself. One bad placement refuses the whole request. Any comment of the share takes a placement, whatever the reviewer has done with it since, so the answer says nothing about unsent work.
+- `GET …` → `{ shareId, title, authorName, status, createdAt, expiresAt, versions: ShareVersion[], participants: [{ participantId, displayName, email, commentCount }] }`. `versions` is empty until the first upload has finished, and `pdf` is never `null` here ([Data model](#data-model-relay-postgres-drizzle)). `participants` are the reviewers who have sent, in the order of their ids; `commentCount` counts the comments a reviewer has sent and not taken back. `email` is the verified address of a signed-in reviewer's account, or `null`.
+- `GET …/changes?after=<seq>&limit=<1..500>` → `{ changes: ShareChange[], participants: ShareAuthorParticipantRef[], cursor, more }`. `changes` is one ordered window over comment and participant rows with `seq > after`, read in one snapshot (`REPEATABLE READ`), at most `limit` entries; each entry is either `{ type: 'comment', seq, comment: ShareCommentState }` or `{ type: 'participant', seq, participant: { participantId, displayName, email } }`. A reviewer's entry comes before their first comment's. A comment entry can name another participant than an earlier one did: signing in moved the comment to the reviewer's account. A participant that was merged away is no longer listed. `cursor` is the last entry's `seq` (or `after` when empty); `participants` adds the names of participants referenced by comments in the window and never affects the cursor. `ShareCommentState = { commentId, participantId, version, kind, page, rect, rects, quote, body, sentAt, deleted }`: the comment as it was last sent, with the time of that send and no other time. A deletion has `deleted: true` and an empty `body` and `quote`.
 - `POST …/revoke` → `204`.
 
 ### Share Worker guest API: `<shareOrigin>/api/s/…`
 
 Headers: `X-Share-Token`, and `X-Participant-Token` or `X-Account-Session` where the matrix requires one. An ended share answers `410 revoked` or `410 expired` to every guest request.
 
-- `GET /api/s/share` → `{ shareId, title, authorName, expiresAt, pdf: { byteSize, pageCount } | null }` (`pdf` is `null` while the upload is unfinished, which the viewer shows as "not ready yet").
-- `GET /api/s/pdf` → PDF bytes; `Content-Type: application/pdf`, `Content-Disposition: attachment; filename="paper.pdf"`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, `Cache-Control: private, no-store`.
-- `POST /api/s/participants` — `{ displayName }` → `201 { participantId, participantToken, displayName }`, with the name as stored (one visible line); a name with nothing visible → `invalid_request`. With a session, the participant is the account's: the answer has no `participantToken`, and is `200` with the existing participant when the account already has one here.
+- `GET /api/s/share` → `{ shareId, title, authorName, expiresAt, versions: [{ version, createdAt, pdf: { byteSize, pageCount } | null }] }`. `versions` is empty while the first upload is unfinished, which the viewer shows as "not ready yet". `pdf` is `null` for a version whose file is no longer kept.
+- `GET /api/s/pdf?version=<n>` (default: the latest) → PDF bytes; `Content-Type: application/pdf`, `Content-Disposition: attachment; filename="paper.pdf"`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, `Cache-Control: private, no-store`. A version that does not exist or whose file is not kept → `404 not_found`; a `version` that is not a number from 1 up → `invalid_request`.
+- `POST /api/s/participants` — `{ displayName }` → `201 { participantId, participantToken, displayName }`, with the name as stored (one visible line); a name with nothing visible → `invalid_request`. With a session, the participant is the account's: the answer has no `participantToken`, and is `200` with the existing participant when the account already has one here. The author does not see a participant before their first send.
 - `POST /api/s/participants/claim` (session; optional participant token) → `{ participant: { participantId, displayName } | null }`: who the account is on this share, after it took over the guest the token names ([One account, one participant per share](#one-account-one-participant-per-share)).
-- `PATCH /api/s/participants/me` — `{ displayName }` → `{ participantId, displayName }`.
-- `GET /api/s/comments?after=<commentId>&limit=<1..500>` → `{ participant: { participantId, displayName } | null, comments: ShareGuestComment[], next: string | null }`, this participant's non-deleted comments, oldest first, with the name the server has for them. `participant` is `null` for a session whose account has no participant on this share. `ShareGuestComment = { commentId, clientId, kind, page, rect, rects, quote, body, createdAt, updatedAt }`.
-- `PUT /api/s/comments/:clientId` — `{ kind, page, rect, rects, quote, body }`, `clientId` a UUID the viewer chose.
-  - No comment with that `clientId`: creates it → `201` with the comment. `page` must be `< pageCount`; a share without its PDF yet answers `invalid_request`.
-  - The comment exists: replaces its `body` → `200` with the comment. The mark (`kind`, `page`, `rect`, `rects`, `quote`) is immutable and the request's values for it are ignored; move a mark by deleting and recreating. A request whose `body` equals the stored one changes nothing and records no change, so a retry is safe.
+- `PATCH /api/s/participants/me` — `{ displayName }` → `{ participantId, displayName }`. The author sees the new name at once if they have the reviewer, and with the first send otherwise.
+- `GET /api/s/comments?after=<commentId>&limit=<1..500>` → `{ participant: { participantId, displayName } | null, comments: ShareGuestComment[], unsentDeletions, next: string | null }`, this participant's non-deleted comments, oldest first, with the name the server has for them. `participant` is `null` for a session whose account has no participant on this share. `ShareGuestComment = { commentId, clientId, version, kind, page, rect, rects, quote, body, createdAt, updatedAt, sentAt, pending, placements: [{ version, page, rect, rects }] }`. `sentAt` is when the author's copy last changed, `null` for a comment that was never sent; `pending` says the author does not have the comment as it is now; `placements` are in the order of their versions. `unsentDeletions` counts the comments the author has that the reviewer deleted since: they are not listed any more, and the next send delivers their deletion.
+- `PUT /api/s/comments/:clientId` — `{ kind, page, rect, rects, quote, body, version }`, `clientId` a UUID the viewer chose. Neither case records anything for the author.
+  - No comment with that `clientId`: creates it on `version` → `201` with the comment. `version` must be one whose PDF is kept, the latest or an earlier one, and `page` must be on it (`< pageCount`); otherwise, and on a share without a PDF yet, `invalid_request`.
+  - The comment exists: replaces its `body` → `200` with the comment. The mark (`kind`, `page`, `rect`, `rects`, `quote`) and its `version` are immutable and the request's values for them are ignored; move a mark by deleting and recreating. A request whose `body` equals the stored one changes nothing, so a retry is safe.
   - The comment was deleted → `409 deleted`.
-- `DELETE /api/s/comments/:clientId` → `204`, also for a comment already deleted; an unknown `clientId` → `404 not_found`. Deletion is terminal and removes the comment's text from the service: the change the author pulls has an empty `body` and `quote`.
+- `DELETE /api/s/comments/:clientId` → `204`, also for a comment already deleted; an unknown `clientId` → `404 not_found`. Deletion is terminal. A comment the author never had loses its text at once and never reaches the author. One the author has stays with the author as it was sent until the next send, which delivers the deletion with an empty `body` and `quote`.
+- `POST /api/s/send` (participant token or session; no body) → `{ sentAt, changes }`: delivers every pending comment of the participant to the author in one transaction, and the participant with them on their first send. `changes` is the number of comments delivered and `sentAt` the time they all carry. With nothing pending → `{ sentAt: null, changes: 0 }` and nothing is recorded, so sending again is safe. It counts as a write for rate limiting.
 
 A comment has one writer, the holder of its participant token or the account it belongs to, so the server applies writes in arrival order and needs no revisions: the last save wins.
 
