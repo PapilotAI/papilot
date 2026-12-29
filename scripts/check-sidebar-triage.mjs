@@ -1350,6 +1350,50 @@ async function checkReplacedUndo(action, input) {
   }
 }
 
+async function checkOverlappingUndoKeys(replace, reducedMotion) {
+  const { context, page, holds, log } = await setupFixture({ reducedMotion });
+  const archive = Promise.withResolvers(), restore = Promise.withResolvers();
+  const notice = page.locator('.sidebar-undo-notice');
+  const undo = notice.getByRole('button', { name: 'Undo' });
+  try {
+    await archiveTask(page, 't-older');
+    await expect(notice).toContainText('Check theorem');
+    if (replace) {
+      holds.archive = archive.promise;
+      await archiveTask(page, 't-pointerdown');
+      await expect.poll(() => log.archives.length).toBe(2);
+    }
+    holds.archive = restore.promise;
+    await undo.focus();
+    await page.keyboard.down('Enter');
+    await expect(undo).toBeDisabled();
+    await expect.poll(() => log.archives.at(-1)).toEqual({ id: 't-older', archived: false });
+    await page.keyboard.down('Space');
+    await page.keyboard.up('Enter');
+    if (replace) {
+      archive.resolve();
+      await expect(notice).toContainText('Audit appendix');
+    } else {
+      restore.resolve('fail');
+      await expect(page.getByText('Retry the undo.', { exact: true })).toBeVisible();
+    }
+    await expect(undo).toBeEnabled();
+    await expect(undo).toBeFocused();
+    await page.keyboard.up('Space');
+    await afterRender(page);
+    const restores = () => log.archives.filter(entry => !entry.archived).map(entry => entry.id);
+    assert.deepEqual(restores(), ['t-older'], 'a held Space must not restore another task or retry Undo');
+    await expect(undo).toBeFocused();
+    await page.keyboard.press(replace ? 'Space' : 'Enter');
+    await expect(notice).toHaveCount(0);
+    assert.deepEqual(restores(), ['t-older', replace ? 't-pointerdown' : 't-older']);
+  } finally {
+    archive.resolve();
+    restore.resolve();
+    await context.close();
+  }
+}
+
 async function checkOverlappingUndo(action) {
   const { context, page, holds, log } = await setupFixture();
   const notice = page.locator('.sidebar-undo-notice');
@@ -1614,7 +1658,7 @@ async function checkReducedMotionUndo() {
   }
 }
 
-async function checkUndoAfterArchiveSwitch(target, reducedMotion, timing = 'success') {
+async function checkUndoAfterArchiveSwitch(target, reducedMotion, timing = 'success', openMenu = false) {
   const { page, context, holds, log, snapshot } = await setupFixture({ viewport: { width: 820, height: 780 }, reducedMotion });
   const pending = Promise.withResolvers(), timeline = Promise.withResolvers();
   try {
@@ -1646,6 +1690,11 @@ async function checkUndoAfterArchiveSwitch(target, reducedMotion, timing = 'succ
       await page.keyboard.press('Tab');
     }
     await expect(stops[target]).toBeFocused();
+    const menu = page.locator('#task-sidebar [role="menu"]:popover-open');
+    if (openMenu) {
+      await page.keyboard.press('Enter');
+      await expect(menu.getByRole('menuitem').first()).toBeFocused();
+    }
     if (target === 'Undo' || target === 'Dismiss') await expect(stops[target]).toBeDisabled();
     const fallback = target === 'toggle' ? toggle : page.locator('.task-search input');
     if (timing === 'external' || timing === 'poll-before-failure') {
@@ -1656,6 +1705,10 @@ async function checkUndoAfterArchiveSwitch(target, reducedMotion, timing = 'succ
       pending.resolve();
     }
     await expect(row).toHaveCount(0);
+    if (openMenu) {
+      await expect(menu).toHaveCount(0);
+      await expect(actions).toHaveAttribute('aria-expanded', 'false');
+    }
     if (timing === 'poll-before-failure' || timing === 'delayed-timeline') {
       // The list already changed. Focus must recover while Undo is still busy.
       if (timing === 'delayed-timeline') await expect.poll(() => holds.items.has('t-top')).toBe(false);
@@ -1681,7 +1734,7 @@ async function checkUndoAfterArchiveSwitch(target, reducedMotion, timing = 'succ
   }
 }
 
-async function checkRestoreAfterLeavingSidebar() {
+async function checkRestoreAfterMovingFocus(fromMenu) {
   const { page, context, snapshot } = await setupFixture();
   try {
     await archiveTask(page, 't-older');
@@ -1689,17 +1742,25 @@ async function checkRestoreAfterLeavingSidebar() {
     await expect(notice).toBeVisible();
     await page.locator('.archive-toggle').click();
     const link = page.locator('[data-task="t-older"] .task-link');
-    await link.focus();
-    await expect(link).toBeFocused();
-    // A click on non-interactive text deliberately leaves focus on the body.
-    await page.getByText('Abstract tightened.').click();
-    await expect(page.locator('body')).toBeFocused();
+    const destination = page.locator(fromMenu ? '.archive-toggle' : 'body');
+    if (fromMenu) {
+      await page.getByRole('button', { name: 'Task list actions' }).press('Enter');
+      await destination.focus();
+      await expect(page.getByRole('menu', { name: 'Task list actions' })).toBeVisible();
+    } else {
+      await link.focus();
+      await expect(link).toBeFocused();
+      // A click on non-interactive text deliberately leaves focus on the body.
+      await page.getByText('Abstract tightened.').click();
+    }
+    await expect(destination).toBeFocused();
     snapshot.tasks.find(task => task.id === 't-older').archivedAt = undefined;
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await expect(link).toHaveCount(0);
     await expect(notice).toHaveCount(0);
     await afterRender(page);
-    await expect(page.locator('body')).toBeFocused();
+    await expect(page.getByRole('menu', { name: 'Task list actions' })).toBeHidden();
+    await expect(destination).toBeFocused();
   } finally {
     await context.close();
   }
@@ -2241,8 +2302,12 @@ async function checkUndoContext() {
 try {
   await checkResizedUndoFocus();
   await checkReducedMotionUndo();
-  await checkRestoreAfterLeavingSidebar();
+  for (const fromMenu of [false, true]) await checkRestoreAfterMovingFocus(fromMenu);
   for (const motion of ['no-preference', 'reduce']) {
+    for (const replace of [false, true]) await checkOverlappingUndoKeys(replace, motion);
+    for (const timing of ['success', 'external', 'poll-before-failure', 'delayed-timeline']) {
+      for (const target of ['actions', 'more']) await checkUndoAfterArchiveSwitch(target, motion, timing, true);
+    }
     for (const target of ['toggle', 'actions', 'link', 'more', 'Undo', 'Dismiss']) await checkUndoAfterArchiveSwitch(target, motion);
     for (const timing of ['external', 'poll-before-failure', 'delayed-timeline']) {
       for (const target of ['toggle', 'actions', 'link', 'more']) await checkUndoAfterArchiveSwitch(target, motion, timing);
@@ -2673,7 +2738,7 @@ try {
   await de.context.close();
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
-  console.log('PASS: Sidebar triage polish verified (shift guard, scroll anchoring, bottom clamping on removal, Undo expiry, dismissal, restoration and keyboard retry, overlapping Pins and Renames with slow refresh, poll-first and POST-first mutations, dblclick/open-menu/scroll-offscreen/rename, IME rename during reorder and archival, automatic and explicit archive switches, background Undo focus recovery, mobile rename focus, 5s pausable Undo + hidden and filtered sidebar focus + async nav races, prefetch + eviction safety + select-then-leave, light/dark/mobile/de).');
+  console.log('PASS: Sidebar triage polish verified (shift guard, scroll anchoring, bottom clamping on removal, Undo expiry, dismissal, restoration and keyboard retry, overlapping Pins and Renames with slow refresh, poll-first and POST-first mutations, dblclick/open-menu/scroll-offscreen/rename, IME rename during reorder and archival, automatic and explicit archive switches, overlapping Enter and Space, background Undo and open menu focus recovery, mobile rename focus, 5s pausable Undo + hidden and filtered sidebar focus + async nav races, prefetch + eviction safety + select-then-leave, light/dark/mobile/de).');
 } catch (err) {
   if (errors.length) console.error('Page errors:', errors);
   throw err;

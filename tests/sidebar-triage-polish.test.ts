@@ -10,6 +10,7 @@ import {
   isPointerActivatedClick,
   type RowVerticalGeometry,
 } from '../src/web/sidebar-shift-guard.ts';
+import { lostTaskListFocus } from '../src/web/focus.ts';
 import { afterArchive, canRestoreUndoFocus, sameNavigation, PausableDismissTimer, SIDEBAR_UNDO_DURATION_MS, finishUndoPointer, undoButtonHandlers, type UndoButtonPress } from '../src/web/sidebar-undo-notice.tsx';
 import {
   NoteResultsCache,
@@ -1045,12 +1046,18 @@ for (const input of ['mouse', 'Space', 'Enter']) {
     const click = input === 'mouse' ? mouseClick : keyboardClick;
     press(1);
     if (input === 'Space') button(2).onKeyDown({ key: ' ', repeat: true, preventDefault: assert.fail });
-    button(2).onClick(click);
+    const release = () => {
+      let canceled = false;
+      if (input === 'Space') button(2).onKeyUp({ key: ' ', preventDefault: () => { canceled = true; } });
+      if (!canceled) button(2).onClick(click);
+    };
+    release();
     assert.deepEqual(calls, []);
     assert.equal(pressed.pointerPressSeq, undefined);
-    assert.equal(pressed.keyboardPressSeq, undefined);
+    assert.equal(pressed.enterPressSeq, undefined);
+    assert.equal(pressed.spacePressSeq, undefined);
     press(2);
-    button(2).onClick(click);
+    release();
     assert.deepEqual(calls, [2]);
   });
 }
@@ -1074,6 +1081,55 @@ for (const action of ['Undo', 'Dismiss']) {
     assert.deepEqual(calls, [2]);
   });
 }
+
+for (const outcome of ['replacement', 'failure']) {
+  test(`releasing Enter cannot unlock Space held through Undo ${outcome}`, () => {
+    const press: UndoButtonPress = {};
+    const calls: number[] = [];
+    const button = (seq: number) => undoButtonHandlers(press, seq, () => calls.push(seq));
+    const busy = undoButtonHandlers(press, null, assert.fail);
+    const enter = { key: 'Enter', repeat: false, preventDefault: assert.fail };
+    const space = { ...enter, key: ' ' };
+    button(1).onKeyDown(enter);
+    button(1).onClick(keyboardClick);
+    busy.onKeyDown(space);
+    busy.onKeyUp(enter);
+    const seq = outcome === 'replacement' ? 2 : 1;
+    const next = button(seq);
+    let canceled = false;
+    next.onKeyUp({ key: ' ', preventDefault: () => { canceled = true; } });
+    assert.ok(canceled);
+    assert.deepEqual(calls, [1]);
+    next.onKeyDown(space);
+    next.onKeyUp(space);
+    next.onClick(keyboardClick);
+    assert.deepEqual(calls, [1, seq]);
+  });
+}
+
+test('fresh Enter works during a stale Space press and blur cancels both keys', () => {
+  const press: UndoButtonPress = {};
+  let calls = 0;
+  const next = undoButtonHandlers(press, 2, () => calls++);
+  const enter = { key: 'Enter', repeat: false, preventDefault: assert.fail };
+  const space = { ...enter, key: ' ' };
+  undoButtonHandlers(press, 1, assert.fail).onKeyDown(space);
+  next.onKeyDown(enter);
+  next.onClick(keyboardClick);
+  next.onKeyUp(enter);
+  let canceled = 0;
+  const release = () => next.onKeyUp({ key: ' ', preventDefault: () => { canceled++; } });
+  release();
+  assert.equal(canceled, 1);
+  next.onKeyDown(space);
+  next.onKeyDown(enter);
+  next.onBlur();
+  release();
+  assert.equal(canceled, 2);
+  assert.equal(press.enterPressSeq, undefined);
+  next.onClick(keyboardClick);
+  assert.equal(calls, 2);
+});
 
 test('pending Undo ignores activation and presses held through a failed request', () => {
   const pressed: UndoButtonPress = {};
@@ -1151,6 +1207,24 @@ test('Undo accepts only the automatic deselection on the original workspace page
     assert.ok(!sameNavigation(expected, { ...cleared, page: page === 'library' ? 'git' : 'library' }));
     assert.ok(!sameNavigation(expected, { ...cleared, navSeq: 13 }), 'leaving and returning counts as navigation');
   }
+});
+
+test('task list recovers focus from closed menus and removed rows without overriding new focus', () => {
+  const body = {} as HTMLElement;
+  let open = true;
+  const menu = { matches: (selector: string) => selector === ':popover-open' && open };
+  const item = { isConnected: true, matches: () => false, closest: () => menu } as unknown as HTMLElement;
+  const doc = { body, activeElement: item };
+  assert.equal(lostTaskListFocus(item, doc), false);
+  open = false;
+  assert.equal(lostTaskListFocus(item, doc), true);
+  doc.activeElement = body;
+  assert.equal(lostTaskListFocus(item, doc), true);
+  const removed = { isConnected: false } as HTMLElement;
+  assert.equal(lostTaskListFocus(removed, doc), true);
+  doc.activeElement = {} as HTMLElement;
+  assert.equal(lostTaskListFocus(item, doc), false);
+  assert.equal(lostTaskListFocus(removed, doc), false);
 });
 
 test('Undo rechecks current focus and navigation when its animation frame runs', () => {

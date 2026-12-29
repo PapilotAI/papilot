@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './icons.tsx';
 import { viewOf, isNode } from './owner-window.ts';
 
@@ -15,6 +15,11 @@ export function ActionMenu({ label, title, actions, children, className = 'icon-
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  // Close before the parent checks focus after a list update. A disabled
+  // trigger cannot accept focus back from its popover.
+  useLayoutEffect(() => {
+    if (disabled && open) menu.current?.hidePopover();
+  }, [disabled, open]);
   useEffect(() => {
     if (!open) return;
     const dismiss = () => menu.current?.hidePopover();

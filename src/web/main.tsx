@@ -38,7 +38,7 @@ import { readPlace, savePlace } from './places.ts';
 import { ModeSwitch, type PdfMode } from './mode-switch.tsx';
 import { ReviewFrame, type ReviewSources } from './review-frame.tsx';
 import { AiReviewView } from './ai-review.tsx';
-import { keepDialogFocus } from './focus.ts';
+import { keepDialogFocus, lostTaskListFocus } from './focus.ts';
 import { DeleteTaskDialog } from './task-dialog.tsx';
 import { BulkTaskDialog, type BulkTaskAction } from './bulk-task-dialog.tsx';
 import { ActionMenu } from './action-menu.tsx';
@@ -207,9 +207,7 @@ class TaskListFocus extends Component<TaskListFocusProps, unknown, Element | nul
   }
 
   componentDidUpdate(_props: TaskListFocusProps, _state: unknown, previous?: Element | null) {
-    if (!previous || (previous.isConnected && !previous.matches(':disabled'))) return;
-    const active = document.activeElement;
-    if (!active || active === document.body || active === previous) this.props.onLostFocus();
+    if (previous && lostTaskListFocus(previous, document)) this.props.onLostFocus();
   }
 
   render() { return this.props.children; }

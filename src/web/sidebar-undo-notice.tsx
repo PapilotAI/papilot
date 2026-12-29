@@ -131,7 +131,8 @@ export class PausableDismissTimer {
 
 export interface UndoButtonPress {
   pointerPressSeq?: { seq: number | null; pointerId: number };
-  keyboardPressSeq?: number | null;
+  enterPressSeq?: number | null;
+  spacePressSeq?: number | null;
 }
 
 // A release outside the button won't produce a click on it. Keep the original
@@ -161,19 +162,26 @@ export function undoButtonHandlers(press: UndoButtonPress, seq: number | null, a
         if (event.key === 'Enter') event.preventDefault();
         return;
       }
-      press.keyboardPressSeq = seq;
+      if (event.key === 'Enter') press.enterPressSeq = seq;
+      else press.spacePressSeq = seq;
     },
     onKeyUp(event: Pick<KeyboardEvent, 'key' | 'preventDefault'>) {
-      if (event.key !== ' ' && event.key !== 'Enter') return;
-      if (event.key === ' ' && press.keyboardPressSeq !== undefined && press.keyboardPressSeq !== seq) event.preventDefault();
-      press.keyboardPressSeq = undefined;
+      if (event.key === 'Enter') press.enterPressSeq = undefined;
+      if (event.key !== ' ') return;
+      // Space's native click follows keyup. Reject stale or blurred presses
+      // here, so an intervening Enter click cannot consume a held Space.
+      if (press.spacePressSeq !== seq) event.preventDefault();
+      press.spacePressSeq = undefined;
     },
-    onBlur() { press.keyboardPressSeq = undefined; },
+    onBlur() {
+      press.enterPressSeq = undefined;
+      press.spacePressSeq = undefined;
+    },
     onClick({ nativeEvent }: { nativeEvent: { detail: number; pointerType?: string } }) {
       const pointer = isPointerActivatedClick(nativeEvent);
-      const pressed = pointer ? press.pointerPressSeq?.seq : press.keyboardPressSeq;
+      const pressed = pointer ? press.pointerPressSeq?.seq : press.enterPressSeq;
       if (pointer) press.pointerPressSeq = undefined;
-      else press.keyboardPressSeq = undefined;
+      else press.enterPressSeq = undefined;
       // Assistive technology can send a click without a preceding press.
       if (seq !== null && (pressed === undefined || pressed === seq)) activate();
     },
