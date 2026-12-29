@@ -48,7 +48,9 @@ export class TimelineCacheStore {
   private readonly limit: number;
   private readonly items = new Map<string, TimelineItem[]>();
   private readonly requests = new Map<string, {
-    generation: number; latestSequence: number; revision?: string; pending: Set<number>; recovery?: AbortController; resyncError?: string;
+    generation: number; committedSequence: number; revision?: string; pending: Set<number>;
+    failure?: { failedSequence: number; message: string; resync: boolean };
+    recovery?: AbortController;
   }>();
   private nextSequence = 1;
   private readonly listeners = new Map<string, Set<TimelineListener>>();
@@ -64,7 +66,7 @@ export class TimelineCacheStore {
     listeners.add(listener);
     const current = this.get(taskId);
     if (current) receive(current);
-    const error = this.requests.get(taskId)?.resyncError;
+    const error = this.getError(taskId);
     if (error) listener.onError?.(error);
     return () => {
       listeners.delete(listener);
@@ -73,8 +75,12 @@ export class TimelineCacheStore {
     };
   }
 
+  getError(taskId: string): string | undefined {
+    return this.requests.get(taskId)?.failure?.message;
+  }
+
   needsResync(taskId: string): boolean {
-    return this.requests.get(taskId)?.resyncError !== undefined;
+    return this.requests.get(taskId)?.failure?.resync === true;
   }
 
   retryFailedResyncs(): void {
@@ -111,14 +117,14 @@ export class TimelineCacheStore {
     const sequence = this.nextSequence++;
     let state = this.requests.get(taskId);
     if (!state) {
-      state = { generation: sequence, latestSequence: 0, pending: new Set() };
+      state = { generation: sequence, committedSequence: 0, pending: new Set() };
       this.requests.set(taskId, state);
     }
     state.pending.add(sequence);
-    const baselineItems = options.full || state.resyncError !== undefined ? undefined : this.items.get(taskId);
+    const baselineItems = options.full || state.failure?.resync ? undefined : this.items.get(taskId);
     return {
       since: baselineItems ? state.revision : undefined, baselineItems,
-      observedSequence: state.latestSequence, generation: state.generation, sequence,
+      observedSequence: state.committedSequence, generation: state.generation, sequence,
     };
   }
 
@@ -129,6 +135,7 @@ export class TimelineCacheStore {
     signal: AbortSignal,
     fetch: (since: string | undefined, signal: AbortSignal) => Promise<PrefetchedTimelineResponse>,
     protectedTaskId: () => string | undefined,
+    isForeground: () => boolean = () => true,
   ): Promise<TimelineApplyResult> {
     let full = this.needsResync(taskId);
     while (true) {
@@ -147,15 +154,19 @@ export class TimelineCacheStore {
         // cannot resolve a conflict that still needs an authoritative snapshot.
         const superseded = full
           ? state.recovery?.signal !== requestSignal
-          : prepared.sequence < state.latestSequence;
+          : prepared.sequence < state.committedSequence;
         if (requestSignal.aborted || prepared.generation !== state.generation || superseded) {
           this.finishRequest(taskId, prepared.sequence);
           return { status: 'obsolete' };
         }
-        if (full) {
+        if (full || isForeground()) {
           const message = error instanceof Error ? error.message : String(error);
-          state.resyncError = message;
-          this.listeners.get(taskId)?.forEach(listener => listener.onError?.(message));
+          const failure = state.failure && state.failure.failedSequence > prepared.sequence
+            ? state.failure
+            : { failedSequence: prepared.sequence, message, resync: state.failure?.resync ?? false };
+          failure.resync ||= full;
+          state.failure = failure;
+          if (full) this.listeners.get(taskId)?.forEach(listener => listener.onError?.(failure.message));
         }
         this.finishRequest(taskId, prepared.sequence);
         throw error;
@@ -180,7 +191,7 @@ export class TimelineCacheStore {
     if (!state?.pending.has(prepared.sequence)) return { status: 'obsolete' };
     try {
       if (prepared.generation !== state.generation) return { status: 'obsolete' };
-      const superseded = prepared.sequence < state.latestSequence;
+      const superseded = prepared.sequence < state.committedSequence;
       const currentItems = this.items.get(taskId);
       let nextItems: TimelineItem[];
       if (response.partial) {
@@ -198,18 +209,21 @@ export class TimelineCacheStore {
       } else {
         // The server may answer ?since with a full snapshot. Request order
         // cannot order opaque revisions, even when both responses are full.
-        if (prepared.observedSequence !== state.latestSequence && response.revision !== state.revision) {
+        if (prepared.observedSequence !== state.committedSequence && response.revision !== state.revision) {
           return { status: 'missing_baseline' };
         }
         if (superseded) return { status: 'obsolete' };
         nextItems = response.items;
-        if (!prepared.since) {
-          state.resyncError = undefined;
-          state.recovery = undefined;
-        }
+        if (!prepared.since) state.recovery = undefined;
       }
 
-      state.latestSequence = prepared.sequence;
+      state.committedSequence = prepared.sequence;
+      // A late hover can advance the baseline without answering a newer
+      // foreground read. Keep Retry until a later request actually commits.
+      const failure = state.failure;
+      if (failure && state.committedSequence > failure.failedSequence && (!failure.resync || !prepared.since)) {
+        state.failure = undefined;
+      }
       state.revision = response.revision;
       this.items.delete(taskId);
       this.items.set(taskId, nextItems);
@@ -227,7 +241,7 @@ export class TimelineCacheStore {
   }
 
   private retireIfIdle(taskId: string): void {
-    if (this.needsResync(taskId) && this.listeners.has(taskId)) return;
+    if (this.listeners.has(taskId) && this.getError(taskId) !== undefined) return;
     if (!this.items.has(taskId) && !this.requests.get(taskId)?.pending.size) this.requests.delete(taskId);
   }
 
@@ -236,8 +250,9 @@ export class TimelineCacheStore {
     const state = this.requests.get(taskId);
     if (state) {
       state.generation = this.nextSequence++;
+      state.committedSequence = 0;
+      state.failure = undefined;
       state.revision = undefined;
-      state.resyncError = undefined;
       state.recovery?.abort();
       state.recovery = undefined;
       this.retireIfIdle(taskId);
@@ -270,7 +285,7 @@ export class TimelineCacheStore {
 
 export interface TaskPrefetchCallbacks {
   canPrefetch: (taskId: string) => boolean;
-  loadTimeline: (taskId: string, signal: AbortSignal) => Promise<TimelineItem[] | null>;
+  loadTimeline: (taskId: string, signal: AbortSignal, isPromoted: () => boolean) => Promise<TimelineItem[] | null>;
   loadNoteResults?: (taskId: string, items: TimelineItem[], meta: TaskPrefetchMeta, signal: AbortSignal) => Promise<void>;
   now?: () => number;
   hoverDelayMs?: number;
@@ -646,7 +661,7 @@ export class TaskPrefetcher {
     };
     entry.timeline = (async (): Promise<TimelinePrefetchResult> => {
       try {
-        const items = await this.callbacks.loadTimeline(taskId, controller.signal);
+        const items = await this.callbacks.loadTimeline(taskId, controller.signal, () => entry.promoted);
         if (controller.signal.aborted || !items) return finish();
         this.completed.set(taskId, { at: this.now(), updatedAt: meta.updatedAt ?? 0 });
         if (this.completed.size > 16) this.completed.delete(this.completed.keys().next().value!);

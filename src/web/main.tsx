@@ -1081,11 +1081,11 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   </>;
 }
 
-function readTimeline(store: TimelineCacheStore, taskId: string, signal: AbortSignal, protectedTaskId: () => string | undefined, priority: RequestPriority = 'auto') {
+function readTimeline(store: TimelineCacheStore, taskId: string, signal: AbortSignal, protectedTaskId: () => string | undefined, isPromoted?: () => boolean) {
   return store.read(taskId, signal, (since, requestSignal) => {
     const url = '/tasks/' + taskId + '/items' + (since ? '?since=' + encodeURIComponent(since) : '');
-    return api(url, undefined, requestSignal, undefined, requestSignal === signal ? priority : 'auto');
-  }, protectedTaskId);
+    return api(url, undefined, requestSignal, undefined, isPromoted && requestSignal === signal ? 'low' : 'auto');
+  }, protectedTaskId, isPromoted);
 }
 
 interface ChatTimeline { items: TimelineItem[]; loading: boolean; error: string; retry: () => void }
@@ -1099,13 +1099,13 @@ function ChatItems({ taskId, version, working, store, getProtectedTaskId, childr
   const load = useCallback(async () => {
     try {
       await request.run(taskId, signal => readTimeline(store, taskId, signal, getProtectedTaskId), () => {});
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    } catch { setError(store.getError(taskId) ?? ''); }
   }, [taskId, request, store, getProtectedTaskId]);
   // A newer hover read can win the race with this chat's final refresh.
   // Keep the last published items mounted even if the LRU later evicts them.
   useLayoutEffect(() => store.subscribe(taskId, next => {
     setItems(next);
-    if (!store.needsResync(taskId)) setError('');
+    setError(store.getError(taskId) ?? '');
   }, { onError: setError, retry: load }), [store, taskId, load]);
   // A read already under way may predate the change, such as the task's last
   // reply as it finishes, after which nothing polls: it reads again.
@@ -1504,8 +1504,8 @@ function App() {
       const candidate = snapshotRef.current?.tasks.find(item => item.id === taskId);
       return Boolean(candidate && candidate.status !== 'deleting');
     },
-    loadTimeline: async (taskId, signal) => {
-      await readTimeline(timelineStore, taskId, signal, getProtectedTaskId, 'low');
+    loadTimeline: async (taskId, signal, isPromoted) => {
+      await readTimeline(timelineStore, taskId, signal, getProtectedTaskId, isPromoted);
       return timelineStore.get(taskId) ?? null;
     },
     loadNoteResults: async (taskId, items, meta, signal) => {
@@ -1519,28 +1519,28 @@ function App() {
     const items = timelineStore.get(taskId);
     if (!items) return;
     setTimeline(current => current.taskId === taskId && current.items === items ? current : { taskId, items });
-    if (!timelineStore.needsResync(taskId)) {
-      setTimelineError(error => error.taskId === taskId && !error.message ? error : { taskId, message: '' });
-    }
+    const message = timelineStore.getError(taskId) ?? '';
+    setTimelineError(error => error.taskId === taskId && error.message === message ? error : { taskId, message });
     setItemsLoading(false);
   }, [timelineStore]);
   const refreshTimeline = useCallback(async (selection: string): Promise<void> => {
     if (selectedRef.current === selection && !timelineStore.has(selection)) setItemsLoading(true);
     try {
-      const pendingPrefetch = taskPrefetcher.getInFlight(selection);
+      const pendingPrefetch = !timelineStore.getError(selection) && taskPrefetcher.getInFlight(selection);
       if (pendingPrefetch) {
         const outcome = await pendingPrefetch;
         if (selectedRef.current !== selection) return;
         if (outcome?.ok === false) throw outcome.error;
-        if (outcome?.ok && timelineStore.has(selection) && !timelineStore.needsResync(selection)) {
+        if (outcome?.ok && timelineStore.has(selection) && !timelineStore.getError(selection)) {
           syncSelectedTimeline(selection);
           return;
         }
       }
       await timelineRequest.run(selection, signal => readTimeline(timelineStore, selection, signal, getProtectedTaskId),
         () => syncSelectedTimeline(selection));
-    } catch (e) { if (selectedRef.current === selection) setTimelineError({ taskId: selection, message: e instanceof Error ? e.message : String(e) }); }
-    finally { if (selectedRef.current === selection) setItemsLoading(false); }
+    } catch {
+      if (selectedRef.current === selection) setTimelineError({ taskId: selection, message: timelineStore.getError(selection) ?? '' });
+    } finally { if (selectedRef.current === selection) setItemsLoading(false); }
   }, [timelineRequest, taskPrefetcher, timelineStore, getProtectedTaskId, syncSelectedTimeline]);
   const refresh = useCallback(async (fresh = false) => {
     try {

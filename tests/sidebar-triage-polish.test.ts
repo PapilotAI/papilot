@@ -605,11 +605,11 @@ test('an incremental hover failure stays silent and a promoted retry reports the
   const error = new Error('Timeline unavailable');
   const prefetcher = new TaskPrefetcher({
     canPrefetch: () => true,
-    loadTimeline: async (id, signal) => {
+    loadTimeline: async (id, signal, isPromoted) => {
       await store.read(id, signal, async since => {
         assert.equal(since, '1');
         throw error;
-      }, () => 'b');
+      }, () => 'b', isPromoted);
       return null;
     },
   });
@@ -618,10 +618,12 @@ test('an incremental hover failure stays silent and a promoted retry reports the
   const hover = prefetcher.getInFlight('a');
   assert.ok(hover);
   assert.equal(await hover, undefined);
+  assert.equal(store.getError('a'), undefined);
   assert.equal(prefetcher.isInFlight('a'), false);
   prefetcher.onPointerDown('a');
   prefetcher.onTaskSelected('a');
   assert.deepEqual(await prefetcher.getInFlight('a'), { ok: false, error });
+  assert.equal(store.getError('a'), error.message);
   assert.equal(store.get('a'), items);
   assert.equal(store.needsResync('a'), false);
 });
@@ -750,10 +752,47 @@ for (const failFirst of [true, false]) {
       assert.equal((await refresh).status, 'obsolete');
     }
     assert.deepEqual(events, ['Draft', 'Final reply']);
+    assert.equal(store.getError('a'), undefined);
     assert.equal(store.getRevision('a'), '2');
     assert.equal(store.needsResync('a'), false);
     unsubscribe();
   });
+}
+
+for (const failFirst of [true, false]) {
+  for (const empty of [true, false]) {
+    test(`a final 503 survives an older ${empty ? 'empty' : 'interim'} hover committed ${failFirst ? 'after' : 'before'} it`, async () => {
+      const store = new TimelineCacheStore();
+      const first = makeItem('a', 'first', 'Draft');
+      const interim = makeItem('a', 'reply', 'Interim reply', 2);
+      const final = { ...interim, text: 'Final reply' };
+      store.applyResponse('a', store.prepareRequest('a'), { revision: '1', items: [first] });
+      const publications: (string | undefined)[] = [];
+      const unsubscribe = store.subscribe('a', () => publications.push(store.getError('a')));
+      const hover = store.prepareRequest('a');
+      const revision = empty ? '1' : '2';
+      const commit = () => store.applyResponse('a', hover, { partial: true, revision, items: empty ? [] : [interim] });
+      const failure = gate();
+      const refresh = store.read('a', new AbortController().signal, async () => {
+        await failure.promise;
+        throw new Error('503');
+      }, () => 'b');
+      if (!failFirst) commit();
+      failure.release();
+      await assert.rejects(refresh, /503/);
+      if (failFirst) commit();
+      assert.deepEqual(publications, [undefined, failFirst ? '503' : undefined]);
+      assert.equal(store.getError('a'), '503');
+      await store.read('a', new AbortController().signal, async since => {
+        assert.equal(since, revision);
+        return { partial: true, revision: '3', items: [final] };
+      }, () => 'b');
+      assert.deepEqual(store.get('a'), [first, final]);
+      assert.equal(publications.length, 3);
+      assert.equal(publications.at(-1), undefined);
+      unsubscribe();
+    });
+  }
 }
 
 test('an older successful read cannot suppress a newer foreground failure', async () => {
