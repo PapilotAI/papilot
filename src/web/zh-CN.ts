@@ -360,7 +360,6 @@ export const zhCN: Record<string, string> = {
   'Fit width': '适合宽度', 'Fit page': '适合页面', 'What should change here?': '这里应该怎么改？', 'Add note': '添加批注',
   'PDF controls': 'PDF 控件', 'Previous page': '上一页', 'Page number': '页码', 'Next page': '下一页',
   'Zoom out': '缩小', 'Zoom': '缩放', 'Zoom in': '放大',
-  'Page zoom': '页面缩放', 'Reset zoom to 100%': '重置缩放为 100%',
   'Find in page': '页内查找', 'Find in page…': '在页面中查找…',
   'Previous match (Shift+Enter)': '上一个匹配 (Shift+Enter)', 'Next match (Enter)': '下一个匹配 (Enter)',
   'Close find bar': '关闭查找栏', 'Close find bar (Esc)': '关闭查找栏 (Esc)',

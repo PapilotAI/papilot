@@ -16,10 +16,11 @@ import { afterRender, chromium, expect } from './playwright.mjs';
 // 3. Built-in Browser In-Page Find bar (WebContents shortcut & focused panel
 //    Cmd+F, Chromium -1 unchanged-field match counter, Enter/Shift+Enter, 0/0
 //    state, Esc close + stopFind cleanup, and clean closeTab without rejections).
-// 4. Per-tab Browser Zoom controls (hidden at 100%, visible when zoomed) and
-//    transient pointer-events: none ZoomIndicator pill rendered strictly ABOVE
-//    .browser-viewport (never occluded by Electron's native WebContentsView!)
-//    with 1500ms auto-hide across Light, True-Black OLED Dark, and narrow widths.
+// 4. Per-tab Browser Zoom via shortcuts/menu with ZERO persistent zoom controls
+//    and ZERO toolbar Find button, plus transient pointer-events: none
+//    ZoomIndicator pill rendered strictly ABOVE .browser-viewport (never
+//    occluded by Electron's native WebContentsView!) with 1500ms auto-hide
+//    across Light, True-Black OLED Dark, and narrow widths.
 const server = Fastify();
 await server.register(staticFiles, { root: path.resolve('dist') });
 await server.listen({ host: '127.0.0.1', port: 0 });
@@ -278,18 +279,17 @@ async function checkMinimumToolbar(page) {
     assert.ok(await button.isVisible() && await button.isEnabled(), name);
   }
 
-  // Exercise both the compact zoom chip and the transient 100% reset indicator.
+  assert.equal(await toolbar.getByRole('button', { name: 'Find in page' }).count(), 0, 'Toolbar must not include a Find button');
+  assert.equal(await toolbar.locator('.browser-zoom-controls').count(), 0, 'Toolbar must not include persistent zoom controls');
+
+  // Exercise both zooming in and resetting to 100% with the transient indicator.
   for (const direction of ['in', 'reset']) {
     await page.evaluate(direction => window.papilotDesktop.browser.setZoom('paper', 'tab-arxiv', direction), direction);
     await page.waitForFunction(percent => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent === percent,
       direction === 'in' ? '110%' : '100%');
     const indicator = await checkToolbarGeometry(toolbar);
-    if (direction === 'in') {
-      assert.ok(await toolbar.locator('.browser-zoom-reset').isVisible());
-      assert.equal(indicator, null, 'Hide the redundant indicator when the form is too narrow');
-    } else {
-      assert.ok(indicator, 'Reset feedback fits once the zoom chip disappears');
-    }
+    assert.equal(await toolbar.locator('.browser-zoom-controls').count(), 0, 'No persistent zoom controls when zoomed');
+    assert.ok(indicator, `Transient zoom indicator should be visible for ${direction} at minimum width`);
     await panel.screenshot({ path: 'test-results/browser-find-zoom-300-' + direction + '.png', animations: 'disabled' });
   }
 }
@@ -352,10 +352,12 @@ async function checkZoomedToolbar(locale, width, hasTouch) {
   assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), hasTouch);
   assert.equal((await toolbar.boundingBox()).width, width);
   assert.equal(await toolbar.locator('.browser-action-btn:visible:enabled:not([aria-disabled=true])').count(), 2);
+  assert.equal(await toolbar.getByRole('button', { name: 'Find in page' }).count(), 0);
   await page.evaluate(() => window.papilotDesktop.browser.setZoom('paper', 'tab-arxiv', 'in'));
   await page.waitForFunction(() => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent === '110%');
-  assert.ok(await toolbar.locator('.browser-zoom-reset').isVisible());
-  await checkToolbarGeometry(toolbar);
+  assert.equal(await toolbar.locator('.browser-zoom-controls').count(), 0);
+  const indicator = await checkToolbarGeometry(toolbar);
+  assert.ok(indicator, `Transient zoom indicator should fit at ${locale}/${width}px`);
   await toolbar.screenshot({ path: `test-results/browser-find-zoom-${locale}-${width}.png`, animations: 'disabled' });
   await context.close();
 }
@@ -385,7 +387,8 @@ try {
   await page.getByRole('tab', { name: /Fast Attention/ }).click();
   await page.locator('.browser-panel').waitFor();
 
-  // At 100% zoom, zero zoom controls or indicator clutter at rest.
+  // Clean toolbar: no Find button, no persistent zoom controls, no resting zoom indicator.
+  assert.equal(await page.locator('.browser-toolbar').getByRole('button', { name: 'Find in page' }).count(), 0);
   assert.equal(await page.locator('.browser-zoom-controls').count(), 0);
   assert.equal(await page.locator('.browser-zoom-indicator').count(), 0);
 
@@ -395,7 +398,7 @@ try {
   await page.keyboard.press('Meta+Equal');
   await page.waitForTimeout(60);
   assert.equal(await page.locator('search.browser-find-bar').count(), 0, 'Cmd+F with sidebar focus must not open browser find');
-  assert.equal(await page.locator('.browser-zoom-controls').count(), 0, 'Cmd+= with sidebar focus must not zoom browser');
+  assert.equal(await page.locator('.browser-zoom-indicator').count(), 0, 'Cmd+= with sidebar focus must not zoom browser');
   assert.equal(await page.evaluate(() => window.__zoomCalls.length), 0, 'Sidebar Cmd+= must not invoke browser.setZoom');
 
   // 3. Open Find bar via WebContentsView shortcut forwarding and wait for actual focus.
@@ -427,8 +430,8 @@ try {
     await expect(findInput).toBeFocused();
   }
 
-  // Close from each button, then reopen without manually refocusing the panel.
-  const findButton = page.locator('.browser-toolbar').getByRole('button', { name: 'Find in page' });
+  // Close from each button, then reopen via keyboard without manually refocusing the panel.
+  const reloadButton = page.locator('.browser-toolbar').getByRole('button', { name: 'Reload page' });
   for (const name of ['Next match', 'Previous match', 'Close find bar']) {
     const beforeClose = await page.evaluate(() => window.__stopFindCalls.length);
     const button = findBar.getByRole('button', { name });
@@ -440,17 +443,19 @@ try {
     }
     await expect(findBar).toHaveCount(0);
     assert.equal(await page.evaluate(() => window.__stopFindCalls.length), beforeClose + 1);
-    await expect(findButton).toBeFocused();
+    await expect(reloadButton).toBeFocused();
     await page.keyboard.press(name === 'Previous match' ? 'Control+f' : 'Meta+f');
     await expect(findInput).toBeFocused();
     await expect(findBar.locator('.browser-find-count')).toHaveText('1/4');
   }
 
-  // Same-URL navigation clears native Find. Reopening runs the retained query afresh.
+  // Same-URL navigation clears native Find. Reopening via Cmd+F runs the retained query afresh.
   const beforeReload = await page.evaluate(() => window.__findCalls.length);
-  await page.getByRole('button', { name: 'Reload page' }).click();
+  await reloadButton.click();
   await findBar.waitFor({ state: 'detached', timeout: 3000 });
-  await findButton.click();
+  await expect(reloadButton).toBeFocused();
+  await page.keyboard.press('Meta+f');
+  await expect(findInput).toBeFocused();
   await page.waitForFunction(() => document.querySelector('.browser-find-count')?.textContent === '1/4');
   assert.equal(await page.evaluate(() => window.__findCalls.length), beforeReload + 1);
   await findInput.focus();
@@ -461,6 +466,7 @@ try {
   await pill.waitFor();
   assert.equal((await pill.textContent())?.trim(), '110%');
   assert.equal(await pill.evaluate(el => getComputedStyle(el).pointerEvents), 'none');
+  assert.equal(await page.locator('.browser-zoom-controls').count(), 0, 'No persistent zoom controls even when zoomed');
 
   // CRITICAL Electron WebContentsView occlusion check: ZoomIndicator MUST sit strictly
   // above .browser-viewport so native WebContentsView can never cover it!
@@ -472,13 +478,11 @@ try {
     `ZoomIndicator bottom (${pillBox.y + pillBox.height}) must be above .browser-viewport top (${viewportBox.y}) so Electron WebContentsView never occludes it`,
   );
 
-  await page.locator('.browser-zoom-controls').waitFor();
-  assert.equal(await page.locator('.browser-zoom-step').first().isVisible(), false);
   const narrowAddressBox = await page.locator('.browser-address').boundingBox();
   assert.ok(narrowAddressBox && narrowAddressBox.width >= 48, `Address bar should stay readable at narrow width, got ${narrowAddressBox?.width}`);
   await page.locator('.browser-panel').screenshot({ path: 'test-results/browser-find-zoom-narrow.png', animations: 'disabled' });
 
-  // Widen side panel to >= 520px to verify full [-][125%][+] zoom controls + Find bar + chrome ZoomIndicator in Light & OLED Dark!
+  // Widen side panel to >= 520px to verify clean toolbar (no Find button, no persistent zoom bar) + Find bar + chrome ZoomIndicator in Light & OLED Dark!
   const resizer = page.getByRole('separator', { name: 'Resize side panels' });
   const resizerBox = await resizer.boundingBox();
   assert.ok(resizerBox, 'Side panel resizer should be visible');
@@ -486,28 +490,19 @@ try {
   await page.mouse.down();
   await page.mouse.move(resizerBox.x - 260, resizerBox.y + resizerBox.height / 2, { steps: 6 });
   await page.mouse.up();
-  assert.equal(await page.locator('.browser-zoom-step').first().isVisible(), true);
 
-  // Returning to 100% removes the focused control. The next shortcut must still zoom the tab.
-  const zoomReset = page.locator('.browser-zoom-reset');
-  for (const name of ['Reset zoom to 100%', 'Zoom out']) {
-    await page.getByRole('button', { name }).click();
-    await expect(zoomReset).toHaveCount(0);
-    await page.keyboard.press(name === 'Zoom out' ? 'Control+Equal' : 'Meta+Equal');
-    await expect(zoomReset).toHaveText('110%');
-    assert.equal(await page.evaluate(() => window.__zoomCalls.at(-1).zoom), 'in');
-  }
-
-  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await findInput.focus();
+  await page.keyboard.press('Meta+Equal');
   await page.waitForFunction(() => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent?.trim() === '125%');
-  assert.equal((await page.locator('.browser-zoom-reset').textContent())?.trim(), '125%');
+  assert.equal(await page.locator('.browser-zoom-controls').count(), 0);
   await page.locator('.browser-panel').screenshot({ path: 'test-results/browser-find-zoom-light.png', animations: 'disabled' });
 
   // True-black OLED dark mode screenshot.
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await page.keyboard.press('Meta+Equal');
   await page.waitForFunction(() => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent?.trim() === '150%');
+  assert.equal(await page.locator('.browser-zoom-controls').count(), 0);
   await page.locator('.browser-panel').screenshot({ path: 'test-results/browser-find-zoom-dark.png', animations: 'disabled' });
 
   // Verify 0/0 zero-match state disables Prev/Next buttons without accent highlight.
@@ -520,59 +515,54 @@ try {
   await page.waitForTimeout(1800);
   assert.equal(await page.locator('.browser-zoom-indicator.is-visible').count(), 0);
 
-  // Stepping up from 90% also removes the focused button. Desktop menu zoom must stay in the tab.
+  // Verify keyboard & desktop menu zoom stay in the browser tab across reset, step out/in, and 50%/300% limits.
   await page.emulateMedia({ colorScheme: 'light' });
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
-  await zoomReset.click();
-  await expect(page.locator('.browser-zoom-controls')).toHaveCount(0);
-  await page.keyboard.press('Meta+Minus');
-  await expect(zoomReset).toHaveText('90%');
-  await page.getByRole('button', { name: 'Zoom in' }).click();
-  await expect(zoomReset).toHaveCount(0);
-  await page.evaluate(() => window.__menuZoom('in'));
-  await expect(zoomReset).toHaveText('110%');
-  await page.keyboard.press('Meta+0');
-  await expect(zoomReset).toHaveCount(0);
-
-  // Reach each limit by clicking the step button, then reverse without refocusing.
   const appearance = () => page.evaluate(() => localStorage.getItem('papilot:appearance'));
   const initialAppearance = await appearance();
-  for (const { start, limit, name, key, reverse } of [
-    { start: 0.67, limit: '50%', name: 'Zoom out', key: 'Control+Equal', reverse: 'in' },
-    { start: 2.5, limit: '300%', name: 'Zoom in', key: 'Control+Minus', reverse: 'out' },
+
+  await page.keyboard.press('Meta+0');
+  await page.waitForFunction(() => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent?.trim() === '100%');
+  await page.keyboard.press('Meta+Minus');
+  await page.waitForFunction(() => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent?.trim() === '90%');
+  await page.evaluate(() => window.__menuZoom('in'));
+  await page.waitForFunction(() => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent?.trim() === '100%');
+  await page.evaluate(() => window.__menuZoom('in'));
+  await page.waitForFunction(() => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent?.trim() === '110%');
+
+  for (const { start, limit, stepKey, reverseKey, reverseDir } of [
+    { start: 0.67, limit: '50%', stepKey: 'Control+Minus', reverseKey: 'Control+Equal', reverseDir: 'in' },
+    { start: 2.5, limit: '300%', stepKey: 'Control+Equal', reverseKey: 'Control+Minus', reverseDir: 'out' },
   ]) {
-    const step = page.getByRole('button', { name, exact: true });
     const startPercent = Math.round(start * 100) + '%';
     await page.evaluate(zoom => window.papilotDesktop.browser.setZoom('paper', 'tab-arxiv', zoom), start);
-    await expect(zoomReset).toHaveText(startPercent);
+    await page.waitForFunction(pct => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent?.trim() === pct, startPercent);
     for (const route of ['keyboard', 'menu']) {
-      await step.click();
-      await expect(zoomReset).toHaveText(limit);
-      await expect(step).toBeDisabled();
-      await expect(step).toBeFocused();
-      const calls = await page.evaluate(() => window.__zoomCalls.length);
-      await page.keyboard.press('Enter');
-      assert.equal(await page.evaluate(() => window.__zoomCalls.length), calls);
-      if (route === 'keyboard') await page.keyboard.press(key);
-      else await page.evaluate(direction => window.__menuZoom(direction), reverse);
+      await page.keyboard.press(stepKey);
+      await page.waitForFunction(pct => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent?.trim() === pct, limit);
+      if (route === 'keyboard') await page.keyboard.press(reverseKey);
+      else await page.evaluate(direction => window.__menuZoom(direction), reverseDir);
       assert.equal(await appearance(), initialAppearance, `${route} changed app zoom at ${limit}`);
-      await expect(zoomReset).toHaveText(startPercent);
+      await page.waitForFunction(pct => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent?.trim() === pct, startPercent);
     }
   }
-  await zoomReset.click();
+  await page.keyboard.press('Meta+0');
+  await page.waitForFunction(() => document.querySelector('.browser-zoom-indicator.is-visible')?.textContent?.trim() === '100%');
+  assert.equal(await page.locator('.browser-zoom-controls').count(), 0);
 
-  // Escape closes Find bar and invokes stopFind to clear highlights.
+  // Escape closes Find bar, invokes stopFind to clear highlights, and restores toolbar focus.
   await findInput.focus();
   const beforeEscape = await page.evaluate(() => window.__stopFindCalls.length);
   await findInput.press('Escape');
   await page.waitForFunction(() => document.querySelectorAll('search.browser-find-bar').length === 0);
   assert.equal(await page.evaluate(() => window.__stopFindCalls.length), beforeEscape + 1);
-  await expect(findButton).toBeFocused();
+  await expect(reloadButton).toBeFocused();
 
   await checkMinimumToolbar(page);
 
-  // Re-open Find bar, then close the browser tab directly: stopFind cleanup on unmount must not throw an unhandled rejection!
-  await findButton.click();
+  // Re-open Find bar via shortcut, then close the browser tab directly: stopFind cleanup on unmount must not throw an unhandled rejection!
+  await reloadButton.focus();
+  await page.keyboard.press('Meta+f');
   await findBar.waitFor();
   await page.locator('.panel-tab', { hasText: 'Fast Attention' }).getByRole('button', { name: /Close/i }).click();
   await page.waitForFunction(() => document.querySelectorAll('.browser-panel').length === 0);
@@ -621,7 +611,7 @@ try {
   await checkZoomedToolbar('en', 300, true);
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
-  console.log('PASS: Cold-window notification delivery, sidebar focus safety, Browser Find, Zoom controls & chrome ZoomIndicator pill');
+  console.log('PASS: Cold-window notification delivery, sidebar focus safety, Browser Find & transient chrome ZoomIndicator pill');
 } finally {
   await browser.close();
   await server.close();

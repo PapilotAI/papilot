@@ -14,8 +14,6 @@ import {
 } from './browser-workflows.ts';
 import {
   BROWSER_ZOOM_DEFAULT,
-  BROWSER_ZOOM_MAX,
-  BROWSER_ZOOM_MIN,
   clampBrowserZoom,
   mergeBrowserFindResult,
   stepBrowserZoom,
@@ -81,7 +79,7 @@ function activityLabel(activity: BrowserActivityKey | undefined): string {
   }
 }
 
-type ToolbarControlId = 'back' | 'forward' | 'reload' | 'find' | 'pick' | 'send' | 'new';
+type ToolbarControlId = 'back' | 'forward' | 'reload' | 'pick' | 'send' | 'new';
 
 function cleanIpcError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
@@ -146,7 +144,6 @@ export function BrowserTabView({
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [findState, setFindState] = useState<BrowserFindState | null>(null);
-  const [localZoomFactor, setLocalZoomFactor] = useState(() => clampBrowserZoom(tab.zoomFactor ?? BROWSER_ZOOM_DEFAULT));
   const [zoomIndicator, setZoomIndicator] = useState<{ percent: number; visible: boolean } | null>(null);
   const activeDialog = dialogs[0];
   const [promptValue, setPromptValue] = useState(activeDialog?.defaultValue ?? '');
@@ -186,12 +183,11 @@ export function BrowserTabView({
     if (zoomUnmountTimerRef.current !== null) clearTimeout(zoomUnmountTimerRef.current);
   }, []);
 
-  // Keep local zoom factor in sync with tab state; flash pill when zoom changes externally.
+  // Track tab zoom factor; flash the transient pill when zoom changes externally.
   useEffect(() => {
     const nextZoom = clampBrowserZoom(tab.zoomFactor ?? BROWSER_ZOOM_DEFAULT);
     const switchedTab = lastTabIdRef.current !== tab.tabId;
     lastTabIdRef.current = tab.tabId;
-    setLocalZoomFactor(nextZoom);
     if (!switchedTab && Math.abs(nextZoom - lastKnownZoomRef.current) > 0.005) {
       showZoomIndicator(nextZoom);
     }
@@ -219,7 +215,7 @@ export function BrowserTabView({
     if (!group) return;
     return () => {
       if (group.contains(group.ownerDocument.activeElement)) {
-        (navRefs.current.find ?? navRefs.current.reload)?.focus({ preventScroll: true });
+        (navRefs.current.reload ?? navRefs.current.back)?.focus({ preventScroll: true });
       }
     };
   }, []);
@@ -264,7 +260,6 @@ export function BrowserTabView({
     if (!tab.url) return;
     const optimistic = stepBrowserZoom(lastKnownZoomRef.current, direction);
     lastKnownZoomRef.current = optimistic;
-    setLocalZoomFactor(optimistic);
     showZoomIndicator(optimistic);
     if (!api?.setZoom) return;
     try {
@@ -272,7 +267,6 @@ export function BrowserTabView({
       if (updated && typeof updated.zoomFactor === 'number') {
         const applied = clampBrowserZoom(updated.zoomFactor);
         lastKnownZoomRef.current = applied;
-        setLocalZoomFactor(applied);
         showZoomIndicator(applied);
       }
     } catch {
@@ -320,7 +314,6 @@ export function BrowserTabView({
       } else if (shortcut.action === 'zoom') {
         const nextZoom = clampBrowserZoom(shortcut.zoomFactor);
         lastKnownZoomRef.current = nextZoom;
-        setLocalZoomFactor(nextZoom);
         showZoomIndicator(nextZoom);
       }
     });
@@ -484,15 +477,9 @@ export function BrowserTabView({
   const controlDetail = activityLabel(control?.activity);
   const pageCategory = classifyBrowserUrl(tab.url);
   const isReviewPage = pageCategory === 'review';
-  const showFindAction = Boolean(tab.url && api?.find);
   const showPickAction = Boolean(onAttachResource && pageCategory && api?.pickElement);
   const showSendAction = Boolean(onAttachResource && pageCategory && api?.academicSnapshot);
   const actionDisabled = loading || clipping;
-  const zoomPercent = Math.round(localZoomFactor * 100);
-  const isZoomed = Boolean(tab.url && zoomPercent !== 100);
-  // Keep the step buttons focusable at the limits so shortcuts still target this tab.
-  const canZoomOut = localZoomFactor > BROWSER_ZOOM_MIN + 0.005;
-  const canZoomIn = localZoomFactor < BROWSER_ZOOM_MAX - 0.005;
   const findMatches = findState?.matches ?? 0;
   const findActive = findState?.activeMatchOrdinal ?? 0;
   const hasFindQuery = findQuery.length > 0;
@@ -502,7 +489,6 @@ export function BrowserTabView({
     'back',
     'forward',
     'reload',
-    ...(showFindAction ? ['find' as const] : []),
     ...(showPickAction ? ['pick' as const] : []),
     ...(showSendAction ? ['send' as const] : []),
     'new',
@@ -715,56 +701,6 @@ export function BrowserTabView({
             </div>
           )}
         </form>
-
-        {isZoomed && (
-          <div ref={restoreToolbarFocusOnUnmount} className="browser-zoom-controls" role="group" aria-label={t('Page zoom')}>
-            <button
-              type="button"
-              className="browser-zoom-step"
-              aria-label={t('Zoom out')}
-              title={t('Zoom out')}
-              aria-disabled={!canZoomOut || undefined}
-              onClick={canZoomOut ? () => void handleZoom('out') : undefined}
-            >
-              <Icon name="minus" size={12}/>
-            </button>
-            <button
-              type="button"
-              className="browser-zoom-reset"
-              aria-label={t('Reset zoom to 100%')}
-              title={t('Reset zoom to 100%')}
-              onClick={() => void handleZoom('reset')}
-            >
-              {zoomPercent}%
-            </button>
-            <button
-              type="button"
-              className="browser-zoom-step"
-              aria-label={t('Zoom in')}
-              title={t('Zoom in')}
-              aria-disabled={!canZoomIn || undefined}
-              onClick={canZoomIn ? () => void handleZoom('in') : undefined}
-            >
-              <Icon name="plus" size={12}/>
-            </button>
-          </div>
-        )}
-
-        {showFindAction && (
-          <button
-            ref={el => { navRefs.current.find = el; }}
-            type="button"
-            className={'browser-nav-btn' + (findOpen ? ' is-active' : '')}
-            aria-label={t('Find in page')}
-            title={t('Find in page')}
-            aria-pressed={findOpen}
-            tabIndex={activeControl === 'find' ? 0 : -1}
-            onFocus={() => setFocusedControl('find')}
-            onClick={() => (findOpen ? closeFind() : openFind())}
-          >
-            <Icon name="search" size={14}/>
-          </button>
-        )}
 
         {showPickAction && (
           <button

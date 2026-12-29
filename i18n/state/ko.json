@@ -8802,12 +8802,12 @@
     "model": "gemini-4-argon-medium"
   },
   "Zoom in": {
-    "revision": "3d24a70b08e118662526a2af7802151e834d1d4faab4d6e513992cff92c448a7",
+    "revision": "f386934cfd323a3bfd35b3b2a42f8dca2535cbaca53ffe236801bbaedbcc71d0",
     "textHash": "11c2e8e755e47360b4abe161451e42dd30a0fd5aec308e5c7ee14f5f224a76ac",
     "model": "gemini-4-argon-medium"
   },
   "Zoom out": {
-    "revision": "c7a4011b550e49479fda3bd434d42eb5a054178c08d45c4ea8c7d2980584ffb0",
+    "revision": "9e768b19a6a3fd3f81dbcdc4cc17e99fc6ebbabd06b3987776ab9bc2548847e2",
     "textHash": "69d1c530729872d39529a10ce23373394941aa6423b9ff118d059fa65dc902f4",
     "model": "gemini-4-argon-medium"
   },
