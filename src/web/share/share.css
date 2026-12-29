@@ -523,6 +523,8 @@ html, body, #root {
 
 .share-send p {
   margin: 0;
+  /* A line that wraps splits evenly: the time of day does not end up alone under the date. */
+  text-wrap: balance;
 }
 
 .share-send-count {
