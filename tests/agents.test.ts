@@ -1227,6 +1227,25 @@ test('Claude UUID replays leave the reused stream for its own final', () => {
   assert.deepEqual([...texts.pendingIds('msg')], []);
 });
 
+test('Claude keeps a third stream separate after a UUID-less repeat', () => {
+  for (const boundary of ['start', 'stop', 'message', 'implicit']) {
+    const texts = new ClaudeText();
+    texts.startMessage('msg');
+    const first = texts.delta(1, 'Done.').id;
+    texts.complete('msg', 0, 'Done.');
+    const second = texts.delta(1, 'Done.').id;
+    if (boundary === 'stop') texts.blockBoundary(1, true);
+    texts.complete('msg', 0, 'Done.');
+    if (boundary === 'start') texts.blockBoundary(1, false);
+    if (boundary === 'message') texts.startMessage('msg');
+    const third = texts.delta(1, ' Next.');
+    assert.equal(third.delta, boundary === 'implicit' ? '' : ' Next.');
+    assert.equal(new Set([first, second, third.id]).size, 3);
+    assert.equal(texts.complete('msg', 0, 'Next.').id, third.id);
+    assert.deepEqual([...texts.pendingIds('msg')], []);
+  }
+});
+
 test('Claude retires pending blocks across message IDs without making partials replayable', () => {
   const texts = new ClaudeText();
   texts.current = 'other';

@@ -649,7 +649,10 @@ export class ClaudeAgent extends Adapter {
       if (message.effort && thread.model) this.defaults.set(thread.model, message.effort);
     } else if (message.type === 'stream_event' && !message.parent_tool_use_id) {
       const event = message.event as { type: string; index?: number; message?: { id: string }; delta?: { type: string; text?: string } };
-      if (event.type === 'message_start' && event.message) texts.current = event.message.id;
+      if (event.type === 'message_start' && event.message) texts.startMessage(event.message.id);
+      if (event.type === 'content_block_start' || event.type === 'content_block_stop') {
+        texts.blockBoundary(event.index ?? 0, event.type === 'content_block_stop');
+      }
       if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) {
         // Only the completed envelope tells us whether this is an SDK
         // error. After private input, wait for it before publishing text.
@@ -715,8 +718,14 @@ export class ClaudeAgent extends Adapter {
       this.notify('account/rateLimits/updated', {});
     } else if (message.type === 'result') {
       this.reportResultUsage(turn, thread, message);
-      if (message.subtype !== 'success') fail(message.errors?.join(' ') || `${this.name} stopped with an error.`);
-      else if (message.is_error) fail(message.result || `${this.name} stopped with an error.`);
+      if (message.subtype === 'success' && !message.is_error) return;
+      // A normal assistant envelope can turn out to be the terminal error.
+      // Match before explain() rewrites it and before a late privacy declaration.
+      const result = 'result' in message && typeof message.result === 'string' ? message.result : '';
+      const errors = message.subtype !== 'success' && message.errors?.length ? message.errors : [result];
+      const error = errors.join(' ');
+      for (const id of texts.terminalReplies([...errors, error])) tools.trackDiagnostic(id);
+      fail(error || `${this.name} stopped with an error.`);
     }
   }
   private reportResultUsage(turn: Turn, thread: Thread, message: any) {

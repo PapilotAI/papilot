@@ -951,9 +951,15 @@ async function slowSend() {
   await expect.poll(() => messages.length).toBe(1);
   await composer.fill('');
   await composer.pressSequentially('The next one'); const typed = Date.now();
+  // Snapshot the automatic refresh at request time, even if its response is slow.
+  await page.route('**/api/state*', async route => {
+    const json = structuredClone(app.snapshot);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    await route.fulfill({ json });
+  }, { times: 1 });
   // The last key comes before the send completes, so only that key holds the question back.
+  app.snapshot.requests = [ask('q1', tone)]; app.task.status = 'waiting_input'; app.task.updatedAt = 6;
   complete(); await expect(page.getByRole('button', { name: 'Send instructions' })).toBeEnabled();
-  app.snapshot.requests = [ask('q1', tone)]; app.task.status = 'waiting_input'; app.task.updatedAt = 6; await app.refresh();
   await expect(panel.locator('.composer-notice')).toContainText('Codex has a question for you');
   await expect(card).toBeVisible({ timeout: 4000 });
   assert.ok(Date.now() - typed >= 1400, `the question came ${Date.now() - typed}ms after a key`);

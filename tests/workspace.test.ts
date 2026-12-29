@@ -2416,6 +2416,67 @@ for (const flag of ['secret', 'isSecret']) {
   }
 }
 
+for (const flag of ['secret', 'isSecret']) {
+  for (const early of [true, false]) {
+    for (const failure of ['is_error', 'error_during_execution', 'none']) {
+      test(`Claude recognizes completed terminal diagnostics after reopening (${flag}, ${early ? 'early' : 'after result'}, ${failure})`, async () => {
+        const { turn, task, rows } = await reopenedClaudeTurn(async function* ({ options }) {
+          const key = { question: 'Key?', [flag]: early };
+          const reply = await options.canUseTool('AskUserQuestion', { questions: [key] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+          const text = failure === 'none' ? 'Done.' : 'Rejected ' + reply.updatedInput.answers['Key?'];
+          yield { type: 'assistant', message: { id: 'other', content: [{ type: 'text', text: 'Checked the proof.' }] } };
+          yield { type: 'stream_event', event: { type: 'message_start', message: { id: 'm' } } };
+          yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } };
+          yield { type: 'assistant', message: { id: 'm', content: [{ type: 'text', text }] } };
+          if (failure === 'error_during_execution') yield { type: 'result', subtype: failure, errors: [text] };
+          else yield { type: 'result', subtype: 'success', is_error: failure === 'is_error', result: text };
+          if (!early) yield { type: 'assistant', message: { id: 'late', content: [
+            { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions: [{ ...key, [flag]: true }] } },
+          ] } };
+        });
+        assert.equal(turn.status, failure === 'none' ? 'completed' : 'failed');
+        assert.equal(task.error, failure === 'none' ? null : PRIVATE_TURN_FAILURE.error);
+        assert.deepEqual(rows.filter(row => row.type === 'assistant').map(row => [row.text, row.status]), [
+          ['Checked the proof.', 'completed'], [failure === 'none' ? 'Done.' : PRIVATE_TURN_FAILURE.error, 'completed'],
+        ]);
+        assert.doesNotMatch(JSON.stringify([rows, task]), /private-fixture/);
+      });
+    }
+  }
+}
+
+for (const index of [0, 1]) {
+  for (const boundaries of [false, true]) {
+    for (const continuation of [false, true]) {
+      test(`Claude settles UUID-less repeats after reopening (index ${index}, boundaries ${boundaries}, continuation ${continuation})`, async () => {
+        const { turn, task, rows } = await reopenedClaudeTurn(async function* () {
+          const id = 'msg_repeat';
+          const stream = (type: string, extra = {}) => ({ type: 'stream_event', event: { type, index, ...extra } });
+          const delta = (text: string) => stream('content_block_delta', { delta: { type: 'text_delta', text } });
+          const final = (text: string) => ({ type: 'assistant', message: { id, content: [{ type: 'text', text }] } });
+          yield stream('message_start', { message: { id } });
+          for (const second of [false, true]) {
+            if (boundaries) yield stream('content_block_start', { content_block: { type: 'text', text: '' } });
+            yield delta(second && !continuation ? 'Done.\n' : 'Done.');
+            if (second && continuation) {
+              yield final('Done.');
+              yield delta(' Next.');
+            }
+            if (boundaries) yield stream('content_block_stop');
+            yield final(second && continuation ? 'Done. Next.' : 'Done.');
+          }
+          yield { type: 'result', subtype: 'success', is_error: false };
+        });
+        assert.equal(turn.status, 'completed');
+        assert.deepEqual(rows.filter(row => row.type === 'assistant').map(row => [row.text, row.status]), [
+          ['Done.', 'completed'], [continuation ? 'Done. Next.' : 'Done.', 'completed'],
+        ]);
+        assert.equal(openTurns(rows.map(row => [row]), task).has(turn.id), false);
+      });
+    }
+  }
+}
+
 for (const failure of ['is_error', 'error_during_execution', 'throw', 'privacy after result']) {
   test(`Claude masks unfinished streams on terminal failure after reopening (${failure})`, async () => {
     const { turn, task, rows } = await reopenedClaudeTurn(async function* ({ options }) {
