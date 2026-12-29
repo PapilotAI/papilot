@@ -331,23 +331,21 @@ test('review actions use the current task and protect aliased unsaved buffers', 
     methods.length = 0;
     textDocuments.length = 0;
     for (const action of [
-      { route: prefix + '/manuscript-updates?diff=1' },
-      { route: prefix + '/sync-targets' },
-      { route: '/api/projects/project/tasks/local-task/sync-targets' },
+      { route: prefix + '/manuscript-updates' },
       { route: prefix + '/sync-manuscript', body: { mode: 'context' } },
-      { route: batch, body: sync },
       { route: prefix + '/pending-sync?revision=sync%3A1&notifyPending=false', method: 'DELETE' },
     ]) assert.equal((await send({ type: 'api', ...action })).error, undefined);
     for (const action of [
+      { route: prefix + '/sync-targets' },
+      { route: '/api/projects/project/tasks/local-task/sync-targets' },
+      { route: batch, body: sync },
       { route: prefix + '/pending-sync' },
       { route: '/api/tasks/task/pending-sync', method: 'DELETE' },
       { route: prefix + '/items', method: 'DELETE' },
       { route: prefix + '/sync-manuscript', body: { sourceTaskId: 'foreign' } },
-      { route: batch, body: { ...sync, taskIds: ['foreign'] } },
-      { route: batch, body: { ...sync, sourceTaskId: manual.id } },
       { route: '/api/projects/other/sync-manuscript', body: sync },
     ]) assert.match((await send({ type: 'api', ...action })).error, /not available in this view/);
-    assert.deepEqual(methods, ['GET', 'GET', 'GET', 'POST', 'POST', 'DELETE']);
+    assert.deepEqual(methods, ['GET', 'POST', 'DELETE']);
   } finally {
     watch.close();
     for (const item of subscriptions.toReversed()) item.dispose();

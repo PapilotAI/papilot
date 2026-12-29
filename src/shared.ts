@@ -130,6 +130,7 @@ export interface ManuscriptUpdateSource {
 export interface ManuscriptUpdateSummary {
   ahead: boolean;
   base: string;
+  tree?: string;
   files: string[];
   added: number;
   removed: number;

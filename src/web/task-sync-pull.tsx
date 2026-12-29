@@ -9,145 +9,20 @@ import type { ConversationApi } from './conversation.tsx';
 import { FileDiffs } from './file-changes.tsx';
 import { errorText, t, tn } from './i18n.ts';
 import { Icon } from './icons.tsx';
-import { notificationPrecondition, pendingSyncNotification, pullPreviewError, syncResolved } from './refresh.ts';
+import {
+  manuscriptUpdateFingerprint,
+  notificationPrecondition,
+  pendingSyncNotification,
+  pullPreviewError,
+  syncResolved,
+} from './refresh.ts';
 import './task-sync.css';
 
-function isPointerOutside(event: PointerEvent, dialog: HTMLDialogElement): boolean {
-  const rect = dialog.getBoundingClientRect();
-  return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
-}
-
-export interface TaskSyncDiffDialogProps {
-  open: boolean;
-  disabled: boolean;
-  loading: boolean;
-  error: string;
-  syncError?: string;
-  summary: ManuscriptUpdateSummary | null;
-  busy: 'context' | 'notify' | null;
-  onClose: () => void;
-  onSync: (mode: 'context' | 'notify') => void;
-}
-
-// Native modal <dialog> with closedby="any" + Safari pointerdown/pointerup fallback
-// (Modern Web Guidance: dialog, light-dismiss-a-dialog).
-export function TaskSyncDiffDialog({ open, disabled, loading, error, syncError, summary, busy, onClose, onSync }: TaskSyncDiffDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open && !dialog.open) {
-      dialog.showModal();
-    } else if (!open && dialog.open) {
-      dialog.close();
-    }
-  }, [open]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const handleClose = () => {
-      dialog.returnValue = '';
-      onClose();
-    };
-    dialog.addEventListener('close', handleClose);
-    if ('closedBy' in HTMLDialogElement.prototype) {
-      return () => { dialog.removeEventListener('close', handleClose); };
-    }
-    let pressedOutside = false;
-    const onPointerDown = (event: PointerEvent) => {
-      pressedOutside = dialog.open && isPointerOutside(event, dialog);
-    };
-    const onPointerUp = (event: PointerEvent) => {
-      if (pressedOutside && dialog.open && isPointerOutside(event, dialog)) {
-        dialog.close();
-      }
-      pressedOutside = false;
-    };
-    dialog.addEventListener('pointerdown', onPointerDown);
-    dialog.addEventListener('pointerup', onPointerUp);
-    return () => {
-      dialog.removeEventListener('close', handleClose);
-      dialog.removeEventListener('pointerdown', onPointerDown);
-      dialog.removeEventListener('pointerup', onPointerUp);
-    };
-  }, [onClose]);
-
-  const singleSource = summary?.sources?.length === 1 ? summary.sources[0] : null;
-  const heading = singleSource
-    ? t('Updated from “{title}”', { title: singleSource.title })
-    : t('Manuscript updates');
-
-  return (
-    <dialog
-      ref={dialogRef}
-      closedby="any"
-      className="task-sync-dialog"
-      data-task-sync-dialog="true"
-      aria-labelledby={titleId}
-    >
-      <div className="task-sync-dialog-head">
-        <h2 id={titleId}>{heading}</h2>
-        {summary && summary.ahead && (
-          <span className="task-sync-delta" aria-label={t('{added} added, {removed} removed', { added: summary.added, removed: summary.removed })}>
-            <ins>+{summary.added}</ins>
-            <del>−{summary.removed}</del>
-          </span>
-        )}
-        <button
-          type="button"
-          className="task-sync-dismiss"
-          aria-label={t('Close')}
-          onClick={() => dialogRef.current?.close()}
-        >
-          <Icon name="close" size={14}/>
-        </button>
-      </div>
-      <div className="task-sync-dialog-body" tabIndex={0}>
-        {syncError && <p className="task-sync-alert" data-task-sync-dialog-error="true" role="alert">{syncError}</p>}
-        {loading && <p className="muted" role="status">{t('Loading diff…')}</p>}
-        {error && <p className="task-sync-alert" role="alert">{error}</p>}
-        {!loading && !error && summary && (
-          <>
-            {summary.places && summary.places.length > 0 && (
-              <p className="task-sync-dialog-places">
-                {t('Sections: {places}', { places: summary.places.join(', ') })}
-              </p>
-            )}
-            <FileDiffs changes={summary.changes} files={summary.files}/>
-          </>
-        )}
-      </div>
-      <div className="task-sync-dialog-foot">
-        <button
-          type="button"
-          className="task-sync-btn ghost"
-          onClick={() => dialogRef.current?.close()}
-        >
-          {t('Close')}
-        </button>
-        <button
-          type="button"
-          className="task-sync-btn"
-          disabled={disabled || busy !== null || loading || !summary?.ahead}
-          onClick={() => onSync('context')}
-        >
-          {busy === 'context' ? t('Syncing…') : t('Sync context')}
-        </button>
-        <button
-          type="button"
-          className="task-sync-btn primary"
-          disabled={disabled || busy !== null || loading || !summary?.ahead}
-          onClick={() => onSync('notify')}
-        >
-          {busy === 'notify' ? t('Notifying…') : t('Sync & notify')}
-        </button>
-      </div>
-    </dialog>
-  );
-}
+// Revision-scoped dismissal maps shared across task switches in the current session.
+// Dismissing hides only the exact update state shown; any newer manuscript edit
+// produces a new fingerprint and resurfaces the banner automatically.
+const dismissedUpdates = new Map<string, string>();
+const dismissedPreviewErrors = new Map<string, string>();
 
 export interface TaskSyncBannerProps {
   task: Task;
@@ -160,14 +35,12 @@ export interface TaskSyncBannerProps {
 }
 
 // Single-line pull banner above Task B's composer when the manuscript has
-// accepted changes ahead of Task B's base. Zero chrome when up to date.
+// accepted changes ahead of Task B's base. Zero chrome when up to date or dismissed.
 export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSynced, notificationError, onNotificationError }: TaskSyncBannerProps) {
   const [summary, setSummary] = useState<ManuscriptUpdateSummary | null>(null);
-  const [diffOpen, setDiffOpen] = useState(false);
-  const [diff, setDiff] = useState<{ revisionKey: string; detail?: ManuscriptUpdateSummary; error?: string } | null>(null);
+  const [dismissedFingerprint, setDismissedFingerprint] = useState(() => dismissedUpdates.get(task.id) ?? '');
+  const [dismissedErrorKey, setDismissedErrorKey] = useState(() => dismissedPreviewErrors.get(task.id) ?? '');
   const previewRequest = useRef(0);
-  const diffRequest = useRef(0);
-  const currentDiff = diff?.revisionKey === revisionKey ? diff : null;
   const [busy, setBusy] = useState<'context' | 'notify' | null>(null);
   const [syncError, setSyncError] = useState('');
   const previewErrorId = useId();
@@ -179,8 +52,8 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
     setSyncError('');
     setPreviewError('');
     setSummary(null);
-    setDiffOpen(false);
-    setDiff(null);
+    setDismissedFingerprint(dismissedUpdates.get(task.id) ?? '');
+    setDismissedErrorKey(dismissedPreviewErrors.get(task.id) ?? '');
   }, [task.id]);
 
   useEffect(() => {
@@ -193,48 +66,38 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
     ).then(data => {
       if (request !== previewRequest.current) return;
       setPreviewError('');
-      setSummary(data?.ahead ? data : null);
-      if (data?.ahead === false) {
-        setDiffOpen(false);
+      dismissedPreviewErrors.delete(task.id);
+      setDismissedErrorKey('');
+      if (data?.ahead) {
+        const fingerprint = manuscriptUpdateFingerprint(data);
+        const dismissed = dismissedUpdates.get(task.id) ?? '';
+        if (dismissed && dismissed !== fingerprint) {
+          dismissedUpdates.delete(task.id);
+          setDismissedFingerprint('');
+        }
+        setSummary(data);
+      } else {
+        dismissedUpdates.delete(task.id);
+        setDismissedFingerprint('');
+        setSummary(null);
         setSyncError('');
-        if (syncResolved(data.ahead, task.pendingManuscriptSync)) onNotificationError('');
+        if (data?.ahead === false && syncResolved(data.ahead, task.pendingManuscriptSync)) onNotificationError('');
       }
     }).catch(cause => {
       if (request === previewRequest.current) {
-        setPreviewError(errorText(pullPreviewError(cause)));
+        const message = errorText(pullPreviewError(cause));
+        setPreviewError(message);
         setSummary(null);
-        setDiffOpen(false);
+        if (!message) {
+          dismissedPreviewErrors.delete(task.id);
+          setDismissedErrorKey('');
+        }
       }
     });
     return () => { previewRequest.current++; controller.abort(); };
   }, [api, task.id, task.lastSyncedAt, revisionKey, retry, onNotificationError]);
 
-  useEffect(() => {
-    if (!diffOpen) return;
-    const request = ++diffRequest.current;
-    const controller = new AbortController();
-    setDiff(null);
-    void api<ManuscriptUpdateSummary>(
-      `/tasks/${encodeURIComponent(task.id)}/manuscript-updates?diff=1`,
-      undefined,
-      controller.signal,
-    ).then(detail => {
-      if (request !== diffRequest.current) return;
-      if (!detail.ahead) {
-        setSummary(null);
-        setDiffOpen(false);
-        setSyncError('');
-        if (syncResolved(detail.ahead, task.pendingManuscriptSync)) onNotificationError('');
-        return;
-      }
-      setDiff({ revisionKey, detail });
-    }).catch(e => {
-      if (request === diffRequest.current) setDiff({ revisionKey, error: errorText(e instanceof Error ? e.message : String(e)) });
-    });
-    return () => { diffRequest.current++; controller.abort(); };
-  }, [api, diffOpen, task.id, task.lastSyncedAt, revisionKey, onNotificationError]);
-
-  const sources = diffOpen ? currentDiff?.detail?.sources : summary?.sources;
+  const sources = summary?.sources;
   const runSync = useCallback(async (mode: 'context' | 'notify') => {
     if (busy || disabled) return;
     const preview = previewRequest.current;
@@ -254,15 +117,14 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
       if (result.status === 'conflict') {
         const files = (result.conflicts || result.files).join(', ');
         setSyncError(t('Overlapping edits in {files}. Sync stopped without overwriting either version.', { files }));
-        setDiffOpen(false);
         return;
       }
       // A newer preview may already show edits made after this Pull.
       // Recheck even if the workspace refresh returns the same revision.
       if (preview === previewRequest.current) setSummary(null);
+      dismissedUpdates.delete(task.id);
+      setDismissedFingerprint('');
       setRetry(value => value + 1);
-      setDiffOpen(false);
-      setDiff(null);
       // A rejected Pull may have failed before syncing any files. Only a
       // saved notification still needs its error beside Retry.
       if (mode === 'context' && !pendingSyncNotification(task.pendingManuscriptSync)) onNotificationError('');
@@ -279,7 +141,12 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
     }
   }, [api, busy, disabled, onSynced, onNotificationError, sources, task.id, task.pendingManuscriptSync]);
 
-  if (!summary?.ahead && !error && !previewError) return null;
+  const currentFingerprint = summary?.ahead ? manuscriptUpdateFingerprint(summary) : '';
+  const showSummary = Boolean(summary?.ahead && (!dismissedFingerprint || dismissedFingerprint !== currentFingerprint));
+  const previewErrorKey = previewError ? `${revisionKey}:${previewError}` : '';
+  const showPreviewError = Boolean(previewError && (!dismissedErrorKey || dismissedErrorKey !== previewErrorKey));
+
+  if (!showSummary && !error && !showPreviewError) return null;
 
   const singleSource = summary?.sources?.length === 1 ? summary.sources[0] : null;
   const headline = singleSource
@@ -288,71 +155,87 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
   const fileLabel = summary
     ? (summary.files.length === 1 ? summary.files[0] : tn(summary.files.length, '{n} file', '{n} files'))
     : '';
+  const detailLabel = summary?.places?.length ? summary.places.join(', ') : fileLabel;
+
+  const dismissSummary = () => {
+    if (!currentFingerprint) return;
+    dismissedUpdates.set(task.id, currentFingerprint);
+    setDismissedFingerprint(currentFingerprint);
+    setSyncError('');
+  };
+
+  const dismissPreviewError = () => {
+    if (!previewErrorKey) return;
+    dismissedPreviewErrors.set(task.id, previewErrorKey);
+    setDismissedErrorKey(previewErrorKey);
+  };
 
   return (
-    <>
-      <section className="task-sync-banner" data-task-sync-banner="true" aria-label={t('Manuscript updates')}>
-        {previewError && (
-          <div className="task-sync-banner-row">
-            <p id={previewErrorId} className="task-sync-alert" role="alert">{previewError}</p>
+    <div className="task-sync-banner" data-task-sync-banner="true" role="group" aria-label={t('Manuscript updates')}>
+      {showPreviewError && (
+        <div className="task-sync-banner-row">
+          <p id={previewErrorId} className="task-sync-alert" role="alert">{previewError}</p>
+          <div className="task-sync-banner-actions">
             <button type="button" className="task-sync-btn ghost" aria-describedby={previewErrorId} onClick={() => setRetry(value => value + 1)}>{t('Retry')}</button>
+            <button
+              type="button"
+              className="task-sync-dismiss"
+              data-sync-action="dismiss"
+              aria-label={t('Dismiss')}
+              title={t('Dismiss')}
+              onClick={dismissPreviewError}
+            >
+              <Icon name="close" size={14}/>
+            </button>
           </div>
-        )}
-        {summary?.ahead && (
-          <div className="task-sync-banner-row">
-            <div className="task-sync-banner-info">
-              <Icon name="pull" size={14}/>
-              <span className="task-sync-banner-title">{headline}</span>
-              <span className="task-sync-delta" aria-label={t('{added} added, {removed} removed', { added: summary.added, removed: summary.removed })}>
-                <ins>+{summary.added}</ins>
-                <del>−{summary.removed}</del>
-              </span>
-              {fileLabel && <span className="task-sync-banner-meta">· {fileLabel}</span>}
-            </div>
-            <div className="task-sync-banner-actions">
-              <button
-                type="button"
-                className="task-sync-btn ghost"
-                data-sync-action="diff"
-                onClick={() => { setSyncError(''); setDiff(null); setDiffOpen(true); }}
-              >
-                {t('Diff')}
-              </button>
-              <button
-                type="button"
-                className="task-sync-btn"
-                data-sync-action="context"
-                disabled={busy !== null || disabled}
-                onClick={() => void runSync('context')}
-              >
-                {busy === 'context' ? t('Syncing…') : t('Sync context')}
-              </button>
-              <button
-                type="button"
-                className="task-sync-btn primary"
-                data-sync-action="notify"
-                disabled={busy !== null || disabled}
-                onClick={() => void runSync('notify')}
-              >
-                {busy === 'notify' ? t('Notifying…') : t('Sync & notify')}
-              </button>
-            </div>
+        </div>
+      )}
+      {showSummary && summary && (
+        <div className="task-sync-banner-row">
+          <div className="task-sync-banner-info">
+            <Icon name="pull" size={14}/>
+            <span className="task-sync-banner-title">{headline}</span>
+            <span className="task-sync-delta" aria-label={t('{added} added, {removed} removed', { added: summary.added, removed: summary.removed })}>
+              <ins>+{summary.added}</ins>
+              <del>−{summary.removed}</del>
+            </span>
+            {detailLabel && <span className="task-sync-banner-meta">· {detailLabel}</span>}
           </div>
-        )}
-        {error && <p className="task-sync-alert" role="alert">{error}</p>}
-      </section>
-      <TaskSyncDiffDialog
-        open={diffOpen}
-        disabled={disabled}
-        loading={!currentDiff}
-        error={currentDiff?.error ?? ''}
-        syncError={error}
-        summary={currentDiff?.detail ?? null}
-        busy={busy}
-        onClose={() => setDiffOpen(false)}
-        onSync={mode => void runSync(mode)}
-      />
-    </>
+          <div className="task-sync-banner-actions">
+            <button
+              type="button"
+              className="task-sync-btn"
+              data-sync-action="context"
+              disabled={busy !== null || disabled}
+              onClick={() => void runSync('context')}
+            >
+              {busy === 'context' ? t('Syncing…') : t('Sync context')}
+            </button>
+            <button
+              type="button"
+              className="task-sync-btn primary"
+              data-sync-action="notify"
+              disabled={busy !== null || disabled}
+              onClick={() => void runSync('notify')}
+            >
+              {busy === 'notify' ? t('Notifying…') : t('Sync & notify')}
+            </button>
+            <button
+              type="button"
+              className="task-sync-dismiss"
+              data-sync-action="dismiss"
+              aria-label={t('Dismiss')}
+              title={t('Dismiss')}
+              disabled={busy !== null}
+              onClick={dismissSummary}
+            >
+              <Icon name="close" size={14}/>
+            </button>
+          </div>
+        </div>
+      )}
+      {error && <p className="task-sync-alert" role="alert">{error}</p>}
+    </div>
   );
 }
 

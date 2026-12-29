@@ -1,19 +1,5 @@
-/* Cross-task manuscript sync: Push row below TaskSaved, Pull banner above
-   Task B's composer, native diff <dialog>, pending context chip, and compact
-   sync timeline disclosure. Also inlined into the review iframe, so pixel
-   radii and sizes are explicit. */
-
-.task-sync-sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border: 0;
-}
+/* Cross-task manuscript sync: Pull banner above Task B's composer, pending
+   context chip, and compact sync timeline disclosure. */
 
 .task-sync-delta {
   display: inline-flex;
@@ -82,173 +68,33 @@
   color: var(--text);
 }
 .task-sync-btn:focus-visible,
-.task-sync-target:focus-visible,
 .task-sync-dismiss:focus-visible,
 .task-sync-chip-remove:focus-visible,
-.task-sync-note:focus-visible,
 .sync-event > summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 .task-sync-btn:disabled,
-.task-sync-target:disabled,
-.task-sync-dismiss:disabled {
+.task-sync-dismiss:disabled,
+.task-sync-chip-remove:disabled {
   opacity: .45;
   cursor: default;
 }
 
-/* 1. Push row below TaskSaved (hairline-separated, zero card inception). */
-.task-sync-push {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  margin-top: 2px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-  font: 12px/1.45 var(--sans);
-  color: var(--text);
-}
-.task-sync-push-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  min-width: 0;
-}
-.task-sync-push-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--text-2);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.task-sync-push-label > svg {
-  flex: none;
-  color: var(--text-3);
-}
-.task-sync-targets {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-.task-sync-target {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 24px;
-  max-width: 240px;
-  padding: 0 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  background: var(--bg);
-  color: var(--text-2);
-  font: 500 12px/1 var(--sans);
-  cursor: pointer;
-  transition: background-color .15s, border-color .15s, color .15s;
-}
-.task-sync-target:hover:not(:disabled) {
-  border-color: var(--line-hover);
-  color: var(--text);
-}
-.task-sync-target[aria-pressed="true"] {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--text);
-}
-.task-sync-target-check {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 13px;
-  height: 13px;
-  border: 1px solid var(--line-strong);
-  border-radius: 3px;
-  flex: none;
-  color: var(--primary-fg);
-  background: transparent;
-}
-.task-sync-target[aria-pressed="true"] .task-sync-target-check {
-  border-color: transparent;
-  background: var(--primary);
-  color: var(--primary-fg);
-}
-.task-sync-target-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.task-sync-overlap {
-  flex: none;
-  font-size: 11px;
-  color: var(--amber-text);
-}
-.task-sync-push-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-}
-.task-sync-note {
-  flex: 1 1 180px;
-  min-width: 0;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-  background: var(--raised);
-  color: var(--text);
-  font: 12px/1.3 var(--sans);
-}
-:root[data-theme="dark"] .task-sync-note {
-  background: var(--bg);
-}
-.task-sync-note::placeholder {
-  color: var(--text-3);
-}
-.task-sync-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
-}
-.task-sync-confirmed {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--text-2);
-  font-size: 12px;
-}
-.task-sync-confirmed-text {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.task-sync-confirmed-text > svg {
-  flex: none;
-  color: var(--green);
-}
 .task-sync-dismiss {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
   padding: 0;
   border: 0;
   border-radius: 5px;
   background: transparent;
   color: var(--text-3);
   cursor: pointer;
+  transition: background-color .15s, color .15s;
 }
 .task-sync-dismiss:hover:not(:disabled) {
   background: var(--bg-muted);
@@ -262,14 +108,14 @@
   overflow-wrap: anywhere;
 }
 
-/* 2. Pull banner right above Task B's composer. */
+/* 1. Pull banner right above Task B's composer. */
 .task-sync-banner {
   display: flex;
   flex-direction: column;
   gap: 6px;
   max-width: 760px;
   margin: 0 auto 8px;
-  padding: 6px 10px;
+  padding: 6px 8px 6px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--raised);
@@ -317,7 +163,7 @@
   margin-left: auto;
 }
 
-/* 3. Removable pending synced-context chip inside Task B's composer. */
+/* 2. Removable pending synced-context chip inside Task B's composer. */
 .task-sync-chip-row {
   display: flex;
   flex-wrap: wrap;
@@ -382,76 +228,7 @@
   color: var(--text);
 }
 
-/* 4. Native <dialog> diff preview (Modern Web Guidance: dialog + light-dismiss). */
-dialog.task-sync-dialog {
-  padding: 0;
-  border: 1px solid var(--line-strong);
-  border-radius: 12px;
-  background: var(--raised);
-  color: var(--text);
-  width: min(680px, calc(100vw - 24px));
-  max-height: min(78vh, 680px);
-  box-shadow: var(--float);
-  font: 13px/1.5 var(--sans);
-}
-dialog[open].task-sync-dialog {
-  display: flex;
-  flex-direction: column;
-}
-dialog.task-sync-dialog:modal {
-  overscroll-behavior: contain;
-}
-dialog.task-sync-dialog::backdrop {
-  background: rgb(0 0 0 / 48%);
-  overflow: hidden;
-  overscroll-behavior: contain;
-}
-.task-sync-dialog-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--line);
-}
-.task-sync-dialog-head h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text);
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.task-sync-dialog-body {
-  flex: 1 1 auto;
-  min-height: 120px;
-  overflow: auto;
-  padding: 12px 14px;
-}
-.task-sync-dialog-body .file-diffs {
-  margin: 0;
-}
-.task-sync-dialog-body .task-sync-alert {
-  margin-bottom: 10px;
-}
-.task-sync-dialog-places {
-  margin: 0 0 10px;
-  color: var(--text-2);
-  font-size: 12px;
-}
-.task-sync-dialog-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 10px 14px;
-  border-top: 1px solid var(--line);
-}
-
-/* 5. Compact 1-line synced event disclosure in Task B's conversation timeline. */
+/* 3. Compact 1-line synced event disclosure in Task B's conversation timeline. */
 .sync-event {
   width: 100%;
   margin: 4px 0;
@@ -538,7 +315,7 @@ dialog.task-sync-dialog::backdrop {
 
 @media (prefers-reduced-motion: reduce) {
   .task-sync-btn,
-  .task-sync-target,
+  .task-sync-dismiss,
   .sync-event-chevron {
     transition: none;
   }
@@ -547,26 +324,28 @@ dialog.task-sync-dialog::backdrop {
   }
 }
 
+@media (pointer: coarse) {
+  .task-sync-btn {
+    min-height: 36px;
+    padding: 0 12px;
+  }
+  .task-sync-dismiss {
+    min-width: 36px;
+    min-height: 36px;
+  }
+}
+
 @media (max-width: 680px) {
-  .task-sync-btn,
-  .task-sync-target {
+  .task-sync-btn {
     min-height: 36px;
     padding: 0 12px;
     font-size: 13px;
   }
-  .task-sync-note {
-    height: 36px;
-    font-size: 13px;
-  }
   .task-sync-dismiss {
-    width: 36px;
-    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
   }
   .task-sync-banner-actions {
-    width: 100%;
-    justify-content: flex-end;
-  }
-  .task-sync-actions {
     width: 100%;
     justify-content: flex-end;
   }

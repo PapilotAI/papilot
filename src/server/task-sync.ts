@@ -328,6 +328,7 @@ export async function inspectManuscriptUpdates(
     return {
       ahead: true,
       base: ep.base,
+      ...(ep.tree ? { tree: ep.tree } : {}),
       files: ep.files,
       added: ep.added,
       removed: ep.removed,

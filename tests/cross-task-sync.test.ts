@@ -18,7 +18,7 @@ import {
   invalidateManuscriptUpdateCache, mergePendingManuscriptSync, taskChangedFilesInWorktree,
 } from '../src/server/task-sync.ts';
 import type { Task, TaskSyncResult, TaskSyncTarget } from '../src/shared.ts';
-import { pendingSyncNotification, pruneChangedSubmissions, pullPreviewError, syncBatchRetries, syncResolved, syncTargetIds, unresolvedSyncTargets } from '../src/web/refresh.ts';
+import { manuscriptUpdateFingerprint, pendingSyncNotification, pullPreviewError, syncResolved } from '../src/web/refresh.ts';
 
 async function waitFor(check: () => boolean, label: string, timeoutMs = 4000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -451,14 +451,10 @@ test('a Push conflict without a pending notification cannot adopt a new retry no
     const original = disk.read(METHOD);
     disk.write(METHOD, 'Local edit.\n', receiver);
     disk.write(METHOD, 'First edit.\n');
-    const targets = (await ws.workspace.syncTargets('a')).targets;
     const batch = { sourceTaskId: 'a', taskIds: ['c'], mode: 'notify' as const, note: 'Old instruction', expectedNotificationIds: {} };
     const conflict = await ws.workspace.syncTasksFromSource(ws.project.id, batch);
     assert.equal(conflict.results[0].status, 'conflict');
     assert.equal(conflict.results[0].pendingNotificationId, null);
-    const tasks = ws.store.tasks();
-    const { retries } = syncBatchRetries([], targets, conflict.results, tasks);
-    assert.deepEqual(unresolvedSyncTargets(retries, targets, tasks), retries);
     disk.write(METHOD, original, receiver);
     ws.workspace.enqueue = async () => { throw new Error('Queue unavailable'); };
     const revised = await ws.workspace.syncTasksFromSource(ws.project.id, { ...batch, note: 'New instruction' });
@@ -468,8 +464,6 @@ test('a Push conflict without a pending notification cannot adopt a new retry no
     assert.ok(refreshed[0].pendingNotificationId);
     assert.equal((await ws.workspace.syncTasksFromSource(ws.project.id, batch)).results[0].status, 'stale');
     assert.equal(ws.store.task('c').pendingManuscriptSync?.note, 'New instruction');
-    assert.deepEqual(unresolvedSyncTargets(retries, refreshed, tasks), []);
-    assert.deepEqual(unresolvedSyncTargets(retries, [], ws.store.tasks()), []);
   } finally { ws.close(); await disk.close(); }
 });
 
@@ -478,14 +472,11 @@ test('a Push conflict keeps the failed notification revision until another clien
   try {
     for (const id of ['a', 'c']) ws.registerTask(id, id, id, app.tasks.create(id, id, [], ['paper'], true));
     disk.write(METHOD, 'First edit.\n');
-    const targets = (await ws.workspace.syncTargets('a')).targets;
     ws.workspace.enqueue = async () => { throw new Error('Queue unavailable'); };
     const batch = { sourceTaskId: 'a', taskIds: ['c'], mode: 'notify' as const, note: 'C only: revise intro' };
     const first = await ws.workspace.syncTasksFromSource(ws.project.id, batch);
     const revision = first.results[0].pendingNotificationId;
     assert.ok(revision);
-    const tasks = ws.store.tasks();
-    const { retries } = syncBatchRetries([], targets, first.results, tasks);
     const receiver = app.tasks.get('c').worktree;
     disk.write(METHOD, 'Local edit.\n', receiver);
     disk.write(METHOD, 'Second edit.\n');
@@ -500,23 +491,15 @@ test('a Push conflict keeps the failed notification revision until another clien
     disk.write(METHOD, 'Third edit.\n');
     const refreshed = (await ws.workspace.syncTargets('a')).targets;
     assert.equal(refreshed[0].pendingNotificationId, revised.results[0].pendingNotificationId);
-    for (const status of ['conflict', 'error'] as const) {
-      // Older servers may omit the ID on failures before admission.
-      const result = { ...conflict.results[0], status, pendingNotificationId: undefined };
-      const next = syncBatchRetries(retries, targets, [result], tasks).retries;
-      assert.equal(next[0].failure.pendingNotificationId, revision);
-      assert.deepEqual(unresolvedSyncTargets(next, refreshed, tasks), []);
-    }
     assert.equal(ws.store.task('c').pendingManuscriptSync?.note, 'Check second edit');
   } finally { ws.close(); await disk.close(); }
 });
 
-test('resolved retry is retired when another edit arrives before either refresh', async () => {
+test('resolved retry clears pendingNotificationId when another edit arrives', async () => {
   const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
   try {
     for (const id of ['a', 'c']) ws.registerTask(id, id, id, app.tasks.create(id, id, [], ['paper'], true));
     disk.write(METHOD, 'First edit.\n');
-    const targets = (await ws.workspace.syncTargets('a')).targets;
     const enqueue = ws.workspace.enqueue.bind(ws.workspace);
     ws.workspace.enqueue = async () => { throw new Error('Queue unavailable'); };
     const { results } = await ws.workspace.syncTasksFromSource(ws.project.id, {
@@ -524,23 +507,13 @@ test('resolved retry is retired when another edit arrives before either refresh'
     });
     ws.workspace.enqueue = enqueue;
     assert.equal(results[0].error, 'Queue unavailable');
-    const stale = ws.store.tasks();
-    let { retries } = syncBatchRetries([], targets, results, stale);
-    assert.equal(retries.length, 1);
-    const notification = results[0].pendingNotificationId;
-    assert.ok(notification);
-    assert.deepEqual(unresolvedSyncTargets(retries, [{ taskId: 'c', pendingNotificationId: notification }], stale), retries);
-    assert.deepEqual(unresolvedSyncTargets(retries, [{ taskId: 'c', pendingNotificationId: 'other' }], stale), []);
+    assert.ok(results[0].pendingNotificationId);
     await ws.workspace.syncTaskManuscript('c', { mode: 'notify' });
     await waitFor(() => ws.codex.turns.length === 1 && ws.store.task('c').status === 'reviewing', 'C notified');
     disk.write(METHOD, 'Another edit.\n');
-    for (let i = 0; i < 2; i++) {
-      const refreshed = await ws.workspace.syncTargets('a');
-      assert.deepEqual(refreshed.targets.map(item => item.taskId), ['c']);
-      assert.equal(refreshed.targets[0].pendingNotificationId, null);
-      retries = unresolvedSyncTargets(retries, refreshed.targets, stale);
-    }
-    assert.deepEqual(retries, []);
+    const refreshed = await ws.workspace.syncTargets('a');
+    assert.deepEqual(refreshed.targets.map(item => item.taskId), ['c']);
+    assert.equal(refreshed.targets[0].pendingNotificationId, null);
   } finally { ws.close(); await disk.close(); }
 });
 
@@ -1271,46 +1244,24 @@ test('a refreshed Pull clears a blocked sync after a revert or remote context sy
   assert.equal(syncResolved(false, { ...context, retryNotification: retry }), false);
 });
 
-test('a delayed enqueue failure only retries recipients unchanged throughout discovery', () => {
-  const tasks = [{ id: 'b' }, { id: 'c' }] as Task[];
-  const targets = tasks.map(task => ({ taskId: task.id, pendingNotificationId: null, ahead: true })) as TaskSyncTarget[];
-  const retries = targets.map(({ taskId }) => ({ taskId, failure: {
-    taskId, mode: 'notify', status: 'error', files: [], pendingNotificationId: 'issued',
-  } as TaskSyncResult }));
-  const original = { tasks, targets };
-  for (const intermediate of [
-    { tasks, targets: [targets[0]] },
-    { tasks, targets: [targets[0], { ...targets[1], pendingNotificationId: 'issued' }] },
-    { tasks: [tasks[0], { ...tasks[1], lastSyncedAt: 1 }], targets },
-  ]) {
-    const unchanged = new Map(targets.map(target => [target.taskId, null]));
-    pruneChangedSubmissions(unchanged, original, intermediate);
-    pruneChangedSubmissions(unchanged, intermediate, original);
-    assert.deepEqual(unresolvedSyncTargets(retries, targets, tasks, unchanged), [retries[0]]);
-  }
-});
-
-test('only an overlapping discovery can still show the precondition of an issued retry', () => {
-  const tasks = [{ id: 'c' }] as Task[];
-  const failure: TaskSyncResult = { taskId: 'c', mode: 'notify', status: 'error', files: [], pendingNotificationId: 'issued' };
-  const retries = [{ taskId: 'c', failure }];
-  for (const revision of [null, 'original']) {
-    const submitted = new Map([['c', revision]]);
-    const original = [{ taskId: 'c', pendingNotificationId: revision }];
-    assert.deepEqual(unresolvedSyncTargets(retries, original, tasks, submitted), retries);
-    assert.deepEqual(unresolvedSyncTargets(retries, original, tasks), []);
-    assert.deepEqual(unresolvedSyncTargets(retries, [{ taskId: 'c', pendingNotificationId: 'other' }], tasks, submitted), []);
-  }
-});
-
-test('fresh discovery retains only ahead or pending Push retries after another client notifies a recipient', () => {
-  const retries = [{ taskId: 'b' }, { taskId: 'c' }];
-  const tasks = [{ id: 'b' }, { id: 'c', pendingManuscriptSync: { id: 'sync', notifyPending: true } }] as Task[];
-  assert.deepEqual(unresolvedSyncTargets(retries, [retries[0]], tasks), retries);
-  assert.deepEqual(unresolvedSyncTargets(retries, [], tasks), [retries[1]]);
-  tasks[1].pendingManuscriptSync = null;
-  assert.deepEqual(unresolvedSyncTargets(retries, [retries[0]], tasks), [retries[0]]);
-  assert.deepEqual(unresolvedSyncTargets(retries, [], tasks), []);
+test('manuscriptUpdateFingerprint tracks exact manuscript state changes for revision-scoped banner dismissal', () => {
+  const base = {
+    ahead: true,
+    base: 'base-1',
+    tree: 'tree-1',
+    files: ['sections/intro.tex'],
+    added: 2,
+    removed: 1,
+    places: ['Introduction'],
+    sources: [{ taskId: 'task-a', title: 'Polish Intro' }],
+  };
+  assert.equal(manuscriptUpdateFingerprint(base), manuscriptUpdateFingerprint({ ...base }));
+  assert.notEqual(manuscriptUpdateFingerprint(base), manuscriptUpdateFingerprint({ ...base, tree: 'tree-2' }));
+  assert.notEqual(manuscriptUpdateFingerprint(base), manuscriptUpdateFingerprint({ ...base, base: 'base-2' }));
+  assert.notEqual(manuscriptUpdateFingerprint(base), manuscriptUpdateFingerprint({ ...base, added: 3 }));
+  assert.notEqual(manuscriptUpdateFingerprint(base), manuscriptUpdateFingerprint({ ...base, files: ['sections/method.tex'] }));
+  assert.notEqual(manuscriptUpdateFingerprint(base), manuscriptUpdateFingerprint({ ...base, places: ['Method'] }));
+  assert.notEqual(manuscriptUpdateFingerprint(base), manuscriptUpdateFingerprint({ ...base, sources: [{ taskId: 'task-c', title: 'Other' }] }));
 });
 
 for (const replacement of [undefined, 'C only: shorten intro']) {
@@ -1340,44 +1291,6 @@ for (const replacement of [undefined, 'C only: shorten intro']) {
     } finally { ws.close(); await disk.close(); }
   });
 }
-
-test('a later Push batch preserves a deselected retry and its error until the notification resolves', () => {
-  const targets = [{ taskId: 'b' }, { taskId: 'c' }] as TaskSyncTarget[];
-  const tasks = [{ id: 'b' }, { id: 'c', pendingManuscriptSync: { id: 'sync', notifyPending: true } }] as Task[];
-  const failure: TaskSyncResult = { taskId: 'c', mode: 'notify', status: 'error', error: 'Queue unavailable', files: [] };
-  const first = syncBatchRetries([], targets, [failure], tasks);
-  assert.deepEqual([...first.selected], ['c']);
-  const conflict: TaskSyncResult = { taskId: 'b', mode: 'notify', status: 'conflict', files: ['main.tex'] };
-  const second = syncBatchRetries(first.retries, targets, [conflict], tasks);
-  assert.deepEqual(second.retries.map(item => item.failure), [failure, conflict]);
-  assert.deepEqual([...second.selected], ['b']);
-  const success = syncBatchRetries(second.retries, targets, [{ ...conflict, status: 'synced' }], tasks);
-  assert.deepEqual([...success.selected], []);
-  assert.deepEqual([...success.resolved], ['b']);
-  const refreshed = unresolvedSyncTargets(success.retries, [], tasks);
-  assert.deepEqual(refreshed, [{ ...targets[1], failure }]);
-  const context = syncBatchRetries(refreshed, targets, [{ taskId: 'c', mode: 'context', status: 'up_to_date', files: [] }], tasks);
-  assert.deepEqual(context.retries, refreshed);
-  assert.equal(context.resolved.size, 0);
-  tasks[1].pendingManuscriptSync = null;
-  assert.deepEqual(unresolvedSyncTargets(context.retries, [], tasks), []);
-});
-
-test('push retries only retain live eligible recipients on this paper', () => {
-  const source = { id: 'source', projectId: 'paper', worktree: '/source' } as Task;
-  const target = { ...source, id: 'target', worktree: '/target', status: 'reviewing' } as Task;
-  const ids = (tasks: Task[]) => syncTargetIds(source, {
-    tasks: [source, ...tasks], projects: [{ id: 'paper', path: '/paper', name: 'Paper', createdAt: 0 }],
-  });
-  assert.deepEqual([...ids([target])], ['target']);
-  assert.equal(ids([]).size, 0);
-  for (const changes of [
-    { archivedAt: 1 }, { projectId: 'another' }, { status: 'deleting' }, { status: 'uncertain' },
-    { mode: 'review' }, { mode: 'citations' }, { worktree: '/paper' }, { worktree: '' },
-  ] as Partial<Task>[]) {
-    assert.equal(ids([{ ...target, ...changes }]).size, 0);
-  }
-});
 
 test('uncertain tasks are excluded from push and reject both batch sync modes', async () => {
   const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
@@ -1901,7 +1814,7 @@ test('cached manuscript rehashes untouched files when Git conversion rules chang
     disk.write('.git/info/attributes', '*.tex filter=case\n');
     disk.repo.run(['config', 'filter.case.clean', 'cat']);
     await check(bytes);
-    disk.repo.run(['config', 'filter.case.clean', 'tr a-z A-Z']);
+    disk.repo.run(['config', 'filter.case.clean', 'LC_ALL=C tr a-z A-Z']);
     await check(Buffer.from('RéSUMé.\n', 'latin1'));
     disk.repo.run(['config', 'filter.case.clean', 'cat']);
     await check(bytes);

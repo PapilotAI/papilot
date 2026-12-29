@@ -83,7 +83,6 @@ import { TaskApply } from './task-apply.tsx';
 import { TaskApplyState } from './task-apply-state.ts';
 import { taskSaveStatus } from './task-save-status.ts';
 import { TaskSaved } from './task-saved.tsx';
-import { TaskSyncPush } from './task-sync-push.tsx';
 import { GitRepository } from './git-overview.tsx';
 import { useAdvancedGit, commitMessageLanguage } from './git-preferences.ts';
 import { commitConversation, rememberCommitConversation, useCommitMessageAgent, useConflictAgent, type CommitMessageChoice } from './commit-agent-preferences.ts';
@@ -2986,13 +2985,10 @@ function App() {
     : saved === 'applied' ? savedResult(t('Added to the paper'), uncommittedFiles(projectGit).length
       ? { label: t('Commit…'), title: t('Commit all uncommitted changes'), run: () => { savePlace('mode:' + task.projectId, 'changes'); setSelected(''); setPage('manuscript'); } } : undefined) : null);
   const syncRevisionKey = useMemo(() => taskSyncRevision(state, task), [state, task]);
-  const syncPushRow = state && task && syncRevisionKey && saved && !isPlayground
-    ? <TaskSyncPush key={`sync-push:${task.id}`} task={task} snapshot={state} revisionKey={syncRevisionKey} api={api} disabled={taskActionBusy} onSynced={() => void refresh(true)}/>
-    : null;
   // What Papilot noticed in the author's reviews comes up beside saving, below the save step.
   const answered = task ? memoryAnswers.current.get(task.id) || memoryAnswers.current.set(task.id, new Set()).get(task.id)! : undefined;
   const memoryNudge = task && answered && shownSuggestions(task, answered).length ? <MemoryNudge key={task.id} task={task} answered={answered} api={api} onChange={() => void refresh(true)}/> : null;
-  const completion = applicationStep || syncPushRow || memoryNudge ? <>{applicationStep}{syncPushRow}{memoryNudge}</> : null;
+  const completion = applicationStep || memoryNudge ? <>{applicationStep}{memoryNudge}</> : null;
   const reviewFeedback = (card: boolean) => task?.mode === 'review' ? (card && task.aiReview?.notes ? <button type="button" className="ai-review-link" onClick={() => { showReview(); }}><Icon name="notes" size={14}/>{tn(task.aiReview.notes, 'View {n} review suggestion', 'View {n} review suggestions')}<Icon name="arrowRight" size={13}/></button> : null) : null;
   const sidebarToggle = (narrow || !sidebarVisible) && <button className="icon-button sidebar-toggle" aria-label={t('Show task list')} title={t('Show task list')} aria-expanded={sidebarShown} aria-controls="task-sidebar" onClick={() => narrow ? setSidebar(true) : setSidebarVisible(true)}><Icon name={narrow ? 'menu' : 'sidebar'} size={20}/>{addedTask && !sidebarShown && <span key={addedTask.id} className="task-added-dot" aria-hidden="true"/>}</button>;
   // Phones switch between the review and the chat.

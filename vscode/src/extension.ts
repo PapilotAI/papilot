@@ -209,12 +209,10 @@ export async function activate(context: vscode.ExtensionContext) {
         const scoped = [`/api/tasks/${encode(task.id)}`, `${project}/tasks/${encode(task.id)}`];
         const inProject = (id: unknown) => snapshot?.tasks.some(other => other.id === id && other.projectId === task.projectId);
         for (const prefix of scoped) {
-          if (method === 'GET' && [prefix + '/manuscript-updates', prefix + '/sync-targets'].includes(pathname)) return;
+          if (method === 'GET' && pathname === prefix + '/manuscript-updates') return;
           if (method === 'POST' && pathname === prefix + '/sync-manuscript' && (body?.sourceTaskId === undefined || inProject(body.sourceTaskId))) return;
         }
         if (method === 'DELETE' && pathname === scoped[0] + '/pending-sync') return;
-        if (method === 'POST' && pathname === project + '/sync-manuscript' && body?.sourceTaskId === task.id
-          && Array.isArray(body.taskIds) && body.taskIds.length && body.taskIds.every((id: unknown) => id !== task.id && inProject(id))) return;
       }
     }
     if (method !== 'GET' && method !== 'POST') throw new Error(t('This request is not available in this view.'));
@@ -269,8 +267,8 @@ export async function activate(context: vscode.ExtensionContext) {
           if (hasBody && method !== 'POST') throw new Error(t('This request is not available in this view.'));
           allowed(view, message.route, method, message.body);
           if (view.kind === 'chat' && method === 'POST' && routePath(message.route).endsWith('/sync-manuscript')) {
-            const targets = routePath(message.route).includes('/tasks/') ? [selectedTask] : message.body.taskIds;
-            for (const target of snapshot?.tasks ?? []) if (targets.includes(target.id) && target.worktree) await requireSaved(target.worktree);
+            const task = snapshot?.tasks.find(task => task.id === selectedTask);
+            if (task?.worktree) await requireSaved(task.worktree);
           }
           if (view.kind === 'chat' && message.body !== undefined && routePath(message.route).endsWith('/reconcile')) {
             const task = snapshot?.tasks.find(task => task.id === selectedTask);

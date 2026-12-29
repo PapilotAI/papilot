@@ -29,10 +29,7 @@ const snapshot = { version: 'test', supportsTaskSync: true, manuscriptRevision: 
 const attachment = { id: 'figure', projectId: task.projectId, name: 'figure.png', size: 1024, mime: 'image/png' };
 const attachmentRoute = `/api/projects/${task.projectId}/attachments/${attachment.id}`, pageRoute = `/api/tasks/${task.id}/pages/view-0.png`;
 const buildError = 'Wait for the current review build to finish before syncing.';
-const third = { ...task, id: 'third', worktree: '/tmp/third', title: 'Edit the abstract' };
-const pushAhead = new Set([task, third]);
-let targetsResponse, pushFailure, pushConflict = false;
-let pullResponse, added = 1;
+let pullResponse, added = 1, tree = 'tree-1';
 let previewResponse, synced = false, building = true;
 let selected = task, failItems = false, taskPdf = false;
 const state = () => ({ type: 'state', view: { kind: 'chat' }, task: selected, snapshot, skills: [] });
@@ -52,29 +49,10 @@ await page.exposeFunction('hostRequest', message => {
     ] : []),
     { id: selected.id + '-reply', taskId: selected.id, type: 'assistant', text: 'Ready to revise ' + selected.document, createdAt: 3 },
   ] } };
-  if (message.route.endsWith('/sync-targets') && targetsResponse) return targetsResponse;
-  if (message.route === '/api/projects/project/tasks/second/sync-targets') return { value: {
-    targets: [...pushAhead].map(item => ({ taskId: item.id, title: item.title, status: item.status, pendingNotificationId: item.pendingManuscriptSync?.revision ?? item.pendingManuscriptSync?.id ?? null, overlapping: item === task })), sourceFiles: ['main.tex'],
-  } };
   if (message.route.endsWith('/sync-manuscript') && message.body.mode === 'notify'
     && task.pendingManuscriptSync?.revision && message.body.expectedNotificationIds?.first !== task.pendingManuscriptSync.revision) {
-    const stale = { taskId: task.id, status: 'stale', mode: 'notify', files: [] };
-    return { value: message.body.taskIds ? { results: [stale] } : stale };
+    return { value: { taskId: task.id, status: 'stale', mode: 'notify', files: [] } };
   }
-  if (message.route === '/api/projects/project/sync-manuscript' && message.body.mode === 'notify') {
-    if (pushFailure) return pushFailure;
-    if (pushConflict) return { value: { results: [{ taskId: task.id, status: 'conflict', mode: 'notify', files: ['main.tex'] }] } };
-    if (message.body.taskIds.includes(third.id)) {
-      pushAhead.delete(third);
-      return { value: { results: [{ taskId: third.id, status: 'synced', mode: 'notify', files: ['main.tex'] }] } };
-    }
-    pushAhead.delete(task);
-    task.pendingManuscriptSync = { id: 'batch', files: ['main.tex'], notifyPending: true };
-    return { value: { results: [{ taskId: task.id, status: 'error', mode: 'notify', pendingNotificationId: 'batch', files: [], error: 'Queue unavailable' }] } };
-  }
-  if (message.route === '/api/projects/project/sync-manuscript') return { value: {
-    results: [{ taskId: task.id, status: 'synced', mode: message.body.mode, files: ['main.tex'] }],
-  } };
   if (message.method === 'DELETE' && message.route.split('?')[0] === '/api/tasks/first/pending-sync') {
     const query = new URL(message.route, 'http://localhost').searchParams;
     const pending = task.pendingManuscriptSync;
@@ -101,8 +79,8 @@ await page.exposeFunction('hostRequest', message => {
     return { value: { status: 'synced', notified: true } };
   }
   if (message.route === '/api/tasks/first/manuscript-updates' && previewResponse) return previewResponse;
-  if (/\/manuscript-updates(?:\?diff=1)?$/.test(message.route)) return { value: {
-    ahead: !synced && selected.id === task.id && Boolean(snapshot.manuscriptRevision), files: ['main.tex'], added, removed: 0,
+  if (/\/manuscript-updates$/.test(message.route)) return { value: {
+    ahead: !synced && selected.id === task.id && Boolean(snapshot.manuscriptRevision), tree, files: ['main.tex'], added, removed: 0,
     sources: second.delivery && !second.delivery.pending && second.delivery.mode !== 'branch' ? [{ taskId: second.id, title: second.title }] : [],
   } };
   if (/\/messages$/.test(message.route)) return { value: selected };
@@ -160,23 +138,30 @@ try {
   await select(task);
   await expect(banner).toContainText('Manuscript updated');
   assert.equal(previews(), 4);
-  await banner.getByRole('button', { name: 'Diff' }).click();
-  const dialog = page.locator('dialog[open][data-task-sync-dialog]');
-  const actions = ['Sync context', 'Sync & notify'].map(name => dialog.getByRole('button', { name }));
-  for (const action of actions) await expect(action).toBeEnabled();
+  await expect(banner.locator('[data-sync-action="diff"]')).toHaveCount(0);
+  await expect(page.locator('dialog[data-task-sync-dialog]')).toHaveCount(0);
   await select({ ...task, status: 'uncertain' });
   await expect(banner.locator('[data-sync-action="context"]')).toBeDisabled();
-  for (const action of actions) await expect(action).toBeDisabled();
+  await expect(banner.locator('[data-sync-action="notify"]')).toBeDisabled();
   await select(task);
-  for (const action of actions) await expect(action).toBeEnabled();
-  await page.keyboard.press('Escape');
-  await expect(dialog).toHaveCount(0);
-  await expect(input).toHaveValue('Keep this draft for the paper.');
+  await expect(banner.locator('[data-sync-action="context"]')).toBeEnabled();
+  await expect(banner.locator('[data-sync-action="notify"]')).toBeEnabled();
+  // Dismiss hides the banner for the current update across task switches and resurfaces on newer manuscript edits.
+  await banner.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(banner).toHaveCount(0);
   second.delivery.mode = 'workspace';
   second.review = { state: 'done', round: 1, counts: { pending: 0 }, files: [] };
   await select({ ...second, worktree: snapshot.projects[0].path });
   await expect(page.getByText('Ready to revise slides/main.tex')).toBeVisible();
+  await expect(page.locator('[data-task-sync-push]')).toHaveCount(0);
   assert.ok(!requests.some(request => /tasks\/second\/(manuscript-updates|sync-targets)/.test(request.route)));
+  await select(task);
+  await expect(banner).toHaveCount(0);
+  tree = 'tree-2';
+  snapshot.manuscriptRevision++;
+  await select(task);
+  await expect(banner).toBeVisible();
+  await expect(input).toHaveValue('Keep this draft for the paper.');
   await select(task);
   const refreshPreview = async () => {
     const count = previews();
@@ -287,280 +272,17 @@ try {
     gate.resolve({ value: { status, mode: 'context', files: [] } });
     await expect(pull).toBeEnabled();
     await expect(banner).toContainText('+9');
-    recheck.resolve({ value: { ahead: true, files: ['main.tex'], added: 10, removed: 0 } });
+    recheck.resolve({ value: { ahead: true, tree: 'tree-10', files: ['main.tex'], added: 10, removed: 0 } });
     await expect(banner).toContainText('+10');
     previewResponse = undefined;
     pullResponse = undefined;
     synced = true;
   }
-  snapshot.tasks.push(third);
-  targetsResponse = { status: 503, error: 'Discovery unavailable' };
   await select(second);
-  const push = page.locator('[data-task-sync-push]');
-  await expect(push.getByRole('alert')).toHaveText(targetsResponse.error);
-  const discoveries = () => requests.filter(request => request.route?.endsWith('/sync-targets')).length;
-  const failed = discoveries();
-  targetsResponse = undefined;
-  await expect(push.getByRole('button', { name: 'Retry' })).toBeVisible();
-  await push.getByRole('button', { name: 'Retry' }).click();
-  await expect.poll(discoveries).toBeGreaterThan(failed);
-  await expect(push.getByRole('alert')).toHaveCount(0);
-  await expect(push.locator('[data-sync-target="first"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-task-sync-push]')).toHaveCount(0);
   await expect(banner).toHaveCount(0);
-  await page.screenshot({ path: path.join(artifacts, 'chat-sync-push.png') });
-  const recipient = push.locator('[data-sync-target="first"]');
-  const note = push.locator('.task-sync-note');
-  const submissions = () => requests.filter(request => request.route === '/api/projects/project/sync-manuscript');
-  const refreshTargets = async () => {
-    const count = discoveries();
-    snapshot.manuscriptRevision++;
-    await select(second);
-    await expect.poll(discoveries).toBeGreaterThan(count);
-  };
-  for (const outcome of ['completed', 'issued', 'stale']) {
-    const post = Promise.withResolvers(), discovery = Promise.withResolvers();
-    const other = push.locator('[data-sync-target="third"]');
-    const notify = push.locator('[data-sync-action="notify"]');
-    pushFailure = post.promise;
-    await note.fill('Keep this note');
-    const count = submissions().length;
-    await notify.click();
-    await expect.poll(() => submissions().length).toBeGreaterThan(count);
-    if (outcome === 'completed') {
-      pushAhead.delete(task);
-      task.pendingManuscriptSync = { id: 'issued', notifyPending: true };
-      await refreshTargets();
-      await expect(recipient).toHaveCount(0);
-      task.pendingManuscriptSync = null;
-      pushAhead.add(task);
-      await refreshTargets();
-      await expect(recipient).toHaveAttribute('aria-pressed', 'false');
-      post.resolve({ value: { results: [{
-        taskId: task.id, mode: 'notify', status: 'error', files: [], pendingNotificationId: 'issued', error: 'Queue unavailable',
-      }] } });
-      await expect(recipient).toBeEnabled();
-      await expect(recipient).toHaveAttribute('aria-pressed', 'false');
-      await expect(push.getByRole('alert')).toHaveCount(0);
-      await recipient.click();
-      await expect(note).toHaveValue('');
-      continue;
-    }
-    if (outcome === 'issued') {
-      pushAhead.delete(third);
-      await refreshTargets();
-      await expect(other).toHaveCount(0);
-      pushAhead.delete(task);
-      task.pendingManuscriptSync = { id: 'issued', notifyPending: true };
-      post.resolve({ value: { results: [{
-        taskId: task.id, mode: 'notify', status: 'error', files: [], pendingNotificationId: 'issued', error: 'Queue unavailable',
-      }] } });
-      await expect(push.getByRole('alert')).toContainText('Queue unavailable');
-      pushAhead.add(third);
-      await refreshTargets();
-      await expect(other).toBeEnabled();
-      await expect(recipient).toHaveAttribute('aria-pressed', 'true');
-      await expect(note).toHaveValue('Keep this note');
-      await expect(push.getByRole('alert')).toContainText('Queue unavailable');
-    } else {
-      task.pendingManuscriptSync = { id: 'new', notifyPending: true };
-      targetsResponse = discovery.promise;
-      await refreshTargets();
-      post.resolve({ value: { results: [{ taskId: task.id, mode: 'notify', status: 'stale', files: [] }] } });
-      await expect(other).toBeEnabled();
-      targetsResponse = undefined;
-      discovery.resolve({ value: { targets: [{ taskId: task.id, title: task.title, status: task.status, overlapping: true, pendingNotificationId: 'new' }] } });
-      await expect(recipient).toHaveAttribute('aria-pressed', 'false');
-      await recipient.click();
-      await expect(note).toHaveValue('');
-    }
-    pushFailure = { error: 'Bridge disconnected' };
-    await notify.click();
-    await expect(push.getByRole('alert')).toContainText('Bridge disconnected');
-    assert.deepEqual(submissions().at(-1).body.expectedNotificationIds, { first: task.pendingManuscriptSync.id });
-    pushFailure = undefined;
-    pushAhead.add(task);
-    task.pendingManuscriptSync = null;
-    await refreshTargets();
-    await expect(recipient).toHaveAttribute('aria-pressed', 'false');
-    await recipient.click();
-  }
-  // Neither a lost request nor a late batch result may undo newer discovery.
-  const delayed = ['error', 'stale', 'conflict', 'synced'];
-  for (const outcome of ['unsent', 'in flight', 'failed', ...delayed]) for (const previous of [null, 'original']) {
-    const batch = delayed.includes(outcome);
-    task.pendingManuscriptSync = previous && { id: previous, notifyPending: true };
-    await refreshTargets();
-    const responseGate = Promise.withResolvers();
-    const disconnected = { error: 'Bridge disconnected' };
-    pushFailure = outcome === 'in flight' || batch ? responseGate.promise : disconnected;
-    await note.fill('OLD');
-    if (outcome !== 'unsent') {
-      const count = submissions().length;
-      await push.locator('[data-sync-action="notify"]').click();
-      await expect.poll(() => submissions().length).toBeGreaterThan(count);
-      assert.deepEqual(submissions().at(-1).body, {
-        sourceTaskId: second.id, taskIds: [task.id], mode: 'notify', note: 'OLD',
-        ...(previous && { expectedNotificationIds: { first: previous } }),
-      });
-      if (outcome === 'failed') await expect(push.getByRole('alert')).toContainText(disconnected.error);
-    }
-    await refreshTargets();
-    await expect(note).toHaveValue('OLD');
-    pushAhead.delete(third);
-    task.pendingManuscriptSync = { id: previous ?? 'new', revision: 'updated', notifyPending: true, note: 'NEW' };
-    await refreshTargets();
-    await refreshTargets();
-    await expect(recipient).toHaveAttribute('aria-pressed', 'false');
-    pushFailure = disconnected;
-    responseGate.resolve(batch ? { value: { results: [{
-      taskId: task.id, mode: 'notify', status: outcome, pendingNotificationId: previous, files: [], error: 'Old failure',
-    }] } } : disconnected);
-    await expect(recipient).toBeEnabled();
-    await expect(push.locator('[data-sync-target="third"]')).toHaveCount(0);
-    await expect(recipient).toHaveAttribute('aria-pressed', 'false');
-    await expect(push.getByRole('alert')).toHaveCount(0);
-    await recipient.click();
-    await expect(note).toHaveValue('');
-    await push.locator('[data-sync-action="notify"]').click();
-    await expect(push.getByRole('alert')).toContainText(disconnected.error);
-    assert.deepEqual(submissions().at(-1).body, {
-      sourceTaskId: second.id, taskIds: [task.id], mode: 'notify', expectedNotificationIds: { first: 'updated' },
-    });
-    pushAhead.add(third);
-    pushFailure = undefined;
-    task.pendingManuscriptSync = null;
-    await refreshTargets();
-    await expect(recipient).toHaveAttribute('aria-pressed', 'false');
-    await recipient.click();
-  }
-  for (const resolution of ['first conflict', 'new edit', 'conflict', 'before', 'after']) {
-    const resolveBeforeSubmit = resolution === 'before';
-    if (resolution === 'after') {
-      pushAhead.add(task);
-      pushAhead.add(third);
-      snapshot.manuscriptRevision++;
-      await select(second);
-      await recipient.click();
-    }
-    await note.fill('C only: revise intro');
-    if (resolution !== 'first conflict') {
-      const initial = discoveries();
-      await push.locator('[data-sync-action="notify"]').click();
-      await expect.poll(discoveries).toBeGreaterThan(initial);
-      await expect(push.getByRole('alert')).toContainText('Queue unavailable');
-      await expect(recipient).toHaveAttribute('aria-pressed', 'true');
-    }
-    if (resolution === 'new edit' || resolution.endsWith('conflict')) {
-      if (resolution.endsWith('conflict')) {
-        pushConflict = true;
-        pushAhead.add(task);
-        snapshot.manuscriptRevision++;
-        await select(second);
-        await push.locator('[data-sync-action="notify"]').click();
-        await expect(push.getByRole('alert')).toContainText('Overlapping edits');
-        assert.deepEqual(submissions().at(-1).body.expectedNotificationIds, resolution === 'first conflict' ? undefined : { first: 'batch' });
-        await expect(note).toHaveValue('C only: revise intro');
-        pushConflict = false;
-        task.pendingManuscriptSync = { ...task.pendingManuscriptSync, notifyPending: true, revision: 'updated', note: 'Check second edit' };
-      } else task.pendingManuscriptSync = null;
-      pushAhead.add(task);
-      await refreshTargets();
-      await refreshTargets();
-      await expect(recipient).toHaveAttribute('aria-pressed', 'false');
-      await expect(push.getByRole('alert')).toHaveCount(0);
-      await recipient.click();
-      await expect(note).toHaveValue('');
-      task.pendingManuscriptSync = null;
-      await refreshTargets();
-      continue;
-    }
-    await recipient.click();
-    await push.locator('[data-sync-target="third"]').click();
-    await expect(note).toHaveValue('');
-    await note.fill('B only: revise methods');
-    if (resolveBeforeSubmit) {
-      task.pendingManuscriptSync = null;
-      await select(second);
-      await expect(recipient).toHaveCount(0);
-      await expect(push.getByRole('alert')).toHaveCount(0);
-      await expect(push.locator('[data-sync-target="third"]')).toHaveAttribute('aria-pressed', 'true');
-      await expect(note).toHaveValue('B only: revise methods');
-    }
-    await push.locator('[data-sync-action="notify"]').click();
-    await expect(push.getByRole('status')).toContainText('Synced and notified 1 task');
-    assert.deepEqual(submissions().at(-1).body,
-      { sourceTaskId: second.id, taskIds: [third.id], mode: 'notify', note: 'B only: revise methods' });
-  }
-  for (let i = 0; i < 2; i++) {
-    const count = discoveries();
-    snapshot.manuscriptRevision++;
-    await select(second);
-    await expect.poll(discoveries).toBeGreaterThan(count);
-  }
-  await expect(recipient).toHaveAttribute('aria-pressed', 'false');
-  await expect(push.getByRole('alert')).toContainText('Clarify the paper — Queue unavailable');
-  await recipient.click();
-  for (const replacement of [undefined, 'C only: shorten intro']) {
-    if (replacement) await note.fill(replacement);
-    const count = submissions().length;
-    await push.locator('[data-sync-action="notify"]').click();
-    await expect.poll(() => submissions().length).toBeGreaterThan(count);
-    assert.deepEqual(submissions().at(-1).body,
-      { sourceTaskId: second.id, taskIds: [task.id], mode: 'notify', expectedNotificationIds: { first: 'batch' }, ...(replacement && { note: replacement }) });
-  }
-  await recipient.click();
-  // Retry from another client changes only the saved notification.
+  assert.ok(!requests.some(request => request.route?.endsWith('/sync-targets') || request.route === '/api/projects/project/sync-manuscript'));
   task.pendingManuscriptSync = null;
-  await select(second);
-  await expect(recipient).toHaveCount(0);
-  await expect(push.getByRole('alert')).toHaveCount(0);
-  await expect(push).toHaveCount(0);
-  pushAhead.add(task);
-  snapshot.manuscriptRevision++;
-  await select(second);
-  await expect(recipient).toHaveAttribute('aria-pressed', 'false');
-  await recipient.click();
-  await note.fill('Unsent draft');
-  await push.locator('[data-sync-action="context"]').click();
-  await expect(push.getByRole('status')).toContainText('Synced to 1 task');
-  assert.deepEqual(submissions().at(-1).body, { sourceTaskId: second.id, taskIds: [task.id], mode: 'context' });
-  await push.getByRole('button', { name: 'Dismiss' }).click();
-  await expect(push).toHaveCount(0);
-  await expect(input).toHaveValue('');
-  for (const edit of [false, true]) {
-    task.pendingManuscriptSync = null;
-    pushAhead.add(task);
-    snapshot.manuscriptRevision++;
-    await select(second);
-    await recipient.click();
-    await expect(note).toHaveValue('');
-    const notify = push.locator('[data-sync-action="notify"]');
-    if (edit) await note.fill('C only: revise intro');
-    const initial = discoveries();
-    await notify.click();
-    await expect.poll(discoveries).toBeGreaterThan(initial);
-    await expect(push.getByRole('alert')).toContainText('Queue unavailable');
-    if (!edit) {
-      assert.equal('note' in submissions().at(-1).body, false);
-      await note.fill('C only: revise intro');
-    }
-    task.pendingManuscriptSync = { ...task.pendingManuscriptSync, revision: 'updated', note: 'Check second edit' };
-    if (edit) pushAhead.add(task);
-    const count = discoveries();
-    await notify.click();
-    await expect.poll(discoveries).toBeGreaterThan(count);
-    assert.deepEqual(submissions().at(-1).body.expectedNotificationIds, { first: 'batch' });
-    assert.equal(submissions().at(-1).body.note, 'C only: revise intro');
-    assert.equal(task.pendingManuscriptSync.note, 'Check second edit');
-    await expect(push.getByRole('alert')).toHaveCount(0);
-    if (edit) {
-      await expect(recipient).toHaveAttribute('aria-pressed', 'false');
-      await recipient.click();
-      await expect(note).toHaveValue('');
-    } else await expect(recipient).toHaveCount(0);
-  }
-  task.pendingManuscriptSync = null;
-  pushAhead.clear();
   await input.fill('Shorten the slides.');
   await input.press('Enter');
   await expect(input).toHaveValue('');

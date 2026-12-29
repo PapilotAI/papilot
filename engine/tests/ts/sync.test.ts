@@ -72,7 +72,7 @@ test.each(["async", "sync"])("cached %s snapshots follow effective attributes an
   disk.write("attributes", "*.tex filter=case\n", disk.base);
   disk.repo.run(["config", "filter.case.clean", "cat"]);
   await check(bytes);
-  disk.repo.run(["config", "filter.case.clean", "tr a-z A-Z"]);
+  disk.repo.run(["config", "filter.case.clean", "LC_ALL=C tr a-z A-Z"]);
   await check(Buffer.from("RéSUMé.\n", "latin1"));
   disk.repo.run(["config", "filter.case.clean", "cat"]);
   await check(bytes);
