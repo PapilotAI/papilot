@@ -728,14 +728,21 @@ async function checkReplacedUndoPause() {
   }
 }
 
-async function checkBottomRemoval(kind) {
+async function checkBottomClamp(kind) {
   const { context, page, snapshot, log } = await setupFixture({ extraTasks: 9, viewport: { width: 1200, height: 520 } });
   try {
     await page.clock.setFixedTime(now);
     const list = page.locator('.task-list');
+    const notice = page.locator('.sidebar-undo-notice');
+    if (kind === 'undo expiry') {
+      await page.locator('[data-task="t-pointerdown"] .more-button').click();
+      await page.getByRole('menuitem', { name: 'Archive task', exact: true }).click();
+      await expect(notice).toBeVisible();
+      await expect(list.locator('.task-row')).toHaveCount(12);
+    }
     const before = await list.evaluate(el => {
       el.scrollTop = el.scrollHeight;
-      return el.scrollTop;
+      return { top: el.scrollTop, height: el.clientHeight };
     });
     const last = page.locator('[data-task="t-extra-9"]');
     await last.locator('.task-title').hover();
@@ -744,11 +751,19 @@ async function checkBottomRemoval(kind) {
     const box = await pin.boundingBox();
     assert.ok(box);
     const x = box.x + box.width / 2, y = box.y + box.height / 2;
-    if (kind === 'archive') snapshot.tasks.find(task => task.id === 't-extra-9').archivedAt = now;
-    else snapshot.tasks = snapshot.tasks.filter(task => task.id !== 't-extra-9');
-    await page.evaluate(() => window.dispatchEvent(new Event('online')));
-    await expect(last).toHaveCount(0);
-    assert.ok(await list.evaluate(el => el.scrollTop) < before, 'removing the last row clamps scrollTop');
+    await expect(list).not.toHaveAttribute('data-shift-guarded', 'true');
+    if (kind === 'undo expiry') {
+      // Leave the pointer over the last Pin through the five-second countdown.
+      await expect(notice).toHaveCount(0);
+      assert.ok(await list.evaluate(el => el.clientHeight) > before.height);
+      await expect(last).toBeVisible();
+    } else {
+      if (kind === 'archive') snapshot.tasks.find(task => task.id === 't-extra-9').archivedAt = now;
+      else snapshot.tasks = snapshot.tasks.filter(task => task.id !== 't-extra-9');
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await expect(last).toHaveCount(0);
+    }
+    assert.ok(await list.evaluate(el => el.scrollTop) < before.top, kind + ' clamps scrollTop');
     await page.waitForFunction(({ x, y }) =>
       document.elementFromPoint(x, y)?.closest('.task-pin')?.closest('.task-row')?.dataset.task === 't-extra-8', { x, y });
     await page.mouse.click(x, y);
@@ -758,6 +773,35 @@ async function checkBottomRemoval(kind) {
     await page.clock.setFixedTime(now + 550);
     await page.mouse.click(x, y);
     await expect.poll(() => log.pins).toEqual([{ id: 't-extra-8', pinned: true }]);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkManualResize() {
+  const { context, page } = await setupFixture({ extraTasks: 9, viewport: { width: 1200, height: 520 } });
+  try {
+    await page.clock.setFixedTime(now);
+    const list = page.locator('.task-list');
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await afterRender(page);
+    const before = await list.evaluate(el => el.scrollTop);
+    await page.setViewportSize({ width: 1200, height: 580 });
+    await afterRender(page);
+    const resized = await list.evaluate(el => el.scrollTop);
+    assert.ok(resized < before, 'window resize must clamp the bottom scroll position');
+    assert.equal(await list.getAttribute('data-shift-guarded'), null);
+    // The fixture's splitter is horizontal motion only. Simulate a taller
+    // sidebar while the real drag is active to force a second clamp.
+    const splitter = page.locator('.panel-resizer');
+    await splitter.hover();
+    await page.mouse.down();
+    await expect(page.locator('body')).toHaveClass(/\bresizing\b/);
+    await page.locator('.sidebar').evaluate(el => { el.style.height = (el.clientHeight + 60) + 'px'; });
+    await afterRender(page);
+    await page.mouse.up();
+    assert.ok(await list.evaluate(el => el.scrollTop) < resized, 'splitter resize must clamp the list');
+    assert.equal(await list.getAttribute('data-shift-guarded'), null);
   } finally {
     await context.close();
   }
@@ -815,6 +859,11 @@ async function checkOverlappingMutations(kind) {
   try {
     await page.clock.setFixedTime(now);
     await page.route('**/api/state*', async route => {
+      if (posts.length === 2) {
+        // Keep the replacement GET in flight beyond the old five-second cutoff.
+        await page.clock.setFixedTime(now + 5_500);
+        return route.fallback();
+      }
       if (posts.length !== 1) return route.fallback();
       held = true;
       await release.promise;
@@ -1064,7 +1113,8 @@ async function checkUndoContext() {
 try {
   for (const kind of ['unpin', 'insert', 'remove']) await checkScrollAnchoring(kind);
   for (const kind of ['pin', 'rename']) await checkOverlappingMutations(kind);
-  for (const kind of ['archive', 'delete']) await checkBottomRemoval(kind);
+  for (const kind of ['archive', 'delete', 'undo expiry']) await checkBottomClamp(kind);
+  await checkManualResize();
   for (const kind of ['pin', 'archive']) {
     await checkMutationOrder(kind, true);
     await checkMutationOrder(kind, false);
@@ -1430,7 +1480,7 @@ try {
   await de.context.close();
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
-  console.log('PASS: Sidebar triage polish verified (shift guard, scroll anchoring, bottom clamping, overlapping Pins and Renames, poll-first and POST-first mutations, dblclick/open-menu/scroll-offscreen/rename, IME rename, 5s pausable Undo + hidden sidebar + async nav races, prefetch + eviction safety + select-then-leave, light/dark/mobile/de).');
+  console.log('PASS: Sidebar triage polish verified (shift guard, scroll anchoring, bottom clamping on removal and Undo expiry, overlapping Pins and Renames with slow refresh, poll-first and POST-first mutations, dblclick/open-menu/scroll-offscreen/rename, IME rename, 5s pausable Undo + hidden sidebar + async nav races, prefetch + eviction safety + select-then-leave, light/dark/mobile/de).');
 } catch (err) {
   if (errors.length) console.error('Page errors:', errors);
   throw err;

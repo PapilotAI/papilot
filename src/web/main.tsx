@@ -1546,7 +1546,7 @@ function App() {
       const historyGen = composerHistory.generation;
       const load = (signal: AbortSignal) => import.meta.env.MODE === 'playground' ? api<Snapshot & { csrf: string }>('/state', undefined, signal).then(value => ({ value, tag: '' }))
         : requestState<Snapshot & { csrf: string }>(token, snapshotRef.current && /^(W\/)?"/.test(snapshotText.current) ? snapshotText.current : '', signal, document.hidden && !popoutVisible() ? undefined : currentProjectRef.current);
-      await snapshotRequest.run('state', load, ({ value: next, tag }) => {
+      const stateRead = snapshotRequest.run('state', load, ({ value: next, tag }) => {
         // Most polls find nothing new; an identical snapshot leaves the app as it is.
         if (!next) { setOfflineMutationsBlocked(''); setOnline(true); setConnectionError(''); setRemoteOffline(null); return; }
         const text = tag || JSON.stringify(next);
@@ -1599,6 +1599,7 @@ function App() {
         // An empty saved task is the manuscript, not a missing preference.
         if (!loaded.current) { loaded.current = true; if (!isPlayground && savedTask === null && !selection) setSelected(next.tasks.filter(task => !task.archivedAt).at(-1)?.id || ''); }
       });
+      await sidebarMutations.trackRefresh(stateRead);
       const selection = selectedRef.current;
       if (!document.hidden || popoutVisible()) {
         // A failed recovery can outlive the last change to a finished task.
@@ -1636,7 +1637,7 @@ function App() {
       }
       setOnline(false); setConnectionError(e instanceof Error ? e.message : String(e));
     }
-  }, [snapshotRequest, refreshTimeline, savedTask, timelineStore, noteResultsCache, observeSidebarChanges]);
+  }, [snapshotRequest, refreshTimeline, savedTask, timelineStore, noteResultsCache, observeSidebarChanges, sidebarMutations]);
   const connectGated = Boolean(connectGate && !connectGate.authenticated);
   useEffect(() => {
     if (isPlayground) {

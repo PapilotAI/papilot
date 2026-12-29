@@ -225,6 +225,18 @@ for (const kind of ['archive', 'delete']) {
   });
 }
 
+test('automatic sidebar height changes guard only actual screen displacement', () => {
+  const guard = new SidebarShiftGuard();
+  const rows = orderedRows('abcdefghijklm');
+  guard.refreshBaseline(rows, { screenTop: 180, visibleTop: 491, visibleBottom: 719 });
+  // Removing chrome above the list offsets the scroll clamp exactly.
+  assert.equal(guard.reconcile(rows, { screenTop: 127, visibleTop: 438, visibleBottom: 719 }), false);
+  // Removing chrome below it moves the same rows under the pointer.
+  assert.ok(guard.reconcile(rows, { screenTop: 127, visibleTop: 385, visibleBottom: 719 }));
+  assert.ok(guard.isRowGuarded('l'));
+  assert.equal(guard.isRowGuarded('a'), false);
+});
+
 test('removing a row above a clamped viewport leaves the same rows under the pointer', () => {
   const guard = new SidebarShiftGuard();
   guard.reconcile(orderedRows('abcde'), { visibleTop: 165, visibleBottom: 275 });
@@ -278,16 +290,25 @@ for (const pollFirst of [true, false]) {
 }
 
 for (const kind of ['pin', 'rename']) {
-  test(`overlapping ${kind} saves survive a superseded refresh until both transitions commit`, () => {
-    const mutations = new PendingSidebarMutations();
-    for (const taskId of ['d', 'c']) {
+  test(`overlapping ${kind} saves survive a slow replacement refresh until both transitions commit`, async () => {
+    const clock = makeFakeClock();
+    const mutations = new PendingSidebarMutations(clock.now);
+    const save = (taskId: string) =>
       mutations.register(kind === 'pin' ? { taskId, pinned: true } : { taskId, title: taskId + ' edited' }).confirm();
-    }
+    save('d');
+    const superseded = mutations.trackRefresh(Promise.resolve());
+    save('c');
+    let release!: () => void;
+    const replacement = mutations.trackRefresh(new Promise<void>(resolve => { release = resolve; }));
+    await superseded;
+    clock.advance(5_500);
     assert.equal(mutations.consume(sidebarSnapshot, sidebarSnapshot).size, 0);
     const next = kind === 'pin' ? { ...sidebarSnapshot, pinnedTaskIds: ['d', 'c'] } : {
       tasks: sidebarSnapshot.tasks.map(task => 'dc'.includes(task.id) ? { ...task, title: task.title + ' edited' } : task),
     };
     const ids = mutations.consume(sidebarSnapshot, next);
+    release();
+    await replacement;
     assert.deepEqual(ids, new Set(['d', 'c']));
     const guard = new SidebarShiftGuard();
     guard.reconcile(orderedRows('abcd'));
@@ -296,6 +317,24 @@ for (const kind of ['pin', 'rename']) {
     guard.reconcile(orderedRows('abcd'));
     assert.ok(guard.reconcile(orderedRows('dcba'), undefined, ids), 'unrelated swap in the same commit');
     assert.equal(mutations.consume(sidebarSnapshot, next).size, 0, 'each exemption is used once');
+  });
+}
+
+for (const outcome of ['returned unchanged', 'failed']) {
+  test(`a refresh that ${outcome} cannot carry an expired exemption into a later poll`, async () => {
+    const clock = makeFakeClock();
+    const mutations = new PendingSidebarMutations(clock.now);
+    mutations.register({ taskId: 'a', pinned: true }).confirm();
+    const read = mutations.trackRefresh(Promise.resolve().then(() => {
+      clock.advance(5_500);
+      if (outcome === 'failed') throw new Error('offline');
+    }));
+    if (outcome === 'failed') await assert.rejects(read, /offline/);
+    else await read;
+    await mutations.trackRefresh(Promise.resolve().then(() => {
+      const next = { ...sidebarSnapshot, pinnedTaskIds: ['a'] };
+      assert.equal(mutations.consume(sidebarSnapshot, next).size, 0);
+    }));
   });
 }
 
