@@ -1,10 +1,10 @@
-import { ChangeSet, CharCategory, Compartment, EditorState, Prec, RangeSet, StateEffect, StateField, Text, type ChangeDesc, type Extension } from '@codemirror/state';
+import { ChangeSet, Compartment, EditorState, Prec, RangeSet, StateEffect, StateField, Text, type ChangeDesc, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, GutterMarker, ViewPlugin, WidgetType, drawSelection, gutter, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { acceptCompletion, autocompletion, closeCompletion, completionKeymap, startCompletion } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, bracketMatching, syntaxHighlighting } from '@codemirror/language';
 import { getSearchQuery, highlightSelectionMatches, search, searchKeymap, searchPanelOpen } from '@codemirror/search';
-import { Chunk, diff } from '@codemirror/merge';
+import { Chunk } from '@codemirror/merge';
 import { tags } from '@lezer/highlight';
 import type { SourceCompletionContext } from '../shared.ts';
 import { personHue } from './overleaf-presence.ts';
@@ -19,6 +19,8 @@ import {
   shouldActivateAfterCompletion,
 } from './source-completions.ts';
 import { languageFor } from './source-languages.ts';
+import { collectSearchMarkOffsets } from './source-search-scan.ts';
+import type { SearchWorkerRequest, SearchWorkerResponse } from './source-search-worker.ts';
 
 // The source editor of the manuscript's source tab (LaTeX, Typst or Markdown), loaded when a source is
 // first opened. It shows the whole file, with bars beside the lines that
@@ -332,22 +334,93 @@ export function changedLines(base: Text, doc: Text, chunks = Chunk.build(base, d
   });
 }
 
+interface LineBlock { fromA: number; toA: number; fromB: number; toB: number }
+
+function docLines(doc: Text): string[] {
+  const lines: string[] = [];
+  for (let i = 1; i <= doc.lines; i++) lines.push(doc.line(i).text);
+  return lines;
+}
+
+// Myers O(ND) line-level diff so whole-document draft restores align unchanged
+// lines rather than matching shared prefixes across inserted lines.
+function diffLines(a: string[], b: string[]): LineBlock[] {
+  let prefix = 0;
+  const minLen = Math.min(a.length, b.length);
+  while (prefix < minLen && a[prefix] === b[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < minLen - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
+  const n = a.length - prefix - suffix;
+  const m = b.length - prefix - suffix;
+  if (!n && !m) return [];
+  if (!n || !m) return [{ fromA: prefix, toA: prefix + n, fromB: prefix, toB: prefix + m }];
+
+  const maxD = Math.min(n + m, 512);
+  const offset = maxD;
+  const v = new Int32Array(2 * maxD + 1);
+  const trace: Int32Array[] = [];
+  let foundD = -1;
+  outer: for (let d = 0; d <= maxD; d++) {
+    trace.push(v.slice(offset - d, offset + d + 1));
+    for (let k = -d; k <= d; k += 2) {
+      let x = (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1]))
+        ? v[offset + k + 1]
+        : v[offset + k - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && a[prefix + x] === b[prefix + y]) { x++; y++; }
+      v[offset + k] = x;
+      if (x >= n && y >= m) { foundD = d; break outer; }
+    }
+  }
+  if (foundD < 0) return [{ fromA: prefix, toA: prefix + n, fromB: prefix, toB: prefix + m }];
+
+  const edits: LineBlock[] = [];
+  let x = n, y = m;
+  for (let d = foundD; d > 0; d--) {
+    const prev = trace[d];
+    const k = x - y;
+    const prevK = (k === -d || (k !== d && prev[d + k - 1] < prev[d + k + 1])) ? k + 1 : k - 1;
+    const prevX = prev[d + prevK];
+    const prevY = prevX - prevK;
+    while (x > prevX && y > prevY) { x--; y--; }
+    edits.push({ fromA: prefix + prevX, toA: prefix + x, fromB: prefix + prevY, toB: prefix + y });
+    x = prevX;
+    y = prevY;
+  }
+  edits.reverse();
+  const blocks: LineBlock[] = [];
+  for (const edit of edits) {
+    const last = blocks[blocks.length - 1];
+    if (last && last.toA === edit.fromA && last.toB === edit.fromB) {
+      last.toA = edit.toA;
+      last.toB = edit.toB;
+    } else {
+      blocks.push(edit);
+    }
+  }
+  return blocks;
+}
+
 function mapPositions(fromDoc: Text, toDoc: Text, positions: number[]) {
   if (!positions.length) return positions;
-  const changes = diff(fromDoc.toString(), toDoc.toString(), { timeout: 100 });
+  const blocks = diffLines(docLines(fromDoc), docLines(toDoc));
   return positions.map(pos => {
+    const lineIdx = fromDoc.lineAt(Math.max(0, Math.min(fromDoc.length, pos))).number - 1;
     let delta = 0;
-    for (const change of changes) {
-      if (pos < change.fromA) break;
-      if (change.fromA === change.toA) {
-        if (pos === change.fromA) return Math.max(0, Math.min(toDoc.length, change.toB));
-      } else if (pos < change.toA) {
-        const target = change.fromB + Math.min(pos - change.fromA, change.toB - change.fromB);
-        return Math.max(0, Math.min(toDoc.length, target));
+    let targetIdx = lineIdx;
+    let mapped = false;
+    for (const block of blocks) {
+      if (lineIdx < block.fromA) break;
+      if (lineIdx < block.toA) {
+        targetIdx = block.fromB + Math.min(lineIdx - block.fromA, Math.max(0, block.toB - block.fromB - 1));
+        mapped = true;
+        break;
       }
-      delta = change.toB - change.toA;
+      delta = block.toB - block.toA;
     }
-    return Math.max(0, Math.min(toDoc.length, pos + delta));
+    if (!mapped) targetIdx = lineIdx + delta;
+    const clampedLine = Math.max(0, Math.min(toDoc.lines - 1, targetIdx));
+    return toDoc.line(clampedLine + 1).from;
   });
 }
 
@@ -385,135 +458,16 @@ export const problemPositions = StateField.define<{ source: number[]; positions:
   },
 });
 
-const MAX_SEARCH_MARKS = 600;
-const SEARCH_SLICE = 64_000;
-const flatDocs = new WeakMap<Text, string>();
-
-function flatText(doc: Text): string {
-  let text = flatDocs.get(doc);
-  if (text === undefined) {
-    text = doc.toString();
-    flatDocs.set(doc, text);
-  }
-  return text;
-}
-
-function codePointBefore(text: string, pos: number) {
-  if (pos <= 0) return '';
-  const code = text.charCodeAt(pos - 1);
-  if (code >= 0xdc00 && code <= 0xdfff && pos >= 2) {
-    const hi = text.charCodeAt(pos - 2);
-    if (hi >= 0xd800 && hi <= 0xdbff) return text.slice(pos - 2, pos);
-  }
-  return text[pos - 1];
-}
-
-function codePointAtPos(text: string, pos: number) {
-  if (pos >= text.length) return '';
-  return String.fromCodePoint(text.codePointAt(pos)!);
-}
-
-function isWholeWord(text: string, from: number, to: number, cat: (ch: string) => CharCategory) {
-  return (cat(codePointBefore(text, from)) !== CharCategory.Word || cat(codePointAtPos(text, from)) !== CharCategory.Word)
-    && (cat(codePointAtPos(text, to)) !== CharCategory.Word || cat(codePointBefore(text, to)) !== CharCategory.Word);
-}
-
-// Scan one time-bounded slice of non-empty overview search marks.
-// - Literal queries slice CodeMirror's NFKD SearchCursor to 64 KB windows with
-//   full pattern overlap so large documents never stall a frame and long
-//   boundary-crossing matches stay intact.
-// - Regex queries run native RegExp against the cached full-document string so
-//   anchors, lookarounds and multi-line matches keep exact full-document
-//   semantics without artificial slice-boundary artifacts, yielding between
-//   matches when the budget elapses.
-export function scanSearchSlice(
-  state: EditorState,
-  from: number,
-  offsets: number[],
-  query = getSearchQuery(state),
-  budgetMs = 8,
-): { nextFrom: number; done: boolean } {
-  if (!query.valid) return { nextFrom: state.doc.length + 1, done: true };
-  const { doc } = state, stride = Math.max(1, Math.ceil(doc.lines / MAX_SEARCH_MARKS));
-  const started = performance.now();
-
-  if (query.regexp) {
-    let re: RegExp;
-    try {
-      re = new RegExp(query.search, query.caseSensitive ? 'gmu' : 'gmui');
-    } catch {
-      return { nextFrom: doc.length + 1, done: true };
-    }
-    const text = flatText(doc);
-    const wordAt = query.wholeWord ? state.charCategorizer(state.selection.main.head) : null;
-    let pos = from, checks = 0;
-    while (pos <= text.length && offsets.length < MAX_SEARCH_MARKS) {
-      re.lastIndex = pos;
-      const match = re.exec(text);
-      if (!match) return { nextFrom: doc.length + 1, done: true };
-      const matchFrom = match.index, matchTo = matchFrom + match[0].length;
-      if (matchFrom < matchTo
-        && (!wordAt || isWholeWord(text, matchFrom, matchTo, wordAt))
-        && (!query.test || query.test(match[0], state, matchFrom, matchTo))) {
-        const line = doc.lineAt(matchFrom);
-        const prevLine = offsets.length ? doc.lineAt(offsets[offsets.length - 1]).number : 0;
-        if (line.number > prevLine) offsets.push(matchFrom);
-        const nextLine = line.number + stride;
-        if (nextLine > doc.lines) return { nextFrom: doc.length + 1, done: true };
-        pos = Math.max(matchTo, doc.line(nextLine).from);
-      } else if (matchFrom < matchTo) {
-        pos = matchTo;
-      } else {
-        if (matchFrom >= text.length) return { nextFrom: doc.length + 1, done: true };
-        const cp = text.codePointAt(matchFrom)!;
-        pos = matchFrom + (cp > 0xffff ? 2 : 1);
-      }
-      if (((++checks & 15) === 0 || budgetMs <= 0) && performance.now() - started >= budgetMs) {
-        return { nextFrom: pos, done: false };
-      }
-    }
-    return { nextFrom: doc.length + 1, done: true };
-  }
-
-  const overlap = Math.max(16, query.search.length * 3);
-  const sliceSize = Math.max(SEARCH_SLICE, overlap * 2);
-  while (from <= doc.length && offsets.length < MAX_SEARCH_MARKS) {
-    const sliceEnd = Math.min(doc.length, from + sliceSize);
-    let pos = from, exhausted = false;
-    while (pos <= sliceEnd && offsets.length < MAX_SEARCH_MARKS) {
-      const match = query.getCursor(state, pos, sliceEnd).next();
-      if (match.done) { exhausted = true; break; }
-      if (match.value.from < match.value.to) {
-        const line = doc.lineAt(match.value.from);
-        const prevLine = offsets.length ? doc.lineAt(offsets[offsets.length - 1]).number : 0;
-        if (line.number > prevLine) offsets.push(match.value.from);
-        const nextLine = line.number + stride;
-        if (nextLine > doc.lines) return { nextFrom: doc.length + 1, done: true };
-        pos = Math.max(match.value.to, doc.line(nextLine).from);
-      } else {
-        pos = match.value.from + 1;
-      }
-      if (performance.now() - started >= budgetMs) return { nextFrom: pos, done: false };
-    }
-    if (offsets.length >= MAX_SEARCH_MARKS || (exhausted && sliceEnd >= doc.length) || pos > doc.length) {
-      return { nextFrom: doc.length + 1, done: true };
-    }
-    from = exhausted ? Math.max(pos, from + 1, sliceEnd - overlap) : pos;
-    if (performance.now() - started >= budgetMs) return { nextFrom: from, done: false };
-  }
-  return { nextFrom: doc.length + 1, done: true };
-}
-
-// Synchronous helper for small documents and unit tests.
+// Synchronous helper for unit tests and environments without Web Workers.
 export function searchMarkOffsets(state: EditorState, query = getSearchQuery(state)): number[] {
-  const offsets: number[] = [];
-  let cursor = 0;
-  for (;;) {
-    const { nextFrom, done } = scanSearchSlice(state, cursor, offsets, query, Number.POSITIVE_INFINITY);
-    if (done || nextFrom <= cursor) break;
-    cursor = nextFrom;
-  }
-  return offsets;
+  if (!query.valid) return [];
+  return collectSearchMarkOffsets(state.doc, {
+    search: query.search,
+    caseSensitive: query.caseSensitive,
+    literal: query.literal,
+    regexp: query.regexp,
+    wholeWord: query.wholeWord,
+  }, state, query.test);
 }
 
 // The scroller remains the source of truth for wheel, keyboard and pointer scrolling.
@@ -530,6 +484,10 @@ function changeRuler() {
     private searchTimer?: number;
     private searchToken = 0;
     private searchOffsets: number[] = [];
+    private searchReady = false;
+    private worker: Worker | null = null;
+    private workerBusy = false;
+    private workerBroken = false;
 
     constructor(readonly view: EditorView) {
       const doc = view.dom.ownerDocument;
@@ -564,47 +522,93 @@ function changeRuler() {
       this.draw();
     }
 
-    private cancelSearch() {
+    private terminateWorker() {
+      this.worker?.terminate();
+      this.worker = null;
+      this.workerBusy = false;
+    }
+
+    private cancelSearch(terminateIdle = false) {
       this.searchToken++;
       this.track.ownerDocument.defaultView?.clearTimeout(this.searchTimer);
       this.searchTimer = undefined;
+      if (this.worker && (this.workerBusy || terminateIdle)) this.terminateWorker();
     }
 
-    private syncSearch() {
-      this.cancelSearch();
+    private ensureWorker(): Worker | null {
+      if (this.worker) return this.worker;
+      if (this.workerBroken || typeof Worker === 'undefined') return null;
+      try {
+        let replied = false;
+        const worker = new Worker(new URL('./source-search-worker.ts', import.meta.url), { type: 'module' });
+        worker.onmessage = ({ data }: MessageEvent<SearchWorkerResponse>) => {
+          replied = true;
+          if (this.worker !== worker) return;
+          this.workerBusy = false;
+          if (data.token !== this.searchToken || !this.track.isConnected || !this.track.offsetWidth) return;
+          this.searchOffsets = data.offsets;
+          this.draw();
+        };
+        worker.onerror = () => {
+          if (!replied) this.workerBroken = true;
+          if (this.worker === worker) this.terminateWorker();
+        };
+        this.worker = worker;
+        return worker;
+      } catch {
+        this.workerBroken = true;
+        return null;
+      }
+    }
+
+    private syncSearch(clearExisting = false) {
       const { state } = this.view;
       if (!searchPanelOpen(state) || !this.track.offsetWidth) {
+        this.cancelSearch(true);
         this.searchOffsets = [];
+        this.searchReady = false;
         return;
       }
-      const win = this.track.ownerDocument.defaultView;
+      this.cancelSearch(false);
+      if (clearExisting) this.searchOffsets = [];
       const query = getSearchQuery(state);
       if (!query.valid) {
         this.searchOffsets = [];
+        this.searchReady = true;
         return;
       }
+      this.searchReady = true;
       const token = this.searchToken;
-      const runSlice = (cursor: number, offsets: number[]) => {
+      const dispatchSearch = () => {
         if (token !== this.searchToken || !this.track.isConnected || !this.track.offsetWidth) return;
-        const { nextFrom, done } = scanSearchSlice(this.view.state, cursor, offsets, query, 8);
-        this.searchOffsets = offsets;
-        this.draw();
-        if (!done && win) {
-          this.searchTimer = win.setTimeout(() => {
-            this.searchTimer = undefined;
-            runSlice(nextFrom, offsets);
-          }, 0);
+        const current = this.view.state;
+        const spec = {
+          search: query.search,
+          caseSensitive: query.caseSensitive,
+          literal: query.literal,
+          regexp: query.regexp,
+          wholeWord: query.wholeWord,
+        };
+        const worker = query.test ? null : this.ensureWorker();
+        if (worker) {
+          this.workerBusy = true;
+          const message: SearchWorkerRequest = { token, text: current.doc.toString(), spec };
+          worker.postMessage(message);
+          return;
         }
+        this.searchOffsets = searchMarkOffsets(current, query);
+        this.draw();
       };
+      const win = this.track.ownerDocument.defaultView;
       if (state.doc.length > 100_000 && win) {
         this.searchOffsets = [];
         this.searchTimer = win.setTimeout(() => {
           this.searchTimer = undefined;
-          runSlice(0, []);
+          dispatchSearch();
         }, 120);
         return;
       }
-      runSlice(0, []);
+      dispatchSearch();
     }
 
     private move(event: PointerEvent) {
@@ -628,10 +632,18 @@ function changeRuler() {
 
     update(update: ViewUpdate) {
       const { state, startState } = update;
+      const visible = Boolean(this.track.offsetWidth);
+      const prevQuery = getSearchQuery(startState), nextQuery = getSearchQuery(state);
+      const queryChanged = prevQuery.search !== nextQuery.search
+        || prevQuery.caseSensitive !== nextQuery.caseSensitive
+        || prevQuery.literal !== nextQuery.literal
+        || prevQuery.regexp !== nextQuery.regexp
+        || prevQuery.wholeWord !== nextQuery.wholeWord
+        || prevQuery.test !== nextQuery.test;
       const searchChanged = searchPanelOpen(state) !== searchPanelOpen(startState)
-        || (searchPanelOpen(state) && (update.docChanged || getSearchQuery(state) !== getSearchQuery(startState)))
-        || (update.geometryChanged && searchPanelOpen(state) && !this.searchOffsets.length && !this.searchTimer && Boolean(this.track.offsetWidth));
-      if (searchChanged) this.syncSearch();
+        || (searchPanelOpen(state) && (update.docChanged || queryChanged))
+        || (update.geometryChanged && searchPanelOpen(state) && visible !== this.searchReady);
+      if (searchChanged) this.syncSearch(queryChanged);
       if (update.docChanged || update.geometryChanged || update.heightChanged || baseMoved(update)
         || state.field(problemPositions) !== startState.field(problemPositions)
         || searchChanged) this.draw();
@@ -701,7 +713,7 @@ function changeRuler() {
     destroy() {
       this.view.scrollDOM.removeEventListener('scroll', this.onScroll);
       this.track.ownerDocument.defaultView?.clearTimeout(this.fadeTimer);
-      this.cancelSearch();
+      this.cancelSearch(true);
       this.track.remove();
     }
   });

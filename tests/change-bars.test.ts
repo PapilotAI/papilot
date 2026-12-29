@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EditorState, Text } from '@codemirror/state';
 import { search, SearchQuery, setSearchQuery } from '@codemirror/search';
-import { barChanges, changeBars, markCompileBase, problemPositions, scanSearchSlice, searchMarkOffsets, setBase, setProblemLines } from '../src/web/source-codemirror.ts';
+import { barChanges, changeBars, markCompileBase, problemPositions, searchMarkOffsets, setBase, setProblemLines } from '../src/web/source-codemirror.ts';
 
 const text = (value: string) => Text.of(value.split('\n'));
 
@@ -117,36 +117,25 @@ test('problem positions survive whole-document draft restoration across file swi
     userEvent: 'input.replace',
   }).state;
   assert.deepEqual(restoredInterior.field(problemPositions).positions.map(pos => restoredInterior.doc.lineAt(pos).number), [3]);
+
+  // Shared line prefixes (e.g. LaTeX \item) do not steal diagnostics from unchanged lines.
+  const itemDoc = 'alpha\n\\item bad\ngamma';
+  const itemDraft = 'alpha\n\\item new\n\\item bad\ngamma';
+  const itemBefore = EditorState.create({ doc: itemDoc, extensions: changeBars(text(itemDoc)) })
+    .update({ effects: setProblemLines.of([2]) }).state;
+  const itemAfterRestore = itemBefore.update({
+    changes: { from: 0, to: itemDoc.length, insert: itemDraft },
+    userEvent: 'input.replace',
+  }).state;
+  assert.deepEqual(itemAfterRestore.field(problemPositions).positions.map(pos => itemAfterRestore.doc.lineAt(pos).number), [3]);
+
+  const itemRestoredFirst = EditorState.create({ doc: itemDoc, extensions: changeBars(text(itemDoc)) })
+    .update({ changes: { from: 0, to: itemDoc.length, insert: itemDraft }, userEvent: 'input.replace' }).state;
+  const itemMarkedAfter = itemRestoredFirst.update({ effects: setProblemLines.of([2]) }).state;
+  assert.deepEqual(itemMarkedAfter.field(problemPositions).positions.map(pos => itemMarkedAfter.doc.lineAt(pos).number), [3]);
 });
 
-test('absent search slices yield within a tight budget on large documents and huge single lines', () => {
-  const big = EditorState.create({ doc: ('% prose line for benchmark\n').repeat(40_000), extensions: [search()] });
-  const query = new SearchQuery({ search: 'definitely_not_present_xyz' });
-  const offsets: number[] = [];
-  const started = performance.now();
-  const first = scanSearchSlice(big, 0, offsets, query, 8);
-  const elapsed = performance.now() - started;
-  assert.equal(offsets.length, 0);
-  assert.equal(first.done, false, 'large absent search yields before scanning the whole 1MB document');
-  assert.ok(elapsed < 100, `single slice stayed bounded (took ${elapsed.toFixed(1)}ms)`);
-
-  // Huge single line must also yield instead of expanding sliceEnd to the whole line.
-  const singleLine = EditorState.create({ doc: 'x'.repeat(1_000_000), extensions: [search()] });
-  const singleOffsets: number[] = [];
-  const singleFirst = scanSearchSlice(singleLine, 0, singleOffsets, query, 8);
-  assert.equal(singleOffsets.length, 0);
-  assert.equal(singleFirst.done, false, '1MB single-line absent search yields in slices');
-
-  // Regex on a 1MB single line stays fast and finds trailing matches without stalling.
-  const singleRegexDoc = EditorState.create({ doc: 'x'.repeat(1_000_000) + 'Z', extensions: [search()] });
-  const regexStarted = performance.now();
-  const singleRegexMarks = searchMarkOffsets(singleRegexDoc, new SearchQuery({ search: '\\s|Z', regexp: true }));
-  const regexElapsed = performance.now() - regexStarted;
-  assert.deepEqual(singleRegexMarks, [1_000_000]);
-  assert.ok(regexElapsed < 100, `1MB single-line regex stayed fast (took ${regexElapsed.toFixed(1)}ms)`);
-
-  // Matches crossing a 64 KB boundary must be found for both long literals and regexes,
-  // and artificial boundaries must not invent false anchor or lookahead matches.
+test('overview search marks keep full-document literal, NFKD and regex semantics without boundary artifacts', () => {
   const crossing = EditorState.create({ doc: 'x'.repeat(63_999) + 'AB\nCD', extensions: [search()] });
   assert.deepEqual(searchMarkOffsets(crossing, new SearchQuery({ search: 'AB\nCD', literal: true })), [63_999]);
   assert.deepEqual(searchMarkOffsets(crossing, new SearchQuery({ search: 'AB\\nCD', regexp: true })), [63_999]);
@@ -162,27 +151,33 @@ test('absent search slices yield within a tight budget on large documents and hu
   const longLiteral = EditorState.create({ doc: 'x'.repeat(61_000) + longNeedle, extensions: [search()] });
   assert.deepEqual(searchMarkOffsets(longLiteral, new SearchQuery({ search: longNeedle, literal: true })), [61_000]);
 
-  // Zero-budget stepping through mixed zero-width/multiline regexes preserves matches.
   const mixedBoundary = EditorState.create({ doc: 'x'.repeat(63_998) + 'A\nB\nZ', extensions: [search()] });
-  const mixedQuery = new SearchQuery({ search: '$|A\\nB', regexp: true });
-  const stepped: number[] = [];
-  let cursor = 0;
-  for (;;) {
-    const res = scanSearchSlice(mixedBoundary, cursor, stepped, mixedQuery, 0);
-    if (res.done || res.nextFrom <= cursor) break;
-    cursor = res.nextFrom;
-  }
-  assert.deepEqual(stepped, [63_998]);
+  assert.deepEqual(searchMarkOffsets(mixedBoundary, new SearchQuery({ search: '$|A\\nB', regexp: true })), [63_998]);
+
+  // NFKD multi-character expansion at offset 63,983 matches identically to CodeMirror's full cursor.
+  const nfkdExpanded = '\uFDFA'.normalize('NFKD');
+  const nfkdDoc = EditorState.create({ doc: 'x'.repeat(63_983) + '\uFDFA', extensions: [search()] });
+  assert.deepEqual(searchMarkOffsets(nfkdDoc, new SearchQuery({ search: nfkdExpanded, literal: true })), [63_983]);
 });
 
-test('dense search marks sample across the full document without dropping the tail', () => {
+test('overview search marks keep all sparse matches and evenly sample dense documents to the tail', () => {
+  // Sparse matches in a long file are never dropped when total matches <= 600.
+  const sparse = EditorState.create({ doc: 'a\na\n' + 'x\n'.repeat(599), extensions: [search()] });
+  for (const query of [
+    new SearchQuery({ search: 'a', literal: true }),
+    new SearchQuery({ search: 'a', regexp: true }),
+  ]) {
+    assert.deepEqual(searchMarkOffsets(sparse, query), [0, 2]);
+  }
+
+  // Dense matches (> 600 lines) downsample evenly from first matching line to last.
   const dense = EditorState.create({ doc: Array.from({ length: 1_199 }, () => 'a').join('\n'), extensions: [search()] });
   for (const query of [
     new SearchQuery({ search: 'a', literal: true }),
     new SearchQuery({ search: 'a', regexp: true }),
   ]) {
     const marks = searchMarkOffsets(dense, query);
-    assert.ok(marks.length <= 600);
+    assert.equal(marks.length, 600);
     assert.equal(dense.doc.lineAt(marks[0]).number, 1);
     assert.equal(dense.doc.lineAt(marks[marks.length - 1]).number, 1_199);
   }
