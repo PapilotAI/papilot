@@ -20,6 +20,7 @@ import {
   type Transaction,
 } from "./core.ts";
 import { deleteShares } from "./objects.ts";
+import { deleteAccountSessions } from "./sessions.ts";
 
 /** Share creation is refused while the account is being deleted. */
 export class AccountPendingDeletion extends Data.TaggedError("ShareAccountPendingDeletion") {}
@@ -27,9 +28,29 @@ export class AccountPendingDeletion extends Data.TaggedError("ShareAccountPendin
 const lockOwner = (db: Db, owner: string) =>
   db.execute(sql`select pg_advisory_xact_lock(7219, hashtext(${owner}))`);
 
+/**
+ * Everything the share service holds for an account. As an author, its shares.
+ * As a reviewer, its sign-ins, and its name on other people's shares: those
+ * participants lose the account and its address, and keep their comments.
+ */
 export const deleteAccountShares = Effect.fnUntraced(function* (db: Db, owner: string) {
   yield* lockOwner(db, owner);
   yield* deleteShares(db, eq(shares.ownerUserId, owner), "account");
+  yield* deleteAccountSessions(db, owner);
+  // Taking a share's next sequence number locks its row, as every change to a
+  // participant does, so the author's next pull shows the reviewer without an address.
+  yield* db.execute(sql`
+    with numbered as (
+      update relay_shares set next_seq = next_seq + 1
+      where id in (
+        select share_id from relay_share_participants where account_user_id = ${owner}
+      )
+      returning id, next_seq
+    )
+    update relay_share_participants as p
+    set account_user_id = null, account_email = null, seq = numbered.next_seq
+    from numbered
+    where p.share_id = numbered.id and p.account_user_id = ${owner}`);
 });
 
 export const revoke = (db: Db, share: Share, now: Date) =>

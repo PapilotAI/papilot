@@ -2,15 +2,19 @@ import * as Alchemy from "alchemy";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Drizzle from "@alchemy.run/drizzle/Postgres";
 import type * as cf from "@cloudflare/workers-types";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { clerkFrontendApiOrigin, shareOAuthClientIdConfig } from "../Config.ts";
 import { RelayHyperdrive } from "../db.ts";
 import { relayWorkerPlacementRegionConfig } from "../dbConfig.ts";
 import { relayResourceNameForStage, RELAY_WORKER_OBSERVABILITY } from "../deploymentConfig.ts";
 import { RelayApiZone, RelayDeploymentConfig } from "../zone.ts";
 import { Failure, transactionFor } from "./core.ts";
 import { handle } from "./handler.ts";
+import { signInAt } from "./identity.ts";
 import { collect, type Objects } from "./objects.ts";
 
 function r2(bucket: cf.R2Bucket): Objects {
@@ -93,6 +97,21 @@ export const layer = Share.make(
       }).pipe(Effect.provideService(Alchemy.RuntimeContext, runtime), Effect.orDie),
     );
     const shareOrigin = "https://" + shareDomain;
+    // Reviewers sign in with the Connect account, through the viewer's own public
+    // OAuth client. Both values are public, and without the client id the
+    // service offers no sign-in.
+    const clientId = yield* shareOAuthClientIdConfig;
+    const publishableKey = clientId
+      ? yield* Config.option(Config.String("CLERK_PUBLISHABLE_KEY"))
+      : Option.none();
+    const account = signInAt({
+      issuer: Option.getOrNull(
+        Option.flatMap(publishableKey, Option.liftThrowable(clerkFrontendApiOrigin)),
+      ),
+      clientId,
+      shareOrigin,
+      fetch: (url, init) => fetch(url, init),
+    });
     return {
       fetch: Effect.gen(function* () {
         const request = yield* Cloudflare.Workers.Request;
@@ -104,6 +123,7 @@ export const layer = Share.make(
             objects: r2(yield* bucket.raw),
             allow: async (scope, key) => (await limiters[scope].limit({ key })).success,
             asset: (path) => assets.fetch(shareOrigin + "/" + path) as unknown as Promise<Response>,
+            account,
           },
           request,
         );

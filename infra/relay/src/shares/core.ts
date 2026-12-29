@@ -60,6 +60,8 @@ const errors: Record<Code, [number, string]> = {
   rate_limited: [429, "Too many requests. Please try again later."],
   deleted: [409, "This comment has been deleted."],
   upload_conflict: [409, "This share already has a different PDF."],
+  signed_out: [401, "This sign-in has ended. Sign in again."],
+  sign_in_failed: [400, "Sign-in failed. Please try again."],
 };
 export class Failure extends Data.TaggedError("ShareFailure")<{ code: Code }> {
   response() {

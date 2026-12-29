@@ -11,7 +11,18 @@ import {
   relayShareComments as comments,
 } from "../persistence/schema.ts";
 import { revoke } from "./accounts.ts";
-import { changes, deleteComment, ownComments, participant, putComment } from "./comments.ts";
+import {
+  accountParticipant,
+  changes,
+  claim,
+  deleteComment,
+  guestParticipant,
+  join,
+  noComments,
+  ownComments,
+  putComment,
+  rename,
+} from "./comments.ts";
 import {
   empty,
   fail,
@@ -25,6 +36,7 @@ import {
   type Share,
   type Transaction,
 } from "./core.ts";
+import type { Exchange } from "./identity.ts";
 import {
   announcedPdf,
   download,
@@ -34,12 +46,15 @@ import {
   upload,
   type Objects,
 } from "./objects.ts";
+import { account, findSession, sessionHash } from "./sessions.ts";
 
 export interface Service {
   transaction: Transaction;
   objects: Objects;
   allow: (scope: "ip" | "participant", key: string) => Promise<boolean>;
   asset: (path: string) => Promise<Response>;
+  /** Reviewer sign-in: where the viewer sends the reviewer, and what turns the code they return with into an identity. Null where the deployment offers none. */
+  account: { signIn: typeof C.ShareSignIn.Type; exchange: Exchange } | null;
 }
 
 const summary = (share: Share) => ({
@@ -54,6 +69,7 @@ const authorView = Effect.fnUntraced(function* (db: Db, share: Share, now: Date)
     .select({
       participantId: people.id,
       displayName: people.displayName,
+      email: people.accountEmail,
       lastSeenAt: people.lastSeenAt,
     })
     .from(people)
@@ -129,6 +145,14 @@ const author = Effect.fnUntraced(function* (
     : yield* upload(svc.transaction, svc.objects, shareId, result, request.body);
 });
 
+// The routes that act as a participant, with the comment writes. Only these read the account session.
+const participantRoutes = new Set([
+  "POST /participants",
+  "POST /participants/claim",
+  "PATCH /participants/me",
+  "GET /comments",
+]);
+
 const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: URL) {
   if (!/^(?:GET|POST|PUT|PATCH|DELETE)$/.test(request.method)) return yield* fail("not_found");
   const token = request.headers.get(SHARE_HEADER_LINK);
@@ -136,17 +160,18 @@ const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: 
   const digest = yield* hash(token);
   const write = request.method !== "GET";
   const route = request.method + " " + url.pathname.slice("/api/s".length);
+  const comment = /^(PUT|DELETE) \/comments\/([^/]+)$/.exec(route);
+  const asParticipant = comment !== null || participantRoutes.has(route);
   const participantToken = request.headers.get(SHARE_HEADER_PARTICIPANT);
   const personHash =
     participantToken && /^[\w-]{43}$/.test(participantToken) ? yield* hash(participantToken) : null;
+  const sessionDigest = asParticipant ? yield* sessionHash(request.headers) : null;
   if (write) {
     const ip = request.headers.get("cf-connecting-ip") ?? "loopback";
     if (!(yield* Effect.promise(() => svc.allow("ip", ip)))) return yield* fail("rate_limited");
-    if (
-      route !== "POST /participants" &&
-      personHash &&
-      !(yield* Effect.promise(() => svc.allow("participant", personHash)))
-    )
+    // A signed-in request counts against its session. A guest who joins has no participant yet.
+    const actor = sessionDigest ?? (route === "POST /participants" ? null : personHash);
+    if (actor && !(yield* Effect.promise(() => svc.allow("participant", actor))))
       return yield* fail("rate_limited");
   }
   // Drain bounded JSON before locking the share, but report validation errors
@@ -173,18 +198,29 @@ const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: 
         } satisfies typeof C.ShareGuestView.Type);
       }
       if (route === "GET /pdf") return pdf ?? (yield* fail("not_found"));
-      if (route === "POST /participants") return yield* participant(db, shareId, yield* body);
-      if (!personHash) return yield* fail("not_found");
-      const scope = and(eq(people.shareId, shareId), eq(people.tokenHash, personHash));
-      const [person] = yield* db.select().from(people).where(scope);
-      if (!person || !matches(person.tokenHash, personHash)) return yield* fail("not_found");
-      if (route === "PATCH /participants/me")
-        return yield* participant(db, shareId, yield* body, person);
+      if (!asParticipant) return yield* fail("not_found");
+      // A session stands for the account's participant and wins over a participant
+      // token. One the service no longer knows is not a guest: the viewer forgets it.
+      const session = sessionDigest ? yield* findSession(db, sessionDigest, now) : null;
+      if (sessionDigest && !session) return yield* fail("signed_out");
+      if (route === "POST /participants") return yield* join(db, shareId, yield* body, session);
+      if (route === "POST /participants/claim")
+        return session ? yield* claim(db, shareId, session, personHash) : yield* fail("not_found");
+      const person = session
+        ? yield* accountParticipant(db, shareId, session.userId)
+        : personHash && (yield* guestParticipant(db, shareId, personHash));
+      if (!person)
+        return session && route === "GET /comments"
+          ? yield* noComments(url.searchParams)
+          : yield* fail("not_found");
+      if (route === "PATCH /participants/me") return yield* rename(db, person, yield* body);
       // Reads are not rate limited, so they do not each write a row.
       if (+now - +person.lastSeenAt >= 60_000)
-        yield* db.update(people).set({ lastSeenAt: now }).where(scope);
+        yield* db
+          .update(people)
+          .set({ lastSeenAt: now })
+          .where(and(eq(people.shareId, shareId), eq(people.id, person.id)));
       if (route === "GET /comments") return yield* ownComments(db, person, url.searchParams);
-      const comment = /^(PUT|DELETE) \/comments\/([^/]+)$/.exec(route);
       if (!comment) return yield* fail("not_found");
       return yield* comment[1] === "PUT"
         ? putComment(db, person, pdf?.pageCount ?? null, comment[2]!, yield* body)
@@ -216,6 +252,8 @@ const isApi = (url: URL) => url.pathname.startsWith("/api/");
 const dispatch = Effect.fnUntraced(function* (svc: Service, request: Request) {
   const url = new URL(request.url);
   if (url.pathname.startsWith("/api/s/")) return yield* guest(svc, request, url);
+  if (url.pathname === "/api/account" || url.pathname.startsWith("/api/account/"))
+    return yield* account(svc, request, url);
   const match = /^\/api\/author\/shares\/([^/]+)(\/.*)?$/.exec(url.pathname);
   if (match) return yield* author(svc, request, url, match[1]!, match[2] ?? "");
   if (isApi(url) || (request.method !== "GET" && request.method !== "HEAD"))

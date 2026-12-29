@@ -20,6 +20,8 @@ export const ShareErrorCode = S.Literals([
   "rate_limited",
   "deleted",
   "upload_conflict",
+  "signed_out",
+  "sign_in_failed",
 ]);
 export const ShareError = S.Struct({ error: str, code: ShareErrorCode });
 
@@ -39,8 +41,10 @@ export const ShareCreateResponse = S.Struct({
 export const SharePdf = S.Struct({ byteSize: int, sha256: str, pageCount: int });
 const participant = { participantId: str, displayName: str };
 export const ShareParticipantRef = S.Struct(participant);
+const authorParticipant = { ...participant, email: S.NullOr(str) };
+export const ShareAuthorParticipantRef = S.Struct(authorParticipant);
 export const ShareAuthorParticipant = S.Struct({
-  ...participant,
+  ...authorParticipant,
   commentCount: int,
   lastSeenAt: str,
 });
@@ -69,11 +73,11 @@ export const ShareCommentState = S.Struct({
 });
 export const ShareChange = S.Union([
   S.Struct({ type: S.Literal("comment"), seq: int, comment: ShareCommentState }),
-  S.Struct({ type: S.Literal("participant"), seq: int, participant: ShareParticipantRef }),
+  S.Struct({ type: S.Literal("participant"), seq: int, participant: ShareAuthorParticipantRef }),
 ]);
 export const ShareChangesResponse = S.Struct({
   changes: S.Array(ShareChange),
-  participants: S.Array(ShareParticipantRef),
+  participants: S.Array(ShareAuthorParticipantRef),
   cursor: int,
   more: S.Boolean,
 });
@@ -83,11 +87,26 @@ export const ShareGuestView = S.Struct({
   pdf: S.NullOr(S.Struct({ byteSize: int, pageCount: int })),
 });
 export const ShareParticipantCreateRequest = S.Struct({ displayName: str });
-export const ShareParticipantCreateResponse = S.Struct({ ...participant, participantToken: str });
+export const ShareParticipantCreateResponse = S.Struct({
+  ...participant,
+  participantToken: S.optionalKey(str),
+});
+export const ShareParticipantClaimResponse = S.Struct({
+  participant: S.NullOr(ShareParticipantRef),
+});
 export const ShareGuestCommentPut = ShareMark;
 export const ShareGuestComment = S.Struct({ ...comment, clientId: str });
 export const ShareGuestCommentsResponse = S.Struct({
-  participant: ShareParticipantRef,
+  participant: S.NullOr(ShareParticipantRef),
   comments: S.Array(ShareGuestComment),
   next: S.NullOr(str),
 });
+
+export const ShareSignIn = S.Struct({ authorizeUrl: str, clientId: str, scope: str });
+export const ShareAccount = S.Struct({ name: str, email: S.NullOr(str) });
+export const ShareAccountView = S.Struct({
+  signIn: S.NullOr(ShareSignIn),
+  account: S.NullOr(ShareAccount),
+});
+export const ShareSessionCreateRequest = S.Struct({ code: str, verifier: str });
+export const ShareSessionCreateResponse = S.Struct({ sessionToken: str, account: ShareAccount });

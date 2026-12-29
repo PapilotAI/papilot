@@ -14,17 +14,20 @@ import {
   hash,
   id,
   json,
+  matches,
   numberParam,
   secret,
   textField,
   uuid,
   type Db,
 } from "./core.ts";
+import type { Session } from "./sessions.ts";
 
 type Comment = typeof comments.$inferSelect;
 type Participant = typeof people.$inferSelect;
 
 const ref = (p: Participant) => ({ participantId: p.id, displayName: p.displayName });
+const authorRef = (p: Participant) => ({ ...ref(p), email: p.accountEmail });
 const state = (c: Comment) => ({
   commentId: c.id,
   kind: c.kind,
@@ -43,51 +46,171 @@ const guest = (c: Comment): typeof C.ShareGuestComment.Type => ({
 const validRect = ([x, y, x1, y1]: typeof C.ShareRect.Type) =>
   0 <= x && x <= x1 && x1 <= 1 && 0 <= y && y <= y1 && y1 <= 1;
 // The caller holds the share row lock, so sequence order is commit order.
-const next = Effect.fnUntraced(function* (db: Db, shareId: string) {
+// Takes `size` consecutive numbers and returns the last of them.
+const next = Effect.fnUntraced(function* (db: Db, shareId: string, size = 1) {
   const [row] = yield* db
     .update(relayShares)
-    .set({ nextSeq: sql`${relayShares.nextSeq} + 1` })
+    .set({ nextSeq: sql`${relayShares.nextSeq} + ${size}` })
     .where(eq(relayShares.id, shareId))
     .returning({ seq: relayShares.nextSeq });
   return row!.seq;
 });
 
-export const participant = Effect.fnUntraced(function* (
+const one = (p: Participant) => and(eq(people.shareId, p.shareId), eq(people.id, p.id));
+const ownedBy = (p: Participant) =>
+  and(eq(comments.shareId, p.shareId), eq(comments.participantId, p.id));
+
+/** The guest of this share whose browser holds the token. An account's participant has none. */
+export const guestParticipant = Effect.fnUntraced(function* (
   db: Db,
   shareId: string,
-  body: unknown,
-  existing?: Participant,
+  tokenHash: string,
 ) {
+  const [guest] = yield* db
+    .select()
+    .from(people)
+    .where(and(eq(people.shareId, shareId), eq(people.tokenHash, tokenHash)));
+  return guest?.tokenHash && matches(guest.tokenHash, tokenHash) ? guest : null;
+});
+
+/** The one participant an account has on this share, if it has commented here. */
+export const accountParticipant = Effect.fnUntraced(function* (
+  db: Db,
+  shareId: string,
+  userId: string,
+) {
+  const [own] = yield* db
+    .select()
+    .from(people)
+    .where(and(eq(people.shareId, shareId), eq(people.accountUserId, userId)));
+  return own ?? null;
+});
+
+const displayNameIn = Effect.fnUntraced(function* (body: unknown) {
   const input = yield* decode(C.ShareParticipantCreateRequest, body);
   const displayName = shareDisplayName(input.displayName);
   yield* textField(displayName, limits.displayNameChars);
-  if (existing) {
-    // The same name again is a retry: it changes nothing and records no change.
-    if (displayName !== existing.displayName)
-      yield* db
-        .update(people)
-        .set({ displayName, seq: yield* next(db, shareId), lastSeenAt: new Date() })
-        .where(and(eq(people.shareId, shareId), eq(people.id, existing.id)));
-    return json({ participantId: existing.id, displayName });
-  }
+  return displayName;
+});
+
+/** A new guest with a token of their own, or the participant of the signed-in account. */
+export const join = Effect.fnUntraced(function* (
+  db: Db,
+  shareId: string,
+  body: unknown,
+  session: Session | null,
+) {
+  const displayName = yield* displayNameIn(body);
+  // An account has one participant per share, so a second device gets the first one's.
+  const own = session && (yield* accountParticipant(db, shareId, session.userId));
+  if (own) return json(ref(own) satisfies typeof C.ShareParticipantCreateResponse.Type);
   const [total] = yield* db.select({ n: count() }).from(people).where(eq(people.shareId, shareId));
   if (total!.n >= limits.participantsPerShare) return yield* fail("quota_exceeded");
   const participantId = id("prt");
-  const participantToken = secret();
+  const participantToken = session ? null : secret();
   yield* db.insert(people).values({
     id: participantId,
     shareId,
     displayName,
-    tokenHash: yield* hash(participantToken),
+    tokenHash: participantToken && (yield* hash(participantToken)),
+    accountUserId: session?.userId ?? null,
+    accountEmail: session?.email ?? null,
     seq: yield* next(db, shareId),
   });
-  return json({ participantId, participantToken, displayName }, 201);
+  return json(
+    {
+      participantId,
+      ...(participantToken ? { participantToken } : {}),
+      displayName,
+    } satisfies typeof C.ShareParticipantCreateResponse.Type,
+    201,
+  );
+});
+
+export const rename = Effect.fnUntraced(function* (db: Db, p: Participant, body: unknown) {
+  const displayName = yield* displayNameIn(body);
+  // The same name again is a retry: it changes nothing and records no change.
+  if (displayName !== p.displayName)
+    yield* db
+      .update(people)
+      .set({ displayName, seq: yield* next(db, p.shareId), lastSeenAt: new Date() })
+      .where(one(p));
+  return json({ participantId: p.id, displayName } satisfies typeof C.ShareParticipantRef.Type);
+});
+
+/**
+ * Who the signed-in account is on this share, after it took over the guest
+ * whose token the browser sent. A token that names no guest here is ignored,
+ * so sending the request again changes nothing.
+ */
+export const claim = Effect.fnUntraced(function* (
+  db: Db,
+  shareId: string,
+  session: Session,
+  tokenHash: string | null,
+) {
+  const own = yield* accountParticipant(db, shareId, session.userId);
+  const guest = tokenHash && (yield* guestParticipant(db, shareId, tokenHash));
+  const answer = (p: Participant | null) =>
+    json({ participant: p && ref(p) } satisfies typeof C.ShareParticipantClaimResponse.Type);
+  if (!guest) return answer(own);
+  if (!own) {
+    // The guest becomes the account's participant: its token ends, and the author sees the address.
+    yield* db
+      .update(people)
+      .set({
+        tokenHash: null,
+        accountUserId: session.userId,
+        accountEmail: session.email,
+        seq: yield* next(db, shareId),
+        lastSeenAt: new Date(),
+      })
+      .where(one(guest));
+    return answer(guest);
+  }
+  // The account already commented here from another device. The guest's comments
+  // move to its participant in one statement, deleted ones too, so their client
+  // ids stay taken. Each gets a new sequence number in its old order, and a
+  // client id the account's participant already uses is replaced.
+  const [total] = yield* db.select({ n: count() }).from(comments).where(ownedBy(guest));
+  const size = total!.n;
+  if (size > 0) {
+    const last = yield* next(db, shareId, size);
+    yield* db.execute(sql`
+      update relay_share_comments as c
+      set participant_id = ${own.id},
+          seq = ${last - size}::bigint + moved.nth,
+          client_id = case when moved.taken then gen_random_uuid() else c.client_id end
+      from (
+        select g.id,
+          row_number() over (order by g.seq) as nth,
+          exists (
+            select 1 from relay_share_comments o
+            where o.participant_id = ${own.id} and o.client_id = g.client_id
+          ) as taken
+        from relay_share_comments g
+        where g.share_id = ${shareId} and g.participant_id = ${guest.id}
+      ) moved
+      where c.id = moved.id`);
+  }
+  yield* db.delete(people).where(one(guest));
+  return answer(own);
 });
 
 const pageSize = (query: URLSearchParams) =>
   numberParam(query.get("limit"), limits.pageSize, 1, limits.pageSize);
-const ownedBy = (p: Participant) =>
-  and(eq(comments.shareId, p.shareId), eq(comments.participantId, p.id));
+
+/** A signed-in account that has not commented on this share has nothing to list. */
+export const noComments = Effect.fnUntraced(function* (query: URLSearchParams) {
+  yield* pageSize(query);
+  // `after` names one of the reviewer's own comments, and there are none.
+  if (query.get("after") !== null) return yield* fail("invalid_request");
+  return json({
+    participant: null,
+    comments: [],
+    next: null,
+  } satisfies typeof C.ShareGuestCommentsResponse.Type);
+});
 
 export const ownComments = Effect.fnUntraced(function* (
   db: Db,
@@ -237,9 +360,9 @@ export const changes = Effect.fnUntraced(function* (
               deletedAt: row.deletedAt?.toISOString() ?? null,
             },
           }
-        : { type: "participant", seq: row.seq, participant: ref(row) },
+        : { type: "participant", seq: row.seq, participant: authorRef(row) },
     ),
-    participants: names.map(ref),
+    participants: names.map(authorRef),
     cursor: window.at(-1)?.seq ?? after,
     more: edits.length + renames.length > limit,
   } satisfies typeof C.ShareChangesResponse.Type);

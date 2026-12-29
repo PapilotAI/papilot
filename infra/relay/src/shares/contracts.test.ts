@@ -18,6 +18,7 @@ type Contract = {
   ShareCreateRequest: T.ShareCreateRequest;
   ShareCreateResponse: T.ShareCreateResponse;
   SharePdf: T.SharePdf;
+  ShareAuthorParticipantRef: T.ShareAuthorParticipantRef;
   ShareAuthorParticipant: T.ShareAuthorParticipant;
   ShareAuthorView: T.ShareAuthorView;
   ShareMark: T.ShareMark;
@@ -28,9 +29,15 @@ type Contract = {
   ShareGuestView: T.ShareGuestView;
   ShareParticipantCreateRequest: T.ShareParticipantCreateRequest;
   ShareParticipantCreateResponse: T.ShareParticipantCreateResponse;
+  ShareParticipantClaimResponse: T.ShareParticipantClaimResponse;
   ShareGuestCommentPut: T.ShareGuestCommentPut;
   ShareGuestComment: T.ShareGuestComment;
   ShareGuestCommentsResponse: T.ShareGuestCommentsResponse;
+  ShareSignIn: T.ShareSignIn;
+  ShareAccount: T.ShareAccount;
+  ShareAccountView: T.ShareAccountView;
+  ShareSessionCreateRequest: T.ShareSessionCreateRequest;
+  ShareSessionCreateResponse: T.ShareSessionCreateResponse;
 };
 type Mutable<A> = A extends object ? { -readonly [K in keyof A]: Mutable<A[K]> } : A;
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -71,6 +78,8 @@ it("answers every error code with its status and the envelope of its fixture", a
     rate_limited: 429,
     deleted: 409,
     upload_conflict: 409,
+    signed_out: 401,
+    sign_in_failed: 400,
   };
   expect(Object.keys(statuses)).toEqual([...contracts.ShareErrorCode.literals]);
   for (const code of contracts.ShareErrorCode.literals) {

@@ -33,6 +33,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import {
   EXPECTED_CI_REPOSITORY,
   EXPECTED_CI_WORKFLOW_NAME,
+  RELAY_EFFECTIVE_ENV_KEYS,
   RESOURCE_TYPE_CLASSIFICATION,
   assertCiDeployEnvironment,
   assertValidNativePlanShape,
@@ -59,9 +60,11 @@ import type {
   ShareChangesResponse,
   ShareCommentState,
   ShareGuestComment,
+  ShareParticipantClaimResponse,
   ShareParticipantCreateResponse,
+  ShareSessionCreateResponse,
 } from "../../../src/share-contract.ts";
-import { accounts } from "./shares/accounts.ts";
+import { accounts, deleteAccountShares } from "./shares/accounts.ts";
 import { transactionFor } from "./shares/core.ts";
 import { handle, type Service } from "./shares/handler.ts";
 import * as RelayDb from "./db.ts";
@@ -784,6 +787,7 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
     const stored = new Map<string, string>();
     const svc: Service = {
       transaction,
+      account: null,
       allow: async () => true,
       asset: async () => new Response(),
       objects: {
@@ -941,7 +945,7 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
                 link,
                 { displayName: "Reviewer " + n },
               );
-              const auth = { ...link, "X-Participant-Token": person.participantToken };
+              const auth = { ...link, "X-Participant-Token": person.participantToken! };
               const create = (body: string) =>
                 send<ShareGuestComment>(
                   201,
@@ -1037,6 +1041,166 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
       }).pipe(Effect.scoped),
     );
   });
+
+  it("keeps one participant per account when devices sign in, claim their guests and comment at once", async () => {
+    const admin = await openPgClient("postgres", "postgres");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const made = yield* makeShare;
+          const { shareOrigin, base, headers, link, upload, shareId } = made;
+          const userId = "user_" + crypto.randomUUID();
+          const svc: Service = {
+            ...made.svc,
+            account: {
+              signIn: {
+                authorizeUrl: "https://accounts.test/oauth/authorize",
+                clientId: "c",
+                scope: "openid",
+              },
+              exchange: async () => ({ userId, name: "Ada", email: "ada@example.org" }),
+            },
+          };
+          const send = <A>(
+            method: string,
+            path: string,
+            auth: Record<string, string>,
+            body?: unknown,
+          ) =>
+            handle(
+              svc,
+              new Request(shareOrigin + path, {
+                method,
+                headers: auth,
+                ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+              }),
+            ).pipe(
+              Effect.flatMap((response) =>
+                Effect.promise(async () => ({
+                  status: response.status,
+                  body: (await response.json()) as A,
+                })),
+              ),
+            );
+          expect((yield* upload("%PDF-")).status).toBe(200);
+          const mark = { kind: null, page: 0, rect: [0, 0, 1, 1], rects: [], quote: "" };
+          // Four devices of one account. Each commented as a guest first, and all of them
+          // used the same client id once, so every merge after the first meets it again.
+          const sharedClientId = crypto.randomUUID();
+          const devices = yield* Effect.forEach(
+            [1, 2, 3, 4],
+            (n) =>
+              Effect.gen(function* () {
+                const session = yield* send<ShareSessionCreateResponse>(
+                  "POST",
+                  "/api/account/session",
+                  {},
+                  { code: "code-" + n, verifier: "v".repeat(43) },
+                );
+                const guest = yield* send<ShareParticipantCreateResponse>(
+                  "POST",
+                  "/api/s/participants",
+                  link,
+                  { displayName: "Device " + n },
+                );
+                const token = { ...link, "X-Participant-Token": guest.body.participantToken! };
+                for (const clientId of [sharedClientId, crypto.randomUUID(), crypto.randomUUID()])
+                  expect(
+                    (yield* send("PUT", "/api/s/comments/" + clientId, token, {
+                      ...mark,
+                      body: "Device " + n,
+                    })).status,
+                  ).toBe(201);
+                return { token, account: { "X-Account-Session": session.body.sessionToken } };
+              }),
+            { concurrency: 4 },
+          );
+          const before = yield* send<ShareChangesResponse>(
+            "GET",
+            base.slice(shareOrigin.length) + "/changes",
+            headers,
+          );
+          expect(before.body.cursor).toBe(16);
+
+          const results = yield* Effect.forEach(
+            devices.flatMap(({ token, account }) => [
+              send<ShareParticipantClaimResponse>("POST", "/api/s/participants/claim", {
+                ...token,
+                ...account,
+              }).pipe(Effect.map(({ status, body }) => [status, body.participant?.participantId])),
+              send<ShareParticipantCreateResponse>(
+                "POST",
+                "/api/s/participants",
+                { ...link, ...account },
+                { displayName: "Signed in" },
+              ).pipe(Effect.map(({ status, body }) => [status, body.participantId])),
+            ]),
+            (request) => request,
+            { concurrency: "unbounded" },
+          );
+          // Every request names the same participant, and at most one of them created it.
+          expect(new Set(results.map(([, participantId]) => participantId)).size).toBe(1);
+          expect(results.every(([status]) => status === 200 || status === 201)).toBe(true);
+          expect(results.filter(([status]) => status === 201).length).toBeLessThanOrEqual(1);
+          const [, participantId] = results[0]!;
+
+          const rows = yield* Effect.promise(() =>
+            admin.query<{ readonly id: string; readonly account_user_id: string | null }>(
+              "SELECT id, account_user_id FROM relay_share_participants WHERE share_id = $1",
+              [shareId],
+            ),
+          );
+          expect(rows.rows).toEqual([{ id: participantId, account_user_id: userId }]);
+          // No comment was dropped, each has a client id and a sequence number of its own,
+          // and the account's participant kept the shared client id for exactly one of them.
+          const moved = yield* Effect.promise(() =>
+            admin.query<{ readonly client_id: string; readonly seq: string }>(
+              "SELECT client_id, seq FROM relay_share_comments WHERE share_id = $1 AND participant_id = $2",
+              [shareId, participantId],
+            ),
+          );
+          expect(moved.rows).toHaveLength(12);
+          expect(new Set(moved.rows.map((row) => row.client_id)).size).toBe(12);
+          expect(new Set(moved.rows.map((row) => row.seq)).size).toBe(12);
+          expect(moved.rows.filter((row) => row.client_id === sharedClientId)).toHaveLength(1);
+
+          // The author's pull after the race: every comment under the one participant, with the address.
+          const changes = base.slice(shareOrigin.length) + "/changes";
+          const feed = yield* send<ShareChangesResponse>("GET", changes, headers);
+          const comments = feed.body.changes.filter((change) => change.type === "comment");
+          expect(comments).toHaveLength(12);
+          expect(feed.body.participants).toEqual([
+            { participantId, displayName: expect.any(String), email: "ada@example.org" },
+          ]);
+          expect(feed.body.changes.filter((change) => change.type === "participant")).toHaveLength(
+            1,
+          );
+          const seqs = feed.body.changes.map((change) => change.seq);
+          expect(seqs).toEqual([...new Set(seqs)].sort((x, y) => x - y));
+
+          // Deleting the account takes it off the participant, through the same adapter.
+          yield* svc.transaction((db) => deleteAccountShares(db, userId));
+          const after = yield* send<ShareChangesResponse>(
+            "GET",
+            changes + "?after=" + feed.body.cursor,
+            headers,
+          );
+          expect(after.body.changes).toEqual([
+            {
+              type: "participant",
+              seq: feed.body.cursor + 1,
+              participant: { participantId, displayName: expect.any(String), email: null },
+            },
+          ]);
+          expect(
+            (yield* send("GET", "/api/s/comments", { ...link, ...devices[0]!.account })).status,
+          ).toBe(401);
+        }).pipe(Effect.scoped),
+      );
+    } finally {
+      await admin.end();
+    }
+  }, 30000);
 
   it("enforces closed-DB creation, preserves unrelated maintenance grants while revoking cross-stage roles, and enforces two-way migration gating against real PG", async () => {
     const admin = await openPgClient("postgres", "postgres");
@@ -1369,6 +1533,31 @@ describe("Papilot relay workflow deploy guards, CI-only gate, resource-TYPE clas
     RELAY_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: "5",
     RELAY_AXIOM_SHARE_PROD_DATASETS: "true",
   };
+
+  it("refuses a share viewer OAuth client that Relay also accepts", () => {
+    const relayClients = { CLERK_ALLOWED_OAUTH_CLIENT_IDS: "desktop_client, cli_client" };
+    for (const [stage, env] of [
+      ["prod", { ...validProdEnv, ...relayClients }],
+      ["staging", { ...validStagingEnv, ...relayClients }],
+    ] as const) {
+      // Reviewer sign-in is optional, and its client is one of the viewer's own.
+      for (const SHARE_OAUTH_CLIENT_ID of [undefined, "", " share_viewer_client "])
+        expect(validateRelayDeployConfig(stage, { ...env, SHARE_OAUTH_CLIENT_ID })).toEqual({
+          ok: true,
+          errors: [],
+        });
+      for (const SHARE_OAUTH_CLIENT_ID of ["cli_client", " desktop_client "]) {
+        const refused = validateRelayDeployConfig(stage, { ...env, SHARE_OAUTH_CLIENT_ID });
+        expect(refused.ok).toBe(false);
+        expect(refused.errors).toHaveLength(1);
+        expect(refused.errors[0]).toContain("SHARE_OAUTH_CLIENT_ID");
+      }
+    }
+    // The guard reads both from the environment Alchemy will see.
+    expect(RELAY_EFFECTIVE_ENV_KEYS).toEqual(
+      expect.arrayContaining(["SHARE_OAUTH_CLIENT_ID", "CLERK_ALLOWED_OAUTH_CLIENT_IDS"]),
+    );
+  });
 
   const validCiEnv = (stage: "prod" | "staging") => ({
     ...(stage === "prod" ? validProdEnv : validStagingEnv),

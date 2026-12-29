@@ -342,7 +342,11 @@ export const relayShareParticipants = pgTable(
   {
     id: text("id").primaryKey(),
     shareId: shareId(),
-    tokenHash: digest("token_hash").unique(),
+    // A guest's browser holds the token. Null once the participant is an account's.
+    tokenHash: char("token_hash", { length: 64 }).unique(),
+    accountUserId: varchar("account_user_id", { length: 191 }),
+    // The account's verified address when it took the participant.
+    accountEmail: varchar("account_email", { length: 320 }),
     displayName: varchar("display_name", { length: 80 }).notNull(),
     seq: sequence("seq"),
     createdAt: instant("created_at").notNull().defaultNow(),
@@ -351,6 +355,9 @@ export const relayShareParticipants = pgTable(
   (t) => [
     uniqueIndex("idx_share_participant_id").on(t.shareId, t.id),
     index("idx_share_participant_seq").on(t.shareId, t.seq),
+    // One participant per account and share. The account leads, so account
+    // deletion finds a reviewer's participants without reading every share's.
+    uniqueIndex("idx_share_participant_account").on(t.accountUserId, t.shareId),
   ],
 );
 
@@ -382,6 +389,20 @@ export const relayShareComments = pgTable(
     index("idx_share_comment_seq").on(t.shareId, t.seq),
     index("idx_share_comment_page").on(t.shareId, t.participantId, t.createdAt, t.id),
   ],
+);
+
+/** A reviewer's sign-in. The token is stored as its hash, like every other share secret. */
+export const relayShareSessions = pgTable(
+  "relay_share_sessions",
+  {
+    tokenHash: digest("token_hash").primaryKey(),
+    userId: varchar("user_id", { length: 191 }).notNull(),
+    name: varchar("name", { length: 80 }).notNull(),
+    email: varchar("email", { length: 320 }),
+    createdAt: instant("created_at").notNull().defaultNow(),
+    expiresAt: instant("expires_at").notNull(),
+  },
+  (t) => [index("idx_share_session_user").on(t.userId)],
 );
 
 export const relayShareGc = pgTable("relay_share_gc", {

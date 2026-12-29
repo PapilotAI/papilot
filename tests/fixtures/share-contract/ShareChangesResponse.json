@@ -5,7 +5,8 @@
       "seq": 1,
       "participant": {
         "participantId": "prt_cccccccccccccccccccc",
-        "displayName": "Ada"
+        "displayName": "Ada",
+        "email": null
       }
     },
     {
@@ -47,7 +48,8 @@
   "participants": [
     {
       "participantId": "prt_cccccccccccccccccccc",
-      "displayName": "Ada"
+      "displayName": "Ada",
+      "email": null
     }
   ],
   "cursor": 2,

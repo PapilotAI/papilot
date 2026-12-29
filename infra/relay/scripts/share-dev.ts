@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -14,6 +14,7 @@ import { pgliteTransaction } from "../src/persistence/pglite.ts";
 import { accounts } from "../src/shares/accounts.ts";
 import { Failure, json } from "../src/shares/core.ts";
 import { handle, secure, type Service } from "../src/shares/handler.ts";
+import { signInAt } from "../src/shares/identity.ts";
 import { collect, type Objects } from "../src/shares/objects.ts";
 
 function files(root: string): Objects {
@@ -84,6 +85,163 @@ async function asset(name: string) {
     : new Response(null, { status: 404 });
 }
 
+const escapeHtml = (value: string) =>
+  value.replace(/[&<>"']/g, (char) => "&#" + char.charCodeAt(0) + ";");
+
+interface Person {
+  sub: string;
+  name: string;
+  email: string;
+  email_verified: boolean;
+}
+
+// An unchecked box sends nothing, so the hidden field before it says "false".
+const signInPage = (carried: [string, string][], name: string) => `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Development sign-in</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 24rem; margin: 12vh auto; padding: 0 1rem; }
+  h1 { font-size: 1.25rem; }
+  label { display: block; margin-top: 1rem; }
+  input[type="text"], input[type="email"] { box-sizing: border-box; width: 100%; padding: 0.5rem; font: inherit; }
+  button { margin-top: 1.5rem; padding: 0.5rem 1rem; font: inherit; }
+</style>
+<h1>Development sign-in</h1>
+<p>This server stands in for the account provider. Type who signs in.</p>
+<form method="get" action="/dev/idp/oauth/authorize">
+${carried.map(([key, value]) => `  <input type="hidden" name="${key}" value="${escapeHtml(value)}">`).join("\n")}
+  <label for="name">Name</label>
+  <input id="name" name="name" type="text" autocomplete="name" value="${escapeHtml(name)}">
+  <label for="email">Email address</label>
+  <input id="email" name="email" type="email" autocomplete="email" required>
+  <input type="hidden" name="email_verified" value="false">
+  <label><input type="checkbox" name="email_verified" value="true" checked> Email verified</label>
+  <button>Sign in</button>
+</form>
+`;
+
+/**
+ * The account provider of a checkout: an OAuth 2.0 authorization server for one
+ * public client, with PKCE, where the developer types who signs in. Codes and
+ * tokens live in memory for ten minutes, so a restart ends a sign-in in flight.
+ */
+function identityProvider(origin: string) {
+  const clientId = "papilot-share-dev";
+  const redirectUri = origin + "/";
+  const lifetime = 10 * 60_000;
+  const codes = new Map<string, { person: Person; challenge: string; expires: number }>();
+  const tokens = new Map<string, { person: Person; expires: number }>();
+  const oauth = [
+    "response_type",
+    "client_id",
+    "redirect_uri",
+    "scope",
+    "state",
+    "code_challenge",
+    "code_challenge_method",
+  ];
+
+  function authorize(query: URLSearchParams, now: number) {
+    const challenge = query.get("code_challenge") ?? "";
+    const problem =
+      query.get("response_type") !== "code"
+        ? "response_type must be code"
+        : query.get("client_id") !== clientId
+          ? "client_id must be " + clientId
+          : query.get("redirect_uri") !== redirectUri
+            ? "redirect_uri must be " + redirectUri
+            : query.get("code_challenge_method") !== "S256"
+              ? "code_challenge_method must be S256"
+              : !/^[A-Za-z0-9_-]{43}$/.test(challenge)
+                ? "code_challenge must be the base64url SHA-256 of the verifier"
+                : null;
+    if (problem)
+      return new Response(problem + "\n", {
+        status: 400,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+    const name = (query.get("name") ?? "").trim();
+    const email = (query.get("email") ?? "").trim();
+    if (!email) {
+      const carried = oauth.flatMap((key): [string, string][] => {
+        const value = query.get(key);
+        return value === null ? [] : [[key, value]];
+      });
+      return new Response(signInPage(carried, name), {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
+    const code = randomBytes(24).toString("base64url");
+    // The same address is the same account on every sign-in.
+    const digest = createHash("sha256").update(email.toLowerCase()).digest("hex");
+    codes.set(code, {
+      person: {
+        sub: "user_dev_" + digest.slice(0, 16),
+        name,
+        email,
+        email_verified: query.getAll("email_verified").at(-1) !== "false",
+      },
+      challenge,
+      expires: now + lifetime,
+    });
+    const back = new URL(redirectUri);
+    back.searchParams.set("code", code);
+    const state = query.get("state");
+    if (state !== null) back.searchParams.set("state", state);
+    return new Response(null, { status: 302, headers: { location: back.href } });
+  }
+
+  async function token(request: Request, now: number) {
+    const form = new URLSearchParams(await request.text());
+    const code = form.get("code") ?? "";
+    const grant = codes.get(code);
+    // A code is spent by its first use, also one with the wrong verifier.
+    codes.delete(code);
+    const proof = createHash("sha256")
+      .update(form.get("code_verifier") ?? "")
+      .digest("base64url");
+    if (
+      !grant ||
+      form.get("grant_type") !== "authorization_code" ||
+      form.get("client_id") !== clientId ||
+      form.get("redirect_uri") !== redirectUri ||
+      proof !== grant.challenge
+    )
+      return json({ error: "invalid_grant" }, 400);
+    const accessToken = randomBytes(32).toString("base64url");
+    tokens.set(accessToken, { person: grant.person, expires: now + lifetime });
+    return json({ access_token: accessToken, token_type: "Bearer" });
+  }
+
+  return async (request: Request) => {
+    const url = new URL(request.url);
+    const route = request.method + " " + url.pathname.slice("/dev/idp".length);
+    const now = Date.now();
+    for (const issued of [codes, tokens])
+      for (const [key, { expires }] of issued) if (expires <= now) issued.delete(key);
+    if (route === "GET /oauth/authorize") {
+      const response = secure(authorize(url.searchParams, now));
+      // The viewer's policy forbids forms. This page is one, and has no script.
+      if (response.headers.get("content-type")?.startsWith("text/html"))
+        response.headers.set(
+          "content-security-policy",
+          "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+        );
+      return response;
+    }
+    if (route === "POST /oauth/token") return secure(await token(request, now));
+    if (route === "GET /oauth/userinfo") {
+      const bearer = /^Bearer (\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+      const granted = bearer ? tokens.get(bearer) : undefined;
+      return secure(granted ? json(granted.person) : new Response(null, { status: 401 }));
+    }
+    return secure(new Response(null, { status: 404 }));
+  };
+}
+
 export async function createShareDev(data: string, origin: string) {
   if (process.env.NODE_ENV === "production")
     throw new Error("Share development server disabled in production");
@@ -93,10 +251,18 @@ export async function createShareDev(data: string, origin: string) {
   await migrate(db, { migrationsFolder: resolve(import.meta.dirname, "../migrations/postgres") });
   const hits = new Map<string, number>();
   let minute = 0;
+  const provider = identityProvider(origin);
   const svc: Service = {
     transaction: pgliteTransaction(db),
     objects: files(join(data, "objects")),
     asset,
+    // The same exchange as the Worker's, answered in process by the provider above.
+    account: signInAt({
+      issuer: origin + "/dev/idp",
+      clientId: "papilot-share-dev",
+      shareOrigin: origin,
+      fetch: (url, init) => provider(new Request(url, init)),
+    }),
     async allow(scope, key) {
       const current = Math.floor(Date.now() / 60000);
       if (current !== minute) {
@@ -115,7 +281,9 @@ export async function createShareDev(data: string, origin: string) {
     close: () => pg.close(),
     gc: () => Effect.runPromise(collect(svc.transaction, svc.objects)),
     async fetch(request: Request) {
-      if (new URL(request.url).pathname === "/v1/client/shares" && request.method === "POST") {
+      const { pathname } = new URL(request.url);
+      if (pathname.startsWith("/dev/idp/")) return provider(request);
+      if (pathname === "/v1/client/shares" && request.method === "POST") {
         if (request.headers.get("authorization") !== "Bearer papilot-share-dev") {
           return secure(new Response(null, { status: 401 }));
         }

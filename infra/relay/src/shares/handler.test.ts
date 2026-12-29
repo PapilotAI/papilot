@@ -3,20 +3,29 @@ import { beforeAll, afterAll, beforeEach, expect, it } from "@effect/vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import * as Logger from "effect/Logger";
 import { ConnectionError, SqlError } from "effect/sql/SqlError";
-import { SHARE_LIMITS as limits } from "../../../../src/share-contract.ts";
+import { SHARE_LIMITS as limits, SHARE_SIGN_IN_SCOPE } from "../../../../src/share-contract.ts";
 import { pgliteTransaction } from "../persistence/pglite.ts";
-import { relayShareGc, relayShareParticipants, relayShares } from "../persistence/schema.ts";
+import {
+  relayShareComments,
+  relayShareGc,
+  relayShareParticipants,
+  relayShares,
+  relayShareSessions,
+} from "../persistence/schema.ts";
 import { accounts, deleteAccountShares } from "./accounts.ts";
 import { day, Failure, matches } from "./core.ts";
 import { collect } from "./objects.ts";
 import { handle, type Service } from "./handler.ts";
+import type { Identity } from "./identity.ts";
 
 const pg = new PGlite();
-const db = drizzle({ client: pg });
+// Every statement sent to the database.
+const statements: string[] = [];
+const db = drizzle({ client: pg, logger: { logQuery: (query) => void statements.push(query) } });
 const transaction = pgliteTransaction(db);
 const origin = "https://share.test";
 const account = accounts(transaction, origin);
@@ -31,8 +40,29 @@ let rejectDelete = false;
 let blocked = "";
 // Every limiter call, as [scope, key].
 const limited: [string, string][] = [];
+// The identity provider: who each authorization code stands for, and what it was asked.
+const identities = new Map<string, Identity>();
+const exchanged: [string, string][] = [];
+const signIn = {
+  authorizeUrl: "https://accounts.test/oauth/authorize",
+  clientId: "share-viewer",
+  scope: SHARE_SIGN_IN_SCOPE,
+};
+// Whether the deployment names an identity provider.
+let configured = true;
 const service: Service = {
   transaction,
+  get account() {
+    return configured
+      ? {
+          signIn,
+          async exchange(code: string, verifier: string) {
+            exchanged.push([code, verifier]);
+            return identities.get(code) ?? null;
+          },
+        }
+      : null;
+  },
   async allow(scope, key) {
     limited.push([scope, key]);
     return blocked !== scope;
@@ -71,11 +101,14 @@ beforeAll(async () => {
 }, 60000);
 afterAll(() => pg.close());
 beforeEach(async () => {
-  await db.execute(sql`truncate relay_shares, relay_share_gc cascade`);
+  await db.execute(sql`truncate relay_shares, relay_share_gc, relay_share_sessions cascade`);
   objects.clear();
   puts = 0;
   blocked = "";
   limited.length = 0;
+  identities.clear();
+  exchanged.length = 0;
+  configured = true;
   duringPut = undefined;
   rejectDelete = false;
 });
@@ -383,6 +416,8 @@ it("merges renames and comments into one window and names referenced participant
   await send(201, "PUT", client(), who, mark);
   const name = await send(200, "PATCH", me, who, { displayName: "Grace" });
   expect(name).toEqual({ participantId: expect.stringMatching(/^prt_/), displayName: "Grace" });
+  // The author also gets the address of a reviewer's account: none for a guest.
+  const named = { ...name, email: null };
   await send(201, "PUT", client(), who, mark);
   const bo = await a.join("Bo");
   // Joining took sequence 1; the rename moved that participant row to 4.
@@ -391,19 +426,19 @@ it("merges renames and comments into one window and names referenced participant
       { type: "comment", seq: 2, comment: { participantId: name.participantId } },
       { type: "comment", seq: 3 },
     ],
-    participants: [name],
+    participants: [named],
     cursor: 3,
     more: true,
   });
   expect(await a.changes(3, 1)).toEqual({
-    changes: [{ type: "participant", seq: 4, participant: name }],
+    changes: [{ type: "participant", seq: 4, participant: named }],
     participants: [],
     cursor: 4,
     more: true,
   });
   expect(await a.changes(4, 1)).toMatchObject({
     changes: [{ type: "comment", seq: 5 }],
-    participants: [name],
+    participants: [named],
     cursor: 5,
     more: true,
   });
@@ -492,7 +527,11 @@ it("creates, replaces and deletes a comment by client id, with no-op retries and
   const { participantId } = (await send(200, "GET", comments, who)).participant;
   expect(await a.changes()).toEqual({
     changes: [
-      { type: "participant", seq: 1, participant: { participantId, displayName: "Ada" } },
+      {
+        type: "participant",
+        seq: 1,
+        participant: { participantId, displayName: "Ada", email: null },
+      },
       {
         type: "comment",
         seq: 4,
@@ -509,7 +548,7 @@ it("creates, replaces and deletes a comment by client id, with no-op retries and
         },
       },
     ],
-    participants: [{ participantId, displayName: "Ada" }],
+    participants: [{ participantId, displayName: "Ada", email: null }],
     cursor: 4,
     more: false,
   });
@@ -537,7 +576,7 @@ it("stores a display name as one visible line and records a rename only when it 
   const joined = { ...participant, displayName: "\u{1F469}\u200D\u{1F52C} Ada" };
   expect(await send(200, "PATCH", me, who, { displayName: joined.displayName })).toEqual(joined);
   expect(await a.changes(cursor)).toMatchObject({
-    changes: [{ type: "participant", seq: cursor + 1, participant: joined }],
+    changes: [{ type: "participant", seq: cursor + 1, participant: { ...joined, email: null } }],
   });
 });
 
@@ -590,6 +629,7 @@ it("counts each reviewer's live comments for the author", async () => {
     expect(seen.participants).toContainEqual({
       participantId: expect.stringMatching(/^prt_/),
       displayName,
+      email: null,
       commentCount,
       lastSeenAt: expect.any(String),
     });
@@ -896,4 +936,873 @@ it("removes the object of an upload that was interrupted before it was finalized
   objects.set(b.key(), pdf);
   expect(await b.upload()).toEqual(stored());
   expect(await send(200, "GET", file, b.link)).toBe(pdf);
+});
+
+const accountPath = "/api/account";
+const sessionPath = accountPath + "/session";
+const claimPath = participants + "/claim";
+const verifier = "v".repeat(43);
+const people = () => db.select().from(relayShareParticipants).orderBy(relayShareParticipants.seq);
+const person = async (participantId: string) =>
+  (await people()).find((row) => row.id === participantId)!;
+// Signs in as the account the provider reports for a new code, on one device.
+const signInAs = async (
+  userId: string,
+  name = "Ada Lovelace",
+  email: string | null = userId + "@example.org",
+) => {
+  const code = "code-" + crypto.randomUUID();
+  identities.set(code, { userId, name, email });
+  const { sessionToken } = await send(201, "POST", sessionPath, {}, { code, verifier });
+  return { "X-Account-Session": sessionToken as string };
+};
+
+it("signs a reviewer in, says who they are and signs them out, without a link", async () => {
+  expect(await send(200, "GET", accountPath)).toEqual({ signIn, account: null });
+  identities.set("the-code", {
+    userId: "user_ada",
+    name: "Ada Lovelace",
+    email: "ada@example.org",
+  });
+  const started = await send(201, "POST", sessionPath, {}, { code: "the-code", verifier });
+  expect(started).toEqual({
+    sessionToken: expect.stringMatching(/^[\w-]{43}$/),
+    account: { name: "Ada Lovelace", email: "ada@example.org" },
+  });
+  expect(exchanged).toEqual([["the-code", verifier]]);
+  const ada = { "X-Account-Session": started.sessionToken };
+  expect(await send(200, "GET", accountPath, ada)).toEqual({ signIn, account: started.account });
+
+  // The session is stored by the hash of its token, and lasts ninety days.
+  const rows = await db.select().from(relayShareSessions);
+  expect(rows).toEqual([
+    {
+      tokenHash: sha(started.sessionToken),
+      userId: "user_ada",
+      name: "Ada Lovelace",
+      email: "ada@example.org",
+      createdAt: expect.any(Date),
+      expiresAt: expect.any(Date),
+    },
+  ]);
+  expect(+rows[0]!.expiresAt - +rows[0]!.createdAt).toBe(limits.sessionDays * day);
+  expect(Math.abs(Date.now() - +rows[0]!.createdAt)).toBeLessThan(60_000);
+
+  // An account whose address the provider has not verified has none here.
+  const bo = await signInAs("user_bo", "Bo", null);
+  expect((await send(200, "GET", accountPath, bo)).account).toEqual({ name: "Bo", email: null });
+
+  // A header that names no live session is not an error: no one is signed in.
+  for (const headers of [{ "X-Account-Session": "short" }, { "X-Account-Session": "x".repeat(43) }])
+    expect(await send(200, "GET", accountPath, headers)).toEqual({ signIn, account: null });
+  const lifetime = eq(relayShareSessions.userId, "user_ada");
+  await db
+    .update(relayShareSessions)
+    .set({ expiresAt: new Date(Date.now() - 1) })
+    .where(lifetime);
+  expect(await send(200, "GET", accountPath, ada)).toEqual({ signIn, account: null });
+  await db
+    .update(relayShareSessions)
+    .set({ expiresAt: new Date(Date.now() + day) })
+    .where(lifetime);
+  expect((await send(200, "GET", accountPath, ada)).account).toEqual(started.account);
+
+  // Signing out ends that session only, and is safe to repeat or to send with nothing to end.
+  await send(204, "DELETE", sessionPath, ada);
+  expect(await send(200, "GET", accountPath, ada)).toEqual({ signIn, account: null });
+  for (const headers of [ada, {}, { "X-Account-Session": "short" }])
+    await send(204, "DELETE", sessionPath, headers);
+  expect((await db.select().from(relayShareSessions)).map((row) => row.userId)).toEqual([
+    "user_bo",
+  ]);
+
+  // Nothing else lives under /api/account, and a session alone opens no share.
+  for (const [method, path] of [
+    ["GET", accountPath + "/"],
+    ["GET", sessionPath],
+    ["PUT", sessionPath],
+    ["PATCH", sessionPath],
+    ["POST", accountPath],
+    ["DELETE", accountPath],
+    ["HEAD", accountPath],
+    ["POST", sessionPath + "/"],
+    ["GET", accountPath + "s"],
+    ["GET", comments],
+    ["GET", view],
+  ] as const)
+    expect((await send(404, method, path, bo)).code).toBe("not_found");
+});
+
+it("refuses a sign-in that is malformed, rate limited or that the provider does not confirm", async () => {
+  identities.set("good", { userId: "user_ada", name: "Ada", email: null });
+  for (const body of [
+    {},
+    { code: "good" },
+    { verifier },
+    { code: "good", verifier, redirectUri: origin + "/" },
+    { code: "", verifier },
+    { code: "go od", verifier },
+    { code: "good\n", verifier },
+    { code: "go\u0000od", verifier },
+    { code: "c".repeat(2049), verifier },
+    { code: 7, verifier },
+    { code: "good", verifier: "v".repeat(42) },
+    { code: "good", verifier: "v".repeat(129) },
+    { code: "good", verifier: "v".repeat(42) + "+" },
+    { code: "good", verifier: ["v".repeat(43)] },
+    "not json",
+    "null",
+  ])
+    expect((await send(400, "POST", sessionPath, {}, body)).code).toBe("invalid_request");
+  await send(413, "POST", sessionPath, {}, { code: "good", verifier, pad: "x".repeat(70_000) });
+  // None of those reached the provider.
+  expect(exchanged).toEqual([]);
+
+  // The longest code and verifier are asked about, and a code the provider does not know fails.
+  const longest = { code: "c".repeat(2048), verifier: "A-z0._~9".repeat(16) };
+  expect(await send(400, "POST", sessionPath, {}, longest)).toEqual({
+    error: "Sign-in failed. Please try again.",
+    code: "sign_in_failed",
+  });
+  expect(exchanged).toEqual([[longest.code, longest.verifier]]);
+  expect(await db.select().from(relayShareSessions)).toEqual([]);
+
+  // Starting and ending a session count against the address, before the provider is asked.
+  blocked = "ip";
+  limited.length = 0;
+  exchanged.length = 0;
+  const session = { "X-Account-Session": "x".repeat(43) };
+  expect((await send(429, "POST", sessionPath, {}, { code: "good", verifier })).code).toBe(
+    "rate_limited",
+  );
+  await send(429, "DELETE", sessionPath, session);
+  expect(await send(200, "GET", accountPath, session)).toEqual({ signIn, account: null });
+  expect([exchanged, limited]).toEqual([
+    [],
+    [
+      ["ip", "loopback"],
+      ["ip", "loopback"],
+    ],
+  ]);
+  blocked = "";
+  limited.length = 0;
+  const from = { "cf-connecting-ip": "203.0.113.7" };
+  await send(201, "POST", sessionPath, from, { code: "good", verifier });
+  await send(204, "DELETE", sessionPath, { ...from, ...session });
+  expect(limited).toEqual([
+    ["ip", "203.0.113.7"],
+    ["ip", "203.0.113.7"],
+  ]);
+});
+
+it("offers no sign-in where the deployment names no identity provider", async () => {
+  const ada = await signInAs("user_ada");
+  configured = false;
+  limited.length = 0;
+  exchanged.length = 0;
+  // Not even to a request that carries a session.
+  for (const headers of [ada, {}])
+    expect(await send(200, "GET", accountPath, headers)).toEqual({ signIn: null, account: null });
+  identities.set("good", { userId: "user_ada", name: "Ada", email: null });
+  for (const body of [{ code: "good", verifier }, {}, "not json"])
+    expect((await send(404, "POST", sessionPath, {}, body)).code).toBe("not_found");
+  expect([exchanged, limited]).toEqual([[], []]);
+  // Everything else works as before, and a browser can still drop a session it holds.
+  const a = await create();
+  const guest = await a.join();
+  expect((await send(200, "GET", comments, guest)).participant.displayName).toBe("Ada");
+  await send(204, "DELETE", sessionPath, ada);
+  expect(await db.select().from(relayShareSessions)).toEqual([]);
+});
+
+it("reads a session only where a request acts as a participant, after the link and the share's lifecycle", async () => {
+  const a = await create();
+  await a.upload();
+  const guest = await a.join("Guest");
+  const path = client();
+  await send(201, "PUT", path, guest, mark);
+  const ada = await signInAs("user_ada");
+  const unknown = { "X-Account-Session": "x".repeat(43) };
+  const lapsed = await signInAs("user_old");
+  await db
+    .update(relayShareSessions)
+    .set({ expiresAt: new Date(Date.now() - 1) })
+    .where(eq(relayShareSessions.userId, "user_old"));
+  const acting = [
+    ["POST", participants, { displayName: "Ada" }],
+    ["POST", claimPath, undefined],
+    ["PATCH", me, { displayName: "Ada" }],
+    ["GET", comments, undefined],
+    ["PUT", path, mark],
+    ["PUT", client(), mark],
+    ["DELETE", path, undefined],
+  ] as const;
+  for (const gone of [unknown, lapsed]) {
+    // The link's own routes never read a session.
+    await send(200, "GET", view, { ...a.link, ...gone });
+    expect(await send(200, "GET", file, { ...a.link, ...gone })).toBe(pdf);
+    // A session the service does not know is no guest, even beside a participant token that works.
+    for (const [method, route, body] of acting)
+      for (const headers of [
+        { ...a.link, ...gone },
+        { ...guest, ...gone },
+      ])
+        expect(await send(401, method, route, headers, body)).toEqual({
+          error: "This sign-in has ended. Sign in again.",
+          code: "signed_out",
+        });
+    // The link is checked first, and a route the guest API does not have stays unknown.
+    for (const [method, route, body] of acting) {
+      await send(404, method, route, gone, body);
+      await send(404, method, route, { "X-Share-Token": "x".repeat(22), ...gone }, body);
+    }
+    for (const method of ["GET", "POST", "DELETE"])
+      await send(404, method, "/api/s/unknown", { ...a.link, ...gone });
+  }
+  // None of that wrote anything: the guest joined and commented.
+  expect((await a.changes()).cursor).toBe(2);
+
+  // A malformed header is no header: the request is the guest's, or nobody's.
+  const malformed = { "X-Account-Session": "not a session token" };
+  expect((await send(200, "GET", comments, { ...guest, ...malformed })).comments).toHaveLength(1);
+  for (const [method, route, body] of acting.slice(1))
+    await send(404, method, route, { ...a.link, ...malformed }, body);
+  const another = await send(
+    201,
+    "POST",
+    participants,
+    { ...a.link, ...malformed },
+    {
+      displayName: "Bo",
+    },
+  );
+  expect(another.participantToken).toMatch(/^[\w-]{43}$/);
+
+  // An account that has not commented here has an empty list and nothing to change.
+  const here = { ...a.link, ...ada };
+  const { cursor } = await a.changes();
+  expect(await send(200, "GET", comments, here)).toEqual({
+    participant: null,
+    comments: [],
+    next: null,
+  });
+  await send(400, "GET", comments + "?limit=0", here);
+  await send(400, "GET", comments + "?after=cmt_" + "a".repeat(20), here);
+  // The session wins over the guest's token beside it, so the guest's comment is not in reach.
+  for (const headers of [here, { ...guest, ...ada }]) {
+    await send(404, "PATCH", me, headers, { displayName: "Ada" });
+    await send(404, "PUT", path, headers, mark);
+    await send(404, "PUT", path, headers, "bad json");
+    await send(404, "DELETE", path, headers);
+  }
+  expect((await a.changes()).cursor).toBe(cursor);
+  expect((await send(200, "GET", comments, guest)).comments).toMatchObject([{ body: "Expand" }]);
+
+  // An ended share answers first, to a session it knows and to one it does not.
+  const b = await create();
+  await db
+    .update(relayShares)
+    .set({ expiresAt: new Date(Date.now() - 1) })
+    .where(eq(relayShares.id, b.shareId));
+  await send(204, "POST", a.path + "/revoke", a.author);
+  for (const [method, route, body] of acting)
+    for (const session of [unknown, lapsed, ada]) {
+      expect((await send(410, method, route, { ...a.link, ...session }, body)).code).toBe(
+        "revoked",
+      );
+      expect((await send(410, method, route, { ...b.link, ...session }, body)).code).toBe(
+        "expired",
+      );
+    }
+});
+
+it("gives an account one participant per share, on every device, ahead of a participant token", async () => {
+  const a = await create();
+  const b = await create("other");
+  await a.upload();
+  await b.upload(other);
+  const ada = await signInAs("user_ada", "Ada Lovelace", "ada@example.org");
+  const here = { ...a.link, ...ada };
+
+  // The first comment while signed in: the participant is the account's, with no token.
+  const joined = await send(201, "POST", participants, here, { displayName: " Ada\n Lovelace " });
+  expect(joined).toEqual({
+    participantId: expect.stringMatching(/^prt_[a-z2-7]{20}$/),
+    displayName: "Ada Lovelace",
+  });
+  expect(await people()).toMatchObject([
+    {
+      id: joined.participantId,
+      tokenHash: null,
+      accountUserId: "user_ada",
+      accountEmail: "ada@example.org",
+      seq: 1,
+    },
+  ]);
+  const seen = { ...joined, email: "ada@example.org" };
+  expect(await a.changes()).toEqual({
+    changes: [{ type: "participant", seq: 1, participant: seen }],
+    participants: [],
+    cursor: 1,
+    more: false,
+  });
+
+  // A second device, or the same request again, gets that participant as it is.
+  const laptop = { ...a.link, ...(await signInAs("user_ada", "A. Lovelace", "new@example.org")) };
+  for (const headers of [here, laptop])
+    expect(await send(200, "POST", participants, headers, { displayName: "Someone" })).toEqual(
+      joined,
+    );
+  expect(await people()).toHaveLength(1);
+  expect((await a.changes()).cursor).toBe(1);
+  for (const body of [{ displayName: " " }, {}, "bad json"])
+    await send(400, "POST", participants, here, body);
+
+  // From there on the session works as a participant token does, from either device.
+  const path = client();
+  const created = await send(201, "PUT", path, here, mark);
+  expect(await send(200, "GET", comments, laptop)).toEqual({
+    participant: joined,
+    comments: [created],
+    next: null,
+  });
+  const edited = await send(200, "PUT", path, laptop, { ...mark, body: "From the laptop" });
+  expect(edited).toEqual({ ...created, body: "From the laptop", updatedAt: expect.any(String) });
+  const renamed = await send(200, "PATCH", me, laptop, { displayName: "Ada" });
+  expect(renamed).toEqual({ participantId: joined.participantId, displayName: "Ada" });
+  expect(await send(200, "GET", comments + "?limit=1", here)).toEqual({
+    participant: renamed,
+    comments: [edited],
+    next: null,
+  });
+  expect((await a.changes(1)).changes).toMatchObject([
+    { type: "comment", seq: 3, comment: { participantId: joined.participantId } },
+    { type: "participant", seq: 4, participant: { ...renamed, email: "ada@example.org" } },
+  ]);
+  await db.execute(
+    sql`update relay_share_participants set last_seen_at = now() - interval '2 minutes'`,
+  );
+  await send(200, "GET", comments, here);
+  expect(Date.now() - +(await person(joined.participantId)).lastSeenAt).toBeLessThan(60_000);
+
+  // A browser that also holds a guest's token is the account while it is signed in.
+  const guest = await a.join("Guest");
+  const theirs = client();
+  await send(201, "PUT", theirs, guest, mark);
+  const both = { ...guest, ...ada };
+  expect((await send(200, "GET", comments, both)).participant).toEqual(renamed);
+  await send(404, "DELETE", theirs, both);
+  const mine = await send(201, "PUT", theirs, both, { ...mark, body: "Mine" });
+  expect(await send(200, "POST", participants, both, { displayName: "Guest" })).toEqual(renamed);
+  expect((await send(200, "GET", comments, guest)).comments).toMatchObject([{ body: "Expand" }]);
+  await send(204, "DELETE", path, here);
+  expect((await send(409, "PUT", path, laptop, mark)).code).toBe("deleted");
+  expect((await send(200, "GET", comments, laptop)).comments).toEqual([mine]);
+
+  // The author sees the address the account had when it took the participant.
+  const bo = await signInAs("user_bo", "Bo", null);
+  const unverified = await send(
+    201,
+    "POST",
+    participants,
+    { ...a.link, ...bo },
+    {
+      displayName: "Bo",
+    },
+  );
+  expect((await send(200, "GET", a.path, a.author)).participants).toEqual([
+    { ...renamed, email: "ada@example.org", commentCount: 1, lastSeenAt: expect.any(String) },
+    {
+      participantId: expect.any(String),
+      displayName: "Guest",
+      email: null,
+      commentCount: 1,
+      lastSeenAt: expect.any(String),
+    },
+    { ...unverified, email: null, commentCount: 0, lastSeenAt: expect.any(String) },
+  ]);
+
+  // The same session is another participant on another share, and only with that share's link.
+  await send(404, "GET", comments, ada);
+  const there = { ...b.link, ...ada };
+  expect((await send(200, "GET", comments, there)).participant).toBeNull();
+  const elsewhere = await send(201, "POST", participants, there, { displayName: "Ada" });
+  expect(elsewhere.participantId).not.toBe(joined.participantId);
+  expect((await send(200, "GET", comments, there)).participant).toEqual(elsewhere);
+
+  // A full share takes no new account, and still knows the ones it has.
+  await db.execute(sql`insert into relay_share_participants (id,share_id,token_hash,display_name,seq)
+    select 'p'||i,${a.shareId},'hash'||i,'x',i from generate_series(1,197) i`);
+  const late = { ...a.link, ...(await signInAs("user_late")) };
+  expect((await send(429, "POST", participants, late, { displayName: "Late" })).code).toBe(
+    "quota_exceeded",
+  );
+  expect(await send(200, "POST", participants, here, { displayName: "Ada" })).toEqual(renamed);
+});
+
+it("counts a signed-in reviewer's writes against their session", async () => {
+  const a = await create();
+  await a.upload();
+  const ada = await signInAs("user_ada");
+  const here = { ...a.link, ...ada };
+  const guest = await a.join("Guest");
+  const key = sha(ada["X-Account-Session"]);
+  const path = client();
+  const calls = async (run: () => Promise<unknown>) => {
+    limited.length = 0;
+    await run();
+    return [...limited];
+  };
+  const from = { "cf-connecting-ip": "203.0.113.7" };
+  // Joining too: unlike a guest, the account is known before it has a participant.
+  expect(
+    await calls(() =>
+      send(201, "POST", participants, { ...here, ...from }, { displayName: "Ada" }),
+    ),
+  ).toEqual([
+    ["ip", "203.0.113.7"],
+    ["participant", key],
+  ]);
+  for (const write of [
+    () => send(201, "PUT", path, here, mark),
+    () => send(200, "PATCH", me, here, { displayName: "Ada L." }),
+    () => send(204, "DELETE", path, here),
+    // Taking over a guest is the account's request, whichever token comes with it.
+    () => send(200, "POST", claimPath, { ...guest, ...ada }),
+    () => send(200, "POST", claimPath, here),
+  ])
+    expect(await calls(write)).toEqual([
+      ["ip", "loopback"],
+      ["participant", key],
+    ]);
+  expect(await calls(() => send(200, "GET", comments, here))).toEqual([]);
+  // A guest who joins still counts by address alone.
+  expect(await calls(() => a.join("Bo"))).toEqual([["ip", "loopback"]]);
+  for (blocked of ["ip", "participant"]) {
+    for (const [method, route, body] of [
+      ["POST", participants, { displayName: "Ada" }],
+      ["POST", claimPath, undefined],
+      ["PATCH", me, { displayName: "Ada" }],
+      ["PUT", client(), mark],
+      ["DELETE", path, undefined],
+    ] as const)
+      expect((await send(429, method, route, here, body)).code).toBe("rate_limited");
+    await send(200, "GET", comments, here);
+  }
+});
+
+it("makes the browser's guest the account's participant when a signed-in reviewer opens the share", async () => {
+  const a = await create();
+  const b = await create("other");
+  await a.upload();
+  await b.upload(other);
+  const ada = await signInAs("user_ada", "Ada Lovelace", "ada@example.org");
+  const here = { ...a.link, ...ada };
+  const guest = await a.join("Guest");
+  const outsider = await b.join("Elsewhere");
+  const kept = client();
+  const dropped = client();
+  const comment = await send(201, "PUT", kept, guest, mark);
+  await send(201, "PUT", dropped, guest, mark);
+  await send(204, "DELETE", dropped, guest);
+  const { cursor } = await a.changes();
+  expect(cursor).toBe(4);
+
+  // Claiming needs a session, like any other credential a route requires.
+  for (const headers of [guest, a.link, ada]) await send(404, "POST", claimPath, headers);
+  // The account has not commented here, and a token that names no guest of this share is ignored.
+  for (const token of ["x".repeat(43), outsider["X-Participant-Token"], "malformed"])
+    expect(await send(200, "POST", claimPath, { ...here, "X-Participant-Token": token })).toEqual({
+      participant: null,
+    });
+  expect(await send(200, "POST", claimPath, here)).toEqual({ participant: null });
+  expect((await a.changes()).cursor).toBe(cursor);
+  const guestId = (await send(200, "GET", comments, guest)).participant.participantId;
+  const before = await person(guestId);
+  expect(before.tokenHash).toBe(sha(guest["X-Participant-Token"]));
+
+  // The guest keeps its id, name and comments, and gets the account in place of its token.
+  const claimed = await send(200, "POST", claimPath, { ...guest, ...ada });
+  expect(claimed).toEqual({ participant: { participantId: guestId, displayName: "Guest" } });
+  expect(await person(guestId)).toEqual({
+    ...before,
+    tokenHash: null,
+    accountUserId: "user_ada",
+    accountEmail: "ada@example.org",
+    seq: cursor + 1,
+    lastSeenAt: expect.any(Date),
+  });
+  // The author learns the address; the comments are as they were.
+  expect(await a.changes(cursor)).toEqual({
+    changes: [
+      {
+        type: "participant",
+        seq: cursor + 1,
+        participant: { ...claimed.participant, email: "ada@example.org" },
+      },
+    ],
+    participants: [],
+    cursor: cursor + 1,
+    more: false,
+  });
+
+  // The token opens nothing any more. The session opens what it opened.
+  for (const [method, route, body] of [
+    ["GET", comments, undefined],
+    ["PATCH", me, { displayName: "Guest again" }],
+    ["PUT", kept, mark],
+    ["PUT", client(), mark],
+    ["DELETE", kept, undefined],
+  ] as const)
+    await send(404, method, route, guest, body);
+  expect(await send(200, "GET", comments, here)).toEqual({
+    participant: claimed.participant,
+    comments: [comment],
+    next: null,
+  });
+  expect((await send(200, "PUT", kept, here, { ...mark, body: "Signed in" })).commentId).toBe(
+    comment.commentId,
+  );
+  expect((await send(409, "PUT", dropped, here, mark)).code).toBe("deleted");
+
+  // Claiming again, with the spent token or without one, answers the same and records nothing.
+  const after = (await a.changes()).cursor;
+  for (const headers of [{ ...guest, ...ada }, here])
+    expect(await send(200, "POST", claimPath, headers)).toEqual(claimed);
+  expect((await a.changes()).cursor).toBe(after);
+  // The other share and its guest are untouched.
+  expect((await send(200, "GET", comments, outsider)).participant.displayName).toBe("Elsewhere");
+  expect(await send(200, "POST", claimPath, { ...b.link, ...ada })).toEqual({ participant: null });
+});
+
+it("moves a guest's comments to the participant the account already has and removes the guest", async () => {
+  const a = await create();
+  await a.upload();
+  const ada = await signInAs("user_ada", "Ada Lovelace", "ada@example.org");
+  const here = { ...a.link, ...ada };
+  // The phone commented signed in. Sequence 1 and 2.
+  const own = await send(201, "POST", participants, here, { displayName: "Ada" });
+  const shared = client();
+  const mine = await send(201, "PUT", shared, here, { ...mark, body: "From the phone" });
+  // The laptop commented as a guest, under a client id the phone also used. Sequence 3 to 8.
+  const guest = await a.join("Laptop guest");
+  const [second, removed] = [client(), client()];
+  const first = await send(201, "PUT", shared, guest, { ...mark, body: "First" });
+  const tombstone = await send(201, "PUT", removed, guest, { ...mark, body: "Removed" });
+  const other = await send(201, "PUT", second, guest, { ...mark, page: 1, body: "Second" });
+  await send(204, "DELETE", removed, guest);
+  const edited = await send(200, "PUT", shared, guest, { ...mark, body: "First, edited" });
+  const guestId = (await send(200, "GET", comments, guest)).participant.participantId;
+  const { cursor } = await a.changes();
+  expect(cursor).toBe(8);
+  const ownBefore = await person(own.participantId);
+
+  // Signing in on the laptop: the account's participant answers, under its own name.
+  expect(await send(200, "POST", claimPath, { ...guest, ...ada })).toEqual({ participant: own });
+
+  // The author gets every comment of the guest again, deleted ones too, under the account's
+  // participant: new sequence numbers in the order of the old ones (6, 7 and 8).
+  const state = (
+    { clientId: _, ...comment }: Record<string, unknown>,
+    deletedAt: unknown = null,
+  ) => ({
+    ...comment,
+    participantId: own.participantId,
+    deletedAt,
+  });
+  const seen = { ...own, email: "ada@example.org" };
+  expect(await a.changes(cursor)).toEqual({
+    changes: [
+      { type: "comment", seq: 9, comment: state(other) },
+      {
+        type: "comment",
+        seq: 10,
+        comment: state(
+          { ...tombstone, body: "", quote: "", updatedAt: expect.any(String) },
+          expect.any(String),
+        ),
+      },
+      { type: "comment", seq: 11, comment: state(edited) },
+    ],
+    participants: [seen],
+    cursor: 11,
+    more: false,
+  });
+  // The guest is gone from the feed and the list; the account's participant did not change.
+  const feed = await a.changes();
+  expect(
+    feed.changes.map((change: { type: string; seq: number }) => [change.type, change.seq]),
+  ).toEqual([
+    ["participant", 1],
+    ["comment", 2],
+    ["comment", 9],
+    ["comment", 10],
+    ["comment", 11],
+  ]);
+  expect(JSON.stringify(feed)).not.toContain(guestId);
+  expect(await people()).toEqual([ownBefore]);
+  expect((await send(200, "GET", a.path, a.author)).participants).toEqual([
+    { ...seen, commentCount: 3, lastSeenAt: expect.any(String) },
+  ]);
+
+  // Nothing is dropped. The moved comment whose client id was taken has a new one.
+  const list = await send(200, "GET", comments, here);
+  expect(list.participant).toEqual(own);
+  expect(list.comments).toHaveLength(3);
+  expect(list.comments).toContainEqual(mine);
+  expect(list.comments).toContainEqual(other);
+  const moved = list.comments.find(
+    (comment: { commentId: string }) => comment.commentId === first.commentId,
+  );
+  expect(moved).toEqual({ ...edited, clientId: expect.any(String) });
+  expect(moved.clientId).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  );
+  expect(moved.clientId).not.toBe(mine.clientId);
+  // Each client id names one comment: the phone's under the shared one, the moved under its new one.
+  expect((await send(200, "PUT", shared, here, { ...mark, body: "Phone, edited" })).commentId).toBe(
+    mine.commentId,
+  );
+  expect(
+    (await send(200, "PUT", comments + "/" + moved.clientId, here, { ...mark, body: "Laptop" }))
+      .commentId,
+  ).toBe(first.commentId);
+  // A deleted comment's client id stays taken.
+  expect((await send(409, "PUT", removed, here, mark)).code).toBe("deleted");
+
+  // The guest's token is spent, and claiming again changes nothing.
+  await send(404, "GET", comments, guest);
+  await send(404, "PUT", second, guest, mark);
+  const after = (await a.changes()).cursor;
+  for (const headers of [{ ...guest, ...ada }, here])
+    expect(await send(200, "POST", claimPath, headers)).toEqual({ participant: own });
+  expect((await a.changes()).cursor).toBe(after);
+
+  // A guest who never commented is removed, and leaves nothing in the feed: the two
+  // saves above took 12 and 13, and the guest's own entry (14) went with it.
+  const silent = await a.join("Silent");
+  expect(await send(200, "POST", claimPath, { ...silent, ...ada })).toEqual({ participant: own });
+  expect(await people()).toHaveLength(1);
+  expect((await a.changes()).changes.map((change: { seq: number }) => change.seq)).toEqual([
+    1, 9, 10, 12, 13,
+  ]);
+});
+
+it("moves any number of comments in the same statements, past the comment limit", async () => {
+  // A guest with `size` comments, half of them under client ids the account's participant uses.
+  const merge = async (size: number) => {
+    const a = await create();
+    await a.upload();
+    const ada = await signInAs("user_" + size);
+    const own = await send(
+      201,
+      "POST",
+      participants,
+      { ...a.link, ...ada },
+      { displayName: "Ada" },
+    );
+    const guest = await a.join("Guest");
+    const guestId = (await send(200, "GET", comments, guest)).participant.participantId;
+    const insert = (prefix: string, participantId: string, count: number) =>
+      db.execute(sql`insert into relay_share_comments
+        (id,share_id,participant_id,client_id,page,rect,rects,quote,body,seq,deleted_at)
+        select ${prefix}||i, ${a.shareId}, ${participantId},
+          ('00000000-0000-4000-8000-'||lpad(i::text, 12, '0'))::uuid, 0, '[0,0,1,1]', '[]', '',
+          i::text, 1000 + i, case when i % 7 = 0 then now() end
+        from generate_series(1, ${count}::int) i`);
+    await insert(a.shareId + "g", guestId, size);
+    await insert(a.shareId + "o", own.participantId, Math.floor(size / 2));
+    await db.update(relayShares).set({ nextSeq: 5000 }).where(eq(relayShares.id, a.shareId));
+    statements.length = 0;
+    await send(200, "POST", claimPath, { ...guest, ...ada });
+    const sent = statements.length;
+    const rows = await db
+      .select()
+      .from(relayShareComments)
+      .where(eq(relayShareComments.shareId, a.shareId));
+    // Every comment is the account's now, each under a client id of its own.
+    expect(rows).toHaveLength(size + Math.floor(size / 2));
+    expect(new Set(rows.map((row) => row.participantId))).toEqual(new Set([own.participantId]));
+    expect(new Set(rows.map((row) => row.clientId)).size).toBe(rows.length);
+    // The moved ones follow the share's counter in the order they had (their text is their old place).
+    const moved = rows.filter((row) => row.id.startsWith(a.shareId + "g"));
+    expect(moved.every((row) => row.seq === 5000 + Number(row.body))).toBe(true);
+    expect(moved.filter((row) => row.deletedAt).length).toBe(Math.floor(size / 7));
+    expect((await a.changes(5000 + size - 1)).cursor).toBe(5000 + size);
+    return { sent, a, here: { ...a.link, ...ada } };
+  };
+  const few = await merge(3);
+  const many = await merge(limits.commentsPerParticipant);
+  expect(many.sent).toBe(few.sent);
+
+  // The limit did not stop the move. It stops new comments, not saves to the ones there.
+  expect((await send(429, "PUT", client(), many.here, mark)).code).toBe("quota_exceeded");
+  const existing = comments + "/00000000-0000-4000-8000-" + "1".padStart(12, "0");
+  expect((await send(200, "PUT", existing, many.here, { ...mark, body: "Edited" })).body).toBe(
+    "Edited",
+  );
+  await send(201, "PUT", client(), few.here, mark);
+});
+
+it("deletes expired sessions when it cleans up", async () => {
+  const live = await signInAs("user_ada");
+  const lapsed = await signInAs("user_bo");
+  await db
+    .update(relayShareSessions)
+    .set({ expiresAt: new Date(Date.now() - 1) })
+    .where(eq(relayShareSessions.userId, "user_bo"));
+  await runGc();
+  expect((await db.select().from(relayShareSessions)).map((row) => row.userId)).toEqual([
+    "user_ada",
+  ]);
+  expect((await send(200, "GET", accountPath, live)).account).not.toBeNull();
+  expect((await send(200, "GET", accountPath, lapsed)).account).toBeNull();
+  // A session ends ninety days after it began.
+  await runGc(new Date(Date.now() + (limits.sessionDays - 1) * day));
+  expect(await db.select().from(relayShareSessions)).toHaveLength(1);
+  await runGc(new Date(Date.now() + limits.sessionDays * day));
+  expect(await db.select().from(relayShareSessions)).toEqual([]);
+});
+
+it("forgets a deleted account as a reviewer: its sessions end and its comments stay without its address", async () => {
+  const a = await create("owner");
+  const c = await create("third");
+  const own = await create("user_ada");
+  for (const share of [a, c, own]) await share.upload();
+  const ada = await signInAs("user_ada", "Ada Lovelace", "ada@example.org");
+  const laptop = await signInAs("user_ada", "Ada Lovelace", "ada@example.org");
+  const bo = await signInAs("user_bo", "Bo", "bo@example.org");
+  // Ada reviewed two papers of other people and her own. Bo and a guest reviewed the first too.
+  const join = (share: typeof a, session: object, displayName: string) =>
+    send(201, "POST", participants, { ...share.link, ...session }, { displayName });
+  const onA = await join(a, ada, "Ada");
+  const path = client();
+  await send(201, "PUT", path, { ...a.link, ...ada }, mark);
+  const guest = await a.join("Guest");
+  const boOnA = await join(a, bo, "Bo");
+  // On the second paper she was a guest first.
+  const guestOnC = await c.join("Ada as guest");
+  const { participant: onC } = await send(200, "POST", claimPath, { ...guestOnC, ...laptop });
+  await join(own, ada, "Ada");
+  const cursor = { a: (await a.changes()).cursor, c: (await c.changes()).cursor };
+  const others = async () =>
+    (await people()).filter(
+      (row) =>
+        row.accountUserId !== "user_ada" &&
+        row.id !== onA.participantId &&
+        row.id !== onC.participantId,
+    );
+  const untouched = await others();
+  expect(untouched).toHaveLength(2);
+  const written = await db.select().from(relayShareComments);
+  const forget = (extra = Effect.void as Effect.Effect<void, string>) =>
+    Effect.runPromise(
+      transaction((tx) =>
+        Effect.gen(function* () {
+          yield* deleteAccountShares(tx, "user_ada");
+          yield* extra;
+        }),
+      ).pipe(Effect.exit),
+    );
+
+  // With the rest of the account's deletion or not at all.
+  await forget(Effect.fail("rollback"));
+  expect((await send(200, "GET", accountPath, ada)).account).not.toBeNull();
+  expect((await a.changes()).cursor).toBe(cursor.a);
+  expect(await db.select().from(relayShareSessions)).toHaveLength(3);
+
+  await forget();
+  // Her sessions are gone from every device, and Bo's is not.
+  expect((await db.select().from(relayShareSessions)).map((row) => row.userId)).toEqual([
+    "user_bo",
+  ]);
+  for (const session of [ada, laptop]) {
+    expect(await send(200, "GET", accountPath, session)).toEqual({ signIn, account: null });
+    expect((await send(401, "GET", comments, { ...a.link, ...session })).code).toBe("signed_out");
+  }
+  await send(404, "GET", view, own.link);
+
+  // Each author's next pull shows the reviewer without an address. The comments stay.
+  expect(await a.changes(cursor.a)).toEqual({
+    changes: [{ type: "participant", seq: cursor.a + 1, participant: { ...onA, email: null } }],
+    participants: [],
+    cursor: cursor.a + 1,
+    more: false,
+  });
+  expect(await c.changes(cursor.c)).toEqual({
+    changes: [{ type: "participant", seq: cursor.c + 1, participant: { ...onC, email: null } }],
+    participants: [],
+    cursor: cursor.c + 1,
+    more: false,
+  });
+  expect((await send(200, "GET", a.path, a.author)).participants).toEqual([
+    { ...onA, email: null, commentCount: 1, lastSeenAt: expect.any(String) },
+    {
+      participantId: expect.any(String),
+      displayName: "Guest",
+      email: null,
+      commentCount: 0,
+      lastSeenAt: expect.any(String),
+    },
+    { ...boOnA, email: "bo@example.org", commentCount: 0, lastSeenAt: expect.any(String) },
+  ]);
+  expect(await db.select().from(relayShareComments)).toEqual(
+    written.filter((row) => row.shareId !== own.shareId),
+  );
+  // No account and no token: no one can change those comments any more.
+  for (const id of [onA.participantId, onC.participantId])
+    expect(await person(id)).toMatchObject({
+      tokenHash: null,
+      accountUserId: null,
+      accountEmail: null,
+    });
+  // Other reviewers are as they were, and still themselves.
+  expect(await others()).toEqual(untouched);
+  expect((await send(200, "GET", comments, { ...a.link, ...bo })).participant).toEqual(boOnA);
+  expect((await send(200, "GET", comments, guest)).participant.displayName).toBe("Guest");
+
+  // The deletion is retried until it settles: another pass changes nothing.
+  await forget();
+  expect([(await a.changes()).cursor, (await c.changes()).cursor]).toEqual([
+    cursor.a + 1,
+    cursor.c + 1,
+  ]);
+});
+
+it("logs nothing about who signs in when a request fails", async () => {
+  const messages: unknown[] = [];
+  const logger = Logger.make(({ logLevel, message }) => {
+    if (logLevel === "Error") messages.push(message);
+  });
+  const identity = { userId: "user_secret", name: "Private Name", email: "private@example.org" };
+  identities.set("private-code", identity);
+  const broken: Service = {
+    ...service,
+    account: service.account,
+    transaction: () =>
+      Effect.fail(new SqlError({ reason: new ConnectionError({ cause: new Error("driver") }) })),
+  };
+  const session = "s".repeat(43);
+  for (const request of [
+    new Request(origin + sessionPath + "?code=private-code", {
+      method: "POST",
+      body: JSON.stringify({ code: "private-code", verifier }),
+    }),
+    new Request(origin + accountPath, { headers: { "X-Account-Session": session } }),
+    new Request(origin + sessionPath, {
+      method: "DELETE",
+      headers: { "X-Account-Session": session },
+    }),
+  ]) {
+    const response = await Effect.runPromise(
+      handle(broken, request).pipe(Effect.provide(Logger.layer([logger]))),
+    );
+    expect(response.status).toBe(500);
+    expect(response.body).toBeNull();
+  }
+  expect(messages).toHaveLength(3);
+  const logs = JSON.stringify(messages);
+  expect(logs).toContain("SqlError.ConnectionError");
+  for (const value of ["private-code", verifier, session, sha(session), ...Object.values(identity)])
+    expect(logs).not.toContain(value);
 });

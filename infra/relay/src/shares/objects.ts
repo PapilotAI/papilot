@@ -18,6 +18,7 @@ import {
   type Share,
   type Transaction,
 } from "./core.ts";
+import { deleteExpiredSessions } from "./sessions.ts";
 
 export interface Objects {
   /** Store the stream and return its size. Reject a SHA-256 mismatch with a Failure, storing nothing. */
@@ -141,6 +142,7 @@ export const collect = Effect.fnUntraced(function* (
 ) {
   const queue = yield* transaction((db) =>
     Effect.gen(function* () {
+      yield* deleteExpiredSessions(db, now);
       const expired = yield* db
         .select({ id: shares.id })
         .from(shares)

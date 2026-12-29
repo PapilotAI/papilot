@@ -2479,17 +2479,6 @@ function extractClerkErrorDetail(cause: unknown): string | null {
   return null;
 }
 
-function decodeClerkFrontendApiOrigin(publishableKey: string): string {
-  const parts = publishableKey.trim().split("_");
-  const encoded = parts.slice(2).join("_");
-  if (!encoded) throw new Error("Invalid Clerk publishable key.");
-  const decoded = atob(encoded).replace(/\$+$/, "").trim();
-  if (!decoded) throw new Error("Invalid Clerk publishable key host.");
-  return decoded.startsWith("http://") || decoded.startsWith("https://")
-    ? decoded.replace(/\/+$/, "")
-    : `https://${decoded}`;
-}
-
 async function clerkFapiPost(
   fapiOrigin: string,
   path: string,
@@ -2544,7 +2533,7 @@ async function withClerkNativeFapiSession<T>(
     secretKey: Redacted.value(config.clerkSecretKey),
     publishableKey: config.clerkPublishableKey,
   });
-  const fapiOrigin = decodeClerkFrontendApiOrigin(config.clerkPublishableKey);
+  const fapiOrigin = RelayConfiguration.clerkFrontendApiOrigin(config.clerkPublishableKey);
   const signInToken = await client.signInTokens.createSignInToken({
     userId,
     expiresInSeconds: 120,
