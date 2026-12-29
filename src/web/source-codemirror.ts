@@ -332,15 +332,30 @@ export function changedLines(base: Text, doc: Text, chunks = Chunk.build(base, d
   });
 }
 
+function mapPosition(fromDoc: Text, toDoc: Text, pos: number) {
+  let delta = 0;
+  for (const chunk of Chunk.build(fromDoc, toDoc)) {
+    if (pos < chunk.fromA) break;
+    if (pos <= chunk.toA) return Math.min(chunk.fromB + (pos - chunk.fromA), chunk.toB);
+    delta = chunk.toB - chunk.toA;
+  }
+  return Math.max(0, Math.min(toDoc.length, pos + delta));
+}
+
 export const markCompileBase = StateEffect.define<void>();
 export const setProblemLines = StateEffect.define<number[]>();
-export const problemPositions = StateField.define<{ source: number[]; positions: number[]; compileDoc: Text; compileMap: ChangeDesc }>({
+export const problemPositions = StateField.define<{ source: number[]; positions: number[]; compileDoc: Text; compileMap: ChangeDesc | null }>({
   create: state => ({ source: [], positions: [], compileDoc: state.doc, compileMap: ChangeSet.empty(state.doc.length) }),
   update(value, tr) {
     let { source, positions, compileDoc, compileMap } = value;
     if (tr.docChanged) {
-      positions = positions.map(pos => tr.changes.mapPos(pos, 1));
-      compileMap = compileMap.composeDesc(tr.changes);
+      if (tr.isUserEvent('input.replace')) {
+        positions = positions.map(pos => mapPosition(tr.startState.doc, tr.newDoc, pos));
+        compileMap = null;
+      } else {
+        positions = positions.map(pos => tr.changes.mapPos(pos, 1));
+        compileMap = compileMap ? compileMap.composeDesc(tr.changes) : null;
+      }
     }
     for (const effect of tr.effects) {
       if (effect.is(markCompileBase)) {
@@ -350,7 +365,10 @@ export const problemPositions = StateField.define<{ source: number[]; positions:
         source = effect.value;
         positions = source
           .filter(n => n >= 1 && n <= compileDoc.lines)
-          .map(n => compileMap.mapPos(compileDoc.line(n).from, 1));
+          .map(n => {
+            const offset = compileDoc.line(n).from;
+            return compileMap ? compileMap.mapPos(offset, 1) : mapPosition(compileDoc, tr.newDoc, offset);
+          });
       }
     }
     if (source === value.source && positions === value.positions && compileDoc === value.compileDoc && compileMap === value.compileMap) return value;
@@ -358,24 +376,52 @@ export const problemPositions = StateField.define<{ source: number[]; positions:
   },
 });
 
-// Sample non-empty search match offsets for the overview ruler, skipping at
-// most one band per line while advancing past zero-width matches on the same line.
-export function searchMarkOffsets(state: EditorState, query = getSearchQuery(state)): number[] {
-  if (!query.valid) return [];
+const SEARCH_SLICE = 64_000;
+
+// Scan at most one time-bounded slice of non-empty search matches, aligned to
+// line boundaries so normal queries never split across chunks and absent
+// queries on multi-MB files never block a frame.
+export function scanSearchSlice(
+  state: EditorState,
+  from: number,
+  offsets: number[],
+  query = getSearchQuery(state),
+  budgetMs = 8,
+): { nextFrom: number; done: boolean } {
+  if (!query.valid) return { nextFrom: state.doc.length + 1, done: true };
   const { doc } = state, stride = Math.max(1, Math.floor(doc.lines / 600));
-  const offsets: number[] = [], started = performance.now();
-  for (let from = 0; from <= doc.length;) {
-    if (offsets.length >= 600 || performance.now() - started > 16) break;
-    const match = query.getCursor(state, from).next();
-    if (match.done) break;
-    if (match.value.from < match.value.to) {
-      offsets.push(match.value.from);
-      const nextLine = doc.lineAt(match.value.from).number + stride;
-      if (nextLine > doc.lines) break;
-      from = Math.max(match.value.to, doc.line(nextLine).from);
-    } else {
-      from = match.value.from + 1;
+  const started = performance.now();
+  while (from <= doc.length && offsets.length < 600) {
+    const sliceEnd = doc.lineAt(Math.min(doc.length, from + SEARCH_SLICE)).to;
+    let pos = from;
+    while (pos <= sliceEnd && offsets.length < 600) {
+      const match = query.getCursor(state, pos, sliceEnd).next();
+      if (match.done) break;
+      if (match.value.from < match.value.to) {
+        offsets.push(match.value.from);
+        const nextLine = doc.lineAt(match.value.from).number + stride;
+        if (nextLine > doc.lines) return { nextFrom: doc.length + 1, done: true };
+        pos = Math.max(match.value.to, doc.line(nextLine).from);
+      } else {
+        pos = match.value.from + 1;
+      }
+      if (performance.now() - started >= budgetMs) return { nextFrom: pos, done: false };
     }
+    from = sliceEnd + 1;
+    if (from > doc.length || offsets.length >= 600) return { nextFrom: doc.length + 1, done: true };
+    if (performance.now() - started >= budgetMs) return { nextFrom: from, done: false };
+  }
+  return { nextFrom: doc.length + 1, done: true };
+}
+
+// Synchronous helper for small documents and unit tests.
+export function searchMarkOffsets(state: EditorState, query = getSearchQuery(state)): number[] {
+  const offsets: number[] = [];
+  let cursor = 0;
+  for (let steps = 0; steps < 64; steps++) {
+    const { nextFrom, done } = scanSearchSlice(state, cursor, offsets, query, 16);
+    if (done) break;
+    cursor = nextFrom;
   }
   return offsets;
 }
@@ -392,6 +438,7 @@ function changeRuler() {
     private grab = 0;
     private fadeTimer?: number;
     private searchTimer?: number;
+    private searchToken = 0;
     private searchOffsets: number[] = [];
 
     constructor(readonly view: EditorView) {
@@ -423,30 +470,51 @@ function changeRuler() {
         event.preventDefault();
         view.scrollDOM.scrollBy(event.deltaX * unit, event.deltaY * unit);
       };
-      this.syncSearch(true);
+      this.syncSearch();
       this.draw();
     }
 
-    private syncSearch(immediate: boolean) {
-      const win = this.track.ownerDocument.defaultView;
-      win?.clearTimeout(this.searchTimer);
+    private cancelSearch() {
+      this.searchToken++;
+      this.track.ownerDocument.defaultView?.clearTimeout(this.searchTimer);
       this.searchTimer = undefined;
+    }
+
+    private syncSearch() {
+      this.cancelSearch();
       const { state } = this.view;
       if (!searchPanelOpen(state) || !this.track.offsetWidth) {
         this.searchOffsets = [];
         return;
       }
-      if (!immediate && state.doc.length > 100_000 && win) {
+      const win = this.track.ownerDocument.defaultView;
+      const query = getSearchQuery(state);
+      if (!query.valid) {
+        this.searchOffsets = [];
+        return;
+      }
+      const token = this.searchToken;
+      const runSlice = (cursor: number, offsets: number[]) => {
+        if (token !== this.searchToken || !this.track.isConnected || !this.track.offsetWidth) return;
+        const { nextFrom, done } = scanSearchSlice(this.view.state, cursor, offsets, query, 8);
+        this.searchOffsets = offsets;
+        this.draw();
+        if (!done && win) {
+          this.searchTimer = win.setTimeout(() => {
+            this.searchTimer = undefined;
+            runSlice(nextFrom, offsets);
+          }, 0);
+        }
+      };
+      if (state.doc.length > 100_000 && win) {
         this.searchOffsets = [];
         this.searchTimer = win.setTimeout(() => {
           this.searchTimer = undefined;
-          if (!this.track.isConnected || !this.track.offsetWidth) return;
-          this.searchOffsets = searchMarkOffsets(this.view.state);
-          this.draw();
+          runSlice(0, []);
         }, 120);
         return;
       }
-      this.searchOffsets = searchMarkOffsets(state);
+      runSlice(0, []);
     }
 
     private move(event: PointerEvent) {
@@ -473,7 +541,7 @@ function changeRuler() {
       const searchChanged = searchPanelOpen(state) !== searchPanelOpen(startState)
         || (searchPanelOpen(state) && (update.docChanged || getSearchQuery(state) !== getSearchQuery(startState)))
         || (update.geometryChanged && searchPanelOpen(state) && !this.searchOffsets.length && !this.searchTimer && Boolean(this.track.offsetWidth));
-      if (searchChanged) this.syncSearch(false);
+      if (searchChanged) this.syncSearch();
       if (update.docChanged || update.geometryChanged || update.heightChanged || baseMoved(update)
         || state.field(problemPositions) !== startState.field(problemPositions)
         || searchChanged) this.draw();
@@ -542,9 +610,8 @@ function changeRuler() {
     }
     destroy() {
       this.view.scrollDOM.removeEventListener('scroll', this.onScroll);
-      const win = this.track.ownerDocument.defaultView;
-      win?.clearTimeout(this.fadeTimer);
-      win?.clearTimeout(this.searchTimer);
+      this.track.ownerDocument.defaultView?.clearTimeout(this.fadeTimer);
+      this.cancelSearch();
       this.track.remove();
     }
   });

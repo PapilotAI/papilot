@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EditorState, Text } from '@codemirror/state';
 import { search, SearchQuery, setSearchQuery } from '@codemirror/search';
-import { barChanges, changeBars, markCompileBase, problemPositions, searchMarkOffsets, setBase, setProblemLines } from '../src/web/source-codemirror.ts';
+import { barChanges, changeBars, markCompileBase, problemPositions, scanSearchSlice, searchMarkOffsets, setBase, setProblemLines } from '../src/web/source-codemirror.ts';
 
 const text = (value: string) => Text.of(value.split('\n'));
 
@@ -58,6 +58,39 @@ test('problem positions follow edits before and after diagnostics arrive', () =>
   assert.deepEqual(marked.field(problemPositions).positions.map(pos => marked.doc.lineAt(pos).number), [4]);
   const inserted = marked.update({ changes: { from: 0, insert: 'top 1\ntop 2\n' } }).state;
   assert.deepEqual(inserted.field(problemPositions).positions.map(pos => inserted.doc.lineAt(pos).number), [6]);
+});
+
+test('problem positions survive whole-document draft restoration across file switches', () => {
+  const savedDoc = 'line 1\nline 2\nline 3\nline 4\nline 5';
+  const draftDoc = 'added\n' + savedDoc;
+  // Draft restored before diagnostics arrive (as when switching back to a file).
+  const loaded = EditorState.create({ doc: savedDoc, extensions: changeBars(text(savedDoc)) });
+  const restored = loaded.update({
+    changes: { from: 0, to: savedDoc.length, insert: draftDoc },
+    userEvent: 'input.replace',
+  }).state;
+  const marked = restored.update({ effects: setProblemLines.of([3]) }).state;
+  assert.deepEqual(marked.field(problemPositions).positions.map(pos => marked.doc.lineAt(pos).number), [4]);
+
+  // Existing diagnostics also survive a whole-document replacement.
+  const markedFirst = loaded.update({ effects: setProblemLines.of([3]) }).state;
+  const replacedAfter = markedFirst.update({
+    changes: { from: 0, to: savedDoc.length, insert: draftDoc },
+    userEvent: 'input.replace',
+  }).state;
+  assert.deepEqual(replacedAfter.field(problemPositions).positions.map(pos => replacedAfter.doc.lineAt(pos).number), [4]);
+});
+
+test('absent search slices yield within a tight budget on large documents', () => {
+  const big = EditorState.create({ doc: ('% prose line for benchmark\n').repeat(40_000), extensions: [search()] });
+  const query = new SearchQuery({ search: 'definitely_not_present_xyz' });
+  const offsets: number[] = [];
+  const started = performance.now();
+  const first = scanSearchSlice(big, 0, offsets, query, 8);
+  const elapsed = performance.now() - started;
+  assert.equal(offsets.length, 0);
+  assert.equal(first.done, false, 'large absent search yields before scanning the whole 1MB document');
+  assert.ok(elapsed < 100, `single slice stayed bounded (took ${elapsed.toFixed(1)}ms)`);
 });
 
 test('mixed zero-width regexes still collect real matches on the same line', () => {
