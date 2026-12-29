@@ -627,6 +627,61 @@ test('more than a hundred comments are placed in several requests, and a request
   } finally { await paper.close(); }
 });
 
+test('marked text that could not be read when its comment arrived is read again before it is placed', { skip, timeout: 300_000 }, async () => {
+  const paper = await sharePaper();
+  try {
+    const s = await shared(paper);
+    const second = await s.update();
+    const ada = await s.reviewer('Ada');
+    // The PDF reader fails for a while: here it refuses a mark as often as the test says, and counts what it is asked.
+    const manuscripts = paper.manuscripts, locate = manuscripts.locate.bind(manuscripts);
+    const failures = new Map<string, number>(), reads = new Map<string, number>();
+    manuscripts.locate = async (...args: Parameters<typeof locate>) => {
+      const mark = JSON.stringify(args[3]), left = failures.get(mark) ?? 0;
+      reads.set(mark, (reads.get(mark) ?? 0) + 1);
+      if (left > 0) { failures.set(mark, left - 1); throw new Error('The PDF reader stopped.'); }
+      return locate(...args);
+    };
+    const asked = (...rects: ShareRect[]) => rects.map(rect => reads.get(JSON.stringify(rect)) ?? 0);
+    // Another word of the zebra sentence, whose surroundings stay as they are in later versions.
+    const verb = await paper.wordRect(s.built.buildKey, 'mark');
+    reads.clear();
+    // Three comments on version 1 arrive while it fails: marked text it can read a moment later, marked text it
+    // still cannot read then, and a region, which is not found by its text.
+    failures.set(JSON.stringify(s.rects.zebra), 1).set(JSON.stringify(verb), 2).set(JSON.stringify(s.rects.final), 1);
+    const [moved, unread, region] = await ada.say(
+      { page: 0, rect: s.rects.zebra, body: 'Read at the second try.', version: 1 },
+      { page: 0, rect: verb, body: 'Not read at the second try either.', version: 1 },
+      { page: 0, rect: s.rects.final, rects: [], body: 'A region.', version: 1 });
+    assert.deepEqual(await s.sync(), { synced: 1, failed: 0, changes: 4 });
+    // Each is a note on its page of version 1, without the text it marks.
+    for (const made of [moved, unread, region]) {
+      const [note] = s.notesOf(made.clientId);
+      assert.deepEqual([note.key, note.page, note.quote, note.source], [s.built.buildKey, 0, '', null], note.comment);
+    }
+    // The first is read again on its own version, its text is kept, and it is placed on version 2 where its passage went.
+    assert.deepEqual([s.row(moved.clientId)!.quote, s.row(moved.clientId)!.placed_version], ['zebra', 2]);
+    assert.deepEqual(s.placements().map(placed => [placed.commentId, placed.version]), [[s.commentId(moved.clientId), 2]]);
+    assert.ok(at(s.placements()[0], second.zebra), JSON.stringify([s.placements()[0], second.zebra]));
+    // The second is read again, still in vain, and recorded as tried; the region is not read again.
+    assert.deepEqual([s.row(unread.clientId)!.quote, s.row(unread.clientId)!.placed_version], ['', 2]);
+    assert.deepEqual([s.row(region.clientId)!.quote, s.row(region.clientId)!.placed_version], ['', 2]);
+    assert.deepEqual(asked(s.rects.zebra, verb, s.rects.final), [2, 2, 1]);
+    assert.deepEqual(s.placementRequests(), [1]);
+    // Recorded for version 2, neither is read or looked for again by a pull.
+    await s.sync();
+    assert.deepEqual(asked(s.rects.zebra, verb, s.rects.final), [2, 2, 1]);
+    assert.deepEqual(s.placementRequests(), [1]);
+
+    // A third version, with the reader working: the text that was never read is read now, and placed there too.
+    const third = await s.update('Another paragraph in front.');
+    assert.deepEqual([s.row(unread.clientId)!.quote, s.row(unread.clientId)!.placed_version], ['mark', 3]);
+    assert.deepEqual(asked(s.rects.zebra, verb, s.rects.final), [2, 3, 1], 'text that is known is not read again');
+    assert.deepEqual(s.placements().filter(placed => placed.version === 3).map(placed => placed.commentId).sort(), [moved, unread].map(made => s.commentId(made.clientId)).sort());
+    assert.ok(at(s.placements().find(placed => placed.version === 3 && placed.commentId === s.commentId(moved.clientId))!, third.zebra));
+  } finally { await paper.close(); }
+});
+
 test('a comment whose own build or the latest version\'s build is gone is not looked for, and one on a build that is gone still arrives on its page', { skip, timeout: 300_000 }, async () => {
   const paper = await sharePaper();
   try {

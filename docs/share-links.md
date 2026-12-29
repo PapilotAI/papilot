@@ -382,7 +382,7 @@ share_link_notes     (share_id, comment_id, annotation_id, seq, body,
 
 A share has a `share_link_versions` row for each version, the first from the moment the share is stored. `build` records where that version's build is (`pdf`, `root`, `cwd`, `sourceDir`, and its folder in the build cache), so places on it can be located after a restart. Only the last version can be waiting for its upload (`uploaded_at` null, with why it last failed in `upload_error`). Until that upload has finished, the share's latest version is the last one uploaded: for the dialog, for reviewers and for placements.
 
-`share_link_notes` keeps for each comment the note it became, the change last applied (`seq`) and the reviewer's text last put on the note (`body`); the version it was made on with its mark there (`kind`, `page`, `rect`, `rects`) and the text that version's PDF has under the mark (`quote`), all set once; whether the reviewer took it back (`deleted`); and the latest version it was placed for (`placed_version`).
+`share_link_notes` keeps for each comment the note it became, the change last applied (`seq`) and the reviewer's text last put on the note (`body`); the version it was made on with its mark there (`kind`, `page`, `rect`, `rects`), set once; the text that version's PDF has under the mark (`quote`), read when the comment arrives or, when that failed, before it is placed; whether the reviewer took it back (`deleted`); and the latest version it was placed for (`placed_version`).
 
 ### Keeping the shared builds
 
@@ -428,6 +428,7 @@ After a version's upload has finished, and after each pull of an active share, c
 
 - A run takes every comment that the reviewer has not deleted, that was made on a version before the latest, and that is not yet recorded as placed for it (`placed_version`). What the author did with its note (deleted, edited, sent, resolved) does not matter: a placement is for the reviewer's view of their own comment.
 - Each is looked for in the latest version's PDF from its mark on the PDF of its own version and the text under it, by the rule that shows a note on a newer build (`PdfReader.place`).
+- That rule finds marked text by its words. A comment on marked text whose words could not be read when it arrived (its note has no quote) is read again on the build of its own version first, and the words are kept for later versions. While they still cannot be read, the comment is not found.
 - Places found go to the service in requests of at most 100 (`PUT …/versions/:n/placements`). Each comment is then recorded as placed for that version, found or not, and not looked for again until the link has a newer one.
 - A request that fails leaves its comments unrecorded, and the run after the next pull tries them again.
 - A comment whose own build or the latest version's build is no longer in the cache, or whose mark was not one its version can have, is recorded as tried.

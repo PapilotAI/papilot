@@ -365,10 +365,7 @@ export class ShareService {
       if (!version || !Number.isInteger(comment.page) || comment.page < 0 || comment.page >= version.page_count || !validRect(comment.rect)
         || rects.length > SHARE_LIMITS.rectsPerComment || !rects.every(validRect)) { placed.set(comment.commentId, null); continue; }
       try {
-        // After a restart, a version's build is where its row recorded it.
-        this.options.manuscripts.recall(projectId, version.build_key, buildOf(version));
-        // The reviewer's quote is only what their viewer read; the PDF says what is there.
-        const located = await this.options.manuscripts.locate(projectId, version.build_key, comment.page, comment.rect, rects, '', undefined, { point: comment.kind === 'point' });
+        const located = await this.locate(projectId, version, { kind: comment.kind, page: comment.page, rect: comment.rect, rects });
         placed.set(comment.commentId, { quote: located.quote || '', source: located.source ?? null });
       } catch {
         // A note without its source lines still carries the comment, as PDF import does.
@@ -402,6 +399,13 @@ export class ShareService {
       }
       this.db.prepare('UPDATE share_links SET cursor=MAX(cursor, ?) WHERE share_id=?').run(page.cursor, shareId);
     });
+  }
+
+  /** What a version's PDF has under a mark, and its source lines. The reviewer's quote is only what their viewer read; the PDF says what is there. */
+  private async locate(projectId: string, version: VersionRow, mark: { kind: string | null; page: number; rect: ShareRect; rects: ShareRect[] }) {
+    // After a restart, a version's build is where its row recorded it.
+    this.options.manuscripts.recall(projectId, version.build_key, buildOf(version));
+    return this.options.manuscripts.locate(projectId, version.build_key, mark.page, mark.rect, mark.rects, '', undefined, { point: mark.kind === 'point' });
   }
 
   // A reviewer's edit or deletion changes their note only while it still has
@@ -509,15 +513,23 @@ export class ShareService {
     const waiting = this.db.prepare('SELECT * FROM share_link_notes WHERE share_id=? AND deleted=0 AND version<? AND placed_version<? ORDER BY rowid')
       .all(shareId, latest.version, latest.version) as unknown as NoteRow[];
     if (!waiting.length) return;
-    const pdfs = new Map(versions.map(version => [version.version, buildOf(version).pdf])), target = pdfs.get(latest.version)!;
+    const own = new Map(versions.map(version => [version.version, version])), target = buildOf(latest).pdf;
     const there = new Map<string, boolean>(), exists = (file: string) => there.get(file) ?? (there.set(file, fs.existsSync(file)), there.get(file)!);
     // A mark can be found while the PDF it is on and the latest one are both still in the build cache.
-    const marks = waiting.flatMap(note => {
-      const previous = pdfs.get(note.version);
-      if (note.page === null || !note.rect || !previous || !exists(target) || !exists(previous)) return [];
-      const rects = JSON.parse(note.rects || '[]') as ShareRect[];
-      return [{ commentId: note.comment_id, previous, page: note.page, rect: JSON.parse(note.rect) as ShareRect, ...(rects.length ? { rects } : {}), quote: note.quote }];
-    });
+    const marks: { commentId: string; previous: string; page: number; rect: ShareRect; rects?: ShareRect[]; quote: string }[] = [];
+    for (const note of waiting) {
+      const version = own.get(note.version), previous = version && buildOf(version).pdf;
+      if (note.page === null || !note.rect || !version || !previous || !exists(target) || !exists(previous)) continue;
+      const rect = JSON.parse(note.rect) as ShareRect, rects = JSON.parse(note.rects || '[]') as ShareRect[];
+      let quote = note.quote;
+      // Marked text is found by the text under it. When that could not be read as the comment arrived, it is read
+      // now and kept; a mark that still cannot be read is not found, like a passage that is gone.
+      if (!quote && rects.length) {
+        quote = await this.locate(share.project_id, version, { kind: note.kind, page: note.page, rect, rects }).then(located => located.quote || '', () => '');
+        if (quote) this.db.prepare("UPDATE share_link_notes SET quote=? WHERE share_id=? AND comment_id=? AND quote=''").run(quote, shareId, note.comment_id);
+      }
+      marks.push({ commentId: note.comment_id, previous, page: note.page, rect, ...(rects.length ? { rects } : {}), quote });
+    }
     const places = await this.options.manuscripts.placeMarks(target, marks.map(({ commentId: _comment, ...mark }) => mark));
     const found: SharePlacement[] = [];
     places.forEach((place, index) => {
