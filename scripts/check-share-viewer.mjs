@@ -1343,6 +1343,37 @@ try {
     await deleteButton(card(page, behind)).click();
     await expect(items(page)).toHaveCount(4);
     assert.ok(behind.deletedAt);
+
+    // A version chosen from the keyboard while a note is being written on the paper: no press elsewhere has saved the
+    // note, so choosing does, on the version it was written on, before the pages change.
+    await writeNote(page, 'Being written when another version is chosen', [0.5, 0.35]);
+    await versionMenu(page).focus();
+    await expect(composer(page)).toHaveValue('Being written when another version is chosen');
+    await versionMenu(page).selectOption('4');
+    await expect.poll(() => live(share).at(-1).body).toBe('Being written when another version is chosen');
+    const typed = live(share).at(-1);
+    assert.equal(typed.version, 3);
+    await expect(where(card(page, typed))).toHaveText(/^Version 3 · Page 1/);
+    await expect(versionMenu(page)).toHaveValue('4');
+    await expect(page.locator('.share-version')).not.toHaveAttribute('aria-busy', 'true');
+    await expect(composer(page)).toHaveCount(0);
+    await expect(tag(typed)).toHaveCount(0);
+    assert.deepEqual(share.downloads, [2, 1, 2, 3, 4, 3, 4]);
+
+    // The author shares a version while the reviewer works. A send reads the share again, so the notice comes without
+    // the tab having been left.
+    mock.addVersion(share).createdAt = '2026-12-23T10:00:00.000Z';
+    await sendAll(page);
+    await expect(notice).toContainText('The author shared version 5.');
+    // Opened from the menu, the latest version has been seen: back on an earlier one, its notice does not come again.
+    await versionMenu(page).selectOption('5');
+    await expect(notice).toHaveCount(0);
+    await expect(versionMenu(page)).toHaveValue('5');
+    await versionMenu(page).selectOption('3');
+    await expect(tag(typed)).toHaveCount(1);
+    await expect(versionMenu(page)).toHaveValue('3');
+    await expect(notice).toHaveCount(0);
+    assert.deepEqual(share.downloads, [2, 1, 2, 3, 4, 3, 4, 5, 3]);
     await context.close();
   }
 
@@ -1456,6 +1487,17 @@ try {
     await expect(unsentMark(card(page, again))).toHaveCount(0);
     await expect(page.locator('.share-comment-unsent')).toHaveText(['Not sent']);
     await expect(count).toHaveText('1 comment not sent');
+
+    // A deletion left unsent is still counted after a reload, and leaving then asks nothing: this visit made none of
+    // what waits to be sent.
+    await deleteButton(card(page, again)).click();
+    await expect(count).toHaveText('2 changes not sent');
+    assert.equal(await leaveAsks(page), true, 'this visit deleted a comment the author has');
+    await page.reload();
+    await paperShown(page);
+    await expect(items(page)).toHaveCount(1);
+    await expect(count).toHaveText('2 changes not sent');
+    await leavesFreely(page, 'a deletion an earlier visit left unsent is not this visit\'s to ask about');
     await context.close();
   }
 
@@ -1489,7 +1531,8 @@ try {
     await expect(unsentMark(card(page, earlier))).toHaveText('Not sent');
     await expect(foot(page)).toHaveCount(1);
     await expect(count).toHaveText('1 comment not sent');
-    await expect(foot(page)).toContainText('This link works until Jan 26, 2027.');
+    // Which day, and when it gives the time of day, is checked with the page's clock set (9b).
+    await expect(foot(page)).toContainText('This link works until ');
     await expect(sendButton(page)).toBeVisible();
     await expect(foot(page).locator('.share-brand-link')).toHaveCount(0);
     await leavesFreely(page, 'a visit that wrote nothing does not ask, whatever an earlier one left unsent');
@@ -1567,20 +1610,68 @@ try {
     await shot(page, '38-sent');
     await inDark(page, '38-sent-dark');
 
-    // The line stays until something is pending again. An edit that cannot be saved stops the send: the author would
-    // get the old text.
+    // The line stays until something is pending again.
     await editCard(card(page, earlier), 'Changed again.');
     await expect(sentLine(page)).toHaveCount(0);
     await expect(count).toHaveText('1 comment not sent');
+    // By keyboard, with a note still being written on the paper: no press elsewhere has saved it, so the send does,
+    // and delivers it with the rest.
+    await writeNote(page, 'Typed on the paper, then sent by keyboard.', [0.3, 0.6]);
+    await sendButton(page).focus();
+    await expect(composer(page)).toHaveValue('Typed on the paper, then sent by keyboard.');
+    await page.keyboard.press('Enter');
+    await expect(sentLine(page)).toHaveText('Sent to the author.');
+    assert.deepEqual(share.sends, [3, 2, 2]);
+    assert.deepEqual(delivered(share), ['Cite the earlier system. Typed, then sent without saving first.', 'Changed again.', 'Typed on the paper, then sent by keyboard.']);
+    await expect(items(page)).toHaveCount(3);
+    await expect(composer(page)).toHaveCount(0);
+    await expect(page.locator('.share-comment-status')).toHaveCount(0);
+
+    // A send that finds nothing to deliver says nothing: the edit it saved first put back the text the author has.
+    // The button goes without a request, and the keyboard is given the panel's heading.
+    await editCard(card(page, kept), 'Changed, to be changed back.');
+    await expect(count).toHaveText('1 comment not sent');
     await editButton(card(page, kept)).click();
-    await card(page, kept).locator('textarea').fill('This one does not reach the service.');
+    await card(page, kept).locator('textarea').fill('Cite the earlier system. Typed, then sent without saving first.');
+    await sendButton(page).focus();
+    await page.keyboard.press('Enter');
+    await expect(sendButton(page)).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Your comments' })).toBeFocused();
+    await expect(sentLine(page)).toHaveCount(0);
+    await expect(page.locator('.share-comment-status')).toHaveCount(0);
+    assert.equal(kept.body, 'Cite the earlier system. Typed, then sent without saving first.');
+    assert.deepEqual(share.sends, [3, 2, 2], 'nothing was sent');
+    await leavesFreely(page, 'the author has everything');
+
+    // An edit that cannot be saved stops the send: the author would get the old text. The foot says so for as long as
+    // it is so. Saved again, the line goes, and the count and the button stay.
+    await editCard(card(page, earlier), 'Changed once more.');
+    await expect(count).toHaveText('1 comment not sent');
+    await editButton(card(page, kept)).click();
+    await card(page, kept).locator('textarea').fill('This one does not reach the service at first.');
     share.failWrites = 1;
     await sendButton(page).focus();
     await page.keyboard.press('Enter');
     await expect(failure).toHaveText('One of your comments is not saved.');
     await expect(card(page, kept).locator('[role="alert"]')).toHaveText('Could not save');
-    assert.deepEqual(share.sends, [3, 2]);
+    assert.deepEqual(share.sends, [3, 2, 2]);
+    await shot(page, '38b-send-stopped');
+    await card(page, kept).locator('textarea').press('Enter');
+    await expect(unsentMark(card(page, kept))).toHaveText('Edited, not sent');
+    await expect(failure).toHaveCount(0);
+    await expect(count).toHaveText('2 comments not sent');
+    await expect(sendButton(page)).toBeVisible();
+    // Discarded, the text that could not be saved is gone, and the line with it.
+    await editButton(card(page, kept)).click();
+    await card(page, kept).locator('textarea').fill('Nor does this one.');
+    share.failWrites = 1;
+    await sendButton(page).focus();
+    await page.keyboard.press('Enter');
+    await expect(failure).toHaveText('One of your comments is not saved.');
     await card(page, kept).getByRole('button', { name: 'Discard changes' }).click();
+    await expect(failure).toHaveCount(0);
+    await expect(count).toHaveText('2 comments not sent');
+    assert.deepEqual(share.sends, [3, 2, 2]);
 
     // Another link in this tab asks first while this visit's comments are not sent.
     await page.evaluate(token => { location.hash = `#${token}`; }, OTHER);
@@ -1589,19 +1680,41 @@ try {
 
     // The link ends with comments unsent. Its screen keeps them, to be copied, beside text that was not saved.
     await addNote(page, 'Written just before the link ended.', [0.5, 0.6]);
-    await expect(items(page)).toHaveCount(3);
+    await expect(items(page)).toHaveCount(4);
     await editButton(card(page, kept)).click();
     await card(page, kept).locator('textarea').fill('Typed and never saved.');
     share.status = 'expired';
     await refocus(page);
     await expect(page.getByRole('heading', { name: 'This share link has expired' })).toBeFocused();
-    await expect(page.locator('.share-state-unsent p')).toHaveText('2 comments were not sent. Copy them to keep them.');
-    await expect(page.locator('.share-state-unsent textarea')).toHaveValue(/^Page 1\nChanged again\.\n\nPage 1\n(> .+\n)?Written just before the link ended\.$/);
+    await expect(page.locator('.share-state-unsent p')).toHaveText('3 comments were not sent. Copy them to keep them.');
+    await expect(page.locator('.share-state-unsent textarea')).toHaveValue(/^Page 1\nThis one does not reach the service at first\.\n\nPage 1\nChanged once more\.\n\nPage 1\n(> .+\n)?Written just before the link ended\.$/);
     await expect(page.locator('.share-state-unsent textarea')).toHaveJSProperty('readOnly', true);
     await expect(page.locator('.share-state-unsaved textarea')).toHaveValue('Typed and never saved.');
     await leavesFreely(page, 'nothing is left to send');
     await shot(page, '39-expired-with-unsent');
     await inDark(page, '39-expired-with-unsent-dark');
+    await context.close();
+  }
+
+  // 9b. Until when the link works: the foot gives the day, and the time of day too in the link's last two days. The
+  //     page's clock is set, so the answer does not depend on the day this runs.
+  {
+    const TOKEN = 'tok_until_paper_123456789';
+    const share = mock.addShare(TOKEN, 'shr_until01', 'Papilot: Structured Review Loops for LaTeX Papers', { expiresAt: '2027-01-26T09:30:00.000Z' });
+    const reviewer = mock.addReviewer(share, 'Ada Lovelace');
+    mock.addComment(share, reviewer, 'Left unsent on an earlier visit.', { sent: false });
+    const context = await dated();
+    await remember(context, share, reviewer);
+    const page = await openTab(context, 'until');
+    // A minute more than two days before the link ends, and then a minute less.
+    await page.clock.setFixedTime(new Date('2027-01-24T09:29:00.000Z'));
+    await openPaper(page, TOKEN);
+    await expect(foot(page)).toContainText('This link works until Jan 26, 2027.');
+    await page.clock.setFixedTime(new Date('2027-01-24T09:31:00.000Z'));
+    await page.reload();
+    await paperShown(page);
+    await expect(foot(page)).toContainText('This link works until Jan 26, 2027, 9:30 AM.');
+    await shot(page, '39b-send-last-days');
     await context.close();
   }
 
@@ -1658,6 +1771,8 @@ try {
     await open.tap();
     await expect(drawer).toHaveCount(0);
     await expect(versionMenu(page)).toHaveValue('3');
+    // The drawer went with the button, so the keyboard is back on the button that opened the drawer.
+    await expect(page.locator('.share-comments-toggle')).toBeFocused();
     await expect(page.locator('.share-version-notice')).toHaveCount(0);
     await shot(page, `44-phone-versions-third-${scheme}`);
     await context.close();
