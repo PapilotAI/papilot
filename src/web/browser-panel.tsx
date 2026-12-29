@@ -490,6 +490,9 @@ export function BrowserTabView({
   const actionDisabled = loading || clipping;
   const zoomPercent = Math.round(localZoomFactor * 100);
   const isZoomed = Boolean(tab.url && zoomPercent !== 100);
+  // Keep the step buttons focusable at the limits so shortcuts still target this tab.
+  const canZoomOut = localZoomFactor > BROWSER_ZOOM_MIN + 0.005;
+  const canZoomIn = localZoomFactor < BROWSER_ZOOM_MAX - 0.005;
   const findMatches = findState?.matches ?? 0;
   const findActive = findState?.activeMatchOrdinal ?? 0;
   const hasFindQuery = findQuery.length > 0;
@@ -720,8 +723,8 @@ export function BrowserTabView({
               className="browser-zoom-step"
               aria-label={t('Zoom out')}
               title={t('Zoom out')}
-              disabled={localZoomFactor <= BROWSER_ZOOM_MIN + 0.005}
-              onClick={() => void handleZoom('out')}
+              aria-disabled={!canZoomOut || undefined}
+              onClick={canZoomOut ? () => void handleZoom('out') : undefined}
             >
               <Icon name="minus" size={12}/>
             </button>
@@ -739,8 +742,8 @@ export function BrowserTabView({
               className="browser-zoom-step"
               aria-label={t('Zoom in')}
               title={t('Zoom in')}
-              disabled={localZoomFactor >= BROWSER_ZOOM_MAX - 0.005}
-              onClick={() => void handleZoom('in')}
+              aria-disabled={!canZoomIn || undefined}
+              onClick={canZoomIn ? () => void handleZoom('in') : undefined}
             >
               <Icon name="plus" size={12}/>
             </button>

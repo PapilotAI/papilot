@@ -534,6 +534,33 @@ try {
   await page.keyboard.press('Meta+0');
   await expect(zoomReset).toHaveCount(0);
 
+  // Reach each limit by clicking the step button, then reverse without refocusing.
+  const appearance = () => page.evaluate(() => localStorage.getItem('papilot:appearance'));
+  const initialAppearance = await appearance();
+  for (const { start, limit, name, key, reverse } of [
+    { start: 0.67, limit: '50%', name: 'Zoom out', key: 'Control+Equal', reverse: 'in' },
+    { start: 2.5, limit: '300%', name: 'Zoom in', key: 'Control+Minus', reverse: 'out' },
+  ]) {
+    const step = page.getByRole('button', { name, exact: true });
+    const startPercent = Math.round(start * 100) + '%';
+    await page.evaluate(zoom => window.papilotDesktop.browser.setZoom('paper', 'tab-arxiv', zoom), start);
+    await expect(zoomReset).toHaveText(startPercent);
+    for (const route of ['keyboard', 'menu']) {
+      await step.click();
+      await expect(zoomReset).toHaveText(limit);
+      await expect(step).toBeDisabled();
+      await expect(step).toBeFocused();
+      const calls = await page.evaluate(() => window.__zoomCalls.length);
+      await page.keyboard.press('Enter');
+      assert.equal(await page.evaluate(() => window.__zoomCalls.length), calls);
+      if (route === 'keyboard') await page.keyboard.press(key);
+      else await page.evaluate(direction => window.__menuZoom(direction), reverse);
+      assert.equal(await appearance(), initialAppearance, `${route} changed app zoom at ${limit}`);
+      await expect(zoomReset).toHaveText(startPercent);
+    }
+  }
+  await zoomReset.click();
+
   // Escape closes Find bar and invokes stopFind to clear highlights.
   await findInput.focus();
   const beforeEscape = await page.evaluate(() => window.__stopFindCalls.length);
