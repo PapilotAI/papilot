@@ -11,7 +11,8 @@ export type ShareCommentKind = 'delete' | 'point' | null;
 
 export type ShareErrorCode =
   | 'not_found' | 'revoked' | 'expired' | 'invalid_request' | 'too_large' | 'not_pdf'
-  | 'hash_mismatch' | 'quota_exceeded' | 'rate_limited' | 'deleted' | 'upload_conflict';
+  | 'hash_mismatch' | 'quota_exceeded' | 'rate_limited' | 'deleted' | 'upload_conflict'
+  | 'signed_out' | 'sign_in_failed';
 /** Share Worker error envelope. */
 export interface ShareError { error: string; code: ShareErrorCode }
 
@@ -23,7 +24,9 @@ export interface ShareCreateResponse { shareId: string; authorKey: string; share
 // Share Worker author API (Authorization: Bearer <authorKey>)
 /** The share's PDF once uploaded. A share has one PDF, which is never replaced. */
 export interface SharePdf { byteSize: number; sha256: string; pageCount: number }
-export interface ShareAuthorParticipant { participantId: string; displayName: string; commentCount: number; lastSeenAt: string }
+/** A reviewer as the author sees them. `email` is the verified address of the account they signed in with; null for a reviewer who did not sign in. */
+export interface ShareAuthorParticipantRef { participantId: string; displayName: string; email: string | null }
+export interface ShareAuthorParticipant extends ShareAuthorParticipantRef { commentCount: number; lastSeenAt: string }
 export interface ShareAuthorView {
   shareId: string; title: string; authorName: string | null; status: ShareStatus;
   createdAt: string; expiresAt: string; pdf: SharePdf | null; participants: ShareAuthorParticipant[];
@@ -32,21 +35,36 @@ export interface ShareAuthorView {
 export interface ShareMark { kind: ShareCommentKind; page: number; rect: ShareRect; rects: ShareRect[]; quote: string; body: string }
 export interface ShareCommentState extends ShareMark { commentId: string; participantId: string; createdAt: string; updatedAt: string; deletedAt: string | null }
 export interface ShareParticipantRef { participantId: string; displayName: string }
+/** A comment change can name another participant than before: signing in moved the comment to the reviewer's account. */
 export type ShareChange =
   | { type: 'comment'; seq: number; comment: ShareCommentState }
-  | { type: 'participant'; seq: number; participant: ShareParticipantRef };
-export interface ShareChangesResponse { changes: ShareChange[]; participants: ShareParticipantRef[]; cursor: number; more: boolean }
+  | { type: 'participant'; seq: number; participant: ShareAuthorParticipantRef };
+export interface ShareChangesResponse { changes: ShareChange[]; participants: ShareAuthorParticipantRef[]; cursor: number; more: boolean }
 
-// Share Worker guest API (headers: X-Share-Token, X-Participant-Token)
+// Share Worker guest API (headers: X-Share-Token, and X-Participant-Token or X-Account-Session)
 /** `pdf` is null until the author's upload has finished. An ended share answers `revoked` or `expired` instead. */
 export interface ShareGuestView { shareId: string; title: string; authorName: string | null; expiresAt: string; pdf: { byteSize: number; pageCount: number } | null }
 export interface ShareParticipantCreateRequest { displayName: string }
-export interface ShareParticipantCreateResponse { participantId: string; participantToken: string; displayName: string }
+/** `participantToken` is absent for a signed-in reviewer: their account session is what opens their comments. */
+export interface ShareParticipantCreateResponse { participantId: string; participantToken?: string; displayName: string }
+/** POST /api/s/participants/claim: who the signed-in account is on this share, after taking over the browser's guest reviewer. null: it has not commented here. */
+export interface ShareParticipantClaimResponse { participant: ShareParticipantRef | null }
 /** Body of PUT /api/s/comments/:clientId: creates the comment, or replaces the text of the one that exists. */
 export type ShareGuestCommentPut = ShareMark;
 export interface ShareGuestComment extends ShareMark { commentId: string; clientId: string; createdAt: string; updatedAt: string }
-/** The reviewer's own comments, with the name the server has for them now. */
-export interface ShareGuestCommentsResponse { participant: ShareParticipantRef; comments: ShareGuestComment[]; next: string | null }
+/** The reviewer's own comments, with the name the server has for them now. `participant` is null for a signed-in account that has not commented on this share. */
+export interface ShareGuestCommentsResponse { participant: ShareParticipantRef | null; comments: ShareGuestComment[]; next: string | null }
+
+// Share Worker account API (header: X-Account-Session). Signing in is optional and never needed to comment.
+/** Where the viewer sends the reviewer to sign in: OAuth 2.0 authorization code with PKCE (S256), as a public client. */
+export interface ShareSignIn { authorizeUrl: string; clientId: string; scope: string }
+/** `email` is null when the identity provider has not verified one. */
+export interface ShareAccount { name: string; email: string | null }
+/** GET /api/account. `signIn` is null where the service offers no sign-in; `account` is null without a live session. */
+export interface ShareAccountView { signIn: ShareSignIn | null; account: ShareAccount | null }
+/** POST /api/account/session: the code the identity provider returned and the PKCE verifier it was requested with. */
+export interface ShareSessionCreateRequest { code: string; verifier: string }
+export interface ShareSessionCreateResponse { sessionToken: string; account: ShareAccount }
 
 /**
  * A reviewer's display name as it is stored and shown: one line, without
@@ -67,6 +85,9 @@ export const shareAuthorId = (shareId: string, participantId: string) => `share:
 
 export const SHARE_HEADER_LINK = 'X-Share-Token';
 export const SHARE_HEADER_PARTICIPANT = 'X-Participant-Token';
+export const SHARE_HEADER_ACCOUNT = 'X-Account-Session';
+/** What the viewer asks the identity provider for: who the reviewer is, and nothing that outlives the sign-in. */
+export const SHARE_SIGN_IN_SCOPE = 'openid profile email';
 /** Sent with the PDF upload: its SHA-256 (hex) and page count. */
 export const SHARE_HEADER_PDF_SHA256 = 'X-Pdf-Sha256';
 export const SHARE_HEADER_PDF_PAGES = 'X-Pdf-Pages';
@@ -85,6 +106,9 @@ export const SHARE_LIMITS = {
   /** PDFs an account keeps with the service, counting ended shares until they are purged. */
   storedBytesPerAccount: 1024 ** 3,
   expiresInDays: { min: 1, max: 90, default: 30 },
+  emailChars: 320,
+  /** A sign-in lasts this long, as long as the longest link. */
+  sessionDays: 90,
   pageSize: 500,
   retentionDays: 30,
 } as const;

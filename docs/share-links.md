@@ -5,7 +5,7 @@
 An author wants an advisor or co-author to comment on the compiled PDF without installing Papilot, and the reviewer may open the link days later while the author's computer is off. Papilot Connect tunnels cannot serve this, because they only work while the author's computer is online. Comments therefore go through Papilot's servers:
 
 1. In the workspace, the author signs in to Papilot Connect, picks **Share for review**, and gets a link such as `https://share.papilot.ai/#Xk3…`. The PDF currently shown is uploaded once.
-2. The reviewer opens the link in any desktop or mobile browser, enters a display name, and marks text, points or regions on the PDF with comments, using the same marking model as the workspace. The reviewer can come back later in the same browser and edit or delete their own comments.
+2. The reviewer opens the link in any desktop or mobile browser, enters a display name, and marks text, points or regions on the PDF with comments, using the same marking model as the workspace. The reviewer can come back later in the same browser and edit or delete their own comments. A reviewer who signs in with a Papilot account can do so from any device, and the author sees their verified email address ([Reviewer accounts](#reviewer-accounts)). Signing in is never required.
 3. Whenever the author's Papilot is open, it pulls new, edited and deleted comments and turns them into ordinary notes on the paper. Each note carries the reviewer's name, sits on the PDF build that was shared, and is placed on newer builds by the existing re-anchoring. The author decides which notes to send to an agent, as with any note.
 4. The author can stop sharing at any time. Links expire (default 30 days).
 
@@ -39,22 +39,64 @@ Secrets are 32 random bytes, base64url without padding (43 chars), except the li
 | --- | --- | --- |
 | Link token | Anyone with the link (URL fragment only, never path or query) | Read the share and its PDF, create a participant |
 | Participant token | One reviewer browser (`localStorage`, key `papilot-share:<shareId>`) | With the link token: that participant's own name and comments |
+| Account session | A signed-in reviewer's browser (`localStorage`, key `papilot-share:account`) | With a link token: the name and comments of that account's participant on that share. Without a link token: the account's name and email, and signing out |
 | Author key | The author's Papilot (local SQLite) | Upload the PDF, pull changes, revoke |
 
-Relay creates the share with the account's normal Connect credentials, so the Share Worker needs no Clerk keys, Cloudflare API tokens or other Relay secrets. Guest requests authenticate with headers, never cookies; the Share Worker sets no cookies. Only the reviewer who wrote a comment changes it (the author never edits comments on the server), and their participant token lives in one browser's storage.
+Relay creates the share with the account's normal Connect credentials, so the Share Worker needs no Clerk secret keys, Cloudflare API tokens or other Relay secrets. For reviewer sign-in it knows two public values, the identity provider's URL and an OAuth client id. Guest requests authenticate with headers, never cookies; the Share Worker sets no cookies. Only the reviewer who wrote a comment changes it (the author never edits comments on the server): their participant token lives in one browser's storage, or their account session stands in for it.
 
 The PDF and the comments are stored on Papilot's share service without end-to-end encryption. The workspace says so where the author creates the link.
 
 ### Authentication matrix (Share Worker)
 
-| Route | Link token | Participant token | Author key |
+| Route | Link token | Participant token or account session | Author key |
 | --- | --- | --- | --- |
 | `GET /api/s/share`, `GET /api/s/pdf` | required | — | — |
-| `POST /api/s/participants` | required | — | — |
-| `PATCH /api/s/participants/me`, `GET/PUT/DELETE /api/s/comments…` | required | required, and must belong to that share | — |
+| `POST /api/s/participants` | required | optional session: the participant is the account's | — |
+| `POST /api/s/participants/claim` | required | session required; the participant token names the guest to take over | — |
+| `PATCH /api/s/participants/me`, `GET/PUT/DELETE /api/s/comments…` | required | one required: a token that belongs to that share, or a session, which stands for the account's participant on that share | — |
+| `GET /api/account`, `DELETE /api/account/session` | — | optional session | — |
+| `POST /api/account/session` | — | — (an authorization code and its PKCE verifier) | — |
 | `/api/author/shares/:shareId/…` | — | — | required, and must match `:shareId` |
 
+A request with both a session and a participant token is the account's, except on `claim`. A session that is unknown or has expired answers `signed_out` (401) on the routes that read it, after the link and the share's lifecycle are checked.
+
 Every lookup of a participant or comment is scoped by the authenticated share id (composite foreign keys `(share_id, id)` where Postgres allows). Authenticated responses are `Cache-Control: private, no-store`, including the PDF, so revocation takes effect immediately. API responses are never redirects. The guest API answers `not_found` alike for an unknown link, participant or comment, and for any method other than `GET`, `POST`, `PUT`, `PATCH` and `DELETE` before it reads a token or counts the request against a rate limit.
+
+## Reviewer accounts
+
+A reviewer never needs an account: the link and a display name are enough to comment, and those comments then belong to one browser. Signing in with a Papilot account (the Connect account) ties the reviewer to the account instead:
+
+- **Any device.** A signed-in reviewer is the same participant in every browser that opens the link signed in. Comments written on a phone can be edited on a laptop, and clearing site data loses nothing.
+- **A verified address.** The author sees the account's verified email address with the reviewer's name, so the name is more than what someone typed.
+
+Nothing else differs. A signed-in reviewer sees and changes only their own comments, and a session opens no share without its link.
+
+### Signing in
+
+The viewer is a public OAuth 2.0 client of the account provider (Clerk): authorization code with PKCE (S256), scope `openid profile email`, under its own OAuth application, whose tokens Relay does not accept. The viewer loads no third-party script; it sends the browser to the provider and takes it back.
+
+1. `GET /api/account` says whether sign-in is offered (`signIn`) and, when the request carries a session, whose it is.
+2. The viewer makes a PKCE verifier and a `state`, keeps them with the link token in `sessionStorage` (`papilot-share:sign-in`), and navigates to `signIn.authorizeUrl` with `response_type=code`, `client_id`, `scope`, `state`, `code_challenge`, `code_challenge_method=S256` and `redirect_uri=<shareOrigin>/`. The link token is not sent anywhere: a fragment is not part of a request, and the stored copy brings it back.
+3. The provider returns to `<shareOrigin>/?code=…&state=…`. The viewer checks `state`, puts the link back in the address bar (`history.replaceState`, which also takes the query out), and posts `{ code, verifier }` to `POST /api/account/session`.
+4. The Share Worker exchanges the code at `<issuer>/oauth/token` (`grant_type=authorization_code`, `redirect_uri=<shareOrigin>/`, `client_id`, `code_verifier`; no client secret), reads `<issuer>/oauth/userinfo` with the access token, and discards the provider's tokens. It stores a session with the user id (`sub`), a display name (the account's `name`, else `preferred_username`, else the part of the email before `@`, as one visible line) and the email address when the provider reports `email_verified: true`. It answers with the session token: 32 random bytes, stored as a hash like every other secret.
+5. The viewer keeps `{ sessionToken, name, email }` in `localStorage` (`papilot-share:account`) and sends the token as `X-Account-Session`. A session lasts 90 days. **Sign out** deletes it on the server and in the browser.
+
+An authorization code is single-use, short-lived and bound to the verifier, which leaves the browser only in step 3, so a code seen in a URL or a log opens nothing. The Share Worker sets no cookie for any of this.
+
+Where the deployment has no issuer or client id, `signIn` is null, the viewer shows nothing about accounts, and `POST /api/account/session` answers `not_found`.
+
+### One account, one participant per share
+
+A participant either has a token (a guest in one browser) or belongs to an account (`account_user_id`, no token). An account has at most one participant per share.
+
+- **First comment while signed in.** `POST /api/s/participants` with a session creates the account's participant, with no token in the answer. If the account already has one on this share, that one is returned unchanged (200), so two devices that comment at the same moment become one reviewer.
+- **Signing in after commenting** (`POST /api/s/participants/claim`, sent whenever a signed-in viewer opens a share): with the browser's participant token, the guest becomes the account's participant. It keeps its id, name and comments, gets the account and its email, loses its token, and its `seq` is set so the author sees the address.
+- **Signing in on a second device that also commented as a guest.** The account already has a participant, so the guest's comments move to it (each gets a new `seq`, deleted ones move too, so their `clientId`s stay taken), and the guest's row is deleted. A moved comment whose `clientId` the account's participant already uses gets a new random one. The comment limit per participant does not stop a move; it stops new comments while the participant is over it.
+- A participant token that matches no guest of this share is ignored: the answer is the account's participant, or null when it has none. Sending `claim` again is therefore harmless.
+
+`GET /api/s/comments` with a session whose account has no participant here answers `{ participant: null, comments: [], next: null }`; the other participant routes answer `not_found`.
+
+Deleting the account (Relay `AccountDeletion`) deletes its sessions and takes the account and its email off its participants, with a new `seq` so the author's next pull shows the reviewer without an address. Their comments stay with the papers, and no one can change them any more.
 
 ## Data model (Relay Postgres, Drizzle)
 
@@ -77,9 +119,11 @@ relay_shares
 relay_share_participants
   id                 text pk            -- "prt_" + 20 base32
   share_id           fk cascade; index (share_id, seq)
-  token_hash         char(64) unique
+  token_hash         char(64) null unique -- null: the participant is an account's
+  account_user_id    varchar(191) null  -- Clerk user id; unique (share_id, account_user_id)
+  account_email      varchar(320) null  -- the account's verified address when it took the participant
   display_name       varchar(80)        -- one visible line (shareDisplayName)
-  seq                bigint             -- set on creation and on every rename to another name
+  seq                bigint             -- set on creation, on every rename to another name, and when an account takes or leaves it
   created_at, last_seen_at timestamptz  -- last_seen_at is written at most once a minute
 
 relay_share_comments
@@ -96,6 +140,13 @@ relay_share_comments
   created_at, updated_at timestamptz
   deleted_at         timestamptz null   -- terminal tombstone for that client_id
 
+relay_share_sessions
+  token_hash         char(64) pk
+  user_id            varchar(191)       -- Clerk user id; index
+  name               varchar(80)        -- one visible line, never empty
+  email              varchar(320) null  -- verified address
+  created_at, expires_at timestamptz    -- expires_at = created_at + 90 days
+
 relay_share_gc
   object_key text pk                    -- one object, or "<shareId>/" for everything stored under a share
   reason text, enqueued_at timestamptz, attempts int, last_error text null
@@ -110,8 +161,8 @@ Display names are stored as one visible line: `shareDisplayName` (`src/share-con
 ### Lifecycle
 
 - **Revoke and expiry** end all guest access at once and refuse the author's upload; a revoked share never reopens. The author can read the share and pull changes until `purge_after` (30 days), so a final sync still runs after the share ends.
-- **Cleanup** (Share Worker cron, every 15 minutes): for shares past `purge_after`, enqueues everything stored under the share (`<shareId>/`) and hard-deletes the share rows (cascade); then deletes what is enqueued from R2, keeping each `relay_share_gc` row until R2 deletion succeeds. Deleting by the share's prefix also removes an object that an interrupted upload stored without recording it on the share.
-- **Account deletion** (Relay `AccountDeletion`): in the same transaction as the rest of the account, enqueue everything stored under each of the user's shares and hard-delete the share rows. Share creation is refused for accounts pending deletion.
+- **Cleanup** (Share Worker cron, every 15 minutes): deletes expired sessions; for shares past `purge_after`, enqueues everything stored under the share (`<shareId>/`) and hard-deletes the share rows (cascade); then deletes what is enqueued from R2, keeping each `relay_share_gc` row until R2 deletion succeeds. Deleting by the share's prefix also removes an object that an interrupted upload stored without recording it on the share.
+- **Account deletion** (Relay `AccountDeletion`): in the same transaction as the rest of the account, enqueue everything stored under each of the user's shares and hard-delete the share rows. Share creation is refused for accounts pending deletion. As a reviewer, the account's sessions are deleted and its participants on other people's shares lose the account and its email ([Reviewer accounts](#reviewer-accounts)).
 
 Known limits of the lifecycle:
 
@@ -154,26 +205,35 @@ Auth: the existing client bearer middleware (the same credentials `/v1/client/se
 Auth: `Authorization: Bearer <authorKey>`; a wrong key or unknown share → `404 not_found`.
 
 - `PUT …/pdf` — raw PDF body with `Content-Length`, `X-Pdf-Sha256` (hex) and `X-Pdf-Pages`. Streams to the R2 key `<shareId>/<sha256>` with the SHA-256 checksum, verifies the stored size and the `%PDF-` magic with a range read, then stores the key, size, hash and page count on the share in one transaction that re-reads the share row. → `{ byteSize, sha256, pageCount }`. A share whose PDF is already stored answers `200` with the same body when the hash matches and `409 upload_conflict` otherwise; an upload that loses (the share ended meanwhile, another PDF was stored first, or the bytes are not a PDF) enqueues its object for cleanup.
-- `GET …` → `{ shareId, title, authorName, status, createdAt, expiresAt, pdf: { byteSize, sha256, pageCount } | null, participants: [{ participantId, displayName, commentCount, lastSeenAt }] }`.
-- `GET …/changes?after=<seq>&limit=<1..500>` → `{ changes: ShareChange[], participants: ShareParticipantRef[], cursor, more }`. `changes` is one ordered window over comment and participant rows with `seq > after`, read in one snapshot (`REPEATABLE READ`), at most `limit` entries; each entry is either `{ type: 'comment', seq, comment: ShareCommentState }` or `{ type: 'participant', seq, participant: { participantId, displayName } }`. `cursor` is the last entry's `seq` (or `after` when empty); `participants` adds the names of participants referenced by comments in the window and never affects the cursor. `ShareCommentState = { commentId, participantId, kind, page, rect, rects, quote, body, createdAt, updatedAt, deletedAt }`.
+- `GET …` → `{ shareId, title, authorName, status, createdAt, expiresAt, pdf: { byteSize, sha256, pageCount } | null, participants: [{ participantId, displayName, email, commentCount, lastSeenAt }] }`. `email` is the verified address of a signed-in reviewer's account, or `null`.
+- `GET …/changes?after=<seq>&limit=<1..500>` → `{ changes: ShareChange[], participants: ShareAuthorParticipantRef[], cursor, more }`. `changes` is one ordered window over comment and participant rows with `seq > after`, read in one snapshot (`REPEATABLE READ`), at most `limit` entries; each entry is either `{ type: 'comment', seq, comment: ShareCommentState }` or `{ type: 'participant', seq, participant: { participantId, displayName, email } }`. A comment entry can name another participant than an earlier one did: signing in moved the comment to the reviewer's account. A participant that was merged away is no longer listed. `cursor` is the last entry's `seq` (or `after` when empty); `participants` adds the names of participants referenced by comments in the window and never affects the cursor. `ShareCommentState = { commentId, participantId, kind, page, rect, rects, quote, body, createdAt, updatedAt, deletedAt }`.
 - `POST …/revoke` → `204`.
 
 ### Share Worker guest API: `<shareOrigin>/api/s/…`
 
-Headers: `X-Share-Token`, and `X-Participant-Token` where the matrix requires it. An ended share answers `410 revoked` or `410 expired` to every guest request.
+Headers: `X-Share-Token`, and `X-Participant-Token` or `X-Account-Session` where the matrix requires one. An ended share answers `410 revoked` or `410 expired` to every guest request.
 
 - `GET /api/s/share` → `{ shareId, title, authorName, expiresAt, pdf: { byteSize, pageCount } | null }` (`pdf` is `null` while the upload is unfinished, which the viewer shows as "not ready yet").
 - `GET /api/s/pdf` → PDF bytes; `Content-Type: application/pdf`, `Content-Disposition: attachment; filename="paper.pdf"`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, `Cache-Control: private, no-store`.
-- `POST /api/s/participants` — `{ displayName }` → `201 { participantId, participantToken, displayName }`, with the name as stored (one visible line); a name with nothing visible → `invalid_request`.
+- `POST /api/s/participants` — `{ displayName }` → `201 { participantId, participantToken, displayName }`, with the name as stored (one visible line); a name with nothing visible → `invalid_request`. With a session, the participant is the account's: the answer has no `participantToken`, and is `200` with the existing participant when the account already has one here.
+- `POST /api/s/participants/claim` (session; optional participant token) → `{ participant: { participantId, displayName } | null }`: who the account is on this share, after it took over the guest the token names ([One account, one participant per share](#one-account-one-participant-per-share)).
 - `PATCH /api/s/participants/me` — `{ displayName }` → `{ participantId, displayName }`.
-- `GET /api/s/comments?after=<commentId>&limit=<1..500>` → `{ participant: { participantId, displayName }, comments: ShareGuestComment[], next: string | null }`, this participant's non-deleted comments, oldest first, with the name the server has for them. `ShareGuestComment = { commentId, clientId, kind, page, rect, rects, quote, body, createdAt, updatedAt }`.
+- `GET /api/s/comments?after=<commentId>&limit=<1..500>` → `{ participant: { participantId, displayName } | null, comments: ShareGuestComment[], next: string | null }`, this participant's non-deleted comments, oldest first, with the name the server has for them. `participant` is `null` for a session whose account has no participant on this share. `ShareGuestComment = { commentId, clientId, kind, page, rect, rects, quote, body, createdAt, updatedAt }`.
 - `PUT /api/s/comments/:clientId` — `{ kind, page, rect, rects, quote, body }`, `clientId` a UUID the viewer chose.
   - No comment with that `clientId`: creates it → `201` with the comment. `page` must be `< pageCount`; a share without its PDF yet answers `invalid_request`.
   - The comment exists: replaces its `body` → `200` with the comment. The mark (`kind`, `page`, `rect`, `rects`, `quote`) is immutable and the request's values for it are ignored; move a mark by deleting and recreating. A request whose `body` equals the stored one changes nothing and records no change, so a retry is safe.
   - The comment was deleted → `409 deleted`.
 - `DELETE /api/s/comments/:clientId` → `204`, also for a comment already deleted; an unknown `clientId` → `404 not_found`. Deletion is terminal and removes the comment's text from the service: the change the author pulls has an empty `body` and `quote`.
 
-A comment has one writer, the holder of its participant token, so the server applies writes in arrival order and needs no revisions: the last save wins.
+A comment has one writer, the holder of its participant token or the account it belongs to, so the server applies writes in arrival order and needs no revisions: the last save wins.
+
+### Share Worker account API: `<shareOrigin>/api/account…`
+
+No link token. These routes exist for [signing in](#signing-in) and are rate limited per IP like guest writes.
+
+- `GET /api/account` (optional `X-Account-Session`) → `{ signIn: { authorizeUrl, clientId, scope } | null, account: { name, email } | null }`. An unknown or expired session is not an error here: `account` is `null`.
+- `POST /api/account/session` — `{ code, verifier }` → `201 { sessionToken, account: { name, email } }`. A code the provider refuses, a provider that does not answer, or an identity without a subject → `400 sign_in_failed`. No sign-in configured → `404 not_found`.
+- `DELETE /api/account/session` (`X-Account-Session`) → `204`, also for a session that is already gone.
 
 Every Share Worker response carries `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, and no CORS headers (the guest API is same-origin; the author API is called server to server). The Worker runs before static assets (`run_worker_first`), so the viewer's HTML and assets get the same headers and nothing under `/api/` is answered with a file.
 
@@ -194,7 +254,13 @@ Every Share Worker response carries `Referrer-Policy: no-referrer`, `X-Content-T
   - A share that ends or expires while text is unsaved shows its usual screen with that text in read-only fields, to be copied.
   - A save or deletion that fails while the panel is closed is announced above the paper, with a button that shows its card.
   - Selecting another comment first saves the note open on the PDF. If that save fails, the note stays open with its text and the reason, and the selection does not move.
-- **Identity.** One browser is one reviewer per share: `{ participantId, participantToken, displayName }` under `papilot-share:<shareId>`. The viewer asks for a display name the first time the reviewer comments (prefilled from `papilot-share:name`), with one line saying comments can be edited later from this browser. Where Web Locks are available, joining runs under the lock `papilot-share:join:<shareId>` and reads storage again first, so two tabs that join at the same moment become one reviewer. A tab that had to wait for the lock can get it before the other tab's write to storage reaches it, so it looks for that write for up to a second before it joins itself. Without Web Locks, each tab may create its own, and the author sees that name twice. Other tabs take over the reviewer from the `storage` event. When storage cannot be written, the reviewer is kept for the life of the tab and the name dialog says the comments cannot be edited after the tab closes.
+- **Identity.** Without an account, one browser is one reviewer per share: `{ participantId, participantToken, displayName }` under `papilot-share:<shareId>`. The viewer asks for a display name the first time the reviewer comments (prefilled from `papilot-share:name`), with one line saying comments can be edited later from this browser. Where Web Locks are available, joining runs under the lock `papilot-share:join:<shareId>` and reads storage again first, so two tabs that join at the same moment become one reviewer. A tab that had to wait for the lock can get it before the other tab's write to storage reaches it, so it looks for that write for up to a second before it joins itself. Without Web Locks, each tab may create its own, and the author sees that name twice. Other tabs take over the reviewer from the `storage` event. When storage cannot be written, the reviewer is kept for the life of the tab and the name dialog says the comments cannot be edited after the tab closes.
+- **Signed in.** With a session in `papilot-share:account`, the reviewer is the account's participant, and nothing about them is stored per share. Opening a paper sends `claim` first, with the browser's participant token if it has one, and then forgets that token: the guest's comments are the account's from then on. If `claim` gets no answer, the browser stays the guest it was for that paper and claims the next time. The first comment needs no name dialog: the participant is created with the account's name, which the reviewer can change like any other. A session the service no longer knows (`signed_out`) is forgotten, with a notice that says to sign in again to edit the comments. Signing in or out in one tab reaches the others through the `storage` event.
+- **Offering sign-in.** Only where the service offers it (`signIn`), and never in the way of commenting:
+  - the name dialog of the first comment has a second way to continue, **Sign in instead**, with one line on what an account adds;
+  - after a guest's first comment is saved, the comments panel says once that the comments can be edited in this browser only, with a sign-in button; closing it is remembered (`papilot-share:sign-in-hint`);
+  - the reviewer's name in the comments panel opens the dialog that renames them, which also signs in or out.
+- **Leaving to sign in.** Signing in reloads the page, so what is unsaved is dealt with first. A first comment waiting for a name is kept with the sign-in state (`papilot-share:sign-in`, `sessionStorage`) under the `clientId` it will be saved with, and is saved as soon as the reviewer is back and signed in. If they come back without having signed in, the name dialog opens again for that comment, and closing it shows the text to copy. Sign-in from the name in the panel is refused while other text is unsaved, with a notice to save it first. The page the reviewer was on is opened again after the return.
 - **Staying current.** The comment list loads when the paper opens, after joining, when the tab becomes visible or regains focus, and when the browser comes back online. Its answer carries the reviewer's name, so a rename made in another tab shows.
 - **Other tabs.** A comment changed in another tab shows after the next load. Saving over it wins, as the last save. Saving to a comment another tab deleted is answered `deleted`. The comment stays deleted, and the viewer writes the text as a new comment at the same place, with a notice that says so. The new `clientId` is derived from the deleted one (`nextClientId`), here and when a deletion is undone, so trying again after a lost answer names the same comment. The two uses derive different ids, so an edit and an Undo from two tabs keep both texts.
 - **`not_found`.** After a `404` on a request that carried the participant token, the viewer asks `GET /api/s/share` once with the link alone. A link that no longer works shows its screen (not found, revoked or expired). With a working link, a `DELETE` means the comment is already gone; any other request shows its ordinary failure with a retry.
@@ -206,7 +272,7 @@ Every Share Worker response carries `Referrer-Policy: no-referrer`, `X-Content-T
 
 ### Note attribution
 
-`Author` has `kind?: 'owner' | 'guest' | 'pdf-import'` and an optional `color`; note cards and PDF marks show initials avatars (deterministic color from the author id, never a remote image URL); the notes list can filter by author. A note imported from a share carries `share: { shareId, commentId, participantId }` and `author: { id: 'share:<shareId>:<participantId>', name, kind: 'guest' }`.
+`Author` has `kind?: 'owner' | 'guest' | 'pdf-import'` and an optional `color`; note cards and PDF marks show initials avatars (deterministic color from the author id, never a remote image URL); the notes list can filter by author. A note imported from a share carries `share: { shareId, commentId, participantId }` and `author: { id: 'share:<shareId>:<participantId>', name, kind: 'guest' }`. A signed-in reviewer's notes also carry `author.email`, the verified address of their account: the note card shows it with the name, and the share dialog lists it with the reviewer. The address is shown to the author and is not written into agent prompts.
 
 ### Reviewer text in agent prompts
 
@@ -256,7 +322,8 @@ Sync is serialized per share. Each page of `changes`:
      - the note still has the reviewer's last text and was not sent to a task or resolved → its comment is updated in place, keeping re-anchored key, geometry and group;
      - otherwise (the author changed its text, sent it or resolved it) → the new text arrives as a new note at the same place, and later edits follow that note.
    - **Deleted comment** → the note is deleted under the same "still the reviewer's text, not sent, not resolved" condition; otherwise it stays.
-   - **Participant rename** → update `author.name` on that reviewer's notes that were not sent.
+   - **Participant change** (a rename, or an account taking or leaving the participant) → update `author.name` and `author.email` on that reviewer's notes that were not sent.
+   - **Comment moved to another participant** (the reviewer signed in on a device that had commented as a guest) → the note's `author` and `share.participantId` follow, unless it was sent; its text is handled by the rules above.
    - Advance `cursor` to the page's `cursor`.
 
 Replaying a page is idempotent. A pull reads the share's status before draining changes, and only a pull that saw the share ended counts as the last one, so a comment accepted just before the end is still brought in. A pull that fails after some pages reports the changes it did bring in. Sync runs on paper open, window focus, every 60 s while the paper is visible and a share can still be pulled, on demand, and once more after the share ends.
@@ -279,7 +346,7 @@ A **Share for review** action next to the PDF export and annotation import actio
 
 ## Development, CI and tests
 
-- The share service is a Web `Request → Response` handler with injected database (with real transactions), object store and rate limiter. The Worker binds Hyperdrive, R2 and rate-limit bindings; `infra/relay/scripts/share-dev.ts` binds persistent PGlite (migrations applied, real transactions), a filesystem object store and an in-memory limiter, listens on loopback only, refuses `NODE_ENV=production`, serves `dist-share/`, and adds an unauthenticated development `POST /v1/client/shares` that accepts only the fixed development bearer.
+- The share service is a Web `Request → Response` handler with injected database (with real transactions), object store and rate limiter. The Worker binds Hyperdrive, R2 and rate-limit bindings; `infra/relay/scripts/share-dev.ts` binds persistent PGlite (migrations applied, real transactions), a filesystem object store and an in-memory limiter, listens on loopback only, refuses `NODE_ENV=production`, serves `dist-share/`, and adds an unauthenticated development `POST /v1/client/shares` that accepts only the fixed development bearer. It also plays the identity provider (`/dev/idp/oauth/authorize`, `/token`, `/userinfo`): a page where the developer types a name and an email address, authorization codes checked against their PKCE challenge, and the same exchange code as the Worker, so signing in works in a checkout without Clerk.
 - Relay tests (Vitest + PGlite): auth matrix, scoping, seq window/cursor (including participant renames between comments), comment create/replace/delete and tombstone rules, quotas, upload retry/finalize races, cleanup, account deletion, contract fixtures. Behavior that depends on Postgres concurrency is also exercised against real Postgres where CI provides it, or reported as not covered.
 - Root tests: `node --import tsx --test tests/share-*.test.ts` against a fake share server, and `tests/share-e2e.test.ts` against the real dev handler (CI's **Share links end to end** job sets `PAPILOT_REQUIRE_SHARE_E2E=1`, so missing LaTeX or relay dependencies fail it instead of skipping): create, upload and crash-resume, the shared build surviving cache cleanup and a restart, sync/import idempotency, edit/delete/rename rules, prompt provenance fixtures, route guards (remote proxy, tunnel, encoded paths).
 - Browser: `scripts/check-share-viewer.mjs` (`npm run test:share`) drives the built viewer with Playwright against an in-memory mock of the guest API that follows this document. It covers comment, edit, delete, reload persistence, a failed save kept in its editor and saved again, a create retried after its answer was lost, the leave-page prompt, a failed save in a note's popover staying on that note, keyboard focus through a save and a delete, undoing a deletion (also of a comment being edited, and in a long list), a press on another card while an edit is open, saves as the panel closes, another link asking before it replaces unsaved text, a share that expires showing the unsaved text, a reader in another language loading only that language, two tabs (one reviewer after joining at once, a rename and a new comment showing in the other tab on focus, a comment deleted in the other tab), storage that cannot be written, revoked/expired/missing token/not ready, mobile, dark and no CSP violations; the workspace dialog has its own checks. Screenshots are inspected. Race checks hold requests at explicit gates rather than relying on elapsed time.
@@ -288,4 +355,4 @@ A **Share for review** action next to the PDF export and annotation import actio
 
 ## Not in this change
 
-Updating a link to a newer PDF with earlier comments carried over; stopping comments while the PDF stays readable; replacing a link; listing and stopping an account's shares from another computer; restricted links that require reviewers to sign in with specific accounts; reviewers seeing each other's comments; author replies and "addressed" status visible to reviewers; email notification on new comments; live push instead of polling; a reviewer-side queue that sends comments written offline; end-to-end encryption of the PDF and comments.
+Updating a link to a newer PDF with earlier comments carried over; stopping comments while the PDF stays readable; replacing a link; listing and stopping an account's shares from another computer; restricted links that require reviewers to sign in, or to sign in with specific accounts; a signed-in reviewer's list of the papers they reviewed; reviewers seeing each other's comments; author replies and "addressed" status visible to reviewers; email notification on new comments; live push instead of polling; a reviewer-side queue that sends comments written offline; end-to-end encryption of the PDF and comments.
