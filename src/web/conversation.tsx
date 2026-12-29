@@ -1770,19 +1770,6 @@ export function createConversation(api: ConversationApi) {
       </div></div>{hasMinimap && <TimelineMinimap items={minimapItems} scrollerRef={scroller} threadRef={threadRef} onJump={jumpToTurn}/>}{items.length > 0 && !searchOpen && <button type="button" className="icon-button chat-find-trigger" aria-label={t('Find in chat')} title={t('Find in chat')} onClick={openSearch}><Icon name="search" size={15}/></button>}{canAnnotateChat && <ChatSelectionAction selection={chatSelection} host={historyRef.current} scroller={scroller.current} onAnnotate={annotateSelection}/>}{!following && <button className="jump-latest" onClick={latest}><Icon name="arrowDown" size={14}/>{t('Latest messages')}</button>}</div>
       <div className="composer-wrap">
         {connection}
-        {!isPlayground && syncRevisionKey && !awaitingManual && !editingQueued && (
-          <TaskSyncBanner
-            task={task}
-            revisionKey={syncRevisionKey}
-            notificationError={pendingNotification ? '' : notificationError}
-            onNotificationError={setNotificationError}
-            api={api}
-            disabled={blocked || sending || savingModel}
-            onSynced={() => {
-              refresh();
-            }}
-          />
-        )}
         <div className="composer-shell">
         {allowPowerComposer && stash.entries.length > 0 && (
           stashMenuOpen ? (
@@ -1806,6 +1793,19 @@ export function createConversation(api: ConversationApi) {
               onToggleMenu={() => setStashMenuAnchor({ draft, skillMenuOpen })}
             />
           )
+        )}
+        {!isPlayground && syncRevisionKey && !awaitingManual && !editingQueued && (
+          <TaskSyncBanner
+            task={task}
+            revisionKey={syncRevisionKey}
+            notificationError={pendingNotification ? '' : notificationError}
+            onNotificationError={setNotificationError}
+            api={api}
+            disabled={blocked || sending || savingModel}
+            onSynced={() => {
+              refresh();
+            }}
+          />
         )}
         <Composer
           formRef={composerFormRef}

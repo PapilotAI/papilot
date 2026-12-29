@@ -18,30 +18,44 @@
   color: var(--red);
 }
 
-/* Shared crisp monochrome buttons (hairline neutral secondary, 24px min target). */
+/* Shared tactile pill buttons matching Papilot's squircle composer geometry. */
 .task-sync-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
   min-height: 24px;
-  padding: 0 9px;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
+  padding: 0 11px;
+  border: 1px solid color-mix(in srgb, var(--text) 13%, transparent);
+  border-radius: var(--r-pill, 999px);
   background: var(--raised);
   color: var(--text);
   font: 500 12px/1 var(--sans);
+  letter-spacing: -0.005em;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: none;
-  transition: background-color .15s, border-color .15s, color .15s, transform .1s;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+  transition: background-color .15s ease-out, border-color .15s ease-out, color .15s ease-out, box-shadow .15s ease-out, transform .1s ease-out;
+}
+.task-sync-btn.compact {
+  min-height: 22px;
+  padding: 0 9px;
+  font-size: 11px;
 }
 :root[data-theme="dark"] .task-sync-btn:not(.ghost) {
-  background: var(--raised);
+  background: rgb(255 255 255 / 7%);
+  border-color: rgb(255 255 255 / 12%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%);
 }
 .task-sync-btn:hover:not(:disabled) {
-  border-color: var(--line-hover);
-  background: var(--bg-muted);
+  border-color: color-mix(in srgb, var(--text) 22%, transparent);
+  background: var(--raised);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
+}
+:root[data-theme="dark"] .task-sync-btn:not(.ghost):hover:not(:disabled) {
+  border-color: rgb(255 255 255 / 20%);
+  background: rgb(255 255 255 / 12%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%);
 }
 .task-sync-btn:active:not(:disabled) {
   transform: scale(0.97);
@@ -50,10 +64,13 @@
   border-color: transparent;
   background: transparent;
   color: var(--text-2);
-  padding: 0 7px;
+  padding: 0 8px;
+  box-shadow: none;
 }
 .task-sync-btn.ghost:hover:not(:disabled) {
-  background: var(--bg-muted);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  border-color: transparent;
+  box-shadow: none;
   color: var(--text);
 }
 .task-sync-btn:focus-visible,
@@ -70,6 +87,25 @@
   cursor: default;
 }
 
+.task-sync-icon-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+  background: var(--raised);
+  color: var(--text-2);
+  box-shadow: 0 1px 1px rgb(0 0 0 / 3%);
+}
+:root[data-theme="dark"] .task-sync-icon-badge {
+  border-color: rgb(255 255 255 / 9%);
+  background: rgb(255 255 255 / 5%);
+  box-shadow: none;
+}
+
 .task-sync-dismiss {
   display: inline-flex;
   flex: none;
@@ -79,14 +115,14 @@
   min-height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--r-pill, 999px);
   background: transparent;
   color: var(--text-3);
   cursor: pointer;
-  transition: background-color .15s, color .15s;
+  transition: background-color .15s ease-out, color .15s ease-out;
 }
 .task-sync-dismiss:hover:not(:disabled) {
-  background: var(--bg-active, var(--bg-muted));
+  background: color-mix(in srgb, var(--text) 7%, transparent);
   color: var(--text);
 }
 .task-sync-alert {
@@ -97,22 +133,30 @@
   overflow-wrap: anywhere;
 }
 
-/* 1. Pull banner right above Task B's composer. */
+/* 1. Docked shoulder tray seamlessly tucked behind the top of form.composer
+      (mirrors .composer-stash-menu geometry: 14px top squircle, -12px skirt). */
 .task-sync-banner {
   container-type: inline-size;
   box-sizing: border-box;
-  width: 100%;
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-width: 760px;
-  margin: 0 auto 8px;
-  padding: 7px 8px 7px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg-muted);
+  margin: 0 10px -12px;
+  padding: 9px 10px 21px 11px;
+  border: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  background: color-mix(in srgb, var(--bg-muted) 72%, var(--raised));
+  box-shadow: 0 -1px 6px rgb(0 0 0 / 3%);
   font: 12px/1.4 var(--sans);
   color: var(--text);
+}
+:root[data-theme="dark"] .task-sync-banner {
+  border-color: color-mix(in srgb, #ffffff 7%, transparent);
+  background: color-mix(in srgb, var(--raised) 82%, var(--bg));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 3%);
 }
 .task-sync-banner-row {
   display: flex;
@@ -128,25 +172,22 @@
     "head close"
     "sub sync";
   align-items: center;
-  gap: 5px 8px;
+  gap: 6px 8px;
   min-width: 0;
 }
 .task-sync-banner-head {
   grid-area: head;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
-}
-.task-sync-banner-head > svg {
-  flex: none;
-  color: var(--text-3);
 }
 .task-sync-banner-title {
   flex: 1 1 auto;
   min-width: 0;
   color: var(--text);
   font-weight: 500;
+  letter-spacing: -0.01em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -157,13 +198,13 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding-inline-start: 20px;
+  padding-inline-start: 28px;
 }
 .task-sync-banner-meta {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--text-3);
+  color: var(--text-2);
   font-size: 11px;
   min-width: 0;
   max-width: 100%;
@@ -211,69 +252,102 @@
   }
 }
 
-/* 2. Removable pending synced-context chip inside Task B's composer. */
+/* 2. Integrated top context strip inside form.composer after syncing. */
 .task-sync-chip-row {
+  container-type: inline-size;
+  box-sizing: border-box;
+  width: 100%;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-  padding: 6px 10px 0;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px 8px 12px;
+  border-radius: 15px 15px 0 0;
+  background: color-mix(in srgb, var(--bg-muted) 58%, var(--raised));
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
+  font: 12px/1.35 var(--sans);
+  color: var(--text);
+}
+:root[data-theme="dark"] .task-sync-chip-row {
+  background: rgb(255 255 255 / 3%);
+  border-bottom-color: rgb(255 255 255 / 7%);
 }
 .task-sync-chip {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "head remove"
+    "sub action";
+  align-items: center;
+  gap: 5px 8px;
+  min-width: 0;
+  width: 100%;
+}
+.task-sync-chip-head {
+  grid-area: head;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.task-sync-chip-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-sync-chip-sub {
+  grid-area: sub;
+  display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  min-height: 24px;
-  max-width: 100%;
-  overflow: hidden;
-  padding: 0 4px 0 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg-muted);
-  color: var(--text);
-  font: 500 11px/1.2 var(--sans);
+  padding-inline-start: 28px;
 }
-.task-sync-chip > svg {
-  flex: none;
-  color: var(--text-3);
-}
-.task-sync-chip-label {
-  min-width: 0;
-  flex: 0 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.task-sync-chip .task-sync-delta {
+.task-sync-chip-sub .task-sync-delta {
   flex-shrink: 0;
 }
-.task-sync-chip .task-sync-banner-meta {
-  min-width: 0;
-  flex: 1 999 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.task-sync-chip-action {
+  grid-area: action;
+  justify-self: end;
 }
 .task-sync-chip-remove {
+  grid-area: remove;
+  justify-self: end;
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--r-pill, 999px);
   background: transparent;
-  color: var(--text-2);
+  color: var(--text-3);
   cursor: pointer;
+  transition: background-color .15s ease-out, color .15s ease-out;
 }
 .task-sync-chip-remove:hover:not(:disabled) {
-  background: var(--bg-active);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
   color: var(--text);
+}
+@container (min-width: 480px) {
+  .task-sync-chip {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-areas: "head sub action remove";
+    gap: 6px;
+  }
+  .task-sync-chip-sub {
+    padding-inline-start: 0;
+  }
+  .task-sync-chip-sub .task-sync-sep {
+    display: inline;
+  }
 }
 
 /* 3. Compact 1-line synced event disclosure in Task B's conversation timeline. */

@@ -185,7 +185,7 @@ export function TaskSyncBanner({ task, revisionKey, api, disabled = false, onSyn
       {showSummary && summary && (
         <div className="task-sync-banner-grid">
           <div className="task-sync-banner-head">
-            <Icon name="pull" size={14}/>
+            <span className="task-sync-icon-badge" aria-hidden="true"><Icon name="pull" size={12}/></span>
             <span className="task-sync-banner-title">{headline}</span>
           </div>
           <div className="task-sync-banner-sub">
@@ -267,18 +267,36 @@ export function PendingSyncChip({
     : tn(pending.files.length, '{n} file', '{n} files');
   return (
     <div className="task-sync-chip-row" data-pending-sync-chip="true">
-      <span className="task-sync-chip">
-        <Icon name="pull" size={12}/>
-        <span className="task-sync-chip-label">
-          {pending.sourceTitle
-            ? t('Synced from “{title}”', { title: pending.sourceTitle })
-            : t('Synced changes')}
-        </span>
-        <span className="task-sync-delta">
-          <ins>+{pending.added}</ins>
-          <del>−{pending.removed}</del>
-        </span>
-        <span className="task-sync-banner-meta">· {fileLabel}</span>
+      <div className="task-sync-chip">
+        <div className="task-sync-chip-head">
+          <span className="task-sync-icon-badge" aria-hidden="true"><Icon name="pull" size={12}/></span>
+          <span className="task-sync-chip-label">
+            {pending.sourceTitle
+              ? t('Synced from “{title}”', { title: pending.sourceTitle })
+              : t('Synced changes')}
+          </span>
+        </div>
+        <div className="task-sync-chip-sub">
+          <span className="task-sync-banner-meta" title={fileLabel}>
+            <span className="task-sync-sep" aria-hidden="true">·</span>
+            <span className="task-sync-banner-meta-text">{fileLabel}</span>
+          </span>
+          <span className="task-sync-delta">
+            <ins>+{pending.added}</ins>
+            <del>−{pending.removed}</del>
+          </span>
+        </div>
+        <div className="task-sync-chip-action">
+          <button
+            type="button"
+            className="task-sync-btn compact"
+            disabled={disabled || busy}
+            aria-describedby={retry || error ? alertId : undefined}
+            onClick={() => void notify()}
+          >
+            {busy ? t('Notifying…') : retry ? t('Retry') : t('Notify agent')}
+          </button>
+        </div>
         <button
           type="button"
           className="task-sync-chip-remove"
@@ -287,18 +305,14 @@ export function PendingSyncChip({
           disabled={disabled || busy}
           onClick={onDismiss}
         >
-          <Icon name="close" size={11}/>
+          <Icon name="close" size={12}/>
         </button>
-      </span>
+      </div>
       {(retry || error) && (
         <p id={alertId} className="task-sync-alert" role="alert">
           {retry && t('Agent notification pending.')} {error || notificationError}
         </p>
       )}
-      <button type="button" className="task-sync-btn ghost" disabled={disabled || busy}
-        aria-describedby={retry || error ? alertId : undefined} onClick={() => void notify()}>
-        {busy ? t('Notifying…') : retry ? t('Retry') : t('Notify agent')}
-      </button>
     </div>
   );
 }
