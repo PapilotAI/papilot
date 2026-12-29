@@ -597,9 +597,18 @@ try {
   await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeLessThan(beforeWheel);
   await page.mouse.move(20, 20);
   await expect(slider).toHaveCSS('opacity', '0');
-  await scroller.evaluate(el => { el.scrollTop = 0; });
-  await expect(track).toHaveAttribute('data-scrolling', '');
-  await expect.poll(() => slider.evaluate(el => parseFloat(getComputedStyle(el).opacity))).toBeGreaterThan(0.5);
+  const revealed = await track.evaluate(el => new Promise(resolve => {
+    const scroll = el.parentElement.querySelector('.cm-scroller');
+    const thumb = el.querySelector('.cm-overview-slider');
+    const check = () => {
+      if (el.hasAttribute('data-scrolling') && parseFloat(getComputedStyle(thumb).opacity) > 0.5) resolve(true);
+      else requestAnimationFrame(check);
+    };
+    scroll.addEventListener('scroll', () => requestAnimationFrame(check), { once: true });
+    scroll.scrollTop = 0;
+    setTimeout(() => resolve(false), 2000);
+  }));
+  assert.ok(revealed, 'scrolling reveals the faded thumb');
   await close.click();
   fs.writeFileSync(addedFile, '');
 

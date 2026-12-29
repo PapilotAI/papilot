@@ -605,6 +605,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
         draftPending.current = false;
         shown.current = saved;
         shownScope.current = scope;
+        if (compile) editor.current?.markCompileBase();
       }
       update(value => ({
         ...value,

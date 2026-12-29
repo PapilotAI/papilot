@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EditorState, Text } from '@codemirror/state';
-import { barChanges, changeBars, problemPositions, setBase, setProblemLines } from '../src/web/source-codemirror.ts';
+import { search, SearchQuery, setSearchQuery } from '@codemirror/search';
+import { barChanges, changeBars, markCompileBase, problemPositions, searchMarkOffsets, setBase, setProblemLines } from '../src/web/source-codemirror.ts';
 
 const text = (value: string) => Text.of(value.split('\n'));
 
@@ -48,11 +49,22 @@ test('of several base moves in one update, the last one wins', () => {
   assert.deepEqual(barChanges(moved), [{ kind: 'modified', from: 1, to: 2 }]);
 });
 
-test('problem positions follow edits above the error line', () => {
+test('problem positions follow edits before and after diagnostics arrive', () => {
   const doc = 'line 1\nline 2\nline 3\nline 4';
-  const marked = EditorState.create({ doc, extensions: changeBars(text(doc)) })
-    .update({ effects: setProblemLines.of([3]) }).state;
-  assert.deepEqual(marked.field(problemPositions).positions.map(pos => marked.doc.lineAt(pos).number), [3]);
+  const saved = EditorState.create({ doc, extensions: changeBars(text(doc)) })
+    .update({ effects: markCompileBase.of() }).state;
+  const editedDuringBuild = saved.update({ changes: { from: 0, insert: 'in-flight\n' } }).state;
+  const marked = editedDuringBuild.update({ effects: setProblemLines.of([3]) }).state;
+  assert.deepEqual(marked.field(problemPositions).positions.map(pos => marked.doc.lineAt(pos).number), [4]);
   const inserted = marked.update({ changes: { from: 0, insert: 'top 1\ntop 2\n' } }).state;
-  assert.deepEqual(inserted.field(problemPositions).positions.map(pos => inserted.doc.lineAt(pos).number), [5]);
+  assert.deepEqual(inserted.field(problemPositions).positions.map(pos => inserted.doc.lineAt(pos).number), [6]);
+});
+
+test('mixed zero-width regexes still collect real matches on the same line', () => {
+  const doc = 'abc\nsecond foo\nthird';
+  const stateWith = (query: SearchQuery) =>
+    EditorState.create({ doc, extensions: [search()] }).update({ effects: setSearchQuery.of(query) }).state;
+  assert.deepEqual(searchMarkOffsets(stateWith(new SearchQuery({ search: '^', regexp: true }))), []);
+  const mixed = stateWith(new SearchQuery({ search: '(?=second)|foo', regexp: true }));
+  assert.deepEqual(searchMarkOffsets(mixed).map(pos => mixed.doc.lineAt(pos).number), [2]);
 });
