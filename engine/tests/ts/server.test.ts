@@ -198,6 +198,24 @@ it("schedules distinct tasks concurrently but serializes the same task", async (
   ]);
   expect(peak).toBe(2);
 });
+it("limits same-day builds while preserving pinned and recent previews", async () => {
+  await app.ready;
+  const cache = path.join(app.state, "cache/builds");
+  const keys = Array.from({ length: 19 }, (_, i) => i.toString(16).padStart(32, "0"));
+  for (const [i, key] of keys.entries()) {
+    const folder = path.join(cache, key);
+    fs.mkdirSync(folder);
+    const result = path.join(folder, "result.json");
+    writeJson(result, { key });
+    const used = new Date(Date.now() - (20 - i) * 60000);
+    fs.utimesSync(result, used, used);
+    fs.utimesSync(folder, used, used);
+  }
+  await buildCache.pinBuilds(cache, [keys[0]], "preview");
+  writeJson(path.join(cache, "recent.json"), [{ key: keys[1] }]);
+  await buildCache.pruneBuildCache(cache, new Set());
+  expect(keys.filter(key => fs.existsSync(path.join(cache, key)))).toEqual([keys[0], keys[1], ...keys.slice(3)]);
+});
 it("pins the builds of open tasks' rounds for every process that prunes the cache", async () => {
   await app.ready;
   expect(JSON.parse(fs.readFileSync(path.join(app.state, "cache/builds/pinned.json"), "utf8")), "Recorded when the engine starts").toEqual([]);

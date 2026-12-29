@@ -1745,7 +1745,7 @@ export async function pinBuilds(cache: string, keys: Iterable<string>, owner?: s
 }
 
 /** Cache cleanup is shared across documents and needs no compilation settings. */
-export async function pruneBuildCache(cache: string, keep: Set<string>, maxAge = 3 * 86400) {
+export async function pruneBuildCache(cache: string, keep: Set<string>, maxAge = 3 * 86400, maxBuilds = RECENT) {
     let entries: fs.Dirent[];
     try { entries = await fs.promises.readdir(cache, { withFileTypes: true }); }
     catch { return; }
@@ -1762,14 +1762,28 @@ export async function pruneBuildCache(cache: string, keep: Set<string>, maxAge =
         if (Array.isArray(pinned)) for (const key of pinned) if (typeof key === "string") kept.add(key);
       }
     // Unused since the folder changed and its result was last read.
-    const unused = async (folder: string) => {
+    const lastUse = async (folder: string) => {
       const [stat, result] = await Promise.all([folder, path.join(folder, "result.json")].map((file) => fs.promises.stat(file).catch(() => null)));
-      return stat !== null && now() - Math.max(stat.mtimeMs, result?.mtimeMs ?? 0) / 1000 > maxAge;
+      return stat && Math.max(stat.mtimeMs, result?.mtimeMs ?? 0);
     };
+    const candidates: { name: string; used: number }[] = [];
     for (const entry of entries) {
-      const folder = path.join(cache, entry.name);
       if (!entry.isDirectory() || entry.name.endsWith(".lock") || kept.has(entry.name)) continue;
-      if (!(await unused(folder))) continue;
+      const used = await lastUse(path.join(cache, entry.name));
+      if (used !== null) candidates.push({ name: entry.name, used });
+    }
+    // Limit same-day growth without counting pins or incomplete builds.
+    candidates.sort((a, b) => b.used - a.used);
+    let remaining = maxBuilds;
+    for (const entry of candidates) {
+      const folder = path.join(cache, entry.name);
+      if (now() - entry.used / 1000 <= maxAge) {
+        if (!/^[0-9a-f]{32}$/.test(entry.name) || !fs.existsSync(path.join(folder, "result.json"))) continue;
+        if (remaining > 0) {
+          remaining--;
+          continue;
+        }
+      }
       // A build of the same key may have recompiled this folder while the
       // lock was held: check again before removing it. On Windows, a file
       // another program holds open cannot be removed yet: what remains goes
@@ -1780,7 +1794,7 @@ export async function pruneBuildCache(cache: string, keep: Set<string>, maxAge =
         // set aside, no reader takes it; one that marked it after this
         // check began keeps the build. (Two seconds cover coarse clocks.)
         const since = Date.now() - 2000;
-        if (!(await unused(folder))) return;
+        if (await lastUse(folder) !== entry.used) return;
         const result = path.join(folder, "result.json"), aside = result + ".pruning";
         // A result that cannot be set aside may still be read: keep the
         // build. Without one, the folder is no finished build.
