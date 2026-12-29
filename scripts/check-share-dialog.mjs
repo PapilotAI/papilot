@@ -154,7 +154,14 @@ try {
       await open();
       const title = dialog.getByLabel('Title reviewers see');
       await expect(title).toHaveValue('Methods for careful review');
-      await dialog.getByLabel('Link works for').selectOption('7');
+      // How long the link works is one of three periods, all in view: a radio group that the arrow keys walk.
+      const periods = dialog.getByRole('group', { name: 'Link works for' });
+      await expect(periods.getByRole('radio')).toHaveCount(3);
+      await expect(periods.getByRole('radio', { name: '30 days' })).toBeChecked();
+      await periods.getByRole('radio', { name: '30 days' }).focus();
+      await page.keyboard.press('ArrowLeft');
+      await expect(periods.getByRole('radio', { name: '7 days' })).toBeChecked();
+      await expect(periods.getByRole('radio', { name: '7 days' })).toBeFocused();
       // Where the PDF and comments are kept is said before the link exists.
       await expect(dialog.getByText(/stored on Papilot’s servers without end-to-end encryption/)).toBeVisible();
       await shot('create');
@@ -173,6 +180,9 @@ try {
       await page.unroute('**/api/projects/paper/shares');
       const firstLink = dialog.getByRole('group', { name: 'Methods for careful review' });
       await expect(firstLink.getByText('The PDF has not finished uploading.')).toBeVisible();
+      // The link works for the period chosen.
+      const made = [...paper.shares.shares.values()][0];
+      assert.equal(Math.round((Date.parse(made.expiresAt) - Date.parse(made.createdAt)) / 86_400_000), 7, 'the link works for the 7 days chosen');
       await expect(dialog.getByRole('button', { name: 'Copy link' })).toHaveCount(0);
       await expect(dialog.getByRole('alert')).toContainText('busy');
       await shot('upload-failed');
@@ -221,6 +231,15 @@ try {
       await expect(reviewers.getByRole('img', { name: 'Signed in as ada.lovelace@example.org' })).toBeVisible();
       await expect(reviewers.getByRole('listitem').filter({ hasText: 'Grace Hopper' })).not.toContainText('@');
       await expect(reviewers.getByRole('listitem').filter({ hasText: 'Grace Hopper' }).getByRole('img')).toHaveCount(0);
+      // Each reviewer has the initials and color their notes carry on the paper behind the dialog.
+      for (const [name, initials] of [['Ada Lovelace', 'AL'], ['Grace Hopper', 'GH']]) {
+        const avatar = reviewers.getByRole('listitem').filter({ hasText: name }).locator('.note-author-avatar');
+        await expect(avatar).toHaveText(initials);
+        const onPaper = page.locator('.note-tag[data-author] .note-author-avatar', { hasText: initials }).first();
+        await expect(onPaper).toBeAttached();
+        const color = element => getComputedStyle(element).backgroundColor;
+        assert.equal(await avatar.evaluate(color), await onPaper.evaluate(color), `${name} has one color in the dialog and on the paper`);
+      }
       await expect(firstLink.getByText(/^Checked for comments/)).toBeVisible();
       // The button was disabled while it checked; focus is back on it, not on the heading.
       await expect(firstLink.getByRole('button', { name: 'Check now' })).toBeFocused();

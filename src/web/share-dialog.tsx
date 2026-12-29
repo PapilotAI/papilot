@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { ConnectState, PaperShare, PaperShares } from '../shared.ts';
-import { SHARE_LIMITS } from '../share-contract.ts';
+import { SHARE_LIMITS, shareAuthorId } from '../share-contract.ts';
 import type { ApiMethod } from './api.ts';
 import { useConnectAuth } from './connect/provider.tsx';
 import { errorText, locale, t, tn } from './i18n.ts';
 import { Icon } from './icons.tsx';
+import { NoteAuthorAvatar } from './note-author.tsx';
 import './share-dialog.css';
 
 type Api = <T = any>(route: string, body?: unknown, signal?: AbortSignal, wait?: number, priority?: RequestPriority, method?: ApiMethod) => Promise<T>;
@@ -192,11 +193,16 @@ export function ShareDialog({ projectId, document, buildKey, build, defaultTitle
           <label>{t('Title reviewers see')}
             <input value={title} maxLength={SHARE_LIMITS.titleChars} required autoFocus onChange={event => setTitle(event.target.value)}/>
           </label>
-          <label>{t('Link works for')}
-            <select value={days} onChange={event => setDays(Number(event.target.value))}>
-              {EXPIRY_DAYS.map(value => <option key={value} value={value}>{tn(value, '{n} day', '{n} days')}</option>)}
-            </select>
-          </label>
+          {/* Three periods, all in view: one press chooses, where a menu took two. */}
+          <fieldset className="share-expiry">
+            <legend>{t('Link works for')}</legend>
+            <div className="segmented">
+              {EXPIRY_DAYS.map(value => <label key={value} className={days === value ? 'checked' : undefined}>
+                <input type="radio" name={id + '-days'} value={value} checked={days === value} onChange={() => setDays(value)}/>
+                <span>{tn(value, '{n} day', '{n} days')}</span>
+              </label>)}
+            </div>
+          </fieldset>
           <p className="share-note">{t('Anyone with the link can read this PDF and comment until it expires or you stop sharing. The PDF and the comments are stored on Papilot’s servers without end-to-end encryption.')}</p>
           {auth.user?.name && <p className="share-note">{t('Reviewers see it as shared by {name}.', { name: auth.user.name })}</p>}
           {!buildReady && <p className="share-note">{build === 'failed' ? t('The paper did not compile. Fix the errors, then share it.') : t('Wait for the PDF to finish compiling, then share it.')}</p>}
@@ -264,7 +270,13 @@ function ActiveShare({ share, first, busy, locked, error, stopping, onStopping, 
   }
   const uploading = share.uploading || busy === 'upload';
   return <div className="share-active share-link" role="group" aria-labelledby={id + '-title'}>
-    <h3 id={id + '-title'} className="share-link-title">{share.title}</h3>
+    <div className="share-link-head">
+      <h3 id={id + '-title'} className="share-link-title">{share.title}</h3>
+      <p className="share-meta share-facts">
+        <span>{t('Link works until {date}', { date: dateText(share.expiresAt) })}</span>
+        <span>{t('Shared {date}', { date: dateText(share.createdAt) })}</span>
+      </p>
+    </div>
     {/* Reviewers can open the link once the PDF is uploaded; until then it is not offered for copying. */}
     {share.linkUrl
       ? <CopyField label={t('Link')} value={share.linkUrl} copyLabel={t('Copy link')} autoFocus={first}/>
@@ -274,13 +286,10 @@ function ActiveShare({ share, first, busy, locked, error, stopping, onStopping, 
         {share.uploadError && !uploading && <p className="inline-error" role="alert">{errorText(share.uploadError)}</p>}
       </div>}
 
-    <p className="share-meta share-facts">
-      <span>{t('Shared {date}', { date: dateText(share.createdAt) })}</span>
-      <span>{t('Link works until {date}', { date: dateText(share.expiresAt) })}</span>
-    </p>
-
     {!!share.reviewers.length && <ul className="share-reviewers" aria-label={t('Reviewers')}>
       {share.reviewers.map(reviewer => <li key={reviewer.participantId}>
+        {/* The initials and color their notes carry on the paper. */}
+        <NoteAuthorAvatar author={{ id: shareAuthorId(share.shareId, reviewer.participantId), name: reviewer.displayName, kind: 'guest' }}/>
         <span className="share-reviewer-who">
           <span className="share-reviewer-name" title={reviewer.displayName}>{reviewer.displayName}</span>
           {/* The address is an element of its own behind a mark, which a name cannot make: a guest may type
@@ -325,7 +334,7 @@ function CopyField({ label, value, copyLabel, autoFocus }: { label: string; valu
     }
   }
   return <div className="share-copy">
-    <label htmlFor={id}>{label}</label>
+    <label htmlFor={id} className="sr-only">{label}</label>
     <div className="share-copy-row">
       <input id={id} ref={input} readOnly value={value} onFocus={event => event.currentTarget.select()}/>
       <button type="button" className="button secondary" aria-label={state === 'copied' ? undefined : copyLabel} data-copied={state === 'copied' || undefined} autoFocus={autoFocus} onClick={() => void copy()}>
