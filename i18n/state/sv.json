@@ -4292,6 +4292,11 @@
     "textHash": "7d161eb304777b6959e8b707ed6600b94afdcd1ec98f200952eadea2bf74a281",
     "model": "Gemini 4 Carbon (Medium)"
   },
+  "New link for this PDF": {
+    "revision": "37a0ef3ea30d778134c31d9c708e56f5d4933948af2e4dab6dfb1c2dc8a91ef9",
+    "textHash": "59d9850b7e36e9c071d6b7cda840afb24a8e483c5d96fc571cb4b81e5844f4a9",
+    "model": "gemini-4-neon-medium"
+  },
   "New messages": {
     "revision": "6e5b06387d45c4abf567e1846f3763a2c4328d708f37ed03a17564438a8b1c4b",
     "textHash": "474cd2c5685ad67f3f99bb7eb34f5ad8647f1b90811226f80af954d4ee29fb81",
@@ -6946,11 +6951,6 @@
     "textHash": "3ad5a5a11159d65e44b10d0acbe2fb7dec38c0e821095448b93e5c6e2eaab5b5",
     "model": "Gemini 4 Carbon (Medium)"
   },
-  "Share current PDF": {
-    "revision": "f9dbf7db814b7641fe564c4eece8c6f0852c2320432f9056781b08b906b2ddb8",
-    "textHash": "77c3de029fb1672614c8b1667de0a944c1831896640e1dd0e0d4fbee3903bdad",
-    "model": "gemini-4-neon-medium"
-  },
   "Share for review": {
     "revision": "3048445d2205511673d3765a987a423d4a4766bb8060a7384801e64743771eea",
     "textHash": "254a2dd06683317ea327314208be8f719adc4a0b132fc70bc44c0a9b23319648",
@@ -7929,6 +7929,11 @@
     "textHash": "2d0ddc2999bd0fb9be064f19b22d56c73ffd63da35c174b21944f3cc62c03cc8",
     "model": "gemini-4-argon-medium"
   },
+  "The link stays the same and reviewers keep their comments. Anyone with the link can still open earlier versions until the link ends.": {
+    "revision": "a6ff9b8e22401e43be1b7b0ddd2986c15cd40d1b07060fc6fb7923e786ca4c92",
+    "textHash": "b63efcbc7da1fcd9373b835b1ade4ad99aafdb8ef87d7b721408d961b9a21438",
+    "model": "gemini-4-neon-medium"
+  },
   "The link stops working for everyone. Comments already received stay in your notes.": {
     "revision": "ce454a7a164b0106cf008a7433c774517cec36d246160f55aacb22431518f8a5",
     "textHash": "034cbe3ae6dff4b25a81c513a34eb5e9c72411e9c9c2aed64faf4ba0ad58d367",
@@ -7943,6 +7948,11 @@
     "revision": "82bcd85b3ab6bfbfac99d198fce552e2bdbce8254d00be627152746c913c16c2",
     "textHash": "b383476bff5a7c1fb6eeeeb07227ccc6875bc1f2806634091691cbe9ff383f48",
     "model": "gemini-4-argon-medium"
+  },
+  "The newer PDF has not finished uploading. Reviewers still see version {n}.": {
+    "revision": "61be14eecdfe562ba682bb66fca049dc9cb8fd9b9df7b097343fd36d2daaf38d",
+    "textHash": "b3924c6e94ca5511e3c6be33eb30314c3fe23b29be9b338d0d1b985cee098a27",
+    "model": "gemini-4-neon-medium"
   },
   "The page preview could not be loaded.": {
     "revision": "61ca9066632f5789c0093f1d4882e19a67f207800d786f7d2fb18b8df4aa5e50",
@@ -8541,6 +8551,11 @@
     "textHash": "a32bec0afc323b755973914f37a0b5d73e2f50685e18a9067f48ca8dc07f97ae",
     "model": "gemini-4-argon-medium"
   },
+  "Update shared PDF": {
+    "revision": "b411ae358ff3342675506e54562156d1f0c2f1e2505fa6b212d0be3957ae5265",
+    "textHash": "fa72cb7718509f675a39776b31ffe69d485d30629e02a415b04ee24923362a15",
+    "model": "gemini-4-neon-medium"
+  },
   "Update to {version}": {
     "revision": "82acfc1daf11690603260e5ab32bdbcdab77922a70958513e562d6bfb997590c",
     "textHash": "02325239a2bae8739728dc06c0a268025f31fd5653c79a6e4785c56be78d4399",
@@ -8772,7 +8787,7 @@
     "model": "Gemini 4 Carbon (Medium)"
   },
   "Version {n}": {
-    "revision": "0457616c90dc5246918450315b6710e3f4add314c72990e7e3f61b8c34e3739a",
+    "revision": "6527a27c0921c7950358ba78773f4500ba31d0c0fcfbf82fbfe0d3aff44530c1",
     "textHash": "5a0fc68ab103405649367d675ea2fed66b35631377334856e82041e1db0b2657",
     "model": "gemini-4-neon-medium"
   },

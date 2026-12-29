@@ -1777,6 +1777,11 @@
     "textHash": "6fbd916b43b0833f84e6ab77fc3dbb8ac6f83c9e6a6b23bff2df2a915a618239",
     "model": "codex"
   },
+  "The last update of this link has not finished uploading. Retry that upload first.": {
+    "revision": "ba4e8ad420a59ed0cee5ab6ab69ca01cadf8911feb37fb232643cc1a45d7abc8",
+    "textHash": "fa882a6df121c6b9307be020750c1b277b21a252708529971c0b874edf718350",
+    "model": "gemini-4-neon-medium"
+  },
   "The manuscript changed during the audit. Audit again.": {
     "revision": "57a697e082337364dd9c6e74da378b8aa5b678a7af709fb6842444722ec1685c",
     "textHash": "6714277800c479b0cf3f2836bbbf460e8b11f0c187f1c9a3502e40fb1144394c",
@@ -2256,15 +2261,25 @@
     "textHash": "c122cdb7a630d6024ef03851a8f5dd1675a8d69f2f374df2ef2fbe1cfce558e5",
     "model": "gemini-4-argon-medium"
   },
-  "This link already shares another PDF. Create a new link.": {
-    "revision": "ea4050e0f375c9c173f3dfc0929f770549c74fb5e2d8affe0e1284c6083f0d3b",
-    "textHash": "8f9161fa44981b8a3d77c48558b271755f9dcd500deff3a35b91f797ddd7941d",
+  "This link already has another PDF as that version. Create a new link.": {
+    "revision": "784afea5f3340bfa85945a69c5fecc82388531f75cb87be70edf492fd6a88550",
+    "textHash": "d08d079ca1aff187bd83fee0318d3d8536049621c5f17f1082d47820561ead13",
+    "model": "gemini-4-neon-medium"
+  },
+  "This link already shares this PDF.": {
+    "revision": "aebfbed33218678b1b5c785d32c8695955a3a783269e64a6b68f350c6fa59840",
+    "textHash": "43eca34f65c7e534a5ad7d7c98c60b4a67f1ff527b82a4134a5703acbb07354b",
     "model": "gemini-4-neon-medium"
   },
   "This link returned a web page or PDF, not LaTeX source. Use an arXiv paper link, an Overleaf sharing link, or a source archive download.": {
     "revision": "d50670133cfc610900e47c9bc0c592d015ae97fdf84aa7865343df32885387bf",
     "textHash": "827006e602044a3c3e538f75b5143e2ddc4c12492d9ced4f2ad98eafb2cabfb4",
     "model": "codex"
+  },
+  "This link shares another document of this paper.": {
+    "revision": "649dcb070be5603de5357ce3333f9b85abcd728cb47777be562902e8a0e27159",
+    "textHash": "983cb3fd790a5fc1987f767942bdc81944ccb65172189b9dc131bd477c0fb9a8",
+    "model": "gemini-4-neon-medium"
   },
   "This manuscript compiles to a PDF.": {
     "revision": "45f50d8c0e3ffa9b903481c0e5fc05c0957e0b03275c75f4572f9833dcee4401",
@@ -2701,9 +2716,9 @@
     "textHash": "4f4577ea265a45948bbc3b0e661e7e2ce3973aef1796092f006bc4208a42b5b4",
     "model": "gemini-4-neon-medium"
   },
-  "Your share links have reached the storage limit. Space is freed 30 days after a link ends.": {
-    "revision": "2edcd51490916d0b6fcbd29e32811eab90ecc484c1823976621c8012fd8f1d57",
-    "textHash": "e3e43c9724afd00a5e149d29c5485769debff745880edae1a743400b6b131c4d",
+  "Your shared PDFs have reached the storage limit (1 GB). Stop sharing links you no longer need: their PDFs are deleted 30 days after a link ends.": {
+    "revision": "57c110275efd1e0d25768e92a6d6357a759d4bd043a13e2e084447158cb1bca7",
+    "textHash": "a9b6c13ddc019187816a3aba23dd16c54b7b3fb3980ebede4500fcfb22cef15b",
     "model": "gemini-4-neon-medium"
   },
   "ZCode CLI could not be run. Install ZCode CLI 0.18.0 or newer, then select Reconnect.": {
