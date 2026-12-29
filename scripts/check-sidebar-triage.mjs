@@ -692,37 +692,112 @@ async function checkSecondaryChat() {
   await context.close();
 }
 
-async function checkReplacedUndoPause() {
+async function archiveTask(page, id) {
+  await page.locator(`[data-task="${id}"] .more-button`).click();
+  await page.getByRole('menuitem', { name: 'Archive task', exact: true }).click();
+}
+
+async function checkReplacedUndo(action, input) {
   const { context, page, holds, log } = await setupFixture();
-  const archive = async id => {
-    await page.locator(`[data-task="${id}"] .more-button`).click();
-    await page.getByRole('menuitem', { name: 'Archive task', exact: true }).click();
-  };
   const notice = page.locator('.sidebar-undo-notice');
-  const undo = notice.locator('.sidebar-undo-button');
+  const button = notice.getByRole('button', { name: action });
   const second = Promise.withResolvers();
   try {
-    await archive('t-older');
+    await archiveTask(page, 't-older');
     await expect(notice).toContainText('Check theorem');
     holds.archive = second.promise;
-    await archive('t-pointerdown');
+    await archiveTask(page, 't-pointerdown');
     await expect.poll(() => log.archives.length).toBe(2);
-    await undo.hover();
-    await undo.focus();
+    if (input === 'Space') {
+      await button.focus();
+      await page.keyboard.down('Space');
+    } else {
+      await button.hover();
+      if (input === 'mouse') await page.mouse.down();
+      else await button.focus();
+    }
     await expect(notice).toHaveAttribute('data-paused', 'true');
     second.resolve();
     await expect(notice).toContainText('Audit appendix');
     await afterRender(page);
-    await expect(undo).toBeFocused();
-    assert.ok(await undo.evaluate(button => button.matches(':hover')));
+    await expect(button).toBeFocused();
+    if (input !== 'Space') assert.ok(await button.evaluate(button => button.matches(':hover')));
     await expect(notice).toHaveAttribute('data-paused', 'true');
-    await page.waitForTimeout(5200);
-    await expect(notice).toBeVisible();
-    await page.mouse.move(700, 400);
-    await expect(notice).toHaveAttribute('data-paused', 'true');
-    await page.locator('.task-search input').focus();
-    await expect(notice).not.toHaveAttribute('data-paused', 'true');
+    if (input === 'pause') {
+      await page.waitForTimeout(5200);
+      await expect(notice).toBeVisible();
+      await page.mouse.move(700, 400);
+      await expect(notice).toHaveAttribute('data-paused', 'true');
+      await page.locator('.task-search input').focus();
+      await expect(notice).not.toHaveAttribute('data-paused', 'true');
+      return;
+    }
+
+    if (input === 'mouse') await page.mouse.up();
+    else await page.keyboard.up('Space');
+    await afterRender(page);
+    assert.equal(log.archives.length, 2, `${input} release must not undo a replacement`);
+    await expect(notice).toContainText('Audit appendix');
+    await expect(button).toBeFocused();
+    if (input === 'mouse') await button.click();
+    else await button.press('Space');
+    await expect(notice).toHaveCount(0);
+    assert.deepEqual(log.archives.slice(2), action === 'Undo' ? [{ id: 't-pointerdown', archived: false }] : []);
   } finally {
+    second.resolve();
+    await context.close();
+  }
+}
+
+async function checkOverlappingUndo(action) {
+  const { context, page, holds, log } = await setupFixture();
+  const notice = page.locator('.sidebar-undo-notice');
+  const undo = notice.getByRole('button', { name: 'Undo' });
+  const dismiss = notice.getByRole('button', { name: 'Dismiss' });
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  try {
+    await archiveTask(page, 't-older');
+    await expect(notice).toContainText('Check theorem');
+    holds.archive = first.promise;
+    await undo.click();
+    await expect.poll(() => log.archives.at(-1)).toEqual({ id: 't-older', archived: false });
+    await expect(undo).toBeDisabled();
+    await expect(dismiss).toBeDisabled();
+
+    await archiveTask(page, 't-pointerdown');
+    await expect(notice).toContainText('Audit appendix');
+    assert.ok(await undo.isEnabled(), 'replacement Undo must be immediately available');
+    assert.ok(await dismiss.isEnabled(), 'replacement Dismiss must be immediately available');
+    if (action === 'Undo') {
+      holds.archive = second.promise;
+      await undo.click();
+      await expect.poll(() => log.archives.at(-1)).toEqual({ id: 't-pointerdown', archived: false });
+    } else {
+      await dismiss.click();
+      await expect(notice).toHaveCount(0);
+    }
+
+    // Undo finishes after refreshing the selected task's timeline.
+    const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/tasks/t-top/items');
+    first.resolve();
+    await (await refreshed).finished();
+    await expect(page.locator('[data-task="t-older"]')).toBeVisible();
+    await afterRender(page);
+    if (action === 'Undo') {
+      // Finishing the old request cannot dismiss or unlock the newer request.
+      await expect(notice).toContainText('Audit appendix');
+      await expect(undo).toBeDisabled();
+      await expect(dismiss).toBeDisabled();
+      second.resolve();
+      await expect(page.locator('[data-task="t-pointerdown"]')).toBeVisible();
+    } else {
+      assert.equal(log.archives.length, 3);
+      await expect(page.locator('[data-task="t-pointerdown"]')).toHaveCount(0);
+    }
+    await expect(notice).toHaveCount(0);
+  } finally {
+    first.resolve();
     second.resolve();
     await context.close();
   }
@@ -1144,7 +1219,11 @@ try {
   await checkSelectDuringReturn(true, 'refresh');
   await checkSelectDuringReturn(false, 'post');
   await checkHeldPin();
-  await checkReplacedUndoPause();
+  await checkReplacedUndo('Undo', 'pause');
+  for (const action of ['Undo', 'Dismiss']) {
+    for (const input of ['mouse', 'Space']) await checkReplacedUndo(action, input);
+    await checkOverlappingUndo(action);
+  }
   await checkArchiveDuringRename();
   await checkUndoContext();
 

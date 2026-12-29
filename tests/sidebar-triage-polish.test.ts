@@ -9,7 +9,7 @@ import {
   isPointerActivatedClick,
   type RowVerticalGeometry,
 } from '../src/web/sidebar-shift-guard.ts';
-import { afterArchive, canRestoreUndoFocus, sameNavigation, PausableDismissTimer, SIDEBAR_UNDO_DURATION_MS } from '../src/web/sidebar-undo-notice.tsx';
+import { afterArchive, canRestoreUndoFocus, sameNavigation, PausableDismissTimer, SIDEBAR_UNDO_DURATION_MS, undoButtonHandlers } from '../src/web/sidebar-undo-notice.tsx';
 import {
   NoteResultsCache,
   PREFETCH_FRESH_MS,
@@ -723,6 +723,40 @@ test('a mounted secondary chat receives the winning prefetch before its obsolete
   unsubscribe();
   store.applyResponse('a', store.prepareRequest('a'), { items: [] });
   assert.equal(snapshots.length, 2);
+});
+
+for (const input of ['mouse', 'Space', 'Enter']) {
+  test(`Undo notice ignores a ${input} press started on the previous notice`, () => {
+    const pressed = { current: null as number | null };
+    const calls: number[] = [];
+    const button = (seq: number) => undoButtonHandlers(pressed, seq, () => calls.push(seq));
+    const press = (seq: number) => {
+      if (input === 'mouse') button(seq).onPointerDown({ button: 0 });
+      else button(seq).onKeyDown({ key: input === 'Space' ? ' ' : 'Enter', repeat: false, preventDefault: assert.fail });
+    };
+    press(1);
+    if (input === 'Space') button(2).onKeyDown({ key: ' ', repeat: true, preventDefault: assert.fail });
+    button(2).onClick();
+    assert.deepEqual(calls, []);
+    assert.equal(pressed.current, null);
+    press(2);
+    button(2).onClick();
+    assert.deepEqual(calls, [2]);
+  });
+}
+
+test('Undo notice clears canceled presses and accepts clicks without a press', () => {
+  const pressed = { current: null as number | null };
+  const first = undoButtonHandlers(pressed, 1, assert.fail);
+  let clicks = 0;
+  const next = undoButtonHandlers(pressed, 2, () => clicks++);
+  first.onPointerDown({ button: 0 });
+  first.onPointerCancel();
+  next.onClick();
+  first.onKeyDown({ key: ' ', repeat: false, preventDefault: assert.fail });
+  first.onBlur();
+  next.onClick();
+  assert.equal(clicks, 2);
 });
 
 test('Undo accepts only the automatic deselection on the original workspace page', () => {

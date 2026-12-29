@@ -1792,7 +1792,8 @@ function App() {
   const taskListResetSignature = `${project?.id || ''}\n${showArchived ? '1' : '0'}\n${taskSearch}\n${sidebarShown ? '1' : '0'}`;
   const shiftGuard = useSidebarShiftGuard(taskListOrderSignature, taskListResetSignature, sidebarChanges);
   const [archiveUndo, setArchiveUndo] = useState<SidebarUndoItem | null>(null);
-  const [archiveUndoBusy, setArchiveUndoBusy] = useState(false);
+  const [archiveUndoBusySeq, setArchiveUndoBusySeq] = useState<number | null>(null);
+  const archiveUndoBusy = archiveUndoBusySeq === archiveUndo?.seq;
   const archiveUndoSeq = useRef(0);
   const navigation = useRef<SidebarNavigation>({ navSeq: 0, projectId: project?.id || '', selected, page });
   useLayoutEffect(() => {
@@ -2305,8 +2306,8 @@ function App() {
     await refresh(true);
   }
   async function undoArchiveTask(notice: SidebarUndoItem) {
-    if (archiveUndoBusy) return;
-    setArchiveUndoBusy(true);
+    if (archiveUndoBusySeq === notice.seq) return;
+    setArchiveUndoBusySeq(notice.seq);
     const start = navigation.current;
     try {
       if (!await saveArchive(notice.taskId, false)) return;
@@ -2329,7 +2330,7 @@ function App() {
         undoFocus.current = { seq: notice.seq, taskId: notice.taskId, expected };
       }
     } finally {
-      setArchiveUndoBusy(false);
+      setArchiveUndoBusySeq(current => current === notice.seq ? null : current);
     }
   }
   function dismissArchiveUndo(reason: 'timeout' | 'manual') {
