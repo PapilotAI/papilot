@@ -1338,7 +1338,11 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
                   expect(
                     (yield* send<ShareSendResponse>("POST", "/api/s/send", token)).body.changes,
                   ).toBe(3);
-                return { token, account: { "X-Account-Session": session.body.sessionToken } };
+                return {
+                  token,
+                  account: { "X-Account-Session": session.body.sessionToken },
+                  guestId: guest.body.participantId,
+                };
               }),
             { concurrency: 4 },
           );
@@ -1365,19 +1369,23 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
             (request) => request,
             { concurrency: "unbounded" },
           );
-          // Every request names the same participant, and at most one of them created it.
-          expect(new Set(results.map(([, participantId]) => participantId)).size).toBe(1);
+          // Every request was answered, and at most one of them created a participant.
           expect(results.every(([status]) => status === 200 || status === 201)).toBe(true);
           expect(results.filter(([status]) => status === 201).length).toBeLessThanOrEqual(1);
-          const [, participantId] = results[0]!;
 
+          // One participant is left, and it is one the author had: a guest that had sent. An
+          // answer may name a participant the author did not have, which a later claim folded
+          // into that one.
           const rows = yield* Effect.promise(() =>
             admin.query<{ readonly id: string; readonly account_user_id: string | null }>(
               "SELECT id, account_user_id FROM relay_share_participants WHERE share_id = $1",
               [shareId],
             ),
           );
+          const participantId = rows.rows[0]?.id;
           expect(rows.rows).toEqual([{ id: participantId, account_user_id: userId }]);
+          expect(devices.slice(0, 2).map((device) => device.guestId)).toContain(participantId);
+          expect(results.map(([, named]) => named)).toContain(participantId);
           // No comment was dropped, each has a client id of its own, the six that were sent have a
           // sequence number of their own and the others still have none, and the account's
           // participant kept the shared client id for exactly one of them.

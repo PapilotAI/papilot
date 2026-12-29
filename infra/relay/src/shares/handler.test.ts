@@ -2445,54 +2445,184 @@ it("moves a guest's comments to the participant the account already has and remo
   );
 });
 
-it("tells the author of a merge only what concerns the comments they have", async () => {
+it("shows the author a guest who signed in, and nothing of what the account wrote elsewhere without sending", async () => {
+  // A guest the author has, as sequence 1 with a comment as 2, signs in. `elsewhere` says whether
+  // the account had joined the share on another device before, signed in, and written there
+  // without sending. Nothing the author can read may tell the two apart.
+  const run = async (elsewhere: boolean) => {
+    const a = await create(elsewhere ? "owner" : "other");
+    await a.upload();
+    const ada = await signInAs(elsewhere ? "user_ada" : "user_eve", "Ada", "ada@example.org");
+    const here = { ...a.link, ...ada };
+    const [shared, removed] = [client(), client()];
+    if (elsewhere) {
+      await send(201, "POST", participants, here, { displayName: "Ada" });
+      // One of them under a client id the guest uses too, and one deleted again.
+      await send(201, "PUT", shared, here, { ...mark, body: "Elsewhere, same client id" });
+      await send(201, "PUT", client(), here, { ...mark, page: 1, body: "Elsewhere" });
+      await send(201, "PUT", removed, here, { ...mark, body: "Elsewhere, removed" });
+      await send(204, "DELETE", removed, here);
+    }
+    const guest = await a.join("Guest");
+    const sent = await send(201, "PUT", shared, guest, { ...mark, body: "Sent" });
+    const { sentAt } = await deliver(guest);
+    await send(201, "PUT", client(), guest, { ...mark, body: "Not sent" });
+    const guestId: string = (await send(200, "GET", comments, guest)).participant.participantId;
+    const claimed = await send(200, "POST", claimPath, { ...guest, ...ada });
+    // Everything the author can ask for, with this share's ids and its one time named.
+    const named = (answer: unknown) =>
+      JSON.parse(
+        JSON.stringify(answer)
+          .replaceAll(guestId, "the guest")
+          .replaceAll(sent.commentId, "the sent comment")
+          .replaceAll(sentAt, "the send"),
+      );
+    const author = async () =>
+      named({
+        feed: await a.changes(),
+        reviewers: (await a.seen()).participants,
+        counter: (await db.select().from(relayShares).where(eq(relayShares.id, a.shareId)))[0]!
+          .nextSeq,
+      });
+    return { a, here, guest, guestId, shared, removed, sent, claimed: named(claimed), author };
+  };
+  const [plain, merged] = [await run(false), await run(true)];
+  const who = { participantId: "the guest", displayName: "Guest" };
+  const seen = { ...who, email: "ada@example.org" };
+  const afterClaim = await plain.author();
+  // The guest keeps its id and name and gets the address: one number, for the participant.
+  expect(afterClaim).toEqual({
+    feed: {
+      changes: [
+        {
+          type: "comment",
+          seq: 2,
+          comment: {
+            ...markOnly,
+            body: "Sent",
+            commentId: "the sent comment",
+            participantId: "the guest",
+            version: 1,
+            sentAt: "the send",
+            deleted: false,
+          },
+        },
+        { type: "participant", seq: 3, participant: seen },
+      ],
+      participants: [seen],
+      cursor: 3,
+      more: false,
+    },
+    reviewers: [{ ...seen, commentCount: 1 }],
+    counter: 3,
+  });
+  expect(await merged.author()).toEqual(afterClaim);
+  for (const { claimed } of [plain, merged]) expect(claimed).toEqual({ participant: who });
+
+  // The account is the guest's participant now, on every device, and the one it had is gone.
+  const { a, here, guest, guestId, shared, removed, sent } = merged;
+  const rows = (await people()).filter((row) => row.shareId === a.shareId);
+  expect(rows).toMatchObject([{ id: guestId, tokenHash: null, accountUserId: "user_ada", seq: 3 }]);
+  await send(404, "GET", comments, guest);
+  // It has every comment of both, sent or not as they were, each under a client id of its own:
+  // the guest's keeps the one both used, and the other got a new one.
+  const list = await send(200, "GET", comments, here);
+  expect(list).toMatchObject({ participant: { participantId: guestId, displayName: "Guest" } });
+  expect(list.unsentDeletions).toBe(0);
+  expect(list.comments.map((c: Listed) => [c.body, c.pending]).sort()).toEqual([
+    ["Elsewhere, same client id", true],
+    ["Elsewhere", true],
+    ["Not sent", true],
+    ["Sent", false],
+  ]);
+  const clientIds: string[] = list.comments.map((c: Listed) => c.clientId);
+  expect(new Set(clientIds).size).toBe(4);
+  const moved = list.comments.find((c: Listed) => c.body === "Elsewhere, same client id");
+  expect(moved.clientId).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  );
+  expect((await send(200, "PUT", shared, here, { ...mark, body: "Sent" })).commentId).toBe(
+    sent.commentId,
+  );
+  // The comment deleted elsewhere came along, so its client id stays taken.
+  expect((await send(409, "PUT", removed, here, mark)).code).toBe("deleted");
+  expect(await db.select().from(relayShareComments).where(eq(relayShareComments.shareId, a.shareId)))
+    .toHaveLength(5);
+
+  // Claiming again changes nothing, and neither run has told the author more since.
+  for (const headers of [{ ...guest, ...here }, here])
+    expect(await send(200, "POST", claimPath, headers)).toMatchObject({
+      participant: { participantId: guestId },
+    });
+  expect(await merged.author()).toEqual(afterClaim);
+  // What was not sent goes with the account's next send, under the participant the author has.
+  expect(await deliver(plain.here)).toMatchObject({ changes: 1 });
+  expect(await deliver(here)).toMatchObject({ changes: 3 });
+  const delivered: Entry[] = (await a.changes(3)).changes;
+  expect(delivered.map((change) => [change.seq, change.comment.participantId])).toEqual([
+    [4, guestId],
+    [5, guestId],
+    [6, guestId],
+  ]);
+  expect((await a.seen()).participants).toMatchObject([{ participantId: guestId, commentCount: 4 }]);
+});
+
+it("keeps the account's participant when its two become one, unless the author has only the guest", async () => {
   const a = await create();
   await a.upload();
   const ada = await signInAs("user_ada", "Ada Lovelace", "ada@example.org");
   const here = { ...a.link, ...ada };
-  // The account's participant has written and not sent: the author does not have it.
-  const own = await send(201, "POST", participants, here, { displayName: "Ada" });
-  await send(201, "PUT", client(), here, { ...mark, body: "Unsent, signed in" });
+  const counter = async () => (await db.select().from(relayShares))[0]!.nextSeq;
 
-  // A guest who has not sent either moves over without a trace.
+  // Neither has sent. The account's participant has written, and so has a guest.
+  const one = await send(201, "POST", participants, here, { displayName: "Ada" });
+  const adaId = one.participantId;
+  await send(201, "PUT", client(), here, { ...mark, body: "Unsent, signed in" });
   const quiet = await a.join("Quiet");
   await send(201, "PUT", client(), quiet, { ...mark, body: "Unsent, as a guest" });
-  expect(await send(200, "POST", claimPath, { ...quiet, ...ada })).toEqual({ participant: own });
+  // The account's participant stays, with the comments of both, and the author hears nothing.
+  expect(await send(200, "POST", claimPath, { ...quiet, ...ada })).toEqual({ participant: one });
   expect(await a.changes()).toEqual(nothing);
   expect((await a.seen()).participants).toEqual([]);
-  expect((await db.select().from(relayShares))[0]!.nextSeq).toBe(0);
-  expect((await person(own.participantId)).seq).toBeNull();
-
-  // A guest the author has, as sequence 1 with its comment as 2, and with one more comment that
-  // was not sent.
-  const known = await a.join("Known");
-  await send(201, "PUT", client(), known, { ...mark, body: "Sent" });
-  await deliver(known);
-  await send(201, "PUT", client(), known, { ...mark, body: "Not sent" });
-  const [, had] = (await a.changes()).changes;
-  expect(await send(200, "POST", claimPath, { ...known, ...ada })).toEqual({ participant: own });
-  // The author gets the account's participant, and under it the one comment they had.
-  const seen = { ...own, email: "ada@example.org" };
-  expect(await a.changes()).toEqual({
-    changes: [
-      { type: "participant", seq: 3, participant: seen },
-      { type: "comment", seq: 4, comment: { ...had.comment, participantId: own.participantId } },
-    ],
-    participants: [seen],
-    cursor: 4,
-    more: false,
-  });
-  expect((await a.seen()).participants).toEqual([{ ...seen, commentCount: 1 }]);
-  // The three comments nobody sent are the account's, still unsent, and go with its next send.
-  const list = await send(200, "GET", comments, here);
-  expect(list.comments.map((c: Listed) => [c.body, c.pending]).sort()).toEqual([
-    ["Not sent", true],
-    ["Sent", false],
+  expect(await counter()).toBe(0);
+  expect(await people()).toMatchObject([
+    { id: adaId, seq: null, tokenHash: null, accountUserId: "user_ada", displayName: "Ada" },
+  ]);
+  await send(404, "GET", comments, quiet);
+  const both = await send(200, "GET", comments, here);
+  expect(both.participant).toEqual(one);
+  expect(both.comments.map((c: Listed) => [c.body, c.pending]).sort()).toEqual([
     ["Unsent, as a guest", true],
     ["Unsent, signed in", true],
   ]);
-  expect(await deliver(here)).toMatchObject({ changes: 3 });
-  expect((await a.changes(4)).changes.map((change: Entry) => change.seq)).toEqual([5, 6, 7]);
+  // The author meets one reviewer, with the address, at the first send.
+  expect(await deliver(here)).toMatchObject({ changes: 2 });
+  const seen = { ...one, email: "ada@example.org" };
+  const feed = await a.changes();
+  expect(feed).toMatchObject({
+    changes: [
+      { type: "participant", seq: 1, participant: seen },
+      { type: "comment", seq: 2, comment: { participantId: adaId } },
+      { type: "comment", seq: 3, comment: { participantId: adaId } },
+    ],
+    participants: [seen],
+    cursor: 3,
+  });
+
+  // Now the author has the account's participant. A guest who has not sent moves to it without
+  // a trace: the author's answers are the same, to the last number.
+  const [reviewers, rows] = [(await a.seen()).participants, await people()];
+  const silent = await a.join("Silent");
+  await send(201, "PUT", client(), silent, { ...mark, body: "Silent's" });
+  expect(await send(200, "POST", claimPath, { ...silent, ...ada })).toEqual({ participant: one });
+  expect(await a.changes()).toEqual(feed);
+  expect((await a.seen()).participants).toEqual(reviewers);
+  expect(await counter()).toBe(3);
+  expect(await people()).toEqual(rows);
+  expect((await send(200, "GET", comments, here)).comments).toContainEqual(
+    expect.objectContaining({ body: "Silent's", ...unsent }),
+  );
+  await send(404, "GET", comments, silent);
 });
 
 it("moves many comments in the same statements, up to the comment limit and not past it", async () => {

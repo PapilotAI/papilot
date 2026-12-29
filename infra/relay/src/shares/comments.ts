@@ -181,6 +181,44 @@ export const rename = Effect.fnUntraced(function* (db: Db, p: Participant, body:
 });
 
 /**
+ * Moves every comment of one participant to another of the same share and removes the first.
+ * Deleted comments move too, so their client ids stay taken, and a client id the other
+ * participant already uses is replaced. Comments the author has get new sequence numbers, in
+ * their old order; the others move without a trace.
+ */
+const fold = Effect.fnUntraced(function* (db: Db, from: Participant, into: Participant) {
+  const [moving] = yield* db
+    .select({ n: count(), sent: count(comments.seq) })
+    .from(comments)
+    .where(ownedBy(from));
+  const { n: size, sent } = moving!;
+  if (size > 0) {
+    // A move adds to the participant like new comments would. Without the limit, a guest filled
+    // and handed over again and again would put any number of rows on one share.
+    const [held] = yield* db.select({ n: count() }).from(comments).where(ownedBy(into));
+    if (held!.n + size > limits.commentsPerParticipant) return yield* fail("quota_exceeded");
+    const before = sent > 0 ? (yield* next(db, from.shareId, sent)) - sent : 0;
+    yield* db.execute(sql`
+      update relay_share_comments as c
+      set participant_id = ${into.id},
+          seq = case when c.seq is not null then ${before}::bigint + moved.nth end,
+          client_id = case when moved.taken then gen_random_uuid() else c.client_id end
+      from (
+        select g.id,
+          row_number() over (order by g.seq) as nth,
+          exists (
+            select 1 from relay_share_comments o
+            where o.participant_id = ${into.id} and o.client_id = g.client_id
+          ) as taken
+        from relay_share_comments g
+        where g.share_id = ${from.shareId} and g.participant_id = ${from.id}
+      ) moved
+      where c.id = moved.id`);
+  }
+  yield* db.delete(people).where(one(from));
+});
+
+/**
  * Who the signed-in account is on this share, after it took over the guest
  * whose token the browser sent. A token that names no guest here is ignored,
  * so sending the request again changes nothing.
@@ -196,59 +234,29 @@ export const claim = Effect.fnUntraced(function* (
   const answer = (p: Participant | null) =>
     json({ participant: p && ref(p) } satisfies typeof C.ShareParticipantClaimResponse.Type);
   if (!guest) return answer(own);
-  if (!own) {
-    // The guest becomes the account's participant: its token ends, and an author who has seen
-    // the guest sees the address.
-    yield* db
-      .update(people)
-      .set({
-        tokenHash: null,
-        accountUserId: session.userId,
-        accountEmail: session.email,
-        ...(yield* changed(db, guest)),
-      })
-      .where(one(guest));
-    return answer(guest);
+  if (own && (own.seq !== null || guest.seq === null)) {
+    // The guest's comments move to the account's participant. The author gets again the ones
+    // the guest had sent, on a participant they have: a guest who sent is not moved to one
+    // they have not.
+    yield* fold(db, guest, own);
+    return answer(own);
   }
-  // The account already commented here from another device. The guest's comments
-  // move to its participant in one statement, deleted ones too, so their client
-  // ids stay taken, and a client id the account's participant already uses is replaced.
-  const [moving] = yield* db
-    .select({ n: count(), sent: count(comments.seq) })
-    .from(comments)
-    .where(ownedBy(guest));
-  const { n: size, sent } = moving!;
-  if (size > 0) {
-    // A move adds to the account's participant like new comments would. Without the limit, a guest
-    // filled and handed over again and again would put any number of rows on one share.
-    const [held] = yield* db.select({ n: count() }).from(comments).where(ownedBy(own));
-    if (held!.n + size > limits.commentsPerParticipant) return yield* fail("quota_exceeded");
-    // The author learns what concerns the comments they have: each of those gets a new sequence
-    // number, in its old order, and so does the account's participant if these are the first of
-    // its comments the author gets. Comments that were never sent move without a trace.
-    const introduce = own.seq === null && sent > 0;
-    const numbers = sent + (introduce ? 1 : 0);
-    const first = numbers > 0 ? (yield* next(db, shareId, numbers)) - numbers + 1 : 0;
-    if (introduce) yield* db.update(people).set({ seq: first }).where(one(own));
-    yield* db.execute(sql`
-      update relay_share_comments as c
-      set participant_id = ${own.id},
-          seq = case when c.seq is not null then ${first + numbers - sent - 1}::bigint + moved.nth end,
-          client_id = case when moved.taken then gen_random_uuid() else c.client_id end
-      from (
-        select g.id,
-          row_number() over (order by g.seq) as nth,
-          exists (
-            select 1 from relay_share_comments o
-            where o.participant_id = ${own.id} and o.client_id = g.client_id
-          ) as taken
-        from relay_share_comments g
-        where g.share_id = ${shareId} and g.participant_id = ${guest.id}
-      ) moved
-      where c.id = moved.id`);
-  }
-  yield* db.delete(people).where(one(guest));
-  return answer(own);
+  // The author has the guest and not the account's participant, and nothing may tell them
+  // there was one. So the guest stays, and the account's comments, none of them sent, move to
+  // it: the author sees a guest who signed in.
+  if (own) yield* fold(db, own, guest);
+  // The guest becomes the account's participant: its token ends, and an author who has seen
+  // the guest sees the address.
+  yield* db
+    .update(people)
+    .set({
+      tokenHash: null,
+      accountUserId: session.userId,
+      accountEmail: session.email,
+      ...(yield* changed(db, guest)),
+    })
+    .where(one(guest));
+  return answer(guest);
 });
 
 const pageSize = (query: URLSearchParams) =>
