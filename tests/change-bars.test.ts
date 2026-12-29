@@ -245,6 +245,15 @@ test('problem positions survive whole-document draft restoration across file swi
     .update({ effects: setProblemLines.of([1, 2, 3, 22]) }).state
     .update({ changes: { from: 0, to: dupBase.length, insert: dupDraft }, userEvent: 'input.replace' }).state;
   assert.deepEqual(dupRestored.field(problemPositions).positions.map(pos => dupRestored.doc.lineAt(pos).number), [1046, 1047, 1049, 1068]);
+
+  // Competing unique anchors and longest run are compared even when run.len <= anchors.length.
+  const prefixUnique = Array.from({ length: 19 }, (_, i) => 'p' + i);
+  const competingBase = [...prefixUnique, 'heading', ...dupBad, 'old'].join('\n');
+  const competingDraft = [...Array(1025).fill('new'), ...prefixUnique, ...dupBad, 'heading', 'changed'].join('\n');
+  const competingRestored = EditorState.create({ doc: competingBase, extensions: [problemPositions] })
+    .update({ effects: setProblemLines.of([21, 40]) }).state
+    .update({ changes: { from: 0, to: competingBase.length, insert: competingDraft }, userEvent: 'input.replace' }).state;
+  assert.deepEqual(competingRestored.field(problemPositions).positions.map(pos => competingRestored.doc.lineAt(pos).number), [1045, 1064]);
 });
 
 test('overview search marks keep full-document literal, NFKD and regex semantics without boundary artifacts', () => {

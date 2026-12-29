@@ -508,7 +508,7 @@ function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: 
   };
 
   const run = longestCommonRun(a, b, a0, a1, b0, b1);
-  if (anchors.length && run && run.len > anchors.length && budget.branches > 0) {
+  if (anchors.length && anchors.length < a1 - a0 && run && budget.branches > 0) {
     budget.branches--;
     const byAnchors: LineBlock[] = [], byRun: LineBlock[] = [];
     splitAnchors(byAnchors);
