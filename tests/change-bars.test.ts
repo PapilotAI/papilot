@@ -196,6 +196,13 @@ test('problem positions survive whole-document draft restoration across file swi
     .update({ effects: setProblemLines.of([3, 5]) }).state
     .update({ changes: { from: 0, to: beyondRepeatBase.length, insert: denseRepeatDraft }, userEvent: 'input.replace' }).state;
   assert.deepEqual(denseRepeatRestored.field(problemPositions).positions.map(pos => denseRepeatRestored.doc.lineAt(pos).number), [8998, 9000]);
+
+  const interiorRepeatBase = 'A\n\nbad\n\nbad\n' + 'old\n'.repeat(300) + 'Z';
+  const interiorRepeatDraft = 'A\n' + 'new\n\nbad\n'.repeat(460) + 'new\n\nbad\n\nbad\n' + 'new\n\nbad\n'.repeat(2538) + 'changed';
+  const interiorRepeatRestored = EditorState.create({ doc: interiorRepeatBase, extensions: changeBars(text(interiorRepeatBase)) })
+    .update({ effects: setProblemLines.of([3, 5]) }).state
+    .update({ changes: { from: 0, to: interiorRepeatBase.length, insert: interiorRepeatDraft }, userEvent: 'input.replace' }).state;
+  assert.deepEqual(interiorRepeatRestored.field(problemPositions).positions.map(pos => interiorRepeatRestored.doc.lineAt(pos).number), [1384, 1386]);
 });
 
 test('overview search marks keep full-document literal, NFKD and regex semantics without boundary artifacts', () => {

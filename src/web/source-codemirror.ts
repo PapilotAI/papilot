@@ -385,10 +385,76 @@ function findMiddleSnake(a: string[], b: string[], a0: number, a1: number, b0: n
   return null;
 }
 
+// Exact O((N + M) log min(N, M)) longest common contiguous line run via
+// binary search and double-modulus 52-bit rolling hash (zero sampling).
+function longestCommonRun(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number) {
+  const n = a1 - a0, m = b1 - b0;
+  if (!n || !m) return null;
+  const ids = new Map<string, number>();
+  let nextId = 1;
+  const idOf = (line: string) => {
+    let id = ids.get(line);
+    if (id === undefined) { id = nextId++; ids.set(line, id); }
+    return id;
+  };
+  const seqA = new Int32Array(n), seqB = new Int32Array(m);
+  for (let i = 0; i < n; i++) seqA[i] = idOf(a[a0 + i]);
+  for (let j = 0; j < m; j++) seqB[j] = idOf(b[b0 + j]);
+
+  const M1 = 67_108_859, M2 = 67_108_879, B1 = 1_000_003, B2 = 1_000_033;
+  const equalRun = (ia: number, ib: number, len: number) => {
+    for (let t = 0; t < len; t++) if (seqA[ia + t] !== seqB[ib + t]) return false;
+    return true;
+  };
+  const findOfLength = (len: number): { a: number; b: number } | null => {
+    let pow1 = 1, pow2 = 1;
+    for (let t = 1; t < len; t++) { pow1 = (pow1 * B1) % M1; pow2 = (pow2 * B2) % M2; }
+    const table = new Map<number, number>();
+    let h1 = 0, h2 = 0;
+    for (let i = 0; i < n; i++) {
+      if (i >= len) {
+        h1 = (h1 - (seqA[i - len] * pow1) % M1 + M1) % M1;
+        h2 = (h2 - (seqA[i - len] * pow2) % M2 + M2) % M2;
+      }
+      h1 = (h1 * B1 + seqA[i]) % M1;
+      h2 = (h2 * B2 + seqA[i]) % M2;
+      if (i >= len - 1) {
+        const key = h1 * M2 + h2;
+        if (!table.has(key)) table.set(key, i - len + 1);
+      }
+    }
+    h1 = 0; h2 = 0;
+    for (let j = 0; j < m; j++) {
+      if (j >= len) {
+        h1 = (h1 - (seqB[j - len] * pow1) % M1 + M1) % M1;
+        h2 = (h2 - (seqB[j - len] * pow2) % M2 + M2) % M2;
+      }
+      h1 = (h1 * B1 + seqB[j]) % M1;
+      h2 = (h2 * B2 + seqB[j]) % M2;
+      if (j >= len - 1) {
+        const ia = table.get(h1 * M2 + h2);
+        if (ia !== undefined && equalRun(ia, j - len + 1, len)) {
+          return { a: a0 + ia, b: b0 + j - len + 1 };
+        }
+      }
+    }
+    return null;
+  };
+
+  let lo = 1, hi = Math.min(n, m);
+  let best: { a: number; b: number; len: number } | null = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const hit = findOfLength(mid);
+    if (hit) { best = { ...hit, len: mid }; lo = mid + 1; }
+    else hi = mid - 1;
+  }
+  return best;
+}
+
 // Anchor split used only when edit distance exceeds 2 * MYERS_HALF_LIMIT (8,192):
-// aligns unique common lines via LIS first, then longest contiguous run of the
-// rarest common line (expanding both directions so blank/repeated predecessors
-// never hide a valid anchor).
+// aligns unique common lines via LIS first, then exact longest common contiguous
+// line run via rolling hash so interior repeated anchors are never skipped.
 function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[], depth: number) {
   if (depth >= 32) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
   const posA = new Map<string, number>(), posB = new Map<string, number>();
@@ -425,55 +491,10 @@ function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: 
     return;
   }
 
-  // No unique common lines: anchor on the rarest common line in b.
-  const bLists = new Map<string, number[]>();
-  for (let j = b0; j < b1; j++) {
-    const list = bLists.get(b[j]);
-    if (list) list.push(j); else bLists.set(b[j], [j]);
-  }
-  let rarestFreq = Infinity;
-  for (let i = a0; i < a1; i++) {
-    const list = bLists.get(a[i]);
-    if (list && list.length < rarestFreq) rarestFreq = list.length;
-  }
-  if (!Number.isFinite(rarestFreq)) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
-  const maxFreq = Math.max(rarestFreq, 64);
-  const perLineLimit = Math.max(64, Math.floor(200_000 / Math.max(1, a1 - a0)));
-  let bestA = -1, bestB = -1, bestLen = 0, bestFreq = Infinity;
-  let scanned = 0;
-  for (let i = a0; i < a1 && scanned < 200_000; i++) {
-    const list = bLists.get(a[i]);
-    if (!list || list.length > maxFreq) continue;
-    const candidates: number[] = [];
-    if (list.length <= perLineLimit) {
-      for (let idx = 0; idx < list.length; idx++) candidates.push(list[idx]);
-    } else {
-      const tail = Math.min(32, list.length);
-      const midCount = Math.max(2, perLineLimit - tail);
-      const lastMid = list.length - tail;
-      for (let k = 0; k < midCount; k++) {
-        candidates.push(list[Math.round(k * (lastMid - 1) / (midCount - 1))]);
-      }
-      for (let idx = lastMid; idx < list.length; idx++) candidates.push(list[idx]);
-    }
-    let maxEndA = i + 1;
-    for (const j of candidates) {
-      if (scanned >= 200_000) break;
-      let startA = i, startB = j, endA = i + 1, endB = j + 1;
-      while (startA > a0 && startB > b0 && a[startA - 1] === b[startB - 1]) { startA--; startB--; scanned++; }
-      while (endA < a1 && endB < b1 && a[endA] === b[endB]) { endA++; endB++; scanned++; }
-      scanned++;
-      const len = endA - startA;
-      if (len > bestLen || (len === bestLen && list.length < bestFreq)) {
-        bestA = startA; bestB = startB; bestLen = len; bestFreq = list.length;
-      }
-      if (endA > maxEndA) maxEndA = endA;
-    }
-    i = maxEndA - 1;
-  }
-  if (!bestLen) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
-  diffRange(a, b, a0, bestA, b0, bestB, out, depth + 1);
-  diffRange(a, b, bestA + bestLen, a1, bestB + bestLen, b1, out, depth + 1);
+  const run = longestCommonRun(a, b, a0, a1, b0, b1);
+  if (!run) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
+  diffRange(a, b, a0, run.a, b0, run.b, out, depth + 1);
+  diffRange(a, b, run.a + run.len, a1, run.b + run.len, b1, out, depth + 1);
 }
 
 function diffRange(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[], depth = 0) {
