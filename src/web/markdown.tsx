@@ -6,7 +6,7 @@ import type { HighlightSpan } from './markdown-highlight.ts';
 import { t, useLanguage } from './i18n.ts';
 import { Icon } from './icons.tsx';
 import { copyText } from './owner-window.ts';
-import { FileReference, remarkPaperReferences } from './paper-reference.tsx';
+import { FileReference, PaperReferencePlugin } from './paper-reference.tsx';
 import { MarkdownMermaidBlock } from './markdown-mermaid.tsx';
 import { MarkdownTable } from './markdown-table.tsx';
 
@@ -223,12 +223,12 @@ export function urlTransform(url: string, key = 'href') {
     /^[\w.-]+\.[a-z\d]+:\d+(?:(?:[-–]|%E2%80%93)L?\d+)?$/i.test(url))) return url;
   return /^[a-z][a-z\d+.-]*:/i.test(url) || url.startsWith('//') ? '' : url;
 }
-const plainPlugins = [remarkGfm, remarkPaperReferences];
 
 // Renders agent replies. Raw HTML stays text, only web and mail links open,
 // and mathematics is typeset once KaTeX has loaded (until then it shows as written).
 export const MarkdownView = memo(function MarkdownView({ text, math, streaming = false }: { text: string; math?: MathPlugins | null; streaming?: boolean }) {
-  const remarkPlugins = useMemo(() => math?.remark ? [...plainPlugins, ...math.remark] : plainPlugins, [math]);
+  const references = useContext(PaperReferencePlugin);
+  const remarkPlugins = useMemo(() => [remarkGfm, references, ...(math?.remark ?? [])], [math, references]);
   const content = <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={math?.rehype} urlTransform={urlTransform} components={components}>{math ? normalizeMath(text) : text}</ReactMarkdown>;
   return streaming ? <MarkdownStreamingContext.Provider value={true}>{content}</MarkdownStreamingContext.Provider> : content;
 });

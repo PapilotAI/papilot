@@ -28,6 +28,12 @@ for (const id of ['paper', 'notes']) {
   fs.mkdirSync(root);
   fs.writeFileSync(path.join(root, 'refs.bib'), '@article{demo2026,\n title={Demo Reference},\n author={Author, A.},\n year={2026}\n}\n');
   fs.writeFileSync(path.join(root, 'uncompiled.tex'), 'Not included.\n');
+  if (id === 'paper') {
+    fs.mkdirSync(path.join(root, '章节'));
+    fs.writeFileSync(path.join(root, 'A.tex'), 'A\nUnrelated file.\n');
+    fs.writeFileSync(path.join(root, '附录A.tex'), 'Appendix\nAppendix content.\n');
+    fs.writeFileSync(path.join(root, '章节', '引言.tex'), 'Chapter\nChapter content.\n');
+  }
   fs.writeFileSync(path.join(root, document), id === 'paper' ? String.raw`\documentclass{article}
 \begin{document}
 \section{Introduction}
@@ -38,7 +44,7 @@ A measured result.
 \newpage
 \section{Discussion}\label{sec:discussion}
 A concluding paragraph.
-\end{document}` : '# Introduction\n\n' + 'More text.\n\n'.repeat(65) + '## Discussion\n\nFinal paragraph.');
+\end{document}` + '\n'.repeat(31) + '% Main line 42.' : '# Introduction\n\n' + 'More text.\n\n'.repeat(65) + '## Discussion\n\nFinal paragraph.');
   git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost');
   git('add', '.'); git('commit', '-qm', 'Paper');
   chooseDocument(root, document);
@@ -48,9 +54,11 @@ A concluding paragraph.
   const url = pathToFileURL(path.join(root, document)).href;
   if (id === 'paper') store.saveItem({ id: id + ':turn:files', taskId: id, type: 'files', text: document, createdAt: now,
     changes: [{ path: document, added: 1, removed: 1, diff: '@@ -6,2 +6,2 @@\n context\n-old\n+A measured result.\n' },
+      { path: 'A.tex', added: 2, removed: 0 }, { path: '附录A.tex', added: 2, removed: 0 },
       { path: 'uncompiled.tex', added: 1, removed: 0, places: [{ sections: [{ number: '2', title: 'Appendix' }], lines: '1', page: '2', added: 1, removed: 0 }] }] });
   store.saveItem({ id: id + ':turn:answer', taskId: id, type: 'assistant', createdAt: now + 1,
     text: id === 'paper' ? '[Results](main.tex:7) · [Discussion](' + url + '#L10) · uncompiled.tex:1 · [outside](file:///private/outside.tex:1)' +
+      '\n\n附录A.tex:2 · 章节/引言.tex:2 · 见附录A.tex:2 · 见main.tex:42。请阅读附录A.tex:2' +
       '\n\n| main.tex:7 | Citation |\n| --- | --- |\n| [Appendix](/tmp/other.tex:8) | refs.bib:2 |' : '[Discussion](notes.md:133)' });
 }
 const listener = { kind: 'local', port: 0, publicOrigin: '', owner: '' };
@@ -250,6 +258,26 @@ try {
   await ref('Results').click({ modifiers: ['Alt'] });
   await expect(page.locator('.source-panel .cm-activeLine')).toContainText('A measured result.');
   await chat.click();
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async text => { window.copiedPath = text; };
+  });
+  const bare = page.locator('.message.assistant p', { hasText: '章节/引言.tex:2' }).locator('.file-reference');
+  for (const [index, [label, line]] of [
+    ['附录A.tex:2', 'Appendix content.'],
+    ['章节/引言.tex:2', 'Chapter content.'],
+    ['附录A.tex:2', 'Appendix content.'],
+    ['main.tex:42', 'Main line 42.'],
+    ['附录A.tex:2', 'Appendix content.'],
+  ].entries()) {
+    const link = bare.nth(index);
+    await expect(link).toHaveText(label);
+    await link.hover();
+    await link.locator('..').locator('.reference-copy').click();
+    assert.equal(await page.evaluate(() => window.copiedPath), label);
+    await link.click({ modifiers: ['Alt'] });
+    await expect(page.locator('.source-panel .cm-activeLine')).toContainText(line);
+    await chat.click();
+  }
   const table = page.locator('.markdown-table-wrap');
   const header = table.locator('th .reference-actions');
   const citation = table.locator('td .reference-actions', { hasText: 'refs.bib:2' });

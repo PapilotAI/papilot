@@ -116,11 +116,34 @@ test('completion edits preserve prose and punctuation on both sides of the caret
   }
 });
 
-function linkedPaths(value: string, type: 'text' | 'inlineCode' = 'text') {
+function linkedPaths(value: string, type: 'text' | 'inlineCode' = 'text', files: string[] = []) {
   const root: Root = { type: 'root', children: [{ type, value }] };
-  remarkPaperReferences()(root);
+  remarkPaperReferences(files)(root);
   return root.children.flatMap(node => node.type === 'link' ? [node.url] : []);
 }
+
+test('bare CJK references keep filenames and directories, including after prose', () => {
+  const files = ['A.tex', '录A.tex', '附录A.tex', '引言.tex', '章节/引言.tex', 'main.tex'];
+  for (const [text, file, line] of [
+    ['附录A.tex:2', '附录A.tex', 2],
+    ['See 附录A.tex:2', '附录A.tex', 2],
+    ['（附录A.tex:2）', '附录A.tex', 2],
+    ['章节/引言.tex:2', '章节/引言.tex', 2],
+    ['见附录A.tex:2', '附录A.tex', 2],
+    ['詳見章節/引言.tex:2', '章節/引言.tex', 2],
+    ['见main.tex:42。', 'main.tex', 42],
+  ] as const) {
+    for (const context of [[], files]) {
+      const links = linkedPaths(text, 'text', context);
+      assert.deepEqual(links.map(decodeURI), [file + ':' + line], text);
+      assert.deepEqual(paperReference(links[0], []), { file, lines: [line - 1, line] }, text);
+    }
+  }
+  assert.deepEqual(linkedPaths('已更新附录A.tex:2的内容', 'text', files), [encodeURI('附录A.tex:2')]);
+  assert.deepEqual(linkedPaths('请阅读章节\\引言.tex#L2', 'text', files), [encodeURI('章节\\引言.tex#L2')]);
+  assert.deepEqual(linkedPaths('见附录A.tex:2', 'text', [...files, '见附录A.tex']), [encodeURI('见附录A.tex:2')]);
+  assert.deepEqual(linkedPaths('见附录A.tex:2', 'inlineCode', files), [encodeURI('见附录A.tex:2')]);
+});
 
 test('explicit path prefixes immediately after CJK prose keep their scope', () => {
   for (const [text, target] of [
@@ -163,6 +186,7 @@ test('bare references handle unspaced CJK text without rescanning long paragraph
   const elapsed = performance.now() - start;
   assert.deepEqual(links, []);
   assert.ok(elapsed < 5, 'Scanning 4000 Han characters took ' + elapsed + ' ms');
+  assert.deepEqual(linkedPaths('文'.repeat(4000) + '附录A.tex:2', 'text', ['A.tex', '附录A.tex']), [encodeURI('附录A.tex:2')]);
 });
 
 test('bare file URLs and Markdown hrefs decode once, while literal filenames retain percent signs', () => {

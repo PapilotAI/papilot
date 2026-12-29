@@ -36,7 +36,7 @@ import { browserStorage, getActiveRemoteScope, setActiveRemoteScope, storageKey 
 import { requestId } from './request-id.ts';
 import { readPlace, savePlace } from './places.ts';
 import { ModeSwitch, type PdfMode } from './mode-switch.tsx';
-import { PaperNavigation, type PaperTarget } from './paper-reference.tsx';
+import { PaperFiles, PaperNavigation, type PaperTarget } from './paper-reference.tsx';
 import type { SourcePlace } from '../shared.ts';
 import { ReviewFrame, type ReviewSources } from './review-frame.tsx';
 import { AiReviewView } from './ai-review.tsx';
@@ -3426,6 +3426,7 @@ function App() {
     const targetMsgSeq = pendingMessageLink?.taskId === item.id ? pendingMessageLink.seq : 0;
     return <PaperNavigation.Provider key={item.id} value={{ roots: [project?.path ?? '', item.worktree],
       jump: (target, source) => void openReference({ item, target, step: source ? 'source' : 'review' }) }}>
+      <PaperFiles task={item} items={history.items} document={manuscriptData.data?.document} changes={projectGit?.files}>
       <Activity key={item.id} primary={primary} runtimes={runtimes} manualSettingsVersion={manualSettingsVersion} relatedTasks={state?.tasks.filter(other => other.id === item.restart?.taskId || other.restart?.taskId === item.id) || []} onOpenTask={openTask} onForkedTask={handleForkedTask} targetMessageId={targetMsgId} targetMessageSeq={targetMsgSeq} onTargetMessageHandled={() => { clearMessageLinkHash(); setPendingMessageLink(current => current?.seq === targetMsgSeq ? null : current); }} onInteract={() => panels.keep(chatTab(item.id))}
       onRevealQuote={primary ? showReview : () => openTask(item.id)} task={item} runtime={runtimes[item.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}
       connection={<AgentConnectionNotice name={agentName(item)} runtime={runtimes[item.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}/>}
@@ -3434,6 +3435,7 @@ function App() {
       pause={() => void action('/tasks/' + item.id + '/interrupt')} pausing={pendingActions.has('/tasks/' + item.id)} skills={projectSkills}
       feedback={alone ? <>{reviewFeedback(true)}{completion && <div className="review-feedback card commit-card task-delivery">{completion}</div>}</> : null}
       openReview={primary ? alone ? showReview : undefined : () => openTask(item.id)}/>
+      </PaperFiles>
     </PaperNavigation.Provider>;
   };
   const chatContent = (item: Task) => item.id === task?.id

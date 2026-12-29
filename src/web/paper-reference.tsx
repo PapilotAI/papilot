@@ -1,5 +1,6 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Root, Parent, PhrasingContent } from 'mdast';
+import type { GitFile, Task, TimelineItem } from '../shared.ts';
 import { Icon } from './icons.tsx';
 import { t, useLanguage } from './i18n.ts';
 import { copyText } from './owner-window.ts';
@@ -49,7 +50,51 @@ export function paperReference(raw: string, roots: string[], literal = false): P
 // Only file URLs and drive prefixes need a fresh match after CJK prose.
 // Restarting at every CJK character would rescan long paragraphs.
 const inline = /(?:(?<![\p{L}\p{M}\p{N}%_.:/\\@-])|(?=file:\/\/|[a-z]:[\\/])(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]))(?:file:\/\/(?:localhost|\.)?\/)?(?:[a-z]:[\\/]|\/)?(?:[\p{L}\p{M}\p{N}%_.-]+[\\/])*[\p{L}\p{M}\p{N}%_.-]+\.(?:tex|ltx|typ|md|markdown|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+)?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|(?![\p{L}\p{N}_:/-]))/iu;
-export function remarkPaperReferences() {
+const leadingCjk = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/u;
+
+// Index paths once per chat. Walking backwards finds the longest matching
+// suffix without retrying the whole filename at each CJK character.
+interface PathNode { next?: Map<string, PathNode>; file?: boolean }
+function indexPaths(files: readonly string[]) {
+  const root: PathNode = {};
+  for (const file of files) {
+    const path = slash(file);
+    let node = root;
+    for (let i = path.length - 1; i >= 0; i--) {
+      const next = node.next ??= new Map();
+      if (!next.has(path[i])) next.set(path[i], {});
+      node = next.get(path[i])!;
+    }
+    node.file = true;
+  }
+  return root;
+}
+
+function bareReference(value: string, files: PathNode, inSentence: boolean) {
+  const prefix = leadingCjk.exec(value)?.[0];
+  if (!prefix) return value;
+  // Only prose in the first segment can be skipped. Never turn a relative
+  // directory into an absolute path by matching just its basename.
+  const path = slash(value.replace(suffix, ''));
+  let node: PathNode | undefined = files, start: number | undefined;
+  for (let i = path.length - 1; i >= 0; i--) {
+    node = node.next?.get(path[i]);
+    if (!node) break;
+    if (node.file && i <= prefix.length) start = i;
+  }
+  if (start !== undefined) return value.slice(start);
+
+  // Without a known path, keep standalone names intact. A citation cue
+  // can introduce either a CJK name or an absolute path (见/tmp/…).
+  const cue = /^[请請]?[参參详詳]?[见見](?=[\p{L}\p{N}]|\.{0,2}[\\/])/u.exec(value);
+  if (cue) return value.slice(cue[0].length);
+  const rest = value.slice(prefix.length);
+  if (/^\.{1,2}[\\/]/.test(rest) || (inSentence && /^[a-z0-9]/i.test(rest))) return rest;
+  return value;
+}
+
+export function remarkPaperReferences(files: readonly string[] = []) {
+  const paths = indexPaths(files);
   function walk(parent: Parent) {
     for (let i = parent.children.length - 1; i >= 0; i--) {
       const node = parent.children[i];
@@ -64,9 +109,8 @@ export function remarkPaperReferences() {
         const match = inline.exec(node.value.slice(from));
         if (!match) break;
         const end = from + match.index + match[0].length;
-        // CJK prose often has no space before an ASCII filename. Keep
-        // quoted code literal, including filenames that start with CJK characters.
-        const value = node.type === 'text' ? match[0].replace(/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+(?=[a-z0-9]|\.{0,2}[\\/])/iu, '') : match[0];
+        const value = node.type === 'text' ? bareReference(match[0], paths,
+          (from > 0 && match.index === 0) || leadingCjk.test(node.value.slice(end))) : match[0];
         if (node.type === 'inlineCode' && node.value !== value) break;
         if (end - value.length > from) parts.push({ type: 'text', value: node.value.slice(from, end - value.length) });
         // File URLs already carry URL escapes. Encode only literal filenames
@@ -81,6 +125,25 @@ export function remarkPaperReferences() {
     }
   }
   return (root: Root) => walk(root);
+}
+
+// Navigation callbacks change on every render. Keep parsing independent of
+// them and share the same index across all messages until the paths change.
+export const PaperReferencePlugin = createContext(() => remarkPaperReferences());
+export function PaperFiles({ task, items, document, changes, children }: {
+  task: Task; items: TimelineItem[]; document?: string; changes?: GitFile[]; children: ReactNode;
+}) {
+  const paths = useMemo(() => {
+    const files = new Set([task.document, document, ...(task.review?.files ?? [])]);
+    for (const file of changes ?? []) files.add(file.path);
+    for (const entry of items) for (const change of entry.changes ?? []) files.add(change.path);
+    return [...files].filter(Boolean).join('\0');
+  }, [task.document, document, task.review?.files, changes, items]);
+  const plugin = useMemo(() => {
+    const transform = remarkPaperReferences(paths ? paths.split('\0') : []);
+    return () => transform;
+  }, [paths]);
+  return <PaperReferencePlugin.Provider value={plugin}>{children}</PaperReferencePlugin.Provider>;
 }
 
 export function FileReference({ path, summary, children }: { path: string; summary?: boolean; children: ReactNode }) {
