@@ -2,6 +2,7 @@ import {
   SHARE_LIMITS as limits,
   SHARE_SIGN_IN_SCOPE,
   shareDisplayName,
+  shareEmail,
 } from "../../../../src/share-contract.ts";
 
 /** Who signed in, as the identity provider reports them. */
@@ -20,7 +21,6 @@ const timeoutMs = 10_000;
 const string = (value: unknown) => (typeof value === "string" ? value : "");
 // Text the database cannot store: a lone surrogate is not UTF-8.
 const malformed = /[\uD800-\uDFFF]/u;
-const address = /^[^\s@\p{Cc}]+@[^\s@\p{Cc}]+$/u;
 
 /**
  * Trades an authorization code and its PKCE verifier for the identity behind
@@ -96,11 +96,9 @@ export function createExchange(options: {
         [claims.name, claims.preferred_username, email.slice(0, Math.max(email.indexOf("@"), 0))]
           .map((candidate) => shareDisplayName(string(candidate), limits.displayNameChars))
           .find((candidate) => candidate && !malformed.test(candidate)) ?? "Reviewer";
+      // The address the author will read, by the rule the app reads it with.
       const verified =
-        claims.email_verified === true &&
-        email.length <= limits.emailChars &&
-        address.test(email) &&
-        !malformed.test(email);
+        claims.email_verified === true && shareEmail(email) !== "" && !malformed.test(email);
       return { userId, name, email: verified ? email : null };
     } catch {
       return null;

@@ -2813,6 +2813,10 @@ describe("end-to-end workflow, stack, provider, and worker wiring invariants", (
       (deployJob.env as Record<string, unknown> | undefined)
         ?.RELAY_PLANETSCALE_CROSS_STAGE_RUNTIME_ROLES,
     ).toBe("${{ vars.PAPILOT_RELAY_PLANETSCALE_CROSS_STAGE_RUNTIME_ROLES }}");
+    // Reviewer sign-in is configured per stage, like the clients Relay accepts.
+    expect((deployJob.env as Record<string, unknown> | undefined)?.SHARE_OAUTH_CLIENT_ID).toBe(
+      "${{ vars.PAPILOT_RELAY_SHARE_OAUTH_CLIENT_ID }}",
+    );
 
     expect(workflow).not.toContain("--force");
     expect(workflow).not.toContain("PAPILOT_RELAY_PLAN_ALLOWLIST");
