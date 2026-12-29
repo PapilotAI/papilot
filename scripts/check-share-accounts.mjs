@@ -382,6 +382,30 @@ try {
     await page.getByRole('button', { name: 'Change your name' }).click();
     await expect(nameDialog(page).locator('.share-account')).toHaveCount(0);
     await context.close();
+
+    // A browser that signed in before sign-in was turned off is still its account: its comments open for editing,
+    // and it can sign out. Nothing offers a new sign-in.
+    const grace = { userId: 'user_grace_before', name: 'Grace Hopper', email: 'grace.hopper@example.org' };
+    const written = mock.addComment(share, mock.addMember(share, grace), 'Written while signed in.');
+    const before = await desktop();
+    const kept = await openTab(before, 'signed in before');
+    await kept.goto(`${origin}/`, { waitUntil: 'networkidle' });
+    await kept.evaluate(([key, value]) => localStorage.setItem(key, value), ['papilot-share:account', JSON.stringify({ sessionToken: mock.addSession(grace), name: grace.name, email: grace.email })]);
+    // The viewer reads its account when the page loads, so the paper opens in a fresh one.
+    await kept.goto('about:blank');
+    await openPaper(kept, TOKEN);
+    await expect(items(kept)).toHaveCount(1);
+    await expect(card(kept, written)).toContainText('Written while signed in.');
+    await expect(reviewerName(kept)).toHaveText('Grace Hopper');
+    assert.ok(await stored(kept, 'papilot-share:account'), 'the session is kept');
+    await identity(kept).click();
+    await expect(nameDialog(kept)).toContainText('Signed in as grace.hopper@example.org');
+    await expect(withAccount(kept)).toHaveCount(0);
+    await nameDialog(kept).getByRole('button', { name: 'Sign out' }).click();
+    await expect(items(kept)).toHaveCount(0);
+    await expect(signInEntry(kept)).toHaveCount(0);
+    assert.equal(await stored(kept, 'papilot-share:account'), null);
+    await before.close();
     mock.signIn = true;
   }
 

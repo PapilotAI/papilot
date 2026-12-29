@@ -153,7 +153,7 @@ async function signInDev() {
     app.fetch(
       new Request(devOrigin + path, {
         method,
-        headers,
+        headers: body === undefined ? headers : { "content-type": "application/json", ...headers },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }),
     );

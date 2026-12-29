@@ -41,7 +41,8 @@ export const account = Effect.fnUntraced(function* (svc: Service, request: Reque
   const route = request.method + " " + url.pathname.slice("/api/account".length);
   const provider = svc.account;
   if (route === "GET ") {
-    const digest = provider ? yield* sessionHash(request.headers) : null;
+    // A session outlives the offer: one from before sign-in was turned off still names its account.
+    const digest = yield* sessionHash(request.headers);
     const session = digest
       ? yield* svc.transaction((db) => findSession(db, digest, new Date()))
       : null;
@@ -50,11 +51,8 @@ export const account = Effect.fnUntraced(function* (svc: Service, request: Reque
       account: session && { name: session.name, email: session.email },
     } satisfies typeof C.ShareAccountView.Type);
   }
-  const allowed = Effect.promise(() =>
-    svc.allow("ip", request.headers.get("cf-connecting-ip") ?? "loopback"),
-  );
   if (route === "DELETE /session") {
-    if (!(yield* allowed)) return yield* fail("rate_limited");
+    // Not counted: a refused sign-out would leave the session alive after the viewer forgot it.
     const digest = yield* sessionHash(request.headers);
     if (digest)
       yield* svc.transaction((db) =>
@@ -65,12 +63,23 @@ export const account = Effect.fnUntraced(function* (svc: Service, request: Reque
     return empty();
   }
   if (route !== "POST /session" || !provider) return yield* fail("not_found");
-  if (!(yield* allowed)) return yield* fail("rate_limited");
+  // Another site's page can post here without asking first, but not as JSON. Refusing the rest
+  // before it is counted keeps such a page from spending the reader's write allowance or
+  // reaching the provider.
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? ""))
+    return yield* fail("invalid_request");
+  const ip = request.headers.get("cf-connecting-ip") ?? "loopback";
+  if (!(yield* Effect.promise(() => svc.allow("ip", ip)))) return yield* fail("rate_limited");
   const { code, verifier } = yield* decode(C.ShareSessionCreateRequest, yield* readBody(request));
   if (!/^[^\s\p{Cc}]{1,2048}$/u.test(code) || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier))
     return yield* fail("invalid_request");
   const identity = yield* Effect.promise(() => provider.exchange(code, verifier));
-  if (!identity) return yield* fail("sign_in_failed");
+  if ("failed" in identity) {
+    // The viewer hears one answer for every failure. The log says which, so a wrong redirect URI or
+    // client id in the provider's settings does not look like a reviewer's stale code.
+    yield* Effect.logWarning("share sign-in failed", { "share.sign_in.failure": identity.failed });
+    return yield* fail("sign_in_failed");
+  }
   const sessionToken = secret();
   const tokenHash = yield* hash(sessionToken);
   const createdAt = new Date();

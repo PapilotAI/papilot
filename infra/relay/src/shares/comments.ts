@@ -175,6 +175,10 @@ export const claim = Effect.fnUntraced(function* (
   const [total] = yield* db.select({ n: count() }).from(comments).where(ownedBy(guest));
   const size = total!.n;
   if (size > 0) {
+    // A move adds to the account's participant like new comments would. Without the limit, a guest
+    // filled and handed over again and again would put any number of rows on one share.
+    const [held] = yield* db.select({ n: count() }).from(comments).where(ownedBy(own));
+    if (held!.n + size > limits.commentsPerParticipant) return yield* fail("quota_exceeded");
     const last = yield* next(db, shareId, size);
     yield* db.execute(sql`
       update relay_share_comments as c

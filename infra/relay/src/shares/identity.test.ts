@@ -27,8 +27,14 @@ function provider(token: Answer, userinfo: Answer = answer({})) {
   });
   return { calls, exchange };
 }
-const identify = (claims: unknown) =>
+const attempt = (claims: unknown) =>
   provider(answer(granted), answer(claims)).exchange("code", verifier);
+// Who signed in, where the test expects someone to.
+const identify = async (claims: unknown) => {
+  const result = await attempt(claims);
+  if ("failed" in result) throw new Error(result.failed);
+  return result;
+};
 
 afterEach(() => {
   vi.useRealTimers();
@@ -67,7 +73,7 @@ it("trades the code as a public client, then reads who it is with the access tok
 
 it("keeps an email address only when the provider has verified it", async () => {
   const claims = { sub: "user_1", name: "Ada", email: "ada@example.org" };
-  expect((await identify({ ...claims, email_verified: true }))!.email).toBe("ada@example.org");
+  expect((await identify({ ...claims, email_verified: true })).email).toBe("ada@example.org");
   for (const email_verified of [false, "true", 1, null, undefined])
     expect(await identify({ ...claims, email_verified })).toEqual({
       userId: "user_1",
@@ -90,13 +96,13 @@ it("keeps an email address only when the provider has verified it", async () => 
     ["", null],
     [7, null],
   ] as const)
-    expect((await identify({ ...claims, email, email_verified: true }))!.email, String(email)).toBe(
+    expect((await identify({ ...claims, email, email_verified: true })).email, String(email)).toBe(
       kept,
     );
 });
 
 it("names the reviewer by the first of name, username and address that shows, as one line", async () => {
-  const name = async (claims: object) => (await identify({ sub: "user_1", ...claims }))!.name;
+  const name = async (claims: object) => (await identify({ sub: "user_1", ...claims })).name;
   const all = { name: "Ada Lovelace", preferred_username: "ada", email: "countess@example.org" };
   expect(await name(all)).toBe("Ada Lovelace");
   expect(await name({ ...all, name: "" })).toBe("ada");
@@ -122,7 +128,7 @@ it("names the reviewer by the first of name, username and address that shows, as
 
 it("signs no one in without a subject that can be stored", async () => {
   const claims = { name: "Ada", email: "ada@example.org", email_verified: true };
-  expect((await identify({ ...claims, sub: "u".repeat(191) }))!.userId).toHaveLength(191);
+  expect((await identify({ ...claims, sub: "u".repeat(191) })).userId).toHaveLength(191);
   for (const sub of [
     undefined,
     null,
@@ -133,37 +139,40 @@ it("signs no one in without a subject that can be stored", async () => {
     "user\u0000",
     "user\uDC00",
   ])
-    expect(await identify({ ...claims, sub }), String(sub)).toBeNull();
+    expect(await attempt({ ...claims, sub }), String(sub)).toEqual({
+      failed: "userinfo answered no usable subject",
+    });
 });
 
-it("signs no one in when the provider refuses, misbehaves or cannot be reached", async () => {
+it("signs no one in when the provider refuses, misbehaves or cannot be reached, and names the step", async () => {
   const claims = answer({ sub: "user_1" });
   const refuse = () => answer({ error: "invalid_grant" }, 400);
   const fails = async () => {
     throw new TypeError("fetch failed");
   };
-  for (const [token, userinfo] of [
-    [refuse(), claims],
-    [answer(granted, 500), claims],
+  // What the log gets is a step and a status: nothing the provider wrote, such as `invalid_grant`.
+  for (const [token, userinfo, failed] of [
+    [refuse(), claims, "token answered 400"],
+    [answer(granted, 500), claims, "token answered 500"],
     // An answer that is not the provider's own: the exchange follows no redirect.
-    [answer(granted, 302), claims],
-    [answer("<html>Sign in</html>"), claims],
-    [answer("null"), claims],
-    [answer("[]"), claims],
-    [answer({ token_type: "Bearer" }), claims],
-    [answer({ access_token: "" }), claims],
-    [answer({ access_token: 7 }), claims],
+    [answer(granted, 302), claims, "token answered 302"],
+    [answer("<html>Sign in</html>"), claims, "token answered no JSON object"],
+    [answer("null"), claims, "token answered no JSON object"],
+    [answer("[]"), claims, "token answered no access token"],
+    [answer({ token_type: "Bearer" }), claims, "token answered no access token"],
+    [answer({ access_token: "" }), claims, "token answered no access token"],
+    [answer({ access_token: 7 }), claims, "token answered no access token"],
     // A token that cannot be a header value is never sent.
-    [answer({ access_token: "a\nb" }), claims],
-    [fails, claims],
-    [answer(granted), answer({ sub: "user_1" }, 401)],
-    [answer(granted), answer({ sub: "user_1" }, 301)],
-    [answer(granted), answer("{")],
-    [answer(granted), answer('"user_1"')],
-    [answer(granted), fails],
+    [answer({ access_token: "a\nb" }), claims, "userinfo unreachable"],
+    [fails, claims, "token unreachable"],
+    [answer(granted), answer({ sub: "user_1" }, 401), "userinfo answered 401"],
+    [answer(granted), answer({ sub: "user_1" }, 301), "userinfo answered 301"],
+    [answer(granted), answer("{"), "userinfo answered no JSON object"],
+    [answer(granted), answer('"user_1"'), "userinfo answered no JSON object"],
+    [answer(granted), fails, "userinfo unreachable"],
   ] as const) {
     const { calls, exchange } = provider(token, userinfo);
-    expect(await exchange("code", verifier)).toBeNull();
+    expect(await exchange("code", verifier)).toEqual({ failed });
     expect(calls.length).toBeLessThanOrEqual(2);
   }
   // A refused code never reaches the identity request.
@@ -194,7 +203,7 @@ it.each(["/oauth/token", "/oauth/userinfo"])(
     await vi.advanceTimersByTimeAsync(9_999);
     expect(settled).toBe("pending");
     await vi.advanceTimersByTimeAsync(1);
-    expect(await pending).toBeNull();
+    expect(await pending).toEqual({ failed: slow.slice("/oauth/".length) + " timed out" });
     expect(signals.at(-1)!.aborted).toBe(true);
     // Nothing is left running once the exchange has answered.
     expect(vi.getTimerCount()).toBe(0);

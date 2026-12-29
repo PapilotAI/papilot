@@ -13,7 +13,12 @@ export interface Identity {
   /** The address the provider has verified, or null. */
   email: string | null;
 }
-export type Exchange = (code: string, verifier: string) => Promise<Identity | null>;
+/** Why an exchange gave no identity: a fixed phrase and a status, never the provider's own text. */
+export interface ExchangeFailure {
+  failed: string;
+}
+export type Exchange = (code: string, verifier: string) => Promise<Identity | ExchangeFailure>;
+class Refused extends Error {}
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -25,8 +30,8 @@ const malformed = /[\uD800-\uDFFF]/u;
 /**
  * Trades an authorization code and its PKCE verifier for the identity behind
  * them, as a public OAuth client: no client secret. The provider's tokens are
- * read once and dropped. Null for every failure: a refused code, a provider
- * that does not answer in time, or an identity without a subject.
+ * read once and dropped. Every failure is named for the log: a refused code,
+ * a provider that does not answer in time, or an identity without a subject.
  */
 export function createExchange(options: {
   issuer: string;
@@ -35,27 +40,35 @@ export function createExchange(options: {
   fetch: Fetch;
 }): Exchange {
   const issuer = options.issuer.replace(/\/+$/, "");
-  async function ask(path: string, init: RequestInit): Promise<Record<string, unknown>> {
+  async function ask(
+    step: "token" | "userinfo",
+    init: RequestInit,
+  ): Promise<Record<string, unknown>> {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         controller.abort();
-        reject(new Error("Identity provider timed out"));
+        reject(new Refused(step + " timed out"));
       }, timeoutMs);
     });
     const answer = (async () => {
-      const response = await options.fetch(issuer + path, {
-        ...init,
-        redirect: "manual",
-        signal: controller.signal,
-      });
+      const response = await options
+        .fetch(issuer + "/oauth/" + step, {
+          ...init,
+          redirect: "manual",
+          signal: controller.signal,
+        })
+        .catch(() => {
+          throw new Refused(step + " unreachable");
+        });
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
-        throw new Error("Identity provider refused");
+        throw new Refused(step + " answered " + response.status);
       }
-      const data: unknown = await response.json();
-      if (typeof data !== "object" || data === null) throw new Error("Not a JSON object");
+      const data: unknown = await response.json().catch(() => null);
+      if (typeof data !== "object" || data === null)
+        throw new Refused(step + " answered no JSON object");
       return data as Record<string, unknown>;
     })();
     // A fetch that ignores the signal still ends at the timeout, and its late failure is handled.
@@ -69,7 +82,7 @@ export function createExchange(options: {
 
   return async (code, verifier) => {
     try {
-      const tokens = await ask("/oauth/token", {
+      const tokens = await ask("token", {
         method: "POST",
         headers: {
           "content-type": "application/x-www-form-urlencoded",
@@ -84,13 +97,13 @@ export function createExchange(options: {
         }).toString(),
       });
       const accessToken = string(tokens.access_token);
-      if (!accessToken) return null;
-      const claims = await ask("/oauth/userinfo", {
+      if (!accessToken) return { failed: "token answered no access token" };
+      const claims = await ask("userinfo", {
         headers: { authorization: "Bearer " + accessToken, accept: "application/json" },
       });
       const userId = string(claims.sub);
       if (!userId || userId.length > 191 || /\p{Cc}/u.test(userId) || malformed.test(userId))
-        return null;
+        return { failed: "userinfo answered no usable subject" };
       const email = string(claims.email).trim();
       const name =
         [claims.name, claims.preferred_username, email.slice(0, Math.max(email.indexOf("@"), 0))]
@@ -100,8 +113,8 @@ export function createExchange(options: {
       const verified =
         claims.email_verified === true && shareEmail(email) !== "" && !malformed.test(email);
       return { userId, name, email: verified ? email : null };
-    } catch {
-      return null;
+    } catch (error) {
+      return { failed: error instanceof Refused ? error.message : "exchange failed" };
     }
   };
 }

@@ -93,8 +93,13 @@ The identity provider is the stage's Clerk instance: the Share Worker derives
 its address from `CLERK_PUBLISHABLE_KEY`. It exchanges the reviewer's
 authorization code for their user id, name and verified email address, keeps
 those in a session of its own and drops Clerk's tokens. It holds no client
-secret. Without the variable, `GET /api/account` answers `{ "signIn": null,
-"account": null }` and the viewer offers no sign-in.
+secret. Without the variable, `GET /api/account` answers `"signIn": null` and
+the viewer offers no sign-in; sessions from before the variable was removed
+keep working.
+
+When a sign-in fails after the reviewer returns from Clerk, the Worker logs
+`share sign-in failed` with the step and its status, for example `token answered
+400`. A wrong redirect URI or client id shows up there on every attempt.
 
 Set it up once per Clerk instance, in the Clerk dashboard:
 

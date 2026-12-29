@@ -58,7 +58,7 @@ const service: Service = {
           signIn,
           async exchange(code: string, verifier: string) {
             exchanged.push([code, verifier]);
-            return identities.get(code) ?? null;
+            return identities.get(code) ?? { failed: "token answered 400" };
           },
         }
       : null;
@@ -123,7 +123,8 @@ async function send(
 ) {
   const request = new Request(origin + path, {
     method,
-    headers,
+    // A body is JSON, as the viewer and Papilot send it, unless the test names another type.
+    headers: body === undefined ? headers : { "content-type": "application/json", ...headers },
     ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
   });
   const response = await Effect.runPromise(handle(service, request));
@@ -1067,32 +1068,43 @@ it("refuses a sign-in that is malformed, rate limited or that the provider does 
   expect(exchanged).toEqual([[longest.code, longest.verifier]]);
   expect(await db.select().from(relayShareSessions)).toEqual([]);
 
-  // Starting and ending a session count against the address, before the provider is asked.
+  // Another site's page can post without asking first, but only these types, never JSON. They are
+  // refused before they count against the reader's address or reach the provider.
+  limited.length = 0;
+  exchanged.length = 0;
+  const good = JSON.stringify({ code: "good", verifier });
+  for (const type of [
+    "text/plain;charset=UTF-8",
+    "application/x-www-form-urlencoded",
+    "multipart/form-data; boundary=x",
+    "application/jsonp",
+    "text/plain; application/json",
+  ])
+    expect((await send(400, "POST", sessionPath, { "content-type": type }, good)).code).toBe(
+      "invalid_request",
+    );
+  expect([exchanged, limited]).toEqual([[], []]);
+  for (const type of ["application/json; charset=utf-8", "APPLICATION/JSON"])
+    await send(201, "POST", sessionPath, { "content-type": type }, good);
+
+  // Starting a session counts against the address, before the provider is asked.
+  const live = await signInAs("user_bo");
   blocked = "ip";
   limited.length = 0;
   exchanged.length = 0;
-  const session = { "X-Account-Session": "x".repeat(43) };
   expect((await send(429, "POST", sessionPath, {}, { code: "good", verifier })).code).toBe(
     "rate_limited",
   );
-  await send(429, "DELETE", sessionPath, session);
-  expect(await send(200, "GET", accountPath, session)).toEqual({ signIn, account: null });
-  expect([exchanged, limited]).toEqual([
-    [],
-    [
-      ["ip", "loopback"],
-      ["ip", "loopback"],
-    ],
-  ]);
+  // Ending one is never refused: the browser forgets it either way.
+  await send(204, "DELETE", sessionPath, live);
+  expect(await send(200, "GET", accountPath, live)).toEqual({ signIn, account: null });
+  expect([exchanged, limited]).toEqual([[], [["ip", "loopback"]]]);
   blocked = "";
   limited.length = 0;
   const from = { "cf-connecting-ip": "203.0.113.7" };
   await send(201, "POST", sessionPath, from, { code: "good", verifier });
-  await send(204, "DELETE", sessionPath, { ...from, ...session });
-  expect(limited).toEqual([
-    ["ip", "203.0.113.7"],
-    ["ip", "203.0.113.7"],
-  ]);
+  await send(204, "DELETE", sessionPath, { ...from, "X-Account-Session": "x".repeat(43) });
+  expect(limited).toEqual([["ip", "203.0.113.7"]]);
 });
 
 it("offers no sign-in where the deployment names no identity provider", async () => {
@@ -1100,17 +1112,24 @@ it("offers no sign-in where the deployment names no identity provider", async ()
   configured = false;
   limited.length = 0;
   exchanged.length = 0;
-  // Not even to a request that carries a session.
-  for (const headers of [ada, {}])
-    expect(await send(200, "GET", accountPath, headers)).toEqual({ signIn: null, account: null });
+  // A session from before still names its account, so the viewer keeps it. No new one can begin.
+  expect(await send(200, "GET", accountPath, ada)).toEqual({
+    signIn: null,
+    account: { name: "Ada Lovelace", email: "user_ada@example.org" },
+  });
+  expect(await send(200, "GET", accountPath)).toEqual({ signIn: null, account: null });
   identities.set("good", { userId: "user_ada", name: "Ada", email: null });
   for (const body of [{ code: "good", verifier }, {}, "not json"])
     expect((await send(404, "POST", sessionPath, {}, body)).code).toBe("not_found");
   expect([exchanged, limited]).toEqual([[], []]);
-  // Everything else works as before, and a browser can still drop a session it holds.
+  // Everything else works as before: a guest joins, the session still opens the account's
+  // participant, and a browser can drop the session it holds.
   const a = await create();
   const guest = await a.join();
   expect((await send(200, "GET", comments, guest)).participant.displayName).toBe("Ada");
+  const here = { ...a.link, ...ada };
+  const own = await send(201, "POST", participants, here, { displayName: "Ada L." });
+  expect((await send(200, "GET", comments, here)).participant).toEqual(own);
   await send(204, "DELETE", sessionPath, ada);
   expect(await db.select().from(relayShareSessions)).toEqual([]);
 });
@@ -1340,13 +1359,13 @@ it("gives an account one participant per share, on every device, ahead of a part
   expect(await send(200, "POST", participants, here, { displayName: "Ada" })).toEqual(renamed);
 });
 
-it("counts a signed-in reviewer's writes against their session", async () => {
+it("counts a signed-in reviewer's writes against their account, on every session", async () => {
   const a = await create();
   await a.upload();
   const ada = await signInAs("user_ada");
   const here = { ...a.link, ...ada };
   const guest = await a.join("Guest");
-  const key = sha(ada["X-Account-Session"]);
+  const key = "user_ada";
   const path = client();
   const calls = async (run: () => Promise<unknown>) => {
     limited.length = 0;
@@ -1376,7 +1395,17 @@ it("counts a signed-in reviewer's writes against their session", async () => {
       ["participant", key],
     ]);
   expect(await calls(() => send(200, "GET", comments, here))).toEqual([]);
-  // A guest who joins still counts by address alone.
+  // Signing in again starts no allowance of its own.
+  const again = { ...a.link, ...(await signInAs("user_ada")) };
+  expect(await calls(() => send(201, "PUT", client(), again, mark))).toEqual([
+    ["ip", "loopback"],
+    ["participant", key],
+  ]);
+  // A session the service does not know counts by address, like a guest who joins.
+  const unknown = { ...a.link, "X-Account-Session": "x".repeat(43) };
+  expect(await calls(() => send(401, "PUT", client(), unknown, mark))).toEqual([
+    ["ip", "loopback"],
+  ]);
   expect(await calls(() => a.join("Bo"))).toEqual([["ip", "loopback"]]);
   for (blocked of ["ip", "participant"]) {
     for (const [method, route, body] of [
@@ -1588,9 +1617,10 @@ it("moves a guest's comments to the participant the account already has and remo
   ]);
 });
 
-it("moves any number of comments in the same statements, past the comment limit", async () => {
-  // A guest with `size` comments, half of them under client ids the account's participant uses.
-  const merge = async (size: number) => {
+it("moves many comments in the same statements, up to the comment limit and not past it", async () => {
+  // A guest with `size` comments and an account's participant with `held`, under client ids the
+  // guest's first ones use too.
+  const merge = async (size: number, held: number, status = 200) => {
     const a = await create();
     await a.upload();
     const ada = await signInAs("user_" + size);
@@ -1611,37 +1641,62 @@ it("moves any number of comments in the same statements, past the comment limit"
           i::text, 1000 + i, case when i % 7 = 0 then now() end
         from generate_series(1, ${count}::int) i`);
     await insert(a.shareId + "g", guestId, size);
-    await insert(a.shareId + "o", own.participantId, Math.floor(size / 2));
+    await insert(a.shareId + "o", own.participantId, held);
     await db.update(relayShares).set({ nextSeq: 5000 }).where(eq(relayShares.id, a.shareId));
     statements.length = 0;
-    await send(200, "POST", claimPath, { ...guest, ...ada });
+    const answer = await send(status, "POST", claimPath, { ...guest, ...ada });
     const sent = statements.length;
     const rows = await db
       .select()
       .from(relayShareComments)
       .where(eq(relayShareComments.shareId, a.shareId));
-    // Every comment is the account's now, each under a client id of its own.
-    expect(rows).toHaveLength(size + Math.floor(size / 2));
-    expect(new Set(rows.map((row) => row.participantId))).toEqual(new Set([own.participantId]));
-    expect(new Set(rows.map((row) => row.clientId)).size).toBe(rows.length);
-    // The moved ones follow the share's counter in the order they had (their text is their old place).
     const moved = rows.filter((row) => row.id.startsWith(a.shareId + "g"));
-    expect(moved.every((row) => row.seq === 5000 + Number(row.body))).toBe(true);
-    expect(moved.filter((row) => row.deletedAt).length).toBe(Math.floor(size / 7));
-    expect((await a.changes(5000 + size - 1)).cursor).toBe(5000 + size);
-    return { sent, a, here: { ...a.link, ...ada } };
+    return { a, answer, guest, guestId, own, rows, moved, sent, here: { ...a.link, ...ada } };
   };
-  const few = await merge(3);
-  const many = await merge(limits.commentsPerParticipant);
+  const fill = limits.commentsPerParticipant;
+  const few = await merge(3, 1);
+  const many = await merge(fill - 600, 600);
   expect(many.sent).toBe(few.sent);
+  for (const [merged, size] of [
+    [few, 3],
+    [many, fill - 600],
+  ] as const) {
+    // Every comment is the account's now, each under a client id of its own.
+    expect(new Set(merged.rows.map((row) => row.participantId))).toEqual(
+      new Set([merged.own.participantId]),
+    );
+    expect(new Set(merged.rows.map((row) => row.clientId)).size).toBe(merged.rows.length);
+    // The moved ones follow the share's counter in the order they had (their text is their old place).
+    expect(merged.moved).toHaveLength(size);
+    expect(merged.moved.every((row) => row.seq === 5000 + Number(row.body))).toBe(true);
+    expect(merged.moved.filter((row) => row.deletedAt).length).toBe(Math.floor(size / 7));
+    expect((await merged.a.changes(5000 + size - 1)).cursor).toBe(5000 + size);
+  }
+  expect(many.rows).toHaveLength(fill);
 
-  // The limit did not stop the move. It stops new comments, not saves to the ones there.
+  // At the limit the account's participant takes no new comment, and still saves the ones it has.
   expect((await send(429, "PUT", client(), many.here, mark)).code).toBe("quota_exceeded");
   const existing = comments + "/00000000-0000-4000-8000-" + "1".padStart(12, "0");
   expect((await send(200, "PUT", existing, many.here, { ...mark, body: "Edited" })).body).toBe(
     "Edited",
   );
   await send(201, "PUT", client(), few.here, mark);
+
+  // One comment more than fits: nothing moves, deleted ones counted, and the guest stays who it
+  // was. Otherwise a guest filled and handed over again and again would put any number of rows
+  // on a share.
+  const over = await merge(fill - 599, 600, 429);
+  expect(over.answer.code).toBe("quota_exceeded");
+  expect(over.moved).toHaveLength(fill - 599);
+  expect(over.moved.every((row) => row.participantId === over.guestId)).toBe(true);
+  expect(over.rows.every((row) => row.seq === 1000 + Number(row.body))).toBe(true);
+  expect((await over.a.changes(4999)).cursor).toBe(4999);
+  expect((await send(200, "GET", comments, over.guest)).participant.participantId).toBe(
+    over.guestId,
+  );
+  expect((await send(200, "GET", comments, over.here)).participant.participantId).toBe(
+    over.own.participantId,
+  );
 });
 
 it("deletes expired sessions when it cleans up", async () => {
@@ -1771,8 +1826,10 @@ it("forgets a deleted account as a reviewer: its sessions end and its comments s
 
 it("logs nothing about who signs in when a request fails", async () => {
   const messages: unknown[] = [];
+  const warnings: unknown[] = [];
   const logger = Logger.make(({ logLevel, message }) => {
     if (logLevel === "Error") messages.push(message);
+    if (logLevel === "Warn") warnings.push(message);
   });
   const identity = { userId: "user_secret", name: "Private Name", email: "private@example.org" };
   identities.set("private-code", identity);
@@ -1786,6 +1843,7 @@ it("logs nothing about who signs in when a request fails", async () => {
   for (const request of [
     new Request(origin + sessionPath + "?code=private-code", {
       method: "POST",
+      headers: { "content-type": "application/json" },
       body: JSON.stringify({ code: "private-code", verifier }),
     }),
     new Request(origin + accountPath, { headers: { "X-Account-Session": session } }),
@@ -1805,4 +1863,22 @@ it("logs nothing about who signs in when a request fails", async () => {
   expect(logs).toContain("SqlError.ConnectionError");
   for (const value of ["private-code", verifier, session, sha(session), ...Object.values(identity)])
     expect(logs).not.toContain(value);
+
+  // A sign-in the provider refuses is logged for whoever set the provider up, as the step that
+  // failed and its status: a wrong redirect URI there looks like a stale code from outside.
+  expect(warnings).toEqual([]);
+  const refused = await Effect.runPromise(
+    handle(
+      service,
+      new Request(origin + sessionPath, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: "stale-code", verifier }),
+      }),
+    ).pipe(Effect.provide(Logger.layer([logger]))),
+  );
+  expect(refused.status).toBe(400);
+  expect(warnings).toEqual([
+    ["share sign-in failed", { "share.sign_in.failure": "token answered 400" }],
+  ]);
 });

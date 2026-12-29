@@ -335,7 +335,8 @@ async function startServer(mock) {
   const accountOf = user => ({ name: user.name, email: user.email });
   const originOf = request => `http://${request.headers.host}`;
   app.get('/api/account', async request => {
-    const user = mock.signIn ? mock.sessions.get(request.headers[SHARE_HEADER_ACCOUNT.toLowerCase()]) : undefined;
+    // A session outlives the offer: one from before sign-in was turned off still names its account.
+    const user = mock.sessions.get(request.headers[SHARE_HEADER_ACCOUNT.toLowerCase()]);
     return {
       signIn: mock.signIn ? { authorizeUrl: `${originOf(request)}/provider/authorize`, clientId: PROVIDER_CLIENT, scope: SHARE_SIGN_IN_SCOPE } : null,
       account: user ? accountOf(user) : null,

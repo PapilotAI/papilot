@@ -169,8 +169,9 @@ const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: 
   if (write) {
     const ip = request.headers.get("cf-connecting-ip") ?? "loopback";
     if (!(yield* Effect.promise(() => svc.allow("ip", ip)))) return yield* fail("rate_limited");
-    // A signed-in request counts against its session. A guest who joins has no participant yet.
-    const actor = sessionDigest ?? (route === "POST /participants" ? null : personHash);
+    // A guest who joins has no participant yet, and a signed-in request counts against its
+    // account once the session is read.
+    const actor = sessionDigest || route === "POST /participants" ? null : personHash;
     if (actor && !(yield* Effect.promise(() => svc.allow("participant", actor))))
       return yield* fail("rate_limited");
   }
@@ -203,6 +204,11 @@ const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: 
       // token. One the service no longer knows is not a guest: the viewer forgets it.
       const session = sessionDigest ? yield* findSession(db, sessionDigest, now) : null;
       if (sessionDigest && !session) return yield* fail("signed_out");
+      if (session && write) {
+        // By account, so that signing in again does not start a new allowance.
+        const allowed = yield* Effect.promise(() => svc.allow("participant", session.userId));
+        if (!allowed) return yield* fail("rate_limited");
+      }
       if (route === "POST /participants") return yield* join(db, shareId, yield* body, session);
       if (route === "POST /participants/claim")
         return session ? yield* claim(db, shareId, session, personHash) : yield* fail("not_found");
