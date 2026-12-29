@@ -360,7 +360,12 @@ async function startServer(mock) {
     if (typeof body !== 'string') return refuse(reply, 400, 'invalid_request');
     if (chars(body) > SHARE_LIMITS.bodyChars) return refuse(reply, 413, 'too_large');
     const existing = ownComment(share, reviewer, clientId);
-    if (existing?.deletedAt) return refuse(reply, 409, 'deleted');
+    if (existing?.deletedAt) {
+      // A deletion the author does not have yet is taken back: the comment returns as it was, with the request's
+      // text. One the author never had, and one whose deletion was sent, stay deleted.
+      if (existing.sentBody === null || existing.sentDeleted) return refuse(reply, 409, 'deleted');
+      existing.deletedAt = null;
+    }
     if (existing) {
       // Only the text is replaced, and a request with the stored text changes nothing.
       if (existing.body !== body) Object.assign(existing, { body, updatedAt: mock.now() });
@@ -513,6 +518,9 @@ export const composer = page => page.locator('.pdf-note-compose .pdf-note-input'
 export const live = share => [...share.comments.values()].filter(comment => !comment.deletedAt);
 // The text of each comment as the author has it: what was last sent and not taken back.
 export const delivered = share => [...share.comments.values()].filter(comment => comment.sentBody !== null && !comment.sentDeleted).map(comment => comment.sentBody);
+// Everything the author has of a share's comments: what a pull would bring, and when each last changed for the author.
+export const authorHas = share => [...share.comments.values()].filter(comment => comment.sentBody !== null)
+  .map(comment => ({ commentId: comment.commentId, body: comment.sentBody, deleted: comment.sentDeleted, sentAt: comment.sentAt }));
 // The panel's foot, the button that sends, and the toolbar's version menu.
 export const foot = page => page.locator('.pdf-reading-notes-foot');
 export const sendButton = page => foot(page).getByRole('button', { name: 'Send', exact: true });
@@ -525,6 +533,13 @@ export const unsentMark = item => item.locator('.share-comment-unsent');
 export const sentLine = page => foot(page).locator('.share-sent');
 
 // Sends what the reviewer has that the author has not, and waits for the foot to say it went through.
+// A send from another tab or device of the reviewer: the request reaches the service without the page.
+export async function sendElsewhere(origin, token, reviewer) {
+  const response = await fetch(`${origin}/api/s/send`, { method: 'POST', headers: { [SHARE_HEADER_LINK]: token, [SHARE_HEADER_PARTICIPANT]: reviewer.participantToken } });
+  expect(response.status).toBe(200);
+  return response.json();
+}
+
 export async function sendAll(page) {
   await sendButton(page).click();
   await expect(sentLine(page)).toHaveText('Sent to the author.');

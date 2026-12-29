@@ -8,9 +8,9 @@ import { expect } from './playwright.mjs';
 import { dragPdfText } from './pdf-selection-fixture.mjs';
 import { SHARE_LIMITS } from '../src/share-contract.ts';
 import {
-  DRAFT_PAGES, PAPER_PAGES, addNote, buildCjkPdf, buildDraftPdf, card, composer, deleteButton, delivered, editButton, editCard, foot, hold, holdNextAnswer, holdNextList,
+  DRAFT_PAGES, PAPER_PAGES, addNote, authorHas, buildCjkPdf, buildDraftPdf, card, composer, deleteButton, delivered, editButton, editCard, foot, hold, holdNextAnswer, holdNextList,
   items, join, leaveAsks, leavesFreely, live, loseNextAnswer, nameDialog, otherVersions, paperShown, popover, refocus, remember, reviewerName, sendAll, sendButton,
-  sentLine, slowClick, startHarness, unsentMark, versionMenu, writeNote,
+  sendElsewhere, sentLine, slowClick, startHarness, unsentMark, versionMenu, writeNote,
 } from './share-viewer-fixture.mjs';
 
 const { mock, app, urls, origin, browser, problems, screenshots, openTab, desktop, shot, openPaper } = await startHarness('share-viewer');
@@ -225,7 +225,8 @@ try {
     assert.deepEqual(creates.map(write => write.body), ['State the sample size.', 'State the sample size.']);
     assert.equal(creates[0].clientId, creates[1].clientId, 'the same request is sent again');
 
-    // The note card on the PDF edits and deletes the same comment. Undoing the deletion writes it as a new comment.
+    // The note card on the PDF edits and deletes the same comment. The author never had it, so it is gone for good:
+    // undoing the deletion writes it as a new comment, and asks nothing of the old one.
     const sample = live(share)[4];
     await expect(popover(page).locator('.pdf-note-text')).toHaveText('State the sample size.');
     const popoverDelete = await place(popover(page).locator('.pdf-note-delete'));
@@ -243,6 +244,7 @@ try {
     await expect(items(page)).toHaveCount(5);
     assert.equal(live(share)[4].body, 'State the sample size and power.');
     assert.notEqual(live(share)[4].clientId, sample.clientId);
+    assert.deepEqual(share.writes.slice(-2).map(write => [write.method, write.clientId === sample.clientId]), [['DELETE', true], ['PUT', false]]);
     // An edit that was open in the note comes back with it.
     await expect(popover(page).locator('.pdf-note-text')).toHaveText('State the sample size and power.');
     await popover(page).locator('.pdf-note-text').click();
@@ -392,6 +394,8 @@ try {
     await popover(tabB).locator('.pdf-note-input').fill('Edited in the note on the paper');
     await deleteButton(card(tabA, again)).click();
     await expect(items(tabA)).toHaveCount(1);
+    // Tab A sends the deletion. Until then the service would take it back for tab B's save.
+    await sendAll(tabA);
     let puts = 0;
     await tabB.route(/\/api\/s\/comments\/[^/?]+$/, async route => {
       if (++puts === 1) return route.fallback();
@@ -419,6 +423,7 @@ try {
     await card(tabB, third).locator('textarea').fill('Written once more');
     await deleteButton(card(tabA, third)).click();
     await expect(items(tabA)).toHaveCount(1);
+    await sendAll(tabA);
     reviewer.displayName = 'Ada L.';
     const stale = await holdNextList(tabB);
     await refocus(tabB);
@@ -433,7 +438,8 @@ try {
     await expect(card(tabB, fromB)).toBeVisible();
     await tabB.locator('.share-banner').getByRole('button', { name: 'Close' }).click();
 
-    // Tab A deletes a comment tab B has an edit of. Tab B saves the edit, and tab A undoes the deletion: both texts stay.
+    // Tab A deletes a comment tab B has an edit of, and sends that. Tab B saves the edit, and tab A undoes the deletion,
+    // which asks for the comment itself first and is told it stays deleted: both texts stay, as two new comments.
     await refocus(tabA);
     await expect(items(tabA)).toHaveCount(1);
     await editButton(card(tabB, fromB)).click();
@@ -441,6 +447,7 @@ try {
     await tabA.locator(`.note-tag[data-note="${fromB.clientId}"]`).click();
     await popover(tabA).locator('.pdf-note-delete').click();
     await expect(items(tabA)).toHaveCount(0);
+    await sendAll(tabA);
     await card(tabB, fromB).locator('textarea').press('Enter');
     await expect.poll(bodies).toEqual(['Rewritten in tab B']);
     await refocus(tabA);
@@ -448,6 +455,9 @@ try {
     await tabA.locator('.pdf-suggestion-undo').getByRole('button', { name: 'Undo' }).click();
     await expect.poll(bodies).toEqual(['From tab B', 'Rewritten in tab B']);
     await expect(items(tabA)).toHaveCount(2);
+    assert.deepEqual(share.writes.slice(-2).map(write => [write.method, write.clientId === fromB.clientId]), [['PUT', true], ['PUT', false]]);
+    assert.ok(fromB.deletedAt, 'the comment whose deletion was sent stays deleted');
+    await expect(tabA.locator('.share-banner')).toHaveCount(0);
     await deleteButton(items(tabA).filter({ hasText: 'From tab B' })).click();
     await expect(items(tabA)).toHaveCount(1);
     await refocus(tabB);
@@ -557,16 +567,19 @@ try {
     await page.keyboard.press('Enter');
     await expect(items(page)).toHaveCount(2);
     await expect(card(page, noteC).locator('.note-number')).toBeFocused();
-    // One click deleted it, so the panel offers to undo that: the comment is written again as a new one.
+    // One click deleted it, so the panel offers to undo that. The author has the comment and not its deletion, so it
+    // comes back as itself, where it was listed, with the edit that was not sent either.
     await expect(page.locator('.note-dismissed')).toContainText('Note deleted.');
     await shot(page, '12b-deleted-undo');
     await page.locator('.note-dismissed').getByRole('button', { name: 'Undo' }).click();
     await expect(items(page)).toHaveCount(3);
-    await expect(items(page).nth(2).locator('.pdf-note-text')).toHaveText('Note B edited by keyboard');
+    await expect(items(page).nth(1).locator('.pdf-note-text')).toHaveText('Note B edited by keyboard');
     await expect(page.locator('.note-dismissed')).toHaveCount(0);
-    assert.ok(noteB.deletedAt, 'the deleted comment stays deleted');
-    assert.ok(live(share).some(comment => comment.body === 'Note B edited by keyboard' && comment.clientId !== noteB.clientId));
-    await expect(items(page).nth(2).locator('.note-number')).toBeFocused();
+    assert.equal(noteB.deletedAt, null, 'the deletion is taken back');
+    assert.deepEqual(live(share).map(comment => comment.clientId), [noteA, noteB, noteC].map(comment => comment.clientId));
+    await expect(unsentMark(card(page, noteB))).toHaveText('Edited, not sent');
+    await expect(foot(page).locator('.share-send-count')).toHaveText('1 comment not sent');
+    await expect(card(page, noteB).locator('.note-number')).toBeFocused();
 
     // An edit in a card, and later a new note on the paper, neither saved. Another link in this tab asks first, and
     // declining keeps the paper, the link and the texts.
@@ -596,7 +609,7 @@ try {
     await expect(page.locator('.share-state-unsaved textarea')).toHaveCount(2);
     assert.deepEqual(await page.locator('.share-state-unsaved textarea').evaluateAll(fields => fields.map(field => field.value)),
       ['Note C, rewritten and not saved', 'Ten minutes of careful typing']);
-    // So does the comment that was saved and not sent: the one written again by Undo.
+    // So does the comment that was saved and not sent: the edit that Undo brought back.
     await expect(page.locator('.share-state-unsent p')).toHaveText('1 comment was not sent. Copy it to keep it.');
     await expect(page.locator('.share-state-unsent textarea')).toHaveValue('Page 1\nNote B edited by keyboard');
     await leavesFreely(page, 'nothing is left to save');
@@ -707,10 +720,10 @@ try {
     await expect(items(page).locator('textarea')).toHaveValue('Several careful sentences');
     await expect(items(page).locator('textarea')).toBeFocused();
     await expect(items(page).locator('textarea')).toBeInViewport({ ratio: 1 });
-    assert.equal(live(share).at(-1).body, 'Comment 2');
+    assert.deepEqual([notes[1].body, notes[1].deletedAt], ['Comment 2', null]);
     await items(page).locator('textarea').press('Enter');
-    await expect(items(page).last().locator('.pdf-note-text')).toHaveText('Several careful sentences');
-    assert.equal(live(share).at(-1).body, 'Several careful sentences');
+    await expect(card(page, notes[1]).locator('.pdf-note-text')).toHaveText('Several careful sentences');
+    assert.equal(notes[1].body, 'Several careful sentences');
 
     // A save that began before a deletion, and is answered after it, leaves that deletion's Undo.
     await editButton(card(page, notes[3])).click();
@@ -767,11 +780,11 @@ try {
     await expect(items(page)).toHaveCount(30);
     await page.keyboard.type(' more');
     await expect(card(page, notes[12]).locator('textarea')).toHaveValue('Comment 13 and more');
-    await expect(items(page).last().locator('textarea')).toHaveValue('Comment 12, not saved');
+    await expect(card(page, notes[11]).locator('textarea')).toHaveValue('Comment 12, not saved');
     await page.keyboard.press('Enter');
     // The saved card takes the keyboard back for its text, so the next key waits for that.
     await expect(card(page, notes[12]).locator('.pdf-note-text')).toBeFocused();
-    await items(page).last().locator('textarea').press('Enter');
+    await card(page, notes[11]).locator('textarea').press('Enter');
     await expect(items(page).locator('textarea')).toHaveCount(0);
 
     // A region drawn while an edit is open in the panel takes the keyboard for its own text, also when saving that edit
@@ -1080,8 +1093,9 @@ try {
     await expect.poll(() => first.body).toBe('Tighten the introduction, edited again.');
     assert.ok(share.writes.every(write => write.method === 'PUT'), 'nothing was deleted');
 
-    // A comment deleted elsewhere: its text is saved as a new one, and the drawer, which covers the page, says so.
-    second.deletedAt = mock.now();
+    // A comment deleted elsewhere, and that sent: its text is saved as a new one, and the drawer, which covers the page,
+    // says so.
+    Object.assign(second, { deletedAt: mock.now(), sentDeleted: true });
     const secondCard = drawer.locator(`.note-list > li[data-note="${second.clientId}"]`);
     await secondCard.locator('textarea').fill('Edited after it was deleted elsewhere');
     await secondCard.getByRole('button', { name: 'Save comment' }).tap();
@@ -1329,6 +1343,119 @@ try {
     await deleteButton(card(page, behind)).click();
     await expect(items(page)).toHaveCount(4);
     assert.ok(behind.deletedAt);
+    await context.close();
+  }
+
+  // 8b. Undo of a deletion the author does not have yet is nothing at all: the comment returns as itself, and a send has
+  //     nothing to deliver. Once the deletion is sent, the comment stays deleted and Undo writes a new one.
+  {
+    const TOKEN = 'tok_undo_paper_123456789';
+    const share = mock.addShare(TOKEN, 'shr_undo01', 'Papilot: Structured Review Loops for LaTeX Papers', { pdf: await buildDraftPdf(), pageCount: DRAFT_PAGES });
+    const reviewer = mock.addReviewer(share, 'Ada Lovelace');
+    const carried = mock.addComment(share, reviewer, 'Say what the loop returns.', { kind: null, rect: [0.2, 0.3, 0.6, 0.32], rects: [[0.2, 0.3, 0.6, 0.32]], quote: 'structured review loops' });
+    const point = mock.addComment(share, reviewer, 'Cite the earlier system here.', { rect: [0.6, 0.2, 0.6, 0.2] });
+    mock.addVersion(share);
+    mock.place(carried, 2, { rect: [0.2, 0.4, 0.6, 0.42], rects: [[0.2, 0.4, 0.6, 0.42]] });
+    mock.place(point, 2);
+    const context = await desktop();
+    await remember(context, share, reviewer);
+    const page = await openTab(context, 'undo');
+    const count = foot(page).locator('.share-send-count');
+    const brand = foot(page).locator('.share-brand-link');
+    const mark = comment => page.locator(`.note-mark[data-note="${comment.clientId}"]`).first();
+    const at = async target => Object.values(await target.boundingBox()).map(Math.round);
+    const panelUndo = page.locator('.note-dismissed').getByRole('button', { name: 'Undo' });
+    // The saves and deletions since the last look, by the comment each names.
+    const requests = () => share.writes.splice(0).map(write => `${write.method} ${write.clientId === carried.clientId ? 'carried' : write.clientId === point.clientId ? 'point' : 'new'}`);
+    const listRead = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/s/comments' && response.request().method() === 'GET' && response.ok());
+    await openPaper(page, TOKEN);
+    await expect(items(page)).toHaveCount(2);
+    await expect(versionMenu(page)).toHaveValue('2');
+    await expect(brand).toBeVisible();
+    const author = authorHas(share);
+    const placed = await at(mark(carried));
+
+    // Deleted from its card. The author still has the comment, so the deletion is one change to send, and leaving asks.
+    await deleteButton(card(page, carried)).click();
+    await expect(items(page)).toHaveCount(1);
+    await expect(count).toHaveText('1 change not sent');
+    await expect(mark(carried)).toHaveCount(0);
+    assert.equal(await leaveAsks(page), true, 'a deletion is not sent');
+    await shot(page, '33b-undo-offered');
+    // Undone. The comment is back as it was: first in the list, marked at its placement, from version 1, with nothing
+    // on its card about sending.
+    await panelUndo.click();
+    await expect(items(page)).toHaveCount(2);
+    await expect(items(page).first()).toHaveAttribute('data-note', carried.clientId);
+    await expect(card(page, carried).locator('.note-where')).toHaveText('From version 1 · Page 1');
+    await expect(card(page, carried).locator('.note-number')).toBeFocused();
+    assert.deepEqual(await at(mark(carried)), placed, 'the mark is at the placement');
+    await expect(otherVersions(page)).toHaveCount(0);
+    await expect(page.locator('.share-comment-status')).toHaveCount(0);
+    // Nothing is left to send and nothing can be: the foot is as it was, and leaving is free.
+    await expect(sendButton(page)).toHaveCount(0);
+    await expect(brand).toBeVisible();
+    await leavesFreely(page, 'a deletion that was undone leaves nothing to send');
+    assert.deepEqual(requests(), ['DELETE carried', 'PUT carried'], 'undo saves the comment itself');
+    assert.deepEqual(authorHas(share), author, 'the author has what it had');
+    assert.deepEqual([carried.deletedAt, carried.placements.length, live(share).length], [null, 1, 2]);
+    assert.deepEqual(share.sends, []);
+    // The list says the same when it is read again.
+    let read = listRead();
+    await refocus(page);
+    await read;
+    await expect(items(page)).toHaveCount(2);
+    await expect(sendButton(page)).toHaveCount(0);
+    await shot(page, '33c-undone');
+
+    // From the note on the paper, with an edit that was not sent: the foot counts what it counted before the deletion.
+    await editCard(card(page, point), 'Cite the earlier system, and say how this differs.');
+    await expect(count).toHaveText('1 comment not sent');
+    await page.locator(`.note-tag[data-note="${point.clientId}"]`).click();
+    await popover(page).locator('.pdf-note-delete').click();
+    await expect(items(page)).toHaveCount(1);
+    await expect(count).toHaveText('1 change not sent');
+    await page.locator('.pdf-suggestion-undo').getByRole('button', { name: 'Undo' }).click();
+    await expect(items(page)).toHaveCount(2);
+    await expect(unsentMark(card(page, point))).toHaveText('Edited, not sent');
+    await expect(count).toHaveText('1 comment not sent');
+    assert.deepEqual(requests(), ['PUT point', 'DELETE point', 'PUT point']);
+    assert.deepEqual(authorHas(share), author);
+    assert.deepEqual(share.sends, []);
+
+    // The deletion is sent before Undo is pressed. The service keeps the comment deleted, so Undo, which asks for the
+    // comment itself first, writes it as a new one: the reviewer's alone, and without a place on this version yet.
+    await deleteButton(card(page, carried)).click();
+    await sendAll(page);
+    assert.deepEqual(share.sends, [2]);
+    assert.equal(carried.sentDeleted, true);
+    requests();
+    await panelUndo.click();
+    await expect(items(page)).toHaveCount(2);
+    assert.deepEqual(requests(), ['PUT carried', 'PUT new']);
+    const again = live(share).at(-1);
+    assert.deepEqual([again.body, again.version, again.placements.length, again.sentBody], ['Say what the loop returns.', 1, 0, null]);
+    assert.ok(carried.deletedAt, 'a comment whose deletion was sent stays deleted');
+    await expect(otherVersions(page)).toHaveCount(1);
+    await expect(unsentMark(card(page, again))).toHaveText('Not sent');
+    await expect(count).toHaveText('1 comment not sent');
+    await expect(page.locator('.share-banner')).toHaveCount(0);
+
+    // The same when another tab sent the deletion. This tab hears of it from the answer, and reads again what is left
+    // to send: the other tab's send took the rest.
+    await deleteButton(card(page, point)).click();
+    await expect(count).toHaveText('2 changes not sent');
+    assert.deepEqual(await sendElsewhere(origin, TOKEN, reviewer), { sentAt: point.sentAt, changes: 2 });
+    requests();
+    read = listRead();
+    await panelUndo.click();
+    await read;
+    await expect(items(page)).toHaveCount(2);
+    assert.deepEqual(requests(), ['PUT point', 'PUT new']);
+    assert.ok(point.deletedAt);
+    await expect(unsentMark(card(page, again))).toHaveCount(0);
+    await expect(page.locator('.share-comment-unsent')).toHaveText(['Not sent']);
+    await expect(count).toHaveText('1 comment not sent');
     await context.close();
   }
 
