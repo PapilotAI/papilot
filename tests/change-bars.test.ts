@@ -79,9 +79,38 @@ test('problem positions survive whole-document draft restoration across file swi
     userEvent: 'input.replace',
   }).state;
   assert.deepEqual(replacedAfter.field(problemPositions).positions.map(pos => replacedAfter.doc.lineAt(pos).number), [4]);
+
+  // Truncated/empty drafts clamp positions within doc.length so subsequent edits never throw.
+  for (const shrunk of ['alpha', '']) {
+    const base = EditorState.create({ doc: 'alpha\nbeta\ngamma', extensions: changeBars(text('alpha\nbeta\ngamma')) })
+      .update({ effects: setProblemLines.of([3]) }).state;
+    const afterTruncate = base.update({
+      changes: { from: 0, to: base.doc.length, insert: shrunk },
+      userEvent: 'input.replace',
+    }).state;
+    for (const pos of afterTruncate.field(problemPositions).positions) {
+      assert.ok(pos >= 0 && pos <= afterTruncate.doc.length);
+    }
+    const edited = afterTruncate.update({ changes: { from: 0, insert: 'x' } }).state;
+    assert.equal(edited.doc.toString(), 'x' + shrunk);
+  }
+
+  // Inserting immediately before or lengthening the line above a diagnostic keeps it on its line.
+  const boundary = EditorState.create({ doc: 'alpha\nbeta\ngamma', extensions: changeBars(text('alpha\nbeta\ngamma')) })
+    .update({ effects: setProblemLines.of([2]) }).state;
+  const insertedBefore = boundary.update({
+    changes: { from: 0, to: boundary.doc.length, insert: 'alpha\nnew\nbeta\ngamma' },
+    userEvent: 'input.replace',
+  }).state;
+  assert.deepEqual(insertedBefore.field(problemPositions).positions.map(pos => insertedBefore.doc.lineAt(pos).number), [3]);
+  const lengthenedAbove = boundary.update({
+    changes: { from: 0, to: boundary.doc.length, insert: 'alpha-longer\nbeta\ngamma' },
+    userEvent: 'input.replace',
+  }).state;
+  assert.deepEqual(lengthenedAbove.field(problemPositions).positions.map(pos => lengthenedAbove.doc.lineAt(pos).number), [2]);
 });
 
-test('absent search slices yield within a tight budget on large documents', () => {
+test('absent search slices yield within a tight budget on large documents and huge single lines', () => {
   const big = EditorState.create({ doc: ('% prose line for benchmark\n').repeat(40_000), extensions: [search()] });
   const query = new SearchQuery({ search: 'definitely_not_present_xyz' });
   const offsets: number[] = [];
@@ -91,6 +120,18 @@ test('absent search slices yield within a tight budget on large documents', () =
   assert.equal(offsets.length, 0);
   assert.equal(first.done, false, 'large absent search yields before scanning the whole 1MB document');
   assert.ok(elapsed < 100, `single slice stayed bounded (took ${elapsed.toFixed(1)}ms)`);
+
+  // Huge single line must also yield instead of expanding sliceEnd to the whole line.
+  const singleLine = EditorState.create({ doc: 'x'.repeat(1_000_000), extensions: [search()] });
+  const singleOffsets: number[] = [];
+  const singleFirst = scanSearchSlice(singleLine, 0, singleOffsets, query, 8);
+  assert.equal(singleOffsets.length, 0);
+  assert.equal(singleFirst.done, false, '1MB single-line absent search yields in slices');
+
+  // Matches crossing a 64 KB slice boundary must still be found in both literal and regex mode.
+  const crossing = EditorState.create({ doc: 'x'.repeat(63_999) + 'AB\nCD', extensions: [search()] });
+  assert.deepEqual(searchMarkOffsets(crossing, new SearchQuery({ search: 'AB\nCD', literal: true })), [63_999]);
+  assert.deepEqual(searchMarkOffsets(crossing, new SearchQuery({ search: 'AB\\nCD', regexp: true })), [63_999]);
 });
 
 test('mixed zero-width regexes still collect real matches on the same line', () => {

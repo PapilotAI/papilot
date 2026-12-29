@@ -336,7 +336,10 @@ function mapPosition(fromDoc: Text, toDoc: Text, pos: number) {
   let delta = 0;
   for (const chunk of Chunk.build(fromDoc, toDoc)) {
     if (pos < chunk.fromA) break;
-    if (pos <= chunk.toA) return Math.min(chunk.fromB + (pos - chunk.fromA), chunk.toB);
+    if (pos < chunk.toA) {
+      const target = chunk.fromB + Math.min(pos - chunk.fromA, Math.max(0, chunk.toB - chunk.fromB));
+      return Math.max(0, Math.min(toDoc.length, target));
+    }
     delta = chunk.toB - chunk.toA;
   }
   return Math.max(0, Math.min(toDoc.length, pos + delta));
@@ -378,9 +381,9 @@ export const problemPositions = StateField.define<{ source: number[]; positions:
 
 const SEARCH_SLICE = 64_000;
 
-// Scan at most one time-bounded slice of non-empty search matches, aligned to
-// line boundaries so normal queries never split across chunks and absent
-// queries on multi-MB files never block a frame.
+// Scan at most one time-bounded slice of non-empty search matches with a strict
+// character cap (so multi-MB single lines never stall a frame) and boundary
+// overlap (so matches crossing a slice edge are still found).
 export function scanSearchSlice(
   state: EditorState,
   from: number,
@@ -390,16 +393,19 @@ export function scanSearchSlice(
 ): { nextFrom: number; done: boolean } {
   if (!query.valid) return { nextFrom: state.doc.length + 1, done: true };
   const { doc } = state, stride = Math.max(1, Math.floor(doc.lines / 600));
+  const overlap = query.regexp ? 256 : Math.max(0, Math.min(query.search.length - 1, 2048));
   const started = performance.now();
   while (from <= doc.length && offsets.length < 600) {
-    const sliceEnd = doc.lineAt(Math.min(doc.length, from + SEARCH_SLICE)).to;
+    const sliceEnd = Math.min(doc.length, from + SEARCH_SLICE);
     let pos = from;
     while (pos <= sliceEnd && offsets.length < 600) {
       const match = query.getCursor(state, pos, sliceEnd).next();
       if (match.done) break;
       if (match.value.from < match.value.to) {
-        offsets.push(match.value.from);
-        const nextLine = doc.lineAt(match.value.from).number + stride;
+        const line = doc.lineAt(match.value.from);
+        const prevLine = offsets.length ? doc.lineAt(offsets[offsets.length - 1]).number : 0;
+        if (line.number > prevLine) offsets.push(match.value.from);
+        const nextLine = line.number + stride;
         if (nextLine > doc.lines) return { nextFrom: doc.length + 1, done: true };
         pos = Math.max(match.value.to, doc.line(nextLine).from);
       } else {
@@ -407,8 +413,8 @@ export function scanSearchSlice(
       }
       if (performance.now() - started >= budgetMs) return { nextFrom: pos, done: false };
     }
-    from = sliceEnd + 1;
-    if (from > doc.length || offsets.length >= 600) return { nextFrom: doc.length + 1, done: true };
+    if (sliceEnd >= doc.length || offsets.length >= 600) return { nextFrom: doc.length + 1, done: true };
+    from = Math.max(from + 1, sliceEnd - overlap);
     if (performance.now() - started >= budgetMs) return { nextFrom: from, done: false };
   }
   return { nextFrom: doc.length + 1, done: true };
