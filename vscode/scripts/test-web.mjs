@@ -158,15 +158,30 @@ try {
   // waiting for project data. The first attempt must never reach the backend.
   for (const action of ['edit', 'cancel', 'retry']) {
     const name = 'late-' + action + '.csv', count = uploads.length, before = sent().length;
+    if (action === 'retry') {
+      task.status = 'running';
+      await select(task);
+    }
     await input.fill('Use ' + name);
     await page.getByLabel('Choose attachments').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from('a,b\n') });
     await expect.poll(() => uploads.length).toBe(count + 1);
-    await input.press('Enter');
+    if (action === 'retry') {
+      await page.getByRole('button', { name: 'Queue message' }).click({ modifiers: ['ControlOrMeta'] });
+    } else await input.press('Enter');
     await expect(notice).toBeVisible();
     selected = second;
     uploads[count]();
     await expect.poll(() => sent().length).toBe(before + 1);
     await expect(notice).toBeVisible();
+    if (action === 'retry') {
+      assert.equal(sent()[before].body.dispatch, 'steer');
+      await page.evaluate(() => {
+        const key = 'papilot:follow-up-behavior';
+        localStorage.setItem(key, 'steer');
+        window.dispatchEvent(new StorageEvent('storage', { key }));
+      });
+      await expect(page.locator('[data-dispatch-mode]')).toHaveAttribute('data-dispatch-mode', 'steer');
+    }
     if (action === 'edit') await input.fill('Changed my mind');
     if (action === 'cancel') await notice.getByRole('button', { name: 'Cancel' }).click();
     if (action !== 'retry') await expect(notice).toHaveCount(0);
@@ -177,7 +192,7 @@ try {
     if (action === 'retry') {
       await expect.poll(() => sent().length).toBe(before + 2);
       await expect(input).toHaveValue('');
-      assert.deepEqual(sent().at(-1).body, sent()[before].body, 'retry keeps the request key and attachment');
+      assert.deepEqual(sent().at(-1).body, sent()[before].body, 'retry keeps the dispatch mode, request key and attachment');
       assert.deepEqual(sent().at(-1).body.attachments, [name]);
       await expect(page.locator('.composer-attachments')).toHaveCount(0);
     } else {

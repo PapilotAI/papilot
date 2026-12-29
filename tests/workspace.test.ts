@@ -2472,6 +2472,75 @@ test('Claude compact final trims streamed whitespace after thinking and reopenin
   assert.equal(openTurns(rows.map(item => [item]), task).has(turn.id), false);
 });
 
+test('Claude retires a rejected stream when a UUID-less diagnostic mixes replayed and fresh blocks', async () => {
+  const { turn, task, rows } = await reopenedClaudeTurn(async function* ({ options }) {
+    const key = { question: 'Key?' };
+    const answer = await options.canUseTool('AskUserQuestion', { questions: [key] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+    const id = 'msg_mixed';
+    const diagnostic = (...blocks: string[]) => ({ type: 'assistant', error: 'invalid_request', message: { id, content: blocks.map(text => ({ type: 'text', text })) } });
+    const delta = (text: string) => ({ type: 'stream_event', event: { type: 'content_block_delta', index: 2, delta: { type: 'text_delta', text } } });
+    yield diagnostic('Error');
+    yield { type: 'stream_event', event: { type: 'message_start', message: { id } } };
+    yield delta('Rejected ' + answer.updatedInput.answers['Key?'] + ' ');
+    yield diagnostic('Error', 'More details');
+    yield delta('Done');
+    yield { type: 'assistant', uuid: 'reply', message: { id, content: [{ type: 'text', text: 'Done.' }] } };
+    yield { type: 'assistant', message: { id: 'late', content: [
+      { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions: [{ ...key, isSecret: true }] } },
+    ] } };
+    yield { type: 'result', subtype: 'success', is_error: false };
+  });
+  assert.equal(turn.status, 'completed');
+  assert.doesNotMatch(JSON.stringify([rows, task]), /private-fixture/);
+  const messages = rows.filter(item => item.type === 'assistant');
+  assert.deepEqual(messages.map(item => [item.text, item.status]), [
+    ...Array(3).fill([PRIVATE_TURN_FAILURE.error, 'completed']), ['Done.', 'completed'],
+  ]);
+  assert.equal(openTurns(rows.map(item => [item]), task).has(turn.id), false);
+});
+
+for (const blankFinal of [true, false]) test(`Claude ignores a whitespace-only stream before a compact reply after reopening (final: ${blankFinal})`, async () => {
+  const { turn, task, rows } = await reopenedClaudeTurn(async function* () {
+    const id = 'msg_blank';
+    yield { type: 'stream_event', event: { type: 'message_start', message: { id } } };
+    yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '\n' } } };
+    if (blankFinal) yield { type: 'assistant', uuid: 'blank', message: { id, content: [{ type: 'text', text: '\n' }] } };
+    yield { type: 'stream_event', event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Done.' } } };
+    yield { type: 'assistant', uuid: 'reply', message: { id, content: [{ type: 'text', text: 'Done.' }] } };
+    yield { type: 'result', subtype: 'success', is_error: false };
+  });
+  assert.equal(turn.status, 'completed');
+  assert.deepEqual(rows.filter(item => item.type === 'assistant').map(item => [item.id, item.text, item.status]), [
+    [`${task.id}:${turn.id}:msg_blank:1`, 'Done.', 'completed'],
+  ]);
+  assert.equal(openTurns(rows.map(item => [item]), task).has(turn.id), false);
+});
+
+for (const [delta, diagnostic, replay] of [
+  ['Done', 'Network error', true],
+  ['Done', 'Another error', false],
+  ['Network', 'Network error', false],
+] as const) test(`Claude distinguishes UUID-less diagnostic replays from replacements after reopening (${delta}, ${diagnostic})`, async () => {
+  const { turn, task, rows } = await reopenedClaudeTurn(async function* () {
+    const id = 'msg_network';
+    const error = (text: string) => ({ type: 'assistant', error: 'invalid_request', message: { id, content: [{ type: 'text', text }] } });
+    yield error('Network error');
+    yield { type: 'stream_event', event: { type: 'message_start', message: { id } } };
+    yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: delta } } };
+    yield error(diagnostic);
+    yield { type: 'assistant', uuid: 'reply', message: { id, content: [{ type: 'text', text: 'Done.' }] } };
+    yield { type: 'result', subtype: 'success', is_error: false };
+  });
+  assert.equal(turn.status, 'completed');
+  const prefix = `${task.id}:${turn.id}:msg_network:`;
+  assert.deepEqual(rows.filter(item => item.type === 'assistant').map(item => [item.id, item.text, item.status]), [
+    [prefix + '0', 'Network error', 'completed'],
+    [prefix + 'stream:1:0', replay ? 'Done.' : diagnostic, 'completed'],
+    ...(replay ? [] : [[prefix + 'reply:0', 'Done.', 'completed']]),
+  ]);
+  assert.equal(openTurns(rows.map(item => [item]), task).has(turn.id), false);
+});
+
 for (const textless of [false, true]) test(`Claude diagnostic replay leaves a streaming reply intact after late masking and reopening (${textless ? 'textless' : 'text'})`, async () => {
   const { turn, task, rows } = await reopenedClaudeTurn(async function* ({ options }) {
     const key = { question: 'Key?' };

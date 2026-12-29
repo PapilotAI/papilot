@@ -1199,12 +1199,23 @@ test('Claude deduplicates diagnostic-first replays only within the same kind', (
   }
 });
 
+test('Claude buffers leading whitespace until content arrives and discards blank finals', () => {
+  const texts = new ClaudeText();
+  texts.current = 'msg';
+  assert.equal(texts.delta(1, '\n').delta, '');
+  texts.discardBlank('msg', 0);
+  assert.deepEqual([...texts.pendingIds('msg')], []);
+  assert.equal(texts.delta(1, '  ').delta, '');
+  assert.equal(texts.delta(1, 'Done').delta, '  Done');
+  assert.equal(texts.delta(1, '\n').delta, '\n');
+});
+
 test('Claude UUID replays leave the reused stream for its own final', () => {
   const texts = new ClaudeText();
   texts.current = 'msg';
-  const first = texts.delta(0, 'Done.');
+  const first = texts.delta(0, 'Done.').id;
   assert.deepEqual(texts.complete('msg', 0, 'Done.', 'first'), { id: first, replayed: false });
-  const second = texts.delta(0, 'Done');
+  const second = texts.delta(0, 'Done').id;
   assert.deepEqual(texts.complete('msg', 0, 'Done.', 'first'), { id: first, replayed: true });
   assert.deepEqual([...texts.pendingIds('msg')], [second]);
   assert.equal(texts.complete('msg', 0, 'Done.', 'second').id, second);
@@ -1215,24 +1226,24 @@ test('Claude UUID replays leave the reused stream for its own final', () => {
 test('Claude retires every pending block of only the failed message without making partials replayable', () => {
   const texts = new ClaudeText();
   texts.current = 'other';
-  const other = texts.delta(1, 'Still working');
+  const other = texts.delta(1, 'Still working').id;
   texts.current = 'retry';
-  const first = texts.delta(0, 'First'), second = texts.delta(1, 'Second');
+  const first = texts.delta(0, 'First').id, second = texts.delta(1, 'Second').id;
   assert.deepEqual([...texts.retirePending('retry')], [{ id: first, text: 'First' }, { id: second, text: 'Second' }]);
   assert.deepEqual([...texts.pendingIds('retry')], []);
   assert.deepEqual([...texts.pendingIds('other')], [other]);
   assert.notEqual(texts.complete('retry', 0, 'First', undefined, true).id, first);
-  assert.notEqual(texts.delta(1, 'Done'), second);
+  assert.notEqual(texts.delta(1, 'Done').id, second);
 });
 
 test('Claude keeps successive streams on a reused slot separate through their final envelopes', () => {
   const texts = new ClaudeText();
   texts.current = 'msg';
   const first = texts.complete('msg', 0, 'Done.').id;
-  const second = texts.delta(0, 'N');
-  assert.equal(texts.delta(0, 'ext'), second);
+  const second = texts.delta(0, 'N').id;
+  assert.equal(texts.delta(0, 'ext').id, second);
   assert.equal(texts.complete('msg', 0, 'Next.').id, second); // The final adds punctuation.
-  const third = texts.delta(0, 'Rejected');
+  const third = texts.delta(0, 'Rejected').id;
   assert.equal(new Set([first, second, third]).size, 3);
   assert.deepEqual([...texts.pendingIds('msg')], [third]);
   assert.equal(texts.complete('msg', 0, 'Rejected', 'error', true).id, third);

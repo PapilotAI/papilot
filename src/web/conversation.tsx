@@ -5,7 +5,7 @@ import { aiReviewSummary, isFeedbackPrompt } from '../conversation.ts';
 import { noteGroups } from '../note-groups.ts';
 import { readNotesInstructions, type NoteSummary } from '../notes.ts';
 import { AGENT_IDS, isManualAgent } from '../shared.ts';
-import type { AgentId, Attachment, Author, FeedbackSummary, FollowUpBehavior, PendingRequest, QueuedRunSummary, RuntimeStatus, Skill, Task, TimelineItem } from '../shared.ts';
+import type { AgentId, Attachment, Author, FeedbackSummary, PendingRequest, QueuedRunSummary, RuntimeStatus, Skill, Task, TimelineItem } from '../shared.ts';
 import type { ApiMethod } from './api.ts';
 import { agentLabel, defaultOfferedModel, offeredAgents } from './agent-choice.ts';
 import { AgentPicker } from './agent-picker.tsx';
@@ -22,7 +22,7 @@ import { inlinePastedChunkIntoDraft, isPasteAsPlainTextShortcut, joinDraftWithPa
 import { PastedTextChips, usePastedTextDraft } from './composer-pasted.tsx';
 import { MAX_STASH_ENTRIES, hasStashableContent, isStashShortcut, type ComposerStashEntry } from './composer-stash.ts';
 import { ComposerStashBadge, ComposerStashMenu, useComposerStash } from './composer-stash.tsx';
-import { isAlternateDispatchModifier, isAlternateSubmitKey, isMacPlatform, resolveComposerDispatchMode, useAlternateModifier, useFollowUpBehavior } from './composer-dispatch.ts';
+import { type ComposerDispatchMode, isAlternateDispatchModifier, isAlternateSubmitKey, isMacPlatform, resolveComposerDispatchMode, useAlternateModifier, useFollowUpBehavior } from './composer-dispatch.ts';
 import { loadSendKeyPreference, useSendKeyPreference } from './send-key-preferences.ts';
 import { QueuedRunsControl } from './queued-runs.tsx';
 import { composerHistory, isOnFirstVisualLine, isOnLastVisualLine, isSingleVisualLine, taskPromptHistory } from './input-history.ts';
@@ -1060,7 +1060,7 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
       } catch (e) { reportError(e); }
       finally { setBusyQueuedRunId(null); }
     }
-    async function submit(submitOptions?: { alternate?: boolean }) {
+    async function submit(submitOptions?: { alternate?: boolean; dispatch?: ComposerDispatchMode }) {
       if (editingQueued) {
         if (savingQueuedEdit || blocked) return;
         const trimmed = editingDraftText.trim();
@@ -1088,10 +1088,16 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
       }
       if (savingPermissions || savingModel || composer.sending || ['uncertain', 'deleting'].includes(task.status) || task.preparation) return;
       if (isPlayground && canSend) { requestPlaygroundDownload(); return; }
+      // Resolve at the user's submit action. Preferences can change during an upload.
+      const resolvedMode = submitOptions?.dispatch ?? resolveComposerDispatchMode({
+        running: isRunning,
+        defaultBehavior: followUpBehavior,
+        alternateModifier: Boolean(submitOptions?.alternate),
+      });
       if (!awaitingManual) {
         const uploads = [files.draft.getSnapshot(), browserResources.draft.getSnapshot()];
         if (uploads.some(upload => upload.failed)) return;
-        if (uploads.some(upload => upload.uploading)) { composer.hold({ alternate: Boolean(submitOptions?.alternate), draft: heldDraft() }); return; }
+        if (uploads.some(upload => upload.uploading)) { composer.hold({ dispatch: resolvedMode, draft: heldDraft() }); return; }
       }
       if (awaitingManual) {
         const chosenExecutor = manualOverride ?? fallbackManualExecutor;
@@ -1114,12 +1120,7 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
       const submitted = reviewSubmission(reviewNotes.getSnapshot(), joinDraftWithPastedText(composer.text, submittedPasted), skill?.id);
       const combinedInstructions = [pastedPart, submitted.instructions.trim()].filter(Boolean).join('\n\n');
       const source = !composer.text.trim() && !submittedPasted.length && !skill && !attached.length && !capturedResources.length && !submitted.notes.length && !submitted.instructions.trim() && feedbackCount ? 'feedback' : 'draft';
-      const resolvedMode = resolveComposerDispatchMode({
-        running: isRunning,
-        defaultBehavior: followUpBehavior,
-        alternateModifier: Boolean(submitOptions?.alternate),
-      });
-      const dispatch: FollowUpBehavior | undefined = resolvedMode === 'send' ? undefined : resolvedMode;
+      const dispatch = resolvedMode === 'send' ? undefined : resolvedMode;
       if (canSend) onInteract?.();
       const sentAt = Date.now();
       reviewNotes.setBusy(true);
@@ -1156,7 +1157,7 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
       const uploads = [files.draft.getSnapshot(), browserResources.draft.getSnapshot()];
       if (uploads.some(upload => upload.failed) || awaitingManual || editingQueued || blocked || composer.held.draft !== heldDraft()) { composer.release(); return; }
       if (!canSendHeld(task.id) || uploads.some(upload => upload.uploading) || composer.sending || savingModel || savingPermissions || returningSkill) return;
-      void submit({ alternate: composer.held.alternate });
+      void submit({ dispatch: composer.held.dispatch });
     }
     const sendHeldRef = useRef(sendHeld); sendHeldRef.current = sendHeld;
     useEffect(sendHeld);

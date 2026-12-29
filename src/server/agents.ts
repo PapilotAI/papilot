@@ -630,17 +630,19 @@ export class ClaudeAgent extends Adapter {
       if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) {
         // Only the completed envelope tells us whether this is an SDK
         // error. After private input, wait for it before publishing text.
-        const itemId = texts.delta(event.index ?? 0, event.delta.text);
-        if (!tools.privateTurn) this.notify('item/agentMessage/delta', { threadId: turn.threadId, turnId: turn.id, itemId, delta: event.delta.text });
+        const { id: itemId, delta } = texts.delta(event.index ?? 0, event.delta.text);
+        if (delta && !tools.privateTurn) this.notify('item/agentMessage/delta', { threadId: turn.threadId, turnId: turn.id, itemId, delta });
       }
     } else if (message.type === 'assistant') {
       const diagnostic = Boolean(message.error || ('error' in message.message && message.message.error));
       const processText = !message.parent_tool_use_id && !(diagnostic && message.uuid && texts.isDiagnosticReplay(message.uuid));
-      let retirePending = diagnostic && processText;
+      let sawText = false, freshText = false;
       message.message.content.forEach((block, index) => {
-        if (block.type === 'text' && processText && block.text.trim()) {
+        if (block.type === 'text' && processText) {
+          if (!block.text.trim()) { texts.discardBlank(message.message.id, index); return; }
           const { id, replayed } = texts.complete(message.message.id, index, block.text, message.uuid, diagnostic);
-          if (replayed) retirePending = false; // UUID-less replay identified by its text.
+          sawText = true;
+          freshText ||= !replayed;
           if (diagnostic && !tools.privateTurn) tools.trackDiagnostic(id);
           this.item(turn, { id, type: 'agentMessage', text: diagnostic ? tools.diagnostic(block.text) : block.text });
         } else if (block.type === 'tool_use') {
@@ -659,9 +661,11 @@ export class ClaudeAgent extends Adapter {
           this.item(turn, item, false);
         }
       });
-      // A fresh error supersedes any partial text it didn't complete directly.
-      if (retirePending) {
+      // A textless error or any fresh block supersedes unmatched streams.
+      // Only an entirely replayed diagnostic leaves a retry intact.
+      if (diagnostic && processText && (!sawText || freshText)) {
         for (const { id, text } of texts.retirePending(message.message.id)) {
+          if (!text.trim()) continue;
           tools.trackDiagnostic(id);
           if (!tools.privateTurn) this.item(turn, { id, type: 'agentMessage', text });
         }

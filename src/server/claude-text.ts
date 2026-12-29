@@ -3,7 +3,7 @@
 // (thinking and tool blocks also occupy indexes in the stream).
 export class ClaudeText {
   current = '';
-  private pending = new Map<string, { message: string; text: string }>();
+  private pending = new Map<string, { message: string; text: string; visible: boolean }>();
   private completed = new Map<string, { message: string; index: number; text: string; kind: 'reply' | 'error' } | { kind: 'retired' }>();
   private finals = new Map<string, string>();
   private diagnosticEnvelopes = new Set<string>();
@@ -25,9 +25,25 @@ export class ClaudeText {
 
   delta(index: number, text: string) {
     const id = this.streamId(this.current, index);
-    const block = this.pending.get(id) || { message: this.current, text: '' };
-    block.text += text; this.pending.set(id, block);
-    return id;
+    const block = this.pending.get(id) || { message: this.current, text: '', visible: false };
+    // Keep leading whitespace for the first visible delta. A blank block
+    // alone shouldn't create a timeline row that needs a visible final.
+    block.text += text;
+    this.pending.set(id, block);
+    if (block.visible) return { id, delta: text };
+    block.visible = Boolean(text.trim());
+    return { id, delta: block.visible ? block.text : '' };
+  }
+
+  discardBlank(message: string, index: number) {
+    const stream = this.streamId(message, index);
+    if (this.pending.get(stream)?.visible === false) {
+      this.pending.delete(stream);
+      return;
+    }
+    for (const [id, block] of this.pending) {
+      if (block.message === message && !block.visible) { this.pending.delete(id); return; }
+    }
   }
 
   // A synthetic error may replace partial text instead of completing it
@@ -46,10 +62,7 @@ export class ClaudeText {
     }
   }
 
-  private activeStream(message: string, index: number, text: string) {
-    const stream = this.streamId(message, index);
-    if (this.pending.has(stream)) return stream;
-
+  private matchingStream(message: string, stream: string, text: string) {
     // Compact finals can shift the index, trim whitespace and append text.
     // Prefer the most specific nonempty prefix.
     const final = text.trim();
@@ -57,7 +70,8 @@ export class ClaudeText {
     for (const [id, block] of this.pending) {
       if (block.message !== message) continue;
       const prefix = block.text.trim();
-      if (prefix.length > length && final.startsWith(prefix)) {
+      if (!prefix || !final.startsWith(prefix)) continue;
+      if (prefix.length > length || (prefix.length === length && id === stream)) {
         match = id;
         length = prefix.length;
       }
@@ -72,15 +86,19 @@ export class ClaudeText {
     const previous = key && this.finals.get(key);
     if (previous) return { id: previous, replayed: true };
 
-    const active = this.activeStream(message, index, text);
-    // Only UUID-less finals need text as a proxy for replay identity.
-    if (!active && !envelope) {
+    const stream = this.streamId(message, index);
+    const match = this.matchingStream(message, stream, text);
+    const sameIndex = this.pending.has(stream) ? stream : undefined;
+    // A UUID-less diagnostic replay can land on an unrelated retry. Check
+    // its identity before using the index as a replacement fallback.
+    if (!envelope && !match && (diagnostic || !sameIndex)) {
       const existing = [...this.completed].findLast(([, block]) =>
         block.kind === kind && block.message === message && block.index === index && block.text === text);
       if (existing) return { id: existing[0], replayed: true };
     }
 
     // Either kind can arrive first and claim the shared fallback.
+    const active = match ?? sameIndex;
     let id = active ?? fallback;
     if (!active && (this.completed.has(id) || this.pending.has(id))) {
       id = `${message}:${kind}:${index}`;

@@ -672,6 +672,22 @@ async function holdUpload({ draft = 'Use this table.', searchOpen = false, ...op
   return { ...app, notice, add };
 }
 
+async function heldDispatch() {
+  const { page, panel, context, uploads, messages } = await holdUpload({ status: 'running' });
+  const button = panel.locator('[data-dispatch-mode]');
+  await expect(button).toHaveAttribute('data-dispatch-mode', 'queue');
+  const settings = await context.newPage();
+  await settings.goto(origin + '/favicon.png');
+  await settings.evaluate(() => localStorage.setItem('papilot:follow-up-behavior', 'steer'));
+  await expect(button).toHaveAttribute('data-dispatch-mode', 'steer');
+  await snap(page, 'held-dispatch');
+  uploads[0](true);
+  await expect.poll(() => messages.length).toBe(1);
+  assert.equal(messages[0].dispatch, 'queue');
+  await context.close();
+  console.log('PASS: An upload keeps the original Queue action when another tab switches to Steer');
+}
+
 async function heldEscape(mobile) {
   const app = await holdUpload(mobile ? { mobile, theme: 'dark', viewport: { width: 390, height: 844 } } : {});
   const { page, panel, context, notice, uploads, messages } = app;
@@ -1177,7 +1193,7 @@ async function mobile(theme) {
 
 try {
   // Each part has a page of its own; name some on the command line to run only those.
-  const parts = { formulas, adjacentFormulas, structuredFormulas, multilineFormulas, horizontalTouch, copyQuestion, copyOption, copyPlainOptions: () => copyOption(true), copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
+  const parts = { formulas, adjacentFormulas, structuredFormulas, multilineFormulas, horizontalTouch, copyQuestion, copyOption, copyPlainOptions: () => copyOption(true), copyAnswers, folding, openFailures, dispatch, raceFailure, answeredFailure, shortPanels, scrolling, heldSend, heldDispatch, heldSearch: () => heldEscape(false), heldReview: () => heldEscape(true), heldBackgroundSearch, heldCollapsed, heldSwitch, strayKeys, questionFocus, slowSend, questions: () => Promise.all([questions('light'), questions('dark')]), mobile: () => Promise.all([mobile('light'), mobile('dark')]) }, named = process.argv.slice(2);
   // Some scenarios already open several workspaces. Starting all of them
   // together can starve the upload and keyboard timers on shared runners.
   for (const name of named.length ? named : Object.keys(parts)) await parts[name]();

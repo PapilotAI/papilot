@@ -344,7 +344,7 @@ test('an answer replaces a successful AskUserQuestion but keeps terminal diagnos
 test('only an inactive task rejection can rearm an unchanged held send', async () => {
   const saved = new Map<string, string>();
   const composer = new ComposerDraft('draft', { getItem: key => saved.get(key) ?? null, setItem: (key, value) => { saved.set(key, value); }, removeItem: key => { saved.delete(key); } }, () => 'id');
-  const send = { alternate: true, draft: 'Use this table.' };
+  const send = { dispatch: 'steer', draft: 'Use this table.' } as const;
   composer.edit(send.draft);
   composer.hold(send);
   assert.equal(await composer.submit('draft', async () => { throw new InactiveTaskError(); }), false);
@@ -361,7 +361,7 @@ test('a held message belongs to the task and is taken once', () => {
   const saved = new Map<string, string>();
   const composer = new ComposerDraft('draft', { getItem: key => saved.get(key) ?? null, setItem: (key, value) => { saved.set(key, value); }, removeItem: key => { saved.delete(key); } }, () => 'id');
   let changes = 0; composer.subscribe(() => { changes++; });
-  const send = { alternate: true, draft: 'Use this table.' };
+  const send = { dispatch: 'steer', draft: 'Use this table.' } as const;
   composer.hold(send);
   assert.equal(composer.getSnapshot().held, send);
   assert.equal(composer.release(), send); assert.equal(composer.release(), null);

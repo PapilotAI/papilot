@@ -1,4 +1,5 @@
 import type { BrowserResourceInput, FollowUpBehavior, NoteSummary, ReviewSummary } from '../shared.ts';
+import type { ComposerDispatchMode } from './composer-dispatch.ts';
 import { requestId } from './request-id.ts';
 import { sendsMessage as baseSendsMessage } from '../../engine/src/web/send-key.ts';
 import { loadSendKeyPreference, type SendKeyPreference } from './send-key-preferences.ts';
@@ -167,7 +168,7 @@ export const pendingReviewFeedback = (review: ReviewSummary | null) => {
 };
 
 /** A message sent while a file was still uploading, and the draft it stands for. */
-export interface HeldSend { alternate: boolean; draft: string }
+export interface HeldSend { dispatch: ComposerDispatchMode; draft: string }
 
 /** A host rejected the message before dispatch because another task is active. */
 export class InactiveTaskError extends Error {}
