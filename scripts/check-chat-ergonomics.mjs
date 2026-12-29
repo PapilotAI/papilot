@@ -606,25 +606,33 @@ async function questionFocus() {
   const options = ['Alpha', 'Beta', 'Delta', 'Epsilon'].map(label => ({
     label, description: 'Compare the proof and the supporting assumptions in this version. '.repeat(5),
   }));
-  const custom = await open({ status: 'waiting_input', requests: [ask('q2', { ...choice, options }, tone)] });
+  const custom = await open({ items: long, status: 'waiting_input', requests: [ask('q2', { ...choice, options }, tone)] });
   const form = custom.panel.locator('.request-card'), own = form.locator('.question-own');
+  const key = form.locator('.answer-key').first();
+  await expect(key).toHaveText('1');
+  const keyWidth = (await key.boundingBox()).width;
   await own.fill('Gamma');
   await form.getByRole('button', { name: 'Continue' }).click();
   await expect(form.getByRole('button', { name: 'Plain' })).toBeFocused();
   await custom.page.keyboard.press('Alt+Digit2');
   await expect(form.getByRole('button', { name: 'Formal' })).toBeFocused();
+  // Read halfway up the chat so resizing the card won't follow the latest message.
+  await custom.panel.locator('.messages').evaluate(el => { el.scrollTop = (el.scrollHeight - el.clientHeight) / 2; });
+  await expect(custom.panel.getByRole('button', { name: 'Latest messages' })).toBeVisible();
   const outerScroll = () => custom.panel.evaluate(panel =>
-    [window.scrollY, panel.scrollTop, panel.querySelector('.thread').scrollTop, panel.querySelector('.composer-wrap').scrollTop]);
+    [window.scrollY, panel.scrollTop, panel.querySelector('.thread').scrollTop, panel.querySelector('.messages').scrollTop, panel.querySelector('.composer-wrap').scrollTop]);
   const before = await outerScroll();
   await form.getByRole('button', { name: 'Previous question' }).click();
   await expect(own).toBeFocused();
   await expect(own).toHaveValue('Gamma');
+  await expect(key).toHaveText(`${alt}1`);
   const { rect, bounds, overflow } = await own.evaluate(input => {
     const body = input.closest('.request-body');
     return { rect: input.getBoundingClientRect().toJSON(), bounds: body.getBoundingClientRect().toJSON(), overflow: body.scrollHeight - body.clientHeight };
   });
   assert.ok(overflow > 0, 'the long options must overflow the card');
   assert.ok(rect.bottom <= bounds.bottom && rect.top >= bounds.top, JSON.stringify({ rect, bounds }));
+  assert.equal((await key.boundingBox()).width, keyWidth, 'the modifier must not widen the shortcut badge');
   assert.deepEqual(await outerScroll(), before, 'restoring focus scrolls only the question body');
   await snap(custom.page, 'question-custom');
   await custom.page.keyboard.press('Enter');

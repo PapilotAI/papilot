@@ -143,7 +143,11 @@ export function RequestCard({ request, agent, answerDrafts, waiting, composerFoc
   }, [questions.length, request.id]);
 
   const withAlt = composerFocused || ownFocused;
-  const badge = (index: number) => index < 9 && <kbd className="answer-key" aria-hidden="true">{withAlt ? (isMac ? `⌥${index + 1}` : `Alt+${index + 1}`) : index + 1}</kbd>;
+  function badge(index: number) {
+    if (index >= 9) return null;
+    const modified = `${isMac ? '⌥' : 'Alt+'}${index + 1}`;
+    return <kbd className="answer-key" aria-hidden="true" data-modified={modified}><span>{withAlt ? modified : index + 1}</span></kbd>;
+  }
   const shortcut = (index: number) => index < 9 ? `${withAlt ? 'Alt+' : ''}${index + 1}` : undefined;
   const more = waiting > 0 && <span className="request-waiting">{t('{n} more waiting', { n: waiting })}</span>;
 
