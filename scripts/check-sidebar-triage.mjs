@@ -38,7 +38,7 @@ const makeTask = (id, overrides = {}) => ({
 const errors = [];
 
 async function setupFixture(options = {}) {
-  const { extraTasks = 0, bumpRenameTimestamp = false, panels, ...contextOptions } = options;
+  const { extraTasks = 0, pinnedTaskIds = [], bumpRenameTimestamp = false, panels, ...contextOptions } = options;
   const context = await browser.newContext({
     locale: 'en-US',
     viewport: { width: 1200, height: 780 },
@@ -86,7 +86,7 @@ async function setupFixture(options = {}) {
     csrf: 'fixture',
     projects: [{ id: 'paper', name: 'Attention Mechanics', path: '/tmp/paper' }],
     tasks,
-    pinnedTaskIds: [],
+    pinnedTaskIds,
     requests: [],
     runtime,
     runtimes: { papilot: runtime, claude: runtime, codex: runtime, antigravity: runtime, kimi: runtime },
@@ -763,6 +763,92 @@ async function checkBottomRemoval(kind) {
   }
 }
 
+async function checkScrollAnchoring(kind) {
+  const unpin = kind === 'unpin';
+  const { context, page, snapshot, log } = await setupFixture({
+    extraTasks: 9, pinnedTaskIds: unpin ? ['t-extra-3'] : [], viewport: { width: 1200, height: 520 },
+  });
+  try {
+    await page.clock.setFixedTime(now);
+    const list = page.locator('.task-list');
+    await list.evaluate(el => { el.scrollTop = 340; });
+    const row = page.locator('[data-task="t-extra-5"]');
+    await row.locator('.task-title').hover();
+    const pin = row.locator('.task-pin');
+    await pin.hover();
+    const box = await pin.boundingBox();
+    assert.ok(box);
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    assert.equal(await list.evaluate(el => el.scrollTop), 340);
+    if (unpin) snapshot.pinnedTaskIds = [];
+    else if (kind === 'insert') snapshot.tasks.push(makeTask('new', { updatedAt: now }));
+    else snapshot.tasks = snapshot.tasks.filter(task => task.id !== 't-pointerdown');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    if (unpin) await expect(list.locator('.task-row').first()).toHaveAttribute('data-task', 't-top');
+    else await expect(list.locator('.task-row')).toHaveCount(snapshot.tasks.length);
+    const [top, max] = await list.evaluate(el => [el.scrollTop, el.scrollHeight - el.clientHeight]);
+    assert.ok(max > 340 && top !== 340, 'scroll anchoring must change the offset without clamping');
+    const expected = unpin ? 't-extra-4' : 't-extra-5';
+    // Row heights can be fractional while Chromium rounds the scroll adjustment.
+    if (!unpin) assert.ok(Math.abs((await pin.boundingBox()).y - box.y) < 1, 'the visible Pin stayed stationary');
+    await page.waitForFunction(({ x, y, expected }) =>
+      document.elementFromPoint(x, y)?.closest('.task-pin')?.closest('.task-row')?.dataset.task === expected, { x, y, expected });
+    await page.mouse.click(x, y);
+    if (unpin) {
+      await afterRender(page);
+      assert.deepEqual(log.pins, [], 'the newly arrived Pin must be blocked');
+      await page.clock.setFixedTime(now + 550);
+      await page.mouse.click(x, y);
+    }
+    await expect.poll(() => log.pins).toEqual([{ id: expected, pinned: true }]);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkOverlappingMutations(kind) {
+  const { context, page, log } = await setupFixture({ bumpRenameTimestamp: true });
+  const pin = kind === 'pin';
+  const posts = pin ? log.pins : log.renames;
+  const release = Promise.withResolvers();
+  let held = false;
+  try {
+    await page.clock.setFixedTime(now);
+    await page.route('**/api/state*', async route => {
+      if (posts.length !== 1) return route.fallback();
+      held = true;
+      await release.promise;
+      await route.abort();
+    });
+    for (const id of ['t-older', 't-notes']) {
+      const row = page.locator(`[data-task="${id}"]`);
+      if (pin) {
+        await row.locator('.task-title').hover();
+        await row.locator('.task-pin').click();
+      } else {
+        await row.locator('.more-button').click();
+        await page.getByRole('menuitem', { name: 'Rename…', exact: true }).click();
+        const input = row.locator('.task-rename input');
+        await input.fill('Renamed ' + id);
+        await input.press('Enter');
+      }
+      if (id === 't-older') await expect.poll(() => held).toBe(true);
+    }
+    // Only the second refresh can publish the two edits together.
+    const rows = page.locator('.task-row');
+    await expect(rows.first()).toHaveAttribute('data-task', pin ? 't-older' : 't-notes');
+    await expect(rows.nth(1)).toHaveAttribute('data-task', pin ? 't-notes' : 't-older');
+    assert.deepEqual(posts.map(post => post.id), ['t-older', 't-notes']);
+    assert.equal(await page.locator('.task-list').getAttribute('data-shift-guarded'), null, kind);
+    const firstEdited = page.locator('[data-task="t-older"]');
+    await firstEdited.locator('.task-link').click();
+    await expect(firstEdited).toHaveClass(/\bactive\b/);
+  } finally {
+    release.resolve();
+    await context.close();
+  }
+}
+
 async function checkMutationOrder(kind, pollFirst) {
   const { context, page, log, holds } = await setupFixture();
   const response = Promise.withResolvers();
@@ -976,6 +1062,8 @@ async function checkUndoContext() {
 }
 
 try {
+  for (const kind of ['unpin', 'insert', 'remove']) await checkScrollAnchoring(kind);
+  for (const kind of ['pin', 'rename']) await checkOverlappingMutations(kind);
   for (const kind of ['archive', 'delete']) await checkBottomRemoval(kind);
   for (const kind of ['pin', 'archive']) {
     await checkMutationOrder(kind, true);
@@ -1342,7 +1430,7 @@ try {
   await de.context.close();
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
-  console.log('PASS: Sidebar triage polish verified (shift guard, bottom clamping, poll-first and POST-first mutations, dblclick/open-menu/scroll-offscreen/rename, IME rename, 5s pausable Undo + hidden sidebar + async nav races, prefetch + eviction safety + select-then-leave, light/dark/mobile/de).');
+  console.log('PASS: Sidebar triage polish verified (shift guard, scroll anchoring, bottom clamping, overlapping Pins and Renames, poll-first and POST-first mutations, dblclick/open-menu/scroll-offscreen/rename, IME rename, 5s pausable Undo + hidden sidebar + async nav races, prefetch + eviction safety + select-then-leave, light/dark/mobile/de).');
 } catch (err) {
   if (errors.length) console.error('Page errors:', errors);
   throw err;

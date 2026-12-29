@@ -14,8 +14,6 @@ export interface RowVerticalGeometry {
 }
 
 export interface ListViewportWindow {
-  /** Maximum scroll offset after layout. */
-  maxScrollTop?: number;
   /** Visible content start (`container.scrollTop`). */
   visibleTop: number;
   /** Visible content end (`container.scrollTop + container.clientHeight`). */
@@ -171,23 +169,32 @@ function matchesMutation(change: SidebarMutation, previous: SidebarSnapshot, nex
 /** A poll can publish the user's change before the POST returns. Only the
  * first accepted snapshot with the expected transition owns the exemption. */
 export class PendingSidebarMutations {
-  private pending = new Set<SidebarMutation>();
+  private pending = new Map<SidebarMutation, number>();
+
+  constructor(private readonly now = () => Date.now()) {}
 
   register(change: SidebarMutation) {
-    this.pending.add(change);
-    // On success, hand an unobserved change to the response's own snapshot.
-    // Failure simply drops it. A later poll cannot inherit the exemption.
-    return () => this.pending.delete(change) ? change : undefined;
+    this.pending.set(change, Infinity);
+    return {
+      // A newer refresh may cancel this save's GET. Allow two normal poll
+      // intervals for any accepted snapshot to publish the transition.
+      confirm: () => {
+        if (this.pending.has(change)) this.pending.set(change, this.now() + 5_000);
+      },
+      cancel: () => this.pending.delete(change),
+    };
   }
 
-  consume(previous: SidebarSnapshot, next: SidebarSnapshot, confirmed?: SidebarMutation): Set<string> {
+  consume(previous: SidebarSnapshot, next: SidebarSnapshot): Set<string> {
     const ids = new Set<string>();
-    for (const change of this.pending) {
-      if (!matchesMutation(change, previous, next)) continue;
+    const now = this.now();
+    for (const [change, expiresAt] of this.pending) {
+      if (expiresAt > now) {
+        if (!matchesMutation(change, previous, next)) continue;
+        ids.add(change.taskId);
+      }
       this.pending.delete(change);
-      ids.add(change.taskId);
     }
-    if (confirmed && matchesMutation(confirmed, previous, next)) ids.add(confirmed.taskId);
     return ids;
   }
 }
@@ -236,16 +243,12 @@ export class SidebarShiftGuard {
     this.lastScrollTop = viewport?.visibleTop ?? 0;
   }
 
-  recordScroll(scrollTop: number): void {
-    this.lastScrollTop = scrollTop;
-  }
-
   reconcile(nextRects: Map<string, RowVerticalGeometry>, viewport?: ListViewportWindow, changedTaskIds?: ReadonlySet<string>): boolean {
     const previous = this.previousRects;
-    // Layout clamps scrollTop synchronously, before the scroll event. A
-    // genuine scroll within the new range must not look like a row shift.
-    const scrollDelta = viewport?.maxScrollTop !== undefined && this.lastScrollTop > viewport.maxScrollTop
-      ? viewport.visibleTop - this.lastScrollTop : 0;
+    // Anchoring and clamping can both adjust scrollTop during layout,
+    // before the scroll event. Compare contentTop - scrollTop on each
+    // side of the commit, keeping hit-test bands in new content coordinates.
+    const scrollDelta = viewport ? viewport.visibleTop - this.lastScrollTop : 0;
     this.refreshBaseline(nextRects, viewport);
 
     if (previous.size === 0 || nextRects.size === 0) return false;
@@ -372,7 +375,6 @@ function measureTaskRows(container: HTMLElement): { rects: Map<string, RowVertic
   return {
     rects,
     viewport: {
-      maxScrollTop: Math.max(0, container.scrollHeight - container.clientHeight),
       visibleTop: scrollTop,
       visibleBottom: scrollTop + container.clientHeight,
     },
@@ -443,16 +445,20 @@ export function useSidebarShiftGuard(
     };
   }, []);
 
+  const refreshBaseline = useCallback(() => {
+    const container = listRef.current;
+    if (!container) return;
+    const { rects, viewport } = measureTaskRows(container);
+    guardRef.current?.refreshBaseline(rects, viewport);
+  }, []);
+
   useEffect(() => {
     const container = listRef.current;
     if (!container || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      const { rects, viewport } = measureTaskRows(container);
-      guardRef.current?.refreshBaseline(rects, viewport);
-    });
+    const observer = new ResizeObserver(refreshBaseline);
     observer.observe(container);
     return () => observer.disconnect();
-  }, [resetSignature]);
+  }, [resetSignature, refreshBaseline]);
 
   const reset = useCallback(() => {
     clearTimer();
@@ -540,7 +546,7 @@ export function useSidebarShiftGuard(
   return {
     listRef,
     active,
-    onScroll: event => guardRef.current?.recordScroll(event.currentTarget.scrollTop),
+    onScroll: refreshBaseline,
     reset,
     onPointerDownCapture,
     onClickCapture,

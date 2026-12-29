@@ -118,7 +118,7 @@ import { OverleafLinkDialog, OverleafPanel, OverleafRow } from './overleaf.tsx';
 import { WelcomeHome } from './welcome-home.tsx';
 import { OnboardingWizard } from './onboarding-wizard.tsx';
 import { markOnboardingSeen, readOnboardingSeen, resolveFirstRunOnboarding } from './onboarding.ts';
-import { PendingSidebarMutations, useSidebarShiftGuard, type SidebarMutation } from './sidebar-shift-guard.ts';
+import { PendingSidebarMutations, useSidebarShiftGuard } from './sidebar-shift-guard.ts';
 import { afterArchive, canRestoreUndoFocus, sameNavigation, SidebarUndoNotice, type SidebarNavigation, type SidebarUndoItem } from './sidebar-undo-notice.tsx';
 import { NoteResultsCache, TaskPrefetcher, TimelineCacheStore, noteResultsCacheKey, type TimelineApplyResult } from './task-prefetch.ts';
 import { setPresence } from './overleaf-presence.ts';
@@ -1208,8 +1208,8 @@ function App() {
   const [sidebarMutations] = useState(() => new PendingSidebarMutations());
   const [sidebarChanges, setSidebarChanges] = useState<ReadonlySet<string>>();
   const markUserAction = (taskId: string) => setSidebarChanges(new Set([taskId]));
-  const observeSidebarChanges = useCallback((previous: Snapshot, next: Snapshot, confirmed?: SidebarMutation) => {
-    const ids = sidebarMutations.consume(previous, next, confirmed);
+  const observeSidebarChanges = useCallback((previous: Snapshot, next: Snapshot) => {
+    const ids = sidebarMutations.consume(previous, next);
     if (ids.size) setSidebarChanges(ids);
   }, [sidebarMutations]);
   const [timelineStore] = useState(() => new TimelineCacheStore());
@@ -1355,7 +1355,8 @@ function App() {
       if (runtime?.supportsReadOnlyTasks === false) throw new Error(errorText('The selected agent does not support read-only tasks. Select another agent.'));
       if (!choice || runtime?.hidden || runtime?.installed === false || (runtime?.connected && !runtime.authenticated)) throw new Error(errorText(noReadOnlyAgent));
       await api('/citation-checks', { id, projectId: target, agent: choice.agent, model: choice.model, effort: choice.effort, title: t('Check citations') });
-      await refresh(true, { taskId: id, created: true });
+      sidebarMutations.register({ taskId: id, created: true }).confirm();
+      await refresh(true);
       if (switchContext.current === context) { setSelected(id); setSidebar(false); }
     } catch (error) {
       if (switchContext.current === context) reportError(error);
@@ -1539,7 +1540,7 @@ function App() {
     } catch (e) { if (selectedRef.current === selection) setTimelineError({ taskId: selection, message: e instanceof Error ? e.message : String(e) }); }
     finally { if (selectedRef.current === selection) setItemsLoading(false); }
   }, [timelineRequest, taskPrefetcher, timelineStore]);
-  const refresh = useCallback(async (fresh = false, confirmed?: SidebarMutation) => {
+  const refresh = useCallback(async (fresh = false) => {
     try {
       if (fresh) snapshotRequest.cancel();
       const historyGen = composerHistory.generation;
@@ -1578,7 +1579,7 @@ function App() {
         token = next.csrf;
         setActiveEnvironmentId(next.connect?.activeRemote?.environmentId || next.connect?.environmentId || '');
         setOfflineMutationsBlocked('');
-        if (previous) observeSidebarChanges(previous, next, confirmed);
+        if (previous) observeSidebarChanges(previous, next);
         snapshotRef.current = next; if (Array.isArray(next.inputHistory)) composerHistory.sync(next.inputHistory, historyGen); setState(next); setConnectGate(null); setRemoteOffline(null); setOnline(true); setConnectionError('');
         // A text-only follow-up can resume a task whose marks were omitted
         // from the last manuscript read, without moving either revision.
@@ -2247,18 +2248,27 @@ function App() {
     const trigger = button ?? sidebarRef.current?.querySelector<HTMLButtonElement>(`[data-task="${CSS.escape(target.id)}"] .more-button`) ?? null;
     const focus = { id: target.id, pinned, trigger };
     pinFocus.current = focus;
-    const settle = sidebarMutations.register({ taskId: target.id, pinned });
-    const saved = await action(taskRoute + '/pin', { pinned }, () => refresh(true, settle())).finally(settle);
-    if (!saved && pinFocus.current === focus) pinFocus.current = null;
+    const mutation = sidebarMutations.register({ taskId: target.id, pinned });
+    const saved = await action(taskRoute + '/pin', { pinned }, () => {
+      mutation.confirm();
+      return refresh(true);
+    });
+    if (!saved) {
+      mutation.cancel();
+      if (pinFocus.current === focus) pinFocus.current = null;
+    }
   }
-  function saveArchive(taskId: string, archived: boolean) {
-    const settle = sidebarMutations.register({ taskId, archived });
-    return action<Task>('/tasks/' + taskId + '/archive', { archived }, saved => {
+  async function saveArchive(taskId: string, archived: boolean) {
+    const mutation = sidebarMutations.register({ taskId, archived });
+    const saved = await action<Task>('/tasks/' + taskId + '/archive', { archived }, task => {
       // Commit the server's archive flag and recency before revalidating.
       // An older read or failed refresh must not undo the confirmed change.
       if (!snapshotRef.current?.tasks.some(task => task.id === taskId)) return;
-      acceptSavedTask(saved);
-    }).finally(settle);
+      acceptSavedTask(task);
+    });
+    if (saved) mutation.confirm();
+    else mutation.cancel();
+    return saved;
   }
   async function archiveTask(target: Task) {
     const archived = !target.archivedAt;
@@ -2380,16 +2390,15 @@ function App() {
     markUserAction(target.id);
     snapshotText.current = '';
     setState(previous => previous ? { ...previous, tasks: previous.tasks.map(t => t.id === target.id ? { ...t, title } : t) } : previous);
-    const settle = sidebarMutations.register({ taskId: target.id, title });
-    let saved = false;
+    const mutation = sidebarMutations.register({ taskId: target.id, title });
     try {
       await api('/tasks/' + target.id + '/rename', { title });
-      saved = true;
+      mutation.confirm();
     } catch (e) {
+      mutation.cancel();
       reportError(e);
     } finally {
-      const confirmed = settle();
-      await refresh(true, saved ? confirmed : undefined);
+      await refresh(true);
     }
   }
   // Older backends do not report this capability. A current backend always

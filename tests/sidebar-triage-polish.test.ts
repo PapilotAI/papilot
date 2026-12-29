@@ -198,8 +198,8 @@ test('detectShiftedBands guards newly-inserted visible top row and ignores offsc
 
   const guard = new SidebarShiftGuard();
   guard.reconcile(scrolledPrev, { visibleTop: 0, visibleBottom: 400 });
-  guard.recordScroll(500);
-  assert.equal(guard.reconcile(scrolledNext, { visibleTop: 500, visibleBottom: 900, maxScrollTop: 500 }), false, 'offscreen reorder after scroll must not activate guard');
+  guard.refreshBaseline(scrolledPrev, { visibleTop: 500, visibleBottom: 900 });
+  assert.equal(guard.reconcile(scrolledNext, { visibleTop: 500, visibleBottom: 900 }), false, 'offscreen reorder after scroll must not activate guard');
   assert.equal(guard.shouldBlockPointer(570, 'visible-stationary'), false);
 });
 
@@ -211,14 +211,14 @@ for (const kind of ['archive', 'delete']) {
   test(`background ${kind} at the bottom guards a Pin that moved only because scrollTop was clamped`, () => {
     const guard = new SidebarShiftGuard();
     const rows = orderedRows('abcdefghijklm');
-    guard.reconcile(rows, { visibleTop: 0, visibleBottom: 220, maxScrollTop: 495 });
-    guard.recordScroll(495);
+    guard.reconcile(rows, { visibleTop: 0, visibleBottom: 220 });
+    guard.refreshBaseline(rows, { visibleTop: 495, visibleBottom: 715 });
     const next = [...rows.keys()].flatMap(id => {
       if (id !== 'm') return [{ id, archived: false }];
       return kind === 'archive' ? [{ id, archived: true }] : [];
     });
     const visible = orderedRows(next.filter(row => !row.archived).map(row => row.id).join(''));
-    assert.ok(guard.reconcile(visible, { visibleTop: 440, visibleBottom: 660, maxScrollTop: 440 }));
+    assert.ok(guard.reconcile(visible, { visibleTop: 440, visibleBottom: 660 }));
     assert.ok(guard.isRowGuarded('l'));
     assert.ok(guard.shouldBlockPointer(440 + 190), 'old pointer position in the new viewport');
     assert.equal(guard.isRowGuarded('a'), false);
@@ -227,8 +227,32 @@ for (const kind of ['archive', 'delete']) {
 
 test('removing a row above a clamped viewport leaves the same rows under the pointer', () => {
   const guard = new SidebarShiftGuard();
-  guard.reconcile(orderedRows('abcde'), { visibleTop: 165, visibleBottom: 275, maxScrollTop: 165 });
-  assert.equal(guard.reconcile(orderedRows('bcde'), { visibleTop: 110, visibleBottom: 220, maxScrollTop: 110 }), false);
+  guard.reconcile(orderedRows('abcde'), { visibleTop: 165, visibleBottom: 275 });
+  assert.equal(guard.reconcile(orderedRows('bcde'), { visibleTop: 110, visibleBottom: 220 }), false);
+});
+
+test('scroll anchoring after a background unpin guards the replacement Pin within the scroll range', () => {
+  const guard = new SidebarShiftGuard();
+  const rows = (order: string) => new Map([...order].map((id, i) => [id, rowRect(2 + i * 60, 57)]));
+  // The four most recent tasks are a–d. Unpinning 3 moves it below 2.
+  const before = rows('3abcd12456789');
+  const pointerY = before.get('5')!.contentTop - 340 + 20;
+  guard.refreshBaseline(before, { visibleTop: 340, visibleBottom: 627 });
+  assert.ok(guard.reconcile(rows('abcd123456789'), { visibleTop: 280, visibleBottom: 567 }));
+  assert.ok(guard.isRowGuarded('4'), 'same content position, now under the pointer');
+  assert.ok(guard.shouldBlockPointer(280 + pointerY));
+  assert.equal(guard.shouldBlockPointer(322, '2'), false, 'anchor row stayed stationary');
+});
+
+test('anchoring keeps a stationary visible row clickable after both offscreen insertion and removal', () => {
+  const guard = new SidebarShiftGuard();
+  const initial = orderedRows('abcdefghijklm');
+  const viewport = { visibleTop: 330, visibleBottom: 550 };
+  guard.refreshBaseline(initial, viewport);
+  assert.equal(guard.reconcile(orderedRows('xabcdefghijklm'), { visibleTop: 385, visibleBottom: 605 }), false);
+  assert.equal(guard.shouldBlockPointer(460, 'h'), false);
+  assert.equal(guard.reconcile(initial, viewport), false);
+  assert.equal(guard.shouldBlockPointer(405, 'h'), false);
 });
 
 const sidebarSnapshot = { tasks: [...'abcd'].map(id => ({ id, title: id })), pinnedTaskIds: [] as string[] };
@@ -238,19 +262,55 @@ for (const pollFirst of [true, false]) {
       const guard = new SidebarShiftGuard();
       guard.reconcile(orderedRows('abcd'));
       const mutations = new PendingSidebarMutations();
-      const settle = mutations.register(kind === 'pin' ? { taskId: 'c', pinned: true } : { taskId: 'c', archived: true });
+      const mutation = mutations.register(kind === 'pin' ? { taskId: 'c', pinned: true } : { taskId: 'c', archived: true });
       const next = kind === 'pin' ? { ...sidebarSnapshot, pinnedTaskIds: ['c'] } :
         { tasks: sidebarSnapshot.tasks.map(task => task.id === 'c' ? { ...task, archivedAt: 42 } : task) };
       assert.equal(mutations.consume(sidebarSnapshot, sidebarSnapshot).size, 0);
-      const ids = mutations.consume(sidebarSnapshot, next, pollFirst ? undefined : settle());
+      if (!pollFirst) mutation.confirm();
+      const ids = mutations.consume(sidebarSnapshot, next);
       assert.deepEqual(ids, new Set(['c']));
       assert.equal(guard.reconcile(orderedRows(kind === 'pin' ? 'cabd' : 'abd'), undefined, ids), false);
       assert.equal(guard.shouldBlockPointer(75, 'b'), false);
-      assert.equal(settle(), undefined);
+      if (pollFirst) mutation.confirm();
       assert.equal(mutations.consume(sidebarSnapshot, next).size, 0);
     });
   }
 }
+
+for (const kind of ['pin', 'rename']) {
+  test(`overlapping ${kind} saves survive a superseded refresh until both transitions commit`, () => {
+    const mutations = new PendingSidebarMutations();
+    for (const taskId of ['d', 'c']) {
+      mutations.register(kind === 'pin' ? { taskId, pinned: true } : { taskId, title: taskId + ' edited' }).confirm();
+    }
+    assert.equal(mutations.consume(sidebarSnapshot, sidebarSnapshot).size, 0);
+    const next = kind === 'pin' ? { ...sidebarSnapshot, pinnedTaskIds: ['d', 'c'] } : {
+      tasks: sidebarSnapshot.tasks.map(task => 'dc'.includes(task.id) ? { ...task, title: task.title + ' edited' } : task),
+    };
+    const ids = mutations.consume(sidebarSnapshot, next);
+    assert.deepEqual(ids, new Set(['d', 'c']));
+    const guard = new SidebarShiftGuard();
+    guard.reconcile(orderedRows('abcd'));
+    assert.equal(guard.reconcile(orderedRows('dcab'), undefined, ids), false);
+    guard.reset();
+    guard.reconcile(orderedRows('abcd'));
+    assert.ok(guard.reconcile(orderedRows('dcba'), undefined, ids), 'unrelated swap in the same commit');
+    assert.equal(mutations.consume(sidebarSnapshot, next).size, 0, 'each exemption is used once');
+  });
+}
+
+test('unobserved saves expire from confirmation, independently of later saves', () => {
+  const clock = makeFakeClock();
+  const mutations = new PendingSidebarMutations(clock.now);
+  const first = mutations.register({ taskId: 'a', pinned: true });
+  clock.advance(10_000);
+  first.confirm();
+  clock.advance(4_000);
+  mutations.register({ taskId: 'b', pinned: true }).confirm();
+  clock.advance(1_000);
+  const next = { ...sidebarSnapshot, pinnedTaskIds: ['a', 'b'] };
+  assert.deepEqual(mutations.consume(sidebarSnapshot, next), new Set(['b']));
+});
 
 test('pending mutations require the expected field on the acted task and retire on failure', () => {
   const mutations = new PendingSidebarMutations();
@@ -259,12 +319,13 @@ test('pending mutations require the expected field on the acted task and retire 
   const fail = mutations.register({ taskId: 'a', pinned: true });
   const archived = { tasks: sidebarSnapshot.tasks.map(task => task.id === 'c' ? { ...task, archivedAt: 42 } : task) };
   assert.equal(mutations.consume(sidebarSnapshot, archived).size, 0, 'opposite transition');
-  fail();
+  fail.cancel();
   const next = { tasks: sidebarSnapshot.tasks.map(task => task.id === 'b' ? { ...task, title: 'renamed' } : task), pinnedTaskIds: ['a'] };
   const ids = mutations.consume(archived, next);
   assert.deepEqual(ids, new Set(['b', 'c']));
-  assert.equal(undo(), undefined);
-  assert.equal(rename(), undefined);
+  undo.confirm();
+  rename.confirm();
+  assert.equal(mutations.consume(archived, next).size, 0);
   const guard = new SidebarShiftGuard();
   guard.reconcile(orderedRows('abd'));
   assert.ok(guard.reconcile(orderedRows('bcda'), undefined, ids), 'unrelated a/d swap stays guarded');
