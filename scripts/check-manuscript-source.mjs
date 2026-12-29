@@ -40,7 +40,14 @@ Water H$_2$O and carbon CO$_2$ here.\\
 fs.writeFileSync(intro, ORIGINAL);
 fs.writeFileSync(path.join(root, longName), '% stray null byte\0\n');
 git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost');
-git('add', '.'); git('commit', '-qm', 'Paper');
+const addedFile = path.join(root, 'added.tex');
+fs.writeFileSync(addedFile, '');
+git('add', '.');
+const windowsFile = path.join(root, 'windows.tex');
+const windowsText = Array.from({ length: 200 }, (_, i) => `Line ${i}\r\n`).join('');
+fs.writeFileSync(windowsFile, windowsText);
+git('-c', 'core.autocrlf=false', 'add', 'windows.tex');
+git('commit', '-qm', 'Paper');
 
 const engine = new App(root);
 const reviewServer = createServer(engine);
@@ -62,7 +69,7 @@ const updates = new Updates({ root: process.cwd(), data: process.env.PAPILOT_DAT
 const server = await buildApp({ store, workspace, manuscripts, listener, csrf: 'source-edit-test', serialGit: gitQueue(), dist: path.resolve('dist'), version: '0.9.2', connectReview: async () => review, updates });
 await server.listen({ host: '127.0.0.1', port: 0 }); listener.port = server.server.address().port;
 const origin = `http://127.0.0.1:${listener.port}`;
-const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
+const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
 const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
 page.setDefaultTimeout(20000);
 const errors = [];
@@ -391,6 +398,7 @@ try {
   await field.press('ControlOrMeta+s');
   await expect(panel.locator('.source-panel-problems')).toBeVisible({ timeout: 60000 });
   await expect(panel.locator('.source-panel-problem').first()).toContainText(/Line \d+/);
+  await expect(panel.locator('.cm-ruler-problem').first()).toHaveCSS('right', '1px');
   await expect(page.locator('.manuscript-note.error.brief')).toBeVisible();
   assert.equal((await settle()).key, before, 'the last PDF stays');
   await panel.locator('.source-panel-problem').first().click();
@@ -402,6 +410,7 @@ try {
   await page.keyboard.press('ControlOrMeta+s');
   await expect.poll(() => fs.readFileSync(intro, 'utf8')).toBe(herons);
   await expect(panel.locator('.source-panel-problems')).toHaveCount(0, { timeout: 60000 });
+  await expect(panel.locator('.cm-ruler-problem')).toHaveCount(0);
   await compiled();
 
   // Another editor changes the file meanwhile: the save is refused and the draft kept.
@@ -534,6 +543,65 @@ try {
   await expect.poll(text).toBe(fs.readFileSync(intro, 'utf8'));
   await close.click();
 
+  // A CRLF base and CodeMirror's normalized document must agree everywhere
+  // except the actual edit.
+  fs.writeFileSync(windowsFile, windowsText.replace('Line 100', 'Edited line'));
+  await fileMenu.click();
+  await files.getByRole('button', { name: 'windows.tex', exact: true }).click();
+  const ruler = panel.locator('.cm-change-ruler');
+  await expect.poll(() => ruler.evaluate(el => {
+    const mark = el.querySelector('.cm-ruler-modified');
+    return el.childElementCount === 1 && mark && Math.abs(mark.offsetTop / el.clientHeight - 0.5) < 0.05
+      && mark.offsetHeight < el.clientHeight * 0.05;
+  }), { message: 'only the edited line near the middle is marked' }).toBe(true);
+  await close.click();
+  fs.writeFileSync(windowsFile, windowsText);
+
+  // A committed empty file has a real base, unlike an untracked file.
+  fs.writeFileSync(addedFile, 'A new line of prose.\n'.repeat(160));
+  await fileMenu.click();
+  await files.getByRole('button', { name: 'added.tex', exact: true }).click();
+  const track = panel.locator('.cm-overview-scrollbar'), slider = track.locator('.cm-overview-slider');
+  const scroller = panel.locator('.cm-scroller');
+  await expect(slider).toBeVisible();
+  await scroller.hover();
+  await expect(slider).toHaveCSS('opacity', '1');
+  await expect.poll(() => track.evaluate(el => {
+    const scroll = el.parentElement.querySelector('.cm-scroller');
+    const content = el.parentElement.querySelector('.cm-content');
+    const thumb = el.querySelector('.cm-overview-slider'), lane = el.querySelector('.cm-change-ruler');
+    const mark = lane.querySelector('.cm-ruler-added'), style = getComputedStyle(thumb);
+    const contentStyle = getComputedStyle(content);
+    return scroll.offsetWidth === scroll.clientWidth && el.offsetWidth === 14
+      && parseFloat(contentStyle.paddingRight) >= 14
+      && thumb.offsetWidth === 14 && lane.offsetWidth === 14 && thumb.offsetHeight >= 28
+      && Number(style.zIndex) > (Number(getComputedStyle(lane).zIndex) || 0)
+      && /(?:\/|rgba\(.*,)\s*0\.\d+\)/.test(style.backgroundColor) && mark?.offsetHeight === el.clientHeight && mark.offsetTop === 0
+      && mark.offsetLeft === 1 && getComputedStyle(mark).width === '3px';
+  }), { message: 'the full-width slider shares the track with a full-height green lane without overlapping content' }).toBe(true);
+  await page.emulateMedia({ forcedColors: 'active' });
+  await expect(track).toBeHidden();
+  await page.emulateMedia({ forcedColors: 'none' });
+  await expect(track).toBeVisible();
+  const box = await track.boundingBox(), thumb = await slider.boundingBox();
+  await page.mouse.move(thumb.x + 7, thumb.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(thumb.x - 25, thumb.y + box.height / 4);
+  await page.mouse.up();
+  const fraction = () => scroller.evaluate(el => el.scrollTop / (el.scrollHeight - el.clientHeight));
+  await expect.poll(fraction).toBeGreaterThan(0.2);
+  await page.mouse.click(box.x + 7, box.y + box.height * 0.75);
+  await expect.poll(fraction).toBeGreaterThan(0.7);
+  const beforeWheel = await scroller.evaluate(el => el.scrollTop);
+  await page.mouse.wheel(0, -300);
+  await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeLessThan(beforeWheel);
+  await page.mouse.move(20, 20);
+  await expect(slider).toHaveCSS('opacity', '0');
+  await scroller.evaluate(el => { el.scrollTop = 0; });
+  await expect(slider).toHaveCSS('opacity', '1');
+  await close.click();
+  fs.writeFileSync(addedFile, '');
+
   // A >1MB source file keeps its unsaved draft across page switches (e.g. Library)
   // in memory without overflowing localStorage.
   const largeFile = path.join(root, 'large.tex');
@@ -541,6 +609,21 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await fileMenu.click();
   await files.getByRole('button', { name: 'large.tex', exact: true }).click();
+  await expect(panel.locator('.cm-line').first()).toContainText('% large header');
+  await expect(panel.locator('.cm-change-bar, .cm-ruler-added')).toHaveCount(0);
+  await field.press('ControlOrMeta+f');
+  await panel.locator('.cm-search input').first().pressSequentially('large header');
+  await expect(ruler.locator('.cm-ruler-search')).toHaveCSS('left', '5px');
+  await expect.poll(() => track.evaluate(el => Math.abs(el.getBoundingClientRect().bottom
+    - el.parentElement.querySelector('.cm-panels-bottom').getBoundingClientRect().top))).toBeLessThan(1);
+  await panel.locator('.cm-search input[name="re"]').check();
+  await panel.locator('.cm-search input').first().fill('');
+  await panel.locator('.cm-search input').first().pressSequentially('^');
+  await expect(ruler.locator('.cm-ruler-search')).toHaveCount(0);
+  await panel.locator('.cm-search input[name="re"]').uncheck();
+  await page.keyboard.press('Escape');
+  await expect(ruler.locator('.cm-ruler-search')).toHaveCount(0);
+  await field.press('ControlOrMeta+Home');
   await expect(panel.locator('.cm-line').first()).toContainText('% large header');
   await field.click();
   await page.keyboard.press('ControlOrMeta+Home');

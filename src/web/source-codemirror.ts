@@ -3,7 +3,7 @@ import { Decoration, EditorView, GutterMarker, ViewPlugin, WidgetType, drawSelec
 import { acceptCompletion, autocompletion, closeCompletion, completionKeymap, startCompletion } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, bracketMatching, syntaxHighlighting } from '@codemirror/language';
-import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
+import { getSearchQuery, highlightSelectionMatches, search, searchKeymap, searchPanelOpen } from '@codemirror/search';
 import { Chunk } from '@codemirror/merge';
 import { tags } from '@lezer/highlight';
 import type { SourceCompletionContext } from '../shared.ts';
@@ -59,6 +59,7 @@ const fontTheme = (size: number) => EditorView.theme({
   '.cm-scroller': { lineHeight: `${Math.round(size * 5 / 3)}px` },
   '.cm-lineNumbers .cm-gutterElement': { fontSize: `${size - 1}px` },
 });
+const visibleSlider = '&:hover .cm-overview-slider, .cm-overview-scrollbar[data-scrolling] .cm-overview-slider, .cm-overview-scrollbar[data-dragging] .cm-overview-slider';
 const theme = EditorView.theme({
   '&': { height: '100%', color: 'var(--text)', backgroundColor: 'var(--bg)' },
   '&.cm-focused': { outline: 'none' },
@@ -174,14 +175,37 @@ const theme = EditorView.theme({
   '.cm-review-after::before': { color: 'var(--green)' },
   '.cm-review-removed': { backgroundColor: 'color-mix(in srgb, var(--danger) 16%, transparent)', color: 'var(--danger)', textDecoration: 'line-through', textDecorationColor: 'color-mix(in srgb, var(--danger) 60%, transparent)', borderRadius: '2px' },
   '.cm-review-added': { backgroundColor: 'color-mix(in srgb, var(--green) 20%, transparent)', borderRadius: '2px' },
-  '.cm-change-ruler': { position: 'absolute', top: '0', right: '0', bottom: '0', zIndex: '3', pointerEvents: 'none' },
-  '.cm-ruler-mark': { position: 'absolute', left: '1px', right: '1px', borderRadius: '1px' },
-  '.cm-ruler-added': { backgroundColor: 'var(--green, #2f9e44)' },
-  '.cm-ruler-modified': { backgroundColor: 'var(--accent)' },
-  '.cm-ruler-deleted': { backgroundColor: 'var(--danger)' },
+  '.cm-overview-scrollbar': { display: 'none' },
+  '@media (pointer: fine) and (forced-colors: none)': {
+    '.cm-scroller': { scrollbarWidth: 'none' },
+    '.cm-scroller::-webkit-scrollbar': { width: '0' },
+    '.cm-content': { paddingRight: '14px' },
+    '.cm-line': { paddingRight: '6px' },
+    '.cm-overview-scrollbar': {
+      display: 'block', position: 'absolute', right: '0', width: '14px', zIndex: '3', overflow: 'hidden',
+      touchAction: 'none', userSelect: 'none',
+    },
+  },
+  '.cm-change-ruler, .cm-overview-slider': { position: 'absolute', inset: '0', pointerEvents: 'none' },
+  '.cm-change-ruler': { zIndex: '0' },
+  '.cm-overview-slider': {
+    left: '0', right: '0', borderRadius: '0', zIndex: '1', backgroundColor: 'var(--scroll-hover)', opacity: '0',
+  },
+  [visibleSlider]: { opacity: '1' },
+  '.cm-overview-scrollbar:hover .cm-overview-slider, .cm-overview-scrollbar[data-dragging] .cm-overview-slider': { backgroundColor: 'var(--scroll-active)' },
+  '@media (prefers-reduced-motion: no-preference)': {
+    '.cm-overview-slider': { transition: 'opacity 0.5s ease-out 0.3s' },
+    [visibleSlider]: { transition: 'opacity 0.12s ease-out' },
+  },
+  '.cm-ruler-mark': { position: 'absolute', left: '1px', width: '3px', borderRadius: '0' },
+  '.cm-ruler-search': { left: '5px', width: '4px', backgroundColor: 'color-mix(in srgb, var(--amber, #d79b00) 68%, transparent)' },
+  '.cm-ruler-problem': { left: 'auto', right: '1px', backgroundColor: 'color-mix(in srgb, var(--danger) 72%, transparent)' },
+  '.cm-ruler-added': { backgroundColor: 'color-mix(in srgb, var(--green) 52%, transparent)' },
+  '.cm-ruler-modified': { backgroundColor: 'color-mix(in srgb, var(--accent) 55%, transparent)' },
+  '.cm-ruler-deleted': { backgroundColor: 'color-mix(in srgb, var(--danger) 58%, transparent)' },
   '.cm-change-bars': { width: '6px', marginRight: '2px' },
   '.cm-change-bars .cm-gutterElement': { position: 'relative', padding: '0', cursor: 'pointer' },
-  '.cm-change-bar': { position: 'absolute', top: '0', bottom: '0', left: '1px', right: '1px' },
+  '.cm-change-bar': { position: 'absolute', top: '0', bottom: '0', left: '1px', width: '3px', opacity: '0.75' },
   '.cm-change-first': { top: '1px', borderTopLeftRadius: '1px', borderTopRightRadius: '1px' },
   '.cm-change-last': { bottom: '1px', borderBottomLeftRadius: '1px', borderBottomRightRadius: '1px' },
   '.cm-change-added': { backgroundColor: 'var(--green, #2f9e44)' },
@@ -301,56 +325,170 @@ const bar = (kind: ChangeKind, first: boolean, last: boolean) => {
  *  is an empty range at the line after it. */
 export function changedLines(base: Text, doc: Text, chunks = Chunk.build(base, doc)) {
   return chunks.map(chunk => {
-    const kind: ChangeKind = chunk.fromA === chunk.toA ? 'added' : chunk.fromB === chunk.toB ? 'deleted' : 'modified';
+    const kind: ChangeKind = !base.length || chunk.fromA === chunk.toA ? 'added' : chunk.fromB === chunk.toB ? 'deleted' : 'modified';
     const from = doc.lineAt(Math.min(chunk.fromB, doc.length)).number - 1;
     const to = kind === 'deleted' ? from : doc.lineAt(Math.max(chunk.fromB, Math.min(chunk.toB, doc.length + 1) - 1)).number;
     return { kind, from, to };
   });
 }
 
-// Where changes are in the whole file, along the scrollbar: one mark per
-// change at its height in the document, like an editor's overview ruler.
-// It only shows; the scrollbar beneath it keeps working.
-function changeRuler(changes: (view: EditorView) => ReturnType<typeof changedLines>) {
+export const setProblemLines = StateEffect.define<number[]>();
+export const problemPositions = StateField.define<{ source: number[]; positions: number[] }>({
+  create: () => ({ source: [], positions: [] }),
+  update(value, tr) {
+    const next = tr.effects.reduce<number[] | null>((last, effect) => effect.is(setProblemLines) ? effect.value : last, null);
+    if (next) {
+      const doc = tr.newDoc;
+      return { source: next, positions: next.filter(n => n >= 1 && n <= doc.lines).map(n => doc.line(n).from) };
+    }
+    return tr.docChanged ? { source: value.source, positions: value.positions.map(pos => tr.changes.mapPos(pos, 1)) } : value;
+  },
+});
+
+// The scroller remains the source of truth for wheel, keyboard and pointer scrolling.
+// Only the slider moves on scroll. Rebuild the three lanes when their inputs change.
+function changeRuler() {
   return ViewPlugin.fromClass(class {
-    dom: HTMLDivElement;
+    readonly track: HTMLDivElement;
+    readonly ruler: HTMLDivElement;
+    readonly slider: HTMLDivElement;
+    private travel = 0;
+    private range = 0;
+    private grab = 0;
+    private fadeTimer?: number;
+
     constructor(readonly view: EditorView) {
-      this.dom = view.dom.ownerDocument.createElement('div');
-      this.dom.className = 'cm-change-ruler';
-      this.dom.setAttribute('aria-hidden', 'true');
-      view.dom.appendChild(this.dom);
+      const doc = view.dom.ownerDocument;
+      this.track = doc.createElement('div');
+      this.track.className = 'cm-overview-scrollbar';
+      this.track.setAttribute('aria-hidden', 'true');
+      this.ruler = doc.createElement('div');
+      this.ruler.className = 'cm-change-ruler';
+      this.slider = doc.createElement('div');
+      this.slider.className = 'cm-overview-slider';
+      this.track.append(this.ruler, this.slider);
+      view.dom.appendChild(this.track);
+      view.scrollDOM.addEventListener('scroll', this.onScroll);
+      this.track.onpointerdown = event => {
+        if (!event.isPrimary || event.button !== 0 || !this.travel) return;
+        event.preventDefault();
+        const slider = this.slider.getBoundingClientRect();
+        this.grab = event.clientY >= slider.top && event.clientY <= slider.bottom ? event.clientY - slider.top : slider.height / 2;
+        this.track.setPointerCapture(event.pointerId);
+        this.track.toggleAttribute('data-dragging', true);
+        this.move(event);
+      };
+      this.track.onpointermove = event => { if (this.track.hasPointerCapture(event.pointerId)) this.move(event); };
+      this.track.onlostpointercapture = () => this.track.removeAttribute('data-dragging');
+      this.track.onwheel = event => {
+        if (event.ctrlKey || !this.range) return;
+        const unit = event.deltaMode === 1 ? view.defaultLineHeight : event.deltaMode === 2 ? view.scrollDOM.clientHeight : 1;
+        event.preventDefault();
+        view.scrollDOM.scrollBy(event.deltaX * unit, event.deltaY * unit);
+      };
       this.draw();
     }
-    update(update: ViewUpdate) { if (update.docChanged || update.geometryChanged || update.heightChanged || baseMoved(update)) this.draw(); }
+
+    private move(event: PointerEvent) {
+      if (!this.travel) return;
+      const y = event.clientY - this.track.getBoundingClientRect().top - this.grab;
+      this.view.scrollDOM.scrollTop = y * this.range / this.travel;
+    }
+
+    private onScroll = () => {
+      this.position();
+      const win = this.track.ownerDocument.defaultView!;
+      this.track.toggleAttribute('data-scrolling', true);
+      win.clearTimeout(this.fadeTimer);
+      this.fadeTimer = win.setTimeout(() => this.track.removeAttribute('data-scrolling'), 800);
+    };
+
+    private position = () => {
+      const fraction = this.range ? Math.max(0, Math.min(1, this.view.scrollDOM.scrollTop / this.range)) : 0;
+      this.slider.style.transform = `translateY(${fraction * this.travel}px)`;
+    };
+
+    update(update: ViewUpdate) {
+      const { state, startState } = update;
+      if (update.docChanged || update.geometryChanged || update.heightChanged || baseMoved(update)
+        || state.field(problemPositions) !== startState.field(problemPositions)
+        || searchPanelOpen(state) !== searchPanelOpen(startState)
+        || (searchPanelOpen(state) && getSearchQuery(state) !== getSearchQuery(startState))) this.draw();
+    }
+
     draw() {
       const view = this.view;
       view.requestMeasure({
         key: this,
         read: () => {
-          const doc = view.state.doc, scroller = view.scrollDOM, height = Math.max(scroller.scrollHeight, 1), top = view.documentTop - scroller.getBoundingClientRect().top + scroller.scrollTop;
-          return {
-            width: Math.max(6, scroller.offsetWidth - scroller.clientWidth),
-            marks: changes(view).map(change => {
-              const start = view.lineBlockAt(doc.line(Math.min(change.from + 1, doc.lines)).from);
-              const end = change.kind === 'deleted' ? start : view.lineBlockAt(doc.line(Math.min(Math.max(change.to, change.from + 1), doc.lines)).from);
-              return { kind: change.kind, top: (start.top + top) / height, bottom: (change.kind === 'deleted' ? start.top + top : end.bottom + top) / height };
-            }),
+          const { state, scrollDOM } = view, { doc } = state;
+          const rect = scrollDOM.getBoundingClientRect(), viewport = scrollDOM.clientHeight;
+          // Only the thumb includes the blank space for scrolling past the last line.
+          const height = Math.max(scrollDOM.scrollHeight, 1);
+          const docHeight = Math.max(view.lineBlockAt(doc.length).bottom, 1);
+          const scale = Math.min(1, viewport / docHeight);
+          const topOffset = docHeight < viewport ? view.documentTop - rect.top + scrollDOM.scrollTop : 0;
+          const line = (number: number) => view.lineBlockAt(doc.line(Math.min(number, doc.lines)).from);
+          const marks: { kind: string; top: number; height: number }[] = [];
+          const mark = (kind: string, top: number, bottom = top) => {
+            const size = Math.max(2, (bottom - top) * scale);
+            marks.push({ kind, top: Math.max(0, Math.min(viewport - size, (top + topOffset) * scale)), height: size });
           };
+          for (const change of barChanges(state)) {
+            const start = line(change.from + 1).top;
+            const end = change.to === doc.lines - 1 && !doc.line(doc.lines).length ? docHeight : line(Math.max(change.to, change.from + 1)).bottom;
+            mark(change.kind, start, change.kind === 'deleted' ? start : end);
+          }
+          for (const pos of state.field(problemPositions).positions) {
+            mark('problem', view.lineBlockAt(Math.min(pos, doc.length)).top);
+          }
+          if (viewport && searchPanelOpen(state)) {
+            const query = getSearchQuery(state);
+            // Skip the blocks already covered by each 2px mark. Even a match
+            // on every line needs at most one cursor lookup per visible band.
+            if (query.valid) {
+              let empty = 0;
+              for (let from = 0; from <= doc.length;) {
+                const match = query.getCursor(state, from).next();
+                if (match.done) break;
+                const block = view.lineBlockAt(match.value.from);
+                if (match.value.from < match.value.to) {
+                  mark('search', block.top);
+                  const next = view.lineBlockAtHeight(block.top + 2 / scale);
+                  from = Math.max(match.value.to, block.to + 1, next.from);
+                } else {
+                  if (++empty > 500) break;
+                  from = Math.max(match.value.from + 1, block.to + 1);
+                }
+              }
+            }
+          }
+          return { top: rect.top - view.dom.getBoundingClientRect().top, viewport, height, marks };
         },
-        write: ({ width, marks }) => {
-          const doc = view.dom.ownerDocument;
-          this.dom.style.width = `${width}px`;
-          this.dom.replaceChildren(...marks.map(mark => {
-            const element = doc.createElement('div');
+        write: ({ top, viewport, height, marks }) => {
+          this.track.style.top = `${top}px`;
+          this.track.style.height = `${viewport}px`;
+          const size = Math.min(viewport, Math.max(28, viewport * viewport / height));
+          this.range = Math.max(0, height - viewport);
+          this.travel = viewport - size;
+          this.slider.hidden = !this.range;
+          this.slider.style.height = `${size}px`;
+          this.position();
+          this.ruler.replaceChildren(...marks.map(mark => {
+            const element = view.dom.ownerDocument.createElement('div');
             element.className = `cm-ruler-mark cm-ruler-${mark.kind}`;
-            element.style.top = `${(mark.top * 100).toFixed(3)}%`;
-            element.style.height = `max(3px, ${((mark.bottom - mark.top) * 100).toFixed(3)}%)`;
+            element.style.top = `${mark.top}px`;
+            element.style.height = `${mark.height}px`;
             return element;
           }));
         },
       });
     }
-    destroy() { this.dom.remove(); }
+    destroy() {
+      this.view.scrollDOM.removeEventListener('scroll', this.onScroll);
+      this.track.ownerDocument.defaultView?.clearTimeout(this.fadeTimer);
+      this.track.remove();
+    }
   });
 }
 
@@ -358,23 +496,24 @@ function changeRuler(changes: (view: EditorView) => ReturnType<typeof changedLin
 // along the scrollbar, kept up to date as the author types. A save moves the
 // base the bars compare with (setBase); the field stays, so every reader,
 // including a measure asked for before the save, finds it.
-export const setBase = StateEffect.define<Text>();
-const lines = (text: string | null) => text === null ? Text.empty : Text.of(text.split('\n'));
-const barsField = StateField.define<{ base: Text; chunks: readonly Chunk[] }>({
-  create: state => ({ base: Text.empty, chunks: Chunk.build(Text.empty, state.doc) }),
+// null means untracked. A committed empty file still has a real comparison base.
+export const setBase = StateEffect.define<Text | null>();
+const buildBars = (base: Text | null, doc: Text) => ({ base, chunks: base ? Chunk.build(base, doc) : [] });
+const barsField = StateField.define<{ base: Text | null; chunks: readonly Chunk[] }>({
+  create: state => buildBars(null, state.doc),
   update: (value, tr) => {
     // Effects apply in order: the last base wins.
-    const base = tr.effects.reduce<Text | null>((last, effect) => effect.is(setBase) ? effect.value : last, null);
-    if (base) return { base, chunks: Chunk.build(base, tr.newDoc) };
-    return tr.docChanged ? { base: value.base, chunks: Chunk.updateB(value.chunks, value.base, tr.newDoc, tr.changes) } : value;
+    const base = tr.effects.reduce<Text | null | undefined>((last, effect) => effect.is(setBase) ? effect.value : last, undefined);
+    if (base !== undefined) return buildBars(base, tr.newDoc);
+    return tr.docChanged && value.base ? { base: value.base, chunks: Chunk.updateB(value.chunks, value.base, tr.newDoc, tr.changes) } : value;
   },
 });
 /** The lines that changed since the bars' base. */
-export const barChanges = (state: EditorState) => { const { base, chunks } = state.field(barsField); return changedLines(base, state.doc, chunks); };
+export const barChanges = (state: EditorState) => { const { base, chunks } = state.field(barsField); return base ? changedLines(base, state.doc, chunks) : []; };
 // The ruler redraws on edits; a base moved without one needs its own redraw.
 const baseMoved = (update: ViewUpdate) => update.startState.field(barsField).base !== update.state.field(barsField).base;
-export function changeBars(base: Text, onClick?: (line: number) => void): Extension {
-  return [barsField.init(state => ({ base, chunks: Chunk.build(base, state.doc) })), changeRuler(view => barChanges(view.state)), gutter({
+export function changeBars(base: Text | null, onClick?: (line: number) => void): Extension {
+  return [barsField.init(state => buildBars(base, state.doc)), problemPositions, changeRuler(), gutter({
     class: 'cm-change-bars',
     markers: view => {
       const doc = view.state.doc, marks: { from: number; marker: GutterMarker }[] = [];
@@ -513,11 +652,11 @@ export class SourceCodeEditor {
   constructor(private options: SourceEditorOptions) {
     this.review = [reviewField, reviewView(options)];
     // The editor may open inside a panel that is already in a pop-out window.
-    this.view = new EditorView({ parent: options.parent, state: this.state('', Text.empty), root: options.parent.getRootNode() as Document | ShadowRoot });
+    this.view = new EditorView({ parent: options.parent, state: this.state('', null), root: options.parent.getRootNode() as Document | ShadowRoot });
     this.unsubscribeFont = onEditorFontSize(size => this.view.dispatch({ effects: this.font.reconfigure(fontTheme(size)) }));
   }
 
-  private state(text: string, base: Text, file?: string) {
+  private state(text: string, base: Text | null, file?: string) {
     const options = this.options;
     return EditorState.create({ doc: text, extensions: [
       lineNumbers(), highlightActiveLineGutter(), highlightActiveLine(), drawSelection(), history(), bracketMatching(),
@@ -573,7 +712,7 @@ export class SourceCodeEditor {
   load(text: string, base: string | null, file?: string) {
     this.fileName = file;
     this.silent = true;
-    try { this.view.setState(this.state(text, lines(base), file)); } finally { this.silent = false; }
+    try { this.view.setState(this.state(text, base === null ? null : this.view.state.toText(base), file)); } finally { this.silent = false; }
     this.reviewKey = null;
   }
 
@@ -600,8 +739,9 @@ export class SourceCodeEditor {
    *  its last commit; `text` is the file they were found in. */
   showAuthors(spans: AuthorSpan[], text: string) {
     if (this.view.state.doc.toString() !== text) return;
-    // Marks are clipped to the ranges the bars show.
-    const changed = this.view.state.field(barsField).chunks.map(chunk => [chunk.fromB, chunk.toB]);
+    // Untracked files have no Git bars, but all their authors are relevant.
+    const { base, chunks } = this.view.state.field(barsField);
+    const changed = base ? chunks.map(chunk => [chunk.fromB, chunk.toB]) : [[0, this.view.state.doc.length]];
     const shown = spans.flatMap(span => changed.flatMap(([from, to]) => { const start = Math.max(from, span.from), end = Math.min(to, span.to); return end > start ? [{ ...span, from: start, to: end }] : []; }));
     this.view.dispatch({ effects: setAuthors.of(shown) });
   }
@@ -615,7 +755,13 @@ export class SourceCodeEditor {
   /** The text the bars compare with changed: after a commit, or when a
    *  task's save starts a new round. */
   setBase(base: string | null) {
-    this.view.dispatch({ effects: setBase.of(lines(base)) });
+    this.view.dispatch({ effects: setBase.of(base === null ? null : this.view.state.toText(base)) });
+  }
+
+  setProblems(lines: number[]) {
+    const previous = this.view.state.field(problemPositions).source;
+    if (previous.length !== lines.length || previous.some((line, i) => line !== lines[i]))
+      this.view.dispatch({ effects: setProblemLines.of(lines) });
   }
 
   /** Replaces the whole text as one edit, which the author can undo. */

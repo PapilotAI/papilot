@@ -97,7 +97,7 @@ interface Edit {
   // The build of the last save, of `file`, recognized by the working tree it
   // compiles; `before` is the tree of the build shown when the save began,
   // and `since` when the file was written, by the server's clock.
-  compile?: { file: string; tree: string; before?: string; beforeFailure?: string; since: number; lines: Lines; state: 'building' | 'checking' | 'ready' | 'failed'; problems?: BuildProblem[]; others?: number };
+  compile?: { file: string; tree: string; before?: string; beforeFailure?: string; since: number; lines: Lines; state: 'building' | 'checking' | 'ready' | 'failed'; problems?: BuildProblem[]; fileErrorLines?: number[]; others?: number };
 }
 // What the editor shows next, once it holds the file: lines to scroll to and
 // mark, and lines to flash.
@@ -306,6 +306,9 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       }
       draftPending.current = false;
     } else if (held.base !== file.base) view.setBase(file.base);
+    const compile = current.compile;
+    view.setProblems(compile?.state === 'failed' && compile.file === file.file
+      ? (compile.fileErrorLines ?? (compile.problems ?? []).flatMap(problem => problem.line ?? [])) : []);
     shown.current = file;
     shownScope.current = scope;
     view.setReadOnly(Boolean(current?.saving || file.readOnly));
@@ -364,7 +367,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   }
   useEffect(showReview, [review?.changes]);
   actions.current.sync = sync;
-  useEffect(sync, [edit?.file, edit?.saving, tick]);
+  useEffect(sync, [edit?.file, edit?.saving, edit?.compile, tick]);
 
   // A click or selection on the PDF named a passage.
   // `shownKey` names the PDF the click was on, which may still be on screen
@@ -737,14 +740,15 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     // Leave 'building' immediately so polling stops and duplicate fetches cannot start.
     update(value => value.compile?.tree === tree && value.compile.state === 'building' ? { ...value, compile: { ...value.compile, state: 'checking' } } : value);
     const file = compile.file, [start, end] = compile.lines;
-    let problems: BuildProblem[] = [], others = 0;
+    let problems: BuildProblem[] = [], fileErrorLines: number[] = [], others = 0;
     try {
       const errors = (await api<ManuscriptProblems>(`/projects/${projectId}/manuscript/problems`, undefined, undefined, 60000)).problems.filter(problem => problem.severity === 'error');
+      fileErrorLines = [...new Set(errors.filter(problem => problem.file === file && problem.line !== undefined).map(problem => problem.line!))];
       // A TeX error is often reported a line or two from its cause.
       problems = errors.filter(problem => problem.file === file && problem.line !== undefined && problem.line >= start - 1 && problem.line <= end + 2);
       others = errors.length - problems.length;
     } catch { /* The problem list stays one click away. */ }
-    update(value => value.compile?.tree === tree ? { ...value, compile: { ...value.compile, state: 'failed', problems, others } } : value);
+    update(value => value.compile?.tree === tree ? { ...value, compile: { ...value.compile, state: 'failed', problems, fileErrorLines, others } } : value);
   }
 
   function jump(line: number) {

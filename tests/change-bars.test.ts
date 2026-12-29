@@ -1,9 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EditorState, Text } from '@codemirror/state';
-import { barChanges, changeBars, setBase } from '../src/web/source-codemirror.ts';
+import { barChanges, changeBars, problemPositions, setBase, setProblemLines } from '../src/web/source-codemirror.ts';
 
 const text = (value: string) => Text.of(value.split('\n'));
+
+test('untracked files stay unmarked until a comparison base exists', () => {
+  const initial = EditorState.create({ doc: 'first', extensions: changeBars(null) });
+  const typed = initial.update({ changes: { from: 5, insert: '\nsecond' } }).state;
+  assert.deepEqual(barChanges(typed), []);
+  const tracked = typed.update({ effects: setBase.of(Text.empty) }).state;
+  assert.deepEqual(barChanges(tracked), [{ kind: 'added', from: 0, to: 2 }]);
+  const removed = tracked.update({ effects: [setBase.of(text('other')), setBase.of(null)] }).state;
+  assert.deepEqual(barChanges(removed), []);
+});
+
+test('a committed empty file marks all inserted lines, with or without a final newline', () => {
+  for (const doc of ['one\ntwo', 'one\ntwo\n']) {
+    const state = EditorState.create({ doc, extensions: changeBars(Text.empty) });
+    assert.deepEqual(barChanges(state), [{ kind: 'added', from: 0, to: 2 }]);
+  }
+});
 
 test('change bars mark the lines that differ from the last commit as the author types', () => {
   const base = 'one\ntwo\nthree\nfour\nfive\nsix\nseven\neight';
@@ -29,4 +46,13 @@ test('of several base moves in one update, the last one wins', () => {
   const state = EditorState.create({ doc: 'a\nb', extensions: changeBars(text('a\nb')) });
   const moved = state.update({ effects: [setBase.of(text('x\ny')), setBase.of(text('a\nc'))] }).state;
   assert.deepEqual(barChanges(moved), [{ kind: 'modified', from: 1, to: 2 }]);
+});
+
+test('problem positions follow edits above the error line', () => {
+  const doc = 'line 1\nline 2\nline 3\nline 4';
+  const marked = EditorState.create({ doc, extensions: changeBars(text(doc)) })
+    .update({ effects: setProblemLines.of([3]) }).state;
+  assert.deepEqual(marked.field(problemPositions).positions.map(pos => marked.doc.lineAt(pos).number), [3]);
+  const inserted = marked.update({ changes: { from: 0, insert: 'top 1\ntop 2\n' } }).state;
+  assert.deepEqual(inserted.field(problemPositions).positions.map(pos => inserted.doc.lineAt(pos).number), [5]);
 });
