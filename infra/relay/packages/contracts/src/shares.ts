@@ -39,7 +39,7 @@ export const ShareCreateResponse = S.Struct({
 });
 
 export const SharePdf = S.Struct({ byteSize: int, sha256: str, pageCount: int });
-export const ShareVersion = S.Struct({ version: int, createdAt: str, pdf: S.NullOr(SharePdf) });
+export const ShareVersion = S.Struct({ version: int, createdAt: str, pdf: SharePdf });
 const participant = { participantId: str, displayName: str };
 export const ShareParticipantRef = S.Struct(participant);
 const authorParticipant = { ...participant, email: S.NullOr(str) };
@@ -81,7 +81,7 @@ export const ShareChangesResponse = S.Struct({
 export const ShareGuestVersion = S.Struct({
   version: int,
   createdAt: str,
-  pdf: S.NullOr(S.Struct({ byteSize: int, pageCount: int })),
+  pdf: S.Struct({ byteSize: int, pageCount: int }),
 });
 export const ShareGuestView = S.Struct({ ...share, versions: S.Array(ShareGuestVersion) });
 export const ShareParticipantCreateRequest = S.Struct({ displayName: str });

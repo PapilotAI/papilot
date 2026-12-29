@@ -63,20 +63,17 @@ export const versionOf = Effect.fnUntraced(function* (db: Db, shareId: string, v
 /** A version number as a path or query names it. */
 export const versionNumber = (value: string | null) => numberParam(value, NaN, 1, 2147483647);
 
-/**
- * A version as its author sees it. Whether the service still keeps its file depends on comments
- * that reviewers have written and not sent, so the author is told what was uploaded and no more.
- */
+/** A version as its author sees it. */
 export const versionView = (v: Version): typeof C.ShareVersion.Type => ({
   version: v.version,
   createdAt: v.createdAt.toISOString(),
   pdf: { byteSize: v.byteSize, sha256: v.sha256, pageCount: v.pageCount },
 });
-/** A version as a reviewer sees it: without its file it cannot be opened. */
+/** A version as a reviewer sees it. */
 export const guestVersionView = (v: Version): typeof C.ShareGuestVersion.Type => ({
   version: v.version,
   createdAt: v.createdAt.toISOString(),
-  pdf: v.objectKey === null ? null : { byteSize: v.byteSize, pageCount: v.pageCount },
+  pdf: { byteSize: v.byteSize, pageCount: v.pageCount },
 });
 
 export const download = Effect.fnUntraced(function* (
@@ -96,19 +93,16 @@ export const download = Effect.fnUntraced(function* (
 });
 
 /**
- * The bytes of an account's PDFs: every version whose file is kept, on ended shares too until they
- * are purged. A live share still waiting for its first PDF counts as the largest PDF allowed.
+ * The bytes of an account's PDFs: every version of every share, ended ones too until they are
+ * purged. A live share still waiting for its first PDF counts as the largest PDF allowed.
  */
 export const storedBytes = Effect.fnUntraced(function* (db: Db, owner: string) {
   const [stored] = yield* db
     .select({
-      bytes: sql`coalesce(sum(case
-        when exists (select 1 from relay_share_versions v where v.share_id = relay_shares.id)
-          then (select coalesce(sum(v.byte_size), 0) from relay_share_versions v
-                where v.share_id = relay_shares.id and v.object_key is not null)
-        when relay_shares.status = 'active' and relay_shares.expires_at > now()
-          then ${limits.pdfBytes}
-        else 0 end), 0)`.mapWith(Number),
+      bytes: sql`coalesce(sum(coalesce(
+        (select sum(v.byte_size) from relay_share_versions v where v.share_id = relay_shares.id),
+        case when relay_shares.status = 'active' and relay_shares.expires_at > now()
+          then ${limits.pdfBytes} else 0 end)), 0)`.mapWith(Number),
     })
     .from(shares)
     .where(eq(shares.ownerUserId, owner));
@@ -188,12 +182,8 @@ export const upload = Effect.fnUntraced(function* (
           .insert(gc)
           .values({ objectKey, reason })
           .onConflictDoUpdate({ target: gc.objectKey, set: { enqueuedAt: now, reason } });
-      if (stored?.sha256 === pdf.sha256) {
-        // The same PDF was stored by another request: this object is the version's, not a
-        // loser's, unless a later version has taken its file away since.
-        if (stored.objectKey === null) yield* discard("superseded");
-        return lifecycle === "active" ? stored : lifecycle;
-      }
+      // The same PDF was stored by another request: this object is the version's, not a loser's.
+      if (stored?.sha256 === pdf.sha256) return lifecycle === "active" ? stored : lifecycle;
       const error =
         lifecycle !== "active"
           ? lifecycle
@@ -224,24 +214,8 @@ export const upload = Effect.fnUntraced(function* (
           createdAt: now,
         })
         .returning();
-      // The files of earlier versions that no comment is on are no longer needed: a reviewer
-      // opens an earlier version to see their comments where they made them. A deleted comment
-      // does not count, and one that is not sent does. The rows stay, without a file.
-      yield* db.execute(sql`
-        with unused as (
-          select v.version, v.object_key from relay_share_versions v
-          where v.share_id = ${shareId} and v.version < ${version} and v.object_key is not null
-            and not exists (
-              select 1 from relay_share_comments c
-              where c.share_id = v.share_id and c.version = v.version and c.deleted_at is null
-            )
-        ), dropped as (
-          update relay_share_versions v set object_key = null
-          from unused where v.share_id = ${shareId} and v.version = unused.version
-        )
-        insert into relay_share_gc (object_key, reason)
-        select object_key, 'superseded' from unused
-        on conflict (object_key) do update set enqueued_at = now(), reason = excluded.reason`);
+      // Earlier versions keep their files: which of them still opened would otherwise depend on
+      // comments that reviewers have not sent.
       return added!;
     }),
   );

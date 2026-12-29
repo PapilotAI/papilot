@@ -216,10 +216,10 @@ const versionOf = (version: number, bytes = pdf) => ({
   createdAt: expect.any(String),
   pdf: stored(bytes),
 });
-const guestVersion = (version: number, bytes: string | null = pdf) => ({
+const guestVersion = (version: number, bytes = pdf) => ({
   version,
   createdAt: expect.any(String),
-  pdf: bytes === null ? null : { byteSize: bytes.length, pageCount: 2 },
+  pdf: { byteSize: bytes.length, pageCount: 2 },
 });
 // What a reviewer's list says of a comment nobody has sent or placed.
 const unsent = { sentAt: null, pending: true, placements: [] };
@@ -1069,45 +1069,63 @@ it("adds versions one after the other and keeps each as it was uploaded", async 
     ]),
   );
 
-  // The link opens on the latest, and each earlier one is no longer needed: nobody commented.
+  // The link opens on the latest. Nobody commented, and every earlier version still opens.
   expect((await send(200, "GET", view, a.link)).versions).toEqual([
-    guestVersion(1, null),
-    guestVersion(2, null),
+    guestVersion(1),
+    guestVersion(2, other),
     guestVersion(3),
   ]);
   expect(await send(200, "GET", file, a.link)).toBe(pdf);
+  expect(await send(200, "GET", file + "?version=1", a.link)).toBe(pdf);
+  expect(await send(200, "GET", file + "?version=2", a.link)).toBe(other);
   expect(await send(200, "GET", file + "?version=3", a.link)).toBe(pdf);
-  for (const version of [1, 2, 4]) await send(404, "GET", file + "?version=" + version, a.link);
+  // Only a version that does not exist is not found.
+  expect((await send(404, "GET", file + "?version=4", a.link)).code).toBe("not_found");
   for (const version of ["0", "-1", "1.5", "latest", "", "2147483648"])
     expect((await send(400, "GET", file + "?version=" + version, a.link)).code).toBe(
       "invalid_request",
     );
 });
 
-it("keeps the PDF of an earlier version while a comment is on it and drops it otherwise", async () => {
+it("keeps every version's PDF while the share is stored, with or without comments on it", async () => {
   const a = await create();
   const [v1, v2, v3, v4] = [pdf, other, "%PDF-1.5 third", "%PDF-1.4 fourth"];
+  const all = [v1, v2, v3, v4];
+  // What the link and the store say of the versions so far: each opens, with its own bytes.
+  const opens = async (count: number) => {
+    const so = all.slice(0, count);
+    expect((await send(200, "GET", view, a.link)).versions).toEqual(
+      so.map((bytes, at) => guestVersion(at + 1, bytes)),
+    );
+    for (const [at, bytes] of so.entries())
+      expect(await send(200, "GET", file + "?version=" + (at + 1), a.link)).toBe(bytes);
+    expect(await send(200, "GET", file, a.link)).toBe(so.at(-1));
+    expect((await send(404, "GET", file + "?version=" + (count + 1), a.link)).code).toBe("not_found");
+    expect([...objects.keys()].sort()).toEqual(so.map((bytes, at) => a.key(bytes, at + 1)).sort());
+    const rows = await db.select().from(relayShareVersions).orderBy(relayShareVersions.version);
+    expect(rows.map((row) => [row.version, row.objectKey, row.sha256, row.byteSize])).toEqual(
+      so.map((bytes, at) => [at + 1, a.key(bytes, at + 1), sha(bytes), bytes.length]),
+    );
+    expect(await queue()).toEqual([]);
+  };
   await a.upload(v1);
   const who = await a.join();
   const quiet = await a.join("Quiet");
-  const onFirst = client();
-  // A comment nobody has sent keeps its version like any other.
-  await send(201, "PUT", onFirst, who, mark);
+  // Nobody has commented on the first version when the second and the third arrive.
   await a.upload(v2, 200, {}, 2);
-  expect(await queue()).toEqual([]);
-  expect((await send(200, "GET", view, a.link)).versions).toEqual([guestVersion(1), guestVersion(2, v2)]);
-  // Each kept version is served, and the link opens on the latest.
-  expect(await send(200, "GET", file + "?version=1", a.link)).toBe(v1);
-  expect(await send(200, "GET", file + "?version=2", a.link)).toBe(v2);
-  expect(await send(200, "GET", file, a.link)).toBe(v2);
+  await opens(2);
+  await a.upload(v3, 200, {}, 3);
+  await opens(3);
 
-  // A newer version is no reason to refuse a comment: the reviewer may still have the earlier
-  // one open. Its page must be on the version it names.
-  const late = await send(201, "PUT", client(), quiet, { ...mark, body: "Still reading" });
-  expect(late.version).toBe(1);
-  const onSecond = client();
-  expect((await send(201, "PUT", onSecond, who, { ...mark, version: 2, page: 1 })).version).toBe(2);
-  for (const patch of [{ version: 3 }, { version: 2, page: 2 }, { version: 0 }])
+  // A newer version is no reason to refuse a comment: the reviewer may still have an earlier
+  // one open, also one nobody has commented on. Its page must be on the version it names.
+  const onFirst = client();
+  expect((await send(201, "PUT", onFirst, who, mark)).version).toBe(1);
+  const late = await send(201, "PUT", client(), quiet, { ...mark, version: 2, body: "Still reading" });
+  expect(late.version).toBe(2);
+  const onThird = client();
+  expect((await send(201, "PUT", onThird, who, { ...mark, version: 3, page: 1 })).version).toBe(3);
+  for (const patch of [{ version: 4 }, { version: 3, page: 2 }, { version: 0 }])
     expect((await send(400, "PUT", client(), who, { ...mark, ...patch })).code).toBe(
       "invalid_request",
     );
@@ -1117,75 +1135,28 @@ it("keeps the PDF of an earlier version while a comment is on it and drops it ot
   );
   expect((await send(200, "PUT", onFirst, who, { ...mark, version: 9, body: "Reworded" })).version).toBe(1);
 
-  // Deleted comments do not keep a file. The third version finds the second without a live
-  // comment and drops its file in the same transaction, through the cleanup queue.
-  await send(204, "DELETE", onSecond, who);
-  await a.upload(v3, 200, {}, 3);
-  expect(await queue()).toEqual([[a.key(v2, 2), "superseded"]]);
-  expect([...objects.keys()].sort()).toEqual([a.key(v1, 1), a.key(v2, 2), a.key(v3, 3)].sort());
-  // The row stays, with what was uploaded and no file.
-  const rows = await db.select().from(relayShareVersions).orderBy(relayShareVersions.version);
-  expect(rows.map((row) => [row.version, row.objectKey, row.sha256, row.byteSize])).toEqual([
-    [1, a.key(v1, 1), sha(v1), v1.length],
-    [2, null, sha(v2), v2.length],
-    [3, a.key(v3, 3), sha(v3), v3.length],
-  ]);
-  expect((await send(200, "GET", view, a.link)).versions).toEqual([
-    guestVersion(1),
-    guestVersion(2, null),
-    guestVersion(3, v3),
-  ]);
-  await send(404, "GET", file + "?version=2", a.link);
-  expect(await send(200, "GET", file + "?version=1", a.link)).toBe(v1);
-  await runGc();
-  expect([...objects.keys()].sort()).toEqual([a.key(v1, 1), a.key(v3, 3)].sort());
-  expect(await queue()).toEqual([]);
-
-  // A version without its file takes no new comment, and its own bytes sent again are still its.
-  expect((await send(400, "PUT", client(), who, { ...mark, version: 2 })).code).toBe(
-    "invalid_request",
-  );
-  expect(await a.upload(v2, 200, {}, 2)).toEqual(versionOf(2, v2));
-  expect((await a.upload(v1, 409, {}, 2)).code).toBe("upload_conflict");
-  expect(puts).toBe(3);
-
-  // A comment counts while it is not deleted, sent or not. Once every comment on the first
-  // version is deleted, also one whose deletion is not sent, the next upload drops it too.
+  // What reviewers do with their comments changes nothing about the files: sent, unsent or
+  // deleted, every version opens as before when the next one arrives and the cleanup has run.
   await deliver(who);
   await send(204, "DELETE", onFirst, who);
+  await send(204, "DELETE", onThird, who);
   await send(204, "DELETE", comments + "/" + late.clientId, quiet);
   await a.upload(v4, 200, {}, 4);
-  expect((await queue()).sort()).toEqual(
-    [
-      [a.key(v1, 1), "superseded"],
-      [a.key(v3, 3), "superseded"],
-    ].sort(),
-  );
+  await opens(4);
   await runGc();
-  expect([...objects.keys()]).toEqual([a.key(v4, 4)]);
-  expect((await send(200, "GET", view, a.link)).versions).toEqual([
-    guestVersion(1, null),
-    guestVersion(2, null),
-    guestVersion(3, null),
-    guestVersion(4, v4),
-  ]);
-  // The author is told what was uploaded, not which files are still kept: that depends on
-  // comments reviewers have not sent.
-  expect((await a.seen()).versions).toEqual([
-    versionOf(1, v1),
-    versionOf(2, v2),
-    versionOf(3, v3),
-    versionOf(4, v4),
-  ]);
+  await opens(4);
+  // A version takes a comment whatever became of the others on it.
+  expect((await send(201, "PUT", client(), quiet, { ...mark, version: 2 })).version).toBe(2);
+  // Each version still answers to its own bytes, and to no others.
+  expect(await a.upload(v2, 200, {}, 2)).toEqual(versionOf(2, v2));
+  expect((await a.upload(v1, 409, {}, 2)).code).toBe("upload_conflict");
+  expect(puts).toBe(4);
+  expect((await a.seen()).versions).toEqual(all.map((bytes, at) => versionOf(at + 1, bytes)));
 });
 
-it("counts every kept version toward the account's stored bytes", async () => {
+it("counts every version toward the account's stored bytes until the share is purged", async () => {
   const [a, b] = [await create(), await create()];
   const { storedBytesPerAccount: room, pdfBytes } = limits;
-  const kept = async () =>
-    (await db.select().from(relayShareVersions))
-      .filter((row) => row.objectKey !== null)
-      .reduce((bytes, row) => bytes + row.byteSize, 0);
   // The other link's PDF takes the rest of the account's room, to the byte.
   await db.insert(relayShareVersions).values({
     shareId: b.shareId,
@@ -1207,14 +1178,13 @@ it("counts every kept version toward the account's stored bytes", async () => {
   // This link has held room for the largest PDF since it was created, so its first version fits.
   await rest(room - pdfBytes);
   expect(await a.upload()).toEqual(versionOf(1));
-  const who = await a.join();
-  const onFirst = client();
-  await send(201, "PUT", onFirst, who, mark);
-  // The first version is kept, because a comment is on it, so the second comes on top of it.
+  // Nobody has commented on the first version. It counts all the same, so the second must fit
+  // beside it...
+  await rest(room - pdf.length - other.length + 1);
+  expect((await a.upload(other, 429, {}, 2)).code).toBe("quota_exceeded");
   await rest(room - pdf.length - other.length);
   expect(await a.upload(other, 200, {}, 2)).toEqual(versionOf(2, other));
-  expect(await kept()).toBe(room);
-  // No room for a third, which is refused before any byte is taken...
+  // ...and the third beside both. It is refused before any byte is taken...
   const third = "%PDF-1.5 third";
   expect((await a.upload(third, 429, {}, 3)).code).toBe("quota_exceeded");
   expect([puts, await queue()]).toEqual([2, []]);
@@ -1225,30 +1195,41 @@ it("counts every kept version toward the account's stored bytes", async () => {
   expect(await queue()).toEqual([[a.key(third, 3), "quota_exceeded"]]);
   await runGc();
   expect((await a.seen()).versions).toHaveLength(2);
-
-  // A version whose file was dropped no longer counts: with the comment deleted, the third
-  // takes the room of the first two.
-  await send(204, "DELETE", onFirst, who);
+  // No version makes room for the next: with room for the third beside the first alone, or
+  // beside the second alone, it is refused, and with room beside both it is stored.
+  for (const one of [pdf, other]) {
+    await rest(room - one.length - third.length);
+    expect((await a.upload(third, 429, {}, 3)).code).toBe("quota_exceeded");
+  }
   await rest(room - pdf.length - other.length - third.length);
   expect(await a.upload(third, 200, {}, 3)).toEqual(versionOf(3, third));
-  expect(await kept()).toBe(room - pdf.length - other.length);
-  // A version must fit beside the latest one, which is dropped only once the new one is stored.
-  const fourth = "%PDF-" + "4".repeat(pdf.length + other.length - 5);
-  expect((await a.upload(fourth + "4", 429, {}, 4)).code).toBe("quota_exceeded");
-  expect(await a.upload(fourth, 200, {}, 4)).toEqual(versionOf(4, fourth));
-  expect(await kept()).toBe(room - third.length);
+  const held = pdf.length + other.length + third.length;
+  expect(
+    (await db.select().from(relayShareVersions)).reduce((bytes, row) => bytes + row.byteSize, 0),
+  ).toBe(room);
+  expect(await send(200, "GET", file + "?version=1", a.link)).toBe(pdf);
 
-  // A new link needs room for the largest PDF, and an ended share's versions count until it
-  // is purged.
-  await rest(room - fourth.length - pdfBytes + 1);
+  // A new link needs room for the largest PDF, and an ended share's versions count, every one
+  // of them, until it is purged.
+  await rest(room - held - pdfBytes + 1);
   expect(await refused()).toMatchObject({ code: "quota_exceeded" });
   await send(204, "POST", a.path + "/revoke", a.author);
   expect(await refused()).toMatchObject({ code: "quota_exceeded" });
-  await rest(room - fourth.length - pdfBytes);
+  await rest(room - held - pdfBytes);
   const c = await create();
   // That link waits for its PDF, so it holds the room it was given, until it ends.
   expect(await refused()).toMatchObject({ code: "quota_exceeded" });
   await send(204, "POST", c.path + "/revoke", c.author);
+  await create();
+  // Purging the ended share gives back the room of all three versions, to the byte.
+  await rest(room - 2 * pdfBytes);
+  expect(await refused()).toMatchObject({ code: "quota_exceeded" });
+  await db
+    .update(relayShares)
+    .set({ purgeAfter: new Date(Date.now() - 1) })
+    .where(eq(relayShares.id, a.shareId));
+  await runGc();
+  expect([...objects.keys()].filter((key) => key.startsWith(a.shareId))).toEqual([]);
   await create();
 });
 
@@ -1326,13 +1307,10 @@ it.each([
 it("keeps the first PDF finalized when two uploads of a version race", async () => {
   const earlier = "%PDF-1.5 earlier";
   for (const version of [1, 2]) {
-    // As the second version, the race leaves the first as it is: a comment keeps its file.
+    // As the second version, the race leaves the first as it is.
     const start = async () => {
       const share = await create();
-      if (version === 2) {
-        await share.upload(earlier);
-        await send(201, "PUT", client(), await share.join(), mark);
-      }
+      if (version === 2) await share.upload(earlier);
       const before = version === 2 ? [versionOf(1, earlier)] : [];
       const held = () =>
         [...objects.keys()].filter((key) => key !== share.key(earlier) && key.startsWith(share.shareId));
@@ -1370,20 +1348,20 @@ it("keeps the first PDF finalized when two uploads of a version race", async () 
     expect((await c.seen()).versions).toEqual([...c.before, versionOf(version)]);
   }
 
-  // The same PDF wins and the next version follows before this request has finished. Nobody
-  // commented, so that file was dropped and cleaned up, and this request's transfer stores it
-  // again: it goes too.
+  // The same PDF wins and the next version follows before this request has finished: the
+  // object stays the first version's.
   const d = await create();
   duringPut = async () => {
     await d.upload();
     await d.upload(other, 200, {}, 2);
-    await runGc();
-    objects.set(d.key(), pdf);
   };
   expect(await d.upload()).toEqual(versionOf(1));
-  expect(await queue()).toEqual([[d.key(), "superseded"]]);
+  expect(await queue()).toEqual([]);
   await runGc();
-  expect([...objects.keys()].filter((key) => key.startsWith(d.shareId))).toEqual([d.key(other, 2)]);
+  expect([...objects.keys()].filter((key) => key.startsWith(d.shareId)).sort()).toEqual(
+    [d.key(), d.key(other, 2)].sort(),
+  );
+  expect(await send(200, "GET", file + "?version=1", d.link)).toBe(pdf);
 });
 
 it.each(["expired", "revoked"] as const)(
@@ -1395,10 +1373,13 @@ it.each(["expired", "revoked"] as const)(
     const who = await a.join();
     const [path, unsentPath] = [client(), client()];
     const { commentId } = await send(201, "PUT", path, who, mark);
+    // Nobody comments on the second version.
+    const third = "%PDF-1.5 third";
     await a.upload(other, 200, {}, 2);
+    await a.upload(third, 200, {}, 3);
     await deliver(who);
     // Written and not sent when the share ends.
-    await send(201, "PUT", unsentPath, who, { ...mark, version: 2, body: "Not sent" });
+    await send(201, "PUT", unsentPath, who, { ...mark, version: 3, body: "Not sent" });
     await send(200, "PUT", path, who, { ...mark, body: "Reworded, not sent" });
     const feed = await a.changes();
     if (lifecycle === "revoked") {
@@ -1425,24 +1406,27 @@ it.each(["expired", "revoked"] as const)(
       expect((await send(410, method, route, who, body)).code).toBe(lifecycle);
     expect((await late.upload(pdf, 410)).code).toBe(lifecycle);
     expect((await a.upload(pdf, 410, {}, 2)).code).toBe(lifecycle);
-    expect((await a.upload(pdf, 410, {}, 3)).code).toBe(lifecycle);
+    expect((await a.upload(pdf, 410, {}, 4)).code).toBe(lifecycle);
     const at = { commentId, page: 0, rect: [0, 0, 1, 1], rects: [] };
     expect((await a.place(2, [at], 410)).code).toBe(lifecycle);
-    expect(puts).toBe(2);
+    expect(puts).toBe(3);
     // Stopping again is a no-op, and an expired share stays expired.
     const before = await db.select().from(relayShares);
     await send(204, "POST", a.path + "/revoke", a.author);
     expect(await db.select().from(relayShares)).toEqual(before);
     expect(await a.seen()).toMatchObject({
       status: lifecycle,
-      versions: [versionOf(1), versionOf(2, other)],
+      versions: [versionOf(1), versionOf(2, other), versionOf(3, third)],
     });
     // The author's last pull is what was sent.
     expect(await a.changes()).toEqual(feed);
     expect(feed.changes).toMatchObject([{ type: "participant" }, { comment: { body: "Expand" } }]);
 
+    // Every version's file stays until the purge, with or without a comment on it.
     await runGc(new Date(Date.now() + 29 * day));
-    expect(objects.size).toBe(2);
+    expect([...objects.keys()].sort()).toEqual(
+      [a.key(), a.key(other, 2), a.key(third, 3)].sort(),
+    );
     expect(await db.select().from(relayShares)).toHaveLength(2);
     rejectDelete = true;
     await runGc(new Date(Date.now() + 31 * day));
@@ -1461,7 +1445,7 @@ it.each(["expired", "revoked"] as const)(
     expect((await queue()).sort()).toEqual(
       [a, late].map((share) => [share.shareId + "/", "purge"]).sort(),
     );
-    expect(objects.size).toBe(2);
+    expect(objects.size).toBe(3);
     rejectDelete = false;
     await runGc();
     expect([objects.size, await queue()]).toEqual([0, []]);

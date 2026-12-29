@@ -130,25 +130,25 @@ it("keeps links, PDFs and comments across restarts and gives each run a new deve
         ["Kept", 1, true],
       ]);
 
-      // The link moves to newer versions. The first keeps its file for the comment made on it;
-      // the second has none when the third arrives, and the cleanup removes its file.
-      const [newer, newest] = ["%PDF-1.7 second", "%PDF-1.7 third"];
+      // The link moves to newer versions, and every version keeps its file through the cleanup:
+      // the first, which has a comment, and the second, which has none.
+      const [newer, newest] = ["%PDF-1.7 second", "%PDF-1.7 the third"];
       expect((await upload(second, newer, 2)).status).toBe(200);
-      expect((await stored()).filter((path) => path.startsWith(share.shareId + sep)).sort()).toEqual(
-        [file(1, pdf), file(2, newer)].sort(),
-      );
       expect((await upload(second, newest, 3)).status).toBe(200);
       await second.gc();
       expect((await stored()).filter((path) => path.startsWith(share.shareId + sep)).sort()).toEqual(
-        [file(1, pdf), file(3, newest)].sort(),
+        [file(1, pdf), file(2, newer), file(3, newest)].sort(),
       );
       expect(await (await open()).text()).toBe(newest);
       expect(await (await open("?version=1")).text()).toBe(pdf);
-      expect((await open("?version=2")).status).toBe(404);
+      expect(await (await open("?version=2")).text()).toBe(newer);
+      expect((await open("?version=4")).status).toBe(404);
       const seen = await second.fetch(new Request(origin + "/api/s/share", { headers: link }));
-      expect(((await seen.json()) as ShareGuestView).versions.map((v) => v.pdf !== null)).toEqual(
-        [true, false, true],
-      );
+      expect(((await seen.json()) as ShareGuestView).versions.map((v) => v.pdf.byteSize)).toEqual([
+        pdf.length,
+        newer.length,
+        newest.length,
+      ]);
 
       // The author has nothing of the reviewer until the reviewer sends.
       const changes = async () =>

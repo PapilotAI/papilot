@@ -222,16 +222,14 @@ const guest = Effect.fnUntraced(function* (svc: Service, request: Request, url: 
         } satisfies typeof C.ShareGuestView.Type);
       }
       if (route === "GET /pdf") {
-        // The version asked for, or the latest. One whose file is no longer kept cannot be opened.
+        // The version asked for, or the latest.
         const wanted = url.searchParams.get("version");
         const pdf = yield* versionOf(
           db,
           shareId,
           wanted === null ? undefined : yield* versionNumber(wanted),
         );
-        return pdf?.objectKey
-          ? { objectKey: pdf.objectKey, byteSize: pdf.byteSize }
-          : yield* fail("not_found");
+        return pdf ?? (yield* fail("not_found"));
       }
       if (!asParticipant) return yield* fail("not_found");
       // A session stands for the account's participant and wins over a participant

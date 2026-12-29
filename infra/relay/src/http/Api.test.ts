@@ -176,7 +176,7 @@ describe("client compatibility", () => {
         for (const expiresInDays of [0, 91])
           yield* send("POST", 400, "", JSON.stringify({ title: "a", expiresInDays }));
         const { storedBytesPerAccount, pdfBytes } = SHARE_LIMITS;
-        // `rows` shares, each with a first version of `bytes` whose file is kept, or with none.
+        // `rows` shares, each with a first version of `bytes`, or with none.
         const add = (name: string, rows: number, bytes: number | null, state: string, ends: string) =>
           Effect.promise(async () => {
             await db.execute(sql`insert into relay_shares
@@ -194,14 +194,14 @@ describe("client compatibility", () => {
         yield* add("revoked", 100, null, "revoked", "1 day");
         yield* add("expired", 100, null, "active", "-1 day");
         yield* send("POST", 201);
-        // An ended share's PDF counts until it is purged, and a version whose file was dropped
-        // does not. These leave room for exactly one more link.
-        const room = storedBytesPerAccount - 500 * 1000 - 3 * pdfBytes;
+        // An ended share's PDF counts until it is purged, and so does every version of a share,
+        // not only its first. These leave room for exactly one more link.
+        const room = storedBytesPerAccount - 500 * 1000 - 4 * pdfBytes;
         yield* add("ended", 1, room, "revoked", "1 day");
         yield* Effect.promise(() =>
           db.execute(sql`insert into relay_share_versions
         (share_id, version, object_key, byte_size, sha256, page_count)
-        values ('small1', 2, null, ${pdfBytes}::bigint, repeat('1', 64), 1)`),
+        values ('small1', 2, 'small1-2', ${pdfBytes}::bigint, repeat('1', 64), 1)`),
         );
         yield* send("POST", 201);
         expect((yield* send("POST", 429)).code).toBe("quota_exceeded");

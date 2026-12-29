@@ -342,8 +342,8 @@ export const relayShareVersions = pgTable(
   {
     shareId: shareId(),
     version: integer("version").notNull(),
-    // Null once the file is no longer kept: a later version replaced it while it had no comment.
-    objectKey: text("object_key").unique(),
+    // Every version's file is kept while the share is stored.
+    objectKey: text("object_key").notNull().unique(),
     byteSize: bigint("byte_size", { mode: "number" }).notNull(),
     sha256: digest("sha256"),
     pageCount: integer("page_count").notNull(),

@@ -59,7 +59,7 @@ CREATE TABLE "relay_share_sessions" (
 CREATE TABLE "relay_share_versions" (
 	"share_id" text,
 	"version" integer,
-	"object_key" text UNIQUE,
+	"object_key" text NOT NULL UNIQUE,
 	"byte_size" bigint NOT NULL,
 	"sha256" char(64) NOT NULL,
 	"page_count" integer NOT NULL,

@@ -356,13 +356,12 @@ export const putComment = Effect.fnUntraced(function* (
   if (input.rects.length > limits.rectsPerComment) return yield* fail("too_large");
   if (!validRect(input.rect) || !input.rects.every(validRect))
     return yield* fail("invalid_request");
-  // The version the reviewer has open, which need not be the latest: any whose PDF is kept.
+  // The version the reviewer has open, which need not be the latest.
   const on =
     input.version >= 1 && input.version <= 2147483647
       ? yield* versionOf(db, p.shareId, input.version)
       : null;
-  if (!on || on.objectKey === null || input.page < 0 || input.page >= on.pageCount)
-    return yield* fail("invalid_request");
+  if (!on || input.page < 0 || input.page >= on.pageCount) return yield* fail("invalid_request");
   const [total] = yield* db.select({ n: count() }).from(comments).where(own);
   if (total!.n >= limits.commentsPerParticipant) return yield* fail("quota_exceeded");
   const [created] = yield* db

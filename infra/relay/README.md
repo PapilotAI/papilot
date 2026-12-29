@@ -34,6 +34,8 @@ It uses Relay's Hyperdrive connection, a private R2 bucket per stage and a
 with the account's Connect credentials); the author's Papilot and reviewers then
 talk to the Share Worker with the author key or the link. A link has versions:
 the author uploads the paper again as the next one, and the link stays the same.
+Every version's PDF is kept, and counts toward the account's storage, until the
+link ends and is purged.
 A reviewer's comments reach the author when the reviewer sends them, not as they
 are written. See the [share API and lifecycle](../../docs/share-links.md) for
 the token scopes.

@@ -853,7 +853,7 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
             concurrency: 3,
           });
           const [first] = yield* versions;
-          const winner = files.find((bytes) => sha(bytes) === first!.pdf!.sha256)!;
+          const winner = files.find((bytes) => sha(bytes) === first!.pdf.sha256)!;
           expect(results.map((response) => response.status)).toEqual(
             files.map((bytes) => (bytes === winner ? 200 : 409)),
           );
@@ -866,9 +866,8 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
             200,
           );
 
-          // The next version races the same way, while a reviewer comments on the first. A comment
-          // that was saved keeps the first version's file, and one that came too late is refused:
-          // no comment is left on a version nobody can open.
+          // The next version races the same way, while a reviewer comments on the first, which
+          // takes comments and keeps its file whichever of them comes first.
           const guest = shareOrigin + "/api/s/";
           const joined = yield* handle(
             svc,
@@ -903,33 +902,34 @@ describe.skipIf(pgBinDir === null)("real PostgreSQL logicalDatabase integration"
             { concurrency: 2 },
           );
           const stored2 = (yield* versions)[1]!;
-          const winner2 = next.find((bytes) => sha(bytes) === stored2.pdf!.sha256)!;
+          const winner2 = next.find((bytes) => sha(bytes) === stored2.pdf.sha256)!;
           expect(second.map((response) => response.status)).toEqual(
             next.map((bytes) => (bytes === winner2 ? 200 : 409)),
           );
           expect(yield* versions).toHaveLength(2);
-          const kept = saved.filter((status) => status === 201).length;
-          expect(saved.every((status) => status === 201 || status === 400)).toBe(true);
+          expect(saved).toEqual([201, 201, 201]);
           const rows = yield* Effect.promise(() =>
-            admin.query<{ readonly version: number; readonly object_key: string | null }>(
+            admin.query<{ readonly version: number; readonly object_key: string }>(
               "SELECT version, object_key FROM relay_share_versions WHERE share_id = $1 ORDER BY version",
               [shareId],
             ),
           );
           expect(rows.rows).toEqual([
-            { version: 1, object_key: kept > 0 ? key(winner) : null },
+            { version: 1, object_key: key(winner) },
             { version: 2, object_key: key(winner2, 2) },
           ]);
           const reviewer = yield* handle(svc, new Request(guest + "share", { headers: link }));
           const seen = yield* Effect.promise(() => reviewer.json() as Promise<ShareGuestView>);
-          expect(seen.versions.map((version) => version.pdf !== null)).toEqual([kept > 0, true]);
-          // The author is told the same of both versions either way.
-          expect((yield* versions).map((version) => version.pdf?.sha256)).toEqual([
+          expect(seen.versions.map((version) => version.pdf.byteSize)).toEqual([
+            winner.length,
+            winner2.length,
+          ]);
+          expect((yield* versions).map((version) => version.pdf.sha256)).toEqual([
             sha(winner),
             sha(winner2),
           ]);
-          // Whatever no version names any more is queued, and nothing a version names is.
-          const live = rows.rows.flatMap((row) => (row.object_key === null ? [] : [row.object_key]));
+          // Only what lost a race is queued, and nothing a version names is.
+          const live = rows.rows.map((row) => row.object_key);
           expect(yield* queued).toEqual(
             [...stored.keys()].filter((objectKey) => !live.includes(objectKey)).sort(),
           );
