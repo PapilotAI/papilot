@@ -48,10 +48,17 @@ export function paperReference(raw: string, roots: string[], literal = false): P
 }
 
 // Preserve Markdown structure. Do not inspect links, fenced code, HTML or math.
-// Only file URLs and drive prefixes need a fresh match after CJK prose.
-// Restarting at every CJK character would rescan long paragraphs.
-const inline = /(?:(?<![\p{L}\p{M}\p{N}%_.:/\\@-])|(?=file:\/\/|[a-z]:[\\/])(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]))(?:file:\/\/(?:localhost|\.)?\/)?(?:[a-z]:[\\/]|\/)?(?:[\p{L}\p{M}\p{N}%_.-]+[\\/])*[\p{L}\p{M}\p{N}%_.-]+\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+)?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|(?![\p{L}\p{N}_:/-]))/iu;
+// Start at a prose boundary, never at an unsupported character inside a
+// path. Only file URLs and drive prefixes can restart directly after CJK.
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const referenceStart = /(?<=(?:^|[\s，。！？；：、])[\p{Ps}\p{Pi}"']?|[（【「『“‘])/u;
+const segment = /[\p{L}\p{M}\p{N}%_.+=~&$^-]+/u;
+const inline = new RegExp(
+  String.raw`(?:${referenceStart.source}|(?=file:\/\/|[a-z]:[\\/])(?<=${cjk.source}))` +
+  String.raw`(?:file:\/\/(?:localhost|\.)?\/)?(?:[a-z]:[\\/]|\/)?(?:${segment.source}[\\/])*${segment.source}` +
+  String.raw`\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)(?::|#L)\d+(?:[-–]L?\d+)?` +
+  String.raw`(?=${cjk.source}|(?![\p{L}\p{N}_:/-]))`, 'iu',
+);
 const leadingCjk = new RegExp('^' + cjk.source + '+', 'u');
 const designator = /^(?:[A-Z]\d*|\d+)\./;
 
@@ -100,7 +107,13 @@ function bareReference(value: string, files: PathNode, roots: string[], knownFil
   const prose = /^(?:[已请請]?(?:修改|更新|[阅閱][读讀])|ここ|수정)/u.exec(prefix)?.[0];
   if (prose && start === prose.length && start < prefix.length) return value.slice(start);
   const boundary = covered || prose === prefix || (afterRange && /^[和与與及或]$/.test(prefix));
-  if (rest.startsWith('/')) return boundary || paperReference(rest, roots, true) ? rest : value;
+  if (rest.startsWith('/')) {
+    // Exact directory matches already won above. With a partial listing,
+    // keep a short, ambiguous directory (章节/intro.tex), but treat longer
+    // prose as introducing an absolute path even outside the workspace.
+    const directory = !boundary && /^.{1,2}$/u.test(prefix) && !paperReference(rest, roots, true);
+    return directory ? value : rest;
+  }
   // A standalone designator (附录A.tex) needs a confirmed match.
   if (!afterRange && designator.test(rest)) return value;
   return boundary && /^[a-z0-9]/i.test(rest) ? rest : value;

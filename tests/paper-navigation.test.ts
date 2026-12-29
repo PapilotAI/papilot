@@ -192,7 +192,7 @@ test('worktree references preserve CJK collisions in complete and truncated ment
   assert.equal(large.files!.length, 2000);
   assert.deepEqual(large.files!.filter(file => !file.endsWith('.png')), small.files);
   const labels = long.map(file => file + ':2');
-  for (const listing of [large, { ...small, files: short, filesTruncated: true }]) {
+  for (const listing of [small, large, { ...small, files: short, filesTruncated: true }]) {
     assert.deepEqual(links(labels.join(' · '), listing), labels);
     assert.deepEqual(links('已修改/外部/main.tex:42。已修改/outside.tex:42。', listing), ['/外部/main.tex:42', '/outside.tex:42']);
   }
@@ -200,11 +200,19 @@ test('worktree references preserve CJK collisions in complete and truncated ment
 
 test('unspaced POSIX paths retain the leading slash for workspace scope checks', () => {
   const roots = ['/tmp/paper', '/稿件'];
-  for (const loaded of [false, true]) {
-    for (const path of ['/外部/main.tex:42', '/outside.tex:42']) {
-      const links = linkedPaths('已修改' + path + '。', 'text', ['main.tex', 'outside.tex'], roots, loaded);
+  const files = ['main.tex', 'outside.tex', '章节/intro.tex', '章节/引言.tex', '附录章节/intro.tex'];
+  for (const complete of [false, true]) {
+    for (const [prose, path] of [
+      ['已修改', '/外部/main.tex:42'], ['已修改', '/outside.tex:42'],
+      ['已修改了', '/外部/main.tex:42'], ['请查看', '/outside.tex:42'],
+    ]) {
+      const links = linkedPaths(prose + path + '。', 'text', files, roots, complete);
       assert.deepEqual(links.map(decodeURI), [path]);
       assert.equal(paperReference(links[0], roots), null);
+    }
+    for (const file of ['章节/intro.tex', '章节/引言.tex', '附录章节/intro.tex']) {
+      const links = linkedPaths(file + ':2', 'text', files, roots, complete);
+      assert.deepEqual(paperReference(links[0], roots), { file, lines: [1, 2] });
     }
   }
   for (const path of ['/tmp/paper/main.tex:42', '/稿件/main.tex:42', '/other/file.tex:4', '/etc/hosts.txt:4',
@@ -214,6 +222,19 @@ test('unspaced POSIX paths retain the leading slash for workspace scope checks',
     assert.deepEqual(paperReference(links[0], roots), path.endsWith('main.tex:42') ? { file: 'main.tex', lines: [41, 42] } : null);
   }
   assert.deepEqual(linkedPaths('章节/tmp/main.tex:2', 'text', ['章节/tmp/main.tex'], roots).map(decodeURI), ['章节/tmp/main.tex:2']);
+});
+
+test('punctuation in a bare external path cannot redirect to a local suffix', () => {
+  const roots = ['/tmp/paper'];
+  for (const mark of ['+', '=', '~', '&']) {
+    const path = '/tmp/other' + mark + 'main.tex:7';
+    const links = linkedPaths(path, 'text', ['main.tex'], roots, true);
+    assert.deepEqual(links, [path]);
+    assert.equal(paperReference(links[0], roots), null);
+  }
+  // Unsupported punctuation must not start a fresh match inside a token.
+  assert.deepEqual(linkedPaths('/tmp/other?main.tex:7 /tmp/other|main.tex:7'), []);
+  assert.deepEqual(linkedPaths('See (main.tex:7) and “intro.tex:2”.'), ['main.tex:7', 'intro.tex:2']);
 });
 
 test('explicit path prefixes immediately after CJK prose keep their scope', () => {

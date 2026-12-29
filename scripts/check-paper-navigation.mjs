@@ -21,6 +21,7 @@ const store = new Store(':memory:'), manuscripts = new Manuscripts();
 const noReview = async () => { throw new Error('No review in this fixture'); };
 const workspace = new Workspace(store, new InertAgent(), noReview, Object.fromEntries(AGENT_IDS.filter(id => id !== 'codex').map(id => [id, new InertAgent()])));
 const now = Date.now();
+const punctuated = ['+', '=', '~', '&'].map(mark => '/tmp/other' + mark + 'main.tex:7');
 for (const id of ['paper', 'notes']) {
   const root = path.join(temp, id);
   const document = id === 'paper' ? 'main.tex' : 'notes.md';
@@ -62,7 +63,7 @@ A concluding paragraph.
   store.saveItem({ id: id + ':turn:answer', taskId: id, type: 'assistant', createdAt: now + 1,
     text: id === 'paper' ? '[Results](main.tex:7) · [Discussion](' + url + '#L10) · uncompiled.tex:1 · [outside](file:///private/outside.tex:1)' +
       '\n\n附录A.tex:2 · 章节/引言.tex:2 · 见附录A.tex:2 · 见main.tex:42。请阅读附录A.tex:2 · 已修改B.tex:2。' +
-      '已修改/other/file.tex:4。已修改/外部/main.tex:42。已修改/outside.tex:42。' +
+      '已修改/other/file.tex:4。已修改/外部/main.tex:42。已修改/outside.tex:42。' + punctuated.join(' · ') +
       '\n\n| main.tex:7 | Citation |\n| --- | --- |\n| [Appendix](/tmp/other.tex:8) | refs.bib:2 |' : '[Discussion](notes.md:133)' });
 }
 const listener = { kind: 'local', port: 0, publicOrigin: '', owner: '' };
@@ -97,7 +98,7 @@ try {
   await expect(ref('Discussion')).toBeVisible();
   const bare = page.locator('.message.assistant p', { hasText: '章节/引言.tex:2' });
   const initial = ['附录A.tex:2', '章节/引言.tex:2', '附录A.tex:2', 'main.tex:42'];
-  const external = ['/other/file.tex:4', '/外部/main.tex:42', '/outside.tex:42'];
+  const external = ['/other/file.tex:4', '/外部/main.tex:42', '/outside.tex:42', ...punctuated];
   await expect(bare.locator('.file-reference')).toHaveText([...initial, '请阅读附录A.tex:2', '已修改B.tex:2']);
   await expect(bare.locator('.reference-copy-only')).toHaveText(external);
   listing.resolve();
@@ -381,7 +382,8 @@ try {
     const links = taskPage.locator('.message.assistant .file-reference');
     // The prose prefix on the first link disappears only once the listing has been indexed.
     await expect(links).toHaveText(labels);
-    await expect(taskPage.locator('.message.assistant .reference-copy-only')).toHaveText(copyOnly);
+    const external = taskPage.locator('.message.assistant .reference-copy-only');
+    await expect(external).toHaveText(copyOnly);
     await taskPage.evaluate(() => {
       navigator.clipboard.writeText = async text => { window.copiedPath = text; };
     });
@@ -389,6 +391,10 @@ try {
       const link = links.nth(i);
       await link.hover();
       await link.locator('..').locator('.reference-copy').click();
+      assert.equal(await taskPage.evaluate(() => window.copiedPath), label);
+    }
+    for (const [i, label] of copyOnly.entries()) {
+      await external.nth(i).click();
       assert.equal(await taskPage.evaluate(() => window.copiedPath), label);
     }
     await taskPage.close();
@@ -413,13 +419,15 @@ try {
   store.saveTask({ ...store.task('paper'), id: 'large', name: 'large', worktree: large });
   const labels = ['一.tex:2', '附录A.tex:2', '章节/引言.tex:2', ...long.map(name => name + ':2')];
   store.saveItem({ id: 'large:answer', taskId: 'large', type: 'assistant', createdAt: now,
-    text: '请阅读' + labels.join(' · ') + '。已修改/外部/main.tex:42。已修改/outside.tex:42。' });
+    text: '请阅读' + labels.join(' · ') + '。已修改/外部/main.tex:42。已修改/outside.tex:42。' +
+      '已修改了/外部/main.tex:42。请查看/outside.tex:42。' });
   const response = await page.request.get(new URL('/api/projects/paper/manuscript/completions?mentions=1&taskId=large', page.url()).href);
   const capped = await response.json();
   assert.equal(capped.filesTruncated, true);
   assert.equal(capped.files.length, 2000);
   for (const name of [...short, ...long]) assert.ok(capped.files.includes(name), name);
-  const copyOnly = ['/外部/main.tex:42', '/outside.tex:42'];
+  const copyOnly = ['/外部/main.tex:42', '/outside.tex:42', '/外部/main.tex:42', '/outside.tex:42'];
+  await checkWorktreeCopies('large', labels, copyOnly, { files: capped.files.filter(name => !name.endsWith('.png')), filesTruncated: false });
   await checkWorktreeCopies('large', labels, copyOnly);
   await checkWorktreeCopies('large', labels, copyOnly, { files: ['一.tex', 'A.tex', ...short], filesTruncated: true });
   assert.deepEqual(errors, []);
