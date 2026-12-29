@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { expect } from './playwright.mjs';
 import {
-  card, composer, editCard, items, join, leaveAsks, leavesFreely, live, nameDialog, paperShown, popover, refocus, reviewerName, startHarness, writeNote,
+  addNote, card, composer, deleteButton, editCard, items, join, leaveAsks, leavesFreely, live, nameDialog, paperShown, popover, refocus, reviewerName, startHarness, writeNote,
 } from './share-viewer-fixture.mjs';
 
 const { mock, app, urls, origin, browser, problems, screenshots, openTab, desktop, shot, openPaper } = await startHarness('share-accounts');
@@ -590,12 +590,108 @@ try {
     await signInWith(tab, withAccount(tab));
     await expect.poll(() => lost.claims).toBe(2);
     await expect(items(tab)).toHaveCount(1);
+    // It asks once more per load of the list, not for as long as the answer stays away.
+    await tab.waitForTimeout(400);
+    assert.equal(lost.claims, 2);
     await expect(tab.getByText('Could not load your comments.')).toHaveCount(0);
     assert.equal(lost.participants.size, 0);
     assert.equal(await stored(tab, `papilot-share:${lost.shareId}`), null);
     await editCard(card(tab, note), 'Written as a guest, edited as the account.');
     await expect.poll(() => note.body).toBe('Written as a guest, edited as the account.');
     await second.close();
+
+    // A tab whose own hand-over does not get through still holds the guest another tab handed over. The service no
+    // longer knows that guest, and the comment is the account's: a deletion that is refused is not shown as done.
+    {
+      const TAKEN = 'tok_taken_paper_12345678';
+      const taken = mock.addShare(TAKEN, 'shr_taken01', 'A Guest the Account Took Over');
+      const before = mock.addReviewer(taken, 'Melba Roy');
+      mock.addComment(taken, before, 'Written as a guest, kept by the account.');
+      mock.provider.user = { userId: 'user_melba', name: 'Melba Roy Mouton', email: 'melba.mouton@example.org' };
+      const browserContext = await desktop();
+      const idle = await openTab(browserContext, 'idle guest');
+      await rememberGuest(idle, taken, before);
+      await openPaper(idle, TAKEN);
+      await expect(items(idle)).toHaveCount(1);
+      const handOvers = { asked: 0, refused: true };
+      await idle.route('**/api/s/participants/claim', route => {
+        handOvers.asked += 1;
+        return handOvers.refused ? route.abort('failed') : route.fallback();
+      });
+      const active = await openTab(browserContext, 'signs in');
+      await openPaper(active, TAKEN);
+      await hint(active).getByRole('button', { name: 'Sign in' }).click();
+      await signInWith(active, withAccount(active));
+      await expect(items(active)).toHaveCount(1);
+      assert.equal(taken.participants.size, 0, 'the guest was handed over');
+      // The idle tab hears of the account and asks to hand over, then once more when its list is refused. It does
+      // not go on asking: the list ends in its error.
+      await expect.poll(() => handOvers.asked).toBe(2);
+      await expect(idle.getByText('Could not load your comments.')).toBeVisible();
+      await idle.waitForTimeout(400);
+      assert.equal(handOvers.asked, 2);
+      await deleteButton(items(idle).first()).click();
+      await expect(items(idle).first()).toContainText('Could not delete');
+      await expect(idle.getByText('Note deleted.')).toHaveCount(0);
+      assert.deepEqual(live(taken).map(comment => comment.body), ['Written as a guest, kept by the account.']);
+      // A save that is refused the same way reads the list again, which hands over: the next try saves as the account.
+      await expect.poll(() => handOvers.asked).toBe(3);
+      handOvers.refused = false;
+      await editCard(items(idle).first(), 'Edited once the hand-over got through.');
+      await expect(items(idle).first()).toContainText('Could not save');
+      await expect.poll(() => taken.claims).toBe(2);
+      await expect(idle.getByText('Could not load your comments.')).toHaveCount(0);
+      await items(idle).first().locator('textarea').press('Enter');
+      await expect.poll(() => live(taken)[0].body).toBe('Edited once the hand-over got through.');
+      assert.equal(live(taken)[0].participantId, taken.members.get('user_melba').participantId);
+      await browserContext.close();
+    }
+
+    // A request sent with a session that another tab has since replaced is refused as signed out. The refusal is the
+    // older session's: the account this browser holds now stays, in storage and in both tabs.
+    {
+      const NEWER = 'tok_newer_paper_12345678';
+      const newerShare = mock.addShare(NEWER, 'shr_newer01', 'A Newer Sign-in');
+      mock.provider.user = { userId: 'user_annie', name: 'Annie Easley', email: 'annie.easley@example.org' };
+      const browserContext = await desktop();
+      const first = await openTab(browserContext, 'older session');
+      // Listeners on a window run in the order they were added: this one is ahead of the viewer's, so the tab can be
+      // made deaf to the other tabs later.
+      await first.addInitScript(() => window.addEventListener('storage', event => { if (window.deafToTabs) event.stopImmediatePropagation(); }));
+      await openPaper(first, NEWER);
+      await signInEntry(first).click();
+      await signInWith(first, withAccount(first));
+      await addNote(first, 'Written with the older session.', [0.3, 0.12]);
+      await expect(items(first)).toHaveCount(1);
+      const sessionIn = async page => JSON.parse(await stored(page, 'papilot-share:account'))?.sessionToken;
+      const older = await sessionIn(first);
+      const other = await openTab(browserContext, 'newer session');
+      await openPaper(other, NEWER);
+      await expect(items(other)).toHaveCount(1);
+      // The first tab's next save waits on its way out, while the other tab signs out and in again.
+      let send;
+      const waiting = new Promise(resolve => { send = resolve; });
+      await first.route(/\/api\/s\/comments\/[^/?]+$/, async route => { await waiting; await route.fallback(); }, { times: 1 });
+      await editCard(items(first).first(), 'Edited with the older session.');
+      // The news of another tab's sign-in can reach a tab after the refusal does: here it does not reach it at all.
+      await first.evaluate(() => { window.deafToTabs = true; });
+      await identity(other).click();
+      await nameDialog(other).getByRole('button', { name: 'Sign out' }).click();
+      await expect.poll(() => mock.sessions.has(older)).toBe(false);
+      await signInEntry(other).click();
+      await signInWith(other, withAccount(other));
+      const newer = await sessionIn(other);
+      assert.ok(newer && newer !== older);
+      const refusedSave = first.waitForResponse(response => /\/api\/s\/comments\//.test(response.url()) && response.status() === 401);
+      send();
+      await refusedSave;
+      await expect(items(first).first()).toContainText('You were signed out');
+      assert.equal(await sessionIn(first), newer, 'the newer account is still stored');
+      assert.equal(mock.sessions.has(newer), true);
+      await expect(reviewerName(other)).toHaveText('Annie Easley');
+      assert.equal(live(newerShare)[0].body, 'Written with the older session.');
+      await browserContext.close();
+    }
 
     // The service could not be asked about sign-in when the page loaded: it is asked again when the tab is used.
     const LATE = 'tok_late_paper_123456789';

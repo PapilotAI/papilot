@@ -731,12 +731,18 @@ export function ShareApp() {
     } catch (error) {
       const outcome = await settleFailure(error, session, 'delete');
       if (outcome === 'ended') return;
+      // A guest the service no longer knows may be the account's by now, with the comment still there: the list finds
+      // out, as after a save, and the comment is not shown as deleted.
+      if (outcome === 'missing' && session.auth.participantToken && accountRef.current) {
+        void loadComments();
+        throw new Error(t('Could not delete'));
+      }
       if (outcome !== 'missing') throw new Error(outcome);
     } finally {
       end(clientId);
     }
     if (session.paper === paperRef.current) removeFromList(clientId);
-  }, [begin, end, removeFromList, settleFailure]);
+  }, [accountRef, begin, end, loadComments, removeFromList, settleFailure]);
 
   /**
    * Makes sure the paper has a reviewer before a first comment is saved. Signed in, they join as the account, under
@@ -873,13 +879,13 @@ export function ShareApp() {
     // One comment travels. Whatever else is unsaved does not: a second comment beside the one in the banner, a draft.
     if ((Object.keys(busyRef.current).length || unsavedTexts.current(pending || null).length) && !window.confirm(t('Sign in now? Your unsaved text will be lost.'))) return;
     leavingRef.current = true;
+    tripDropRef.current = false;
     setLeaving(true);
     const trip: SignInTrip = { state: randomSecret(16), verifier: randomSecret(32), linkToken, ...(pending ? { pending } : {}) };
     const url = await signInUrl(signIn, trip, window.location.origin).catch(() => null);
     if (!url || !writeSignInTrip(trip)) {
       leavingRef.current = false;
       setLeaving(false);
-    tripDropRef.current = false;
       setSignInError(t('Sign-in is not available in this browser.'));
       return;
     }
@@ -1151,7 +1157,8 @@ export function ShareApp() {
     <div className="share-banner" role="alert">
       <Icon name="info" size={14}/>
       <span>{notice}</span>
-      <button type="button" className="icon-button" aria-label={t('Close')} onClick={() => setNotice('')}>
+      {/* The button goes with its notice: the keyboard is given the comments button, as when the banner below goes. */}
+      <button type="button" className="icon-button" aria-label={t('Close')} onClick={() => { setNotice(''); toggleRef.current?.focus(); }}>
         <Icon name="close" size={14}/>
       </button>
     </div>
