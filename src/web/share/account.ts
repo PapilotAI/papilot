@@ -50,8 +50,11 @@ export interface SignInTrip {
   linkToken: string;
   pending?: PendingComment;
 }
-/** What is left of a trip once its answer came: the paper this tab belongs to, should the provider answer again. */
-interface SpentTrip { linkToken: string }
+/**
+ * What is left of a trip once its answer came: the paper this tab belongs to, should the provider answer again, and
+ * the comment that came back until the page has saved or dropped it, should the page be loaded again before that.
+ */
+interface SpentTrip { linkToken: string; pending?: PendingComment }
 
 // sessionStorage belongs to the tab, so another tab's sign-in neither sees nor replaces this one.
 function tabStorage(): Storage | null {
@@ -97,8 +100,8 @@ function readSignInTrip(): SignInTrip | SpentTrip | null {
   try {
     const stored = JSON.parse(tabStorage()?.getItem(SIGN_IN_STORAGE_KEY) ?? 'null') as Partial<SignInTrip> | null;
     if (!stored || typeof stored.linkToken !== 'string' || !isValidLinkToken(stored.linkToken)) return null;
-    if (typeof stored.state !== 'string' || !stored.state || typeof stored.verifier !== 'string' || !stored.verifier) return { linkToken: stored.linkToken };
     const pending = readPending(stored.pending);
+    if (typeof stored.state !== 'string' || !stored.state || typeof stored.verifier !== 'string' || !stored.verifier) return { linkToken: stored.linkToken, ...(pending ? { pending } : {}) };
     return { state: stored.state, verifier: stored.verifier, linkToken: stored.linkToken, ...(pending ? { pending } : {}) };
   } catch {
     return null;
@@ -112,7 +115,9 @@ function readSignInTrip(): SignInTrip | SpentTrip | null {
  */
 export function keepSignInTripComment(): void {
   const trip = readSignInTrip();
-  if (trip && 'pending' in trip) writeSignInTrip({ state: trip.state, verifier: trip.verifier, linkToken: trip.linkToken });
+  if (!trip?.pending) return;
+  const { pending: _stays, ...rest } = trip;
+  writeSignInTrip(rest);
 }
 
 /**
@@ -129,9 +134,10 @@ export interface SignInArrival { code: string | null; verifier: string; failed: 
  * and its query is dropped unread.
  *
  * An answer ends the trip. Coming back without one (Back from the provider's page) does not: that page is one
- * Forward away in this tab, so the trip stays for its answer, with the comment until the page says it stays there
- * (`keepSignInTripComment`). Once ended, the trip still names its paper, so an answer the provider sends again (Back
- * to its page after signing in, which sends the browser on) shows the paper rather than a page without a link.
+ * Forward away in this tab, so the trip stays for its answer. Either way the comment stays with it until the page
+ * says it is saved or stays there (`keepSignInTripComment`), so a page loaded again before that still has it. Once
+ * ended, the trip still names its paper, so an answer the provider sends again (Back to its page after signing in,
+ * which sends the browser on) shows the paper rather than a page without a link, and is not exchanged.
  */
 export function takeSignInArrival(): SignInArrival | null {
   const trip = readSignInTrip();
@@ -146,8 +152,10 @@ export function takeSignInArrival(): SignInArrival | null {
     return null;
   }
   if (answered) window.history.replaceState(null, '', `${window.location.pathname}#${trip.linkToken}`);
-  if (!('state' in trip)) return null;
-  if (answered) writeSignInTrip({ linkToken: trip.linkToken });
+  // An ended trip exchanges nothing more. A comment it still holds was not saved before the page was loaded again
+  // (the paper failed to load on the way back, and the reviewer reloaded): it waits to be saved, as on the first return.
+  if (!('state' in trip)) return trip.pending ? { code: null, verifier: '', failed: false, pending: trip.pending } : null;
+  if (answered) writeSignInTrip({ linkToken: trip.linkToken, ...(trip.pending ? { pending: trip.pending } : {}) });
   const code = query.get('code');
   const matched = Boolean(code) && query.get('state') === trip.state;
   return {

@@ -132,6 +132,19 @@ export function ShareApp() {
   // Set while the page leaves to sign in. Nothing asks whether to leave: what is unsaved travels with the trip.
   const leavingRef = useRef(false);
   const [leaving, setLeaving] = useState(false);
+  // A comment taken back into its composer while the page was leaving to sign in. See closeNameDialog.
+  const tripDropRef = useRef(false);
+  const leaveTimerRef = useRef(0);
+  /** The page that was leaving to sign in is still here: sign-in is offered again, and what stayed no longer travels. */
+  const stayedFromSignIn = useCallback(() => {
+    // Said once per leaving: the wait for a page that came back early does not end the next one.
+    window.clearTimeout(leaveTimerRef.current);
+    leavingRef.current = false;
+    setLeaving(false);
+    if (!tripDropRef.current) return;
+    tripDropRef.current = false;
+    keepSignInTripComment();
+  }, []);
   const [hintDismissed, setHintDismissed] = useState(signInHintDismissed);
   // A first comment that came back from signing in and is not saved yet. `saving`: its save, or the name it waits for, is under way.
   const [resumed, setResumed, resumedRef] = useLatest<(PendingComment & { error?: string; saving?: boolean }) | null>(arrival?.pending ?? null);
@@ -209,7 +222,7 @@ export function ShareApp() {
   }, []);
 
   // Text the reviewer wrote that is not saved, read when something is about to replace the paper.
-  const unsavedTexts = useRef<() => string[]>(() => []);
+  const unsavedTexts = useRef<(carried?: PendingComment | null) => string[]>(() => []);
 
   // A link pasted into the address bar, or reached with Back, opens like any other. The browser does not ask before
   // such a change as it does before leaving the page, so the viewer asks, and stays on the paper unless told to go.
@@ -239,8 +252,13 @@ export function ShareApp() {
     joinRef.current = null;
     waitingRef.current = null;
     // Back in its composer, where its text can change: a trip to sign in no longer brings it back as it was. One
-    // that came back from a trip waits in its banner as it is, and still travels.
-    if (waiting && !resumedRef.current) keepSignInTripComment();
+    // that came back from a trip waits in its banner as it is, and still travels. So does one whose page is on its
+    // way to the provider: closing the dialog does not stop the page, and the comment comes off the trip only once
+    // the page is known to have stayed.
+    if (waiting && !resumedRef.current) {
+      if (leavingRef.current) tripDropRef.current = true;
+      else keepSignInTripComment();
+    }
     // No message: the comment stays in its composer, as the reviewer left it.
     waiting?.reject(new Error(''));
   }, []);
@@ -619,8 +637,7 @@ export function ShareApp() {
     // back. The provider's page is one Forward away, so the trip stays for its answer.
     const onShow = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
-      leavingRef.current = false;
-      setLeaving(false);
+      stayedFromSignIn();
       syncAccount();
     };
     window.addEventListener('storage', onStorage);
@@ -629,7 +646,7 @@ export function ShareApp() {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('pageshow', onShow);
     };
-  }, [accountRef, adoptReviewer, reviewerRef, shareRef, syncAccount]);
+  }, [accountRef, adoptReviewer, reviewerRef, shareRef, stayedFromSignIn, syncAccount]);
 
   /** Starts a comment's request, or returns null while it has one in flight or the paper has no reviewer. */
   const begin = useCallback((clientId: string, kind: CommentBusy): Session | null => {
@@ -853,7 +870,8 @@ export function ShareApp() {
     const linkToken = tokenRef.current;
     if (!signIn || !linkToken || leavingRef.current) return;
     const pending = waitingRef.current ?? (resumedRef.current && { clientId: resumedRef.current.clientId, mark: resumedRef.current.mark });
-    if (!pending && (Object.keys(busyRef.current).length || unsavedTexts.current().length) && !window.confirm(t('Sign in now? Your unsaved text will be lost.'))) return;
+    // One comment travels. Whatever else is unsaved does not: a second comment beside the one in the banner, a draft.
+    if ((Object.keys(busyRef.current).length || unsavedTexts.current(pending || null).length) && !window.confirm(t('Sign in now? Your unsaved text will be lost.'))) return;
     leavingRef.current = true;
     setLeaving(true);
     const trip: SignInTrip = { state: randomSecret(16), verifier: randomSecret(32), linkToken, ...(pending ? { pending } : {}) };
@@ -861,16 +879,14 @@ export function ShareApp() {
     if (!url || !writeSignInTrip(trip)) {
       leavingRef.current = false;
       setLeaving(false);
+    tripDropRef.current = false;
       setSignInError(t('Sign-in is not available in this browser.'));
       return;
     }
     window.location.assign(url);
     // A navigation the reviewer stopped leaves this page as it is, and no event says so: sign-in is offered again.
-    window.setTimeout(() => {
-      leavingRef.current = false;
-      setLeaving(false);
-    }, SIGN_IN_LEAVE_MS);
-  }, [busyRef, resumedRef, signIn]);
+    leaveTimerRef.current = window.setTimeout(stayedFromSignIn, SIGN_IN_LEAVE_MS);
+  }, [busyRef, resumedRef, signIn, stayedFromSignIn]);
 
   /** Signs out here and on the service. The reviewer's comments stay with the paper, under their account. */
   const signOut = useCallback(() => {
@@ -1081,10 +1097,14 @@ export function ShareApp() {
   const pdfNotes = useMemo(() => comments.map((comment, index) => ({ note: commentToAnnotation(comment), number: index + 1 })), [comments]);
 
   const shownCards = comments.flatMap(comment => cards[comment.clientId] ?? []);
-  unsavedTexts.current = () => {
+  // Every text that is not saved, or, with `carried`, every one but the comment a trip to sign in takes along.
+  unsavedTexts.current = carried => {
     const edits = commentsRef.current.flatMap(({ clientId }) => [cardsRef.current[clientId]?.edit, pdfDraftsRef.current[clientId]].filter(edited));
-    // A comment that came back from signing in is in no editor: it counts until it is saved or discarded.
-    return [...edits.map(edit => edit.text), newNoteText(), resumedRef.current?.mark.body ?? ''].filter(text => text);
+    // A comment that came back from signing in is in no editor: it counts until it is saved or discarded. The comment
+    // carried is that one, or else the new one whose composer is waiting for a name.
+    const banner = resumedRef.current;
+    const bannerCarried = Boolean(carried && banner && carried.clientId === banner.clientId);
+    return [...edits.map(edit => edit.text), carried && !bannerCarried ? '' : newNoteText(), bannerCarried ? '' : banner?.mark.body ?? ''].filter(text => text);
   };
   // Leaving the page asks first while a save is in flight or text is not saved. The listener is there only when one of
   // them may be so.

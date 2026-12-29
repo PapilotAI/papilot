@@ -102,7 +102,8 @@ try {
     assert.equal(mock.exchanges, 1);
     const asked = mock.provider.requests.at(-1);
     assert.deepEqual([asked.redirect_uri, asked.scope, asked.response_type, asked.code_challenge_method], [`${origin}/`, 'openid profile email', 'code', 'S256']);
-    assert.deepEqual(await trip(page), { linkToken: TOKEN }, 'the trip is used once: its secrets are gone, and it names its paper');
+    // The trip is used once: its secrets are gone, and once the comment is saved it only names its paper.
+    await expect.poll(() => trip(page)).toEqual({ linkToken: TOKEN });
     assert.deepEqual(Object.keys(JSON.parse(await stored(page, 'papilot-share:account'))).sort(), ['email', 'name', 'sessionToken']);
     assert.equal(await stored(page, `papilot-share:${share.shareId}`), null, 'an account keeps no participant token');
     await expect(hint(page)).toHaveCount(0);
@@ -359,13 +360,29 @@ try {
     await nameDialog(page).getByRole('button', { name: 'Close' }).click();
     await expect(resumed(page)).toContainText('Your comment is not saved yet.');
     await expect(resumed(page).locator('q')).toHaveText('A comment that travels with the reviewer.');
+    // The dialog opened by itself, so closing it has no control to return to: focus goes to the comment's own action.
+    await expect(resumed(page).getByRole('button', { name: 'Save comment' })).toBeFocused();
+
+    // A second comment is written while the first waits in its banner. Only one travels, so signing in from the
+    // second one's dialog asks first, and the reviewer stays.
+    await writeNote(page, 'A second comment, written next.', [0.5, 0.3]);
+    await composer(page).press('Enter');
+    const asked = [];
+    page.once('dialog', dialog => { asked.push(dialog.message()); void dialog.dismiss(); });
+    await withAccount(page).click();
+    await expect.poll(() => asked).toEqual(['Sign in now? Your unsaved text will be lost.']);
+    await expect(withAccount(page)).toBeVisible();
+    assert.equal(await address(page), `/#${TOKEN}`);
+    // It is saved under a name, and the first one, back in its banner, after it under the same.
+    await join(page, 'Mary Jackson');
+    await expect(items(page)).toHaveCount(1);
+    await expect(resumed(page).locator('q')).toHaveText('A comment that travels with the reviewer.');
     assert.equal(await leaveAsks(page), true, 'the comment is still unsaved');
     await shot(page, '12-comment-waiting');
     await resumed(page).getByRole('button', { name: 'Save comment' }).click();
-    await join(page, 'Mary Jackson');
-    await expect(items(page)).toHaveCount(1);
+    await expect(items(page)).toHaveCount(2);
     await expect(resumed(page)).toHaveCount(0);
-    assert.deepEqual(live(share).map(comment => comment.body), ['A comment that travels with the reviewer.']);
+    assert.deepEqual(live(share).map(comment => comment.body).sort(), ['A comment that travels with the reviewer.', 'A second comment, written next.']);
     assert.equal(share.members.size, 0);
     await leavesFreely(page);
 
@@ -385,6 +402,8 @@ try {
     await nameDialog(page).getByRole('button', { name: 'Close' }).click();
     await resumed(page).getByRole('button', { name: 'Discard' }).click();
     await expect(resumed(page)).toHaveCount(0);
+    // The banner went with its buttons: focus is on the comments button, not on the page.
+    await expect(page.locator('.share-comments-toggle')).toBeFocused();
     await leavesFreely(page);
     assert.equal(live(back).length, 0);
     assert.equal(mock.exchanges, exchanges);
@@ -420,7 +439,8 @@ try {
       await expect(reviewerName(tab)).toHaveText('Mae Jemison');
       assert.equal(await address(tab), `/#${FORWARD}`);
       assert.deepEqual(live(forward).map(comment => [comment.body, comment.participantId]), [['Written before going back and forward.', forward.members.get(mae.userId).participantId]]);
-      assert.deepEqual(await trip(tab), { linkToken: FORWARD }, 'the answer ended the trip');
+      // The answer ended the trip, and the saved comment is off it.
+      await expect.poll(() => trip(tab)).toEqual({ linkToken: FORWARD });
 
       // The provider answers once more (Back to its page, which sends the browser on): nothing is exchanged, and the
       // tab shows its paper, not a page without a link.
@@ -445,6 +465,25 @@ try {
     await withAccount(stopped).click();
     await expect(nameDialog(stopped).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
     await stopped.clock.runFor(8000);
+    await expect(withAccount(stopped)).toBeVisible();
+    // The page stayed, and its dialog is closed: the comment is back in its composer and travels no more.
+    assert.equal('pending' in (await trip(stopped)), true);
+    await stopped.keyboard.press('Escape');
+    await expect(nameDialog(stopped)).toHaveCount(0);
+    await expect.poll(async () => 'pending' in (await trip(stopped))).toBe(false);
+    await expect(composer(stopped)).toHaveValue('Written before a stopped navigation.');
+    await composer(stopped).press('Enter');
+    // Again, and this time the dialog is closed while the page is on its way. Closing it does not stop the page, so
+    // the comment still travels, until the page is known to have stayed.
+    await withAccount(stopped).click();
+    await expect(nameDialog(stopped).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
+    await stopped.keyboard.press('Escape');
+    await expect(nameDialog(stopped)).toHaveCount(0);
+    assert.equal('pending' in (await trip(stopped)), true, 'a comment whose page may still leave travels with it');
+    await stopped.clock.runFor(8000);
+    await expect.poll(async () => 'pending' in (await trip(stopped))).toBe(false);
+    await expect(composer(stopped)).toHaveValue('Written before a stopped navigation.');
+    await composer(stopped).press('Enter');
     await expect(withAccount(stopped)).toBeVisible();
     // The comment is still in its composer, and can be saved under a name.
     await join(stopped, 'Dorothy Vaughan');
@@ -505,12 +544,28 @@ try {
     await expect(page.getByRole('heading', { name: 'Could not load this paper' })).toBeVisible();
     assert.equal(await leaveAsks(page), true, 'the comment still counts as unsaved');
     assert.equal(live(retry).length, 0);
+    // The answer ended the trip, and the comment is still with it: a reload of this screen, which a browser may not
+    // ask about, brings it back to be saved. Nothing is exchanged again.
+    assert.equal('pending' in (await trip(page)), true);
+    const exchangedBefore = mock.exchanges;
+    asked = 0;
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.getByRole('heading', { name: 'Could not load this paper' })).toBeVisible();
+    assert.equal(mock.exchanges, exchangedBefore);
+    assert.equal(await leaveAsks(page), true, 'the comment came back with the page');
     await page.getByRole('button', { name: 'Try again' }).click();
     await paperShown(page);
     await expect(items(page)).toHaveCount(1);
     await expect(resumed(page)).toHaveCount(0);
     assert.deepEqual(live(retry).map(comment => [comment.body, comment.participantId]), [['Written before a failed way back.', retry.members.get(evelyn.userId).participantId]]);
     await leavesFreely(page);
+    // Saved once, and off the trip: another reload saves nothing again.
+    await expect.poll(() => trip(page)).toEqual({ linkToken: RETRY });
+    const writes = retry.writes.length;
+    await page.reload({ waitUntil: 'networkidle' });
+    await paperShown(page);
+    await expect(items(page)).toHaveCount(1);
+    assert.equal(retry.writes.length, writes);
     await context.close();
 
     // The hand-over of a guest reaches the service and its answer is lost. The guest's token has ended, so the

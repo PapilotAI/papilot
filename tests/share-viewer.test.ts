@@ -488,12 +488,21 @@ test('coming back from signing in gives the code with the trip the tab left with
   assert.equal(writeSignInTrip({ ...trip, pending }), true);
   assert.deepEqual(takeSignInArrival(), { code: 'code-1', verifier: 'verifier-1', failed: false, pending });
   assert.equal(page.address(), `/#${LINK}`, 'the link is back in the address and the answer is out of it');
-  // The trip is used once: its secrets and its comment are gone, and what is left names the paper.
-  assert.deepEqual([...items.values()].map(value => JSON.parse(value)), [{ linkToken: LINK }]);
+  // The trip is used once: its secrets are gone. What is left names the paper, and holds the comment until the page
+  // has saved it: the paper may fail to load on the way back, and a page loaded again then still has the comment.
+  const kept = () => [...items.values()].map(value => JSON.parse(value));
+  assert.deepEqual(kept(), [{ linkToken: LINK, pending }]);
+  assert.deepEqual(takeSignInArrival(), { code: null, verifier: '', failed: false, pending }, 'a reload brings the comment and no code');
+  // The provider answers again before that (Back to its page after signing in, which sends the browser on): nothing
+  // is exchanged, the comment still waits, and the tab shows its paper rather than a page without a link.
+  page = usePage('https://share.papilot.ai/?code=code-2&state=state-1');
+  assert.deepEqual(takeSignInArrival(), { code: null, verifier: '', failed: false, pending });
+  assert.equal(page.address(), `/#${LINK}`);
+  // The page saved the comment: nothing is brought again, by a reload or by the provider's answer.
+  keepSignInTripComment();
+  assert.deepEqual(kept(), [{ linkToken: LINK }]);
+  page = usePage(`https://share.papilot.ai/#${LINK}`);
   assert.equal(takeSignInArrival(), null);
-
-  // The provider answers again (Back to its page after signing in, which sends the browser on): nothing is
-  // exchanged, and the tab shows its paper rather than a page without a link.
   page = usePage('https://share.papilot.ai/?code=code-2&state=state-1');
   assert.equal(takeSignInArrival(), null);
   assert.equal(page.address(), `/#${LINK}`);
@@ -512,7 +521,7 @@ test('an answer that is not the one the tab asked for is not a code', () => {
   writeSignInTrip({ ...trip, pending });
   assert.deepEqual(takeSignInArrival(), { code: null, verifier: 'verifier-1', failed: true, pending });
   assert.equal(page.address(), `/#${LINK}`);
-  assert.deepEqual(kept(), [{ linkToken: LINK }]);
+  assert.deepEqual(kept(), [{ linkToken: LINK, pending }]);
 
   // The provider refused.
   usePage('https://share.papilot.ai/?error=access_denied&state=state-1');
@@ -531,7 +540,7 @@ test('an answer that is not the one the tab asked for is not a code', () => {
   assert.deepEqual(takeSignInArrival(), { code: null, verifier: 'verifier-1', failed: false, pending });
   usePage('https://share.papilot.ai/?code=code-1&state=state-1');
   assert.deepEqual(takeSignInArrival(), { code: 'code-1', verifier: 'verifier-1', failed: false, pending });
-  assert.deepEqual(kept(), [{ linkToken: LINK }]);
+  assert.deepEqual(kept(), [{ linkToken: LINK, pending }]);
 });
 
 test('a comment that stays on the page no longer travels with the trip', () => {
@@ -545,6 +554,10 @@ test('a comment that stays on the page no longer travels with the trip', () => {
     keepSignInTripComment();
     assert.deepEqual(kept(), [stored]);
   }
+  // A trip whose answer came holds the comment until the page has saved it or let it go.
+  writeSignInTrip({ linkToken: LINK, pending });
+  keepSignInTripComment();
+  assert.deepEqual(kept(), [{ linkToken: LINK }]);
   // The navigation was stopped and the reviewer saved the comment here, under a name. A reload must not save the
   // text it had then over what it is now; an answer that still comes signs them in.
   writeSignInTrip({ ...trip, pending });
