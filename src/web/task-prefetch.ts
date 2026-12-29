@@ -343,13 +343,19 @@ export class NoteResultsCache {
     this.listeners.get(taskId)?.forEach(listener => listener.onReturn?.(pending));
     return (result?: NoteReturnState, error?: string) => {
       if (this.returns.get(taskId)?.get(id) !== pending) return;
-      const update = result
-        ? { note: { ...note, returned: result.returned, undoReturnAt: result.undoReturnAt }, pending: false }
-        : error ? { note: previous?.note ?? note, pending: false, error } : previous;
+      // A GET may already have confirmed the requested disposition in another
+      // session. Retire the pending action without rolling back that receipt.
+      const confirmed = pending.note.returned === !note.returned;
+      let update: ReturnUpdate | undefined;
+      if (result) {
+        update = { note: { ...note, returned: result.returned, undoReturnAt: result.undoReturnAt }, pending: false };
+      } else if (!confirmed) {
+        update = error ? { note: pending.note, pending: false, error } : previous;
+      }
       if (update) notes.set(id, update);
       else notes.delete(id);
       if (!notes.size) this.returns.delete(taskId);
-      this.listeners.get(taskId)?.forEach(listener => listener.onReturn?.(update ?? { note, pending: false }));
+      this.listeners.get(taskId)?.forEach(listener => listener.onReturn?.(update ?? { note: pending.note, pending: false }));
       if (result) this.invalidateNoteResults(taskId);
     };
   }
@@ -367,9 +373,12 @@ export class NoteResultsCache {
     const notes = this.returns.get(taskId);
     if (!notes) return;
     for (const [id, update] of notes) {
-      if (update.pending) continue;
+      const fresh = result.notes.find(item => item.note.id === id);
+      if (update.pending) {
+        if (fresh) update.note = fresh;
+        continue;
+      }
       if (update.error) {
-        const fresh = result.notes.find(item => item.note.id === id);
         if (fresh && fresh.returned === update.note.returned) {
           update.note = fresh;
           continue;
@@ -439,9 +448,11 @@ export class NoteResultsCache {
   }
 }
 
+type TimelinePrefetchResult = { ok: true } | { ok: false; error: unknown } | void;
+
 interface InFlightPrefetch {
   controller: AbortController;
-  timeline?: Promise<void>;
+  timeline?: Promise<TimelinePrefetchResult>;
   leaveTimer: ReturnType<typeof setTimeout> | null;
   promoted: boolean;
 }
@@ -540,7 +551,7 @@ export class TaskPrefetcher {
     }
   }
 
-  getInFlight(taskId: string): Promise<void> | undefined {
+  getInFlight(taskId: string): Promise<TimelinePrefetchResult> | undefined {
     return this.inFlight.get(taskId)?.timeline;
   }
 
@@ -616,7 +627,7 @@ export class TaskPrefetcher {
       if (entry.leaveTimer !== null) clearTimeout(entry.leaveTimer);
       this.inFlight.delete(taskId);
     };
-    entry.timeline = (async () => {
+    entry.timeline = (async (): Promise<TimelinePrefetchResult> => {
       try {
         const items = await this.callbacks.loadTimeline(taskId, controller.signal);
         if (controller.signal.aborted || !items) return finish();
@@ -625,12 +636,15 @@ export class TaskPrefetcher {
         if (this.callbacks.loadNoteResults && hasNoteResultItems(items) && (entry.promoted || this.callbacks.canPrefetch(taskId))) {
           entry.timeline = undefined;
           void this.callbacks.loadNoteResults(taskId, items, meta, controller.signal).then(finish, finish);
-          return;
+        } else {
+          finish();
         }
-      } catch {
-        // Speculation must never raise error toasts or alter offline UI.
+        return { ok: true };
+      } catch (error) {
+        finish();
+        // Only the selected chat owns an error. A hover has no UI to update.
+        if (entry.promoted && !controller.signal.aborted) return { ok: false, error };
       }
-      finish();
     })();
   }
 }

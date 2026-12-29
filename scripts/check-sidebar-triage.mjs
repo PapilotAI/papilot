@@ -431,6 +431,83 @@ async function checkSelectDuringReturn(pendingRead, failure) {
   }
 }
 
+async function checkConcurrentReturn(getFirst) {
+  const { context, page, holds, note, log } = await secondaryChat('t-notes');
+  const toggle = page.locator('[data-pane="chat:t-notes"] .note-return-toggle');
+  const error = page.locator('.note-return-error[role="alert"]');
+  const post = Promise.withResolvers(), get = Promise.withResolvers();
+  holds.returnNote = post.promise;
+  try {
+    await expect(toggle).toHaveAccessibleName('Note 1 · Return to manuscript');
+    await toggle.click();
+    await expect.poll(() => log.returns).toBe(1);
+    // Another session completes the Return before the primary chat reads it.
+    note.returned = true;
+    note.undoReturnAt = now;
+    holds.notes = get.promise;
+    await page.locator('[data-task="t-notes"] .task-link').press('Enter');
+    await expect.poll(() => log.noteResults.length).toBe(2);
+    await expect(toggle).toHaveAttribute('aria-busy', 'true');
+    if (getFirst) {
+      get.resolve();
+      await expect(toggle).toHaveAccessibleName('Note 1 · Undo return to manuscript');
+      await expect(toggle).toHaveAttribute('aria-busy', 'true');
+      post.resolve('fail');
+    } else {
+      post.resolve('fail');
+      await expect(error).toHaveText('Retry the return.');
+      get.resolve();
+    }
+    await expect(toggle).toBeEnabled();
+    await expect(toggle).toHaveAccessibleName('Note 1 · Undo return to manuscript');
+    await expect(error).toHaveCount(0);
+    assert.equal(log.returns, 1);
+  } finally {
+    post.resolve();
+    get.resolve();
+    await context.close();
+  }
+}
+
+async function checkFailedIncrementalPrefetch() {
+  const { context, page, holds, itemsByTask } = await setupFixture();
+  const row = page.locator('[data-task="t-top"]');
+  const retry = page.getByRole('button', { name: 'Retry conversation' });
+  const failed = () => page.waitForResponse(res => res.url().endsWith('/t-top/items?since=rev-top-1') && res.status() === 503);
+  const pending = Promise.withResolvers();
+  try {
+    await expect(page.getByText('Abstract tightened.')).toBeVisible();
+    await page.locator('[data-task="t-older"] .task-link').press('Enter');
+    await expect(page.getByText('Theorem 4 checked.')).toBeVisible();
+    itemsByTask['t-top'].revision = 'rev-top-2';
+    itemsByTask['t-top'].items[0].text = 'Updated abstract.';
+    holds.items.set('t-top', { fail: true });
+    const hover = failed();
+    await row.hover();
+    await (await hover).finished();
+    await afterRender(page);
+    await expect(page.getByText('Timeline unavailable')).toHaveCount(0);
+    await expect(retry).toHaveCount(0);
+    await expect(page.getByText('Theorem 4 checked.')).toBeVisible();
+
+    holds.items.set('t-top', { once: true, fail: true, promise: pending.promise });
+    const selected = failed();
+    await row.locator('.task-link').click();
+    await expect(row).toHaveClass(/\bactive\b/);
+    await expect(page.getByText('Abstract tightened.')).toBeVisible();
+    pending.resolve();
+    await (await selected).finished();
+    await expect(page.locator('.conversation-error[role="alert"]')).toContainText('Timeline unavailable');
+    await expect(retry).toBeVisible();
+    await retry.click();
+    await expect(page.getByText('Updated abstract.')).toBeVisible();
+    await expect(page.locator('.conversation-error')).toHaveCount(0);
+  } finally {
+    pending.resolve();
+    await context.close();
+  }
+}
+
 async function checkPartialRace(hoverFirst, finalFirst, failRecovery = false) {
   const { context, page, snapshot, holds, itemsByTask, log } = await secondaryChat('t-older');
   const chat = page.locator('[data-pane="chat:t-older"]');
@@ -674,6 +751,9 @@ async function checkUndoContext() {
 }
 
 try {
+  await checkConcurrentReturn(true);
+  await checkConcurrentReturn(false);
+  await checkFailedIncrementalPrefetch();
   await checkPendingNotes();
   await checkExpiredNotes(true);
   await checkExpiredNotes(false);

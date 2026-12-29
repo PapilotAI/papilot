@@ -1509,21 +1509,20 @@ function App() {
     },
   }));
   const refreshTimeline = useCallback(async (selection: string): Promise<void> => {
-    const pendingPrefetch = taskPrefetcher.getInFlight(selection);
-    if (pendingPrefetch) {
-      if (selectedRef.current === selection && !timelineStore.has(selection)) setItemsLoading(true);
-      await pendingPrefetch;
-      if (selectedRef.current !== selection) return;
-      const prefetched = timelineStore.get(selection);
-      if (prefetched && !timelineStore.needsResync(selection)) {
-        setTimeline(current => current.taskId === selection && current.items === prefetched ? current : { taskId: selection, items: prefetched });
-        setTimelineError(error => error.taskId === selection && !error.message ? error : { taskId: selection, message: '' });
-        setItemsLoading(false);
-        return;
-      }
-    }
     if (selectedRef.current === selection && !timelineStore.has(selection)) setItemsLoading(true);
     try {
+      const pendingPrefetch = taskPrefetcher.getInFlight(selection);
+      if (pendingPrefetch) {
+        const outcome = await pendingPrefetch;
+        if (selectedRef.current !== selection) return;
+        if (outcome?.ok === false) throw outcome.error;
+        const prefetched = timelineStore.get(selection);
+        if (outcome?.ok && prefetched && !timelineStore.needsResync(selection)) {
+          setTimeline(current => current.taskId === selection && current.items === prefetched ? current : { taskId: selection, items: prefetched });
+          setTimelineError(error => error.taskId === selection && !error.message ? error : { taskId: selection, message: '' });
+          return;
+        }
+      }
       await timelineRequest.run(selection, signal => readTimeline(timelineStore, selection, signal, () => selectedRef.current), applied => {
         if (applied.status === 'applied' && selectedRef.current === selection) {
           if (applied.changed) setTimeline({ taskId: selection, items: applied.items });

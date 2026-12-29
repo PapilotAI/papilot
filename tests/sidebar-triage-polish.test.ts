@@ -409,6 +409,35 @@ test('TaskPrefetcher honors hover delay, immediate pointerdown, leave grace, for
   assert.equal(PREFETCH_LEAVE_GRACE_MS, 1000);
 });
 
+test('an incremental hover failure stays silent and a promoted retry reports the failure despite cached items', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = new TimelineCacheStore();
+  const items = [makeItem('a', 'draft', 'Draft')];
+  store.applyResponse('a', store.prepareRequest('a'), { revision: '1', items });
+  const error = new Error('Timeline unavailable');
+  const prefetcher = new TaskPrefetcher({
+    canPrefetch: () => true,
+    loadTimeline: async (id, signal) => {
+      await store.read(id, signal, async since => {
+        assert.equal(since, '1');
+        throw error;
+      }, () => 'b');
+      return null;
+    },
+  });
+  prefetcher.onPointerEnter('a');
+  t.mock.timers.tick(PREFETCH_HOVER_DELAY_MS);
+  const hover = prefetcher.getInFlight('a');
+  assert.ok(hover);
+  assert.equal(await hover, undefined);
+  assert.equal(prefetcher.isInFlight('a'), false);
+  prefetcher.onPointerDown('a');
+  prefetcher.onTaskSelected('a');
+  assert.deepEqual(await prefetcher.getInFlight('a'), { ok: false, error });
+  assert.equal(store.get('a'), items);
+  assert.equal(store.needsResync('a'), false);
+});
+
 test('hasNoteResultItems and noteResultsCacheKey track note metadata freshness', () => {
   const plain: TimelineItem[] = [{ id: '1', taskId: 't1', type: 'user', text: 'Polish abstract', createdAt: 1 }];
   const withNotes: TimelineItem[] = [{
@@ -843,17 +872,29 @@ test('a failed Return follows the selected chat and clears on retry, success or 
   assert.equal(updates.length, count);
 });
 
-test('a fresh disposition from another session clears the failed Return and allows Undo', async () => {
-  const note = { key: 'item:0', note: { id: 'note' }, returned: false } as NoteResult;
-  const returned = { ...note, returned: true, undoReturnAt: 42 };
-  const cache = new NoteResultsCache(async () => ({ notes: [returned] }));
-  const updates: unknown[] = [];
-  cache.subscribe('a', () => {}, update => updates.push(update));
-  cache.beginReturn('a', note)!(undefined, 'Retry the return.');
-  await cache.read('a', 'fresh');
-  assert.deepEqual(updates.at(-1), { note: returned, pending: false });
-  assert.ok(cache.beginReturn('a', returned));
-});
+for (const getFirst of [true, false]) {
+  test(`another session confirms Return ${getFirst ? 'before' : 'after'} a failed POST and allows Undo`, async () => {
+    const note = { key: 'item:0', note: { id: 'note' }, returned: false } as NoteResult;
+    const returned = { ...note, returned: true, undoReturnAt: 42 };
+    const cache = new NoteResultsCache(async () => ({ notes: [returned] }));
+    const updates: unknown[] = [];
+    const finish = cache.beginReturn('a', note)!;
+    cache.subscribe('a', () => assert.fail('already revalidated'), update => updates.push({ ...update }));
+    const fresh = cache.read('a', 'fresh');
+    if (getFirst) await fresh;
+    assert.equal(cache.hasPendingReturns(), true);
+    finish(undefined, 'Retry the return.');
+    assert.equal(cache.hasPendingReturns(), false);
+    await fresh;
+    assert.deepEqual(updates, [
+      { note, pending: true },
+      ...getFirst ? [] : [{ note, pending: false, error: 'Retry the return.' }],
+      { note: returned, pending: false },
+    ]);
+    cache.retryFailedRevalidations();
+    assert.ok(cache.beginReturn('a', returned));
+  });
+}
 
 test('a failed Undo preserves the last receipt and deleting a task retires outstanding Returns', () => {
   const cache = new NoteResultsCache(async () => ({ notes: [] }));
