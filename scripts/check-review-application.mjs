@@ -205,7 +205,11 @@ try {
   f.edit(retry, 'paper/third.tex', 'Revised third', 'Recovery third');
   store.saveTask({ ...store.task('batching'), id: 'retry', name: retry.name, title: 'Compilation recovery', worktree: retry.worktree, delivery: null, review: null });
   await workspace.publish('retry');
-  await page.getByRole('button', { name: /^Compilation recovery/ }).click();
+  // Publishing outside the UI inserts a new row under the pointer.
+  const recoveryTask = page.getByRole('button', { name: /^Compilation recovery/ });
+  await expect(recoveryTask).toBeVisible();
+  await expect(page.locator('.task-list')).not.toHaveAttribute('data-shift-guarded', 'true');
+  await recoveryTask.click();
   await expect(viewer().locator('.bar .accept-all')).toBeEnabled();
   // Record transient false success messages too: waiting for a toast to
   // disappear could otherwise pass only because its six-second timer expired.

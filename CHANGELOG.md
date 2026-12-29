@@ -11,7 +11,9 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
-- Keep **Undo** visible after archiving a task with the sidebar closed. If a background update removes the last task while you are scrolled to the bottom, a click on its Pin button can no longer pin the task that moves into its place. You can still select another task immediately after your own Pin or Archive action.
+- Keep task order stable during a rename so background updates no longer interrupt text conversion. Press **Enter** to save the finished title or **Escape** to cancel.
+- Keep **Undo** visible after archiving a task with the sidebar closed. Keyboard focus returns to the restored task, the search field if the task is filtered out, or **Show task list** if the sidebar is closed.
+- Prevent a click from pinning the wrong task when a background update or an expiring **Undo** notice shifts the list. You can still select another task immediately after pinning, archiving or dismissing the notice yourself.
 - Click the model button again or click inside the review pane to dismiss the model picker. The same click can still interact with the review. ([#550](https://github.com/PapilotAI/papilot/issues/550))
 - An idle Papilot with a paper open no longer runs Git and walks the paper folder every few seconds: the server now watches the open paper's folder and snapshots it only after files change (at most once every 5 s), and edits saved by another editor, `git pull` or an agent reach the PDF preview, the Git panel and the diff without waiting for the next 5-second poll.
 - Fix CRLF source files on Windows (`core.autocrlf` or `.gitattributes` line-ending rules) being treated as changed throughout: PDF-to-source lookup and note placement now find the exact line instead of the whole file, and reverting a change, editing a review change in source, preparing a merge review, prepared alternatives and Papilot Writer edits no longer fail or turn CRLF files into LF. ([#520](https://github.com/PapilotAI/papilot/issues/520))

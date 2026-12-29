@@ -278,7 +278,8 @@ export class SidebarShiftGuard {
     // Ignore only rows changed by the user. Any other difference
     // in DOM order is a background change, even in the same React commit.
     // Existing bands and held presses keep their original lifetimes.
-    if (changedTaskIds?.size) {
+    // An empty set marks a manual layout change with no exempt task IDs.
+    if (changedTaskIds) {
       const before = [...previous.keys()].filter(id => !changedTaskIds.has(id));
       const after = [...nextRects.keys()].filter(id => !changedTaskIds.has(id));
       if (before.length === after.length && before.every((id, i) => id === after[i])) return false;

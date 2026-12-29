@@ -1168,9 +1168,15 @@ function InlineTaskRename({
         onFocus={event => event.currentTarget.select()}
         onCompositionStart={() => { composingRef.current = true; }}
         onCompositionEnd={() => { composingRef.current = false; }}
-        onBlur={event => commit(event.currentTarget.value, false)}
+        onBlur={event => {
+          composingRef.current = lastKeyComposingRef.current = false;
+          commit(event.currentTarget.value, false);
+        }}
         onKeyDown={event => {
-          const composing = composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229;
+          // A focus interruption can end composition without compositionend.
+          // Trust the current keystroke, including Safari's confirmation key.
+          const composing = event.nativeEvent.isComposing || event.keyCode === 229;
+          if (!composing) composingRef.current = false;
           lastKeyComposingRef.current = composing;
           if (composing) {
             if (event.key === 'Escape') event.stopPropagation();
@@ -1321,7 +1327,15 @@ function App() {
   const narrow = useMedia('(max-width: 900px)'), mobile = useMedia('(max-width: 680px)');
   const [mobileTab, setMobileTab] = useState<'review' | 'conversation' | 'source'>('review');
   const layoutTransition = useRef<ViewTransition | null>(null);
-  const [renaming, setRenaming] = useState('');
+  const [renameSession, setRenameSession] = useState<{ id: string; order: Map<string, number> } | null>(null);
+  const renaming = renameSession?.id;
+  function beginRename(id: string) {
+    // Capture the rendered order, including when the palette just cleared a filter.
+    // Moving even a keyed input can interrupt the browser's live IME conversion.
+    const order = new Map<string, number>();
+    sidebarRef.current?.querySelectorAll<HTMLElement>('.task-row[data-task]').forEach((row, index) => order.set(row.dataset.task!, index));
+    setRenameSession({ id, order });
+  }
   const [taskSearch, setTaskSearch] = useState(''), [showArchived, setShowArchived] = useState(false);
   // Enter and Escape return focus to the renamed task; clicking elsewhere keeps that focus.
   const refocus = useRef('');
@@ -1791,10 +1805,19 @@ function App() {
   }, [pinnedTaskIds]);
   const pinRank = (id: string) => showArchived ? 0 : pinOrder.get(id) ?? pinOrder.size;
   const searchTerms = taskSearch.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  // Keep filtering live. Append newcomers until the edit ends, then apply recency again.
+  const order = renameSession?.order;
   const visibleTasks = listedTasks.filter(task => {
     const text = `${task.title}\n${task.instructions}`.toLocaleLowerCase();
     return searchTerms.every(term => text.includes(term));
-  }).reverse().sort((a, b) => pinRank(a.id) - pinRank(b.id) || (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt) || b.createdAt - a.createdAt);
+  }).reverse().sort((a, b) => {
+    if (order) return (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size);
+    return pinRank(a.id) - pinRank(b.id) || (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt) || b.createdAt - a.createdAt;
+  });
+  const renameVisible = renaming && visibleTasks.some(row => row.id === renaming && row.status !== 'deleting');
+  useLayoutEffect(() => {
+    if (renaming && !renameVisible) setRenameSession(null);
+  }, [renaming, renameVisible]);
   const sidebarShown = narrow ? sidebar : sidebarVisible;
   const taskListOrderSignature = visibleTasks.map(row => row.id).join('\n');
   const taskListResetSignature = `${project?.id || ''}\n${showArchived ? '1' : '0'}\n${taskSearch}\n${sidebarShown ? '1' : '0'}`;
@@ -1817,7 +1840,7 @@ function App() {
     undoFocus.current = null;
     const frame = requestAnimationFrame(() => {
       if (archiveUndoSeq.current !== pending.seq || !canRestoreUndoFocus(pending.expected, navigation.current, document)) return;
-      sidebarRef.current?.querySelector<HTMLElement>(`.task-row[data-task="${CSS.escape(pending.taskId)}"] .task-link`)?.focus();
+      focusSidebarControl(pending.taskId);
     });
     return () => cancelAnimationFrame(frame);
   }, [archiveUndo]);
@@ -2343,15 +2366,10 @@ function App() {
   }
   function dismissArchiveUndo(reason: 'timeout' | 'manual') {
     const returnFocus = reason === 'manual' && Boolean(document.activeElement?.closest('.sidebar-undo-notice'));
+    // Manual dismissal changes the list height without changing any task.
+    if (reason === 'manual' && sidebarShown) setSidebarChanges(new Set());
     setArchiveUndo(null);
-    if (returnFocus) {
-      requestAnimationFrame(() => {
-        const target = sidebarShown
-          ? sidebarRef.current?.querySelector<HTMLElement>('.task-search input, .task-link')
-          : document.querySelector<HTMLElement>('.main .sidebar-toggle');
-        target?.focus();
-      });
-    }
+    if (returnFocus) requestAnimationFrame(() => focusSidebarControl());
   }
   function openBulkAction(action: BulkTaskAction['action']) {
     if (isPlayground) { requestPlaygroundDownload(); return; }
@@ -2384,18 +2402,32 @@ function App() {
     void refresh(true);
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(sidebarShown ? '.sidebar .manuscript-link' : '.main .sidebar-toggle')?.focus());
   }
+  function focusSidebarToggle() {
+    // A group filling the window carries its own, over the page's.
+    for (const toggle of document.querySelectorAll<HTMLButtonElement>('.main .sidebar-toggle')) {
+      toggle.focus();
+      if (document.activeElement === toggle) return;
+    }
+  }
+  function focusSidebarControl(taskId?: string) {
+    if (!sidebarShown) return focusSidebarToggle();
+    const panel = sidebarRef.current;
+    const link = taskId && panel?.querySelector<HTMLElement>(`.task-row[data-task="${CSS.escape(taskId)}"] .task-link`);
+    if (link) {
+      link.focus();
+      if (document.activeElement === link) return;
+    }
+    panel?.querySelector<HTMLInputElement>('.task-search input')?.focus();
+  }
   function hideSidebar() {
     if (narrow) { setSidebar(false); return; }
-    // A group filling the window carries its own, over the page's.
-    setSidebarVisible(false); requestAnimationFrame(() => {
-      const toggles = [...document.querySelectorAll<HTMLButtonElement>('.main .sidebar-toggle')];
-      (toggles.find(toggle => toggle.checkVisibility({ visibilityProperty: true })) ?? toggles[0])?.focus();
-    });
+    setSidebarVisible(false);
+    requestAnimationFrame(focusSidebarToggle);
   }
 
   async function rename(target: Task, value: string) {
     const title = value.trim().replace(/\s+/g, ' ').slice(0, 120);
-    setRenaming('');
+    setRenameSession(null);
     if (!title || title === target.title) return;
     markUserAction(target.id);
     snapshotText.current = '';
@@ -4047,7 +4079,7 @@ function App() {
       setShowArchived(Boolean(row.archivedAt));
       setSidebarVisible(true);
       if (narrow) setSidebar(true);
-      requestAnimationFrame(() => setRenaming(row.id));
+      requestAnimationFrame(() => beginRename(row.id));
     },
     onToggleArchiveTask: row => { void archiveTask(row); },
     onDeleteTask: row => { setDeleteTarget(row); },
@@ -4192,7 +4224,7 @@ function App() {
             task={row}
             onRefocus={() => { refocus.current = row.id; }}
             onCommit={value => void rename(row, value)}
-            onCancel={() => setRenaming('')}
+            onCancel={() => setRenameSession(null)}
           />
           : <button aria-current={row.id === selected ? 'page' : undefined} className={'task-link ' + (row.id === selected ? 'active' : '')} onClick={() => {
             // Promote any in-flight prefetch immediately before React flushes effects.
@@ -4200,7 +4232,7 @@ function App() {
             // The open task, chosen again, brings its chat back.
             if (row.id === selected && !mobile && row.mode !== 'citations') showChat();
             setSelected(row.id); setSidebar(false);
-          }} onDoubleClick={() => { if (row.status !== 'deleting') setRenaming(row.id); }}><span className="task-title" id={'task-title-' + row.id} title={row.title}>{row.title}</span><span className="task-meta"><span className="task-time">{ago(row.updatedAt)}</span><Status task={row}/>{taskBrand && <span className="task-agent" title={agentLabel(taskBrand)}><BrandIcon name={taskBrand} size={15}/><span className="sr-only">{agentLabel(taskBrand)}</span></span>}</span></button>}
+          }} onDoubleClick={() => { if (row.status !== 'deleting') beginRename(row.id); }}><span className="task-title" id={'task-title-' + row.id} title={row.title}>{row.title}</span><span className="task-meta"><span className="task-time">{ago(row.updatedAt)}</span><Status task={row}/>{taskBrand && <span className="task-agent" title={agentLabel(taskBrand)}><BrandIcon name={taskBrand} size={15}/><span className="sr-only">{agentLabel(taskBrand)}</span></span>}</span></button>}
           <div className="task-row-controls">
             {canPin && <button type="button" className="icon-button task-pin"
               aria-label={t('Pin task')} aria-describedby={renaming === row.id ? undefined : 'task-title-' + row.id}
@@ -4210,7 +4242,7 @@ function App() {
             <div className="task-row-actions">
               {row.review?.counts?.pending ? <span className="task-badge" title={tn(row.review.counts.pending, '{n} change to decide', '{n} changes to decide')}>{row.review.counts.pending}</span> : null}
               <ActionMenu label={t('Task actions for {title}', { title: row.title })} actions={[
-                ...(row.status === 'deleting' ? [] : [{ label: t('Rename…'), icon: 'pencil', select: () => setRenaming(row.id) }]),
+                ...(row.status === 'deleting' ? [] : [{ label: t('Rename…'), icon: 'pencil', select: () => beginRename(row.id) }]),
                 ...(row.status === 'deleting' ? [] : [{ label: row.titleGeneration === 'pending' ? t('Generating task title…') : row.titleGeneration === 'failed' ? t('Retry title generation') : t('Generate task title'), icon: 'spark', disabled: row.titleGeneration === 'pending' || pendingActions.has('/tasks/' + row.id), select: () => void action('/tasks/' + row.id + '/title') }]),
                 ...(canPin ? [{ label: pinLabel, icon: pinned ? 'unpin' : 'pin', disabled: pinDisabled, select: () => void pinTask(row) }] : []),
                 ...(row.status === 'deleting' ? [] : [{ label: row.archivedAt ? t('Restore task') : t('Archive task'), icon: row.archivedAt ? 'restore' : 'archive', disabled: pendingActions.has('/tasks/' + row.id), select: () => void archiveTask(row) }]),

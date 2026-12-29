@@ -678,6 +678,64 @@ async function checkArchiveDuringRename() {
   await context.close();
 }
 
+async function checkRenameReorder(key) {
+  const { page, context, snapshot, log } = await setupFixture();
+  try {
+    const cdp = await context.newCDPSession(page);
+    const rows = page.locator('.task-row');
+    const row = page.locator('[data-task="t-pointerdown"]');
+    const input = row.locator('.task-rename input');
+    await row.locator('.more-button').click();
+    await page.getByRole('menuitem', { name: 'Rename…', exact: true }).click();
+    await input.fill('Halfway');
+    await cdp.send('Input.imeSetComposition', { text: '你好', selectionStart: 2, selectionEnd: 2 });
+    await expect(input).toHaveValue('Halfway你好');
+
+    // Wait for the changed title to prove the refresh reached React during conversion.
+    const older = snapshot.tasks.find(task => task.id === 't-older');
+    older.updatedAt = now;
+    older.title = 'Updated during conversion';
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(page.locator('[data-task="t-older"] .task-title')).toHaveText(older.title);
+    await expect(rows.nth(1)).toHaveAttribute('data-task', 't-pointerdown');
+    await expect(input).toBeFocused();
+    await cdp.send('Input.insertText', { text: '您好' });
+    await expect(input).toHaveValue('Halfway您好');
+    await page.keyboard.press(key);
+    await expect(input).toHaveCount(0);
+    await expect(rows.first()).toHaveAttribute('data-task', 't-older');
+    await expect(row.locator('.task-link')).toBeFocused();
+    await page.locator('.task-search input').click();
+    await afterRender(page);
+    await expect(row.locator('.task-title')).toHaveText(key === 'Enter' ? 'Halfway您好' : 'Audit appendix table formatting');
+    if (key === 'Enter') await expect.poll(() => log.renames.length).toBe(1);
+    assert.deepEqual(log.renames, key === 'Enter' ? [{ id: 't-pointerdown', title: 'Halfway您好' }] : []);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkRemovedRename(kind) {
+  const { page, context, snapshot, log } = await setupFixture();
+  try {
+    const row = page.locator('[data-task="t-pointerdown"]');
+    await row.locator('.more-button').click();
+    await page.getByRole('menuitem', { name: 'Rename…', exact: true }).click();
+    await row.locator('.task-rename input').fill('Unfinished');
+    const target = snapshot.tasks.find(task => task.id === 't-pointerdown');
+    if (kind === 'archive') target.archivedAt = now;
+    else snapshot.tasks = snapshot.tasks.filter(task => task !== target);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(row).toHaveCount(0);
+    snapshot.tasks.find(task => task.id === 't-older').updatedAt = now;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(page.locator('.task-row').first()).toHaveAttribute('data-task', 't-older');
+    assert.deepEqual(log.renames, []);
+  } finally {
+    await context.close();
+  }
+}
+
 async function checkMobileComposition({ page, context, log }) {
   const cdp = await context.newCDPSession(page);
   const compose = text => cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
@@ -1042,6 +1100,29 @@ async function checkBottomClamp(kind) {
   }
 }
 
+async function checkManualDismiss() {
+  const { context, page } = await setupFixture({ extraTasks: 9, viewport: { width: 1200, height: 520 } });
+  try {
+    const list = page.locator('.task-list');
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await archiveTask(page, 't-extra-9');
+    const dismiss = page.locator('.sidebar-undo-dismiss');
+    await dismiss.hover();
+    await expect(list).not.toHaveAttribute('data-shift-guarded', 'true');
+    const before = await list.evaluate(el => el.scrollTop);
+    // A slow test runner must not let an accidental 500 ms guard expire.
+    await page.clock.setFixedTime(Date.now());
+    await dismiss.click();
+    const last = page.locator('[data-task="t-extra-8"]');
+    await last.locator('.task-link').click();
+    assert.ok(await list.evaluate(el => el.scrollTop) < before, 'manual dismissal clamps scrollTop');
+    await expect(last).toHaveClass(/\bactive\b/);
+    await expect(list).not.toHaveAttribute('data-shift-guarded', 'true');
+  } finally {
+    await context.close();
+  }
+}
+
 async function checkManualResize() {
   const { context, page } = await setupFixture({ extraTasks: 9, viewport: { width: 1200, height: 520 } });
   try {
@@ -1061,8 +1142,16 @@ async function checkManualResize() {
     await splitter.hover();
     await page.mouse.down();
     await expect(page.locator('body')).toHaveClass(/\bresizing\b/);
-    await page.locator('.sidebar').evaluate(el => { el.style.height = (el.clientHeight + 60) + 'px'; });
-    await afterRender(page);
+    // Keep the drag active through delivery of the list's resize notification.
+    await list.evaluate(el => new Promise(resolve => {
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(el);
+      const sidebar = el.closest('.sidebar');
+      sidebar.style.height = (sidebar.clientHeight + 60) + 'px';
+    }));
     await page.mouse.up();
     assert.ok(await list.evaluate(el => el.scrollTop) < resized, 'splitter resize must clamp the list');
     assert.equal(await list.getAttribute('data-shift-guarded'), null);
@@ -1194,7 +1283,7 @@ async function checkMutationOrder(kind, pollFirst) {
   }
 }
 
-async function checkHiddenUndo(mobile) {
+async function checkHiddenUndo(mobile, keyboard = false) {
   const { context, page, log } = await setupFixture(mobile
     ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, colorScheme: 'dark' }
     : { colorScheme: 'light' });
@@ -1215,6 +1304,14 @@ async function checkHiddenUndo(mobile) {
     await expect(notice).toHaveAttribute('aria-live', 'polite');
     await expect(notice).toContainText('Polish abstract');
     await expect(page.locator('.sidebar')).toBeHidden();
+    if (keyboard) {
+      await notice.getByRole('button', { name: 'Undo' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(notice).toHaveCount(0);
+      await expect(page.locator('[data-task="t-top"]')).toHaveClass(/\bactive\b/);
+      await expect(page.getByRole('button', { name: 'Show task list' })).toBeFocused();
+      return;
+    }
     await page.screenshot({ animations: 'disabled', path: 'test-results/sidebar-triage-undo-hidden-' + (mobile ? 'mobile' : 'desktop') + '.png' });
     // Opening and closing the list moves the same notice between locations.
     await page.getByRole('button', { name: 'Show task list' }).click();
@@ -1232,6 +1329,25 @@ async function checkHiddenUndo(mobile) {
     await expect(notice).toHaveCount(0);
     await expect(page.locator('[data-task="t-top"]')).toHaveClass(/\bactive\b/);
     assert.deepEqual(log.archives, [{ id: 't-top', archived: true }, { id: 't-top', archived: false }]);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkFilteredUndo() {
+  const { context, page, log } = await setupFixture();
+  try {
+    await archiveTask(page, 't-older');
+    const search = page.locator('.task-search input');
+    await search.fill('appendix');
+    const undo = page.locator('.sidebar-undo-button');
+    await undo.focus();
+    await page.keyboard.press('Enter');
+    await expect(undo).toHaveCount(0);
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue('appendix');
+    await expect(page.locator('[data-task="t-older"]')).toHaveCount(0);
+    assert.deepEqual(log.archives, [{ id: 't-older', archived: true }, { id: 't-older', archived: false }]);
   } finally {
     await context.close();
   }
@@ -1378,13 +1494,17 @@ try {
   for (const kind of ['unpin', 'insert', 'remove']) await checkScrollAnchoring(kind);
   for (const kind of ['pin', 'rename']) await checkOverlappingMutations(kind);
   for (const kind of ['archive', 'delete', 'undo expiry']) await checkBottomClamp(kind);
+  await checkManualDismiss();
   await checkManualResize();
   for (const kind of ['pin', 'archive']) {
     await checkMutationOrder(kind, true);
     await checkMutationOrder(kind, false);
   }
-  await checkHiddenUndo(false);
-  await checkHiddenUndo(true);
+  for (const mobile of [false, true]) {
+    await checkHiddenUndo(mobile);
+    await checkHiddenUndo(mobile, true);
+  }
+  await checkFilteredUndo();
   await checkArchiveReorder('post');
   await checkArchiveReorder('timeline');
   await checkArchiveRefreshFailure();
@@ -1424,6 +1544,8 @@ try {
     for (const input of ['mouse', 'mouse+Tab', 'Space']) await checkReplacedUndo(action, input);
     await checkOverlappingUndo(action);
   }
+  for (const key of ['Escape', 'Enter']) await checkRenameReorder(key);
+  for (const kind of ['archive', 'delete']) await checkRemovedRename(kind);
   await checkArchiveDuringRename();
   await checkUndoContext();
 
@@ -1548,6 +1670,16 @@ try {
   await page.waitForTimeout(100);
   assert.equal(log.renames.length, 1, 'Enter should commit exactly once');
   await expect(renameTarget.locator('.task-link')).toBeFocused();
+
+  // An interrupted IME session can omit compositionend. The next real
+  // non-composing key must still end the edit, even without a blur event.
+  for (const key of ['Enter', 'Escape']) {
+    await renameTarget.locator('.task-link').dblclick();
+    await renameInput.evaluate(el => el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })));
+    await page.keyboard.press(key);
+    await expect(renameInput).toHaveCount(0);
+    await expect(renameTarget.locator('.task-link')).toBeFocused();
+  }
 
   // Escape cancels cleanly without committing on subsequent blur
   await renameTarget.locator('.task-link').dblclick();
@@ -1759,7 +1891,7 @@ try {
   await de.context.close();
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
-  console.log('PASS: Sidebar triage polish verified (shift guard, scroll anchoring, bottom clamping on removal and Undo expiry, overlapping Pins and Renames with slow refresh, poll-first and POST-first mutations, dblclick/open-menu/scroll-offscreen/rename, IME rename, 5s pausable Undo + hidden sidebar + async nav races, prefetch + eviction safety + select-then-leave, light/dark/mobile/de).');
+  console.log('PASS: Sidebar triage polish verified (shift guard, scroll anchoring, bottom clamping on removal, Undo expiry and manual dismissal, overlapping Pins and Renames with slow refresh, poll-first and POST-first mutations, dblclick/open-menu/scroll-offscreen/rename, IME rename during reorder, 5s pausable Undo + hidden and filtered sidebar focus + async nav races, prefetch + eviction safety + select-then-leave, light/dark/mobile/de).');
 } catch (err) {
   if (errors.length) console.error('Page errors:', errors);
   throw err;

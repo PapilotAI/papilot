@@ -237,6 +237,24 @@ test('automatic sidebar height changes guard only actual screen displacement', (
   assert.equal(guard.isRowGuarded('a'), false);
 });
 
+test('manual dismissal exempts only its own scroll clamp and preserves background guards', () => {
+  const guard = new SidebarShiftGuard();
+  const before = { visibleTop: 495, visibleBottom: 715 };
+  const after = { visibleTop: 440, visibleBottom: 715 };
+  const rows = orderedRows('abcdefghijklm');
+  const swapped = orderedRows('abcdefghijkml');
+  guard.refreshBaseline(rows, before);
+  assert.equal(guard.reconcile(rows, after, new Set()), false);
+  assert.ok(guard.reconcile(swapped, after), 'next reorder still guards');
+  assert.ok(guard.isRowGuarded('m'));
+  guard.refreshBaseline(swapped, before);
+  assert.equal(guard.reconcile(swapped, after, new Set()), false);
+  assert.ok(guard.isRowGuarded('m'), 'dismissal leaves an existing guard intact');
+  guard.reset();
+  guard.refreshBaseline(rows, before);
+  assert.ok(guard.reconcile(swapped, after, new Set()), 'simultaneous background reorder still guards');
+});
+
 test('removing a row above a clamped viewport leaves the same rows under the pointer', () => {
   const guard = new SidebarShiftGuard();
   guard.reconcile(orderedRows('abcde'), { visibleTop: 165, visibleBottom: 275 });
