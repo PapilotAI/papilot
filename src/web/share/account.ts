@@ -1,0 +1,185 @@
+import { SHARE_STORAGE_PREFIX, shareEmail, type ShareGuestCommentPut, type ShareSignIn } from '../../share-contract.ts';
+import { readStorage, removeStorage, writeStorage } from './storage.ts';
+import { isValidLinkToken, readTokenFromHash } from './token.ts';
+
+// Signing in is optional (docs/share-links.md, "Reviewer accounts"). The viewer is a public OAuth client: it sends the
+// browser to the account provider and comes back with a code, which the share service turns into a session.
+
+/** The account this browser is signed in with. Its session token is what opens the reviewer's comments. */
+export interface SignedIn { sessionToken: string; name: string; email: string | null }
+
+export const ACCOUNT_STORAGE_KEY = `${SHARE_STORAGE_PREFIX}account`;
+export const SIGN_IN_STORAGE_KEY = `${SHARE_STORAGE_PREFIX}sign-in`;
+export const SIGN_IN_HINT_STORAGE_KEY = `${SHARE_STORAGE_PREFIX}sign-in-hint`;
+
+export function readAccount(): SignedIn | null {
+  try {
+    const stored = JSON.parse(readStorage(ACCOUNT_STORAGE_KEY) ?? 'null') as Partial<SignedIn> | null;
+    if (stored && typeof stored.sessionToken === 'string' && stored.sessionToken && typeof stored.name === 'string') {
+      return { sessionToken: stored.sessionToken, name: stored.name, email: shareEmail(stored.email) || null };
+    }
+  } catch {
+    // A corrupt entry reads as signed out.
+  }
+  return null;
+}
+
+/** Returns false when storage refused the account, which then lasts as long as the tab. */
+export function writeAccount(account: SignedIn): boolean {
+  return writeStorage(ACCOUNT_STORAGE_KEY, JSON.stringify({ sessionToken: account.sessionToken, name: account.name, email: account.email }));
+}
+
+export function clearAccount(): void {
+  removeStorage(ACCOUNT_STORAGE_KEY);
+}
+
+/** The sign-in hint is shown until the reviewer closes it once, on any paper. */
+export const signInHintDismissed = () => readStorage(SIGN_IN_HINT_STORAGE_KEY) !== null;
+export const dismissSignInHint = () => { writeStorage(SIGN_IN_HINT_STORAGE_KEY, '1'); };
+
+/** A first comment written before the reviewer had a name, and the clientId it is saved under. */
+export interface PendingComment { clientId: string; mark: ShareGuestCommentPut }
+
+/**
+ * What stays behind in this tab while the reviewer is away signing in: the secrets the answer is checked against,
+ * the link (a fragment is never sent, so the provider cannot return it), and the comment they were about to save.
+ */
+export interface SignInTrip {
+  state: string;
+  verifier: string;
+  linkToken: string;
+  pending?: PendingComment;
+}
+
+// sessionStorage belongs to the tab, so another tab's sign-in neither sees nor replaces this one.
+function tabStorage(): Storage | null {
+  try {
+    return typeof sessionStorage === 'undefined' ? null : sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Returns false where the tab keeps nothing: the reviewer could not be brought back, so they are not sent. */
+export function writeSignInTrip(trip: SignInTrip): boolean {
+  try {
+    const storage = tabStorage();
+    if (!storage) return false;
+    storage.setItem(SIGN_IN_STORAGE_KEY, JSON.stringify(trip));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearSignInTrip(): void {
+  try {
+    tabStorage()?.removeItem(SIGN_IN_STORAGE_KEY);
+  } catch {
+    // Nothing was kept.
+  }
+}
+
+const isRect = (value: unknown): value is [number, number, number, number] => Array.isArray(value) && value.length === 4 && value.every(item => typeof item === 'number' && Number.isFinite(item));
+
+function readPending(value: unknown): PendingComment | undefined {
+  const pending = value as Partial<PendingComment> | null | undefined;
+  const mark = pending?.mark as Partial<ShareGuestCommentPut> | undefined;
+  if (!pending || typeof pending.clientId !== 'string' || !pending.clientId || !mark) return undefined;
+  if (!(mark.kind === null || mark.kind === 'delete' || mark.kind === 'point') || !Number.isInteger(mark.page) || !isRect(mark.rect)
+    || !Array.isArray(mark.rects) || !mark.rects.every(isRect) || typeof mark.quote !== 'string' || typeof mark.body !== 'string') return undefined;
+  return { clientId: pending.clientId, mark: { kind: mark.kind, page: mark.page as number, rect: mark.rect, rects: mark.rects, quote: mark.quote, body: mark.body } };
+}
+
+function readSignInTrip(): SignInTrip | null {
+  try {
+    const stored = JSON.parse(tabStorage()?.getItem(SIGN_IN_STORAGE_KEY) ?? 'null') as Partial<SignInTrip> | null;
+    if (!stored || typeof stored.state !== 'string' || !stored.state || typeof stored.verifier !== 'string' || !stored.verifier
+      || typeof stored.linkToken !== 'string' || !isValidLinkToken(stored.linkToken)) return null;
+    const pending = readPending(stored.pending);
+    return { state: stored.state, verifier: stored.verifier, linkToken: stored.linkToken, ...(pending ? { pending } : {}) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * How the reviewer came back from signing in. `code` is the provider's answer to exchange, with the `verifier` it was
+ * asked with. `failed`: they came back without one. Either way `pending` is a comment that still waits to be saved.
+ */
+export interface SignInArrival { code: string | null; verifier: string; failed: boolean; pending?: PendingComment }
+
+/**
+ * Reads the page's address as the provider left it, once per page load, and puts the link back in it.
+ *
+ * A code is taken only with the trip this tab stored when it left and the `state` it left with. A link that carries
+ * someone else's code (to sign the reader in as them, and so take over the comments this browser holds) has neither,
+ * and its query is dropped unread.
+ */
+export function takeSignInArrival(): SignInArrival | null {
+  const trip = readSignInTrip();
+  clearSignInTrip();
+  const query = new URLSearchParams(window.location.search);
+  const answered = query.has('code') || query.has('error') || query.has('state');
+  if (!trip) {
+    if (answered) window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
+    return null;
+  }
+  const hashed = readTokenFromHash(window.location.hash);
+  // Another paper was opened in this tab meanwhile: the trip was for the paper before it.
+  if (hashed && hashed !== trip.linkToken) {
+    if (answered) window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
+    return null;
+  }
+  window.history.replaceState(null, '', `${window.location.pathname}#${trip.linkToken}`);
+  const code = query.get('code');
+  const matched = Boolean(code) && query.get('state') === trip.state;
+  return {
+    code: matched ? code : null,
+    verifier: trip.verifier,
+    // Back from the provider's page with no answer is not a failure to report: the reviewer changed their mind.
+    failed: answered && !matched,
+    ...(trip.pending ? { pending: trip.pending } : {}),
+  };
+}
+
+let arrival: SignInArrival | null | undefined;
+/** The same answer however often it is asked: the address and the stored trip are read once. */
+export function signInArrival(): SignInArrival | null {
+  if (arrival === undefined) arrival = typeof window === 'undefined' ? null : takeSignInArrival();
+  return arrival;
+}
+
+const base64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+/** `size` random bytes as URL-safe text. 32 bytes make a PKCE verifier of 43 characters. */
+export const randomSecret = (size: number) => base64url(crypto.getRandomValues(new Uint8Array(size)));
+
+export async function pkceChallenge(verifier: string): Promise<string> {
+  return base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
+}
+
+/**
+ * The provider's page to send the reviewer to, or null when the service named something that is not one. The address
+ * is parsed, never matched as text: it must be HTTPS, or this machine in development.
+ */
+export async function signInUrl(signIn: ShareSignIn, trip: Pick<SignInTrip, 'state' | 'verifier'>, origin: string): Promise<string | null> {
+  let url: URL;
+  try {
+    url = new URL(signIn.authorizeUrl);
+  } catch {
+    return null;
+  }
+  const local = url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !local) return null;
+  url.hash = '';
+  for (const [name, value] of Object.entries({
+    response_type: 'code',
+    client_id: signIn.clientId,
+    redirect_uri: `${origin}/`,
+    scope: signIn.scope,
+    state: trip.state,
+    code_challenge: await pkceChallenge(trip.verifier),
+    code_challenge_method: 'S256',
+  })) url.searchParams.set(name, value);
+  return url.href;
+}

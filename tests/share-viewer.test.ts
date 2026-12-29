@@ -1,7 +1,25 @@
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
-import { SHARE_HEADER_LINK, SHARE_HEADER_PARTICIPANT, SHARE_LIMITS, type ShareGuestComment } from '../src/share-contract.ts';
-import { ShareApiError, deleteComment, errorFromResponse, fetchPdf, fetchShare, linkState, listComments, putComment } from '../src/web/share/api.ts';
+import { SHARE_HEADER_ACCOUNT, SHARE_HEADER_LINK, SHARE_HEADER_PARTICIPANT, SHARE_LIMITS, SHARE_SIGN_IN_SCOPE, type ShareGuestComment } from '../src/share-contract.ts';
+import {
+  ACCOUNT_STORAGE_KEY,
+  SIGN_IN_HINT_STORAGE_KEY,
+  SIGN_IN_STORAGE_KEY,
+  clearAccount,
+  dismissSignInHint,
+  pkceChallenge,
+  randomSecret,
+  readAccount,
+  signInHintDismissed,
+  signInUrl,
+  takeSignInArrival,
+  writeAccount,
+  writeSignInTrip,
+} from '../src/web/share/account.ts';
+import {
+  ShareApiError, claimParticipant, createParticipant, createSession, deleteComment, deleteSession, errorFromResponse, fetchAccount, fetchPdf, fetchShare,
+  linkState, listComments, putComment, renameParticipant,
+} from '../src/web/share/api.ts';
 import {
   bodyTooLong,
   characterCount,
@@ -26,13 +44,13 @@ import {
   reviewerKey,
   storageWritable,
   writeReviewer,
-  type Reviewer,
+  type GuestReviewer,
 } from '../src/web/share/storage.ts';
 import { parseShareLinkInput, readTokenFromHash } from '../src/web/share/token.ts';
 
 // Browser globals the viewer reaches for, replaced per test and put back afterwards.
 const originals = new Map<string, PropertyDescriptor | undefined>();
-function setGlobal(name: 'localStorage' | 'navigator' | 'fetch', descriptor: PropertyDescriptor) {
+function setGlobal(name: 'localStorage' | 'sessionStorage' | 'window' | 'navigator' | 'fetch', descriptor: PropertyDescriptor) {
   if (!originals.has(name)) originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
   Object.defineProperty(globalThis, name, { configurable: true, ...descriptor });
 }
@@ -98,7 +116,7 @@ function gate<T>(value: T) {
   return { release, wait: async () => { await opened; return value; } };
 }
 
-const reviewer = (n: number, displayName = 'Ada'): Reviewer => ({ participantId: `prt_${n}`, participantToken: `ptok_${n}`, displayName });
+const reviewer = (n: number, displayName = 'Ada'): GuestReviewer => ({ participantId: `prt_${n}`, participantToken: `ptok_${n}`, displayName });
 
 test('token parsing reads fragments and pasted links locally', () => {
   const token = 'Xk3_aB9cD0eF1gH2iJ3kL4';
@@ -117,7 +135,7 @@ test('the reviewer is stored under the share, and their name is offered next tim
   const items = useStorage();
   assert.equal(readReviewer('shr_1'), null);
   assert.equal(readPreferredName(), '');
-  assert.equal(writeReviewer('shr_1', { ...reviewer(1), extra: 'dropped' } as Reviewer), true);
+  assert.equal(writeReviewer('shr_1', { ...reviewer(1), extra: 'dropped' } as GuestReviewer), true);
   assert.deepEqual(readReviewer('shr_1'), reviewer(1));
   assert.deepEqual(JSON.parse(items.get(reviewerKey('shr_1'))!), reviewer(1), 'only the identity is stored');
   assert.equal(readReviewer('shr_2'), null, 'a reviewer belongs to one share');
@@ -156,7 +174,7 @@ test('tabs that join at the same moment become one reviewer under the Web Lock',
   const names = useLocks();
   const first = gate(reviewer(1));
   let created = 0;
-  const create = (answer: () => Promise<Reviewer>) => () => { created += 1; return answer(); };
+  const create = (answer: () => Promise<GuestReviewer>) => () => { created += 1; return answer(); };
   const a = joinShare('shr_1', create(first.wait));
   const b = joinShare('shr_1', create(async () => reviewer(2, 'Grace')));
   await new Promise(resolve => setImmediate(resolve));
@@ -180,7 +198,7 @@ test('a tab that gets the lock before the other tab\'s reviewer shows in storage
   useLocks();
   const first = gate(reviewer(1));
   let created = 0;
-  const create = (answer: () => Promise<Reviewer>) => () => { created += 1; return answer(); };
+  const create = (answer: () => Promise<GuestReviewer>) => () => { created += 1; return answer(); };
   const a = joinShare('shr_1', create(first.wait));
   const b = joinShare('shr_1', create(async () => reviewer(2, 'Grace')));
   await new Promise(resolve => setImmediate(resolve));
@@ -338,6 +356,7 @@ function useFetch(...answers: (Response | Error)[]) {
   });
   return requests;
 }
+const guest = { participantToken: 'participant-token' };
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
 const failure = (status: number, code: string) => json(status, { error: `Failed with ${code}`, code });
 
@@ -360,8 +379,8 @@ test('an error answer is named by the service\'s code, or by its status', async 
 test('requests carry the tokens in headers only, and a request without an answer is a network failure', async () => {
   const mark = markOf(comment('c1', 'Saved'));
   const requests = useFetch(json(201, comment('c1', 'Saved')), new Response(null, { status: 204 }), new TypeError('Failed to fetch'));
-  assert.equal((await putComment('link-token', 'participant-token', 'c1', mark)).body, 'Saved');
-  await deleteComment('link-token', 'participant-token', 'c1');
+  assert.equal((await putComment('link-token', guest, 'c1', mark)).body, 'Saved');
+  await deleteComment('link-token', guest, 'c1');
   await assert.rejects(fetchShare('link-token'), { code: 'network', status: 0 });
 
   assert.deepEqual(requests.map(request => `${request.method} ${request.url}`), ['PUT /api/s/comments/c1', 'DELETE /api/s/comments/c1', 'GET /api/s/share']);
@@ -384,8 +403,8 @@ test('a request that gets no answer in time fails as a network failure, except t
       else signal?.addEventListener('abort', () => reject(signal.reason));
     }),
   });
-  await assert.rejects(putComment('link-token', 'participant-token', 'c1', markOf(comment('c1', 'Saved'))), { code: 'network', status: 0 });
-  await assert.rejects(listComments('link-token', 'participant-token'), { code: 'network', status: 0 });
+  await assert.rejects(putComment('link-token', guest, 'c1', markOf(comment('c1', 'Saved'))), { code: 'network', status: 0 });
+  await assert.rejects(listComments('link-token', guest), { code: 'network', status: 0 });
   assert.deepEqual(timeout.mock.calls.map(call => call.arguments), [[30_000], [30_000]]);
 
   // A request the viewer can also cancel stops for either reason: its own abort, or the time being up.
@@ -421,12 +440,217 @@ test('the comment list is read page by page, with the reviewer\'s name', async (
     json(200, { participant, comments: [comment('a', 'A')], next: 'cmt_a' }),
     json(200, { participant, comments: [comment('b', 'B')], next: null }),
   );
-  const listed = await listComments('link-token', 'participant-token');
+  const listed = await listComments('link-token', guest);
   assert.deepEqual(listed.comments.map(item => item.clientId), ['a', 'b']);
   assert.deepEqual(listed.participant, participant);
   assert.deepEqual(requests.map(request => request.url), [`/api/s/comments?limit=${SHARE_LIMITS.pageSize}`, `/api/s/comments?limit=${SHARE_LIMITS.pageSize}&after=cmt_a`]);
 
   // A cursor that repeats ends the walk instead of looping.
   useFetch(json(200, { participant, comments: [comment('a', 'A')], next: 'cmt_a' }), json(200, { participant, comments: [], next: 'cmt_a' }));
-  assert.equal((await listComments('link-token', 'participant-token')).comments.length, 1);
+  assert.equal((await listComments('link-token', guest)).comments.length, 1);
+});
+
+/** The tab's sessionStorage, in memory. */
+function useTabStorage() {
+  const items = new Map<string, string>();
+  setGlobal('sessionStorage', {
+    value: {
+      getItem: (key: string) => items.get(key) ?? null,
+      setItem: (key: string, value: string) => { items.set(key, String(value)); },
+      removeItem: (key: string) => { items.delete(key); },
+    },
+  });
+  return items;
+}
+
+/** The page at an address, as far as coming back from signing in reads and rewrites it. `address()` is where it is now. */
+function usePage(href: string) {
+  let url = new URL(href);
+  let rewrites = 0;
+  setGlobal('window', {
+    value: {
+      location: { get pathname() { return url.pathname; }, get search() { return url.search; }, get hash() { return url.hash; } },
+      history: { replaceState: (_state: unknown, _unused: string, next: string) => { url = new URL(next, url); rewrites += 1; } },
+    },
+  });
+  return { address: () => `${url.pathname}${url.search}${url.hash}`, rewrites: () => rewrites };
+}
+
+const LINK = 'Xk3_aB9cD0eF1gH2iJ3kL4';
+const OTHER_LINK = 'Zz9_aB9cD0eF1gH2iJ3kL4';
+const pending = { clientId: '0b0d6f0e-6f0b-4d53-9a55-0f6f2f6f8a11', mark: markOf(comment('c1', 'Written before signing in')) };
+const trip = { state: 'state-1', verifier: 'verifier-1', linkToken: LINK };
+
+test('coming back from signing in gives the code with the trip the tab left with, once', () => {
+  const items = useTabStorage();
+  const page = usePage('https://share.papilot.ai/?code=code-1&state=state-1');
+  assert.equal(writeSignInTrip({ ...trip, pending }), true);
+  assert.deepEqual(takeSignInArrival(), { code: 'code-1', verifier: 'verifier-1', failed: false, pending });
+  assert.equal(page.address(), `/#${LINK}`, 'the link is back in the address and the answer is out of it');
+  assert.equal(items.size, 0, 'the trip is used once');
+  assert.equal(takeSignInArrival(), null);
+});
+
+test('an answer that is not the one the tab asked for is not a code', () => {
+  useTabStorage();
+  // Another state: the code was not issued for this tab's request.
+  let page = usePage('https://share.papilot.ai/?code=code-1&state=another');
+  writeSignInTrip({ ...trip, pending });
+  assert.deepEqual(takeSignInArrival(), { code: null, verifier: 'verifier-1', failed: true, pending });
+  assert.equal(page.address(), `/#${LINK}`);
+
+  // The provider refused.
+  usePage('https://share.papilot.ai/?error=access_denied&state=state-1');
+  writeSignInTrip(trip);
+  assert.deepEqual(takeSignInArrival(), { code: null, verifier: 'verifier-1', failed: true });
+
+  // Back from the provider's page without an answer: nothing failed, and the comment is still the reviewer's.
+  page = usePage(`https://share.papilot.ai/#${LINK}`);
+  writeSignInTrip({ ...trip, pending });
+  assert.deepEqual(takeSignInArrival(), { code: null, verifier: 'verifier-1', failed: false, pending });
+  assert.equal(page.address(), `/#${LINK}`);
+});
+
+test('a code in a link the tab did not leave for is dropped unread', () => {
+  useTabStorage();
+  // No trip: someone else's code, sent as a link to sign the reader in as them.
+  let page = usePage(`https://share.papilot.ai/?code=theirs&state=theirs#${LINK}`);
+  assert.equal(takeSignInArrival(), null);
+  assert.equal(page.address(), `/#${LINK}`);
+
+  // A plain link is left alone.
+  page = usePage(`https://share.papilot.ai/#${LINK}`);
+  assert.equal(takeSignInArrival(), null);
+  assert.equal(page.rewrites(), 0);
+
+  // The tab opened another paper since it left: the trip was for the one before.
+  page = usePage(`https://share.papilot.ai/?code=code-1&state=state-1#${OTHER_LINK}`);
+  writeSignInTrip({ ...trip, pending });
+  assert.equal(takeSignInArrival(), null);
+  assert.equal(page.address(), `/#${OTHER_LINK}`);
+});
+
+test('a stored trip that is damaged is no trip, and a damaged comment in it is left behind', () => {
+  const items = useTabStorage();
+  for (const raw of ['{', 'null', '[]', JSON.stringify({ state: 'state-1', linkToken: LINK }), JSON.stringify({ ...trip, state: '' }), JSON.stringify({ ...trip, linkToken: 'not a token!' })]) {
+    usePage('https://share.papilot.ai/?code=code-1&state=state-1');
+    items.set(SIGN_IN_STORAGE_KEY, raw);
+    assert.equal(takeSignInArrival(), null, raw);
+    assert.equal(items.size, 0);
+  }
+  for (const damaged of [{ clientId: '', mark: pending.mark }, { clientId: 'c1' }, { clientId: 'c1', mark: { ...pending.mark, rect: [0, 0, 1] } }, { clientId: 'c1', mark: { ...pending.mark, kind: 'other' } }, { clientId: 'c1', mark: { ...pending.mark, body: 7 } }]) {
+    usePage('https://share.papilot.ai/?code=code-1&state=state-1');
+    items.set(SIGN_IN_STORAGE_KEY, JSON.stringify({ ...trip, pending: damaged }));
+    assert.deepEqual(takeSignInArrival(), { code: 'code-1', verifier: 'verifier-1', failed: false }, JSON.stringify(damaged));
+  }
+});
+
+test('a tab that keeps nothing is not sent to sign in', () => {
+  setGlobal('sessionStorage', { get: () => { throw new DOMException('The operation is insecure.', 'SecurityError'); } });
+  usePage('https://share.papilot.ai/?code=code-1&state=state-1');
+  assert.equal(writeSignInTrip(trip), false);
+  assert.equal(takeSignInArrival(), null);
+});
+
+test('the sign-in address is the provider\'s parsed address with the PKCE request, and nothing else is one', async () => {
+  // RFC 7636, appendix B.
+  assert.equal(await pkceChallenge('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'), 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM');
+  assert.match(randomSecret(32), /^[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(randomSecret(32), randomSecret(32));
+
+  const signIn = { authorizeUrl: 'https://clerk.papilot.ai/oauth/authorize?prompt=login#ignored', clientId: 'client-1', scope: SHARE_SIGN_IN_SCOPE };
+  const url = new URL((await signInUrl(signIn, { state: 'state-1', verifier: 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk' }, 'https://share.papilot.ai'))!);
+  assert.equal(`${url.origin}${url.pathname}${url.hash}`, 'https://clerk.papilot.ai/oauth/authorize');
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    prompt: 'login',
+    response_type: 'code',
+    client_id: 'client-1',
+    redirect_uri: 'https://share.papilot.ai/',
+    scope: 'openid profile email',
+    state: 'state-1',
+    code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+    code_challenge_method: 'S256',
+  });
+  assert.doesNotMatch(url.href, /dBjftJeZ4CVP/, 'the verifier stays in the tab');
+
+  const to = (authorizeUrl: string) => signInUrl({ ...signIn, authorizeUrl }, { state: 's', verifier: 'v' }, 'http://127.0.0.1:8791');
+  for (const local of ['http://127.0.0.1:8791/dev/idp/oauth/authorize', 'http://localhost:8791/authorize', 'http://[::1]:8791/authorize']) assert.ok(await to(local), local);
+  for (const refused of ['http://clerk.papilot.ai/oauth/authorize', 'http://127.0.0.1.example.org/authorize', 'javascript:alert(1)', 'data:text/html,sign-in', '/oauth/authorize', 'not an address', '']) {
+    assert.equal(await to(refused), null, refused);
+  }
+});
+
+test('the account is stored with its session, and a damaged entry reads as signed out', () => {
+  const items = useStorage();
+  assert.equal(readAccount(), null);
+  const account = { sessionToken: 'session-1', name: 'Ada Lovelace', email: 'ada@example.org' };
+  assert.equal(writeAccount(account), true);
+  assert.deepEqual(readAccount(), account);
+  assert.deepEqual([...items.keys()], [ACCOUNT_STORAGE_KEY]);
+  // An account without a verified address, and an address that is not one.
+  writeAccount({ ...account, email: null });
+  assert.deepEqual(readAccount(), { ...account, email: null });
+  items.set(ACCOUNT_STORAGE_KEY, JSON.stringify({ ...account, email: 'not an address' }));
+  assert.deepEqual(readAccount(), { ...account, email: null });
+  for (const raw of ['{', 'null', '"session-1"', JSON.stringify({ name: 'Ada' }), JSON.stringify({ sessionToken: '', name: 'Ada' }), JSON.stringify({ sessionToken: 'session-1' })]) {
+    items.set(ACCOUNT_STORAGE_KEY, raw);
+    assert.equal(readAccount(), null, raw);
+  }
+  writeAccount(account);
+  clearAccount();
+  assert.equal(readAccount(), null);
+  assert.equal(items.size, 0);
+
+  assert.equal(signInHintDismissed(), false);
+  dismissSignInHint();
+  assert.equal(signInHintDismissed(), true);
+  assert.deepEqual([...items.keys()], [SIGN_IN_HINT_STORAGE_KEY]);
+});
+
+test('an account\'s requests carry its session in a header, beside the link and never in place of it', async () => {
+  const participant = { participantId: 'prt_1', displayName: 'Ada' };
+  const account = { name: 'Ada Lovelace', email: 'ada@example.org' };
+  const requests = useFetch(
+    json(201, participant),
+    json(200, { participant }),
+    json(200, { participant: null }),
+    json(200, participant),
+    json(200, { participant: null, comments: [], next: null }),
+    json(200, { signIn: null, account }),
+    json(200, { signIn: null, account: null }),
+    json(201, { sessionToken: 'session-1', account }),
+    new Response(null, { status: 204 }),
+    failure(401, 'signed_out'),
+    new Response('', { status: 401 }),
+    failure(400, 'sign_in_failed'),
+  );
+  const session = { sessionToken: 'session-1' };
+  assert.deepEqual(await createParticipant('link-token', 'Ada', 'session-1'), participant);
+  assert.deepEqual(await claimParticipant('link-token', 'session-1', 'participant-token'), { participant });
+  assert.deepEqual(await claimParticipant('link-token', 'session-1'), { participant: null });
+  assert.deepEqual(await renameParticipant('link-token', session, 'Ada'), participant);
+  assert.deepEqual(await listComments('link-token', session), { participant: null, comments: [] });
+  assert.deepEqual((await fetchAccount('session-1')).account, account);
+  assert.equal((await fetchAccount()).account, null);
+  assert.equal((await createSession('code-1', 'verifier-1')).sessionToken, 'session-1');
+  await deleteSession('session-1');
+  await assert.rejects(putComment('link-token', session, 'c1', markOf(comment('c1', 'Saved'))), { code: 'signed_out', status: 401 });
+  await assert.rejects(listComments('link-token', session), { code: 'signed_out' }, 'named by the status when the answer has no envelope');
+  await assert.rejects(createSession('code-1', 'verifier-1'), { code: 'sign_in_failed' });
+
+  assert.deepEqual(requests.slice(0, 9).map(request => `${request.method} ${request.url}`), [
+    'POST /api/s/participants', 'POST /api/s/participants/claim', 'POST /api/s/participants/claim', 'PATCH /api/s/participants/me',
+    `GET /api/s/comments?limit=${SHARE_LIMITS.pageSize}`, 'GET /api/account', 'GET /api/account', 'POST /api/account/session', 'DELETE /api/account/session',
+  ]);
+  const headers = (index: number) => [SHARE_HEADER_LINK, SHARE_HEADER_PARTICIPANT, SHARE_HEADER_ACCOUNT].map(name => requests[index].headers[name] ?? null);
+  assert.deepEqual(headers(0), ['link-token', null, 'session-1'], 'joining as the account');
+  assert.deepEqual(headers(1), ['link-token', 'participant-token', 'session-1'], 'handing the guest over names both');
+  assert.deepEqual(headers(2), ['link-token', null, 'session-1']);
+  assert.deepEqual(headers(4), ['link-token', null, 'session-1']);
+  assert.deepEqual(headers(5), [null, null, 'session-1'], 'the account is asked about without a link');
+  assert.deepEqual(headers(6), [null, null, null]);
+  assert.deepEqual(headers(7), [null, null, null], 'a session is made from the code alone');
+  assert.deepEqual(requests[7].body, { code: 'code-1', verifier: 'verifier-1' });
+  assert.deepEqual(headers(8), [null, null, 'session-1']);
+  for (const request of requests) assert.doesNotMatch(request.url, /session-1|code-1|verifier-1|token/, 'no secret in a path or query');
 });

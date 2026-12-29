@@ -232,6 +232,42 @@ html, body, #root {
   margin: 0;
 }
 
+/* What an account would change, said once below the list. */
+.share-sign-in-hint {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 16px;
+  border-top: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.share-sign-in-hint > span {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.share-sign-in-hint > button {
+  flex: none;
+}
+
+/* The comment that came back from signing in: its text on one line, however long. */
+.share-resumed > span:first-of-type {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.share-resumed q {
+  display: block;
+  overflow: hidden;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pdf-reading-notes .note-dismissed {
   flex: none;
   padding: 8px 16px;
@@ -269,6 +305,45 @@ html, body, #root {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: 4px;
+}
+
+/* The account part of the name dialog, under the name it follows. */
+.share-account {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 14px 18px 18px;
+  border-top: 1px solid var(--line);
+}
+
+.share-dialog-head + .share-account {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.share-account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.share-account p {
+  margin: 0;
+}
+
+.share-account-row p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.share-account [aria-disabled="true"] {
+  opacity: .6;
+  cursor: default;
 }
 
 .share-dialog-actions [aria-disabled="true"] {
@@ -596,7 +671,8 @@ html, body, #root {
   }
 
   .share-state-topbar .icon-button,
-  .share-banner .icon-button {
+  .share-banner .icon-button,
+  .share-sign-in-hint .icon-button {
     width: 36px;
     height: 36px;
   }
@@ -604,6 +680,8 @@ html, body, #root {
   .share-name-chip,
   .share-comments-error .button,
   .share-banner .button,
+  .share-sign-in-hint .button,
+  .share-account .button,
   .pdf-note-discard,
   .note-dismissed button {
     min-height: 36px;

@@ -1,20 +1,41 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { shareAuthorId, type ShareGuestComment, type ShareGuestCommentPut, type ShareGuestView } from '../../share-contract.ts';
+import { shareAuthorId, type ShareGuestComment, type ShareGuestCommentPut, type ShareGuestView, type ShareSignIn } from '../../share-contract.ts';
 import type { Annotation, Author, MarkKind } from '../../shared.ts';
 import { Icon } from '../icons.tsx';
 import { t, useLanguage } from '../i18n.ts';
 import type { OutlineItem, PdfHandle, PdfTool, Rect } from '../pdf-view.tsx';
 import type { NoteDraft, PdfNoteActions } from '../pdf-suggestion.tsx';
 import {
+  ACCOUNT_STORAGE_KEY,
+  clearAccount,
+  clearSignInTrip,
+  dismissSignInHint,
+  randomSecret,
+  readAccount,
+  signInArrival,
+  signInHintDismissed,
+  signInUrl,
+  writeAccount,
+  writeSignInTrip,
+  type PendingComment,
+  type SignInTrip,
+  type SignedIn,
+} from './account.ts';
+import {
   ShareApiError,
+  claimParticipant,
   createParticipant,
+  createSession,
   deleteComment,
+  deleteSession,
+  fetchAccount,
   fetchPdf,
   fetchShare,
   linkState,
   listComments,
   putComment,
   renameParticipant,
+  type ShareAuth,
 } from './api.ts';
 import {
   bodyLengthMessage,
@@ -34,7 +55,10 @@ import {
 import { CommentsPanel, type CardState, type CommentBusy, type CommentsLoadState } from './comments-panel.tsx';
 import { CommentsDrawer, NameDialog } from './dialogs.tsx';
 import { ShareStateScreen, SharedWithPapilotLink, type ShareScreenState } from './state-screen.tsx';
-import { joinShare, readPreferredName, readReviewer, reviewerKey, storageWritable, writeReviewer, type Reviewer } from './storage.ts';
+import {
+  isGuest, joinShare, readPreferredName, readReviewer, removeStorage, reviewerAuth, reviewerKey, sameReviewer, storageWritable, writeReviewer,
+  type AccountReviewer, type GuestReviewer, type Reviewer,
+} from './storage.ts';
 import { useShareTheme } from './theme.ts';
 import { clearHashToken, readTokenFromHash, setHashToken } from './token.ts';
 
@@ -42,9 +66,11 @@ const PdfView = lazy(() => import('../pdf-view.tsx').then(module => ({ default: 
 
 const SHARE_RAIL_TOOLS: readonly PdfTool[] = ['note', 'region', 'point', 'delete', 'select', 'hand'];
 const NARROW_QUERY = '(max-width: 900px)';
+/** How long the page waits to be left for the account provider before it offers sign-in again. */
+const SIGN_IN_LEAVE_MS = 8000;
 
 /** A request for the open paper. Its answer counts only while that paper is still the one open. */
-interface Session { paper: number; linkToken: string; participantToken: string }
+interface Session { paper: number; linkToken: string; auth: ShareAuth }
 
 /** State that handlers and late answers also read at its latest value, through the ref. */
 function useLatest<T>(initial: T) {
@@ -69,6 +95,9 @@ function failureReason(error: unknown, doing: 'save' | 'delete' | 'name' | 'load
   return doing === 'delete' ? t('Could not delete') : t('Could not save');
 }
 
+const signedOutMessage = () => t('You were signed out. Sign in again to edit your comments.');
+const signInFailedMessage = () => t('Sign-in did not complete. Please try again.');
+
 const unstoredMessage = () => t("This browser is not keeping site data, so your comments can't be edited after you close this tab.");
 
 /** The text of the new note being written on the PDF. */
@@ -81,6 +110,8 @@ export function ShareApp() {
   useLanguage();
   const theme = useShareTheme();
 
+  // How the reviewer came back from signing in, if they did. Read first: it puts the link back in the address.
+  const [arrival] = useState(signInArrival);
   const [token, setToken] = useState<string | null>(() => readTokenFromHash(window.location.hash));
   const tokenRef = useRef(token);
   tokenRef.current = token;
@@ -92,6 +123,19 @@ export function ShareApp() {
   const [share, setShare, shareRef] = useLatest<ShareGuestView | null>(null);
   const [pdf, setPdf] = useState<Uint8Array | null>(null);
   const [reviewer, setReviewer, reviewerRef] = useLatest<Reviewer | null>(null);
+  // Whether the service offers sign-in, and the account this browser is signed in with. A session being made from
+  // the provider's answer replaces the stored one.
+  const [signIn, setSignIn] = useState<ShareSignIn | null>(null);
+  const [account, setAccount, accountRef] = useLatest<SignedIn | null>(arrival?.code ? null : readAccount());
+  // Settles once the account is known: the provider's answer exchanged, or the stored session checked.
+  const bootRef = useRef<Promise<void> | null>(null);
+  // Set while the page leaves to sign in. Nothing asks whether to leave: what is unsaved travels with the trip.
+  const leavingRef = useRef(false);
+  const [leaving, setLeaving] = useState(false);
+  const [hintDismissed, setHintDismissed] = useState(signInHintDismissed);
+  // A first comment that came back from signing in and is not saved yet. `saving`: its save, or the name it waits for, is under way.
+  const [resumed, setResumed, resumedRef] = useLatest<(PendingComment & { error?: string; saving?: boolean }) | null>(arrival?.pending ?? null);
+  const resumedTokenRef = useRef(token);
   // The reviewer's comments as the server last answered: the comment list, and each save's own answer since.
   const [comments, setComments, commentsRef] = useLatest<ShareGuestComment[]>([]);
   const [commentsLoad, setCommentsLoad, commentsLoadRef] = useLatest<CommentsLoadState>('ready');
@@ -114,19 +158,35 @@ export function ShareApp() {
   const [sidebarOpen, setSidebarOpen] = useState(() => !window.matchMedia(NARROW_QUERY).matches);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  const [nameDialog, setNameDialog] = useState<{ mode: 'join' | 'rename'; remembered: boolean } | null>(null);
+  const [nameDialog, setNameDialog] = useState<{ mode: 'join' | 'rename' | 'account'; remembered: boolean } | null>(null);
   const [nameBusy, setNameBusy] = useState(false);
   const [nameError, setNameError] = useState('');
+  const [signInError, setSignInError] = useState('');
   const nameRequestRef = useRef<object | null>(null);
   // A new comment waiting for the reviewer's name. Its composer stays busy until the name dialog settles this.
   const joinRef = useRef<{ resolve: () => void; reject: (error: Error) => void } | null>(null);
+  // That comment, under the clientId it will be saved with: signing in from the name dialog takes it along.
+  const waitingRef = useRef<PendingComment | null>(null);
   // Whether a note is being written on the PDF.
   const [pdfEditing, setPdfEditing, pdfEditingRef] = useLatest(false);
   // Edits begun in a comment's note on the PDF, by clientId. They outlive the note, which a tool or another comment closes.
   const pdfDraftsRef = useRef<Record<string, NoteDraft>>({});
   const [pdfDrafted, setPdfDrafted] = useState(false);
 
-  const pdfRef = useRef<PdfHandle>(null);
+  const pdfRef = useRef<PdfHandle | null>(null);
+  // A place to show once the PDF view exists: a comment can be saved or listed before the paper has downloaded.
+  const placeRef = useRef<{ page: number; rect: Rect } | null>(null);
+  const attachPdf = useCallback((handle: PdfHandle | null) => {
+    pdfRef.current = handle;
+    const place = placeRef.current;
+    if (!handle || !place) return;
+    placeRef.current = null;
+    handle.showPlace(place.page, place.rect);
+  }, []);
+  const showPlace = useCallback((page: number, rect: Rect) => {
+    if (pdfRef.current) pdfRef.current.showPlace(page, rect);
+    else placeRef.current = { page, rect };
+  }, []);
   // The comment list load in flight. One runs at a time; `again` asks for one more after it. `touched` names the
   // comments a save was in flight for during the load and `renamed` a rename: the list may predate their answers.
   const loadRef = useRef<{ paper: number; again: boolean; touched: Set<string>; renamed: boolean } | null>(null);
@@ -177,8 +237,19 @@ export function ShareApp() {
     setNameError('');
     const waiting = joinRef.current;
     joinRef.current = null;
+    waitingRef.current = null;
     // No message: the comment stays in its composer, as the reviewer left it.
     waiting?.reject(new Error(''));
+  }, []);
+
+  /** The paper has its reviewer: a comment waiting for a name is saved as them, and the dialog that asked closes. */
+  const settleJoin = useCallback(() => {
+    const waiting = joinRef.current;
+    if (!waiting) return;
+    joinRef.current = null;
+    waitingRef.current = null;
+    setNameDialog(null);
+    waiting.resolve();
   }, []);
 
   /**
@@ -194,16 +265,30 @@ export function ShareApp() {
     setComments([]);
     setBusy({});
     setCards({});
+    setResumed(null);
     setScreen(unsaved.length && (next.kind === 'invalid' || next.kind === 'revoked' || next.kind === 'expired') ? { ...next, unsaved } : next);
-  }, [closeNameDialog, setBusy, setCards, setComments, setShare]);
+  }, [closeNameDialog, setBusy, setCards, setComments, setResumed, setShare]);
+
+  /** Forgets a session the service no longer knows. What is on screen stays; saving it needs a new sign-in. */
+  const dropAccount = useCallback((sessionToken: string | undefined) => {
+    const current = accountRef.current;
+    if (!current || (sessionToken !== undefined && current.sessionToken !== sessionToken)) return;
+    clearAccount();
+    setAccount(null);
+    setNotice(signedOutMessage());
+  }, [accountRef, setAccount]);
 
   /**
    * Settles a failed request. 'ended': the share stopped or expired, or the link stopped working, and its screen is
    * shown (also when the paper changed meanwhile), so the caller drops the answer. 'missing': the link works, but
    * the service does not know what the request named. Otherwise the reason to show.
    */
-  const settleFailure = useCallback(async (error: unknown, session: Pick<Session, 'paper' | 'linkToken'>, doing: Parameters<typeof failureReason>[1]): Promise<'ended' | 'missing' | string> => {
+  const settleFailure = useCallback(async (error: unknown, session: Pick<Session, 'paper' | 'linkToken'> & { auth?: ShareAuth }, doing: Parameters<typeof failureReason>[1]): Promise<'ended' | 'missing' | string> => {
     const code = error instanceof ShareApiError ? error.code : 'unknown';
+    if (code === 'signed_out') {
+      dropAccount(session.auth?.sessionToken);
+      return session.paper !== paperRef.current ? 'ended' : t('Sign in again to save your changes.');
+    }
     let ended: 'invalid' | 'revoked' | 'expired' | null = code === 'revoked' || code === 'expired' ? code : null;
     let outcome: 'missing' | string = failureReason(error, doing);
     if (code === 'not_found') {
@@ -221,12 +306,19 @@ export function ShareApp() {
     if (!ended) return outcome;
     endPaper({ kind: ended });
     return 'ended';
-  }, [endPaper]);
+  }, [dropAccount, endPaper]);
 
   const loadComments = useCallback(async () => {
     const paper = paperRef.current;
     const linkToken = tokenRef.current;
-    if (!linkToken || !shareRef.current || !reviewerRef.current) return;
+    // A guest's token, or the account's session: signed in, the list also says whether the account has commented here.
+    const authNow = (): ShareAuth | null => {
+      const who = reviewerRef.current, signedIn = accountRef.current;
+      if (who && isGuest(who)) return reviewerAuth(who);
+      // A session the service ended has nothing to load until the reviewer signs in again.
+      return signedIn && (!who || who.sessionToken === signedIn.sessionToken) ? { sessionToken: signedIn.sessionToken } : null;
+    };
+    if (!linkToken || !shareRef.current || !authNow()) return;
     if (loadRef.current?.paper === paper) {
       loadRef.current.again = true;
       return;
@@ -236,18 +328,24 @@ export function ShareApp() {
     try {
       while (load.again && paper === paperRef.current) {
         const who: Reviewer | null = reviewerRef.current;
-        if (!who) return;
+        const auth = authNow();
+        if (!auth) return;
         load.again = false;
         load.touched = new Set(Object.keys(busyRef.current));
         load.renamed = nameRequestRef.current !== null;
         if (commentsLoadRef.current === 'error') setCommentsLoad('loading');
         try {
-          const listed = await listComments(linkToken, who.participantToken);
+          const listed = await listComments(linkToken, auth);
           if (paper !== paperRef.current) return;
-          // Another tab's reviewer took over during the load: this list is not theirs.
-          if (reviewerRef.current?.participantId !== who.participantId) {
+          // Another reviewer took over during the load (another tab's, or the account's): this list is not theirs.
+          if ((reviewerRef.current?.participantId ?? null) !== (who?.participantId ?? null)) {
             load.again = true;
             continue;
+          }
+          if (auth.sessionToken && listed.participant?.participantId !== who?.participantId) {
+            // The account's participant, found by its first list here; or none any more.
+            setReviewer(listed.participant && { ...listed.participant, sessionToken: auth.sessionToken });
+            if (listed.participant) settleJoin();
           }
           // A comment the reviewer has text for stays even if the server no longer lists it.
           const held = new Set([
@@ -259,37 +357,114 @@ export function ShareApp() {
           setCommentsLoad('ready');
           // The name the server has shows a rename made in another tab.
           const current = reviewerRef.current;
-          if (!load.renamed && listed.participant.displayName !== current.displayName) {
+          if (current && listed.participant && !load.renamed && listed.participant.displayName !== current.displayName) {
             const renamed = { ...current, displayName: listed.participant.displayName };
             setReviewer(renamed);
-            writeReviewer(shareRef.current!.shareId, renamed);
+            if (isGuest(renamed)) writeReviewer(shareRef.current!.shareId, renamed);
           }
         } catch (error) {
-          if (await settleFailure(error, { paper, linkToken }, 'load') === 'ended') return;
-          setCommentsLoad('error');
+          if (await settleFailure(error, { paper, linkToken, auth }, 'load') === 'ended') return;
+          // Signed out: the comments on screen stay as they are, with the notice that says why.
+          setCommentsLoad(error instanceof ShareApiError && error.code === 'signed_out' ? 'ready' : 'error');
         }
       }
     } finally {
       if (loadRef.current === load) loadRef.current = null;
     }
-  }, [busyRef, cardsRef, commentsLoadRef, pdfEditingRef, reviewerRef, setComments, setCommentsLoad, setReviewer, settleFailure, shareRef]);
+  }, [accountRef, busyRef, cardsRef, commentsLoadRef, pdfEditingRef, reviewerRef, setComments, setCommentsLoad, setReviewer, settleFailure, settleJoin, shareRef]);
 
   /** Makes `next` this tab's reviewer: the one it joined as, or the one another tab stored. A comment waiting for a name is saved as them. */
-  const adoptReviewer = useCallback((next: Reviewer) => {
+  const adoptReviewer = useCallback((next: Reviewer, keep = false) => {
     const previous = reviewerRef.current;
     setReviewer(next);
-    const waiting = joinRef.current;
-    if (waiting) {
-      joinRef.current = null;
-      setNameDialog(null);
-      waiting.resolve();
-    }
+    settleJoin();
     if (previous?.participantId === next.participantId) return;
-    // The comments on screen were the previous reviewer's.
-    setComments([]);
-    setCards({});
+    // The comments on screen were the previous reviewer's, unless the account took them over (`keep`).
+    if (!keep) {
+      setComments([]);
+      setCards({});
+    }
     void loadComments();
-  }, [loadComments, reviewerRef, setCards, setComments, setReviewer]);
+  }, [loadComments, reviewerRef, setCards, setComments, setReviewer, settleJoin]);
+
+  /**
+   * Finds who a signed-in reviewer is on the open paper: the account's participant. The guest this browser was is
+   * handed to the account first and then forgotten here, so its comments are the account's from then on.
+   */
+  const identify = useCallback(async (paper: number, linkToken: string, shareId: string) => {
+    await bootRef.current;
+    if (paper !== paperRef.current) return;
+    const signedIn = accountRef.current;
+    const current = reviewerRef.current;
+    // A reviewer storage refused lives in this tab only.
+    const guest: GuestReviewer | null = readReviewer(shareId) ?? (current && isGuest(current) ? current : null);
+    if (!current && (signedIn || guest)) setCommentsLoad('loading');
+    if (!signedIn) {
+      // Signing in did not complete: the browser is who it was.
+      if (guest && !current) setReviewer(guest);
+    } else if (guest) {
+      try {
+        const { participant } = await claimParticipant(linkToken, signedIn.sessionToken, guest.participantToken);
+        if (paper !== paperRef.current) return;
+        removeStorage(reviewerKey(shareId));
+        if (participant) {
+          adoptReviewer({ ...participant, sessionToken: signedIn.sessionToken }, true);
+        } else {
+          setReviewer(null);
+          setCommentsLoad('ready');
+        }
+        return;
+      } catch (error) {
+        if (paper !== paperRef.current) return;
+        if (error instanceof ShareApiError && error.code === 'signed_out') dropAccount(signedIn.sessionToken);
+        // No answer, or refused: this browser stays the guest it was for this paper, and hands over the next time.
+        if (!current) setReviewer(guest);
+      }
+    } else if (current && !isGuest(current) && current.sessionToken !== signedIn.sessionToken) {
+      // Signed in again in another tab. The list says who that is here; comments that are not theirs leave with it,
+      // except one that holds unsaved text.
+      setReviewer(null);
+    }
+    void loadComments();
+  }, [accountRef, adoptReviewer, dropAccount, loadComments, reviewerRef, setCommentsLoad, setReviewer]);
+  // The latest of those, which a first comment waits for: it is saved as whoever the reviewer turns out to be.
+  const identifyRef = useRef<Promise<void> | null>(null);
+
+  // Once per page: turns the provider's answer into a session, and asks the service whether it offers sign-in and
+  // whether the stored session still lives.
+  useEffect(() => {
+    if (bootRef.current) return;
+    bootRef.current = (async () => {
+      const stored = accountRef.current;
+      const offered = fetchAccount(stored?.sessionToken).catch(() => null);
+      if (arrival?.code) {
+        try {
+          const created = await createSession(arrival.code, arrival.verifier);
+          const previous = readAccount();
+          const next: SignedIn = { sessionToken: created.sessionToken, name: created.account.name, email: created.account.email };
+          writeAccount(next);
+          setAccount(next);
+          if (previous && previous.sessionToken !== next.sessionToken) void deleteSession(previous.sessionToken).catch(() => undefined);
+        } catch {
+          setNotice(signInFailedMessage());
+        }
+      } else if (arrival?.failed) {
+        setNotice(signInFailedMessage());
+      }
+      // Offline, or the service failing: sign-in is not offered, and the stored session is used as it is.
+      const view = await offered;
+      if (!view) return;
+      setSignIn(view.signIn);
+      if (!stored || accountRef.current?.sessionToken !== stored.sessionToken) return;
+      if (view.account) {
+        const next: SignedIn = { sessionToken: stored.sessionToken, name: view.account.name, email: view.account.email };
+        writeAccount(next);
+        setAccount(next);
+      } else {
+        dropAccount(stored.sessionToken);
+      }
+    })();
+  }, [accountRef, arrival, dropAccount, setAccount]);
 
   // Opens the paper for the current link. Everything from the previous one is reset first, so nothing of it can show.
   useEffect(() => {
@@ -298,6 +473,7 @@ export function ShareApp() {
     nameRequestRef.current = null;
     setNameBusy(false);
     retryRef.current = null;
+    placeRef.current = null;
     setShare(null);
     setPdf(null);
     pdfDraftsRef.current = {};
@@ -307,12 +483,15 @@ export function ShareApp() {
     setCommentsLoad('ready');
     setBusy({});
     setCards({});
-    setNotice('');
+    // The first paper of the page has no earlier one, and may open with what became of signing in.
+    if (paper > 1) setNotice('');
     setDeleted(null);
     setSelectedId('');
     setOutline([]);
     setSection(-1);
     setDrawerOpen(false);
+    // A comment that came back from signing in belongs to the paper it was written on.
+    if (token !== resumedTokenRef.current) setResumed(null);
     if (!token) {
       setScreen({ kind: 'missing_token' });
       return;
@@ -329,10 +508,15 @@ export function ShareApp() {
       }
       const stored = readReviewer(view.shareId);
       setShare(view);
-      setReviewer(stored);
-      if (stored) {
-        setCommentsLoad('loading');
-        void loadComments();
+      if (accountRef.current || arrival?.code) {
+        // Signed in, or about to be: who the reviewer is here comes from the service.
+        identifyRef.current = identify(paper, token, view.shareId);
+      } else {
+        setReviewer(stored);
+        if (stored) {
+          setCommentsLoad('loading');
+          void loadComments();
+        }
       }
       const bytes = await fetchPdf(token, controller.signal);
       if (paper === paperRef.current) setPdf(bytes);
@@ -344,7 +528,7 @@ export function ShareApp() {
       else endPaper({ kind: 'error', message: failureReason(error, 'load') });
     });
     return () => controller.abort();
-  }, [token, reloadTick, closeNameDialog, endPaper, loadComments, setBusy, setCards, setComments, setCommentsLoad, setReviewer, setShare]);
+  }, [token, reloadTick, accountRef, arrival, closeNameDialog, endPaper, identify, loadComments, setBusy, setCards, setComments, setCommentsLoad, setResumed, setReviewer, setShare]);
 
   // The list is the server's, so it is read again whenever it may have changed without this tab: the tab is shown
   // or focused again (another tab or device may have saved), or the browser is back online.
@@ -362,19 +546,45 @@ export function ShareApp() {
     };
   }, [loadComments]);
 
-  // One browser is one reviewer: a reviewer another tab stored for this share (it joined, or renamed) is this tab's too.
+  /**
+   * Takes over the account another tab signed in with. Signed out there, what is on screen here stays, and saving it
+   * asks to sign in again: nothing the reviewer wrote goes with a session.
+   */
+  const syncAccount = useCallback(() => {
+    const next = readAccount();
+    if (next?.sessionToken === accountRef.current?.sessionToken) return;
+    setAccount(next);
+    const open = shareRef.current, linkToken = tokenRef.current;
+    if (next && open && linkToken) identifyRef.current = identify(paperRef.current, linkToken, open.shareId);
+  }, [accountRef, identify, setAccount, shareRef]);
+
+  // One browser is one reviewer: a reviewer another tab stored for this share (it joined, or renamed) is this tab's too,
+  // and so is the account another tab signed in with.
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === ACCOUNT_STORAGE_KEY) syncAccount();
       const open = shareRef.current;
-      if (!open || (event.key !== null && event.key !== reviewerKey(open.shareId))) return;
+      // Signed in, the reviewer is the account's, whatever a tab stored for the share.
+      if (!open || accountRef.current || (event.key !== null && event.key !== reviewerKey(open.shareId))) return;
       const stored = readReviewer(open.shareId);
-      const current = reviewerRef.current;
-      if (!stored || (current && stored.participantId === current.participantId && stored.participantToken === current.participantToken && stored.displayName === current.displayName)) return;
+      if (!stored || sameReviewer(stored, reviewerRef.current)) return;
       adoptReviewer(stored);
     };
+    // Back from the provider's page with this page as it was left (the browser kept it): nothing needs bringing back.
+    const onShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      clearSignInTrip();
+      leavingRef.current = false;
+      setLeaving(false);
+      syncAccount();
+    };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, [adoptReviewer, reviewerRef, shareRef]);
+    window.addEventListener('pageshow', onShow);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('pageshow', onShow);
+    };
+  }, [accountRef, adoptReviewer, reviewerRef, shareRef, syncAccount]);
 
   /** Starts a comment's request, or returns null while it has one in flight or the paper has no reviewer. */
   const begin = useCallback((clientId: string, kind: CommentBusy): Session | null => {
@@ -383,7 +593,7 @@ export function ShareApp() {
     if (!linkToken || !who || busyRef.current[clientId]) return null;
     setBusy(current => ({ ...current, [clientId]: kind }));
     loadRef.current?.touched.add(clientId);
-    return { paper: paperRef.current, linkToken, participantToken: who.participantToken };
+    return { paper: paperRef.current, linkToken, auth: reviewerAuth(who) };
   }, [busyRef, reviewerRef, setBusy]);
   const end = useCallback((clientId: string) => {
     setBusy(({ [clientId]: _settled, ...rest }) => rest);
@@ -408,7 +618,7 @@ export function ShareApp() {
       let saved: ShareGuestComment | null = null;
       while (!saved) {
         try {
-          saved = await putComment(session.linkToken, session.participantToken, savedAs, mark);
+          saved = await putComment(session.linkToken, session.auth, savedAs, mark);
         } catch (error) {
           if (session.paper !== paperRef.current || !(error instanceof ShareApiError && error.code === 'deleted')) throw error;
           if (savedAs !== clientId) end(savedAs);
@@ -453,7 +663,7 @@ export function ShareApp() {
     const session = begin(clientId, 'deleting');
     if (!session) throw new Error(t('Could not delete'));
     try {
-      await deleteComment(session.linkToken, session.participantToken, clientId);
+      await deleteComment(session.linkToken, session.auth, clientId);
     } catch (error) {
       const outcome = await settleFailure(error, session, 'delete');
       if (outcome === 'ended') return;
@@ -463,6 +673,43 @@ export function ShareApp() {
     }
     if (session.paper === paperRef.current) removeFromList(clientId);
   }, [begin, end, removeFromList, settleFailure]);
+
+  /**
+   * Makes sure the paper has a reviewer before a first comment is saved. Signed in, they join as the account, under
+   * its name. Otherwise the name dialog asks who is commenting, and this waits for it; closing the dialog rejects
+   * with no message, so the comment stays where it is.
+   */
+  const ensureReviewer = useCallback(async (waiting: PendingComment) => {
+    if (reviewerRef.current) return;
+    await bootRef.current;
+    await identifyRef.current;
+    if (reviewerRef.current) return;
+    const signedIn = accountRef.current;
+    if (!signedIn) {
+      await new Promise<void>((resolve, reject) => {
+        joinRef.current?.reject(new Error(''));
+        joinRef.current = { resolve, reject };
+        waitingRef.current = waiting;
+        setNameError('');
+        setSignInError('');
+        setNameDialog({ mode: 'join', remembered: storageWritable() });
+      });
+      return;
+    }
+    const paper = paperRef.current;
+    const linkToken = tokenRef.current;
+    if (!linkToken) throw new Error(t('Could not save'));
+    try {
+      // The service answers with the account's participant here if it has one already, from another device.
+      const joined = await createParticipant(linkToken, signedIn.name, signedIn.sessionToken);
+      if (paper !== paperRef.current) throw new Error('');
+      if (!reviewerRef.current) adoptReviewer({ participantId: joined.participantId, displayName: joined.displayName, sessionToken: signedIn.sessionToken }, true);
+    } catch (error) {
+      if (!(error instanceof ShareApiError)) throw error;
+      const outcome = await settleFailure(error, { paper, linkToken, auth: { sessionToken: signedIn.sessionToken } }, 'name');
+      throw new Error(outcome === 'ended' ? '' : outcome === 'missing' ? t('Could not save') : outcome);
+    }
+  }, [accountRef, adoptReviewer, reviewerRef, settleFailure]);
 
   const handlePdfCreate = useCallback(async (
     page: number,
@@ -484,17 +731,16 @@ export function ShareApp() {
       body: normalizeBody(comment),
     };
     if (!reviewerRef.current) {
-      // The first comment asks who is commenting; it is saved once the reviewer has joined.
-      await new Promise<void>((resolve, reject) => {
-        joinRef.current?.reject(new Error(''));
-        joinRef.current = { resolve, reject };
-        setNameError('');
-        setNameDialog({ mode: 'join', remembered: storageWritable() });
-      });
+      // The first comment asks who is commenting; it is saved once the reviewer has joined. Its clientId is chosen
+      // now, so that signing in from the name dialog can take the comment along and save it as the same one.
+      const place = markPlace(mark);
+      const waiting = { clientId: retryRef.current?.place === place ? retryRef.current.clientId : crypto.randomUUID(), mark };
+      retryRef.current = { place, clientId: waiting.clientId };
+      await ensureReviewer(waiting);
     }
     const clientId = await createComment(mark);
     if (commentsRef.current.some(item => item.clientId === clientId)) setSelectedId(clientId);
-  }, [commentsRef, createComment, reviewerRef]);
+  }, [commentsRef, createComment, ensureReviewer, reviewerRef]);
 
   const handlePdfEditing = useCallback((editing: boolean) => {
     setPdfEditing(editing);
@@ -508,6 +754,8 @@ export function ShareApp() {
     const open = shareRef.current;
     if (!linkToken || !open || !nameDialog || nameRequestRef.current) return;
     const renaming = nameDialog.mode === 'rename' ? reviewerRef.current : null;
+    // Signed in from another tab while the dialog was open: the reviewer joins as the account.
+    const signedIn = renaming ? null : accountRef.current;
     const request = {};
     nameRequestRef.current = request;
     if (loadRef.current) loadRef.current.renamed = true;
@@ -515,20 +763,32 @@ export function ShareApp() {
     setNameError('');
     try {
       if (renaming) {
-        const renamed = { ...renaming, displayName: (await renameParticipant(linkToken, renaming.participantToken, displayName)).displayName };
+        const renamed = { ...renaming, displayName: (await renameParticipant(linkToken, reviewerAuth(renaming), displayName)).displayName };
         if (paper !== paperRef.current) return;
-        writeReviewer(open.shareId, renamed);
+        if (isGuest(renamed)) writeReviewer(open.shareId, renamed);
         setReviewer(renamed);
         setNameDialog(null);
         return;
       }
-      const joined = await joinShare(open.shareId, () => createParticipant(linkToken, displayName));
+      if (signedIn) {
+        const created = await createParticipant(linkToken, displayName, signedIn.sessionToken);
+        if (paper !== paperRef.current) return;
+        adoptReviewer({ participantId: created.participantId, displayName: created.displayName, sessionToken: signedIn.sessionToken }, true);
+        return;
+      }
+      const joined = await joinShare(open.shareId, async () => {
+        const created = await createParticipant(linkToken, displayName);
+        // Without a session the service always answers with the guest's token.
+        if (!created.participantToken) throw new ShareApiError(0, 'unknown', 'The share service answered with something unexpected.');
+        return { participantId: created.participantId, participantToken: created.participantToken, displayName: created.displayName };
+      });
       if (paper !== paperRef.current) return;
       // The dialog promised later edits, and storage then refused the reviewer.
       if (!joined.stored && nameDialog.remembered) setNotice(unstoredMessage());
       adoptReviewer(joined.reviewer);
     } catch (error) {
-      const outcome = await settleFailure(error, { paper, linkToken }, 'name');
+      const auth = renaming ? reviewerAuth(renaming) : signedIn && { sessionToken: signedIn.sessionToken };
+      const outcome = await settleFailure(error, { paper, linkToken, ...(auth ? { auth } : {}) }, 'name');
       if (outcome !== 'ended') setNameError(outcome === 'missing' ? t('Could not save') : outcome);
     } finally {
       if (nameRequestRef.current === request) {
@@ -536,7 +796,89 @@ export function ShareApp() {
         setNameBusy(false);
       }
     }
-  }, [adoptReviewer, nameDialog, reviewerRef, setReviewer, settleFailure, shareRef]);
+  }, [accountRef, adoptReviewer, nameDialog, reviewerRef, setReviewer, settleFailure, shareRef]);
+
+  /**
+   * Sends the reviewer to the account provider. The page is left, so a first comment waiting for a name travels with
+   * the trip and is saved on the way back; other unsaved text would be lost, which is asked about first.
+   */
+  const startSignIn = useCallback(async () => {
+    const linkToken = tokenRef.current;
+    if (!signIn || !linkToken || leavingRef.current) return;
+    const pending = waitingRef.current ?? (resumedRef.current && { clientId: resumedRef.current.clientId, mark: resumedRef.current.mark });
+    if (!pending && (Object.keys(busyRef.current).length || unsavedTexts.current().length) && !window.confirm(t('Sign in now? Your unsaved text will be lost.'))) return;
+    leavingRef.current = true;
+    setLeaving(true);
+    const trip: SignInTrip = { state: randomSecret(16), verifier: randomSecret(32), linkToken, ...(pending ? { pending } : {}) };
+    const url = await signInUrl(signIn, trip, window.location.origin).catch(() => null);
+    if (!url || !writeSignInTrip(trip)) {
+      leavingRef.current = false;
+      setLeaving(false);
+      setSignInError(t('Sign-in is not available in this browser.'));
+      return;
+    }
+    window.location.assign(url);
+    // A navigation the reviewer stopped leaves this page as it is, and no event says so: sign-in is offered again.
+    window.setTimeout(() => {
+      leavingRef.current = false;
+      setLeaving(false);
+    }, SIGN_IN_LEAVE_MS);
+  }, [busyRef, resumedRef, signIn]);
+
+  /** Signs out here and on the service. The reviewer's comments stay with the paper, under their account. */
+  const signOut = useCallback(() => {
+    const signedIn = accountRef.current;
+    if (!signedIn) return;
+    if ((Object.keys(busyRef.current).length || unsavedTexts.current().length) && !window.confirm(t('Sign out now? Your unsaved text will be lost.'))) return;
+    // A session the service could not be told about runs out on its own; this browser no longer has its token.
+    void deleteSession(signedIn.sessionToken).catch(() => undefined);
+    clearAccount();
+    setAccount(null);
+    closeNameDialog();
+    setReviewer(null);
+    setComments([]);
+    setCards({});
+    setDeleted(null);
+    setResumed(null);
+    setSelectedId('');
+    pdfDraftsRef.current = {};
+    setPdfDrafted(false);
+  }, [accountRef, busyRef, closeNameDialog, setAccount, setCards, setComments, setDeleted, setResumed, setReviewer]);
+
+  /**
+   * Saves the comment that came back from signing in: as the account when signing in worked, and otherwise once the
+   * reviewer gives a name, as it would have been. A failure keeps it, with the reason, to be saved again or discarded.
+   */
+  const saveResumed = useCallback(async () => {
+    const pending = resumedRef.current;
+    if (!pending || pending.saving) return;
+    setResumed({ clientId: pending.clientId, mark: pending.mark, saving: true });
+    try {
+      await ensureReviewer(pending);
+      const savedAs = await saveComment(pending.clientId, pending.mark);
+      setResumed(null);
+      if (commentsRef.current.some(item => item.clientId === savedAs)) {
+        setSelectedId(savedAs);
+        showPlace(pending.mark.page, pending.mark.rect);
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      setResumed(current => current && { clientId: current.clientId, mark: current.mark, ...(reason ? { error: reason } : {}) });
+    }
+  }, [commentsRef, ensureReviewer, resumedRef, saveComment, setResumed, showPlace]);
+
+  const resumeStartedRef = useRef(false);
+  useEffect(() => {
+    if (!share || !resumedRef.current || resumeStartedRef.current) return;
+    resumeStartedRef.current = true;
+    void saveResumed();
+  }, [resumedRef, saveResumed, share]);
+
+  const openIdentity = useCallback(() => {
+    setNameError('');
+    setSignInError('');
+    setNameDialog({ mode: reviewerRef.current ? 'rename' : 'account', remembered: true });
+  }, [reviewerRef]);
 
   const setCard = useCallback((clientId: string, next: CardState | null) => {
     setCards(({ [clientId]: _previous, ...rest }) => (next ? { ...rest, [clientId]: next } : rest));
@@ -672,14 +1014,17 @@ export function ShareApp() {
   const shownCards = comments.flatMap(comment => cards[comment.clientId] ?? []);
   unsavedTexts.current = () => {
     const edits = commentsRef.current.flatMap(({ clientId }) => [cardsRef.current[clientId]?.edit, pdfDraftsRef.current[clientId]].filter(edited));
-    return [...edits.map(edit => edit.text), newNoteText()].filter(text => text);
+    // A comment that came back from signing in is in no editor: it counts until it is saved or discarded.
+    return [...edits.map(edit => edit.text), newNoteText(), resumedRef.current?.mark.body ?? ''].filter(text => text);
   };
   // Leaving the page asks first while a save is in flight or text is not saved. The listener is there only when one of
   // them may be so.
-  const mayAsk = Object.keys(busy).length > 0 || shownCards.some(card => edited(card.edit)) || pdfDrafted || pdfEditing;
+  const mayAsk = Object.keys(busy).length > 0 || shownCards.some(card => edited(card.edit)) || pdfDrafted || pdfEditing || resumed !== null;
   useEffect(() => {
     if (!mayAsk) return;
     const ask = (event: BeforeUnloadEvent) => {
+      // Leaving to sign in was the reviewer's choice, made knowing what is unsaved.
+      if (leavingRef.current) return;
       if (Object.keys(busyRef.current).length || unsavedTexts.current().length) event.preventDefault();
     };
     window.addEventListener('beforeunload', ask);
@@ -709,7 +1054,10 @@ export function ShareApp() {
   const panelOpen = narrow ? drawerOpen : sidebarOpen;
   const themeLabel = theme.resolved === 'dark' ? t('Switch to light theme') : t('Switch to dark theme');
   const panelLabel = panelOpen ? t('Hide comments') : t('Show comments');
-  const author: Author | null = reviewer && { id: shareAuthorId(share.shareId, reviewer.participantId), name: reviewer.displayName, kind: 'guest' };
+  // Signed in before the first comment here, the reviewer is known by their account's name.
+  const author: Author | null = reviewer
+    ? { id: shareAuthorId(share.shareId, reviewer.participantId), name: reviewer.displayName, kind: 'guest' }
+    : account && { id: 'account', name: account.name, kind: 'guest' };
   const noticeNode = notice && (
     <div className="share-banner" role="alert">
       <Icon name="info" size={14}/>
@@ -717,6 +1065,19 @@ export function ShareApp() {
       <button type="button" className="icon-button" aria-label={t('Close')} onClick={() => setNotice('')}>
         <Icon name="close" size={14}/>
       </button>
+    </div>
+  );
+
+  // The comment that came back from signing in, while nothing is saving it and no dialog asks for its name.
+  const resumedNode = resumed && !resumed.saving && !nameDialog && (
+    <div className="share-banner share-resumed" role="alert">
+      <Icon name="info" size={14}/>
+      <span>
+        {t('Your comment is not saved yet.')}{resumed.error ? ` ${resumed.error}` : ''}
+        {resumed.mark.body && <q>{resumed.mark.body}</q>}
+      </span>
+      <button type="button" className="button secondary compact" onClick={() => void saveResumed()}>{t('Save comment')}</button>
+      <button type="button" className="button secondary compact" onClick={() => setResumed(null)}>{t('Discard')}</button>
     </div>
   );
 
@@ -748,6 +1109,16 @@ export function ShareApp() {
       busy={busy}
       cards={cards}
       reviewer={author}
+      identityLabel={!reviewer ? t('Your account') : signIn || account ? t('Your name and account') : t('Change your name')}
+      // Where sign-in is offered and no one is commenting yet, the name's place offers it: a reviewer who signed in
+      // on another device finds their comments that way.
+      canSignIn={signIn !== null && !account && !reviewer}
+      // Once a guest has a comment, the panel says once what an account would change.
+      signInHint={signIn !== null && !account && reviewer !== null && isGuest(reviewer) && comments.length > 0 && commentsLoad === 'ready' && !hintDismissed}
+      onDismissSignInHint={() => {
+        dismissSignInHint();
+        setHintDismissed(true);
+      }}
       loadState={commentsLoad}
       // Nothing is left to undo once the comment is back, as when a list load brings it after Undo's answer was lost.
       deleted={deleted !== null && (deleted.edit !== undefined || !comments.some(comment => comment.clientId === deleted.restoredAs))}
@@ -761,10 +1132,7 @@ export function ShareApp() {
       onDelete={handleCardDelete}
       onUndoDelete={handleUndoDelete}
       onLeave={handlePanelLeave}
-      onRename={() => {
-        setNameError('');
-        setNameDialog({ mode: 'rename', remembered: true });
-      }}
+      onIdentity={openIdentity}
       onClose={() => (narrow ? setDrawerOpen(false) : setSidebarOpen(false))}
     />
   );
@@ -802,13 +1170,14 @@ export function ShareApp() {
   return (
     <div className="share-app">
       {!(narrow && drawerOpen) && noticeNode}
+      {resumedNode}
       {failedNode}
 
       <div className="share-body">
         <main className="share-pdf-pane">
           <Suspense fallback={<div className="review-loading"><p role="status">{t('Opening the PDF…')}</p></div>}>
             <PdfView
-              ref={pdfRef}
+              ref={attachPdf}
               url={`share:${share.shareId}`}
               pdfKey={share.shareId}
               data={pdf}
@@ -851,6 +1220,14 @@ export function ShareApp() {
         hint={nameDialog?.mode === 'rename' ? '' : nameDialog?.remembered === false ? unstoredMessage() : t('Your comments can be edited later from this browser.')}
         busy={nameBusy}
         error={nameError}
+        account={signIn || account ? {
+          signedIn: account && (account.email ?? account.name),
+          canSignIn: signIn !== null,
+          leaving,
+          error: signInError,
+          onSignIn: () => void startSignIn(),
+          onSignOut: signOut,
+        } : undefined}
         onSubmit={handleNameSubmit}
         onClose={closeNameDialog}
       />

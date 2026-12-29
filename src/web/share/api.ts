@@ -1,16 +1,21 @@
 import {
+  SHARE_HEADER_ACCOUNT,
   SHARE_HEADER_LINK,
   SHARE_HEADER_PARTICIPANT,
   SHARE_LIMITS,
+  type ShareAccountView,
   type ShareError,
   type ShareErrorCode,
   type ShareGuestComment,
   type ShareGuestCommentPut,
   type ShareGuestCommentsResponse,
   type ShareGuestView,
+  type ShareParticipantClaimResponse,
   type ShareParticipantCreateRequest,
   type ShareParticipantCreateResponse,
   type ShareParticipantRef,
+  type ShareSessionCreateRequest,
+  type ShareSessionCreateResponse,
 } from '../../share-contract.ts';
 
 /** `network`: no answer arrived, so the request may or may not have reached the service. */
@@ -29,7 +34,10 @@ export class ShareApiError extends Error {
   }
 }
 
-const STATUS_CODES: Record<number, ShareErrorCode> = { 404: 'not_found', 413: 'too_large', 429: 'rate_limited' };
+const STATUS_CODES: Record<number, ShareErrorCode> = { 401: 'signed_out', 404: 'not_found', 413: 'too_large', 429: 'rate_limited' };
+
+/** Who a request acts as: a guest by the participant token their browser holds, or an account by its session. */
+export interface ShareAuth { participantToken?: string; sessionToken?: string }
 
 /** Reads the service's error envelope; an answer without one (a proxy's, say) is named by its status. */
 export async function errorFromResponse(response: Response): Promise<ShareApiError> {
@@ -46,8 +54,9 @@ export async function errorFromResponse(response: Response): Promise<ShareApiErr
 
 interface RequestOptions {
   method?: string;
-  linkToken: string;
-  participantToken?: string;
+  /** Absent only for the account routes, which open no share. */
+  linkToken?: string;
+  auth?: ShareAuth;
   body?: unknown;
   signal?: AbortSignal;
   /** False for the PDF, whose download takes as long as its size and the connection need. */
@@ -72,10 +81,12 @@ function requestSignal(options: RequestOptions): AbortSignal | undefined {
   return either.signal;
 }
 
-// The link and participant tokens travel in headers only: never in a path, a query or a cookie.
+// The link token, the participant token and the account session travel in headers only: never in a path, a query or a cookie.
 async function request(url: string, options: RequestOptions): Promise<Response> {
-  const headers: Record<string, string> = { [SHARE_HEADER_LINK]: options.linkToken };
-  if (options.participantToken) headers[SHARE_HEADER_PARTICIPANT] = options.participantToken;
+  const headers: Record<string, string> = {};
+  if (options.linkToken) headers[SHARE_HEADER_LINK] = options.linkToken;
+  if (options.auth?.participantToken) headers[SHARE_HEADER_PARTICIPANT] = options.auth.participantToken;
+  if (options.auth?.sessionToken) headers[SHARE_HEADER_ACCOUNT] = options.auth.sessionToken;
   if (options.body !== undefined) headers['Content-Type'] = 'application/json; charset=utf-8';
   let response: Response;
   try {
@@ -129,23 +140,44 @@ export async function linkState(linkToken: string): Promise<'live' | 'invalid' |
   }
 }
 
-export function createParticipant(linkToken: string, displayName: string): Promise<ShareParticipantCreateResponse> {
+/** Joins the share. With a session the reviewer is the account's, and the answer has no participant token; without one, a guest of this browser. */
+export function createParticipant(linkToken: string, displayName: string, sessionToken?: string): Promise<ShareParticipantCreateResponse> {
   const body: ShareParticipantCreateRequest = { displayName };
-  return requestJson<ShareParticipantCreateResponse>('/api/s/participants', { method: 'POST', linkToken, body });
+  return requestJson<ShareParticipantCreateResponse>('/api/s/participants', { method: 'POST', linkToken, ...(sessionToken ? { auth: { sessionToken } } : {}), body });
 }
 
-export function renameParticipant(linkToken: string, participantToken: string, displayName: string): Promise<ShareParticipantRef> {
-  return requestJson<ShareParticipantRef>('/api/s/participants/me', { method: 'PATCH', linkToken, participantToken, body: { displayName } });
+/** Who the account is on this share, once it has taken over the guest this browser was (`participantToken`). */
+export function claimParticipant(linkToken: string, sessionToken: string, participantToken?: string): Promise<ShareParticipantClaimResponse> {
+  return requestJson<ShareParticipantClaimResponse>('/api/s/participants/claim', { method: 'POST', linkToken, auth: { sessionToken, participantToken } });
 }
 
-/** The reviewer's comments, oldest first, with the name the service has for them now. */
-export async function listComments(linkToken: string, participantToken: string): Promise<Pick<ShareGuestCommentsResponse, 'participant' | 'comments'>> {
+export function renameParticipant(linkToken: string, auth: ShareAuth, displayName: string): Promise<ShareParticipantRef> {
+  return requestJson<ShareParticipantRef>('/api/s/participants/me', { method: 'PATCH', linkToken, auth, body: { displayName } });
+}
+
+/** Whether the service offers sign-in, and whose the session is while it lasts. */
+export function fetchAccount(sessionToken?: string): Promise<ShareAccountView> {
+  return requestJson<ShareAccountView>('/api/account', sessionToken ? { auth: { sessionToken } } : {});
+}
+
+/** Turns the provider's answer into a session. The verifier proves this browser is the one that asked. */
+export function createSession(code: string, verifier: string): Promise<ShareSessionCreateResponse> {
+  const body: ShareSessionCreateRequest = { code, verifier };
+  return requestJson<ShareSessionCreateResponse>('/api/account/session', { method: 'POST', body });
+}
+
+export async function deleteSession(sessionToken: string): Promise<void> {
+  await request('/api/account/session', { method: 'DELETE', auth: { sessionToken } });
+}
+
+/** The reviewer's comments, oldest first, with the name the service has for them now. `participant` is null for an account that has not commented here. */
+export async function listComments(linkToken: string, auth: ShareAuth): Promise<Pick<ShareGuestCommentsResponse, 'participant' | 'comments'>> {
   const comments: ShareGuestComment[] = [];
   const seen = new Set<string>();
   let after: string | null = null;
   for (;;) {
     const query: string = `?limit=${SHARE_LIMITS.pageSize}${after ? `&after=${encodeURIComponent(after)}` : ''}`;
-    const page: ShareGuestCommentsResponse = await requestJson<ShareGuestCommentsResponse>(`/api/s/comments${query}`, { linkToken, participantToken });
+    const page: ShareGuestCommentsResponse = await requestJson<ShareGuestCommentsResponse>(`/api/s/comments${query}`, { linkToken, auth });
     comments.push(...page.comments);
     // A cursor that repeats would never end.
     if (!page.next || seen.has(page.next)) return { participant: page.participant, comments };
@@ -155,10 +187,10 @@ export async function listComments(linkToken: string, participantToken: string):
 }
 
 /** Creates the comment under `clientId`, or replaces the text of the one that exists there. */
-export function putComment(linkToken: string, participantToken: string, clientId: string, mark: ShareGuestCommentPut): Promise<ShareGuestComment> {
-  return requestJson<ShareGuestComment>(`/api/s/comments/${encodeURIComponent(clientId)}`, { method: 'PUT', linkToken, participantToken, body: mark });
+export function putComment(linkToken: string, auth: ShareAuth, clientId: string, mark: ShareGuestCommentPut): Promise<ShareGuestComment> {
+  return requestJson<ShareGuestComment>(`/api/s/comments/${encodeURIComponent(clientId)}`, { method: 'PUT', linkToken, auth, body: mark });
 }
 
-export async function deleteComment(linkToken: string, participantToken: string, clientId: string): Promise<void> {
-  await request(`/api/s/comments/${encodeURIComponent(clientId)}`, { method: 'DELETE', linkToken, participantToken });
+export async function deleteComment(linkToken: string, auth: ShareAuth, clientId: string): Promise<void> {
+  await request(`/api/s/comments/${encodeURIComponent(clientId)}`, { method: 'DELETE', linkToken, auth });
 }

@@ -15,6 +15,23 @@ function isOutsideRect(event: PointerEvent, dialog: HTMLDialogElement): boolean 
  * pointer fallback where that is missing). While its request is in flight it stays open, and the field is
  * read-only rather than disabled, so focus stays in it for the answer.
  */
+/** The account part of the dialog: who is signed in, or the offer to sign in, where the service has one. */
+export interface AccountControls {
+  /** The address (or, without one, the name) of the account signed in; null when signed out. */
+  signedIn: string | null;
+  canSignIn: boolean;
+  /** The page is on its way to the provider. */
+  leaving: boolean;
+  /** Why signing in could not start. */
+  error: string;
+  onSignIn: () => void;
+  onSignOut: () => void;
+}
+
+/**
+ * Who the reviewer is: the name their comments carry, asked before the first one ('join') or changed later
+ * ('rename'), and their account. 'account' is the account part alone, for a reviewer who has not commented here.
+ */
 export function NameDialog({
   open,
   mode,
@@ -22,21 +39,24 @@ export function NameDialog({
   hint,
   busy,
   error,
+  account,
   onSubmit,
   onClose,
 }: {
   open: boolean;
-  mode: 'join' | 'rename';
+  mode: 'join' | 'rename' | 'account';
   initialName: string;
   /** One line under the label about what the name is kept for; empty for none. */
   hint: string;
   busy: boolean;
   error: string;
+  account?: AccountControls;
   onSubmit: (displayName: string) => Promise<void>;
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const accountActionRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const inputId = useId();
   const hintId = useId();
@@ -44,12 +64,16 @@ export function NameDialog({
   const [name, setName] = useState(initialName);
   const [validationError, setValidationError] = useState('');
 
-  useEffect(() => {
+  // The name the dialog opens with is set as it opens, in the same render: the field never shows empty first, and
+  // the text is there to be selected. A name that changes elsewhere meanwhile does not replace what is being typed.
+  const [opened, setOpened] = useState(open);
+  if (opened !== open) {
+    setOpened(open);
     if (open) {
       setName(initialName);
       setValidationError('');
     }
-  }, [open, initialName]);
+  }
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -57,6 +81,8 @@ export function NameDialog({
     if (open && !dialog.open) {
       dialog.showModal();
       requestAnimationFrame(() => {
+        // Without the name field, the dialog's one action takes the focus.
+        if (!inputRef.current) accountActionRef.current?.focus();
         inputRef.current?.focus();
         inputRef.current?.select();
       });
@@ -122,7 +148,7 @@ export function NameDialog({
       }}
     >
       <div className="share-dialog-head">
-        <h2 id={titleId}>{mode === 'join' ? t('Your display name') : t('Change your display name')}</h2>
+        <h2 id={titleId}>{mode === 'join' ? t('Your display name') : mode === 'rename' ? t('Change your display name') : t('Your account')}</h2>
         <button
           type="button"
           className="icon-button"
@@ -133,7 +159,7 @@ export function NameDialog({
           <Icon name="close" size={16}/>
         </button>
       </div>
-      <form className="share-dialog-form" onSubmit={handleSubmit} noValidate>
+      {mode !== 'account' && <form className="share-dialog-form" onSubmit={handleSubmit} noValidate>
         <div className="share-field">
           <label htmlFor={inputId}>{t('Name')}</label>
           {hint && <p id={hintId} className="share-field-hint">{hint}</p>}
@@ -181,7 +207,45 @@ export function NameDialog({
             {busy ? t('Saving…') : mode === 'join' ? t('Continue') : t('Save name')}
           </button>
         </div>
-      </form>
+      </form>}
+      {account && (account.signedIn !== null || account.canSignIn) && (
+        <div className="share-account">
+          {account.signedIn !== null ? (
+            <>
+              <div className="share-account-row">
+                <p>{t('Signed in as {email}', { email: account.signedIn })}</p>
+                <button ref={accountActionRef} type="button" className="button secondary compact" disabled={busy} onClick={account.onSignOut}>
+                  {t('Sign out')}
+                </button>
+              </div>
+              <p className="share-field-hint">{t('Your comments stay with the paper. Sign in again to edit them.')}</p>
+            </>
+          ) : (
+            <>
+              <p className="share-field-hint">
+                {t('With a Papilot account, you can edit your comments on any device, and the author sees your email address with them.')}
+              </p>
+              {/* aria-disabled keeps the button focusable while the page leaves; a second press does nothing then. */}
+              <button
+                ref={accountActionRef}
+                type="button"
+                className="button secondary"
+                disabled={busy}
+                aria-disabled={account.leaving ? 'true' : undefined}
+                onClick={() => { if (!account.leaving) account.onSignIn(); }}
+              >
+                {account.leaving ? t('Opening sign-in…') : mode === 'join' ? t('Sign in instead') : t('Sign in')}
+              </button>
+            </>
+          )}
+          {account.error && (
+            <p className="share-field-error" role="alert">
+              <Icon name="alert" size={14}/>
+              <span>{account.error}</span>
+            </p>
+          )}
+        </div>
+      )}
     </dialog>
   );
 }

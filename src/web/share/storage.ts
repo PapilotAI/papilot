@@ -2,12 +2,27 @@ import { SHARE_STORAGE_PREFIX } from '../../share-contract.ts';
 
 // Browser storage holds who the reviewer is, never their comments: the server is the only store of those.
 
-/** The reviewer this browser is on one share. Their token is what lets them edit their comments later. */
-export interface Reviewer {
+/** The reviewer this browser is on one share, without an account. Their token is what lets them edit their comments later. */
+export interface GuestReviewer {
   participantId: string;
   participantToken: string;
   displayName: string;
 }
+
+/** A signed-in reviewer: the account's participant on the share. Nothing of them is stored per share. */
+export interface AccountReviewer {
+  participantId: string;
+  sessionToken: string;
+  displayName: string;
+}
+
+export type Reviewer = GuestReviewer | AccountReviewer;
+export const isGuest = (reviewer: Reviewer): reviewer is GuestReviewer => 'participantToken' in reviewer;
+/** What the reviewer's requests carry. */
+export const reviewerAuth = (reviewer: Reviewer) => (isGuest(reviewer) ? { participantToken: reviewer.participantToken } : { sessionToken: reviewer.sessionToken });
+export const sameReviewer = (a: Reviewer | null, b: Reviewer | null) =>
+  a === b || (a !== null && b !== null && a.participantId === b.participantId && a.displayName === b.displayName
+    && (isGuest(a) ? isGuest(b) && a.participantToken === b.participantToken : !isGuest(b) && a.sessionToken === b.sessionToken));
 
 export const NAME_STORAGE_KEY = `${SHARE_STORAGE_PREFIX}name`;
 export const THEME_STORAGE_KEY = `${SHARE_STORAGE_PREFIX}theme`;
@@ -59,9 +74,9 @@ export function storageWritable(): boolean {
   return true;
 }
 
-export function readReviewer(shareId: string): Reviewer | null {
+export function readReviewer(shareId: string): GuestReviewer | null {
   try {
-    const stored = JSON.parse(readStorage(reviewerKey(shareId)) ?? 'null') as Partial<Reviewer> | null;
+    const stored = JSON.parse(readStorage(reviewerKey(shareId)) ?? 'null') as Partial<GuestReviewer> | null;
     if (stored && typeof stored.participantId === 'string' && stored.participantId
       && typeof stored.participantToken === 'string' && stored.participantToken
       && typeof stored.displayName === 'string') {
@@ -74,7 +89,7 @@ export function readReviewer(shareId: string): Reviewer | null {
 }
 
 /** Stores the reviewer, and their name as the one to offer on the next share. Returns false when storage refused the reviewer. */
-export function writeReviewer(shareId: string, reviewer: Reviewer): boolean {
+export function writeReviewer(shareId: string, reviewer: GuestReviewer): boolean {
   const stored = writeStorage(reviewerKey(shareId), JSON.stringify({
     participantId: reviewer.participantId,
     participantToken: reviewer.participantToken,
@@ -94,7 +109,7 @@ const STORED_WITHIN = 1000;
  * The reviewer that the tab which held the lock before this one stored. Browsers pass storage writes and locks between
  * tabs separately, so the lock can arrive first; the write follows within moments, unless that tab stored nothing.
  */
-async function reviewerFromLastHolder(shareId: string): Promise<Reviewer | null> {
+async function reviewerFromLastHolder(shareId: string): Promise<GuestReviewer | null> {
   for (const end = Date.now() + STORED_WITHIN; ;) {
     const reviewer = readReviewer(shareId);
     if (reviewer || Date.now() >= end) return reviewer;
@@ -109,7 +124,7 @@ async function reviewerFromLastHolder(shareId: string): Promise<Reviewer | null>
  * first is then the one every tab keeps, so no tab leaves comments behind under a reviewer it dropped.
  * `stored` is false when storage refused the reviewer, who then lasts as long as the tab.
  */
-export async function joinShare(shareId: string, create: () => Promise<Reviewer>): Promise<{ reviewer: Reviewer; stored: boolean }> {
+export async function joinShare(shareId: string, create: () => Promise<GuestReviewer>): Promise<{ reviewer: GuestReviewer; stored: boolean }> {
   const join = async (waited = false) => {
     const existing = waited ? await reviewerFromLastHolder(shareId) : readReviewer(shareId);
     if (existing) return { reviewer: existing, stored: true };

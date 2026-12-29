@@ -102,6 +102,9 @@ export function CommentsPanel({
   busy,
   cards,
   reviewer,
+  identityLabel,
+  canSignIn,
+  signInHint,
   loadState,
   deleted,
   undoing,
@@ -113,7 +116,8 @@ export function CommentsPanel({
   onDelete,
   onUndoDelete,
   onLeave,
-  onRename,
+  onIdentity,
+  onDismissSignInHint,
   onClose,
 }: {
   comments: ShareGuestComment[];
@@ -122,6 +126,12 @@ export function CommentsPanel({
   cards: Record<string, CardState>;
   /** The reviewer, as the author sees them. */
   reviewer: Author | null;
+  /** What the reviewer's name opens: their name, and their account where the service has accounts. */
+  identityLabel: string;
+  /** No one is commenting yet and signing in is offered: the name's place offers it. */
+  canSignIn: boolean;
+  /** Says that the comments belong to this browser, and offers signing in, until it is closed once. */
+  signInHint: boolean;
   loadState: CommentsLoadState;
   /** Whether a comment was deleted here and can be brought back. */
   deleted: boolean;
@@ -137,7 +147,9 @@ export function CommentsPanel({
   onUndoDelete: () => Promise<string | undefined>;
   /** The panel is leaving the screen, with whatever is being edited in it. */
   onLeave: () => void;
-  onRename: () => void;
+  /** Opens the dialog with the reviewer's name and account. */
+  onIdentity: () => void;
+  onDismissSignInHint: () => void;
   onClose: () => void;
 }) {
   const listRef = useRef<HTMLOListElement>(null);
@@ -192,11 +204,13 @@ export function CommentsPanel({
       <div className="pdf-reading-notes-head">
         <h2 ref={titleRef} tabIndex={-1}>{t('Your comments')}</h2>
         <div className="pdf-reading-notes-actions">
-          {reviewer && (
-            <button type="button" className="share-name-chip" title={t('Change your name')} aria-label={t('Change your name')} onClick={onRename}>
+          {reviewer ? (
+            <button type="button" className="share-name-chip" title={identityLabel} aria-label={identityLabel} onClick={onIdentity}>
               <NoteAuthorAvatar author={reviewer}/>
               <span>{reviewer.name}</span>
             </button>
+          ) : canSignIn && (
+            <button type="button" className="share-name-chip" onClick={onIdentity}>{t('Sign in')}</button>
           )}
           <button type="button" className="icon-button" aria-label={t('Close comments')} title={t('Close comments')} onClick={onClose}>
             <Icon name="close" size={16}/>
@@ -246,6 +260,17 @@ export function CommentsPanel({
           </p>
         )}
       </div>
+
+      {/* Below the list and outside its scroller: it moves no comment the reviewer is reading. */}
+      {signInHint && (
+        <div className="share-sign-in-hint">
+          <span>{t('Your comments can be edited in this browser only.')}</span>
+          <button type="button" className="button secondary compact" onClick={onIdentity}>{t('Sign in')}</button>
+          <button type="button" className="icon-button" aria-label={t('Close')} title={t('Close')} onClick={onDismissSignInHint}>
+            <Icon name="close" size={14}/>
+          </button>
+        </div>
+      )}
 
       {/* Outside the list's scroller, so it is in view wherever the list is scrolled to. */}
       {deleted && (

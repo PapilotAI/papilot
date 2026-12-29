@@ -74,7 +74,8 @@ function reviewer(origin: string, linkToken: string) {
     async join(displayName: string) {
       const created = await call<ShareParticipantCreateResponse>('POST', '/participants', { displayName });
       assert.equal(created.status, 201);
-      participant = created.body.participantToken;
+      participant = created.body.participantToken ?? '';
+      assert.ok(participant, 'a guest is given a participant token');
     },
     async comment(rect: ShareRect, body: string, kind: 'delete' | 'point' | null = null) {
       const clientId = randomUUID();
