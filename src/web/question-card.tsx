@@ -14,7 +14,7 @@ const OPTION_CONTROL = '.answer-options :is(button, input)';
 const OVERLAY = `:is(dialog[open], ${POPOVER_OVERLAY_SELECTOR}, [aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"])`;
 
 // A pointer-opened popover can leave focus on its trigger in the chat.
-function hasVisibleOverlay(doc: Document) {
+export function hasVisibleOverlay(doc: Document) {
   return [...doc.querySelectorAll(OVERLAY)].some(element => element.checkVisibility({ visibilityProperty: true }));
 }
 
@@ -219,8 +219,8 @@ export function useDockedRequests(incoming: PendingRequest[], lastKeystroke: Ref
 }
 
 /** One quiet line above the composer, with the way out of what it reports. */
-export function ComposerNotice({ text, action, onAction, busy = false }: { text: string; action: string; onAction: () => void; busy?: boolean }) {
-  return <div className="composer-notice">{busy && <span className="spinner" aria-hidden="true"/>}<span>{text}</span><button type="button" className="button ghost compact" onClick={onAction}>{action}</button></div>;
+export function ComposerNotice({ ref, text, action, onAction, busy = false }: { ref?: RefObject<HTMLDivElement | null>; text: string; action: string; onAction: () => void; busy?: boolean }) {
+  return <div ref={ref} className="composer-notice">{busy && <span className="spinner" aria-hidden="true"/>}<span>{text}</span><button type="button" className="button ghost compact" onClick={onAction}>{action}</button></div>;
 }
 
 /** What the author answered, in the place it was asked. */

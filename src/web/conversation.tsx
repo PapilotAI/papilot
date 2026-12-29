@@ -54,7 +54,7 @@ import { collectMessageTextNodes, findThreadMatches, readMessageSelection, resol
 import { ChatFind, ChatSelectionAction } from './chat-search.tsx';
 import { copyWithFormulas, sourceBetween, textPieces } from './formula-text.ts';
 import { preserveReadingPosition } from './preserve-reading-position.ts';
-import { AnsweredQuestions, ComposerNotice, questionsOf, RequestCard, useDockedRequests } from './question-card.tsx';
+import { AnsweredQuestions, ComposerNotice, hasVisibleOverlay, questionsOf, RequestCard, useDockedRequests } from './question-card.tsx';
 import './question-card.css';
 import type { AnswerDraft } from './question-draft.ts';
 import { distanceFromEnd, RESUME_DISTANCE_PX, ScrollFollow } from './scroll-follow.ts';
@@ -66,7 +66,7 @@ function notifyDraftSkillCleared(taskId: string, skillId: string) {
   if (!listeners) return;
   for (const listener of listeners) listener(skillId);
 }
-import { chatOwnsFind, isFindShortcut, POPOVER_OVERLAY_SELECTOR, trackFindScope } from './find-scope.ts';
+import { chatOwnsFind, isFindShortcut, isRegionUsable, trackFindScope } from './find-scope.ts';
 import { deriveTimelineMinimapItems, TIMELINE_MINIMAP_MIN_ITEMS, TIMELINE_MINIMAP_TARGET_OFFSET, type TimelineMinimapItem } from './timeline-minimap.ts';
 import { TimelineMinimap } from './timeline-minimap.tsx';
 import {
@@ -625,6 +625,7 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
     primary?: boolean; errorActions?: React.ReactNode; onRevealQuote: () => void; task: Task; runtime?: RuntimeStatus; reconnecting: boolean; onReconnect: () => void; skills: Skill[]; composer: ComposerDraft; answerDrafts: Map<string, AnswerDraft>; items: TimelineItem[]; loading: boolean; loadError: string; retry: () => void; requests: PendingRequest[]; refresh: () => void; onTaskSaved: (task: Task) => void; reportError: (e: unknown) => void; pause: () => void; pausing: boolean; openReview?: () => void; feedback?: React.ReactNode; connection?: React.ReactNode }) {
     const input = useRef<HTMLTextAreaElement>(null);
     const composerFormRef = useRef<HTMLFormElement>(null);
+    const heldNoticeRef = useRef<HTMLDivElement>(null);
     const stashMenuId = useId();
     const lang = useLanguage();
     const reviewNotes = reviewDraft(task.id), notes = useReviewDraft(task.id);
@@ -1144,16 +1145,20 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
     useEffect(() => {
       const panel = panelRef.current;
       if (!held || !panel) return;
-      const view = viewOf(panel);
+      const view = viewOf(panel), doc = panel.ownerDocument;
       const onKeyDown = (event: KeyboardEvent) => {
-        const target = event.target as Element | null;
         if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event)) return;
-        if (panel.ownerDocument.querySelector(`dialog[open], ${POPOVER_OVERLAY_SELECTOR}`)) return;
-        if (!target || (!panel.contains(target) && target !== panel.ownerDocument.body)) return;
+        const target = event.target as Element | null;
+        if (!target || searchOpenRef.current || !isRegionUsable(input.current, doc)) return;
+        // A click on plain text can leave focus on the body. Use the same
+        // active panel as Find so a PDF click never cancels a message.
+        if (target === doc.body ? !chatOwnsFind(panel, event)
+          : !composerFormRef.current?.contains(target) && !heldNoticeRef.current?.contains(target)) return;
+        if (hasVisibleOverlay(doc)) return;
         event.preventDefault(); event.stopPropagation(); composer.release();
       };
-      view.addEventListener('keydown', onKeyDown, true);
-      return () => view.removeEventListener('keydown', onKeyDown, true);
+      view.addEventListener('keydown', onKeyDown);
+      return () => view.removeEventListener('keydown', onKeyDown);
     }, [held]);
     const lastKeystroke = useRef(0);
     const noteKeystroke = () => { lastKeystroke.current = Date.now(); };
@@ -1898,7 +1903,7 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
           respond={answer => api('/requests/' + docked.request!.id, answer)}
           onDone={hadFocus => { refresh(); if (hadFocus && !touch()) viewOf(input.current).requestAnimationFrame(() => input.current?.focus({ preventScroll: true })); }} onInteract={onInteract}/>}
         {docked.held && <ComposerNotice text={waitingText} action={t('Show')} onAction={docked.reveal}/>}
-        {held && <ComposerNotice busy text={t('Sending once the attachment is ready…')} action={t('Cancel')} onAction={() => composer.release()}/>}
+        {held && <ComposerNotice ref={heldNoticeRef} busy text={t('Sending once the attachment is ready…')} action={t('Cancel')} onAction={() => composer.release()}/>}
         <div className="composer-shell" onKeyDownCapture={noteKeystroke} onInputCapture={noteKeystroke}>
         {allowPowerComposer && stash.entries.length > 0 && (
           stashMenuOpen ? (
