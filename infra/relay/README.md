@@ -79,6 +79,46 @@ Rebuild the viewer after source changes. For in-process tests, import
 `createShareDev(dataDirectory, origin)` from [share-dev.ts](./scripts/share-dev.ts)
 and call `fetch(request)`, then `close()` when done.
 
+### Reviewer sign-in
+
+A reviewer can comment without an account, or sign in with a Papilot account so
+their comments follow them across devices and carry their name and verified
+email address. Sign-in is optional and off until a stage sets one variable:
+
+| Environment variable    | GitHub variable                       | Value                                                   |
+| ----------------------- | ------------------------------------- | ------------------------------------------------------- |
+| `SHARE_OAUTH_CLIENT_ID` | `PAPILOT_RELAY_SHARE_OAUTH_CLIENT_ID` | Client id of the share viewer's Clerk OAuth application |
+
+The identity provider is the stage's Clerk instance: the Share Worker derives
+its address from `CLERK_PUBLISHABLE_KEY`. It exchanges the reviewer's
+authorization code for their user id, name and verified email address, keeps
+those in a session of its own and drops Clerk's tokens. It holds no client
+secret. Without the variable, `GET /api/account` answers `{ "signIn": null,
+"account": null }` and the viewer offers no sign-in.
+
+Set it up once per Clerk instance, in the Clerk dashboard:
+
+1. Under **OAuth applications**, create an application for the share viewer. Do
+   not reuse the CLI or desktop application.
+2. Turn on **Public** (the viewer is a browser app and keeps no secret) and
+   **Require PKCE**.
+3. Select the scopes `openid`, `profile` and `email`.
+4. Add the redirect URI of each stage the instance serves, with the trailing
+   slash: `https://share.papilot.ai/` for production and
+   `https://share-staging.papilot.ai/` for staging.
+5. Copy the client id into `PAPILOT_RELAY_SHARE_OAUTH_CLIENT_ID` of the stage's
+   GitHub environment and deploy.
+
+Never add this client id to `CLERK_ALLOWED_OAUTH_CLIENT_IDS`. That list names
+the clients whose tokens Relay accepts as an account's Connect credentials; a
+token issued to the share viewer must open nothing there. The deploy guard
+refuses a configuration that lists the id in both.
+
+The local service plays the identity provider itself, so sign-in works in a
+checkout with no Clerk account: `/dev/idp/oauth/authorize` asks for a name and an
+email address and signs in as that person. It exists only in
+[share-dev.ts](./scripts/share-dev.ts).
+
 ## Deployment
 
 Deployments are CI-only from `PapilotAI/papilot` `refs/heads/main` via [`.github/workflows/papilot-relay-deploy.yml`](../../.github/workflows/papilot-relay-deploy.yml):
