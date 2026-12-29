@@ -10,6 +10,7 @@ Keep LaTeX papers and project code in the same editor. Papilot discovers papers 
 - Open chat attachments and page thumbnails in VS Code editor tabs.
 - Browse earlier review rounds and return to the current changes in the same tab. Source navigation opens the task's current worktree.
 - Apply a reviewed task to the working tree, then stage and commit in VS Code's Source Control. Save edits in both the manuscript and the task worktree before applying.
+- In chat, review incoming manuscript edits with **Diff** even before the task’s first review. After applying a task, use **Sync to other tasks** to update other task worktrees.
 
 Requires VS Code 1.96.4 or newer, Git, a local TeX distribution, and a signed-in agent CLI for agent tasks. Open a trusted workspace containing a committed Git repository. Papilot lists independently buildable TeX roots and refreshes the list when TeX files change; included files stay with their paper.
 

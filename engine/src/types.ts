@@ -43,6 +43,8 @@ export interface Task {
   name: string;
   title: string;
   worktree: string;
+  /** Reconciliation changes the review base without moving the detached checkout. */
+  worktreeBase?: string | null;
   base: string;
   accepted: string;
   scope: Scope;
@@ -72,7 +74,14 @@ export interface Delivery {
   indexAfter?: string;
   previous?: string;
   done: boolean;
-  writes: { file: string; before: string | null; after: string | null }[];
+  writes: {
+    file: string;
+    before: string | null;
+    beforeMode?: number;
+    after: string | null;
+    /** Canonical Git blob whose checkout produced after. Absent in older journals. */
+    checkoutOid?: string;
+  }[];
 }
 export interface Unit {
   id: string;

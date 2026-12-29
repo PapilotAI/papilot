@@ -63,6 +63,12 @@ export class Fixture {
   read(file: string, root = this.root) {
     return fs.readFileSync(path.join(root, file), "utf8");
   }
+  divergeMethod() {
+    const other = this.repo.commitWith("HEAD", { [METHOD]: Buffer.from("other\n") }, "Other method");
+    this.repo.updateRef("refs/heads/other", other);
+    this.write(METHOD, "ours\n");
+    this.repo.run(["commit", "-qm", "Our method", "--", METHOD]);
+  }
   edit(task: Task, file: string, old: string, next: string) {
     const text = this.read(file, task.worktree);
     if (!text.includes(old)) throw new Error("Missing edit: " + old);

@@ -326,7 +326,8 @@ export async function activate(context: vscode.ExtensionContext) {
     if (polling || closed) return;
     polling = true;
     try {
-      snapshot = await backend.api<Snapshot>('/api/state');
+      const projectId = snapshot?.tasks.find(task => task.id === selectedTask)?.projectId;
+      snapshot = await backend.api<Snapshot>(projectId ? `/api/state?paper=${encode(projectId)}` : '/api/state');
       const projectIds = new Set(papers.papers.map(paper => paper.project.id));
       for (const id of [...savedTasks]) {
         const task = snapshot.tasks.find(task => task.id === id);

@@ -6,11 +6,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Fixture, METHOD, fakeRound } from '../engine/tests/ts/helpers.ts';
+import { TaskSync } from '../engine/src/core/sync.ts';
+import { writeSettings } from '../engine/src/core/config.ts';
 import { Store } from '../src/server/store.ts';
+import { resumeTasks } from '../src/server/runtime.ts';
 import { Workspace } from '../src/server/workspace.ts';
+import { Manuscripts, workingTree } from '../src/server/manuscript.ts';
 import type { ReviewClient } from '../src/server/review.ts';
-import { formatManuscriptSyncPrompt, inspectManuscriptUpdates, taskChangedFilesInWorktree, invalidateManuscriptUpdateCache } from '../src/server/task-sync.ts';
-import type { Task } from '../src/shared.ts';
+import {
+  consumeSyncContext, formatManuscriptSyncPrompt, inspectManuscriptUpdates,
+  invalidateManuscriptUpdateCache, mergePendingManuscriptSync, taskChangedFilesInWorktree,
+} from '../src/server/task-sync.ts';
+import type { Task, TaskSyncResult, TaskSyncTarget } from '../src/shared.ts';
+import { pendingSyncNotification, pruneChangedSubmissions, pullPreviewError, syncBatchRetries, syncResolved, syncTargetIds, unresolvedSyncTargets } from '../src/web/refresh.ts';
 
 async function waitFor(check: () => boolean, label: string, timeoutMs = 4000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -44,9 +52,12 @@ class MockCodex extends EventEmitter {
   onThreadRead?: (params: any) => Promise<any>;
   private nextTurn = 1;
 
+  close() {}
   async start() {}
   async stop() {}
   async request(method: string, params: any) {
+    if (method === 'account/read') return { requiresOpenaiAuth: false };
+    if (method === 'model/list') return { data: [{ id: 'gpt-5', displayName: 'GPT-5', isDefault: true }] };
     if (method === 'thread/start' || method === 'thread/resume') {
       return { thread: { id: params.threadId || 'thread-' + this.nextTurn }, model: params.model || 'gpt-5' };
     }
@@ -88,7 +99,7 @@ class MockCodex extends EventEmitter {
 function makeWorkspaceFixture(
   disk: Fixture,
   app: ReturnType<Fixture['app']>,
-  hooks: { beforePostSync?: (name: string) => Promise<void> } = {},
+  hooks: { beforePostSync?: (name: string) => Promise<void>; afterPostSync?: () => void; beforePreview?: () => void } = {},
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-sync-ws-'));
   const store = new Store(path.join(dir, 'state.sqlite3'));
@@ -103,7 +114,11 @@ function makeWorkspaceFixture(
         const rest = m[2] || '';
         if (!rest) return app.taskInfo(name);
         if (rest.startsWith('/feedback')) return app.review.feedback(name, 0);
-        if (rest.startsWith('/sync-preview')) return app.sync.preview(name, rest.includes('diff=1'));
+        if (rest.startsWith('/sync-preview')) {
+          hooks.beforePreview?.();
+          if (rest.includes('baseOnly=1')) return app.sync.baseline(name);
+          return app.sync.preview(name, rest.includes('diff=1'));
+        }
       }
       throw new Error(`Unexpected GET ${route}`);
     },
@@ -115,7 +130,9 @@ function makeWorkspaceFixture(
         if (rest === '/apply') return app.delivery.apply(name, body?.keepCurrent === true, body?.mode, body?.message, body?.confirmation, body?.retry);
         if (rest === '/sync') {
           if (hooks.beforePostSync) await hooks.beforePostSync(name);
-          return app.sync.sync(name);
+          const result = await app.sync.sync(name);
+          hooks.afterPostSync?.();
+          return result;
         }
         if (rest === '/publish') return { job: 'noop', status: 'done' };
         if (rest === '/finish') return app.tasks.finish(name, body?.force === true);
@@ -123,7 +140,7 @@ function makeWorkspaceFixture(
       throw new Error(`Unexpected POST ${route}`);
     },
   };
-  const workspace = new Workspace(store, codex as any, async () => client);
+  const workspace = new Workspace(store, codex as any, async () => client, {}, ['codex', 'chatgpt']);
   store.savePreference('memory-learning', false);
   (workspace as any).runtimes.codex = { connected: true, authenticated: true, account: 'test', error: null, models: [{ id: 'gpt-5', name: 'GPT-5', isDefault: true, efforts: [], defaultEffort: null }], installed: true };
   // Prevent mock turn completion from running real LaTeX compilation.
@@ -170,6 +187,482 @@ function makeWorkspaceFixture(
 
   return { store, workspace, codex, project, registerTask, close };
 }
+
+test('Workspace Apply keeps indexed encoding through preview, manuscript observation and sync', async () => {
+  const disk = new Fixture(), file = 'paper/ref.tex', rules = 'paper/.gitattributes', text = 'Résumé.\n';
+  const bytes = Buffer.from(text, 'latin1');
+  disk.write(rules, '*.tex working-tree-encoding=ISO-8859-1\n');
+  disk.write(file, bytes);
+  disk.repo.run(['add', 'paper']);
+  disk.repo.run(['commit', '-qm', 'Set encoding']);
+  const app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    const [source, target] = ['source', 'target'].map(id =>
+      ws.registerTask(id, id, id, app.tasks.create(id, id, [], ['paper'], true)));
+    gitSync(source.worktree, ['rm', rules]);
+    disk.write(file, text, source.worktree);
+    await decide(app, source.name);
+    await ws.workspace.refresh(source.id);
+    await ws.workspace.applyTask(source.id);
+    assert.equal(fs.existsSync(path.join(disk.root, rules)), false);
+    assert.deepEqual(fs.readFileSync(path.join(disk.root, file)), bytes);
+    assert.equal(gitSync(disk.root, ['diff', '--', file]), '');
+    const preview = await app.sync.preview(target.name, true);
+    const observed = await workingTree(disk.root, true);
+    const ahead = (await ws.workspace.manuscriptUpdates(source.id)).ahead;
+    const result = await ws.workspace.syncTaskManuscript(target.id, { mode: 'context' });
+    assert.deepEqual({
+      ahead, preview: preview.files, observed: gitSync(disk.root, ['show', observed + ':' + file]),
+      status: result.status, files: result.files, received: disk.read(file, target.worktree),
+    }, { ahead: false, preview: [rules], observed: text.trim(), status: 'synced', files: [rules], received: text });
+    assert.equal(await workingTree(disk.root, true), preview.tree);
+    assert.equal(disk.repo.treeId(disk.repo.snapshot(['paper'])), preview.tree);
+    assert.equal(disk.repo.treeId(await disk.repo.snapshotAsync(['paper'])), preview.tree);
+    assert.equal(gitSync(target.worktree, ['status', '--porcelain']), '');
+  } finally { ws.close(); await disk.close(); }
+});
+
+for (const edit of [true, false]) test('Workspace sync after unstaged attribute deletion Apply (reference edited: ' + edit + ')', async () => {
+  const disk = new Fixture(), rules = 'paper/.gitattributes', file = 'paper/ref.tex';
+  disk.write(rules, '*.tex working-tree-encoding=ISO-8859-1\n');
+  disk.write(file, Buffer.from('Résumé.\n', 'latin1'));
+  disk.repo.run(['add', 'paper']);
+  disk.repo.run(['commit', '-qm', 'Set encoding']);
+  const app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    const task = ws.registerTask('a', 'a', 'A', app.tasks.create('a', 'A', [], ['paper'], true));
+    fs.unlinkSync(path.join(task.worktree, rules));
+    await decide(app, task.name);
+    await ws.workspace.refresh(task.id);
+    await ws.workspace.applyTask(task.id);
+    assert.equal((await ws.workspace.manuscriptUpdates(task.id)).ahead, false);
+    disk.write(edit ? file : METHOD, Buffer.from('Thèse.\n', 'latin1'));
+    const result = await ws.workspace.syncTaskManuscript(task.id, { mode: 'context' });
+    assert.equal(result.status, 'synced');
+    assert.deepEqual(result.files, [edit ? file : METHOD]);
+    assert.equal(gitSync(task.worktree, ['ls-files', '--', rules]), '');
+    assert.deepEqual(fs.readFileSync(path.join(task.worktree, file)), Buffer.from(edit ? 'Thèse.\n' : 'Résumé.\n'));
+    assert.equal(gitSync(task.worktree, ['status', '--porcelain']), '');
+  } finally { ws.close(); await disk.close(); }
+});
+
+for (const push of [true, false]) for (const edit of [true, false]) {
+  test('stale ' + (push ? 'Push' : 'Pull') + ' retry preserves revised notification (new edit: ' + edit + ')', async () => {
+    const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+    try {
+      for (const id of ['a', 'c']) ws.registerTask(id, id, id, app.tasks.create(id, id, [], ['paper'], true));
+      disk.write(METHOD, 'First edit.\n');
+      const enqueue = ws.workspace.enqueue.bind(ws.workspace);
+      ws.workspace.enqueue = async () => { throw new Error('Queue unavailable'); };
+      const batch = { sourceTaskId: 'a', taskIds: ['c'], mode: 'notify' as const, note: 'C only: revise intro' };
+      const [failure] = (await ws.workspace.syncTasksFromSource(ws.project.id, batch)).results;
+      assert.ok(failure.pendingNotificationId);
+      const expectedNotificationIds = { c: failure.pendingNotificationId };
+      await assert.rejects(ws.workspace.syncTaskManuscript('c', {
+        mode: 'notify', note: 'Check second edit', expectedNotificationIds,
+      }), /Queue unavailable/);
+      const pending = ws.store.task('c').pendingManuscriptSync!;
+      assert.equal(pending.note, 'Check second edit');
+      assert.notEqual(pending.revision, failure.pendingNotificationId);
+      if (edit) disk.write(METHOD, 'Later edit.\n');
+      ws.workspace.enqueue = enqueue;
+      const result = push
+        ? (await ws.workspace.syncTasksFromSource(ws.project.id, { ...batch, expectedNotificationIds })).results[0]
+        : await ws.workspace.syncTaskManuscript('c', { mode: 'notify', expectedNotificationIds });
+      assert.equal(result.status, 'stale');
+      assert.deepEqual(ws.store.task('c').pendingManuscriptSync, pending);
+      assert.equal((await app.sync.preview('c')).ahead, edit);
+      assert.equal(ws.store.runs().length, 0);
+      const retry = await ws.workspace.syncTaskManuscript('c', { mode: 'notify', expectedNotificationIds: { c: pending.revision! } });
+      assert.equal(retry.notified, true);
+      await waitFor(() => ws.codex.turns.length === 1 && ws.store.task('c').status === 'reviewing', 'updated retry');
+      assert.match(ws.codex.turns[0].text, /Check second edit/);
+      assert.doesNotMatch(ws.codex.turns[0].text, /revise intro/);
+    } finally { ws.close(); await disk.close(); }
+  });
+}
+
+for (const edit of [true, false]) test('silent draft cannot become a blank notification (new edit: ' + edit + ')', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    ws.registerTask('t', 't', 'T', app.tasks.create('t', 'T', [], ['paper'], true));
+    disk.write(METHOD, 'First edit.\n');
+    const note = 'Do not send this draft';
+    const result = await ws.workspace.syncTaskManuscript('t', { mode: 'context', note });
+    const context = ws.store.task('t').pendingManuscriptSync!;
+    const item = ws.store.item('t', result.itemId!)!;
+    if (edit) disk.write(METHOD, 'Second edit.\n');
+    await ws.workspace.syncTaskManuscript('t', { mode: 'notify' });
+    await waitFor(() => ws.codex.turns.length === 1 && ws.store.task('t').status === 'reviewing', 'blank notification');
+    assert.doesNotMatch(ws.codex.turns[0].text, /Author instruction:|Do not send this draft/);
+    assert.match(ws.codex.turns[0].text, /Review these synced manuscript updates/);
+    assert.equal(context.note, undefined);
+    assert.equal(item.meta?.manuscriptSync?.note, undefined);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('legacy silent notes stay out of retries even when a previous timeline item contains a draft', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    ws.registerTask('t', 't', 'T', app.tasks.create('t', 'T', [], ['paper'], true));
+    disk.write(METHOD, 'First edit.');
+    const sync = await ws.workspace.syncTaskManuscript('t', { mode: 'context' });
+    const context = ws.store.task('t').pendingManuscriptSync!;
+    const item = ws.store.item('t', sync.itemId!)!;
+    const note = 'Legacy draft';
+    ws.store.updateTask('t', { pendingManuscriptSync: { ...context, note } });
+    ws.store.saveItem({ ...item, meta: { manuscriptSync: { ...item.meta!.manuscriptSync!, note } } });
+    disk.write(METHOD, 'Second edit.');
+    const enqueue = ws.workspace.enqueue.bind(ws.workspace);
+    ws.workspace.enqueue = async () => { throw new Error('Queue unavailable'); };
+    await assert.rejects(ws.workspace.syncTaskManuscript('t', { mode: 'notify' }), /Queue unavailable/);
+    assert.equal(ws.store.task('t').pendingManuscriptSync?.note, undefined);
+    ws.workspace.enqueue = enqueue;
+    const result = await ws.workspace.syncTaskManuscript('t', { mode: 'notify' });
+    assert.doesNotMatch(ws.store.findRun(result.runId!)!.prompt, /Legacy draft|Author instruction:/);
+    await waitFor(() => ws.codex.turns.length === 1 && ws.store.task('t').status === 'reviewing', 'legacy retry');
+  } finally { ws.close(); await disk.close(); }
+});
+
+for (const example of ['% \\section{Future work}', '\\begin{verbatim}\n\\section{Future work}\n\\end{verbatim}']) {
+  test('sync sections ignore ' + example.split('\n')[0], async () => {
+    const disk = new Fixture();
+    const original = `\\section{Results}\n${example}\nOld results.\n`;
+    disk.write(METHOD, original);
+    disk.repo.run(['commit', '-qam', 'Add literal heading']);
+    const app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+    try {
+      ws.registerTask('t', 't', 'T', app.tasks.create('t', 'T', [], ['paper'], true));
+      disk.write(METHOD, original.replace('Old results.', 'New results.'));
+      const preview = await ws.workspace.manuscriptUpdates('t', { includeDiff: true });
+      assert.deepEqual(preview.places, ['Results']);
+      assert.equal(preview.changes?.[0].places?.[0].lines, String(original.split('\n').length - 1));
+    } finally { ws.close(); await disk.close(); }
+  });
+}
+
+test('sync sections preserve escaped punctuation and nested LaTeX formatting in displayed headings', async () => {
+  const disk = new Fixture();
+  const original = [
+    String.raw`\section{Accuracy at 95\% confidence}`,
+    String.raw`\section*{Results \& Discussion}`,
+    String.raw`\section{Results \& \emph{Discussion} at 95\% confidence}`,
+    String.raw`\section[Short]{\textbf{Nested \texttt{code}} with \{braces\} and more}`,
+  ].map(heading => heading + '\nOld.\n').join('\n'.repeat(6));
+  disk.write(METHOD, original);
+  disk.repo.run(['commit', '-qam', 'Add escaped punctuation']);
+  const app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    ws.registerTask('t', 't', 'T', app.tasks.create('t', 'T', [], ['paper'], true));
+    disk.write(METHOD, original.replaceAll('Old.', 'New.'));
+    const preview = await ws.workspace.manuscriptUpdates('t', { includeDiff: true });
+    assert.deepEqual(preview.places, [
+      'Accuracy at 95% confidence', 'Results & Discussion',
+      'Results & Discussion at 95% confidence', 'Nested code with {braces} and more',
+    ]);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('sync locates edits under multiline LaTeX headings and nested short titles', async () => {
+  const disk = new Fixture();
+  const original = String.raw`\section{Introduction}
+\section[Short]{Results \&
+  \emph{Discussion} at 95\% confidence}
+Old sentence.
+
+\section{Example}
+\section[{Table [1]}]{Conclusion}
+Old sentence.
+
+\section[Short {a ] b} \] title]
+  {Further % ignore a closing brace }
+   results}
+Old sentence.
+
+\section{Neuro% comment
+  science}
+Old sentence.
+`;
+  disk.write(METHOD, original);
+  disk.repo.run(['commit', '-qam', 'Add multiline headings']);
+  const app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    ws.registerTask('t', 't', 'T', app.tasks.create('t', 'T', [], ['paper'], true));
+    disk.write(METHOD, original.replaceAll('Old sentence.', 'New sentence.'));
+    const preview = await ws.workspace.manuscriptUpdates('t', { includeDiff: true });
+    assert.deepEqual(preview.places, ['Results & Discussion at 95% confidence', 'Conclusion', 'Further results', 'Neuroscience']);
+    assert.deepEqual(preview.changes?.[0].places?.map(place => place.lines), ['4', '8', '13', '17']);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('sync sections follow changed lines across context, insertions, deletions and multiple hunks', async () => {
+  const disk = new Fixture();
+  const original = '\\section{Introduction}\nIntro text.\n\\section{Results}\nOld results.\nLast line.\n';
+  const suffix = 'More.\n'.repeat(8) + '\\section{Discussion}\nComment.\n';
+  disk.write(METHOD, original + suffix);
+  disk.repo.run(['add', METHOD]);
+  disk.repo.run(['commit', '-qm', 'Set sections']);
+  const app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    ws.registerTask('t', 't', 'T', app.tasks.create('t', 'T', [], ['paper'], true));
+    for (const replacement of ['New results.\n', 'Added.\nOld results.\n', '']) {
+      disk.write(METHOD, original.replace('Old results.\n', replacement) + suffix);
+      const preview = await ws.workspace.manuscriptUpdates('t', { includeDiff: true });
+      assert.deepEqual(preview.places, ['Results']);
+      assert.equal(preview.changes?.[0].places?.[0].lines, '4');
+    }
+    disk.write(METHOD, original.replace('Intro text.', 'New intro.').replace('Old results.', 'New results.') + suffix.replace('Comment.', 'Updated.'));
+    assert.deepEqual((await ws.workspace.manuscriptUpdates('t', { includeDiff: true })).places, ['Introduction', 'Results', 'Discussion']);
+    fs.unlinkSync(path.join(disk.root, METHOD));
+    assert.deepEqual((await ws.workspace.manuscriptUpdates('t', { includeDiff: true })).places, ['Introduction', 'Results', 'Discussion']);
+  } finally { ws.close(); await disk.close(); }
+});
+
+for (const edit of [true, false]) test(`stale dismissal preserves a newer notification (new edit: ${edit})`, async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    ws.registerTask('t', 'target', 'Target', app.tasks.create('target', 'Target', [], ['paper'], true));
+    disk.write(METHOD, 'First edit.\n');
+    await ws.workspace.syncTaskManuscript('t', { mode: 'context' });
+    const displayed = ws.store.task('t').pendingManuscriptSync!;
+    if (edit) disk.write(METHOD, 'Second edit.\n');
+    ws.workspace.enqueue = async () => { throw new Error('Queue unavailable'); };
+    await assert.rejects(ws.workspace.syncTaskManuscript('t', { mode: 'notify', note: 'Check second edit' }), /Queue unavailable/);
+    const pending = ws.store.task('t').pendingManuscriptSync!;
+    assert.equal(pending.notifyPending, true);
+    assert.equal(pending.note, 'Check second edit');
+    assert.equal(pending.id === displayed.id, !edit);
+    assert.deepEqual(ws.workspace.dismissPendingSync('t', displayed.id, false).pendingManuscriptSync, pending);
+    assert.deepEqual(ws.store.task('t').pendingManuscriptSync, pending);
+    await assert.rejects(ws.workspace.syncTaskManuscript('t', { mode: 'notify', note: 'Replacement note' }), /Queue unavailable/);
+    const updated = ws.workspace.dismissPendingSync('t', pending.revision ?? pending.id, true).pendingManuscriptSync!;
+    assert.equal(updated.note, 'Replacement note');
+    assert.equal(updated.id, pending.id);
+    assert.ok(updated.revision);
+    assert.equal(ws.workspace.dismissPendingSync('t', updated.revision, true).pendingManuscriptSync, null);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('a Push conflict without a pending notification cannot adopt a new retry note', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    for (const id of ['a', 'c']) ws.registerTask(id, id, id, app.tasks.create(id, id, [], ['paper'], true));
+    const receiver = app.tasks.get('c').worktree;
+    const original = disk.read(METHOD);
+    disk.write(METHOD, 'Local edit.\n', receiver);
+    disk.write(METHOD, 'First edit.\n');
+    const targets = (await ws.workspace.syncTargets('a')).targets;
+    const batch = { sourceTaskId: 'a', taskIds: ['c'], mode: 'notify' as const, note: 'Old instruction', expectedNotificationIds: {} };
+    const conflict = await ws.workspace.syncTasksFromSource(ws.project.id, batch);
+    assert.equal(conflict.results[0].status, 'conflict');
+    assert.equal(conflict.results[0].pendingNotificationId, null);
+    const tasks = ws.store.tasks();
+    const { retries } = syncBatchRetries([], targets, conflict.results, tasks);
+    assert.deepEqual(unresolvedSyncTargets(retries, targets, tasks), retries);
+    disk.write(METHOD, original, receiver);
+    ws.workspace.enqueue = async () => { throw new Error('Queue unavailable'); };
+    const revised = await ws.workspace.syncTasksFromSource(ws.project.id, { ...batch, note: 'New instruction' });
+    assert.equal(revised.results[0].error, 'Queue unavailable');
+    disk.write(METHOD, 'Second edit.\n');
+    const refreshed = (await ws.workspace.syncTargets('a')).targets;
+    assert.ok(refreshed[0].pendingNotificationId);
+    assert.equal((await ws.workspace.syncTasksFromSource(ws.project.id, batch)).results[0].status, 'stale');
+    assert.equal(ws.store.task('c').pendingManuscriptSync?.note, 'New instruction');
+    assert.deepEqual(unresolvedSyncTargets(retries, refreshed, tasks), []);
+    assert.deepEqual(unresolvedSyncTargets(retries, [], ws.store.tasks()), []);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('a Push conflict keeps the failed notification revision until another client replaces it', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    for (const id of ['a', 'c']) ws.registerTask(id, id, id, app.tasks.create(id, id, [], ['paper'], true));
+    disk.write(METHOD, 'First edit.\n');
+    const targets = (await ws.workspace.syncTargets('a')).targets;
+    ws.workspace.enqueue = async () => { throw new Error('Queue unavailable'); };
+    const batch = { sourceTaskId: 'a', taskIds: ['c'], mode: 'notify' as const, note: 'C only: revise intro' };
+    const first = await ws.workspace.syncTasksFromSource(ws.project.id, batch);
+    const revision = first.results[0].pendingNotificationId;
+    assert.ok(revision);
+    const tasks = ws.store.tasks();
+    const { retries } = syncBatchRetries([], targets, first.results, tasks);
+    const receiver = app.tasks.get('c').worktree;
+    disk.write(METHOD, 'Local edit.\n', receiver);
+    disk.write(METHOD, 'Second edit.\n');
+    const retry = { ...batch, expectedNotificationIds: { c: revision } };
+    const conflict = await ws.workspace.syncTasksFromSource(ws.project.id, retry);
+    assert.equal(conflict.results[0].status, 'conflict');
+    assert.equal(conflict.results[0].pendingNotificationId, revision);
+    disk.write(METHOD, 'First edit.\n', receiver);
+    const revised = await ws.workspace.syncTasksFromSource(ws.project.id, { ...retry, note: 'Check second edit' });
+    assert.equal(revised.results[0].error, 'Queue unavailable');
+    assert.notEqual(revised.results[0].pendingNotificationId, revision);
+    disk.write(METHOD, 'Third edit.\n');
+    const refreshed = (await ws.workspace.syncTargets('a')).targets;
+    assert.equal(refreshed[0].pendingNotificationId, revised.results[0].pendingNotificationId);
+    for (const status of ['conflict', 'error'] as const) {
+      // Older servers may omit the ID on failures before admission.
+      const result = { ...conflict.results[0], status, pendingNotificationId: undefined };
+      const next = syncBatchRetries(retries, targets, [result], tasks).retries;
+      assert.equal(next[0].failure.pendingNotificationId, revision);
+      assert.deepEqual(unresolvedSyncTargets(next, refreshed, tasks), []);
+    }
+    assert.equal(ws.store.task('c').pendingManuscriptSync?.note, 'Check second edit');
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('resolved retry is retired when another edit arrives before either refresh', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    for (const id of ['a', 'c']) ws.registerTask(id, id, id, app.tasks.create(id, id, [], ['paper'], true));
+    disk.write(METHOD, 'First edit.\n');
+    const targets = (await ws.workspace.syncTargets('a')).targets;
+    const enqueue = ws.workspace.enqueue.bind(ws.workspace);
+    ws.workspace.enqueue = async () => { throw new Error('Queue unavailable'); };
+    const { results } = await ws.workspace.syncTasksFromSource(ws.project.id, {
+      sourceTaskId: 'a', taskIds: ['c'], mode: 'notify', note: 'C only: revise intro',
+    });
+    ws.workspace.enqueue = enqueue;
+    assert.equal(results[0].error, 'Queue unavailable');
+    const stale = ws.store.tasks();
+    let { retries } = syncBatchRetries([], targets, results, stale);
+    assert.equal(retries.length, 1);
+    const notification = results[0].pendingNotificationId;
+    assert.ok(notification);
+    assert.deepEqual(unresolvedSyncTargets(retries, [{ taskId: 'c', pendingNotificationId: notification }], stale), retries);
+    assert.deepEqual(unresolvedSyncTargets(retries, [{ taskId: 'c', pendingNotificationId: 'other' }], stale), []);
+    await ws.workspace.syncTaskManuscript('c', { mode: 'notify' });
+    await waitFor(() => ws.codex.turns.length === 1 && ws.store.task('c').status === 'reviewing', 'C notified');
+    disk.write(METHOD, 'Another edit.\n');
+    for (let i = 0; i < 2; i++) {
+      const refreshed = await ws.workspace.syncTargets('a');
+      assert.deepEqual(refreshed.targets.map(item => item.taskId), ['c']);
+      assert.equal(refreshed.targets[0].pendingNotificationId, null);
+      retries = unresolvedSyncTargets(retries, refreshed.targets, stale);
+    }
+    assert.deepEqual(retries, []);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('a blocked Pull followed by Sync context leaves no notification to retry', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    const target = app.tasks.create('target', 'Target', [], ['paper'], true);
+    ws.registerTask('t', target.name, 'Target', target, { status: 'building' });
+    disk.write(METHOD, 'Incoming edit.\n');
+    await assert.rejects(ws.workspace.syncTaskManuscript('t', { mode: 'notify' }), /current review build/);
+    assert.ok(!ws.store.task('t').pendingManuscriptSync);
+    ws.store.updateTask('t', { status: 'reviewing' });
+    assert.equal((await ws.workspace.syncTaskManuscript('t', { mode: 'context' })).status, 'synced');
+    const context = ws.store.task('t').pendingManuscriptSync;
+    assert.ok(context);
+    assert.equal(pendingSyncNotification(context), undefined);
+    assert.equal(ws.workspace.dismissPendingSync('t', context.id, false).pendingManuscriptSync, null);
+    assert.equal((await ws.workspace.manuscriptUpdates('t')).ahead, false);
+    assert.deepEqual(ws.codex.turns, []);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('Pull exposes server failures but stays quiet for unsupported preview routes', () => {
+  for (const status of [400, 409, 500]) {
+    const error = Object.assign(new Error('Finish or abort the merge first.'), { status });
+    assert.equal(pullPreviewError(error), error.message);
+  }
+  for (const status of [404, 405, 501]) {
+    assert.equal(pullPreviewError(Object.assign(new Error('Unsupported'), { status })), '');
+  }
+});
+
+for (const side of ['manuscript', 'receiver']) test(`an unmerged ${side} cannot replace pending sync context or advance the task`, async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    if (side === 'receiver') disk.divergeMethod();
+    const task = app.tasks.create('task-b', 'Revise Method', [], ['paper'], true);
+    const { id } = ws.registerTask('b', task.name, task.title, task);
+    disk.write('paper/note.tex', 'earlier update');
+    await ws.workspace.syncTaskManuscript(id, { mode: 'context' });
+    const pending = ws.store.task(id).pendingManuscriptSync;
+    assert.ok(pending);
+    if (side === 'manuscript') disk.divergeMethod();
+    const root = side === 'manuscript' ? disk.root : task.worktree;
+    assert.throws(() => gitSync(root, ['merge', 'other']));
+    assert.equal(gitSync(root, ['ls-files', '-u', '--', METHOD]).split('\n').length, 3);
+    const before = app.tasks.get(task.name);
+    const bytes = disk.read(METHOD, task.worktree);
+    await assert.rejects(ws.workspace.manuscriptUpdates(id, { includeDiff: true }), /Finish or abort the merge/);
+    await assert.rejects(ws.workspace.syncTaskManuscript(id, { mode: 'context' }), /Finish or abort the merge/);
+    assert.deepEqual(app.tasks.get(task.name), before);
+    assert.deepEqual(ws.store.task(id).pendingManuscriptSync, pending);
+    assert.equal(ws.store.task(id).pendingSyncOperation, null);
+    assert.equal(disk.read(METHOD, task.worktree), bytes);
+  } finally { ws.close(); await disk.close(); }
+});
+
+for (const sparse of [false, true]) test(`push isolates a conflicted receiver but reports a manuscript merge (sparse: ${sparse})`, async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    disk.divergeMethod();
+    const [source, blocked, healthy] = ['a', 'b', 'c'].map(name => {
+      const task = app.tasks.create(name, name, [], ['paper'], true);
+      ws.registerTask(name, name, name, task);
+      return task;
+    });
+    disk.edit(source, 'paper/main.tex', 'Intro sentence 2.', 'Incoming.');
+    await decide(app, source.name);
+    await ws.workspace.refresh(source.name);
+    await ws.workspace.applyTask(source.name);
+    if (sparse) {
+      for (const root of [blocked.worktree, healthy.worktree, disk.root]) {
+        gitSync(root, ['sparse-checkout', 'set', '--cone', '--sparse-index', 'paper/other']);
+        assert.match(gitSync(root, ['ls-files', '--sparse', '-s']), /^040000 .*\tpaper\/sections\/$/m);
+      }
+    }
+    const targets = async () => (await ws.workspace.syncTargets('a')).targets.map(t => t.taskId).sort();
+    assert.deepEqual(await targets(), ['b', 'c']);
+    const merge = (root: string) => {
+      assert.throws(() => gitSync(root, ['merge', 'other']));
+      assert.equal(gitSync(root, ['ls-files', '-u', '--', METHOD]).split('\n').length, 3);
+    };
+    merge(blocked.worktree);
+    const before = disk.read(METHOD, blocked.worktree);
+    assert.deepEqual(await targets(), ['c']);
+    const { results } = await ws.workspace.syncTasksFromSource(ws.project.id, {
+      sourceTaskId: 'a', taskIds: ['b', 'c'], mode: 'context',
+    });
+    assert.deepEqual(results.map(r => [r.taskId, r.status]), [['b', 'error'], ['c', 'synced']]);
+    assert.match(results[0].error!, /Finish or abort the merge/);
+    assert.equal(disk.read(METHOD, blocked.worktree), before);
+    assert.match(disk.read('paper/main.tex', healthy.worktree), /Incoming\./);
+    gitSync(blocked.worktree, ['merge', '--abort']);
+    assert.deepEqual(await targets(), ['b']);
+    merge(disk.root);
+    await assert.rejects(targets(), /Finish or abort the merge/);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('push keeps a healthy recipient when other worktrees are missing, attached or moved', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    const recipients = ['missing', 'attached', 'moved', 'healthy'];
+    for (const name of ['source', ...recipients]) {
+      const task = app.tasks.create(name, name, [], ['paper'], true);
+      ws.registerTask(name, name, name, task);
+    }
+    gitSync(disk.root, ['worktree', 'remove', ws.store.task('missing').worktree]);
+    gitSync(ws.store.task('attached').worktree, ['switch', '-qc', 'local']);
+    gitSync(ws.store.task('moved').worktree, ['commit', '--allow-empty', '-qm', 'Local commit']);
+    disk.write(METHOD, 'Incoming.\n');
+    const { targets } = await ws.workspace.syncTargets('source');
+    assert.ok(targets.some(t => t.taskId === 'healthy'));
+    assert.ok(!targets.some(t => t.taskId === 'missing'));
+    // HEAD checks run when applying the update, independently for each task.
+    const { results } = await ws.workspace.syncTasksFromSource(ws.project.id, { taskIds: recipients, mode: 'context' });
+    assert.deepEqual(results.map(r => r.status), ['error', 'error', 'error', 'synced']);
+    assert.match(results[1].error!, /HEAD/);
+    assert.match(results[2].error!, /HEAD/);
+    assert.equal(disk.read(METHOD, ws.store.task('healthy').worktree), 'Incoming.\n');
+  } finally { ws.close(); await disk.close(); }
+});
 
 test('engine sync advances worktree, base, and accepted without polluting Task B diff', async () => {
   const disk = new Fixture(), app = disk.app();
@@ -428,7 +921,7 @@ test('Blocker 3: case-only rename, staged-only edits, in-repo symlinks, and exec
   }
 });
 
-test('Blocker 4: delayed turn/start ack preserves newer pending sync, and reconcile clears delivered sync', async () => {
+for (const size of [0, 12_000]) test(`delayed turn/start ack consumes only the delivered context (${size} padding characters)`, async () => {
   const disk = new Fixture(), app = disk.app();
   const ws = makeWorkspaceFixture(disk, app);
   try {
@@ -436,7 +929,7 @@ test('Blocker 4: delayed turn/start ack preserves newer pending sync, and reconc
     const taskB = ws.registerTask('gen-id-b', engineB.name, 'Task B', engineB);
 
     // Sync #1.
-    disk.write('paper/main.tex', disk.read('paper/main.tex').replace('Intro sentence 2.', 'Generation one update.'));
+    disk.write('paper/main.tex', disk.read('paper/main.tex').replace('Intro sentence 2.', 'Generation one update.' + 'x'.repeat(size)));
     const sync1 = await ws.workspace.syncTaskManuscript(taskB.id, { mode: 'context' });
     assert.equal(sync1.status, 'synced');
     const gen1Id = ws.store.task(taskB.id).pendingManuscriptSync!.id;
@@ -454,9 +947,10 @@ test('Blocker 4: delayed turn/start ack preserves newer pending sync, and reconc
 
     await ws.workspace.enqueue(taskB.id, 'First user prompt with gen 1.', 'gen-turn-1', false);
     await ackReached;
+    assert.match(ws.codex.turns[0].text, /\+Generation one update/);
 
     // Sync #2 arrives BEFORE turn/start #1 acks!
-    disk.write('paper/main.tex', disk.read('paper/main.tex').replace('Intro sentence 4.', 'Generation two update.'));
+    disk.write(METHOD, disk.read(METHOD).replace('Method sentence 4.', 'Generation two update.'));
     const sync2 = await ws.workspace.syncTaskManuscript(taskB.id, { mode: 'context' });
     assert.equal(sync2.status, 'synced');
     const gen2Id = ws.store.task(taskB.id).pendingManuscriptSync!.id;
@@ -478,6 +972,9 @@ test('Blocker 4: delayed turn/start ack preserves newer pending sync, and reconc
     await waitFor(() => ws.store.task(taskB.id).status === 'uncertain', 'task enters uncertain on lost ack');
     assert.equal(ws.store.task(taskB.id).pendingManuscriptSync?.id, gen2Id, 'Uncertain turn keeps pending sync until reconciled');
 
+    assert.ok(ws.codex.turns[1].text.includes('+Generation two update.'), 'The new diff must reach turn 2');
+    assert.ok(!ws.codex.turns[1].text.includes('Generation one update.'), 'The delivered diff must not repeat');
+    assert.deepEqual(ws.store.task(taskB.id).pendingManuscriptSync!.files, [METHOD]);
     await ws.workspace.reconcile(taskB.id);
     await waitFor(() => ws.store.task(taskB.id).status === 'reviewing', 'reconciled turn completes');
     assert.equal(ws.store.task(taskB.id).pendingManuscriptSync, null, 'Reconcile must clear delivered sync generation');
@@ -491,6 +988,413 @@ test('Blocker 4: delayed turn/start ack preserves newer pending sync, and reconc
     ws.close();
     await disk.close();
   }
+});
+
+for (const offline of [false, true]) test(`lost engine response recovers the exact sync once (offline until retry: ${offline})`, async () => {
+  const disk = new Fixture(), app = disk.app();
+  let lost = false, unreachable = false;
+  const ws = makeWorkspaceFixture(disk, app, {
+    beforePreview() { if (unreachable) throw new Error('Offline'); },
+    afterPostSync() {
+      if (lost) return;
+      lost = true;
+      unreachable = offline;
+      disk.write(METHOD, 'Later edit.\n');
+      throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+    },
+  });
+  try {
+    const task = ws.registerTask('t', 'target', 'Target', app.tasks.create('target', 'Target', [], ['paper'], true));
+    disk.write(METHOD, 'Synced edit.\n');
+    const first = ws.workspace.syncTaskManuscript(task.id, { mode: 'notify', note: 'Check these edits.' });
+    if (offline) {
+      await assert.rejects(first, /ECONNRESET/);
+      assert.equal(ws.store.task(task.id).pendingSyncOperation?.note, 'Check these edits.');
+      assert.equal(disk.read(METHOD, task.worktree), 'Synced edit.\n');
+      unreachable = false;
+    } else {
+      assert.equal((await first).notified, true);
+    }
+    disk.write(METHOD, 'Synced edit.\n');
+    const retry = await ws.workspace.syncTaskManuscript(task.id, { mode: 'notify' });
+    assert.equal(retry.status, offline ? 'synced' : 'up_to_date');
+    await waitFor(() => ws.codex.turns.length === 1 && ws.store.task(task.id).status === 'reviewing', 'recovered notification');
+    const events = ws.store.items(task.id).filter(item => item.type === 'sync');
+    assert.equal(events.length, 1);
+    assert.equal(events[0].meta?.manuscriptSync?.mode, 'notify');
+    assert.equal(events[0].meta?.manuscriptSync?.note, 'Check these edits.');
+    for (const text of [events[0].changes![0].diff!, ws.codex.turns[0].text]) {
+      assert.match(text, /Synced edit/);
+      assert.doesNotMatch(text, /Later edit/);
+    }
+    assert.match(ws.codex.turns[0].text, /Check these edits/);
+    assert.equal(ws.store.runs().length, 1);
+    assert.equal(ws.store.task(task.id).pendingSyncOperation, null);
+    assert.equal(ws.store.task(task.id).pendingManuscriptSync, null);
+  } finally { ws.close(); await disk.close(); }
+});
+
+for (const trigger of ['startup', 'reconnect', 'updates', 'targets', 'chat'] as const) {
+  test(`${trigger} recovers a lost notification before the first review round`, async () => {
+    const disk = new Fixture(), app = disk.app();
+    let offline = false;
+    const ws = makeWorkspaceFixture(disk, app, {
+      beforePreview() { if (offline) throw new Error('Offline'); },
+      afterPostSync() {
+        offline = true;
+        throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+      },
+    });
+    try {
+      for (const id of ['source', 'target']) ws.registerTask(id, id, id, app.tasks.create(id, id, [], ['paper'], true), { review: null });
+      disk.write(METHOD, 'Incoming edit.\n');
+      const note = 'Check the restored edit.';
+      await assert.rejects(ws.workspace.syncTaskManuscript('target', { mode: 'notify', note }), /ECONNRESET/);
+      const id = ws.store.task('target').pendingSyncOperation!.id;
+      assert.equal(ws.store.items('target').length, 0);
+      assert.equal(ws.store.task('target').review, null);
+      offline = false;
+      if (trigger === 'startup') {
+        resumeTasks(ws.store, ws.workspace);
+        await waitFor(() => !ws.store.task('target').pendingSyncOperation, 'startup sync recovery');
+      } else if (trigger === 'reconnect') {
+        await ws.workspace.connect(true);
+      } else if (trigger === 'chat') {
+        const { buildApp, gitQueue } = await import('../src/server/app.ts');
+        const { Manuscripts } = await import('../src/server/manuscript.ts');
+        const server = await buildApp({
+          store: ws.store, workspace: ws.workspace, manuscripts: new Manuscripts(), serialGit: gitQueue(),
+          listener: { kind: 'local', port: 7274, publicOrigin: '', owner: '' }, csrf: 'test', dist: null, version: 'test',
+        });
+        try {
+          const reply = await server.inject({ url: '/api/tasks/target/items', headers: { host: '127.0.0.1:7274' } });
+          assert.equal(reply.statusCode, 200, reply.body);
+          assert.equal(reply.json().items[0].id, id);
+        } finally { await server.close(); }
+      } else if (trigger === 'targets') {
+        assert.deepEqual((await ws.workspace.syncTargets('source')).targets, []);
+      } else {
+        assert.equal((await ws.workspace.manuscriptUpdates('target')).ahead, false);
+      }
+      const target = ws.store.task('target');
+      assert.equal(target.pendingSyncOperation, null);
+      assert.equal(target.pendingManuscriptSync?.id, id);
+      assert.equal(target.pendingManuscriptSync?.notifyPending, true);
+      assert.equal(target.pendingManuscriptSync?.note, note);
+      assert.equal((await ws.workspace.manuscriptUpdates('target')).ahead, false);
+      assert.deepEqual(ws.store.items('target').map(item => [item.id, item.meta?.manuscriptSync?.note]), [[id, note]]);
+      assert.equal(ws.store.runs().length, 0);
+    } finally { ws.close(); await disk.close(); }
+  });
+}
+
+function interruptedNotification(disk: Fixture) {
+  const app = disk.app();
+  let offline = false, lost = false;
+  const ws = makeWorkspaceFixture(disk, app, {
+    beforePreview() { if (offline) throw new Error('Offline'); },
+    afterPostSync() {
+      if (lost) return;
+      lost = offline = true;
+      throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+    },
+  });
+  const note = 'Check the restored edit.';
+  const file = 'paper/synced.tex';
+  const interrupt = async () => {
+    for (const id of ['source', 'target']) ws.registerTask(id, id, id, app.tasks.create(id, id, [], ['paper'], true));
+    disk.write(file, 'Original synced passage.\n');
+    await assert.rejects(ws.workspace.syncTaskManuscript('target', { mode: 'notify', note }), /ECONNRESET/);
+    offline = false;
+    return ws.store.task('target').pendingSyncOperation!.id;
+  };
+  return { ...ws, interrupt, file, note };
+}
+
+for (const trigger of ['reconnect', 'targets']) {
+  test(`archived notification retains the synchronized diff and note across ${trigger}`, async () => {
+    const disk = new Fixture(), ws = interruptedNotification(disk);
+    try {
+      const id = await ws.interrupt();
+      ws.workspace.archiveTask('target', true);
+      if (trigger === 'reconnect') await ws.workspace.connect(true);
+      else assert.deepEqual((await ws.workspace.syncTargets('source')).targets, []);
+      ws.workspace.archiveTask('target', false);
+      const retry = await ws.workspace.syncTaskManuscript('target', { mode: 'notify' });
+      assert.equal(retry.notified, true);
+      await waitFor(() => ws.codex.turns.length === 1 && ws.store.task('target').status === 'reviewing', 'restored notification');
+      assert.deepEqual(retry.files, [ws.file]);
+      assert.equal(retry.added, 1);
+      assert.equal(retry.removed, 0);
+      const event = ws.store.item('target', id)!;
+      assert.equal(event.meta?.manuscriptSync?.note, ws.note);
+      assert.equal(event.meta?.manuscriptSync?.mode, 'notify');
+      assert.match(event.changes![0].diff!, /\+Original synced passage/);
+      for (const text of [ws.file, '+Original synced passage.', ws.note]) assert.ok(ws.codex.turns[0].text.includes(text), text);
+      assert.equal(ws.store.task('target').pendingSyncOperation, null);
+    } finally { ws.close(); await disk.close(); }
+  });
+}
+
+test('acknowledging several silent syncs preserves later entries and a separate notification retry', () => {
+  const entry = (id: string) => ({
+    id, syncedAt: 1, base: id, target: id + '-end', files: [id], added: 1, removed: 0,
+    sources: [{ taskId: id, title: id }], diffSummary: '+' + id,
+  });
+  const retry = { ...entry('retry'), notifyPending: true, note: 'Check this.' };
+  let pending: Task['pendingManuscriptSync'] = retry;
+  for (const id of ['a', 'b', 'c', 'd']) pending = mergePendingManuscriptSync(pending, entry(id));
+  const task = consumeSyncContext({ pendingManuscriptSync: pending }, 'b');
+  const remaining = task.pendingManuscriptSync!;
+  assert.deepEqual(remaining.files, ['c', 'd']);
+  assert.deepEqual(remaining.sources?.map(source => source.taskId), ['c', 'd']);
+  assert.equal(remaining.added, 2);
+  assert.equal(remaining.diffSummary, '+c\n\n+d');
+  assert.deepEqual(consumeSyncContext(task, 'b'), {});
+  assert.deepEqual(consumeSyncContext(task, 'd').pendingManuscriptSync, retry);
+});
+
+test('silent sync reaches the next ordinary turn independently of a failed notification', async () => {
+  const disk = new Fixture(), ws = interruptedNotification(disk);
+  try {
+    const id = await ws.interrupt();
+    await ws.workspace.connect(true);
+    const notification = ws.store.task('target').pendingManuscriptSync!;
+    assert.equal(notification.id, id);
+    disk.write('paper/later.tex', 'Later silent passage.\n');
+    const context = await ws.workspace.syncTaskManuscript('target', { mode: 'context' });
+    assert.equal(context.status, 'synced');
+    assert.equal(context.worktreeUpdated, true);
+    await ws.workspace.enqueue('target', 'Ordinary message', 'ordinary', false);
+    await waitFor(() => ws.codex.turns.length === 1 && ws.store.task('target').status === 'reviewing', 'ordinary turn');
+    assert.match(ws.codex.turns[0].text, /later\.tex/);
+    assert.match(ws.codex.turns[0].text, /\+Later silent passage/);
+    assert.doesNotMatch(ws.codex.turns[0].text, /Original synced passage|Check the restored edit/);
+    assert.deepEqual(ws.store.task('target').pendingManuscriptSync, notification);
+    const retry = await ws.workspace.syncTaskManuscript('target', { mode: 'notify' });
+    assert.equal(retry.notified, true);
+    await waitFor(() => ws.codex.turns.length === 2 && ws.store.task('target').status === 'reviewing', 'notification retry');
+    assert.ok(ws.codex.turns[1].text.includes(ws.note));
+    assert.match(ws.codex.turns[1].text, /\+Original synced passage/);
+    assert.doesNotMatch(ws.codex.turns[1].text, /Later silent passage/);
+    assert.equal(ws.store.item('target', id)?.meta?.manuscriptSync?.mode, 'notify');
+    assert.equal(ws.store.item('target', context.itemId!)?.meta?.manuscriptSync?.mode, 'context');
+    assert.equal(ws.store.task('target').pendingManuscriptSync, null);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('explicit retry before an ordinary turn includes the still-pending silent context', async () => {
+  const disk = new Fixture(), ws = interruptedNotification(disk);
+  try {
+    await ws.interrupt();
+    disk.write('paper/later.tex', 'Later silent passage.\n');
+    await ws.workspace.syncTaskManuscript('target', { mode: 'context' });
+    const retry = await ws.workspace.syncTaskManuscript('target', { mode: 'notify' });
+    assert.deepEqual(retry.files, ['paper/later.tex', ws.file]);
+    assert.equal(retry.added, 2);
+    await waitFor(() => ws.codex.turns.length === 1 && ws.store.task('target').status === 'reviewing', 'combined retry');
+    for (const text of ['+Original synced passage.', '+Later silent passage.', ws.note]) assert.ok(ws.codex.turns[0].text.includes(text), text);
+    const events = ws.store.items('target').filter(item => item.type === 'sync');
+    assert.deepEqual(events.map(item => item.meta?.manuscriptSync?.mode), ['notify', 'notify']);
+    assert.equal(ws.store.task('target').pendingManuscriptSync, null);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('refresh recovers a committed sync after a lost reply and ignores an uncommitted request', async () => {
+  const disk = new Fixture(), app = disk.app();
+  let unreachable = false, failBeforeWrite = true;
+  const disconnect = () => {
+    unreachable = true;
+    throw new Error('read ECONNRESET');
+  };
+  const ws = makeWorkspaceFixture(disk, app, {
+    beforePreview() { if (unreachable) throw new Error('Offline'); },
+    async beforePostSync() { if (failBeforeWrite) disconnect(); },
+    afterPostSync: disconnect,
+  });
+  try {
+    const target = app.tasks.create('target', 'Target', [], ['paper'], true);
+    ws.registerTask('t', target.name, 'Target', target);
+    disk.write(METHOD, 'Incoming edit.\n');
+    const sync = () => ws.workspace.syncTaskManuscript('t', { mode: 'context' });
+    await assert.rejects(sync(), /ECONNRESET/);
+    unreachable = false;
+    await ws.workspace.refresh('t');
+    assert.equal(ws.store.task('t').pendingSyncOperation, null);
+    assert.equal(ws.store.items('t').length, 0);
+
+    failBeforeWrite = false;
+    await assert.rejects(sync(), /ECONNRESET/);
+    const id = ws.store.task('t').pendingSyncOperation!.id;
+    disk.write(METHOD, 'Not yet synced.\n');
+    unreachable = false;
+    await ws.workspace.refresh('t');
+    await ws.workspace.refresh('t');
+    const task = ws.store.task('t');
+    assert.equal(task.pendingSyncOperation, null);
+    assert.equal(task.pendingManuscriptSync?.id, id);
+    assert.equal(task.pendingManuscriptSync?.notifyPending, false);
+    assert.match(task.pendingManuscriptSync!.diffSummary, /Incoming edit/);
+    assert.doesNotMatch(task.pendingManuscriptSync!.diffSummary, /Not yet synced/);
+    assert.deepEqual(ws.store.items('t').map(item => item.id), [id]);
+    assert.equal(ws.store.runs().length, 0);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('only isolated task worktrees can preview, receive or offer manuscript sync', async () => {
+  const disk = new Fixture(), app = disk.app();
+  let previews = 0;
+  const ws = makeWorkspaceFixture(disk, app, { beforePreview: () => { previews++; } });
+  try {
+    for (const id of ['source', 'target']) ws.registerTask(id, id, id, app.tasks.create(id, id, [], ['paper'], true), { review: null });
+    assert.equal(ws.workspace.snapshot().supportsTaskSync, true);
+    disk.write(METHOD, 'Incoming.\n');
+    for (const worktree of ['', ws.project.path]) {
+      ws.store.updateTask('target', { worktree });
+      assert.equal((await ws.workspace.manuscriptUpdates('target')).ahead, false);
+      assert.deepEqual((await ws.workspace.syncTargets('source')).targets, []);
+      assert.deepEqual(await ws.workspace.syncTargets('target'), { targets: [], sourceFiles: [] });
+      await assert.rejects(ws.workspace.syncTaskManuscript('target', { mode: 'context' }), /cannot sync/);
+    }
+    assert.equal(previews, 0);
+    assert.equal((await ws.workspace.manuscriptUpdates('source')).ahead, true);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('a refreshed Pull clears a blocked sync after a revert or remote context sync unless notification is pending', () => {
+  const context = { id: 'context' } as NonNullable<Task['pendingManuscriptSync']>;
+  const retry = { ...context, id: 'retry', notifyPending: true };
+  assert.equal(syncResolved(true, null), false);
+  assert.equal(syncResolved(false, null), true);
+  assert.equal(syncResolved(false, context), true);
+  assert.equal(syncResolved(false, retry), false);
+  assert.equal(syncResolved(false, { ...context, retryNotification: retry }), false);
+});
+
+test('a delayed enqueue failure only retries recipients unchanged throughout discovery', () => {
+  const tasks = [{ id: 'b' }, { id: 'c' }] as Task[];
+  const targets = tasks.map(task => ({ taskId: task.id, pendingNotificationId: null, ahead: true })) as TaskSyncTarget[];
+  const retries = targets.map(({ taskId }) => ({ taskId, failure: {
+    taskId, mode: 'notify', status: 'error', files: [], pendingNotificationId: 'issued',
+  } as TaskSyncResult }));
+  const original = { tasks, targets };
+  for (const intermediate of [
+    { tasks, targets: [targets[0]] },
+    { tasks, targets: [targets[0], { ...targets[1], pendingNotificationId: 'issued' }] },
+    { tasks: [tasks[0], { ...tasks[1], lastSyncedAt: 1 }], targets },
+  ]) {
+    const unchanged = new Map(targets.map(target => [target.taskId, null]));
+    pruneChangedSubmissions(unchanged, original, intermediate);
+    pruneChangedSubmissions(unchanged, intermediate, original);
+    assert.deepEqual(unresolvedSyncTargets(retries, targets, tasks, unchanged), [retries[0]]);
+  }
+});
+
+test('only an overlapping discovery can still show the precondition of an issued retry', () => {
+  const tasks = [{ id: 'c' }] as Task[];
+  const failure: TaskSyncResult = { taskId: 'c', mode: 'notify', status: 'error', files: [], pendingNotificationId: 'issued' };
+  const retries = [{ taskId: 'c', failure }];
+  for (const revision of [null, 'original']) {
+    const submitted = new Map([['c', revision]]);
+    const original = [{ taskId: 'c', pendingNotificationId: revision }];
+    assert.deepEqual(unresolvedSyncTargets(retries, original, tasks, submitted), retries);
+    assert.deepEqual(unresolvedSyncTargets(retries, original, tasks), []);
+    assert.deepEqual(unresolvedSyncTargets(retries, [{ taskId: 'c', pendingNotificationId: 'other' }], tasks, submitted), []);
+  }
+});
+
+test('fresh discovery retains only ahead or pending Push retries after another client notifies a recipient', () => {
+  const retries = [{ taskId: 'b' }, { taskId: 'c' }];
+  const tasks = [{ id: 'b' }, { id: 'c', pendingManuscriptSync: { id: 'sync', notifyPending: true } }] as Task[];
+  assert.deepEqual(unresolvedSyncTargets(retries, [retries[0]], tasks), retries);
+  assert.deepEqual(unresolvedSyncTargets(retries, [], tasks), [retries[1]]);
+  tasks[1].pendingManuscriptSync = null;
+  assert.deepEqual(unresolvedSyncTargets(retries, [retries[0]], tasks), [retries[0]]);
+  assert.deepEqual(unresolvedSyncTargets(retries, [], tasks), []);
+});
+
+for (const replacement of [undefined, 'C only: shorten intro']) {
+  test(`separate notify batches keep each recipient's note (replacement: ${Boolean(replacement)})`, async () => {
+    const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+    try {
+      for (const id of ['a', 'b', 'c']) ws.registerTask(id, id, id, app.tasks.create(id, id, [], ['paper'], true));
+      disk.write(METHOD, 'New text.\n');
+      const notify = async (id: string, note?: string) => (await ws.workspace.syncTasksFromSource(ws.project.id, {
+        sourceTaskId: 'a', taskIds: [id], mode: 'notify', note,
+      })).results[0];
+      const enqueue = ws.workspace.enqueue.bind(ws.workspace);
+      ws.workspace.enqueue = async () => { throw new Error('Queue unavailable'); };
+      const original = 'C only: revise intro', other = 'B only: revise methods';
+      assert.equal((await notify('c', original)).error, 'Queue unavailable');
+      ws.workspace.enqueue = enqueue;
+      assert.equal((await notify('b', other)).notified, true);
+      await waitFor(() => ws.codex.turns.length === 1 && ws.store.task('b').status === 'reviewing', 'B notified');
+      assert.equal(ws.store.task('c').pendingManuscriptSync?.note, original);
+      assert.equal((await notify('c', replacement)).notified, true);
+      await waitFor(() => ws.codex.turns.length === 2 && ws.store.task('c').status === 'reviewing', 'C notified');
+      const [b, c] = ws.codex.turns;
+      assert.ok(b.text.includes(other) && !b.text.includes(original));
+      assert.ok(c.text.includes(replacement ?? original) && !c.text.includes(other));
+      if (replacement) assert.ok(!c.text.includes(original));
+      assert.equal(ws.store.task('c').pendingManuscriptSync, null);
+    } finally { ws.close(); await disk.close(); }
+  });
+}
+
+test('a later Push batch preserves a deselected retry and its error until the notification resolves', () => {
+  const targets = [{ taskId: 'b' }, { taskId: 'c' }] as TaskSyncTarget[];
+  const tasks = [{ id: 'b' }, { id: 'c', pendingManuscriptSync: { id: 'sync', notifyPending: true } }] as Task[];
+  const failure: TaskSyncResult = { taskId: 'c', mode: 'notify', status: 'error', error: 'Queue unavailable', files: [] };
+  const first = syncBatchRetries([], targets, [failure], tasks);
+  assert.deepEqual([...first.selected], ['c']);
+  const conflict: TaskSyncResult = { taskId: 'b', mode: 'notify', status: 'conflict', files: ['main.tex'] };
+  const second = syncBatchRetries(first.retries, targets, [conflict], tasks);
+  assert.deepEqual(second.retries.map(item => item.failure), [failure, conflict]);
+  assert.deepEqual([...second.selected], ['b']);
+  const success = syncBatchRetries(second.retries, targets, [{ ...conflict, status: 'synced' }], tasks);
+  assert.deepEqual([...success.selected], []);
+  assert.deepEqual([...success.resolved], ['b']);
+  const refreshed = unresolvedSyncTargets(success.retries, [], tasks);
+  assert.deepEqual(refreshed, [{ ...targets[1], failure }]);
+  const context = syncBatchRetries(refreshed, targets, [{ taskId: 'c', mode: 'context', status: 'up_to_date', files: [] }], tasks);
+  assert.deepEqual(context.retries, refreshed);
+  assert.equal(context.resolved.size, 0);
+  tasks[1].pendingManuscriptSync = null;
+  assert.deepEqual(unresolvedSyncTargets(context.retries, [], tasks), []);
+});
+
+test('push retries only retain live eligible recipients on this paper', () => {
+  const source = { id: 'source', projectId: 'paper', worktree: '/source' } as Task;
+  const target = { ...source, id: 'target', worktree: '/target', status: 'reviewing' } as Task;
+  const ids = (tasks: Task[]) => syncTargetIds(source, {
+    tasks: [source, ...tasks], projects: [{ id: 'paper', path: '/paper', name: 'Paper', createdAt: 0 }],
+  });
+  assert.deepEqual([...ids([target])], ['target']);
+  assert.equal(ids([]).size, 0);
+  for (const changes of [
+    { archivedAt: 1 }, { projectId: 'another' }, { status: 'deleting' }, { status: 'uncertain' },
+    { mode: 'review' }, { mode: 'citations' }, { worktree: '/paper' }, { worktree: '' },
+  ] as Partial<Task>[]) {
+    assert.equal(ids([{ ...target, ...changes }]).size, 0);
+  }
+});
+
+test('uncertain tasks are excluded from push and reject both batch sync modes', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    for (const id of ['source', 'target']) ws.registerTask(id, id, id, app.tasks.create(id, id, [], ['paper'], true));
+    disk.write(METHOD, 'Incoming.\n');
+    assert.deepEqual((await ws.workspace.syncTargets('source')).targets.map(t => t.taskId), ['target']);
+    ws.store.updateTask('target', { status: 'uncertain' });
+    assert.deepEqual((await ws.workspace.syncTargets('source')).targets, []);
+    for (const mode of ['context', 'notify'] as const) {
+      const { results } = await ws.workspace.syncTasksFromSource(ws.project.id, { mode, taskIds: ['target'] });
+      assert.equal(results[0].status, 'error');
+      assert.match(results[0].error!, /Check the task status/);
+    }
+    assert.doesNotMatch(disk.read(METHOD, ws.store.task('target').worktree), /Incoming/);
+    assert.equal(ws.store.items('target').length, 0);
+  } finally { ws.close(); await disk.close(); }
 });
 
 test('Blocker 5: failed notification does not lose updates (pre-flight uncertain block + retryable mid-flight enqueue failure)', async () => {
@@ -534,7 +1438,10 @@ test('Blocker 5: failed notification does not lose updates (pre-flight uncertain
     assert.match(disk.read('paper/main.tex', taskB.worktree), /Update for uncertain task/);
     const syncEvent = ws.store.items(taskB.id).find(item => item.type === 'sync');
     assert.equal(syncEvent?.meta?.manuscriptSync?.mode, 'context');
-    assert.ok(ws.store.task(taskB.id).pendingManuscriptSync, 'Pending sync must remain retryable after failed notify');
+    const pending = () => pendingSyncNotification(ws.workspace.snapshot().tasks.find(t => t.id === taskB.id)?.pendingManuscriptSync);
+    assert.equal((await ws.workspace.manuscriptUpdates(taskB.id)).ahead, false);
+    assert.equal(pending()?.id, syncEvent?.id);
+    assert.equal(pending()?.notifyPending, true);
 
     // Retrying mode='notify' now succeeds via pending context and starts the run!
     const retried = await ws.workspace.syncTaskManuscript(taskB.id, { mode: 'notify' });
@@ -542,6 +1449,7 @@ test('Blocker 5: failed notification does not lose updates (pre-flight uncertain
     assert.equal(ws.store.items(taskB.id).filter(item => item.type === 'sync').length, 1);
     assert.equal(retried.status, 'synced');
     assert.equal(retried.notified, true);
+    assert.equal(pending(), undefined);
     assert.ok(retried.runId);
     await waitFor(() => ws.codex.turns.length === 1 && ws.store.task(taskB.id).status === 'reviewing', 'retried notify turn completes');
     assert.match(ws.codex.turns[0].text, /Update for uncertain task/);
@@ -750,6 +1658,37 @@ test('Important 10: prompt serialization isolates untrusted titles, paths, headi
   assert.match(prompt.slice(end), /Author instruction:\nPlease align notation in Section 2\./);
 });
 
+for (const tag of ['h', 'S', 's', 'staged']) test(`sync targets flag overlap for hidden edits (${tag})`, async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    const source = app.tasks.create('source', 'Source', [], ['paper'], true);
+    const target = app.tasks.create('target', 'Target', [], ['paper'], true);
+    ws.registerTask('source', source.name, 'Source', source);
+    ws.registerTask('target', target.name, 'Target', target);
+    disk.edit(source, METHOD, 'Method sentence 2.', 'Incoming.');
+    await decide(app, source.name);
+    await ws.workspace.refresh(source.name);
+    await ws.workspace.applyTask(source.name);
+
+    const git = (...args: string[]) => gitSync(target.worktree, args);
+    const original = disk.read(METHOD, target.worktree);
+    if (tag === 'h' || tag === 's') git('update-index', '--assume-unchanged', METHOD);
+    if (tag === 'S' || tag === 's') git('update-index', '--skip-worktree', METHOD);
+    if (tag !== 'staged') assert.equal(git('ls-files', '-v', METHOD), tag + ' ' + METHOD);
+    assert.equal((await ws.workspace.syncTargets(source.name)).targets[0].overlapping, false);
+    disk.edit(target, METHOD, 'Method sentence 2.', 'Local.');
+    if (tag === 'staged') {
+      git('add', METHOD);
+      disk.write(METHOD, original, target.worktree);
+    }
+    assert.equal(git('diff', '--name-only', 'HEAD'), '');
+    const { targets } = await ws.workspace.syncTargets(source.name);
+    assert.equal(targets[0].overlapping, true);
+    assert.deepEqual(targets[0].overlappingFiles, [METHOD]);
+    assert.equal((await app.sync.sync(target.name)).status, 'conflict');
+  } finally { ws.close(); await disk.close(); }
+});
+
 test('workspace detection, overlap pre-selection, silent context delivery, and notify/queue flows', async () => {
   const disk = new Fixture(), app = disk.app();
   const ws = makeWorkspaceFixture(disk, app);
@@ -855,7 +1794,7 @@ test('workspace detection, overlap pre-selection, silent context delivery, and n
     disk.write('paper/main.tex', disk.read('paper/main.tex').replace('Intro sentence 6.', 'Third manuscript update.'));
     await ws.workspace.syncTaskManuscript(taskC.id, { mode: 'context' });
     assert.ok(ws.store.task(taskC.id).pendingManuscriptSync);
-    ws.workspace.dismissPendingSync(taskC.id);
+    ws.workspace.dismissPendingSync(taskC.id, ws.store.task(taskC.id).pendingManuscriptSync!.id, false);
     assert.equal(ws.store.task(taskC.id).pendingManuscriptSync, null);
     assert.match(disk.read('paper/main.tex', taskC.worktree), /Third manuscript update/);
   } finally {
@@ -922,6 +1861,173 @@ test('batch sync reports individual outcomes and continues past a blocked target
     assert.deepEqual(results.map(r => [r.taskId, r.status]), [['first', 'synced'], ['blocked', 'error'], ['last', 'synced']]);
     assert.match(results[1].error!, /review build/);
     assert.equal(disk.read(METHOD, ws.store.task('last').worktree), 'Batch revision.\n');
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('fallback attribution follows delivery completion and mode at the same revision', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    const target = app.tasks.create('target', 'Target', [], ['paper'], true);
+    const task = ws.registerTask('t', target.name, 'Target', target);
+    disk.write(METHOD, 'Delivered method.\n');
+    const accepted = disk.repo.snapshot(['paper']);
+    const sources = async (pending: boolean, mode: 'workspace' | 'branch') => {
+      const source = { ...task, id: 's', title: 'Source', delivery: { from: target.base, accepted, pending, mode } };
+      return (await inspectManuscriptUpdates(disk.root, task, [task, source])).sources;
+    };
+    assert.equal(await sources(true, 'workspace'), undefined);
+    assert.deepEqual(await sources(false, 'workspace'), [{ taskId: 's', title: 'Source' }]);
+    assert.equal(await sources(false, 'branch'), undefined);
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('cached manuscript rehashes untouched files when Git conversion rules change', async () => {
+  const disk = new Fixture();
+  try {
+    const text = 'Résumé.\n', bytes = Buffer.from(text, 'latin1');
+    disk.write(METHOD, bytes);
+    fs.utimesSync(path.join(disk.root, METHOD), 1, 1);
+    disk.repo.run(['commit', '-qam', 'Store Latin-1']);
+    const check = async (expected: Buffer) => {
+      const tree = await workingTree(disk.root);
+      assert.deepEqual(disk.repo.blob(tree, METHOD), expected);
+      assert.equal(tree, await workingTree(disk.root, true));
+    };
+    await check(bytes);
+    disk.write('paper/.gitattributes', 'sections/method.tex working-tree-encoding=ISO-8859-1\n');
+    await check(Buffer.from(text));
+    fs.unlinkSync(path.join(disk.root, 'paper/.gitattributes'));
+    await check(bytes);
+    disk.write('.git/info/attributes', '*.tex filter=case\n');
+    disk.repo.run(['config', 'filter.case.clean', 'cat']);
+    await check(bytes);
+    disk.repo.run(['config', 'filter.case.clean', 'tr a-z A-Z']);
+    await check(Buffer.from('RéSUMé.\n', 'latin1'));
+    disk.repo.run(['config', 'filter.case.clean', 'cat']);
+    await check(bytes);
+  } finally { await disk.close(); }
+});
+
+for (const [key, value] of [['core.checkStat', 'minimal'], ['core.trustctime', 'false']]) {
+  test(`cached manuscript sees fixed-mtime CRLF reverts with ${key}=${value}`, async () => {
+    const disk = new Fixture();
+    try {
+      const write = (text: string) => {
+        disk.write(METHOD, text);
+        const stamp = new Date('2020-01-01');
+        fs.utimesSync(path.join(disk.root, METHOD), stamp, stamp);
+      };
+      disk.repo.run(['config', 'core.trustctime', 'true']);
+      disk.repo.run(['config', key, value]);
+      disk.repo.run(['config', 'core.autocrlf', 'false']);
+      write('first\r\n');
+      disk.repo.run(['commit', '-qam', 'Store CRLF']);
+      disk.repo.run(['config', 'core.autocrlf', 'true']);
+      write('other!\n');
+      assert.equal(disk.repo.blob(await workingTree(disk.root, true), METHOD)?.toString(), 'other!\n');
+      write('first\r\n');
+      assert.equal(await workingTree(disk.root), disk.repo.treeId('HEAD'));
+    } finally { await disk.close(); }
+  });
+}
+
+test('manuscript observation preserves committed CRLF after enabling core.autocrlf', async () => {
+  const disk = new Fixture();
+  try {
+    disk.repo.run(['config', 'core.autocrlf', 'false']);
+    const original = disk.read(METHOD).replaceAll('\n', '\r\n');
+    disk.write(METHOD, original);
+    disk.repo.run(['commit', '-qam', 'Store CRLF']);
+    disk.repo.run(['config', 'core.autocrlf', 'true']);
+    const head = disk.repo.treeId('HEAD');
+    assert.equal(disk.repo.text(['status', '--porcelain']), '');
+    const observe = async () => (await new Manuscripts().observe(disk.root, false)).split('\0')[0];
+    assert.equal(await observe(), head);
+    assert.equal(await workingTree(disk.root), head);
+    const lf = original.replaceAll('\r\n', '\n');
+    disk.write(METHOD, lf);
+    assert.equal(disk.repo.blob(await workingTree(disk.root), METHOD)?.toString(), lf);
+    disk.write(METHOD, original);
+    assert.equal(await workingTree(disk.root), head, 'Reverting to CRLF restores HEAD in the cached snapshot');
+    assert.equal(await observe(), head);
+    const edited = original.replace('Method sentence 2.', 'Revised.');
+    disk.write(METHOD, edited);
+    assert.equal(disk.repo.blob(await observe(), METHOD)?.toString(), edited);
+    assert.equal(disk.repo.run(['show', ':' + METHOD]).toString(), original);
+  } finally { await disk.close(); }
+});
+
+test('manuscript observation, fallback and fresh sync agree on a clean CRLF checkout', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    disk.repo.run(['config', 'core.autocrlf', 'true']);
+    disk.write(METHOD, disk.read(METHOD).replaceAll('\n', '\r\n'));
+    // Force baseline creation to hash the working copy before status refreshes it.
+    const task = ws.registerTask('t', 'target', 'Target', app.tasks.create('target', 'Target', [], ['paper'], true));
+    const head = disk.repo.treeId('HEAD');
+    const observed = await new Manuscripts().observe(disk.root, false);
+    assert.equal(observed.split('\0')[0], head);
+    assert.equal((await app.sync.preview(task.name)).tree, head);
+    assert.equal((await inspectManuscriptUpdates(disk.root, task, [task])).ahead, false);
+    assert.equal((await app.sync.sync(task.name)).status, 'up_to_date');
+  } finally { ws.close(); await disk.close(); }
+});
+
+test('fallback preview forgets an edit reverted inside snapshot capture', async t => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    const task = ws.registerTask('t', 'target', 'Target', app.tasks.create('target', 'Target', [], ['paper'], true));
+    const preview = () => inspectManuscriptUpdates(disk.root, task, [task]);
+    const original = disk.read(METHOD);
+    const capture = TaskSync.manuscriptTreeAsync;
+    t.mock.method(TaskSync, 'manuscriptTreeAsync', async (...args: Parameters<typeof capture>) => {
+      disk.write(METHOD, 'Temporary edit.\n');
+      const tree = await capture(...args);
+      disk.write(METHOD, original);
+      return tree;
+    }, { times: 1 });
+    assert.deepEqual((await preview()).files, [METHOD]);
+    assert.equal(disk.repo.text(['status', '--porcelain', '--', METHOD]), '');
+    assert.deepEqual((await preview()).files, []);
+    assert.equal((await app.sync.sync(task.name)).status, 'up_to_date');
+  } finally { ws.close(); await disk.close(); }
+});
+
+for (const [key, value] of [['core.checkStat', 'minimal'], ['core.trustctime', 'false']]) {
+  test(`fallback preview sees same-size, fixed-mtime rewrites with ${key}=${value}`, async () => {
+    const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+    try {
+      const write = (text: string) => {
+        disk.write(METHOD, text);
+        const stamp = new Date('2020-01-01');
+        fs.utimesSync(path.join(disk.root, METHOD), stamp, stamp);
+      };
+      disk.repo.run(['config', key, value]);
+      write('first\n');
+      disk.repo.run(['add', METHOD]);
+      disk.repo.run(['commit', '-qm', 'first']);
+      const task = ws.registerTask('t', 'target', 'Target', app.tasks.create('target', 'Target', [], ['paper'], true));
+      const preview = () => inspectManuscriptUpdates(disk.root, task, [task], { includeDiff: true });
+      assert.deepEqual((await preview()).files, []);
+      write('other\n');
+      assert.match((await preview()).changes?.[0]?.diff ?? '', /\+other/);
+      assert.deepEqual((await app.sync.sync(task.name)).files, [METHOD]);
+    } finally { ws.close(); await disk.close(); }
+  });
+}
+
+test('fallback preview refreshes same-mtime edits hidden by assume-unchanged', async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    const task = ws.registerTask('t', 'target', 'Target', app.tasks.create('target', 'Target', [], ['paper'], true));
+    disk.repo.run(['update-index', '--assume-unchanged', METHOD]);
+    const stamp = new Date('2020-01-01');
+    for (const text of ['first', 'other']) {
+      disk.write(METHOD, text + '\n');
+      fs.utimesSync(path.join(disk.root, METHOD), stamp, stamp);
+      const preview = await inspectManuscriptUpdates(disk.root, task, [task], { includeDiff: true });
+      assert.ok(preview.changes![0].diff!.includes('+' + text));
+    }
   } finally { ws.close(); await disk.close(); }
 });
 
@@ -1006,3 +2112,107 @@ test('fallback preview uses the engine scope for untracked files and includes st
     assert.deepEqual((await preview()).files, (await app.sync.preview(task.name)).files);
   } finally { ws.close(); await disk.close(); }
 });
+
+for (const link of [false, true]) {
+  test(`both previews and sync include a ${link ? 'dangling link' : 'file'} moved into an ignored directory`, { skip: link && process.platform === 'win32' }, async () => {
+    const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+    try {
+      const from = 'paper/original.tex', to = 'notes/new.tex';
+      writeSettings(disk.root, { main: 'paper/main.tex' });
+      disk.write('.gitignore', 'paper/private.tex\nnotes/\n');
+      if (link) fs.symlinkSync('missing', path.join(disk.root, from));
+      else disk.write(from, 'original');
+      disk.repo.run(['add', from, '.gitignore']);
+      disk.repo.run(['commit', '-qm', 'Track original']);
+      const task = ws.registerTask('t', 'target', 'Target', app.tasks.create('target', 'Target', [], ['paper'], true));
+      disk.write('notes/private.tex', 'ignored');
+      disk.write('paper/private.tex', 'ignored');
+      disk.repo.run(['mv', from, to]);
+      if (!link) disk.write(to, 'edited after staging');
+      assert.deepEqual((await inspectManuscriptUpdates(disk.root, task, [task])).files, [to, from]);
+      const preview = await app.sync.preview(task.name);
+      assert.deepEqual(preview.files, [to, from]);
+      assert.equal(disk.repo.treeId(disk.repo.snapshot(['paper'])), preview.tree);
+      const result = await app.sync.sync(task.name);
+      assert.equal(result.status, 'synced');
+      assert.equal(disk.repo.treeId(result.target), preview.tree);
+      assert.equal(link ? fs.readlinkSync(path.join(task.worktree, to)) : disk.read(to, task.worktree), link ? 'missing' : 'edited after staging');
+    } finally { ws.close(); await disk.close(); }
+  });
+}
+
+test('staged dangling links outside the scope agree in both previews and sync', { skip: process.platform === 'win32' }, async () => {
+  const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+  try {
+    const task = ws.registerTask('t', 'target', 'Target', app.tasks.create('target', 'Target', [], ['paper'], true));
+    fs.mkdirSync(path.join(disk.root, 'notes'));
+    fs.symlinkSync('missing', path.join(disk.root, 'notes/dangling'));
+    disk.repo.run(['add', 'notes/dangling']);
+    const fallback = () => inspectManuscriptUpdates(disk.root, task, [task]);
+    assert.deepEqual((await fallback()).files, ['notes/dangling']);
+    assert.deepEqual((await app.sync.preview(task.name)).files, ['notes/dangling']);
+    assert.equal((await app.sync.sync(task.name)).status, 'synced');
+    assert.equal(fs.readlinkSync(path.join(task.worktree, 'notes/dangling')), 'missing');
+    assert.equal((await fallback()).ahead, false);
+    assert.equal((await app.sync.preview(task.name)).ahead, false);
+  } finally { ws.close(); await disk.close(); }
+});
+
+for (const route of ['queued', 'manual', 'reconciled']) {
+  test(`a ${route} turn leaves failed notifications available for explicit retry`, async () => {
+    const disk = new Fixture(), app = disk.app(), ws = makeWorkspaceFixture(disk, app);
+    try {
+      const task = ws.registerTask('t', 'target', 'Target', app.tasks.create('target', 'Target', [], ['paper'], true));
+      const enqueue = ws.workspace.enqueue.bind(ws.workspace);
+      if (route === 'queued') {
+        ws.codex.holdTurn = true;
+        await enqueue(task.id, 'Start work', 'first', false);
+        await waitFor(() => Boolean(ws.store.task(task.id).turnId), 'active turn');
+        await enqueue(task.id, 'Ordinary follow-up', 'next', false, { dispatch: 'queue' });
+      }
+      disk.write(METHOD, 'First revision.\n');
+      await ws.workspace.syncTaskManuscript(task.id, { mode: 'context' });
+      disk.write('paper/second.tex', 'Second revision.\n');
+      ws.workspace.enqueue = async () => { throw new Error('Admission failed'); };
+      await assert.rejects(ws.workspace.syncTaskManuscript(task.id, { mode: 'notify', note: 'CHECK-ABC' }), /Admission failed/);
+      ws.workspace.enqueue = enqueue;
+      const pending = ws.store.task(task.id).pendingManuscriptSync!;
+      assert.equal(pending.note, 'CHECK-ABC');
+      assert.equal(pending.previousItemIds?.length, 1);
+      if (route === 'queued') {
+        const { threadId, turnId } = ws.codex.turns[0];
+        ws.codex.holdTurn = false;
+        ws.codex.emit('notification', { method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+        await waitFor(() => ws.codex.turns.length === 2 && ws.store.task(task.id).status === 'reviewing', 'follow-up completed');
+      } else if (route === 'manual') {
+        ws.store.updateTask(task.id, { agent: 'chatgpt' });
+        Object.assign((ws.workspace as any).runtimes.chatgpt, { connected: true, authenticated: true });
+        (ws.workspace as any).agents.chatgpt.ready = true;
+        await enqueue(task.id, 'Ordinary manual message', 'manual', false);
+        await waitFor(() => ws.store.task(task.id).manualTurn?.status === 'awaiting_reply', 'manual message ready');
+      } else {
+        ws.codex.onTurnStart = async (_, send) => { await send(); throw new Error('lost acknowledgement'); };
+        await enqueue(task.id, 'Ordinary message', 'uncertain', false);
+        await waitFor(() => ws.store.task(task.id).status === 'uncertain', 'lost acknowledgement');
+        await ws.workspace.reconcile(task.id);
+        await waitFor(() => ws.store.task(task.id).status === 'reviewing', 'reconciled');
+        ws.codex.onTurnStart = undefined;
+      }
+      assert.deepEqual(ws.store.task(task.id).pendingManuscriptSync, pending);
+      const events = () => ws.store.items(task.id).filter(item => item.type === 'sync').map(item => item.meta!.manuscriptSync!);
+      assert.deepEqual(events().map(event => event.mode), ['context', 'context']);
+      if (route === 'manual') await ws.workspace.interrupt(task.id);
+      const retry = await ws.workspace.syncTaskManuscript(task.id, { mode: 'notify' });
+      assert.equal(retry.notified, true);
+      if (route === 'manual') {
+        await waitFor(() => ws.store.task(task.id).manualTurn?.status === 'awaiting_reply', 'manual retry delivered');
+        assert.match(ws.store.findRun(retry.runId!)!.prompt, /CHECK-ABC/);
+      } else {
+        await waitFor(() => ws.codex.turns.at(-1)!.text.includes('CHECK-ABC') && ws.store.task(task.id).status === 'reviewing', 'retry delivered');
+        assert.equal(ws.codex.turns.filter(turn => turn.text.includes('CHECK-ABC')).length, 1);
+      }
+      assert.deepEqual(events().map(event => event.mode), ['notify', 'notify']);
+      assert.equal(ws.store.task(task.id).pendingManuscriptSync, null);
+    } finally { ws.close(); await disk.close(); }
+  });
+}

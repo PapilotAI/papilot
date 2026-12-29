@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { cleanPath } from "./git.ts";
+import { cleanPath, type Repo } from "./git.ts";
+import { containedLink, pathKeyFor, type LinkGraph } from "./symlinks.ts";
 import { same } from "./files.ts";
 
 export type DiskEntry =
@@ -43,55 +44,47 @@ export function inspectPath(root: string, file: string): { before: Entry; alias?
       dir = full;
       continue;
     }
-    const mode = st.mode & 0o777;
     const identity = `${st.dev}:${st.ino}`;
-    if (st.isDirectory()) return { before: { kind: "directory", mode, stamp: identity } };
+    if (st.isDirectory()) return { before: { kind: "directory", mode: st.mode & 0o7777, stamp: identity } };
     const stamp = `${identity}:${st.ctimeMs}:${st.mtimeMs}`;
     if (st.isSymbolicLink()) return { before: { kind: "symlink", target: fs.readlinkSync(full), stamp } };
-    if (st.isFile()) return { before: { kind: "file", data: fs.readFileSync(full), mode, stamp } };
+    if (st.isFile()) return { before: { kind: "file", data: fs.readFileSync(full), mode: st.mode & 0o7777, stamp } };
     taskChanged();
   }
   return taskChanged();
 }
 
+// A scoped snapshot omits untracked and ignored attribute files. Recreate
+// Git's lookup for every affected directory, falling back to the destination
+// index for absent files. Git still reads info/attributes and global rules
+// itself, at their normal precedence, when using GIT_ATTR_SOURCE.
+export async function checkoutAttributeTree(repo: Repo, index: string, paths: Iterable<string>, changes: Map<string, Buffer | null>, removeFromIndex = false) {
+  const attributes = new Set<string>([".gitattributes"]);
+  for (const file of paths) {
+    for (const dir of parents(file)) attributes.add(dir + "/.gitattributes");
+  }
+  // A removed worktree file still supplies rules from the index. Only
+  // suppress those rules when planning a matching index deletion too.
+  const overlay = Object.fromEntries([...changes].filter(([, data]) => data !== null || removeFromIndex));
+  for (const file of attributes) {
+    if (changes.has(file)) continue;
+    const { before } = inspectPath(repo.root, file);
+    if (before.kind === "file") overlay[file] = before.data;
+  }
+  return Object.keys(overlay).length ? repo.treeWithAsync(index, overlay) : index;
+}
+
 function equal(a: Entry, b: Entry) {
   if (a.kind !== b.kind || (b.stamp && a.stamp !== b.stamp)) return false;
+  if (a.kind === "directory" && b.kind === "directory") return a.mode === b.mode;
   if (a.kind === "symlink" && b.kind === "symlink") return a.target === b.target;
   if (a.kind === "file" && b.kind === "file") return a.mode === b.mode && same(a.data, b.data);
   return true;
 }
 
-type LinkGraph = Map<string, { file: string; target: string }>;
-
-// Resolve components in kernel traversal order. A link substitutes its target
-// at the current physical parent *before* any remaining ".." components.
-function containedLink(file: string, target: string, graph: LinkGraph, keyOf: (file: string) => string): boolean {
-  const parts = file.split("/").slice(0, -1);
-  const split = (s: string) => s.split(process.platform === "win32" ? /[\\/]/ : "/");
-  const relative = (s: string) => s && !s.includes("\0") && !path.isAbsolute(s) && !/^[a-z]:/i.test(s);
-  if (!relative(target)) return false;
-  const remaining = split(target).reverse();
-  let links = 0;
-  while (remaining.length) {
-    const part = remaining.pop()!;
-    if (!part || part === ".") continue;
-    if (part === "..") {
-      if (!parts.length) return false;
-      parts.pop();
-      continue;
-    }
-    const link = graph.get(keyOf([...parts, part].join("/")));
-    if (!link) parts.push(part);
-    else {
-      if (++links > 40 || !relative(link.target)) return false;
-      remaining.push(...split(link.target).reverse());
-    }
-  }
-  return true;
-}
-
-function linkText(target: string): DiskEntry {
-  return { kind: "file", data: Buffer.from(target), mode: process.platform === "win32" ? 0o666 : 0o644 };
+function linkText(target: string, before: Entry): DiskEntry {
+  const mode = before.kind === "file" ? before.mode & ~0o111 : 0o666;
+  return { kind: "file", data: Buffer.from(target), mode };
 }
 
 function parents(file: string) {
@@ -104,13 +97,10 @@ export class SyncFiles {
   private removeDirs = new Map<string, Entry>();
   constructor(private root: string, private changes: FileChange[], private links: "native" | "text" | "auto" = "native") {}
 
-  conflicts(indexPaths: string[] = [], indexLinks: Record<string, Buffer | null> = {}) {
+  conflicts(indexPaths: string[], indexLinks: Map<string, string>, publishedLinks: Map<string, string>[], sourceDir: string) {
     const deletes = new Set(this.changes.filter(c => c.desired.kind === "missing").map(c => c.file));
     const oldDirs = new Set([...deletes].flatMap(parents));
-    const git = fs.lstatSync(path.join(this.root, ".git"));
-    const variant = fs.lstatSync(path.join(this.root, ".GIT"), { throwIfNoEntry: false });
-    const folds = variant?.ino === git.ino && variant.dev === git.dev;
-    const keyOf = (file: string) => folds ? file.normalize().toLowerCase() : file;
+    const keyOf = pathKeyFor(this.root, ".git");
     const indexed = new Set(indexPaths.filter(file => !deletes.has(file)).map(keyOf));
     const indexedDirs = new Set<string>();
     for (const file of indexed) for (const parent of parents(file)) indexedDirs.add(parent);
@@ -135,12 +125,11 @@ export class SyncFiles {
     }
     if (conflicts.length) return conflicts;
 
-    // The index and working copy can have different targets. Validate both
-    // final graphs, including untouched links whose resolution may change.
-    const staged: LinkGraph = new Map(), working: LinkGraph = new Map();
-    for (const [file, data] of Object.entries(indexLinks)) {
-      staged.set(keyOf(file), { file, target: data?.toString("utf8") ?? "" });
-    }
+    // A staged edit can hide a dangerous link in either published revision.
+    // Resolve each complete graph independently, including untouched links.
+    const graphOf = (links: Map<string, string>): LinkGraph =>
+      new Map([...links].map(([file, target]) => [keyOf(file), { file, target }]));
+    const staged = graphOf(indexLinks), working: LinkGraph = new Map();
     const scan = (dir: string) => {
       for (const entry of fs.readdirSync(path.join(this.root, dir), { withFileTypes: true })) {
         if (!dir && entry.name === ".git") continue;
@@ -158,9 +147,11 @@ export class SyncFiles {
       if (desired.kind === "symlink") working.set(keyOf(file), { file, target: desired.target });
       else if (desired.kind !== "missing") working.delete(keyOf(file));
     }
-    for (const graph of [staged, working]) {
+    const published = publishedLinks.map(links => links === indexLinks ? staged : graphOf(links));
+    for (const graph of new Set([staged, working, ...published])) {
+      const boundary = published.includes(graph) ? sourceDir : "";
       for (const { file, target } of graph.values()) {
-        if (!containedLink(file, target, graph, keyOf)) conflicts.push(file);
+        if (!containedLink(file, target, graph, keyOf, boundary)) conflicts.push(file);
       }
     }
     return [...new Set(conflicts)].sort();
@@ -171,7 +162,7 @@ export class SyncFiles {
     if (alias || blocked || !equal(before, expected)) taskChanged();
   }
 
-  private replace(file: string, before: Entry, desired: DiskEntry, fallback = false): DiskEntry {
+  private replace(file: string, before: Entry, desired: DiskEntry, restoring = false): DiskEntry {
     const full = path.join(this.root, file);
     if (desired.kind === "missing") {
       this.check(file, before);
@@ -180,6 +171,10 @@ export class SyncFiles {
     } else if (desired.kind === "directory") {
       this.check(file, before);
       fs.mkdirSync(full, { mode: desired.mode });
+      // The umask applies to new directories, but rollback must restore
+      // the exact access bits captured in the journal before removal.
+      if (restoring) fs.chmodSync(full, desired.mode);
+      else desired = { ...desired, mode: fs.lstatSync(full).mode & 0o7777 };
     } else {
       this.check(file, before);
       const temp = path.join(path.dirname(full), ".papilot-sync-" + randomUUID());
@@ -188,13 +183,16 @@ export class SyncFiles {
           try { fs.symlinkSync(desired.target, temp); }
           catch (error) {
             // A denied rename must never enter the unprivileged creation path.
-            if (!fallback || before.kind === "symlink" || (error as NodeJS.ErrnoException).code !== "EPERM") throw error;
-            desired = linkText(desired.target);
+            if (restoring || this.links !== "auto" || before.kind === "symlink" || (error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+            desired = linkText(desired.target, before);
           }
         }
         if (desired.kind === "file") {
-          fs.writeFileSync(temp, desired.data, { flag: "wx", flush: true });
-          fs.chmodSync(temp, desired.mode);
+          fs.writeFileSync(temp, desired.data, { flag: "wx", flush: true, mode: desired.mode });
+          // Replacements and rollback need the exact previous access bits.
+          // For new paths verify against the mode actually granted by the OS.
+          if (restoring || before.kind === "file") fs.chmodSync(temp, desired.mode);
+          else desired = { ...desired, mode: fs.statSync(temp).mode & 0o7777 };
         }
         this.check(file, before);
         fs.renameSync(temp, full);
@@ -206,10 +204,10 @@ export class SyncFiles {
   }
 
   private mutate(file: string, before: Entry, desired: DiskEntry) {
-    desired = this.replace(file, before, desired, this.links === "auto");
+    desired = this.replace(file, before, desired);
     const written = inspectPath(this.root, file).before;
     if (!equal(written, desired)) throw new Error(`Manual recovery needed for ${file}. It changed immediately after sync wrote it.`);
-    this.undo.push({ file, restore: () => this.replace(file, written, before) });
+    this.undo.push({ file, restore: () => this.replace(file, written, before, true) });
   }
 
   apply() {
@@ -222,7 +220,7 @@ export class SyncFiles {
     for (const [file, before] of this.removeDirs) this.mutate(file, before, { kind: "missing" });
     for (const { file, before, desired: entry } of this.changes) {
       // Validate the Git link graph even when this checkout stores link text.
-      const desired = entry.kind === "symlink" && this.links === "text" ? linkText(entry.target) : entry;
+      const desired = entry.kind === "symlink" && this.links === "text" ? linkText(entry.target, before) : entry;
       if (desired.kind === "missing" || equal(before, desired)) continue;
       for (const parent of parents(file)) {
         const { before: dir, alias, blocked } = inspectPath(this.root, parent);

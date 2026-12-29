@@ -85,6 +85,13 @@ export class Tasks {
       "SELECT * FROM tasks WHERE closed IS NULL ORDER BY created",
     );
   }
+  // Legacy merge reviews advanced base without moving HEAD. Only the first
+  // round starts from the original checkout, before any accepted task edits.
+  checkoutBase(task: Task) {
+    return task.worktreeBase
+      ?? this.app.store.one<{ before: string }>("SELECT before FROM rounds WHERE task=? AND number=1", task.name)?.before
+      ?? task.base;
+  }
   snapshot(task: Task) {
     return new Repo(task.worktree).snapshot(
       [this.app.projectOf(task).source_dir, ...task.scope.paths],

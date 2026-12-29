@@ -75,6 +75,58 @@ test('closing the app ends an open workspace event stream', async () => {
   } finally { controller.abort(); await f.close(); }
 });
 
+test('batch manuscript sync returns one result per distinct task for 51 targets', async () => {
+  const f = await fixture();
+  try {
+    const ids = Array.from({ length: 51 }, (_, i) => `target-${i}`);
+    for (const id of ids) f.store.saveTask(task(id, 'thesis'));
+    f.workspace.syncTaskManuscript = async (taskId, { mode }) => ({ taskId, mode, status: 'synced', files: ['main.tex'] });
+    const sync = (taskIds: string[]) => f.local.inject({
+      method: 'POST', url: '/api/projects/thesis/sync-manuscript', headers: f.as, payload: { mode: 'context', taskIds },
+    });
+    const response = await sync(ids);
+    assert.equal(response.statusCode, 200, response.body);
+    assert.deepEqual(response.json().results, ids.map(taskId => ({ taskId, mode: 'context', status: 'synced', files: ['main.tex'] })));
+    assert.deepEqual((await sync([...ids, ' target-0 '])).json(), response.json());
+    const empty = await sync([]);
+    assert.equal(empty.statusCode, 400);
+    assert.match(empty.body, /Select at least one task to sync/);
+    const invalid = await sync(['target-0', ' ']);
+    assert.equal(invalid.statusCode, 400);
+    assert.match(invalid.body, /Invalid task ID/);
+  } finally { await f.close(); }
+});
+
+test('sync routes bind retries to the displayed recipient revision and ignore silent drafts', async () => {
+  const f = await fixture();
+  try {
+    const id = 'thesis-task';
+    const pending = { id: 'sync', revision: 'newer', notifyPending: true, note: 'New note',
+      syncedAt: 1, files: ['main.tex'], base: 'before', target: 'after', added: 1, removed: 0, diffSummary: '' };
+    f.store.updateTask(id, { pendingManuscriptSync: pending });
+    const post = (path: string, payload: object) => f.local.inject({
+      method: 'POST', url: '/api/' + path + '/sync-manuscript', headers: f.as, payload,
+    });
+    for (const expectedNotificationIds of [undefined, { [id]: 'sync' }, { other: 'newer' }]) {
+      const payload = { mode: 'notify', expectedNotificationIds, note: 'Old note' };
+      const batch = await post('projects/thesis', { ...payload, taskIds: [id] });
+      assert.equal(batch.json().results[0].status, 'stale');
+      const pull = await post('tasks/' + id, payload);
+      assert.equal(pull.json().status, 'stale');
+      assert.deepEqual(f.store.task(id).pendingManuscriptSync, pending);
+    }
+    const invalid = await post('tasks/' + id, { mode: 'notify', expectedNotificationIds: { [id]: 42 } });
+    assert.equal(invalid.statusCode, 400);
+    f.workspace.syncTaskManuscript = async (taskId, { mode, note, expectedNotificationIds }) => {
+      assert.equal(note, undefined);
+      if (mode === 'notify') assert.equal(expectedNotificationIds?.[id], 'newer');
+      return { taskId, mode, status: 'synced', files: ['main.tex'] };
+    };
+    assert.equal((await post('tasks/' + id, { mode: 'context', note: 'Unsent draft' })).json().status, 'synced');
+    assert.equal((await post('tasks/' + id, { mode: 'notify', expectedNotificationIds: { [id]: 'newer' } })).json().status, 'synced');
+  } finally { await f.close(); }
+});
+
 test('changing task pins updates shared state without changing task activity', async () => {
   const f = await fixture();
   try {

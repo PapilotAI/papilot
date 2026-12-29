@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { parsePatch } from 'diff';
+import { isSyncEligibleTask, pendingNotificationId } from '../shared.ts';
 import type {
   EditPlace,
   FileEdit,
@@ -13,9 +14,10 @@ import type {
   TaskSyncTarget,
 } from '../shared.ts';
 import { projectFor } from '../../engine/src/core/config.ts';
-import { TaskSync } from '../../engine/src/core/sync.ts';
+import { ReceiverPreviewError, TaskSync } from '../../engine/src/core/sync.ts';
+import { structuralSource } from '../../engine/src/core/tex-source.ts';
 import { GENERATED } from '../../engine/src/core/tasks.ts';
-import { Repo } from '../../engine/src/core/git.ts';
+import { PATH_DIFF_OPTIONS, Repo } from '../../engine/src/core/git.ts';
 import { syncPreview, type TaskSyncPreview } from '../../engine/src/core/sync-diff.ts';
 import { parseHunks, taskHunks } from './change-origins.ts';
 
@@ -32,9 +34,9 @@ export function effectiveDeliveryBase(delivery: Task['delivery']) {
 }
 
 interface CacheEntry {
-  fingerprint: string;
+  tree: string;
+  deliverySig: string;
   summary: ManuscriptUpdateSummary;
-  hasDiff: boolean;
 }
 
 const updateCache = new Map<string, CacheEntry>();
@@ -50,15 +52,6 @@ export function invalidateManuscriptUpdateCache(projectId?: string) {
   }
 }
 
-export function isSyncEligibleTask(task: Task): boolean {
-  return !task.archivedAt
-    && task.mode !== 'review'
-    && task.mode !== 'citations'
-    && !task.preparation
-    && task.status !== 'deleting'
-    && Boolean(task.worktree);
-}
-
 /** Re-maps known review-engine sync error messages to literal Error instances
  *  so Papilot's product-error catalog translates them across all locales. */
 export function normalizeSyncError(error: unknown): Error {
@@ -71,6 +64,12 @@ export function normalizeSyncError(error: unknown): Error {
   }
   if (message === 'The task changed while syncing manuscript updates. Retry once edits pause.') {
     return new Error('The task changed while syncing manuscript updates. Retry once edits pause.');
+  }
+  if (message.startsWith('Cannot sync symbolic task ref ')) {
+    return new Error('A task ref is symbolic. Restore the original Git ref before syncing.');
+  }
+  if (message === 'The task worktree HEAD has moved from its base. Preserve local commits before syncing.') {
+    return new Error('The task worktree HEAD has moved from its base. Preserve local commits before syncing.');
   }
   if (message === 'The task worktree index is locked. Wait for the other Git operation to finish and retry.') {
     return new Error('The task worktree index is locked. Wait for the other Git operation to finish and retry.');
@@ -96,7 +95,7 @@ async function git(
 ): Promise<string> {
   const { stdout } = await exec(
     'git',
-    ['-c', 'core.quotepath=off', '-c', 'core.autocrlf=false', '--literal-pathspecs', ...args],
+    ['-c', 'core.quotepath=off', '--literal-pathspecs', ...args],
     {
       cwd,
       timeout: 15_000,
@@ -131,18 +130,48 @@ interface ParsedHeading {
   title: string;
 }
 
+// structuralSource has already masked escaped delimiters. Braced text
+// shields brackets inside a short title, including a literal closing ].
+function headingGroupEnd(source: string, start: number) {
+  let braces = 0, brackets = 0;
+  for (let i = start; i < source.length; i++) {
+    const char = source[i];
+    if (char === '{') braces++;
+    else if (char === '}') braces--;
+    else if (!braces && char === '[') brackets++;
+    else if (!braces && char === ']') brackets--;
+    if (!braces && !brackets) return i;
+    if (braces < 0 || brackets < 0) break;
+  }
+  return -1;
+}
+
 function parseFileHeadings(file: string, content: string): ParsedHeading[] {
   const lower = file.toLowerCase();
   const headings: ParsedHeading[] = [];
+  const latex = lower.endsWith('.tex') || lower.endsWith('.ltx');
   const lines = content.split('\n');
-  if (lower.endsWith('.tex') || lower.endsWith('.ltx')) {
-    const re = /\\(?:chapter|section|subsection|subsubsection)\*?(?:\[[^\]]*\])?\{([^}]+)\}/;
-    for (let i = 0; i < lines.length; i++) {
-      const m = re.exec(lines[i]);
-      if (m) {
-        const clean = m[1].replace(/\\[a-zA-Z]+\{([^}]*)\}/g, '$1').replace(/[{}]/g, '').trim();
-        if (clean) headings.push({ line: i + 1, title: clean });
+  if (latex) {
+    const structure = structuralSource(content);
+    const re = /\\(?:chapter|section|subsection|subsubsection)\*?\s*(?=\[|\{)/g;
+    let line = 1, offset = 0;
+    for (let match; (match = re.exec(structure));) {
+      let start = re.lastIndex;
+      if (structure[start] === '[') {
+        const end = headingGroupEnd(structure, start);
+        if (end < 0) continue;
+        start = end + 1;
+        while (/\s/.test(structure[start])) start++;
       }
+      if (structure[start] !== '{') continue;
+      const end = headingGroupEnd(structure, start);
+      if (end < 0) continue;
+      re.lastIndex = end + 1;
+      while (offset < match.index) if (structure[offset++] === '\n') line++;
+      const clean = content.slice(start + 1, end).replace(/(\\.)|%[^\r\n]*(?:\r?\n[ \t]*)?/g, '$1')
+        .replace(/\\[a-zA-Z]+\*?\s*(?=\{)/g, '')
+        .replace(/\\([%&#_${}])|[{}]/g, '$1').replace(/\s+/g, ' ').trim();
+      if (clean) headings.push({ line, title: clean });
     }
   } else if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
     const re = /^#{1,4}\s+(.+?)\s*#*\s*$/;
@@ -169,39 +198,47 @@ function headingForLine(headings: ParsedHeading[], line: number): string | null 
   return found;
 }
 
-function buildPlacesForPatch(file: string, patch: string, diskContent: string | null): { places: EditPlace[]; placeNames: string[] } {
-  const headings = diskContent ? parseFileHeadings(file, diskContent) : [];
+function buildPlacesForPatch(file: string, patch: string, before: string | null, after: string | null): { places: EditPlace[]; placeNames: string[] } {
+  const oldHeadings = before ? parseFileHeadings(file, before) : [];
+  const newHeadings = after ? parseFileHeadings(file, after) : [];
   let hunks: ReturnType<typeof parsePatch>[number]['hunks'] = [];
   try {
     hunks = parsePatch(patch).flatMap(entry => entry.hunks);
   } catch {
     hunks = [];
   }
-  const places: EditPlace[] = [];
+  const spans: { title: string | null; start: number; end: number; added: number; removed: number }[] = [];
   const names: string[] = [];
   for (const hunk of hunks) {
-    const added = hunk.lines.filter(l => l.startsWith('+')).length;
-    const removed = hunk.lines.filter(l => l.startsWith('-')).length;
-    const start = Math.max(1, hunk.newStart);
-    const end = Math.max(start, hunk.newStart + Math.max(1, hunk.newLines) - 1);
-    const title = headingForLine(headings, start);
-    const sections = title ? [{ number: '', title }] : [];
-    if (title && !names.includes(title)) names.push(title);
-    const last = places.at(-1);
-    if (last && JSON.stringify(last.sections) === JSON.stringify(sections)) {
-      last.added += added;
-      last.removed += removed;
-      last.lines = `${last.lines.split('–')[0]}–${end}`;
-    } else {
-      places.push({
-        sections,
-        lines: start === end ? String(start) : `${start}–${end}`,
-        added,
-        removed,
-      });
+    let oldLine = hunk.oldStart, newLine = hunk.newStart;
+    for (const line of hunk.lines) {
+      if (line.startsWith(' ')) {
+        oldLine++;
+        newLine++;
+        continue;
+      }
+      const added = line.startsWith('+');
+      if (!added && !line.startsWith('-')) continue;
+      const position = added ? newLine++ : oldLine++;
+      const title = headingForLine(added ? newHeadings : oldHeadings, position);
+      if (title && !names.includes(title)) names.push(title);
+      let span = spans.at(-1);
+      if (!span || span.title !== title) {
+        span = { title, start: position, end: position, added: 0, removed: 0 };
+        spans.push(span);
+      }
+      span.start = Math.min(span.start, position);
+      span.end = Math.max(span.end, position);
+      if (added) span.added++;
+      else span.removed++;
     }
   }
-  return { places: places.some(p => p.sections.length) ? places : [], placeNames: names };
+  const places = spans.map(({ title, start, end, added, removed }) => ({
+    sections: title ? [{ number: '', title }] : [],
+    lines: start === end ? String(start) : [start, end].join('–'),
+    added, removed,
+  }));
+  return { places: names.length ? places : [], placeNames: names };
 }
 
 // Match delivered edits at their translated positions in the incoming base.
@@ -220,11 +257,11 @@ async function detectUpdateSources(
     let contributes = false;
     for (const { from, accepted } of ranges) {
       try {
-        const files = (await git(root, ['diff', '--name-only', '--no-renames', '-z', from, accepted, '--'])).split('\0');
+        const files = (await git(root, ['diff', '--name-only', ...PATH_DIFF_OPTIONS, '-z', from, accepted, '--'])).split('\0');
         for (const file of files) {
           if (!file || !preview.files.includes(file)) continue;
           if (!delta.has(file)) {
-            const patch = await git(root, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', preview.base, preview.tree, '--', file]);
+            const patch = await git(root, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', ...PATH_DIFF_OPTIONS, '-U0', preview.base, preview.tree, '--', file]);
             delta.set(file, parseHunks(patch));
           }
           const delivered = await taskHunks(root, file, from, accepted, preview.base);
@@ -252,7 +289,7 @@ export async function inspectManuscriptUpdates(
   allProjectTasks: Task[],
   options: { includeDiff?: boolean; bustCache?: boolean; enginePreview?: EngineSyncPreview | null } = {},
 ): Promise<ManuscriptUpdateSummary> {
-  if (!isSyncEligibleTask(task) || !fs.existsSync(root)) {
+  if (!isSyncEligibleTask(task, root) || !fs.existsSync(root)) {
     return { ahead: false, base: '', files: [], added: 0, removed: 0 };
   }
 
@@ -269,10 +306,11 @@ export async function inspectManuscriptUpdates(
     for (const file of ep.files) {
       const entry = ep.diffs?.[file];
       const patch = entry?.diff || '';
-      const diskText = patch && ep.tree
-        ? await git(root, ['show', `${ep.tree}:${file}`], { maxBuffer: 512 * 1024 }).catch(() => null)
+      const read = (rev: string) => patch && rev
+        ? git(root, ['show', rev + ':' + file], { maxBuffer: 512 * 1024 }).catch(() => null)
         : null;
-      const { places, placeNames } = patch ? buildPlacesForPatch(file, patch, diskText) : { places: [], placeNames: [] };
+      const [before, after] = await Promise.all([entry?.removed ? read(ep.base) : null, entry?.added ? read(ep.tree) : null]);
+      const { places, placeNames } = buildPlacesForPatch(file, patch, before, after);
       for (const name of placeNames) {
         if (!placesSet.includes(name) && placesSet.length < 4) placesSet.push(name);
       }
@@ -299,9 +337,8 @@ export async function inspectManuscriptUpdates(
     };
   }
 
-  // Fallback path (when engine preview endpoint is unavailable): uses the same
-  // own-delivery syncBase, -uall fingerprinting, temp-index tree diff, and
-  // symlink-safe file reads.
+  // Match the engine's delivery baseline and capture a fresh scoped tree
+  // before reusing a summary, even when the checkout appears clean.
   const base = await resolveTaskSyncBase(root, task);
   if (!base) {
     return { ahead: false, base: '', files: [], added: 0, removed: 0 };
@@ -309,27 +346,27 @@ export async function inspectManuscriptUpdates(
 
   const deliverySig = allProjectTasks
     .filter(other => other.id !== task.id && other.delivery && !other.delivery.pending)
-    .map(other => `${other.id}:${other.delivery!.accepted}:${other.updatedAt}`)
+    .map(other => `${other.id}:${other.delivery!.accepted}:${other.delivery!.mode}:${other.updatedAt}`)
     .sort()
     .join(',');
   const cacheKey = `${task.projectId}:${task.id}`;
   const repo = new Repo(root);
   const include = [projectFor(root, task.document).source_dir, ...(task.syncPaths ?? [])];
-  const fp = await TaskSync.previewFingerprint(repo, base, include) + '\n' + deliverySig;
+  const tree = await TaskSync.manuscriptTreeAsync(repo, include, task.worktree);
 
   if (!options.bustCache) {
     const cached = updateCache.get(cacheKey);
-    if (cached && cached.fingerprint === fp && (!options.includeDiff || cached.hasDiff)) {
+    if (cached && cached.summary.base === base && cached.tree === tree && cached.deliverySig === deliverySig
+      && (!options.includeDiff || cached.summary.changes || !cached.summary.ahead)) {
       return options.includeDiff
         ? cached.summary
         : { ...cached.summary, changes: undefined };
     }
   }
 
-  const tree = await TaskSync.manuscriptTreeAsync(repo, include);
   const enginePreview = await syncPreview(repo, base, tree, Boolean(options.includeDiff));
   const summary = await inspectManuscriptUpdates(root, task, allProjectTasks, { ...options, enginePreview });
-  storeCache(cacheKey, { fingerprint: fp, summary, hasDiff: Boolean(options.includeDiff) });
+  storeCache(cacheKey, { tree, deliverySig, summary });
   return summary;
 }
 
@@ -348,7 +385,7 @@ export async function taskChangedFilesInWorktree(root: string, task: Task): Prom
   const base = await resolveTaskSyncBase(root, task);
   if (base) {
     try {
-      const accepted = await git(root, ['diff', '--name-only', '--no-renames', '-z', base, `${REFS}${task.name}/accepted`, '--']);
+      const accepted = await git(root, ['diff', '--name-only', ...PATH_DIFF_OPTIONS, '-z', base, `${REFS}${task.name}/accepted`, '--']);
       for (const f of accepted.split('\0')) if (f) files.add(f);
     } catch {
       for (const file of task.review?.files ?? []) files.add(file);
@@ -358,8 +395,16 @@ export async function taskChangedFilesInWorktree(root: string, task: Task): Prom
   }
   if (task.worktree && fs.existsSync(task.worktree)) {
     try {
-      const wtDiff = await git(task.worktree, ['diff', '--name-only', '--no-renames', '-z', base ?? 'HEAD', '--']);
-      for (const f of wtDiff.split('\0')) if (f) files.add(f);
+      // Staged changes can be invisible in a HEAD-to-disk comparison.
+      const staged = await git(task.worktree, ['diff', '--cached', '--name-only', ...PATH_DIFF_OPTIONS, '-z', '--']);
+      for (const f of staged.split('\0')) if (f) files.add(f);
+    } catch { /* ignore */ }
+    try {
+      // Use the same private snapshot as sync to see edits hidden by index
+      // flags. Untracked files are filtered separately below.
+      const repo = new Repo(task.worktree);
+      const { tree, head } = await repo.snapshotTreeAsync([], [], 'preview');
+      for (const file of await repo.changedFilesAsync(base ?? head, tree)) files.add(file);
     } catch { /* ignore */ }
     try {
       const wtUntracked = await git(task.worktree, ['ls-files', '--others', '--exclude-standard', '-z']);
@@ -374,7 +419,7 @@ export async function sourceTaskDeliveredFiles(root: string, sourceTask: Task): 
   const files = new Set<string>();
   if (d?.from && !d.pending && d.mode !== 'branch') {
     for (const { from, accepted } of [{ from: d.from, accepted: d.accepted }, ...(d.origins ?? [])]) {
-      const changed = await git(root, ['diff', '--name-only', '--no-renames', '-z', from, accepted, '--']).catch(() => '');
+      const changed = await git(root, ['diff', '--name-only', ...PATH_DIFF_OPTIONS, '-z', from, accepted, '--']).catch(() => '');
       for (const file of changed.split('\0')) if (file) files.add(file);
     }
   }
@@ -387,21 +432,26 @@ export async function listSyncTargets(
   allProjectTasks: Task[],
   getEnginePreview?: (taskName: string) => Promise<EngineSyncPreview | null>,
 ): Promise<{ targets: TaskSyncTarget[]; sourceFiles: string[] }> {
+  if (!isSyncEligibleTask(sourceTask, root)) return { targets: [], sourceFiles: [] };
   const sourceFiles = await sourceTaskDeliveredFiles(root, sourceTask);
   const sourceSet = new Set(sourceFiles);
-  const others = allProjectTasks.filter(other => other.id !== sourceTask.id && isSyncEligibleTask(other));
+  const others = allProjectTasks.filter(other => other.id !== sourceTask.id && other.status !== 'uncertain' && isSyncEligibleTask(other, root));
   const targets: TaskSyncTarget[] = [];
 
   for (const other of others) {
     const enginePreview = getEnginePreview ? await getEnginePreview(other.name).catch(() => null) : null;
     const [updates, otherFiles] = await Promise.all([
-      inspectManuscriptUpdates(root, other, allProjectTasks, { includeDiff: false, enginePreview }),
+      inspectManuscriptUpdates(root, other, allProjectTasks, { includeDiff: false, enginePreview }).catch(error => {
+        if (error instanceof ReceiverPreviewError) return null;
+        throw error;
+      }),
       taskChangedFilesInWorktree(root, other),
     ]);
-    if (!updates.ahead) continue;
+    if (!updates?.ahead) continue;
     const overlappingFiles = otherFiles.filter(f => sourceSet.has(f) && updates.files.includes(f));
     targets.push({
       taskId: other.id,
+      pendingNotificationId: pendingNotificationId(other.pendingManuscriptSync),
       title: other.title,
       status: other.status,
       overlapping: overlappingFiles.length > 0,
@@ -491,11 +541,55 @@ export function formatManuscriptSyncPrompt(options: {
   return lines.join('\n\n');
 }
 
+type SyncContextTask = Pick<Task, 'mode' | 'pendingManuscriptSync'>;
+
+// A notification awaiting queue admission belongs to the explicit retry.
+// Ordinary turns may consume only context, including after a delayed acknowledgement.
+export function pendingSyncContext(task: SyncContextTask) {
+  const pending = task.pendingManuscriptSync;
+  return task.mode === 'review' || pending?.notifyPending ? null : pending;
+}
+
+function summarizeContext(entries: PendingManuscriptSync[], retryNotification?: PendingManuscriptSync) {
+  return {
+    ...entries.reduce(mergeSyncDeltas),
+    ...(entries.length > 1 ? { contextEntries: entries } : {}),
+    ...(retryNotification ? { retryNotification } : {}),
+  };
+}
+
+export function consumeSyncContext(task: SyncContextTask, deliveredId?: string) {
+  const context = pendingSyncContext(task);
+  if (!context || !deliveredId) return {};
+  const { contextEntries, retryNotification } = context;
+  if (context.id === deliveredId) return { pendingManuscriptSync: retryNotification ?? null };
+  // A turn includes every generation through deliveredId. Rebuild the summary
+  // from the untouched suffix so the delivered diff cannot use its prompt budget.
+  const index = contextEntries?.findIndex(entry => entry.id === deliveredId) ?? -1;
+  if (!contextEntries || index < 0) return {};
+  const remaining = summarizeContext(contextEntries.slice(index + 1), retryNotification);
+  return { pendingManuscriptSync: { ...remaining, revision: crypto.randomUUID() } };
+}
+
 export function mergePendingManuscriptSync(
-  existing: PendingManuscriptSync | null | undefined,
+  existing: Task['pendingManuscriptSync'],
   incoming: PendingManuscriptSync,
-): PendingManuscriptSync {
+): NonNullable<Task['pendingManuscriptSync']> {
   if (!existing) return incoming;
+  if (incoming.notifyPending) return mergeSyncDeltas(pendingNotification(existing), incoming);
+  // A silent sync must reach the next turn even if a previous notification
+  // failed. Keep its diff, note and timeline ids out of the silent delta.
+  if (existing.notifyPending) return { ...incoming, retryNotification: existing };
+  const { contextEntries, retryNotification, ...single } = existing;
+  return summarizeContext([...(contextEntries ?? [single]), incoming], retryNotification);
+}
+
+export function pendingNotification(pending: NonNullable<Task['pendingManuscriptSync']>) {
+  const { contextEntries: _entries, retryNotification, ...summary } = pending;
+  return retryNotification ? mergeSyncDeltas(retryNotification, summary) : summary;
+}
+
+function mergeSyncDeltas(existing: PendingManuscriptSync, incoming: PendingManuscriptSync): PendingManuscriptSync {
   const files = [...new Set([...existing.files, ...incoming.files])].sort();
   const places = [...new Set([...(existing.places || []), ...(incoming.places || [])])].slice(0, 6);
   const sourcesById = new Map<string, ManuscriptUpdateSource>();
@@ -513,7 +607,8 @@ export function mergePendingManuscriptSync(
   return {
     id: incoming.id,
     previousItemIds: [...(existing.previousItemIds ?? []), existing.id, ...(incoming.previousItemIds ?? [])],
-    note: incoming.note ?? existing.note,
+    notifyPending: existing.notifyPending || incoming.notifyPending,
+    note: (incoming.notifyPending ? incoming.note : undefined) ?? (existing.notifyPending ? existing.note : undefined),
     syncedAt: incoming.syncedAt,
     base: existing.base,
     target: incoming.target,

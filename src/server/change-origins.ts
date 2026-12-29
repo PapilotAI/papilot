@@ -42,7 +42,7 @@ export function parseHunks(diff: string): Hunk[] {
 const position = (passage: Passage) => passage.start - (passage.lines.length ? 1 : 0);
 
 export async function taskHunks(root: string, file: string, from: string, accepted: string, head: string) {
-  const diff = async (to: string) => parseHunks(await git(root, ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', from, to, '--', file]));
+  const diff = async (to: string) => parseHunks(await git(root, ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--ignore-submodules=none', '-U0', from, to, '--', file]));
   const hunks = await diff(accepted);
   if (!hunks.length || from === head) return hunks;
   // The task may have started with other edits, or a later round may have

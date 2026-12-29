@@ -41,7 +41,7 @@ import { noteLocation } from './note-location.ts';
 import { NoteReturnAction, NoteReturnError, useNoteResults } from './note-results.tsx';
 import { readPlace, savePlace } from './places.ts';
 import { isPlayground, requestPlaygroundDownload } from './playground-mode.ts';
-import { visibleTimeline } from './refresh.ts';
+import { notificationPrecondition, pendingSyncNotification, visibleTimeline } from './refresh.ts';
 import { ReviewDraftCards } from './review-draft-cards.tsx';
 import { reviewDraft, reviewNoteSummary, reviewSubmission, useReviewDraft } from './review-draft.ts';
 import { SkillChip, SkillMenu, SkillPicker, matchSkills, skillQuery } from './skills.tsx';
@@ -613,7 +613,7 @@ export function createConversation(api: ConversationApi) {
     return entries;
   }
 
-  function Activity({ runtimes, manualSettingsVersion = 0, syncRevisionKey = '', relatedTasks, onOpenTask, onForkedTask, targetMessageId, targetMessageSeq = 0, onTargetMessageHandled, onInteract, primary = true, onRevealQuote, task, runtime, reconnecting, onReconnect, skills, composer, answerDrafts, items, loading, loadError, retry, requests, refresh, onTaskSaved, reportError, pause, pausing, openReview, feedback, connection, errorActions }: { runtimes: Partial<Record<AgentId, RuntimeStatus>>; manualSettingsVersion?: number; syncRevisionKey?: string; relatedTasks: Task[]; onOpenTask: (id: string) => void; onForkedTask?: (task: Task, prefill?: { text: string; skillId: string | null }) => void; targetMessageId?: string | null; targetMessageSeq?: number; onTargetMessageHandled?: () => void; onInteract?: () => void;
+  function Activity({ runtimes, manualSettingsVersion = 0, syncRevisionKey, relatedTasks, onOpenTask, onForkedTask, targetMessageId, targetMessageSeq = 0, onTargetMessageHandled, onInteract, primary = true, onRevealQuote, task, runtime, reconnecting, onReconnect, skills, composer, answerDrafts, items, loading, loadError, retry, requests, refresh, onTaskSaved, reportError, pause, pausing, openReview, feedback, connection, errorActions }: { runtimes: Partial<Record<AgentId, RuntimeStatus>>; manualSettingsVersion?: number; syncRevisionKey?: string; relatedTasks: Task[]; onOpenTask: (id: string) => void; onForkedTask?: (task: Task, prefill?: { text: string; skillId: string | null }) => void; targetMessageId?: string | null; targetMessageSeq?: number; onTargetMessageHandled?: () => void; onInteract?: () => void;
     /** The open task's chat, which the page's controls name; others are chats in tabs beside it. */
     primary?: boolean; errorActions?: React.ReactNode; onRevealQuote: () => void; task: Task; runtime?: RuntimeStatus; reconnecting: boolean; onReconnect: () => void; skills: Skill[]; composer: ComposerDraft; answerDrafts: Map<string, Record<string, string>>; items: TimelineItem[]; loading: boolean; loadError: string; retry: () => void; requests: PendingRequest[]; refresh: () => void; onTaskSaved: (task: Task) => void; reportError: (e: unknown) => void; pause: () => void; pausing: boolean; openReview?: () => void; feedback?: React.ReactNode; connection?: React.ReactNode }) {
     const input = useRef<HTMLTextAreaElement>(null);
@@ -621,6 +621,11 @@ export function createConversation(api: ConversationApi) {
     const stashMenuId = useId();
     const lang = useLanguage();
     const reviewNotes = reviewDraft(task.id), notes = useReviewDraft(task.id);
+    const pendingNotification = pendingSyncNotification(task.pendingManuscriptSync);
+    const [notificationError, setNotificationError] = useState('');
+    useEffect(() => {
+      if (!pendingNotification) setNotificationError('');
+    }, [pendingNotification?.id]);
     const [savingModel, setSavingModel] = useState(false);
     const [savingPermissions, setSavingPermissions] = useState(false);
     const { text: draft, sending } = useSyncExternalStore(composer.subscribe, composer.getSnapshot);
@@ -1765,10 +1770,12 @@ export function createConversation(api: ConversationApi) {
       </div></div>{hasMinimap && <TimelineMinimap items={minimapItems} scrollerRef={scroller} threadRef={threadRef} onJump={jumpToTurn}/>}{items.length > 0 && !searchOpen && <button type="button" className="icon-button chat-find-trigger" aria-label={t('Find in chat')} title={t('Find in chat')} onClick={openSearch}><Icon name="search" size={15}/></button>}{canAnnotateChat && <ChatSelectionAction selection={chatSelection} host={historyRef.current} scroller={scroller.current} onAnnotate={annotateSelection}/>}{!following && <button className="jump-latest" onClick={latest}><Icon name="arrowDown" size={14}/>{t('Latest messages')}</button>}</div>
       <div className="composer-wrap">
         {connection}
-        {!isPlayground && !task.archivedAt && !task.preparation && task.mode !== 'review' && task.mode !== 'citations' && !awaitingManual && !editingQueued && Boolean(task.worktree) && (
+        {!isPlayground && syncRevisionKey && !awaitingManual && !editingQueued && (
           <TaskSyncBanner
             task={task}
             revisionKey={syncRevisionKey}
+            notificationError={pendingNotification ? '' : notificationError}
+            onNotificationError={setNotificationError}
             api={api}
             disabled={blocked || sending || savingModel}
             onSynced={() => {
@@ -1825,14 +1832,17 @@ export function createConversation(api: ConversationApi) {
             <PendingSyncChip
               key={task.pendingManuscriptSync.id}
               pending={task.pendingManuscriptSync}
+              notificationError={notificationError}
               onNotify={async () => {
                 try {
-                  return await api<TaskSyncResult>(`/tasks/${encodeURIComponent(task.id)}/sync-manuscript`, { mode: 'notify' });
+                  return await api<TaskSyncResult>(`/tasks/${encodeURIComponent(task.id)}/sync-manuscript`, { mode: 'notify', ...notificationPrecondition(task) });
                 } finally { refresh(); }
               }}
               disabled={sending || blocked}
               onDismiss={() => {
-                void api<Task>(`/tasks/${encodeURIComponent(task.id)}/pending-sync`, undefined, undefined, undefined, undefined, 'DELETE')
+                const pending = task.pendingManuscriptSync!;
+                const query = new URLSearchParams({ revision: pending.revision ?? pending.id, notifyPending: String(Boolean(pending.notifyPending)) });
+                void api<Task>(`/tasks/${encodeURIComponent(task.id)}/pending-sync?${query}`, undefined, undefined, undefined, undefined, 'DELETE')
                   .then(updated => { onTaskSaved(updated); refresh(); })
                   .catch(reportError);
               }}

@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import { createHash } from "node:crypto";
-import os from "node:os";
 import path from "node:path";
 import type { Repo } from "./git.ts";
 import { merge3Async } from "./git.ts";
+import { SyncIndex } from "./sync-index.ts";
 import type { Delivery } from "../types.ts";
 
 export interface CombinedCommitReview { token: string; files: string[]; diff: string; patches: { path: string; diff: string }[] }
@@ -66,7 +66,7 @@ export async function planCurrentCommit(repo: Repo, data: Delivery, before: stri
 // CAS on the branch prevents updating the wrong or concurrently moved HEAD.
 // A retry recognizes our commit and completes its files/index without a
 // duplicate commit. Unrelated staged entries (including their flags) survive.
-export async function finishCurrentCommit(repo: Repo, data: Delivery, validateFiles: () => void, writeFiles: () => void) {
+export async function finishCurrentCommit(repo: Repo, data: Delivery, validateFiles: () => Promise<void>, writeFiles: () => void) {
   const index = path.resolve(repo.root, await repo.textAsync(["rev-parse", "--git-path", "index"]));
   const lock = index + ".lock";
   let handle: fs.promises.FileHandle;
@@ -75,39 +75,40 @@ export async function finishCurrentCommit(repo: Repo, data: Delivery, validateFi
     if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("Another Git operation is using the staging area. Wait for it to finish, then retry.");
     throw error;
   }
-  let temp: string | undefined;
   try {
-    temp = await fs.promises.mkdtemp(path.join(os.tmpdir(), "papilot-task-index-"));
     const ref = `refs/heads/${data.branch}`;
     if (await repo.textAsync(["symbolic-ref", "-q", "HEAD"], { check: false }) !== ref)
       throw new Error("The current branch changed. Return to the original branch before retrying this task commit.");
     const head = await repo.revAsync("HEAD");
     if (head !== data.parent && head !== data.commit)
       throw new Error("The current branch moved during this task commit. Nothing else was changed; inspect the Git history before retrying.");
-    const target = path.join(temp, "index");
-    await fs.promises.copyFile(index, target);
-    const env = { ...process.env, GIT_INDEX_FILE: target };
-    const currentIndex = await repo.textAsync(["write-tree"], { env });
+    const staged = new SyncIndex(repo, index);
+    const { tree: currentIndex, skipped } = await staged.snapshot();
     if (currentIndex !== data.indexBefore && currentIndex !== data.indexAfter)
       throw new Error("The staged changes changed during this task commit. Nothing else was changed; restore the previous staging selection before retrying.");
-    validateFiles();
-    if (currentIndex !== data.indexAfter) {
-      const changed = await repo.changedFilesAsync(data.indexBefore!, data.indexAfter!);
-      for (const file of changed) {
-        const blob = await repo.blobAsync(data.indexAfter!, file);
-        if (blob === null) await repo.runAsync(["update-index", "--force-remove", "--", file], { env });
-        else await repo.runAsync(["update-index", "--add", "--cacheinfo", `${await repo.modeAsync(data.indexAfter!, file)},${await repo.hashObjectAsync(blob)},${file}`], { env });
+    // Attribute-only conversions can change file sizes without changing
+    // staged blobs. Invalidate their stat entries just as sync does.
+    const refresh = new Map<string, { mode: string; oid: string }>();
+    if (data.writes.some(write => path.posix.basename(write.file) === ".gitattributes")) {
+      const written = new Set(data.writes.map(write => write.file));
+      for (const entry of await repo.entriesAsync(data.indexAfter!)) {
+        if (written.has(entry.file)) refresh.set(entry.file, entry);
       }
     }
-    if (await repo.textAsync(["write-tree"], { env }) !== data.indexAfter) throw new Error("Could not prepare the task's staging result.");
-    await handle.writeFile(await fs.promises.readFile(target));
+    const prepared = await staged.prepare(currentIndex, data.indexAfter!, new Set(skipped.keys()), refresh);
+    await handle.writeFile(prepared);
     await handle.sync();
-    if (head !== data.commit) await repo.runAsync(["update-ref", "-m", "Papilot: commit reviewed task", ref, data.commit!, data.parent!]);
+    await validateFiles();
+    if (head !== data.commit) {
+      await repo.runAsync(["update-ref", "-m", "Papilot: commit reviewed task", ref, data.commit!, data.parent!]);
+      // A reference-transaction hook or an editor can write during update-ref.
+      // Keep the journal pending if the commit landed but the files changed.
+      await validateFiles();
+    }
     writeFiles();
     fs.renameSync(lock, index);
   } finally {
     await handle.close();
     fs.rmSync(lock, { force: true });
-    if (temp) await fs.promises.rm(temp, { recursive: true, force: true });
   }
 }

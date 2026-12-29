@@ -25,9 +25,9 @@ test('conversation DELETE reaches the worker without a JSON payload', async t =>
   Object.assign(globals, stubs);
   t.after(() => { for (const key of Object.keys(stubs)) delete globals[key]; });
   const { api } = await import('../web/bridge.ts');
-  await api('/tasks/t/pending-sync', undefined, undefined, undefined, undefined, 'DELETE');
+  await api('/tasks/t/pending-sync?revision=sync%3A1&notifyPending=false', undefined, undefined, undefined, undefined, 'DELETE');
   assert.equal(sent[0].method, 'DELETE');
-  assert.equal(sent[0].route, '/api/tasks/t/pending-sync');
+  assert.equal(sent[0].route, '/api/tasks/t/pending-sync?revision=sync%3A1&notifyPending=false');
   assert.equal(sent[0].body, undefined);
   assert.equal(sent[0].headers['content-type'], undefined);
 });

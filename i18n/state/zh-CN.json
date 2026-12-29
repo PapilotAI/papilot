@@ -103,6 +103,11 @@
     "textHash": "ff732da63b13e6c678bf232f3324a59bb07fb263be5889f354dfb858c1ce6cb3",
     "model": "gemini-4-argon-medium"
   },
+  "Agent notification pending.": {
+    "revision": "439d8b5ed0d7e50a2eb178534ac8a54ded4d731b49cc3b93ee2a4623e165aa1a",
+    "textHash": "3fadada36f4adb26f84b32fc63bc6cff4f6a701cb5390c4532d68ec094d40cfe",
+    "model": "manual"
+  },
   "All annotations in this PDF are already present": {
     "revision": "4b594ce97621f9922a624750d3dc888d18891fa8cd9b3a7135df555fd3556e7f",
     "textHash": "85f4a1ad0ee00f75a37d26e3ba4bca8940235617a5e19188ee84fd7234e5cb2e",

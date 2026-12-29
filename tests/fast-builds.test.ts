@@ -20,6 +20,7 @@ async function processState(pid: string | number): Promise<string | null> {
 }
 const isStopped = (stat: string | null) => stat !== null && /T/.test(stat);
 const isRunning = (stat: string | null) => stat !== null && !/[TZ]/.test(stat);
+import { previewTree } from '../engine/src/core/checkout.ts';
 import { Repo } from '../engine/src/core/git.ts';
 import { Builder } from '../engine/src/core/build.ts';
 import { loadProject, saveBuildOverrides } from '../engine/src/core/config.ts';
@@ -644,6 +645,68 @@ function slowTeX(base: string) {
   process.env.PATH = `${bin}${path.delimiter}${previous}`;
   return { runs: () => fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8').trim().split('\n').length : 0, restore: () => { process.env.PATH = previous; } };
 }
+
+test('CRLF prediction excludes an ignored staged deletion left on disk', { skip: !tex && 'needs latexmk and pdflatex' }, async () => {
+  const { Manuscripts, pdfWords } = await import('../src/server/manuscript.ts');
+  const disk = new Fixture(), manuscripts = new Manuscripts();
+  try {
+    const notes = 'paper/notes.tex';
+    disk.write(notes, 'OldNote.\n');
+    disk.write('paper/main.tex', document('Original. \\IfFileExists{notes.tex}{\\input{notes}}{Missing.}'));
+    disk.repo.run(['add', 'paper']);
+    disk.repo.run(['commit', '-qm', 'Include notes']);
+    const app = disk.app(), task = app.tasks.create('preview', 'Review', [], ['paper'], true);
+    disk.edit(task, 'paper/main.tex', 'Original.', 'Revised.');
+    disk.write('paper/.gitattributes', '*.tex text eol=crlf\n', task.worktree);
+    const round = fakeRound(app, task.name);
+    await app.review.decide(task.name, { id: crypto.randomUUID(), round: round.number, action: 'accept', changes: round.units.map((unit: any) => unit.id) });
+    disk.write('.git/info/exclude', '/paper/notes.tex\n');
+    disk.repo.run(['rm', '--cached', notes]);
+    const preview = await app.delivery.preview(task.name);
+    assert.equal(preview[notes].toString(), 'OldNote.\r\n');
+    const parent = await disk.repo.snapshotAsync(['']);
+    assert.equal(disk.repo.blob(parent, notes), null);
+    const predicted = await previewTree(disk.repo, parent, preview);
+    await manuscripts.predict('paper', disk.root, preview);
+    await app.delivery.apply(task.name, false, 'workspace');
+    assert.equal(disk.read(notes), 'OldNote.\r\n');
+    await manuscripts.refresh('paper', disk.root);
+    while (manuscripts.cachedBuild('paper')?.status === 'building') await new Promise(resolve => setTimeout(resolve, 50));
+    const { build } = await manuscripts.state('paper', disk.root);
+    assert.ok(build.current && build.key, build.error);
+    const words = (await pdfWords(manuscripts.pdf('paper', build.key), 0)).words.map(word => word[0]);
+    assert.ok(words.includes('Missing.') && !words.includes('OldNote.'), JSON.stringify(words));
+    assert.equal(predicted, build.tree);
+  } finally { await disk.close(); }
+});
+
+test('Apply reuses a predicted PDF for a CRLF delivery preview', { skip: !tex && 'needs latexmk and pdflatex' }, async () => {
+  const { Manuscripts } = await import('../src/server/manuscript.ts');
+  const disk = new Fixture(), manuscripts = new Manuscripts();
+  const teX = slowTeX(disk.base);
+  try {
+    disk.write('.gitattributes', '*.tex text eol=crlf\n');
+    disk.repo.run(['add', '.gitattributes']);
+    disk.repo.run(['commit', '-qm', 'Use CRLF checkouts']);
+    disk.repo.run(['checkout-index', '-af']);
+    const app = disk.app(), task = app.tasks.create('preview', 'Review', [], ['paper'], true);
+    disk.edit(task, METHOD, 'Method sentence 2.', 'Revised method.');
+    const round = fakeRound(app, task.name);
+    await app.review.decide(task.name, { id: crypto.randomUUID(), round: round.number, action: 'accept', changes: round.units.map((unit: any) => unit.id) });
+    const preview = await app.delivery.preview(task.name);
+    assert.match(preview[METHOD].toString(), /Revised method\.\r\n/);
+    await manuscripts.predict('paper', disk.root, preview);
+    const runs = teX.runs();
+    assert.ok(runs > 0);
+    await app.delivery.apply(task.name, false, 'workspace');
+    assert.deepEqual(fs.readFileSync(path.join(disk.root, METHOD)), preview[METHOD]);
+    await manuscripts.refresh('paper', disk.root);
+    while (manuscripts.cachedBuild('paper')?.status === 'building') await new Promise(resolve => setTimeout(resolve, 50));
+    const { build } = await manuscripts.state('paper', disk.root);
+    assert.ok(build.current && build.key, build.error);
+    assert.equal(teX.runs(), runs, 'Apply reused the speculative build');
+  } finally { teX.restore(); await disk.close(); }
+});
 
 test('the manuscript compiles what applying a task will write ahead of time, and shows each pass while it builds', { skip: !tex && 'needs latexmk and pdflatex', timeout: 180000 }, async t => {
   const { Manuscripts } = await import('../src/server/manuscript.ts');

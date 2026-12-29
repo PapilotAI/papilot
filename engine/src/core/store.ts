@@ -46,6 +46,8 @@ export class Store {
     // compile the paper's current one.
     if (!this.all<{ name: string }>("PRAGMA table_info(tasks)").some(column => column.name === "document"))
       this.db.exec("ALTER TABLE tasks ADD COLUMN document TEXT");
+    if (!this.all<{ name: string }>("PRAGMA table_info(tasks)").some(column => column.name === "worktreeBase"))
+      this.db.exec("ALTER TABLE tasks ADD COLUMN worktreeBase TEXT");
     // Rounds from before insert-first publishing were inserted rendered.
     if (!this.all<{ name: string }>("PRAGMA table_info(rounds)").some(column => column.name === "visuals"))
       this.db.exec("ALTER TABLE rounds ADD COLUMN visuals TEXT NOT NULL DEFAULT 'ready'");

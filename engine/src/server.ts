@@ -522,9 +522,9 @@ export function createServer(app: App) {
       { schema: { body: { ...objectSchema, additionalProperties: false, properties: { confirmation: { type: "string", maxLength: 100 }, keepCurrent: { type: "boolean" }, mode: { enum: ["workspace", "commit"] }, message: { type: "string", maxLength: 5000 }, retry: { type: "boolean" } } } } },
       request => app.delivery.apply(request.params.name, request.body.keepCurrent === true, request.body.mode, request.body.message, request.body.confirmation, request.body.retry),
     );
-    server.get<{ Params: { name: string }; Querystring: { diff?: string } }>(
+    server.get<{ Params: { name: string }; Querystring: { diff?: string; baseOnly?: string } }>(
       "/api/tasks/:name/sync-preview",
-      request => app.sync.preview(request.params.name, request.query.diff === "1"),
+      request => request.query.baseOnly === "1" ? app.sync.baseline(request.params.name) : app.sync.preview(request.params.name, request.query.diff === "1"),
     );
     server.post<{ Params: { name: string } }>(
       "/api/tasks/:name/sync",

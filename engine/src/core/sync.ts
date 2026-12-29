@@ -2,10 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { App } from "../server.ts";
-import { REFS, Repo, merge3Async, within } from "./git.ts";
+import { HEAD_MOVED, REFS, Repo, merge3Async } from "./git.ts";
 import { same } from "./files.ts";
-import { sameText, withEolOf } from "./eol.ts";
-import { SyncFiles, inspectPath, taskChanged, type DiskEntry } from "./sync-files.ts";
+import { SyncFiles, checkoutAttributeTree, inspectPath, taskChanged, type DiskEntry, type FileChange } from "./sync-files.ts";
 import { syncPreview, type TaskSyncPreview } from "./sync-diff.ts";
 export type { TaskSyncPreview } from "./sync-diff.ts";
 import { SyncIndex } from "./sync-index.ts";
@@ -27,36 +26,58 @@ interface TreeEntry {
   mode: string;
 }
 
-interface PreviewCacheEntry {
-  fingerprint: string;
-  preview: TaskSyncPreview;
-  hasDiff: boolean;
-}
-
 const MAX_PREVIEW_CACHE = 64;
 
-async function treeModesAsync(repo: Repo, rev: string, paths: string[]): Promise<Record<string, string | null>> {
-  const unique = [...new Set(paths)];
-  const result: Record<string, string | null> = Object.fromEntries(unique.map((p) => [p, null]));
-  if (!unique.length) return result;
-  const out = (await repo.runAsync(["ls-tree", "-r", "-z", rev, "--", ...unique])).toString();
-  for (const entry of out.split("\0")) {
+// The same Git error (e.g. an unmerged index) can originate in either
+// checkout. Only a failure reading the receiver is local to one recipient.
+export class ReceiverPreviewError extends Error {}
+
+type StoredEntry = { mode: string; oid: string };
+type Overlay = Map<string, StoredEntry | TreeEntry | null>;
+
+async function treeEntriesAsync(repo: Repo, rev: string, paths?: string[]) {
+  const entries = new Map<string, StoredEntry>();
+  if (paths && !paths.length) return entries;
+  const out = await repo.runAsync(["ls-tree", "-r", "-z", rev, "--", ...(paths ?? [])]);
+  for (const entry of out.toString().split("\0")) {
     if (!entry) continue;
     const tab = entry.indexOf("\t");
-    if (tab < 0) continue;
-    const mode = entry.slice(0, tab).split(" ")[0];
-    const file = entry.slice(tab + 1);
-    if (Object.hasOwn(result, file)) result[file] = mode;
+    const [mode, , oid] = entry.slice(0, tab).split(" ");
+    entries.set(entry.slice(tab + 1), { mode, oid });
   }
-  return result;
+  return entries;
+}
+
+// Git silently removes a parent or its children when updating the index.
+// Inspect the intended tree before asking Git to apply the overlay.
+function pathConflicts(target: Map<string, StoredEntry>, overlay: Overlay, changed: Set<string>) {
+  const paths = new Set(target.keys());
+  for (const [file, entry] of overlay) {
+    if (entry) paths.add(file);
+    else paths.delete(file);
+  }
+  const conflicts = new Set<string>();
+  for (const file of paths) {
+    for (let slash = file.indexOf("/"); slash >= 0; slash = file.indexOf("/", slash + 1)) {
+      const parent = file.slice(0, slash);
+      if (paths.has(parent)) conflicts.add(changed.has(parent) ? parent : file);
+    }
+  }
+  return [...conflicts].sort();
+}
+
+async function revisionLinks(repo: Repo, rev: string) {
+  const paths = (await repo.entriesAsync(rev)).filter(entry => entry.mode === "120000").map(entry => entry.file);
+  const blobs = await repo.blobsAsync(rev, paths);
+  return new Map(paths.map(file => [file, blobs[file]?.toString("utf8") ?? ""]));
 }
 
 async function treeWithEntriesAsync(
   repo: Repo,
   parent: string,
-  entries: Record<string, TreeEntry | null>,
+  entries: Overlay,
 ): Promise<string> {
-  const files = Object.keys(entries).sort();
+  const files = [...entries.keys()].sort();
   const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), "papilot-sync-index-"));
   try {
     const env = { ...process.env, GIT_INDEX_FILE: path.join(folder, "index") };
@@ -66,9 +87,9 @@ async function treeWithEntriesAsync(
     const absent = "0".repeat(treeHash.length);
     const lines = await Promise.all(
       files.map(async (file) => {
-        const entry = entries[file];
+        const entry = entries.get(file);
         if (!entry) return `0 ${absent}\t${file}`;
-        const oid = await repo.textAsync(["hash-object", "-w", "--stdin"], { input: entry.data });
+        const oid = "oid" in entry ? entry.oid : await repo.textAsync(["hash-object", "-w", "--stdin"], { input: entry.data });
         return `${entry.mode || "100644"} ${oid}\t${file}`;
       }),
     );
@@ -119,7 +140,7 @@ async function mergeEntryAsync(
 // SQLite atomically without touching the main manuscript checkout or polluting
 // the task's own review diff.
 export class TaskSync {
-  private previewCache = new Map<string, PreviewCacheEntry>();
+  private previewCache = new Map<string, TaskSyncPreview>();
 
   constructor(public app: App) {}
 
@@ -138,59 +159,13 @@ export class TaskSync {
   /** Computes the exact manuscript tree hash using the same scope and exclusion
    *  rules as `syncNow`, without modifying the checkout's index or creating a
    *  commit object. */
-  static async manuscriptTreeAsync(repo: Repo, include: string[]): Promise<string> {
-    const head = await repo.textAsync(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-    const staged = (await repo.runAsync(["diff", "--cached", "--name-only", "--diff-filter=A", "-z"]))
-      .toString().split("\0").filter(Boolean);
-    const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), "papilot-preview-index-"));
-    try {
-      const index = path.join(folder, "index");
-      const env = { ...process.env, GIT_INDEX_FILE: index };
-      await repo.runAsync(["read-tree", head], { env });
-      await repo.runAsync(["add", "-u"], { env });
-      const untracked = (await repo.runAsync(["ls-files", "--others", "--exclude-standard", "-z"], { env }))
-        .toString()
-        .split("\0")
-        .filter((p) => p && within(p, include) && !GENERATED.some((suffix) => p.endsWith(suffix)));
-      const chosen = [...new Set([
-        ...untracked,
-        ...staged.filter((p) => {
-          try { fs.lstatSync(path.join(repo.root, p)); return true; } catch { return false; }
-        }),
-      ])].sort();
-      if (chosen.length) {
-        await repo.runAsync(["add", "--pathspec-from-file=-", "--pathspec-file-nul"], {
-          env,
-          input: chosen.join("\0") + "\0",
-        });
-      }
-      return await repo.textAsync(["write-tree"], { env });
-    } finally {
-      await fs.promises.rm(folder, { recursive: true, force: true });
+  static async manuscriptTreeAsync(repo: Repo, include: string[], worktree?: string): Promise<string> {
+    const { tree } = await repo.snapshotTreeAsync(include, GENERATED, "preview");
+    if (worktree) {
+      try { await new Repo(worktree).snapshotEntriesAsync(); }
+      catch (cause) { throw new ReceiverPreviewError(cause instanceof Error ? cause.message : String(cause), { cause }); }
     }
-  }
-
-  static async previewFingerprint(repo: Repo, base: string, include: string[]): Promise<string> {
-    const [head, statusBuf] = await Promise.all([
-      repo.textAsync(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).catch(() => ""),
-      repo.runAsync(["--no-optional-locks", "status", "--porcelain=v1", "--no-renames", "-uall", "-z"]).catch(() => Buffer.alloc(0)),
-    ]);
-    const status = statusBuf.toString("utf8");
-    const parts: string[] = [];
-    for (const entry of status.split("\0")) {
-      if (!entry || entry.length < 4) continue;
-      const xy = entry.slice(0, 2);
-      const file = entry.slice(3);
-      if (!file || (xy === "??" && (!within(file, include) || GENERATED.some(s => file.endsWith(s))))) continue;
-      try {
-        const st = fs.lstatSync(path.join(repo.root, file));
-        const link = st.isSymbolicLink() ? fs.readlinkSync(path.join(repo.root, file)) : "";
-        parts.push(`${xy}:${file}:${st.mode}:${st.size}:${st.mtimeMs}:${link}`);
-      } catch {
-        parts.push(`${xy}:${file}:missing`);
-      }
-    }
-    return `${base}\n${head}\n${include.join(",")}\n${parts.join("|")}`;
+    return tree;
   }
 
   async preview(name: string, includeDiff = false): Promise<TaskSyncPreview> {
@@ -198,19 +173,20 @@ export class TaskSync {
     const { task, base } = this.syncBaseOf(name);
     const project = app.projectOf(task);
     const include = [project.source_dir, ...task.scope.paths];
-    const fp = await TaskSync.previewFingerprint(app.repo, base, include);
+    // A save and revert can straddle capture. Only reuse a diff for the
+    // exact tree read on this request, even when Git status looks unchanged.
+    const tree = await TaskSync.manuscriptTreeAsync(app.repo, include, task.worktree);
     const cached = this.previewCache.get(name);
-    if (cached && cached.fingerprint === fp && (!includeDiff || cached.hasDiff)) {
-      return includeDiff ? cached.preview : { ...cached.preview, diffs: undefined };
+    if (cached && cached.base === base && cached.tree === tree && (!includeDiff || cached.diffs || !cached.ahead)) {
+      return includeDiff ? cached : { ...cached, diffs: undefined };
     }
 
-    const tree = await TaskSync.manuscriptTreeAsync(app.repo, include);
     const result = await syncPreview(app.repo, base, tree, includeDiff);
-    this.storePreviewCache(name, { fingerprint: fp, preview: result, hasDiff: includeDiff });
+    this.storePreviewCache(name, result);
     return result;
   }
 
-  private storePreviewCache(name: string, entry: PreviewCacheEntry) {
+  private storePreviewCache(name: string, entry: TaskSyncPreview) {
     this.previewCache.delete(name);
     this.previewCache.set(name, entry);
     while (this.previewCache.size > MAX_PREVIEW_CACHE) {
@@ -218,6 +194,12 @@ export class TaskSync {
       if (oldest !== undefined) this.previewCache.delete(oldest);
       else break;
     }
+  }
+
+  // Queue behind any sync still finishing after a dropped HTTP connection.
+  // Recovery must not depend on reading the live manuscript again.
+  baseline(name: string) {
+    return this.app.exclusive(() => ({ base: this.syncBaseOf(name).base }));
   }
 
   sync(name: string): Promise<TaskSyncResult> {
@@ -238,156 +220,204 @@ export class TaskSync {
       throw new Error("Finish reviewing pending changes before syncing manuscript updates.");
     }
 
+    // A branch at the base has the same commit as a detached checkout.
+    // update-ref --no-deref would silently detach it even with an old OID.
+    const worktree = new Repo(task.worktree);
+    const baseRef = `${REFS}${name}/base`, acceptedRef = `${REFS}${name}/accepted`;
+    const checkRefs = () => Promise.all([
+      worktree.assertDirectRefAsync("HEAD"),
+      app.repo.assertDirectRefAsync(baseRef),
+      app.repo.assertDirectRefAsync(acceptedRef),
+    ]);
+    await checkRefs();
+    // A fresh task has a database accepted revision but no accepted ref.
+    // Compare against the actual refs on both publication and rollback.
+    const refs = await app.repo.textAsync(["for-each-ref", "--format=%(refname) %(objectname)", baseRef, acceptedRef]);
+    const original = new Map(refs.split("\n").filter(Boolean).map(line => line.split(" ") as [string, string]));
+
     const project = app.projectOf(task);
     const include = [project.source_dir, ...task.scope.paths];
-    const target = await app.repo.snapshotAsync(include, GENERATED);
+    const target = await app.repo.snapshotAsync(include, GENERATED, "fresh");
     const changed = await app.repo.changedFilesAsync(base, target);
     if (!changed.length) {
+      await worktree.snapshotEntriesAsync();
       this.previewCache.delete(name);
       return { status: "up_to_date", base, target, files: [] };
     }
 
-    const worktree = new Repo(task.worktree);
     // Pre-flight check: fail fast before any worktree or ref mutation if the
     // worktree's Git index is currently locked by another process.
+    const looseHead = process.platform !== "win32" &&
+      await worktree.textAsync(["config", "--default", "files", "--get", "extensions.refStorage"]) === "files"
+      ? path.resolve(task.worktree, await worktree.textAsync(["rev-parse", "--git-path", "HEAD"])) : null;
     const indexPath = path.resolve(task.worktree, await worktree.textAsync(["rev-parse", "--git-path", "index"]));
     if (fs.existsSync(indexPath + ".lock")) {
       throw new Error("The task worktree index is locked. Wait for the other Git operation to finish and retry.");
     }
 
     const headBefore = await worktree.revAsync("HEAD");
-    if (headBefore !== task.base) {
-      throw new Error("The task worktree HEAD has moved from its base. Preserve local commits before syncing.");
-    }
+    if (headBefore !== app.tasks.checkoutBase(task)) throw new Error(HEAD_MOVED);
     const index = new SyncIndex(worktree, indexPath);
-    const { tree: indexBefore, paths: indexPaths } = await index.snapshot();
+    const { tree: indexBefore, paths: indexPaths, skipped } = await index.snapshot();
     const config = (key: string) => worktree.textAsync(["config", "--bool", key], { check: false });
     const symlinks = await config("core.symlinks");
     const fileMode = await config("core.filemode") !== "false";
-    const stagedChanged = indexBefore === headBefore
-      ? []
-      : await worktree.changedFilesAsync(headBefore, indexBefore);
-    const stagedChangedSet = new Set(stagedChanged);
-    const stagedOverlap = changed.filter((file) => stagedChangedSet.has(file));
+    // Delivery advances the manuscript baseline without moving task HEAD.
+    // Replay the index delta against HEAD, including paths changed only by
+    // that delivery, so unstaged delivered hunks don't become staged reverts.
+    const stagedChanged = await worktree.changedFilesAsync(headBefore, indexBefore);
+    const changedSet = new Set(changed);
+    const indexChanges = headBefore === base
+      ? changedSet : new Set(await worktree.changedFilesAsync(headBefore, target));
+    // A delivered deletion may already be in base while HEAD and the index
+    // still supply the missing file's checkout rules.
+    const isAttribute = (file: string) => path.posix.basename(file) === ".gitattributes";
+    const attributesMayChange = changed.some(isAttribute) || [...indexChanges].some(isAttribute);
+    const stagedOverlap = stagedChanged.filter(file => indexChanges.has(file));
 
     // Capture the actual entries before snapshotting. Even an edit with the
     // same Git-normalized bytes must be rechecked immediately before replacement.
     const writes = changed.map(file => ({
-      file, path: path.join(task.worktree, file),
-      before: inspectPath(task.worktree, file).before,
-      normalized: false,
+      file, before: inspectPath(task.worktree, file).before,
     }));
     const worktreeBefore = await app.tasks.snapshotAsync(task);
 
     const [
       baseBlobs, targetBlobs, acceptedBlobs, wtBlobs, stagedBlobs,
-      baseModes, targetModes, acceptedModes, wtModes, stagedModes,
+      baseEntries, targetEntries, acceptedEntries, wtEntries, stagedEntries,
     ] = await Promise.all([
       app.repo.blobsAsync(base, changed),
-      app.repo.blobsAsync(target, changed),
+      app.repo.blobsAsync(target, [...changed, ...stagedOverlap]),
       app.repo.blobsAsync(task.accepted, changed),
       app.repo.blobsAsync(worktreeBefore, changed),
-      stagedOverlap.length ? worktree.blobsAsync(indexBefore, stagedOverlap) : Promise.resolve({} as Record<string, Buffer | null>),
-      treeModesAsync(app.repo, base, changed),
-      treeModesAsync(app.repo, target, changed),
-      treeModesAsync(app.repo, task.accepted, changed),
-      treeModesAsync(app.repo, worktreeBefore, changed),
-      stagedOverlap.length ? treeModesAsync(worktree, indexBefore, stagedOverlap) : Promise.resolve({} as Record<string, string | null>),
+      worktree.blobsAsync(indexBefore, stagedOverlap),
+      treeEntriesAsync(app.repo, base, changed),
+      treeEntriesAsync(app.repo, target),
+      treeEntriesAsync(app.repo, task.accepted),
+      treeEntriesAsync(app.repo, worktreeBefore, attributesMayChange ? undefined : changed),
+      treeEntriesAsync(worktree, indexBefore, stagedChanged),
     ]);
 
-    const conflicts: string[] = [];
-    const wtMerged: Record<string, TreeEntry | null> = {};
-    const accMerged: Record<string, TreeEntry | null> = {};
-    const stagedMerged: Record<string, TreeEntry | null> = {};
+    const conflicts = new Set<string>();
+    const wtMerged = new Map<string, TreeEntry | null>();
+    const accMerged: Overlay = new Map();
+    const stagedMerged: Overlay = new Map();
 
-    for (const file of changed) {
+    for (const { file, before } of writes) {
+      // Ignored and out-of-scope files can exist on disk without appearing
+      // in the task snapshot. Never overwrite or delete those local copies.
+      if ((before.kind === "file" || before.kind === "symlink") && !wtEntries.has(file)) {
+        conflicts.add(file);
+        continue;
+      }
+      // Gitlinks refer to commits, not file bytes. Never merge or check
+      // them out as regular files when a manuscript change overlaps one.
+      if ([baseEntries, targetEntries, acceptedEntries, wtEntries, stagedEntries].some(tree => tree.get(file)?.mode === "160000")) {
+        conflicts.add(file);
+        continue;
+      }
       const [mergedWt, wtConflict] = await mergeEntryAsync(
-        wtBlobs[file], wtModes[file],
-        baseBlobs[file], baseModes[file],
-        targetBlobs[file], targetModes[file],
+        wtBlobs[file], wtEntries.get(file)?.mode ?? null,
+        baseBlobs[file], baseEntries.get(file)?.mode ?? null,
+        targetBlobs[file], targetEntries.get(file)?.mode ?? null,
       );
       const [mergedAcc, accConflict] = await mergeEntryAsync(
-        acceptedBlobs[file], acceptedModes[file],
-        baseBlobs[file], baseModes[file],
-        targetBlobs[file], targetModes[file],
+        acceptedBlobs[file], acceptedEntries.get(file)?.mode ?? null,
+        baseBlobs[file], baseEntries.get(file)?.mode ?? null,
+        targetBlobs[file], targetEntries.get(file)?.mode ?? null,
       );
-      let stagedConflict = false;
-      if (stagedChangedSet.has(file)) {
-        const [mergedStaged, conflict] = await mergeEntryAsync(
-          stagedBlobs[file], stagedModes[file],
-          baseBlobs[file], baseModes[file],
-          targetBlobs[file], targetModes[file],
-        );
-        stagedConflict = conflict;
-        stagedMerged[file] = mergedStaged;
-      }
-
-      if (wtConflict || accConflict || stagedConflict) {
-        conflicts.push(file);
+      if (wtConflict || accConflict) {
+        conflicts.add(file);
       } else {
-        wtMerged[file] = mergedWt;
-        accMerged[file] = mergedAcc;
+        wtMerged.set(file, mergedWt);
+        accMerged.set(file, mergedAcc);
       }
     }
 
-    if (conflicts.length) {
-      return { status: "conflict", base, target, files: changed, conflicts };
+    const [headBlobs, headEntries] = headBefore === base ? [baseBlobs, baseEntries] : await Promise.all([
+      worktree.blobsAsync(headBefore, stagedOverlap),
+      treeEntriesAsync(worktree, headBefore, stagedOverlap),
+    ]);
+    for (const file of stagedOverlap) {
+      if ([headEntries, stagedEntries, targetEntries].some(tree => tree.get(file)?.mode === "160000")) {
+        conflicts.add(file);
+        continue;
+      }
+      const [merged, conflict] = await mergeEntryAsync(
+        stagedBlobs[file], stagedEntries.get(file)?.mode ?? null,
+        headBlobs[file], headEntries.get(file)?.mode ?? null,
+        targetBlobs[file], targetEntries.get(file)?.mode ?? null,
+      );
+      if (conflict) conflicts.add(file);
+      else stagedMerged.set(file, merged);
+    }
+
+    if (conflicts.size) {
+      return { status: "conflict", base, target, files: changed, conflicts: [...conflicts] };
     }
 
     // Rebase task.accepted onto target using `base` (which already accounts for
     // the task's own last delivery) so diff(newBase, newAccepted) contains ONLY
     // this task's own undelivered accepted edits, preserving exact file modes.
-    const changedSet = new Set(changed);
-    const buildRebasedCommit = async (
-      oldRev: string,
-      mergedOverrides: Record<string, TreeEntry | null>,
-    ): Promise<string> => {
-      if (oldRev === base) return target;
-      const ownFiles = await app.repo.changedFilesAsync(base, oldRev);
-      if (!ownFiles.length) return target;
-      const untouched = ownFiles.filter((file) => !changedSet.has(file));
-      const [untouchedBlobs, untouchedModes] = untouched.length
-        ? await Promise.all([app.repo.blobsAsync(oldRev, untouched), treeModesAsync(app.repo, oldRev, untouched)])
-        : [{} as Record<string, Buffer | null>, {} as Record<string, string | null>];
-      const overlay: Record<string, TreeEntry | null> = {};
+    const rebase = (ownFiles: string[], previous: Map<string, StoredEntry>, merged: Overlay) => {
+      const overlay: Overlay = new Map();
       for (const file of ownFiles) {
-        if (changedSet.has(file)) {
-          overlay[file] = mergedOverrides[file];
-        } else {
-          const data = untouchedBlobs[file];
-          overlay[file] = data === null ? null : { data, mode: untouchedModes[file] || "100644" };
-        }
+        // Reuse the exact object for unchanged paths, including gitlinks
+        // whose commits need not exist in the superproject.
+        overlay.set(file, merged.has(file) ? merged.get(file)! : previous.get(file) ?? null);
       }
-      const tree = await treeWithEntriesAsync(app.repo, target, overlay);
-      return app.repo.commitTreeAsync(tree, target, "Papilot: sync manuscript");
+      return overlay;
     };
-
-    const newAccepted = await buildRebasedCommit(task.accepted, accMerged);
-
-    // Build the worktree's next index tree on top of `target`, preserving all
-    // non-conflicting staged-only edits in the task worktree.
-    let newIndexTree = target;
-    if (stagedChanged.length) {
-      const untouchedStaged = stagedChanged.filter((file) => !changedSet.has(file));
-      const [untouchedBlobs, untouchedModes] = untouchedStaged.length
-        ? await Promise.all([worktree.blobsAsync(indexBefore, untouchedStaged), treeModesAsync(worktree, indexBefore, untouchedStaged)])
-        : [{} as Record<string, Buffer | null>, {} as Record<string, string | null>];
-      const indexOverlay: Record<string, TreeEntry | null> = {};
-      for (const file of stagedChanged) {
-        if (changedSet.has(file)) {
-          indexOverlay[file] = stagedMerged[file];
-        } else {
-          const data = untouchedBlobs[file];
-          indexOverlay[file] = data === null ? null : { data, mode: untouchedModes[file] || "100644" };
-        }
-      }
-      newIndexTree = await treeWithEntriesAsync(worktree, target, indexOverlay);
+    const ownFiles = await app.repo.changedFilesAsync(base, task.accepted);
+    const acceptedOverlay = rebase(ownFiles, acceptedEntries, accMerged);
+    const indexOverlay = rebase(stagedChanged, stagedEntries, stagedMerged);
+    for (const [overlay, incoming] of [[acceptedOverlay, changedSet], [indexOverlay, indexChanges]] as const) {
+      if (!overlay.size) continue;
+      const collisions = pathConflicts(targetEntries, overlay, incoming);
+      if (collisions.length) return { status: "conflict", base, target, files: changed, conflicts: collisions };
     }
+    const newAccepted = acceptedOverlay.size
+      ? await app.repo.commitTreeAsync(await treeWithEntriesAsync(app.repo, target, acceptedOverlay), target, "Papilot: sync manuscript")
+      : target;
+    const newIndexTree = indexOverlay.size ? await treeWithEntriesAsync(worktree, target, indexOverlay) : target;
 
-    for (const write of writes) {
+    // An intentionally absent path lives only in the index. Keep deletions
+    // in the plan so a replacement directory can use the old path.
+    const keepAbsent = new Set<string>();
+    const additions = writes.filter(({ file, before }) =>
+      before.kind === "missing" && !baseEntries.has(file) && !skipped.has(file) && wtMerged.get(file),
+    ).map(({ file }) => file);
+    if (additions.length && await config("core.sparseCheckout") === "true") {
+      // check-rules reads stdin by default and prints only included paths.
+      const matches = await worktree.runAsync(["sparse-checkout", "check-rules", "-z"], { input: additions.join("\0") + "\0" });
+      const included = new Set(matches.toString().split("\0"));
+      for (const file of additions) if (!included.has(file)) keepAbsent.add(file);
+    }
+    const diskWrites = writes.filter(({ file, before }) => {
+      if (keepAbsent.has(file)) return false;
+      const indexed = skipped.get(file);
+      if (before.kind !== "missing" || !indexed) return true;
+      const captured = wtEntries.get(file);
+      if (captured?.mode !== indexed.mode || captured.oid !== indexed.oid) taskChanged();
+      if (!wtMerged.get(file)) return true;
+      keepAbsent.add(file);
+      return false;
+    });
+    // The task snapshot scopes untracked files to the source folder, but
+    // inherited attributes can also affect working copies elsewhere. Include
+    // staged deletions explicitly, even when ignore rules hide them from Git.
+    const paths = new Set([...wtEntries.keys(), ...changed]);
+    if (attributesMayChange) {
+      for (const file of await worktree.untrackedFilesAsync()) paths.add(file);
+      for (const file of stagedChanged) if (!stagedEntries.has(file)) paths.add(file);
+    }
+    // hash-object and cat-file do not reliably consult the real index for
+    // missing attributes. Resolve the original rules even for text-only edits.
+    const current = await checkoutAttributeTree(worktree, indexBefore, paths, new Map());
+    for (const write of diskWrites) {
       const was = wtBlobs[write.file];
-      const wasMode = wtModes[write.file];
-      const next = wtMerged[write.file];
+      const wasMode = wtEntries.get(write.file)?.mode ?? null;
+      const next = wtMerged.get(write.file)!;
       if (write.before.kind === "missing" || write.before.kind === "directory") {
         if (was === null || next === null) continue;
         throw new Error("The task changed while syncing manuscript updates. Retry once edits pause.");
@@ -400,19 +430,18 @@ export class TaskSync {
       }
       // Regular file
       if (fileMode && wasMode && wasMode !== "120000" && Boolean(write.before.mode & 0o100) !== (wasMode === "100755")) taskChanged();
-      const current = write.before.data;
-      if (same(current, was) || (next && next.mode !== "120000" && same(current, next.data))) continue;
-      const blob = (sameText(current, was) || (next && next.mode !== "120000" && sameText(current, next.data)))
-        ? await worktree.textAsync(["hash-object", "--path", write.file, "--", write.path])
-        : null;
-      const expected = blob
-        ? await app.repo.textAsync(["rev-parse", "--verify", "--quiet", `${worktreeBefore}:${write.file}`], { check: false })
-        : "";
-      if (!blob || blob !== expected) {
-        throw new Error("The task changed while syncing manuscript updates. Retry once edits pause.");
+      // When the blob doesn't contain the literal disk bytes, cleaning
+      // proves snapshot consistency but not that Git captured every edit.
+      // Check the reverse conversion under the original rules, even for
+      // mode changes and deletions that have no new content to check out.
+      if (!same(write.before.data, was)) {
+        const oid = await worktree.cleanOidAsync(write.file, write.before.data, current);
+        if (oid !== wtEntries.get(write.file)?.oid) taskChanged();
+        const original = await worktree.checkoutBlobAsync(write.file, oid, current);
+        if (!original.equals(write.before.data)) conflicts.add(write.file);
       }
-      write.normalized = true;
     }
+    if (conflicts.size) return { status: "conflict", base, target, files: changed, conflicts: [...conflicts] };
 
     let scope = task.scope;
     if (scope.sections.length) {
@@ -429,54 +458,101 @@ export class TaskSync {
       }
     }
 
-    // Prepare desired final DiskEntry for every changed path.
-    const planned = writes.map((write) => {
-      const next = wtMerged[write.file];
+    // Overlay only actual disk writes. Missing files fall back to the
+    // final index, including when delivery advanced the baseline alone.
+    const attributes = new Map(diskWrites.filter(({ file }) => isAttribute(file))
+      .map(({ file }) => [file, wtMerged.get(file)?.data ?? null]));
+    const attributeTree = await checkoutAttributeTree(worktree, newIndexTree, paths, attributes);
+    const planned: FileChange[] = [];
+    for (const write of diskWrites) {
+      const next = wtMerged.get(write.file)!;
       let desired: DiskEntry;
       if (!next) {
         desired = { kind: "missing" };
       } else if (next.mode === "120000") {
         desired = { kind: "symlink", target: next.data.toString("utf8") };
       } else {
-        const finalBytes = write.normalized && write.before.kind === "file"
-          ? withEolOf(next.data, write.before.data)
-          : next.data;
-        const posixMode = !fileMode && write.before.kind === "file" ? write.before.mode
-          : process.platform === "win32" ? 0o666 : fileMode && next.mode === "100755" ? 0o755 : 0o644;
-        desired = { kind: "file", data: finalBytes, mode: posixMode };
+        // Git owns checkout conversions. Keep its output in memory so
+        // SyncFiles still controls path checks, permissions and rollback.
+        const oid = same(next.data, targetBlobs[write.file])
+          ? targetEntries.get(write.file)!.oid : await worktree.hashObjectAsync(next.data);
+        const finalBytes = await worktree.checkoutBlobAsync(write.file, oid, attributeTree);
+        // Git tracks only executability. Preserve local access bits on replacement
+        // and let the OS apply the process umask when creating a file.
+        let mode = write.before.kind === "file" ? write.before.mode : 0o666;
+        if (fileMode && process.platform !== "win32" && wtEntries.get(write.file)?.mode !== next.mode) {
+          mode = next.mode === "100755" ? mode | ((mode & 0o444) >> 2) : mode & ~0o111;
+        }
+        desired = { kind: "file", data: finalBytes, mode };
       }
-      return { ...write, desired };
-    });
+      planned.push({ ...write, desired });
+    }
+
+    const refresh = new Map<string, StoredEntry>();
+    if (attributesMayChange) {
+      // The Git delta omits unchanged blobs. Convert the receiver's own
+      // snapshot (including staged and unstaged edits) without changing the
+      // accepted or indexed contents, or materializing sparse paths.
+      const indexedEntries = newIndexTree === target ? targetEntries : await treeEntriesAsync(worktree, newIndexTree);
+      const candidates = [...paths].filter(file => !changedSet.has(file) && (wtEntries.get(file)?.mode.startsWith("100") ?? true));
+      for (const file of await worktree.changedCheckoutPathsAsync(candidates, attributeTree, current)) {
+        const captured = wtEntries.get(file);
+        const { before } = inspectPath(task.worktree, file);
+        if (!captured && before.kind !== "file") continue;
+        if (before.kind === "missing" && skipped.has(file)) continue;
+        if (before.kind !== "file") taskChanged();
+        // Store the canonical blob for out-of-scope files without adding
+        // them to either the task snapshot or the real index.
+        const oid = await worktree.cleanOidAsync(file, before.data, current);
+        if (captured && captured.oid !== oid) taskChanged();
+        const data = await worktree.checkoutBlobAsync(file, oid, attributeTree);
+        if (data.equals(before.data)) continue;
+        // A clean filter may discard a local edit even though the new
+        // checkout round-trips. Refuse to overwrite such a working copy.
+        const original = await worktree.checkoutBlobAsync(file, oid, current);
+        if (!original.equals(before.data)) return { status: "conflict", base, target, files: changed, conflicts: [file] };
+        const indexed = indexedEntries.get(file);
+        if (indexed) refresh.set(file, indexed);
+        planned.push({ file, before, desired: { kind: "file", data, mode: before.mode } });
+      }
+    }
 
     const linkPolicy = symlinks === "false" ? "text" : process.platform === "win32" && !symlinks ? "auto" : "native";
     const files = new SyncFiles(task.worktree, planned, linkPolicy);
     const preview = await syncPreview(app.repo, base, target, true);
-    await index.prepare(indexBefore, newIndexTree);
-    const linkPaths = (await worktree.entriesAsync(newIndexTree)).filter(entry => entry.mode === "120000").map(entry => entry.file);
-    const links = await worktree.blobsAsync(newIndexTree, linkPaths);
-    const unsafe = files.conflicts(indexPaths, links);
+    await index.prepare(indexBefore, newIndexTree, keepAbsent, refresh);
+    const revisions = [...new Set([newIndexTree, target, newAccepted])];
+    const links = new Map(await Promise.all(revisions.map(async rev => [rev, await revisionLinks(app.repo, rev)] as const)));
+    const published = [...new Set([target, newAccepted])].map(rev => links.get(rev)!);
+    const unsafe = files.conflicts(indexPaths, links.get(newIndexTree)!, published, project.source_dir);
     if (unsafe.length) return { status: "conflict", base, target, files: changed, conflicts: unsafe };
+    const changes = [
+      { ref: baseRef, expected: original.get(baseRef), value: target },
+      { ref: acceptedRef, expected: original.get(acceptedRef), value: newAccepted },
+    ];
+    await checkRefs();
     index.check();
 
-    let headUpdated = false;
-    let baseRefUpdated = false;
-    let acceptedRefUpdated = false;
+    let headUpdated = false, refsUpdated = false;
     try {
       const worktreeUpdated = files.apply();
-      await worktree.runAsync(["update-ref", "--no-deref", "HEAD", target, headBefore]);
+      await worktree.updateDirectRefsAsync([{ ref: "HEAD", expected: headBefore, value: target }], looseHead);
       headUpdated = true;
 
-      await app.repo.updateRefAsync(`${REFS}${name}/base`, target);
-      baseRefUpdated = true;
-      await app.repo.updateRefAsync(`${REFS}${name}/accepted`, newAccepted);
-      acceptedRefUpdated = true;
+      await app.repo.updateDirectRefsAsync(changes);
+      refsUpdated = true;
 
       // Publish only after ref updates, comparing under Git's lock. No await
       // separates this swap from committing the database transaction.
+      for (const file of keepAbsent) {
+        const { before, alias, blocked } = inspectPath(task.worktree, file);
+        if (before.kind !== "missing" || alias || blocked) taskChanged();
+      }
       index.install();
       app.store.transaction(() => {
         app.store.execute(
-          "UPDATE tasks SET base=?,accepted=?,scope=? WHERE name=?",
+          "UPDATE tasks SET worktreeBase=?,base=?,accepted=?,scope=? WHERE name=?",
+          target,
           target,
           newAccepted,
           JSON.stringify(scope),
@@ -499,14 +575,16 @@ export class TaskSync {
       return { status: "synced", base, target, files: changed, worktreeUpdated, preview };
     } catch (error) {
       const failures: string[] = [];
-      const restore = async (repo: Repo, ref: string, old: string, written: string) => {
-        try { await repo.runAsync(["update-ref", "--no-deref", ref, old, written]); }
-        catch (failure) { failures.push(`${ref} (${failure})`); }
-      };
       try { index.rollback(); } catch (failure) { failures.push(`index (${failure})`); }
-      if (acceptedRefUpdated) await restore(app.repo, `${REFS}${name}/accepted`, task.accepted, newAccepted);
-      if (baseRefUpdated) await restore(app.repo, `${REFS}${name}/base`, task.base, target);
-      if (headUpdated) await restore(worktree, "HEAD", headBefore, target);
+      if (refsUpdated) {
+        try {
+          await app.repo.updateDirectRefsAsync(changes.map(({ ref, expected, value }) => ({ ref, expected: value, value: expected })));
+        } catch (failure) { failures.push(`task refs (${failure})`); }
+      }
+      if (headUpdated) {
+        try { await worktree.updateDirectRefsAsync([{ ref: "HEAD", expected: target, value: headBefore }], looseHead); }
+        catch (failure) { failures.push(`HEAD (${failure})`); }
+      }
       files.rollback(failures);
       if (failures.length) throw new Error(`${error}. Manual recovery needed for ${failures.join(", ")}`, { cause: error });
       throw error;

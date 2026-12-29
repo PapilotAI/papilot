@@ -108,6 +108,7 @@
   "After": "変更後",
   "After revision": "修正後",
   "Agent configuration": "エージェントの構成",
+  "Agent notification pending.": "エージェントへの通知は保留中です。",
   "Agent runs": "エージェント実行回数",
   "Agent settings": "エージェント設定",
   "Agent time": "エージェント稼働時間",

@@ -31,7 +31,7 @@ import { useAttachmentDraft } from './attachments.tsx';
 import { getBrowserResourceDraft } from './browser-resource-draft.ts';
 import { BrowserResourceActionsProvider, useBrowserResourceDraft } from './browser-resources.tsx';
 import type { Attachment, BrowserResource, CollaborationSettings as CollaborationSettingsState, NoteResult, NoteReturnReceipt, NoteReturnState, RemovedNoteReturn } from '../shared.ts';
-import { ReadRequest, canStreamUpdates, mergeTimeline } from './refresh.ts';
+import { ReadRequest, canStreamUpdates, mergeTimeline, taskSyncRevision } from './refresh.ts';
 import { browserStorage, getActiveRemoteScope, setActiveRemoteScope, storageKey } from './storage.ts';
 import { requestId } from './request-id.ts';
 import { readPlace, savePlace } from './places.ts';
@@ -2985,16 +2985,9 @@ function App() {
     : saved === 'committed' && task.delivery ? savedResult(t('Committed {hash} to {branch}', { hash: task.delivery.commit?.slice(0, 7) || '', branch: task.delivery.branch || '' }))
     : saved === 'applied' ? savedResult(t('Added to the paper'), uncommittedFiles(projectGit).length
       ? { label: t('Commit…'), title: t('Commit all uncommitted changes'), run: () => { savePlace('mode:' + task.projectId, 'changes'); setSelected(''); setPage('manuscript'); } } : undefined) : null);
-  const syncRevisionKey = useMemo(() => {
-    if (!project) return '';
-    const projectTasks = (state?.tasks || []).filter(item => item.projectId === project.id);
-    const taskSig = projectTasks
-      .map(item => `${item.id}:${item.archivedAt ? 1 : 0}:${item.delivery?.accepted ?? ''}:${item.lastSyncedAt ?? ''}:${item.status}`)
-      .join(',');
-    return `${state?.paperRevisions?.[project.id] ?? 0}:${state?.manuscriptRevision ?? 0}:${taskSig}`;
-  }, [project?.id, state?.paperRevisions, state?.manuscriptRevision, state?.tasks]);
-  const syncPushRow = task && (saved === 'applied' || saved === 'committed') && !isPlayground
-    ? <TaskSyncPush key={`sync-push:${task.id}`} task={task} revisionKey={syncRevisionKey} api={api} disabled={taskActionBusy} onSynced={() => void refresh(true)}/>
+  const syncRevisionKey = useMemo(() => taskSyncRevision(state, task), [state, task]);
+  const syncPushRow = state && task && syncRevisionKey && saved && !isPlayground
+    ? <TaskSyncPush key={`sync-push:${task.id}`} task={task} snapshot={state} revisionKey={syncRevisionKey} api={api} disabled={taskActionBusy} onSynced={() => void refresh(true)}/>
     : null;
   // What Papilot noticed in the author's reviews comes up beside saving, below the save step.
   const answered = task ? memoryAnswers.current.get(task.id) || memoryAnswers.current.set(task.id, new Set()).get(task.id)! : undefined;
@@ -3332,7 +3325,7 @@ function App() {
     const alone = primary && chatOnly;
     const targetMsgId = pendingMessageLink?.taskId === item.id ? pendingMessageLink.itemId : null;
     const targetMsgSeq = pendingMessageLink?.taskId === item.id ? pendingMessageLink.seq : 0;
-    return <Activity key={item.id} primary={primary} runtimes={runtimes} manualSettingsVersion={manualSettingsVersion} syncRevisionKey={syncRevisionKey} relatedTasks={state?.tasks.filter(other => other.id === item.restart?.taskId || other.restart?.taskId === item.id) || []} onOpenTask={openTask} onForkedTask={handleForkedTask} targetMessageId={targetMsgId} targetMessageSeq={targetMsgSeq} onTargetMessageHandled={() => { clearMessageLinkHash(); setPendingMessageLink(current => current?.seq === targetMsgSeq ? null : current); }} onInteract={() => panels.keep(chatTab(item.id))}
+    return <Activity key={item.id} primary={primary} runtimes={runtimes} manualSettingsVersion={manualSettingsVersion} syncRevisionKey={primary ? syncRevisionKey : taskSyncRevision(state, item)} relatedTasks={state?.tasks.filter(other => other.id === item.restart?.taskId || other.restart?.taskId === item.id) || []} onOpenTask={openTask} onForkedTask={handleForkedTask} targetMessageId={targetMsgId} targetMessageSeq={targetMsgSeq} onTargetMessageHandled={() => { clearMessageLinkHash(); setPendingMessageLink(current => current?.seq === targetMsgSeq ? null : current); }} onInteract={() => panels.keep(chatTab(item.id))}
       onRevealQuote={primary ? showReview : () => openTask(item.id)} task={item} runtime={runtimes[item.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}
       connection={<AgentConnectionNotice name={agentName(item)} runtime={runtimes[item.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}/>}
       composer={composerFor(item.id)} answerDrafts={answerDrafts.current} items={history.items} loading={history.loading} loadError={history.error} retry={history.retry}

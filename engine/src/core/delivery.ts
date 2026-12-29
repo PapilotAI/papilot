@@ -4,8 +4,10 @@ import type { App } from "../server.ts";
 import type { Delivery } from "../types.ts";
 import { merge3Async } from "./git.ts";
 import { applyUnits } from "./changes.ts";
-import { readBytes, same, writeOrDelete } from "./files.ts";
+import { same } from "./files.ts";
 import { planCurrentCommit, finishCurrentCommit, CommitNeedsReview } from "./current-commit.ts";
+import type { SyncFiles } from "./sync-files.ts";
+import { checkoutRules, isAttributeFile, prepareCheckout, rollbackCheckout } from "./checkout.ts";
 import { safePath } from "./review.ts";
 
 class DeliveryConflict extends Error {}
@@ -53,17 +55,45 @@ export class Deliveries {
     }
     const files = await app.repo.changedFilesAsync(before, accepted);
     const [base, result] = await Promise.all([app.repo.blobsAsync(before, files), app.repo.blobsAsync(accepted, files)]);
-    const writes: Record<string, Buffer | null> = {};
+    try { return (await this.mergeFiles(files, base, result)).contents; }
+    catch (error) {
+      if (error instanceof DeliveryConflict) return null;
+      throw error;
+    }
+  }
+  // The branch destination already holds canonical blobs. For a manuscript
+  // keep the original bytes for rollback and clean a separate copy for merge.
+  private async mergeFiles(files: string[], base: Record<string, Buffer | null>, accepted: Record<string, Buffer | null>, branch?: string, commit = false) {
+    const { repo, root } = this.app;
+    const rules = branch ? undefined : await checkoutRules(repo, files);
+    const current: Record<string, Buffer | null> = branch ? await repo.blobsAsync(branch, files) : Object.create(null);
+    const contents: Record<string, Buffer | null> = Object.create(null);
     for (const file of files) {
-      const current = await fs.promises.readFile(safePath(app.root, file)).catch((error) => {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      if (!branch) current[file] = await fs.promises.readFile(safePath(root, file)).catch(error => {
+        if (error.code === "ENOENT") return null;
         throw error;
       });
-      const [merged, conflict] = await merge3Async(current, base[file], result[file]);
-      if (conflict) return null;
-      writes[file] = merged;
+      const bytes = current[file];
+      const ours = !rules || bytes === null ? bytes : await repo.cleanFileAsync(file, bytes, rules.current);
+      const [merged, conflict] = await merge3Async(ours, base[file], accepted[file]);
+      if (conflict) throw new DeliveryConflict(`Cannot deliver ${file}: it conflicts with the destination. Nothing was written. Revise the task and try again.`);
+      contents[file] = merged;
     }
-    return writes;
+    const oids = new Map<string, string>();
+    if (!rules) return { current, contents, oids };
+    const { source, extra } = await rules.destination(contents, commit);
+    for (const [file, blob] of Object.entries(contents)) {
+      if (blob === null) continue;
+      const oid = await repo.hashObjectAsync(blob);
+      oids.set(file, oid);
+      contents[file] = await repo.checkoutBlobAsync(file, oid, source);
+    }
+    for (const [file, conversion] of extra) {
+      current[file] = conversion.before;
+      contents[file] = conversion.after;
+      oids.set(file, conversion.oid);
+    }
+    return { current, contents, oids };
   }
   assertReady(name: string) {
     const last = this.get(name);
@@ -142,8 +172,6 @@ export class Deliveries {
     const earlier = last?.mode === "workspace" ? last.accepted : last?.workspaceAccepted;
     if (last?.from && earlier && last.from !== from) origins.push({ from: last.from, accepted: earlier });
     if (origins.length) data.origins = origins;
-    const contents: Record<string, Buffer | null> = {};
-    let current: Record<string, Buffer | null>;
     if (mode === "branch") {
       if (!message.trim() || message.length > 5000) throw new Error("Write a commit message (at most 5,000 characters).");
       data.branch = `papilot/${name}`;
@@ -151,19 +179,20 @@ export class Deliveries {
       // The base snapshot may include the author's uncommitted edits. Apply
       // only the accepted delta onto its original HEAD, never commit those edits.
       data.parent = last?.commit ?? await app.repo.revAsync(`${task.base}^`);
-      current = await app.repo.blobsAsync(data.parent, files);
       const ref = await app.repo.textAsync(["show-ref", "--verify", "--hash", `refs/heads/${data.branch}`], { check: false });
       if (ref !== (data.previous ?? "")) throw new Error("The task branch was changed outside Papilot. Nothing was committed.");
       await this.assertBranchAvailable(data.branch);
     } else {
       await this.assertNoMerge();
-      current = Object.fromEntries(files.map(file => [file, readBytes(safePath(app.root, file))]));
     }
-    for (const file of files) {
-      const [merged, conflict] = await merge3Async(current[file], base[file], accepted[file]);
-      if (conflict) throw new DeliveryConflict(`Cannot deliver ${file}: it conflicts with the destination. Nothing was written. Revise the task and try again.`);
-      contents[file] = merged;
-      if (mode !== "branch" && !same(current[file], merged)) data.writes.push({ file, before: encode(current[file]), after: encode(merged) });
+    const { current, contents, oids } = await this.mergeFiles(files, base, accepted, data.parent, mode === "commit");
+    if (mode !== "branch") {
+      for (const [file, after] of Object.entries(contents)) {
+        // Even a deletion already made on disk can remove index rules at commit.
+        if (same(current[file], after) && !isAttributeFile(file)) continue;
+        const beforeMode = current[file] === null ? undefined : fs.statSync(safePath(app.root, file)).mode & 0o7777;
+        data.writes.push({ file, before: encode(current[file]), beforeMode, after: encode(after), checkoutOid: oids.get(file) });
+      }
     }
     if (mode === "branch") {
       const tree = await app.repo.treeWithAsync(data.parent!, contents);
@@ -183,6 +212,23 @@ export class Deliveries {
     if (fs.existsSync(path.resolve(this.app.root, await this.app.repo.textAsync(["rev-parse", "--git-path", "MERGE_HEAD"]))))
       throw new Error("Finish or abort the merge before applying changes.");
   }
+  // Re-run Git's conversion with today's inherited and local rules, overlaying
+  // the journal's own attribute edits even after a partially completed write.
+  private async prepareFiles(data: Delivery) {
+    const { repo } = this.app;
+    const rules = await checkoutRules(repo, data.writes.map(write => write.file));
+    const writes = data.writes.map(write => ({ ...write, before: decode(write.before), after: decode(write.after) }));
+    const contents = Object.fromEntries(writes.map(write => [write.file, write.after]));
+    const { source, extra } = await rules.destination(contents, data.mode === "commit");
+    const stale = (file: string) => new Error(`Cannot finish delivery: checkout rules changed for ${file}. Restore the previous Git attributes and retry.`);
+    // A changed override can make a previously unaffected file need conversion.
+    for (const file of extra.keys()) throw stale(file);
+    for (const { file, after, checkoutOid } of writes) {
+      if (after && checkoutOid && !await repo.matchesCheckoutAsync(file, checkoutOid, after, source)) throw stale(file);
+    }
+    return prepareCheckout(repo.root, writes, file =>
+      new Error(`Cannot finish delivery: ${file} changed. Restore it to its state before delivery and retry.`));
+  }
   // Completes a saved delivery. Callers hold the engine's write turn.
   private async finish(name: string, data: Delivery) {
     if (data.done) { if (data.mode !== "branch") this.app.reconciliation.clear(name); return this.result(data); }
@@ -196,17 +242,13 @@ export class Deliveries {
       }
     } else {
       await this.assertNoMerge();
-      const writes = data.writes.map(write => ({ ...write, target: safePath(app.root, write.file) }));
-      const validate = () => {
-        for (const write of writes) {
-          const current = readBytes(write.target);
-          if (!same(current, decode(write.before)) && !same(current, decode(write.after)))
-            throw new Error(`Cannot finish delivery: ${write.file} changed. Restore it to its state before delivery and retry.`);
-        }
-      };
-      const applyFiles = () => { for (const write of writes) writeOrDelete(write.target, decode(write.after)); };
-      if (data.mode === "commit") await finishCurrentCommit(app.repo, data, validate, applyFiles);
-      else { validate(); applyFiles(); }
+      let files: SyncFiles | undefined;
+      const validate = async () => { files = await this.prepareFiles(data); };
+      const applyFiles = () => files!.apply();
+      try {
+        if (data.mode === "commit") await finishCurrentCommit(app.repo, data, validate, applyFiles);
+        else { await validate(); applyFiles(); }
+      } catch (error) { rollbackCheckout(files, error); }
     }
     this.save(name, { ...data, done: true, writes: [] });
     if (data.mode !== "branch") this.app.reconciliation.clear(name);

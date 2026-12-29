@@ -1,7 +1,10 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
+import { containedLink, pathKeyFor, type LinkGraph } from "./symlinks.ts";
 import { mergeText } from "./text-edits.ts";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
 import { capture, run, startTracked, which } from "./process.ts";
 import { realPath, same } from "./files.ts";
@@ -13,7 +16,97 @@ const IDENTITY = {
   GIT_COMMITTER_NAME: "Papilot",
   GIT_COMMITTER_EMAIL: "papilot@localhost",
 };
+// Snapshot paths must not depend on rename detection or on a user's
+// preference to hide submodules in human-readable diffs.
+export const PATH_DIFF_OPTIONS = ["--no-renames", "--ignore-submodules=none"];
+export const SEED_ENTRIES = ["update-index", "--add", "--replace", "-z", "--index-info"];
+// Disabling ctime or using minimal stat checks lets a same-size, same-mtime
+// rewrite appear clean in both the cached index and Git status.
+const TRUST_CTIME = ["config", "--type=bool", "--default=true", "--get", "core.trustctime"];
+const CHECK_STAT = ["config", "--default=default", "--get", "core.checkstat"];
+const canReuseStats = (ctime: string, checkStat: string) => ctime === "true" && checkStat.toLowerCase() !== "minimal";
+// Ask Git to resolve macros, nested and indexed .gitattributes, info/attributes
+// and global attributes. Only tracked paths can inherit stat data from a seed.
+// Include the conversion settings themselves, since a filter can change while
+// its attribute name stays the same.
+const SNAPSHOT_ATTRIBUTES = ["check-attr", "-z", "--stdin", "--all"];
+const SNAPSHOT_CONFIG = ["config", "-z", "--get-regexp", "^(core\\.|filter\\.)"];
+function trackedPaths(entries: string) {
+  return entries.split("\0").map(entry => entry.slice(entry.indexOf("\t") + 1)).join("\0");
+}
+function snapshotKey(tracked: string, attributes: Buffer, config: Buffer) {
+  return createHash("sha256").update(tracked).update("\0").update(attributes).update("\0").update(config).digest("hex");
+}
+// Another process can replace a saved index without updating our key.
+export function savedIndexKey(file: string, source?: string) {
+  if (!source) return;
+  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (stat) return `${source}:${stat.ino}:${stat.ctimeNs}:${stat.size}`;
+}
+export const TRACKED_FLAGS = ["ls-files", "-v", "-s", "-z"];
+// An unresolved path has stages 1–3. Adding its working copy to a private
+// index would silently resolve it with the conflict markers still present.
+function snapshotEntries(output: Buffer) {
+  const entries = output.toString();
+  if (/(?:^|\0)\S \d+ [0-9a-f]+ [1-3]\t/.test(entries))
+    throw new GitError("Finish or abort the merge first.");
+  return entries;
+}
+// Lowercase tags indicate assume-unchanged, S indicates skip-worktree.
+export const hidesWorktreeEdits = (tracked: Buffer | string) => /(?:^|\0)[a-zS] /.test(tracked.toString());
+// Reconstruct the checkout's index, retaining cached stat data only for
+// matching entries. Starting from HEAD would resurrect staged deletions and
+// lose staged mode changes when Git ignores filesystem executable bits.
+export function snapshotSeed(root: string, tracked: string, cached = "", modified?: ReadonlySet<string>) {
+  const deletedAttributes: string[] = [];
+  if (tracked === cached && !hidesWorktreeEdits(tracked) && !tracked.includes(".gitattributes"))
+    return { input: "", absent: [], deletedAttributes };
+  const previous = new Map<string, string>();
+  for (const entry of cached.split("\0")) {
+    if (entry) previous.set(entry.slice(entry.indexOf("\t") + 1), entry);
+  }
+  const writes: string[] = [], absent: string[] = [];
+  for (const entry of tracked.split("\0")) {
+    if (!entry) continue;
+    const file = entry.slice(entry.indexOf("\t") + 1);
+    // The ls-files stage record without its flag is already index-info.
+    const old = previous.get(file);
+    // Keep a cached working blob only while the file is unchanged. When
+    // rehashing, Git consults the staged blob for automatic CRLF conversion.
+    const attribute = path.posix.basename(file) === ".gitattributes";
+    const reusable = modified && !modified.has(file) && !attribute && old?.slice(0, 8) === entry.slice(0, 8);
+    if (old !== entry && !reusable)
+      writes.push(entry.slice(2) + "\0");
+    previous.delete(file);
+    const flagged = /^[Ssh] /.test(entry);
+    if (!flagged && !attribute) continue;
+    // Inspect even a dangling symlink. Only an absent flagged path should
+    // keep the indexed object instead of being refreshed from disk.
+    try {
+      if (fs.lstatSync(path.join(root, file), { throwIfNoEntry: false })) continue;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error;
+    }
+    // Git falls back to the index for missing attributes. Keep those
+    // entries through every add, then record ordinary unstaged deletions.
+    absent.push(file);
+    if (!flagged) deletedAttributes.push(file);
+  }
+  // Remove obsolete paths before adding their file/directory replacements.
+  const deletes = Array.from(previous, ([file, entry]) => `0 ${"0".repeat(entry.split(" ", 3)[2].length)}\t${file}\0`);
+  return { input: deletes.concat(writes).join(""), absent, deletedAttributes };
+}
+export const REMOVE_ATTRIBUTES = ["update-index", "--force-remove", "-z", "--stdin"];
+export const SKIP_ABSENT = ["update-index", "--skip-worktree", "-z", "--stdin"];
+// Private indexes receive individual leaves through --index-info. Expand
+// sparse directories before those updates so Git cannot retain both forms.
+// core.ignoreStat would mark seeded entries assume-unchanged before add
+// ever sees the working files. Keep flags from the real index explicit.
+export function indexArgs(args: string[], env?: NodeJS.ProcessEnv) {
+  return env?.GIT_INDEX_FILE ? ["-c", "index.sparse=false", "-c", "core.ignoreStat=false", ...args] : args;
+}
 export class GitError extends Error {}
+export const HEAD_MOVED = "The task worktree HEAD has moved from its base. Preserve local commits before syncing.";
 let cachedBinary: { pathEnv: string; execPath: string; value: string } | undefined;
 export function gitBinary() {
   const pathEnv = process.env.PATH ?? process.env.Path ?? "";
@@ -100,15 +193,25 @@ function parseBlobs(rev: string, names: string[], output: Buffer) {
   for (const name of names) {
     // With -z, missing records echo the entire input, including any embedded
     // spaces or newlines. Only a successful object header has a byte count.
-    const missing = Buffer.from(`${rev}:${name} missing\n`);
-    if (output.subarray(offset, offset + missing.length).equals(missing)) {
+    const echoed = Buffer.from(`${rev}:${name} `);
+    const status = offset + echoed.length;
+    if (output.subarray(offset, status).equals(echoed)) {
+      const end = output.indexOf(10, status);
+      if (end < 0 || !/^(missing|ambiguous)$/.test(output.toString("utf8", status, end))) throw invalid();
       result[name] = null;
-      offset += missing.length;
+      offset = end + 1;
       continue;
     }
     const end = output.indexOf(10, offset);
     if (end < 0) throw invalid();
-    const header = /^(?:[0-9a-f]{40}|[0-9a-f]{64}) (blob|tree|commit|tag) (\d+)$/.exec(output.toString("utf8", offset, end));
+    const line = output.toString("utf8", offset, end);
+    // A gitlink may name a commit that is absent from the superproject.
+    if (/^(?:[0-9a-f]{40}|[0-9a-f]{64}) (submodule|missing|ambiguous)$/.test(line)) {
+      result[name] = null;
+      offset = end + 1;
+      continue;
+    }
+    const header = /^(?:[0-9a-f]{40}|[0-9a-f]{64}) (blob|tree|commit|tag) (\d+)$/.exec(line);
     if (!header) throw invalid();
     const size = Number(header[2]);
     offset = end + 1;
@@ -132,9 +235,8 @@ function copyIndex(from: string, to: string) {
     return false;
   }
 }
-// Where each checkout keeps the index its snapshots start from, and its own
-// index. Linked worktrees have their own Git directory for both.
-const indexes = new Map<string, { saved: string; own: string }>();
+// Each linked worktree has its own Git directory and snapshot index.
+const indexes = new Map<string, { saved: string; key?: string }>();
 export class Repo {
   constructor(public root: string) {
     this.root = path.resolve(root);
@@ -151,10 +253,7 @@ export class Repo {
     try {
       return run(
         gitBinary(),
-        // Papilot compares working-tree bytes with Git blobs. Windows Git
-        // defaults to converting line endings, which would make a checkout
-        // differ from its own blob; every operation here treats files as-is.
-        ["-c", "core.quotepath=off", "-c", "core.autocrlf=false", "--literal-pathspecs", ...args],
+        ["-c", "core.quotepath=off", "--literal-pathspecs", ...indexArgs(args, options.env)],
         { cwd: this.root, ...options },
       ).stdout;
     } catch (error) {
@@ -169,7 +268,7 @@ export class Repo {
     try {
       return (await capture(
         gitBinary(),
-        ["-c", "core.quotepath=off", "-c", "core.autocrlf=false", "--literal-pathspecs", ...args],
+        ["-c", "core.quotepath=off", "--literal-pathspecs", ...indexArgs(args, options.env)],
         { cwd: this.root, ...options },
       )).stdout;
     } catch (error) {
@@ -197,14 +296,14 @@ export class Repo {
   }
   blobs(rev: string, paths: string[]) {
     const names = [...new Set(paths)];
-    if (!names.length) return {} as Record<string, Buffer | null>;
+    if (!names.length) return Object.create(null) as Record<string, Buffer | null>;
     return parseBlobs(rev, names, this.run(["cat-file", "--batch", "-z"], {
       input: names.map((p) => `${rev}:${p}\0`).join(""),
     }));
   }
   async blobsAsync(rev: string, paths: string[]) {
     const names = [...new Set(paths)];
-    if (!names.length) return {} as Record<string, Buffer | null>;
+    if (!names.length) return Object.create(null) as Record<string, Buffer | null>;
     return parseBlobs(rev, names, await this.runAsync(["cat-file", "--batch", "-z"], {
       input: names.map((p) => `${rev}:${p}\0`).join(""),
     }));
@@ -235,7 +334,7 @@ export class Repo {
     return this.run([
       "diff",
       "--name-only",
-      "--no-renames",
+      ...PATH_DIFF_OPTIONS,
       "-z",
       before,
       after,
@@ -245,7 +344,7 @@ export class Repo {
       .filter(Boolean);
   }
   async changedFilesAsync(before: string, after: string) {
-    return (await this.runAsync(["diff", "--name-only", "--no-renames", "-z", before, after, "--"]))
+    return (await this.runAsync(["diff", "--name-only", ...PATH_DIFF_OPTIONS, "-z", before, after, "--"]))
       .toString().split("\0").filter(Boolean);
   }
   mode(rev: string, file: string) {
@@ -291,6 +390,82 @@ export class Repo {
   hashObjectAsync(data: Buffer) {
     return this.textAsync(["hash-object", "-w", "--stdin"], { input: data });
   }
+  // hash-object does not load the index. For automatic text conversion Git
+  // preserves CRLF already stored in the staged blob. Let add decide under
+  // the exact index and attribute rules of this side of the checkout.
+  async cleanOidAsync(file: string, data: Buffer, attributes: string) {
+    const env = { ...process.env, GIT_ATTR_SOURCE: attributes };
+    // Check the canonical bytes, since an encoding or filter may hide the
+    // line endings on disk. Binary index entries don't affect auto text.
+    const staged = await this.blobAsync(attributes, file);
+    if (!staged?.includes("\r\n") || staged.includes(0))
+      return this.textAsync(["hash-object", "-w", "--path", file, "--stdin"], { env, input: data });
+    if (!file || cleanPath(file) !== file) throw new GitError("Invalid path: " + file);
+    const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), "papilot-clean-"));
+    try {
+      const worktree = path.join(folder, "worktree");
+      const temporary = { ...env, GIT_WORK_TREE: worktree, GIT_INDEX_FILE: path.join(folder, "index") };
+      const target = path.join(worktree, file);
+      await fs.promises.mkdir(path.dirname(target), { recursive: true });
+      await fs.promises.writeFile(target, data);
+      await this.runAsync(["read-tree", attributes], { env: temporary });
+      await this.runAsync(["add", "--sparse", "-f", "--", file], { env: temporary });
+      return await this.textAsync(["rev-parse", "--verify", ":" + file], { env: temporary });
+    } finally {
+      await fs.promises.rm(folder, { recursive: true, force: true });
+    }
+  }
+  // Merge Git blobs, not bytes in the checkout's encoding. Refuse to lose
+  // working edits (for example, lines discarded by a clean filter).
+  async cleanFileAsync(file: string, data: Buffer, attributes: string) {
+    const oid = await this.cleanOidAsync(file, data, attributes);
+    const blob = await this.runAsync(["cat-file", "blob", oid]);
+    if (!blob.equals(data) && !(await this.checkoutBlobAsync(file, oid, attributes)).equals(data))
+      throw new GitError(`Git clean conversion would change the contents of ${file}.`);
+    return blob;
+  }
+  async untrackedFilesAsync() {
+    const others = await this.runAsync(["ls-files", "--others", "--exclude-standard", "-z"]);
+    return others.toString().split("\0").filter(file => file && !file.endsWith("/"));
+  }
+  // Compare Git's effective conversion rules, including inherited rules and
+  // macros. NUL-delimited triples keep paths and attribute values unambiguous.
+  async changedCheckoutPathsAsync(paths: string[], attributes: string, current?: string) {
+    if (!paths.length) return [];
+    const input = paths.join("\0") + "\0";
+    const read = async (source?: string) => {
+      const out = await this.runAsync([
+        "check-attr", ...(source ? ["--source=" + source] : []), "-z", "--stdin",
+        "text", "crlf", "eol", "ident", "filter", "working-tree-encoding",
+      ], { input });
+      return out.toString().split("\0");
+    };
+    const [before, after] = await Promise.all([read(current), read(attributes)]);
+    const changed = new Set<string>();
+    for (let i = 0; i < before.length - 1; i += 3) {
+      if (before[i + 2] !== after[i + 2]) changed.add(before[i]);
+    }
+    return [...changed];
+  }
+  // Recreate the canonical blob from the journal before checking it out.
+  // A merged manuscript blob can be unreachable after Git garbage collection.
+  async matchesCheckoutAsync(file: string, oid: string, data: Buffer, attributes: string) {
+    const env = { ...process.env, GIT_ATTR_SOURCE: attributes };
+    const clean = await this.cleanOidAsync(file, data, attributes);
+    return clean === oid && (await this.filteredBlobAsync(file, oid, env)).equals(data);
+  }
+  private filteredBlobAsync(file: string, oid: string, env?: NodeJS.ProcessEnv) {
+    return this.runAsync(["cat-file", "--filters", "--path=" + file, oid], { env });
+  }
+  async checkoutBlobAsync(file: string, oid: string, attributes: string) {
+    const env = { ...process.env, GIT_ATTR_SOURCE: attributes };
+    const data = await this.filteredBlobAsync(file, oid, env);
+    // Git can report a conversion failure on stderr but still exit zero
+    // and emit the original bytes. Reject a lossy checkout before writing.
+    const clean = await this.cleanOidAsync(file, data, attributes);
+    if (clean !== oid) throw new GitError(`Git checkout conversion would change the contents of ${file}.`);
+    return data;
+  }
   async commitSignArgsAsync() {
     const env = { ...process.env };
     delete env.GIT_CONFIG;
@@ -305,9 +480,57 @@ export class Repo {
   async commitWithAsync(parent: string, contents: Record<string, Buffer | null>, message: string) {
     return this.commitTreeAsync(await this.treeWithAsync(parent, contents), parent, message);
   }
-  async updateRefAsync(ref: string, value: string) {
-    await this.runAsync(["update-ref", ref, value]);
+  async updateRefAsync(ref: string, value: string, expected?: string) {
+    await this.runAsync(["update-ref", ref, value, ...(expected === undefined ? [] : [expected])]);
   }
+  async assertDirectRefAsync(ref: string) {
+    // for-each-ref omits dangling symbolic refs. Only exit 1 means non-symbolic.
+    const result = await capture(gitBinary(), ["symbolic-ref", "--no-recurse", "-q", ref], { cwd: this.root, check: false });
+    if (result.status === 0) throw new GitError(ref === "HEAD" ? HEAD_MOVED : `Cannot sync symbolic task ref ${ref}.`);
+    if (result.status !== 1) throw new GitError(result.stderr.toString().trim() || `Cannot verify ${ref}.`);
+  }
+  // The expected OID alone also matches a branch pointing to that commit.
+  // Check for symbolic refs while Git holds its own backend's ref lock.
+  async updateDirectRefsAsync(changes: { ref: string; expected?: string; value?: string }[], looseHead?: string | null) {
+    const commands = changes.map(({ ref, expected, value }) => {
+      if (expected === value) return `verify ${ref} ${expected ?? '""'}`;
+      return value ? `update ${ref} ${value} ${expected ?? '""'}` : `delete ${ref} ${expected}`;
+    });
+    const git = gitBinary();
+    const child = startTracked(() => spawn(git, ["update-ref", "--stdin", "--no-deref"], {
+      cwd: this.root, detached: process.platform !== "win32", windowsHide: true, timeout: 300_000,
+    }));
+    let stderr = "";
+    child.stderr.on("data", data => { stderr = (stderr + data).slice(-65536); });
+    child.stdin.on("error", () => { /* The exit status reports the failure. */ });
+    const finished = new Promise<Error | null>(resolve => {
+      child.once("error", resolve);
+      child.once("close", code => resolve(code === 0 ? null : new Error(stderr.trim() || "Git ref transaction failed.")));
+    });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const confirm = async (command: string) => {
+      const line = await lines.next();
+      if (line.done) throw await finished || new Error(`Git did not confirm ${command}.`);
+      if (line.value !== command + ": ok") throw new Error(`Unexpected Git response: ${line.value}`);
+    };
+    try {
+      child.stdin.write(`start\n${commands.join("\n")}\nprepare\n`);
+      await confirm("start");
+      await confirm("prepare");
+      await Promise.all(changes.map(({ ref }) => this.assertDirectRefAsync(ref)));
+      // Git creates loose ref locks under the current umask. Preserve the
+      // checkout's access mode on the prepared file before Git renames it.
+      if (looseHead && changes.some(change => change.ref === "HEAD" && change.expected !== change.value)) {
+        fs.chmodSync(looseHead + ".lock", fs.statSync(looseHead).mode & 0o7777);
+      }
+      child.stdin.end("commit\n");
+      await confirm("commit");
+    } finally {
+      if (!child.stdin.writableEnded) child.stdin.end("abort\n");
+      await finished;
+    }
+  }
+
   async deleteRefsAsync(prefix: string) {
     const refs = (await this.textAsync(["for-each-ref", "--format=%(refname)", prefix])).split("\n").filter(Boolean);
     if (refs.length) await this.runAsync(["update-ref", "--stdin"], { input: refs.map((r) => `delete ${r}\n`).join("") });
@@ -321,23 +544,39 @@ export class Repo {
         input: refs.map((r) => `delete ${r}\n`).join(""),
       });
   }
-  // The index a snapshot of this checkout starts from: the previous
-  // snapshot's, or else the checkout's own. Either records each file's size
-  // and modification time, so Git rehashes only files changed since; a fresh
-  // index from read-tree would make it rehash every tracked file.
-  private indexFiles() {
+  async snapshotKeyAsync(tracked: string) {
+    if (hidesWorktreeEdits(tracked)) return;
+    const [ctime, checkStat, attributes, config] = await Promise.all([
+      this.textAsync(TRUST_CTIME), this.textAsync(CHECK_STAT),
+      this.runAsync(SNAPSHOT_ATTRIBUTES, { input: trackedPaths(tracked) }), this.runAsync(SNAPSHOT_CONFIG),
+    ]);
+    if (canReuseStats(ctime, checkStat)) return snapshotKey(tracked, attributes, config);
+  }
+  async snapshotEntriesAsync(env?: NodeJS.ProcessEnv) {
+    return snapshotEntries(await this.runAsync(TRACKED_FLAGS, { env }));
+  }
+  // A checkout index can predate the current conversion rules. Only reuse
+  // a private index captured with a known matching key.
+  private snapshotIndex() {
     let found = indexes.get(this.root);
     if (!found) {
-      const own = path.resolve(this.root, this.text(["rev-parse", "--git-path", "index"]));
-      indexes.set(this.root, found = { saved: path.join(stateDir(this.gitDir()), "snapshot-index"), own });
+      indexes.set(this.root, found = { saved: path.join(stateDir(this.gitDir()), "snapshot-index") });
     }
     return found;
   }
-  private keepIndex(index: string) {
-    const { saved } = this.indexFiles(), temporary = `${saved}.${process.pid}.${Date.now()}.tmp`;
+  private cachedIndex(key: string | undefined) {
+    if (!key) return;
+    const { saved, key: previous } = this.snapshotIndex();
+    if (previous && previous === savedIndexKey(saved, key)) return saved;
+  }
+  private keepIndex(index: string, key: string | undefined) {
+    const cache = this.snapshotIndex(), temporary = `${cache.saved}.${process.pid}.${Date.now()}.tmp`;
     try {
-      fs.mkdirSync(path.dirname(saved), { recursive: true });
-      if (copyIndex(index, temporary)) fs.renameSync(temporary, saved);
+      fs.mkdirSync(path.dirname(cache.saved), { recursive: true });
+      if (copyIndex(index, temporary)) {
+        fs.renameSync(temporary, cache.saved);
+        cache.key = savedIndexKey(cache.saved, key);
+      }
     } catch { /* The next snapshot rehashes more files. */ }
     finally { fs.rmSync(temporary, { force: true }); }
   }
@@ -346,78 +585,97 @@ export class Repo {
   // touching the checkout's index.
   snapshot(include: string[] = [], exclude: readonly string[] = []) {
     const head = this.rev("HEAD");
-    const staged = this.run(["diff", "--cached", "--name-only", "--diff-filter=A", "-z"])
-      .toString().split("\0").filter(Boolean);
-    const { saved, own } = this.indexFiles();
+    const tracked = snapshotEntries(this.run(TRACKED_FLAGS));
+    const key = !hidesWorktreeEdits(tracked) && canReuseStats(this.text(TRUST_CTIME), this.text(CHECK_STAT))
+      ? snapshotKey(tracked, this.run(SNAPSHOT_ATTRIBUTES, { input: trackedPaths(tracked) }), this.run(SNAPSHOT_CONFIG))
+      : undefined;
     const tree = temporary("papilot-index-", (folder) => {
       const index = path.join(folder, "index"), env = { ...process.env, GIT_INDEX_FILE: index };
-      // read-tree -m keeps the stat data of entries that match HEAD.
       const capture = () => {
-        this.run(["read-tree", "-m", head], { env });
-        this.run(["add", "-u"], { env });
-        const chosen = this.chosen(this.run(["ls-files", "--others", "--exclude-standard", "-z"], { env }), staged, include, exclude);
+        const cached = fs.existsSync(index) ? this.run(TRACKED_FLAGS, { env }).toString() : "";
+        const { input, absent, deletedAttributes } = snapshotSeed(this.root, tracked, cached);
+        if (input) this.run(SEED_ENTRIES, { env, input });
+        if (absent.length) this.run(SKIP_ABSENT, { env, input: absent.join("\0") + "\0" });
+        this.run(["add", "--sparse", "-u"], { env });
+        const chosen = this.snapshotPaths(this.run(["ls-files", "--others", "--exclude-standard", "-z"], { env }), include, exclude);
         if (chosen.length)
-          this.run(["add", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: chosen.join("\0") + "\0" });
+          this.run(["add", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: chosen.join("\0") + "\0" });
+        if (deletedAttributes.length) this.run(REMOVE_ATTRIBUTES, { env, input: deletedAttributes.join("\0") + "\0" });
         return this.text(["write-tree"], { env });
       };
       let first: string;
-      try {
-        if (!copyIndex(saved, index) && !copyIndex(own, index)) throw new Error();
+      const saved = this.cachedIndex(key);
+      if (!saved) {
         first = capture();
-      } catch {
-        // An index with unresolved conflicts cannot be merged: start empty.
         fs.rmSync(index, { force: true });
-        this.run(["read-tree", head], { env });
-        first = capture();
+      } else {
+        try {
+          copyIndex(saved, index);
+          first = capture();
+        } catch {
+          // Discard a corrupt or unreadable cache.
+          fs.rmSync(index, { force: true });
+          first = capture();
+        }
       }
-      if (first !== capture() || head !== this.rev("HEAD"))
+      if (first !== capture() || head !== this.rev("HEAD") || tracked !== snapshotEntries(this.run(TRACKED_FLAGS)))
         throw new GitError("Files changed while the snapshot was taken. Wait for saves to finish and retry.");
-      this.keepIndex(index);
+      this.keepIndex(index, key);
       return first;
     });
     return this.commitTree(tree, head, "Papilot snapshot");
   }
   /** `snapshot` for servers, which keep answering requests meanwhile. */
-  async snapshotAsync(include: string[] = [], exclude: readonly string[] = []) {
-    const head = await this.textAsync(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-    const staged = (await this.runAsync(["diff", "--cached", "--name-only", "--diff-filter=A", "-z"]))
-      .toString().split("\0").filter(Boolean);
-    const { saved, own } = this.indexFiles();
+  async snapshotAsync(include: string[] = [], exclude: readonly string[] = [], mode: "cached" | "fresh" = "cached") {
+    const { tree, head } = await this.snapshotTreeAsync(include, exclude, mode);
+    return this.commitTreeAsync(tree, head, "Papilot snapshot");
+  }
+  // Preview and sync both start from the checkout's entries without cached stat data.
+  // Committed snapshots verify the result with a second capture.
+  async snapshotTreeAsync(include: string[], exclude: readonly string[], mode: "cached" | "fresh" | "preview") {
+    const head = await this.revAsync("HEAD");
+    const tracked = await this.snapshotEntriesAsync();
     const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), "papilot-index-"));
     try {
       const index = path.join(folder, "index"), env = { ...process.env, GIT_INDEX_FILE: index };
       const capture = async () => {
-        await this.runAsync(["read-tree", "-m", head], { env });
-        await this.runAsync(["add", "-u"], { env });
-        const chosen = this.chosen(await this.runAsync(["ls-files", "--others", "--exclude-standard", "-z"], { env }), staged, include, exclude);
+        const cached = fs.existsSync(index) ? (await this.runAsync(TRACKED_FLAGS, { env })).toString() : "";
+        const { input, absent, deletedAttributes } = snapshotSeed(this.root, tracked, cached);
+        if (input) await this.runAsync(SEED_ENTRIES, { env, input });
+        if (absent.length) await this.runAsync(SKIP_ABSENT, { env, input: absent.join("\0") + "\0" });
+        await this.runAsync(["add", "--sparse", "-u"], { env });
+        const chosen = this.snapshotPaths(await this.runAsync(["ls-files", "--others", "--exclude-standard", "-z"], { env }), include, exclude);
         if (chosen.length)
-          await this.runAsync(["add", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: chosen.join("\0") + "\0" });
+          await this.runAsync(["add", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: chosen.join("\0") + "\0" });
+        if (deletedAttributes.length) await this.runAsync(REMOVE_ATTRIBUTES, { env, input: deletedAttributes.join("\0") + "\0" });
         return this.textAsync(["write-tree"], { env });
       };
+      const key = mode === "cached" ? await this.snapshotKeyAsync(tracked) : undefined;
       let first: string;
-      try {
-        if (!copyIndex(saved, index) && !copyIndex(own, index)) throw new Error();
+      const saved = this.cachedIndex(key);
+      if (!saved) {
         first = await capture();
-      } catch {
-        await fs.promises.rm(index, { force: true });
-        await this.runAsync(["read-tree", head], { env });
-        first = await capture();
+        if (mode !== "preview") await fs.promises.rm(index, { force: true });
+      } else {
+        try {
+          copyIndex(saved, index);
+          first = await capture();
+        } catch {
+          await fs.promises.rm(index, { force: true });
+          first = await capture();
+        }
       }
-      if (first !== await capture() || head !== await this.textAsync(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]))
+      if ((mode !== "preview" && first !== await capture()) ||
+          head !== await this.revAsync("HEAD") || tracked !== await this.snapshotEntriesAsync())
         throw new GitError("Files changed while the snapshot was taken. Wait for saves to finish and retry.");
-      this.keepIndex(index);
-      return await this.textAsync(["commit-tree", "--no-gpg-sign", first, "-p", head, "-m", "Papilot snapshot"], { env: { ...process.env, ...IDENTITY } });
+      if (mode !== "preview") this.keepIndex(index, key);
+      return { tree: first, head };
     } finally {
       await fs.promises.rm(folder, { recursive: true, force: true });
     }
   }
-  // The untracked files a snapshot adds: those within `include` that no
-  // excluded suffix names, and files staged as new.
-  private chosen(untracked: Buffer, staged: string[], include: string[], exclude: readonly string[]) {
-    return [...new Set([
-      ...untracked.toString().split("\0").filter((p) => p && within(p, include) && !exclude.some((suffix) => p.endsWith(suffix))),
-      ...staged.filter((p) => fs.existsSync(path.join(this.root, p))),
-    ])].sort();
+  private snapshotPaths(untracked: Buffer, include: string[], exclude: readonly string[]) {
+    return untracked.toString().split("\0").filter((p) => p && within(p, include) && !exclude.some((suffix) => p.endsWith(suffix)));
   }
   commitWith(
     parent: string,
@@ -452,7 +710,7 @@ export class Repo {
     });
   }
   /** `treeWith` for servers: one index update for every file. */
-  async treeWithAsync(parent: string, contents: Record<string, Buffer | null>) {
+  async treeWithAsync(parent: string, contents: Record<string, Buffer | null>, checkoutAttributes?: string) {
     const files = Object.keys(contents).sort();
     const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), "papilot-index-"));
     try {
@@ -462,10 +720,18 @@ export class Repo {
       const modes = new Map<string, string>(), absent = "0".repeat((await this.textAsync(["rev-parse", `${parent}^{tree}`])).length);
       for (const entry of (await this.runAsync(["ls-tree", "-z", parent, "--", ...files])).toString().split("\0").filter(Boolean))
         modes.set(entry.slice(entry.indexOf("\t") + 1), entry.split(" ")[0]);
-      const lines = await Promise.all(files.map(async (file) => {
+      // A checkout preview includes conversions of files left on disk even
+      // when the manuscript snapshot excludes them. Only a new file can
+      // extend that snapshot. Ordinary tree edits have no checkout rules.
+      const included = checkoutAttributes
+        ? files.filter(file => modes.has(file) || !fs.existsSync(path.join(this.root, file)))
+        : files;
+      if (!included.length) return await this.textAsync(["write-tree"], { env });
+      const lines = await Promise.all(included.map(async (file) => {
         const data = contents[file];
         if (data === null) return `0 ${absent}\t${file}`;
-        return `${modes.get(file) || "100644"} ${await this.textAsync(["hash-object", "-w", "--stdin"], { input: data })}\t${file}`;
+        const oid = checkoutAttributes ? await this.cleanOidAsync(file, data, checkoutAttributes) : await this.hashObjectAsync(data);
+        return `${modes.get(file) || "100644"} ${oid}\t${file}`;
       }));
       await this.runAsync(["update-index", "-z", "--index-info"], { env, input: lines.join("\0") + "\0" });
       return await this.textAsync(["write-tree"], { env });
@@ -570,9 +836,9 @@ export class Repo {
         if (end >= 0) return Buffer.concat(parts).toString();
       }
     };
-    const links: [string, string][] = [];
+    const links = new Map<string, string>();
     try {
-      for (const { file, mode, oid, target } of entries) {
+      for (const { file, mode, oid, target, relative } of entries) {
         child.stdin.write(oid + "\n");
         const [object, type, size] = (await header()).split(" ");
         let remaining = Number(size);
@@ -590,18 +856,30 @@ export class Repo {
         } finally { await handle?.close(); }
         await available();
         if (chunk[offset++] !== 10) throw new GitError(`Git snapshot export returned an invalid file boundary: ${file}`);
-        if (mode === "120000") {
-          const link = Buffer.concat(linkParts).toString(), resolved = path.resolve(path.dirname(target), link);
-          if (path.isAbsolute(link) || !resolved.startsWith(path.resolve(destination) + path.sep))
-            throw new GitError(`A link in the snapshot points outside the document: ${file}`);
-          links.push([target, link]);
-        }
+        if (mode === "120000") links.set(relative, Buffer.concat(linkParts).toString());
       }
       child.stdin.end();
       if (!(await output.next()).done) throw new GitError("Git snapshot export returned unexpected output.");
       const failure = await finished;
       if (failure) throw failure;
-      for (const [target, link] of links) {
+      if (!links.size) return;
+      const probe = await fs.promises.mkdtemp(path.join(destination, ".papilot-case-"));
+      let keyOf;
+      try { keyOf = pathKeyFor(destination, path.basename(probe)); }
+      finally { await fs.promises.rmdir(probe); }
+      // Check the complete graph before creating even the first link.
+      const graph: LinkGraph = new Map();
+      for (const [file, target] of links) {
+        const key = keyOf(file);
+        if (graph.has(key)) throw new GitError(`Duplicate link in the snapshot: ${file}`);
+        graph.set(key, { file, target });
+      }
+      for (const [file, link] of links) {
+        if (!containedLink(file, link, graph, keyOf))
+          throw new GitError(`A link in the snapshot points outside the document: ${file}`);
+      }
+      for (const [file, link] of links) {
+        const target = path.join(destination, file);
         try { await fs.promises.symlink(link, target); }
         catch (error) {
           // Windows needs Developer Mode or elevation for file links. Git

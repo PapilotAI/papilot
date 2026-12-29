@@ -418,6 +418,11 @@
     "textHash": "01f05b8d5ee3d7262d0b1286e9a544300aff83c17334ec2e38af8c8c0764e3aa",
     "model": "gemini-4-argon-medium"
   },
+  "Agent notification pending.": {
+    "revision": "992531551a37b412097f3e754aeab2447983879a9b7403a2e99c40bf18bfafd9",
+    "textHash": "53a98893762b5243fed14af2c0e5d1b1b5143b3edff397e87a7adaae7a3fbca2",
+    "model": "manual"
+  },
   "Agent runs": {
     "revision": "424e630a2b78e450f3bb867896782c3c3a4d9a14744cec2014cc4d1281f96fed",
     "textHash": "f715b3e313975dd029fd1673769c10046117bd0abaec060eadd087d5ae957eaf",
@@ -6162,7 +6167,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Retry": {
-    "revision": "8bdc1552241ad9c6a8d96947ee5fcbaae55dd7dfe97e918e26b9aa7520afd5fa",
+    "revision": "04feb768c84f4f1166f63043d47fb92a514c9a55a689311a609fdfc2f71d4f6e",
     "textHash": "196856a662bd90843ddb2e1f68e1cc74617b43b35778c7b5f520c38ea80038e1",
     "model": "gemini-4-argon-medium"
   },

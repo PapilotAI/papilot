@@ -51,14 +51,16 @@ import { buildFixPrompt, mergeReviewPrompt, reviewInstructions, skillPrompt, sum
 import { reconciliationPrompt } from './reconcile.ts';
 import {
   buildCompactDiffSummary,
+  consumeSyncContext,
   effectiveDeliveryBase,
   formatManuscriptSyncPrompt,
   inspectManuscriptUpdates,
   invalidateManuscriptUpdateCache,
-  isSyncEligibleTask,
   listSyncTargets,
   mergePendingManuscriptSync,
   normalizeSyncError,
+  pendingNotification,
+  pendingSyncContext,
   type EngineSyncPreview,
 } from './task-sync.ts';
 import { commitMessageFrom, type CommitMessageLanguage } from '../commit.ts';
@@ -71,7 +73,7 @@ import { canonicalGroup, groupsWithoutInstructions, parseGroupInstructions, type
 import { commitChanges, gitCommit, gitRemote, gitStatus, mergeConflicts, mergeInProgress, recentCommitSubjects } from './manuscript.ts';
 import { Memory, memoryDigest, memoryUpdate } from './memory.ts';
 import { MEMORY_EVIDENCE, MEMORY_LANGUAGE, MEMORY_LEARNING, MEMORY_SINCE, acceptedSuggestions, dismissedKey, evidenceHash, hasEvidence, learningPrompt, memoryLearningInstructions, taskEvidence, type EvidenceRecord, type MemoryEvidence } from './memory-learning.ts';
-import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, MAX_FAVORITE_MODELS, defaultTaskPermissions, isAgentId, isCollaborationStrategy, isManualAgent, normalizeFavoriteModels, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type FavoriteModel, type PreparedNoteOptions } from '../shared.ts';
+import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, MAX_FAVORITE_MODELS, defaultTaskPermissions, isAgentId, isSyncEligibleTask, pendingNotificationId, pendingSyncNotification, isCollaborationStrategy, isManualAgent, normalizeFavoriteModels, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type FavoriteModel, type PreparedNoteOptions } from '../shared.ts';
 import type { Project, HelperChoice, Task, TaskPermissions, Run, TimelineItem, PendingRequest, RuntimeStatus, Snapshot, PendingReview, PendingBuild, AgentModel, Usage, AgentId, MessageMeta, FeedbackSummary, BuildFailure, Annotation, NoteSummary, TaskReconciliation, TaskCommitReview, PageView, ToolPlace, Attachment, BrowserResource, BrowserResourceInput, FollowUpBehavior, QueuedRunSummary, ManuscriptSyncMeta, ManuscriptUpdateSummary, PendingManuscriptSync, TaskSyncResult, TaskSyncTarget } from '../shared.ts';
 
 const execute = promisify(execFile);
@@ -205,6 +207,14 @@ const mergeInstructions = 'You resolve Git merge conflicts in the repository of 
 const runAttempt = (run?: Pick<Run, 'id' | 'attemptId'> | null) => run ? (run.attemptId || run.id) : undefined;
 const turnModel = (run: Run | undefined, task: Task) => run && run.model !== undefined ? run.model : task.model;
 const blankRuntime = (): RuntimeStatus => ({ connected: false, authenticated: false, account: null, error: null, models: [] });
+
+interface SyncOptions {
+  mode: 'context' | 'notify';
+  sourceTaskId?: string;
+  note?: string;
+  dispatch?: FollowUpBehavior;
+  expectedNotificationIds?: Record<string, string>;
+}
 
 export interface TaskNoteContext { note: Annotation; context: string[] }
 // The agent and model settings a task switches to; stop confirms stopping a turn in progress.
@@ -892,7 +902,7 @@ export class Workspace extends EventEmitter {
         ...(queuedRuns ? { queuedRuns } : {}),
       };
     });
-    return { version: VERSION, projects: this.store.projects().map(withOrigin), manuscriptNoteCounts: this.store.manuscriptNoteCounts(), tasks, pinnedTaskIds: this.store.pinnedTaskIds(), requests: [...this.requests.values()].map(({ rpcId: _, agent: __, resolve: ___, ...r }) => r), runtime: this.runtime, runtimes: this.runtimeStatus(), favoriteModels: this.favoriteModels, ...(this.allowedAgents ? { allowedAgents: [...this.allowedAgents] } : {}) };
+    return { version: VERSION, supportsTaskSync: true, projects: this.store.projects().map(withOrigin), manuscriptNoteCounts: this.store.manuscriptNoteCounts(), tasks, pinnedTaskIds: this.store.pinnedTaskIds(), requests: [...this.requests.values()].map(({ rpcId: _, agent: __, resolve: ___, ...r }) => r), runtime: this.runtime, runtimes: this.runtimeStatus(), favoriteModels: this.favoriteModels, ...(this.allowedAgents ? { allowedAgents: [...this.allowedAgents] } : {}) };
   }
   private retryInfo(task: Task, last?: { id: string; status: Run['status']; requestKey: string }, hasPinnedQueued = false) {
     if (task.status !== 'failed' || task.preparation || last?.status !== 'failed') return null;
@@ -937,7 +947,8 @@ export class Workspace extends EventEmitter {
     if (this.connecting) return this.connecting;
     this.woken.clear();
     const real = (this.allowedAgents ?? AGENTS).filter(id => id !== 'collaboration');
-    this.connecting = Promise.all(real.map(id => this.connectAgent(id, false, refresh)))
+    const recoveries = refresh ? this.store.tasks().filter(task => task.pendingSyncOperation).map(task => this.recoverPendingSync(task)) : [];
+    this.connecting = Promise.all([...real.map(id => this.connectAgent(id, false, refresh)), ...recoveries])
       .then(() => this.isAgentAllowed('collaboration') ? this.connectAgent('collaboration', false, refresh) : undefined)
       .then(() => { this.syncCollaborationRuntime(); this.emit('change'); this.schedule(); })
       .finally(() => { this.connecting = null; });
@@ -2234,7 +2245,7 @@ export class Workspace extends EventEmitter {
       const persisted = this.store.findRun(delivered.id);
       if (!persisted || persisted.taskId !== task.id || persisted.status !== 'running') return false;
       const latest = this.store.task(task.id);
-      const pendingSync = latest.mode === 'review' ? null : (latest.pendingManuscriptSync ?? null);
+      const pendingSync = pendingSyncContext(latest);
       const manualDelivered = pendingSync
         ? {
             ...delivered,
@@ -2258,7 +2269,7 @@ export class Workspace extends EventEmitter {
         turnId: null,
         error: null,
         ...(manualDelivered.feedbackCursor !== undefined ? { feedbackCursor: Math.max(latest.feedbackCursor, manualDelivered.feedbackCursor) } : {}),
-        ...(pendingSync ? { pendingManuscriptSync: null } : {}),
+        ...consumeSyncContext(latest, pendingSync?.id),
         manualTurn: { runId: manualDelivered.id, status: 'awaiting_reply' },
       });
       return true;
@@ -2586,7 +2597,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const permissionMode = task.mode !== 'review' && !['codex', 'collaboration', 'claude', 'glm', 'papilot'].includes(runAgent)
       ? agent.permissionOptions?.().find(option => option.value === effectivePermissions) : undefined;
     const remembered = (task.memoryDigest ?? '') === memoryDigest(memory) ? '' : memoryUpdate(memory) + '\n\n';
-    const pendingSync = task.mode === 'review' ? null : (task.pendingManuscriptSync ?? null);
+    const pendingSync = pendingSyncContext(task);
     const syncedContext = pendingSync
       ? formatManuscriptSyncPrompt({
           mode: 'context',
@@ -2664,12 +2675,11 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     this.active.set(task.id, run);
     this.store.saveRun(run);
     const latestTask = this.store.task(task.id);
-    const clearPendingSync = Boolean(run.deliveredSyncId && latestTask.pendingManuscriptSync?.id === run.deliveredSyncId);
     this.store.updateTask(task.id, {
       turnId: result.turn.id,
       pendingRunId: null,
       memoryDigest: memoryDigest(memory),
-      ...(clearPendingSync ? { pendingManuscriptSync: null } : {}),
+      ...consumeSyncContext(latestTask, run.deliveredSyncId),
     });
     const requests = this.earlyRequests.get(task.id) || [];
     const completion = this.earlyCompletions.get(task.id)?.get(result.turn.id);
@@ -3474,13 +3484,12 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     this.active.set(taskId, reconciledRun);
     this.store.saveRun(reconciledRun);
     const latestTask = this.store.task(taskId);
-    const clearPendingSync = Boolean(reconciledRun.deliveredSyncId && latestTask.pendingManuscriptSync?.id === reconciledRun.deliveredSyncId);
     this.store.updateTask(taskId, {
       turnId: turn.id,
       pendingRunId: null,
       error: null,
       feedbackCursor: Math.max(latestTask.feedbackCursor, reconciledRun.feedbackCursor || 0),
-      ...(clearPendingSync ? { pendingManuscriptSync: null } : {}),
+      ...consumeSyncContext(latestTask, reconciledRun.deliveredSyncId),
     });
     // Recover the structured review reply when the completion notification was lost.
     if (task.mode === 'review' && turn.status === 'completed') for (const item of turn.items || []) {
@@ -3909,6 +3918,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       release = this.enterProjectRequest(task.projectId);
       if (task.status === 'deleting') return;
       const project = this.store.project(task.projectId), client = await this.connectReview(project.path);
+      await this.recoverPendingSync(task, client);
       const summary = await client.get(taskRoute(task.name));
       const { unsent, comments } = await this.unsentReviewFeedback(client, this.store.task(taskId));
       const deferred = summary.deferred === true || task.deferred;
@@ -4423,10 +4433,25 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       return null;
     }
   }
+  // A dropped reply can leave a completed sync invisible even when the
+  // manuscript is already up to date. Reconcile the durable operation on
+  // reads. Leave notification dispatch to an explicit retry in chat.
+  async recoverPendingSync(task: Task, client?: ReviewClient) {
+    if (!task.pendingSyncOperation || this.reviewWrites.has(task.id)) return;
+    try {
+      // An ineligible task's preview is empty. Keep the operation intact
+      // until the task can recover its actual synchronized revisions.
+      const root = this.store.project(task.projectId).path;
+      if (!isSyncEligibleTask(task, root)) return;
+      client ??= await this.connectReview(root);
+      await this.recoverSync(task, await this.engineSyncBase(client, task));
+    } catch { /* Leave the operation for the next read or reconnect. */ }
+  }
   async manuscriptUpdates(taskId: string, options: { includeDiff?: boolean } = {}): Promise<ManuscriptUpdateSummary> {
     const task = this.store.task(taskId);
-    if (!isSyncEligibleTask(task)) return { ahead: false, base: '', files: [], added: 0, removed: 0 };
     const project = this.store.project(task.projectId);
+    if (!isSyncEligibleTask(task, project.path)) return { ahead: false, base: '', files: [], added: 0, removed: 0 };
+    if (task.pendingSyncOperation) await this.recoverPendingSync(task);
     const projectTasks = this.store.tasks().filter(other => other.projectId === project.id);
     const enginePreview = await this.fetchEngineSyncPreview(project.path, task.name, Boolean(options.includeDiff));
     return inspectManuscriptUpdates(project.path, task, projectTasks, { ...options, enginePreview });
@@ -4435,12 +4460,18 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const task = this.store.task(taskId);
     const project = this.store.project(task.projectId);
     const projectTasks = this.store.tasks().filter(other => other.projectId === project.id);
-    return listSyncTargets(project.path, task, projectTasks, name => this.fetchEngineSyncPreview(project.path, name, false));
+    const recovered = await Promise.all(projectTasks.map(async other => {
+      if (!other.pendingSyncOperation) return other;
+      await this.recoverPendingSync(other);
+      return this.store.task(other.id);
+    }));
+    return listSyncTargets(project.path, task, recovered, name => this.fetchEngineSyncPreview(project.path, name, false));
   }
-  dismissPendingSync(taskId: string): Task {
+  dismissPendingSync(taskId: string, revision: string, notifyPending: boolean): Task {
     const task = this.store.task(taskId);
-    if (!task.pendingManuscriptSync) return task;
-    return this.store.updateTask(taskId, { pendingManuscriptSync: null });
+    const pending = task.pendingManuscriptSync;
+    if (!pending || (pending.revision ?? pending.id) !== revision || Boolean(pending.notifyPending) !== notifyPending) return task;
+    return this.store.updateTask(taskId, { pendingManuscriptSync: pending.retryNotification ?? null });
   }
   private assertCanNotifyTask(task: Task) {
     if (this.switching.has(task.id)) throw new Error('Wait for this task to switch agents before sending more instructions.');
@@ -4452,20 +4483,18 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (task.delivery?.pending) throw new Error('Retry the pending delivery before sending more instructions.');
     if (this.committing.has(task.projectId)) throw new Error('Wait for the current Git operation before sending more instructions.');
   }
-  private async notifyPendingSync(taskId: string, pending: PendingManuscriptSync, note?: string, dispatch?: FollowUpBehavior) {
+  private async notifyPendingSync(taskId: string, current: NonNullable<Task['pendingManuscriptSync']>, note?: string, dispatch?: FollowUpBehavior) {
+    const pending = pendingNotification(current);
     const itemIds = [...(pending.previousItemIds ?? []), pending.id];
-    // Persist an updated instruction even if a retry with no new edits fails.
-    if (note && note !== pending.note) {
-      this.store.updateTask(taskId, { pendingManuscriptSync: { ...pending, note } });
-    }
-    note ??= pending.note;
-    // Older pending records kept the note only on the timeline item.
-    for (let i = itemIds.length - 1; !note && i >= 0; i--) {
-      note = this.store.item(taskId, itemIds[i])?.meta?.manuscriptSync?.note;
+    // A retry may promote existing context without changing its generation.
+    if (!current.notifyPending || note !== pending.note) {
+      this.store.updateTask(taskId, { pendingManuscriptSync: {
+        ...pending, notifyPending: true, note, revision: randomUUID(),
+      } });
     }
     const { files, added, removed, sources, places, sourceTaskId, sourceTitle } = pending;
     const meta: ManuscriptSyncMeta = { mode: 'notify', files, added, removed, sources, places, sourceTaskId, sourceTitle, note };
-    const run = await this.enqueue(taskId, note || '', `sync-notify-${randomUUID()}`, true, {
+    const run = await this.enqueue(taskId, note || '', `sync-notify-${pending.id}`, true, {
       dispatch,
       syncPrompt: formatManuscriptSyncPrompt({ ...meta, diffSummary: pending.diffSummary }),
       manuscriptSync: meta,
@@ -4481,46 +4510,125 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       if (this.store.task(taskId).pendingManuscriptSync?.id === pending.id)
         this.store.updateTask(taskId, { pendingManuscriptSync: null });
     });
-    return run.id;
+    return { runId: run.id, pending };
+  }
+  private async engineSyncBase(client: ReviewClient, task: Task) {
+    const { base } = await client.get<{ base: string }>(`${taskRoute(task.name)}/sync-preview?baseOnly=1`);
+    return base;
+  }
+  private async recoverSync(task: Task, target: string) {
+    const op = task.pendingSyncOperation;
+    if (!op || this.store.task(task.id).pendingSyncOperation?.id !== op.id) return;
+    if (op.fromBase === target) {
+      this.store.updateTask(task.id, { pendingSyncOperation: null });
+      return;
+    }
+    invalidateManuscriptUpdateCache(task.projectId);
+    return this.recordSync(task, op, { base: op.fromBase, target });
+  }
+  private async recordSync(
+    task: Task, operation: NonNullable<Task['pendingSyncOperation']>,
+    result: Pick<EngineSyncResult, 'base' | 'target' | 'preview'>,
+  ) {
+    const root = this.store.project(task.projectId).path;
+    const tasks = this.store.tasks().filter(other => other.projectId === task.projectId);
+    // Always describe the immutable revisions that reached the task, even
+    // when the author edited the manuscript again before we got the reply.
+    const enginePreview = result.preview ?? await syncPreview(new Repo(root), result.base, result.target, true);
+    const preview = await inspectManuscriptUpdates(root, task, tasks, { includeDiff: true, enginePreview });
+    const { id, mode, startedAt } = operation;
+    const note = mode === 'notify' ? operation.note : undefined;
+    const { sources, files, added, removed, places, changes } = preview;
+    const primary = sources?.find(source => source.taskId === operation.sourceTaskId)
+      ?? (sources?.length === 1 ? sources[0] : undefined);
+    const context = {
+      ...(primary ? { sourceTaskId: primary.taskId, sourceTitle: primary.title } : {}),
+      sources, files, added, removed, places, note,
+    };
+    const fresh: PendingManuscriptSync = {
+      ...context, id, notifyPending: mode === 'notify', syncedAt: startedAt,
+      base: result.base, target: result.target, diffSummary: buildCompactDiffSummary(changes, files),
+    };
+    const current = this.store.task(task.id);
+    // A concurrent refresh may already have recovered this exact operation.
+    if (current.pendingSyncOperation?.id !== id) return { fresh, pending: current.pendingManuscriptSync ?? fresh };
+    const pending = mergePendingManuscriptSync(current.pendingManuscriptSync, fresh);
+    this.store.transaction(() => {
+      this.store.saveItem({
+        id, taskId: task.id, type: 'sync', text: primary?.title ?? '', createdAt: startedAt,
+        ...(changes?.length ? { changes } : {}),
+        meta: { manuscriptSync: { ...context, mode: 'context', pendingContext: true } },
+      });
+      this.store.updateTask(task.id, { lastSyncedAt: startedAt, pendingManuscriptSync: pending, pendingSyncOperation: null });
+    });
+    return { fresh, pending };
   }
   async syncTaskManuscript(
     taskId: string,
-    options: { mode: 'context' | 'notify'; sourceTaskId?: string; note?: string; dispatch?: FollowUpBehavior },
+    options: SyncOptions,
   ): Promise<TaskSyncResult> {
     const task = this.store.task(taskId);
-    if (!isSyncEligibleTask(task)) throw new Error('This task cannot sync manuscript updates.');
+    const project = this.store.project(task.projectId);
+    if (!isSyncEligibleTask(task, project.path)) throw new Error('This task cannot sync manuscript updates.');
+    const mode = options.mode;
+    const expected = options.expectedNotificationIds;
+    const stale = (current: Task) => mode === 'notify' && expected
+      && (expected[taskId] ?? null) !== pendingNotificationId(current.pendingManuscriptSync);
+    const staleResult: TaskSyncResult = { taskId, status: 'stale', mode, files: [] };
+    if (stale(task)) return staleResult;
+
+    if (task.status === 'uncertain') throw new Error('Check the task status before sending more instructions.');
     if (task.reconciliation) throw new Error('Finish the active merge review before syncing manuscript updates.');
     if (task.delivery?.pending) throw new Error('Retry the pending delivery before syncing manuscript updates.');
     if (task.pendingReview || this.reviewWrites.has(taskId)) throw new Error('A review action is already in progress. Wait for it to finish.');
     if (this.publishing.has(taskId) || task.status === 'building') throw new Error('Wait for the current review build to finish before syncing.');
     if (this.committing.has(task.projectId)) throw new Error('A commit is in progress. Try again when it finishes.');
     if (task.review?.counts?.pending) throw new Error('Finish reviewing pending changes before syncing manuscript updates.');
-    const mode = options.mode;
     if (mode === 'notify') this.assertCanNotifyTask(task);
-
-    const project = this.store.project(task.projectId);
-    const projectTasks = this.store.tasks().filter(other => other.projectId === project.id);
-    const note = options.note?.trim() || undefined;
 
     this.reviewWrites.add(taskId);
     let written!: () => void;
     this.reviewWriting.set(taskId, new Promise<void>(resolve => { written = resolve; }));
     try {
+      const client = await this.connectReview(project.path);
+      const fromBase = await this.engineSyncBase(client, task);
+      // Recover an interrupted write before a new sync can move the base again.
+      const recovered = await this.recoverSync(task, fromBase);
+      const current = this.store.task(taskId);
+      if (stale(current)) return staleResult;
+      const retry = pendingSyncNotification(current.pendingManuscriptSync);
+      let note = mode === 'notify' ? options.note?.trim() || undefined : undefined;
+      if (mode === 'notify' && !note && retry?.notifyPending) {
+        // Legacy notifications kept their note on their own timeline item.
+        // Previous items can include silent context with an unsent draft.
+        note = retry.note ?? (retry.revision ? undefined : this.store.item(taskId, retry.id)?.meta?.manuscriptSync?.note);
+      }
+      const operation = { id: `sync:${randomUUID()}`, fromBase, mode, note, sourceTaskId: options.sourceTaskId, startedAt: Date.now() };
+      this.store.updateTask(taskId, { pendingSyncOperation: operation });
       let engineResult: EngineSyncResult;
       try {
-        const client = await this.connectReview(project.path);
         engineResult = await client.post(`${taskRoute(task.name)}/sync`, {});
       } catch (error) {
-        throw normalizeSyncError(error);
+        // A transport failure may have lost just the reply. If the engine
+        // is still unreachable, leave the operation for refresh or retry.
+        const target = await this.connectReview(project.path).then(next => this.engineSyncBase(next, task)).catch(() => null);
+        if (!target) throw normalizeSyncError(error);
+        if (target === fromBase) {
+          this.store.updateTask(taskId, { pendingSyncOperation: null });
+          throw normalizeSyncError(error);
+        }
+        const preview = await syncPreview(new Repo(project.path), fromBase, target, true);
+        engineResult = { status: 'synced', base: fromBase, target, files: preview.files, preview };
       }
-
       invalidateManuscriptUpdateCache(project.id);
+      if (engineResult.status !== 'synced') this.store.updateTask(taskId, { pendingSyncOperation: null });
 
       if (engineResult.status === 'conflict') {
         return {
           taskId,
           status: 'conflict',
           mode,
+          pendingNotificationId: pendingNotificationId(current.pendingManuscriptSync),
           files: engineResult.files,
           conflicts: engineResult.conflicts || engineResult.files,
         };
@@ -4528,9 +4636,9 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
 
       if (engineResult.status === 'up_to_date') {
         const latest = this.store.task(taskId);
-        const pending = latest.pendingManuscriptSync;
-        if (mode === 'notify' && pending) {
-          const runId = await this.notifyPendingSync(taskId, pending, note, options.dispatch);
+        if (stale(latest)) return staleResult;
+        if (mode === 'notify' && latest.pendingManuscriptSync) {
+          const { runId, pending } = await this.notifyPendingSync(taskId, latest.pendingManuscriptSync, note, options.dispatch);
           return {
             taskId,
             status: 'synced',
@@ -4546,87 +4654,23 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
             itemId: pending.id,
           };
         }
+        if (recovered) {
+          const { id: itemId, files, added, removed, places, sources } = recovered.fresh;
+          return { taskId, status: 'synced', mode, itemId, files, added, removed, places, sources, notified: false };
+        }
         return { taskId, status: 'up_to_date', mode, files: [] };
       }
 
-      // Only immutable objects from this sync can describe what reached the task.
-      const enginePreview = engineResult.preview ?? await syncPreview(new Repo(project.path), engineResult.base, engineResult.target, true);
-      const preview = await inspectManuscriptUpdates(project.path, task, projectTasks, { includeDiff: true, enginePreview });
-      const sources = preview.sources ?? [];
-      const primarySource = sources.find(source => source.taskId === options.sourceTaskId)
-        ?? (sources.length === 1 ? sources[0] : undefined);
-      const syncedFiles = engineResult.files;
-      const diffSummary = buildCompactDiffSummary(preview.changes, syncedFiles);
-      const now = Date.now();
-      const baseSyncMeta: ManuscriptSyncMeta = {
-        mode: 'context',
-        ...(primarySource ? { sourceTaskId: primarySource.taskId, sourceTitle: primarySource.title } : {}),
-        ...(sources.length ? { sources } : {}),
-        files: syncedFiles,
-        added: preview.added,
-        removed: preview.removed,
-        ...(preview.places?.length ? { places: preview.places } : {}),
-        ...(note ? { note } : {}),
-        pendingContext: true,
-      };
-
-      const itemId = `sync:${randomUUID()}`;
-      const timelineItem: TimelineItem = {
-        id: itemId,
-        taskId,
-        type: 'sync',
-        text: primarySource ? primarySource.title : '',
-        createdAt: now,
-        ...(preview.changes?.length ? { changes: preview.changes } : {}),
-        meta: { manuscriptSync: baseSyncMeta },
-      };
-
-      const freshPending: PendingManuscriptSync = {
-        id: itemId,
-        note,
-        syncedAt: now,
-        base: engineResult.base,
-        target: engineResult.target,
-        ...(primarySource ? { sourceTaskId: primarySource.taskId, sourceTitle: primarySource.title } : {}),
-        ...(sources.length ? { sources } : {}),
-        files: syncedFiles,
-        added: preview.added,
-        removed: preview.removed,
-        ...(preview.places?.length ? { places: preview.places } : {}),
-        diffSummary,
-      };
-
-      const currentTask = this.store.task(taskId);
-      const combinedPending = mergePendingManuscriptSync(currentTask.pendingManuscriptSync, freshPending);
-
-      // Persist the synced timeline item and retryable pending context first.
-      // For mode === 'notify', only promote to "Notified" and clear pending
-      // after queue admission actually succeeds.
-      this.store.transaction(() => {
-        this.store.saveItem(timelineItem);
-        this.store.updateTask(taskId, {
-          lastSyncedAt: now,
-          pendingManuscriptSync: combinedPending,
-        });
-      });
-
+      const { fresh, pending } = await this.recordSync(task, operation, engineResult);
       await this.refresh(taskId);
-
-      const runId = mode === 'notify' ? await this.notifyPendingSync(taskId, combinedPending, note, options.dispatch) : undefined;
-
+      const runId = mode === 'notify' ? (await this.notifyPendingSync(taskId, pending, note, options.dispatch)).runId : undefined;
       return {
-        taskId,
-        status: 'synced',
-        mode,
-        files: syncedFiles,
-        added: preview.added,
-        removed: preview.removed,
-        ...(preview.places?.length ? { places: preview.places } : {}),
-        ...(sources.length ? { sources } : {}),
-        worktreeUpdated: Boolean(engineResult.worktreeUpdated),
+        taskId, status: 'synced', mode, itemId: fresh.id,
+        files: fresh.files, added: fresh.added, removed: fresh.removed,
+        places: fresh.places, sources: fresh.sources,
+        worktreeUpdated: engineResult.worktreeUpdated,
         notified: mode === 'notify',
         ...(runId ? { runId } : {}),
-        itemId,
       };
     } finally {
       this.reviewWrites.delete(taskId);
@@ -4637,7 +4681,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
   }
   async syncTasksFromSource(
     projectId: string,
-    options: { sourceTaskId?: string; taskIds: string[]; mode: 'context' | 'notify'; note?: string; dispatch?: FollowUpBehavior },
+    options: SyncOptions & { taskIds: string[] },
   ): Promise<{ results: TaskSyncResult[] }> {
     const project = this.store.project(projectId);
     const uniqueIds = [...new Set(options.taskIds)];
@@ -4648,7 +4692,12 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         if (!target || target.projectId !== project.id) throw new Error('Task not found.');
         results.push(await this.syncTaskManuscript(targetId, options));
       } catch (error) {
-        results.push({ taskId: targetId, mode: options.mode, status: 'error', files: [], error: error instanceof Error ? error.message : String(error) });
+        const target = this.store.findTask(targetId);
+        const pending = target?.projectId === project.id ? target.pendingManuscriptSync : null;
+        results.push({
+          taskId: targetId, mode: options.mode, status: 'error', files: [],
+          pendingNotificationId: pendingNotificationId(pending), error: error instanceof Error ? error.message : String(error),
+        });
       }
     }
     return { results };

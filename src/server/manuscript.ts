@@ -20,6 +20,8 @@ import { PdfReader } from './pdf-reader.ts';
 import { buildHistoryPair } from './history-build.ts';
 import type { ExportNote, ExtractedAnnotation } from './annotated-pdf.ts';
 import { SynctexIndex } from '../../engine/src/render/synctex.ts';
+import { previewTree } from '../../engine/src/core/checkout.ts';
+import { Repo, indexArgs, PATH_DIFF_OPTIONS, REMOVE_ATTRIBUTES, savedIndexKey, SEED_ENTRIES, SKIP_ABSENT, snapshotSeed, TRACKED_FLAGS } from '../../engine/src/core/git.ts';
 import { collectProblems, countProblems, typstProblems, locateProblems, scrubLog, sortProblems, syncViewFrom, type PassageRequest, type StoredProblem } from './build-problems.ts';
 import { parseLatexRepair } from './latex-repair.ts';
 import { MEMORY_PATHS } from './memory.ts';
@@ -192,7 +194,7 @@ const legacyPreviewKey = (buildKey: string, pdfPath: string) => createHash('sha2
 
 const exec = promisify(execFile);
 async function git(root: string, args: string[], env: NodeJS.ProcessEnv = {}) {
-  return (await exec('git', args, { cwd: root, timeout: 30_000, env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 })).stdout;
+  return (await exec('git', indexArgs(args, env), { cwd: root, timeout: 30_000, env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 })).stdout;
 }
 
 // Porcelain v2 keeps paths with spaces intact under -z and reports branch,
@@ -357,6 +359,18 @@ function gitDir(root: string) {
     const dot = path.join(root, '.git');
     return fs.statSync(dot).isFile() ? path.resolve(root, readText(dot).replace(/^gitdir:\s*/, '').trim()) : dot;
   } catch { return null; }
+}
+// A linked checkout can enter or leave a conflict without a manuscript
+// edit. Poll only its own Git metadata, never its files or index contents.
+export function worktreeSyncStamp(root: string) {
+  const dir = gitDir(root);
+  if (!dir) return '';
+  return ['index', 'HEAD', 'MERGE_HEAD'].map(name => {
+    try {
+      const stat = fs.statSync(path.join(dir, name), { bigint: true, throwIfNoEntry: false });
+      return stat ? `${stat.ino}:${stat.ctimeNs}:${stat.size}` : '-';
+    } catch { return '-'; }
+  }).join('|');
 }
 // Cheap evidence that Git's own state moved: the index, HEAD, the current
 // branch, a fetch or a merge. Each changes when a commit, stage, checkout,
@@ -645,7 +659,7 @@ export async function mergeConflicts(root: string) {
 // Git's own message, without the usage noise, becomes the error the user sees.
 async function gitAction(root: string, args: string[], timeout = 60_000, env: NodeJS.ProcessEnv = {}, input?: string) {
   try {
-    const command = exec('git', args, { cwd: root, timeout, env: { ...process.env, ...env, ...literal, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 64 * 1024 * 1024 });
+    const command = exec('git', indexArgs(args, env), { cwd: root, timeout, env: { ...process.env, ...env, ...literal, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 64 * 1024 * 1024 });
     if (input !== undefined) command.child.stdin?.on('error', () => {}).end(input);
     return (await command).stdout;
   } catch (error) {
@@ -658,7 +672,7 @@ async function gitAction(root: string, args: string[], timeout = 60_000, env: No
 // The preview shows the manuscript as it is on disk, including accepted but
 // uncommitted review changes. A private index records it as a Git tree
 // without touching the real index, branches or files. It starts from the
-// previous snapshot's index, or the repository's, so Git rehashes only files
+// previous snapshot's index when safe, so Git rehashes only files
 // whose size or modification time changed. A snapshot is taken when the
 // folder's watcher saw writes or Papilot wrote itself. An unchanged
 // manuscript should write nothing. Snapshots of one repository take
@@ -666,43 +680,61 @@ async function gitAction(root: string, args: string[], timeout = 60_000, env: No
 // The shared memory of the paper and of any paper in a subfolder.
 const SHARED_MEMORY = `**/${MEMORY_PATHS.shared}`;
 const snapshotting = new Map<string, Promise<string>>();
-const lastSnapshotTrees = new Map<string, string>();
-export function workingTree(root: string): Promise<string> {
+const lastSnapshotTrees = new Map<string, { tree: string; key?: string }>();
+export function workingTree(root: string, verify = false): Promise<string> {
   const key = gitDir(root) || path.resolve(root);
-  const run = (snapshotting.get(key) ?? Promise.resolve('')).catch(() => '').then(() => snapshotTree(root));
+  const run = (snapshotting.get(key) ?? Promise.resolve('')).catch(() => '').then(() => snapshotTree(root, verify));
   snapshotting.set(key, run);
   void run.catch(() => undefined).finally(() => { if (snapshotting.get(key) === run) snapshotting.delete(key); });
   return run;
 }
-async function snapshotTree(root: string) {
+async function snapshotTree(root: string, verify: boolean) {
   const dir = gitDir(root), saved = dir && path.join(await stateDir(dir), 'working-index');
-  const snapshot = async (index: string, seed: string | null) => {
+  const real = await git(root, TRACKED_FLAGS);
+  const source = await new Repo(root).snapshotKeyAsync(real);
+  const previous = saved ? lastSnapshotTrees.get(saved) : undefined;
+  // Rehash after watcher events or when stat data can hide edits. Seeding
+  // without stat data lets ordinary add consult the real staged blobs for
+  // automatic CRLF conversion, which --renormalize deliberately bypasses.
+  const snapshot = async (index: string) => {
     const env = { GIT_INDEX_FILE: index };
-    if (seed !== index && !(seed && await copyIndex(seed, index))) { await fs.promises.rm(index, { force: true }); await git(root, ['read-tree', 'HEAD'], env).catch(() => git(root, ['read-tree', '--empty'], env)); }
+    // A cached working tree can have different bytes from the real index.
+    // Reuse it only while the source entries (including modes) are unchanged.
+    const reuse = !verify && index === saved && previous?.key && previous.key === savedIndexKey(index, source);
+    // Restore tracked modes after a deletion and drop cached untracked
+    // paths so add evaluates them against the current ignore rules.
+    const cached = reuse ? await git(root, TRACKED_FLAGS, env) : '';
+    if (!reuse) await fs.promises.rm(index, { force: true });
+    const modified = reuse && cached !== real
+      ? new Set((await git(root, ['diff-files', '--name-only', ...PATH_DIFF_OPTIONS, '-z'], env)).split('\0'))
+      : undefined;
+    const { input, absent, deletedAttributes } = snapshotSeed(root, real, cached, modified);
+    if (input) await gitAction(root, SEED_ENTRIES, 30_000, env, input);
+    if (absent.length) await gitAction(root, SKIP_ABSENT, 30_000, env, absent.join('\0') + '\0');
     // Writing memory is not part of the paper: the snapshot keeps the
     // committed copy, so saving a shared preference compiles nothing. Git
     // never stages it here, and a seed that had it staged is reset once:
     // resetting rewrites the index even when nothing differs. (Only a glob
     // leaves it out without failing where .papilot/ is ignored.)
-    await git(root, ['add', '-A', '--', ':/', `:(top,exclude,glob)${SHARED_MEMORY}`], env);
+    const paths = ['--', ':/', `:(top,exclude,glob)${SHARED_MEMORY}`];
+    await git(root, ['add', '--sparse', '-A', ...paths], env);
+    if (deletedAttributes.length) await gitAction(root, REMOVE_ATTRIBUTES, 30_000, env, deletedAttributes.join('\0') + '\0');
     if (await git(root, ['diff-index', '--cached', '--quiet', 'HEAD', '--', `:(top,glob)${SHARED_MEMORY}`], env).then(() => false, () => true))
       await git(root, ['reset', '-q', 'HEAD', '--', `:(top,glob)${SHARED_MEMORY}`], env).catch(() => undefined);
     // Some versions of Git replace the index on every write-tree. Reuse the
     // last tree only if Git confirms the freshly staged contents still match.
     // A missing tree (e.g. after git gc) is rebuilt just like a changed one.
-    const previous = saved && lastSnapshotTrees.get(saved);
-    if (previous && await git(root, ['diff-index', '--cached', '--quiet', '--ignore-submodules=none', previous, '--'], env).then(() => true, () => false))
-      return previous;
-    const tree = (await git(root, ['write-tree'], env)).trim();
+    const unchanged = previous && await git(root, ['diff-index', '--cached', '--quiet', '--ignore-submodules=none', previous.tree, '--'], env).then(() => true, () => false);
+    const tree = unchanged ? previous.tree : (await git(root, ['write-tree'], env)).trim();
     if (saved) {
-      lastSnapshotTrees.set(saved, tree);
+      lastSnapshotTrees.set(saved, { tree, key: index === saved ? savedIndexKey(index, source) : undefined });
       if (lastSnapshotTrees.size > 200) lastSnapshotTrees.delete(lastSnapshotTrees.keys().next().value!);
     }
     return tree;
   };
   if (saved) try {
     await fs.promises.mkdir(path.dirname(saved), { recursive: true });
-    return await snapshot(saved, fs.existsSync(saved) ? saved : dir && path.join(dir, 'index'));
+    return await snapshot(saved);
   } catch {
     // An unreadable saved index is replaced below, and so is the lock of a
     // Git process stopped while it was writing it, which no snapshot outlasts.
@@ -711,7 +743,7 @@ async function snapshotTree(root: string) {
   }
   const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'papilot-index-')), index = path.join(folder, 'index');
   try {
-    const tree = await snapshot(index, null);
+    const tree = await snapshot(index);
     if (saved) {
       const temporary = `${saved}.${randomUUID()}.tmp`;
       try { if (await copyIndex(index, temporary)) await fs.promises.rename(temporary, saved); }
@@ -839,7 +871,7 @@ export class Manuscripts extends EventEmitter {
   private stale = new Set<string>();
   // One working-tree snapshot per paper at a time; a request made meanwhile
   // waits for the next one, which sees every edit made before it was asked.
-  private snapshots = new Map<string, { current: Promise<string>; next?: Promise<string> }>();
+  private snapshots = new Map<string, { current: Promise<string>; next?: Promise<string>; verifyNext?: boolean }>();
   // Per paper, the speculative build that is running and the one wanted next.
   // The manuscript as applying a task would write it, compiling: a newer
   // prediction cancels it.
@@ -1040,16 +1072,19 @@ export class Manuscripts extends EventEmitter {
   // A view reading its manuscript (reuse) takes the last snapshot again while
   // the folder's watcher has reported no change since it began; Papilot's own
   // writes always take a new one, since their events may still be on the way.
-  private snapshot(root: string, reuse = false): Promise<string> {
+  private snapshot(root: string, reuse = false, verify = false): Promise<string> {
     const known = this.known.get(root), generation = reuse ? this.watching?.(root) : undefined;
     if (known && generation !== undefined && known.generation === generation) return Promise.resolve(known.tree);
     const entry = this.snapshots.get(root);
-    if (entry) return entry.next ??= entry.current.then(() => undefined, () => undefined).then(() => this.takeSnapshot(root));
-    return this.takeSnapshot(root);
+    if (entry) {
+      entry.verifyNext ||= verify;
+      return entry.next ??= entry.current.then(() => undefined, () => undefined).then(() => this.takeSnapshot(root, entry.verifyNext));
+    }
+    return this.takeSnapshot(root, verify);
   }
-  private takeSnapshot(root: string) {
+  private takeSnapshot(root: string, verify = false) {
     const generation = this.watching?.(root);
-    const current = workingTree(root);
+    const current = workingTree(root, verify);
     void current.then(tree => { this.known.set(root, { tree, generation }); }, () => undefined);
     this.snapshots.set(root, { current });
     void current.then(() => undefined, () => undefined).then(() => {
@@ -1108,7 +1143,7 @@ export class Manuscripts extends EventEmitter {
    *  remote branch. Nothing compiles until a view asks. */
   async observe(root: string, git: boolean) {
     if (git) this.statuses.delete(root);
-    const tree = await this.snapshot(root);
+    const tree = await this.snapshot(root, false, true);
     return `${tree}\0${gitStamp(root)}`;
   }
 
@@ -1147,7 +1182,7 @@ export class Manuscripts extends EventEmitter {
     const replace = () => previous?.abort();
     try {
       const { Builder, Repo, loadProject } = await engine(), repo = new Repo(root);
-      const tree = await this.snapshot(root), predicted = await repo.treeWithAsync(tree, files);
+      const tree = await this.snapshot(root), predicted = await previewTree(repo, tree, files);
       if (predicted === tree || stop.signal.aborted) return replace();
       await new Builder(loadProject(root, undefined, this.sessions.get(projectId)?.document), repo).build(predicted, ['full'], null, { priority: 'background', signal: stop.signal, onKey: replace });
     } catch {

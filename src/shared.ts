@@ -137,7 +137,18 @@ export interface ManuscriptUpdateSummary {
   sources?: ManuscriptUpdateSource[];
   changes?: FileEdit[];
 }
+// A silent sync can carry an earlier notification that still needs retry.
+export function pendingSyncNotification(pending: Task['pendingManuscriptSync']) {
+  return pending?.notifyPending ? pending : pending?.retryNotification;
+}
+
+export function pendingNotificationId(pending: Task['pendingManuscriptSync']) {
+  const notification = pendingSyncNotification(pending);
+  return notification?.revision ?? notification?.id ?? null;
+}
+
 export interface TaskSyncTarget {
+  pendingNotificationId?: string | null;
   taskId: string;
   title: string;
   status: TaskStatus;
@@ -159,7 +170,10 @@ export interface ManuscriptSyncMeta {
 }
 export interface PendingManuscriptSync {
   id: string;
+  /** Overrides the timeline ID when the same sync is revised in place. */
+  revision?: string;
   previousItemIds?: string[];
+  notifyPending?: boolean;
   note?: string;
   syncedAt: number;
   base: string;
@@ -174,8 +188,9 @@ export interface PendingManuscriptSync {
   diffSummary: string;
 }
 export interface TaskSyncResult {
+  pendingNotificationId?: string | null;
   taskId: string;
-  status: 'synced' | 'up_to_date' | 'conflict' | 'error';
+  status: 'synced' | 'up_to_date' | 'conflict' | 'stale' | 'error';
   error?: string;
   mode: 'context' | 'notify';
   files: string[];
@@ -248,11 +263,30 @@ export interface Task {
   queuedRuns?: QueuedRunSummary[];
   /** Additional paths included by the review engine in manuscript snapshots. */
   syncPaths?: string[];
-  /** Synced manuscript delta waiting to be injected into this task's next turn (mode: 'context'). */
-  pendingManuscriptSync?: PendingManuscriptSync | null;
+  /** Kept until the engine outcome and the corresponding timeline entry are durable. */
+  pendingSyncOperation?: {
+    id: string; fromBase: string; mode: 'context' | 'notify'; startedAt: number;
+    note?: string; sourceTaskId?: string;
+  } | null;
+  /** The current sync chip. A newer silent delta can coexist with an earlier notification awaiting retry. */
+  pendingManuscriptSync?: (PendingManuscriptSync & {
+    /** Unmerged generations when the summary covers more than one silent sync. */
+    contextEntries?: PendingManuscriptSync[];
+    retryNotification?: PendingManuscriptSync;
+  }) | null;
   /** Timestamp of the last manuscript sync into this task's worktree. */
   lastSyncedAt?: number;
 }
+export function isSyncEligibleTask(task: Task, projectPath: string): boolean {
+  return !task.archivedAt
+    && task.mode !== 'review'
+    && task.mode !== 'citations'
+    && !task.preparation
+    && task.status !== 'deleting'
+    && Boolean(task.worktree)
+    && task.worktree !== projectPath;
+}
+
 // A task the author is through with, so the saved result can offer archiving:
 // every change of its last result is decided, no comment or rejection
 // waits to go back to the agent, and what was accepted has left the task
@@ -763,8 +797,12 @@ export interface ConnectState {
 }
 
 export interface Snapshot { projects: Project[]; manuscriptNoteCounts?: Record<string, number>; tasks: Task[]; pinnedTaskIds?: string[]; requests: PendingRequest[]; runtime: RuntimeStatus; runtimes?: Partial<Record<AgentId, RuntimeStatus>>; favoriteModels?: FavoriteModel[]; allowedAgents?: AgentId[]; singlePaper?: true; host?: HostChrome; connect?: ConnectState; version: string; gitAvailable?: boolean; browserBridge?: boolean; overleaf?: OverleafState; inputHistory?: string[];
+  /** The server supports manuscript previews and cross-task sync. */
+  supportsTaskSync?: boolean;
   /** Per paper a client has open, a number that changes when its folder did. */
   paperRevisions?: Record<string, number>;
+  /** Git metadata for the receiving worktrees of an open paper. */
+  taskSyncRevisions?: Record<string, string>;
   /** Moves when a manuscript build starts, shows a pass or ends, or notes change. */
   manuscriptRevision?: number }
 // Live synchronization of a paper folder with an Overleaf project. A conflict

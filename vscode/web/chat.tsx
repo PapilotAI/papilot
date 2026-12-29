@@ -5,7 +5,9 @@ import { createConversation } from '../../src/web/conversation.tsx';
 import { ComposerDraft } from '../../src/web/composer.ts';
 import { composerHistory } from '../../src/web/input-history.ts';
 import { browserStorage } from '../../src/web/storage.ts';
-import { mergeTimeline } from '../../src/web/refresh.ts';
+import { mergeTimeline, taskSyncRevision } from '../../src/web/refresh.ts';
+import { taskSaveStatus } from '../../src/web/task-save-status.ts';
+import { TaskSyncPush } from '../../src/web/task-sync-push.tsx';
 import { t } from '../../src/web/i18n.ts';
 import type { Snapshot, Task, TimelineItem, Skill } from '../../src/shared.ts';
 import { api, command, ready, resource, resourceLink, useHost } from './bridge.ts';
@@ -38,9 +40,12 @@ function Chat() {
   }, [id]);
   if (!task || !data) return <main className="empty"><p>{t('Select a task in Papers, or start a new conversation.')}</p><button onClick={() => void command('papilot.newTask').catch(report)}>{t('New task')}</button>{(error || data?.error) && <p role="alert">{error || data?.error}</p>}</main>;
   const refresh = () => void ready().catch(report);
+  const syncRevisionKey = taskSyncRevision(data.snapshot, task);
   const recover = (action: 'prepare' | 'reconcile') => { setRecovering(true); void api(`/tasks/${task.id}/${action}`, {}).then(refresh).catch(report).finally(() => setRecovering(false)); };
   return <div className="chat-host"><header className="host-toolbar"><strong>{task.title}</strong><button onClick={() => void command('papilot.review').catch(report)}>{t('Review')}</button><button onClick={() => void command('papilot.apply').catch(report)}>{t('Apply')}</button></header>
-    <Activity key={task.id} task={task} runtimes={data.snapshot.runtimes || { codex: data.snapshot.runtime }} runtime={data.snapshot.runtimes?.[task.agent || 'codex'] || data.snapshot.runtime}
+    <Activity key={task.id} task={task} syncRevisionKey={syncRevisionKey}
+      feedback={syncRevisionKey && taskSaveStatus(task) && <TaskSyncPush task={task} snapshot={data.snapshot} revisionKey={syncRevisionKey} api={api} onSynced={refresh}/>}
+      runtimes={data.snapshot.runtimes || { codex: data.snapshot.runtime }} runtime={data.snapshot.runtimes?.[task.agent || 'codex'] || data.snapshot.runtime}
       relatedTasks={[]} onOpenTask={() => undefined} onRevealQuote={() => void command('papilot.review').catch(report)} reconnecting={false}
       onReconnect={() => void api('/reconnect', {}).then(refresh).catch(report)} skills={data.skills} composer={composer} answerDrafts={answers.current}
       items={items} loading={loading} loadError={error} retry={refresh} requests={data.snapshot.requests.filter(request => request.taskId === task.id)} refresh={refresh}

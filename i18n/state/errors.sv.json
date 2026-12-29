@@ -39,6 +39,11 @@
     "textHash": "09db6ed8cd5a6e542647c4162001c39d4f1c7f25d0309bdd4c1650c0fec6ce02",
     "model": "gemini-4-argon-medium"
   },
+  "A task ref is symbolic. Restore the original Git ref before syncing.": {
+    "revision": "7da22f8293181c013a6cee871ba5a20efe9f0d996069f76ee3b1fbcd4639447e",
+    "textHash": "b3269d464ee3f450103001cb3e2f4025fa7d019a18ca595b4739a1cdb4710054",
+    "model": "manual"
+  },
   "AI review creates PDF notes only. It cannot publish manuscript changes.": {
     "revision": "4eb2662400649f10be3dd1aa5a70a5cb0f27d0efd71ae69616d4bbeaa4234eb7",
     "textHash": "2683c3ab6800152a9051165e289b04b860d027c193e76705f801f213c5016056",
@@ -843,6 +848,11 @@
     "revision": "328af7311b116746a5968562995542a61d3c77c79e6d0e5848661992f8c09034",
     "textHash": "905a1e096e2841b64ec6be59384a6d1a99ca9c7b06c36872a4e41b0406fca871",
     "model": "gemini-4-argon-medium"
+  },
+  "Invalid notification revision.": {
+    "revision": "d97d74531f8677cceb5ff226bc1ce2f3864666b99e77f267f830c17ed07ccf84",
+    "textHash": "d86cfde3662e4ac18e2cc4b14839506f632028116fcd66a145d93f7a432e72fb",
+    "model": "manual"
   },
   "Invalid quick notes.": {
     "revision": "e9f1d81a0dd2f6cc6d85aed493813921d9b9cfeaef4928386dd77055c1308855",
@@ -1951,6 +1961,11 @@
     "revision": "c904de8f1bcac9f0adb0ee4c3d71188dafbec38379fd6bfa1507e85293bc6066",
     "textHash": "29ac76eaed5d2bd50fbb42486a3779ef96635a45e56a8326ee009f7225dd24a1",
     "model": "gemini-4-argon-medium"
+  },
+  "The task worktree HEAD has moved from its base. Preserve local commits before syncing.": {
+    "revision": "d40284be4759493b3f6ab434e1c2c14c30cd47de8d23292ed3a4c1774e7e1dc2",
+    "textHash": "a40c6215703952c317a167e52d35f7ebedb25b3e8796bbfe666488c4ca14704c",
+    "model": "gpt-6.3-astra"
   },
   "The task worktree index is locked. Wait for the other Git operation to finish and retry.": {
     "revision": "e0ac0f6ee2a3ee35280e7d85417c7879ade9d6ca66bec15d6e94cc0b5aa8bed4",

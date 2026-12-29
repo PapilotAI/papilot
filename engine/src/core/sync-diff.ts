@@ -1,4 +1,4 @@
-import type { Repo } from "./git.ts";
+import { PATH_DIFF_OPTIONS, type Repo } from "./git.ts";
 
 export interface TaskSyncPreview {
   ahead: boolean;
@@ -41,11 +41,11 @@ export function syncPatches(raw: string) {
 }
 
 export async function syncPreview(repo: Repo, base: string, tree: string, includeDiff: boolean): Promise<TaskSyncPreview> {
-  const args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-z"];
+  const args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", ...PATH_DIFF_OPTIONS, "-z"];
   const stats = (await repo.runAsync([...args, "--numstat", base, tree, "--"])).toString();
   const result: TaskSyncPreview = { ahead: Boolean(stats), base, tree, files: [], added: 0, removed: 0 };
   const patches = includeDiff && stats
-    ? syncPatches((await repo.runAsync([...args, "--raw", "-p", "-U2", base, tree, "--"])).toString())
+    ? syncPatches((await repo.runAsync([...args, "--raw", "-p", "--submodule=short", "-U2", base, tree, "--"])).toString())
     : null;
   let total = 0;
   for (const record of stats.split("\0")) {
