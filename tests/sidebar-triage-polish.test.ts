@@ -9,7 +9,7 @@ import {
   isPointerActivatedClick,
   type RowVerticalGeometry,
 } from '../src/web/sidebar-shift-guard.ts';
-import { afterArchive, canRestoreUndoFocus, sameNavigation, PausableDismissTimer, SIDEBAR_UNDO_DURATION_MS, undoButtonHandlers } from '../src/web/sidebar-undo-notice.tsx';
+import { afterArchive, canRestoreUndoFocus, sameNavigation, PausableDismissTimer, SIDEBAR_UNDO_DURATION_MS, finishUndoPointer, undoButtonHandlers, type UndoButtonPress } from '../src/web/sidebar-undo-notice.tsx';
 import {
   NoteResultsCache,
   PREFETCH_FRESH_MS,
@@ -725,38 +725,107 @@ test('a mounted secondary chat receives the winning prefetch before its obsolete
   assert.equal(snapshots.length, 2);
 });
 
+test('selecting a secondary chat during full recovery keeps the winner through obsolete and unchanged polls', async () => {
+  const store = new TimelineCacheStore();
+  const first = makeItem('a', 'first', 'Draft');
+  const interim = makeItem('a', 'reply', 'Interim reply', 2);
+  const final = { ...interim, text: 'Final reply' };
+  store.applyResponse('a', store.prepareRequest('a'), { revision: '1', items: [first] });
+  const hover = store.prepareRequest('a');
+  const secondary = new AbortController();
+  const started = gate(), recovery = gate();
+  const read = store.read('a', secondary.signal, async since => {
+    if (since) return { revision: '3', partial: true, items: [final] };
+    started.release();
+    await recovery.promise;
+    return { revision: '3', items: [first, final] };
+  }, () => 'a');
+  store.applyResponse('a', hover, { revision: '2', partial: true, items: [interim] });
+  await started.promise;
+  secondary.abort();
+  const snapshots: TimelineItem[][] = [];
+  const unsubscribe = store.subscribe('a', items => snapshots.push(items));
+  const selected = store.prepareRequest('a');
+  assert.equal(selected.since, '2');
+  assert.deepEqual(snapshots, [[first, interim]]);
+  recovery.release();
+  await read;
+  assert.deepEqual(snapshots.at(-1), [first, final]);
+  assert.equal(store.applyResponse('a', selected, { revision: '3', partial: true, items: [final] }).status, 'obsolete');
+  const winner = store.get('a');
+  const poll = store.applyResponse('a', store.prepareRequest('a'), { revision: '3', partial: true, items: [] });
+  assert.ok(poll.status === 'applied' && !poll.changed);
+  assert.equal(snapshots.at(-1), winner);
+  unsubscribe();
+});
+
+const mouseDown = { button: 0, pointerId: 1 };
+const mouseClick = { nativeEvent: { detail: 1, pointerType: 'mouse' } };
+const keyboardClick = { nativeEvent: { detail: 0 } };
+
 for (const input of ['mouse', 'Space', 'Enter']) {
   test(`Undo notice ignores a ${input} press started on the previous notice`, () => {
-    const pressed = { current: null as number | null };
+    const pressed: UndoButtonPress = {};
     const calls: number[] = [];
     const button = (seq: number) => undoButtonHandlers(pressed, seq, () => calls.push(seq));
     const press = (seq: number) => {
-      if (input === 'mouse') button(seq).onPointerDown({ button: 0 });
+      if (input === 'mouse') button(seq).onPointerDown(mouseDown);
       else button(seq).onKeyDown({ key: input === 'Space' ? ' ' : 'Enter', repeat: false, preventDefault: assert.fail });
     };
+    const click = input === 'mouse' ? mouseClick : keyboardClick;
     press(1);
     if (input === 'Space') button(2).onKeyDown({ key: ' ', repeat: true, preventDefault: assert.fail });
-    button(2).onClick();
+    button(2).onClick(click);
     assert.deepEqual(calls, []);
-    assert.equal(pressed.current, null);
+    assert.equal(pressed.pointerPressSeq, undefined);
+    assert.equal(pressed.keyboardPressSeq, undefined);
     press(2);
-    button(2).onClick();
+    button(2).onClick(click);
+    assert.deepEqual(calls, [2]);
+  });
+}
+
+for (const action of ['Undo', 'Dismiss']) {
+  test(`${action} ignores a held pointer released after notice replacement and Tab`, () => {
+    const pressed: UndoButtonPress = {};
+    const calls: number[] = [];
+    const button = (seq: number) => undoButtonHandlers(pressed, seq, () => calls.push(seq));
+    button(1).onPointerDown(mouseDown);
+    button(2).onBlur();
+    finishUndoPointer(pressed, { type: 'pointercancel', pointerId: 2 }, () => assert.fail());
+    let frame!: () => void;
+    finishUndoPointer(pressed, { type: 'pointerup', pointerId: 1 }, clear => { frame = clear; });
+    button(2).onClick(mouseClick);
+    assert.deepEqual(calls, []);
+    button(2).onPointerDown(mouseDown);
+    frame();
+    assert.equal(pressed.pointerPressSeq?.seq, 2);
+    button(2).onClick(mouseClick);
     assert.deepEqual(calls, [2]);
   });
 }
 
 test('Undo notice clears canceled presses and accepts clicks without a press', () => {
-  const pressed = { current: null as number | null };
+  const pressed: UndoButtonPress = {};
   const first = undoButtonHandlers(pressed, 1, assert.fail);
   let clicks = 0;
   const next = undoButtonHandlers(pressed, 2, () => clicks++);
-  first.onPointerDown({ button: 0 });
-  first.onPointerCancel();
-  next.onClick();
+  first.onPointerDown(mouseDown);
+  finishUndoPointer(pressed, { type: 'pointercancel', pointerId: 1 }, () => assert.fail());
+  assert.equal(pressed.pointerPressSeq, undefined);
+  next.onClick(keyboardClick);
+  first.onPointerDown(mouseDown);
+  finishUndoPointer(pressed, { type: 'pointerup', pointerId: 1 }, clear => clear());
+  assert.equal(pressed.pointerPressSeq, undefined);
   first.onKeyDown({ key: ' ', repeat: false, preventDefault: assert.fail });
   first.onBlur();
-  next.onClick();
-  assert.equal(clicks, 2);
+  next.onClick(keyboardClick);
+  first.onKeyDown({ key: ' ', repeat: false, preventDefault: assert.fail });
+  let canceled = false;
+  next.onKeyUp({ key: ' ', preventDefault: () => { canceled = true; } });
+  assert.ok(canceled);
+  next.onClick(keyboardClick);
+  assert.equal(clicks, 3);
 });
 
 test('Undo accepts only the automatic deselection on the original workspace page', () => {

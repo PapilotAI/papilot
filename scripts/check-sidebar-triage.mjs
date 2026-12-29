@@ -549,7 +549,7 @@ async function checkFailedIncrementalPrefetch() {
   }
 }
 
-async function checkPartialRace(hoverFirst, finalFirst, failRecovery = false) {
+async function checkPartialRace(hoverFirst, finalFirst, { failRecovery = false, selectDuringRecovery = false } = {}) {
   const { context, page, snapshot, holds, itemsByTask, log } = await secondaryChat('t-older');
   const chat = page.locator('[data-pane="chat:t-older"]');
   await expect(chat.getByText('Theorem 4 checked.')).toBeVisible();
@@ -557,7 +557,7 @@ async function checkPartialRace(hoverFirst, finalFirst, failRecovery = false) {
   const interim = { id: 'reply', taskId: 't-older', type: 'assistant', text: 'Interim reply.', createdAt: now };
   const final = { ...interim, text: 'Final reply.' };
   const gates = [Promise.withResolvers(), Promise.withResolvers()];
-  const recovery = Promise.withResolvers(), retry = Promise.withResolvers();
+  const recovery = Promise.withResolvers(), retry = Promise.withResolvers(), selected = Promise.withResolvers();
   const reads = () => log.items.filter(entry => entry.id === 't-older');
   try {
     for (const [index, gate] of gates.entries()) {
@@ -587,6 +587,17 @@ async function checkPartialRace(hoverFirst, finalFirst, failRecovery = false) {
       await page.waitForTimeout(1650);
       await expect(chat.getByText(interim.text)).toBeVisible();
     }
+    if (selectDuringRecovery) {
+      holds.items.set('t-older', {
+        once: true, promise: selected.promise,
+        response: { partial: true, revision: 'rev-old-3', items: [final] },
+      });
+      const row = page.locator('[data-task="t-older"]');
+      await row.locator('.task-link').press('Enter');
+      await expect(row).toHaveClass(/\bactive\b/);
+      await expect.poll(() => reads().at(-1).since).toBe('rev-old-2');
+      await expect(chat.getByText(interim.text)).toBeVisible();
+    }
     const resync = page.waitForResponse(res => res.url().endsWith('/t-older/items'));
     if (failRecovery) holds.items.set('t-older', { once: true, promise: retry.promise });
     recovery.resolve();
@@ -600,14 +611,29 @@ async function checkPartialRace(hoverFirst, finalFirst, failRecovery = false) {
       retry.resolve();
     }
     await afterRender(page);
-    assert.equal(reads().length, failRecovery ? 5 : 4);
-    assert.equal(reads().at(-1).since, '', 'conflicting deltas require a full resync');
+    assert.equal(reads()[3].since, '', 'conflicting deltas require a full resync');
+    if (selectDuringRecovery) {
+      // The full snapshot must reach the selected pane before its own read finishes.
+      await expect(chat.getByText(final.text)).toBeVisible();
+      const incremental = page.waitForResponse(res => res.url().endsWith('/t-older/items?since=rev-old-2'));
+      selected.resolve();
+      await (await incremental).finished();
+      await afterRender(page);
+      const poll = page.waitForResponse(res => res.url().endsWith('/t-older/items?since=rev-old-3'));
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await (await poll).finished();
+      await afterRender(page);
+    } else {
+      assert.equal(reads().length, failRecovery ? 5 : 4);
+      assert.equal(reads().at(-1).since, '');
+    }
     await expect(chat.getByText(final.text)).toBeVisible();
     await expect(chat.getByText(interim.text)).toHaveCount(0);
     await expect(chat.locator('.conversation-error')).toHaveCount(0);
     await expect(chat.getByText('Theorem 4 checked.')).toBeVisible();
   } finally {
     recovery.resolve();
+    selected.resolve();
     retry.resolve();
     for (const gate of gates) gate.resolve();
     await context.close();
@@ -713,7 +739,7 @@ async function checkReplacedUndo(action, input) {
       await page.keyboard.down('Space');
     } else {
       await button.hover();
-      if (input === 'mouse') await page.mouse.down();
+      if (input !== 'pause') await page.mouse.down();
       else await button.focus();
     }
     await expect(notice).toHaveAttribute('data-paused', 'true');
@@ -733,14 +759,19 @@ async function checkReplacedUndo(action, input) {
       return;
     }
 
-    if (input === 'mouse') await page.mouse.up();
-    else await page.keyboard.up('Space');
+    if (input === 'mouse+Tab') {
+      await page.keyboard.press('Tab');
+      await expect(button).not.toBeFocused();
+      assert.ok(await button.evaluate(button => button.matches(':hover')));
+    }
+    if (input === 'Space') await page.keyboard.up('Space');
+    else await page.mouse.up();
     await afterRender(page);
     assert.equal(log.archives.length, 2, `${input} release must not undo a replacement`);
     await expect(notice).toContainText('Audit appendix');
-    await expect(button).toBeFocused();
-    if (input === 'mouse') await button.click();
-    else await button.press('Space');
+    if (input !== 'mouse+Tab') await expect(button).toBeFocused();
+    if (input === 'Space') await button.press('Space');
+    else await button.click();
     await expect(notice).toHaveCount(0);
     assert.deepEqual(log.archives.slice(2), action === 'Undo' ? [{ id: 't-pointerdown', archived: false }] : []);
   } finally {
@@ -1211,7 +1242,8 @@ try {
   for (const hoverFirst of [true, false]) {
     for (const finalFirst of [true, false]) await checkPartialRace(hoverFirst, finalFirst);
   }
-  await checkPartialRace(false, false, true);
+  await checkPartialRace(false, false, { failRecovery: true });
+  await checkPartialRace(true, false, { selectDuringRecovery: true });
   await checkNoteMutation(true);
   await checkNoteMutation(false);
   await checkSelectDuringReturn(false);
@@ -1221,7 +1253,7 @@ try {
   await checkHeldPin();
   await checkReplacedUndo('Undo', 'pause');
   for (const action of ['Undo', 'Dismiss']) {
-    for (const input of ['mouse', 'Space']) await checkReplacedUndo(action, input);
+    for (const input of ['mouse', 'mouse+Tab', 'Space']) await checkReplacedUndo(action, input);
     await checkOverlappingUndo(action);
   }
   await checkArchiveDuringRename();

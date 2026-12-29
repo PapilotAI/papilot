@@ -1503,19 +1503,25 @@ function App() {
       return Boolean(candidate && candidate.status !== 'deleting');
     },
     loadTimeline: async (taskId, signal) => {
-      const applied = await readTimeline(timelineStore, taskId, signal, () => selectedRef.current, 'low');
-      if (applied.status !== 'applied') return timelineStore.get(taskId) ?? null;
-      if (selectedRef.current === taskId) {
-        if (applied.changed) setTimeline({ taskId, items: applied.items });
-        setTimelineError(err => err.taskId === taskId && !err.message ? err : { taskId, message: '' });
-        setItemsLoading(false);
-      }
-      return applied.items;
+      await readTimeline(timelineStore, taskId, signal, () => selectedRef.current, 'low');
+      return timelineStore.get(taskId) ?? null;
     },
     loadNoteResults: async (taskId, items, meta, signal) => {
       await noteResultsCache.read(taskId, noteResultsCacheKey(items, meta), signal);
     },
   }));
+  // Recovery can finish in a different reader after a secondary chat becomes
+  // selected. Even an obsolete or empty delta must render the cache winner.
+  const syncSelectedTimeline = useCallback((taskId: string) => {
+    if (selectedRef.current !== taskId) return;
+    const items = timelineStore.get(taskId);
+    if (!items) return;
+    setTimeline(current => current.taskId === taskId && current.items === items ? current : { taskId, items });
+    if (!timelineStore.needsResync(taskId)) {
+      setTimelineError(error => error.taskId === taskId && !error.message ? error : { taskId, message: '' });
+    }
+    setItemsLoading(false);
+  }, [timelineStore]);
   const refreshTimeline = useCallback(async (selection: string): Promise<void> => {
     if (selectedRef.current === selection && !timelineStore.has(selection)) setItemsLoading(true);
     try {
@@ -1524,22 +1530,16 @@ function App() {
         const outcome = await pendingPrefetch;
         if (selectedRef.current !== selection) return;
         if (outcome?.ok === false) throw outcome.error;
-        const prefetched = timelineStore.get(selection);
-        if (outcome?.ok && prefetched && !timelineStore.needsResync(selection)) {
-          setTimeline(current => current.taskId === selection && current.items === prefetched ? current : { taskId: selection, items: prefetched });
-          setTimelineError(error => error.taskId === selection && !error.message ? error : { taskId: selection, message: '' });
+        if (outcome?.ok && timelineStore.has(selection) && !timelineStore.needsResync(selection)) {
+          syncSelectedTimeline(selection);
           return;
         }
       }
-      await timelineRequest.run(selection, signal => readTimeline(timelineStore, selection, signal, () => selectedRef.current), applied => {
-        if (applied.status === 'applied' && selectedRef.current === selection) {
-          if (applied.changed) setTimeline({ taskId: selection, items: applied.items });
-          setTimelineError(error => error.taskId === selection && !error.message ? error : { taskId: selection, message: '' });
-        }
-      });
+      await timelineRequest.run(selection, signal => readTimeline(timelineStore, selection, signal, () => selectedRef.current),
+        () => syncSelectedTimeline(selection));
     } catch (e) { if (selectedRef.current === selection) setTimelineError({ taskId: selection, message: e instanceof Error ? e.message : String(e) }); }
     finally { if (selectedRef.current === selection) setItemsLoading(false); }
-  }, [timelineRequest, taskPrefetcher, timelineStore]);
+  }, [timelineRequest, taskPrefetcher, timelineStore, syncSelectedTimeline]);
   const refresh = useCallback(async (fresh = false) => {
     try {
       if (fresh) snapshotRequest.cancel();
@@ -1696,11 +1696,17 @@ function App() {
   useEffect(() => {
     taskPrefetcher.onTaskSelected(selected);
     browserStorage.setItem('papilot:task', selected);
-    setTimeline({ taskId: selected, items: timelineStore.get(selected) || [] });
-    setItemsLoading(Boolean(selected && !timelineStore.has(selected)));
+    const cached = timelineStore.has(selected);
+    if (!cached) setTimeline({ taskId: selected, items: [] });
+    setItemsLoading(Boolean(selected && !cached));
+    const unsubscribe = selected ? timelineStore.subscribe(selected, () => syncSelectedTimeline(selected), {
+      onError: message => {
+        if (selectedRef.current === selected) setTimelineError({ taskId: selected, message });
+      },
+    }) : undefined;
     if (selected && snapshotRef.current?.tasks.some(t => t.id === selected)) void refreshTimeline(selected);
-    return () => timelineRequest.cancel();
-  }, [selected, refreshTimeline, timelineRequest, taskPrefetcher, timelineStore]);
+    return () => { unsubscribe?.(); timelineRequest.cancel(); };
+  }, [selected, refreshTimeline, timelineRequest, taskPrefetcher, timelineStore, syncSelectedTimeline]);
   const task = state?.tasks.find(t => t.id === selected);
   const demoRunning = isPlayground && state?.tasks.some(task => task.status === 'running' || task.status === 'building');
   useEffect(() => {

@@ -1,5 +1,6 @@
 import { createPortal } from 'react-dom';
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { isPointerActivatedClick } from './sidebar-shift-guard.ts';
 import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
 
@@ -127,13 +128,28 @@ export class PausableDismissTimer {
   }
 }
 
-// A button can keep focus while React replaces its notice between press and
-// click. Let the native click activate it only if the press still belongs to it.
-export function undoButtonHandlers(pressedSeq: RefObject<number | null>, seq: number, activate: () => void) {
-  const reset = () => { pressedSeq.current = null; };
+export interface UndoButtonPress {
+  pointerPressSeq?: { seq: number; pointerId: number };
+  keyboardPressSeq?: number;
+}
+
+// A release outside the button won't produce a click on it. Keep the original
+// press through the native click, without clearing a new press on the next frame.
+export function finishUndoPointer(press: UndoButtonPress, event: Pick<PointerEvent, 'type' | 'pointerId'>, afterClick: (clear: () => void) => void) {
+  const pointer = press.pointerPressSeq;
+  if (!pointer || pointer.pointerId !== event.pointerId) return;
+  if (event.type === 'pointercancel') press.pointerPressSeq = undefined;
+  else afterClick(() => {
+    if (press.pointerPressSeq === pointer) press.pointerPressSeq = undefined;
+  });
+}
+
+// React can reuse a button across notices. Tab cancels keyboard activation
+// but the browser still sends a click when the held pointer is released.
+export function undoButtonHandlers(press: UndoButtonPress, seq: number, activate: () => void) {
   return {
-    onPointerDown(event: Pick<PointerEvent, 'button'>) {
-      if (event.button === 0) pressedSeq.current = seq;
+    onPointerDown(event: Pick<PointerEvent, 'button' | 'pointerId'>) {
+      if (event.button === 0) press.pointerPressSeq = { seq, pointerId: event.pointerId };
     },
     onKeyDown(event: Pick<KeyboardEvent, 'key' | 'repeat' | 'preventDefault'>) {
       if (event.key !== ' ' && event.key !== 'Enter') return;
@@ -142,15 +158,21 @@ export function undoButtonHandlers(pressedSeq: RefObject<number | null>, seq: nu
         if (event.key === 'Enter') event.preventDefault();
         return;
       }
-      pressedSeq.current = seq;
+      press.keyboardPressSeq = seq;
     },
-    onBlur: reset,
-    onPointerCancel: reset,
-    onClick() {
-      const pressed = pressedSeq.current;
-      reset();
+    onKeyUp(event: Pick<KeyboardEvent, 'key' | 'preventDefault'>) {
+      if (event.key !== ' ' && event.key !== 'Enter') return;
+      if (event.key === ' ' && press.keyboardPressSeq !== undefined && press.keyboardPressSeq !== seq) event.preventDefault();
+      press.keyboardPressSeq = undefined;
+    },
+    onBlur() { press.keyboardPressSeq = undefined; },
+    onClick({ nativeEvent }: { nativeEvent: { detail: number; pointerType?: string } }) {
+      const pointer = isPointerActivatedClick(nativeEvent);
+      const pressed = pointer ? press.pointerPressSeq?.seq : press.keyboardPressSeq;
+      if (pointer) press.pointerPressSeq = undefined;
+      else press.keyboardPressSeq = undefined;
       // Assistive technology can send a click without a preceding press.
-      if (pressed === null || pressed === seq) activate();
+      if (pressed === undefined || pressed === seq) activate();
     },
   };
 }
@@ -180,14 +202,27 @@ export function SidebarUndoNotice({
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const noticeRef = useRef<HTMLDivElement>(null);
-  const undoPress = useRef<number | null>(null);
-  const dismissPress = useRef<number | null>(null);
+  const undoPress = useRef<UndoButtonPress>({});
+  const dismissPress = useRef<UndoButtonPress>({});
   const timerRef = useRef<PausableDismissTimer | null>(null);
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
   const paused = hovered || focused || busy;
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+
+  useEffect(() => {
+    const finish = (event: PointerEvent) => {
+      finishUndoPointer(undoPress.current, event, requestAnimationFrame);
+      finishUndoPointer(dismissPress.current, event, requestAnimationFrame);
+    };
+    window.addEventListener('pointerup', finish, true);
+    window.addEventListener('pointercancel', finish, true);
+    return () => {
+      window.removeEventListener('pointerup', finish, true);
+      window.removeEventListener('pointercancel', finish, true);
+    };
+  }, []);
 
   useLayoutEffect(() => {
     // React can reuse the focused, hovered buttons for the next archive.
@@ -255,7 +290,7 @@ export function SidebarUndoNotice({
           className="sidebar-undo-button"
           disabled={busy}
           aria-busy={busy || undefined}
-          {...undoButtonHandlers(undoPress, notice.seq, () => onUndo(notice))}
+          {...undoButtonHandlers(undoPress.current, notice.seq, () => onUndo(notice))}
         >
           {t('Undo')}
         </button>
@@ -265,7 +300,7 @@ export function SidebarUndoNotice({
           aria-label={t('Dismiss')}
           title={t('Dismiss')}
           disabled={busy}
-          {...undoButtonHandlers(dismissPress, notice.seq, () => onDismiss('manual'))}
+          {...undoButtonHandlers(dismissPress.current, notice.seq, () => onDismiss('manual'))}
         >
           <Icon name="close" size={13}/>
         </button>
