@@ -2438,6 +2438,11 @@
     "textHash": "507755c39b2ed3a786f177354cbb88db54104bcade0c0ce8797c7886370563bb",
     "model": "gemini-4-neon"
   },
+  "Discard": {
+    "revision": "595826a2b631c252848991a0689ab7b295faafd2cf5cbc89c9748156b91f130a",
+    "textHash": "a5808fd95afc6426d8fe972749b2f4607fd3cf900aeb8c9c897d14a59bcfbd61",
+    "model": "gemini-4-neon-medium"
+  },
   "Discard all changes": {
     "revision": "8abb188e0d53c45c24e5cae00d81c4753f3b7571cb815a0082118419d96af7a1",
     "textHash": "20e853b18a6b2b7fbb6f01ad090e46edadf3ca9fc986146bd920df66d14c55c6",
@@ -4912,6 +4917,11 @@
     "textHash": "1c910fde42a476cd697963a34a943f1647e7b684194652654fc703b68e261bd2",
     "model": "gemini-4-argon-medium"
   },
+  "Opening sign-in…": {
+    "revision": "73de242204168e8d11b5fbb4fa0703ccb6b9879f8176fb2de03b88c4d93cedbb",
+    "textHash": "987085ee8ad66aef6343749ddc8c17499333088d0981cc45dc7ebb75eef40b4c",
+    "model": "gemini-4-neon-medium"
+  },
   "Opening the PDF…": {
     "revision": "8b6a6fd28242f685d8dd88f060df4057f4f0ddbb4bc09974e4d5cd5008ce2884",
     "textHash": "25e374ec4eaa967f86d08f5ba17751b36938cb49c3e363253ef887b61df88270",
@@ -7101,6 +7111,11 @@
     "textHash": "9b339a20fc6fe9fe2ecd68308b221fcf55861c6eabde6dc002098139e2ef171b",
     "model": "gemini-4-argon-medium"
   },
+  "Sign in again to save your changes.": {
+    "revision": "50ff213fee3507934ccc5f6d54b8b8a347db321445b22d058cf1069078acb8b1",
+    "textHash": "3a0cdad77696a268a2a34448e5de89cccdae56ba6941fc0d1d54efc8a2d27ba0",
+    "model": "gemini-4-neon-medium"
+  },
   "Sign in as the user running Papilot, then restart Papilot.": {
     "revision": "cdcd1d3813411ffba1153f37211b3daec72d6e31256f63124011c9171de336a6",
     "textHash": "02e2cbd49daf2cbeaabd46d04c5b55850c4351f79dd0d9bc32953bc05bb7bbd8",
@@ -7110,6 +7125,16 @@
     "revision": "4c5216254052db20bca5a8b1276615e33557e68c683ceea4fa10da36b869a42c",
     "textHash": "a0a90a16f69805778fe8d7f4804193d2e4b30b6ff801a4a38307bc13ad2172e9",
     "model": "gemini-4-argon-medium"
+  },
+  "Sign in instead": {
+    "revision": "6b6e545c86a21dc3ec564855b905788f7829b036868ace936460988d2881cd20",
+    "textHash": "0856f3df2142be3ee2e71994446bbc09838781b9fff9436263f60d844d1d319e",
+    "model": "gemini-4-neon-medium"
+  },
+  "Sign in now? Your unsaved text will be lost.": {
+    "revision": "d9e21b645e39d76007973aeead8491e5a9770c1b8ad4a4a82a324ca11984fbae",
+    "textHash": "fcfdc2221df840e4832bd23ad2a94a07facd0021fa77b8e8c62047e40b59773e",
+    "model": "gemini-4-neon-medium"
   },
   "Sign in on the Papilot host to continue.": {
     "revision": "c037a956f05f92b07b545b1e9208e65eeae7a3c0ce75da74cf2aa452cd34ee9e",
@@ -7131,6 +7156,21 @@
     "textHash": "25e27a61557c7e82dde4b23e4bff1921578cbbf225d8c62e05344f4cbd0e8d37",
     "model": "manual"
   },
+  "Sign out now? Your unsaved text will be lost.": {
+    "revision": "2e1bae7023a1aaacce948d0956c613c81cf7a8f319c9e46c500cfb01f0759e50",
+    "textHash": "3e1c646444f29ffbbbc1f7f51912be12be811e60f4377bebf597f842eb7e1d3c",
+    "model": "gemini-4-neon-medium"
+  },
+  "Sign-in did not complete. Please try again.": {
+    "revision": "0a5d702890a5ea0890c2280f96b2d6366fe54946ab32c1903dd4d3bc54f1e5dd",
+    "textHash": "ba6a4da471aa985de6fe88574707c7efd44b4917c016b0b3ac91a27dbb19c980",
+    "model": "gemini-4-neon-medium"
+  },
+  "Sign-in is not available in this browser.": {
+    "revision": "2a5d26928dc8dafa928aa28584e5496092454a72c8c1ab5508c6328ccc297e96",
+    "textHash": "2db4d13bdd07bdc8f376fe64bdbf8bc171948d262301dfc257024b76412ee67d",
+    "model": "gemini-4-neon-medium"
+  },
   "Sign-in not checked": {
     "revision": "168170469879e1ebaf750d3456aed322b7cdd58d49629a6e0d9f640a50d28170",
     "textHash": "729e663832493b4725f2be5f94cbdf7b38439ef16dd15d7707cd2ffa4080d490",
@@ -7145,6 +7185,11 @@
     "revision": "0ff8b802a4b7653def0802cdadd73e61d28406f2fc5f70927b4caa828d1a2af9",
     "textHash": "1d7f7973d0747ed856d6526d2993e50be935234d59dd8a4fb96fbe7cb2540786",
     "model": "gemini-4-argon-medium"
+  },
+  "Signed in as {email}": {
+    "revision": "cafe3891d521b2d6cb80737e772a0f88883b14576aee85815dfdff5ecc186b32",
+    "textHash": "0c7769346d6bcade7a22bd34ae1bb2d2e094ee6c972d54b62cb8ba1ed1ef999c",
+    "model": "gemini-4-neon-medium"
   },
   "Signed in to this remote workspace.": {
     "source": "3552e9a2d542622da02479070492d7a44f5af6228207b8df0908b24ad6a46644",
@@ -8846,6 +8891,11 @@
     "textHash": "f7bcd548654ee3055b8aa291d6587649764ac8af1bb81d92d9cf81fae12f931e",
     "model": "Gemini 4 Carbon (Medium)"
   },
+  "With a Papilot account, you can edit your comments on any device, and the author sees your email address with them.": {
+    "revision": "3996cb3b81971b3da8eeaf18319c9a818b305b80e8d79b72df7923dd2757a92c",
+    "textHash": "986ea05f666bb6cb3b13f9e7d6c133fb3c509499d5646a332f5f9a80fbc2b226",
+    "model": "gemini-4-neon-medium"
+  },
   "With review feedback": {
     "revision": "4d975df3dee828f084a9afd8c5db9ec1febefce9943b76459819ab41bdae34ee",
     "textHash": "c24482ec1e6b1fcb988a26b2f0b4b8a642dbbd38708194736b9fd269cca29c54",
@@ -8966,15 +9016,45 @@
     "textHash": "21454b97e4351918c6337869cccb4c67670870f36587210bdd5c08aac735c9d2",
     "model": "gemini-4-argon-medium"
   },
+  "You were signed out. Sign in again to edit your comments.": {
+    "revision": "0f7790699477c134ba66bf5d3ffa93522ab9c0a7cbf2fb92a4f7f6408cfdc3d0",
+    "textHash": "e3ad1e8aa156bd4c908d4580fcaed114e19eda6e7b35d202c662c7f2f80b8cda",
+    "model": "gemini-4-neon-medium"
+  },
   "You, {time}": {
     "revision": "bec8fcc1a225979f1fa6da7b1088b12b90985beafb3ce14e233af208393c927f",
     "textHash": "d15044f526c35d2286c5902458a702b1c60a52859c5bfcbfa6f54ece61f2f74d",
     "model": "gemini-4-argon-medium"
   },
+  "Your account": {
+    "revision": "311c33c941869f724cdad48a3c66f3c4167885bd323ec4981d67bbf838517d28",
+    "textHash": "13b28045afff81b87b78287271802097a8b84b00c12dab3b023df01803a9aca1",
+    "model": "gemini-4-neon-medium"
+  },
+  "Your comment is not saved yet.": {
+    "revision": "e8f1ddb2e06793d1d3bf87e3cbbf18df553ab1c956bc1c765b2c23e15b7b4331",
+    "textHash": "86aa7673b2be8ccf917e788b5f4a28f6ee430e12bff384fa8248ee64ebb2c385",
+    "model": "gemini-4-neon-medium"
+  },
+  "Your comments can be edited in this browser only.": {
+    "revision": "5f9adad02b6ed0bb182415a1a50a16389cca7ce88da710913b23f8881eb2a227",
+    "textHash": "0e761cccc46b5eadb6f2bc2fd1397946e483fffeb706f9c096d8edcf7ac971e8",
+    "model": "gemini-4-neon-medium"
+  },
+  "Your comments stay with the paper. Sign in again to edit them.": {
+    "revision": "2483a553e87022614f9907cf3118983423b1084785ff51ee159a2eb3e80c43c7",
+    "textHash": "148a0d4696d0e18660aa82c10563078a5cb3f07c1bd952d013461db21f40774a",
+    "model": "gemini-4-neon-medium"
+  },
   "Your document compiled successfully. It is ready for editing.": {
     "revision": "bda25269422c55f7d7dfd9a1e8a6306eb3e1ee49098f583eacd4d97951fa1ae1",
     "textHash": "7a85ee1b0c90ca1356acb5fc0c1bdc5f87bf10d1d08f51f949c977a70dc9cc55",
     "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Your name and account": {
+    "revision": "d1796152a86e6c107d0851e3dae40110421c03c1646d90fa54dafdce8e54d265",
+    "textHash": "deb95eb1f0650532ffa04f89d4bd1cb4a55c5ddde578e76f716575893a76b1c2",
+    "model": "gemini-4-neon-medium"
   },
   "Your note": {
     "revision": "08a3c09799bd6abd8746800cd2cd5766ce3b235d79c7edcdba8f80f9f80658a0",
