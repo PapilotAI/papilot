@@ -3,7 +3,7 @@ import test from 'node:test';
 import { EditorState, type TransactionSpec } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import { getSearchQuery, replaceAll, SearchQuery, setSearchQuery } from '@codemirror/search';
-import { sourceMatches, sourceSearch, stepMatch } from '../src/web/source-search.ts';
+import { replaceAllMatches, sourceMatches, sourceSearch, stepMatch } from '../src/web/source-search.ts';
 
 function editor(doc: string, query: SearchQuery) {
   let state = EditorState.create({ doc, extensions: sourceSearch });
@@ -69,6 +69,30 @@ test('zero-width regex navigation wraps and replacement advances past the insert
   assert.ok(stepMatch(capture, 'next'));
   assert.ok(stepMatch(capture, 'replace'));
   assert.equal(capture.state.doc.toString(), '\\textbf{alpha} beta');
+
+  // Multiline negative and positive lookbehinds keep full-document context.
+  const negLookbehind = editor('a\nbc', new SearchQuery({ search: '(?<!a\\nb)c', regexp: true, replace: 'X' }));
+  negLookbehind.dispatch({ selection: { anchor: 2 } });
+  assert.equal(stepMatch(negLookbehind, 'next'), false);
+  assert.equal(stepMatch(negLookbehind, 'replace'), false);
+  assert.equal(negLookbehind.state.doc.toString(), 'a\nbc');
+
+  const posLookbehind = editor('a\nbc', new SearchQuery({ search: '(?<=a\\nb)c', regexp: true, replace: 'X' }));
+  posLookbehind.dispatch({ selection: { anchor: 2 } });
+  assert.ok(stepMatch(posLookbehind, 'next'));
+  assert.deepEqual([posLookbehind.state.selection.main.from, posLookbehind.state.selection.main.to], [3, 4]);
+  assert.ok(stepMatch(posLookbehind, 'replace'));
+  assert.equal(posLookbehind.state.doc.toString(), 'a\nbX');
+
+  // Unmatched optional captures expand to empty string in both Replace and Replace All.
+  const optionalSingle = editor('b', new SearchQuery({ search: '(a)?b', regexp: true, replace: '<$1>' }));
+  assert.ok(stepMatch(optionalSingle, 'next'));
+  assert.ok(stepMatch(optionalSingle, 'replace'));
+  assert.equal(optionalSingle.state.doc.toString(), '<>');
+
+  const optionalAll = editor('b ab', new SearchQuery({ search: '(a)?b', regexp: true, replace: '<$1>' }));
+  assert.ok(replaceAllMatches(optionalAll));
+  assert.equal(optionalAll.state.doc.toString(), '<> <a>');
 });
 
 test('source counts use CodeMirror word, case and regexp semantics', () => {

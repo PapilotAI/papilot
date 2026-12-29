@@ -54,9 +54,13 @@ function expandRegexReplacement(replace: string, match?: RegExpExecArray) {
   });
 }
 
+const HAS_LOOKBEHIND = /\(\?<[=!]/;
+const NEEDS_LINE_CONTEXT = /\^|\\[bBn]|\(\?[=!]/;
+
 // CodeMirror's backward search slices at the caret (creating fake `$` matches),
-// and its forward/replace cursor can skip or stall on zero-width regex matches
-// such as `^`, `$`, `(?=\n)`, and `(?<=\n)`. Handle regex stepping directly.
+// its forward/replace cursor can skip or stall on zero-width regex matches
+// (`^`, `$`, `(?=\n)`, `(?<=\n)`), and its replaceAll turns unmatched optional
+// captures into "undefined". Handle regex stepping and replaceAll directly.
 export function stepMatch(view: EditorView, action: 'next' | 'previous' | 'replace') {
   const { state } = view, query = getSearchQuery(state);
   const command = action === 'next' ? findNext : action === 'previous' ? findPrevious : replaceNext;
@@ -83,9 +87,11 @@ export function stepMatch(view: EditorView, action: 'next' | 'previous' | 'repla
     return true;
   }
 
-  // Start one character before the current line so `\n` lookbehinds/lookaheads
-  // have full surrounding context without scanning from the top of the file.
-  const scanFrom = Math.max(0, state.doc.lineAt(from).from - 1);
+  // Lookbehinds need full-document context; anchored/lookahead patterns need
+  // the surrounding line; ordinary regexes scan directly from the caret.
+  const scanFrom = HAS_LOOKBEHIND.test(query.search)
+    ? 0
+    : NEEDS_LINE_CONTEXT.test(query.search) ? Math.max(0, state.doc.lineAt(from).from - 1) : from;
   const cursor = query.getCursor(state, scanFrom);
   let current: RegexMatch | undefined;
   let next: RegexMatch | undefined;
@@ -125,6 +131,21 @@ export function stepMatch(view: EditorView, action: 'next' | 'previous' | 'repla
     selection: { anchor: next.from, head: next.to },
     scrollIntoView: true, userEvent: 'select.search',
   });
+  return true;
+}
+
+export function replaceAllMatches(view: EditorView) {
+  const { state } = view, query = getSearchQuery(state);
+  if (!query.valid || state.readOnly) return false;
+  if (!query.regexp) return replaceAll(view);
+  const changes: { from: number; to: number; insert: ReturnType<EditorState['toText']> }[] = [];
+  const cursor = query.getCursor(state);
+  for (let m = cursor.next(); !m.done; m = cursor.next()) {
+    const value = m.value as RegexMatch;
+    changes.push({ from: value.from, to: value.to, insert: state.toText(expandRegexReplacement(query.replace, value.match)) });
+  }
+  if (!changes.length) return false;
+  view.dispatch({ changes, userEvent: 'input.replace.all' });
   return true;
 }
 
@@ -219,7 +240,7 @@ export function sourceSearchPanel(view: EditorView): Panel {
   const next = button(t('Next match'), () => nextMatch(view), 'M12 5v14m7-7-7 7-7-7');
   const close = button(t('Close search'), () => closeSearchPanel(view), 'M6 6l12 12M6 18 18 6');
   const single = button(t('Replace'), () => stepMatch(view, 'replace'));
-  const all = button(t('Replace all'), () => replaceAll(view));
+  const all = button(t('Replace all'), () => replaceAllMatches(view));
   row.append(disclosure, find, matchCase, word, regex, count, previous, next, close);
   replacement.append(replace, single, all);
 
@@ -237,7 +258,7 @@ export function sourceSearchPanel(view: EditorView): Panel {
       if (query.valid) (event.shiftKey ? previousMatch : nextMatch)(view);
     } else if (event.key === 'Enter' && event.target === replace) {
       if (query.valid && !view.state.readOnly) {
-        if (event.altKey && (event.ctrlKey || event.metaKey)) replaceAll(view);
+        if (event.altKey && (event.ctrlKey || event.metaKey)) replaceAllMatches(view);
         else stepMatch(view, 'replace');
       }
     } else return;
