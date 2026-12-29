@@ -342,7 +342,7 @@ function docLines(doc: Text): string[] {
   return lines;
 }
 
-const MYERS_HALF_LIMIT = 4096;
+const MYERS_HALF_LIMIT = 512;
 
 // Linear-space Myers (1986 §4b) middle-snake search: O(N + M) memory and exact
 // shortest-edit-script alignment for large insertions, blank lines and repeated lines.
@@ -385,11 +385,16 @@ function findMiddleSnake(a: string[], b: string[], a0: number, a1: number, b0: n
   return null;
 }
 
-// Exact O((N + M) log min(N, M)) longest common contiguous line run via
-// binary search and double-modulus 52-bit rolling hash (zero sampling).
-function longestCommonRun(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number) {
+// Exact deterministic O(N + M) longest common contiguous line run via a
+// Suffix Automaton built on the shorter range — zero hashing, zero collisions,
+// and linear worst-case time even on all-identical lines.
+function longestCommonRun(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number): { a: number; b: number; len: number } | null {
   const n = a1 - a0, m = b1 - b0;
   if (!n || !m) return null;
+  if (n > m) {
+    const swapped = longestCommonRun(b, a, b0, b1, a0, a1);
+    return swapped ? { a: swapped.b, b: swapped.a, len: swapped.len } : null;
+  }
   const ids = new Map<string, number>();
   let nextId = 1;
   const idOf = (line: string) => {
@@ -397,82 +402,64 @@ function longestCommonRun(a: string[], b: string[], a0: number, a1: number, b0: 
     if (id === undefined) { id = nextId++; ids.set(line, id); }
     return id;
   };
-  const seqA = new Int32Array(n), seqB = new Int32Array(m);
-  for (let i = 0; i < n; i++) seqA[i] = idOf(a[a0 + i]);
-  for (let j = 0; j < m; j++) seqB[j] = idOf(b[b0 + j]);
-
-  const M1 = 67_108_859, M2 = 67_108_879, B1 = 1_000_003, B2 = 1_000_033;
-  const equalRun = (ia: number, ib: number, len: number) => {
-    for (let t = 0; t < len; t++) if (seqA[ia + t] !== seqB[ib + t]) return false;
-    return true;
-  };
-  const equalSeqA = (i1: number, i2: number, len: number) => {
-    for (let t = 0; t < len; t++) if (seqA[i1 + t] !== seqA[i2 + t]) return false;
-    return true;
-  };
-  const findOfLength = (len: number): { a: number; b: number } | null => {
-    let pow1 = 1, pow2 = 1;
-    for (let t = 1; t < len; t++) { pow1 = (pow1 * B1) % M1; pow2 = (pow2 * B2) % M2; }
-    const table = new Map<number, number | number[]>();
-    let h1 = 0, h2 = 0;
-    for (let i = 0; i < n; i++) {
-      if (i >= len) {
-        h1 = (h1 - (seqA[i - len] * pow1) % M1 + M1) % M1;
-        h2 = (h2 - (seqA[i - len] * pow2) % M2 + M2) % M2;
-      }
-      h1 = (h1 * B1 + seqA[i]) % M1;
-      h2 = (h2 * B2 + seqA[i]) % M2;
-      if (i >= len - 1) {
-        const start = i - len + 1;
-        const key = h1 * M2 + h2;
-        const existing = table.get(key);
-        if (existing === undefined) {
-          table.set(key, start);
-        } else if (typeof existing === 'number') {
-          if (!equalSeqA(existing, start, len)) table.set(key, [existing, start]);
-        } else if (!existing.some(prev => equalSeqA(prev, start, len))) {
-          existing.push(start);
+  interface SamState { len: number; link: number; endPos: number; next: Map<number, number> }
+  const states: SamState[] = [{ len: 0, link: -1, endPos: -1, next: new Map() }];
+  let last = 0;
+  for (let i = 0; i < n; i++) {
+    const c = idOf(a[a0 + i]);
+    const cur = states.length;
+    states.push({ len: states[last].len + 1, link: 0, endPos: i, next: new Map() });
+    let p = last;
+    while (p !== -1 && !states[p].next.has(c)) {
+      states[p].next.set(c, cur);
+      p = states[p].link;
+    }
+    if (p !== -1) {
+      const q = states[p].next.get(c)!;
+      if (states[p].len + 1 === states[q].len) {
+        states[cur].link = q;
+      } else {
+        const clone = states.length;
+        states.push({ len: states[p].len + 1, link: states[q].link, endPos: states[q].endPos, next: new Map(states[q].next) });
+        while (p !== -1 && states[p].next.get(c) === q) {
+          states[p].next.set(c, clone);
+          p = states[p].link;
         }
+        states[q].link = states[cur].link = clone;
       }
     }
-    h1 = 0; h2 = 0;
-    for (let j = 0; j < m; j++) {
-      if (j >= len) {
-        h1 = (h1 - (seqB[j - len] * pow1) % M1 + M1) % M1;
-        h2 = (h2 - (seqB[j - len] * pow2) % M2 + M2) % M2;
-      }
-      h1 = (h1 * B1 + seqB[j]) % M1;
-      h2 = (h2 * B2 + seqB[j]) % M2;
-      if (j >= len - 1) {
-        const startB = j - len + 1;
-        const entry = table.get(h1 * M2 + h2);
-        if (entry === undefined) continue;
-        if (typeof entry === 'number') {
-          if (equalRun(entry, startB, len)) return { a: a0 + entry, b: b0 + startB };
-        } else {
-          for (const ia of entry) {
-            if (equalRun(ia, startB, len)) return { a: a0 + ia, b: b0 + startB };
-          }
-        }
-      }
-    }
-    return null;
-  };
-
-  let lo = 1, hi = Math.min(n, m);
-  let best: { a: number; b: number; len: number } | null = null;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const hit = findOfLength(mid);
-    if (hit) { best = { ...hit, len: mid }; lo = mid + 1; }
-    else hi = mid - 1;
+    last = cur;
   }
-  return best;
+
+  let v = 0, len = 0, bestLen = 0, bestEndA = -1, bestEndB = -1;
+  for (let j = 0; j < m; j++) {
+    const c = ids.get(b[b0 + j]);
+    if (c === undefined) { v = 0; len = 0; continue; }
+    while (v !== 0 && !states[v].next.has(c)) {
+      v = states[v].link;
+      len = states[v].len;
+    }
+    const to = states[v].next.get(c);
+    if (to !== undefined) {
+      v = to;
+      len++;
+      if (len > bestLen) {
+        bestLen = len;
+        bestEndA = states[v].endPos;
+        bestEndB = j;
+      }
+    } else {
+      v = 0;
+      len = 0;
+    }
+  }
+  if (!bestLen) return null;
+  return { a: a0 + bestEndA - bestLen + 1, b: b0 + bestEndB - bestLen + 1, len: bestLen };
 }
 
 // Anchor split used only when edit distance exceeds 2 * MYERS_HALF_LIMIT (8,192):
 // aligns unique common lines via LIS first, then exact longest common contiguous
-// line run via rolling hash so interior repeated anchors are never skipped.
+// line run via Suffix Automaton so repeated/colliding interior anchors stay linear and exact.
 function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[], depth: number) {
   if (depth >= 32) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
   const posA = new Map<string, number>(), posB = new Map<string, number>();

@@ -213,6 +213,21 @@ test('problem positions survive whole-document draft restoration across file swi
     .update({ effects: setProblemLines.of([50, 61]) }).state
     .update({ changes: { from: 0, to: collideBase.length, insert: collideDraft }, userEvent: 'input.replace' }).state;
   assert.deepEqual(collideRestored.field(problemPositions).positions.map(pos => collideRestored.doc.lineAt(pos).number), [9013, 9024]);
+
+  // Large all-repeated documents stay linear instead of turning quadratic.
+  const repN = 40_000;
+  const repBase = Array(repN).fill('a').join('\n');
+  const repDraft = [...Array(repN / 4).fill('b'), ...Array(repN / 2).fill('a'), ...Array(repN / 4).fill('b')].join('\n');
+  const repInitial = EditorState.create({ doc: repBase, extensions: [problemPositions] })
+    .update({ effects: setProblemLines.of([1, repN / 2]) }).state;
+  const repStarted = performance.now();
+  const repRestored = repInitial.update({
+    changes: { from: 0, to: repBase.length, insert: repDraft },
+    userEvent: 'input.replace',
+  }).state;
+  const repElapsed = performance.now() - repStarted;
+  assert.ok(repElapsed < 500, `40k repeated-line restore stayed linear (took ${repElapsed.toFixed(1)}ms)`);
+  assert.deepEqual(repRestored.field(problemPositions).positions.map(pos => repRestored.doc.lineAt(pos).number), [10_001, 30_000]);
 });
 
 test('overview search marks keep full-document literal, NFKD and regex semantics without boundary artifacts', () => {
