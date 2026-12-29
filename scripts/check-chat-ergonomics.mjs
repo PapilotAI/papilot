@@ -382,6 +382,55 @@ async function privateFailure({ Store, Workspace, ClaudeAgent, InertAgent, temp 
   } finally { workspace.close(); store.close(); }
 }
 
+async function privateAssistant({ Store, Workspace, ClaudeAgent, InertAgent, temp }, terminal) {
+  const store = new Store(path.join(temp, terminal + '.db'));
+  const reader = new Store(store.file);
+  const app = await open({ status: 'running' });
+  const observations = [];
+  const inspect = async () => {
+    app.items = reader.items(T);
+    Object.assign(app.task, reader.task(T));
+    await app.refresh();
+    await expect(app.panel.locator('.answered-questions dd')).toHaveText('Answered privately');
+    if (app.task.status === 'failed') {
+      await expect(app.panel.locator('.task-error p')).toHaveText(app.task.error);
+      await expect(app.panel.locator('.message.assistant')).toContainText(app.task.error);
+    }
+    observations.push([app.items, await app.panel.innerHTML()]);
+  };
+  const claude = new ClaudeAgent(async () => async function* ({ options }) {
+    const questions = [{ question: 'Key?', isSecret: true }];
+    const reply = await options.canUseTool('AskUserQuestion', { questions }, { signal: new AbortController().signal, toolUseID: 'ask' });
+    const text = 'Rejected ' + reply.updatedInput.answers['Key?'];
+    const final = { type: 'assistant', uuid: 'final', message: { id: 'm', content: [{ type: 'text', text }] } };
+    yield final;
+    // Keep the generator suspended until Chromium has rendered the snapshot
+    // from a separate SQLite connection, however long that takes on CI.
+    if (terminal === 'delayed') await inspect();
+    if (terminal === 'throw') throw new Error(text);
+    yield { type: 'result', subtype: 'success', is_error: true, result: text };
+    if (terminal === 'replay') yield final;
+  }, () => null);
+  const workspace = new Workspace(store, new InertAgent(), async () => ({ get: async () => ({}) }), { claude });
+  try {
+    claude.ready = true;
+    workspace.runtimes.claude.authenticated = true;
+    store.saveProject({ id: 'paper', name: 'Paper', path: temp, createdAt: 1 });
+    store.saveTask({ id: T, name: 'p-ergonomics', agent: 'claude', projectId: 'paper', worktree: temp, status: 'idle', feedbackCursor: 0 });
+    const finished = new Promise(resolve => claude.on('notification', event => { if (event.method === 'turn/completed') resolve(event.params.turn); }));
+    claude.on('request', () => workspace.answer(workspace.snapshot().requests[0].id, { answers: { 0: 'private-fixture' } }));
+    await workspace.enqueue(T, 'Ask for a key.', 'ask', false);
+    assert.equal((await finished).status, 'failed');
+    await inspect();
+    assert.equal(observations.length, terminal === 'delayed' ? 2 : 1);
+    assert.doesNotMatch(JSON.stringify(observations), /private-fixture/);
+    assert.deepEqual(app.items.filter(row => row.type === 'assistant').map(row => row.text), [app.task.error]);
+  } finally {
+    await app.context.close();
+    workspace.close(); reader.close(); store.close();
+  }
+}
+
 async function answeredFailure() {
   // Feed the renderer the persisted result of an SDK failure, starting
   // with the question the author already answered in the timeline.
@@ -411,6 +460,9 @@ async function answeredFailure() {
     }));
     await finished;
     question = store.item(T, id);
+    for (const terminal of ['delayed', 'throw', 'replay']) {
+      await privateAssistant({ Store, Workspace, ClaudeAgent, InertAgent, temp }, terminal);
+    }
     for (const flag of ['secret', 'isSecret']) for (const terminal of ['errors', 'is_error']) {
       await privateFailure({ Store, Workspace, ClaudeAgent, InertAgent, temp }, flag, terminal);
     }
@@ -427,6 +479,7 @@ async function answeredFailure() {
   await expect(failure.locator('pre')).toHaveText('Could not deliver answer');
   await snap(page, 'answered-failure');
   await context.close();
+  console.log('PASS: Private assistant errors stay hidden before the result, on throws and after replays');
   console.log('PASS: Late declarations mask private input and hide terminal errors for both flags and both Claude result forms');
   console.log('PASS: Answered tools retain failure status and diagnostics');
 }

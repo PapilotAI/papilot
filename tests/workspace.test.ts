@@ -2418,8 +2418,8 @@ for (const flag of ['secret', 'isSecret']) {
 
 for (const flag of ['secret', 'isSecret']) {
   for (const early of [true, false]) {
-    for (const failure of ['is_error', 'error_during_execution', 'none']) {
-      test(`Claude recognizes completed terminal diagnostics after reopening (${flag}, ${early ? 'early' : 'after result'}, ${failure})`, async () => {
+    for (const failure of ['is_error', 'error_during_execution', 'throw', 'replay', 'none']) {
+      test(`Claude recognizes completed terminal diagnostics after reopening (${flag}, ${early ? 'early' : 'late'}, ${failure})`, async () => {
         const { turn, task, rows } = await reopenedClaudeTurn(async function* ({ options }) {
           const key = { question: 'Key?', [flag]: early };
           const reply = await options.canUseTool('AskUserQuestion', { questions: [key] }, { signal: new AbortController().signal, toolUseID: 'ask' });
@@ -2427,12 +2427,19 @@ for (const flag of ['secret', 'isSecret']) {
           yield { type: 'assistant', message: { id: 'other', content: [{ type: 'text', text: 'Checked the proof.' }] } };
           yield { type: 'stream_event', event: { type: 'message_start', message: { id: 'm' } } };
           yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } };
-          yield { type: 'assistant', message: { id: 'm', content: [{ type: 'text', text }] } };
-          if (failure === 'error_during_execution') yield { type: 'result', subtype: failure, errors: [text] };
-          else yield { type: 'result', subtype: 'success', is_error: failure === 'is_error', result: text };
-          if (!early) yield { type: 'assistant', message: { id: 'late', content: [
+          const final = { type: 'assistant', uuid: failure === 'replay' ? 'final' : undefined, message: { id: 'm', content: [{ type: 'text', text }] } };
+          const declaration = { type: 'assistant', message: { id: 'late', content: [
             { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions: [{ ...key, [flag]: true }] } },
           ] } };
+          yield final;
+          if (failure === 'throw') {
+            if (!early) yield declaration;
+            throw new Error(text);
+          }
+          if (failure === 'error_during_execution') yield { type: 'result', subtype: failure, errors: [text] };
+          else yield { type: 'result', subtype: 'success', is_error: failure !== 'none', result: text };
+          if (!early) yield declaration;
+          if (failure === 'replay') yield final;
         });
         assert.equal(turn.status, failure === 'none' ? 'completed' : 'failed');
         assert.equal(task.error, failure === 'none' ? null : PRIVATE_TURN_FAILURE.error);
@@ -2442,6 +2449,33 @@ for (const flag of ['secret', 'isSecret']) {
         assert.doesNotMatch(JSON.stringify([rows, task]), /private-fixture/);
       });
     }
+  }
+}
+
+for (const [first, second] of [[0, 0], [1, 1], [1, 2]]) {
+  for (const replay of [false, true]) {
+    test(`Claude matches stopped compact finals after reopening (${first} → ${second}, replay ${replay})`, async () => {
+      const { turn, task, rows } = await reopenedClaudeTurn(async function* () {
+        const id = 'msg_stopped';
+        const stream = (type: string, index: number, extra = {}) => ({ type: 'stream_event', event: { type, index, ...extra } });
+        const final = (text: string) => ({ type: 'assistant', message: { id, content: [{ type: 'text', text }] } });
+        yield stream('message_start', first, { message: { id } });
+        for (const last of [false, true]) {
+          const index = last ? second : first, text = last && !replay ? 'Done' : 'Done.';
+          yield stream('content_block_start', index, { content_block: { type: 'text', text: '' } });
+          yield stream('content_block_delta', index, { delta: { type: 'text_delta', text } });
+          if (last && replay) yield final('Done.');
+          yield stream('content_block_stop', index);
+          yield final(last && replay ? 'Done. Next.' : 'Done.');
+        }
+        yield { type: 'result', subtype: 'success', is_error: false };
+      });
+      assert.equal(turn.status, 'completed');
+      assert.deepEqual(rows.filter(row => row.type === 'assistant').map(row => [row.text, row.status]), [
+        ['Done.', 'completed'], [replay ? 'Done. Next.' : 'Done.', 'completed'],
+      ]);
+      assert.equal(openTurns(rows.map(row => [row]), task).has(turn.id), false);
+    });
   }
 }
 

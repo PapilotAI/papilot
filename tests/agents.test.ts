@@ -1227,6 +1227,56 @@ test('Claude UUID replays leave the reused stream for its own final', () => {
   assert.deepEqual([...texts.pendingIds('msg')], []);
 });
 
+for (const result of [true, false]) test(`Claude publishes public text immediately and private replies at step and turn completion (result ${result})`, async () => {
+  const fake = fakeClaude(async function* (options) {
+    const reply = (id: string) => ({ type: 'assistant', message: { id, content: [{ type: 'text', text: id }] } });
+    const stream = (id: string) => [
+      { type: 'stream_event', event: { type: 'message_start', message: { id } } },
+      { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: id } } },
+      reply(id),
+    ];
+    yield* stream('Public');
+    assert.deepEqual(messages(), ['Public']);
+    await options.canUseTool('AskUserQuestion', { questions: [{ question: 'Key?', secret: true }] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+    yield* stream('Checking');
+    assert.deepEqual(messages(), ['Public']);
+    yield { type: 'assistant', message: { id: 'tool', content: [{ type: 'tool_use', id: 'read', name: 'Read', input: { file_path: 'main.tex' } }] } };
+    assert.deepEqual(messages(), ['Public', 'Checking']);
+    yield reply('Done');
+    assert.deepEqual(messages(), ['Public', 'Checking']);
+    if (result) {
+      yield { type: 'result', subtype: 'success', is_error: false };
+      assert.deepEqual(messages(), ['Public', 'Checking', 'Done']);
+    }
+  });
+  const agent = new ClaudeAgent(fake.load, () => null);
+  const seen = events(agent);
+  const messages = () => seen.filter(e => e.method === 'item/completed' && e.params.item.type === 'agentMessage').map(e => e.params.item.text);
+  try {
+    agent.on('request', request => agent.respond(request.id, { answers: { 0: { answers: ['private-fixture'] } } }));
+    const { thread } = await agent.request('thread/start', { cwd: '/work' });
+    await agent.request('turn/start', { threadId: thread.id });
+    const turn = await completed(seen);
+    assert.equal(turn.status, 'completed', turn.error?.message);
+    assert.deepEqual(messages(), ['Public', 'Checking', 'Done']);
+    assert.deepEqual(seen.filter(e => e.method === 'item/agentMessage/delta').map(e => e.params.delta), ['Public']);
+  } finally { agent.close(); }
+});
+
+test('Claude leaves an open exact repeat pending until the stopped block has its own compact final', () => {
+  const texts = new ClaudeText();
+  texts.startMessage('msg');
+  const first = texts.delta(1, 'Done.').id;
+  texts.blockBoundary(1, true);
+  texts.complete('msg', 0, 'Done.');
+  const next = texts.delta(2, 'Done.').id;
+  assert.deepEqual(texts.complete('msg', 0, 'Done.'), { id: first, replayed: true });
+  assert.deepEqual([...texts.pendingIds('msg')], [next]);
+  texts.blockBoundary(2, true);
+  assert.deepEqual(texts.complete('msg', 0, 'Done. Next.'), { id: next, replayed: false });
+  assert.deepEqual([...texts.pendingIds('msg')], []);
+});
+
 test('Claude keeps a third stream separate after a UUID-less repeat', () => {
   for (const boundary of ['start', 'stop', 'message', 'implicit']) {
     const texts = new ClaudeText();

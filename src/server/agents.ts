@@ -516,7 +516,18 @@ export class ClaudeAgent extends Adapter {
   private turnTools(turn: Turn) {
     return new ClaudeTools((itemId, text) => this.notify('item/diagnosticPrivacy', { threadId: turn.threadId, turnId: turn.id, itemId, text }));
   }
+  private publishReplies(turn: Turn, tools: ClaudeTools, texts: ClaudeText) {
+    for (const { id, text, diagnostic } of texts.takeReplies()) {
+      if (diagnostic && !tools.privateTurn) tools.trackDiagnostic(id);
+      this.item(turn, { id, type: 'agentMessage', text: diagnostic ? tools.diagnostic(text) : text });
+    }
+  }
   private finishClaude(turn: Turn, tools: ClaudeTools, texts: ClaudeText, stopped: boolean, error?: string) {
+    texts.settleRepeats();
+    if (error !== undefined) {
+      for (const id of texts.terminalReplies([error])) tools.trackDiagnostic(id);
+    }
+    this.publishReplies(turn, tools, texts);
     if (!stopped && error === undefined) return this.finish(turn, 'completed');
     // A terminal result or exception can end the stream without an
     // assistant error envelope. Privacy may only be known at this point.
@@ -527,7 +538,10 @@ export class ClaudeAgent extends Adapter {
       }
     }
     if (stopped) this.finish(turn, 'interrupted');
-    else this.finish(turn, 'failed', tools.diagnostic(error || `${this.name} stopped with an error.`));
+    else {
+      const reason = error || `${this.name} stopped with an error.`;
+      this.finish(turn, 'failed', tools.diagnostic(this.cli ? reason : this.explain(reason)));
+    }
   }
   // One `claude -p` process per turn, with only documented options. The
   // thread ID is the Claude session ID, so a later turn resumes it.
@@ -638,9 +652,9 @@ export class ClaudeAgent extends Adapter {
         if (!thread.started && 'session_id' in message && message.session_id) { thread.started = true; this.threads.set(turn.threadId, { ...thread, started: true }); }
         this.translate(turn, thread, message, tools, texts, value => { error = value; });
       }
-      this.finishClaude(turn, tools, texts, abort.signal.aborted, error && this.explain(error));
+      this.finishClaude(turn, tools, texts, abort.signal.aborted, error);
     } catch (e) {
-      this.finishClaude(turn, tools, texts, abort.signal.aborted, this.explain(e instanceof Error ? e.message : String(e)));
+      this.finishClaude(turn, tools, texts, abort.signal.aborted, e instanceof Error ? e.message : String(e));
     }
   }
   protected explain(error: string) { return explain(error); }
@@ -654,11 +668,12 @@ export class ClaudeAgent extends Adapter {
         texts.blockBoundary(event.index ?? 0, event.type === 'content_block_stop');
       }
       if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) {
-        // Only the completed envelope tells us whether this is an SDK
-        // error. After private input, wait for it before publishing text.
+        // A private reply can turn out to be a diagnostic even after its
+        // final envelope. Wait for the tool call or the turn outcome.
         const { id: itemId, delta } = texts.delta(event.index ?? 0, event.delta.text);
         if (delta && !tools.privateTurn) this.notify('item/agentMessage/delta', { threadId: turn.threadId, turnId: turn.id, itemId, delta });
       }
+      if (!tools.privateTurn) this.publishReplies(turn, tools, texts);
     } else if (message.type === 'assistant') {
       const diagnostic = Boolean(message.error || ('error' in message.message && message.message.error));
       const processText = !message.parent_tool_use_id && !(diagnostic && message.uuid && texts.isDiagnosticReplay(message.uuid));
@@ -666,11 +681,10 @@ export class ClaudeAgent extends Adapter {
       message.message.content.forEach((block, index) => {
         if (block.type === 'text' && processText) {
           if (!block.text.trim()) { texts.discardBlank(message.message.id, index); return; }
-          const { id, replayed } = texts.complete(message.message.id, index, block.text, message.uuid, diagnostic);
+          const { replayed } = texts.complete(message.message.id, index, block.text, message.uuid, diagnostic);
           sawText = true;
           freshText ||= !replayed;
-          if (diagnostic && !tools.privateTurn) tools.trackDiagnostic(id);
-          this.item(turn, { id, type: 'agentMessage', text: diagnostic ? tools.diagnostic(block.text) : block.text });
+          if (!tools.privateTurn) this.publishReplies(turn, tools, texts);
         } else if (block.type === 'tool_use') {
           const input = block.input as Record<string, any>;
           tools.link(block.id, message.parent_tool_use_id);
@@ -682,6 +696,7 @@ export class ClaudeAgent extends Adapter {
           // A result may have settled the callback before the declaration.
           const previous = tools.items.get(block.id)?.item;
           if (previous && previous.status !== 'inProgress') return;
+          this.publishReplies(turn, tools, texts);
           const raw = toolItem(block.id, block.name, input);
           const item = tools.redactedTool(raw, block.name, 'inProgress') ?? raw;
           tools.items.set(block.id, { name: block.name, item });
@@ -718,13 +733,18 @@ export class ClaudeAgent extends Adapter {
       this.notify('account/rateLimits/updated', {});
     } else if (message.type === 'result') {
       this.reportResultUsage(turn, thread, message);
-      if (message.subtype === 'success' && !message.is_error) return;
+      texts.settleRepeats();
+      if (message.subtype === 'success' && !message.is_error) {
+        this.publishReplies(turn, tools, texts);
+        return;
+      }
       // A normal assistant envelope can turn out to be the terminal error.
       // Match before explain() rewrites it and before a late privacy declaration.
       const result = 'result' in message && typeof message.result === 'string' ? message.result : '';
       const errors = message.subtype !== 'success' && message.errors?.length ? message.errors : [result];
       const error = errors.join(' ');
       for (const id of texts.terminalReplies([...errors, error])) tools.trackDiagnostic(id);
+      this.publishReplies(turn, tools, texts);
       fail(error || `${this.name} stopped with an error.`);
     }
   }

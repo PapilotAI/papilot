@@ -2,13 +2,16 @@
 // just one block. Its array index is not the original streaming block index
 // (thinking and tool blocks also occupy indexes in the stream).
 type Repeat = { id: string; text: string };
-type Stream = { message: string; index: number; text: string; visible: boolean; stopped?: boolean; repeat?: Repeat };
+type Stream = {
+  message: string; index: number; text: string; visible: boolean; stopped?: boolean;
+  repeat?: Repeat; candidate?: { index: number; text: string };
+};
 
 export class ClaudeText {
   current = '';
   private pending = new Map<string, Stream>();
-  private openRepeats = new Map<string, Repeat>();
-  private completed = new Map<string, { message: string; index: number; text: string; kind: 'reply' | 'error' } | { kind: 'retired' }>();
+  private unpublished = new Set<string>();
+  private completed = new Map<string, { message: string; index: number; text: string; kind: 'reply' | 'error'; terminal?: boolean } | { kind: 'retired' }>();
   private finals = new Map<string, string>();
   private diagnosticEnvelopes = new Set<string>();
 
@@ -27,22 +30,40 @@ export class ClaudeText {
     return id;
   }
 
+  // Without a stop event an exact replay and a second identical reply
+  // look alike. Keep the stream open until a new block or turn end confirms
+  // the repeat, so a longer final can still claim the original stream ID.
+  private settleRepeat(id: string) {
+    const block = this.pending.get(id);
+    if (!block?.candidate) return;
+    const { message, candidate } = block;
+    this.pending.delete(id);
+    this.completed.set(id, { message, ...candidate, kind: 'reply' });
+    this.unpublished.add(id);
+    return { id, text: block.text };
+  }
+
+  settleRepeats() {
+    for (const id of this.pending.keys()) this.settleRepeat(id);
+  }
+
   startMessage(message: string) {
-    this.openRepeats.clear();
+    this.settleRepeats();
     this.current = message;
   }
 
   blockBoundary(index: number, stopped: boolean) {
-    this.openRepeats.delete(`${this.current}:${index}`);
-    const block = this.pending.get(this.streamId(this.current, index));
+    const id = this.streamId(this.current, index);
+    if (!stopped) this.settleRepeat(id);
+    const block = this.pending.get(id);
     if (block) block.stopped = stopped;
   }
 
   delta(index: number, text: string) {
-    const id = this.streamId(this.current, index);
-    const slot = `${this.current}:${index}`;
-    const block = this.pending.get(id) || { message: this.current, index, text: '', visible: false, repeat: this.openRepeats.get(slot) };
-    this.openRepeats.delete(slot);
+    let id = this.streamId(this.current, index);
+    const repeat = this.settleRepeat(id);
+    if (repeat) id = this.streamId(this.current, index);
+    const block = this.pending.get(id) || { message: this.current, index, text: '', visible: false, repeat };
     // Keep leading whitespace for the first visible delta. A blank block
     // alone shouldn't create a timeline row that needs a visible final.
     block.text += text;
@@ -74,7 +95,6 @@ export class ClaudeText {
   // A synthetic error can have its own message ID. All outstanding
   // top-level streams belong to the interrupted attempt.
   *retirePending() {
-    this.openRepeats.clear();
     for (const [id, { text }] of this.pending) {
       this.pending.delete(id);
       // Reserve the ID without treating partial text as a replayable final.
@@ -83,10 +103,21 @@ export class ClaudeText {
     }
   }
 
+  *takeReplies() {
+    for (const id of this.unpublished) {
+      this.unpublished.delete(id);
+      const block = this.completed.get(id);
+      if (block && block.kind !== 'retired') yield { id, text: block.text, diagnostic: block.kind === 'error' || block.terminal };
+    }
+  }
+
   *terminalReplies(errors: string[]) {
     const diagnostics = new Set(errors.map(error => error.trim()));
     for (const [id, block] of this.completed) {
-      if (block.kind === 'reply' && diagnostics.has(block.text.trim())) yield id;
+      if (block.kind === 'reply' && !block.terminal && diagnostics.has(block.text.trim())) {
+        block.terminal = true;
+        yield id;
+      }
     }
   }
 
@@ -111,20 +142,29 @@ export class ClaudeText {
   complete(message: string, index: number, text: string, envelope?: string, diagnostic = false) {
     const kind = diagnostic ? 'error' : 'reply';
     const fallback = envelope ? `${message}:${envelope}:${index}` : `${message}:${index}`;
-    const key = envelope && `${kind}:${fallback}`;
+    const key = envelope && `${kind}:${envelope}:${index}`;
     const previous = key && this.finals.get(key);
-    if (previous) return { id: previous, replayed: true };
+    if (previous) {
+      // Replay the stored block, including any terminal error classification.
+      // Never write the incoming text directly over a redacted row.
+      this.unpublished.add(previous);
+      return { id: previous, replayed: true };
+    }
 
     const stream = this.streamId(message, index);
     const match = this.matchingStream(message, stream, text, diagnostic);
     const sameIndex = this.pending.has(stream) ? stream : undefined;
     // A new reply can share the opening words of a UUID-less replay.
-    // Only a fully streamed repeat outranks a known reply. Diagnostics
-    // can replace partial text, so a matching prefix still suffices there.
+    // After block_stop even a short prefix can claim its own final.
+    // Diagnostics can replace partial text without a stop.
     const existing = !envelope && [...this.completed].findLast(([, block]) =>
       block.kind === kind && block.message === message && block.index === index && block.text === text);
-    if (existing && (!match || (!diagnostic && match.prefix !== text.trim()))) {
-      return { id: existing[0], replayed: true };
+    if (existing) {
+      const block = match && this.pending.get(match.id);
+      if (!block || (!diagnostic && !block.stopped)) {
+        if (block && match?.prefix === text.trim()) block.candidate = { index, text };
+        return { id: existing[0], replayed: true };
+      }
     }
 
     // Either kind can arrive first and claim the shared fallback.
@@ -134,16 +174,12 @@ export class ClaudeText {
       id = `${message}:${kind}:${index}`;
       for (let n = 2; this.completed.has(id) || this.pending.has(id); n++) id = `${message}:${kind}:${n}:${index}`;
     }
-    if (active) {
-      const block = this.pending.get(active)!;
-      // A UUID-less repeat before block_stop may still be a replay of the
-      // earlier final. Remember the streaming index even for compact finals.
-      if (existing && !diagnostic && !block.stopped) {
-        this.openRepeats.set(`${message}:${block.index}`, { id, text: match?.continuation ? text : block.text });
-      }
-      this.pending.delete(active);
+    if (active) this.pending.delete(active);
+    const previousBlock = this.completed.get(id);
+    if (previousBlock?.kind !== 'reply' || !previousBlock.terminal) {
+      this.completed.set(id, { message, index, text, kind });
+      this.unpublished.add(id);
     }
-    this.completed.set(id, { message, index, text, kind });
     if (key) this.finals.set(key, id);
     return { id, replayed: false };
   }
