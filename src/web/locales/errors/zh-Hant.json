@@ -187,6 +187,7 @@
   "Enter revision instructions.": "請輸入修改指示。",
   "Enter the address of the Overleaf server.": "請輸入 Overleaf 伺服器的位址。",
   "Environment is not linked to Papilot Connect.": "目前環境尚未連結至 Papilot Connect。",
+  "Error details are hidden to protect a private answer.": "為保護私人回答，已隱藏錯誤詳細資訊。",
   "Evidence must name a source file inside this task.": "依據必須指向此任務內的原始碼檔案。",
   "Extension contains too many color themes to import safely.": "此擴充功能包含過多配色主題，無法安全匯入。",
   "Extension does not contribute any color themes.": "此擴充功能未提供任何配色主題。",

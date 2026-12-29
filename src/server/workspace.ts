@@ -21,7 +21,7 @@ import { formatBrowserResourcesPrompt, parseBrowserResources } from './browser-r
 import { Codex, RpcResponseError } from './codex.ts';
 import { taskAccessInstructions } from './task-permissions.ts';
 import { latexRepairInstructions } from './latex-repair.ts';
-import { AGENT_NAMES, AntigravityAgent, ClaudeAgent, GlmAgent, type AgentRuntime } from './agents.ts';
+import { AGENT_NAMES, PRIVATE_TURN_FAILURE, AntigravityAgent, ClaudeAgent, GlmAgent, type AgentRuntime } from './agents.ts';
 import { parseAllowedAgents } from './host-chrome.ts';
 import { ACP_PROFILES, AcpAgent } from './acp.ts';
 import { CursorAgent } from './cursor.ts';
@@ -190,6 +190,8 @@ const mergeInstructions = 'You resolve Git merge conflicts in the repository of 
 // The model a task's turn runs on: the one it started with, while the task's
 // own model may already be the user's choice for the next turn.
 const runAttempt = (run?: Pick<Run, 'id' | 'attemptId'> | null) => run ? (run.attemptId || run.id) : undefined;
+const hasPrivateInput = (run?: Run) => Boolean(run && run.privateInputAttempt === runAttempt(run));
+const turnDiagnostic = (run: Run | undefined, message: string) => hasPrivateInput(run) ? PRIVATE_TURN_FAILURE.error : message;
 const turnModel = (run: Run | undefined, task: Task) => run && run.model !== undefined ? run.model : task.model;
 const blankRuntime = (): RuntimeStatus => ({ connected: false, authenticated: false, account: null, error: null, models: [] });
 
@@ -830,7 +832,8 @@ export class Workspace extends EventEmitter {
     if (this.closing) return;
     this.connectionEpochs.set(id, (this.connectionEpochs.get(id) || 0) + 1);
     this.woken.delete(id);
-    this.runtimes[id].connected = false; this.runtimes[id].error = errorText(e);
+    const privateTurn = [...this.active.values()].some(run => hasPrivateInput(run) && this.runAgentOf(this.store.task(run.taskId)) === id);
+    this.runtimes[id].connected = false; this.runtimes[id].error = privateTurn ? PRIVATE_TURN_FAILURE.error : errorText(e);
     for (const [key, request] of this.requests) if (request.agent === id) this.dropRequest(key);
     for (const [taskId, run] of this.active) {
       const task = this.store.task(taskId);
@@ -2604,7 +2607,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       if (runAttempt(this.active.get(task.id)) !== runAttempt(run)) return;
       if (error instanceof RpcResponseError) throw error;
       this.store.saveRun({ ...run, status: 'uncertain' });
-      this.store.updateTask(task.id, { status: 'uncertain', error: `${name} did not confirm whether this turn started. Select Check status before continuing. ` + errorText(error) });
+      this.store.updateTask(task.id, { status: 'uncertain', error: `${name} did not confirm whether this turn started. Select Check status before continuing. ` + turnDiagnostic(run, errorText(error)) });
       return;
     }
     if (codex && task.threadId && effectivePermissions !== 'auto') {
@@ -2648,7 +2651,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       model: id === 'collaboration' && this.agents.collaboration instanceof CollaborationRuntime ? null : turnModel(active, task),
       data: { role: task.mode === 'review' ? 'review' : 'edit', status: 'failed', finishedAt, ...(this.projectName(task.projectId) ? { projectName: this.projectName(task.projectId) } : {}) },
     }, true);
-    this.holdForReview(run.taskId, { status: 'failed', failedRunId: run.id, turnId: null, pendingRunId: null, ...(task.manualTurn ? { manualTurn: null } : {}), error: errorText(error) });
+    this.holdForReview(run.taskId, { status: 'failed', failedRunId: run.id, turnId: null, pendingRunId: null, ...(task.manualTurn ? { manualTurn: null } : {}), error: turnDiagnostic(active, errorText(error)) });
     if (usesCodex(id) && signInFailure({ message: errorText(error) })) this.signedOut(id);
     this.schedule();
   }
@@ -2705,6 +2708,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
   // same rows, nested under the delegation that started it.
   private timelineEntry(task: Task, id: string, item: any, completed: boolean, previous: TimelineItem | undefined, agent: AgentId, worker = false): TimelineItem {
     const entry: TimelineItem = { id, taskId: task.id, createdAt: previous?.createdAt || Date.now(), type: item.type, text: item.text || item.command || '', status: item.status || (completed ? 'completed' : 'inProgress') };
+    if (item.type === 'error') entry.text = turnDiagnostic(this.active.get(task.id), entry.text);
     if (item.type === 'agentMessage') entry.type = task.mode === 'review' && !worker ? 'reviewOutput' : 'assistant';
     if (item.type === 'agentMessage') {
       const raw = item.text || previous?.rawText || previous?.text || '';
@@ -2781,6 +2785,10 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     }
     const eventTurn = p.turnId || p.turn?.id;
     if (eventTurn && task.turnId && eventTurn !== task.turnId) return;
+    if (method === 'item/tool/questionPrivacy') {
+      this.questionPrivacy(task, p);
+      return;
+    }
     if (method === 'thread/tokenUsage/updated') {
       if (usesCodex(agent)) {
         if (!task.turnId && !task.pendingRunId) {
@@ -2912,7 +2920,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       }, true);
       this.settleHandoff(task, eventTurn, status === 'completed');
       if (status !== 'completed') this.store.settleSteps(task.id);
-      const ended = { turnId: null, pendingRunId: null, failedRunId: status === 'failed' ? run.id : null, ...(latestTask.manualTurn ? { manualTurn: null } : {}), error: p.turn.error?.message || null };
+      const ended = { turnId: null, pendingRunId: null, failedRunId: status === 'failed' ? run.id : null, ...(latestTask.manualTurn ? { manualTurn: null } : {}), error: p.turn.error?.message ? turnDiagnostic(run, p.turn.error.message) : null };
       // A completed turn builds; publish() holds that build for the action.
       if (status === 'completed') this.store.updateTask(task.id, { ...ended, status: 'building' });
       else {
@@ -2927,9 +2935,40 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       }
     } else if (method === 'error' && !p.willRetry) {
       if (!this.active.has(task.id) || (eventTurn && !task.turnId)) return;
-      this.store.updateTask(task.id, { error: p.error?.message || `${AGENT_NAMES[agent]} encountered an error.` });
+      this.store.updateTask(task.id, { error: turnDiagnostic(this.active.get(task.id), p.error?.message || `${AGENT_NAMES[agent]} encountered an error.`) });
       if (usesCodex(agent) && signInFailure(p.error)) this.signedOut(agent);
     }
+  }
+  // Diagnostics may repeat an answer after the request is gone, including
+  // on a recovered turn. Keep only the attempt identity, never the value.
+  private protectTurn(task: Task) {
+    const run = this.active.get(task.id);
+    if (!run || hasPrivateInput(run)) return;
+    run.privateInputAttempt = runAttempt(run);
+    if (task.error) this.store.updateTask(task.id, PRIVATE_TURN_FAILURE);
+    const saved = this.store.findRun(run.id);
+    if (saved) this.store.saveRun({ ...saved, privateInputAttempt: run.privateInputAttempt });
+  }
+
+  private questionPrivacy(task: Task, p: { turnId: string; itemId: string; requestId: string; indices: number[] }) {
+    const indices = new Set(p.indices);
+    const protect = (questions: AgentQuestion[]) => questions.map((q, i) => indices.has(i) ? { ...q, isSecret: true } : q);
+    for (const request of this.earlyRequests.get(task.id) ?? []) {
+      if (request.id === p.requestId && request.params.itemId === p.itemId) request.params.questions = protect(request.params.questions);
+    }
+    for (const request of this.requests.values()) {
+      if (request.taskId !== task.id || request.rpcId !== p.requestId || request.params.itemId !== p.itemId) continue;
+      request.params = { ...request.params, questions: protect(request.params.questions) };
+      this.emit('change');
+    }
+    const turn = `${task.id}:${p.turnId}:`;
+    for (const id of [turn + p.itemId, `${turn}answer-${p.requestId}`]) {
+      const row = this.store.item(task.id, id);
+      if (!row?.meta?.answered) continue;
+      const answered = row.meta.answered.map((answer, i) => indices.has(i) ? { ...answer, answers: [], secret: true as const } : answer);
+      this.store.saveItem({ ...row, ...(row.type === 'tool' ? { text: 'AskUserQuestion', detail: undefined, tool: undefined } : {}), meta: { ...row.meta, answered } });
+    }
+    this.protectTurn(task);
   }
   private serverRequest(message: any, agent: AgentId = 'codex') {
     if (this.closing) return;
@@ -2941,6 +2980,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       runtime.reject(message.id, INVALID_QUESTION_IDS);
       return;
     }
+    if (message.method === 'item/tool/requestUserInput' && message.params.questions.some(isSecretQuestion)) this.protectTurn(task);
     if (!task.turnId && message.params?.turnId) {
       const pending = this.earlyRequests.get(task.id) || [];
       if (pending.length < 32) { pending.push(message); this.earlyRequests.set(task.id, pending); }
@@ -3115,12 +3155,16 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         ? { permissions: input.decision === 'accept' ? request.params.permissions : {}, scope: 'turn' }
         : { decision: input.decision };
     }
-    if (answered?.some(answer => answer.secret)) this.dispatchingPrivateAnswers.add(request);
+    const privateAnswer = answered?.some(answer => answer.secret);
+    if (privateAnswer) this.dispatchingPrivateAnswers.add(request);
     try {
       if (request.resolve) request.resolve(response);
       else this.agents[request.agent].respond(request.rpcId, response);
       this.requests.delete(id);
       if (answered?.length) this.recordAnswers(request, answered);
+    } catch (error) {
+      if (privateAnswer) throw new Error(PRIVATE_TURN_FAILURE.error);
+      throw error;
     } finally {
       this.dispatchingPrivateAnswers.delete(request);
     }
@@ -3132,7 +3176,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
   // Answers stay in the conversation: on the line of the tool call that asked,
   // or on a line of their own when the agent shows none. The call's own id
   // decides, since several questions can be open in a turn.
-  private recordAnswers(request: PendingRequest, answered: AnsweredQuestion[]) {
+  private recordAnswers(request: PendingRequest & { rpcId: string | number }, answered: AnsweredQuestion[]) {
     this.flush();
     const turn = `${request.taskId}:${request.params.turnId || this.store.task(request.taskId).turnId || request.id}:`;
     const callId = request.params.itemId && turn + request.params.itemId;
@@ -3140,7 +3184,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     // A completion can be the first event for a call. Keep its redaction
     // metadata under the call ID even when no start event was received.
     if (asked?.type === 'tool') this.store.saveItem({ ...asked, meta: { ...asked.meta, answered } });
-    else this.store.saveItem({ id: callId && !asked ? callId : `${turn}answer-${request.id}`, taskId: request.taskId, type: 'answer', text: answered.map(entry => entry.question).join('\n'), status: 'completed', createdAt: Date.now(), meta: { answered } });
+    else this.store.saveItem({ id: callId && !asked ? callId : `${turn}answer-${request.rpcId}`, taskId: request.taskId, type: 'answer', text: answered.map(entry => entry.question).join('\n'), status: 'completed', createdAt: Date.now(), meta: { answered } });
   }
   private async invokePaperTool(task: Task, tool: string, args: unknown, current: () => boolean, originRpcId?: string | number) {
     if (!this.paperTools) throw agentToolError('Paper tools are unavailable.');

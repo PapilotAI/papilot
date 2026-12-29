@@ -326,6 +326,55 @@ async function raceFailure() {
   console.log('PASS: A winning race retains the failed candidate outside Details');
 }
 
+async function privateFailure({ Store, Workspace, ClaudeAgent, InertAgent, temp }, flag, terminal) {
+  const store = new Store(':memory:');
+  const claude = new ClaudeAgent(async () => async function* ({ options }) {
+    yield { type: 'assistant', message: { id: 'prompt', content: [{ type: 'tool_use', id: 'parent', name: 'Agent', input: {} }] } };
+    const reply = options.canUseTool('AskUserQuestion', { questions: [{ question: 'Key?' }] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+    yield { type: 'assistant', parent_tool_use_id: 'parent', message: { id: 'child', content: [
+      { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions: [{ question: 'Key?', [flag]: true }] } },
+    ] } };
+    const content = 'Rejected ' + (await reply).updatedInput.answers['Key?'];
+    for (const id of ['ask', 'parent']) yield { type: 'user', parent_tool_use_id: id === 'ask' ? 'parent' : null,
+      message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content }] } };
+    yield terminal === 'errors' ? { type: 'result', subtype: 'error_during_execution', errors: [content] }
+      : { type: 'result', subtype: 'success', is_error: true, result: content };
+  }, () => null);
+  const workspace = new Workspace(store, new InertAgent(), async () => ({ get: async () => ({}) }), { claude });
+  try {
+    claude.ready = true;
+    workspace.runtimes.claude.authenticated = true;
+    store.saveProject({ id: 'paper', name: 'Paper', path: temp, createdAt: 1 });
+    store.saveTask({ id: T, name: 'p-ergonomics', agent: 'claude', projectId: 'paper', worktree: temp, status: 'idle', feedbackCursor: 0 });
+    const finished = new Promise(resolve => claude.on('notification', event => { if (event.method === 'turn/completed') resolve(event.params.turn); }));
+    let initial;
+    claude.on('request', () => { initial = structuredClone(workspace.snapshot().requests); });
+    await workspace.enqueue(T, 'Ask for a key.', 'ask', false);
+    await expect.poll(() => workspace.snapshot().requests.length).toBe(1);
+    const requests = workspace.snapshot().requests;
+    workspace.answer(requests[0].id, { answers: { 0: 'private-fixture' } });
+    const result = await finished, task = store.task(T);
+    assert.equal(result.status, 'failed');
+    assert.equal(task.status, 'failed');
+    const app = await open({ status: 'waiting_input', requests: initial, theme: flag === 'secret' ? 'light' : 'dark',
+      ...(terminal === 'errors' ? {} : { viewport: { width: 390, height: 844 }, mobile: true }) });
+    const field = app.panel.locator('.question-own');
+    await expect(field).toHaveAttribute('type', 'text');
+    app.snapshot.requests = requests;
+    await app.refresh();
+    await expect(field).toHaveAttribute('type', 'password');
+    app.snapshot.requests = [];
+    app.items = store.items(T);
+    Object.assign(app.task, { status: task.status, error: task.error, updatedAt: task.updatedAt });
+    await app.refresh();
+    await expect(app.panel.locator('.task-error p')).toHaveText(task.error);
+    await expect(app.panel.locator('.answered-questions dd')).toHaveText('Answered privately');
+    assert.doesNotMatch(JSON.stringify([result, task, app.items, await app.panel.innerHTML()]), /private-fixture/);
+    await snap(app.page, `private-failure-${flag}-${terminal}`);
+    await app.context.close();
+  } finally { workspace.close(); store.close(); }
+}
+
 async function answeredFailure() {
   // Feed the renderer the persisted result of an SDK failure, starting
   // with the question the author already answered in the timeline.
@@ -355,6 +404,9 @@ async function answeredFailure() {
     }));
     await finished;
     question = store.item(T, id);
+    for (const flag of ['secret', 'isSecret']) for (const terminal of ['errors', 'is_error']) {
+      await privateFailure({ Store, Workspace, ClaudeAgent, InertAgent, temp }, flag, terminal);
+    }
   } finally {
     workspace.close(); store.close(); fs.rmSync(temp, { recursive: true, force: true });
     if (previousData === undefined) delete process.env.PAPILOT_DATA;
@@ -368,6 +420,7 @@ async function answeredFailure() {
   await expect(failure.locator('pre')).toHaveText('Could not deliver answer');
   await snap(page, 'answered-failure');
   await context.close();
+  console.log('PASS: Late declarations mask private input and hide terminal errors for both flags and both Claude result forms');
   console.log('PASS: Answered tools retain failure status and diagnostics');
 }
 
@@ -451,6 +504,24 @@ async function scrolling() {
   await expect(panel.getByText('Paragraph 39 starts here.')).toBeVisible();
   await expect.poll(fromEnd).toBeLessThan(2);
   const grow = async text => { app.items = [...app.items, at(`more-${app.items.length}`, 'assistant', text, 200_000 + app.items.length)]; await app.refresh(); await expect(panel.getByText(text)).toBeAttached(); };
+
+  // Chromium clamps scrollTop itself. Replay Safari's elastic bottom edge
+  // on the real chat scroller, including its downward gesture and scrollend.
+  await box.evaluate(el => {
+    const end = el.scrollHeight - el.clientHeight;
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: 30, bubbles: true }));
+    try {
+      for (const offset of [15, 10, 0]) {
+        Object.defineProperty(el, 'scrollTop', { configurable: true, value: end + offset });
+        el.dispatchEvent(new Event('scroll'));
+      }
+      el.dispatchEvent(new Event('scrollend'));
+    } finally { delete el.scrollTop; }
+  });
+  await expect(latest).toBeHidden();
+  await grow('Followed after overscroll.');
+  await expect.poll(fromEnd).toBeLessThan(2);
+  await expect(latest).toBeHidden();
 
   // Reading inside command output leaves the chat following new messages.
   const command = panel.locator('.tool-item.failed'), output = command.locator('pre');

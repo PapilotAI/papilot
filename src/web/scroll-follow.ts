@@ -22,7 +22,12 @@ export class ScrollFollow {
   private end = 0;
   constructor(public following: boolean) {}
   /** Records a position the chat itself scrolled to, which is not the author's intent. */
-  moved(box: ScrollPosition) { this.top = box.scrollTop; this.end = box.scrollHeight - box.clientHeight; }
+  moved(box: ScrollPosition) {
+    this.end = Math.max(0, box.scrollHeight - box.clientHeight);
+    // Safari can report elastic travel past either edge, then rebound.
+    this.top = Math.max(0, Math.min(this.end, box.scrollTop));
+    return this.top;
+  }
   /** The wheel, a key or a finger asks to go up. A chat that fits has nowhere to go. */
   up(box: ScrollPosition) {
     if (box.scrollTop > 0) { this.scrollingUp = true; this.following = false; }
@@ -35,13 +40,13 @@ export class ScrollFollow {
   }
   /** A scroll event: covers the scrollbar, momentum and anything the gestures miss. */
   scrolled(box: ScrollPosition) {
-    const previous = this.top ?? box.scrollTop, end = this.end;
-    this.moved(box);
+    const previous = this.top, end = this.end, top = this.moved(box);
+    if (previous === null) return;
     // Content that shrinks moves the view up too, but leaves it at the new end.
     // Heights are whole numbers, so a move under a pixel can be layout as well.
-    if (this.following) { if (previous - box.scrollTop > .99 && !(this.end < end && distanceFromEnd(box) <= 1)) this.following = false; }
+    if (this.following) { if (previous - top > .99 && !(this.end < end && this.end - top <= 1)) this.following = false; }
     // On macOS an upward gesture can rebound several pixels before scrollend.
     // A new down gesture can still reverse it immediately.
-    else if (!this.scrollingUp && box.scrollTop > previous && distanceFromEnd(box) <= RESUME_DISTANCE_PX) this.following = true;
+    else if (!this.scrollingUp && top > previous && this.end - top <= RESUME_DISTANCE_PX) this.following = true;
   }
 }

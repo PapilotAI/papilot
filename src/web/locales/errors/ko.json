@@ -187,6 +187,7 @@
   "Enter revision instructions.": "수정 지시를 입력하세요.",
   "Enter the address of the Overleaf server.": "Overleaf 서버 주소를 입력하세요.",
   "Environment is not linked to Papilot Connect.": "환경이 Papilot Connect에 연결되어 있지 않습니다.",
+  "Error details are hidden to protect a private answer.": "비공개 답변을 보호하기 위해 오류 세부 정보를 숨겼습니다.",
   "Evidence must name a source file inside this task.": "근거는 이 작업 안의 소스 파일을 가리켜야 합니다.",
   "Extension contains too many color themes to import safely.": "이 확장에 안전하게 가져올 수 있는 것보다 많은 색상 테마가 포함되어 있습니다.",
   "Extension does not contribute any color themes.": "이 확장은 색상 테마를 제공하지 않습니다.",

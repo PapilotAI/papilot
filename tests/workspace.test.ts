@@ -2075,7 +2075,96 @@ test('duplicate question IDs are rejected before display and again before accept
 });
 
 for (const flag of ['secret', 'isSecret']) {
-  for (const source of ['both', 'declaration', 'explicit false', 'callback first', 'callback only']) {
+  for (const timing of ['before request', 'before answer', 'after answer']) {
+    for (const callback of ['omitted', 'false', 'renamed']) {
+      if (timing === 'before request' && callback !== 'renamed') continue;
+      test(`Claude reconciles private questions (${flag}, ${callback}, ${timing})`, async () => {
+        const name = { question: 'Name?' }, key = { id: 'key', header: 'Token', question: 'Key?' };
+        const prompt = callback === 'renamed' ? { question: 'New key prompt?' } : { ...key, ...(callback === 'false' ? { [flag]: false } : {}) };
+        const use = { type: 'assistant', parent_tool_use_id: callback === 'omitted' ? null : 'parent', message: { id: 'msg', content: [
+          { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions: [{ ...key, [flag]: true }, name] } },
+        ] } };
+        let pending: boolean[] = [], changed = false, delivered, revision: string | undefined;
+        const query = async function* ({ options }: any) {
+          if (timing === 'before request') yield use;
+          const reply = options.canUseTool('AskUserQuestion', { questions: [name, prompt] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+          const request = () => f.workspace.snapshot().requests[0];
+          const watch = () => { changed = true; };
+          f.workspace.on('change', watch);
+          if (timing === 'before answer') yield use;
+          pending = request().params.questions.map((q: any) => Boolean(q.isSecret));
+          f.workspace.off('change', watch);
+          f.workspace.answer(request().id, { answers: { 0: 'Alice', 1: 'private-fixture' } });
+          delivered = (await reply).updatedInput.answers;
+          if (timing === 'after answer') {
+            revision = f.store.itemsSince(f.task.id).revision;
+            f.workspace.on('change', watch);
+            yield use;
+            f.workspace.off('change', watch);
+          }
+        };
+        const claude = new ClaudeAgent(async () => query as any, () => null);
+        const f = fixture(undefined, { claude });
+        try {
+          claude.ready = true;
+          f.workspace.runtimes.claude.authenticated = true;
+          f.store.updateTask(f.task.id, { agent: 'claude' });
+          await claude.request('thread/resume', { threadId: 'thread', cwd: f.task.worktree });
+          const finished = deferred<any>();
+          claude.on('notification', event => { if (event.method === 'turn/completed') finished.resolve(event.params.turn); });
+          await f.workspace.enqueue(f.task.id, 'Ask for a key.', 'ask', false);
+          const turn = await finished.promise;
+          await tick();
+          assert.equal(turn.status, 'completed', JSON.stringify(turn.error));
+          assert.deepEqual(delivered, { 'Name?': 'Alice', [prompt.question]: 'private-fixture' });
+          const row = f.store.item(f.task.id, `${f.task.id}:${turn.id}:ask`)!;
+          const html = renderToStaticMarkup(createElement(AnsweredQuestions, { item: row }));
+          assert.doesNotMatch(JSON.stringify([row, html]), /private-fixture/);
+          assert.deepEqual(row.meta?.answered, [
+            { question: 'Name?', answers: ['Alice'] },
+            { question: prompt.question, ...('header' in prompt ? { header: prompt.header } : {}), secret: true, answers: [] },
+          ]);
+          assert.match(html, /Answered privately/);
+          assert.deepEqual(pending, [false, timing !== 'after answer']);
+          if (timing !== 'before request') assert.ok(changed, 'privacy update reached subscribers');
+          if (revision) assert.ok(f.store.itemsSince(f.task.id, revision).items.some(item => item.id === row.id));
+        } finally { f.close(); }
+      });
+    }
+  }
+}
+
+test('Codex private turn errors stay out of task state and the next prompt', async () => {
+  const f = fixture();
+  try {
+    f.codex.ready = true;
+    await f.workspace.enqueue(f.task.id, 'Ask for a key.', 'ask', false);
+    await tick();
+    const params = { threadId: 'thread', turnId: 'turn-new' }, error = { message: 'Rejected private-fixture' };
+    f.codex.emit('request', { id: 31, method: 'item/tool/requestUserInput', params: {
+      ...params, itemId: 'ask', questions: [{ id: 'key', question: 'Key?', isSecret: true }],
+    } });
+    f.workspace.answer(f.workspace.snapshot().requests[0].id, { answers: { key: 'private-fixture' } });
+    f.codex.emit('notification', { method: 'error', params: { ...params, error } });
+    const interim = f.store.task(f.task.id).error;
+    f.codex.emit('notification', { method: 'item/completed', params: { ...params, item: { id: 'failure', type: 'error', text: error.message } } });
+    assert.equal(f.store.item(f.task.id, f.task.id + ':turn-new:failure')?.text, interim);
+    f.codex.emit('notification', { method: 'turn/completed', params: { ...params, turn: { id: params.turnId, status: 'failed', error } } });
+    const failed = f.store.task(f.task.id);
+    assert.equal(failed.status, 'failed');
+    assert.ok(interim && failed.error);
+    const next = await f.workspace.enqueue(f.task.id, 'Try again.', 'retry');
+    assert.match(next.prompt, /Latest task\/review error/);
+    assert.doesNotMatch(JSON.stringify([interim, failed, f.store.items(f.task.id), next]), /private-fixture/);
+    await tick();
+    f.codex.emit('notification', { method: 'error', params: { ...params, error: { message: 'Public diagnostic' } } });
+    assert.equal(f.store.task(f.task.id).error, 'Public diagnostic');
+  } finally { f.close(); }
+});
+
+for (const flag of ['secret', 'isSecret']) {
+  for (const source of ['both', 'declaration', 'explicit false', 'callback first', 'callback only', 'errors', 'is_error', 'throw']) {
+    const terminal = ['errors', 'is_error', 'throw'].includes(source);
     test(`Claude private answers survive nested failures and metadata changes (${flag}, ${source})`, async () => {
       const key = { id: 'key', question: 'Key?' }, name = { id: 'name', question: 'Name?' };
       const privateKey = { ...key, [flag]: true };
@@ -2100,6 +2189,9 @@ for (const flag of ['secret', 'isSecret']) {
         yield failed('ask', parent);
         if (parent === 'nested') yield failed('nested', 'delegate');
         yield failed('delegate', null);
+        if (source === 'errors') yield { type: 'result', subtype: 'error_during_execution', errors: [content] };
+        if (source === 'is_error') yield { type: 'result', subtype: 'success', is_error: true, result: content };
+        if (source === 'throw') throw new Error(content);
       };
       const claude = new ClaudeAgent(async () => query as any, () => null);
       const f = fixture(undefined, { claude });
@@ -2128,7 +2220,13 @@ for (const flag of ['secret', 'isSecret']) {
         await f.workspace.enqueue(f.task.id, 'Ask for a key.', 'private-answer', false);
         const turn = await finished.promise;
         await tick(); // Let Workspace finish the fixture's post-turn review before closing the store.
-        assert.equal(turn.status, 'completed', JSON.stringify(turn.error));
+        assert.equal(turn.status, terminal ? 'failed' : 'completed', JSON.stringify(turn.error));
+        if (terminal) {
+          const task = f.store.task(f.task.id);
+          assert.equal(task.status, 'failed');
+          assert.ok(turn.error?.message && task.error);
+          assert.doesNotMatch(JSON.stringify([turn, task, f.workspace.snapshot()]), /private-fixture/);
+        }
         const saved = (id: string) => f.store.item(f.task.id, `${f.task.id}:${turn.id}:${id}`)!;
         const question = saved('ask'), parent = saved('delegate');
         assert.deepEqual(question.meta?.answered, [

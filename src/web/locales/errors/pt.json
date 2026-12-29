@@ -187,6 +187,7 @@
   "Enter revision instructions.": "Digite instruções de revisão.",
   "Enter the address of the Overleaf server.": "Insira o endereço do servidor do Overleaf.",
   "Environment is not linked to Papilot Connect.": "O ambiente não está vinculado ao Papilot Connect.",
+  "Error details are hidden to protect a private answer.": "Os detalhes do erro foram ocultados para proteger uma resposta privada.",
   "Evidence must name a source file inside this task.": "As evidências devem indicar um arquivo-fonte desta tarefa.",
   "Extension contains too many color themes to import safely.": "A extensão contém temas de cores demais para importar com segurança.",
   "Extension does not contribute any color themes.": "A extensão não fornece nenhum tema de cores.",

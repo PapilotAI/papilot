@@ -684,6 +684,11 @@
     "textHash": "c77b329b82a4781a9117d69ba3665413d998fe754e12bfecff34b5ec071801d1",
     "model": "gemini-4-argon-medium"
   },
+  "Error details are hidden to protect a private answer.": {
+    "revision": "bed5c3e64177033f9d3680c72a9448f4a1800e1f4c0da14e1c1e39c89ff42fa7",
+    "textHash": "c208b2b143651eec44818d04e5182570617991b78ec04cf3641a00944bb5486b",
+    "model": "gpt-6.3-astra"
+  },
   "Evidence must name a source file inside this task.": {
     "revision": "4ec890ca5dd4974b861e9ad99a0391fd2be148b0dea078279f8438e68b58a62c",
     "textHash": "599b43e809addcb6709b5665ebe3f52ea3970e90ccd6e7bca8b1a39be16f97fb",

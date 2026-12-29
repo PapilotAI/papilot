@@ -144,6 +144,22 @@ test('touch and wheel gestures ignore vertical drift during horizontal scrolling
   assert.equal(verticalDelta(-10, 145), 145);
 });
 
+test('elastic overscroll at either edge creates no scroll direction', () => {
+  for (const bottom of [true, false]) {
+    const box = { scrollTop: bottom ? 600 : 0, scrollHeight: bottom ? 1000 : 420, clientHeight: 400 };
+    const follow = new ScrollFollow(bottom);
+    follow.moved(box);
+    if (bottom) follow.down(box);
+    for (const top of bottom ? [615, 610, 600] : [-15, -5, 0]) {
+      box.scrollTop = top;
+      follow.scrolled(box);
+      assert.equal(follow.following, bottom, `at ${top}`);
+    }
+    follow.settled();
+    assert.equal(follow.following, bottom);
+  }
+});
+
 test('rebound before scrollend stays paused, while a downward gesture or scrollbar resumes', () => {
   const box = { scrollTop: 600, scrollHeight: 1000, clientHeight: 400 };
   for (const gesture of ['down', 'scrollbar']) {

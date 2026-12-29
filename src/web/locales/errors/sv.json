@@ -187,6 +187,7 @@
   "Enter revision instructions.": "Ange ändringsinstruktioner.",
   "Enter the address of the Overleaf server.": "Ange adressen till Overleaf-servern.",
   "Environment is not linked to Papilot Connect.": "Miljön är inte länkad till Papilot Connect.",
+  "Error details are hidden to protect a private answer.": "Felinformationen har dolts för att skydda ett privat svar.",
   "Evidence must name a source file inside this task.": "Beläggen måste ange en källfil inom den här uppgiften.",
   "Extension contains too many color themes to import safely.": "Tillägget innehåller för många färgteman för säker import.",
   "Extension does not contribute any color themes.": "Tillägget innehåller inga färgteman.",

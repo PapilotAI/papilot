@@ -351,6 +351,8 @@ test('Claude keeps declared privacy across missing, changed and reordered callba
         [name, { question: 'Key?' }],
         [{ question: 'Changed?' }, name],
         [{ question: 'Key?' }, {}],
+        [name, { question: 'Renamed?' }, { question: 'New?' }],
+        [{ question: 'Key?' }, name, { question: 'Key?' }, { question: 'New?' }],
       ];
       for (const [index, questions] of cases.entries()) {
         const id = flag + index;
@@ -370,7 +372,7 @@ test('Claude keeps declared privacy across missing, changed and reordered callba
     const { thread } = await agent.request('thread/start', { cwd: '/work' });
     await agent.request('turn/start', { threadId: thread.id });
     assert.equal((await completed(seen)).status, 'completed');
-    const expected = [[false, true], [false, true], [false, true], [true, false], [true, true]];
+    const expected = [[false, true], [false, true], [false, true], [true, false], [true, true], [false, true, true], [true, false, true, true]];
     assert.deepEqual(privacy, [...expected, ...expected]);
   } finally { agent.close(); }
 });
