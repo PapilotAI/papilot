@@ -58,6 +58,13 @@ it("counts each page once however the output is split", () => {
   }
 });
 
+it("goes on counting passes when latexmk is started again", () => {
+  // Each start numbers its runs from 1.
+  const seen = events([...lines, "Run number 1 of rule 'xelatex'\n", "[1] [2]\n"], 6);
+  expect(seen.map((e) => e.step + e.pass).filter((s, i, a) => s !== a[i - 1])).toEqual(["tex0", "bibliography0", "tex1", "bibliography1", "tex2", "pdf2", "tex3"]);
+  expect(seen.at(-1)).toEqual({ step: "tex", pass: 3, pages: 2, total: 7 });
+});
+
 it("reports a page as soon as TeX closes it, before the line ends", () => {
   const seen = events(["Run number 1 of rule 'pdflatex'\n", "(./main.tex [1] [2", "] [3"], null);
   expect(seen.at(-1)).toEqual({ step: "tex", pass: 1, pages: 2, total: null });

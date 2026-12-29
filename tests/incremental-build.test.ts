@@ -8,6 +8,7 @@ import zlib from 'node:zlib';
 import { Repo } from '../engine/src/core/git.ts';
 import { Builder, auxiliaryBuildError, pinBuilds, pruneBuildCache } from '../engine/src/core/build.ts';
 import { loadProject } from '../engine/src/core/config.ts';
+import { manuscriptLocalInputs } from '../engine/src/core/local-build.ts';
 import { App } from '../engine/src/server.ts';
 import { view } from '../engine/src/core/view.ts';
 import type { BuildInfo } from '../engine/src/types.ts';
@@ -536,7 +537,8 @@ for (const entry of ['comparison', 'agent preview']) test(`${entry} recovers an 
     f.repo.run(['add', '-A']);
     f.repo.run(['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Fixture']);
     app = new App(f.root);
-    const task = app.tasks.create('recovery'), builder = new Builder(app.project, app.repo);
+    // Yesterday's seed, built as reviews build theirs.
+    const task = app.tasks.create('recovery'), builder = new Builder(app.project, app.repo, await manuscriptLocalInputs(app.repo, app.project));
     const old = await builder.build(task.base);
     t.mock.timers.setTime(yesterday + 86400000);
     // Installed packages can change while the source tree and compiler's

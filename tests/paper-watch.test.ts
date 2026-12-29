@@ -246,6 +246,67 @@ test('new ignore rules supersede pending listings and restore skipped nested wat
   } finally { watch.close(); repo.close(); }
 });
 
+test('ignored files the paper is compiled with are reported, in folders watched for them', async () => {
+  const repo = repository(), listeners = new Map<string, (event: string, name: string) => void>(), checks: boolean[] = [];
+  let listings = 0;
+  const watch = new PaperWatch({
+    perFolder: true, intervalMs: 0, debounceMs: 5,
+    check: async (_root, git) => { checks.push(git); return 'same'; },
+    ignored: async () => { listings++; return ['gen/', 'out/', 'plot.pdf', 'other.pdf']; },
+    watch: (target, _, listener) => {
+      listeners.set(path.relative(repo.root, target), listener);
+      return Object.assign(new EventEmitter(), { close() { listeners.delete(path.relative(repo.root, target)); } }) as fs.FSWatcher;
+    },
+  });
+  const report = (folder: string, name: string) => listeners.get(folder)!('change', name);
+  // The first check tells the views what the folder shows; the next one
+  // changes nothing, after which Papilot lists what Git ignores.
+  const learn = async () => {
+    const [checked, listed] = [checks.length, listings];
+    report('', 'main.tex'); await until(() => checks.length === checked + 1);
+    report('', 'main.tex'); await until(() => checks.length === checked + 2 && listings === listed + 1);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const quiet = async (count: number, message: string) => { await sleep(60); assert.equal(checks.length, count, message); };
+  try {
+    for (const folder of ['gen', 'out/figures']) fs.mkdirSync(path.join(repo.root, folder), { recursive: true });
+    await watch.lease('paper', repo.root);
+    await learn();
+    report('', 'plot.pdf'); report('gen', 'rules.tex');
+    await quiet(2, 'what Git ignores is left out');
+    // An ignored folder that is made again has no watcher of its own.
+    report('', 'gen');
+    await until(() => !listeners.has('gen'));
+    await quiet(2, 'an ignored folder is left out');
+    watch.expect(repo.root, ['plot.pdf', 'gen/rules.tex', 'out/figures/chart.pdf', 'missing/later.tex']);
+    await watch.lease('paper', repo.root);
+    for (const folder of ['gen', 'out', path.join('out', 'figures')]) assert.ok(listeners.has(folder), `${folder} is watched for the file expected in it`);
+    report('', 'plot.pdf'); await until(() => checks.length === 3);
+    report('gen', 'rules.tex'); await until(() => checks.length === 4);
+    report(path.join('out', 'figures'), 'chart.pdf'); await until(() => checks.length === 5);
+    // Another spelling of the name is the same file on most disks.
+    report('gen', 'Rules.tex'); await until(() => checks.length === 6);
+    report('', 'other.pdf'); report('gen', 'other.tex'); report('out', 'log.txt');
+    await quiet(6, 'the other ignored files are still left out');
+    // Made again, the folder may hold the file before its new watcher starts.
+    report('', 'gen');
+    await until(() => checks.length === 7);
+    assert.ok(listeners.has('gen'));
+    // The files stay expected when the paper is watched again later.
+    watch.forget('paper');
+    await watch.lease('paper', repo.root);
+    await learn();
+    report('gen', 'other.tex');
+    await quiet(9, 'the other ignored files are left out again');
+    report('gen', 'rules.tex'); await until(() => checks.length === 10);
+    // A newer build looked for other files.
+    watch.expect(repo.root, ['plot.pdf']);
+    report('gen', 'rules.tex');
+    await quiet(10, 'a file no longer looked for is left out');
+    report('', 'plot.pdf'); await until(() => checks.length === 11);
+  } finally { watch.close(); repo.close(); }
+});
+
 test('a vanished subfolder loses its watch, but other subfolder errors start polling', async () => {
   const repo = repository(), watchers = new Map<string, EventEmitter>();
   let checks = 0;

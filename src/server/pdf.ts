@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ENGINE } from './paths.ts';
 import { taskRoute } from './review.ts';
+import type { LocalInput } from '../../engine/src/types.ts';
 
 type Connect = (root: string) => Promise<{ get<T>(route: string): Promise<T> }>;
 
@@ -254,16 +256,28 @@ async function acquireSpeculativeSlot(
 let engineBuildModule: Promise<typeof import('../../engine/src/core/build.ts')> | null = null;
 const loadBuildModule = () => (engineBuildModule ??= import(pathToFileURL(path.join(ENGINE, 'src/core/build.ts')).href));
 
-// A task compiles the root document it was started on (`document`).
-async function builder(root: string, document?: string) {
-  const [{ Builder }, { Repo }, { projectFor }] = await Promise.all([
+const loadLocalInputs = (): Promise<typeof import('../../engine/src/core/local-inputs.ts')> => import(pathToFileURL(path.join(ENGINE, 'src/core/local-inputs.ts')).href);
+
+// A task compiles the root document it was started on (`document`), and a
+// round's version with the files Git ignores that the round was built with
+// (`locals`): the whole paper is then the one the round shows changes of.
+async function builder(root: string, document?: string, locals?: readonly LocalInput[]) {
+  const [{ Builder }, { Repo }, { projectFor }, { localInputs }] = await Promise.all([
     loadBuildModule(),
     import(pathToFileURL(path.join(ENGINE, 'src/core/git.ts')).href),
     import(pathToFileURL(path.join(ENGINE, 'src/core/config.ts')).href),
+    loadLocalInputs(),
   ]);
   // A main file renamed since compiles as the current document, as the engine does.
-  return new Builder(projectFor(root, document), new Repo(root));
+  return new Builder(projectFor(root, document), new Repo(root), locals && localInputs([...locals]));
 }
+// One of those files is no longer what the round was built with.
+const roundFileChanged = async (error: unknown): Promise<never> => {
+  const { LocalInputsChanged } = await loadLocalInputs();
+  throw error instanceof LocalInputsChanged
+    ? new Error(`“${error.file}”, which the paper is compiled with, changed after this round was built. Publish again to see the whole paper with it.`)
+    : error;
+};
 
 const notFound = () => Object.assign(new Error('Review resource not found.'), { statusCode: 404 });
 const changed = (paper: Paper) => { for (const notify of [...paper.changed]) notify(); };
@@ -306,6 +320,8 @@ export interface PreparePaperOptions {
   onKey?: (key: string) => void;
   /** Continue past recoverable errors for a comparison-only baseline PDF. */
   pastErrors?: boolean;
+  /** The files Git ignores that the round was built with. */
+  locals?: readonly LocalInput[];
 }
 
 /** Starts compiling the complete PDF of `revision`, or has the build already
@@ -362,7 +378,7 @@ export function preparePaper(root: string, revision: string, priority: Priority 
   created.done = new Promise<void>(resolve => { signalDone = resolve; });
   if (options?.signal && stop) attachSpeculator(created, options.signal);
   rememberPaper(key, created);
-  void builder(root, document).then(b => b.build(revision, ['full'], null, {
+  void builder(root, document, options?.locals).then(b => b.build(revision, ['full'], null, {
     priority: () => created.priority,
     ...(stop ? { signal: stop.signal } : {}),
     ...(pastErrors ? { pastErrors: true } : {}),
@@ -373,7 +389,7 @@ export function preparePaper(root: string, revision: string, priority: Priority 
       options?.onKey?.(engineKey);
     },
     ...(follow ? { pass: created.onPass } : {}),
-  }) as Promise<PaperBuild>).then(
+  }) as Promise<PaperBuild>).catch(roundFileChanged).then(
     result => {
       created.pdf = result.pdf;
       created.key = result.key;
@@ -411,13 +427,19 @@ export interface RoundInfo {
   sourceOnly?: boolean;
   markdown?: boolean;
   baselineErrors?: boolean;
+  locals?: LocalInput[];
 }
+// What a round's whole paper is known by: the round's own build, which was
+// compiled with the round's ignored files. A round still rendering has no
+// build yet, and the same version compiled with other ignored files is
+// another paper: it is known by those files then.
 const roundBuildKey = (info: RoundInfo, side: 'before' | 'after') =>
-  side === 'before' ? info.builds?.at(-2) ?? info.build?.key : info.build?.key;
+  (side === 'before' ? info.builds?.at(-2) ?? info.build?.key : info.build?.key)
+    ?? (info.locals ? 'local:' + createHash('sha256').update(JSON.stringify(info.locals.map(file => [file.path, file.hash]))).digest('hex') : undefined);
 const pastErrorsForSide = (info: RoundInfo, side: 'before' | 'after') =>
   side === 'before' && Boolean(info.baselineErrors);
 const toRoundInfo = (detail: unknown): RoundInfo | null => {
-  const { before, after, build, builds, document, rendering, sourceOnly, markdown, baselineErrors } = (detail ?? {}) as Partial<RoundInfo> & { markdown?: unknown; baselineErrors?: unknown };
+  const { before, after, build, builds, document, rendering, sourceOnly, markdown, baselineErrors, locals } = (detail ?? {}) as Partial<RoundInfo> & { markdown?: unknown; baselineErrors?: unknown };
   if (typeof before !== 'string' || typeof after !== 'string') return null;
   const hasBaselineErrors = baselineErrors === true || (Array.isArray(baselineErrors) && baselineErrors.length > 0);
   return {
@@ -427,6 +449,7 @@ const toRoundInfo = (detail: unknown): RoundInfo | null => {
     ...(sourceOnly ? { sourceOnly: true } : {}),
     ...(markdown ? { markdown: true } : {}),
     ...(hasBaselineErrors ? { baselineErrors: true } : {}),
+    ...(Array.isArray(locals) ? { locals } : {}),
   };
 };
 const rounds = new Map<string, Promise<RoundInfo>>();
@@ -549,10 +572,10 @@ function adopt(root: string, revision: string, info: RoundInfo, side: 'before' |
   return found;
 }
 
-async function ready(root: string, revision: string, follow = false, priority: Priority = 'foreground', buildKey?: string, document?: string, pastErrors = false) {
+async function ready(root: string, revision: string, follow = false, priority: Priority = 'foreground', buildKey?: string, document?: string, pastErrors = false, locals?: readonly LocalInput[]) {
   const key = paperKey(root, revision, buildKey, document, pastErrors);
   for (let attempt = 0; ; attempt++) {
-    const paper = preparePaper(root, revision, priority, follow, buildKey, document, pastErrors ? { pastErrors: true } : undefined);
+    const paper = preparePaper(root, revision, priority, follow, buildKey, document, { pastErrors, locals });
     await paper.done;
     if (paper.failure) throw paper.failure;
     // The build cache may have removed an old PDF meanwhile.
@@ -573,7 +596,7 @@ async function fullPaperBuild(connect: Connect, root: string, name: string, roun
   } else {
     await adopt(root, info[side], info, side);
   }
-  return { ...await ready(root, info[side], false, 'foreground', buildKey, info.document, pastErrors), document: info.document };
+  return { ...await ready(root, info[side], false, 'foreground', buildKey, info.document, pastErrors, info.locals), document: info.document };
 }
 export const fullPaperPdf = async (connect: Connect, root: string, name: string, round: number, side: 'before' | 'after') =>
   (await fullPaperBuild(connect, root, name, round, side)).pdf;
@@ -717,7 +740,7 @@ export async function speculateRoundPapers(
         // Also join an already in-flight Paper synchronously before any await.
         const inFlight = papers.get(key);
         if (inFlight && !inFlight.pdf && !inFlight.failure && !inFlight.stop?.signal.aborted) {
-          const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: stop.signal, onKey: replace, pastErrors });
+          const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: stop.signal, onKey: replace, pastErrors, locals: info.locals });
           await joined.done;
           if (stop.signal.aborted) yielded = true;
           else if (joined.failure) {
@@ -746,7 +769,7 @@ export async function speculateRoundPapers(
               if (await available(existing)) return replace();
               if (papers.get(key) === existing) papers.delete(key);
             } else {
-              const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors });
+              const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors, locals: info.locals });
               await joined.done;
               if (sharedStop.signal.aborted) { createdShared.outcome = 'aborted'; yielded = true; }
               else if (joined.failure) {
@@ -780,7 +803,7 @@ export async function speculateRoundPapers(
           if (afterWait && !afterWait.failure && !afterWait.stop?.signal.aborted) {
             if (afterWait.pdf && await available(afterWait)) return replace();
             if (!afterWait.pdf) {
-              const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors });
+              const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors, locals: info.locals });
               await joined.done;
               if (sharedStop.signal.aborted) { createdShared.outcome = 'aborted'; yielded = true; }
               else if (joined.failure) {
@@ -790,7 +813,7 @@ export async function speculateRoundPapers(
               return;
             }
           }
-          const paper = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors });
+          const paper = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors, locals: info.locals });
           await paper.done;
           if (sharedStop.signal.aborted) { createdShared.outcome = 'aborted'; yielded = true; }
           else if (paper.failure) {
@@ -919,11 +942,11 @@ export async function fullPaperSource(connect: Connect, root: string, name: stri
 export async function retainedPaperBuild(connect: Connect, root: string, name: string, round: number): Promise<PaperBuild> {
   const info = await roundInfo(connect, root, name, round);
   await adopt(root, info.after, info);
-  const existing = papers.get(paperKey(root, info.after, info.build?.key, info.document));
+  const existing = papers.get(paperKey(root, info.after, roundBuildKey(info, 'after'), info.document));
   if (existing && await available(existing)) return resultOf(existing);
   const chapters = await chaptersBuild(root, info);
   if (chapters) return chapters;
-  return ready(root, info.after, false, 'background', info.build?.key, info.document);
+  return ready(root, info.after, false, 'background', roundBuildKey(info, 'after'), info.document, false, info.locals);
 }
 export const retainedPaperPdf = async (connect: Connect, root: string, name: string, round: number) => (await retainedPaperBuild(connect, root, name, round)).pdf;
 
@@ -949,28 +972,28 @@ export async function nextPaperPass(connect: Connect, root: string, name: string
   await adopt(root, info.after, info);
   if (chapters && after < 1) {
     // A complete PDF that is already there, or nearly, comes first.
-    const paper = preparePaper(root, info.after, 'foreground', true, info.build?.key, info.document);
+    const paper = preparePaper(root, info.after, 'foreground', true, roundBuildKey(info, 'after'), info.document, { locals: info.locals });
     await Promise.race([paper.done, new Promise(resolve => setTimeout(resolve, 300))]);
     if (await available(paper)) return complete(paper);
     if (paper.pdf) {
-      const key = paperKey(root, info.after, info.build?.key, info.document);
+      const key = paperKey(root, info.after, roundBuildKey(info, 'after'), info.document);
       if (papers.get(key) === paper) papers.delete(key);
-      preparePaper(root, info.after, 'foreground', true, info.build?.key, info.document);
+      preparePaper(root, info.after, 'foreground', true, roundBuildKey(info, 'after'), info.document, { locals: info.locals });
     }
     return { pass: 1, key: chapters.key, ...(chapters.errors?.length ? { errors: chapters.errors } : {}) };
   }
-  const next = await nextPass(root, info.after, Math.max(0, after - offset), wait, info.build?.key, info.document);
+  const next = await nextPass(root, info.after, Math.max(0, after - offset), wait, roundBuildKey(info, 'after'), info.document, info.locals);
   return typeof next.pass === 'number' ? { pass: next.pass + offset } : next;
 }
-export async function nextPass(root: string, revision: string, after: number, wait = 20000, buildKey?: string, document?: string): Promise<PaperPass> {
-  let paper = preparePaper(root, revision, 'foreground', true, buildKey, document);
+export async function nextPass(root: string, revision: string, after: number, wait = 20000, buildKey?: string, document?: string, locals?: readonly LocalInput[]): Promise<PaperPass> {
+  let paper = preparePaper(root, revision, 'foreground', true, buildKey, document, { locals });
   const key = paperKey(root, revision, buildKey, document), deadline = Date.now() + wait;
   for (;;) {
     if (paper.failure) throw paper.failure;
     if (paper.pdf) {
       if (await available(paper)) return complete(paper);
       if (papers.get(key) === paper) papers.delete(key);
-      paper = preparePaper(root, revision, 'foreground', true, buildKey, document);
+      paper = preparePaper(root, revision, 'foreground', true, buildKey, document, { locals });
     }
     const newest = Math.max(0, ...paper.passes.keys());
     if (newest > after) return { pass: newest };
@@ -988,7 +1011,7 @@ export async function nextPass(root: string, revision: string, after: number, wa
 export async function paperPassPdf(connect: Connect, root: string, name: string, round: number, pass: number) {
   const info = await roundInfo(connect, root, name, round), chapters = await chaptersPdf(root, info);
   if (chapters && pass === 1) return chapters;
-  return passPdf(root, info.after, pass - (chapters ? 1 : 0), info.build?.key, info.document);
+  return passPdf(root, info.after, pass - (chapters ? 1 : 0), roundBuildKey(info, 'after'), info.document);
 }
 export function passPdf(root: string, revision: string, pass: number, buildKey?: string, document?: string) {
   const pdf = papers.get(paperKey(root, revision, buildKey, document))?.passes.get(pass);

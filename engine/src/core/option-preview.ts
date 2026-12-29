@@ -7,6 +7,7 @@ import { groupFormattingChanges } from "./formatting-changes.ts";
 import { splitLines } from "./changes.ts";
 import { Builder, buildDate, reprioritize, type BuildPriority } from "./build.ts";
 import { readJson, writeJson } from "./files.ts";
+import { LocalInputsChanged, localInputs } from "./local-inputs.ts";
 import { Cancelled } from "./process.ts";
 import { render, reprioritizeRenders, sourceComparison } from "./publish.ts";
 /** A note option: replacement wording for some of the latest round's changes. */
@@ -165,7 +166,11 @@ export async function previewNoteOption(app: App, name: string, input: OptionInp
     throw new Error("The review changed. Reload the options.");
   const taskKey = path.join(app.state, name);
   if (closingTasks.has(taskKey)) throw new Cancelled();
-  const key = createHash("sha256").update(JSON.stringify([6, round.before, round.after, input.edits, rejected, project, targets, date, ...(round.summary.sourceOnly ? [true] : [])])).digest("hex");
+  // The option is compared with the round's pages, so it compiles with the
+  // ignored files the round's builds were compiled with. A round rendered
+  // again with other ones starts its previews anew.
+  const locals = round.summary.locals && localInputs(round.summary.locals);
+  const key = createHash("sha256").update(JSON.stringify([6, round.before, round.after, input.edits, rejected, project, targets, date, ...(round.summary.sourceOnly ? [true] : []), ...(locals?.files.length ? [locals.id] : [])])).digest("hex");
   const output = path.join(app.state, "cache/option-previews", name, String(round.number), key);
   const cached = readJson<RoundDetail | null>(path.join(output, "preview.json"), null);
   if (cached) return cached;
@@ -200,7 +205,7 @@ export async function previewNoteOption(app: App, name: string, input: OptionInp
     // An unreferenced Git object is safe to compile; no branch or index moves.
     const after = await app.repo.commitWithAsync(round.after, candidate.files, "Preview note option");
     assertOpen();
-    const builder = new Builder(project, app.repo);
+    const builder = new Builder(project, app.repo, locals);
     // Reuse precisely the baseline and chapter scope the author is reviewing.
     // Rebuilding the whole thesis here was both slow and a different comparison.
     const keys = round.summary.builds;
@@ -244,6 +249,11 @@ export async function previewNoteOption(app: App, name: string, input: OptionInp
   entry.promise = work;
   pending.set(output, entry);
   try { return await work; }
-  catch (error) { fs.rmSync(output, { recursive: true, force: true }); throw error; }
+  catch (error) {
+    fs.rmSync(output, { recursive: true, force: true });
+    // The author's folder no longer has a file as the round's pages show it.
+    if (error instanceof LocalInputsChanged) throw new Error(`“${error.file}”, which the paper is compiled with, changed after this round was built. Publish again to preview options with it.`);
+    throw error;
+  }
   finally { pending.delete(output); }
 }

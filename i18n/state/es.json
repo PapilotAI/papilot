@@ -1582,6 +1582,11 @@
     "textHash": "03b6f1b9d3b3510700bab5d1de831e46c5dc14a74964763e6702817735a8a2d1",
     "model": "manual"
   },
+  "Compiled with a file that Git ignores": {
+    "revision": "0b43bdce071f645525e2aac1e22b7af85679ebec364d8dd05dd3cc85c0484205",
+    "textHash": "ce948369a52c8887eab90186106f540586d2baf202c0214a7a4335e924a63f63",
+    "model": "gemini-4-neon-medium"
+  },
   "Compiling the PDF…": {
     "revision": "c48d7d6eacf5519ff1acf16b02450958f8de5bad4e0f297f80ccedfadb104108",
     "textHash": "0bebda80456f7e11b1c07d456437853ab73bda9ed11d658f80502d2121be7239",
@@ -3276,6 +3281,11 @@
     "revision": "ef98fec6484f3904f6c9953590ab3e4d418ab6ed1e8eb335109ccf8a3e30c3f5",
     "textHash": "1d217297d4e32779682294d0a9968471bb956fb0a96163bc7e52c6c0596882aa",
     "model": "gemini-4-argon-medium"
+  },
+  "Ignored by Git, compiled from your folder": {
+    "revision": "50885d131fc58e3bbd9827604c93615b498c4ca2fd2736ad263a3ff44b452bd0",
+    "textHash": "a21dc6769139927681f4fd864ce732b1638e14a3e095bdb17f538991af19e87b",
+    "model": "gemini-4-neon-medium"
   },
   "Ignoring case": {
     "revision": "3d1388ec1e177f521ee5ac5215a0e07bc2543fa49428599bbc756331ea784146",
@@ -5101,6 +5111,11 @@
     "revision": "d031a9efad3800f8cf45a93e623d52a2ced2af6e832fbc942db400888f5a72ce",
     "textHash": "b3b911ead7fe9c4bdf78da03b0aa8971d93e3ea6c1418f5fc077a18dbe16ed0c",
     "model": "gemini-4-argon-high"
+  },
+  "Papilot could not tell which files that Git ignores this paper reads, so this PDF may not be what your folder compiles to.": {
+    "revision": "8440dee750551330b85f4ec4f084fa4d04044426fd417c25af6ee97555cc4400",
+    "textHash": "d02cb02ad7eff0119abb507d9a904b2724c6d963f6c1a4f8202dde654dff38ea",
+    "model": "gemini-4-neon-medium"
   },
   "Papilot license": {
     "revision": "fa0426e3707a2402cfec9a6ce35c813688ec99f54ff79d401a48b7d462373454",

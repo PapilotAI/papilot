@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { Builder, BuildError, auxiliaryBuildError, auxiliaryDiagnostics } from "./build.ts";
+import { manuscriptLocalInputs } from "./local-build.ts";
 import { cleanPath, within } from "./git.ts";
 import { SynctexIndex } from "../render/synctex.ts";
 import { PdfDocument } from "../render/pdf.ts";
@@ -116,7 +117,9 @@ export async function view(
     throw new Error("Ask for at least one source location or page number.");
   const after = await app.tasks.snapshotAsync(task),
     before = task.accepted,
-    builder = new Builder(project, app.repo);
+    // The agent sees the paper as the author's preview compiles it, with
+    // the ignored files of the author's folder: the worktree has none.
+    builder = new Builder(project, app.repo, await manuscriptLocalInputs(app.repo, project));
   let targets = request.full ? ["full"] : await builder.planAsync(before, after, [
       ...new Set([
         ...(await app.repo.changedFilesAsync(before, after)),

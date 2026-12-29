@@ -73,6 +73,10 @@ export function unwatchable(root: string, platform = process.platform, wsl = Boo
   return null;
 }
 
+// One spelling per file where the disk does not tell case or composed
+// letters apart. Elsewhere this only reports a few events more.
+const spelled = (file: string) => file.normalize('NFC').toLowerCase();
+
 // In .git only the folder itself, info and refs say anything a view shows.
 const skipped = (relative: string) => relative.startsWith('.git/') && relative !== '.git/info' && relative !== '.git/refs' && !relative.startsWith('.git/refs/');
 
@@ -176,6 +180,9 @@ export function watchFolders(root: string, watch: Watch, listener: (file: string
  */
 export class PaperWatch extends EventEmitter {
   private papers = new Map<string, Paper>();
+  // Per folder, the files reported although Git ignores them, and the
+  // folders above them.
+  private expected = new Map<string, { files: Set<string>; folders: Set<string> }>();
   private logged = new Set<string>();
   private sequence = 0;
   private readonly debounceMs: number;
@@ -237,6 +244,28 @@ export class PaperWatch extends EventEmitter {
     if (paper && paper.reported !== undefined) paper.unreportedRead = true;
   }
 
+  /** The files of a folder to report although Git ignores them, by path
+   *  below it: those the paper is compiled with or looked for, which change
+   *  its PDF when they change or appear. They stay expected while the folder
+   *  is not watched, for when it is again. */
+  expect(root: string, files: Iterable<string>) {
+    const known = this.expected.get(root), names = new Set<string>(), folders = new Set<string>();
+    for (const file of files) {
+      const name = spelled(file);
+      names.add(name);
+      for (let at = name.lastIndexOf('/'); at > 0 && !folders.has(name.slice(0, at)); at = name.lastIndexOf('/', at - 1)) folders.add(name.slice(0, at));
+    }
+    // A folder none of whose papers reads such files any more is not kept.
+    if (names.size) this.expected.set(root, { files: names, folders });
+    else this.expected.delete(root);
+    if (!this.perFolder || (known && [...folders].every(folder => known.folders.has(folder)))) return;
+    // An ignored folder has no watcher of its own until a file in it is expected.
+    for (const [id, paper] of this.papers) {
+      const rescan = paper.root === root && !paper.poll ? paper.watchers[0]?.rescan : undefined;
+      if (rescan) this.scanning(id, paper, rescan());
+    }
+  }
+
   /** Stops watching a paper, as when it is removed or moved. */
   forget(projectId: string) {
     const paper = this.papers.get(projectId);
@@ -272,7 +301,7 @@ export class PaperWatch extends EventEmitter {
     };
     const report = (file: string | null) => this.event(projectId, paper, file);
     const watcher: Watcher = this.perFolder
-      ? watchFolders(root, this.watch, report, relative => this.isIgnored(paper, relative))
+      ? watchFolders(root, this.watch, report, relative => this.isIgnored(paper, relative) && !this.expects(root, relative))
       : this.watch(root, { recursive: true }, (_event, file) => report(file === null ? null : String(file).split(path.sep).join('/')));
     watcher.on('error', failed);
     paper.watchers.push(watcher);
@@ -328,6 +357,13 @@ export class PaperWatch extends EventEmitter {
     }
   }
 
+  // An expected file, or a folder above one: a folder made again may hold
+  // the file before its new watcher starts.
+  private expects(root: string, relative: string) {
+    const expected = this.expected.get(root), name = spelled(relative);
+    return Boolean(expected && (expected.files.has(name) || expected.folders.has(name)));
+  }
+
   private isIgnored(paper: Paper, relative: string) {
     return Boolean(paper.ignored && (paper.ignored.files.has(relative) || paper.ignored.folders.some(folder => relative.startsWith(folder) || relative === folder.slice(0, -1))));
   }
@@ -341,7 +377,7 @@ export class PaperWatch extends EventEmitter {
       return;
     }
     const rules = file === '.gitignore' || file.endsWith('/.gitignore');
-    if (!rules && this.isIgnored(paper, file)) return;
+    if (!rules && this.isIgnored(paper, file) && !this.expects(paper.root, file)) return;
     this.changed(projectId, paper, false, rules);
   }
 

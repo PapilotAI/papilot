@@ -20,8 +20,13 @@ export interface Unit { id: string; file: string; status: 'added' | 'deleted' | 
 type Decision = 'pending' | 'accepted' | 'rejected' | 'commented';
 export type ChangeAction = 'revert';
 interface Round { number: number; before: string; after: string; key: string; units: Unit[]; folder: string; warnings: string[]; decisions: Record<string, Decision>; pdf?: string; pdfBefore?: string; markdown?: { file: string; before: string; after: string }; baselineErrors?: string[]; revisedErrors?: string[] }
-interface Job { key: string; phase: 'build' | 'render'; status: 'running' | 'failed'; created: number; error?: string; details?: string[]; log?: string }
-interface Snapshot { before: string | null; after: string }
+// A job that failed because the folder's ignored files were not as its
+// snapshot read them (`stale`) says nothing of the snapshot's comparison,
+// which is built again when next asked for.
+interface Job { key: string; phase: 'build' | 'render'; status: 'running' | 'failed'; created: number; error?: string; details?: string[]; log?: string; stale?: boolean }
+// `locals` are the ignored files the manuscript is compiled with (see the
+// engine's local-inputs.ts), which both sides of a comparison compile with.
+interface Snapshot { before: string | null; after: string; locals: { id: string; files: { path: string; hash: string }[] } | null }
 interface Entry { mode: string; sha: string }
 interface Revert { id: string; files: { path: string; disk: Buffer | null; diskMode: number | null; written: Buffer | null; index: Entry | null; indexAfter: Entry | null }[]; signatures: string[] }
 interface Comparison { rounds: Round[]; job: Job | null; next: number; settingsVersion: number; undo: Revert | null; reverted: Set<string>; snapshot?: { at: number; value: Promise<Snapshot> }; current?: { key: string; units: Unit[] } }
@@ -30,10 +35,10 @@ const conflict = (message: string) => Object.assign(new Error(message), { status
 
 async function engine() {
   const load = (file: string) => import(pathToFileURL(path.join(ENGINE, file)).href);
-  const [{ Builder, BuildError, buildDate }, { Repo }, { loadProject, isFigure }, { diffUnits, diffUnitsAsync, revertUnits, withUnits, splitLines, textOf }, { opcodes }, { textEdits }, { render, more, sourceComparison }] = await Promise.all(
-    ['src/core/build.ts', 'src/core/git.ts', 'src/core/config.ts', 'src/core/changes.ts', 'src/core/diff.ts', 'src/core/text-edits.ts', 'src/core/publish.ts'].map(load));
-  return { Builder, BuildError, buildDate, Repo, loadProject, isFigure, diffUnits, diffUnitsAsync, revertUnits, withUnits, splitLines, textOf, opcodes, textEdits, render, more, sourceComparison } as {
-    Builder: any; BuildError: any; Repo: any; loadProject: (root: string, overrides?: unknown, document?: string) => any; isFigure: (project: any, file: string) => boolean;
+  const [{ Builder, BuildError, buildDate }, { Repo }, { loadProject, isFigure }, { diffUnits, diffUnitsAsync, revertUnits, withUnits, splitLines, textOf }, { opcodes }, { textEdits }, { render, more, sourceComparison }, { manuscriptLocalInputs }, { LocalInputUnreadable, LocalInputsChanged }] = await Promise.all(
+    ['src/core/build.ts', 'src/core/git.ts', 'src/core/config.ts', 'src/core/changes.ts', 'src/core/diff.ts', 'src/core/text-edits.ts', 'src/core/publish.ts', 'src/core/local-build.ts', 'src/core/local-inputs.ts'].map(load));
+  return { Builder, BuildError, buildDate, Repo, loadProject, isFigure, diffUnits, diffUnitsAsync, revertUnits, withUnits, splitLines, textOf, opcodes, textEdits, render, more, sourceComparison, manuscriptLocalInputs, LocalInputUnreadable, LocalInputsChanged } as {
+    Builder: any; BuildError: any; LocalInputUnreadable: any; LocalInputsChanged: any; Repo: any; loadProject: (root: string, overrides?: unknown, document?: string) => any; isFigure: (project: any, file: string) => boolean;
     buildDate: () => { SOURCE_DATE_EPOCH: string; FORCE_SOURCE_DATE?: string };
     diffUnits: (repo: any, before: string, after: string, isFigure: (file: string) => boolean) => Unit[];
     diffUnitsAsync: (repo: any, before: string, after: string, isFigure: (file: string) => boolean) => Promise<Unit[]>;
@@ -45,6 +50,7 @@ async function engine() {
     render: (output: string, request: unknown, variant?: (units: Unit[]) => Promise<unknown>) => Promise<void>;
     more: (output: string, unit: string) => Promise<unknown[]>;
     sourceComparison: (units: Unit[]) => unknown;
+    manuscriptLocalInputs: (repo: any, project: any) => Promise<NonNullable<Snapshot['locals']>>;
   };
 }
 
@@ -71,6 +77,11 @@ function indexEntry(repo: any, file: string): Entry | null {
 }
 const same = (a: Buffer | null, b: Buffer | null) => a === null || b === null ? a === b : a.equals(b);
 const readBytes = (file: string) => { try { return fs.readFileSync(file); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; } };
+// Removes the folder of a comparison that nothing shows any more, before
+// anything else happens: a later comparison may take its number. A folder
+// that cannot be removed now, as while a file in it is open, is no failure
+// of the comparison shown instead: it goes when Papilot next starts.
+const discard = (folder: string) => { try { fs.rmSync(folder, { recursive: true, force: true }); } catch { /* It stays until then. */ } };
 function restoreDisk(root: string, file: Revert['files'][number]) {
   const absolute = path.join(root, file.path);
   if (file.disk === null) { fs.rmSync(absolute, { force: true }); return; }
@@ -103,6 +114,7 @@ export class Changes {
     if (!context) {
       const changes = new Changes(path.join(this.dir, 'documents', key), document);
       changes.indirectChanges = () => this.indirectChanges();
+      changes.localInputs = (id, root, document, fresh) => this.localInputs(id, root, document, fresh);
       this.contexts.set(key, context = { projectId, changes });
     }
     return context.changes;
@@ -114,6 +126,15 @@ export class Changes {
   buildSettingsChanged(id: string) { for (const context of this.contexts.values()) if (context.projectId === id) context.changes.buildSettingsChanged(id); const comparison = this.comparisons.get(id); if (comparison) comparison.settingsVersion++; }
   // Whether the comparison lists each change's effects elsewhere (Settings).
   indirectChanges: () => boolean = () => false;
+  /** The files Git ignores that both sides compile with. The app gives those
+   *  the paper's own preview compiles with, which it reads again only when
+   *  the folder changed or when they are asked for as they are now (`fresh`);
+   *  on its own, a comparison reads those the document last named, every
+   *  time. */
+  localInputs: (projectId: string, root: string, document?: string, fresh?: boolean) => Promise<NonNullable<Snapshot['locals']>> = async (_projectId, root, document) => {
+    const { Repo, loadProject, manuscriptLocalInputs } = await engine();
+    return manuscriptLocalInputs(new Repo(root), loadProject(root, undefined, document));
+  };
   constructor(private dir = path.join(DATA, 'changes'), private document?: string) { fs.rmSync(dir, { recursive: true, force: true }); }
 
   private comparison(projectId: string) {
@@ -127,9 +148,14 @@ export class Changes {
     const comparison = this.comparison(projectId);
     if (!fresh && comparison.snapshot && Date.now() - comparison.snapshot.at < 1000) return comparison.snapshot.value;
     const value = (async () => {
-      const { Repo } = await engine(), repo = new Repo(root);
-      const [head, after] = await Promise.all([repo.textAsync(['rev-parse', '--verify', '--quiet', 'HEAD^{tree}'], { check: false }), workingTree(root)]);
-      return { before: head || null, after };
+      const { Repo, loadProject } = await engine(), repo = new Repo(root);
+      // A folder without a document to compile has no comparison to build.
+      // One of its files that cannot be read is an error, not a comparison without it.
+      let compiles = true;
+      try { loadProject(root, undefined, this.document); } catch { compiles = false; }
+      const [head, after, locals] = await Promise.all([repo.textAsync(['rev-parse', '--verify', '--quiet', 'HEAD^{tree}'], { check: false }), workingTree(root),
+        compiles ? this.localInputs(projectId, root, this.document, fresh) : null]);
+      return { before: head || null, after, locals };
     })();
     comparison.snapshot = { at: Date.now(), value };
     value.catch(() => { if (comparison.snapshot?.value === value) comparison.snapshot = undefined; });
@@ -151,14 +177,23 @@ export class Changes {
   // of indirect changes changes, and render their comparison. The previous
   // comparison stays readable meanwhile.
   private schedule(projectId: string, root: string, snapshot: Snapshot) {
-    const indirect = this.indirectChanges(), comparison = this.comparison(projectId), latest = comparison.rounds.at(-1), key = `${snapshot.before}:${snapshot.after}:${indirect}:${comparison.settingsVersion}`;
-    if (!snapshot.before || latest?.key === key || comparison.job?.status === 'running' || comparison.job?.key === key) return;
+    const indirect = this.indirectChanges(), comparison = this.comparison(projectId), latest = comparison.rounds.at(-1), key = `${snapshot.before}:${snapshot.after}:${snapshot.locals?.id}:${indirect}:${comparison.settingsVersion}`;
+    if (!snapshot.before || comparison.job?.status === 'running') return;
+    if (latest?.key === key) {
+      // The folder is as the latest comparison shows it again: a comparison
+      // of what it was in between, which failed, is not about it.
+      if (comparison.job) comparison.job = null;
+      return;
+    }
+    if (comparison.job?.key === key && !comparison.job.stale) return;
     const job: Job = { key, phase: 'build', status: 'running', created: Date.now() };
     comparison.job = job;
+    let stale = (_error: unknown) => false, attempt: string | undefined;
     void (async () => {
-      const { Builder, BuildError, buildDate, Repo, loadProject, withUnits, render, sourceComparison } = await engine();
+      const { Builder, BuildError, buildDate, Repo, loadProject, withUnits, render, sourceComparison, LocalInputUnreadable, LocalInputsChanged } = await engine();
+      stale = error => error instanceof LocalInputsChanged || error instanceof LocalInputUnreadable;
       const project = loadProject(root, undefined, this.document), repo = new Repo(root), number = comparison.next++;
-      const units = await this.units(projectId, root, snapshot), folder = path.join(this.dir, projectId, String(number));
+      const units = await this.units(projectId, root, snapshot), folder = attempt = path.join(this.dir, projectId, String(number));
       let warnings: string[] = [], pdf: string | undefined, pdfBefore: string | undefined, markdown: Round['markdown'], baselineErrors: string[] | undefined, revisedErrors: string[] | undefined;
       fs.rmSync(folder, { recursive: true, force: true }); fs.mkdirSync(folder, { recursive: true });
       if (project.format === 'markdown') {
@@ -169,7 +204,7 @@ export class Changes {
         };
         fs.writeFileSync(path.join(folder, 'round.json'), JSON.stringify(units.length ? sourceComparison(units) : { units: {}, sections: [], loose: [] }));
       } else if (units.length) {
-        const builder = new Builder(project, repo), date = buildDate();
+        const builder = new Builder(project, repo, snapshot.locals ?? undefined), date = buildDate();
         const build = async (tree: string, what: string) => {
           try { return await builder.build(tree, ['full'], null, { date }); }
           catch (error) { throw error instanceof BuildError ? Object.assign(new Error(what), { details: (error as any).details, log: (error as any).log }) : error; }
@@ -193,11 +228,13 @@ export class Changes {
       } else fs.writeFileSync(path.join(folder, 'round.json'), JSON.stringify({ units: {}, sections: [], loose: [] }));
       comparison.rounds.push({ number, before: snapshot.before!, after: snapshot.after, key, units, folder, warnings, decisions: {}, pdf, pdfBefore, markdown, baselineErrors, revisedErrors });
       // The viewer may still show the round before; older ones go.
-      for (const old of comparison.rounds.splice(0, Math.max(0, comparison.rounds.length - 3))) fs.rmSync(old.folder, { recursive: true, force: true });
+      for (const old of comparison.rounds.splice(0, Math.max(0, comparison.rounds.length - 3))) discard(old.folder);
       if (comparison.job === job) comparison.job = null;
     })().catch(error => {
       const detail = error as { message?: string; details?: string[]; log?: string };
-      Object.assign(job, { status: 'failed', error: detail.message || 'The comparison could not be built.', details: detail.details || [], ...(detail.log ? { log: detail.log } : {}) });
+      Object.assign(job, { status: 'failed', error: detail.message || 'The comparison could not be built.', details: detail.details || [], ...(detail.log ? { log: detail.log } : {}), ...(stale(error) ? { stale: true } : {}) });
+      // Nothing shows what a comparison that failed had rendered by then.
+      if (attempt) discard(attempt);
     });
   }
 
@@ -239,7 +276,7 @@ export class Changes {
     const dirtyFiles = [...new Set(units.map(unit => unit.file))];
     const merging = mergeInProgress(root);
     const indirect = this.indirectChanges();
-    const targetKey = `${snapshot.before}:${snapshot.after}:${indirect}:${comparison.settingsVersion}`;
+    const targetKey = `${snapshot.before}:${snapshot.after}:${snapshot.locals?.id}:${indirect}:${comparison.settingsVersion}`;
     const matchingRound = comparison.rounds.find(item => item.key === targetKey) ?? null;
     const latest = comparison.rounds.at(-1) ?? null;
     const job = comparison.job;
@@ -292,7 +329,7 @@ export class Changes {
     const snapshot = await target.snapshot(projectId, root, true);
     if (!snapshot.before) return target.describeSnapshotForCli(projectId, root, snapshot);
     const indirect = target.indirectChanges();
-    const targetKey = `${snapshot.before}:${snapshot.after}:${indirect}:${comparison.settingsVersion}`;
+    const targetKey = `${snapshot.before}:${snapshot.after}:${snapshot.locals?.id}:${indirect}:${comparison.settingsVersion}`;
     target.schedule(projectId, root, snapshot);
     if (wait) {
       const deadline = Date.now() + 170_000;
@@ -301,12 +338,12 @@ export class Changes {
         const matched = comparison.rounds.find(item => item.key === targetKey);
         if (matched) { settled = true; break; }
         const job = comparison.job;
-        if (!job) {
-          target.schedule(projectId, root, snapshot);
-        } else if (job.status === 'failed' && job.key === targetKey) {
+        if (job?.status === 'failed' && job.key === targetKey) {
           settled = true;
           break;
         }
+        // Nothing is being compared, or what failed was the folder as it was before.
+        if (job?.status !== 'running') target.schedule(projectId, root, snapshot);
         await new Promise(resolve => setTimeout(resolve, 150));
       }
       if (!settled) {

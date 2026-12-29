@@ -12,6 +12,7 @@ import { signature, type Project } from "./config.ts";
 import { Cancelled, ProcessError, capture, commandVersion, runAsync, which } from "./process.ts";
 import { Lease } from "./pool.ts";
 import { progressReader, writtenPages } from "./progress.ts";
+import { LocalInputsChanged, SEARCH_TRACE, SearchTrace, inside, localInputsId, parseOpened, parseRules, searchTraced, stageLocalInputs, type LocalInputs, type Lookups } from "./local-inputs.ts";
 import { unwrapLog } from "./tex-log.ts";
 import { sourceInputKey, sourceInputs, structuralSource } from "./tex-source.ts";
 import { windowsEncoding, windowsSynctex } from "../render/synctex.ts";
@@ -38,6 +39,9 @@ export class BuildError extends Error {
     super(message);
     this.name = "BuildError";
   }
+  /** What the failed build looked for, when it recorded that: a file it
+   *  missed may be one the author's folder has (see local-inputs.ts). */
+  lookups?: Lookups;
 }
 const isTransientBuildFailure = (failure: unknown) =>
   failure instanceof Error && (!(failure instanceof ProcessError) || /ENOENT|timed out|stopping|no longer needs|failed \(null\)/i.test(failure.message));
@@ -373,8 +377,10 @@ const SELF = createHash("sha256").update(fs.readFileSync(fileURLToPath(import.me
 // latexmk (4.84 and later) runs this after every TeX pass: it copies the
 // pass's output aside, so that the pages can be shown while later passes
 // settle references, page numbers and the bibliography. Older versions
-// have no hooks and skip it.
-const PASS_HOOK = String.raw`if (defined &add_hook) { my $papilot_pass = 0; add_hook('after_xlatex', sub { my $dir = $ENV{PAPILOT_PASS_DIR}; return 0 unless $dir; $papilot_pass++; my $to = "$dir/$papilot_pass"; make_path($to); for my $file (split /\n/, $ENV{PAPILOT_PASS_FILES}) { next unless -f $file; my ($name) = $file =~ m{([^/]+)$}; copy($file, "$to/$name"); } print "Papilot: pass $papilot_pass output saved\n"; return 0; }); }`;
+// have no hooks and skip it. A build that runs latexmk a second time goes
+// on counting where the first run stopped: a pass that was shown keeps its
+// pages.
+const PASS_HOOK = String.raw`if (defined &add_hook) { my $papilot_pass = $ENV{PAPILOT_PASS_FROM} || 0; add_hook('after_xlatex', sub { my $dir = $ENV{PAPILOT_PASS_DIR}; return 0 unless $dir; $papilot_pass++; my $to = "$dir/$papilot_pass"; make_path($to); for my $file (split /\n/, $ENV{PAPILOT_PASS_FILES}) { next unless -f $file; my ($name) = $file =~ m{([^/]+)$}; copy($file, "$to/$name"); } print "Papilot: pass $papilot_pass output saved\n"; return 0; }); }`;
 // Every build records how TeX read the paper, in <job>.papilot beside the
 // PDF: each file it entered and left, and the file and line where each
 // contents entry (sections, floats), label, the title and the abstract
@@ -561,13 +567,132 @@ function canonicalCache(folder: string) {
     return resolved;
   }
 }
+/** Whether the document's builds record what they look for: only latexmk's,
+ *  on a TeX installation that reports its searches. Only such a document is
+ *  compiled with local inputs. */
+export async function recordsLookups(project: Pick<Project, "format" | "compiler">) {
+  return project.format === "latex" && project.compiler === "latexmk" && searchTraced({ ...process.env, ...latexmkPerlEnv() });
+}
 export class Builder {
   cache: string;
+  /** `locals` are the ignored files of the author's folder to compile with
+   *  (see local-inputs.ts). Given them, also none, builds record what they
+   *  looked for where the compiler tells, and continue only from builds that
+   *  did. Such a build never starts from the author's own output, so it is
+   *  not the build a builder without `locals` makes of the same revision. */
   constructor(
     public project: Project,
     public repo: Repo,
+    public locals?: LocalInputs,
   ) {
     this.cache = path.join(project.state, "cache/builds");
+  }
+  // The project as a build compiles it. Saved reviews retain their chapter
+  // scope and their local files when the host switches compilers: PhiTeX
+  // renders neither explicit partial requests nor files beside the revision.
+  private compiled(partial: boolean) {
+    return partial || this.locals?.files.length ? { ...this.project, compiler: "latexmk" as const } : this.project;
+  }
+  /** Whether this builder's builds record what they look for. */
+  async records(partial = false) {
+    return Boolean(this.locals) && recordsLookups(this.compiled(partial));
+  }
+  /** What a completed build looked for, if it recorded that. */
+  async lookups(info: BuildInfo): Promise<Lookups | null> {
+    try {
+      const found = JSON.parse(await fs.promises.readFile(path.join(path.dirname(info.root), "lookups.json"), "utf8")) as Lookups;
+      return Array.isArray(found.names) && Array.isArray(found.undecided) && Array.isArray(found.inherited) ? found : null;
+    } catch {
+      return null;
+    }
+  }
+  // What a build looked for, once latexmk ended, without the files it writes
+  // itself. A file the build replaces even when one is already there is its
+  // product, and a copy in the author's folder is not its input. One it
+  // writes only when none is there, such as fallback contents from
+  // filecontents, is an input whenever the author has it.
+  // A step latexmk ran always rewrites the file it exists to make. TeX
+  // replaced a file it wrote if the file was there before: latexmk started
+  // with it in place (`present`), or TeX read it before writing it. Of a file
+  // TeX wrote first, the run does not show what happens to an existing copy:
+  // its name stays undecided.
+  // A build that continues another one has that build's names too: a step
+  // that did not run again still reads what it read then. Once TeX ran
+  // through the paper again (a `run` that is "clean", or "past" its
+  // errors; not one that "stopped"), a name it did not look for may be left
+  // from a reference since removed: it is kept as inherited, for a build
+  // from nothing to tell (see local-build.ts).
+  private async found(trace: SearchTrace, earlier: Lookups[], source: string, cwd: string, out: string, job: string, present: Set<string | null>, logged: fs.BigIntStats | null, run: "clean" | "past" | "stopped"): Promise<Lookups | null> {
+    if (trace.broken) return null;
+    const complete = run !== "stopped";
+    const read = (file: string) => fs.promises.readFile(file, "utf8").catch(() => null),
+      [record, opened, log] = await Promise.all([
+        read(path.join(out, job + ".fdb_latexmk")), read(path.join(out, job + ".fls")),
+        fs.promises.stat(path.join(out, job + ".log"), { bigint: true }).catch(() => null),
+      ]),
+      rules = record === null ? [] : parseRules(record),
+      // TeX ran if it wrote its log.
+      ran = log !== null && (!logged || log.ino !== logged.ino || log.mtimeNs !== logged.mtimeNs || log.size !== logged.size);
+    // Without TeX's record of the files it opened, nothing tells its products.
+    if (!rules || (ran && opened === null)) return null;
+    // Where the disk does not tell `State.tex` from `state.tex`, both are
+    // one file: a file the build's folder has is known by its spelling there.
+    const base = await fs.promises.realpath(source), spellings = new Map<string, Promise<string>>(),
+      spelled = (file: string) => {
+        let known = spellings.get(file);
+        if (!known) spellings.set(file, known = fs.promises.realpath(path.join(base, file)).then((real) => inside(base, real) ?? file, () => file));
+        return known;
+      },
+      all = async (files: Iterable<string | null>) => new Set(await Promise.all([...files].flatMap((file) => (file === null ? [] : [spelled(file)])))),
+      // A tool can name a file by the folder's own name on disk, where the
+      // build reached the folder by another one, through a link.
+      name = (file: string) => {
+        const full = path.resolve(cwd, file);
+        return inside(source, full) ?? inside(base, full);
+      },
+      output = inside(source, out)!,
+      // latexmk is given the project's own settings file by name.
+      settings = this.project.latexmkrc === null ? ".." : path.posix.relative(this.project.source_dir || ".", this.project.latexmkrc),
+      main = path.posix.relative(this.project.source_dir || ".", this.project.main),
+      files = ran ? parseOpened(opened!, name) : null,
+      input = (file: string | null): file is string => file !== null && file !== output && !file.startsWith(output + "/"),
+      own = [...trace.names, ...(settings.startsWith("..") ? [] : [settings]), ...[...(files?.read ?? [])].filter(input)], made: string[] = [], carried: string[] = [];
+    for (const rule of rules) {
+      const file = name(rule.destination);
+      if (file !== null) made.push(file);
+      // A step can read a file without TeX's search, as biber does, and some
+      // files latexmk knows from TeX's messages alone. latexmk keeps what
+      // each step read, also of one that did not run again. Of a TeX run that
+      // ended with errors it keeps the files of the run before as well.
+      (ran && run !== "clean" && name(rule.source) === main ? carried : own).push(...rule.sources.map(name).filter(input));
+    }
+    const before = await all(earlier.flatMap((lookups) => lookups.names));
+    // Such a file counts as read by this run unless an earlier build had its
+    // name: that one needs TeX's own record of this run.
+    for (const file of await all(carried)) if (!before.has(file)) own.push(file);
+    const [looked, replaced, there, written, readFirst, left, doubted] = await Promise.all([
+        all(own), all(made), all(present), all(files?.written ?? []), all(files?.readFirst ?? []),
+        // A run without TeX decides nothing more than the build it continues.
+        all(ran ? [] : earlier.flatMap((lookups) => lookups.undecided)), all(ran && complete ? [] : earlier.flatMap((lookups) => lookups.inherited)),
+      ]),
+      unknown = new Set<string>(),
+      // TeX reads a file from its output folder first.
+      built = (file: string) => inside(source, path.resolve(out, path.relative(cwd, path.resolve(source, file)))),
+      kept: string[] = [], undecided: string[] = [], inherited: string[] = [];
+    for (const file of written) (readFirst.has(file) || there.has(file) ? replaced : unknown).add(file);
+    const names = [...new Set([...before, ...looked])],
+      products = await Promise.all(names.map((file) => {
+        const copy = built(file);
+        return copy === null ? null : spelled(copy);
+      }));
+    names.forEach((file, index) => {
+      const product = products[index];
+      if (replaced.has(file) || (product !== null && replaced.has(product))) return;
+      kept.push(file);
+      if (unknown.has(file) || (product !== null && unknown.has(product)) || left.has(file)) undecided.push(file);
+      if (!looked.has(file) && ((ran && complete) || doubted.has(file))) inherited.push(file);
+    });
+    return { names: kept.sort(), undecided: undecided.sort(), inherited: inherited.sort() };
   }
   // Scope in-process coalescing, cancellation and priority maps by cache
   // directory so unrelated checkouts with identical trees never share state.
@@ -696,14 +821,15 @@ export class Builder {
   /** What identifies the build of `rev`: its cache key, and the tree and
    *  date that it compiles. */
   async resolve(rev: string, targets: string[], seed: BuildInfo | null, options: { date?: ReturnType<typeof buildDate>; pastErrors?: boolean } = {}) {
-    const partial = JSON.stringify(targets) !== '["full"]',
-      // Saved reviews retain their chapter scope when the host switches
-      // compilers. PhiTeX cannot render those explicit partial requests.
-      p = partial ? { ...this.project, compiler: "latexmk" as const } : this.project;
+    const partial = JSON.stringify(targets) !== '["full"]', p = this.compiled(partial);
     if (partial && !seed)
       throw new BuildError(
         "A partial build needs a completed full build to start from.",
       );
+    // A chapter build reads its seed's auxiliary files, which the seed's
+    // local inputs shaped.
+    if (partial && localInputsId(seed!.locals) !== localInputsId(this.locals?.files))
+      throw new BuildError("A partial build needs a full build made with the same local files.");
     let version: string;
     try {
       version = p.format === "markdown" ? "markdown"
@@ -728,7 +854,12 @@ export class Builder {
       // Full review seeds can survive app upgrades. Rebuild them when they
       // were compiled with the old Perl selection and could miss citations.
       perlContext = perlEnv ? [perlEnv] : [],
-      context = hash(JSON.stringify([signature(p), version, ...(fixedDate ? [fixedDate] : []), ...perlContext])),
+      // Builds with other local inputs share neither results nor auxiliary
+      // files: a bibliography made with a file since deleted would stay. Nor
+      // does a build that records what it looks for share them with one that
+      // may have started from the author's own output.
+      local = this.locals && (this.locals.files.length || await this.records(partial)) ? [["local inputs", this.locals.id]] : [],
+      context = hash(JSON.stringify([signature(p), version, ...(fixedDate ? [fixedDate] : []), ...perlContext, ...local])),
       cacheKey = hash(
         JSON.stringify([
           tree,
@@ -741,6 +872,7 @@ export class Builder {
           ...perlContext,
           // Existing keys stay valid: only a build past errors adds this.
           ...(options.pastErrors ? ["past errors"] : []),
+          ...local,
         ]),
       ).slice(0, 32);
     return { partial, tree, date, dated, context, cacheKey, perlEnv };
@@ -923,7 +1055,11 @@ export class Builder {
     // such as minted's cache, come along, so it reruns only what leaving out
     // the other chapters changes. Manual recompilation starts clean, and so
     // does a retry when leftover state broke a build.
-    const start = options.force ? null : (await this.closest(context, targets, tree)) ?? (partial ? (seed && { info: seed, date: null }) : "author" as const);
+    // The author's own output was made with every file of the folder in
+    // sight, also ones this build must do without: a build that records what
+    // it looks for starts without it.
+    const traced = await this.records(partial),
+      start = options.force ? null : (await this.closest(context, targets, tree, traced)) ?? (partial ? (seed && { info: seed, date: null }) : traced ? null : "author" as const);
     const waiters = [...(waiting.get(requestKey) ?? [])],
       priority = waiters.reduce<BuildPriority>((top, w) => (RANK[current(w.priority)] > RANK[top] ? current(w.priority) : top), "background");
     const extra = followers.get(requestKey);
@@ -1042,11 +1178,13 @@ export class Builder {
   // in the fewest files from `tree`, preferring the newer: after a review or a
   // speculative build, the manuscript's own previous build may be further
   // from the next version than either.
-  private async closest(context: string, targets: string[], tree: string): Promise<{ info: BuildInfo; date: unknown } | null> {
+  private async closest(context: string, targets: string[], tree: string, traced = false): Promise<{ info: BuildInfo; date: unknown } | null> {
     const candidates = (await Promise.all(this.recent(targets).filter((r) => r.context === context).map(async (r) => {
       try {
         const info = JSON.parse(await fs.promises.readFile(path.join(this.cache, r.key, "result.json"), "utf8")) as BuildInfo;
         if (info.errors?.length) return null;
+        // What a continued build looked for includes what its base did.
+        if (traced && !(await this.lookups(info))) return null;
         if (JSON.stringify(info.targets) !== JSON.stringify(targets)) return null;
         await Promise.all([fs.promises.access(info.pdf), fs.promises.access(info.root)]);
         const changed = info.tree === tree ? 0 : (await this.repo.runAsync(["diff-tree", "-r", "--name-only", "-z", info.tree, tree])).toString().split("\0").filter(Boolean).length;
@@ -1119,8 +1257,25 @@ export class Builder {
     ]);
     // A manual recompilation, or a retry after leftover state broke a build,
     // starts clean (start is then null).
-    if (p.compiler === "phitex" && !partial)
+    if (this.compiled(partial).compiler === "phitex")
       return this.compilePhitex(tree, key, source, cwd, out, main, included, tikzDirectories, date, start === null, haltOnError, progress, scheduled, signal);
+    // The author's ignored files, beside the revision's own.
+    try {
+      if (this.locals) await stageLocalInputs(p, this.locals.files, source);
+    } catch (error) {
+      await fs.promises.rm(folder, { recursive: true, force: true });
+      throw error;
+    }
+    // What this build looks for adds to what the builds it starts from did:
+    // a file found in their output is not looked for again.
+    const earlier: Lookups[] = [];
+    let recording = await this.records(partial);
+    for (const from of recording ? new Set([base, partial ? seed : null]) : [])
+      if (from) {
+        const found = await this.lookups(from);
+        if (found) earlier.push(found);
+        else recording = false;
+      }
     // Preview outputs carry across days. A dated comparison can still use
     // older auxiliary state, but TeX must refresh the date on its pages.
     // Pages of other targets, such as a chapter build's full seed, are never
@@ -1255,7 +1410,7 @@ export class Builder {
       args.push("-r", path.relative(cwd, hook).split(path.sep).join("/"));
     }
     // A repository can contain a filename that looks like a latexmk option.
-    args.push(main.startsWith("-") ? "./" + main : main);
+    const document = main.startsWith("-") ? "./" + main : main;
     const transcript = path.join(folder, "latexmk.log"),
       log = await fs.promises.open(transcript, "w"),
       // Pages are counted against the build this one continues from.
@@ -1289,15 +1444,26 @@ export class Builder {
       throw error;
     }
     signal?.removeEventListener("abort", release);
-    const ran = now();
-    try {
-      await runAsync("latexmk", args, {
+    const ran = now(), texLog = path.join(out, job + ".log"),
+      searches = recording ? new SearchTrace(source, cwd, out, await fs.promises.realpath(source)) : null;
+    // What the build looked for, and the same of its last run once TeX is
+    // known to have gone through the whole paper.
+    let found = null as Lookups | null, whole = null as (() => Promise<Lookups | null>) | null;
+    // Where the first run leaves a file undecided, a second one, with
+    // everything the first wrote in place, shows whether TeX writes it anyway
+    // (see found()). It runs whatever the author's folder has: a build's pages
+    // depend on the revision and the local inputs it was given alone.
+    const latexmk = async (again = false): Promise<Error | null> => {
+      const present = searches ? new Set((await filesIn(out)).map((file) => inside(source, file))) : null,
+        logged = searches ? await fs.promises.stat(texLog, { bigint: true }).catch(() => null) : null;
+      const failed = await runAsync("latexmk", [...args, ...(again ? ["-g"] : []), document], {
         cwd,
         env: {
           ...process.env,
           ...perlEnv,
           ...date,
-          ...(keeping ? { PAPILOT_PASS_DIR: passes.replaceAll("\\", "/"), PAPILOT_PASS_FILES: ["xdv", "pdf", "synctex.gz"].map((ext) => `build/${job}.${ext}`).join("\n") } : {}),
+          ...(keeping ? { PAPILOT_PASS_DIR: passes.replaceAll("\\", "/"), PAPILOT_PASS_FROM: String(saved), PAPILOT_PASS_FILES: ["xdv", "pdf", "synctex.gz"].map((ext) => `build/${job}.${ext}`).join("\n") } : {}),
+          ...(searches ? SEARCH_TRACE : {}),
         },
         timeout: 1800000,
         signal,
@@ -1312,9 +1478,16 @@ export class Builder {
           read?.(chunk);
           if (keeping) watch(chunk);
         },
-      });
-    } catch (error) {
-      failure = error as Error;
+        take: searches?.take,
+      }).then(() => null, (error: Error) => error);
+      if (!searches || !present || failed instanceof Cancelled || signal?.aborted) return failed;
+      const look = (run: "clean" | "past" | "stopped") => this.found(searches, earlier, source, cwd, out, job, present, logged, run);
+      found = await look(failed === null ? "clean" : "stopped");
+      whole = () => look("past");
+      return again || !found?.undecided.length ? failed : latexmk(true);
+    };
+    try {
+      failure = await latexmk();
     } finally {
       if (scheduled) { scheduled.child = undefined; scheduled.paused = false; scheduled.lease = undefined; schedule(); }
       lease.detach();
@@ -1327,8 +1500,7 @@ export class Builder {
     // Passes that were not shown are not needed.
     if (scheduled) scheduled.followed = undefined;
     if (keeping) for (let number = 1; number <= saved; number++) if (!kept.has(number)) await fs.promises.rm(path.join(passes, String(number)), { recursive: true, force: true });
-    const texLog = path.join(out, job + ".log"),
-      writtenPdf = await fs.promises.stat(pdf, { bigint: true }).catch(() => null),
+    const writtenPdf = await fs.promises.stat(pdf, { bigint: true }).catch(() => null),
       freshPdf = writtenPdf && (!previousPdf || writtenPdf.ino !== previousPdf.ino || writtenPdf.mtimeNs !== previousPdf.mtimeNs || writtenPdf.ctimeNs !== previousPdf.ctimeNs);
     if (reused && !failure)
       await Promise.all([path.join(out, job + ".synctex.gz"), texLog].map((file) => relocate(file, path.dirname(base!.root), folder)));
@@ -1341,6 +1513,9 @@ export class Builder {
       past = !haltOnError && !fatal && failure instanceof ProcessError && / failed \(\d+\)$/.test(failure.message) && freshPdf;
     let errors: string[] | undefined;
     if (past) {
+      // TeX went past its errors to the end of the paper: what it did not
+      // look for, a build from nothing does not look for either.
+      if (whole) found = await whole();
       const transcriptText = await fs.promises.readFile(transcript, "utf8");
       errors = compilerDiagnostics(logText, transcriptText);
       if (!errors.length) errors = transcriptText.split("\n").slice(-25);
@@ -1363,7 +1538,7 @@ export class Builder {
       );
       const tail = transcriptText.split("\n").slice(-25);
       await fs.promises.rm(folder, { recursive: true, force: true });
-      throw new BuildError(
+      const error = new BuildError(
         failure?.message.includes("ENOENT")
           ? "latexmk was not found. Install TeX Live or MacTeX."
           : "LaTeX failed to compile.",
@@ -1371,6 +1546,8 @@ export class Builder {
         kept,
         isTransientBuildFailure(failure),
       );
+      if (found) error.lookups = found;
+      throw error;
     }
     const result: BuildInfo = {
       key,
@@ -1383,7 +1560,10 @@ export class Builder {
       warnings: warnings(logText),
       ...(tikzDirectories.size ? { tikzDirectories: [...tikzDirectories] } : {}),
       ...(errors ? { errors } : {}),
+      ...(this.locals ? { locals: this.locals.files } : {}),
     };
+    // Before the result: a build is complete once that is there.
+    if (found) await writeJsonAsync(path.join(folder, "lookups.json"), found);
     await writeJsonAsync(path.join(folder, "result.json"), result);
     return result;
   }

@@ -4,8 +4,10 @@ import type { BuildProgress } from "../types.ts";
 // What latexmk is doing, read from its output as it streams: the rule it
 // runs, the TeX pass, and the pages TeX has shipped out in that pass. TeX
 // prints "[n" for every page and flushes the terminal right after, so the
-// count moves while a long document typesets.
-const RUN = /^Run number (\d+) of rule '([^']+)'/;
+// count moves while a long document typesets. TeX passes are counted as
+// they start: latexmk numbers its runs from 1 each time it is started, and
+// one build can start it twice (see build.ts).
+const RUN = /^Run number \d+ of rule '([^']+)'/;
 const WRITTEN = /^Output written on .*?\((\d+) pages?\b/;
 // A page marker is "[" with \count0 (and any nonzero \count1–9), closed by
 // "]", a space, or the font map and image notes TeX prints inside it.
@@ -39,9 +41,9 @@ export function progressReader(
       const run = RUN.exec(complete),
         written = WRITTEN.exec(complete);
       if (run) {
-        const rule = run[2].split(" ")[0];
+        const rule = run[1].split(" ")[0];
         if (/^(?:pdf|xe|lua)?latex$/.test(rule))
-          Object.assign(state, { step: "tex", pass: Number(run[1]), pages: 0 });
+          Object.assign(state, { step: "tex", pass: state.pass + 1, pages: 0 });
         else
           state.step = /^(?:xdvipdfmx|dvipdfmx?|dvips|ps2pdf)$/.test(rule)
             ? "pdf"
