@@ -881,13 +881,15 @@ function changeRuler() {
           this.slider.hidden = !this.range;
           this.slider.style.height = `${size}px`;
           this.position();
-          this.ruler.replaceChildren(...marks.map(mark => {
+          const fragment = view.dom.ownerDocument.createDocumentFragment();
+          for (const mark of marks) {
             const element = view.dom.ownerDocument.createElement('div');
             element.className = `cm-ruler-mark cm-ruler-${mark.kind}`;
             element.style.top = `${mark.top}px`;
             element.style.height = `${mark.height}px`;
-            return element;
-          }));
+            fragment.appendChild(element);
+          }
+          this.ruler.replaceChildren(fragment);
         },
       });
     }
