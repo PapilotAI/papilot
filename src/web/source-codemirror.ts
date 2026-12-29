@@ -19,7 +19,7 @@ import {
   shouldActivateAfterCompletion,
 } from './source-completions.ts';
 import { languageFor } from './source-languages.ts';
-import { collectSearchMarkOffsets } from './source-search-scan.ts';
+import { collectSearchMarkOffsets, type SearchScanSpec } from './source-search-scan.ts';
 import type { SearchWorkerRequest, SearchWorkerResponse } from './source-search-worker.ts';
 
 // The source editor of the manuscript's source tab (LaTeX, Typst or Markdown), loaded when a source is
@@ -342,9 +342,18 @@ function docLines(doc: Text): string[] {
   return lines;
 }
 
-// Patience-style unique-line anchor fallback for large edits beyond Myers'
-// distance cap: O((N+M) log(N+M)) time and space while keeping unchanged lines aligned.
-function diffAnchors(a: string[], b: string[], startA: number, endA: number, startB: number, endB: number): LineBlock[] {
+// Histogram/Patience anchor fallback for large edits beyond Myers' distance
+// cap: aligns unique lines first via LIS, then falls back to longest common
+// contiguous runs of low-frequency repeated lines so unchanged sequences stay
+// aligned even when every unchanged line appears more than once.
+function diffAnchors(a: string[], b: string[], startA: number, endA: number, startB: number, endB: number, depth = 0): LineBlock[] {
+  while (startA < endA && startB < endB && a[startA] === b[startB]) { startA++; startB++; }
+  while (startA < endA && startB < endB && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
+  if (startA === endA && startB === endB) return [];
+  if (startA === endA || startB === endB || depth >= 32) {
+    return [{ fromA: startA, toA: endA, fromB: startB, toB: endB }];
+  }
+
   const posA = new Map<string, number>(), posB = new Map<string, number>();
   for (let i = startA; i < endA; i++) posA.set(a[i], posA.has(a[i]) ? -1 : i);
   for (let j = startB; j < endB; j++) posB.set(b[j], posB.has(b[j]) ? -1 : j);
@@ -354,38 +363,63 @@ function diffAnchors(a: string[], b: string[], startA: number, endA: number, sta
     const j = posB.get(a[i]);
     if (j !== undefined && j >= 0) pairs.push({ a: i, b: j });
   }
-  if (!pairs.length) return [{ fromA: startA, toA: endA, fromB: startB, toB: endB }];
-
-  // Longest increasing subsequence by b index.
-  const tails: number[] = [];
-  const prev = new Int32Array(pairs.length).fill(-1);
-  for (let i = 0; i < pairs.length; i++) {
-    let lo = 0, hi = tails.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (pairs[tails[mid]].b < pairs[i].b) lo = mid + 1; else hi = mid;
+  if (pairs.length) {
+    const tails: number[] = [];
+    const prev = new Int32Array(pairs.length).fill(-1);
+    for (let i = 0; i < pairs.length; i++) {
+      let lo = 0, hi = tails.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (pairs[tails[mid]].b < pairs[i].b) lo = mid + 1; else hi = mid;
+      }
+      if (lo > 0) prev[i] = tails[lo - 1];
+      tails[lo] = i;
     }
-    if (lo > 0) prev[i] = tails[lo - 1];
-    tails[lo] = i;
-  }
-  const anchors: { a: number; b: number }[] = [];
-  for (let idx = tails[tails.length - 1]; idx >= 0; idx = prev[idx]) anchors.push(pairs[idx]);
-  anchors.reverse();
+    const anchors: { a: number; b: number }[] = [];
+    for (let idx = tails[tails.length - 1]; idx >= 0; idx = prev[idx]) anchors.push(pairs[idx]);
+    anchors.reverse();
 
-  const blocks: LineBlock[] = [];
-  const pushGap = (fromA: number, toA: number, fromB: number, toB: number) => {
-    while (fromA < toA && fromB < toB && a[fromA] === b[fromB]) { fromA++; fromB++; }
-    while (fromA < toA && fromB < toB && a[toA - 1] === b[toB - 1]) { toA--; toB--; }
-    if (fromA < toA || fromB < toB) blocks.push({ fromA, toA, fromB, toB });
-  };
-  let curA = startA, curB = startB;
-  for (const anchor of anchors) {
-    pushGap(curA, anchor.a, curB, anchor.b);
-    curA = anchor.a + 1;
-    curB = anchor.b + 1;
+    const blocks: LineBlock[] = [];
+    let curA = startA, curB = startB;
+    for (const anchor of anchors) {
+      blocks.push(...diffAnchors(a, b, curA, anchor.a, curB, anchor.b, depth + 1));
+      curA = anchor.a + 1;
+      curB = anchor.b + 1;
+    }
+    blocks.push(...diffAnchors(a, b, curA, endA, curB, endB, depth + 1));
+    return blocks;
   }
-  pushGap(curA, endA, curB, endB);
-  return blocks;
+
+  // No unique common lines: find the longest common contiguous run anchored on
+  // low-frequency lines in b (bounded occurrence list keeps worst-case linear).
+  const bLists = new Map<string, number[]>();
+  for (let j = startB; j < endB; j++) {
+    const line = b[j];
+    const list = bLists.get(line);
+    if (!list) bLists.set(line, [j]);
+    else if (list.length <= 64) list.push(j);
+  }
+  let bestA = -1, bestB = -1, bestLen = 0, bestFreq = Infinity;
+  for (let i = startA; i < endA; ) {
+    const list = bLists.get(a[i]);
+    if (!list || list.length > 64) { i++; continue; }
+    let maxRunHere = 1;
+    for (const j of list) {
+      if (i > startA && j > startB && a[i - 1] === b[j - 1]) continue;
+      let len = 1;
+      while (i + len < endA && j + len < endB && a[i + len] === b[j + len]) len++;
+      if (len > bestLen || (len === bestLen && list.length < bestFreq)) {
+        bestA = i; bestB = j; bestLen = len; bestFreq = list.length;
+      }
+      if (len > maxRunHere) maxRunHere = len;
+    }
+    i += maxRunHere;
+  }
+  if (!bestLen) return [{ fromA: startA, toA: endA, fromB: startB, toB: endB }];
+  return [
+    ...diffAnchors(a, b, startA, bestA, startB, bestB, depth + 1),
+    ...diffAnchors(a, b, bestA + bestLen, endA, bestB + bestLen, endB, depth + 1),
+  ];
 }
 
 // Myers O(ND) line-level diff so whole-document draft restores align unchanged
@@ -516,6 +550,75 @@ export function searchMarkOffsets(state: EditorState, query = getSearchQuery(sta
   }, state, query.test);
 }
 
+export interface SearchWorkerLike {
+  onmessage: ((event: { data: SearchWorkerResponse }) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+  postMessage(message: SearchWorkerRequest): void;
+  terminate(): void;
+}
+
+const defaultSearchWorker = (): SearchWorkerLike | null => {
+  if (typeof Worker === 'undefined') return null;
+  return new Worker(new URL('./source-search-worker.ts', import.meta.url), { type: 'module' }) as unknown as SearchWorkerLike;
+};
+
+// Manages the off-main-thread overview search worker: lazily spawns on demand,
+// hard-cancels busy searches via terminate(), ignores stale worker errors, and
+// degrades cleanly to empty marks (never blocking synchronously) on failure.
+export class OverviewSearchRunner {
+  private worker: SearchWorkerLike | null = null;
+  private busy = false;
+  private broken = false;
+  private token = 0;
+
+  constructor(private readonly createWorker: () => SearchWorkerLike | null = defaultSearchWorker) {}
+
+  get currentToken() { return this.token; }
+  get isBroken() { return this.broken; }
+
+  private terminate() {
+    this.worker?.terminate();
+    this.worker = null;
+    this.busy = false;
+  }
+
+  cancel(terminateIdle = false) {
+    this.token++;
+    if (this.worker && (this.busy || terminateIdle)) this.terminate();
+  }
+
+  start(text: string, spec: SearchScanSpec, onResult: (offsets: number[]) => void): boolean {
+    const token = this.token;
+    if (!this.worker) {
+      if (this.broken) return false;
+      try {
+        const worker = this.createWorker();
+        if (!worker) { this.broken = true; return false; }
+        let replied = false;
+        worker.onmessage = ({ data }) => {
+          replied = true;
+          if (this.worker !== worker) return;
+          this.busy = false;
+          if (data.token !== this.token) return;
+          onResult(data.offsets);
+        };
+        worker.onerror = () => {
+          if (this.worker !== worker) return;
+          if (!replied) this.broken = true;
+          this.terminate();
+        };
+        this.worker = worker;
+      } catch {
+        this.broken = true;
+        return false;
+      }
+    }
+    this.busy = true;
+    this.worker.postMessage({ token, text, spec });
+    return true;
+  }
+}
+
 // The scroller remains the source of truth for wheel, keyboard and pointer scrolling.
 // Only the slider moves on scroll. Rebuild the three lanes when their inputs change.
 function changeRuler() {
@@ -528,12 +631,9 @@ function changeRuler() {
     private grab = 0;
     private fadeTimer?: number;
     private searchTimer?: number;
-    private searchToken = 0;
     private searchOffsets: number[] = [];
     private searchReady = false;
-    private worker: Worker | null = null;
-    private workerBusy = false;
-    private workerBroken = false;
+    private readonly searchRunner = new OverviewSearchRunner();
 
     constructor(readonly view: EditorView) {
       const doc = view.dom.ownerDocument;
@@ -568,44 +668,10 @@ function changeRuler() {
       this.draw();
     }
 
-    private terminateWorker() {
-      this.worker?.terminate();
-      this.worker = null;
-      this.workerBusy = false;
-    }
-
     private cancelSearch(terminateIdle = false) {
-      this.searchToken++;
+      this.searchRunner.cancel(terminateIdle);
       this.track.ownerDocument.defaultView?.clearTimeout(this.searchTimer);
       this.searchTimer = undefined;
-      if (this.worker && (this.workerBusy || terminateIdle)) this.terminateWorker();
-    }
-
-    private ensureWorker(): Worker | null {
-      if (this.worker) return this.worker;
-      if (this.workerBroken || typeof Worker === 'undefined') return null;
-      try {
-        let replied = false;
-        const worker = new Worker(new URL('./source-search-worker.ts', import.meta.url), { type: 'module' });
-        worker.onmessage = ({ data }: MessageEvent<SearchWorkerResponse>) => {
-          replied = true;
-          if (this.worker !== worker) return;
-          this.workerBusy = false;
-          if (data.token !== this.searchToken || !this.track.isConnected || !this.track.offsetWidth) return;
-          this.searchOffsets = data.offsets;
-          this.draw();
-        };
-        worker.onerror = () => {
-          if (this.worker !== worker) return;
-          if (!replied) this.workerBroken = true;
-          this.terminateWorker();
-        };
-        this.worker = worker;
-        return worker;
-      } catch {
-        this.workerBroken = true;
-        return null;
-      }
     }
 
     private syncSearch(clearExisting = false) {
@@ -625,9 +691,9 @@ function changeRuler() {
         return;
       }
       this.searchReady = true;
-      const token = this.searchToken;
+      const token = this.searchRunner.currentToken;
       const dispatchSearch = () => {
-        if (token !== this.searchToken || !this.track.isConnected || !this.track.offsetWidth) return;
+        if (token !== this.searchRunner.currentToken || !this.track.isConnected || !this.track.offsetWidth) return;
         const current = this.view.state;
         const spec = {
           search: query.search,
@@ -636,16 +702,12 @@ function changeRuler() {
           regexp: query.regexp,
           wholeWord: query.wholeWord,
         };
-        const worker = query.test ? null : this.ensureWorker();
-        if (worker) {
-          this.workerBusy = true;
-          const message: SearchWorkerRequest = { token, text: current.doc.toString(), spec };
-          worker.postMessage(message);
-          return;
-        }
-        // Gracefully skip overview search marks rather than blocking the UI thread
-        // if Web Workers are unavailable or failed to load.
-        if (this.searchOffsets.length) {
+        const started = !query.test && this.searchRunner.start(current.doc.toString(), spec, offsets => {
+          if (!this.track.isConnected || !this.track.offsetWidth) return;
+          this.searchOffsets = offsets;
+          this.draw();
+        });
+        if (!started && this.searchOffsets.length) {
           this.searchOffsets = [];
           this.draw();
         }

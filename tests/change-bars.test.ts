@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EditorState, Text } from '@codemirror/state';
 import { search, SearchQuery, setSearchQuery } from '@codemirror/search';
-import { barChanges, changeBars, markCompileBase, problemPositions, searchMarkOffsets, setBase, setProblemLines } from '../src/web/source-codemirror.ts';
+import { OverviewSearchRunner, barChanges, changeBars, markCompileBase, problemPositions, searchMarkOffsets, setBase, setProblemLines, type SearchWorkerLike } from '../src/web/source-codemirror.ts';
 
 const text = (value: string) => Text.of(value.split('\n'));
 
@@ -149,6 +149,17 @@ test('problem positions survive whole-document draft restoration across file swi
     .update({ changes: { from: 0, to: hugeBase.length, insert: hugeDraft }, userEvent: 'input.replace' }).state;
   const hugeMarkedAfter = hugeRestoredFirst.update({ effects: setProblemLines.of([2]) }).state;
   assert.deepEqual(hugeMarkedAfter.field(problemPositions).positions.map(pos => hugeMarkedAfter.doc.lineAt(pos).number), [513]);
+
+  // Repeated unchanged lines beyond Myers' edit-distance cap also stay aligned.
+  const repeatBase = 'A\nbad\nbad\nZ';
+  const repeatDraft = 'A\n' + 'new\n'.repeat(511) + 'bad\nbad\nchanged';
+  const repeatBefore = EditorState.create({ doc: repeatBase, extensions: changeBars(text(repeatBase)) })
+    .update({ effects: setProblemLines.of([2, 3]) }).state;
+  const repeatRestored = repeatBefore.update({
+    changes: { from: 0, to: repeatBase.length, insert: repeatDraft },
+    userEvent: 'input.replace',
+  }).state;
+  assert.deepEqual(repeatRestored.field(problemPositions).positions.map(pos => repeatRestored.doc.lineAt(pos).number), [513, 514]);
 });
 
 test('overview search marks keep full-document literal, NFKD and regex semantics without boundary artifacts', () => {
@@ -182,6 +193,64 @@ test('overview search marks keep full-document literal, NFKD and regex semantics
   // Whole-word regex checks follow CodeMirror's grapheme cluster boundaries (combining marks).
   const combiningWord = EditorState.create({ doc: 'e\u0301foo', extensions: [search()] });
   assert.deepEqual(searchMarkOffsets(combiningWord, new SearchQuery({ search: 'foo', regexp: true, wholeWord: true })), []);
+
+  // Hex/Unicode newline escapes match CodeMirror's cursor parity (line-scoped when not treated as multiline).
+  const newlineParity = EditorState.create({ doc: 'a\nb', extensions: [search()] });
+  assert.deepEqual(searchMarkOffsets(newlineParity, new SearchQuery({ search: 'a\\x0ab', regexp: true })), []);
+  assert.deepEqual(searchMarkOffsets(newlineParity, new SearchQuery({ search: 'a\\u000ab', regexp: true })), []);
+});
+
+test('overview search worker runner handles cancellation, stale errors and failure degradation', () => {
+  const created: Array<SearchWorkerLike & { terminated: boolean; posted: unknown[] }> = [];
+  const runner = new OverviewSearchRunner(() => {
+    const worker: SearchWorkerLike & { terminated: boolean; posted: unknown[] } = {
+      onmessage: null,
+      onerror: null,
+      terminated: false,
+      posted: [],
+      postMessage(message) { this.posted.push(message); },
+      terminate() { this.terminated = true; },
+    };
+    created.push(worker);
+    return worker;
+  });
+  const spec = { search: 'foo', caseSensitive: false, literal: false, regexp: false, wholeWord: false };
+  const results: number[][] = [];
+
+  // Busy cancellation terminates the in-flight worker, and a late error on that
+  // stale worker does not mark the runner broken.
+  assert.equal(runner.start('foo', spec, offsets => results.push(offsets)), true);
+  assert.equal(created.length, 1);
+  runner.cancel();
+  assert.equal(created[0].terminated, true);
+  created[0].onerror?.(new Event('error'));
+  assert.equal(runner.isBroken, false);
+
+  // A subsequent search spawns a fresh worker and delivers results.
+  assert.equal(runner.start('foo', spec, offsets => results.push(offsets)), true);
+  assert.equal(created.length, 2);
+  created[1].onmessage?.({ data: { token: runner.currentToken, offsets: [0] } });
+  assert.deepEqual(results, [[0]]);
+
+  // A startup error before any reply marks the runner broken and degrades cleanly.
+  const failing: Array<SearchWorkerLike & { terminated: boolean }> = [];
+  const brokenRunner = new OverviewSearchRunner(() => {
+    const worker: SearchWorkerLike & { terminated: boolean } = {
+      onmessage: null,
+      onerror: null,
+      terminated: false,
+      postMessage() {},
+      terminate() { this.terminated = true; },
+    };
+    failing.push(worker);
+    return worker;
+  });
+  assert.equal(brokenRunner.start('foo', spec, () => {}), true);
+  failing[0].onerror?.(new Event('error'));
+  assert.equal(failing[0].terminated, true);
+  assert.equal(brokenRunner.isBroken, true);
+  assert.equal(brokenRunner.start('foo', spec, () => {}), false);
+  assert.equal(failing.length, 1, 'does not respawn a broken worker or fall back synchronously');
 });
 
 test('overview search marks keep all sparse matches and evenly sample dense documents to the tail', () => {
