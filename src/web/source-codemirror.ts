@@ -438,15 +438,27 @@ function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: 
   }
   if (!Number.isFinite(rarestFreq)) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
   const maxFreq = Math.max(rarestFreq, 64);
+  const perLineLimit = Math.max(64, Math.floor(200_000 / Math.max(1, a1 - a0)));
   let bestA = -1, bestB = -1, bestLen = 0, bestFreq = Infinity;
   let scanned = 0;
   for (let i = a0; i < a1 && scanned < 200_000; i++) {
     const list = bLists.get(a[i]);
     if (!list || list.length > maxFreq) continue;
-    const step = Math.max(1, Math.floor(list.length / 64));
+    const candidates: number[] = [];
+    if (list.length <= perLineLimit) {
+      for (let idx = 0; idx < list.length; idx++) candidates.push(list[idx]);
+    } else {
+      const tail = Math.min(32, list.length);
+      const midCount = Math.max(2, perLineLimit - tail);
+      const lastMid = list.length - tail;
+      for (let k = 0; k < midCount; k++) {
+        candidates.push(list[Math.round(k * (lastMid - 1) / (midCount - 1))]);
+      }
+      for (let idx = lastMid; idx < list.length; idx++) candidates.push(list[idx]);
+    }
     let maxEndA = i + 1;
-    for (let idx = 0; idx < list.length && scanned < 200_000; idx += step) {
-      const j = list[idx];
+    for (const j of candidates) {
+      if (scanned >= 200_000) break;
       let startA = i, startB = j, endA = i + 1, endB = j + 1;
       while (startA > a0 && startB > b0 && a[startA - 1] === b[startB - 1]) { startA--; startB--; scanned++; }
       while (endA < a1 && endB < b1 && a[endA] === b[endB]) { endA++; endB++; scanned++; }
