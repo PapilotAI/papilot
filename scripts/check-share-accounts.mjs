@@ -98,6 +98,12 @@ try {
     await expect(nameDialog(page)).toContainText(OFFER);
     await expect(nameDialog(page).getByLabel('Name')).toBeFocused();
     await expect(nameDialog(page).getByRole('heading')).toHaveText('Your display name');
+    // The dialog grows into place, except for a reader who asked for less motion.
+    const entry = () => nameDialog(page).evaluate(element => getComputedStyle(element).animationName);
+    assert.equal(await entry(), 'dialog-in');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    assert.equal(await entry(), 'none');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
     await dialogShape(page, [['Continue', 'under'], ['Sign in', 'under']]);
     await shot(page, '02-name-dialog-sign-in');
     assert.equal(await leaveAsks(page), true, 'the comment is not saved yet');
@@ -393,6 +399,15 @@ try {
     await expect(resumed(page).locator('q')).toHaveText('A comment that travels with the reviewer.');
     assert.equal(await leaveAsks(page), true, 'the comment is still unsaved');
     await shot(page, '12-comment-waiting');
+    // At a phone's width its two actions go under the text together, not one of them alone.
+    const wrapped = await resumed(page).evaluate(element => {
+      element.style.width = '380px';
+      const [save, discard] = [...element.querySelectorAll('button')].map(button => button.getBoundingClientRect());
+      const text = element.querySelector('span').getBoundingClientRect();
+      element.style.width = '';
+      return { together: save.top === discard.top, under: save.top >= text.bottom };
+    });
+    assert.deepEqual(wrapped, { together: true, under: true }, 'the notice\'s two actions wrap together');
     await resumed(page).getByRole('button', { name: 'Save comment' }).click();
     await expect(items(page)).toHaveCount(2);
     await expect(resumed(page)).toHaveCount(0);
@@ -894,6 +909,12 @@ try {
     mock.provider.answer = 'code';
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, colorScheme: scheme, locale: 'en-US' });
     const page = await openTab(context, `phone ${scheme}`);
+    // Before this browser has a name, the sheet's head offers signing in, on a button large enough to touch.
+    await openPaper(page, TOKEN);
+    await page.locator('.share-comments-toggle').tap();
+    const entrySize = await signInEntry(page).evaluate(element => [element.offsetWidth, element.offsetHeight]);
+    assert.ok(entrySize[0] >= 36 && entrySize[1] >= 36, `the head's Sign in is large enough to touch (${entrySize.join('×')})`);
+    const closeSize = async () => nameDialog(page).getByRole('button', { name: 'Close' }).evaluate(element => [element.offsetWidth, element.offsetHeight]);
     await rememberGuest(page, share, guest);
     await openPaper(page, TOKEN);
     await page.locator('.share-comments-toggle').tap();
@@ -906,6 +927,7 @@ try {
     await shot(page, `13-phone-hint-${scheme}`);
     await hint(page).getByRole('button', { name: 'Sign in' }).tap();
     await expect(nameDialog(page)).toContainText(OFFER);
+    assert.deepEqual(await closeSize(), [36, 36], 'the dialog\'s close button is large enough to touch');
     await shot(page, `14-phone-name-dialog-${scheme}`);
     await signInWith(page, withAccount(page));
     await page.locator('.share-comments-toggle').tap();
@@ -913,6 +935,8 @@ try {
     await expect(hint(page)).toHaveCount(0);
     await identity(page).tap();
     await expect(nameDialog(page)).toContainText('Signed in as joan.clarke@example.org');
+    // Under 16px, iOS Safari zooms into a field that takes focus.
+    assert.ok(await nameDialog(page).getByLabel('Name').evaluate(element => parseFloat(getComputedStyle(element).fontSize)) >= 16, 'the name field is 16px on a phone');
     await shot(page, `15-phone-account-${scheme}`);
     // A notice shown in the sheet goes with its close button. The sheet is modal, so the comments button behind it
     // cannot take the keyboard: the sheet's heading does.

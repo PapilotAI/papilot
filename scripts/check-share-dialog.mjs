@@ -162,6 +162,9 @@ try {
       await page.keyboard.press('ArrowLeft');
       await expect(periods.getByRole('radio', { name: '7 days' })).toBeChecked();
       await expect(periods.getByRole('radio', { name: '7 days' })).toBeFocused();
+      // Each period takes a press anywhere in its part of the row, which is 44px tall on a touch screen.
+      const targets = await periods.getByRole('radio').evaluateAll(inputs => inputs.map(input => input.offsetHeight));
+      assert.deepEqual(targets, Array(3).fill(profile.mobile ? 44 : 28), 'each period is as tall as its row');
       // Where the PDF and comments are kept is said before the link exists.
       await expect(dialog.getByText(/stored on Papilot’s servers without end-to-end encryption/)).toBeVisible();
       await shot('create');

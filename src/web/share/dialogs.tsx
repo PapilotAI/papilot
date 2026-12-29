@@ -220,7 +220,7 @@ export function NameDialog({
             {account.signedIn !== null ? (
               <>
                 <div className="share-field-row">
-                  <p className="share-account-who">{t('Signed in as {email}', { email: account.signedIn })}</p>
+                  <p>{t('Signed in as {email}', { email: account.signedIn })}</p>
                   <button ref={accountActionRef} type="button" className="button secondary" disabled={busy} onClick={account.onSignOut}>
                     {t('Sign out')}
                   </button>

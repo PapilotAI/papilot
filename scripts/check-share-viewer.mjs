@@ -13,6 +13,9 @@ import {
 
 const { mock, app, urls, origin, browser, problems, screenshots, openTab, desktop, shot, openPaper } = await startHarness('share-viewer');
 
+// Which cards in the list have the selection ring: a shadow that only spreads, 3px wide, in both themes.
+const ringed = page => items(page).locator('.pdf-note-inline').evaluateAll(cards => cards.map(element => /(^|, )[^,]* 0px 0px 0px 3px($|,)/.test(getComputedStyle(element).boxShadow)));
+
 try {
   // 1. One reviewer on a desktop: comment, edit, delete, reload, saves that fail, and the leave-page prompt.
   {
@@ -107,12 +110,15 @@ try {
     // Each comment is a card. Its tools are dimmed, never hidden, until the card is pointed at or holds focus.
     const strength = control => control.evaluate(element => Number(getComputedStyle(element).opacity));
     const quiet = card(page, live(share)[0]);
-    const atRest = await strength(editButton(quiet));
-    assert.ok(atRest > 0.4 && atRest < 1, `a card's tools are dimmed at rest (${atRest})`);
+    const atRest = 0.68;
+    await page.mouse.move(2, 2);
+    await expect.poll(() => strength(editButton(quiet)), 'a card\'s tools are dimmed at rest').toBe(atRest);
     await quiet.hover();
     await expect.poll(() => strength(editButton(quiet))).toBe(1);
     await page.mouse.move(2, 2);
     await expect.poll(() => strength(editButton(quiet))).toBe(atRest);
+    // The comment open on the page is the one card with a ring around it.
+    await expect.poll(() => ringed(page), 'the open comment\'s card has a ring').toEqual([false, false, false, true]);
     // The note open on the paper has its tools beside its text, not on a row of their own under it.
     const openText = await popover(page).locator('.pdf-note-content').boundingBox();
     const openTools = await popover(page).locator('.pdf-note-tools').boundingBox();
@@ -245,6 +251,7 @@ try {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await card(page, first).locator('.note-number').click();
     await expect(popover(page).locator('.pdf-note-text')).toHaveText(first.body);
+    await expect.poll(() => ringed(page), 'the open comment\'s card has a ring in dark').toEqual([true, false, false, false]);
     await shot(page, '09-comments-dark');
     await page.locator('.share-name-chip').click();
     await expect(nameDialog(page)).toContainText('Change your display name');
@@ -558,6 +565,28 @@ try {
     await expect(page.getByRole('heading', { name: 'This share link has expired' })).toBeVisible();
     assert.equal(asked.length, 2);
     await expect(page.locator('.share-state-unsaved')).toHaveCount(0);
+    await context.close();
+  }
+
+  // 2b2. A long note opened on the paper scrolls inside its card, with its tools still beside its text.
+  {
+    const TOKEN = 'tok_long_note_1234567890';
+    const share = mock.addShare(TOKEN, 'shr_longnote1', 'Long Note Paper');
+    const reviewer = mock.addReviewer(share, 'Ada');
+    const note = mock.addComment(share, reviewer, Array.from({ length: 40 }, (_, index) => `Paragraph ${index + 1} of a long comment.`).join('\n\n'), { rect: [0.3, 0.1, 0.3, 0.1] });
+    const context = await desktop();
+    await remember(context, share, reviewer);
+    const page = await openTab(context, 'long note');
+    await openPaper(page, TOKEN);
+    await card(page, note).locator('.note-number').click();
+    await expect(popover(page).locator('.pdf-note-text')).toContainText('Paragraph 40 of a long comment.');
+    const fit = await popover(page).evaluate(element => {
+      const text = element.querySelector('.pdf-suggestion-body'), tools = element.querySelector('.pdf-note-tools');
+      const frame = element.getBoundingClientRect(), body = text.getBoundingClientRect(), beside = tools.getBoundingClientRect();
+      return { scrolls: text.scrollHeight > text.clientHeight + 1, inside: body.bottom <= frame.bottom + 1, onScreen: frame.bottom <= innerHeight + 1, toolsBeside: beside.left >= body.right - 1 && beside.top < body.top + 40 };
+    });
+    assert.deepEqual(fit, { scrolls: true, inside: true, onScreen: true, toolsBeside: true }, 'a long note scrolls inside its card on the paper');
+    await shot(page, '13a-long-note-on-paper');
     await context.close();
   }
 

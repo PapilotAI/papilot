@@ -1178,8 +1178,10 @@ export function ShareApp() {
         {t('Your comment is not saved yet.')}{resumed.error ? ` ${resumed.error}` : ''}
         {resumed.mark.body && <q>{resumed.mark.body}</q>}
       </span>
-      <button ref={resumedSaveRef} type="button" className="button secondary compact" onClick={() => void saveResumed()}>{t('Save comment')}</button>
-      <button type="button" className="button secondary compact" onClick={() => setResumed(null)}>{t('Discard')}</button>
+      <span className="share-banner-actions">
+        <button ref={resumedSaveRef} type="button" className="button secondary compact" onClick={() => void saveResumed()}>{t('Save comment')}</button>
+        <button type="button" className="button secondary compact" onClick={() => setResumed(null)}>{t('Discard')}</button>
+      </span>
     </div>
   );
 

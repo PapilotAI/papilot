@@ -126,6 +126,13 @@ html, body, #root {
   flex: 1 1 auto;
 }
 
+/* Two actions wrap under the text together, not one of them alone. */
+.share-banner-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
 /* Main workspace */
 .share-body {
   display: flex;
@@ -257,6 +264,11 @@ html, body, #root {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent);
 }
 
+:root[data-theme="dark"] .share-app .note-list > li.active > .pdf-note-inline,
+:root[data-theme="dark"] .share-app .note-list > li > .pdf-note-inline:has(.pdf-note-input) {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%), 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
 .share-app .note-list > li.active > .pdf-note-inline {
   background: color-mix(in srgb, var(--accent) 4%, var(--raised));
 }
@@ -282,13 +294,10 @@ html, body, #root {
   }
 }
 
-.share-app .pdf-note-inline .pdf-note-tools .icon-button {
-  color: var(--text-3);
-}
-
+/* A card's tools are quieter at rest, as in the workspace's notes panel, and never hidden. */
 @media (hover: hover) and (pointer: fine) {
   .share-app .pdf-note-inline .pdf-note-tools .icon-button {
-    opacity: .55;
+    opacity: .68;
     transition: opacity .14s ease-out, color .14s ease-out, background-color .14s ease-out;
   }
 
@@ -306,8 +315,9 @@ html, body, #root {
 .share-app .pdf-personal-note:not(.pdf-note-inline, .pdf-note-compose) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
+  /* The text's row takes the height the card has left, so a long note scrolls in it instead of running past the card. */
+  grid-template-rows: minmax(0, 1fr);
   gap: 6px 4px;
-  align-items: start;
   padding: 8px 6px 8px 12px;
 }
 
@@ -323,6 +333,7 @@ html, body, #root {
 .share-app .pdf-personal-note:not(.pdf-note-inline, .pdf-note-compose) > .pdf-note-tools {
   grid-column: 2;
   grid-row: 1;
+  align-self: start;
   gap: 0;
 }
 
@@ -435,6 +446,10 @@ html, body, #root {
   text-decoration: none;
 }
 
+:root[data-theme="dark"] .pdf-reading-notes .note-dismissed button {
+  color: var(--accent-hover);
+}
+
 .pdf-reading-notes .note-dismissed button:hover:not([aria-disabled="true"]) {
   background: var(--accent-soft);
 }
@@ -542,6 +557,11 @@ html, body, #root {
   background: var(--raised);
   color: var(--text);
   box-shadow: 0 24px 64px -24px rgb(0 0 0 / .45);
+}
+
+:root[data-theme="dark"] .share-dialog {
+  border-color: rgb(255 255 255 / .08);
+  box-shadow: inset 0 1px rgb(255 255 255 / .04), 0 24px 72px -20px rgb(0 0 0 / .9);
 }
 
 .share-dialog[open] {
@@ -859,8 +879,9 @@ html, body, #root {
 
 /* Mobile & touch sizing (prevent iOS Safari focus zoom and meet touch target minimums) */
 @media (pointer: coarse) {
+  /* 16px, not 1rem: the root is smaller, and iOS Safari zooms into a field under 16px. */
   .share-input {
-    font-size: max(1rem, 1em);
+    font-size: max(16px, 1em);
     min-height: 44px;
   }
 
@@ -871,12 +892,14 @@ html, body, #root {
 
   .share-state-topbar .icon-button,
   .share-banner .icon-button,
+  .share-dialog-head .icon-button,
   .share-sign-in-hint .icon-button {
     width: 36px;
     height: 36px;
   }
 
   .share-name-chip,
+  .pdf-reading-notes-head .button,
   .share-comments-error .button,
   .share-banner .button,
   .share-sign-in-hint .button,
