@@ -93,6 +93,25 @@ test('zero-width regex navigation wraps and replacement advances past the insert
   const optionalAll = editor('b ab', new SearchQuery({ search: '(a)?b', regexp: true, replace: '<$1>' }));
   assert.ok(replaceAllMatches(optionalAll));
   assert.equal(optionalAll.state.doc.toString(), '<> <a>');
+
+  // Mid-word caret must jump to the next full match, never a partial slice (`bc`).
+  const partial = editor('abc def', new SearchQuery({ search: '\\w+', regexp: true, replace: 'X' }));
+  partial.dispatch({ selection: { anchor: 1 } });
+  assert.ok(stepMatch(partial, 'next'));
+  assert.deepEqual([partial.state.selection.main.from, partial.state.selection.main.to], [4, 7]);
+  assert.ok(stepMatch(partial, 'replace'));
+  assert.equal(partial.state.doc.toString(), 'abc X');
+
+  // Multiline zero-width regexes match initial and consecutive positions consistently.
+  for (const [doc, search, expected] of [
+    ['a\nb', '(?=a\\nb)', 'Xa\nb'],
+    ['a\n\nb', '(?=\\n)', 'aX\nX\nb'],
+    ['a\n\nb', '(?<=\\n)', 'a\nX\nXb'],
+  ] as const) {
+    const view = editor(doc, new SearchQuery({ search, regexp: true, replace: 'X' }));
+    assert.ok(replaceAllMatches(view));
+    assert.equal(view.state.doc.toString(), expected);
+  }
 });
 
 test('source counts use CodeMirror word, case and regexp semantics', () => {

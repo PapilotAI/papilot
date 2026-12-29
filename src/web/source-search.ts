@@ -1,4 +1,4 @@
-import { EditorSelection, EditorState, StateEffect, StateField } from '@codemirror/state';
+import { CharCategory, EditorSelection, EditorState, StateEffect, StateField, findClusterBreak } from '@codemirror/state';
 import { runScopeHandlers, type EditorView, type Panel } from '@codemirror/view';
 import {
   SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery,
@@ -9,15 +9,56 @@ import { t } from './i18n.ts';
 
 const limit = 999;
 
+type RegexMatch = { from: number; to: number; match?: RegExpExecArray };
+
+function isWordMatch(state: EditorState, text: string, from: number, to: number) {
+  if (from === to) return true;
+  const cat = state.charCategorizer(state.selection.main.head);
+  const before = (pos: number) => text.slice(findClusterBreak(text, pos, false), pos);
+  const after = (pos: number) => text.slice(pos, findClusterBreak(text, pos));
+  return (cat(before(from)) !== CharCategory.Word || cat(after(from)) !== CharCategory.Word)
+    && (cat(after(to)) !== CharCategory.Word || cat(before(to)) !== CharCategory.Word);
+}
+
+// Evaluate regex queries against the full document with native RegExp so
+// counting, navigation, single replace and replace-all share identical matches
+// (avoiding CodeMirror's truncated slices and skipped multiline zero-width hits).
+function* regexMatches(state: EditorState, query: SearchQuery): Generator<RegexMatch> {
+  if (!query.valid || !query.regexp) return;
+  const re = new RegExp(query.search, query.caseSensitive ? 'gmu' : 'gmui');
+  const text = state.doc.toString();
+  for (;;) {
+    const match = re.exec(text);
+    if (!match) break;
+    const from = match.index, to = from + match[0].length;
+    if ((!query.wholeWord || isWordMatch(state, text, from, to))
+      && (!query.test || query.test(match[0], state, from, to))) {
+      yield { from, to, match };
+    }
+    if (from === to) {
+      if (re.lastIndex >= text.length) break;
+      const code = text.codePointAt(re.lastIndex);
+      re.lastIndex += code !== undefined && code > 0xffff ? 2 : 1;
+    }
+  }
+}
+
 // Keep only a bounded index. Moving the selection never scans the document.
 export function sourceMatches(state: EditorState, query: SearchQuery) {
   const ranges: { from: number; to: number }[] = [];
   if (query.valid) {
-    const cursor = query.getCursor(state);
-    for (let match = cursor.next(); !match.done; match = cursor.next()) {
-      if (ranges.length === limit) return { ranges, capped: true };
-      const { from, to } = match.value;
-      ranges.push({ from, to });
+    if (query.regexp) {
+      for (const { from, to } of regexMatches(state, query)) {
+        if (ranges.length === limit) return { ranges, capped: true };
+        ranges.push({ from, to });
+      }
+    } else {
+      const cursor = query.getCursor(state);
+      for (let match = cursor.next(); !match.done; match = cursor.next()) {
+        if (ranges.length === limit) return { ranges, capped: true };
+        const { from, to } = match.value;
+        ranges.push({ from, to });
+      }
     }
   }
   return { ranges, capped: false };
@@ -39,8 +80,6 @@ function openSourceReplace(view: EditorView) {
   return true;
 }
 
-type RegexMatch = { from: number; to: number; match?: RegExpExecArray };
-
 function expandRegexReplacement(replace: string, match?: RegExpExecArray) {
   if (!match) return replace;
   return replace.replace(/\$([$&]|\d+)/g, (full, token) => {
@@ -54,13 +93,8 @@ function expandRegexReplacement(replace: string, match?: RegExpExecArray) {
   });
 }
 
-const HAS_LOOKBEHIND = /\(\?<[=!]/;
-const NEEDS_LINE_CONTEXT = /\^|\\[bBn]|\(\?[=!]/;
-
-// CodeMirror's backward search slices at the caret (creating fake `$` matches),
-// its forward/replace cursor can skip or stall on zero-width regex matches
-// (`^`, `$`, `(?=\n)`, `(?<=\n)`), and its replaceAll turns unmatched optional
-// captures into "undefined". Handle regex stepping and replaceAll directly.
+// Handle regex stepping and replace-all directly through `regexMatches` so
+// counting, Next, Previous, Replace and Replace All agree on every pattern.
 export function stepMatch(view: EditorView, action: 'next' | 'previous' | 'replace') {
   const { state } = view, query = getSearchQuery(state);
   const command = action === 'next' ? findNext : action === 'previous' ? findPrevious : replaceNext;
@@ -71,9 +105,7 @@ export function stepMatch(view: EditorView, action: 'next' | 'previous' | 'repla
   if (action === 'previous') {
     let before: RegexMatch | undefined;
     let last: RegexMatch | undefined;
-    const all = query.getCursor(state);
-    for (let m = all.next(); !m.done; m = all.next()) {
-      const value = m.value as RegexMatch;
+    for (const value of regexMatches(state, query)) {
       if (value.from < from || (value.from === from && value.to < to)) before = value;
       else if (before) break;
       last = value;
@@ -87,31 +119,23 @@ export function stepMatch(view: EditorView, action: 'next' | 'previous' | 'repla
     return true;
   }
 
-  // Lookbehinds need full-document context; anchored/lookahead patterns need
-  // the surrounding line; ordinary regexes scan directly from the caret.
-  const scanFrom = HAS_LOOKBEHIND.test(query.search)
-    ? 0
-    : NEEDS_LINE_CONTEXT.test(query.search) ? Math.max(0, state.doc.lineAt(from).from - 1) : from;
-  const cursor = query.getCursor(state, scanFrom);
+  let first: RegexMatch | undefined;
   let current: RegexMatch | undefined;
   let next: RegexMatch | undefined;
-  for (let m = cursor.next(); !m.done; m = cursor.next()) {
-    const value = m.value as RegexMatch;
+  for (const value of regexMatches(state, query)) {
+    if (!first) first = value;
     if (value.from === from && value.to === to) current = value;
     else if (value.from > to || (value.from === to && value.to > to) || (from === to && value.from > from)) {
       next = value;
       break;
     }
   }
-  if (!next) {
-    const first = query.getCursor(state).next();
-    if (!first.done) next = first.value as RegexMatch;
-  }
+  const target = next ?? first;
 
   if (action === 'next') {
-    if (!next) return false;
+    if (!target) return false;
     view.dispatch({
-      selection: { anchor: next.from, head: next.to },
+      selection: { anchor: target.from, head: target.to },
       scrollIntoView: true, userEvent: 'select.search',
     });
     return true;
@@ -120,15 +144,15 @@ export function stepMatch(view: EditorView, action: 'next' | 'previous' | 'repla
   if (current) {
     const insert = state.toText(expandRegexReplacement(query.replace, current.match));
     const changes = state.changes({ from: current.from, to: current.to, insert });
-    const selection = next && (next.from !== current.from || next.to !== current.to)
-      ? EditorSelection.single(next.from, next.to).map(changes)
+    const selection = target && (target.from !== current.from || target.to !== current.to)
+      ? EditorSelection.single(target.from, target.to).map(changes)
       : EditorSelection.cursor(current.from + insert.length);
     view.dispatch({ changes, selection, scrollIntoView: true, userEvent: 'input.replace' });
     return true;
   }
-  if (!next) return false;
+  if (!target) return false;
   view.dispatch({
-    selection: { anchor: next.from, head: next.to },
+    selection: { anchor: target.from, head: target.to },
     scrollIntoView: true, userEvent: 'select.search',
   });
   return true;
@@ -139,9 +163,7 @@ export function replaceAllMatches(view: EditorView) {
   if (!query.valid || state.readOnly) return false;
   if (!query.regexp) return replaceAll(view);
   const changes: { from: number; to: number; insert: ReturnType<EditorState['toText']> }[] = [];
-  const cursor = query.getCursor(state);
-  for (let m = cursor.next(); !m.done; m = cursor.next()) {
-    const value = m.value as RegexMatch;
+  for (const value of regexMatches(state, query)) {
     changes.push({ from: value.from, to: value.to, insert: state.toText(expandRegexReplacement(query.replace, value.match)) });
   }
   if (!changes.length) return false;
