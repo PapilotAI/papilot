@@ -682,8 +682,10 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 .markdown blockquote{margin:0 0 10px;padding:2px 0 2px 13px;border-inline-start:2.5px solid var(--line-strong);color:var(--text-2)}
 .markdown hr{border:0;border-top:1px solid var(--line);margin:14px 0}
 .markdown a{color:var(--accent);text-underline-offset:.2em}
-.markdown .file-reference{display:inline;padding:1px 6px;border:1px solid color-mix(in srgb,var(--line) 80%,transparent);border-radius:5px;background:var(--bg-muted);color:var(--accent);font:inherit;font-size:.88em;text-align:left;overflow-wrap:anywhere;cursor:pointer;transition:background-color .14s ease-out,border-color .14s ease-out}
-.markdown .file-reference:hover{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 32%,transparent)}
+.markdown :is(.file-reference,.reference-copy-only){display:inline;padding:0;border:0;border-radius:3px;background:transparent;color:var(--accent);font:inherit;text-align:start;overflow-wrap:anywhere;cursor:pointer;text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent) 35%,transparent);text-underline-offset:.2em;text-decoration-thickness:1px;transition:background-color .14s ease-out,text-decoration-color .14s ease-out}
+.markdown .reference-copy-only{text-decoration-style:dotted;text-decoration-color:color-mix(in srgb,var(--accent) 42%,transparent)}
+.markdown :is(.file-reference,.reference-copy-only):is(:hover,:focus-visible){background:var(--accent-soft);text-decoration-color:var(--accent)}
+.markdown :is(.file-reference,.reference-copy-only) code{background:transparent;padding:0;border-radius:0;font-size:.92em;color:inherit}
 .markdown .markdown-table{max-width:100%;overflow:auto;margin:0 0 12px}
 .markdown table{border-collapse:collapse;font-size:12px;min-width:100%}
 .markdown th,.markdown td{border:1px solid var(--line);padding:6px 10px;text-align:left;min-width:90px}

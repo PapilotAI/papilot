@@ -16,10 +16,10 @@
 .change-summary>header span{font-size:11px;font-weight:400;color:var(--text-3)}
 .change-summary ul{list-style:none;margin:0;padding:0;display:grid;gap:4px}
 .change-summary .change-jump{display:grid;flex:1;min-width:0;text-align:start;padding:3px;font:inherit;border-radius:var(--r);grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:baseline}
-.reference-actions{display:inline-flex;max-width:100%;vertical-align:middle;align-items:center;position:relative}
-.reference-actions.summary-actions{display:flex}
-.reference-actions button{min-inline-size:24px;min-block-size:24px}
-.reference-actions .file-reference{min-width:0}
+.reference-actions{display:inline-flex;max-width:100%;vertical-align:baseline;align-items:baseline;position:relative}
+.reference-actions.summary-actions{display:flex;align-items:center}
+.reference-actions :is(.reference-source,.reference-copy,.reference-more,.change-jump){min-inline-size:24px;min-block-size:24px}
+.reference-actions :is(.file-reference,.reference-copy-only){min-width:0}
 .reference-more{display:none}
 .reference-buttons{display:flex}
 .reference-copy-only{font:inherit;color:var(--accent);overflow-wrap:anywhere}
@@ -28,7 +28,7 @@
 .reference-actions button:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
 .reference-actions [role=status]{position:absolute;inset-inline-end:0;bottom:100%;z-index:1;white-space:nowrap;background:var(--raised);color:var(--text);font-size:var(--text-sm)}
 .reference-actions [role=status]:not(:empty){padding:3px 7px;border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow-sm)}
-.markdown-table .reference-actions{flex-wrap:wrap}
+.markdown-table .reference-actions{flex-wrap:wrap;align-items:center;vertical-align:middle}
 .markdown-table .reference-actions [role=status]{position:static;pointer-events:none;white-space:normal;overflow-wrap:anywhere}
 @media(min-width:681px) and (hover:hover) and (pointer:fine){
   /* Keep actions in flow inside scrolling tables, including header-only tables. */
@@ -37,6 +37,7 @@
   .reference-actions:not(.summary-actions,.markdown-table *):has(.reference-buttons):is(:hover,:focus-within) [role=status]{bottom:calc(100% + 26px)}
 }
 @media(max-width:680px),(pointer:coarse){
+  .reference-actions{align-items:center;vertical-align:middle}
   .reference-actions button{min-block-size:36px;min-inline-size:36px}
   .reference-more{display:grid;place-items:center;color:var(--text-3)}
   .reference-actions:not([data-expanded]) .reference-buttons{display:none}
@@ -46,4 +47,4 @@
 .change-file{grid-column:1/-1;font:11px var(--mono);color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:680px){.file-diffs header,.change-summary,.change-count,.file-diff-where,.change-page,.change-file,.change-summary>header span{font-size:13px}}
 .document-reference{outline:2px solid var(--accent);background:var(--accent-soft)}
-@media(prefers-reduced-motion:reduce){.markdown .file-reference{transition:none}}
+@media(prefers-reduced-motion:reduce){.markdown :is(.file-reference,.reference-copy-only){transition:none}}
