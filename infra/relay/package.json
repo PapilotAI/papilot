@@ -42,7 +42,7 @@
     "drizzle-kit": "1.0.0-rc.5",
     "pg": "8.23.1",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
-    "vite-plus": "1.9.0",
+    "vite-plus": "1.12.0",
     "yaml": "^2.9.1"
   }
 }
