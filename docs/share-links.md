@@ -18,14 +18,14 @@ A link is one review of a paper. The paper changes during it, and a reviewer wor
 ### A link has versions
 
 - The author's Papilot uploads the PDF it shows as the link's next version: version 1 when the link is created, then **Update shared PDF** in the share dialog for each later one. The link does not change. A version's number never changes and its PDF is never replaced.
-- The link opens on the latest version. A reviewer can open any earlier version: every version's PDF is kept until the link ends.
+- The link opens on the latest version. A reviewer can open any earlier version while the link is active.
 - A comment belongs to the version its mark was made on (`version`), on whichever version the reviewer had open. The service takes a comment on any version; it never refuses one because a newer version exists, so a reviewer who was writing while the author updated loses nothing.
 - **Placements carry comments forward.** Only the author's computer can tell where a passage went: it has the sources and SyncTeX. When it uploads version *n*, and whenever it imports a comment made on a version before the latest, it finds where that comment's mark sits in the latest version with the re-anchoring the workspace already uses to show a note on a newer build, and stores that place with the service (`PUT …/versions/:n/placements`). The viewer shows a comment on the version it is on in three ways:
   - made on this version: at its mark;
   - made on another version and placed on this one: at its placement, labelled with the version it comes from;
   - neither: listed under "On other versions" without a mark on the page; choosing it opens the version it was made on.
 - A placement is geometry only (`page`, `rect`, `rects`). The comment's text, its quote and its own mark do not change. A comment whose passage is gone has no placement.
-- **Storage.** Every version counts toward the account's 1 GiB until the link ends. The service does not drop an earlier version's PDF when a newer one arrives. Dropping the ones nobody commented on would need the unsent comments counted, and then which versions still open would tell anyone with the link, the author included, that a reviewer was writing. An author who needs the room ends the link and creates another.
+- **Storage.** Every uploaded version counts toward the account's 1 GiB until cleanup deletes the share 30 days after it ends. Stopping a link immediately ends reviewer access. Keeping every version available for the same period prevents anyone with the link from guessing which versions have unsent comments.
 
 ### A reviewer sends
 
@@ -207,7 +207,7 @@ The author's side reads only sent state, and nothing that dates a reviewer's wor
 
 - The change feed and the share summary are built from `seq`, `sent_body`, `sent_deleted` and `sent_at`. No author response carries a comment's `created_at`, `updated_at` or `deleted_at`, or a participant's `created_at`; the service keeps no time a reviewer was last seen. The summary lists reviewers by participant id, which is random.
 - Placements are accepted for any comment of the share, whatever the reviewer has done with it since, so the answer says nothing either.
-- Every version opens until the share is purged, whether or not anyone commented on it, so what the link shows of the versions says nothing about comments.
+- Reviewers can open every version until the link ends, regardless of which versions have comments.
 
 Display names are stored as one visible line: `shareDisplayName` (`src/share-contract.ts`, used by the service, the viewer and the author's Papilot) removes zero-width spaces and direction controls (marks, embeddings, overrides and isolates), turns control characters and whitespace runs into single spaces, and refuses a name with nothing visible left; joiners, fillers and other characters that draw nothing do not count as visible. Joiners inside a name stay, because emoji sequences and some scripts need them. Renaming to the stored name records no change. A deleted comment keeps its row as a tombstone and loses its text. One the author never had loses `body` and `quote` at once and never reaches the author. One the author has loses `body` at once, and `quote` and the author's copy (`sent_body`) when the deletion is sent. Until that send the reviewer can take the deletion back: `deleted_at` is cleared and `body` is set again, on the same row, so its id, mark, version, quote and placements are the ones the author has. With the text the author has (`body = sent_body`) nothing is pending, and the author never learns of the deletion.
 
