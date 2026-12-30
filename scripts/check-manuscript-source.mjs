@@ -697,13 +697,14 @@ try {
   await field.press('ControlOrMeta+f');
   await panel.locator('.cm-search input').first().pressSequentially('large header');
   await expect(ruler.locator('.cm-ruler-search')).toHaveCSS('left', '5px');
-  await expect.poll(() => track.evaluate(el => Math.abs(el.getBoundingClientRect().bottom
-    - el.parentElement.querySelector('.cm-panels-bottom').getBoundingClientRect().top))).toBeLessThan(1);
-  await panel.locator('.cm-search input[name="re"]').check();
+  await expect.poll(() => track.evaluate(el => Math.abs(el.getBoundingClientRect().top
+    - el.parentElement.querySelector('.cm-panels-top').getBoundingClientRect().bottom))).toBeLessThan(1);
+  const regexpToggle = panel.locator('.cm-search button[name="regexp"]');
+  await regexpToggle.click();
   await panel.locator('.cm-search input').first().fill('');
   await panel.locator('.cm-search input').first().pressSequentially('^');
   await expect(ruler.locator('.cm-ruler-search')).toHaveCount(0);
-  await panel.locator('.cm-search input[name="re"]').uncheck();
+  await regexpToggle.click();
   await page.keyboard.press('Escape');
   await expect(ruler.locator('.cm-ruler-search')).toHaveCount(0);
   await field.press('ControlOrMeta+Home');

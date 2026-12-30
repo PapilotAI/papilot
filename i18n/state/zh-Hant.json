@@ -4444,7 +4444,8 @@
   },
   "No matches": {
     "textHash": "e3baabf8cd545e8ec29a6abdc7c3eb9ca5f20137de76e8a02fd36a4dae9f0328",
-    "model": "gemini-4-argon-medium"
+    "model": "gemini-4-argon-medium",
+    "revision": "7751d493b342f7940a20d4780ca1d83d5fb90f7a1a18442653b2e225e57d29e8"
   },
   "No matching projects": {
     "revision": "9c63a2cd86f1bb648b3c1e3850c9421bceaa9939ed50d47b75fe5fdf2f941e04",
