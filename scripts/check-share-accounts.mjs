@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { expect } from './playwright.mjs';
 import {
-  DRAFT_PAGES, addNote, buildDraftPdf, card, composer, deleteButton, delivered, editCard, items, join, leaveAsks, leavesFreely, live, nameDialog, paperShown, popover, refocus, reviewerName, sendAll,
+  DRAFT_PAGES, addNote, buildDraftPdf, card, composer, deleteButton, delivered, editCard, hold, items, join, leaveAsks, leavesFreely, live, nameDialog, paperShown, popover, refocus, reviewerName, sendAll,
   sendButton, sentLine, startHarness, unsentMark, versionMenu, writeNote,
 } from './share-viewer-fixture.mjs';
 
@@ -344,6 +344,81 @@ try {
     await context.close();
   }
 
+  // A sent guest and an account with only drafts merge into the guest's ID. The account list still changes.
+  {
+    const TOKEN = 'tok_private_account_12345';
+    const share = mock.addShare(TOKEN, 'shr_private01', 'Account Drafts');
+    const user = { userId: 'user_grace', name: 'Grace Hopper', email: 'grace@example.org' };
+    mock.provider.user = user;
+    const guest = mock.addReviewer(share, 'G. Hopper');
+    mock.addComment(share, guest, 'Sent as guest.');
+    mock.addComment(share, guest, 'Private guest draft.', { sent: false });
+    mock.addComment(share, mock.addMember(share, user), 'Private account draft.', { sent: false });
+    const context = await desktop();
+    const page = await openTab(context, 'merging into guest');
+    await rememberGuest(page, share, guest);
+    await openPaper(page, TOKEN);
+    await expect(items(page)).toHaveCount(2);
+    await expect(foot(page)).toContainText('1 comment not sent');
+    const claim = hold(share, 'claim');
+    const list = hold(share, 'accountList');
+    try {
+      await identity(page).click();
+      await signInWith(page, withAccount(page));
+      await expect.poll(() => share.held.claim).toBe(1);
+      claim();
+      await expect.poll(() => share.held.accountList, { timeout: 5000 }).toBe(1);
+      await expect(sendButton(page)).toHaveCount(0);
+    } finally {
+      claim();
+      list();
+    }
+    await expect(items(page)).toHaveCount(3);
+    await expect(foot(page)).toContainText('2 comments not sent');
+    assert.equal(share.members.get(user.userId).participantId, guest.participantId);
+    assert.deepEqual(delivered(share), ['Sent as guest.']);
+    assert.deepEqual(share.sends, []);
+    await sendAll(page);
+    assert.deepEqual(share.sends, [2]);
+    await context.close();
+  }
+
+  // A guest name submitted while the login tab is open may still be on its way when sign-in succeeds.
+  {
+    const TOKEN = 'tok_slow_guest_123456789';
+    const share = mock.addShare(TOKEN, 'shr_slowguest01', 'A Slow Guest Join');
+    const user = { userId: 'user_mae', name: 'Mae Jemison', email: 'mae@example.org' };
+    mock.provider.user = user;
+    mock.provider.answer = 'page';
+    const context = await desktop();
+    const page = await openTab(context, 'pending guest join');
+    await openPaper(page, TOKEN);
+    await addNote(page, 'Waiting for a name.');
+    const login = await startSignIn(page, withAccount(page));
+    await expect(login.getByRole('heading', { name: 'Sign in to Papilot' })).toBeVisible();
+    const release = hold(share, 'join');
+    try {
+      await join(page, 'Mae');
+      await expect.poll(() => share.held.join).toBe(1);
+      mock.provider.answer = 'code';
+      const closed = login.waitForEvent('close', { timeout: 10000 });
+      await login.reload();
+      await closed;
+      await expect.poll(() => stored(page, 'papilot-share:account')).toBeTruthy();
+      await refocus(page);
+    } finally {
+      release();
+    }
+    await expect(items(page)).toHaveCount(1);
+    await expect.poll(() => share.claims, { timeout: 5000 }).toBe(1);
+    assert.equal(await stored(page, `papilot-share:${share.shareId}`), null);
+    assert.equal(share.participants.size, 0);
+    assert.equal(live(share)[0].participantId, share.members.get(user.userId).participantId);
+    assert.equal(share.writes.length, 1);
+    assert.deepEqual(share.sends, []);
+    await context.close();
+  }
+
   // 3. The hint appears once a guest's first comment is sent, and is closed for good.
   {
     const TOKEN = 'tok_hint_paper_123456789';
@@ -418,7 +493,8 @@ try {
     await paperShown(page);
     const pdf = page.locator('.pdf-container');
     await writeNote(page, 'Still writing this note.', [0.3, 0.3]);
-    const position = await pdf.evaluate(element => element.scrollTop = 140);
+    const position = 140;
+    await pdf.evaluate((element, top) => { element.scrollTop = top; }, position);
     await expect.poll(() => pdf.evaluate(element => element.scrollTop)).toBe(position);
     const exchanges = mock.exchanges;
     const prompts = [];

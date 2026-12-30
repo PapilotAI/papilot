@@ -300,15 +300,22 @@ async function startServer(mock) {
     const user = sessionOf(request, reply);
     if (user === undefined) return;
     if (!user) return refuse(reply, 404, 'not_found');
+    await pass(share, 'claim');
     const guest = guestOf(share, request);
     let member = share.members.get(user.userId);
-    if (guest) share.participants.delete(guest.participantToken);
-    if (guest && !member) {
-      member = participantRef(guest);
-      share.members.set(user.userId, member);
-    } else if (guest) {
-      for (const comment of share.comments.values()) {
-        if (comment.participantId === guest.participantId) comment.participantId = member.participantId;
+    if (guest) {
+      share.participants.delete(guest.participantToken);
+      // As on the service, keep the identity the author knows when the account only has private drafts.
+      const comments = [...share.comments.values()];
+      const sent = reviewer => comments.some(comment => comment.participantId === reviewer.participantId && comment.sentAt);
+      const keepGuest = !member || (sent(guest) && !sent(member));
+      const from = keepGuest ? member : guest;
+      if (keepGuest) {
+        member = participantRef(guest);
+        share.members.set(user.userId, member);
+      }
+      for (const comment of comments) {
+        if (comment.participantId === from?.participantId) comment.participantId = member.participantId;
       }
     }
     share.claims += 1;
@@ -333,6 +340,7 @@ async function startServer(mock) {
     // An account that has not commented here has nothing listed; a participant token names a reviewer or nothing.
     if (!reviewer && user) return { participant: null, comments: [], unsentDeletions: 0, next: null };
     if (!reviewer) return refuse(reply, 404, 'not_found');
+    if (user) await pass(share, 'accountList');
     if (unavailable(share, reply, 'failLists')) return;
     const limit = Number(request.query.limit ?? SHARE_LIMITS.pageSize);
     if (!Number.isInteger(limit) || limit < 1 || limit > SHARE_LIMITS.pageSize) return refuse(reply, 400, 'invalid_request');

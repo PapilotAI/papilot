@@ -390,7 +390,7 @@ export function ShareApp() {
           if (paper !== paperRef.current) return;
           // Another reviewer took over during the load (another tab's, or the account's): this list is not theirs.
           // Nor is it used when a send or a deletion went through meanwhile: what it says is sent may be older.
-          if ((reviewerRef.current?.participantId ?? null) !== (who?.participantId ?? null) || load.stale) {
+          if (reviewerRef.current?.participantId !== who?.participantId || authNow()?.sessionToken !== auth.sessionToken || load.stale) {
             load.again = true;
             continue;
           }
@@ -416,6 +416,8 @@ export function ShareApp() {
             if (isGuest(renamed)) writeReviewer(shareRef.current!.shareId, renamed);
           }
         } catch (error) {
+          // A guest request overtaken by a successful claim can fail because its token just expired.
+          if (auth.participantToken && authNow()?.sessionToken) continue;
           const outcome = await settleFailure(error, { paper, linkToken, auth }, 'load');
           if (outcome === 'ended') return;
           // The service no longer knows this browser's guest while an account is signed in: the account took the
@@ -443,9 +445,10 @@ export function ShareApp() {
     const previous = reviewerRef.current;
     setReviewer(next);
     settleJoin();
-    if (previous?.participantId === next.participantId) return;
-    // The comments on screen were the previous reviewer's, unless the account took them over (`keep`).
+    // A claim can keep the guest ID and still merge in private drafts from another device.
+    // Only a rename can keep the same list without reading it again.
     if (!keep) {
+      if (previous?.participantId === next.participantId) return;
       setComments([]);
       setCards({});
       setUnsentDeletions(0);
@@ -475,6 +478,8 @@ export function ShareApp() {
         if (paper !== paperRef.current) return;
         removeStorage(reviewerKey(shareId));
         if (participant) {
+          // Do not offer to send a partial list while the merged drafts are still loading.
+          setCommentsLoad('loading');
           adoptReviewer({ ...participant, sessionToken: signedIn.sessionToken }, true);
         } else {
           setReviewer(null);
@@ -490,6 +495,7 @@ export function ShareApp() {
     } else if (current && !isGuest(current) && current.sessionToken !== signedIn.sessionToken) {
       // Signed in again in another tab. The list says who that is here; comments that are not theirs leave with it,
       // except one that holds unsaved text.
+      setCommentsLoad('loading');
       setReviewer(null);
     }
     void loadComments();
@@ -649,6 +655,8 @@ export function ShareApp() {
   const syncAccount = useCallback(() => {
     const next = readAccount();
     if (next?.sessionToken === accountRef.current?.sessionToken) return;
+    // A guest join or rename may still return a token. Its finally block syncs before the waiting save runs.
+    if (next && nameRequestRef.current) return;
     setAccount(next);
     const open = shareRef.current, linkToken = tokenRef.current;
     if (!next || !open || !linkToken) return;
@@ -660,10 +668,8 @@ export function ShareApp() {
     )));
     identifyRef.current = identify(paperRef.current, linkToken, open.shareId);
     // Resume only a save still waiting for a name. A dismissed dialog leaves its draft untouched.
-    if (!nameRequestRef.current) {
-      if (joinRef.current) settleJoin();
-      else setNameDialog(null);
-    }
+    if (joinRef.current) settleJoin();
+    else setNameDialog(null);
   }, [accountRef, identify, setAccount, setCards, settleJoin, shareRef]);
 
   // One browser is one reviewer: a reviewer another tab stored for this share (it joined, or renamed) is this tab's too,
@@ -930,8 +936,9 @@ export function ShareApp() {
         nameRequestRef.current = null;
         setNameBusy(false);
       }
+      syncAccount();
     }
-  }, [accountRef, adoptReviewer, nameDialog, reviewerRef, setReviewer, settleFailure, shareRef]);
+  }, [accountRef, adoptReviewer, nameDialog, reviewerRef, setReviewer, settleFailure, shareRef, syncAccount]);
 
   const startSignIn = useCallback(async () => {
     if (!signIn || accountRef.current) return;
@@ -1022,7 +1029,8 @@ export function ShareApp() {
    * nothing counts as sent; a send that fails changes nothing and can be repeated.
    */
   const handleSend = useCallback(async () => {
-    if (sendingRef.current) return;
+    const sender = reviewerRef.current;
+    if (sendingRef.current || !sender || commentsLoadRef.current !== 'ready') return;
     const paper = paperRef.current;
     sendingRef.current = true;
     setSending(true);
@@ -1033,7 +1041,8 @@ export function ShareApp() {
       const noteSaved = await pdfRef.current?.save() !== false;
       const editsSaved = await Promise.all(saveOpenEdits());
       await whenIdle();
-      if (paper !== paperRef.current) return;
+      // A sign-in during the save may have changed which drafts a send would deliver.
+      if (paper !== paperRef.current || !sameReviewer(sender, reviewerRef.current) || commentsLoadRef.current !== 'ready') return;
       if (!noteSaved || editsSaved.includes(false) || failuresRef.current !== failures) {
         setSendStopped(true);
         return;
@@ -1073,7 +1082,7 @@ export function ShareApp() {
       sendingRef.current = false;
       setSending(false);
     }
-  }, [accountRef, commentsRef, loadComments, refreshShare, reviewerRef, saveOpenEdits, setComments, setUnsentDeletions, settleFailure, unsentDeletionsRef, whenIdle]);
+  }, [accountRef, commentsLoadRef, commentsRef, loadComments, refreshShare, reviewerRef, saveOpenEdits, setComments, setUnsentDeletions, settleFailure, unsentDeletionsRef, whenIdle]);
 
   const handleCardDelete = useCallback(async (comment: ShareGuestComment) => {
     const paper = paperRef.current;
@@ -1410,7 +1419,7 @@ export function ShareApp() {
     <CommentsPanel
       here={listed.here}
       elsewhere={listed.elsewhere}
-      send={unsent > 0 ? {
+      send={unsent > 0 && commentsLoad === 'ready' ? {
         count: unsent,
         deletions: unsentDeletions > 0,
         // The day the link stops working, with the time once that is less than two days away.
