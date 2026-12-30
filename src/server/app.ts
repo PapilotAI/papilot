@@ -63,7 +63,7 @@ import { attachmentIds } from './attachments.ts';
 import { parseBrowserResources } from './browser-resources.ts';
 import { PaperImports, openFolder } from './imports.ts';
 import { DocumentSync, MARKDOWN_FILE, documentAssetPath } from './documents.ts';
-import { checkDocument, chooseDocument, createRepositoryFolder, deleteRepositoryEntry, noteDocumentFilter, readRepositoryRawFile, renameRepositoryEntry, repositoryFiles, repositoryFolders, revealRepositoryPath, searchRepositoryFiles, uploadRepositoryFiles } from './repository-files.ts';
+import { checkDocument, chooseDocument, createRepositoryFile, createRepositoryFolder, deleteRepositoryEntry, noteDocumentFilter, readRepositoryRawFile, renameRepositoryEntry, repositoryFiles, repositoryFolders, revealRepositoryPath, searchRepositoryFiles, uploadRepositoryFiles } from './repository-files.ts';
 import { PaperCreations } from './create-paper.ts';
 import { Universe } from './universe.ts';
 import { DATA, pageViewDir } from './paths.ts';
@@ -2139,6 +2139,14 @@ export async function buildApp(options: AppOptions) {
     return serialGit(current.id, () => workspace.exclusiveCommit(current.id, async () => {
       const folder = await createRepositoryFolder(current.path, (request.body as { path?: unknown } | null)?.path);
       return { path: folder, ...(await listProjectFiles(current.id)) };
+    }));
+  });
+  app.post<{ Params: { id: string } }>('/api/projects/:id/files/file', project(), request => {
+    const current = store.project(request.params.id);
+    return serialGit(current.id, () => workspace.exclusiveCommit(current.id, async () => {
+      const file = await createRepositoryFile(current.path, (request.body as { path?: unknown } | null)?.path);
+      refreshManuscript(current.id);
+      return { path: file, ...(await listProjectFiles(current.id)) };
     }));
   });
   app.post<{ Params: { id: string } }>('/api/projects/:id/files/rename', project(), request => {

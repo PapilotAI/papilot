@@ -6,6 +6,7 @@
   "A file or folder with this paper name already exists. Choose another name.": "已存在与此论文同名的文件或文件夹。请选择其他名称。",
   "A file with that name already exists.": "已存在同名文件。",
   "A file with this name already exists on Overleaf.": "Overleaf 上已存在同名文件。",
+  "A folder with that name already exists.": "已存在同名文件夹。",
   "A review action is already in progress. Wait for it to finish.": "已有审阅操作正在进行，请等待其完成。",
   "A selected PDF note is already being sent. Wait for that task to finish creating.": "所选的 PDF 批注正在发送中，请等待该任务创建完成。",
   "A selected PDF note is no longer available. Refresh the manuscript and try again.": "所选的 PDF 批注已不可用。请刷新论文原稿后重试。",

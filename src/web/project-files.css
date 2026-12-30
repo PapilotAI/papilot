@@ -1,0 +1,59 @@
+/* The project file tree in the lower half of the sidebar. */
+@media(min-height:501px){.sidebar>.task-list:has(~ .project-files){min-block-size:80px}}
+.project-files{display:flex;flex-direction:column;flex:0 0 var(--sidebar-files-height,42%);min-height:96px;max-height:none;margin:6px -10px 0;padding:0 10px 4px;border-top:1px solid var(--line)}
+.project-files[data-collapsed]{flex:0 0 auto;min-height:0;max-height:none;padding-bottom:0}
+.project-files-header{display:flex;align-items:center;gap:2px;flex:none;min-height:30px;margin:0 -4px}
+.project-files-toggle{display:inline-flex;align-items:center;gap:5px;min-width:0;height:26px;padding:0 6px;border:0;border-radius:var(--r);background:transparent;color:var(--text-2);font:600 11px/1 var(--sans);letter-spacing:.02em;text-transform:uppercase;cursor:pointer}
+.project-files-toggle:hover{background:var(--sidebar-hover,var(--bg-hover));color:var(--text)}
+.project-files-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.project-files-header-actions{display:flex;align-items:center;gap:0;flex:none;margin-left:auto}
+.project-files-header-actions .icon-button{width:22px;height:22px;color:var(--text-3)}
+.project-files-header-actions .icon-button:hover:not(:disabled){background:var(--sidebar-hover,var(--bg-hover));color:var(--text)}
+.project-files.drop-target{outline:1px dashed var(--accent);outline-offset:-2px;background:color-mix(in srgb,var(--accent-soft) 55%,transparent)}
+.project-file-row.drop-target>.project-file-line{background:color-mix(in srgb,var(--accent-soft) 70%,transparent);border-radius:var(--r)}
+.project-files-main{display:flex;align-items:center;gap:6px;flex:none;min-width:0;min-height:26px;padding:0 6px;margin-bottom:2px;border-radius:var(--r);background:var(--bg-muted);font-size:11.5px;color:var(--text-2)}
+.project-files-main-label{flex:none}
+.project-files-main-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font-weight:500}
+.project-files-form{padding:2px 4px}
+.project-files>.repo-files-status{flex:none;margin:0 0 3px;padding:3px 6px}
+.project-files-scroll{flex:1;min-height:0;overflow:auto;margin:0 -4px;padding:0 4px 2px;overscroll-behavior:contain}
+.project-files-list,.project-files-list ul{list-style:none;margin:0;padding:0}
+.project-file-row{position:relative}
+.project-file-line{display:flex;align-items:center;min-width:0}
+.project-file-entry{display:flex;align-items:center;gap:5px;flex:1;min-width:0;min-height:26px;padding:0 6px 0 calc(6px + var(--depth, 0) * 14px);border:0;border-radius:var(--r);background:transparent;color:var(--text-2);font:400 12px/1.3 var(--sans);text-align:left;cursor:pointer}
+.project-file-entry:hover{background:var(--sidebar-hover,var(--bg-hover));color:var(--text)}
+.project-file-entry:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.project-file-entry>svg{flex:none;color:var(--text-3)}
+.project-file-row.folder>.project-file-line>.project-file-entry>svg:first-child{transition:transform .15s}
+.project-file-row.folder>.project-file-line>.project-file-entry[aria-expanded=true]>svg:first-child{transform:rotate(90deg)}
+.project-file-row.file>.project-file-line>.project-file-entry{padding-left:calc(21px + var(--depth, 0) * 14px)}
+.project-file-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-file-actions{display:flex;align-items:center;gap:0;flex:none;opacity:0;transition:opacity .12s}
+.project-file-line:hover .project-file-actions,.project-file-actions:focus-within,.project-file-row.is-active>.project-file-line .project-file-actions{opacity:1}
+.project-file-actions .icon-button{width:22px;height:22px;color:var(--text-3)}
+.project-file-actions .icon-button:hover:not(:disabled){background:var(--sidebar-hover,var(--bg-hover));color:var(--text)}
+.project-file-row.is-active>.project-file-line>.project-file-entry{background:var(--accent-soft);color:var(--text);font-weight:500}
+.project-file-row.is-active>.project-file-line>.project-file-entry>svg,.project-file-row.is-main>.project-file-line>.project-file-entry>svg{color:var(--accent)}
+.project-file-badge{flex:none;margin-left:auto;padding:1px 5px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font:600 9.5px/1.4 var(--sans);letter-spacing:.02em}
+.project-file-state{display:grid;place-items:center;flex:none;width:22px;height:22px;color:var(--accent)}
+.project-file-compile{display:grid;place-items:center;flex:none;width:22px;height:22px;opacity:0;color:var(--text-3)}
+.project-file-line:hover .project-file-compile,.project-file-compile:focus-visible{opacity:1}
+.project-file-compile:hover:not(:disabled){background:var(--green-soft,var(--bg-hover));color:var(--green)}
+.project-file-compile>.spinner{width:11px;height:11px;border-width:1.5px}
+.project-files-error{display:flex;flex-direction:column;align-items:flex-start;gap:4px;margin:0;padding:6px 8px;color:var(--text-2);font-size:12px}
+.project-files-loading{display:grid;place-items:center;margin:0;padding:14px}
+@media (hover:none){.project-file-compile,.project-file-actions{opacity:1}}
+@media (max-width:680px){
+  .project-files{min-height:96px}
+  .project-file-entry{min-height:38px;font-size:14px}
+  .project-file-compile,.project-file-state{width:32px;height:32px}
+  .project-file-actions .icon-button{width:32px;height:32px}
+  .project-files-header-actions .icon-button{width:30px;height:30px}
+  .project-files-toggle{min-height:32px}
+}
+
+.project-files-resizer{position:relative;flex:0 0 7px;margin:-2px -10px;cursor:row-resize;touch-action:none;outline:none;z-index:5}
+.project-files-resizer::after{content:"";position:absolute;left:10px;right:10px;top:3px;height:1px;background:transparent;transition:background-color .12s}
+.project-files-resizer:hover::after,.project-files-resizer:focus-visible::after,body.resizing-rows .project-files-resizer::after{background:var(--accent)}
+.project-files-resizer::before{content:"";position:absolute;left:50%;top:50%;width:18px;height:4px;translate:-50% -50%;border-radius:2px;opacity:.65;color:var(--text-3);background-image:radial-gradient(circle,currentColor 1.1px,transparent 1.3px);background-size:5px 4px;background-position:center;background-repeat:repeat-x}
+.project-files-resizer:hover::before,.project-files-resizer:focus-visible::before{opacity:1;color:var(--accent)}

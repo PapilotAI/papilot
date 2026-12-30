@@ -116,6 +116,7 @@ import { POPOUT_VISIBILITY, focusedDocument, popoutFocused, popoutVisible } from
 import { RepositoryFilesMenu } from './repository-files.tsx';
 import { ProjectSearch, type ProjectSearchPlace } from './project-search.tsx';
 import type { ProjectSearchHit } from '../shared.ts';
+import { ProjectFileTree } from './project-files.tsx';
 import { OverleafLinkDialog, OverleafPanel, OverleafRow } from './overleaf.tsx';
 import { WelcomeHome } from './welcome-home.tsx';
 import { OnboardingWizard } from './onboarding-wizard.tsx';
@@ -3900,6 +3901,13 @@ function App() {
           </div>
         </div>;
       }) : <div className="task-list-empty" role="status">{searchTerms.length ? t('No matching tasks') : showArchived ? t('No archived tasks') : t('No tasks yet')}</div>}</nav>
+      {project && gitAvailable && !project.origin &&
+      <ProjectFileTree key={project.id} api={api} projectId={project.id}
+        version={`${manuscriptData.data?.build?.tree}:${manuscriptData.data?.build?.document}:${manuscriptData.data?.document}`}
+        mainDocument={manuscriptData.data?.build?.document ?? manuscriptData.data?.document ?? null}
+        editing={manuscriptOpen ? editingFile : null}
+        canReveal={!isPlayground && (nativeFolders || ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname))}
+        onOpen={openRepositoryFile} onSetMain={compileDocument}/>}
       <div className="sidebar-status">
         {state && (!online || running > 0) && <div className={'host-status' + (online ? '' : ' reconnecting')} role="status" title={online ? t('Connected') : t('Reconnecting')}>
           <span className={'connection-dot' + (online ? ' connected' : '')} aria-hidden="true"/>

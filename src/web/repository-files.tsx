@@ -13,15 +13,15 @@ import './repository-files.css';
 // the paper without size, count or type limits.
 
 type Api = <T>(route: string, body?: unknown) => Promise<T>;
-const BINARY = /\.(?:png|jpe?g|gif|bmp|tiff?|webp|heic|ico|pdf|eps|ps|svgz|zip|gz|tgz|bz2|xz|7z|tar|ttf|otf|woff2?|mp[34]|mov|wav|docx?|xlsx?|pptx?|odt)$/i;
-const IMAGE = /\.(?:png|jpe?g|gif|bmp|tiff?|webp|heic|ico|svg|eps|pdf)$/i;
-const INLINE_IMAGE = /\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i;
-const INLINE_PDF = /\.pdf$/i;
+export const BINARY = /\.(?:png|jpe?g|gif|bmp|tiff?|webp|heic|ico|pdf|eps|ps|svgz|zip|gz|tgz|bz2|xz|7z|tar|ttf|otf|woff2?|mp[34]|mov|wav|docx?|xlsx?|pptx?|odt)$/i;
+export const IMAGE = /\.(?:png|jpe?g|gif|bmp|tiff?|webp|heic|ico|svg|eps|pdf)$/i;
+export const INLINE_IMAGE = /\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i;
+export const INLINE_PDF = /\.pdf$/i;
 
-interface Folder { name: string; path: string; folders: Folder[]; files: (RepositoryFile & { name: string })[] }
+export interface Folder { name: string; path: string; folders: Folder[]; files: (RepositoryFile & { name: string })[] }
 const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const byName = (a: { name: string }, b: { name: string }) => names.compare(a.name, b.name);
-function tree(files: RepositoryFile[], extraFolders: string[] = []): Folder {
+export function tree(files: RepositoryFile[], extraFolders: string[] = []): Folder {
   const top: Folder = { name: '', path: '', folders: [], files: [] };
   const folders = new Map<string, Folder>();
   const ensureFolder = (parts: string[]) => {
@@ -49,11 +49,11 @@ function tree(files: RepositoryFile[], extraFolders: string[] = []): Folder {
   sort(top);
   return top;
 }
-const ancestors = (file: string | null) => file ? file.split('/').slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join('/')) : [];
-const rawFileRoute = (projectId: string, file: string, download = false) =>
+export const ancestors = (file: string | null) => file ? file.split('/').slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join('/')) : [];
+export const rawFileRoute = (projectId: string, file: string, download = false) =>
   `/api/projects/${encodeURIComponent(projectId)}/files/raw?file=${encodeURIComponent(file)}${download ? '&download=1' : ''}`;
 
-async function collectDrop(transfer: DataTransfer): Promise<ImportFile[]> {
+export async function collectDrop(transfer: DataTransfer): Promise<ImportFile[]> {
   const files = Array.from(transfer.files);
   const entries = Array.from(transfer.items || [])
     .filter(item => item.kind === 'file')
@@ -108,7 +108,7 @@ function useRepositoryFiles(api: Api, projectId: string, version: unknown, open:
   return { files: value, error: value ? null : error, reload: load, apply };
 }
 
-function PreviewDialog({ projectId, file, onClose }: { projectId: string; file: string | null; onClose: () => void }) {
+export function PreviewDialog({ projectId, file, onClose }: { projectId: string; file: string | null; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null), titleId = useId();
   useEffect(() => {
     const dialog = ref.current;
@@ -147,7 +147,7 @@ function PreviewDialog({ projectId, file, onClose }: { projectId: string; file: 
   </dialog>;
 }
 
-function DeleteConfirmDialog({ target, busy, error, onCancel, onConfirm }: { target: { path: string; folder: boolean } | null; busy: boolean; error: string | null; onCancel: () => void; onConfirm: () => Promise<void> }) {
+export function DeleteConfirmDialog({ target, busy, error, onCancel, onConfirm }: { target: { path: string; folder: boolean } | null; busy: boolean; error: string | null; onCancel: () => void; onConfirm: () => Promise<void> }) {
   const ref = useRef<HTMLDialogElement>(null), titleId = useId(), cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const dialog = ref.current;
@@ -189,7 +189,7 @@ export function RepositoryFilesMenu({ api, projectId, version, shownDocument, ed
   onCompile: (file: string) => Promise<void>;
   onChanged?: () => void;
 }) {
-  const id = useId(), folderInputId = useId(), renameInputId = useId();
+  const id = useId(), folderInputId = useId(), fileInputId = useId(), renameInputId = useId();
   const trigger = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null);
   const filePicker = useRef<HTMLInputElement>(null), folderPicker = useRef<HTMLInputElement>(null);
   const uploadDir = useRef('');
@@ -237,6 +237,8 @@ export function RepositoryFilesMenu({ api, projectId, version, shownDocument, ed
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [creatingFile, setCreatingFile] = useState(false);
+  const [newFileName, setNewFileName] = useState('');
   const [renaming, setRenaming] = useState<{ path: string; value: string } | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<{ path: string; folder: boolean } | null>(null);
@@ -343,6 +345,22 @@ export function RepositoryFilesMenu({ api, projectId, version, shownDocument, ed
       setActionError(failure instanceof Error ? failure.message : String(failure));
     } finally { setBusy(false); }
   }
+  async function submitNewFile(event: React.FormEvent) {
+    event.preventDefault();
+    const target = newFileName.trim();
+    if (!target || busy) return;
+    setBusy(true); setActionError(null);
+    try {
+      const result = await api<RepositoryFiles & { path: string }>(`/projects/${projectId}/files/file`, { path: target });
+      apply(result);
+      expandFolders(ancestors(result.path));
+      setCreatingFile(false); setNewFileName(''); setStatus(t('File created'));
+      onChanged?.();
+      if (!BINARY.test(result.path)) openFile(result.path);
+    } catch (failure) {
+      setActionError(failure instanceof Error ? failure.message : String(failure));
+    } finally { setBusy(false); }
+  }
   async function submitRename(event: React.FormEvent) {
     event.preventDefault();
     if (!renaming || busy) return;
@@ -415,6 +433,8 @@ export function RepositoryFilesMenu({ api, projectId, version, shownDocument, ed
           </button>
           <span className="repo-row-actions">
             <button type="button" className="icon-button" disabled={busy} aria-label={t('Upload files to {folder}', { folder: child.path })} title={t('Upload files to {folder}', { folder: child.path })} onClick={() => chooseFiles(child.path)}><Icon name="upload" size={12}/></button>
+            <button type="button" className="icon-button" disabled={busy} aria-label={t('New file in {folder}', { folder: child.path })} title={t('New file')} onClick={() => { setCreatingFile(true); setNewFileName(child.path + '/'); setCreatingFolder(false); setActionError(null); }}><Icon name="plus" size={12}/></button>
+            {canReveal && <button type="button" className="icon-button" disabled={busy} aria-label={t('Show {name} in folder', { name: child.path })} title={t('Show in folder')} onClick={() => void revealInFolder(child.path)}><Icon name="external" size={12}/></button>}
             <button type="button" className="icon-button" disabled={busy} aria-label={t('Rename {name}', { name: child.path })} title={t('Rename')} onClick={() => setRenaming({ path: child.path, value: child.path })}><Icon name="pen" size={12}/></button>
             <button type="button" className="icon-button" disabled={busy} aria-label={t('Delete {name}', { name: child.path })} title={t('Delete')} onClick={() => { close(); setDeleting({ path: child.path, folder: true }); }}><Icon name="trash" size={12}/></button>
           </span>
@@ -441,6 +461,7 @@ export function RepositoryFilesMenu({ api, projectId, version, shownDocument, ed
               ? <span className="repo-state" role="img" aria-label={t('Compiled document')} title={t('Compiled document')}><Icon name="check" size={13}/></span>
               : switching === file.path ? <span className="repo-state"><span className="spinner" role="status" aria-label={t('Compiling the PDF…')}/></span>
               : <button type="button" className={'icon-button repo-compile' + (file.root ? '' : ' repo-hover-action')} disabled={Boolean(switching)} aria-label={t('Compile {name}', { name: file.name })} title={t('Compile this document')} onClick={() => void compile(file.path)}><Icon name="compile" size={12}/></button>)}
+            {canReveal && <button type="button" className="icon-button repo-hover-action" disabled={busy} aria-label={t('Show {name} in folder', { name: file.path })} title={t('Show in folder')} onClick={() => void revealInFolder(file.path)}><Icon name="external" size={12}/></button>}
             <button type="button" className="icon-button repo-hover-action" disabled={busy} aria-label={t('Rename {name}', { name: file.path })} title={t('Rename')} onClick={() => setRenaming({ path: file.path, value: file.path })}><Icon name="pen" size={12}/></button>
             <button type="button" className="icon-button repo-hover-action" disabled={busy} aria-label={t('Delete {name}', { name: file.path })} title={t('Delete')} onClick={() => { close(); setDeleting({ path: file.path, folder: false }); }}><Icon name="trash" size={12}/></button>
           </span>
@@ -470,7 +491,7 @@ export function RepositoryFilesMenu({ api, projectId, version, shownDocument, ed
       <Icon name="folder" size={16}/>
     </button>
     <div ref={panel} id={id} popover="auto" className={'repo-files-panel' + (dropTarget === '' ? ' drop-target' : '')}
-      onToggle={event => { const isOpen = (event.nativeEvent as ToggleEvent).newState === 'open'; setShown(isOpen); if (!isOpen) { setDropTarget(null); setCreatingFolder(false); setRenaming(null); } }}
+      onToggle={event => { const isOpen = (event.nativeEvent as ToggleEvent).newState === 'open'; setShown(isOpen); if (!isOpen) { setDropTarget(null); setCreatingFolder(false); setCreatingFile(false); setRenaming(null); } }}
       onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}
       onDragOver={event => { if (!event.dataTransfer.types.includes('Files')) return; event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setDropTarget(''); }}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTarget(null); }}
@@ -480,10 +501,18 @@ export function RepositoryFilesMenu({ api, projectId, version, shownDocument, ed
           <Icon name="search" size={14}/><span>{t('Search project files')}</span>
         </button>}
         <button type="button" className="repo-toolbar-button" disabled={busy} onClick={() => chooseFiles('')}><Icon name="upload" size={13}/><span>{t('Upload files')}</span></button>
+        <button type="button" className="repo-toolbar-button" disabled={busy} onClick={() => { setCreatingFile(value => !value); setCreatingFolder(false); setActionError(null); }}><Icon name="plus" size={13}/><span>{t('New file')}</span></button>
         <button type="button" className="icon-button" disabled={busy} aria-label={t('Upload folder')} title={t('Upload folder')} onClick={() => chooseFolder('')}><Icon name="folder" size={13}/></button>
-        <button type="button" className="icon-button" disabled={busy} aria-label={t('New folder')} title={t('New folder')} onClick={() => { setCreatingFolder(value => !value); setActionError(null); }}><Icon name="folderPlus" size={13}/></button>
+        <button type="button" className="icon-button" disabled={busy} aria-label={t('New folder')} title={t('New folder')} onClick={() => { setCreatingFolder(value => !value); setCreatingFile(false); setActionError(null); }}><Icon name="folderPlus" size={13}/></button>
         {canReveal && <button type="button" className="icon-button" disabled={busy} aria-label={t('Show in folder')} title={t('Show in folder')} onClick={() => void revealInFolder()}><Icon name="external" size={13}/></button>}
       </div>
+      {creatingFile && <form className="repo-inline-form repo-new-folder-form" onSubmit={event => void submitNewFile(event)}>
+        <label className="sr-only" htmlFor={fileInputId}>{t('File path')}</label>
+        <input id={fileInputId} className="repo-inline-input" placeholder={t('e.g. sections/new.tex')} value={newFileName} autoFocus disabled={busy} onChange={event => setNewFileName(event.target.value)}
+          onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setCreatingFile(false); } }}/>
+        <button type="submit" className="icon-button" disabled={busy || !newFileName.trim()} aria-label={t('Create file')}><Icon name="check" size={12}/></button>
+        <button type="button" className="icon-button" disabled={busy} aria-label={t('Cancel')} onClick={() => setCreatingFile(false)}><Icon name="close" size={12}/></button>
+      </form>}
       {creatingFolder && <form className="repo-inline-form repo-new-folder-form" onSubmit={event => void submitNewFolder(event)}>
         <label className="sr-only" htmlFor={folderInputId}>{t('Folder path')}</label>
         <input id={folderInputId} className="repo-inline-input" placeholder={t('e.g. figures')} value={newFolderName} autoFocus disabled={busy} onChange={event => setNewFolderName(event.target.value)}

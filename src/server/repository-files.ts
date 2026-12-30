@@ -356,6 +356,24 @@ export async function createRepositoryFolder(root: string, target: unknown): Pro
   return rel;
 }
 
+/** Creates an empty file inside the repository, including missing parents. */
+export async function createRepositoryFile(root: string, target: unknown): Promise<string> {
+  const { abs, rel } = safeProjectPath(root, target);
+  const existing = await fs.promises.lstat(abs).catch(() => undefined);
+  if (existing) {
+    throw new Error(existing.isDirectory() ? 'A folder with that name already exists.' : 'A file with that name already exists.');
+  }
+  await fs.promises.mkdir(path.dirname(abs), { recursive: true });
+  try {
+    const handle = await fs.promises.open(abs, 'wx', 0o644);
+    await handle.close();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('A file with that name already exists.');
+    throw error;
+  }
+  return rel;
+}
+
 /** Renames or moves a file or folder inside the repository. */
 export async function renameRepositoryEntry(root: string, from: unknown, to: unknown): Promise<{ from: string; to: string }> {
   const source = safeProjectPath(root, from, { leafEntry: true }), target = safeProjectPath(root, to, { leafEntry: true });

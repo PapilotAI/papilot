@@ -18,6 +18,7 @@ import { Diagnostics } from '../src/server/diagnostics.ts';
 import {
   checkDocument,
   chooseDocument,
+  createRepositoryFile,
   createRepositoryFolder,
   deleteRepositoryEntry,
   noteDocumentFilter,
@@ -491,6 +492,7 @@ test('repository file guards block .git trailing-dot/space aliases, Windows trai
     await assert.rejects(() => renameRepositoryEntry(repo, 'main.tex', '.git./config'), /\.git/);
     await assert.rejects(() => createRepositoryFolder(repo, '.git.'), /\.git/);
     await assert.rejects(() => createRepositoryFolder(repo, '.git./sub'), /\.git/);
+    await assert.rejects(() => createRepositoryFile(repo, '.git./config'), /\.git/);
     assert.throws(() => readRepositoryRawFile(repo, '.git./config'), /\.git/);
 
     // Uploads must reject `.git.` / `.git ` rather than slipping through or being silently skipped.
@@ -854,6 +856,22 @@ test('renameRepositoryEntry preserves both files and reports the recovery path i
     assert.equal(fs.readFileSync(dst, 'utf8'), 'concurrent');
   } finally {
     fs.promises.rename = originalRename;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createRepositoryFile creates empty files with parents and refuses existing entries', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-repo-file-'));
+  const repo = path.join(dir, 'paper');
+  fs.mkdirSync(path.join(repo, 'existing'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'main.tex'), 'main');
+  try {
+    assert.equal(await createRepositoryFile(repo, 'sections/new.tex'), 'sections/new.tex');
+    assert.equal(fs.readFileSync(path.join(repo, 'sections/new.tex'), 'utf8'), '');
+    await assert.rejects(() => createRepositoryFile(repo, 'main.tex'), /already exists/);
+    await assert.rejects(() => createRepositoryFile(repo, 'existing'), /folder with that name/);
+    await assert.rejects(() => createRepositoryFile(repo, '../outside.tex'), /valid file path/);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

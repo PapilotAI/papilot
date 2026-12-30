@@ -138,6 +138,20 @@ try {
   await panel.getByRole('button', { name: 'Create folder', exact: true }).click();
   await expect(files.getByRole('button', { name: 'assets', exact: true })).toBeVisible();
 
+  // Create a new file; it opens straight away in the source editor.
+  await panel.getByRole('button', { name: 'New file', exact: true }).click();
+  await panel.getByPlaceholder('e.g. sections/new.tex').fill('new-chapter.tex');
+  await panel.getByRole('button', { name: 'Create file', exact: true }).click();
+  await expect(files).toBeHidden();
+  assert.equal(fs.existsSync(path.join(root, 'new-chapter.tex')), true);
+  assert.equal(fs.readFileSync(path.join(root, 'new-chapter.tex'), 'utf8'), '');
+  await expect(page.getByRole('tablist', { name: 'Side panels' }).getByRole('tab', { name: /new-chapter\.tex/ })).toHaveAttribute('aria-selected', 'true');
+  await menu.click();
+  await expect(files.getByRole('button', { name: 'new-chapter.tex', exact: true })).toBeVisible();
+  const newFileRow = files.locator('.repo-row.file', { has: page.getByRole('button', { name: 'new-chapter.tex', exact: true }) });
+  await newFileRow.hover();
+  await expect(newFileRow.getByRole('button', { name: 'Show new-chapter.tex in folder', exact: true })).toBeVisible();
+
   const uploadChooser = page.waitForEvent('filechooser');
   await panel.getByRole('button', { name: 'Upload files', exact: true }).click();
   await (await uploadChooser).setFiles({
@@ -212,6 +226,7 @@ try {
   await expect(word('Print')).toHaveCount(0);
   await expect(files).toBeHidden();
   await expect(menu).toHaveAttribute('aria-label', 'Files · main.tex');
+  await expect(files).toBeHidden();
   await menu.click();
 
   // The letter compiles instead of the thesis, from its row.
@@ -430,6 +445,85 @@ try {
   await expect(page.locator('.source-panel .cm-content')).toContainText('Notes.');
   await shot('open-from-task');
   await tabs.locator('[data-tab="source"] .panel-tab-close').click();
+
+  // Manage a multi-document paper from the sidebar without reopening the menu.
+  await page.locator('.manuscript-link').click();
+  await expect(word('reviewers')).toBeVisible({ timeout: 60000 });
+  const treeToggle = page.locator('.sidebar').getByRole('button', { name: 'Project files', exact: true });
+  await expect(treeToggle).toHaveAttribute('aria-expanded', 'false');
+  await treeToggle.click();
+  const tree = page.getByRole('tree', { name: 'Project files', exact: true });
+  await expect(tree).toBeVisible();
+  const projectFiles = page.locator('.sidebar .project-files');
+  const size = async () => (await projectFiles.boundingBox()).height;
+  const before = await size();
+  const divider = page.locator('.project-files-resizer');
+  const grip = await divider.boundingBox();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2 - 20, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(size).toBeGreaterThan(before + 8);
+  await divider.press('Home');
+  await expect.poll(size).toBe(before);
+  await divider.press('ArrowUp');
+  await expect.poll(async () => Math.round((await size()) - before)).toBe(16);
+  await divider.dblclick();
+  await expect.poll(size).toBe(before);
+  const folder = async (name, open) => {
+    const button = tree.getByRole('button', { name, exact: true });
+    if ((await button.getAttribute('aria-expanded')) !== String(open)) await button.click();
+  };
+  await expect(tree.locator('.project-file-row.is-main .project-file-name')).toHaveText('response.tex');
+  await expect(tree.locator('.project-file-row.is-main')).toContainText('Main');
+  await folder('thesis', true);
+  await expect(tree.getByRole('button', { name: 'main.tex', exact: true })).toBeVisible();
+  await folder('thesis', false);
+  await expect(tree.getByRole('button', { name: 'main.tex', exact: true })).toHaveCount(0);
+
+  // Create, rename and delete files/folders directly from the project files box.
+  await projectFiles.getByRole('button', { name: 'New folder', exact: true }).click();
+  await projectFiles.locator('.project-files-form input').fill('zz-check');
+  await projectFiles.getByRole('button', { name: 'Create folder', exact: true }).click();
+  await expect(tree.getByRole('button', { name: 'zz-check', exact: true })).toBeVisible();
+  await projectFiles.getByRole('button', { name: 'New file', exact: true }).click();
+  await projectFiles.locator('.project-files-form input').fill('zz-check/zz.pdf');
+  await projectFiles.getByRole('button', { name: 'Create file', exact: true }).click();
+  const createdRow = tree.locator('.project-file-row', { hasText: 'zz.pdf' }).first();
+  await expect(createdRow).toBeVisible();
+  await createdRow.hover();
+  await createdRow.getByRole('button', { name: 'Rename zz-check/zz.pdf', exact: true }).click();
+  await createdRow.locator('input').fill('zz-check/zz-renamed.pdf');
+  await createdRow.getByRole('button', { name: 'Save name', exact: true }).click();
+  await expect(tree.locator('.project-file-row.file', { hasText: 'zz-renamed.pdf' })).toBeVisible();
+  const createdFolder = tree.locator('.project-file-row.folder', { hasText: 'zz-check' }).first();
+  await createdFolder.hover();
+  await createdFolder.getByRole('button', { name: 'Delete zz-check', exact: true }).click();
+  await page.locator('dialog[open]').getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(tree.getByRole('button', { name: 'zz-check', exact: true })).toHaveCount(0);
+  // Dropping files onto the project files box uploads them to the paper.
+  await projectFiles.evaluate(section => {
+    const data = new DataTransfer();
+    data.items.add(new File(['dropped content'], 'zz-drop.txt', { type: 'text/plain' }));
+    section.dispatchEvent(new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true }));
+    section.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+  });
+  const droppedRow = tree.locator('.project-file-row.file', { hasText: 'zz-drop.txt' }).first();
+  await expect(droppedRow).toBeVisible();
+  await droppedRow.hover();
+  await droppedRow.getByRole('button', { name: 'Delete zz-drop.txt', exact: true }).click();
+  await page.locator('dialog[open]').getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(tree.locator('.project-file-row.file', { hasText: 'zz-drop.txt' })).toHaveCount(0);
+
+  await tree.getByRole('button', { name: 'notes.tex', exact: true }).click();
+  await expect(page.locator('.source-panel .cm-content')).toContainText('Notes.');
+  await tabs.locator('[data-tab="source"] .panel-tab-close').click();
+  await folder('thesis', true);
+  await tree.locator('.project-file-row', { hasText: 'main.tex' }).getByRole('button', { name: 'Set main.tex as main document', exact: true }).click();
+  await expect(word('Pelicans')).toBeVisible({ timeout: 60000 });
+  await expect(tree.locator('.project-file-row.is-main .project-file-name')).toHaveText('main.tex');
+  await expect(treeToggle).toHaveAttribute('aria-expanded', 'true');
+  await projectFiles.screenshot({ animations: 'disabled', path: 'test-results/project-files.png' });
 
   // Inspect dark-mode desktop and mobile layouts of the repository files menu.
   await page.emulateMedia({ colorScheme: 'dark' });

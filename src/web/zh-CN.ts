@@ -1,6 +1,12 @@
 // Simplified Chinese for the workspace, keyed by the English text (see i18n.ts).
 // Chinese text keeps a space around numbers and Latin words: "修改 2", "PDF 批注".
 export const zhCN: Record<string, string> = {
+  "Main": "主文件",
+  "Main document": "主文件",
+  "Project files": "项目文件",
+  "Resize sidebar sections": "调整侧边栏分区高度",
+  "Set as main document": "设为主文件",
+  "Set {name} as main document": "将 {name} 设为主文件",
   'Restarted from': '原任务',
   'Replacement task': '替代任务',
   'Switch tasks and manuscript': '快速切换任务和稿件',
