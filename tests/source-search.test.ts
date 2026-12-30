@@ -3,7 +3,8 @@ import test from 'node:test';
 import { EditorState, type TransactionSpec } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import { getSearchQuery, replaceAll, SearchQuery, setSearchQuery } from '@codemirror/search';
-import { replaceAllMatches, sourceMatches, sourceSearch, stepMatch } from '../src/web/source-search.ts';
+import { regexHighlightRanges, replaceAllMatches, sourceMatches, sourceSearch, stepMatch } from '../src/web/source-search.ts';
+import { searchMarkOffsets } from '../src/web/source-codemirror.ts';
 
 function editor(doc: string, query: SearchQuery) {
   let state = EditorState.create({ doc, extensions: sourceSearch });
@@ -161,4 +162,34 @@ test('the source counter stops after the first match beyond the displayed limit'
   assert.equal(result.capped, true);
   assert.equal(result.ranges.length, 999);
   assert.equal(visited, 1000);
+});
+
+test('counting, replacement, highlighting and overview marks share full-document regex semantics', () => {
+  const longDoc = 'start\n' + 'line\n'.repeat(1100) + 'end';
+  const longQuery = new SearchQuery({ search: 'start[\\s\\S]*end|line', replace: 'X', regexp: true });
+  const longView = editor(longDoc, longQuery);
+  assert.deepEqual(sourceMatches(longView.state, longQuery).ranges, [{ from: 0, to: longDoc.length }]);
+  assert.deepEqual(searchMarkOffsets(longView.state, longQuery), [0]);
+  assert.deepEqual(
+    regexHighlightRanges(longView.state, [{ from: 100, to: 150 }], longQuery),
+    [{ from: 100, to: 150, selected: false }],
+  );
+  assert.ok(replaceAllMatches(longView));
+  assert.equal(longView.state.doc.toString(), 'X');
+
+  // Hex/Unicode newline escapes agree across count, highlights, overview marks and replacement.
+  for (const pattern of ['a\\x0ab', 'a\\u000ab']) {
+    const query = new SearchQuery({ search: pattern, replace: 'X', regexp: true });
+    const view = editor('a\nb', query);
+    assert.deepEqual(sourceMatches(view.state, query).ranges, [{ from: 0, to: 3 }]);
+    assert.deepEqual(searchMarkOffsets(view.state, query), [0]);
+    assert.deepEqual(regexHighlightRanges(view.state, [{ from: 0, to: 3 }], query), [{ from: 0, to: 3, selected: false }]);
+    assert.ok(replaceAllMatches(view));
+    assert.equal(view.state.doc.toString(), 'X');
+  }
+  const negQuery = new SearchQuery({ search: 'a(?!\\x0ab)', regexp: true });
+  const negView = editor('a\nb', negQuery);
+  assert.deepEqual(sourceMatches(negView.state, negQuery).ranges, []);
+  assert.deepEqual(searchMarkOffsets(negView.state, negQuery), []);
+  assert.deepEqual(regexHighlightRanges(negView.state, [{ from: 0, to: 3 }], negQuery), []);
 });

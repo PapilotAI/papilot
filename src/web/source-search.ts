@@ -1,46 +1,50 @@
-import { CharCategory, EditorSelection, EditorState, StateEffect, StateField, findClusterBreak } from '@codemirror/state';
-import { runScopeHandlers, type EditorView, type Panel } from '@codemirror/view';
+import { EditorSelection, EditorState, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
+import { Decoration, EditorView, ViewPlugin, runScopeHandlers, type DecorationSet, type Panel, type ViewUpdate } from '@codemirror/view';
 import {
   SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery,
-  openSearchPanel, replaceAll, replaceNext, search, searchKeymap, setSearchQuery,
+  openSearchPanel, replaceAll, replaceNext, search, searchKeymap, searchPanelOpen, setSearchQuery,
 } from '@codemirror/search';
 import { isImeComposing } from './composer.ts';
 import { t } from './i18n.ts';
+import { regexMatches as scanRegexMatches, type RegexMatch } from './source-search-scan.ts';
 
 const limit = 999;
 
-type RegexMatch = { from: number; to: number; match?: RegExpExecArray };
+const regexMatches = (state: EditorState, query: SearchQuery): Generator<RegexMatch> =>
+  query.valid && query.regexp ? scanRegexMatches(state.doc, query, state, query.test) : (function* () {})();
 
-function isWordMatch(state: EditorState, text: string, from: number, to: number) {
-  if (from === to) return true;
-  const cat = state.charCategorizer(state.selection.main.head);
-  const before = (pos: number) => text.slice(findClusterBreak(text, pos, false), pos);
-  const after = (pos: number) => text.slice(pos, findClusterBreak(text, pos));
-  return (cat(before(from)) !== CharCategory.Word || cat(after(from)) !== CharCategory.Word)
-    && (cat(after(to)) !== CharCategory.Word || cat(before(to)) !== CharCategory.Word);
-}
-
-// Evaluate regex queries against the full document with native RegExp so
-// counting, navigation, single replace and replace-all share identical matches
-// (avoiding CodeMirror's truncated slices and skipped multiline zero-width hits).
-function* regexMatches(state: EditorState, query: SearchQuery): Generator<RegexMatch> {
-  if (!query.valid || !query.regexp) return;
-  const re = new RegExp(query.search, query.caseSensitive ? 'gmu' : 'gmui');
-  const text = state.doc.toString();
-  for (;;) {
-    const match = re.exec(text);
-    if (!match) break;
-    const from = match.index, to = from + match[0].length;
-    if ((!query.wholeWord || isWordMatch(state, text, from, to))
-      && (!query.test || query.test(match[0], state, from, to))) {
-      yield { from, to, match };
+/** Compute visible non-empty highlight slices for a regex search query using
+ *  the same full-document `regexMatches` semantics as counting and replacement. */
+export function regexHighlightRanges(
+  state: EditorState,
+  visibleRanges: readonly { from: number; to: number }[],
+  query = getSearchQuery(state),
+  cached?: readonly { from: number; to: number }[],
+): { from: number; to: number; selected: boolean }[] {
+  if (!query.valid || !query.regexp || !visibleRanges.length) return [];
+  const all = cached ?? (() => {
+    const list: { from: number; to: number }[] = [];
+    for (const { from, to } of regexMatches(state, query)) if (from < to) list.push({ from, to });
+    return list;
+  })();
+  if (!all.length) return [];
+  const results: { from: number; to: number; selected: boolean }[] = [];
+  for (const range of visibleRanges) {
+    let lo = 0, hi = all.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (all[mid].to <= range.from) lo = mid + 1; else hi = mid;
     }
-    if (from === to) {
-      if (re.lastIndex >= text.length) break;
-      const code = text.codePointAt(re.lastIndex);
-      re.lastIndex += code !== undefined && code > 0xffff ? 2 : 1;
+    for (let i = lo; i < all.length && all[i].from < range.to; i++) {
+      const match = all[i];
+      const from = Math.max(match.from, range.from), to = Math.min(match.to, range.to);
+      if (from < to) {
+        const selected = state.selection.ranges.some(r => r.from === match.from && r.to === match.to);
+        results.push({ from, to, selected });
+      }
     }
   }
+  return results;
 }
 
 // Keep only a bounded index. Moving the selection never scans the document.
@@ -191,9 +195,102 @@ export const sourceSearchKeys = [
     ? { ...binding, run: nextMatch, shift: previousMatch } : binding),
 ];
 
+const regexMatchMark = Decoration.mark({ class: 'cm-source-searchMatch' });
+const regexSelectedMatchMark = Decoration.mark({ class: 'cm-source-searchMatch cm-source-searchMatch-selected' });
+const refreshRegexHighlight = StateEffect.define<void>();
+
+const regexHighlighter = ViewPlugin.fromClass(class {
+  decorations: DecorationSet = Decoration.none;
+  private cached: { from: number; to: number }[] | null = null;
+  private timer: number | undefined;
+
+  constructor(readonly view: EditorView) {
+    this.schedule(view.state);
+  }
+
+  private clearTimer() {
+    this.view.dom.ownerDocument.defaultView?.clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  private scan(state: EditorState) {
+    const query = getSearchQuery(state);
+    if (!searchPanelOpen(state) || !query.valid || !query.regexp) {
+      this.cached = null;
+      this.decorations = Decoration.none;
+      return;
+    }
+    const list: { from: number; to: number }[] = [];
+    for (const { from, to } of regexMatches(state, query)) if (from < to) list.push({ from, to });
+    this.cached = list;
+    this.build(state);
+  }
+
+  private build(state: EditorState) {
+    if (!this.cached || !this.cached.length) {
+      this.decorations = Decoration.none;
+      return;
+    }
+    const builder = new RangeSetBuilder<Decoration>();
+    for (const item of regexHighlightRanges(state, this.view.visibleRanges, getSearchQuery(state), this.cached)) {
+      builder.add(item.from, item.to, item.selected ? regexSelectedMatchMark : regexMatchMark);
+    }
+    this.decorations = builder.finish();
+  }
+
+  private schedule(state: EditorState) {
+    this.clearTimer();
+    const query = getSearchQuery(state);
+    if (!searchPanelOpen(state) || !query.valid || !query.regexp) {
+      this.cached = null;
+      this.decorations = Decoration.none;
+      return;
+    }
+    const win = this.view.dom.ownerDocument.defaultView;
+    if (state.doc.length > 100_000 && win) {
+      this.cached = null;
+      this.decorations = Decoration.none;
+      this.timer = win.setTimeout(() => {
+        this.timer = undefined;
+        this.view.dispatch({ effects: refreshRegexHighlight.of() });
+      }, 120);
+      return;
+    }
+    this.scan(state);
+  }
+
+  update(update: ViewUpdate) {
+    const { state, startState } = update;
+    if (update.transactions.some(tr => tr.effects.some(e => e.is(refreshRegexHighlight)))) {
+      this.scan(state);
+      return;
+    }
+    const prev = getSearchQuery(startState), next = getSearchQuery(state);
+    const queryChanged = prev.search !== next.search || prev.caseSensitive !== next.caseSensitive
+      || prev.literal !== next.literal || prev.regexp !== next.regexp
+      || prev.wholeWord !== next.wholeWord || prev.test !== next.test;
+    if (searchPanelOpen(state) !== searchPanelOpen(startState) || update.docChanged || queryChanged) {
+      this.schedule(state);
+    } else if (update.selectionSet || update.viewportChanged) {
+      this.build(state);
+    }
+  }
+
+  destroy() {
+    this.clearTimer();
+  }
+}, { decorations: v => v.decorations });
+
 export const sourceSearch = [
   search({ top: true, literal: true, createPanel: sourceSearchPanel }),
   replaceOpen,
+  EditorView.editorAttributes.of(view => {
+    const query = getSearchQuery(view.state);
+    return searchPanelOpen(view.state) && query.valid && query.regexp
+      ? { class: 'cm-source-regex-search' }
+      : null;
+  }),
+  regexHighlighter,
   // A single-line input silently strips line breaks. Use the first selected
   // line for both the displayed field and the actual search instead.
   EditorState.transactionExtender.of(tr => {

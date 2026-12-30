@@ -297,10 +297,10 @@ test('overview search marks keep full-document literal, NFKD and regex semantics
   const combiningWord = EditorState.create({ doc: 'e\u0301foo', extensions: [search()] });
   assert.deepEqual(searchMarkOffsets(combiningWord, new SearchQuery({ search: 'foo', regexp: true, wholeWord: true })), []);
 
-  // Hex/Unicode newline escapes match CodeMirror's cursor parity (line-scoped when not treated as multiline).
+  // Hex/Unicode newline escapes share full-document regex semantics with Find & Replace.
   const newlineParity = EditorState.create({ doc: 'a\nb', extensions: [search()] });
-  assert.deepEqual(searchMarkOffsets(newlineParity, new SearchQuery({ search: 'a\\x0ab', regexp: true })), []);
-  assert.deepEqual(searchMarkOffsets(newlineParity, new SearchQuery({ search: 'a\\u000ab', regexp: true })), []);
+  assert.deepEqual(searchMarkOffsets(newlineParity, new SearchQuery({ search: 'a\\x0ab', regexp: true })), [0]);
+  assert.deepEqual(searchMarkOffsets(newlineParity, new SearchQuery({ search: 'a\\u000ab', regexp: true })), [0]);
 });
 
 test('overview search worker runner handles cancellation, stale errors and failure degradation', () => {
