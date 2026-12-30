@@ -174,7 +174,7 @@ function DeleteConfirmDialog({ target, busy, error, onCancel, onConfirm }: { tar
   </dialog>;
 }
 
-export function RepositoryFilesMenu({ api, projectId, version, shownDocument, editing, canReveal, onOpen, onCompile, onChanged }: {
+export function RepositoryFilesMenu({ api, projectId, version, shownDocument, editing, canReveal, onOpen, onSearch, onCompile, onChanged }: {
   api: Api; projectId: string;
   /** Changes when the list may have: the working tree, or the document compiled. */
   version: string;
@@ -185,6 +185,7 @@ export function RepositoryFilesMenu({ api, projectId, version, shownDocument, ed
   /** True when the browser is on the same computer running Papilot. */
   canReveal?: boolean;
   onOpen: (file: string) => void;
+  onSearch?: () => void;
   onCompile: (file: string) => Promise<void>;
   onChanged?: () => void;
 }) {
@@ -475,6 +476,9 @@ export function RepositoryFilesMenu({ api, projectId, version, shownDocument, ed
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTarget(null); }}
       onDrop={event => void handleDrop(event, '')}>
       <div className="repo-files-toolbar" role="toolbar" aria-label={t('Repository file actions')}>
+        {onSearch && <button type="button" className="repo-toolbar-button repo-search-button" aria-haspopup="dialog" onClick={() => { close(); onSearch(); }}>
+          <Icon name="search" size={14}/><span>{t('Search project files')}</span>
+        </button>}
         <button type="button" className="repo-toolbar-button" disabled={busy} onClick={() => chooseFiles('')}><Icon name="upload" size={13}/><span>{t('Upload files')}</span></button>
         <button type="button" className="icon-button" disabled={busy} aria-label={t('Upload folder')} title={t('Upload folder')} onClick={() => chooseFolder('')}><Icon name="folder" size={13}/></button>
         <button type="button" className="icon-button" disabled={busy} aria-label={t('New folder')} title={t('New folder')} onClick={() => { setCreatingFolder(value => !value); setActionError(null); }}><Icon name="folderPlus" size={13}/></button>

@@ -233,6 +233,7 @@
   "Invalid annotation group.": "無効な注釈グループです。",
   "Invalid annotation outcome.": "注釈の処理結果が無効です。",
   "Invalid approval decision.": "承認の判断が無効です。",
+  "Invalid case sensitivity.": "大文字と小文字を区別する設定が無効です。",
   "Invalid development revision.": "開発リビジョンが無効です。",
   "Invalid development version.": "開発バージョンが無効です。",
   "Invalid diagnostic report.": "診断レポートが無効です。",

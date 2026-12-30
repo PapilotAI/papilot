@@ -233,6 +233,7 @@
   "Invalid annotation group.": "Grupo de anotaciones no válido.",
   "Invalid annotation outcome.": "Resultado de anotación no válido.",
   "Invalid approval decision.": "Decisión de aprobación no válida.",
+  "Invalid case sensitivity.": "La opción para distinguir mayúsculas y minúsculas no es válida.",
   "Invalid development revision.": "Revisión de desarrollo no válida.",
   "Invalid development version.": "Versión de desarrollo no válida.",
   "Invalid diagnostic report.": "Informe de diagnóstico no válido.",

@@ -902,6 +902,9 @@ export interface PageReadingLayout { gutter: number; spanning: [number, number][
 // none is chosen yet).
 export interface RepositoryFile { path: string; root?: true; compilable?: true }
 export interface RepositoryFiles { document: string | null; files: RepositoryFile[]; folders?: string[] }
+/** Offsets are zero-based, with columns in UTF-16 units as in the source editor. */
+export interface ProjectSearchHit { file: string; line: number; column: number; before: string; match: string; after: string }
+export interface ProjectSearchResult { hits: ProjectSearchHit[]; truncated: boolean }
 /** A display-only position; the task's original annotation stays unchanged. */
 export interface InFlightMark { note: Annotation; taskId: string; title: string; status: TaskStatus; ready?: true }
 export interface AnnotationGroupState { id: string; createdAt: number; group: NoteGroup | null; groupInstruction?: string }

@@ -233,6 +233,7 @@
   "Invalid annotation group.": "Groupe d’annotations invalide.",
   "Invalid annotation outcome.": "Résultat d’annotation invalide.",
   "Invalid approval decision.": "Décision d’approbation non valide.",
+  "Invalid case sensitivity.": "Le paramètre de sensibilité à la casse est incorrect.",
   "Invalid development revision.": "Révision de développement non valide.",
   "Invalid development version.": "Version de développement non valide.",
   "Invalid diagnostic report.": "Rapport de diagnostic non valide.",

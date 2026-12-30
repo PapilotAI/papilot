@@ -789,6 +789,11 @@
     "textHash": "1db5aceecde2da35e19499cd77cf98eff4cbb875a577d2fd4664ea17781fcaca",
     "model": "gemini-4-argon-medium"
   },
+  "Invalid case sensitivity.": {
+    "revision": "8d569d070c7aed538843a44f595b25f42a30a335de2f1f6331b9ff31565b2b9c",
+    "textHash": "94ae300bfa42f20d1323e881fe77a40671890c52de5db9cd692cc990cfb15e11",
+    "model": "codex"
+  },
   "Invalid development revision.": {
     "revision": "8a7f7c8bd13ca8960c1ce16b1b99467f998f74ec3164a012bfe8eace6b9cfa84",
     "textHash": "39dbe7fb184992de9ebe237d0c18c968d13df5a50219f68cab558ef61415b9b5",

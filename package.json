@@ -41,6 +41,7 @@
     "src/share-contract.ts",
     "src/latex-log.ts",
     "src/latex-completions.ts",
+    "src/project-search.ts",
     "src/skill-icons.ts",
     "src/skill-metadata.ts",
     "src/notes.ts",

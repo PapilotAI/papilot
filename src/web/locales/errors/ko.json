@@ -233,6 +233,7 @@
   "Invalid annotation group.": "유효하지 않은 주석 그룹입니다.",
   "Invalid annotation outcome.": "주석 처리 결과가 잘못되었습니다.",
   "Invalid approval decision.": "유효하지 않은 승인 결정입니다.",
+  "Invalid case sensitivity.": "대소문자 구분 설정이 올바르지 않습니다.",
   "Invalid development revision.": "유효하지 않은 개발 리비전입니다.",
   "Invalid development version.": "유효하지 않은 개발 버전입니다.",
   "Invalid diagnostic report.": "유효하지 않은 진단 보고서입니다.",

@@ -484,6 +484,9 @@ try {
   // The editor's tab, in front, carries the button; the reset left New task there.
   const openPopout = async () => {
     await page.locator('[data-tab="source"] [role=tab]').click();
+    // Both actions must fit alongside the window controls at larger zoom.
+    await expect(group.locator('.source-forward')).toBeInViewport();
+    await expect(popOut).toBeInViewport();
     const [popup] = await Promise.all([application.waitForEvent('window'), popOut.click()]);
     await expect(popup.locator('.popout-root').getByRole('textbox')).toContainText('Local paper.');
     return popup;
