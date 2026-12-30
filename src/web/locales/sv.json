@@ -1661,6 +1661,8 @@
   "Reset zoom": "Återställ zoom",
   "Resets": "Återställs",
   "Resize side panels": "Ändra storlek på sidopanelerna",
+  "Resize sidebar sections": "Ändra storlek på sidofältets sektioner",
+  "Resize task list": "Ändra bredd på uppgiftslistan",
   "Resolve undefined references, overfull boxes and other build warnings": "Åtgärda odefinierade referenser, överfulla rutor och andra byggvarningar",
   "Resolve with {agent}": "Åtgärda med {agent}",
   "Resource details": "Resursdetaljer",

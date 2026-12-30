@@ -71,3 +71,31 @@ export function popoutPlaces(data: string) {
     },
   };
 }
+
+export type WindowState = { bounds: Bounds; maximized?: boolean; fullScreen?: boolean };
+
+// The main window remembers its normal place and whether it was maximized or
+// full screen when it last closed.
+export function windowPlace(data: string) {
+  const file = path.join(data, 'window-state.json');
+  return {
+    read(): WindowState | undefined {
+      try {
+        const value: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (!value || typeof value !== 'object') return undefined;
+        const state = value as Record<string, unknown>;
+        if (!valid(state.bounds)) return undefined;
+        return {
+          bounds: { x: state.bounds.x, y: state.bounds.y, width: state.bounds.width, height: state.bounds.height },
+          maximized: state.maximized === true,
+          fullScreen: state.fullScreen === true,
+        };
+      } catch { return undefined; }
+    },
+    save(state: WindowState) {
+      try {
+        if (valid(state.bounds)) fs.writeFileSync(file, JSON.stringify(state));
+      } catch (error) { console.warn('Could not remember the window place:', error); }
+    },
+  };
+}

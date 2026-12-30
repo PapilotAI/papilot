@@ -11,7 +11,7 @@ import { readEnvironment, saveEnvironment, prepareWsl, startWsl, linuxPath, type
 import { overleafSignIn } from './overleaf-sign-in.js';
 import { typelessControl } from './typeless-control.js';
 import { detectWindowButtons, windowButtonsArgument, type WindowButtons } from './window-buttons.js';
-import { isPopout, isZoom, popoutBounds, popoutPlaces, slimPopout, trafficLights } from './popout-windows.js';
+import { isPopout, isZoom, placeOnDisplays, popoutBounds, popoutPlaces, slimPopout, trafficLights, windowPlace } from './popout-windows.js';
 import { asBrowserBounds, BrowserAutomation, BrowserBridgeServer, BrowserManager, isValidBrowserKey, readSafeDownloadPdf, resolveSafeDownloadPath, type BrowserTabAction } from './browser/index.js';
 
 const nix = process.env.PAPILOT_INSTALL_METHOD === 'nix';
@@ -89,7 +89,11 @@ const slimPopouts = new Set<BrowserWindow>();
 function showWindow() {
   if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); return; }
   if (!origin) return;
+  const state = windowPlace(app.getPath('userData'));
+  const savedWindow = state.read();
+  const savedBounds = placeOnDisplays(savedWindow?.bounds, screen.getAllDisplays().map(display => display.workArea));
   window = new BrowserWindow({ title: 'Papilot', width: 1380, height: 900, minWidth: 900, minHeight: 620,
+    ...(savedBounds ?? {}),
     titleBarStyle: 'hidden', trafficLightPosition: { x: 18, y: 16 },
     autoHideMenuBar: process.platform !== 'darwin',
     icon: process.platform === 'win32'
@@ -98,6 +102,12 @@ function showWindow() {
     show: false, backgroundColor: '#ffffff', webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true,
       preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)),
       additionalArguments: windowButtons ? [windowButtonsArgument(windowButtons)] : [] } });
+  if (savedWindow?.fullScreen) window.setFullScreen(true);
+  else if (savedWindow?.maximized) window.maximize();
+  const rememberWindow = () => {
+    if (!window || window.isDestroyed()) return;
+    state.save({ bounds: window.getNormalBounds(), maximized: window.isMaximized(), fullScreen: window.isFullScreen() });
+  };
   // A pop-out of the workspace, such as the source editor, opens as a framed
   // window where it was last closed; any other window opens in the browser.
   const places = popoutPlaces(app.getPath('userData'));
@@ -144,6 +154,7 @@ function showWindow() {
   });
   // macOS keeps tasks running after Close. Keep their notification observer too.
   window.on('close', event => {
+    rememberWindow();
     if (process.platform === 'darwin' && !quitting) { event.preventDefault(); window?.hide(); }
   });
   // Destroying skips a pop-out's close event, so its place is saved first.

@@ -1661,6 +1661,8 @@
   "Reset zoom": "Zoom zurücksetzen",
   "Resets": "Zurücksetzen",
   "Resize side panels": "Größe der Seitenbereiche ändern",
+  "Resize sidebar sections": "Seitenleistenbereiche anpassen",
+  "Resize task list": "Aufgabenlistenbreite anpassen",
   "Resolve undefined references, overfull boxes and other build warnings": "Nicht definierte Referenzen, übervolle Boxen und andere Build-Warnungen beheben",
   "Resolve with {agent}": "Mit {agent} beheben",
   "Resource details": "Ressourcendetails",

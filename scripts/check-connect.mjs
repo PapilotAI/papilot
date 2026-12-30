@@ -655,7 +655,7 @@ try {
     const sidebarStatus = page.locator('.sidebar > .sidebar-status');
     const envBar = page.locator('.sidebar > .connect-env-bar');
     const sidebarFooter = page.locator('.sidebar > .sidebar-footer');
-    const taskList = page.locator('.sidebar > .task-list');
+    const taskList = page.locator('.sidebar > .sidebar-tasks > .task-list');
 
     await expect(sidebarStatus.locator('.host-status')).toHaveText('1 active task');
     await expect(envBar.locator('.connect-env-switcher')).toBeVisible();
@@ -664,7 +664,7 @@ try {
     // Deterministic DOM order check: task-list -> sidebar-status -> connect-env-bar -> sidebar-footer.
     const domOrder = await page.evaluate(() => {
       const sidebar = document.querySelector('.sidebar');
-      const list = sidebar?.querySelector(':scope > .task-list');
+      const list = sidebar?.querySelector(':scope > .sidebar-tasks > .task-list');
       const status = sidebar?.querySelector(':scope > .sidebar-status');
       const env = sidebar?.querySelector(':scope > .connect-env-bar');
       const footer = sidebar?.querySelector(':scope > .sidebar-footer');

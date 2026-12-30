@@ -47,6 +47,14 @@ On first launch, the desktop app includes a prebuilt **Papilot paper** sample PD
 
 ## Arrange panels and windows
 
+Drag the right edge of the task sidebar to change its width. Drag the divider below the navigation buttons to give the task list more space. Double-click a divider to reset it.
+
+[See both dividers in the task sidebar](../assets/sidebar-dividers.png)
+
+To use the keyboard, focus the divider with **Tab**. The arrow keys move it by 16 pixels. **Home** and **End** select the minimum and maximum sidebar widths. **Enter** resets either divider. Papilot keeps your choices across reloads.
+
+The desktop app saves the main window’s position, size and maximized or full-screen state when you close it. If you disconnect a monitor, Papilot checks that the title bar is still reachable before reusing the saved position.
+
 - **Tabs side by side**: New task, the source editor and task chats are tabs in the side panels, around the PDF or a task's review. Opening a task from the list reuses a single italic preview tab rather than piling up tabs; double-click the tab, drag or split it, type or reply in the chat, or right-click and choose **Keep open** to pin it so later tasks open beside it. Right-click a tab to close it or **Close other tabs**. When there are more tabs than fit, they narrow, then scroll. A task that changed files shows its comparison in place of the PDF; one that only answered shows the PDF.
 - **Find in source** with `Ctrl+F` or `⌘F`. Press Enter for the next match or Shift+Enter for the previous one. Expand the arrow or press `Ctrl+H` (`⌥⌘F` on Mac) to replace text. In the replacement field, Enter replaces the selected match and advances. Escape returns to the editor.
 - **Close a tab in the desktop app**: press **⌘W** on macOS or **Ctrl+W** on Windows/Linux to close the active task chat or source tab in the focused window. Tasks stay in the task list and source drafts are kept. **⌘⇧W** / **Ctrl+Shift+W** closes the window. New task stays pinned; with no closable visible tabs, **⌘W** / **Ctrl+W** closes the window.

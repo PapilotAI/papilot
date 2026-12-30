@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { isPopout, isZoom, placeOnDisplays, popoutBounds, popoutPlaces, POPOUT_PREFIX, slimPopout, trafficLights } from '../desktop/popout-windows.ts';
+import { isPopout, isZoom, placeOnDisplays, popoutBounds, popoutPlaces, POPOUT_PREFIX, slimPopout, trafficLights, windowPlace } from '../desktop/popout-windows.ts';
 import { POPOUT_PREFIX as WEB_PREFIX } from '../src/web/popout-window.ts';
 import { INTERFACE_SIZES } from '../src/web/appearance.ts';
 
@@ -42,6 +42,19 @@ test('the place is kept in the app data and survives a bad file', t => {
   assert.deepEqual(popoutPlaces(data).read(chat), { x: 900, y: 40, width: 400, height: 700 });
   fs.writeFileSync(path.join(data, 'popout-windows.json'), '{');
   assert.equal(places.read(editor), undefined);
+});
+
+test('the main window keeps its last place and state across saves and bad files', t => {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-window-state-'));
+  t.after(() => fs.rmSync(data, { recursive: true, force: true }));
+  const place = windowPlace(data);
+  assert.equal(place.read(), undefined);
+  place.save({ bounds: { x: 120, y: 80, width: 1200, height: 800 }, maximized: true, fullScreen: false });
+  assert.deepEqual(windowPlace(data).read(), { bounds: { x: 120, y: 80, width: 1200, height: 800 }, maximized: true, fullScreen: false });
+  place.save({ bounds: { x: 120, y: 80, width: 0, height: 800 }, maximized: true });
+  assert.equal(place.read()?.bounds.width, 1200, 'an invalid state does not overwrite the saved one');
+  fs.writeFileSync(path.join(data, 'window-state.json'), '{');
+  assert.equal(place.read(), undefined);
 });
 
 test('pop-outs take every interface size and nothing else', () => {

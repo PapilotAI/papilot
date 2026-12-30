@@ -1661,6 +1661,8 @@
   "Reset zoom": "Reimposta zoom",
   "Resets": "Ripristino",
   "Resize side panels": "Ridimensiona pannelli laterali",
+  "Resize sidebar sections": "Ridimensiona le sezioni della barra laterale",
+  "Resize task list": "Ridimensiona elenco attività",
   "Resolve undefined references, overfull boxes and other build warnings": "Risolvi riferimenti non definiti, box fuori margine e altri avvisi di compilazione",
   "Resolve with {agent}": "Risolvi con {agent}",
   "Resource details": "Dettagli della risorsa",

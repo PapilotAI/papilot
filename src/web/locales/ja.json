@@ -1661,6 +1661,8 @@
   "Reset zoom": "ズームをリセット",
   "Resets": "リセット時刻",
   "Resize side panels": "サイドパネルのサイズを変更",
+  "Resize sidebar sections": "サイドバーのセクションのサイズを変更",
+  "Resize task list": "タスク一覧の幅を調整",
   "Resolve undefined references, overfull boxes and other build warnings": "未定義の参照、オーバーフルボックス、その他のビルド警告を解決します",
   "Resolve with {agent}": "{agent}で解決",
   "Resource details": "リソースの詳細",

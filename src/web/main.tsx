@@ -17,7 +17,7 @@ import { ClearAnnotationsDialog } from './clear-annotations-dialog.tsx';
 import { useGroupInstructions, type GroupDraftChange } from './group-instructions.ts';
 import { markText, NoteQuote } from './note-content.tsx';
 import { NoteAttachButton, NoteEditButton, PdfNoteCard, TaskRemoveButton, type PdfNoteActions } from './pdf-suggestion.tsx';
-import { StrictMode, Suspense, lazy, useCallback, type ComponentProps, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { StrictMode, Suspense, lazy, useCallback, type ComponentProps, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ignorePattern, uncommittedFiles } from '../commit.ts';
@@ -1232,6 +1232,67 @@ function App() {
   const actionRequests = useRef(new Set<string>());
   const [pendingActions, setPendingActions] = useState(new Set<string>());
   const [sidebarVisible, setSidebarVisible] = useState(() => browserStorage.getItem('papilot:sidebar') !== 'hidden');
+  const clampSidebarWidth = (value: number) => Math.round(Math.max(200, Math.min(420, value)));
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    const saved = Number(browserStorage.getItem('papilot:sidebar-width'));
+    return Number.isFinite(saved) && saved >= 200 && saved <= 420 ? Math.round(saved) : 240;
+  });
+  useEffect(() => { browserStorage.setItem('papilot:sidebar-width', String(sidebarWidth)); }, [sidebarWidth]);
+  // Vertical split positions for the navigation and task list.
+  const [sidebarNavHeight, setSidebarNavHeight] = useState<number | null>(() => {
+    const saved = Number(browserStorage.getItem('papilot:sidebar-nav-height'));
+    return Number.isFinite(saved) && saved >= 44 ? Math.round(saved) : null;
+  });
+  useEffect(() => {
+    if (sidebarNavHeight === null) browserStorage.removeItem('papilot:sidebar-nav-height');
+    else browserStorage.setItem('papilot:sidebar-nav-height', String(sidebarNavHeight));
+  }, [sidebarNavHeight]);
+  // Pointer drag on a horizontal splitter: clamp against the remaining task
+  // list so the task list stays usable.
+  const resizeSidebarSection = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const sidebar = sidebarRef.current;
+    const nav = sidebar?.querySelector<HTMLElement>('.sidebar-actions');
+    const tasks = sidebar?.querySelector<HTMLElement>('.sidebar-tasks');
+    if (!sidebar || !nav || !tasks) return;
+    event.preventDefault();
+    event.currentTarget.focus();
+    const startY = event.clientY;
+    const minTasks = 80;
+    const tasksHeight = tasks.getBoundingClientRect().height;
+    const startHeight = nav.getBoundingClientRect().height;
+    const minHeight = 44;
+    const maxHeight = Math.max(startHeight, startHeight + tasksHeight - minTasks);
+    const move = (moveEvent: PointerEvent) => {
+      const delta = moveEvent.clientY - startY;
+      const next = Math.round(Math.max(minHeight, Math.min(maxHeight, startHeight + delta)));
+      setSidebarNavHeight(next);
+    };
+    const stop = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', stop);
+      document.removeEventListener('pointercancel', stop);
+      document.body.classList.remove('resizing', 'resizing-rows');
+    };
+    document.body.classList.add('resizing', 'resizing-rows');
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', stop);
+    document.addEventListener('pointercancel', stop);
+  };
+  const resizeSidebarSectionByKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Home' || event.key === 'Enter') {
+      event.preventDefault();
+      setSidebarNavHeight(null);
+      return;
+    }
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    const step = event.key === 'ArrowUp' ? -16 : 16;
+    setSidebarNavHeight(current => {
+      const fallback = sidebarRef.current?.querySelector<HTMLElement>('.sidebar-actions')?.getBoundingClientRect().height ?? 108;
+      return Math.max(44, Math.round((current ?? fallback) + step));
+    });
+  };
   // Papilot opens tasks with the review and chat side by side. A chosen view
   // lasts until Papilot is closed, so one switch never changes the default.
   // The side panels: New task, the source editors and chats, as tab groups.
@@ -3815,7 +3876,7 @@ function App() {
     {project && !onboardingOpen && <WorkspaceSwitcher key={project.id} active={task?.id ?? (manuscriptOpen ? '' : null)}
       items={[{ id: '', title: t('Manuscript') }, ...[...tasks].reverse().filter(item => item.status !== 'deleting' && (!item.archivedAt || item.id === task?.id)).map(item => ({ id: item.id, title: item.title }))]}
       onSelect={id => void switchWorkspace(id)}/>}
-    {!onboardingOpen && <aside ref={sidebarRef} data-undo-scope="none" role={narrow && sidebar ? 'dialog' : undefined} aria-modal={narrow && sidebar ? true : undefined} onKeyDown={e => { if (!narrow || !sidebar || modal || editingPaper) return; if (e.key === 'Escape') { e.preventDefault(); setSidebar(false); } else keepDialogFocus(e); }} id="task-sidebar" className={'sidebar ' + (sidebar ? 'is-open' : '')} aria-label={t('Documents and tasks')}>
+    {!onboardingOpen && <aside ref={sidebarRef} data-undo-scope="none" role={narrow && sidebar ? 'dialog' : undefined} aria-modal={narrow && sidebar ? true : undefined} onKeyDown={e => { if (!narrow || !sidebar || modal || editingPaper) return; if (e.key === 'Escape') { e.preventDefault(); setSidebar(false); } else keepDialogFocus(e); }} id="task-sidebar" className={'sidebar ' + (sidebar ? 'is-open' : '')} style={{ ...(narrow ? {} : { width: sidebarWidth }), '--sidebar-nav-height': sidebarNavHeight === null ? undefined : `${sidebarNavHeight}px` } as React.CSSProperties} aria-label={t('Documents and tasks')}>
       {state?.host?.homeUrl ? <>
         <div className="sidebar-header has-host-nav">
           <a href={state.host.homeUrl} className="host-home-link host-brand-link" aria-label={t('All projects')} title={t('All projects')}><Icon name="arrowLeft" size={14}/><PapilotMark size={16} className="brand-mark"/><span>{t('All projects')}</span></a>
@@ -3856,6 +3917,11 @@ function App() {
           </>}
         </>}
       </div>
+      <div className="sidebar-section-resizer" role="separator" aria-orientation="horizontal" tabIndex={0} aria-label={t('Resize sidebar sections')} title={t('Drag to resize · Double-click to reset')}
+        onPointerDown={resizeSidebarSection}
+        onDoubleClick={() => setSidebarNavHeight(null)}
+        onKeyDown={resizeSidebarSectionByKey}/>
+      <div className="sidebar-tasks">
       <div className="task-list-tools" role="group" aria-label={showArchived ? t('Archived tasks') : t('Tasks')}>
         <div className="task-search"><Icon name="search" size={14}/><input type="search" aria-label={t('Search tasks')} placeholder={showArchived ? t('Search archived tasks…') : t('Search tasks…')} title={t('Search task titles and instructions')} value={taskSearch} onChange={event => setTaskSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape' && taskSearch) { event.preventDefault(); event.stopPropagation(); setTaskSearch(''); } }}/>{taskSearch && <button type="button" className="icon-button" aria-label={t('Clear task search')} onClick={() => { setTaskSearch(''); document.querySelector<HTMLInputElement>('.task-search input')?.focus(); }}><Icon name="close" size={13}/></button>}</div>
         <button type="button" className="icon-button archive-toggle" aria-pressed={showArchived} aria-label={showArchived ? t('Show current tasks') : t('Show archived tasks')} title={showArchived ? t('Show current tasks') : t('Show archived tasks')} onClick={() => setShowArchived(value => !value)}><Icon name="archive" size={15}/></button>
@@ -3900,6 +3966,7 @@ function App() {
           </div>
         </div>;
       }) : <div className="task-list-empty" role="status">{searchTerms.length ? t('No matching tasks') : showArchived ? t('No archived tasks') : t('No tasks yet')}</div>}</nav>
+      </div>
       <div className="sidebar-status">
         {state && (!online || running > 0) && <div className={'host-status' + (online ? '' : ' reconnecting')} role="status" title={online ? t('Connected') : t('Reconnecting')}>
           <span className={'connection-dot' + (online ? ' connected' : '')} aria-hidden="true"/>
@@ -3919,6 +3986,32 @@ function App() {
           </>}
       </div>
     </aside>}
+    {!onboardingOpen && !narrow && sidebarVisible && <div className="sidebar-resizer" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={t('Resize task list')} aria-valuenow={sidebarWidth} aria-valuemin={200} aria-valuemax={420} title={t('Drag to resize · Double-click to reset')}
+      onPointerDown={event => {
+        if (event.button !== 0) return;
+        event.preventDefault(); event.stopPropagation();
+        event.currentTarget.focus();
+        const start = { x: event.clientX, width: sidebarWidth };
+        const move = (moveEvent: PointerEvent) => setSidebarWidth(clampSidebarWidth(start.width + moveEvent.clientX - start.x));
+        const up = () => {
+          document.removeEventListener('pointermove', move);
+          document.removeEventListener('pointerup', up);
+          document.removeEventListener('pointercancel', up);
+          document.body.classList.remove('resizing');
+        };
+        document.body.classList.add('resizing');
+        document.addEventListener('pointermove', move);
+        document.addEventListener('pointerup', up);
+        document.addEventListener('pointercancel', up);
+      }}
+      onDoubleClick={() => setSidebarWidth(240)}
+      onKeyDown={event => {
+        if (event.key === 'ArrowLeft') { event.preventDefault(); setSidebarWidth(width => clampSidebarWidth(width - 16)); }
+        else if (event.key === 'ArrowRight') { event.preventDefault(); setSidebarWidth(width => clampSidebarWidth(width + 16)); }
+        else if (event.key === 'Home') { event.preventDefault(); setSidebarWidth(200); }
+        else if (event.key === 'End') { event.preventDefault(); setSidebarWidth(420); }
+        else if (event.key === 'Enter') { event.preventDefault(); setSidebarWidth(240); }
+      }}/>}
     {!onboardingOpen && sidebar && narrow && <button tabIndex={-1} className="sidebar-scrim" aria-label={t('Close task list')} onClick={() => setSidebar(false)}/>}
     <main className="main" inert={!onboardingOpen && narrow && sidebar}>
       <h1 className="sr-only">{task ? task.title : manuscriptOpen ? t('Manuscript') : libraryOpen ? t('Library') : gitOpen ? t('Version Management') : 'Papilot'}</h1>

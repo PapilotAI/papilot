@@ -1661,6 +1661,8 @@
   "Reset zoom": "重設縮放",
   "Resets": "重設時間",
   "Resize side panels": "調整側邊面板大小",
+  "Resize sidebar sections": "調整側邊欄分區高度",
+  "Resize task list": "調整任務列表寬度",
   "Resolve undefined references, overfull boxes and other build warnings": "解決未定義的引用、版面溢出及其他建置警告",
   "Resolve with {agent}": "使用 {agent} 解決",
   "Resource details": "資源詳細資料",

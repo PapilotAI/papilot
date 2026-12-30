@@ -1661,6 +1661,8 @@
   "Reset zoom": "확대/축소 재설정",
   "Resets": "초기화 시각",
   "Resize side panels": "사이드 패널 크기 조절",
+  "Resize sidebar sections": "사이드바 섹션 크기 조정",
+  "Resize task list": "작업 목록 너비 조정",
   "Resolve undefined references, overfull boxes and other build warnings": "정의되지 않은 참조, 넘침 상자(overfull box) 및 기타 빌드 경고 해결",
   "Resolve with {agent}": "{agent}(으)로 해결",
   "Resource details": "리소스 세부 정보",
