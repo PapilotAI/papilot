@@ -70,11 +70,11 @@ tailscale serve --bg --https=8443 http://127.0.0.1:7274
 
 After the workspace opens on your phone or tablet, add it to the home screen. Papilot then opens in its own window without the browser's address bar.
 
-- **iPhone and iPad**: in Safari, tap **Share**, then **Add to Home Screen**.
+- **iPhone and iPad**: in Safari, tap **Share** (under **⋯** in the compact tab bar), then **Add to Home Screen**, and keep **Open as Web App** on.
 - **Android**: in Chrome, open the **⋮** menu, tap **Add to home screen**, then **Install**.
 - **Computers**: Chrome and Edge show an install icon in the address bar, for example when you open a headless server through Papilot Connect.
 
-The installed app opens the address you installed it from and still needs that computer to be online, since your papers and tasks stay on the host. Chrome installs Papilot only over HTTPS (Tailscale Serve with `--https`, or Papilot Connect); over the tailnet HTTP fallback it can only add a shortcut that opens in the browser. On iPhone and iPad, the home-screen app keeps its sign-ins apart from Safari, so sign in to Papilot Connect again the first time you open it.
+The installed app opens Papilot on the computer you installed it from and needs that computer to be online, since your papers and tasks stay there. On Android, Chrome installs Papilot only over HTTPS (Tailscale Serve with `--https`, or Papilot Connect); over the tailnet HTTP fallback it can only add a shortcut that opens in the browser. On iPhone and iPad, the home-screen app keeps its own storage apart from Safari, so sign in to Papilot Connect again the first time you open it.
 
 ## Reading and reviewing on a phone or tablet
 

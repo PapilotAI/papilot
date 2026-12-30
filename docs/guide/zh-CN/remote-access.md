@@ -70,11 +70,11 @@ tailscale serve --bg --https=8443 http://127.0.0.1:7274
 
 在手机或平板上打开工作区后，可以把 Papilot 添加到主屏幕。之后它会在独立窗口中打开，不显示浏览器地址栏。
 
-- **iPhone 与 iPad**：在 Safari 中轻点**共享**，再选**添加到主屏幕**。
+- **iPhone 与 iPad**：在 Safari 中轻点**共享**（紧凑标签栏下位于 **⋯** 中），再选**添加到主屏幕**，并保持“以 Web App 打开”的开关处于开启状态。
 - **Android**：在 Chrome 中打开 **⋮** 菜单，轻点**添加到主屏幕**，再选**安装**。
 - **电脑**：Chrome 与 Edge 会在地址栏显示安装图标，例如通过 Papilot Connect 打开无头服务器时。
 
-安装后的 Papilot 会打开安装时的地址，并且仍需要那台电脑在线，因为论文和任务都保存在主机上。Chrome 只在 HTTPS 下安装 Papilot（带 `--https` 的 Tailscale Serve，或 Papilot Connect）；通过 tailnet HTTP 备选方案访问时，只能添加一个在浏览器中打开的快捷方式。在 iPhone 与 iPad 上，主屏幕应用的登录状态与 Safari 相互独立，第一次打开时需要重新登录 Papilot Connect。
+安装后的 Papilot 会打开你安装时所用那台电脑上的工作区，并且需要那台电脑在线，因为论文和任务都保存在那里。在 Android 上，Chrome 只在 HTTPS 下安装 Papilot（带 `--https` 的 Tailscale Serve，或 Papilot Connect）；通过 tailnet HTTP 备选方案访问时，只能添加一个在浏览器中打开的快捷方式。在 iPhone 与 iPad 上，主屏幕应用的存储与 Safari 相互独立，第一次打开时需要重新登录 Papilot Connect。
 
 ## 在手机或平板上阅读与审阅
 

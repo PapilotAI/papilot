@@ -6,7 +6,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
-- Add Papilot to the home screen of a phone or tablet, or install it from Chrome or Edge on a computer. It then opens in its own window without the browser's address bar. Chrome and Edge need HTTPS, such as Tailscale Serve or Papilot Connect. See [Add Papilot to your home screen](docs/guide/remote-access.md#add-papilot-to-your-home-screen).
+- Add Papilot to the home screen of a phone or tablet, or install it from Chrome or Edge on a computer. It then opens in its own window without the browser's address bar. On Android, Chrome needs HTTPS, such as Tailscale Serve or Papilot Connect. See [Add Papilot to your home screen](docs/guide/remote-access.md#add-papilot-to-your-home-screen).
 - Find and replace in LaTeX, Typst and Markdown source with a compact toolbar above the editor, a live match count and optional case, whole-word and regular expression matching.
 - Run tasks on **omp** ([oh-my-pi](https://omp.sh)) with your own omp providers, models, skills and settings: install omp, sign in with `/login`, then reconnect in **Settings → Agents** (`PAPILOT_OMP_BIN` overrides the executable). Permissions offer **Supervised** (ask before file changes and commands), **Default** (ask before commands) and **YOLO** (the default for new tasks). omp runs editing tasks only; `/ai-review`, other read-only helpers and Collaboration mode use other connected agents. ([#541](https://github.com/PapilotAI/papilot/issues/541))
 - Search saved source files across a project from the command palette, **Files** or `⌘⇧F` / `Ctrl+Shift+F`. Reopen the search to resume at the last match.

@@ -508,6 +508,9 @@ jobs:
       - name: updates
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 3 }}
         run: node --import tsx scripts/check-updates.mjs
+      - name: web-app
+        if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 3 }}
+        run: node scripts/check-web-app.mjs
       - name: workspace-switcher-notes
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 3 }}
         run: node --import tsx scripts/check-workspace-switcher-notes.mjs
