@@ -185,6 +185,14 @@ export interface Task {
 // every change of its last result is decided, no comment or rejection
 // waits to go back to the agent, and what was accepted has left the task
 // (applied or committed). An answer without manuscript changes is finished too.
+/** Whether the task's latest review round still has changes awaiting accept/reject/comment. */
+export function taskHasPendingReview(task: Task) {
+  return Boolean(task.review?.counts?.pending);
+}
+/** Whether the side-by-side comparison should cover the task PDF on open. */
+export function taskShowsReviewComparison(task: Task) {
+  return Boolean(task.review?.round && taskHasPendingReview(task));
+}
 export function taskFinished(task: Task) {
   const review = task.review;
   if (task.status !== 'reviewing' || !review || task.reconciliation || task.pendingReview || task.delivery?.pending || review.counts?.pending || review.state === 'build_failed') return false;
