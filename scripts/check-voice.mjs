@@ -1,0 +1,226 @@
+import { readyRequirements } from './required-tools-fixture.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import Fastify from 'fastify';
+import staticFiles from '@fastify/static';
+import { chromium, expect } from './playwright.mjs';
+import { dragPdfText } from './pdf-selection-fixture.mjs';
+
+// Exercise actual Chromium audio capture + AudioWorklet with a synthetic device.
+// The endpoint is deterministic and never starts an agent or downloads a model.
+const server = Fastify();
+await server.register(staticFiles, { root: path.resolve('dist') });
+await server.listen({ host: '127.0.0.1', port: 0 });
+const origin = 'http://127.0.0.1:' + server.server.address().port;
+const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1400, height: 900 } });
+const errors = [], sent = [], created = [];
+page.on('pageerror', e => errors.push(e.message));
+const task = { id: 'proof', projectId: 'paper', agent: 'codex', name: 'Proof', title: 'Clarify Theorem 1', instructions: 'Review', status: 'idle', deferred: true, createdAt: 1, updatedAt: 1, feedbackCursor: 0 };
+const runtime = { connected: true, authenticated: true, models: [{ id: 'gpt-5.4', name: 'GPT-5.4', isDefault: true, efforts: ['low'] }] };
+const snapshot = { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', name: 'Paper', path: '/tmp/paper' }], tasks: [task], requests: [], runtime, runtimes: { codex: runtime } };
+const git = { branch: 'main', files: [] };
+const words = JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'));
+let fail = false, delay, recognized = 0, interrupt = false, replay = false;
+const model = { id: 'handy-computer/whisper-small-gguf', name: 'Whisper Small', size: 269751136, license: 'apache-2.0', languages: ['en','zh'], installed: true, supportsLanguageDetection: true, supportsTranslation: true };
+await page.route('**/api/**', async route => {
+  const req = route.request(), url = new URL(req.url()).pathname, json = value => route.fulfill({ json: value });
+  if (url === '/api/voice') return json({ supported: true, local: true, configured: [], models: [model] });
+  if (url === '/api/voice/recognize') {
+    recognized++;
+    assert.equal(req.headers()['x-papilot-token'], 'fixture');
+    const body = req.postDataBuffer();
+    assert.ok(body.includes('input.pcm'));
+    const final = body.includes('"final":true');
+    if (interrupt && !final) {
+      interrupt = false;
+      return route.abort('failed');
+    }
+    if (replay && final) {
+      assert.ok(body.includes('"part":0'), 'an interrupted stream must send the whole recording');
+      replay = false;
+    }
+    if (delay && final) await delay;
+    return json(fail ? { failure: 'transcription' } : { text: final ? 'clarify the proof' : 'clarify' });
+  }
+  if (url === '/api/updates') return json({ currentVersion: 'test', phase: 'idle', canUpdate: true });
+  if (url === '/api/runtime/requirements') return json(readyRequirements);
+  if (url === '/api/state') return json(snapshot);
+  if (url === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
+  if (url.endsWith('/files')) return json({ document: null, files: [] });
+  if (url.endsWith('/skills')) return json({ skills: [] });
+  if (url.endsWith('/items')) return json({ items: [] });
+  if (url.endsWith('/git')) return json(git);
+  if (url.endsWith('/manuscript')) return json({ git, build: { status: 'ready', key: 'pdf', pages: [[612,792],[612,792]] }, annotations: [] });
+  if (url.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
+  if (url.endsWith('/manuscript/words')) return json(words[Number(new URL(req.url()).searchParams.get('page'))]);
+  if (url.endsWith('/annotations')) { created.push(req.postDataJSON()); return json({ id: 'note', ...created.at(-1) }); }
+  if (url.endsWith('/note-results')) return json({ notes: [] });
+  if (url.endsWith('/messages') || url === '/api/tasks') { sent.push(req.postDataJSON()); return json({ ok: true }); }
+  return json({});
+});
+await page.addInitScript(() => {
+  localStorage.setItem('papilot:language', 'en');
+  localStorage.setItem('papilot:setup-seen', '1');
+  window.tracks = [];
+  const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = async constraints => {
+    const stream = await get(constraints);
+    window.tracks.push(...stream.getTracks());
+    return stream;
+  };
+});
+fs.mkdirSync('test-results', { recursive: true });
+const shot = name => page.screenshot({ path: 'test-results/voice-' + name + '.png' });
+const finished = () => expect.poll(() => page.evaluate(() => window.tracks.every(track => track.readyState === 'ended'))).toBe(true);
+const button = (root, name) => root.getByRole('button', { name, exact: true });
+async function start(root) {
+  await button(root, 'Start dictation').click();
+  await expect(button(root, 'Stop dictation')).toBeVisible();
+  await expect.poll(() => root.locator('.voice-wave i').evaluateAll(bars => bars.some(bar => Number(bar.style.getPropertyValue('--level')) > 0))).toBe(true);
+}
+try {
+  await page.goto(origin);
+  await page.locator('[data-task="proof"] .task-link').click();
+  const form = page.locator('#conversation-panel form.composer'), field = form.locator('> textarea');
+  await button(form, 'Start dictation').click();
+  await expect(page.locator('.voice-settings')).toBeVisible();
+  await page.locator('.voice-settings summary').click();
+  await shot('settings');
+  const settings = page.locator('.voice-settings');
+  await button(settings, 'Test model').click();
+  await expect(button(settings, 'Stop')).toBeVisible();
+  await settings.locator('summary').click();
+  await finished();
+  await settings.locator('summary').click();
+  await button(settings, 'Test microphone').click();
+  await expect(button(settings, 'Stop')).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await finished();
+  await expect(button(settings, 'Test microphone')).toBeVisible();
+  await button(page, 'Use for dictation').click();
+  await page.keyboard.press('Escape');
+  await field.fill('Please now.');
+  await field.evaluate(el => el.setSelectionRange(7, 7));
+  await start(form);
+  await expect(form.locator('.voice-preview')).toHaveText('clarify');
+  await shot('recording');
+  await button(form, 'Stop dictation').click();
+  await expect(field).toHaveValue('Please clarify the proof now.');
+  await finished();
+  assert.equal(sent.length, 0);
+  await field.press('Control+Shift+d');
+  await expect(button(form, 'Stop dictation')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await finished();
+  await expect(field).toHaveValue('Please clarify the proof now.');
+  await field.fill('');
+  interrupt = replay = true;
+  await start(form);
+  await expect.poll(() => interrupt).toBe(false);
+  await button(form, 'Stop dictation').click();
+  await expect(field).toHaveValue('clarify the proof');
+  assert.equal(replay, false);
+  await field.fill('请');
+  await start(form);
+  await field.dispatchEvent('compositionstart');
+  const response = page.waitForResponse(res => res.url().endsWith('/voice/recognize') && res.request().postDataBuffer().includes('"final":true'));
+  await button(form, 'Transcribe and send').click();
+  await (await response).finished();
+  await expect(form.getByText('Transcribing…')).toBeVisible();
+  await field.fill('请修改');
+  await field.dispatchEvent('compositionend');
+  await expect(field).toHaveValue('请修改clarify the proof');
+  assert.equal(sent.length, 0);
+  await field.fill('Keep this.');
+  fail = true;
+  await start(form);
+  await button(form, 'Stop dictation').click();
+  await expect(button(form, 'Retry')).toBeVisible();
+  await shot('retry');
+  fail = false;
+  await button(form, 'Retry').click();
+  await expect(field).toHaveValue('Keep this. clarify the proof');
+  let release;
+  delay = new Promise(resolve => { release = resolve; });
+  await start(form);
+  await button(form, 'Transcribe and send').click();
+  await expect(form.getByText('Transcribing…')).toBeVisible();
+  await field.fill('Changed');
+  release();
+  await expect(field).toHaveValue('Changed clarify the proof');
+  assert.equal(sent.length, 0);
+  await field.fill('');
+  delay = new Promise(resolve => { release = resolve; });
+  await start(form);
+  await button(form, 'Transcribe and send').click();
+  await expect(form.getByText('Transcribing…')).toBeVisible();
+  await field.evaluate(el => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', 'private long paste\n'.repeat(40));
+    el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+  });
+  await expect(form.locator('[data-pasted-chip]')).toBeVisible();
+  release();
+  await expect(field).toHaveValue('clarify the proof');
+  assert.equal(sent.length, 0);
+  await form.locator('[data-pasted-remove]').click();
+  await field.fill('');
+  await start(form);
+  await button(form, 'Transcribe and send').click();
+  await expect.poll(() => sent.length).toBe(1);
+  assert.equal(sent[0].text, 'clarify the proof');
+  Object.assign(task, { status: 'running', threadId: 'thread', turnId: 'turn' });
+  await page.reload();
+  await page.locator('[data-task="proof"] .task-link').click();
+  await start(form);
+  await field.press('ControlOrMeta+Enter');
+  await expect.poll(() => sent.length).toBe(2);
+  assert.equal(sent[1].dispatch, 'steer');
+  await page.locator('.manuscript-link').click();
+  await page.getByRole('tab', { name: 'New task', exact: true }).click();
+  const fresh = page.locator('.new-task-panel form.composer');
+  await start(fresh);
+  await button(fresh, 'Stop dictation').click();
+  await expect(fresh.locator('> textarea')).toHaveValue('clarify the proof');
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) if (key.startsWith('papilot:voice:')) localStorage.removeItem(key);
+  });
+  await page.reload();
+  await page.locator('.manuscript-link').click();
+  const text = page.locator('.page[data-page-number="1"] .textLayer span').filter({ hasText: /\S/ }).first();
+  await text.waitFor();
+  await page.getByRole('toolbar', { name: 'Marking tools' }).getByRole('button', { name: 'Note', exact: true }).click();
+  await dragPdfText(page, text);
+  const card = page.getByRole('dialog', { name: /^PDF note/ });
+  await button(card, 'Start dictation').click();
+  await button(page, 'Use for dictation').click();
+  await page.keyboard.press('Escape');
+  await expect(card.getByRole('textbox')).toBeVisible();
+  assert.equal(created.length, 0);
+  await start(card);
+  await shot('pdf');
+  await page.keyboard.press('Escape');
+  await finished();
+  await expect(card.getByRole('textbox')).toBeVisible();
+  await start(card);
+  await button(card, 'Stop dictation').click();
+  await expect(card.getByRole('textbox')).toHaveValue('clarify the proof');
+  assert.equal(created.length, 0);
+  await page.keyboard.press('Escape');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'New task', exact: true }).click();
+  await start(fresh);
+  await shot('mobile-dark');
+  await page.getByRole('button', { name: 'PDF', exact: true }).click();
+  await finished();
+  assert.deepEqual(errors, []);
+  assert.ok(recognized > 5);
+  console.log('Voice capture, drafts, retry, shortcuts, task submission and PDF notes passed.');
+} catch (error) {
+  await shot('failure');
+  console.error(errors);
+  throw error;
+} finally { await browser.close(); await server.close(); }

@@ -73,6 +73,7 @@ import { isCommandPaletteToggleKey, isProjectSearchKey } from './command-palette
 import { useWorkspaceCommands } from './workspace-commands.tsx';
 import { useCustomThemes } from './custom-themes.ts';
 import { useSystemRequirements, missingTools, RequirementsBanner } from './system-requirements.tsx';
+import { VoiceProvider } from './voice/dictation.tsx';
 import { connectStamps } from './stamps.ts';
 import { connectIndirectChanges } from './effect-preferences.ts';
 import { connectNoteAlternatives } from './note-option-preferences.ts';
@@ -3177,7 +3178,7 @@ function App() {
     <div className="new-task-compose">
     {missingAgent && <NoAgentNotice hosted={Boolean(state?.host)} message={missingReadOnlyAgent ? errorText(noReadOnlyAgent) : undefined} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')} onAdd={() => setSettings('agents')}/>}
     {suggestWriter && <WriterSuggestion ready={writerReady} onUse={() => { chooseModel('papilot', runtimes.papilot?.models.find(model => model.isDefault)?.id || ''); dismissWriter(); }} onSetUp={() => setSettings('agents')} onDismiss={dismissWriter}/>}
-    <Composer attachments={newSkill?.output === 'annotations' ? undefined : newFiles.draft} browserResources={newSkill?.output === 'annotations' ? undefined : newBrowserResources.draft} upload={(file, signal) => uploadAttachment(project!.id, file, signal)} imageHint={agentChoice === 'antigravity' && (newFiles.files.some(file => file.mime.startsWith('image/')) || newBrowserResources.hasImages)} autoFocus inputRef={newTaskInput} label={t('Describe the revision')} value={newDraft} onChange={setNewDraft} readOnly={creating} onSubmit={() => void createTask()} history={() => composerHistory.entries()} placeholder={noteSelection.selected.length ? t('Add overall instructions (optional)') : t('Describe the revision')}
+    <Composer voiceOwner={'new:' + project?.id} voiceNotes={() => JSON.stringify([noteSelection.selected, groupDirections])} attachments={newSkill?.output === 'annotations' ? undefined : newFiles.draft} browserResources={newSkill?.output === 'annotations' ? undefined : newBrowserResources.draft} upload={(file, signal) => uploadAttachment(project!.id, file, signal)} imageHint={agentChoice === 'antigravity' && (newFiles.files.some(file => file.mime.startsWith('image/')) || newBrowserResources.hasImages)} autoFocus inputRef={newTaskInput} label={t('Describe the revision')} value={newDraft} onChange={setNewDraft} readOnly={creating} onSubmit={() => void createTask()} history={() => composerHistory.entries()} placeholder={noteSelection.selected.length ? t('Add overall instructions (optional)') : t('Describe the revision')}
       skills={projectSkills} skill={newSkill} onSkill={setNewSkill}
       footer={attach => <div className="composer-options">
         <SkillPicker onAttach={newSkill?.output === 'annotations' ? undefined : attach} skills={projectSkills} selected={newSkill} disabled={creating} onPick={skill => { setNewSkill(skill); newTaskInput.current?.focus(); }}/>
@@ -3806,7 +3807,7 @@ function App() {
   });
   const clerkPublishableKey = isPlayground || state?.host ? '' : (state?.connect?.clerkPublishableKey || connectGate?.clerkPublishableKey || '');
   const connectRemoteSession = Boolean(connectGate?.remote || state?.connect?.remote);
-  return <ConnectAuthProvider publishableKey={clerkPublishableKey} clerkJwtTemplate={state?.connect?.clerkJwtTemplate || connectGate?.clerkJwtTemplate || 'papilot-relay'} dark={theme.resolved === 'dark'} remote={connectRemoteSession} api={isPlayground || state?.host ? undefined : api}>{!isPlayground && !state?.host && !connectGated && <SettingsSyncAgent connect={state?.connect} api={api} onChanged={async () => { await refresh(true); }} />}{connectGate && !connectGate.authenticated ? <ConnectSignInGate bootstrap={connectGate} onAuthenticated={() => { const nextGate = connectGateRef.current ? { ...connectGateRef.current, authenticated: true } : null; connectGateRef.current = nextGate; setConnectGate(nextGate); }}/> : <FavoriteModelsContext.Provider value={favoriteContext}><BrowserResourceActionsProvider onOpenSource={openBrowserResourceSource}><NoteResultsProvider onDecisionReturns={receipts => {
+  return <ConnectAuthProvider publishableKey={clerkPublishableKey} clerkJwtTemplate={state?.connect?.clerkJwtTemplate || connectGate?.clerkJwtTemplate || 'papilot-relay'} dark={theme.resolved === 'dark'} remote={connectRemoteSession} api={isPlayground || state?.host ? undefined : api}>{!isPlayground && !state?.host && !connectGated && <SettingsSyncAgent connect={state?.connect} api={api} onChanged={async () => { await refresh(true); }} />}{connectGate && !connectGate.authenticated ? <ConnectSignInGate bootstrap={connectGate} onAuthenticated={() => { const nextGate = connectGateRef.current ? { ...connectGateRef.current, authenticated: true } : null; connectGateRef.current = nextGate; setConnectGate(nextGate); }}/> : <VoiceProvider api={!isPlayground && !state?.host ? api : undefined} environment={getActiveEnvironmentId()} project={project?.id || ''} open={() => setSettings('voice')}><FavoriteModelsContext.Provider value={favoriteContext}><BrowserResourceActionsProvider onOpenSource={openBrowserResourceSource}><NoteResultsProvider onDecisionReturns={receipts => {
     const fresh = task ? applyReviewReturns(task.id, receipts) : new Set<string>();
     if (fresh.size) void refresh(true);
     return fresh;
@@ -4052,7 +4053,7 @@ function App() {
     />
     {manuscriptSource.portal}
     {taskSource.portal}
-  </div></NoteResultsProvider></BrowserResourceActionsProvider></FavoriteModelsContext.Provider>}</ConnectAuthProvider>;
+  </div></NoteResultsProvider></BrowserResourceActionsProvider></FavoriteModelsContext.Provider></VoiceProvider>}</ConnectAuthProvider>;
 }
 
 function Root() {

@@ -38,6 +38,7 @@
 - **只读 `/ai-review`**：在 **New task** 中选择 **AI review** 技能（输入 `/ai-review`，搭配 Codex、Claude、GLM 或 Papilot Writer 等支持只读的智能体），可在不改动任何文件的前提下生成锚定到具体行号的审稿建议（在工具栏 **AI suggestions** 中查看）；对有价值的建议点击书签图标（**Keep on manuscript**）即可转为正式原稿批注。
 - Antigravity 可以读取当前审阅的 PDF 和带行号的文本。如果命令需要审批，可以让 Antigravity 使用已提供的文本继续，或在审阅任务中切换智能体。
 - **智能体代写批注**：在普通任务中让智能体读取外部反馈（例如粘贴的审稿意见或 `comments.txt`），由它直接在原稿 PDF 上写入带锚点的批注。
+- **听写批注**。点击发送按钮旁的麦克风，首次使用时在 **设置 → 语音输入** 中选择模型。停止后可以检查和修改文字，按 Esc 可取消听写。新建任务和追问时也能使用麦克风。
 - **macOS 语音批注**：可在 **Settings → Experiments → Typeless voice notes** 中开启实验性 Typeless 集成，新建 PDF 批注时自动触发语音听写快捷键（详见[实验性功能](experiments.md#typeless-语音批注macos)）。
 
 批注发送到任务且智能体完成修改后，继续查看[审阅、应用与提交](review-and-save.md)。

@@ -201,10 +201,11 @@ try {
   await textarea.fill('Hello surface focus');
   await textarea.evaluate(el => { el.setSelectionRange(2, 2); el.blur(); });
   await expect(textarea).not.toBeFocused();
-  const footerBox = await composer.locator('.composer-footer').boundingBox();
-  assert.ok(footerBox, 'Expected composer footer box');
-  // Click empty middle gap of composer-footer (between left options and right send button).
-  await page.mouse.click(footerBox.x + footerBox.width * 0.65, footerBox.y + footerBox.height / 2);
+  // Hit the gap between the options and microphone even when the number of actions changes.
+  const options = await composer.locator('.composer-options').boundingBox();
+  const mic = await composer.getByRole('button', { name: 'Start dictation', exact: true }).boundingBox();
+  assert.ok(options && mic && options.x + options.width < mic.x, 'Expected a clear footer gap');
+  await page.mouse.click((options.x + options.width + mic.x) / 2, mic.y + mic.height / 2);
   await expect(textarea).toBeFocused();
   const caretAfterSurfaceClick = await textarea.evaluate(el => ({ start: el.selectionStart, end: el.selectionEnd, len: el.value.length }));
   assert.deepEqual(caretAfterSurfaceClick, { start: 19, end: 19, len: 19 }, 'Click-surface-to-focus should place caret at end');

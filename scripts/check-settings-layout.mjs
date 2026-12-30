@@ -46,6 +46,9 @@ try {
       if (pathname === '/api/library/openalex') return route.fulfill({ json: { configured: true, savedAt: 1, budget: { dailyBudgetUsd: 1, dailyUsedUsd: 0.25, dailyRemainingUsd: 0.75, prepaidRemainingUsd: 0, resetsAt: '2026-12-17T00:00:00.000Z' }, problem: null } });
       if (pathname === '/api/diagnostics') return route.fulfill({ json: { version: '0.9.4', checkedAt: 1, platform: 'win32', arch: 'x64', node: '24.22.2', ok: true, checks: [] } });
       if (pathname.startsWith('/api/updates')) return route.fulfill({ json: update });
+      if (pathname === '/api/voice') return route.fulfill({ json: { supported: true, local: true, configured: [], models: [
+        { id: 'handy-computer/whisper-small-gguf', name: 'Whisper Small', size: 269751136, license: 'apache-2.0', languages: ['en', 'de'], supportsLanguageDetection: true },
+      ] } });
       if (pathname === '/api/quick-notes') return route.fulfill({ json: { quickNotes: [
         { id: 'custom-reference', label: 'Literaturverzeichnis', instruction: 'Check the bibliography against the cited source.', icon: 'book' }, { id: 'polish' },
       ] } });

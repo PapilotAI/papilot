@@ -49,6 +49,7 @@ import { documentFormat } from './paper-format.ts';
 import { registerSkillRoutes } from './skill-routes.ts';
 import { SkillLibrary } from './skill-library.ts';
 import { registerMemoryRoutes } from './memory-routes.ts';
+import { registerVoice } from './voice/routes.ts';
 import { registerThemeRoutes } from './themes.ts';
 import { type Listener, equals, getTunnelSession, guard } from './access.ts';
 import { isTaskReviewNote, isAgentId, isMarkKind, normalizeFavoriteModels, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, validateQuickNotes, type AgentId, type Annotation, type EvidenceMark, type FollowUpBehavior, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type PdfAnnotationImportResult, type QuickNote, type SourceFile, type Task } from '../shared.ts';
@@ -418,6 +419,7 @@ export async function buildApp(options: AppOptions) {
   registerMemoryRoutes(app, store, () => workspace.memory, refreshManuscript);
   registerAiReviewRoutes(app, store, manuscripts);
   registerThemeRoutes(app);
+  if (!options.hostChrome) registerVoice(app, workspace, request => isLocalRequest(request.headers, listener.port) && !isRemoteProxiedRequest(request));
   const project = (param = 'id') => ({ config: { resource: { project: param } } }), task = { config: { resource: { task: 'id' } } };
   registerOverleafRoutes(app, overleaf, () => project(), request => isLocalRequest(request.headers, listener.port));
   if (options.connect) {

@@ -11,6 +11,7 @@ import { markText } from './note-content.tsx';
 import { sendsMessage } from './composer.ts';
 import { noteFromTask, noteToTask } from './note-flight.ts';
 import { viewOf } from './owner-window.ts';
+import { useDictation } from './voice/dictation.tsx';
 import { useTypelessNote } from './typeless.tsx';
 
 export interface PdfNoteActions {
@@ -144,6 +145,8 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
   // once there is text to discard.
   const compose = !inline && !note.id, send = !inline && !destination;
   const typeless = useTypelessNote(input, compose && editing && !busy);
+  const voiceAction = useRef<'keep' | 'quote'>('keep');
+  const voice = useDictation(input, note.id || JSON.stringify(note.rect), !editing || busy || (compose && typeless.enabled), onDraftChange, () => void save(voiceAction.current));
   const pointerAction = compose && typeless.enabled ? actionPoint : undefined;
   const pointerConfirm = Boolean(draft?.trim());
   useEffect(() => { onEditing?.(editing); return () => onEditing?.(false); }, [editing, onEditing]);
@@ -164,6 +167,13 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
   }
   async function save(action: 'keep' | 'close' | 'quote' = 'keep', restoreFocus = true): Promise<boolean> {
     if (typeless.pending.current) return false;
+    if (voice.blocked()) {
+      if (action === 'close') voice.cancel();
+      else {
+        if (voice.recording) { voiceAction.current = action; voice.finishAndSend(); }
+        return false;
+      }
+    }
     if (saving.current) return saving.current;
     if (busy) return false;
     const pending = (async () => {
@@ -193,13 +203,17 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
     const outside = (event: PointerEvent) => {
       if (event.button !== 0) return;
       const path = event.composedPath();
+      // The first use of the microphone opens Settings on top of the note.
+      if (path.some(node => node instanceof view.Element && node.matches('dialog:modal') && !node.contains(element))) return;
       if (!path.includes(element)) { void save('close', false); return; }
       // In a list the editor is only the text, so the rest of the card counts
       // as elsewhere too; its own buttons save as part of what they do.
-      if (inline && editing && !path.includes(input.current!) && !path.some(node => node instanceof view.Element && node.matches('.pdf-note-tools button'))) void save('close', false);
+      if (inline && editing && !path.includes(input.current!) && !path.some(node => node instanceof view.Element && node.matches('.pdf-note-tools button, .voice-line, .voice-button'))) void save('close', false);
     };
     const escape = (event: KeyboardEvent) => {
-      if (inline && !element.contains(doc.activeElement)) return;
+      // The active Settings control may be removed after activating a model,
+      // so Escape can target the document even while the modal is still open.
+      if (doc.querySelector('dialog:modal') || (inline && !element.contains(doc.activeElement))) return;
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       const dialog = event.target instanceof view.Element ? event.target.closest('dialog,[role="dialog"],[role="menu"],[role="listbox"]') : null;
       if (dialog && dialog !== element) return;
@@ -225,7 +239,7 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
   useLayoutEffect(() => { if (!inline && (!input.current || input.current.disabled)) card.current?.focus({ preventScroll: true }); }, [inline, note.id]);
 
   const deleteButton = <button type="button" className="icon-button pdf-note-delete" aria-label={ai ? t('Ignore suggestion {n}', { n: number }) : t('Delete note {n}', { n: number })} title={ai ? t('Ignore') : t('Delete note')} disabled={busy} onClick={onDismiss}><Icon name="trash" size={14}/></button>;
-  const sendButton = send && <NoteSendButton number={number} ai={ai} selected={selected} busy={busy} disabled={busy || typeless.sending || (editing && !draft.trim() && !commentOptional)} onClick={() => void save('quote')}/>;
+  const sendButton = send && <NoteSendButton number={number} ai={ai} selected={selected} busy={busy} disabled={busy || typeless.sending || (voice.busy ? !voice.recording : editing && !draft.trim() && !commentOptional)} onClick={() => void save('quote')}/>;
   const shown = deleting ? markText(note) : note.comment || (note.group ? t('Highlighted in {group}', { group: groupName(note.group) }) : '');
 
   const content = <section ref={card} className={'pdf-note-card ' + (ai ? 'pdf-suggestion' : 'pdf-personal-note') + (inline ? ' pdf-note-inline' : '') + (compose ? ' pdf-note-compose' : '') + (pointerAction ? ' pdf-note-pointer' : '')} role={inline ? 'group' : 'dialog'} aria-modal={inline ? undefined : false} aria-label={ai ? t('AI suggestion {n}', { n: number }) : t('PDF note {n}', { n: number })} tabIndex={inline ? undefined : -1}>
@@ -237,14 +251,16 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
         if (selection && !selection.isCollapsed && text.current?.contains(selection.anchorNode)) return;
         edit();
       }} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); edit(); } }} data-kind={note.kind}>{shown}</p>}
-    </div>{compose ? <div className="pdf-note-compose-tools">{(!pointerAction || pointerConfirm) && typeless.button}{draft?.trim() && deleteButton}{!pointerAction && sendButton}</div> : !inline && (ai || !send) && <button type="button" className="icon-button pdf-note-close" aria-label={ai ? t('Close suggestion') : t('Close note')} title={ai ? t('Close suggestion') : t('Close note')} disabled={busy} onClick={() => void save('close')}>{busy ? <span className="spinner"/> : <Icon name="close" size={14}/>}</button>}</div>
+    </div>{compose ? <div className="pdf-note-compose-tools">{voice.button}{(!pointerAction || pointerConfirm) && typeless.button}{draft?.trim() && deleteButton}{!pointerAction && sendButton}</div> : !inline && (ai || !send) && <button type="button" className="icon-button pdf-note-close" aria-label={ai ? t('Close suggestion') : t('Close note')} title={ai ? t('Close suggestion') : t('Close note')} disabled={busy} onClick={() => void save('close')}>{busy ? <span className="spinner"/> : <Icon name="close" size={14}/>}</button>}</div>
     {pointerAction && <div className="pdf-note-pointer-action" onClickCapture={event => { if (event.detail > 1) event.stopPropagation(); }}>{pointerConfirm ? sendButton : typeless.button}</div>}
     {typeless.hint}
+    {voice.status}
     {children}
     {error && <p className="inline-error" role="alert">{error}</p>}
     {!compose && <div className="pdf-note-tools">
       {note.aiReview && !destination && <span className="pdf-note-origin" title={t('AI suggestion')}>{AGENT_NAMES[note.aiReview.agent]}</span>}
       <span className="pdf-note-tools-space"/>
+      {voice.button}
       {onGroupChange && <GroupPicker forNote value={note.group ?? null} onChange={onGroupChange} disabled={busy || editing}/>}
       {ai && total > 1 && <div className="pdf-suggestion-navigation"><button type="button" className="icon-button" aria-label={t('Previous suggestion')} title={t('Previous suggestion (←)')} aria-keyshortcuts="ArrowLeft" disabled={busy || index <= 0} onClick={onPrevious}><Icon name="chevronLeft" size={14}/></button><span aria-label={t('{current} of {total}', { current: index + 1, total })}>{index + 1}/{total}</span><button type="button" className="icon-button" aria-label={t('Next suggestion')} title={t('Next suggestion (→)')} aria-keyshortcuts="ArrowRight" disabled={busy || index >= total - 1} onClick={onNext}><Icon name="chevronRight" size={14}/></button></div>}
       {/* The text itself is the editor; ✏️ only says so. Editing saves like
@@ -252,8 +268,8 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
       {editable && !editing && <NoteEditButton number={number} disabled={busy} onEdit={edit}/>}
       {deleteButton}
       {/* In the task every note is included, so its card only offers × to take it out. */}
-      {inTask ? <TaskRemoveButton number={number} ai={ai} disabled={busy || (editing && !draft.trim() && !commentOptional)} onClick={() => void save('quote')}/>
-        : send ? sendButton : <NoteAttachButton number={number} ai={ai} selected={selected} disabled={busy || (editing && !draft.trim() && !commentOptional)} destination={destination} onClick={() => {
+      {inTask ? <TaskRemoveButton number={number} ai={ai} disabled={busy || (voice.busy ? !voice.recording : editing && !draft.trim() && !commentOptional)} onClick={() => void save('quote')}/>
+        : send ? sendButton : <NoteAttachButton number={number} ai={ai} selected={selected} disabled={busy || (voice.busy ? !voice.recording : editing && !draft.trim() && !commentOptional)} destination={destination} onClick={() => {
         // Keep keyboard navigation available while this button becomes disabled.
         if (destination && !inline) card.current?.focus({ preventScroll: true });
         void save('quote');

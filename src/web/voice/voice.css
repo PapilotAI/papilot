@@ -1,0 +1,73 @@
+.voice-button.icon-button {
+  flex: none;
+  width: var(--control-height);
+  height: var(--control-height);
+  color: var(--text-2);
+  border-radius: var(--r-pill);
+}
+.voice-button[data-voice="recording"] {
+  color: var(--primary-fg);
+  background: var(--primary);
+}
+.voice-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 6px 4px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.voice-line .voice-preview {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.voice-line > :last-child:is(button) { margin-inline-start: auto; }
+.voice-wave {
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  gap: 2px;
+  height: 18px;
+  min-width: 40px;
+  padding: 0 6px;
+}
+.voice-wave i {
+  flex: 0 0 2px;
+  height: 100%;
+  background: var(--text);
+  border-radius: var(--r-pill);
+  opacity: calc(.35 + var(--level,0) * .55);
+  transform: scaleY(max(.2, var(--level,0)));
+  transition: transform 90ms ease-out, opacity 90ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-wave i { transform: scaleY(.45); transition: none; }
+}
+.voice-settings .settings-row { gap: 10px; flex-wrap: wrap; }
+.voice-settings .settings-row .settings-text { flex: 1 1 150px; }
+.voice-settings :is(select,input:not([type="checkbox"]),textarea) {
+  font: inherit;
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  background: var(--raised);
+  min-height: var(--control-height);
+  padding: 4px 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.voice-settings :is(select,input:not([type="checkbox"])) { max-width: min(290px, 100%); }
+.voice-settings .voice-field { display: grid; gap: 6px; margin: 14px 0; }
+.voice-settings textarea { resize: vertical; width: 100%; }
+.voice-settings summary { cursor: pointer; font-weight: 500; margin-bottom: 10px; }
+.voice-test { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding-block: 6px 12px; }
+.voice-test progress { accent-color: var(--accent); max-width: 100%; }
+.voice-output { overflow-wrap: anywhere; }
+.voice-settings [role="alert"] { color: var(--amber-text); }
+@media (pointer: coarse) {
+  .voice-button.icon-button { min-width: 36px; min-height: 36px; }
+}

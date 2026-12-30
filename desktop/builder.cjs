@@ -27,6 +27,8 @@ module.exports = {
   npmRebuild: false,
   artifactName: 'Papilot-${version}-${os}-${arch}.${ext}',
   mac: { category: 'public.app-category.productivity', icon: 'desktop/assets/icon.icns', target: ['dmg', 'zip'],
+    extendInfo: { NSMicrophoneUsageDescription: 'Papilot uses the microphone to dictate task instructions and PDF notes.' },
+    entitlements: 'desktop/entitlements.mac.plist',
     // Local builds are ad hoc signed. Only opt into a certificate explicitly.
     identity: process.env.CSC_NAME || (process.env.CSC_LINK ? undefined : '-'),
   },
