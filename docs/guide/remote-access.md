@@ -66,6 +66,16 @@ tailscale serve --bg --https=8443 http://127.0.0.1:7274
 - **macOS background sleep**: `papilot service install` runs under `caffeinate -i` after user login so the Mac does not idle-sleep mid-task (`papilot service stop` stops it; logs are in `~/.papilot/service.log` and `service.error.log`).
 - **SSH port forwarding (laptop-to-workstation without Tailscale)**: run `ssh -N -L 7274:127.0.0.1:7274 user@your-host` on your client machine and open `http://localhost:7274`.
 
+## Add Papilot to your home screen
+
+After the workspace opens on your phone or tablet, add it to the home screen. Papilot then opens in its own window without the browser's address bar.
+
+- **iPhone and iPad**: in Safari, tap **Share**, then **Add to Home Screen**.
+- **Android**: in Chrome, open the **⋮** menu, tap **Add to home screen**, then **Install**.
+- **Computers**: Chrome and Edge show an install icon in the address bar, for example when you open a headless server through Papilot Connect.
+
+The installed app opens the address you installed it from and still needs that computer to be online, since your papers and tasks stay on the host. Chrome installs Papilot only over HTTPS (Tailscale Serve with `--https`, or Papilot Connect); over the tailnet HTTP fallback it can only add a shortcut that opens in the browser. On iPhone and iPad, the home-screen app keeps its sign-ins apart from Safari, so sign in to Papilot Connect again the first time you open it.
+
 ## Reading and reviewing on a phone or tablet
 
 ![Reading, annotating and accepting changes from a phone](../assets/readme-showcase/why-phone.png)
