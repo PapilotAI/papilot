@@ -14,6 +14,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- Git-ignored local figures (such as PDFs matching `*.pdf` in `.gitignore`) now appear in the file tree and in compilation snapshots, so LaTeX can still include them while build outputs stay excluded. ([#518](https://github.com/PapilotAI/papilot/issues/518))
 - The desktop source editor now shows Git changes, search matches and compile errors in a single scrollbar. The thumb appears on hover or scroll, and untracked files no longer show a full column of green marks. Windows line endings no longer cause unchanged lines to appear modified. ([#557](https://github.com/PapilotAI/papilot/issues/557))
 - Click the model button again or click inside the review pane to dismiss the model picker. The same click can still interact with the review. ([#550](https://github.com/PapilotAI/papilot/issues/550))
 - An idle Papilot with a paper open no longer runs Git and walks the paper folder every few seconds: the server now watches the open paper's folder and snapshots it only after files change (at most once every 5 s), and edits saved by another editor, `git pull` or an agent reach the PDF preview, the Git panel and the diff without waiting for the next 5-second poll.

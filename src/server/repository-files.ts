@@ -9,6 +9,7 @@ import { ENGINE } from './paths.ts';
 import { existingDocument, existingSourceDocument, inspectRootDocument } from './imports.ts';
 import { imageType } from './attachments.ts';
 import { realPath } from './real-path.ts';
+import { filterIgnoredLatexFigures } from '../../engine/src/core/latex-assets.ts';
 import { isProjectSource, PROJECT_QUERY_LIMIT, PROJECT_SEARCH_LIMIT, searchSource, validProjectQuery } from '../project-search.ts';
 import type { ProjectSearchResult, RepositoryFile } from '../shared.ts';
 
@@ -169,12 +170,20 @@ export async function repositoryFolders(root: string): Promise<string[]> {
   return candidates.filter(folder => !ignored.has(folder)).sort();
 }
 
-/** Tracked paths and non-ignored untracked paths, relative to the paper. */
+async function ignoredLatexFigures(root: string, signal?: AbortSignal) {
+  try {
+    const { stdout } = await execute('git', ['-C', root, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z'], { signal, timeout: 30000, maxBuffer: 64 * 1024 * 1024 });
+    return filterIgnoredLatexFigures(stdout.split('\0'));
+  } catch { return []; }
+}
+
+/** Tracked paths, non-ignored untracked paths, and ignored LaTeX figures on disk. */
 async function listedFiles(root: string, signal?: AbortSignal) {
   let stdout: string;
   try { ({ stdout } = await execute('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], { signal, timeout: 30000, maxBuffer: 64 * 1024 * 1024 })); }
   catch { throw new Error('Could not list the files of this repository.'); }
-  return [...new Set(stdout.split('\0').filter(Boolean))].sort();
+  const figures = await ignoredLatexFigures(root, signal);
+  return [...new Set([...stdout.split('\0').filter(Boolean), ...figures])].sort();
 }
 
 async function searchFileSize(base: string, target: string) {

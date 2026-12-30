@@ -7,6 +7,7 @@ import { capture, run, startTracked, which } from "./process.ts";
 import { realPath, same } from "./files.ts";
 import { moveLegacyState } from "./legacy-state.ts";
 import { eolInfo, sameWithoutCrlf, stripCrlf, toCrlf } from "./eol.ts";
+import { filterIgnoredLatexFigures } from "./latex-assets.ts";
 const IDENTITY = {
   GIT_AUTHOR_NAME: "Papilot",
   GIT_AUTHOR_EMAIL: "papilot@localhost",
@@ -346,8 +347,11 @@ export class Repo {
         this.run(["read-tree", "-m", head], { env });
         this.run(["add", "-u"], { env });
         const chosen = this.chosen(this.run(["ls-files", "--others", "--exclude-standard", "-z"], { env }), staged, include, exclude);
-        if (chosen.length)
-          this.run(["add", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: chosen.join("\0") + "\0" });
+        const forced = filterIgnoredLatexFigures(this.run(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], { env }).toString().split("\0"))
+          .filter((p) => within(p, include) && !exclude.some((suffix) => p.endsWith(suffix)) && fs.existsSync(path.join(this.root, p)));
+        const toAdd = [...new Set([...chosen, ...forced])].sort();
+        if (toAdd.length)
+          this.run(["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: toAdd.join("\0") + "\0" });
         return this.text(["write-tree"], { env });
       };
       let first: string;
@@ -380,8 +384,11 @@ export class Repo {
         await this.runAsync(["read-tree", "-m", head], { env });
         await this.runAsync(["add", "-u"], { env });
         const chosen = this.chosen(await this.runAsync(["ls-files", "--others", "--exclude-standard", "-z"], { env }), staged, include, exclude);
-        if (chosen.length)
-          await this.runAsync(["add", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: chosen.join("\0") + "\0" });
+        const forced = filterIgnoredLatexFigures((await this.runAsync(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], { env })).toString().split("\0"))
+          .filter((p) => within(p, include) && !exclude.some((suffix) => p.endsWith(suffix)) && fs.existsSync(path.join(this.root, p)));
+        const toAdd = [...new Set([...chosen, ...forced])].sort();
+        if (toAdd.length)
+          await this.runAsync(["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: toAdd.join("\0") + "\0" });
         return this.textAsync(["write-tree"], { env });
       };
       let first: string;

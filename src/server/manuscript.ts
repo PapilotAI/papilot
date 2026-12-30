@@ -19,6 +19,7 @@ import { ignorePattern, uncommittedFiles } from '../commit.ts';
 import { PdfReader } from './pdf-reader.ts';
 import { buildHistoryPair } from './history-build.ts';
 import type { ExportNote, ExtractedAnnotation } from './annotated-pdf.ts';
+import { filterIgnoredLatexFigures } from '../../engine/src/core/latex-assets.ts';
 import { SynctexIndex } from '../../engine/src/render/synctex.ts';
 import { collectProblems, countProblems, typstProblems, locateProblems, scrubLog, sortProblems, syncViewFrom, type PassageRequest, type StoredProblem } from './build-problems.ts';
 import { parseLatexRepair } from './latex-repair.ts';
@@ -685,6 +686,9 @@ async function snapshotTree(root: string) {
     // resetting rewrites the index even when nothing differs. (Only a glob
     // leaves it out without failing where .papilot/ is ignored.)
     await git(root, ['add', '-A', '--', ':/', `:(top,exclude,glob)${SHARED_MEMORY}`], env);
+    const forced = filterIgnoredLatexFigures((await git(root, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'], env)).split('\0'));
+    if (forced.length)
+      await gitAction(root, ['add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], 30_000, env, forced.join('\0') + '\0');
     if (await git(root, ['diff-index', '--cached', '--quiet', 'HEAD', '--', `:(top,glob)${SHARED_MEMORY}`], env).then(() => false, () => true))
       await git(root, ['reset', '-q', 'HEAD', '--', `:(top,glob)${SHARED_MEMORY}`], env).catch(() => undefined);
     // Some versions of Git replace the index on every write-tree. Reuse the
