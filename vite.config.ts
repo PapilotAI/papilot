@@ -3,10 +3,10 @@ import react from '@vitejs/plugin-react';
 import { licenseInfoPlugin } from './scripts/licenses.ts';
 
 // Phones and computers can install the workspace from the browser. The online
-// demo is not an app to install, so only the workspace links the manifest.
+// demo is not an app to install, so only the workspace page links the manifest.
 const webAppManifest: Plugin = {
   name: 'web-app-manifest',
-  transformIndexHtml: () => [{ tag: 'link', attrs: { rel: 'manifest', href: '/manifest.webmanifest' }, injectTo: 'head' }],
+  transformIndexHtml: (_html, { path }) => path === '/index.html' ? [{ tag: 'link', attrs: { rel: 'manifest', href: '/manifest.webmanifest' }, injectTo: 'head' }] : undefined,
 };
 
 export default defineConfig(async ({ mode }) => ({

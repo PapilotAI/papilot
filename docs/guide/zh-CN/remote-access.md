@@ -72,9 +72,9 @@ tailscale serve --bg --https=8443 http://127.0.0.1:7274
 
 - **iPhone 与 iPad**：在 Safari 中轻点**共享**（紧凑标签栏下位于 **⋯** 中），再选**添加到主屏幕**，并保持“以 Web App 打开”的开关处于开启状态。
 - **Android**：在 Chrome 中打开 **⋮** 菜单，轻点**添加到主屏幕**，再选**安装**。
-- **电脑**：Chrome 与 Edge 会在地址栏显示安装图标，例如通过 Papilot Connect 打开无头服务器时。
+- **电脑**：Chrome 与 Edge 会在地址栏显示安装图标，例如通过 Papilot Connect 打开无头服务器时。如果暂时没有出现，可以从浏览器菜单安装：Chrome 在「投放、保存和分享」中，Edge 在「应用」中。
 
-安装后的 Papilot 会打开你安装时所用那台电脑上的工作区，并且需要那台电脑在线，因为论文和任务都保存在那里。在 Android 上，Chrome 只在 HTTPS 下安装 Papilot（带 `--https` 的 Tailscale Serve，或 Papilot Connect）；通过 tailnet HTTP 备选方案访问时，只能添加一个在浏览器中打开的快捷方式。在 iPhone 与 iPad 上，主屏幕应用的存储与 Safari 相互独立，第一次打开时需要重新登录 Papilot Connect。
+安装后的 Papilot 会打开你安装时所用那台电脑上的工作区，并且需要那台电脑在线，因为论文和任务都保存在那里。在 Android 上，Chrome 只在 HTTPS 下安装 Papilot（带 `--https` 的 Tailscale Serve，或 Papilot Connect）；通过 tailnet HTTP 备选方案访问时，只能添加一个在浏览器中打开的快捷方式。在 iPhone 与 iPad 上，主屏幕应用的登录状态和浏览器设置与 Safari 分开保存，因此 Papilot Connect 可能会要求你在应用内重新登录。
 
 ## 在手机或平板上阅读与审阅
 
@@ -82,5 +82,5 @@ tailscale serve --bg --https=8443 http://127.0.0.1:7274
 
 - **紧凑标签切换**：窄屏下，**Manuscript** 顶部可在 **PDF**、**Notes** 与 **Git** 之间一键切换；打开具体任务后则在顶部切换 **Review** 与 **Chat**。
 - **单手友好的审阅控制**：当前改动的 **Accept**、**Reject** 与 **Comment** 操作栏固定在屏幕底部，菜单以底部抽屉展开；使用 **Crop margins**（或审阅菜单中的 **Fit**）裁掉页边距后，正文字号会自动铺满手机屏幕宽度。
-- **触屏输入与完成通知**：在触屏软键盘上按 **Enter** 默认换行，避免写到一半误点发送——写完后轻点右侧发送按钮即可。通过 HTTPS 访问时开启 **Settings → Notifications**，智能体提问或审阅就绪时即可收到推送提醒。
+- **触屏输入与完成通知**：在触屏软键盘上按 **Enter** 默认换行，避免写到一半误点发送——写完后轻点右侧发送按钮即可。**Settings → Notifications** 的提醒会在桌面应用和通过 HTTPS 访问的电脑浏览器中出现，在智能体提问或审阅就绪时提示你；大多数手机与平板浏览器（包括添加到主屏幕的 Papilot）暂时不会显示。
 - **平台验证说明**：移动端布局、底部面板、触控选词与 Tailscale 权限校验均已通过 320 px 与 390 px 视口的 Chromium/WebKit 自动化测试；部分 iOS/Android 真机软键盘与手势边界场景仍在持续扩充实机验证。
