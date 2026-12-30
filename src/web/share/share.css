@@ -197,13 +197,6 @@ html, body, #root {
   flex: 1 1 auto;
 }
 
-/* Two actions wrap under the text together, not one of them alone. */
-.share-banner-actions {
-  display: flex;
-  flex: none;
-  gap: 8px;
-}
-
 .share-banner [aria-disabled="true"] {
   opacity: .5;
   cursor: default;
@@ -604,20 +597,6 @@ html, body, #root {
 
 .share-sign-in-hint > .icon-button {
   color: var(--text-3);
-}
-
-/* The comment that came back from signing in: its text on one line, however long. */
-.share-resumed > span:first-of-type {
-  flex: 1 1 200px;
-  min-width: 0;
-}
-
-.share-resumed q {
-  display: block;
-  overflow: hidden;
-  color: var(--text-3);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* A deletion can be taken back from a card docked at the panel's foot. */

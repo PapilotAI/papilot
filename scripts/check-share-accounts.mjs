@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { expect } from './playwright.mjs';
 import {
-  addNote, card, composer, deleteButton, delivered, editCard, items, join, leaveAsks, leavesFreely, live, nameDialog, paperShown, popover, refocus, reviewerName, sendAll,
-  sendButton, sentLine, startHarness, unsentMark, writeNote,
+  DRAFT_PAGES, addNote, buildDraftPdf, card, composer, deleteButton, delivered, editCard, items, join, leaveAsks, leavesFreely, live, nameDialog, paperShown, popover, refocus, reviewerName, sendAll,
+  sendButton, sentLine, startHarness, unsentMark, versionMenu, writeNote,
 } from './share-viewer-fixture.mjs';
 
 const { mock, app, urls, origin, browser, problems, screenshots, openTab, desktop, shot, openPaper } = await startHarness('share-accounts');
@@ -24,7 +24,8 @@ const hint = page => page.locator('.share-sign-in-hint');
 const foot = page => page.locator('.pdf-reading-notes-foot');
 const brand = page => foot(page).locator('.share-brand-link');
 const banner = (page, text) => page.locator('.share-banner', { hasText: text });
-const resumed = page => page.locator('.share-resumed');
+const hintSignIn = page => hint(page).getByRole('button', { name: 'Sign in' });
+const disclosure = 'When you sign in, the author sees your email with your comments.';
 const stored = (page, key) => page.evaluate(name => localStorage.getItem(name), key);
 // The name dialog is one or two groups, each with one action: 'beside' what it acts on, ending the same row, or 'under'
 // it with the group's whole width. Every action ends at the dialog's one inner edge, and nothing else is a button
@@ -73,16 +74,32 @@ async function rememberGuest(page, share, reviewer) {
   await page.evaluate(([key, value]) => localStorage.setItem(key, value), [`papilot-share:${share.shareId}`, JSON.stringify(reviewer)]);
 }
 
-// Presses a control that sends the browser to the provider, and waits until the viewer has exchanged its answer.
-async function signInWith(page, control) {
-  const exchanged = page.waitForResponse(response => new URL(response.url()).pathname === '/api/account/session' && response.request().method() === 'POST');
-  await control.click();
-  await exchanged;
+// Track the actual document, since a same-tab round trip could return to an identical URL.
+async function startSignIn(page, control, touch = false) {
+  const original = await page.evaluateHandle(() => document);
+  const addressBefore = page.url();
+  const opened = page.context().waitForEvent('page', { timeout: 5000 });
+  if (touch) await control.tap();
+  else await control.click();
+  const login = await opened;
+  login.on('pageerror', error => problems.push('sign-in: ' + error.message));
+  assert.equal(page.url(), addressBefore);
+  assert.equal(await original.evaluate(value => value === document), true);
+  await original.dispose();
+  assert.equal(await trip(page), null, 'the paper never stores a sign-in trip');
+  return login;
+}
+
+async function signInWith(page, control, touch = false) {
+  const login = await startSignIn(page, control, touch);
+  if (!login.isClosed()) await login.waitForEvent('close', { timeout: 10000 });
+  await expect.poll(() => stored(page, 'papilot-share:account')).toBeTruthy();
+  await expect(nameDialog(page)).toHaveCount(0);
   await paperShown(page);
 }
 
 try {
-  // 1. The first comment asks who is commenting, and offers signing in instead. The comment is saved on the way back.
+  // 1. The first comment asks who is commenting, and offers signing in instead. The original page finishes saving the comment.
   {
     const TOKEN = 'tok_account_paper_123456';
     const share = mock.addShare(TOKEN, 'shr_account01', 'Papilot: Structured Review Loops for LaTeX Papers');
@@ -115,7 +132,6 @@ try {
     await expect(items(page).first()).toContainText('Define the review loop before this paragraph.');
     await expect(reviewerName(page)).toHaveText('Ada Lovelace');
     await expect(nameDialog(page)).toHaveCount(0);
-    await expect(resumed(page)).toHaveCount(0);
     assert.equal(await address(page), `/#${TOKEN}`, 'the link is back in the address, without the provider\'s answer');
     const member = share.members.get(ada.userId);
     assert.ok(member, 'the account has a participant');
@@ -124,8 +140,6 @@ try {
     assert.equal(mock.exchanges, 1);
     const asked = mock.provider.requests.at(-1);
     assert.deepEqual([asked.redirect_uri, asked.scope, asked.response_type, asked.code_challenge_method], [`${origin}/`, 'openid profile email', 'code', 'S256']);
-    // The trip is used once: its secrets are gone, and once the comment is saved it only names its paper.
-    await expect.poll(() => trip(page)).toEqual({ linkToken: TOKEN });
     assert.deepEqual(Object.keys(JSON.parse(await stored(page, 'papilot-share:account'))).sort(), ['email', 'name', 'sessionToken']);
     assert.equal(await stored(page, `papilot-share:${share.shareId}`), null, 'an account keeps no participant token');
     await expect(hint(page)).toHaveCount(0);
@@ -158,12 +172,9 @@ try {
     const second = await openTab(other, 'second device');
     await openPaper(second, TOKEN);
     await expect(items(second)).toHaveCount(0);
-    await signInEntry(second).click();
-    await expect(nameDialog(second).getByRole('heading')).toHaveText('Your account');
-    await expect(nameDialog(second).getByLabel('Name')).toHaveCount(0);
-    await expect(withAccount(second)).toBeFocused();
-    await shot(second, '05-account-dialog-dark');
-    await signInWith(second, withAccount(second));
+    await expect(signInEntry(second)).toHaveAccessibleDescription(disclosure);
+    await shot(second, '05-direct-sign-in-dark');
+    await signInWith(second, signInEntry(second));
     await expect(items(second)).toHaveCount(1);
     await expect(reviewerName(second)).toHaveText('Ada L.');
     assert.equal(share.joins, 1, 'the second device joined nothing');
@@ -204,14 +215,13 @@ try {
     await expect(banner(page, 'You were signed out')).toHaveCount(0);
     await nameDialog(page).getByRole('button', { name: 'Close' }).click();
     await editCard(items(page).first(), 'Edited after the other tab signed out.');
-    // Signing in leaves the page, so the refusal says to keep the text rather than that signing in saves it.
-    await expect(items(page).first()).toContainText('You were signed out. Copy your text before you sign in again.');
+    await expect(items(page).first()).toContainText('You were signed out. Sign in again to edit your comments.');
     await expect(items(page).first().locator('textarea')).toHaveValue('Edited after the other tab signed out.');
     assert.equal(live(share)[0].body, 'Define the review loop first.');
     assert.equal(await leaveAsks(page), true);
     await shot(page, '08-signed-out-elsewhere');
 
-    // Signing in again leaves the page, so it asks before the unsaved text is lost.
+    // Signing in again keeps the refused edit open, with no prompt and no implicit retry.
     const prompts = [];
     page.on('dialog', dialog => {
       prompts.push(dialog.message());
@@ -220,10 +230,15 @@ try {
     await identity(page).click();
     await expect(nameDialog(page)).toContainText(OFFER);
     await signInWith(page, withAccount(page));
-    assert.deepEqual(prompts, ['Sign in now? Your unsaved text will be lost.']);
+    assert.deepEqual(prompts, []);
     await expect(items(page)).toHaveCount(1);
     await expect(reviewerName(page)).toHaveText('Ada L.');
-    await editCard(items(page).first(), 'Edited after signing in again.');
+    const editor = items(page).first().locator('textarea');
+    await expect(editor).toHaveValue('Edited after the other tab signed out.');
+    await expect(items(page).first()).not.toContainText('You were signed out.');
+    assert.equal(live(share)[0].body, 'Define the review loop first.');
+    await editor.fill('Edited after signing in again.');
+    await editor.press('Enter');
     await expect.poll(() => live(share)[0].body).toBe('Edited after signing in again.');
     assert.equal(share.members.size, 1, 'the account is the same participant throughout');
     await context.close();
@@ -255,14 +270,9 @@ try {
     await openPaper(idle, TOKEN);
     await expect(items(idle)).toHaveCount(2);
 
-    // The hint's button opens the account alone: in the rename form, Enter would rename the reviewer instead.
-    await hint(page).getByRole('button', { name: 'Sign in' }).click();
-    await expect(nameDialog(page).getByRole('heading')).toHaveText('Your account');
-    await expect(nameDialog(page).getByRole('textbox')).toHaveCount(0);
-    await expect(nameDialog(page)).toContainText(OFFER);
-    await expect(withAccount(page)).toBeFocused();
-    await shot(page, '10-name-dialog-offer');
-    await signInWith(page, withAccount(page));
+    await expect(hintSignIn(page)).toHaveAccessibleDescription(new RegExp(disclosure));
+    await signInWith(page, hintSignIn(page));
+    await expect.poll(() => share.participants.size).toBe(0);
     await expect(items(page)).toHaveCount(2);
     // The guest is the account's participant now: the same reviewer to the author, under the name they chose.
     await expect(reviewerName(page)).toHaveText('Grace Hopper');
@@ -395,259 +405,110 @@ try {
     await zh.close();
   }
 
-  // 4. Coming back without an account keeps the comment that was waiting, to be saved under a name or discarded.
+  // 4. Signing in never navigates the paper or saves text the reviewer is still writing.
   {
     const TOKEN = 'tok_return_paper_1234567';
-    const share = mock.addShare(TOKEN, 'shr_return01', 'Sign-in That Does Not Complete');
+    const share = mock.addShare(TOKEN, 'shr_return01', 'A Paper That Stays Open', { pdf: await buildDraftPdf(), pageCount: DRAFT_PAGES });
+    mock.addVersion(share);
     const context = await desktop();
-    const page = await openTab(context, 'return');
-    const exchanges = mock.exchanges;
-
-    // The provider refuses. The name dialog asks again for the comment, and closing it leaves the comment on offer.
-    mock.provider.answer = 'deny';
+    const page = await openTab(context, 'unsaved note');
     await openPaper(page, TOKEN);
-    await writeNote(page, 'A comment that travels with the reviewer.', [0.3, 0.12]);
-    await composer(page).press('Enter');
-    const refused = page.waitForRequest(request => new URL(request.url()).searchParams.get('error') === 'access_denied');
-    await withAccount(page).click();
-    await refused;
+    await versionMenu(page).selectOption('1');
+    await expect(page.locator('.pdf-pages')).toHaveText(`/ ${DRAFT_PAGES}`);
     await paperShown(page);
-    await expect(banner(page, 'Sign-in did not complete. Please try again.')).toBeVisible();
-    await expect(nameDialog(page)).toContainText(OFFER);
-    await expect(resumed(page)).toHaveCount(0);
-    assert.equal(await address(page), `/#${TOKEN}`);
-    assert.equal(mock.exchanges, exchanges, 'nothing was exchanged');
-    await nameDialog(page).getByRole('button', { name: 'Close' }).click();
-    await expect(resumed(page)).toContainText('Your comment is not saved yet.');
-    await expect(resumed(page).locator('q')).toHaveText('A comment that travels with the reviewer.');
-    // The dialog opened by itself, so closing it has no control to return to: focus goes to the comment's own action.
-    await expect(resumed(page).getByRole('button', { name: 'Save comment' })).toBeFocused();
-
-    // A second comment is written while the first waits in its banner. Only one travels, so signing in from the
-    // second one's dialog asks first, and the reviewer stays.
-    await writeNote(page, 'A second comment, written next.', [0.5, 0.3]);
-    await composer(page).press('Enter');
-    const asked = [];
-    page.once('dialog', dialog => { asked.push(dialog.message()); void dialog.dismiss(); });
-    await withAccount(page).click();
-    await expect.poll(() => asked).toEqual(['Sign in now? Your unsaved text will be lost.']);
-    await expect(withAccount(page)).toBeVisible();
-    assert.equal(await address(page), `/#${TOKEN}`);
-    // It is saved under a name, and the first one, back in its banner, after it under the same.
-    await join(page, 'Mary Jackson');
-    await expect(items(page)).toHaveCount(1);
-    await expect(resumed(page).locator('q')).toHaveText('A comment that travels with the reviewer.');
-    assert.equal(await leaveAsks(page), true, 'the comment is still unsaved');
-    await shot(page, '12-comment-waiting');
-    // At a phone's width its two actions go under the text together, not one of them alone.
-    const wrapped = await resumed(page).evaluate(element => {
-      element.style.width = '380px';
-      const [save, discard] = [...element.querySelectorAll('button')].map(button => button.getBoundingClientRect());
-      const text = element.querySelector('span').getBoundingClientRect();
-      element.style.width = '';
-      return { together: save.top === discard.top, under: save.top >= text.bottom };
-    });
-    assert.deepEqual(wrapped, { together: true, under: true }, 'the notice\'s two actions wrap together');
-    await resumed(page).getByRole('button', { name: 'Save comment' }).click();
-    await expect(items(page)).toHaveCount(2);
-    await expect(resumed(page)).toHaveCount(0);
-    assert.deepEqual(live(share).map(comment => comment.body).sort(), ['A comment that travels with the reviewer.', 'A second comment, written next.']);
-    assert.equal(share.members.size, 0);
-    assert.equal(await leaveAsks(page), true, 'both are saved, and neither is sent');
-    await sendAll(page);
-    await leavesFreely(page);
-    // The notice goes with its close button: the keyboard is on the comments button, not on the page.
-    await banner(page, 'Sign-in did not complete. Please try again.').getByRole('button', { name: 'Close' }).click();
-    await expect(banner(page, 'Sign-in did not complete.')).toHaveCount(0);
-    await expect(page.locator('.share-comments-toggle')).toBeFocused();
-
-    // The reviewer turns back at the provider's page: no failure to report, and the comment is theirs to discard.
+    const pdf = page.locator('.pdf-container');
+    await writeNote(page, 'Still writing this note.', [0.3, 0.3]);
+    const position = await pdf.evaluate(element => element.scrollTop = 140);
+    await expect.poll(() => pdf.evaluate(element => element.scrollTop)).toBe(position);
+    const exchanges = mock.exchanges;
+    const prompts = [];
+    page.on('dialog', dialog => { prompts.push(dialog.message()); void dialog.dismiss(); });
     mock.provider.answer = 'page';
-    const BACK = 'tok_back_paper_123456789';
-    const back = mock.addShare(BACK, 'shr_back01', 'Back From the Provider');
-    await openPaper(page, BACK);
-    await writeNote(page, 'Written before turning back.', [0.3, 0.12]);
+    const login = await startSignIn(page, signInEntry(page));
+    await expect(login.getByRole('heading', { name: 'Sign in to Papilot' })).toBeVisible();
+    assert.equal(await login.evaluate(() => window.opener === null), true);
+    assert.deepEqual(Object.keys(await trip(login)).sort(), ['state', 'verifier']);
+    assert.equal(login.url().includes(TOKEN), false);
+    await expect(nameDialog(page)).toHaveCount(0);
+    await expect(composer(page)).toHaveValue('Still writing this note.');
+    assert.equal(await leaveAsks(page), true);
+    await shot(page, '10-draft-during-login');
+    await login.close();
+
+    // Refusal, a blocked tab and a failed exchange all leave the pending save available to retry as a guest.
     await composer(page).press('Enter');
-    await withAccount(page).click();
-    await expect(page.getByRole('heading', { name: 'Sign in to Papilot' })).toBeVisible();
-    await page.goBack({ waitUntil: 'networkidle' });
-    await paperShown(page);
-    await expect(nameDialog(page)).toBeVisible();
-    await expect(banner(page, 'Sign-in did not complete')).toHaveCount(0);
-    await nameDialog(page).getByRole('button', { name: 'Close' }).click();
-    await resumed(page).getByRole('button', { name: 'Discard' }).click();
-    await expect(resumed(page)).toHaveCount(0);
-    // The banner went with its buttons: focus is on the comments button, not on the page.
-    await expect(page.locator('.share-comments-toggle')).toBeFocused();
-    await leavesFreely(page);
-    assert.equal(live(back).length, 0);
-    assert.equal(mock.exchanges, exchanges);
-    assert.equal('pending' in (await trip(page)), false, 'a discarded comment no longer travels');
-
-    // Back at the provider's page, then Forward again and signing in there after all: the answer is the one this tab
-    // asked for, so it signs the reviewer in, and the comment that waited is saved as theirs.
-    {
-      const FORWARD = 'tok_forward_paper_123456';
-      const forward = mock.addShare(FORWARD, 'shr_forward01', 'Back and Forward');
-      const mae = { userId: 'user_mae', name: 'Mae Jemison', email: 'mae.jemison@example.org' };
-      const again = await desktop();
-      const tab = await openTab(again, 'back and forward');
-      await openPaper(tab, FORWARD);
-      await writeNote(tab, 'Written before going back and forward.', [0.3, 0.12]);
-      await composer(tab).press('Enter');
-      await withAccount(tab).click();
-      await expect(tab.getByRole('heading', { name: 'Sign in to Papilot' })).toBeVisible();
-      await tab.goBack({ waitUntil: 'networkidle' });
-      await paperShown(tab);
-      await expect(nameDialog(tab)).toBeVisible();
-      // Leaving with the comment unsaved asks first; the reviewer goes on.
-      tab.once('dialog', dialog => void dialog.accept());
-      await tab.goForward();
-      await expect(tab.getByRole('heading', { name: 'Sign in to Papilot' })).toBeVisible();
-      mock.provider.answer = 'code';
-      mock.provider.user = mae;
-      const exchanged = tab.waitForResponse(response => new URL(response.url()).pathname === '/api/account/session' && response.request().method() === 'POST');
-      await tab.reload();
-      assert.equal((await exchanged).status(), 201);
-      await paperShown(tab);
-      await expect(items(tab)).toHaveCount(1);
-      await expect(reviewerName(tab)).toHaveText('Mae Jemison');
-      assert.equal(await address(tab), `/#${FORWARD}`);
-      assert.deepEqual(live(forward).map(comment => [comment.body, comment.participantId]), [['Written before going back and forward.', forward.members.get(mae.userId).participantId]]);
-      // The answer ended the trip, and the saved comment is off it.
-      await expect.poll(() => trip(tab)).toEqual({ linkToken: FORWARD });
-
-      // The provider answers once more (Back to its page, which sends the browser on): nothing is exchanged, and the
-      // tab shows its paper, not a page without a link.
-      const before = mock.exchanges;
-      await tab.goto(`${origin}/?code=code_again&state=state_again`, { waitUntil: 'networkidle' });
-      await paperShown(tab);
-      assert.equal(await address(tab), `/#${FORWARD}`);
-      assert.equal(mock.exchanges, before);
-      await expect(items(tab)).toHaveCount(1);
-      await again.close();
-      mock.provider.answer = 'page';
-    }
-
-    // A navigation that never leaves the page (the reviewer stopped it) offers sign-in again after a moment.
-    mock.provider.answer = 'code';
-    const stopped = await openTab(context, 'stopped');
-    await stopped.clock.install();
-    await openPaper(stopped, BACK);
-    await stopped.route('**/provider/authorize**', route => route.abort('aborted'));
-    await writeNote(stopped, 'Written before a stopped navigation.', [0.3, 0.12]);
-    await composer(stopped).press('Enter');
-    await withAccount(stopped).click();
-    await expect(nameDialog(stopped).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
-    await stopped.clock.runFor(8000);
-    await expect(withAccount(stopped)).toBeVisible();
-    // Each leaving has its own wait. The page comes back early (the browser kept it), and signing in again three
-    // seconds into the first wait is not offered again when that wait would have ended.
-    await withAccount(stopped).click();
-    await expect(nameDialog(stopped).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
-    await stopped.clock.runFor(3000);
-    await stopped.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
-    await withAccount(stopped).click();
-    await expect(nameDialog(stopped).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
-    await stopped.clock.runFor(5500);
-    await expect(nameDialog(stopped).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
-    // The dialog is closed while the page is on its way. Closing it does not stop the page, and nothing says when
-    // the page stays, so the comment goes on travelling, however long that takes.
-    await stopped.keyboard.press('Escape');
-    await expect(nameDialog(stopped)).toHaveCount(0);
-    assert.equal('pending' in (await trip(stopped)), true, 'a comment whose page may still leave travels with it');
-    await stopped.clock.runFor(8000);
-    assert.equal('pending' in (await trip(stopped)), true, 'no wait takes it off the trip');
-    await expect(composer(stopped)).toHaveValue('Written before a stopped navigation.');
-    // What becomes of it here takes it off. Its composer is closed: the reviewer gave it up, and it travels no more.
-    await stopped.locator('.pdf-note-compose').getByRole('button', { name: /^Delete note/ }).click();
-    await expect(composer(stopped)).toHaveCount(0);
-    await expect.poll(async () => 'pending' in (await trip(stopped))).toBe(false);
-    // Written again, it leaves to sign in again, stays again, and is saved under a name.
-    await writeNote(stopped, 'Written before a stopped navigation.', [0.3, 0.12]);
-    await composer(stopped).press('Enter');
-    await withAccount(stopped).click();
-    await expect(nameDialog(stopped).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
-    await stopped.clock.runFor(8000);
-    await expect(withAccount(stopped)).toBeVisible();
-    assert.equal('pending' in (await trip(stopped)), true);
-    await join(stopped, 'Dorothy Vaughan');
-    await expect(items(stopped)).toHaveCount(1);
-    assert.deepEqual(live(back).map(comment => comment.body), ['Written before a stopped navigation.']);
-    // Saved here after all, it is off the trip that never left: a reload does not save the text it had then over an
-    // edit made since.
-    await expect.poll(async () => 'pending' in (await trip(stopped))).toBe(false);
-    await stopped.clock.resume();
-    await editCard(items(stopped).first(), 'Edited after the stopped navigation.');
-    await expect.poll(() => live(back)[0].body).toBe('Edited after the stopped navigation.');
-    const writes = back.writes.length;
-    await stopped.reload({ waitUntil: 'networkidle' });
-    await paperShown(stopped);
-    await expect(items(stopped).first()).toContainText('Edited after the stopped navigation.');
-    await expect(resumed(stopped)).toHaveCount(0);
-    assert.equal(back.writes.length, writes, 'nothing was saved again');
-    assert.equal(live(back)[0].body, 'Edited after the stopped navigation.');
-
-    // Back from the provider's page with this page as the browser kept it: sign-in is offered again at once, and
-    // the comment is saved under a name from the dialog it was left in. (Chromium keeps no page for Back under
-    // automation, so the event that says so is sent by hand.)
-    const KEPT = 'tok_kept_paper_123456789';
-    const keptShare = mock.addShare(KEPT, 'shr_kept01', 'A Page the Browser Kept');
-    const restored = await openTab(context, 'restored');
-    await openPaper(restored, KEPT);
-    await restored.route('**/provider/authorize**', route => route.abort('aborted'));
-    await writeNote(restored, 'Written before the page was kept.', [0.3, 0.12]);
-    await composer(restored).press('Enter');
-    await withAccount(restored).click();
-    await expect(nameDialog(restored).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
-    await restored.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
-    await expect(withAccount(restored)).toBeVisible({ timeout: 2000 });
-    assert.equal(typeof (await trip(restored)).state, 'string', 'the trip stays for an answer that may still come');
-    await join(restored, 'Christine Darden');
-    await expect(items(restored)).toHaveCount(1);
-    assert.deepEqual(live(keptShare).map(comment => comment.body), ['Written before the page was kept.']);
-    await expect.poll(async () => 'pending' in (await trip(restored))).toBe(false);
-
-    // Two comments and one trip. The first waits in its banner, after a sign-in that was refused. The second leaves
-    // to sign in from its own dialog, which asks because of the first, and the page stays. Saved under a name, the
-    // second is off the trip although the first still waits: a reload does not save its old text over an edit.
-    const TWO = 'tok_two_paper_1234567890';
-    const two = mock.addShare(TWO, 'shr_two01', 'Two Comments, One Trip');
+    await nameDialog(page).getByLabel('Name').fill('Mary');
     mock.provider.answer = 'deny';
-    const pair = await openTab(context, 'two comments');
-    await openPaper(pair, TWO);
-    await writeNote(pair, 'The first waits in its banner.', [0.3, 0.12]);
-    await composer(pair).press('Enter');
-    const denied = pair.waitForRequest(request => new URL(request.url()).searchParams.get('error') === 'access_denied');
-    await withAccount(pair).click();
-    await denied;
-    await paperShown(pair);
-    await nameDialog(pair).getByRole('button', { name: 'Close' }).click();
-    await expect(resumed(pair).locator('q')).toHaveText('The first waits in its banner.');
-    await pair.route('**/provider/authorize**', route => route.abort('aborted'));
-    await writeNote(pair, 'The second leaves to sign in.', [0.5, 0.3]);
-    await composer(pair).press('Enter');
-    pair.once('dialog', dialog => void dialog.accept());
-    await withAccount(pair).click();
-    await expect(nameDialog(pair).getByRole('button', { name: 'Opening sign-in…' })).toBeVisible();
-    await pair.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
-    await expect(withAccount(pair)).toBeVisible({ timeout: 2000 });
-    assert.equal((await trip(pair)).pending?.mark.body, 'The second leaves to sign in.');
-    await join(pair, 'Mae Jemison');
-    await expect(items(pair)).toHaveCount(1);
-    await expect(resumed(pair).locator('q')).toHaveText('The first waits in its banner.');
-    await expect.poll(async () => 'pending' in (await trip(pair))).toBe(false);
-    await editCard(items(pair).first(), 'The second, edited once it was saved.');
-    await expect.poll(() => live(two)[0].body).toBe('The second, edited once it was saved.');
-    const saves = two.writes.length;
-    pair.once('dialog', dialog => void dialog.accept());
-    await pair.reload({ waitUntil: 'networkidle' });
-    await paperShown(pair);
-    await expect(items(pair).first()).toContainText('The second, edited once it was saved.');
-    assert.equal(two.writes.length, saves, 'nothing was saved again');
+    const denied = await startSignIn(page, withAccount(page));
+    await expect(denied.getByRole('status')).toHaveText('Sign-in did not complete. Please try again.');
+    assert.equal(await address(denied), '/');
+    assert.equal(await trip(denied), null);
+    await denied.close();
+    assert.equal(mock.exchanges, exchanges);
+    await expect(nameDialog(page).getByLabel('Name')).toHaveValue('Mary');
+    await page.evaluate(() => { window.realOpen = window.open; window.open = () => null; });
+    await withAccount(page).click();
+    await expect(nameDialog(page).getByRole('alert')).toHaveText('Allow pop-ups for Papilot to open a window.');
+    await page.evaluate(() => { window.open = window.realOpen; });
+    mock.provider.user = { userId: 'user_mary', name: 'Mary Jackson', email: 'mary@example.org' };
+    mock.provider.answer = 'code';
+    await context.route('**/api/account/session', route => route.fulfill({ status: 503, json: { code: 'unknown' } }), { times: 1 });
+    const failed = await startSignIn(page, withAccount(page));
+    await expect(failed.getByRole('status')).toHaveText('Sign-in did not complete. Please try again.');
+    await failed.close();
+    await expect(nameDialog(page).getByLabel('Name')).toHaveValue('Mary');
+    assert.equal(await stored(page, 'papilot-share:account'), null);
+    assert.equal(share.writes.length, 0);
 
-    // A comment without text (a strike-through) is work like any other. Leaving asks while it waits for a name and
-    // while it waits in its banner, and so does signing in from another comment's dialog.
+    // Dismissing the name dialog returns to the same, still editable draft. A later login cannot save a stale copy.
+    await nameDialog(page).getByRole('button', { name: 'Close' }).click();
+    await composer(page).fill('A newer draft.');
+    await signInWith(page, signInEntry(page));
+    await expect(reviewerName(page)).toHaveText('Mary Jackson');
+    await expect(composer(page)).toHaveValue('A newer draft.');
+    await expect(versionMenu(page)).toHaveValue('1');
+    assert.equal(await pdf.evaluate(element => element.scrollTop), position);
+    assert.deepEqual(prompts, []);
+    assert.equal(share.writes.length, 0);
+    await composer(page).press('Enter');
+    await expect(items(page)).toHaveCount(1);
+    assert.deepEqual(share.writes.map(mark => [mark.version, mark.body]), [[1, 'A newer draft.']]);
+    assert.deepEqual(share.sends, []);
+    await context.close();
+  }
+
+  // The real provider is on another site. Cross an origin boundary and return through a link on that page.
+  {
+    const TOKEN = 'tok_external_paper_12345';
+    mock.addShare(TOKEN, 'shr_external01', 'A Separate Sign-in Site');
+    const context = await desktop();
+    const paper = await openTab(context, 'external provider');
+    mock.provider.user = { userId: 'user_mary', name: 'Mary Jackson', email: 'mary@example.org' };
+    const provider = 'https://login.example.test/authorize';
+    await paper.route('**/api/account', async route => {
+      const offer = await (await route.fetch()).json();
+      offer.signIn.authorizeUrl = provider;
+      await route.fulfill({ json: offer });
+    });
+    await context.route(provider + '**', route => route.fulfill({
+      contentType: 'text/html',
+      body: '<a href="' + origin + '/provider/authorize' + new URL(route.request().url()).search + '">Continue</a>',
+    }));
+    await openPaper(paper, TOKEN);
+    const login = await startSignIn(paper, signInEntry(paper));
+    await expect(login.getByRole('link', { name: 'Continue' })).toBeVisible();
+    assert.equal(await login.evaluate(() => window.opener === null), true);
+    assert.equal(await trip(login), null, 'the provider cannot read the verifier');
+    const closed = login.waitForEvent('close', { timeout: 10000 });
+    await login.getByRole('link', { name: 'Continue' }).click();
+    await closed;
+    await expect(reviewerName(paper)).toHaveText('Mary Jackson');
+    await context.close();
+  }
+
+  // An empty strike-through is still a pending save. Declining sign-in keeps the guest option.
+  {
+    const context = await desktop();
     const STRUCK = 'tok_struck_paper_1234567';
     const struck = mock.addShare(STRUCK, 'shr_struck01', 'A Strike-through That Waits');
     mock.provider.answer = 'deny';
@@ -662,74 +523,20 @@ try {
     await marks.mouse.up();
     await expect(withAccount(marks)).toBeVisible();
     assert.equal(await leaveAsks(marks), true, 'a strike-through waiting for a name is not saved');
-    const turnedDown = marks.waitForRequest(request => new URL(request.url()).searchParams.get('error') === 'access_denied');
-    await withAccount(marks).click();
-    await turnedDown;
-    await paperShown(marks);
-    await nameDialog(marks).getByRole('button', { name: 'Close' }).click();
-    await expect(resumed(marks)).toContainText('Your comment is not saved yet.');
-    assert.equal(await leaveAsks(marks), true, 'a strike-through waiting in its banner is not saved');
-    await writeNote(marks, 'Written beside a strike-through.', [0.5, 0.3]);
-    await composer(marks).press('Enter');
-    const questions = [];
-    marks.once('dialog', dialog => { questions.push(dialog.message()); void dialog.dismiss(); });
-    await withAccount(marks).click();
-    await expect.poll(() => questions).toEqual(['Sign in now? Your unsaved text will be lost.']);
+    const denied = await startSignIn(marks, withAccount(marks));
+    await expect(denied.getByRole('status')).toHaveText('Sign-in did not complete. Please try again.');
+    await denied.close();
+    assert.equal(await leaveAsks(marks), true);
     await join(marks, 'Valentina Tereshkova');
     await expect(items(marks)).toHaveCount(1);
-    await resumed(marks).getByRole('button', { name: 'Save comment' }).click();
-    await expect(items(marks)).toHaveCount(2);
-    assert.deepEqual(live(struck).map(comment => comment.kind).sort(), ['delete', 'point']);
-    await sendAll(marks);
-    await leavesFreely(marks);
+    assert.deepEqual(live(struck).map(comment => comment.kind), ['delete']);
+    assert.deepEqual(struck.sends, []);
     await context.close();
   }
 
-  // 4b. The way back and the hand-over survive a request that fails.
+  // 4b. Hand-over survives a request that fails.
   {
-    // The paper fails to load on the way back: the comment waits for Try again, and is saved then.
-    const RETRY = 'tok_retry_paper_12345678';
-    const retry = mock.addShare(RETRY, 'shr_retry01', 'A Failed Way Back');
-    const evelyn = { userId: 'user_evelyn', name: 'Evelyn Boyd Granville', email: 'evelyn.granville@example.org' };
     mock.provider.answer = 'code';
-    mock.provider.user = evelyn;
-    const context = await desktop();
-    const page = await openTab(context, 'failed return');
-    await openPaper(page, RETRY);
-    await writeNote(page, 'Written before a failed way back.', [0.3, 0.12]);
-    await composer(page).press('Enter');
-    let asked = 0;
-    await page.route('**/api/s/share', route => (asked++ ? route.fallback() : route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"Unavailable","code":"unknown"}' })));
-    await withAccount(page).click();
-    await expect(page.getByRole('heading', { name: 'Could not load this paper' })).toBeVisible();
-    assert.equal(await leaveAsks(page), true, 'the comment still counts as unsaved');
-    assert.equal(live(retry).length, 0);
-    // The answer ended the trip, and the comment is still with it: a reload of this screen, which a browser may not
-    // ask about, brings it back to be saved. Nothing is exchanged again.
-    assert.equal('pending' in (await trip(page)), true);
-    const exchangedBefore = mock.exchanges;
-    asked = 0;
-    await page.reload({ waitUntil: 'networkidle' });
-    await expect(page.getByRole('heading', { name: 'Could not load this paper' })).toBeVisible();
-    assert.equal(mock.exchanges, exchangedBefore);
-    assert.equal(await leaveAsks(page), true, 'the comment came back with the page');
-    await page.getByRole('button', { name: 'Try again' }).click();
-    await paperShown(page);
-    await expect(items(page)).toHaveCount(1);
-    await expect(resumed(page)).toHaveCount(0);
-    assert.deepEqual(live(retry).map(comment => [comment.body, comment.participantId]), [['Written before a failed way back.', retry.members.get(evelyn.userId).participantId]]);
-    assert.deepEqual(retry.sends, [], 'saved on the way back, and not sent');
-    await sendAll(page);
-    await leavesFreely(page);
-    // Saved once, and off the trip: another reload saves nothing again.
-    await expect.poll(() => trip(page)).toEqual({ linkToken: RETRY });
-    const writes = retry.writes.length;
-    await page.reload({ waitUntil: 'networkidle' });
-    await paperShown(page);
-    await expect(items(page)).toHaveCount(1);
-    assert.equal(retry.writes.length, writes);
-    await context.close();
-
     // The hand-over of a guest reaches the service and its answer is lost. The guest's token has ended, so the
     // browser cannot go on as the guest it was: it asks again, and is the account.
     const LOST = 'tok_lost_paper_123456789';
@@ -748,8 +555,7 @@ try {
       await route.fetch();
       return route.abort('failed');
     });
-    await hint(tab).getByRole('button', { name: 'Sign in' }).click();
-    await signInWith(tab, withAccount(tab));
+    await signInWith(tab, hintSignIn(tab));
     await expect.poll(() => lost.claims).toBe(2);
     await expect(items(tab)).toHaveCount(1);
     await expect(tab.getByText('Could not load your comments.')).toHaveCount(0);
@@ -779,10 +585,9 @@ try {
       });
       const active = await openTab(browserContext, 'signs in');
       await openPaper(active, TAKEN);
-      await hint(active).getByRole('button', { name: 'Sign in' }).click();
-      await signInWith(active, withAccount(active));
+      await signInWith(active, hintSignIn(active));
       await expect(items(active)).toHaveCount(1);
-      assert.equal(taken.participants.size, 0, 'the guest was handed over');
+      await expect.poll(() => taken.participants.size).toBe(0);
       // The idle tab hears of the account and asks to hand over, then once more when its list is refused. It does
       // not go on asking: the list ends in its error, which a tab that asked without end would never show.
       await expect(idle.getByText('Could not load your comments.')).toBeVisible();
@@ -819,8 +624,7 @@ try {
       // made deaf to the other tabs later.
       await first.addInitScript(() => window.addEventListener('storage', event => { if (window.deafToTabs) event.stopImmediatePropagation(); }));
       await openPaper(first, NEWER);
-      await signInEntry(first).click();
-      await signInWith(first, withAccount(first));
+      await signInWith(first, signInEntry(first));
       await addNote(first, 'Written with the older session.', [0.3, 0.12]);
       await expect(items(first)).toHaveCount(1);
       const sessionIn = async page => JSON.parse(await stored(page, 'papilot-share:account'))?.sessionToken;
@@ -838,8 +642,7 @@ try {
       await identity(other).click();
       await nameDialog(other).getByRole('button', { name: 'Sign out' }).click();
       await expect.poll(() => mock.sessions.has(older)).toBe(false);
-      await signInEntry(other).click();
-      await signInWith(other, withAccount(other));
+      await signInWith(other, signInEntry(other));
       const newer = await sessionIn(other);
       assert.ok(newer && newer !== older);
       const refusedSave = first.waitForResponse(response => /\/api\/s\/comments\//.test(response.url()) && response.status() === 401);
@@ -890,12 +693,11 @@ try {
     assert.equal(share.participants.size, 1, 'the guest is still the guest');
 
     // An answer with another state than the tab left with is not exchanged either.
-    await page.evaluate(token => sessionStorage.setItem('papilot-share:sign-in', JSON.stringify({ state: 'left-with', verifier: 'v'.repeat(43), linkToken: token })), TOKEN);
+    await page.evaluate(() => sessionStorage.setItem('papilot-share:sign-in', JSON.stringify({ state: 'left-with', verifier: 'v'.repeat(43) })));
     await page.goto(`${origin}/?code=code_from_mallory&state=another`, { waitUntil: 'networkidle' });
-    await paperShown(page);
-    await expect(banner(page, 'Sign-in did not complete. Please try again.')).toBeVisible();
-    await expect(reviewerName(page)).toHaveText('Annie Easley');
-    assert.equal(await address(page), `/#${TOKEN}`);
+    await expect(page.getByRole('status')).toHaveText('Sign-in did not complete. Please try again.');
+    assert.equal(await address(page), '/');
+    assert.equal(await trip(page), null);
     assert.equal(mock.exchanges, exchanges);
     assert.equal(mock.provider.codes.has('code_from_mallory'), true);
     await context.close();
@@ -970,12 +772,12 @@ try {
       assert.ok(width >= 36 && height >= 36, `the hint's controls are large enough to touch (${width}×${height})`);
     }
     await shot(page, `13-phone-hint-${scheme}`);
-    await hint(page).getByRole('button', { name: 'Sign in' }).tap();
+    await identity(page).tap();
     await expect(nameDialog(page)).toContainText(OFFER);
-    assert.deepEqual(await closeSize(), [36, 36], 'the dialog\'s close button is large enough to touch');
+    assert.deepEqual(await closeSize(), [36, 36], 'the dialog close button is large enough to touch');
     await shot(page, `14-phone-name-dialog-${scheme}`);
-    await signInWith(page, withAccount(page));
-    await page.locator('.share-comments-toggle').tap();
+    await nameDialog(page).getByRole('button', { name: 'Close' }).tap();
+    await signInWith(page, hintSignIn(page), true);
     await expect(items(page)).toHaveCount(1);
     await expect(hint(page)).toHaveCount(0);
     await identity(page).tap();

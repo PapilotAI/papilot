@@ -8,24 +8,17 @@ import type { NoteDraft, PdfNoteActions } from '../pdf-suggestion.tsx';
 import {
   ACCOUNT_STORAGE_KEY,
   clearAccount,
-  keepSignInTripComment,
   dismissSignInHint,
-  randomSecret,
+  openSignIn,
   readAccount,
-  signInArrival,
   signInHintDismissed,
-  signInUrl,
   writeAccount,
-  writeSignInTrip,
-  type PendingComment,
-  type SignInTrip,
   type SignedIn,
 } from './account.ts';
 import {
   ShareApiError,
   claimParticipant,
   createParticipant,
-  createSession,
   deleteComment,
   deleteSession,
   fetchAccount,
@@ -77,9 +70,6 @@ const PdfView = lazy(() => import('../pdf-view.tsx').then(module => ({ default: 
 
 const SHARE_RAIL_TOOLS: readonly PdfTool[] = ['note', 'region', 'point', 'delete', 'select', 'hand'];
 const NARROW_QUERY = '(max-width: 900px)';
-/** How long the page waits to be left for the account provider before it offers sign-in again. */
-const SIGN_IN_LEAVE_MS = 8000;
-
 /** A request for the open paper. Its answer counts only while that paper is still the one open. */
 interface Session { paper: number; linkToken: string; auth: ShareAuth }
 
@@ -112,8 +102,9 @@ function failureReason(error: unknown, doing: 'save' | 'delete' | 'name' | 'load
 const sendFailure = (reason: string) => (reason ? `${t('Could not send your comments.')} ${reason}` : t('Could not send your comments.'));
 
 const signedOutMessage = () => t('You were signed out. Sign in again to edit your comments.');
-const signInFailedMessage = () => t('Sign-in did not complete. Please try again.');
 
+const popupsBlocked = () => t('Allow pop-ups for Papilot to open a window.');
+const signInUnavailable = () => t('Sign-in is not available in this browser.');
 const unstoredMessage = () => t("This browser is not keeping site data, so your comments can't be edited after you close this tab.");
 
 /** The text of the new note being written on the PDF. */
@@ -126,8 +117,6 @@ export function ShareApp() {
   useLanguage();
   const theme = useShareTheme();
 
-  // How the reviewer came back from signing in, if they did. Read first: it puts the link back in the address.
-  const [arrival] = useState(signInArrival);
   const [token, setToken] = useState<string | null>(() => readTokenFromHash(window.location.hash));
   const tokenRef = useRef(token);
   tokenRef.current = token;
@@ -151,27 +140,10 @@ export function ShareApp() {
   // A comment to open on the pages of the version that is about to show.
   const revealRef = useRef<string | null>(null);
   const [reviewer, setReviewer, reviewerRef] = useLatest<Reviewer | null>(null);
-  // Whether the service offers sign-in, and the account this browser is signed in with. A session being made from
-  // the provider's answer replaces the stored one.
   const [signIn, setSignIn] = useState<ShareSignIn | null>(null);
-  const [account, setAccount, accountRef] = useLatest<SignedIn | null>(arrival?.code ? null : readAccount());
-  // Settles once the account is known: the provider's answer exchanged, or the stored session checked.
+  const [account, setAccount, accountRef] = useLatest<SignedIn | null>(readAccount());
   const bootRef = useRef<Promise<void> | null>(null);
-  // Set while the page leaves to sign in. Nothing asks whether to leave: what is unsaved travels with the trip.
-  const leavingRef = useRef(false);
-  const [leaving, setLeaving] = useState(false);
-  const leaveTimerRef = useRef(0);
-  /** The page that was leaving to sign in is still here: sign-in is offered again. */
-  const stayedFromSignIn = useCallback(() => {
-    // Said once per leaving: the wait for a page that came back early does not end the next one.
-    window.clearTimeout(leaveTimerRef.current);
-    leavingRef.current = false;
-    setLeaving(false);
-  }, []);
   const [hintDismissed, setHintDismissed] = useState(signInHintDismissed);
-  // A first comment that came back from signing in and is not saved yet. `saving`: its save, or the name it waits for, is under way.
-  const [resumed, setResumed, resumedRef] = useLatest<(PendingComment & { error?: string; saving?: boolean }) | null>(arrival?.pending ?? null);
-  const resumedTokenRef = useRef(token);
   // The reviewer's comments as the server last answered: the comment list, and each save's own answer since.
   const [comments, setComments, commentsRef] = useLatest<ShareGuestComment[]>([]);
   const [commentsLoad, setCommentsLoad, commentsLoadRef] = useLatest<CommentsLoadState>('ready');
@@ -222,8 +194,6 @@ export function ShareApp() {
   const nameRequestRef = useRef<object | null>(null);
   // A new comment waiting for the reviewer's name. Its composer stays busy until the name dialog settles this.
   const joinRef = useRef<{ resolve: () => void; reject: (error: Error) => void } | null>(null);
-  // That comment, under the clientId it will be saved with: signing in from the name dialog takes it along.
-  const waitingRef = useRef<PendingComment | null>(null);
   // Whether a note is being written on the PDF.
   const [pdfEditing, setPdfEditing, pdfEditingRef] = useLatest(false);
   // Edits begun in a comment's note on the PDF, by clientId. They outlive the note, which a tool or another comment closes.
@@ -267,10 +237,9 @@ export function ShareApp() {
   }, []);
 
   // Text the reviewer wrote that is not saved, read when something is about to replace the paper.
-  const unsavedTexts = useRef<(carried?: PendingComment | null) => string[]>(() => []);
-  // Whether anything the reviewer made is not saved: such text, or a comment that waits for a name or in its banner,
-  // which may have no text (a strike-through). `carried` is the one comment a trip to sign in takes along.
-  const unsavedWork = useRef<(carried?: PendingComment | null) => boolean>(() => false);
+  const unsavedTexts = useRef<() => string[]>(() => []);
+  // A comment waiting for a name may have no text (a strike-through).
+  const unsavedWork = useRef<() => boolean>(() => false);
   // Whether this visit saved something the author does not have yet.
   const unsentWork = useRef<() => boolean>(() => false);
 
@@ -302,10 +271,7 @@ export function ShareApp() {
     setNameError('');
     const waiting = joinRef.current;
     joinRef.current = null;
-    waitingRef.current = null;
-    // No message: the comment stays in its composer, as the reviewer left it. A trip to sign in keeps it too: the
-    // page may be on its way to the provider, and nothing says when it stays. What becomes of the comment here takes
-    // it off the trip: it is saved, discarded, or its composer closes.
+    // Dismissing the name dialog leaves the comment in its composer.
     waiting?.reject(new Error(''));
   }, []);
 
@@ -314,7 +280,6 @@ export function ShareApp() {
     const waiting = joinRef.current;
     if (!waiting) return;
     joinRef.current = null;
-    waitingRef.current = null;
     setNameDialog(null);
     waiting.resolve();
   }, []);
@@ -344,10 +309,8 @@ export function ShareApp() {
     // Nothing of this paper is left to send.
     setUnsentDeletions(0);
     visitRef.current = { comments: new Set(), deletions: 0 };
-    // A load that failed can be tried again, and the comment that came back from signing in is saved then.
-    if (next.kind !== 'error') setResumed(null);
     setScreen(next.kind === 'invalid' || next.kind === 'revoked' || next.kind === 'expired' ? { ...next, ...copies } : next);
-  }, [closeNameDialog, commentsRef, setBusy, setCards, setComments, setResumed, setShare, setShown, setUnsentDeletions, shareRef]);
+  }, [closeNameDialog, commentsRef, setBusy, setCards, setComments, setShare, setShown, setUnsentDeletions, shareRef]);
 
   /** Forgets a session the service no longer knows. What is on screen stays; saving it needs a new sign-in. */
   const dropAccount = useCallback((sessionToken: string | undefined) => {
@@ -370,8 +333,7 @@ export function ShareApp() {
     const code = error instanceof ShareApiError ? error.code : 'unknown';
     if (code === 'signed_out') {
       dropAccount(session.auth?.sessionToken);
-      // Signing in leaves the page, and text in an editor does not come along: the reviewer is told to keep it.
-      return session.paper !== paperRef.current ? 'ended' : doing === 'save' ? t('You were signed out. Copy your text before you sign in again.') : signedOutMessage();
+      return session.paper !== paperRef.current ? 'ended' : signedOutMessage();
     }
     let ended: 'invalid' | 'revoked' | 'expired' | null = code === 'revoked' || code === 'expired' ? code : null;
     let outcome: 'missing' | string = failureReason(error, doing);
@@ -551,32 +513,12 @@ export function ShareApp() {
     }
   }, [accountRef, dropAccount, setAccount]);
 
-  // Once per page: turns the provider's answer into a session, and asks the service whether it offers sign-in and
-  // whether the stored session still lives.
+  // Check the stored session and ask whether the service offers sign-in once per page.
   useEffect(() => {
     if (bootRef.current) return;
-    bootRef.current = (async () => {
-      const stored = accountRef.current;
-      const offered = fetchAccount(stored?.sessionToken).catch(() => null);
-      if (arrival?.code) {
-        try {
-          const created = await createSession(arrival.code, arrival.verifier);
-          const previous = readAccount();
-          const next: SignedIn = { sessionToken: created.sessionToken, name: created.account.name, email: created.account.email };
-          writeAccount(next);
-          setAccount(next);
-          if (previous && previous.sessionToken !== next.sessionToken) void deleteSession(previous.sessionToken).catch(() => undefined);
-        } catch {
-          setNotice(signInFailedMessage());
-        }
-      } else if (arrival?.failed) {
-        setNotice(signInFailedMessage());
-      }
-      // Offline, or the service failing: sign-in is not offered for now, and the stored session is used as it is.
-      const view = await offered;
-      if (view) applyOffer(view, stored);
-    })();
-  }, [accountRef, applyOffer, arrival, setAccount]);
+    const stored = accountRef.current;
+    bootRef.current = fetchAccount(stored?.sessionToken).then(view => applyOffer(view, stored)).catch(() => undefined);
+  }, [accountRef, applyOffer]);
 
   // Opens the paper for the current link. Everything from the previous one is reset first, so nothing of it can show.
   useEffect(() => {
@@ -605,15 +547,12 @@ export function ShareApp() {
     setCommentsLoad('ready');
     setBusy({});
     setCards({});
-    // The first paper of the page has no earlier one, and may open with what became of signing in.
-    if (paper > 1) setNotice('');
+    setNotice('');
     setDeleted(null);
     setSelectedId('');
     setOutline([]);
     setSection(-1);
     setDrawerOpen(false);
-    // A comment that came back from signing in belongs to the paper it was written on.
-    if (token !== resumedTokenRef.current) setResumed(null);
     if (!token) {
       setScreen({ kind: 'missing_token' });
       return;
@@ -629,16 +568,11 @@ export function ShareApp() {
         setScreen({ kind: 'not_ready', title: view.title, authorName: view.authorName });
         return;
       }
-      // The latest version, unless a comment came back from signing in: it was written on the version the page then
-      // showed, which opens again. A newer one is then announced, as if it had just appeared.
-      const written = resumedRef.current?.mark.version;
-      const first = view.versions.some(version => version.version === written) ? written! : latest;
-      versionRef.current = first;
-      setKnownLatest(first);
+      versionRef.current = latest;
+      setKnownLatest(latest);
       const stored = readReviewer(view.shareId);
       setShare(view);
-      if (accountRef.current || arrival?.code) {
-        // Signed in, or about to be: who the reviewer is here comes from the service.
+      if (accountRef.current) {
         identifyRef.current = identify(paper, token, view.shareId);
       } else {
         setReviewer(stored);
@@ -647,8 +581,8 @@ export function ShareApp() {
           void loadComments();
         }
       }
-      const bytes = await fetchPdf(token, first, controller.signal);
-      if (paper === paperRef.current) setShown({ version: first, bytes });
+      const bytes = await fetchPdf(token, latest, controller.signal);
+      if (paper === paperRef.current) setShown({ version: latest, bytes });
     })().catch(error => {
       if (paper !== paperRef.current || (error instanceof DOMException && error.name === 'AbortError')) return;
       const code = error instanceof ShareApiError ? error.code : 'unknown';
@@ -657,7 +591,7 @@ export function ShareApp() {
       else endPaper({ kind: 'error', message: failureReason(error, 'load') });
     });
     return () => controller.abort();
-  }, [token, reloadTick, accountRef, arrival, closeNameDialog, endPaper, identify, loadComments, resumedRef, setBusy, setCards, setComments, setCommentsLoad, setResumed, setReviewer, setShare, setShown]);
+  }, [token, reloadTick, accountRef, closeNameDialog, endPaper, identify, loadComments, setBusy, setCards, setComments, setCommentsLoad, setReviewer, setShare, setShown]);
 
   // The share is the author's, so it is read again when the tab comes back to the reviewer and after a send: a newer
   // version may have been shared, or the link ended. A failure that says nothing about the link leaves the paper as it is.
@@ -717,8 +651,20 @@ export function ShareApp() {
     if (next?.sessionToken === accountRef.current?.sessionToken) return;
     setAccount(next);
     const open = shareRef.current, linkToken = tokenRef.current;
-    if (next && open && linkToken) identifyRef.current = identify(paperRef.current, linkToken, open.shareId);
-  }, [accountRef, identify, setAccount, shareRef]);
+    if (!next || !open || !linkToken) return;
+    setNotice(message => message === signedOutMessage() || message === signInUnavailable() || message === popupsBlocked() ? '' : message);
+    setSignInError('');
+    // A refused edit is still open. It can now be saved again without the old sign-out warning.
+    setCards(cards => Object.fromEntries(Object.entries(cards).map(([id, card]) =>
+      [id, card.error === signedOutMessage() ? { edit: card.edit } : card],
+    )));
+    identifyRef.current = identify(paperRef.current, linkToken, open.shareId);
+    // Resume only a save still waiting for a name. A dismissed dialog leaves its draft untouched.
+    if (!nameRequestRef.current) {
+      if (joinRef.current) settleJoin();
+      else setNameDialog(null);
+    }
+  }, [accountRef, identify, setAccount, setCards, settleJoin, shareRef]);
 
   // One browser is one reviewer: a reviewer another tab stored for this share (it joined, or renamed) is this tab's too,
   // and so is the account another tab signed in with.
@@ -732,20 +678,19 @@ export function ShareApp() {
       if (!stored || sameReviewer(stored, reviewerRef.current)) return;
       adoptReviewer(stored);
     };
-    // Back from the provider's page with this page as it was left (the browser kept it): nothing needs bringing
-    // back. The provider's page is one Forward away, so the trip stays for its answer.
     const onShow = (event: PageTransitionEvent) => {
-      if (!event.persisted) return;
-      stayedFromSignIn();
-      syncAccount();
+      if (event.persisted) syncAccount();
     };
     window.addEventListener('storage', onStorage);
+    // A suspended reader can regain focus before the storage event is delivered.
+    window.addEventListener('focus', syncAccount);
     window.addEventListener('pageshow', onShow);
     return () => {
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', syncAccount);
       window.removeEventListener('pageshow', onShow);
     };
-  }, [accountRef, adoptReviewer, reviewerRef, shareRef, stayedFromSignIn, syncAccount]);
+  }, [accountRef, adoptReviewer, reviewerRef, shareRef, syncAccount]);
 
   /** Starts a comment's request, or returns null while it has one in flight or the paper has no reviewer. */
   const begin = useCallback((clientId: string, kind: CommentBusy): Session | null => {
@@ -790,9 +735,6 @@ export function ShareApp() {
         begin(savedAs, 'saving');
         return true;
       });
-      // Saved, so a trip to sign in that still holds it (the page stayed, or came back) must not bring its old text
-      // back over an edit made since.
-      keepSignInTripComment(clientId);
       if (session.paper !== paperRef.current) return savedAs;
       // The author does not have what was just saved, so the foot no longer says that everything was sent.
       visitRef.current.comments.add(savedAs);
@@ -875,26 +817,26 @@ export function ShareApp() {
    * its name. Otherwise the name dialog asks who is commenting, and this waits for it; closing the dialog rejects
    * with no message, so the comment stays where it is.
    */
-  const ensureReviewer = useCallback(async (waiting: PendingComment) => {
+  const ensureReviewer = useCallback(async () => {
     if (reviewerRef.current) return;
     await bootRef.current;
     await identifyRef.current;
     if (reviewerRef.current) return;
-    const signedIn = accountRef.current;
-    if (!signedIn) {
+    if (!accountRef.current) {
       await new Promise<void>((resolve, reject) => {
         joinRef.current?.reject(new Error(''));
         joinRef.current = { resolve, reject };
-        waitingRef.current = waiting;
         setNameError('');
         setSignInError('');
         setNameDialog({ mode: 'join', remembered: storageWritable() });
       });
-      return;
+      await identifyRef.current;
+      if (reviewerRef.current) return;
     }
+    const signedIn = accountRef.current;
     const paper = paperRef.current;
     const linkToken = tokenRef.current;
-    if (!linkToken) throw new Error(t('Could not save'));
+    if (!linkToken || !signedIn) throw new Error(t('Could not save'));
     try {
       // The service answers with the account's participant here if it has one already, from another device.
       const joined = await createParticipant(linkToken, signedIn.name, signedIn.sessionToken);
@@ -929,14 +871,7 @@ export function ShareApp() {
       quote: normalizeQuote(quote),
       body: normalizeBody(comment),
     };
-    if (!reviewerRef.current) {
-      // The first comment asks who is commenting; it is saved once the reviewer has joined. Its clientId is chosen
-      // now, so that signing in from the name dialog can take the comment along and save it as the same one.
-      const place = markPlace(mark);
-      const waiting = { clientId: retryRef.current?.place === place ? retryRef.current.clientId : crypto.randomUUID(), mark };
-      retryRef.current = { place, clientId: waiting.clientId };
-      await ensureReviewer(waiting);
-    }
+    if (!reviewerRef.current) await ensureReviewer();
     const clientId = await createComment(mark);
     if (commentsRef.current.some(item => item.clientId === clientId)) setSelectedId(clientId);
   }, [commentsRef, createComment, ensureReviewer, reviewerRef]);
@@ -945,9 +880,6 @@ export function ShareApp() {
     setPdfEditing(editing);
     if (editing) return;
     editingDoneRef.current.splice(0).forEach(resolve => resolve());
-    // A composer that closed gave up its comment: a trip to sign in no longer brings it back, and the next one is a
-    // new comment.
-    if (retryRef.current) keepSignInTripComment(retryRef.current.clientId);
     retryRef.current = null;
   }, [setPdfEditing]);
 
@@ -1001,30 +933,15 @@ export function ShareApp() {
     }
   }, [accountRef, adoptReviewer, nameDialog, reviewerRef, setReviewer, settleFailure, shareRef]);
 
-  /**
-   * Sends the reviewer to the account provider. The page is left, so a first comment waiting for a name travels with
-   * the trip and is saved on the way back; other unsaved text would be lost, which is asked about first.
-   */
   const startSignIn = useCallback(async () => {
-    const linkToken = tokenRef.current;
-    if (!signIn || !linkToken || leavingRef.current) return;
-    const pending = waitingRef.current ?? (resumedRef.current && { clientId: resumedRef.current.clientId, mark: resumedRef.current.mark });
-    // One comment travels. Whatever else is unsaved does not: a second comment beside the one in the banner, a draft.
-    if ((Object.keys(busyRef.current).length || unsavedWork.current(pending || null)) && !window.confirm(t('Sign in now? Your unsaved text will be lost.'))) return;
-    leavingRef.current = true;
-    setLeaving(true);
-    const trip: SignInTrip = { state: randomSecret(16), verifier: randomSecret(32), linkToken, ...(pending ? { pending } : {}) };
-    const url = await signInUrl(signIn, trip, window.location.origin).catch(() => null);
-    if (!url || !writeSignInTrip(trip)) {
-      leavingRef.current = false;
-      setLeaving(false);
-      setSignInError(t('Sign-in is not available in this browser.'));
-      return;
-    }
-    window.location.assign(url);
-    // A navigation the reviewer stopped leaves this page as it is, and no event says so: sign-in is offered again.
-    leaveTimerRef.current = window.setTimeout(stayedFromSignIn, SIGN_IN_LEAVE_MS);
-  }, [busyRef, resumedRef, signIn, stayedFromSignIn]);
+    if (!signIn || accountRef.current) return;
+    setSignInError('');
+    const result = await openSignIn(signIn);
+    if (result === 'opened') return;
+    const message = result === 'blocked' ? popupsBlocked() : signInUnavailable();
+    if (nameDialog) setSignInError(message);
+    else setNotice(message);
+  }, [accountRef, nameDialog, signIn]);
 
   /** Signs out here and on the service. The reviewer's comments stay with the paper, under their account. */
   const signOut = useCallback(() => {
@@ -1040,7 +957,6 @@ export function ShareApp() {
     setComments([]);
     setCards({});
     setDeleted(null);
-    setResumed(null);
     setSelectedId('');
     pdfDraftsRef.current = {};
     setPdfDrafted(false);
@@ -1050,68 +966,13 @@ export function ShareApp() {
     setSendError('');
     setSendStopped(false);
     setSent(false);
-  }, [accountRef, busyRef, closeNameDialog, setAccount, setCards, setComments, setDeleted, setResumed, setReviewer]);
-
-  /**
-   * Saves the comment that came back from signing in: as the account when signing in worked, and otherwise once the
-   * reviewer gives a name, as it would have been. A failure keeps it, with the reason, to be saved again or discarded.
-   */
-  const saveResumed = useCallback(async () => {
-    const pending = resumedRef.current;
-    if (!pending || pending.saving) return;
-    setResumed({ clientId: pending.clientId, mark: pending.mark, saving: true });
-    try {
-      await ensureReviewer(pending);
-      const savedAs = await saveComment(pending.clientId, pending.mark);
-      setResumed(null);
-      // Opened where it is on the version on screen. On another version only, it is listed under that heading.
-      const saved = commentsRef.current.find(item => item.clientId === savedAs);
-      const place = saved && placeOn(saved, versionRef.current);
-      if (place) {
-        setSelectedId(savedAs);
-        showPlace(place.page, place.rect);
-      }
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      setResumed(current => current && { clientId: current.clientId, mark: current.mark, ...(reason ? { error: reason } : {}) });
-    }
-  }, [commentsRef, ensureReviewer, resumedRef, saveComment, setResumed, showPlace]);
-
-  // Once per load of the paper: a load that failed and was tried again saves the comment after all.
-  const resumeStartedRef = useRef(0);
-  useEffect(() => {
-    if (!share || !resumedRef.current || resumeStartedRef.current === paperRef.current) return;
-    resumeStartedRef.current = paperRef.current;
-    void saveResumed();
-  }, [resumedRef, saveResumed, share]);
-
-  // The comment that came back is saved, discarded or gone with its paper: a trip that is still open (the provider's
-  // page is one Forward away) no longer brings it. The banner's buttons, and the name dialog it opens, go away with
-  // what they did, and focus would be left on the page itself: it goes to the banner while the comment still waits,
-  // and to the comments button once it does not.
-  const resumedSaveRef = useRef<HTMLButtonElement>(null);
-  const hadResumedRef = useRef<string | null>(null);
-  useEffect(() => {
-    const had = hadResumedRef.current;
-    hadResumedRef.current = resumed?.clientId ?? null;
-    if (!had) return;
-    if (!resumed) keepSignInTripComment(had);
-    if (document.activeElement && document.activeElement !== document.body) return;
-    if (!resumed) toggleRef.current?.focus();
-    else if (!resumed.saving && !nameDialog) resumedSaveRef.current?.focus();
-  }, [nameDialog, resumed]);
+  }, [accountRef, busyRef, closeNameDialog, setAccount, setCards, setComments, setDeleted, setReviewer]);
 
   const openIdentity = useCallback(() => {
     setNameError('');
     setSignInError('');
     setNameDialog({ mode: reviewerRef.current ? 'rename' : 'account', remembered: true });
   }, [reviewerRef]);
-  // From the hint that offers an account: the account alone, so Enter does not rename the reviewer instead.
-  const openAccount = useCallback(() => {
-    setSignInError('');
-    setNameDialog({ mode: 'account', remembered: true });
-  }, []);
-
   const setCard = useCallback((clientId: string, next: CardState | null) => {
     setCards(({ [clientId]: _previous, ...rest }) => (next ? { ...rest, [clientId]: next } : rest));
   }, [setCards]);
@@ -1410,17 +1271,11 @@ export function ShareApp() {
     wasUnsettledRef.current = unsettled;
     if (was && !unsettled) setSendStopped(false);
   }, [unsettled]);
-  // Every text that is not saved, or, with `carried`, every one but the comment a trip to sign in takes along.
-  unsavedTexts.current = carried => {
+  unsavedTexts.current = () => {
     const edits = commentsRef.current.flatMap(({ clientId }) => [cardsRef.current[clientId]?.edit, pdfDraftsRef.current[clientId]].filter(edited));
-    // A comment that came back from signing in is in no editor: it counts until it is saved or discarded. The comment
-    // carried is that one, or else the new one whose composer is waiting for a name.
-    const banner = resumedRef.current;
-    const bannerCarried = Boolean(carried && banner && carried.clientId === banner.clientId);
-    return [...edits.map(edit => edit.text), carried && !bannerCarried ? '' : newNoteText(), bannerCarried ? '' : banner?.mark.body ?? ''].filter(text => text);
+    return [...edits.map(edit => edit.text), newNoteText()].filter(text => text);
   };
-  unsavedWork.current = carried => unsavedTexts.current(carried).length > 0
-    || [waitingRef.current, resumedRef.current].some(comment => comment !== null && comment.clientId !== carried?.clientId);
+  unsavedWork.current = () => unsavedTexts.current().length > 0 || joinRef.current !== null;
   // What this visit made and the author does not have: a comment it saved that is still pending, or a deletion of a
   // comment the author has. Comments left unsent by an earlier visit are not this visit's to ask about.
   unsentWork.current = () => (unsentDeletionsRef.current > 0 && visitRef.current.deletions > 0)
@@ -1428,14 +1283,11 @@ export function ShareApp() {
   // Leaving the page asks first while a save is in flight, text is not saved, or this visit's work is not sent. The
   // listener is there only when one of them may be so. Each change to what the visit made also changes the comments
   // or the count of deletions, so this is read again when it matters.
-  const mayAsk = Object.keys(busy).length > 0 || shownCards.some(card => edited(card.edit)) || pdfDrafted || pdfEditing || resumed !== null || nameDialog?.mode === 'join'
+  const mayAsk = Object.keys(busy).length > 0 || shownCards.some(card => edited(card.edit)) || pdfDrafted || pdfEditing || nameDialog?.mode === 'join'
     || sending || (unsentDeletions > 0 && visitRef.current.deletions > 0) || comments.some(comment => comment.pending && visitRef.current.comments.has(comment.clientId));
   useEffect(() => {
     if (!mayAsk) return;
     const ask = (event: BeforeUnloadEvent) => {
-      // Leaving to sign in was the reviewer's choice, made knowing what is unsaved. Signing in sends nothing, and
-      // what is saved is there on the way back.
-      if (leavingRef.current) return;
       if (Object.keys(busyRef.current).length || sendingRef.current || unsavedWork.current() || unsentWork.current()) event.preventDefault();
     };
     window.addEventListener('beforeunload', ask);
@@ -1530,21 +1382,6 @@ export function ShareApp() {
     </div>
   );
 
-  // The comment that came back from signing in, while nothing is saving it and no dialog asks for its name.
-  const resumedNode = resumed && !resumed.saving && !nameDialog && (
-    <div className="share-banner share-resumed" role="alert">
-      <Icon name="info" size={14}/>
-      <span>
-        {t('Your comment is not saved yet.')}{resumed.error ? ` ${resumed.error}` : ''}
-        {resumed.mark.body && <q>{resumed.mark.body}</q>}
-      </span>
-      <span className="share-banner-actions">
-        <button ref={resumedSaveRef} type="button" className="button secondary compact" onClick={() => void saveResumed()}>{t('Save comment')}</button>
-        <button type="button" className="button secondary compact" onClick={() => setResumed(null)}>{t('Discard')}</button>
-      </span>
-    </div>
-  );
-
   // A request can fail with the panel closed: an edit is also saved as it closes. The card, with the text and the
   // reason, is then out of sight.
   const failed = panelOpen ? undefined : shownCards.find(card => card.error && card.edit) ?? shownCards.find(card => card.error);
@@ -1611,7 +1448,7 @@ export function ShareApp() {
       onUndoDelete={handleUndoDelete}
       onLeave={handlePanelLeave}
       onIdentity={openIdentity}
-      onAccount={openAccount}
+      onSignIn={startSignIn}
       onClose={() => (narrow ? setDrawerOpen(false) : setSidebarOpen(false))}
     />
   );
@@ -1644,6 +1481,7 @@ export function ShareApp() {
         type="button"
         className={'icon-button share-comments-toggle' + (panelOpen ? ' active' : '')}
         data-notes-home="library"
+        data-keep-note-open={panelOpen ? undefined : true}
         aria-expanded={panelOpen}
         aria-label={panelLabel}
         title={panelLabel}
@@ -1659,7 +1497,6 @@ export function ShareApp() {
     <div className="share-app">
       {!(narrow && drawerOpen) && noticeNode}
       {!(narrow && drawerOpen) && versionNode}
-      {resumedNode}
       {failedNode}
 
       <div className="share-body">
@@ -1713,7 +1550,6 @@ export function ShareApp() {
         account={signIn || account ? {
           signedIn: account && (account.email ?? account.name),
           canSignIn: signIn !== null,
-          leaving,
           error: signInError,
           onSignIn: () => void startSignIn(),
           onSignOut: signOut,

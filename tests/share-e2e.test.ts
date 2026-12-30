@@ -514,13 +514,18 @@ test('a reviewer sends comments from the built viewer, the author\'s notes point
     await expect(cards.locator('.pdf-note-text')).toHaveText(['Which zebra do you mean?', 'Add a figure here.']);
     await expect(page.locator('.share-name-chip > span:last-child')).toHaveText('Prof. Ada');
 
-    // Signing in from the reviewer's name goes to the service's provider and back. The comments are the
-    // account's from then on, and the author sees the address with them.
+    // Only the new tab visits the provider. The original paper picks up the account and claims its guest.
     await page.locator('.share-name-chip').click();
+    const opened = page.context().waitForEvent('page');
     await name.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await page.getByLabel('Name').fill('Ada Byron');
-    await page.getByLabel('Email address').fill('ada@example.org');
-    await page.getByRole('button', { name: 'Sign in' }).click();
+    const login = await opened;
+    await login.getByLabel('Name').fill('Ada Byron');
+    await login.getByLabel('Email address').fill('ada@example.org');
+    const closed = login.waitForEvent('close');
+    await login.getByRole('button', { name: 'Sign in' }).click();
+    await closed;
+    await expect(name).not.toBeVisible();
+    await expect.poll(() => page.evaluate(id => localStorage.getItem('papilot-share:' + id), shareId)).toBeNull();
     await expect(cards.locator('.pdf-note-text')).toHaveText(['Which zebra do you mean?', 'Add a figure here.']);
     await expect(page.locator('.share-name-chip > span:last-child')).toHaveText('Prof. Ada');
     assert.equal(new URL(page.url()).search, '', 'the provider\'s answer is out of the address');

@@ -245,6 +245,8 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
       pressElsewhere.current?.();
       if (event.button !== 0) return;
       const path = event.composedPath();
+      // Account controls can open another tab while this note is still being written.
+      if (path.some(node => node instanceof view.Element && node.hasAttribute('data-keep-note-open'))) return;
       const leave = () => {
         if (!inline || !saveLabel) { void save('close', false); return; }
         pressElsewhere.current = afterPress(doc, () => void latestSave.current('close', false));

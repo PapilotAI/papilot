@@ -826,11 +826,6 @@
     "textHash": "126572e543f0b4ed6f6b924a12e662e8930e8310a19b7880fc8f36e27f5b2a3b",
     "model": "codex"
   },
-  "Discard": {
-    "revision": "3a25578a46345263fcabdb531b48b479792a6ccc60a019e7fbe61cceab267cfc",
-    "textHash": "e7f51b070effdbe91ef57e73bf05796afd5d6ab5c2b9b5bd0a02d3523dd9982a",
-    "model": "gemini-4-neon-medium"
-  },
   "Discard and close": {
     "revision": "ed1972089cfeee39c9049080feba86b7db492a6af34908447ab355f60802e90e",
     "textHash": "7e5590b331a28557196270a540e7c0b9344eb456e9861d50b2b56264769e4a91",
@@ -1746,7 +1741,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Opening sign-in…": {
-    "revision": "b27c3b42e08608cda7263b50fb52fb54bc3e8257e913901370229784a052be7a",
+    "revision": "547399e19b3960e86c756bfef370c0434658e8925525ea190d829ef59d704179",
     "textHash": "84085faf2aea35595e985c4fd13e8a983baceea4d0ad8ef99af35212ecb2d111",
     "model": "gemini-4-neon-medium"
   },
@@ -2435,11 +2430,6 @@
     "textHash": "7d80b5c74f074a8aef62e0f9e12e56801cec32fbda97dd6461b55635fdb1772b",
     "model": "gemini-4-argon-medium"
   },
-  "Sign in now? Your unsaved text will be lost.": {
-    "revision": "bb995e67f17a3def33201a47d4085f30f6260bb2554ca35fabc1f24eb6efa7e8",
-    "textHash": "3bdc0ab2c32c9814bcf2aedf41633a2e27a36e29b0de1e329ace40c5fa4d6ab3",
-    "model": "gemini-4-neon-medium"
-  },
   "Sign in or create a Papilot account to edit your comments on any device. The author sees your email address with them.": {
     "revision": "5fd8184d039df77ddefce9c66fca58780c2f513a486296f976b1b3f8fd287e9f",
     "textHash": "7c3801612449f10f8cd9c891035ff3016dd263f8bff38b89baa659e0addd684b",
@@ -2466,7 +2456,7 @@
     "model": "gemini-4-neon-medium"
   },
   "Sign-in did not complete. Please try again.": {
-    "revision": "51e3c356c805ed4cc5f2804461009b4e10bf524b34d64e7d524d6ead3d3140ef",
+    "revision": "e968f1989f3003060a0328a47573705dc0b6276b4518a74e2aab98ffabcb3c61",
     "textHash": "eaf37d3be54677f1d2a19de4414b3bf81b2fe3cc47f3dc39cc03898f2b1b94e5",
     "model": "gemini-4-neon-medium"
   },
@@ -2488,6 +2478,11 @@
   "Signed in to this remote workspace.": {
     "source": "c1fb23bd6e520c24348f8d4deef44ee4f2ba0534af3d8546766efe007791cba3",
     "translation": "8d138835e62d3f809118e686655f09f4be64f7cea6b7a9d37dc7c11b27cc5add"
+  },
+  "Signed in. You can close this tab.": {
+    "revision": "5f8d5e237d29373573c21a8bf92390c2eff16ba4ac3a7576f7304c86f8c04750",
+    "textHash": "e590786e5bc117f6ba639760ababb07e9b8b2581f99789933cbb2dfc56154905",
+    "model": "manual"
   },
   "Signed out": {
     "revision": "536963ef038e9c9764e2a23f12e6b3f6f0b176cbc69e9f0270e420bc29d6b2e7",
@@ -3110,6 +3105,11 @@
     "textHash": "a5384e38107b1709ac003f8c81da65ba12eba5021f56204d62cf0974b69e9f26",
     "model": "gemini-4-argon-medium"
   },
+  "When you sign in, the author sees your email with your comments.": {
+    "revision": "b2cf32a15fa9c78af4d25031dbfac60091dafe2a875dffb83699d61b4015535c",
+    "textHash": "473475ab02677e2f966edfa363e9bf322593a9d172781d1cdab825d1a766420e",
+    "model": "manual"
+  },
   "Where files differ": {
     "revision": "e9284212183715d9c9d08aa5fe5d7e50c5bbbf532e9c20afee69fabed0e1fa32",
     "textHash": "8a4ed4e6ae6f125455e91acc0e040234de3937cf831d5e1a948fa772d4515e35",
@@ -3150,11 +3150,6 @@
     "textHash": "a87f5fe21283f65ae5a862b386dc579d934fda6d1e96424c8834ba985e3dbecc",
     "model": "curated"
   },
-  "You were signed out. Copy your text before you sign in again.": {
-    "revision": "27e42835686db249fb1bda5484e6a52132fa76d407aa54c00fc2fd4dff247196",
-    "textHash": "bff2b3ce5f6423882a52c401e0fa193e32997b854ffe6ab43e322c806cdcef4d",
-    "model": "gemini-4-neon-medium"
-  },
   "You were signed out. Sign in again to edit your comments.": {
     "revision": "3a4ecadd92b1b036ff9029d3873627590f0554939cdfca1c1be6d7628a55759e",
     "textHash": "3233b746d41eff42e67c3acc627adab4633a756a2e1870f98ef38bb777fb74db",
@@ -3163,11 +3158,6 @@
   "Your account": {
     "revision": "8558bec8b2838413832f96e23458f4de1d02a0b8c442104edee919d68703e6dd",
     "textHash": "72f3de8d1f92c00ee7b6f9cae3c818ba4316f36e66308ba67f664dc3c4e243ed",
-    "model": "gemini-4-neon-medium"
-  },
-  "Your comment is not saved yet.": {
-    "revision": "1d47b050e3370befbf0ec841a4b444546d81e3654a2f037617caea67d0656fc2",
-    "textHash": "20e319a41b36bf37c1035a6cd03249298585cb588a92a38058ca0f15c5d8b438",
     "model": "gemini-4-neon-medium"
   },
   "Your comments can be edited in this browser only.": {

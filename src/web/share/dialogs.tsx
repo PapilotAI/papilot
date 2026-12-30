@@ -20,8 +20,6 @@ export interface AccountControls {
   /** The address (or, without one, the name) of the account signed in; null when signed out. */
   signedIn: string | null;
   canSignIn: boolean;
-  /** The page is on its way to the provider. */
-  leaving: boolean;
   /** Why signing in could not start. */
   error: string;
   onSignIn: () => void;
@@ -62,6 +60,7 @@ export function NameDialog({
   const hintId = useId();
   const errorId = useId();
   const accountId = useId();
+  const offerId = useId();
   const accountShown = !!account && (account.signedIn !== null || account.canSignIn);
   const title = mode === 'join' ? t('Your display name')
     : mode === 'account' ? t('Your account')
@@ -144,6 +143,7 @@ export function NameDialog({
   return (
     <dialog
       ref={dialogRef}
+      data-keep-note-open
       className="share-dialog"
       closedby="any"
       aria-labelledby={titleId}
@@ -230,18 +230,16 @@ export function NameDialog({
             ) : (
               // What an account is for, then the way to one: the text has the dialog's width, not what a button leaves of it.
               <div className="share-field-stack">
-                <p className="share-field-hint">{t('Sign in or create a Papilot account to edit your comments on any device. The author sees your email address with them.')}</p>
-                {/* aria-disabled keeps the button focusable while the page leaves; a second press does nothing then. */}
+                <p id={offerId} className="share-field-hint">{t('Sign in or create a Papilot account to edit your comments on any device. The author sees your email address with them.')}</p>
                 <button
                   ref={accountActionRef}
                   type="button"
-                  // Alone in the dialog it is the dialog's action; under the name it is the other choice.
-                  className={mode === 'account' ? 'button primary' : 'button secondary'}
+                  className="button secondary"
                   disabled={busy}
-                  aria-disabled={account.leaving ? 'true' : undefined}
-                  onClick={() => { if (!account.leaving) account.onSignIn(); }}
+                  aria-describedby={offerId}
+                  onClick={account.onSignIn}
                 >
-                  {account.leaving ? t('Opening sign-in…') : t('Sign in')}
+                  {t('Sign in')}
                 </button>
               </div>
             )}

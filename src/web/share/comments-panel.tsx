@@ -153,7 +153,7 @@ export function CommentsPanel({
   onUndoDelete,
   onLeave,
   onIdentity,
-  onAccount,
+  onSignIn,
   onDismissSignInHint,
   onClose,
 }: {
@@ -193,13 +193,15 @@ export function CommentsPanel({
   onLeave: () => void;
   /** Opens the dialog with the reviewer's name and account. */
   onIdentity: () => void;
-  onAccount: () => void;
+  onSignIn: () => void;
   onDismissSignInHint: () => void;
   onClose: () => void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const otherId = useId();
+  const offerId = useId();
+  const disclosure = t('When you sign in, the author sees your email with your comments.');
   // In the order they are listed, and so in the order of their numbers.
   const comments = [...here, ...elsewhere].map(item => item.comment);
   const leave = useRef(onLeave);
@@ -294,12 +296,12 @@ export function CommentsPanel({
         <h2 ref={titleRef} tabIndex={-1}>{t('Your comments')}</h2>
         <div className="pdf-reading-notes-actions">
           {reviewer ? (
-            <button type="button" className="share-name-chip" title={identityLabel} aria-label={identityLabel} onClick={onIdentity}>
+            <button type="button" data-keep-note-open className="share-name-chip" title={identityLabel} aria-label={identityLabel} onClick={onIdentity}>
               <NoteAuthorAvatar author={reviewer}/>
               <span>{reviewer.name}</span>
             </button>
           ) : canSignIn && (
-            <button type="button" className="button secondary compact" onClick={onIdentity}>{t('Sign in')}</button>
+            <button type="button" className="button secondary compact" data-keep-note-open aria-describedby={offerId} onClick={onSignIn}>{t('Sign in')}</button>
           )}
           <button type="button" className="icon-button" aria-label={t('Close comments')} title={t('Close comments')} onClick={onClose}>
             <Icon name="close" size={16}/>
@@ -341,6 +343,7 @@ export function CommentsPanel({
           <div className="share-comments-empty">
             {loadState !== 'loading' && <span className="share-comments-empty-icon" aria-hidden="true"><Icon name="notes" size={16}/></span>}
             <p>{loadState === 'loading' ? t('Loading…') : t('Select text or use a marking tool to leave a comment.')}</p>
+            {canSignIn && <p id={offerId}>{disclosure}</p>}
           </div>
         )}
       </div>
@@ -378,8 +381,8 @@ export function CommentsPanel({
           {sent && <p ref={sentRef} tabIndex={-1} className="share-sent" role="status"><Icon name="check" size={14}/>{t('Sent to the author.')}</p>}
           {signInHint && (
             <div className="share-sign-in-hint">
-              <span>{t('Your comments can be edited in this browser only.')}</span>
-              <button type="button" className="button secondary compact" onClick={onAccount}>{t('Sign in')}</button>
+              <span id={offerId}>{t('Your comments can be edited in this browser only.')} {disclosure}</span>
+              <button type="button" className="button secondary compact" data-keep-note-open aria-describedby={offerId} onClick={onSignIn}>{t('Sign in')}</button>
               <button
                 type="button"
                 className="icon-button"
