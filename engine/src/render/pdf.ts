@@ -288,13 +288,12 @@ function readGlyphs(
         last.text += value;
         continue;
       }
-      const { size, up, inkUp, oblique } = metric,
+      const { size, inkUp } = metric,
         hanging = inkUp && hangingBaseline(origin, ink, size, inkUp),
-        across = Math.abs(up[0]) > 0.5 ? 0 : 1,
-        tall = !!hanging || (!oblique && ink[across + 2] - ink[across] > size);
+        across = inkUp && Math.abs(inkUp[0]) > 0.5 ? 0 : 1,
+        tall = !!hanging || (!!inkUp && ink[across + 2] - ink[across] > size);
       let rect = ink;
-      if (!hanging) {
-        pdf.FPDFText_GetLooseCharBox(text, i, p);
+      if (!hanging && pdf.FPDFText_GetLooseCharBox(text, i, p)) {
         const box = view(p);
         const loose = transform(matrix, [
           box.getFloat32(0, true), box.getFloat32(4, true),
@@ -302,7 +301,9 @@ function readGlyphs(
         ]);
         // Without font metrics PDFium returns the ink box here too.
         if (loose.some((v, j) => Math.abs(v - ink[j]) > 0.01)) {
-          rect = union(letterBox(origin, loose, metric), ink);
+          // Measure gaps between letter advances. A slanted stroke can lean
+          // into the next word without closing the space between the two.
+          rect = letterBox(origin, loose, metric);
           // A tall standing glyph still occupies its full advance. Using
           // just the ink along the line would insert spaces around thin bars.
           if (tall) {
@@ -1841,8 +1842,9 @@ function extract(
         shape = shapes[i],
         appearance = finalizeLayers(layers[i]);
       if (!shape || appearance === null) continue;
-      const charRect = shape.bbox ? union(c.rect, shape.bbox) : c.rect,
-        charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink;
+      // Selection and highlights must also cover ink outside the advance.
+      const charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink,
+        charRect = union(c.rect, charInk);
       const last = previous,
         dx = last ? c.origin[0] - last.origin[0] : 0,
         dy = last ? c.origin[1] - last.origin[1] : 0,

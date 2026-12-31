@@ -416,6 +416,46 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
   });
 });
 
+it("marks only the raised limit of a standing integral on a sloping baseline", () => {
+  const integral = (limit: number) => new PdfDocument(pdfBytes([
+    `BT /F 10 Tf 1 0.01 0 1 100 150 Tm <F2> Tj 4 Ts (${limit}) Tj ET`,
+  ], [600, 600], "Symbol"));
+  const before = integral(2), after = integral(3);
+  try {
+    const positions = [{ page: 0, clip: before.page(0).bounds, label: "" }],
+      changes = textChanges(before, after, positions, positions);
+    for (const [sheet, marks] of [[before.page(0), changes.old_marks], [after.page(0), changes.new_marks]] as const) {
+      expect(marks[0].map((m) => m.rect)).toEqual([sheet.lines[0].chars[1].rect]);
+    }
+  } finally {
+    before.close();
+    after.close();
+  }
+});
+
+it.each(["1 0 0.5 1", "1 0 -0.5 1", "-1 0 -0.5 -1", "0 1 -1 0.5"])(
+  "keeps word spaces when slanted ink crosses the gap (%s)",
+  (matrix) => {
+    // Quarter-em word spaces and a small gap inside the edited word.
+    const document = (word: string) => new PdfDocument(pdfBytes([
+      `BT /F 10 Tf ${matrix} 300 300 Tm [(BIG) -250 (${word.slice(0, 2)}) -40 (${word.slice(2)}) -250 (HERE)] TJ ET`,
+    ]));
+    const before = document("WORDS"), after = document("TERMS");
+    try {
+      const positions = [{ page: 0, clip: before.page(0).bounds, label: "" }],
+        changes = textChanges(before, after, positions, positions);
+      expect(changes.edits).toEqual([{ old: "WORDS", new: "TERMS", truncated: false }]);
+      expect(before.page(0).lines[0].text).toBe("BIG WORDS HERE");
+      expect(after.page(0).lines[0].text).toBe("BIG TERMS HERE");
+      expect(changes.old_marks[0].map((m) => m.rect)).toEqual([before.page(0).words[1].rect]);
+      expect(changes.new_marks[0].map((m) => m.rect)).toEqual([after.page(0).words[1].rect]);
+    } finally {
+      before.close();
+      after.close();
+    }
+  },
+);
+
 it("keeps a strongly slanted word's highlight off the line above", () => {
   const document = (word: string) => new PdfDocument(pdfBytes([
     `BT /F 10 Tf 150 162 Td (top line here) Tj ET BT /F 10 Tf 1 0 1.2 1 150 150 Tm (${word}) Tj ET`,
