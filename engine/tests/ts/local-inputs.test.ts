@@ -459,7 +459,11 @@ it.skipIf(!tex)("follows TeX's native directory order and case rules for recursi
   try {
     for (const folder of ["a/first", "b"]) f.write("paper/figures/" + folder + "/Plot.pdf", folder);
     const name = insensitive ? "plot.pdf" : "Plot.pdf", cwd = path.join(f.root, "paper");
-    const hit = processTools.run("kpsewhich", ["--path=./figures//", name], { cwd }).stdout.toString().trim();
+    // On Linux kpsewhich strips trailing slashes from --path. Use the
+    // document's TEXINPUTS search so the recursive // reaches kpathsea.
+    const hit = processTools.run("kpsewhich", ["--format=tex", name], {
+      cwd, env: { ...process.env, TEXINPUTS: "./figures//" },
+    }).stdout.toString().trim();
     expect(hit).toBeTruthy();
     const actual = fs.realpathSync.native(path.resolve(cwd, hit));
     expect(await eligible(f.repo, loadProject(f.root), ["figures//" + name])).toEqual([path.relative(cwd, actual).split(path.sep).join("/")]);
