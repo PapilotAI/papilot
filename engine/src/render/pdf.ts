@@ -108,6 +108,7 @@ interface Glyph extends Character {
   cell: Rect;
   ink: Rect;
   size: number;
+  spacingEm: number;
   space: boolean;
 }
 
@@ -159,6 +160,8 @@ function baselineGap(a: Glyph, b: Glyph, ux: number, uy: number, step: number) {
 
 interface TextMetrics {
   size: number;
+  /** A gap scales with the advance when the text is condensed. */
+  spacingEm: number;
   dir: [number, number];
   /** Across the reading direction, towards the ascenders. */
   up: [number, number];
@@ -180,10 +183,11 @@ const isOblique = ([x, y]: [number, number]) => Math.abs(x) > 1e-3 && Math.abs(y
 function letterBox(
   origin: [number, number],
   loose: Rect,
+  ink: Rect,
   { size, dir, up, stroke, oblique }: TextMetrics,
 ): Rect {
   const det = dir[0] * stroke[1] - dir[1] * stroke[0];
-  if (Math.abs(det) < 1e-3) return loose;
+  if (Math.abs(det) <= 1e-3) return loose;
   const x = (loose[0] + loose[2]) / 2 - origin[0],
     y = (loose[1] + loose[3]) / 2 - origin[1],
     centre = (x * stroke[1] - y * stroke[0]) / det, // of the advance
@@ -207,10 +211,20 @@ function letterBox(
     em = size * Math.abs(rise),
     bottom = Math.max(Math.min(a, b), -em * 0.25),
     top = Math.min(Math.max(a, b), em * 0.85);
-  return transform(
+  const cell = transform(
     [dir[0], dir[1], up[0], up[1], origin[0], origin[1]],
     [centre - half, bottom, centre + half, top],
   );
+  // PDFium can extend the advance up to the ink of an italic glyph.
+  // Undo the shear at that edge using the ink's own height.
+  if (!oblique) {
+    const lean = stroke[along] / stroke[across],
+      start = (ink[across] - origin[across]) * lean,
+      end = (ink[across + 2] - origin[across]) * lean;
+    cell[along] = Math.min(cell[along], ink[along] - Math.min(start, end));
+    cell[along + 2] = Math.max(cell[along + 2], ink[along + 2] - Math.max(start, end));
+  }
+  return cell;
 }
 
 /** Font size and the reading and ascent directions are shared by every
@@ -243,7 +257,11 @@ function textMetrics(objects: PageObject[]) {
         // A sloping baseline can still have upright strokes. In that case
         // the ink box still distinguishes a hanging delimiter from a letter.
         inkUp = oblique ? (type3 || isOblique(stroke) ? null : stroke) : up;
-      metrics.set(id, { size: Math.abs(fontSize) * scale, dir, up, stroke, inkUp, oblique });
+      metrics.set(id, {
+        size: Math.abs(fontSize) * scale,
+        spacingEm: Math.abs(fontSize) * Math.min(length, scale),
+        dir, up, stroke, inkUp, oblique,
+      });
     }
   });
   return metrics;
@@ -311,7 +329,7 @@ function readGlyphs(
         ]);
         // Without font metrics PDFium returns the ink box here too.
         if (loose.some((v, j) => Math.abs(v - ink[j]) > 0.01)) {
-          cell = letterBox(origin, loose, metric);
+          cell = letterBox(origin, loose, ink, metric);
           // A tall standing glyph still occupies its full advance. Using
           // just the ink along the line would insert spaces around thin bars.
           if (tall) {
@@ -335,6 +353,7 @@ function readGlyphs(
         cell,
         ink,
         size,
+        spacingEm: metric.spacingEm,
         space,
         rect,
       });
@@ -615,6 +634,7 @@ function extract(
         cell: rect,
         ink: rect,
         size: rect[3] - rect[1],
+        spacingEm: rect[3] - rect[1],
         space: false,
       });
     }
@@ -698,7 +718,7 @@ function extract(
       return Math.abs(step) <= em * 0.9;
     }
     const along = Math.abs(dux) >= Math.abs(duy) ? 0 : 1;
-    return cellGap(a, b, along, dir[along]) <= em * TIGHT_GAP;
+    return cellGap(a, b, along, dir[along]) <= Math.max(a.spacingEm, b.spacingEm) * TIGHT_GAP;
   };
   const mergeRuns = (items: PreparedRun[], sameOriginOnly: boolean) => {
     const out: PreparedRun[] = [];
@@ -1889,11 +1909,12 @@ function extract(
         const wordGap = shifted && !oblique && Math.abs(lean - previousLean) < 1e-3
           ? gap - dir[along] * lean * (across ? dy : dx)
           : gap;
-        // PDFium can generate spaces at a font change. Allow for rounding
-        // and, when the baseline changes, the small gap TeX leaves after a script.
-        const minGap = oblique ? 0 : tolerance + (shifted ? em * TIGHT_GAP : 0);
+        // PDFium can generate spaces at a font change. Allow for italic
+        // correction and the small gap TeX leaves after a script.
+        const spacingEm = Math.max(last.spacingEm, c.spacingEm),
+          minGap = oblique ? 0 : spacingEm * (shifted ? TIGHT_GAP + LEVEL_TOLERANCE : TIGHT_GAP);
         if (
-          (c.space || (!oblique && wordGap > em * 0.2)) &&
+          (c.space || (!oblique && wordGap > spacingEm * 0.2)) &&
           last.text.trim() &&
           c.text.trim() &&
           wordGap > minGap

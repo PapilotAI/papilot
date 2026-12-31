@@ -374,7 +374,7 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
   });
 
   it("distinguishes slanted scripts and math font changes from word spaces", () => {
-    const scripts = [[180, 0], [180, 0.2], [270, 0.3], [90, -0.5], [0, 0.5], [180, -0.5]];
+    const scripts = [[180, 0], [180, 0.2], [270, 0.3], [90, -0.5], [0, 0.5], [180, -0.5], [0, -0.5]];
     const document = compile("scripts", String.raw`\documentclass{article}
 \usepackage{graphicx}
 \pagestyle{empty}
@@ -384,7 +384,8 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
 ${scripts.map(([angle, slant]) => String.raw`\rotatebox{${angle}}{\begin{minipage}{300pt}
 \slanted{${slant}}{\sample}\\
 \slanted{${slant}}{\tiny\sample}\\
-\slanted{${slant}}{Compute $f(x)$ and $g(x)$ here.}
+\slanted{${slant}}{Compute $f(x)$ and $g(x)$ here.}\\
+\slanted{${slant}}{$V(x)$ and $P(Y)$ and $V$-test.}
 \end{minipage}}\clearpage`).join("\n")}
 \end{document}
 `);
@@ -393,10 +394,11 @@ ${scripts.map(([angle, slant]) => String.raw`\rotatebox{${angle}}{\begin{minipag
         const page = document.page(i),
           sample = "Water H2O and carbon CO2 here. H2O and CO2 here.";
         expect(page.lines.map((line) => line.text), matrix.join(", ")).toEqual([
-          sample, sample, "Compute f(x) and g(x) here.",
+          sample, sample, "Compute f(x) and g(x) here.", "V(x) and P(Y) and V-test.",
         ]);
         expect(page.search("H2O")).toHaveLength(4);
         expect(page.search("f(x)")).toHaveLength(1);
+        expect(page.search("V(x)")).toHaveLength(1);
       }
     } finally {
       document.close();
@@ -489,9 +491,12 @@ it.each(["1 0 0.5 1", "1 0 -0.5 1", "-1 0 -0.5 -1", "0 1 -1 0.5"])(
 it("preserves tight word spaces in horizontally compressed text", () => {
   const document = new PdfDocument(pdfBytes([
     "BT /F 10 Tf 50 Tz 100 150 Td [(BIG) -150 (WORD)] TJ ET",
+    "BT /F 10 Tf 60 Tz 100 150 Td (CO) Tj /F 7 Tf -3.5 Ts (2) Tj /F 10 Tf 0 Ts [-180 (here)] TJ ET",
   ]));
   try {
     expect(document.page(0).text()).toBe("BIG WORD");
+    expect(document.page(1).text()).toBe("CO2 here");
+    expect(document.page(1).search("CO2 here")).toHaveLength(1);
   } finally {
     document.close();
   }
