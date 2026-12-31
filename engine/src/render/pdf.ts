@@ -113,6 +113,7 @@ interface Glyph extends Character {
 
 const baseline = (c: Glyph) => c.hanging ?? c.origin;
 const LEVEL_TOLERANCE = 0.02; // em, allowing for rounding of PDF positions
+const TIGHT_GAP = 0.1; // em, below PDFium's generated-space threshold
 
 // A slanted stroke can lean into the next word without closing the space.
 const cellGap = (a: Glyph, b: Glyph, axis: number, direction: number) =>
@@ -697,7 +698,7 @@ function extract(
       return Math.abs(step) <= em * 0.9;
     }
     const along = Math.abs(dux) >= Math.abs(duy) ? 0 : 1;
-    return cellGap(a, b, along, dir[along]) <= em * 0.1;
+    return cellGap(a, b, along, dir[along]) <= em * TIGHT_GAP;
   };
   const mergeRuns = (items: PreparedRun[], sameOriginOnly: boolean) => {
     const out: PreparedRun[] = [];
@@ -1839,6 +1840,7 @@ function extract(
       prepared = prepared.filter((_, i) => !dropIndices.has(i));
   }
   let previous: Glyph | undefined,
+    previousLean = 0,
     word: Word | undefined,
     wordAnchored = false;
   for (const item of prepared) {
@@ -1846,7 +1848,9 @@ function extract(
     const { matrix: m } = object;
     const [ux, uy] = dir,
       oblique = isOblique(dir),
-      along = Math.abs(m[0]) >= Math.abs(m[1]) ? 0 : 1;
+      along = Math.abs(m[0]) >= Math.abs(m[1]) ? 0 : 1,
+      across = 1 - along,
+      lean = m[2 + across] ? m[2 + along] / m[2 + across] : 0;
     const [firstVisible, lastVisible] = visibleSpan(run, shapes, clipped);
     for (let i = firstVisible; i <= lastVisible; i++) {
       const c = run[i],
@@ -1860,8 +1864,11 @@ function extract(
         dy = last ? c.origin[1] - last.origin[1] : 0,
         step = ux * dx + uy * dy,
         perp = last ? baselineGap(last, c, ux, uy, step) : 0,
-        gap = !last ? 0 : oblique ? step : cellGap(last, c, along, dir[along]),
-        em = Math.max(last?.size ?? 0, c.size);
+        em = Math.max(last?.size ?? 0, c.size),
+        tolerance = em * LEVEL_TOLERANCE,
+        script = last && perp > tolerance &&
+          (last.tall || c.tall || Math.abs(last.size - c.size) > tolerance),
+        gap = !last ? 0 : oblique ? step : cellGap(last, c, along, dir[along]);
       let line = lines.at(-1);
       // Keep inline scripts together with their base, but split independent
       // columns even if PDFium emitted only a space across the gutter.
@@ -1877,16 +1884,23 @@ function extract(
         lines.push(line);
         word = undefined;
       } else {
+        // A shared shear moves a raised or lowered script along the line
+        // too. Compare advances at the same height, except when one font
+        // leans independently. TeX also leaves a small gap after a script.
+        const scriptStep = script && !oblique,
+          wordGap = scriptStep && Math.abs(lean - previousLean) < 1e-3
+            ? gap - dir[along] * lean * (across ? dy : dx)
+            : gap;
         if (
-          (c.space || (!oblique && gap > em * 0.2)) &&
+          (c.space || (!oblique && wordGap > em * 0.2)) &&
           last.text.trim() &&
           c.text.trim() &&
-          gap > 0
+          wordGap > (scriptStep ? em * TIGHT_GAP : 0)
         ) {
           const space: Rect = [...c.cell];
           if (!oblique) {
-            space[along] = Math.min(last.cell[along + 2], c.cell[along + 2]);
-            space[along + 2] = space[along] + gap;
+            space[along] = dir[along] < 0 ? c.cell[along + 2] : c.cell[along] - wordGap;
+            space[along + 2] = space[along] + wordGap;
           }
           line.chars.push({ text: " ", rect: space });
           line.text += " ";
@@ -1907,12 +1921,7 @@ function extract(
       else if (word) {
         // Keep one selectable word, but give scripts their own highlight
         // boxes. A lower limit joined to the operand can cover the upper one.
-        const tolerance = em * LEVEL_TOLERANCE;
-        if (
-          last &&
-          perp > tolerance &&
-          (last.tall || c.tall || Math.abs(last.size - c.size) > tolerance)
-        ) {
+        if (script) {
           (word.boxes ??= [word.rect]).push(charRect);
         } else if (word.boxes) {
           const box = word.boxes.length - 1;
@@ -1938,6 +1947,7 @@ function extract(
         words.push(word);
       }
       previous = c;
+      previousLean = lean;
     }
   }
   const visible = lines.filter((line) => line.text.trim());

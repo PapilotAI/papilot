@@ -373,6 +373,28 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
     }
   });
 
+  it("distinguishes the offset of a slanted script from a word space", () => {
+    const scripts = [[180, 0.2], [270, 0.3], [90, -0.5], [0, 0.5], [180, -0.5]];
+    const document = compile("scripts", String.raw`\documentclass{article}
+\usepackage{graphicx}
+\pagestyle{empty}
+\def\sample{Water H$_2$O and carbon CO$_2$ here. H$^2$O and CO$^2$ here.}
+\begin{document}
+${scripts.map(([angle, slant]) => String.raw`\rotatebox{${angle}}{\pdfsave\pdfsetmatrix{1 0 ${slant} 1}%
+\rlap{\sample}\pdfrestore\phantom{\sample}}\clearpage`).join("\n")}
+\end{document}
+`);
+    try {
+      for (const [i, matrix] of scripts.entries()) {
+        const page = document.page(i);
+        expect(page.text(), matrix.join(", ")).toBe("Water H2O and carbon CO2 here. H2O and CO2 here.");
+        expect(page.search("H2O")).toHaveLength(2);
+      }
+    } finally {
+      document.close();
+    }
+  });
+
   it.skipIf(!which("xelatex"))("keeps tall narrow bars searchable in rotated text", () => {
     const document = compile("bars", String.raw`\documentclass{article}
 \usepackage{graphicx,fontspec}
@@ -455,6 +477,18 @@ it.each(["1 0 0.5 1", "1 0 -0.5 1", "-1 0 -0.5 -1", "0 1 -1 0.5"])(
     }
   },
 );
+
+it("preserves a word space after a subscript when only the next font leans", () => {
+  const document = new PdfDocument(pdfBytes([
+    "BT /F 10 Tf 100 150 Td (H) Tj /F 7 Tf 7.22 -3.5 Td (2) Tj ET " +
+    "BT /F 10 Tf 1 0 0.2 1 113.612 150 Tm (O) Tj ET",
+  ]));
+  try {
+    expect(document.page(0).text()).toBe("H2 O");
+  } finally {
+    document.close();
+  }
+});
 
 it("keeps a strongly slanted word's highlight off the line above", () => {
   const document = (word: string) => new PdfDocument(pdfBytes([
