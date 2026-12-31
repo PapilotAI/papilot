@@ -1919,15 +1919,20 @@ function extract(
         // Remember that alignment until the text returns to its baseline.
         let wordGap = gap;
         if (shifted && !oblique) {
-          let aligned = Math.abs(gap) <= tolerance;
+          const projectedGap = gap - dir[along] * lean * (across ? dy : dx);
+          let aligned: boolean;
           if (script && baselineGap(script.base, c, ux, uy, step) <= tolerance) {
             aligned = script.aligned;
             script = undefined;
           } else {
+            // Ink can extend beyond the advance, so a script can overlap
+            // its base. Only undo the shear if that improves alignment.
+            aligned = Math.abs(gap) <= tolerance ||
+              (gap < 0 && Math.abs(gap) <= Math.abs(projectedGap));
             script = { base: last, aligned };
           }
           if (!aligned && Math.abs(lean - previousLean) < 1e-3)
-            wordGap -= dir[along] * lean * (across ? dy : dx);
+            wordGap = projectedGap;
         }
         const spacingEm = Math.max(last.spacingEm, c.spacingEm);
         // PDFium can generate spaces for the small gap TeX leaves after
