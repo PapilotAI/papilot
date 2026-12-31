@@ -103,6 +103,8 @@ interface Glyph extends Character {
   hanging: [number, number] | null;
   /** This glyph needs its own ink height instead of a normal line box. */
   tall: boolean;
+  /** The advance used for spacing. The visible rect also covers overhanging ink. */
+  cell: Rect;
   ink: Rect;
   size: number;
   space: boolean;
@@ -110,6 +112,12 @@ interface Glyph extends Character {
 
 const baseline = (c: Glyph) => c.hanging ?? c.origin;
 const LEVEL_TOLERANCE = 0.02; // em, allowing for rounding of PDF positions
+
+// A slanted stroke can lean into the next word without closing the space.
+const cellGap = (a: Glyph, b: Glyph, axis: number, direction: number) =>
+  direction < 0
+    ? a.cell[axis] - b.cell[axis + 2]
+    : b.cell[axis] - a.cell[axis + 2];
 
 /** TeX's extension fonts hang large operators, delimiters and radicals below
  *  their origin, which TeX raises towards the previous line. Return the text
@@ -292,7 +300,7 @@ function readGlyphs(
         hanging = inkUp && hangingBaseline(origin, ink, size, inkUp),
         across = inkUp && Math.abs(inkUp[0]) > 0.5 ? 0 : 1,
         tall = !!hanging || (!!inkUp && ink[across + 2] - ink[across] > size);
-      let rect = ink;
+      let cell = ink;
       if (!hanging && pdf.FPDFText_GetLooseCharBox(text, i, p)) {
         const box = view(p);
         const loose = transform(matrix, [
@@ -301,14 +309,12 @@ function readGlyphs(
         ]);
         // Without font metrics PDFium returns the ink box here too.
         if (loose.some((v, j) => Math.abs(v - ink[j]) > 0.01)) {
-          // Measure gaps between letter advances. A slanted stroke can lean
-          // into the next word without closing the space between the two.
-          rect = letterBox(origin, loose, metric);
+          cell = letterBox(origin, loose, metric);
           // A tall standing glyph still occupies its full advance. Using
           // just the ink along the line would insert spaces around thin bars.
           if (tall) {
-            rect[across] = ink[across];
-            rect[across + 2] = ink[across + 2];
+            cell[across] = ink[across];
+            cell[across + 2] = ink[across + 2];
           }
         }
       }
@@ -317,10 +323,12 @@ function readGlyphs(
         origin,
         hanging,
         tall,
+        cell,
         ink,
         size,
         space,
-        rect,
+        // Overprint matching and selection must include the leaning strokes.
+        rect: cell === ink ? ink : union(cell, ink),
       });
       space = false;
     }
@@ -596,6 +604,7 @@ function extract(
         hanging: null,
         tall: false,
         rect,
+        cell: rect,
         ink: rect,
         size: rect[3] - rect[1],
         space: false,
@@ -680,12 +689,8 @@ function extract(
         dux * (b.origin[0] - a.origin[0]) + duy * (b.origin[1] - a.origin[1]);
       return Math.abs(step) <= em * 0.9;
     }
-    const along = Math.abs(dux) >= Math.abs(duy) ? 0 : 1,
-      gap =
-        dir[along] < 0
-          ? a.rect[along] - b.rect[along + 2]
-          : b.rect[along] - a.rect[along + 2];
-    return gap <= em * 0.1;
+    const along = Math.abs(dux) >= Math.abs(duy) ? 0 : 1;
+    return cellGap(a, b, along, dir[along]) <= em * 0.1;
   };
   const mergeRuns = (items: PreparedRun[], sameOriginOnly: boolean) => {
     const out: PreparedRun[] = [];
@@ -1283,6 +1288,7 @@ function extract(
             prev.run[k] = {
               ...p,
               rect: union(p.rect, c.rect),
+              cell: union(p.cell, c.cell),
               ink: union(p.ink, c.ink),
             };
             prev.shapes[k] = {
@@ -1542,6 +1548,7 @@ function extract(
           target.run[k] = {
             ...p,
             rect: union(p.rect, c.rect),
+            cell: union(p.cell, c.cell),
             ink: union(p.ink, c.ink),
           };
           target.shapes[k] = {
@@ -1765,10 +1772,7 @@ function extract(
             const prevSlot = c.sortedNonSpaces[i - 1],
               gap = c.oblique
                 ? curSlot.pos - prevSlot.pos
-                : c.axisSign > 0
-                  ? curSlot.glyph.rect[c.axis] - prevSlot.glyph.rect[c.axis + 2]
-                  : prevSlot.glyph.rect[c.axis] -
-                    curSlot.glyph.rect[c.axis + 2];
+                : cellGap(prevSlot.glyph, curSlot.glyph, c.axis, c.axisSign);
             if (gap > segMaxGap) flush();
           }
           segRuns.add(curSlot.runIdx);
@@ -1842,21 +1846,14 @@ function extract(
         shape = shapes[i],
         appearance = finalizeLayers(layers[i]);
       if (!shape || appearance === null) continue;
-      // Selection and highlights must also cover ink outside the advance.
-      const charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink,
-        charRect = union(c.rect, charInk);
+      const charRect = shape.bbox ? union(c.rect, shape.bbox) : c.rect,
+        charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink;
       const last = previous,
         dx = last ? c.origin[0] - last.origin[0] : 0,
         dy = last ? c.origin[1] - last.origin[1] : 0,
         step = ux * dx + uy * dy,
         perp = last ? baselineGap(last, c, ux, uy, step) : 0,
-        gap = !last
-          ? 0
-          : oblique
-            ? step
-            : dir[along] < 0
-              ? last.rect[along] - c.rect[along + 2]
-              : c.rect[along] - last.rect[along + 2],
+        gap = !last ? 0 : oblique ? step : cellGap(last, c, along, dir[along]),
         em = Math.max(last?.size ?? 0, c.size);
       let line = lines.at(-1);
       // Keep inline scripts together with their base, but split independent
@@ -1881,7 +1878,7 @@ function extract(
         ) {
           const space: Rect = [...c.rect];
           if (!oblique) {
-            space[along] = Math.min(last.rect[along + 2], c.rect[along + 2]);
+            space[along] = Math.min(last.cell[along + 2], c.cell[along + 2]);
             space[along + 2] = space[along] + gap;
           }
           line.chars.push({ text: " ", rect: space });
