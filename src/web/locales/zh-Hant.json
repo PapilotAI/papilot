@@ -104,7 +104,6 @@
   "Address reviewers": "回覆審閱者",
   "Address these peer reviews for our manuscript. Map each comment, weakness, and question to the exact sections and lines of the paper, make targeted revisions where appropriate so I can review the before/after PDF diff, and draft a point-by-point rebuttal citing the verified manuscript sections and compiled page numbers. Report any concern that needs new experiments or my decision instead of inventing results.": "請針對這些同儕審查意見處理我們的手稿。將每條審查意見、缺點與問題對應到論文的具體章節與行號，在合適位置進行針對性修改（以便我透過前後 PDF 差異檢視），並起草逐點回覆（rebuttal），引用經核實的章節與編譯頁碼。凡涉及需要補充實驗或由我決定的事項，請直接回報，切勿捏造結果。",
   "Address {n} PDF notes": "處理 {n} 則 PDF 註解",
-  "Advanced": "進階",
   "After": "修改後",
   "After revision": "修改後",
   "Agent configuration": "智慧代理設定",

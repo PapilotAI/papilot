@@ -56,10 +56,10 @@
 }
 .voice-settings .settings-row { gap: 10px; flex-wrap: wrap; }
 .voice-settings .settings-row .settings-text { flex: 1 1 auto; min-width: min(150px, 100%); }
-@media (max-width: 480px) {
-  .voice-settings .settings-row:has(> .switch) { flex-flow: row nowrap; align-items: center; }
-  .voice-settings .settings-row .settings-text { flex-basis: auto; }
-}
+.voice-settings .settings-card .settings-row:has(> .switch) { flex-flow: row nowrap; align-items: center; }
+.voice-shortcut { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; inline-size: 100%; min-width: 0; }
+.voice-shortcut > .voice-test { padding: 0; }
+.voice-shortcut > select { flex: 1 1 8em; }
 .voice-settings :is(select,input:not([type="checkbox"]),textarea) {
   font: inherit;
   color: var(--text);
@@ -71,10 +71,11 @@
   min-width: 0;
   max-width: 100%;
 }
-.voice-settings :is(select,input:not([type="checkbox"])) { max-width: min(290px, 100%); }
+@media (min-width: 481px) {
+  .voice-settings :is(select,input:not([type="checkbox"]),.voice-shortcut) { max-width: min(290px, 100%); }
+}
 .voice-settings .voice-field { display: grid; gap: 6px; margin: 14px 0; }
 .voice-settings textarea { resize: vertical; width: 100%; }
-.voice-settings summary { cursor: pointer; font-weight: 500; margin-bottom: 10px; }
 .voice-test { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding-block: 6px 12px; }
 .voice-test progress { accent-color: var(--accent); max-width: 100%; }
 .voice-output { overflow-wrap: anywhere; }

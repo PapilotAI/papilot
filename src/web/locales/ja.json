@@ -104,7 +104,6 @@
   "Address reviewers": "査読者への対応",
   "Address these peer reviews for our manuscript. Map each comment, weakness, and question to the exact sections and lines of the paper, make targeted revisions where appropriate so I can review the before/after PDF diff, and draft a point-by-point rebuttal citing the verified manuscript sections and compiled page numbers. Report any concern that needs new experiments or my decision instead of inventing results.": "これらの査読コメントに基づいて原稿を対応してください。各コメント・弱点・質問を論文の正確な節と行に対応付け、適切な箇所にピンポイントの修正を加えて前後 PDF 差分で確認できるようにし、検証済みの節と組版ページ番号を引用した逐条リバッタル案を作成してください。追加実験や著者の判断が必要な点は、結果を捏造せずそのまま報告してください。",
   "Address {n} PDF notes": "{n} 件のPDF注釈に対応",
-  "Advanced": "詳細設定",
   "After": "変更後",
   "After revision": "修正後",
   "Agent configuration": "エージェントの構成",

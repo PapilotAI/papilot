@@ -104,7 +104,6 @@
   "Address reviewers": "Auf Gutachter eingehen",
   "Address these peer reviews for our manuscript. Map each comment, weakness, and question to the exact sections and lines of the paper, make targeted revisions where appropriate so I can review the before/after PDF diff, and draft a point-by-point rebuttal citing the verified manuscript sections and compiled page numbers. Report any concern that needs new experiments or my decision instead of inventing results.": "Bearbeite diese Gutachten für unser Manuskript. Ordne jeden Kommentar, jede Schwäche und jede Frage den genauen Abschnitten und Zeilen zu, nimm gezielte Änderungen vor, damit ich den Vorher-/Nachher-PDF-Vergleich prüfen kann, und entwirf eine punktweise Rebuttal-Antwort mit geprüften Abschnitten und gesetzten Seitenzahlen. Melde alle Punkte, die neue Experimente oder meine Entscheidung erfordern, statt Ergebnisse zu erfinden.",
   "Address {n} PDF notes": "{n} PDF-Anmerkungen bearbeiten",
-  "Advanced": "Erweitert",
   "After": "Nachher",
   "After revision": "Nach der Überarbeitung",
   "Agent configuration": "Agent-Konfiguration",

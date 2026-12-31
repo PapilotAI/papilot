@@ -95,7 +95,7 @@ await page.addInitScript(() => {
   };
 });
 fs.mkdirSync('test-results', { recursive: true });
-const shot = name => page.screenshot({ path: 'test-results/voice-' + name + '.png' });
+const shot = name => page.screenshot({ animations: 'disabled', path: 'test-results/voice-' + name + '.png' });
 const finished = () => expect.poll(() => page.evaluate(() => window.tracks.every(track => track.readyState === 'ended'))).toBe(true);
 const button = (root, name) => root.getByRole('button', { name, exact: true });
 async function start(root) {
@@ -120,10 +120,18 @@ try {
   await expect(form.getByText('Model ready. Press the microphone to record.')).toBeVisible();
   assert.equal(recognized, 0);
   await button(form, 'Voice input').click();
-  await expect(page.locator('.voice-settings')).toBeVisible();
-  await page.locator('.voice-settings summary').click();
-  await shot('settings');
   const settings = page.locator('.voice-settings');
+  const enabled = settings.getByRole('switch', { name: 'Voice input', exact: true });
+  await expect(settings).toBeVisible();
+  await expect(settings.getByText('Advanced', { exact: true })).toHaveCount(0);
+  await expect(button(settings, 'Dictation shortcut')).toBeVisible();
+  await expect(button(settings, 'Test microphone')).toBeVisible();
+  await expect(settings.getByLabel('Hardware')).toBeVisible();
+  await expect(settings.getByLabel('Unload when idle')).toBeVisible();
+  assert.equal(await page.evaluate(() => window.tracks.length), 0);
+  await shot('settings');
+  await settings.getByLabel('Hardware').scrollIntoViewIfNeeded();
+  await shot('settings-local');
   await button(settings, 'Compare models').click();
   await settings.getByLabel('Filter by language').selectOption('zh');
   await expect(settings.locator('.voice-models button')).toHaveCount(1);
@@ -136,9 +144,10 @@ try {
   await settings.getByLabel('Correction cue').fill('scratch that');
   await button(settings, 'Test model').click();
   await expect(button(settings, 'Stop')).toBeVisible();
-  await settings.locator('summary').click();
+  await enabled.uncheck();
   await finished();
-  await settings.locator('summary').click();
+  await expect(button(settings, 'Test microphone')).toHaveCount(0);
+  await enabled.check();
   await button(settings, 'Test microphone').click();
   await expect(button(settings, 'Stop')).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
@@ -399,6 +408,10 @@ try {
   });
   await button(fresh, 'Start dictation').click();
   await expect(settings.getByLabel('Transcribe with')).toHaveValue('device');
+  await expect(settings.getByLabel('Hardware')).toHaveCount(0);
+  await expect(button(settings, 'Dictation shortcut')).toBeVisible();
+  await expect(button(settings, 'Test microphone')).toBeVisible();
+  await shot('settings-mobile-dark');
   assert.equal(await page.evaluate(() => window.installs), 0);
   await button(settings, 'Use for dictation').click();
   await expect.poll(() => page.evaluate(() => window.installs)).toBe(1);

@@ -104,7 +104,6 @@
   "Address reviewers": "Répondre aux évaluateurs",
   "Address these peer reviews for our manuscript. Map each comment, weakness, and question to the exact sections and lines of the paper, make targeted revisions where appropriate so I can review the before/after PDF diff, and draft a point-by-point rebuttal citing the verified manuscript sections and compiled page numbers. Report any concern that needs new experiments or my decision instead of inventing results.": "Traite ces évaluations pour notre manuscrit. Associe chaque remarque, faiblesse et question aux sections et lignes exactes de l'article, apporte des révisions ciblées afin que je puisse examiner le diff PDF avant/après, et rédige une réponse point par point (rebuttal) citant les sections vérifiées et les numéros de page compilés. Signale tout point nécessitant de nouvelles expériences ou ma décision sans inventer de résultats.",
   "Address {n} PDF notes": "Traiter {n} annotations PDF",
-  "Advanced": "Avancé",
   "After": "Après",
   "After revision": "Après révision",
   "Agent configuration": "Configuration des agents",

@@ -7,21 +7,21 @@ Dictate instructions for a new task, a follow-up or a PDF note. Papilot inserts 
 1. Click the microphone in a task or PDF note. On the workspace computer, review the suggested model and download size, then select **Download model**. You can pick another model here. When setup finishes, press the microphone to start recording.
 2. For a remote workspace, choose a destination in **Settings → Voice input → Transcribe with** before you record. Papilot remembers the choice for this browser and environment. Switching environments cancels recording. There is no automatic fallback to another host or cloud provider.
 3. Use **Compare models** to filter the 64-model catalog by language. Speed estimates show the time to process 30 seconds of audio on reference hardware. Ratings and recommendations use the available language benchmarks. The workspace checks downloaded files against pinned checksums. It looks for matching files in the Hugging Face cache and Handy first. **Use existing** links a verified GGUF file from a local path or folder. Removing a link leaves the original in place.
-4. Under **Advanced**, move microphones up or down to rank them. The first connected one wins, including **System default**. **Test microphone** plays back up to ten seconds locally. **Test model** sends audio to the selected recognizer and skips cleanup.
+4. In **Settings → Voice input → Microphone**, move devices up or down to rank them. Papilot uses the first connected microphone, including **System default**. **Test microphone** plays back up to ten seconds locally. **Test model** sends audio to the selected recognizer and skips cleanup.
 
 In a browser, use HTTPS or localhost. If your microphone is disconnected, choose **System default** or another available input. On macOS, the experimental Typeless integration takes precedence for new PDF notes while enabled.
 
 ## Dictate and review
 
 - Click the microphone, speak and click Stop. You can edit the inserted text before submitting. To replace a phrase, select it before recording and leave the selection in place.
-- With the field focused, press **Ctrl+Shift+D** (**⌘+Shift+D** on Mac). Tap to toggle or hold to record until you release. Choose **Auto**, **Hold** or **Toggle** under **Advanced**. To change the keys, click the current shortcut and press the new combination. You can also do this under **Keyboard shortcuts**.
+- With the field focused, press **Ctrl+Shift+D** (**⌘+Shift+D** on Mac). Tap to toggle or hold to record until you release. Choose **Auto**, **Hold** or **Toggle** next to **Dictation shortcut** in **Settings → Voice input**. To change the keys, click the current shortcut and press the new combination. You can also do this under **Keyboard shortcuts**.
 - To submit directly, click the send button while recording. If you edit the draft while waiting for the transcript, check it and submit manually.
 - Press **Esc** to discard the recording. If you switch tabs within a project, a floating control keeps the recording tied to the original task draft. Stop there to insert the transcript without submitting it. Closing a PDF note or queued edit cancels its recording. Hiding the browser page also stops capture. If transcription fails, choose **Retry** to reuse the recording. Cancel to discard it.
 - Recording stops automatically after five minutes. Papilot buffers 16 kHz mono audio in memory for retries. Longer instructions can be dictated in parts.
 
 ## Recognition and privacy
 
-**Workspace computer** runs the model on the computer hosting Papilot. When you connect remotely, audio travels to that computer. Streaming can show partial text before you stop, depending on the model. **Advanced** lets you select automatic hardware placement, a specific available GPU or CPU, silence filtering and when to unload the model. Hovering over or focusing a configured microphone preloads the model unless you choose **Immediately**. **Unload now** frees idle model memory. Some models can translate speech into English.
+**Workspace computer** runs the model on the computer hosting Papilot. When you connect remotely, audio travels to that computer. The **Workspace computer** section lets you choose the hardware, filter silence and set when to unload the model. Leave **Hardware** on **Auto** or select a specific GPU or CPU. Streaming can show partial text before you stop, depending on the model. Hovering over or focusing a configured microphone preloads the model unless you choose **Immediately**. **Unload now** frees idle model memory. Some models can translate speech into English.
 
 **Apple Speech** runs locally on supported macOS 26+ desktop builds with the Apple speech helper. Choose a language and allow its assets to download. Apple Speech uses the dictionary only with cleanup and does not offer filler removal or silence filtering.
 

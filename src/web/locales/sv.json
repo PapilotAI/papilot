@@ -104,7 +104,6 @@
   "Address reviewers": "Bemöt granskare",
   "Address these peer reviews for our manuscript. Map each comment, weakness, and question to the exact sections and lines of the paper, make targeted revisions where appropriate so I can review the before/after PDF diff, and draft a point-by-point rebuttal citing the verified manuscript sections and compiled page numbers. Report any concern that needs new experiments or my decision instead of inventing results.": "Gå igenom dessa granskningsutlåtanden för vårt manuskript. Koppla varje kommentar, svaghet och fråga till exakta avsnitt och rader i artikeln, gör riktade ändringar så att jag kan granska PDF-jämförelsen före/efter, och skriv ett punkt-för-punkt-svar (rebuttal) med verifierade avsnitt och kompilerade sidnummer. Rapportera allt som kräver nya experiment eller mitt beslut i stället för att hitta på resultat.",
   "Address {n} PDF notes": "Åtgärda {n} PDF-anteckningar",
-  "Advanced": "Avancerat",
   "After": "Efter",
   "After revision": "Efter revidering",
   "Agent configuration": "Agentkonfiguration",

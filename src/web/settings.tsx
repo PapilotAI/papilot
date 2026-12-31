@@ -333,7 +333,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
             <input id="settings-effects" type="checkbox" role="switch" className="switch" aria-describedby="settings-effects-detail" checked={indirectChanges} onChange={event => void saveIndirectChanges(event.target.checked)}/>
           </div>
         </section></div>}
-        {resolvedPage === 'voice' && <VoiceSettings agents={modelDefaults.agents} expand={!!search}/>}
+        {resolvedPage === 'voice' && <VoiceSettings agents={modelDefaults.agents}/>}
         {resolvedPage === 'shortcuts' && <ShortcutSettings/>}
         {resolvedPage === 'quickNotes' && <QuickNoteSettings/>}
         {resolvedPage === 'about' && <AboutSettings onLicenses={() => goTo('licenses')}/>}

@@ -98,11 +98,6 @@
     "textHash": "ff732da63b13e6c678bf232f3324a59bb07fb263be5889f354dfb858c1ce6cb3",
     "model": "gemini-4-argon-medium"
   },
-  "Advanced": {
-    "revision": "50200812dc0d8b0d4500dd7725436f6cdf01a3be86ce1bf026162ad0574d13f7",
-    "textHash": "d6e61888b07853ea306f29467275f6718e7d8da499d514cc200e2a09834d7bc1",
-    "model": "gpt-6.3-astra"
-  },
   "All annotations in this PDF are already present": {
     "revision": "4b594ce97621f9922a624750d3dc888d18891fa8cd9b3a7135df555fd3556e7f",
     "textHash": "85f4a1ad0ee00f75a37d26e3ba4bca8940235617a5e19188ee84fd7234e5cb2e",

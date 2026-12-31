@@ -82,8 +82,7 @@ function TestMicrophone({ model }: { model: boolean }) {
   };
   const { save } = useContext(Voice)!;
   const order = rememberMicrophones(microphones(prefs), devices);
-  return <>
-    <Row label={t('Microphone')} detail={t('The first connected microphone is used.')}/>
+  return <div className="settings-card">
     <ol className="voice-devices">
       {order.map((entry, i) => {
         const key = microphoneEntryKey(entry);
@@ -107,20 +106,19 @@ function TestMicrophone({ model }: { model: boolean }) {
       {model && <button type="button" className="button secondary compact" onClick={() => void start(true)}>{t('Test model')}</button>}
     </>}</div>
     {text && <p className="voice-output" role="status">{text}</p>}
-  </>;
+  </div>;
 }
 
-interface PanelProps { agents: AgentOption[]; expand: boolean }
+interface PanelProps { agents: AgentOption[] }
 export function VoiceSettings(props: PanelProps) {
   const value = useContext(Voice);
   return value ? <PreferencesPanel key={value.scope} {...props}/> : null;
 }
 
-function PreferencesPanel({ agents, expand }: PanelProps) {
+function PreferencesPanel({ agents }: PanelProps) {
   const { prefs: p, api, save, project, projectWords, setProjectWords } = useContext(Voice)!;
   const [status, setStatus] = useState<VoiceStatus>(), [failure, fail] = useState(false), [pending, wait] = useState(false);
   const [secret, setSecret] = useState(''), [source, setSource] = useState(''), [showSource, link] = useState(false);
-  const [advanced, setAdvanced] = useState(expand);
   const [appleLocales, setApple] = useState<string[]>([]), [filter, setFilter] = useState('');
   const [compare, showComparison] = useState(false);
   const id = useId();
@@ -157,7 +155,6 @@ function PreferencesPanel({ agents, expand }: PanelProps) {
     const timer = setTimeout(() => void refresh(), status.download ? 850 : 5000);
     return () => clearTimeout(timer);
   }, [status]);
-  useEffect(() => { if (expand) setAdvanced(true); }, [expand]);
   const local = p.provider === 'local', native = usesDevice(p);
   const model = status?.models.find(m => m.id === p.model), download = status?.download;
   const usable = local ? status?.supported && model?.installed : native ? p.configured : status?.configured.includes(p.provider as VoiceCloud);
@@ -299,7 +296,17 @@ function PreferencesPanel({ agents, expand }: PanelProps) {
         {native && !p.configured && <div className="voice-test">
           <button type="button" className="button primary compact" disabled={pending || !(p.provider === 'apple' ? appleLocales.length : deviceSupported())} onClick={() => void prepare()}>{t('Use for dictation')}</button>
         </div>}
+        <Row label={t('Dictation shortcut')}>
+          <div className="voice-shortcut">
+            <DictationKey/>
+            <select aria-label={t('Dictation shortcut')} value={p.shortcut} onChange={e => save({ shortcut: e.target.value as Preferences['shortcut'] })}>
+              <option value="auto">{t('Auto')}</option><option value="hold">{t('Hold')}</option><option value="toggle">{t('Toggle')}</option>
+            </select>
+          </div>
+        </Row>
         {local && model?.supportsTranslation && toggle('translate', t('Translate to English'))}
+        {p.provider === 'xai' && toggle('filterSilence', t('Filter silence'))}
+        {p.provider !== 'apple' && toggle('fillers', t('Remove filler words'))}
         {toggle('cleanup', t('Clean up transcripts'), t('Send the transcript and surrounding draft to the cleanup model.'))}
         {p.cleanup && <>
           <Row label={t('Cleanup model')}>
@@ -317,29 +324,23 @@ function PreferencesPanel({ agents, expand }: PanelProps) {
       </>}
     </div></section>
     {p.enabled && <>
+      {supported && <section>
+        <h3 className="settings-section-title">{t('Microphone')}</h3>
+        <p className="settings-intro">{t('The first connected microphone is used.')}</p>
+        <TestMicrophone key={p.grant + p.provider + p.model + p.language} model={!!usable}/>
+      </section>}
+      {local && <section><h3 className="settings-section-title">{t('Workspace computer')}</h3><div className="settings-card">
+        <Row label={t('Hardware')}><select aria-label={t('Hardware')} value={p.acceleration} onChange={e => save({ acceleration: e.target.value as Preferences['acceleration'] })}><option value="auto">{t('Auto')}</option><option value="cpu">CPU</option>{status?.devices?.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select></Row>
+        <Row label={t('Unload when idle')}><select aria-label={t('Unload when idle')} value={p.unload} onChange={e => save({ unload: Number(e.target.value) })}>
+          <option value={0}>{t('Immediately')}</option>{[1, 5, 15].map(n => <option key={n} value={n * 60}>{n} min</option>)}
+        </select></Row>
+        {toggle('streaming', t('Streaming transcription'))}
+        {toggle('filterSilence', t('Filter silence'))}
+      </div></section>}
       <section><h3 className="settings-section-title">{t('Dictionary')}</h3><div className="settings-card">
         <label className="voice-field">{t('One term per line. Separate alternate spellings with |.')}<textarea rows={3} placeholder="LaTeX | lay tech" value={p.dictionary} onChange={e => save({ dictionary: e.target.value })}/></label>
         {project && <label className="voice-field">{t('Project dictionary')}<textarea rows={2} value={projectWords} onChange={e => setProjectWords(e.target.value)}/></label>}
       </div></section>
-      <details open={advanced} onToggle={e => setAdvanced(e.currentTarget.open)}><summary>{t('Advanced')}</summary><div className="settings-card">
-        <Row label={t('Dictation shortcut')}>
-          <DictationKey/>
-          <select aria-label={t('Dictation shortcut')} value={p.shortcut} onChange={e => save({ shortcut: e.target.value as Preferences['shortcut'] })}>
-            <option value="auto">{t('Auto')}</option><option value="hold">{t('Hold')}</option><option value="toggle">{t('Toggle')}</option>
-          </select>
-        </Row>
-        {!local && p.provider === 'xai' && toggle('filterSilence', t('Filter silence'))}
-        {local && <>
-          <Row label={t('Hardware')}><select aria-label={t('Hardware')} value={p.acceleration} onChange={e => save({ acceleration: e.target.value as Preferences['acceleration'] })}><option value="auto">{t('Auto')}</option><option value="cpu">CPU</option>{status?.devices?.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select></Row>
-          <Row label={t('Unload when idle')}><select aria-label={t('Unload when idle')} value={p.unload} onChange={e => save({ unload: Number(e.target.value) })}>
-            <option value={0}>{t('Immediately')}</option>{[1, 5, 15].map(n => <option key={n} value={n * 60}>{n} min</option>)}
-          </select></Row>
-          {toggle('streaming', t('Streaming transcription'))}
-          {toggle('filterSilence', t('Filter silence'))}
-        </>}
-        {p.provider !== 'apple' && toggle('fillers', t('Remove filler words'))}
-        {advanced && supported && <TestMicrophone key={p.grant + p.provider + p.model + p.language} model={!!usable}/>}
-      </div></details>
     </>}
   </div>;
 }

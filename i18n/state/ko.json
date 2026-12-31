@@ -403,11 +403,6 @@
     "textHash": "ace55b504808b9188fd0a4cada936a05001775ed7b4e2ce7b923795e86a2600e",
     "model": "gemini-4-argon-medium"
   },
-  "Advanced": {
-    "revision": "e7c79f80575fa0421095e09b1e83ef8dea12150f48e6b436b08fe1650e40c262",
-    "textHash": "ca1138e57a26c3f00941d036786ab6970a5b8c3645909c53c12d73e806d16366",
-    "model": "gpt-6.3-astra"
-  },
   "After revision": {
     "revision": "add63d7e55a55801eada817394fefc5a6442764901d43080393c7abaf819c9cd",
     "textHash": "3a49fd84fbd7875b17446985df24a24ed1f94b8e3385e6b1cbb97e1091164914",
