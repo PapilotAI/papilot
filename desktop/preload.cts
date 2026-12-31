@@ -24,6 +24,8 @@ try {
 contextBridge.exposeInMainWorld('papilotDesktop', {
   platform: process.platform,
   windowButtons,
+  appleSpeech: (action: string, locale?: string, wav?: Uint8Array) => ipcRenderer.invoke('papilot:apple-speech', action, locale, wav),
+  chooseSpeechModel: () => ipcRenderer.invoke('papilot:choose-speech-model'),
   typelessStatus: () => ipcRenderer.invoke('papilot:typeless-status'),
   typelessShortcut: (inputId: string) => ipcRenderer.invoke('papilot:typeless-shortcut', inputId),
   minimize: () => ipcRenderer.send('papilot:window', 'minimize'),

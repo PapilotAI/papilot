@@ -308,7 +308,8 @@ export interface VoiceOptions {
   model: string;
   language: string;
   translate: boolean;
-  acceleration: 'cpu' | 'auto';
+  acceleration: 'cpu' | 'auto' | `gpu:${string}`;
+  cue?: string;
   filterSilence: boolean;
   fillers: boolean;
   dictionary: string;
@@ -318,7 +319,14 @@ export interface VoiceStatus {
   supported: boolean;
   local: boolean;
   configured: VoiceCloud[];
-  models: { id: string; name: string; size: number; license: string; installed: boolean; languages: string[]; supportsTranslation: boolean; supportsLanguageDetection: boolean }[];
+  models: {
+    id: string; name: string; size: number; license: string; installed: boolean; linked?: boolean;
+    languages: string[]; supportsTranslation: boolean; supportsLanguageDetection: boolean; supportsStreaming: boolean;
+    benchmark?: { accuracy: Record<string, { grade: string; errorPercent: number }>; secondsPer30s: { cpu?: number | null; accelerated: number | null } };
+  }[];
+  tier?: 'cpu' | 'accelerated';
+  devices?: { id: string; name: string }[];
+  environmentKeys?: VoiceCloud[];
   download?: { id: string; bytes: number; total: number };
   failed?: string;
   loaded?: string;

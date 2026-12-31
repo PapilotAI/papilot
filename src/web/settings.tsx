@@ -137,7 +137,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
     { label: t('Personal'), entries: [
       { page: 'general', label: t('General'), icon: 'settings', keywords: `${t('Language')} ${t('Send message with')} ${t('Follow-up behavior')} ${t('Queue')} ${t('Steer')} ${t('Notifications')} ${t('Quick model')} ${t('Background model')}${onOpenSetupGuide ? ` ${t('Setup guide')} ${t('Open setup guide')} onboarding wizard welcome` : ''}${showUpdatesPage ? ` ${t('Updates')} ${t('Check for updates')} ${t('Update channel')}` : ''}${showHostAccount ? ` ${t('Account')} ${t('Usage & limits')}` : ''}` },
       { page: 'appearance', label: t('Appearance'), icon: 'sun', keywords: `${t('Light')} ${t('Dark')} ${t('System')} ${t('Theme')} ${t('Create theme')} ${t('Add theme')} Open VSX ${t('Accent')} ${t('Background')} ${t('Foreground')} ${t('Interface size')} ${t('Text size')} ${t('Editor font size')}` },
-      ...(!hosted && diagnostics ? [{ page: 'voice' as const, label: t('Voice input'), icon: 'microphone', keywords: [t('Microphone'), t('Dictation shortcut'), t('Dictionary'), t('Clean up transcripts'), 'Whisper'].join(' ') }] : []),
+      ...(!hosted && diagnostics ? [{ page: 'voice' as const, label: t('Voice input'), icon: 'microphone', keywords: [t('Microphone'), t('Dictation shortcut'), t('Dictionary'), t('Clean up transcripts'), t('Correction cue'), t('Cleanup model'), t('Hardware'), t('Streaming transcription'), t('Project dictionary'), 'Whisper Qwen Apple Speech OpenRouter Grok OpenAI ElevenLabs'].join(' ') }] : []),
       { page: 'shortcuts', label: t('Keyboard shortcuts'), icon: 'keyboard' },
     ] },
     // How agents write and review for the author: their review, quick notes, skills and memory.
@@ -333,7 +333,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
             <input id="settings-effects" type="checkbox" role="switch" className="switch" aria-describedby="settings-effects-detail" checked={indirectChanges} onChange={event => void saveIndirectChanges(event.target.checked)}/>
           </div>
         </section></div>}
-        {resolvedPage === 'voice' && <VoiceSettings/>}
+        {resolvedPage === 'voice' && <VoiceSettings agents={modelDefaults.agents} expand={!!search}/>}
         {resolvedPage === 'shortcuts' && <ShortcutSettings/>}
         {resolvedPage === 'quickNotes' && <QuickNoteSettings/>}
         {resolvedPage === 'about' && <AboutSettings onLicenses={() => goTo('licenses')}/>}

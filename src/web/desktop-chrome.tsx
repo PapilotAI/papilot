@@ -29,6 +29,8 @@ declare global {
   interface Window {
     papilotDesktop?: {
       platform: string; windowButtons?: WindowButtons; minimize(): void; maximize(): void; close(): void;
+      appleSpeech?(action: 'available' | 'prepare' | 'transcribe', locale?: string, wav?: Uint8Array): Promise<string | null>;
+      chooseSpeechModel?(): Promise<string | null>;
       typelessStatus?(): Promise<TypelessStatus>;
       typelessShortcut?(inputId: string): Promise<TypelessStatus>;
       chooseDirectory?(): Promise<string | null>;

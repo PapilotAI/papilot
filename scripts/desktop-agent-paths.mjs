@@ -8,4 +8,9 @@ fs.copyFileSync('bin/git-distribution.json', '.desktop/app/git-distribution.json
 fs.copyFileSync('bin/git-defaults.config', '.desktop/app/git-defaults.config');
 fs.cpSync('bin/git-licenses', '.desktop/app/git-licenses', { recursive: true });
 for (const file of ['environment.html', 'environment.css', 'environment-ui.mjs', 'wsl-runtime.mjs']) fs.copyFileSync('desktop/' + file, '.desktop/app/' + file);
+if (process.platform === 'darwin' && parseInt(execFileSync('/usr/bin/xcrun', ['--sdk', 'macosx', '--show-sdk-version'], { encoding: 'utf8' }), 10) >= 26) {
+  const arch = process.env.npm_config_arch || process.arch;
+  execFileSync('/usr/bin/xcrun', ['swiftc', '-O', '-target', (arch === 'x64' ? 'x86_64' : arch) + '-apple-macosx26.0',
+    'desktop/AppleSpeech.swift', 'desktop/AppleSpeechEngine.swift', '-o', '.desktop/app/apple-speech'], { stdio: 'inherit' });
+}
 if (process.platform === 'darwin') execFileSync('/usr/bin/xcrun', ['clang', '-O2', '-mmacosx-version-min=13.0', '-fobjc-arc', '-framework', 'AppKit', '-framework', 'ApplicationServices', 'desktop/typeless-keyboard.m', '-o', '.desktop/app/typeless-keyboard'], { stdio: 'inherit' });

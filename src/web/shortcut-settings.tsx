@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { t } from './i18n.ts';
+import { DictationKey } from './voice/shortcut.tsx';
 import { ShortcutKeyboard, shortcutTone } from './shortcut-keyboard.tsx';
 import './shortcut-settings.css';
 import { commandPaletteShortcutLabel } from './command-palette-search.ts';
@@ -55,6 +56,7 @@ export function ShortcutSettings() {
       <p className="settings-intro">{t('Hold {key} and press ` to cycle. Shift reverses; release {key} to switch. Esc cancels.', { key: workspaceModifierLabel })}</p>
       <dl>
         <div><dt>{t('Command palette')}</dt><dd><kbd>{commandPaletteShortcutLabel(mac)}</kbd></dd></div>
+        <div><dt>{t('Dictation shortcut')}</dt><dd><DictationKey/></dd></div>
         <div><dt>{t('Switch tasks and manuscript')}</dt><dd><kbd>{workspaceShortcutLabel}</kbd></dd></div>
       </dl>
     </section>

@@ -9,6 +9,7 @@ import { desktopNotifications } from './notifications.js';
 import { chooseEnvironment } from './environment-window.js';
 import { readEnvironment, saveEnvironment, prepareWsl, startWsl, linuxPath, type Environment } from './wsl.js';
 import { overleafSignIn } from './overleaf-sign-in.js';
+import { appleSpeech } from './apple-speech.js';
 import { workspaceMicrophone } from './microphone.js';
 import { typelessControl } from './typeless-control.js';
 import { detectWindowButtons, windowButtonsArgument, type WindowButtons } from './window-buttons.js';
@@ -216,6 +217,13 @@ else {
       },
     });
     const appPage = (event: Electron.IpcMainInvokeEvent) => window && event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame && event.senderFrame && new URL(event.senderFrame.url).origin === origin;
+    ipcMain.handle('papilot:apple-speech', (event, action, language, bytes) =>
+      isWorkspace(event.sender) && event.senderFrame === event.sender.mainFrame && event.sender.getURL().startsWith(origin + '/')
+        ? appleSpeech(action, language, bytes) : null);
+    ipcMain.handle('papilot:choose-speech-model', async event => {
+      if (!appPage(event)) return null;
+      return choosePath(window!, { properties: ['openFile'], filters: [{ name: 'GGUF', extensions: ['gguf'] }] });
+    });
     ipcMain.handle('papilot:typeless-status', event => process.platform === 'darwin' && appPage(event) ? typeless.status() : { status: 'unavailable' });
     ipcMain.handle('papilot:typeless-shortcut', async (event, inputId: unknown) => {
       if (process.platform !== 'darwin' || !appPage(event) || typeof inputId !== 'string' || inputId.length > 200) return { status: 'unavailable' };

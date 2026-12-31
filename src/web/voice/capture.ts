@@ -1,9 +1,10 @@
 // T3 Code's AudioWorklet delivers filtered 16 kHz mono chunks and an independent level meter.
+import { preferredMicrophoneId, type MicrophoneEntry } from './microphoneOrder.ts';
 import processorUrl from './pcmWorklet.ts?worker&url';
 
 export const maxSamples = 300 * 16000;
-export async function capture(signal: AbortSignal, device: string, level: (value: number) => void,
-  samples: (pcm: Float32Array) => void, disconnected: () => void) {
+export async function capture(signal: AbortSignal, devices: readonly MicrophoneEntry[], level: (value: number) => void,
+  samples: (pcm: Float32Array) => void, disconnected: () => void, onTrack?: (track: MediaStreamTrack) => void) {
   const context = new AudioContext();
   let media: MediaStream | undefined, node: AudioWorkletNode | undefined;
   let finish: (() => void) | undefined;
@@ -19,7 +20,19 @@ export async function capture(signal: AbortSignal, device: string, level: (value
   try {
     // Request both within the initiating user gesture, including on iOS.
     const resume = context.resume();
-    const microphone = navigator.mediaDevices.getUserMedia({ audio: device ? { deviceId: { exact: device } } : true }).then(stream => {
+    const microphone = (async () => {
+      const available = devices[0]?.kind === 'device' ? await navigator.mediaDevices.enumerateDevices().catch(() => []) : [];
+      const device = preferredMicrophoneId(devices, available.filter(item => item.kind === 'audioinput'));
+      signal.throwIfAborted();
+      if (device) {
+        try { return await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: device } } }); }
+        catch (error) {
+          if (!(error instanceof DOMException) || !['NotFoundError', 'OverconstrainedError'].includes(error.name)) throw error;
+          signal.throwIfAborted();
+        }
+      }
+      return navigator.mediaDevices.getUserMedia({ audio: true });
+    })().then(stream => {
       if (signal.aborted || context.state === 'closed') stream.getTracks().forEach(track => track.stop());
       else media = stream;
       return stream;
@@ -29,6 +42,7 @@ export async function capture(signal: AbortSignal, device: string, level: (value
     const track = stream.getAudioTracks()[0];
     if (!track || track.readyState !== 'live') throw new Error('microphone');
     track.onended = disconnected;
+    onTrack?.(track);
     node = new AudioWorkletNode(context, 'papilot-pcm-capture');
     node.onprocessorerror = disconnected;
     node.port.onmessage = ({ data }) => {

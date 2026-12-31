@@ -155,11 +155,23 @@ const feed = async (pcm, final = false) => {
   }
   return await decode(final);
 };
+const deviceId = device => "gpu:" + (device.deviceUuid || device.deviceId || device.name);
+const gpuDevices = async () => (await speech.getAvailableBackendsAsync()).filter(d => d.deviceType === "gpu" || d.deviceType === "igpu");
 process.on("message", async (message) => {
   try {
-    if (message.kind === "load") {
+    if (message.kind === "discover") {
       speech = await import('transcribe-cpp');
-      model = await speech.TranscribeModel.load(message.path, { backend: message.acceleration });
+      const devices = (await gpuDevices()).map(d => ({ id: deviceId(d), name: d.description || d.name }));
+      process.send({ ok: true, devices });
+    } else if (message.kind === "load") {
+      speech = await import('transcribe-cpp');
+      let placement = { backend: message.acceleration };
+      if (message.acceleration.startsWith("gpu:")) {
+        const device = (await gpuDevices()).find(d => deviceId(d) === message.acceleration);
+        if (!device) throw new SpeechFailure('inference');
+        placement = { device };
+      }
+      model = await speech.TranscribeModel.load(message.path, placement);
       threads = { nThreads: message.nThreads };
       // A smaller window finalizes sooner but costs several times the compute, which only a
       // dedicated GPU absorbs; CPUs and integrated GPUs keep the model's own window.

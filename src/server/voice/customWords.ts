@@ -1,5 +1,28 @@
 // Adapted from T3 Code (649fc67fc85e37894ed1ba59d7afa3669cded71a), MIT © 2026 T3 Tools Inc.
 // See T3-LICENSE.txt for the license and attribution.
+/** Resolve the language the model can produce from the requested language. */
+export function effectiveSpeechLanguage(
+  model: { readonly languages: readonly string[]; readonly supportsLanguageDetection: boolean },
+  intent: string,
+): string {
+  if (model.languages.length === 1) return model.languages[0]!;
+  if (intent !== "auto" && model.languages.includes(intent)) return intent;
+  if (model.supportsLanguageDetection) return "auto";
+  return model.languages.find((language) => language === "en") ?? model.languages[0] ?? "auto";
+}
+
+export function speechWords(dictionary: string) {
+  return dictionary.split(/\r?\n/).filter(line => line.trim()).map(line => {
+    const [term, ...aliases] = line.split('|');
+    return { term, aliases };
+  });
+}
+
+export function correctSpeech(text: string, dictionary: string) {
+  const words = speechWords(dictionary);
+  return makeSpeechTextCorrector(normalizeSpeechCustomWords(words).terms, words)(text.trim());
+}
+
 type SpeechCustomWords = { term: string; aliases: string[] }[];
 
 // These scripts are written without spaces, so a neighbor in one of them still ends a word.
