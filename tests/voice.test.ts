@@ -11,6 +11,7 @@ import { microphoneOrder, moveMicrophone, preferredMicrophoneId, rememberMicroph
 import { OpenRouterLogin, transcriptionModels } from '../src/server/voice/openrouter.ts';
 import { downloadSpeechModel, linkSpeechModel } from '../src/server/voice/local.ts';
 import { registerVoice } from '../src/server/voice/routes.ts';
+import { removeSpeechFillerWords } from '../src/server/voice/fillerWords.ts';
 import { insertTranscript } from '../src/web/voice/draft.ts';
 import { PcmResampler } from '../src/web/voice/pcmResampler.ts';
 
@@ -32,6 +33,15 @@ test('dictation replaces only unchanged selections and preserves CJK punctuation
   assert.deepEqual(insertTranscript(start, start, 'the first'), { value: 'replace the first example', caret: 17 });
   assert.equal(insertTranscript(start, at('保留原文。', 2, 4), '这段').value, '保留这段原文。');
   assert.equal(insertTranscript(start, at('say it', 4), 'please').value, 'say please it');
+});
+
+test('filler removal respects Chinese word boundaries, punctuation and correction cues', () => {
+  for (const language of ['auto', 'zh-CN', 'yue-CN']) {
+    assert.equal(removeSpeechFillerWords('嗯，先读摘要，呃，再改标题。', language), '先读摘要，再改标题。');
+    assert.equal(removeSpeechFillerWords('嗯哼和呃逆', language), '嗯哼和呃逆');
+    assert.equal(removeSpeechFillerWords('嗯，请把“嗯”删掉。', language), '请把“嗯”删掉。');
+    assert.equal(removeSpeechFillerWords('呃，嗯，重来。', language, '嗯'), '嗯，重来。');
+  }
 });
 
 test('audio resampling is independent of input block boundaries, including Bluetooth', () => {
@@ -126,7 +136,7 @@ test('voice routes send only selected cloud audio and keep cleanup opt-in and se
     assert.equal(audio.subarray(0, 4).toString(), 'RIFF');
     assert.equal(audio.readUInt32LE(24), 16000);
     assert.equal(audio.length, 48);
-    return Response.json({ text: 'Please use lay tech.' });
+    return Response.json({ text: 'Um, Please use lay tech.' });
   });
   const id = randomUUID();
   const recognize = async (provider: string, pcm = [1,2,3,4], model = '') => {

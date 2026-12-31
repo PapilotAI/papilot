@@ -122,7 +122,10 @@ try {
   await button(form, 'Voice input').click();
   const settings = page.locator('.voice-settings');
   const enabled = settings.getByRole('switch', { name: 'Voice input', exact: true });
+  const fillers = settings.getByRole('switch', { name: 'Remove filler words' });
   await expect(settings).toBeVisible();
+  await expect(fillers).toBeChecked();
+  await expect(settings.getByRole('switch', { name: 'Clean up transcripts' })).not.toBeChecked();
   await expect(settings.getByText('Advanced', { exact: true })).toHaveCount(0);
   await expect(button(settings, 'Dictation shortcut')).toBeVisible();
   await expect(button(settings, 'Test microphone')).toBeVisible();
@@ -340,7 +343,7 @@ try {
       get processLocally() { return true; }
       set processLocally(value) { if (!value) throw new Error('audio must stay on the device'); }
       start(track) { if (track.kind !== 'audio') throw new Error('missing microphone'); }
-      stop() { this.onresult({ results: [[{ transcript: 'Local speech' }]] }); this.onend(); }
+      stop() { this.onresult({ results: [[{ transcript: 'Um, Local speech' }]] }); this.onend(); }
       abort() { this.onend(); }
     }
     window.SpeechRecognition = DeviceSpeech;
@@ -415,6 +418,36 @@ try {
   assert.equal(await page.evaluate(() => window.installs), 0);
   await button(settings, 'Use for dictation').click();
   await expect.poll(() => page.evaluate(() => window.installs)).toBe(1);
+
+  // The desktop bridge returns raw text. Test both the default and a persisted opt-out.
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.reload();
+  await page.locator('.settings-link').click();
+  await page.evaluate(() => {
+    window.papilotDesktop = { platform: 'darwin', appleSpeech: async action =>
+      action === 'available' ? 'zh-CN' : action === 'prepare' ? 'ready' : '嗯，请读摘要。' };
+  });
+  const voicePage = page.locator('[data-settings-page="voice"]');
+  await voicePage.click();
+  await settings.getByLabel('Transcribe with').selectOption('apple');
+  await button(settings, 'Use for dictation').click();
+  await expect(fillers).toBeChecked();
+  await shot('settings-apple');
+  async function testAppleSpeech(expected) {
+    await button(settings, 'Test model').click();
+    await expect.poll(() => settings.locator('meter').evaluate(meter => meter.value)).toBeGreaterThan(0);
+    await button(settings, 'Stop').click();
+    await expect(settings.locator('.voice-output')).toHaveText(expected);
+    await finished();
+  }
+  await testAppleSpeech('请读摘要。');
+  await fillers.uncheck();
+  await page.keyboard.press('Escape');
+  await page.locator('.settings-link').click();
+  await voicePage.click();
+  await expect(fillers).not.toBeChecked();
+  await testAppleSpeech('嗯，请读摘要。');
+  assert.equal(recognized, before);
   assert.deepEqual(errors, []);
   assert.ok(recognized > 5);
   console.log('Voice capture, drafts, retry, shortcuts, task submission and PDF notes passed.');

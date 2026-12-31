@@ -306,7 +306,7 @@ function PreferencesPanel({ agents }: PanelProps) {
         </Row>
         {local && model?.supportsTranslation && toggle('translate', t('Translate to English'))}
         {p.provider === 'xai' && toggle('filterSilence', t('Filter silence'))}
-        {p.provider !== 'apple' && toggle('fillers', t('Remove filler words'))}
+        {toggle('fillers', t('Remove filler words'))}
         {toggle('cleanup', t('Clean up transcripts'), t('Send the transcript and surrounding draft to the cleanup model.'))}
         {p.cleanup && <>
           <Row label={t('Cleanup model')}>

@@ -14,6 +14,8 @@ const UNIVERSAL_FILLER_WORDS = [
   "mmm",
   "хм",
   "ммм",
+  "嗯",
+  "呃",
 ] as const;
 
 const LANGUAGE_FILLER_WORDS: Readonly<Record<string, readonly string[]>> = {
@@ -28,6 +30,7 @@ const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$
 const WORD_CHARACTER = "[\\p{L}\\p{M}\\p{N}_]";
 const COMMA = ",，،、､";
 const SPACE = "[^\\S\\r\\n]";
+const QUOTE = /\p{Quotation_Mark}/u;
 const AFTER_WORD = /(?<=[\p{L}\p{M}\p{N}\p{Sc}\p{So}_%#](?:[\p{Pe}\p{Pf}"'“‘«]*|\s»(?=[\s,])))/uy;
 const AFTER_SENTENCE = /(?<=(?:^|[\r\n]|[\p{Sentence_Terminal}…][\p{Pe}\p{Pf}"'“‘«\s]*))/uy;
 const FILLER_REGEX_CACHE_MAX = 64;
@@ -73,6 +76,8 @@ export function removeSpeechFillerWords(
     pattern,
     (match, cue: string | undefined, separator: string, ending = "", at: number) => {
       if (cue) return cue;
+      // A quoted filler can be the word the user is asking to edit.
+      if (QUOTE.test(text[at - 1]) && QUOTE.test(text[at + match.length])) return match;
       if (!ending && at + match.length < text.length) return separator;
       AFTER_WORD.lastIndex = AFTER_SENTENCE.lastIndex = at;
       const afterWord = AFTER_WORD.test(text);

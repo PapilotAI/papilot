@@ -32,7 +32,7 @@ export const providers = { openai: 'OpenAI', xai: 'Grok', elevenlabs: 'ElevenLab
 export function preferences(key: string): Preferences {
   const defaults: Preferences = {
     provider: 'local', model: locale().startsWith('zh') ? 'handy-computer/Qwen3-ASR-0.6B-gguf' : 'handy-computer/whisper-small-gguf',
-    language: 'auto', acceleration: 'auto', filterSilence: true, fillers: false, unload: 300, translate: false,
+    language: 'auto', acceleration: 'auto', filterSilence: true, fillers: true, unload: 300, translate: false,
     enabled: true, configured: false, grant: '', autoSetup: true, cue: '', choice: null, binding: '', voiceMicrophones: [], shortcut: 'auto', device: '', streaming: true,
     dictionary: '', cleanup: false, instructions: '', routerModel: 'openai/gpt-4o-mini-transcribe',
   };
@@ -221,7 +221,7 @@ export class Recording {
   private async deliver(text: string, submit: boolean) {
     if (!this.authorized()) return;
     if (usesDevice(this.prefs)) {
-      if (this.prefs.provider === 'device' && this.prefs.fillers) text = removeSpeechFillerWords(text, this.prefs.language, this.options.cue);
+      if (this.prefs.fillers) text = removeSpeechFillerWords(text, this.prefs.language, this.options.cue);
       if (this.prefs.provider !== 'apple' || this.prefs.cleanup) text = correctSpeech(text, this.options.dictionary);
     }
     if (!text) { this.show('silent'); return; }
