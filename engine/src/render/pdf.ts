@@ -117,11 +117,15 @@ const baseline = (c: Glyph) => c.hanging ?? c.origin;
 const LEVEL_TOLERANCE = 0.02; // em, allowing for rounding of PDF positions
 const TIGHT_GAP = 0.1; // em, below PDFium's generated-space threshold
 
-// A slanted stroke can lean into the next word without closing the space.
+// A negative side bearing puts ink before the advance. Keep it in the
+// selection without taking that part of the preceding space away.
+const cellStart = (c: Glyph, axis: number) =>
+  Math.min(c.cell[axis + 2], Math.max(c.cell[axis], c.origin[axis]));
+
 const cellGap = (a: Glyph, b: Glyph, axis: number, direction: number) =>
   direction < 0
-    ? a.cell[axis] - b.cell[axis + 2]
-    : b.cell[axis] - a.cell[axis + 2];
+    ? a.cell[axis] - cellStart(b, axis)
+    : cellStart(b, axis) - a.cell[axis + 2];
 
 /** TeX's extension fonts hang large operators, delimiters and radicals below
  *  their origin, which TeX raises towards the previous line. Return the text
@@ -223,15 +227,8 @@ function letterBox(
     const lean = stroke[along] / stroke[across],
       start = (ink[across] - origin[across]) * lean,
       end = (ink[across + 2] - origin[across]) * lean;
-    // A negative side bearing (e.g. italic f) puts ink before the start of
-    // the advance. Keep that ink for selection without closing a word gap.
-    if (dir[along] < 0) {
-      cell[along] = Math.min(cell[along], ink[along] - Math.min(start, end));
-      cell[along + 2] = Math.max(cell[along], Math.min(cell[along + 2], origin[along]));
-    } else {
-      cell[along + 2] = Math.max(cell[along + 2], ink[along + 2] - Math.max(start, end));
-      cell[along] = Math.min(cell[along + 2], Math.max(cell[along], origin[along]));
-    }
+    cell[along] = Math.min(cell[along], ink[along] - Math.min(start, end));
+    cell[along + 2] = Math.max(cell[along + 2], ink[along + 2] - Math.max(start, end));
   }
   return cell;
 }
@@ -1921,13 +1918,18 @@ function extract(
         const wordGap = shifted && !oblique && Math.abs(lean - previousLean) < 1e-3
           ? gap - dir[along] * lean * (across ? dy : dx)
           : gap;
-        // PDFium can generate spaces for italic correction at a font change
-        // or the small gap TeX leaves after a script. Within a font on one
-        // baseline, keep even a tight word space between overhanging letters.
-        const spacingEm = Math.max(last.spacingEm, c.spacingEm),
-          minGap = oblique || (!shifted && last.font === c.font)
-            ? 0
-            : spacingEm * (shifted ? TIGHT_GAP + LEVEL_TOLERANCE : TIGHT_GAP);
+        const spacingEm = Math.max(last.spacingEm, c.spacingEm);
+        // PDFium can generate spaces for the small gap TeX leaves after
+        // a script, or for italic correction at a font change. An italic
+        // letter can overhang on both sides, so allow for its protrusion
+        // before the origin when judging the remaining gap after it.
+        let minGap = 0;
+        if (!oblique && shifted) minGap = spacingEm * (TIGHT_GAP + LEVEL_TOLERANCE);
+        else if (!oblique && last.font !== c.font) {
+          const edge = last.cell[dir[along] < 0 ? along + 2 : along],
+            overhang = Math.abs(cellStart(last, along) - edge);
+          minGap = Math.max(0, spacingEm * TIGHT_GAP - overhang);
+        }
         if (
           (c.space || (!oblique && wordGap > spacingEm * 0.2)) &&
           last.text.trim() &&
@@ -1936,7 +1938,8 @@ function extract(
         ) {
           const space: Rect = [...c.cell];
           if (!oblique) {
-            space[along] = dir[along] < 0 ? c.cell[along + 2] : c.cell[along] - wordGap;
+            const start = cellStart(c, along);
+            space[along] = dir[along] < 0 ? start : start - wordGap;
             space[along + 2] = space[along] + wordGap;
           }
           line.chars.push({ text: " ", rect: space });

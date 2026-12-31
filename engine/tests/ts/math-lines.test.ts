@@ -492,10 +492,14 @@ it("keeps an italic word searchable and highlights just its edit across overhang
   const document = (word: string) => new PdfDocument(pdfBytes([
     `BT /F 10 Tf 150 150 Td [(of) -330 (${word})] TJ ET`,
     `BT /F 10 Tf 150 150 Td (of) Tj ET BT /F 10 Tf 160.28 150 Td (${word}) Tj ET`,
-  ], [600, 600], "Times-Italic"));
+    `BT /F 10 Tf 150 150 Td (of) Tj /F1 10 Tf [-240 (${word})] TJ ET`,
+  ], [600, 600], "Times-Italic", (ctx) => {
+    const font = (BaseFont: string) => ctx.register(ctx.obj({ Type: "Font", Subtype: "Type1", BaseFont }));
+    return { Font: { F: font("Times-Italic"), F1: font("Times-Roman") } };
+  }));
   const before = document("failure"), after = document("future");
   try {
-    for (const page of [0, 1]) {
+    for (let page = 0; page < before.length; page++) {
       const positions = [{ page, clip: before.page(page).bounds, label: "" }],
         changes = textChanges(before, after, positions, positions);
       expect(before.page(page).text()).toBe("of failure");
