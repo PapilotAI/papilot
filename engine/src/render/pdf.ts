@@ -103,7 +103,8 @@ interface Glyph extends Character {
   hanging: [number, number] | null;
   /** This glyph needs its own ink height instead of a normal line box. */
   tall: boolean;
-  /** The advance used for spacing. The visible rect also covers overhanging ink. */
+  /** The advance used for spacing and selection. The wider stroke bounds
+   *  in rect are only used to match overlapping text runs. */
   cell: Rect;
   ink: Rect;
   size: number;
@@ -300,7 +301,7 @@ function readGlyphs(
         hanging = inkUp && hangingBaseline(origin, ink, size, inkUp),
         across = inkUp && Math.abs(inkUp[0]) > 0.5 ? 0 : 1,
         tall = !!hanging || (!!inkUp && ink[across + 2] - ink[across] > size);
-      let cell = ink;
+      let cell = ink, rect = ink;
       if (!hanging && pdf.FPDFText_GetLooseCharBox(text, i, p)) {
         const box = view(p);
         const loose = transform(matrix, [
@@ -316,6 +317,13 @@ function readGlyphs(
             cell[across] = ink[across];
             cell[across + 2] = ink[across + 2];
           }
+          // For overprints keep PDFium's full width along the line, even
+          // when a slightly leaning stroke fits inside its advance.
+          if (inkUp) {
+            loose[across] = cell[across];
+            loose[across + 2] = cell[across + 2];
+          }
+          rect = union(loose, ink);
         }
       }
       run.push({
@@ -327,8 +335,7 @@ function readGlyphs(
         ink,
         size,
         space,
-        // Overprint matching and selection must include the leaning strokes.
-        rect: cell === ink ? ink : union(cell, ink),
+        rect,
       });
       space = false;
     }
@@ -1846,8 +1853,8 @@ function extract(
         shape = shapes[i],
         appearance = finalizeLayers(layers[i]);
       if (!shape || appearance === null) continue;
-      const charRect = shape.bbox ? union(c.rect, shape.bbox) : c.rect,
-        charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink;
+      const charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink,
+        charRect = union(c.cell, charInk);
       const last = previous,
         dx = last ? c.origin[0] - last.origin[0] : 0,
         dy = last ? c.origin[1] - last.origin[1] : 0,
@@ -1876,7 +1883,7 @@ function extract(
           c.text.trim() &&
           gap > 0
         ) {
-          const space: Rect = [...c.rect];
+          const space: Rect = [...c.cell];
           if (!oblique) {
             space[along] = Math.min(last.cell[along + 2], c.cell[along + 2]);
             space[along + 2] = space[along] + gap;
