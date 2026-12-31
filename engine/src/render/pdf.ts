@@ -154,9 +154,13 @@ interface TextMetrics {
   up: [number, number];
   /** Where upright strokes point: `up`, leaning if the text is slanted. */
   stroke: [number, number];
+  /** Axis along which the ink bounds can identify hanging glyphs. */
+  inkUp: [number, number] | null;
   /** Rotated by other than a quarter turn. */
   oblique: boolean;
 }
+
+const isOblique = ([x, y]: [number, number]) => Math.abs(x) > 1e-3 && Math.abs(y) > 1e-3;
 
 /** One letter's part of its line: its advance along the reading direction, and
  *  at most a normal line height across it. PDFium's loose box bounds the
@@ -174,7 +178,10 @@ function letterBox(
     y = (loose[1] + loose[3]) / 2 - origin[1],
     centre = (x * stroke[1] - y * stroke[0]) / det, // of the advance
     middle = (dir[0] * y - dir[1] * x) / det, // of the line height
-    across = Math.abs(stroke[0]) > Math.abs(stroke[1]) ? 0 : 1,
+    // For a level or vertical baseline only the perpendicular extent is
+    // independent of advance, even when the strokes lean past 45 degrees.
+    normal = oblique ? stroke : up,
+    across = Math.abs(normal[0]) > Math.abs(normal[1]) ? 0 : 1,
     along = 1 - across,
     extent = (axis: number) => (loose[axis + 2] - loose[axis]) / 2,
     // Near 45 degrees the bounds cannot tell advance from height, so take an
@@ -185,17 +192,15 @@ function letterBox(
     rise = stroke[0] * up[0] + stroke[1] * up[1],
     a = (middle - reach) * rise,
     b = (middle + reach) * rise,
-    bottom = Math.max(Math.min(a, b), -size * 0.25),
-    top = Math.min(Math.max(a, b), size * 0.85),
-    corners = [centre - half, centre + half].flatMap((d) =>
-      [bottom, top].map((u) => [
-        origin[0] + dir[0] * d + up[0] * u,
-        origin[1] + dir[1] * d + up[1] * u,
-      ]),
-    ),
-    xs = corners.map((c) => c[0]),
-    ys = corners.map((c) => c[1]);
-  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    // Size measures the sloping stroke. Only its perpendicular component
+    // contributes to line height.
+    em = size * Math.abs(rise),
+    bottom = Math.max(Math.min(a, b), -em * 0.25),
+    top = Math.min(Math.max(a, b), em * 0.85);
+  return transform(
+    [dir[0], dir[1], up[0], up[1], origin[0], origin[1]],
+    [centre - half, bottom, centre + half, top],
+  );
 }
 
 /** Font size and the reading and ascent directions are shared by every
@@ -221,10 +226,14 @@ function textMetrics(objects: PageObject[]) {
       // square to the reading direction. A Type 3 font has no font program and
       // its glyph matrix can undo a flip (dvips bitmap fonts do): ignore flips.
       const stroke: [number, number] = [(sign * m[2]) / scale, (sign * m[3]) / scale],
-        flipped = programs.get(font) !== false && stroke[0] * dir[1] - stroke[1] * dir[0] < 0,
+        type3 = programs.get(font) === false,
+        flipped = !type3 && stroke[0] * dir[1] - stroke[1] * dir[0] < 0,
         up: [number, number] = flipped ? [-dir[1], dir[0]] : [dir[1], -dir[0]],
-        oblique = Math.abs(dir[0]) > 1e-3 && Math.abs(dir[1]) > 1e-3;
-      metrics.set(id, { size: Math.abs(fontSize) * scale, dir, up, stroke, oblique });
+        oblique = isOblique(dir),
+        // A sloping baseline can still have upright strokes. In that case
+        // the ink box still distinguishes a hanging delimiter from a letter.
+        inkUp = oblique ? (type3 || isOblique(stroke) ? null : stroke) : up;
+      metrics.set(id, { size: Math.abs(fontSize) * scale, dir, up, stroke, inkUp, oblique });
     }
   });
   return metrics;
@@ -279,13 +288,12 @@ function readGlyphs(
         last.text += value;
         continue;
       }
-      // The ink box of obliquely rotated text says little about its extent.
-      const { size, up, oblique } = metric,
-        hanging = oblique ? null : hangingBaseline(origin, ink, size, up),
-        height = Math.abs(up[0]) > 0.5 ? ink[2] - ink[0] : ink[3] - ink[1],
-        tall = !!hanging || (!oblique && height > size);
+      const { size, up, inkUp, oblique } = metric,
+        hanging = inkUp && hangingBaseline(origin, ink, size, inkUp),
+        across = Math.abs(up[0]) > 0.5 ? 0 : 1,
+        tall = !!hanging || (!oblique && ink[across + 2] - ink[across] > size);
       let rect = ink;
-      if (!tall) {
+      if (!hanging) {
         pdf.FPDFText_GetLooseCharBox(text, i, p);
         const box = view(p);
         const loose = transform(matrix, [
@@ -293,8 +301,15 @@ function readGlyphs(
           box.getFloat32(8, true), box.getFloat32(12, true),
         ]);
         // Without font metrics PDFium returns the ink box here too.
-        if (loose.some((v, j) => Math.abs(v - ink[j]) > 0.01))
+        if (loose.some((v, j) => Math.abs(v - ink[j]) > 0.01)) {
           rect = union(letterBox(origin, loose, metric), ink);
+          // A tall standing glyph still occupies its full advance. Using
+          // just the ink along the line would insert spaces around thin bars.
+          if (tall) {
+            rect[across] = ink[across];
+            rect[across + 2] = ink[across + 2];
+          }
+        }
       }
       run.push({
         text: value,
@@ -659,7 +674,7 @@ function extract(
   const closesSpace = (a: Glyph, b: Glyph, dir: [number, number]) => {
     const [dux, duy] = dir,
       em = Math.max(a.size, b.size);
-    if (Math.abs(dux) > 1e-3 && Math.abs(duy) > 1e-3) {
+    if (isOblique(dir)) {
       const step =
         dux * (b.origin[0] - a.origin[0]) + duy * (b.origin[1] - a.origin[1]);
       return Math.abs(step) <= em * 0.9;
@@ -1695,7 +1710,7 @@ function extract(
           alongX = Math.abs(dux) >= Math.abs(duy),
           axis = alongX ? 0 : 1,
           axisSign = (alongX ? dux : duy) * sign,
-          oblique = Math.abs(dux) > 1e-3 && Math.abs(duy) > 1e-3;
+          oblique = isOblique(host.dir);
         const slots: ClusterSlot[] = [];
         let em = 0;
         for (const m of list) {
@@ -1818,7 +1833,7 @@ function extract(
     const { object, run, shapes, layers, clipped, dir } = item;
     const { matrix: m } = object;
     const [ux, uy] = dir,
-      oblique = Math.abs(ux) > 1e-3 && Math.abs(uy) > 1e-3,
+      oblique = isOblique(dir),
       along = Math.abs(m[0]) >= Math.abs(m[1]) ? 0 : 1;
     const [firstVisible, lastVisible] = visibleSpan(run, shapes, clipped);
     for (let i = firstVisible; i <= lastVisible; i++) {

@@ -7,6 +7,7 @@ import { which } from "../../src/core/process.ts";
 import { intersects, PdfDocument, union, type Line } from "../../src/render/pdf.ts";
 import { mergeMarks, normalize, textChanges, wordMarks } from "../../src/render/pdfdiff.ts";
 import type { Mark, Rect } from "../../src/types.ts";
+import { pdfBytes } from "../pdf.ts";
 
 // TeX's extension fonts hang these glyphs below an origin that is raised
 // towards the line above. `glyphs` counts those in each formula.
@@ -116,6 +117,10 @@ const turnedSource = (word: string) => String.raw`\documentclass{article}
 ${turned.map(({ slant, angle }) => String.raw`\rotatebox{${angle}}{\begin{minipage}{250pt}plain line above\\
 \slanted{${slant}}{SLANTED}\quad\slanted{${slant}}{${word}}\quad\slanted{${slant}}{HERE}\\
 plain line below\end{minipage}}\clearpage`).join("\n")}
+\pdfsave\pdfsetmatrix{1 0.01 0 1}\rlap{\begin{minipage}{250pt}
+Observation 9: the ${word} latency stays flat\\
+the variance $\bigl(x+1\bigr)$ remains bounded
+\end{minipage}}\pdfrestore
 \end{document}
 `;
 
@@ -124,13 +129,13 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
   let before: PdfDocument, after: PdfDocument, newtxBefore: PdfDocument, newtxAfter: PdfDocument;
   let slotsBefore: PdfDocument, slotsAfter: PdfDocument, standing: PdfDocument, layout: PdfDocument;
   let turnedBefore: PdfDocument, turnedAfter: PdfDocument;
+  function compile(name: string, text: string, engine = "pdflatex") {
+    fs.writeFileSync(path.join(folder, name + ".tex"), text);
+    execFileSync(engine, ["-interaction=nonstopmode", "-halt-on-error", name + ".tex"], { cwd: folder, stdio: "ignore" });
+    return new PdfDocument(path.join(folder, name + ".pdf"));
+  }
   beforeAll(() => {
     folder = fs.mkdtempSync(path.join(os.tmpdir(), "papilot-math-"));
-    const compile = (name: string, text: string) => {
-      fs.writeFileSync(path.join(folder, name + ".tex"), text);
-      execFileSync("pdflatex", ["-interaction=nonstopmode", "-halt-on-error", name + ".tex"], { cwd: folder, stdio: "ignore" });
-      return new PdfDocument(path.join(folder, name + ".pdf"));
-    };
     before = compile("before", source(OLD, "N", "2"));
     after = compile("after", source(NEW, "M", "3"));
     slotsBefore = compile("slots-before", slots(OLD));
@@ -353,6 +358,38 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
     }
   });
 
+  it("keeps hanging parentheses out of the edit above a sloping baseline", () => {
+    const page = turned.length,
+      positions = [{ page, clip: turnedBefore.page(page).bounds, label: "" }],
+      changes = textChanges(turnedBefore, turnedAfter, positions, positions);
+    expect(changes.edits).toEqual([{ old: "WORDS", new: "TERMS", truncated: false }]);
+    for (const [document, word, marks] of [
+      [turnedBefore, "WORDS", changes.old_marks],
+      [turnedAfter, "TERMS", changes.new_marks],
+    ] as const) {
+      const { lines, words } = document.page(page);
+      expect(lines[0].text).toBe(`Observation 9: the ${word} latency stays flat`);
+      expect(marks[0].map((m) => m.rect)).toEqual([words.find((w) => w.text === word)!.rect]);
+    }
+  });
+
+  it.skipIf(!which("xelatex"))("keeps tall narrow bars searchable in rotated text", () => {
+    const document = compile("bars", String.raw`\documentclass{article}
+\usepackage{graphicx,fontspec}
+\pagestyle{empty}
+\begin{document}
+\rotatebox{90}{a||b}
+\end{document}
+`, "xelatex");
+    try {
+      const page = document.page(0);
+      expect(page.lines.map((line) => line.text)).toEqual(["a||b"]);
+      expect(page.search("a||b")).toHaveLength(1);
+    } finally {
+      document.close();
+    }
+  });
+
   it("handles text that runs up the page", () => {
     // The rotated minipage turns the first page's text a quarter. Its first line is
     // whole, and the rest reads as it does upright, whichever character
@@ -377,6 +414,26 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
     expect(lines[0]).toBe("Theorem I");
     expect(lines[1]).toMatch(/^.+b remains bounded$/s);
   });
+});
+
+it("keeps a strongly slanted word's highlight off the line above", () => {
+  const document = (word: string) => new PdfDocument(pdfBytes([
+    `BT /F 10 Tf 150 162 Td (top line here) Tj ET BT /F 10 Tf 1 0 1.2 1 150 150 Tm (${word}) Tj ET`,
+  ]));
+  const before = document("WORD"), after = document("TERM");
+  try {
+    const positions = [{ page: 0, clip: before.page(0).bounds, label: "" }],
+      changes = textChanges(before, after, positions, positions);
+    for (const [sheet, marks] of [[before.page(0), changes.old_marks], [after.page(0), changes.new_marks]] as const) {
+      expect(marks[0]).toHaveLength(1);
+      const { rect } = marks[0][0], above = sheet.lines[0].rect;
+      expect(intersects(rect, above)).toBe(false);
+      expect(rect[3] - rect[1]).toBeCloseTo(above[3] - above[1], 2);
+    }
+  } finally {
+    before.close();
+    after.close();
+  }
 });
 
 // A = ascender, B = tall standing glyph, x = x-height, S = hanging operator, in a
