@@ -1866,8 +1866,7 @@ function extract(
         perp = last ? baselineGap(last, c, ux, uy, step) : 0,
         em = Math.max(last?.size ?? 0, c.size),
         tolerance = em * LEVEL_TOLERANCE,
-        script = last && perp > tolerance &&
-          (last.tall || c.tall || Math.abs(last.size - c.size) > tolerance),
+        shifted = perp > tolerance,
         gap = !last ? 0 : oblique ? step : cellGap(last, c, along, dir[along]);
       let line = lines.at(-1);
       // Keep inline scripts together with their base, but split independent
@@ -1885,17 +1884,19 @@ function extract(
         word = undefined;
       } else {
         // A shared shear moves a raised or lowered script along the line
-        // too. Compare advances at the same height, except when one font
-        // leans independently. TeX also leaves a small gap after a script.
-        const scriptStep = script && !oblique,
-          wordGap = scriptStep && Math.abs(lean - previousLean) < 1e-3
-            ? gap - dir[along] * lean * (across ? dy : dx)
-            : gap;
+        // even when both fonts have the same size. Compare advances at the
+        // same height, except when one font leans independently.
+        const wordGap = shifted && !oblique && Math.abs(lean - previousLean) < 1e-3
+          ? gap - dir[along] * lean * (across ? dy : dx)
+          : gap;
+        // PDFium can generate spaces at a font change. Allow for rounding
+        // and, when the baseline changes, the small gap TeX leaves after a script.
+        const minGap = oblique ? 0 : tolerance + (shifted ? em * TIGHT_GAP : 0);
         if (
           (c.space || (!oblique && wordGap > em * 0.2)) &&
           last.text.trim() &&
           c.text.trim() &&
-          wordGap > (scriptStep ? em * TIGHT_GAP : 0)
+          wordGap > minGap
         ) {
           const space: Rect = [...c.cell];
           if (!oblique) {
@@ -1921,7 +1922,10 @@ function extract(
       else if (word) {
         // Keep one selectable word, but give scripts their own highlight
         // boxes. A lower limit joined to the operand can cover the upper one.
-        if (script) {
+        if (
+          last && shifted &&
+          (last.tall || c.tall || Math.abs(last.size - c.size) > tolerance)
+        ) {
           (word.boxes ??= [word.rect]).push(charRect);
         } else if (word.boxes) {
           const box = word.boxes.length - 1;

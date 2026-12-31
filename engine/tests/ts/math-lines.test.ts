@@ -373,22 +373,30 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
     }
   });
 
-  it("distinguishes the offset of a slanted script from a word space", () => {
-    const scripts = [[180, 0.2], [270, 0.3], [90, -0.5], [0, 0.5], [180, -0.5]];
+  it("distinguishes slanted scripts and math font changes from word spaces", () => {
+    const scripts = [[180, 0], [180, 0.2], [270, 0.3], [90, -0.5], [0, 0.5], [180, -0.5]];
     const document = compile("scripts", String.raw`\documentclass{article}
 \usepackage{graphicx}
 \pagestyle{empty}
 \def\sample{Water H$_2$O and carbon CO$_2$ here. H$^2$O and CO$^2$ here.}
+\def\slanted#1#2{\pdfsave\pdfsetmatrix{1 0 #1 1}\rlap{#2}\pdfrestore\phantom{#2}}
 \begin{document}
-${scripts.map(([angle, slant]) => String.raw`\rotatebox{${angle}}{\pdfsave\pdfsetmatrix{1 0 ${slant} 1}%
-\rlap{\sample}\pdfrestore\phantom{\sample}}\clearpage`).join("\n")}
+${scripts.map(([angle, slant]) => String.raw`\rotatebox{${angle}}{\begin{minipage}{300pt}
+\slanted{${slant}}{\sample}\\
+\slanted{${slant}}{\tiny\sample}\\
+\slanted{${slant}}{Compute $f(x)$ and $g(x)$ here.}
+\end{minipage}}\clearpage`).join("\n")}
 \end{document}
 `);
     try {
       for (const [i, matrix] of scripts.entries()) {
-        const page = document.page(i);
-        expect(page.text(), matrix.join(", ")).toBe("Water H2O and carbon CO2 here. H2O and CO2 here.");
-        expect(page.search("H2O")).toHaveLength(2);
+        const page = document.page(i),
+          sample = "Water H2O and carbon CO2 here. H2O and CO2 here.";
+        expect(page.lines.map((line) => line.text), matrix.join(", ")).toEqual([
+          sample, sample, "Compute f(x) and g(x) here.",
+        ]);
+        expect(page.search("H2O")).toHaveLength(4);
+        expect(page.search("f(x)")).toHaveLength(1);
       }
     } finally {
       document.close();
@@ -477,6 +485,17 @@ it.each(["1 0 0.5 1", "1 0 -0.5 1", "-1 0 -0.5 -1", "0 1 -1 0.5"])(
     }
   },
 );
+
+it("preserves tight word spaces in horizontally compressed text", () => {
+  const document = new PdfDocument(pdfBytes([
+    "BT /F 10 Tf 50 Tz 100 150 Td [(BIG) -150 (WORD)] TJ ET",
+  ]));
+  try {
+    expect(document.page(0).text()).toBe("BIG WORD");
+  } finally {
+    document.close();
+  }
+});
 
 it("preserves a word space after a subscript when only the next font leans", () => {
   const document = new PdfDocument(pdfBytes([
