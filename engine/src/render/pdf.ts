@@ -1870,6 +1870,7 @@ function extract(
   }
   let previous: Glyph | undefined,
     previousLean = 0,
+    script: { base: Glyph; aligned: boolean } | undefined,
     word: Word | undefined,
     wordAnchored = false;
   for (const item of prepared) {
@@ -1911,13 +1912,23 @@ function extract(
         line = { text: "", chars: [], rect: charRect };
         lines.push(line);
         word = undefined;
+        script = undefined;
       } else {
-        // A shared shear moves a raised or lowered script along the line
-        // even when both fonts have the same size. Compare advances at the
-        // same height, except when one font leans independently.
-        const wordGap = shifted && !oblique && Math.abs(lean - previousLean) < 1e-3
-          ? gap - dir[along] * lean * (across ? dy : dx)
-          : gap;
+        // Shearing a whole line moves a script along it. Slanting individual
+        // glyphs can leave the script aligned with the preceding advance.
+        // Remember that alignment until the text returns to its baseline.
+        let wordGap = gap;
+        if (shifted && !oblique) {
+          let aligned = Math.abs(gap) <= tolerance;
+          if (script && baselineGap(script.base, c, ux, uy, step) <= tolerance) {
+            aligned = script.aligned;
+            script = undefined;
+          } else {
+            script = { base: last, aligned };
+          }
+          if (!aligned && Math.abs(lean - previousLean) < 1e-3)
+            wordGap -= dir[along] * lean * (across ? dy : dx);
+        }
         const spacingEm = Math.max(last.spacingEm, c.spacingEm);
         // PDFium can generate spaces for the small gap TeX leaves after
         // a script, or for italic correction at a font change. An italic

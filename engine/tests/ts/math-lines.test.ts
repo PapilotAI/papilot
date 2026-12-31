@@ -529,6 +529,32 @@ it("preserves tight word spaces in horizontally compressed text", () => {
   }
 });
 
+it("keeps independently slanted superscripts attached to the surrounding word", () => {
+  // The glyphs lean equally, but the superscript starts at the end of x's
+  // advance, as with XeTeX FakeSlant. Its origin has not moved along the line.
+  const document = (end: string) => new PdfDocument(pdfBytes([
+    `BT /F 10 Tf 1 0 0.2 1 100 150 Tm (x) Tj ET
+     BT /F 7 Tf 1 0 0.2 1 105 153.6 Tm (2) Tj ET
+     BT /F 10 Tf 1 0 0.2 1 109 150 Tm (${end}) Tj ET`,
+    `BT /F 10 Tf 0 1 -1 0.2 100 150 Tm (x) Tj ET
+     BT /F 7 Tf 0 1 -1 0.2 96.4 155 Tm (12) Tj ET
+     BT /F 10 Tf 0 1 -1 0.2 100 165 Tm (${end}) Tj ET`,
+  ], [600, 600], "Times-Roman"));
+  const before = document("y"), after = document("z");
+  try {
+    const positions = [{ page: 0, clip: before.page(0).bounds, label: "" }];
+    expect(before.page(0).text()).toBe("x2y");
+    expect(before.page(0).search("x2y")).toHaveLength(1);
+    expect(textChanges(before, after, positions, positions).edits).toEqual([
+      { old: "x2y", new: "x2z", truncated: false },
+    ]);
+    expect(before.page(1).text()).toBe("x12 y");
+  } finally {
+    before.close();
+    after.close();
+  }
+});
+
 it("preserves a word space after a subscript when only the next font leans", () => {
   const document = new PdfDocument(pdfBytes([
     "BT /F 10 Tf 100 150 Td (H) Tj /F 7 Tf 7.22 -3.5 Td (2) Tj ET " +
