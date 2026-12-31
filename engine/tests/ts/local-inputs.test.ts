@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { Builder, BuildError, type PassPreview } from "../../src/core/build.ts";
 import { loadProject } from "../../src/core/config.ts";
+import { realPath } from "../../src/core/files.ts";
 import { buildWithLocalInputs, manuscriptLocalInputs } from "../../src/core/local-build.ts";
 import * as localFiles from "../../src/core/local-inputs.ts";
 import { LocalInputUnreadable, LocalInputsChanged, SearchTrace, eligible, localInputs, parseOpened, parseRules, readLookedFor, resolveLocalInputs, searchTraced, stageLocalInputs, writeLookedFor } from "../../src/core/local-inputs.ts";
@@ -121,7 +122,9 @@ it("knows a file by either name of the build's folder, where the build reached i
   try {
     fs.mkdirSync(path.join(f.base, "disk/src/build"), { recursive: true });
     fs.symlinkSync(path.join(f.base, "disk"), path.join(f.base, "alias"), "junction");
-    const source = path.join(f.base, "alias/src"), out = path.join(source, "build"), real = (file: string) => slashes(path.join(fs.realpathSync(path.join(f.base, "disk/src")), file));
+    const source = path.join(f.base, "alias/src"), out = path.join(source, "build");
+    // Match the builder's on-disk paths even when Windows gives TEMP an 8.3 name.
+    const diskSource = realPath(path.join(f.base, "disk/src")), real = (file: string) => slashes(path.join(diskSource, file));
     fs.writeFileSync(path.join(out, "main.fdb_latexmk"), [
       "# Fdb version 4",
       `["bibtex build/main"] 1798514049.9 "${real("build/main.aux")}" "${real("build/main.bbl")}" "build/main" 1798514051.1 0`,
@@ -131,7 +134,7 @@ it("knows a file by either name of the build's folder, where the build reached i
     ].join("\n"));
     fs.writeFileSync(path.join(out, "main.fls"), [`PWD ${real(".")}`, `INPUT ${real("numbers.tex")}`, `INPUT ${real("state.tex")}`, `OUTPUT ${real("state.tex")}`, `OUTPUT ${real("written.tex")}`, ""].join("\n"));
     fs.writeFileSync(path.join(out, "main.log"), "This is pdfTeX.\n");
-    const searches = new SearchTrace(source, source, out, fs.realpathSync(source));
+    const searches = new SearchTrace(source, source, out, realPath(source));
     lines(searches, ...["state.tex", "written.tex"].map((name) => `kdebug:start search(xname=./${name}, must_exist=0, find_all=0, path=.).`));
     const found = await (new Builder(loadProject(f.root), f.repo, localInputs([])) as any).found(searches, [], source, source, out, "main", new Set(), null, "clean");
     // TeX read numbers.tex and BibTeX refs.bib; state.tex was there and is
@@ -546,7 +549,7 @@ it.skipIf(!tex)("prefers the author's file to fallback contents the paper writes
     }
     // The author's file cannot be looked at: the build still tells what it
     // looked for.
-    const lstat = fs.promises.lstat, file = path.join(fs.realpathSync(read.root), "paper/settings.tex");
+    const lstat = fs.promises.lstat, file = path.join(realPath(read.root), "paper/settings.tex");
     vi.spyOn(fs.promises, "lstat").mockImplementation(((target: fs.PathLike, ...rest: []) =>
       (String(target) === file ? Promise.reject(Object.assign(new Error("failed"), { code: "EACCES" })) : lstat(target, ...rest))) as typeof lstat);
     let known: readonly string[] = [];
@@ -789,7 +792,7 @@ it.skipIf(!tex)("tells the names it found so far, also when a file among them ca
   const f = fixture(paper("Value \\input{numbers}."), ["numbers.tex", "other.tex"]);
   try {
     f.write("paper/numbers.tex", "ALPHA");
-    const lstat = fs.promises.lstat, numbers = path.join(fs.realpathSync(f.root), "paper/numbers.tex");
+    const lstat = fs.promises.lstat, numbers = path.join(realPath(f.root), "paper/numbers.tex");
     vi.spyOn(fs.promises, "lstat").mockImplementation(((target: fs.PathLike, ...rest: []) =>
       (String(target) === numbers ? Promise.reject(Object.assign(new Error("failed"), { code: "EACCES" })) : lstat(target, ...rest))) as typeof lstat);
     let known: readonly string[] = [];

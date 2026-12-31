@@ -12,6 +12,7 @@ import { repositoryFiles } from '../src/server/repository-files.ts';
 import { PdfDocument } from '../engine/src/render/pdf.ts';
 import { localInputs, readLookedFor, resolveLocalInputs, searchTraced, writeLookedFor } from '../engine/src/core/local-inputs.ts';
 import { loadProject } from '../engine/src/core/config.ts';
+import { realPath } from '../engine/src/core/files.ts';
 import { Repo } from '../engine/src/core/git.ts';
 import { which } from '../engine/src/core/process.ts';
 
@@ -20,7 +21,7 @@ import { which } from '../engine/src/core/process.ts';
 const tex = Boolean(which('latexmk') && which('pdflatex')) && await searchTraced();
 
 function paper(main: string, ignore: string) {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-local-inputs-'))), root = path.join(base, 'paper');
+  const base = realPath(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-local-inputs-'))), root = path.join(base, 'paper');
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
   const write = (file: string, text: string) => { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); };
   fs.mkdirSync(root);
