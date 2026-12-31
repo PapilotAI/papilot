@@ -107,6 +107,7 @@ interface Glyph extends Character {
    *  in rect are only used to match overlapping text runs. */
   cell: Rect;
   ink: Rect;
+  font: number;
   size: number;
   spacingEm: number;
   space: boolean;
@@ -159,6 +160,7 @@ function baselineGap(a: Glyph, b: Glyph, ux: number, uy: number, step: number) {
 }
 
 interface TextMetrics {
+  font: number;
   size: number;
   /** A gap scales with the advance when the text is condensed. */
   spacingEm: number;
@@ -221,8 +223,15 @@ function letterBox(
     const lean = stroke[along] / stroke[across],
       start = (ink[across] - origin[across]) * lean,
       end = (ink[across + 2] - origin[across]) * lean;
-    cell[along] = Math.min(cell[along], ink[along] - Math.min(start, end));
-    cell[along + 2] = Math.max(cell[along + 2], ink[along + 2] - Math.max(start, end));
+    // A negative side bearing (e.g. italic f) puts ink before the start of
+    // the advance. Keep that ink for selection without closing a word gap.
+    if (dir[along] < 0) {
+      cell[along] = Math.min(cell[along], ink[along] - Math.min(start, end));
+      cell[along + 2] = Math.max(cell[along], Math.min(cell[along + 2], origin[along]));
+    } else {
+      cell[along + 2] = Math.max(cell[along + 2], ink[along + 2] - Math.max(start, end));
+      cell[along] = Math.min(cell[along + 2], Math.max(cell[along], origin[along]));
+    }
   }
   return cell;
 }
@@ -258,6 +267,7 @@ function textMetrics(objects: PageObject[]) {
         // the ink box still distinguishes a hanging delimiter from a letter.
         inkUp = oblique ? (type3 || isOblique(stroke) ? null : stroke) : up;
       metrics.set(id, {
+        font,
         size: Math.abs(fontSize) * scale,
         spacingEm: Math.abs(fontSize) * Math.min(length, scale),
         dir, up, stroke, inkUp, oblique,
@@ -352,6 +362,7 @@ function readGlyphs(
         tall,
         cell,
         ink,
+        font: metric.font,
         size,
         spacingEm: metric.spacingEm,
         space,
@@ -633,6 +644,7 @@ function extract(
         rect,
         cell: rect,
         ink: rect,
+        font: metrics.get(id)!.font,
         size: rect[3] - rect[1],
         spacingEm: rect[3] - rect[1],
         space: false,
@@ -1909,10 +1921,13 @@ function extract(
         const wordGap = shifted && !oblique && Math.abs(lean - previousLean) < 1e-3
           ? gap - dir[along] * lean * (across ? dy : dx)
           : gap;
-        // PDFium can generate spaces at a font change. Allow for italic
-        // correction and the small gap TeX leaves after a script.
+        // PDFium can generate spaces for italic correction at a font change
+        // or the small gap TeX leaves after a script. Within a font on one
+        // baseline, keep even a tight word space between overhanging letters.
         const spacingEm = Math.max(last.spacingEm, c.spacingEm),
-          minGap = oblique ? 0 : spacingEm * (shifted ? TIGHT_GAP + LEVEL_TOLERANCE : TIGHT_GAP);
+          minGap = oblique || (!shifted && last.font === c.font)
+            ? 0
+            : spacingEm * (shifted ? TIGHT_GAP + LEVEL_TOLERANCE : TIGHT_GAP);
         if (
           (c.space || (!oblique && wordGap > spacingEm * 0.2)) &&
           last.text.trim() &&

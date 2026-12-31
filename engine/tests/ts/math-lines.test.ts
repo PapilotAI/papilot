@@ -488,6 +488,29 @@ it.each(["1 0 0.5 1", "1 0 -0.5 1", "-1 0 -0.5 -1", "0 1 -1 0.5"])(
   },
 );
 
+it("keeps an italic word searchable and highlights just its edit across overhanging letters", () => {
+  const document = (word: string) => new PdfDocument(pdfBytes([
+    `BT /F 10 Tf 150 150 Td [(of) -330 (${word})] TJ ET`,
+    `BT /F 10 Tf 150 150 Td (of) Tj ET BT /F 10 Tf 160.28 150 Td (${word}) Tj ET`,
+  ], [600, 600], "Times-Italic"));
+  const before = document("failure"), after = document("future");
+  try {
+    for (const page of [0, 1]) {
+      const positions = [{ page, clip: before.page(page).bounds, label: "" }],
+        changes = textChanges(before, after, positions, positions);
+      expect(before.page(page).text()).toBe("of failure");
+      expect(before.page(page).search("of failure")).toHaveLength(1);
+      expect(after.page(page).text()).toBe("of future");
+      expect(changes.edits).toEqual([{ old: "failure", new: "future", truncated: false }]);
+      expect(changes.old_marks[0].map((m) => m.rect)).toEqual([before.page(page).words[1].rect]);
+      expect(changes.new_marks[0].map((m) => m.rect)).toEqual([after.page(page).words[1].rect]);
+    }
+  } finally {
+    before.close();
+    after.close();
+  }
+});
+
 it("preserves tight word spaces in horizontally compressed text", () => {
   const document = new PdfDocument(pdfBytes([
     "BT /F 10 Tf 50 Tz 100 150 Td [(BIG) -150 (WORD)] TJ ET",
