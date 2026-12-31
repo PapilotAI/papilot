@@ -1,8 +1,7 @@
 // Building the author's own manuscript with the ignored files it needs.
 // Which those are is only known once a build has looked for them, so the
 // manuscript is compiled until a build's local inputs are the ones its own
-// lookups name. Everything else that compiles the paper (reviews, history,
-// comparisons) uses the lookups of the manuscript's last such build.
+// lookups name. Comparisons also discover files only their versions read.
 import { Builder, BuildError, recordsLookups } from "./build.ts";
 import type { Project } from "./config.ts";
 import type { Repo } from "./git.ts";
@@ -29,13 +28,47 @@ export interface LocalBuild {
    *  while the folder gives the same, this build is the latest there is. */
   current: string;
 }
-/** The local inputs to compile the document with, other than as the author's
- *  manuscript: a review compares two builds, which must have the same ones,
- *  so it takes those the manuscript needs now and does not look for more. A
- *  document whose builds do not record what they look for has none: the
- *  names it was once found to need would never be corrected. */
-export const manuscriptLocalInputs = async (repo: Repo, project: Project) =>
-  (await recordsLookups(project)) ? resolveLocalInputs(repo, project, readLookedFor(project)) : localInputs([]);
+/** Start from the last comparison's lookups, or the manuscript's if new. */
+export const manuscriptLocalInputs = async (repo: Repo, project: Project, names?: readonly string[]) =>
+  (await recordsLookups(project)) ? resolveLocalInputs(repo, project, names ?? readLookedFor(project)) : localInputs([]);
+
+/** Both sides have to use the same local files, including ones only the
+ *  older version or a proposed edit reads. Reuse the actual comparison
+ *  builds (including chapter builds) to discover them. A failed compilation
+ *  can be the first one to ask for a file. */
+export async function comparisonBuilds(builder: Builder, compile: (builder: Builder, force: boolean) => Promise<PromiseSettledResult<BuildInfo>[]>) {
+  const read = new Map(builder.locals?.files.map(file => [file.path, file.hash]));
+  const seen = new Set<string>();
+  let force = false;
+  for (;;) {
+    const builds = await compile(builder, force);
+    if (!builder.locals || !await builder.records()) return { builder, builds };
+    // A cancelled or interrupted operation must not start another build.
+    if (builds.some(result => result.status === "rejected" && !(result.reason instanceof BuildError))) return { builder, builds };
+    const failed = builds.some(result => result.status === "rejected");
+    const lists = await Promise.all(builds.map(result => result.status === "fulfilled"
+      ? builder.lookups(result.value)
+      : result.reason instanceof BuildError ? result.reason.lookups : null));
+    // Continued builds can remember a dependency that this revision no
+    // longer reads. Resolve that uncertainty before changing the input set.
+    if (!force && ((!failed && lists.some(list => !list))
+      || (await eligible(builder.repo, builder.project, lists.flatMap(list => list ? [...list.undecided, ...list.inherited] : []))).length)) {
+      force = true;
+      continue;
+    }
+    if (!lists.some(Boolean)) return { builder, builds };
+    const names = new Set(lists.flatMap(list => list?.names ?? []));
+    if (failed || lists.some(list => !list))
+      for (const file of builder.locals.files) names.add(file.path);
+    const lookups = [...names].sort();
+    const next = await resolveLocalInputs(builder.repo, builder.project, lookups, read);
+    if (next.id === builder.locals.id) return { builder, builds, lookups };
+    if (seen.has(next.id)) throw new BuildError("The comparison could not determine which local files the documents use.");
+    seen.add(builder.locals.id);
+    builder = new Builder(builder.project, builder.repo, next);
+    force = false;
+  }
+}
 /** Builds `rev`, starting from the names an earlier build looked for.
  *  A local input that changes while it is compiled with stops the build:
  *  the whole operation then runs once more, with the folder as it is by
@@ -43,17 +76,17 @@ export const manuscriptLocalInputs = async (repo: Repo, project: Project) =>
  *  `known` is told the names found so far. An operation that fails without
  *  a build to report, as for a file that cannot be read, leaves those to
  *  watch and to start from again. */
-export async function buildWithLocalInputs(project: Project, repo: Repo, rev: string, names: readonly string[], options: NonNullable<Parameters<Builder["build"]>[3]> = {}, known?: (names: readonly string[]) => void): Promise<LocalBuild> {
+export async function buildWithLocalInputs(project: Project, repo: Repo, rev: string, names: readonly string[], options: NonNullable<Parameters<Builder["build"]>[3]> = {}, known?: (names: readonly string[]) => void, shared?: Map<string, string>): Promise<LocalBuild> {
   try {
-    return await discover(project, repo, rev, names, options, known);
+    return await discover(project, repo, rev, names, options, known, shared);
   } catch (error) {
-    if (!(error instanceof LocalInputsChanged)) throw error;
+    if (shared || !(error instanceof LocalInputsChanged)) throw error;
     return discover(project, repo, rev, names, options, known);
   }
 }
-async function discover(project: Project, repo: Repo, rev: string, names: readonly string[], options: NonNullable<Parameters<Builder["build"]>[3]>, known?: (names: readonly string[]) => void): Promise<LocalBuild> {
+async function discover(project: Project, repo: Repo, rev: string, names: readonly string[], options: NonNullable<Parameters<Builder["build"]>[3]>, known?: (names: readonly string[]) => void, read = new Map<string, string>()): Promise<LocalBuild> {
   // One operation reads each file once: its builds agree on the contents.
-  const read = new Map<string, string>(), recording = await recordsLookups(project);
+  const recording = await recordsLookups(project);
   // `from` are the names the local inputs of the next build were found among.
   let from = recording ? names : [];
   known?.(from);

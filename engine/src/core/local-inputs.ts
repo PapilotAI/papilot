@@ -68,9 +68,13 @@ const explicit = (name: string) => absolute(name) || /^\.\.?(?:[\\/]|$)/.test(na
 // every folder of the search path that is relative to the working folder.
 export const SEARCH_TRACE = { KPATHSEA_DEBUG: "32" };
 const MARK = Buffer.from("kdebug:");
+// A leading double slash can be a network share.
+const recursiveAt = (folder: string) => folder.indexOf("//", /^[\\/]*/.exec(folder)![0].length);
 export class SearchTrace {
   /** Paths below `root` that the searches could have read. */
-  readonly names = new Set<string>();
+  private looked = new Set<string>();
+  private pending?: { names: string[]; folders: string[] };
+  get names() { this.finish(); return this.looked; }
   /** A line could not be read: the names are not all of them. */
   broken = false;
   private request: string | null = null;
@@ -104,12 +108,15 @@ export class SearchTrace {
       else this.broken = true;
     } else if (text.startsWith("start generic search(")) {
       const found = /^start generic search\(files=\[(.*?)\], must_exist=\d+, find_all=\d+, path=(.*)\)\.?$/s.exec(text);
-      if (found) for (const name of this.split(found[1])) this.add(name, found[2]);
+      if (found) this.add(this.split(found[1]), found[2], text.includes(", find_all=1, path="));
       else this.broken = true;
     } else if (text.startsWith("start search(")) {
       const found = /^start search\(\w+=(.*?), must_exist=\d+, find_all=\d+, path=(.*)\)\.?$/s.exec(text);
-      if (found) this.add(found[1], found[2]);
+      if (found) this.add([found[1]], found[2], text.includes(", find_all=1, path="));
       else this.broken = true;
+    } else if (text.startsWith("returning from ")) {
+      const result = /^returning from (?:generic )?search\(.*\) => (.+)$/.exec(text);
+      this.finish(result?.[1]);
     }
     return true;
   };
@@ -126,38 +133,79 @@ export class SearchTrace {
     }
     return names;
   }
-  private add(name: string, searched: string) {
-    if (explicit(name)) return this.record(name);
+  // A first-match search stops at the file kpathsea returned. Earlier
+  // misses still matter: a local file there would take precedence.
+  private finish(found?: string) {
+    if (!this.pending) return;
+    const { names, folders } = this.pending;
+    this.pending = undefined;
+    const hit = found && path.resolve(this.cwd, found);
+    for (const name of names) if (explicit(name)) {
+      this.record(".", name);
+      if (hit && path.relative(path.resolve(this.cwd, name), hit) === "") return;
+    }
+    for (const folder of folders) {
+      for (const name of names) {
+        if (explicit(name)) continue;
+        const file = path.resolve(this.cwd, folder, name);
+        this.record(folder, name);
+        // A hit in a system folder also stops the search, even though it
+        // cannot be a local input.
+        if (!hit) continue;
+        if (path.relative(file, hit) === "") return;
+        const split = recursiveAt(folder);
+        if (split < 0) continue;
+        const base = path.resolve(this.cwd, folder.slice(0, split));
+        const child = inside(base, hit), suffix = inside(base, file);
+        if (child && suffix && (child === suffix || child.endsWith("/" + suffix))) return;
+      }
+    }
+  }
+  private add(names: string[], searched: string, all: boolean) {
+    this.finish();
     let folders = this.folders.get(searched);
     if (!folders) {
-      folders = [];
-      for (const element of searched.split(process.platform === "win32" ? ";" : ":")) {
-        // Below `//` every subfolder is searched: only the folder itself is
-        // known. A name can itself begin with slashes, as a network share's.
-        const whole = element.replace(/^!!/, ""), below = whole.indexOf("//", /^[\\/]*/.exec(whole)![0].length), folder = below < 0 ? whole : whole.slice(0, below);
-        // A folder named from the disk's root counts when it is the
-        // document's, as a settings file that adds one to the path names it.
-        if (whole && (absolute(whole) ? folder && this.below(path.resolve(folder)) !== undefined : true)) folders.push(folder || ".");
-      }
+      folders = searched.split(path.delimiter).map(element => element.replace(/^!!/, "")).filter(Boolean);
+      // Keep external entries only up to the last potential local folder.
+      // Most searches have a long TeX installation path after the project.
+      const last = folders.findLastIndex(folder => {
+        if (!absolute(folder)) return true;
+        const split = recursiveAt(folder);
+        return this.below(path.resolve(split < 0 ? folder : folder.slice(0, split))) !== undefined;
+      });
+      folders.length = last + 1;
       this.folders.set(searched, folders);
     }
-    for (const folder of folders) this.record(folder + "/" + name);
+    this.pending = { names, folders };
+    if (all) this.finish();
   }
   // A file's path below the document, or its folder's ("" for the folder
   // itself); undefined outside it.
   private below(file: string) {
     for (const root of this.roots) {
-      if (file === root) return "";
+      if (path.relative(root, file) === "") return "";
       const relative = inside(root, file);
       if (relative !== null) return relative;
     }
     return undefined;
   }
-  private record(name: string) {
-    const file = path.resolve(this.cwd, name);
-    if (this.outputs.some((out) => file === out || inside(out, file) !== null)) return;
+  private record(folder: string, name: string) {
+    const split = recursiveAt(folder);
+    const file = path.resolve(this.cwd, folder, name);
+    // TeX prepends its output directory to the search path. An explicit
+    // input like build/plots/chart.pdf is different from that fallback.
+    if (this.outputs.some((out) => file === out || inside(out, file) !== null)
+      && (absolute(name) || path.resolve(this.cwd, name) !== file)) return;
     const relative = this.below(file);
-    if (relative) this.names.add(relative);
+    if (!relative) return;
+    if (split >= 0) {
+      const base = path.resolve(this.cwd, folder.slice(0, split)), root = this.below(base), child = inside(base, file);
+      if (root !== undefined && child) {
+        this.looked.add((root || ".") + "//" + child);
+        return;
+      }
+    }
+    this.looked.add(relative);
   }
 }
 
@@ -329,7 +377,49 @@ async function judge(repo: Repo, project: Pick<Project, "root" | "source_dir">, 
   // Git is asked about the spelling on disk: by another it would not know
   // that the file is tracked.
   const found = new Map<string, string>();
-  await Promise.all(wanted.map(async (name) => {
+  // Resolve recursive TEXINPUTS against the author's directory, including
+  // folders entirely absent from Git. Walk each search root once and never
+  // descend through a link. Keep the search in lookups for later additions.
+  const searches = new Map<string, Set<string>>(), candidates = new Set<string>();
+  for (const name of wanted) {
+    const split = name.indexOf("//");
+    if (split < 0) { candidates.add(name); continue; }
+    const root = path.resolve(base, name.slice(0, split));
+    if ((root !== base && !inside(base, root)) || name.toLowerCase().split("/").includes(".git")) continue;
+    let suffixes = searches.get(root);
+    if (!suffixes) searches.set(root, suffixes = new Set());
+    suffixes.add(name.slice(split + 2));
+  }
+  for (const [root, suffixes] of searches) {
+    try {
+      if (!(await folder(root))) continue;
+      // kpathsea visits a directory before its children, then descends
+      // depth first in filesystem order. readdir would sort the entries.
+      const pending = [root];
+      while (pending.length && suffixes.size) {
+        const directory = pending.pop()!, children: string[] = [];
+        for await (const entry of await fs.promises.opendir(directory)) {
+          if (entry.isDirectory() && entry.name.toLowerCase() !== ".git") children.push(path.join(directory, entry.name));
+          if (!entry.isFile()) continue;
+          const full = path.join(directory, entry.name), relative = inside(root, full)!;
+          for (const suffix of suffixes) {
+            if (relative !== suffix && !relative.endsWith("/" + suffix)) {
+              if (!("/" + relative).toLowerCase().endsWith("/" + suffix.toLowerCase())) continue;
+              // Use the volume's case rules, including case-sensitive
+              // directories on otherwise case-insensitive systems.
+              const requested = path.join(root, relative.slice(0, -suffix.length), suffix);
+              const real = await fs.promises.realpath(requested).catch(error => { if (!absent(error)) throw error; });
+              if (real !== await fs.promises.realpath(full)) continue;
+            }
+            candidates.add(inside(base, full)!);
+            suffixes.delete(suffix);
+          }
+        }
+        pending.push(...children.reverse());
+      }
+    } catch (error) { if (!absent(error)) throw unreadable(inside(base, root) ?? ".", error); }
+  }
+  await Promise.all([...candidates].map(async (name) => {
     const file = path.resolve(base, name);
     if (inside(base, file) === null) return;
     try {
@@ -366,6 +456,8 @@ export async function resolveLocalInputs(repo: Repo, project: Pick<Project, "roo
       try { hash = await contentHash(handle); }
       catch (error) { throw unreadable(file, error); }
       finally { await handle.close(); }
+      // Historical and current builds can discover the same file concurrently.
+      if (read.has(file) && read.get(file) !== hash) throw new LocalInputsChanged(file);
       read.set(file, hash);
     }
     found.push({ path: file, hash });
@@ -423,10 +515,9 @@ async function copyOpen(handle: fs.promises.FileHandle, file: string, target: st
 
 // Per document, the names the author's manuscript looked for in its last
 // build that agreed with its local inputs (see local-build.ts) and that the
-// manuscript took as its current PDF. The next manuscript build starts from
-// them, and everything else that compiles the document compiles with the
-// local inputs among them. The names are paths below the document's source
-// folder: kept for another one, they would name other files.
+// manuscript took as its current PDF. Later builds can start from those
+// names, then discover files specific to the revision they compile. The
+// names belong to the document's own source folder.
 type Looked = Pick<Project, "state" | "main" | "source_dir">;
 const lookedFile = (project: Looked) => path.join(project.state, "local-inputs", sha(project.main).slice(0, 16) + ".json");
 export function readLookedFor(project: Looked): string[] {

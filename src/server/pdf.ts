@@ -956,7 +956,10 @@ export async function paperBuildPdf(connect: Connect, root: string, name: string
   const info = await roundInfo(connect, root, name, round), b = await builder(root, info.document),
     [built, tree] = await Promise.all([b.completed(key), b.repo.treeIdAsync(info[side], b.project.source_dir)]),
     roundKey = side === 'before' ? info.builds?.at(-2) : info.build?.key;
-  if (!built || built.tree !== tree || (JSON.stringify(built.targets) !== '["full"]' && key !== roundKey)) throw notFound();
+  const { localInputsId } = await loadLocalInputs();
+  if (!built || built.tree !== tree || localInputsId(built.locals) !== localInputsId(info.locals)
+    || (b.project.format === 'latex' && b.project.compiler === 'latexmk' && Boolean(built.locals) !== Boolean(info.locals))
+    || (JSON.stringify(built.targets) !== '["full"]' && key !== roundKey)) throw notFound();
   return built.pdf;
 }
 

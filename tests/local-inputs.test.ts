@@ -272,6 +272,37 @@ test('a paper whose ignored file cannot be read fails until it can be, and compi
   }
 });
 
+test('history and uncommitted comparisons discover files unique to either side, before the first preview', { skip: !tex, timeout: 300000 }, async () => {
+  const body = (name: string) => `\\documentclass{article}\n\\begin{document}\nValue \\input{${name}}.\n\\end{document}\n`;
+  const fixture = paper(body('previous'), 'previous.tex\ncurrent.tex\n'), { root } = fixture;
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-local-history-')), changes = new Changes(state), manuscripts = new Manuscripts();
+  try {
+    fixture.write('previous.tex', 'ALPHA');
+    fixture.write('current.tex', 'BETA');
+    fixture.write('main.tex', body('current'));
+    const version = fixture.git('rev-parse', 'HEAD');
+    const pair = await manuscripts.compareVersion('p', root, version);
+    assert.match(text(manuscripts.versionPdf('p', root, version, pair.oldKey)), /ALPHA/);
+    assert.match(text(manuscripts.pdf('p', pair.currentKey)), /BETA/);
+    await manuscripts.checkComparisonNote('p', root, pair.currentKey, pair.currentTree, 'main.tex');
+    const first = await changes.buildForCli('p', root, true);
+    assert.equal(first.state, 'ready', first.error);
+    assert.match(text(changes.pdf('p', first.round!, true)!), /ALPHA/);
+    assert.match(text(changes.pdf('p', first.round!)!), /BETA/);
+    const shown = await manuscripts.runBuild('p', root, { wait: true });
+    assert.equal(shown?.key, pair.currentKey);
+    fixture.write('previous.tex', 'OMEGA');
+    const updated = await manuscripts.compareVersion('p', root, version);
+    assert.match(text(manuscripts.versionPdf('p', root, version, updated.oldKey)), /OMEGA/);
+    assert.equal(updated.currentKey, pair.currentKey);
+    const second = await changes.buildForCli('p', root, true);
+    assert.match(text(changes.pdf('p', second.round!, true)!), /OMEGA/);
+  } finally {
+    manuscripts.forgetProject('p');
+    fixture.close(); fs.rmSync(state, { recursive: true, force: true });
+  }
+});
+
 test('a round’s whole paper compiles with the ignored files the round was built with', { skip: !tex && 'needs latexmk and a TeX that reports its file searches', timeout: 300000 }, async t => {
   const { fullPaperPdf, nextPaperPass, paperBuildPdf } = await import('../src/server/pdf.ts');
   const fixture = paper('\\documentclass{article}\n\\begin{document}\nValue \\InputIfFileExists{numbers}{}{NONE}.\n\\end{document}\n', 'numbers.tex\n'), { root } = fixture;
@@ -309,6 +340,7 @@ test('a round’s whole paper compiles with the ignored files the round was buil
     // A file that is what the round was built with, and whose copy cannot be
     // written: that is what the round is told, not that the file changed.
     rounds.set(6, { before: revision, after: revision, locals: (await resolveLocalInputs(new Repo(root), loadProject(root), ['numbers.tex'])).files });
+    await assert.rejects(paperBuildPdf(connect, root, 'task', 6, shown.key!), { statusCode: 404 }, 'a full build of the same tree with another figure belongs to another round');
     const open = fs.promises.open;
     t.mock.method(fs.promises, 'open', ((file: Parameters<typeof open>[0], flags: Parameters<typeof open>[1], ...rest: []) =>
       flags === 'wx' && String(file).endsWith(path.sep + 'numbers.tex') ? Promise.reject(Object.assign(new Error('The disk is full.'), { code: 'ENOSPC' })) : open(file, flags, ...rest)) as typeof open);
@@ -317,7 +349,7 @@ test('a round’s whole paper compiles with the ignored files the round was buil
 });
 
 test('a round built with no ignored files is not the same paper as one from before they were compiled with', { skip: !tex && 'needs latexmk and a TeX that reports its file searches', timeout: 300000 }, async () => {
-  const { fullPaperPdf } = await import('../src/server/pdf.ts');
+  const { fullPaperPdf, nextPaperPass, paperBuildPdf } = await import('../src/server/pdf.ts');
   const fixture = paper('\\documentclass{article}\n\\begin{document}\n\\IfFileExists{main.flag}{STALEFLAG}{FRESH}.\n\\end{document}\n', 'build/\n'), { root } = fixture;
   try {
     // What the author's own compilation left in its output folder.
@@ -330,6 +362,8 @@ test('a round built with no ignored files is not the same paper as one from befo
     // The earlier one compiles as it always did, from what the author's folder has.
     assert.match(text(await fullPaperPdf(connect, root, 'task', 1, 'after')), /STALEFLAG/);
     assert.match(text(await fullPaperPdf(connect, root, 'task', 2, 'after')), /FRESH/);
+    const legacy = await nextPaperPass(connect, root, 'task', 1, 0, 0);
+    await assert.rejects(paperBuildPdf(connect, root, 'task', 2, legacy.key!), { statusCode: 404 });
   } finally { fixture.close(); }
 });
 
@@ -443,6 +477,30 @@ test('a paper removed or replaced while its ignored files are read is not taken 
     manuscripts.forgetProject('paper');
     close(); fixture.close();
   }
+});
+
+test('comparison-only inputs stay watched and idle polls reuse their hashes', { skip: !tex }, async () => {
+  const fixture = paper('\\documentclass{article}\n\\begin{document}Current.\\end{document}\n', 'old.tex\n');
+  const manuscripts = new Manuscripts(), names = ['old.tex'];
+  let generation = 1, expected: string[] = [];
+  manuscripts.watching = () => generation;
+  manuscripts.expecting = (_root, files) => { expected = [...files]; };
+  const read = (fresh = false) => manuscripts.comparisonInputs('paper', fixture.root, undefined, fresh, names);
+  try {
+    fixture.write('old.tex', 'First');
+    const first = await read();
+    assert.deepEqual(expected, names);
+    assert.equal(first.files.length, 1);
+    assert.equal(await read(), first, 'the watcher has reported no changes');
+    fixture.write('old.tex', 'Second');
+    generation++;
+    const next = await read();
+    assert.notEqual(next.id, first.id);
+    fixture.write('old.tex', 'Third');
+    assert.notEqual((await read(true)).id, next.id, 'fresh requests do not wait for the watcher');
+    manuscripts.forgetProject('paper');
+    assert.deepEqual(expected, []);
+  } finally { fixture.close(); }
 });
 
 test('uncommitted changes are compared with the ignored files the manuscript has, and again when one is made again', { skip: !tex && 'needs latexmk and a TeX that reports its file searches', timeout: 300000 }, async t => {
@@ -581,7 +639,7 @@ test('uncommitted changes are compared with the ignored files the manuscript has
     // manuscript's preview takes them as last read: the folder's watcher
     // has reported nothing since.
     manuscripts.watching = () => 1;
-    changes.localInputs = (id, at, document, now) => manuscripts.comparisonInputs(id, at, document, now);
+    changes.localInputs = (...args) => manuscripts.comparisonInputs(...args);
     await until(async () => (await manuscripts.state('p', root)).build.status !== 'building', 120000);
     const shown = (await manuscripts.state('p', root)).build;
     assert.equal(shown.status, 'ready', shown.error);

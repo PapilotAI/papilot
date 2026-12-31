@@ -680,6 +680,14 @@ async function snapshotTree(root: string) {
   const dir = gitDir(root), saved = dir && path.join(await stateDir(dir), 'working-index');
   const snapshot = async (index: string, seed: string | null) => {
     const env = { GIT_INDEX_FILE: index };
+    // Git add keeps tracking paths in the private index even after they
+    // become ignored. Re-seed before hashing their new contents. Files the
+    // author tracks despite an ignore rule must still be compiled from Git.
+    if (seed === index) {
+      const ignored = ['ls-files', '--cached', '--ignored', '--exclude-standard', '-z'];
+      const [previous, tracked] = await Promise.all([git(root, ignored, env), git(root, ignored)]);
+      if (previous !== tracked) seed = dir && path.join(dir, 'index');
+    }
     if (seed !== index && !(seed && await copyIndex(seed, index))) { await fs.promises.rm(index, { force: true }); await git(root, ['read-tree', 'HEAD'], env).catch(() => git(root, ['read-tree', '--empty'], env)); }
     // Writing memory is not part of the paper: the snapshot keeps the
     // committed copy, so saving a shared preference compiles nothing. Git
@@ -713,7 +721,7 @@ async function snapshotTree(root: string) {
   }
   const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'papilot-index-')), index = path.join(folder, 'index');
   try {
-    const tree = await snapshot(index, null);
+    const tree = await snapshot(index, dir && path.join(dir, 'index'));
     if (saved) {
       const temporary = `${saved}.${randomUUID()}.tmp`;
       try { if (await copyIndex(index, temporary)) await fs.promises.rename(temporary, saved); }
@@ -876,6 +884,7 @@ export class Manuscripts extends EventEmitter {
   // Per paper, its local inputs as the folder last had them, and where the
   // watcher's count of changes stood when they were read.
   private localsRead = new Map<string, { names: readonly string[]; inputs: LocalInputs; generation: number }>();
+  private compared = new Map<string, { projectId: string; root: string; sourceDir: string; names: readonly string[]; generation?: number; inputs?: LocalInputs }>();
   // Papers removed or moved since: a request that began before does not
   // compile one again.
   private forgotten = new Map<string, number>();
@@ -1017,6 +1026,10 @@ export class Manuscripts extends EventEmitter {
   private projectSessions(id: string) { return [...this.sessions].filter(([, session]) => session.projectId === id).map(([key]) => key); }
   forgetProject(id: string) {
     const roots = new Set<string>();
+    for (const [key, comparison] of this.compared) if (comparison.projectId === id) {
+      roots.add(comparison.root);
+      this.compared.delete(key);
+    }
     for (const key of [id, ...this.projectSessions(id)]) {
       const root = this.roots.get(key);
       if (root !== undefined) roots.add(root);
@@ -1154,14 +1167,31 @@ export class Manuscripts extends EventEmitter {
     const { Repo, manuscriptLocalInputs } = await engine();
     return manuscriptLocalInputs(new Repo(root), project);
   }
-  /** The files Git ignores that a comparison of the paper's working tree
-   *  compiles both sides with: those its preview compiles with. A view that
-   *  polls reads them again only once the folder's watcher reported a change;
-   *  a request for the folder as it is now (`fresh`) reads them now, since
-   *  the watcher may not have reported yet. */
-  async comparisonInputs(projectId: string, root: string, document?: string, fresh = false): Promise<LocalInputs> {
-    const { loadProject } = await engine();
-    return this.localInputs(this.existingSession(projectId, document), root, loadProject(root, undefined, document), !fresh);
+  /** Start a working-tree comparison with the preview's inputs, then use
+   *  both sides' searches. Polling can reuse them until the watcher reports
+   *  a change. A fresh request always checks the folder itself. */
+  async comparisonInputs(projectId: string, root: string, document?: string, fresh = false, names?: readonly string[]): Promise<LocalInputs> {
+    const { loadProject, manuscriptLocalInputs, Repo } = await engine();
+    const project = loadProject(root, undefined, document), key = JSON.stringify([projectId, document]);
+    // The last commit can use files the preview no longer watches. Register
+    // those searches before relying on the watcher's generation for reuse.
+    let known = this.compared.get(key);
+    if (known && (known.names !== names || known.root !== root || known.sourceDir !== project.source_dir)) {
+      this.compared.delete(key);
+      this.expect(known.root);
+      known = undefined;
+    }
+    if (!names) return this.localInputs(this.existingSession(projectId, document), root, project, !fresh);
+    if (!known) {
+      this.compared.set(key, known = { projectId, root, sourceDir: project.source_dir, names });
+      this.expect(root);
+    }
+    const generation = this.watching?.(root);
+    if (!fresh && generation !== undefined && generation === known.generation && known.inputs) return known.inputs;
+    known.inputs = undefined;
+    const inputs = await manuscriptLocalInputs(new Repo(root), project, names);
+    if (generation !== undefined) Object.assign(known, { inputs, generation });
+    return inputs;
   }
   /** The files Git ignores that the paper's last builds compiled with, by
    *  path below its folder. */
@@ -1176,8 +1206,15 @@ export class Manuscripts extends EventEmitter {
   private expect(root: string) {
     if (!this.expecting) return;
     const files = new Set<string>();
-    for (const [id, { local }] of this.builds)
-      if (local && this.roots.get(id) === root) for (const name of local.names) files.add(path.posix.join(local.sourceDir, name));
+    const include = (local: { sourceDir: string; names: readonly string[] }) => {
+      for (const name of local.names) {
+        const [folder, suffix] = name.split('//');
+        const file = path.posix.join(local.sourceDir, folder);
+        files.add(suffix ? file + '//' + suffix : file);
+      }
+    };
+    for (const [id, { local }] of this.builds) if (local && this.roots.get(id) === root) include(local);
+    for (const comparison of this.compared.values()) if (comparison.root === root) include(comparison);
     this.expecting(root, files);
   }
 
@@ -1355,14 +1392,18 @@ export class Manuscripts extends EventEmitter {
 
   async checkComparisonNote(projectId: string, root: string, key: string, tree: string, comparedDocument: string, document?: string) {
     const stale = () => Object.assign(new Error('The current draft has changed. Refresh the comparison to add annotations.'), { statusCode: 409 });
-    if (this.documentOf(projectId, key) !== comparedDocument || await this.snapshot(root) !== tree) throw stale();
-    const { Builder, Repo, loadProject } = await engine();
+    const shown = this.shownBuild(projectId, key);
+    if (shown?.document !== comparedDocument || await this.snapshot(root) !== tree) throw stale();
+    const { Builder, Repo, loadProject, manuscriptLocalInputs } = await engine();
     const project = loadProject(root, undefined, document);
     if (project.main !== comparedDocument) throw stale();
     // A different compiler, a forced recompilation or an ignored file that
     // changed can replace a PDF even when every source file is the same.
     // Never authorize the older geometry.
-    const build = await new Builder(project, new Repo(root), await this.localInputs(this.existingSession(projectId, document), root, project)).cached(tree, ['full'], null);
+    const repo = new Repo(root);
+    const looked = shown.root && await new Builder(project, repo).lookups({ root: shown.root });
+    const locals = looked ? await manuscriptLocalInputs(repo, project, looked.names) : await this.localInputs(this.existingSession(projectId, document), root, project);
+    const build = await new Builder(project, repo, locals).cached(tree, ['full'], null);
     if (!build || previewKey(build.key, build.pdf, build.root) !== key) throw stale();
   }
   /** The paper compiles another of its root documents now. The PDF on screen
@@ -1735,12 +1776,16 @@ export class Manuscripts extends EventEmitter {
   // Compile the task's frozen source tree, then retain its PDF outside the build cache.
   // A preview build of the same tree is shared, not repeated.
   async captureReview(root: string, worktree: string, taskId: string, document?: string): Promise<ReviewSnapshot> {
-    const { Builder, BuildError, Repo, config, manuscriptLocalInputs } = await engine();
+    const { buildWithLocalInputs, BuildError, Repo, config, readLookedFor } = await engine();
     // The task's root document, as the engine compiles it, with the ignored
     // files of the author's folder: the paper the author's preview shows.
     const tree = await workingTree(worktree), project = config.projectFor(root, document), repo = new Repo(root);
     let result;
-    try { result = await new Builder(project, repo, await manuscriptLocalInputs(repo, project)).build(tree, ['full']); }
+    try {
+      const compiled = await buildWithLocalInputs(project, repo, tree, readLookedFor(project));
+      if (compiled.error) throw compiled.error;
+      result = compiled.build!;
+    }
     catch (error) { throw error instanceof BuildError ? new Error('The manuscript could not be compiled for AI review. Fix the errors shown in the manuscript preview, then try again.') : error; }
     const snapshot = await this.reviewSnapshot(project.state, result);
     // The task does not exist yet, so a PDF kept by an earlier failed attempt is replaced.

@@ -304,6 +304,13 @@ test('ignored files the paper is compiled with are reported, in folders watched 
     report('gen', 'rules.tex');
     await quiet(10, 'a file no longer looked for is left out');
     report('', 'plot.pdf'); await until(() => checks.length === 11);
+    // TeX searches out// even when no copy exists yet in the ignored tree.
+    watch.expect(repo.root, ['out//later.pdf']);
+    await watch.lease('paper', repo.root);
+    report(path.join('out', 'figures'), 'later.pdf'); await until(() => checks.length === 12);
+    watch.expect(repo.root, []);
+    report(path.join('out', 'figures'), 'later.pdf');
+    await quiet(12, 'dropping a recursive search stops watching its inputs');
   } finally { watch.close(); repo.close(); }
 });
 

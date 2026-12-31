@@ -8,7 +8,7 @@ import { provisional, roundFolder, writeProvisional } from "./carry.ts";
 import { buildWorkers, readSettings, isFigure, signature } from "./config.ts";
 import { REFS } from "./git.ts";
 import { now, readJson, writeJson } from "./files.ts";
-import { manuscriptLocalInputs } from "./local-build.ts";
+import { comparisonBuilds, manuscriptLocalInputs } from "./local-build.ts";
 import { localInputsId } from "./local-inputs.ts";
 import { Cancelled, runAsync } from "./process.ts";
 import { Lease } from "./pool.ts";
@@ -380,9 +380,10 @@ export class Publisher {
     const after = await app.review.queuedTree(name, await app.tasks.snapshotAsync(task)), before = task.accepted,
       files = await app.repo.changedFilesAsync(before, after);
     if (!files.length || signal.aborted) return replace();
-    // Compiled as the round will be, with the ignored files the manuscript
-    // compiles with now: the same builds, when those stay as they are.
-    const builder = new Builder(project, app.repo, await manuscriptLocalInputs(app.repo, project)),
+    // Reuse searches made by the task itself, including figures first
+    // referenced in an earlier edit of this task.
+    const last = app.review.latestRound(name)?.summary;
+    const builder = new Builder(project, app.repo, await manuscriptLocalInputs(app.repo, project, last?.buildSettings === signature(project) ? last.localLookups : undefined)),
       priority = () => this.followPriority(name);
     const date = buildDate(), options = { date, signal, priority };
     let targets = await builder.planAsync(before, after, files, task.base), seed: BuildInfo | null = null;
@@ -853,7 +854,8 @@ export class Publisher {
     const indirect = this.indirect.get(job.id) ?? this.tracking.get(name) ?? false;
     const buildSettings = signature(project);
     // The ignored files the author's folder has now: the round compiles with them.
-    const locals = await manuscriptLocalInputs(app.repo, project);
+    const localLookups = latest?.summary.buildSettings === buildSettings ? latest.summary.localLookups : undefined;
+    const locals = await manuscriptLocalInputs(app.repo, project, localLookups);
     if (
       latest &&
       latest.before === before &&
@@ -873,7 +875,7 @@ export class Publisher {
       // finishes between two viewer polls without changing the source revision.
       app.store.execute(
         "UPDATE rounds SET visuals='pending', summary=? WHERE task=? AND number=?",
-        JSON.stringify({ ...latest.summary, job: job.id }), name, latest.number,
+        JSON.stringify({ ...latest.summary, job: job.id, locals: locals.files, builds: [] }), name, latest.number,
       );
       return { round: app.review.round(name, latest.number), specAtSnapshot };
     }
@@ -924,7 +926,7 @@ export class Publisher {
     }
     // The whole paper can be opened before the comparison is rendered, which
     // names the files again as it compiles with them.
-    const round = await insert(units, { renderer: codeVersion(), buildSettings, indirect, warnings: [], targets, date: buildDate(), builds: [], locals: locals.files, job: job.id }, "pending");
+    const round = await insert(units, { renderer: codeVersion(), buildSettings, indirect, warnings: [], targets, date: buildDate(), builds: [], locals: locals.files, localLookups, job: job.id }, "pending");
     return { round, specAtSnapshot };
   }
   /** Inserts the worktree's round now when an earlier build of the task is
@@ -961,10 +963,9 @@ export class Publisher {
     // A newer round needs its own render; this one would only be replaced.
     if (this.roundSuperseded(round)) return superseded;
     this.phase(job, "build");
-    // Every build of the round compiles with the same ignored files: those
-    // the author's manuscript compiles with now, read once.
-    const locals = await manuscriptLocalInputs(app.repo, project),
-      builder = new Builder(project, app.repo, locals),
+    // Start with the last known searches, then discover inputs from both
+    // versions. Every build of the round uses the same contents.
+    const initial = await manuscriptLocalInputs(app.repo, project, round.summary.localLookups),
       date = round.summary.date ?? buildDate(new Date(round.created * 1000)),
       indirect = round.summary.indirect ?? true;
     let targets = round.summary.targets?.length ? round.summary.targets : ["full"];
@@ -981,46 +982,55 @@ export class Publisher {
     };
     const base = app.tasks.get(name).base;
     let seed: BuildInfo | null = null;
-    if (targets[0] !== "full") {
-      // Chapters cannot continue from a task's starting text that does not
-      // compile, which an earlier build past its errors may already show:
-      // both versions compile whole instead (see below).
-      if (!(await knownBroken(builder, base, ["full"], null, date).catch(compileFailure)))
-        seed = await this.compile(job, "baseline", builder, base, ["full"], null, { asSeed: true }).catch(compileFailure);
-      if (!seed || seed.errors?.length) {
-        targets = ["full"];
-        seed = null;
-        this.revisions.delete(job.id);
+    const planned = targets;
+    const versions = async (builder: Builder, force: boolean) => {
+      if (this.stopping) throw new Cancelled();
+      // A missing input may have broken only the first attempt's seed.
+      targets = planned;
+      if (targets[0] !== "full") {
+        // Changed local files also invalidate a chapter's full seed.
+        seed = !force && await knownBroken(builder, base, ["full"], null, date).catch(compileFailure)
+          ? null : await this.compile(job, "baseline", builder, base, ["full"], null, { asSeed: true, force }).catch(compileFailure);
+        if (!seed || seed.errors?.length) {
+          targets = ["full"];
+          seed = null;
+          this.revisions.delete(job.id);
+        }
       }
-    }
-    // Both versions compile at once: each needs only the seed.
-    const versions = async () => {
-      const known = await knownBroken(builder, before, targets, seed, date).catch(compileFailure);
-      return Promise.allSettled([
-        known ?? this.compile(job, "baseline", builder, before, targets, seed, { date }),
-        this.compile(job, "revised", builder, after, targets, seed, { date }),
-      ]);
+      const compilePair = async () => {
+        const known = force ? null : await knownBroken(builder, before, targets, seed, date).catch(compileFailure);
+        return Promise.allSettled([
+          known ?? this.compile(job, "baseline", builder, before, targets, seed, { date, force }),
+          this.compile(job, "revised", builder, after, targets, seed, { date, force }),
+        ]);
+      };
+      let builds: PromiseSettledResult<BuildInfo>[] = await compilePair(), retriedSeed = false;
+      if (!this.stopping && seed && builds.some((built) => built.status === "rejected" ? auxiliaryBuildError(built.reason) : !built.value.seedRetried && auxiliaryDiagnostics(built.value.errors))) {
+        // An external package can invalidate readable aux files without
+        // changing the source tree or engine version. Rebuild the seed once,
+        // after both attempts finish, then use it for both comparison sides.
+        // Persistent recoverable errors in that second attempt remain visible.
+        seed = await this.compile(job, "baseline", builder, base, ["full"], null, { asSeed: true, force: true }).catch(failed("The comparison baseline could not be compiled."));
+        if (seed.errors?.length) { targets = ["full"]; seed = null; this.revisions.delete(job.id); }
+        builds = await compilePair();
+        retriedSeed = true;
+      }
+      // A task that fixes a compilation error starts from text that does not
+      // compile. Its side of the comparison is what TeX typesets past the
+      // errors; the revised version must still compile as it is.
+      if (!this.stopping && builds[0].status === "rejected" && builds[0].reason instanceof BuildError && builds[1].status === "fulfilled") {
+        const past = await this.compile(job, "baseline", builder, before, targets, seed, { date, force, pastErrors: true }).catch(compileFailure);
+        if (past) builds = [{ status: "fulfilled", value: past }, builds[1]];
+      }
+      if (retriedSeed) builds = await Promise.all(builds.map(async built => built.status === "fulfilled"
+        ? { ...built, value: await builder.markSeedRetried(built.value) } : built));
+      // Recovery may reach an input after the first error. Include the
+      // seed's dependencies too, since it compiled the omitted chapters.
+      if (seed) builds.push({ status: "fulfilled", value: seed });
+      return builds;
     };
-    let builds: PromiseSettledResult<BuildInfo>[] = await versions(), retriedSeed = false;
-    if (!this.stopping && seed && builds.some((built) => built.status === "rejected" ? auxiliaryBuildError(built.reason) : !built.value.seedRetried && auxiliaryDiagnostics(built.value.errors))) {
-      // An external package can invalidate readable aux files without
-      // changing the source tree or engine version. Rebuild the seed once,
-      // after both attempts finish, then use it for both comparison sides.
-      // Persistent recoverable errors in that second attempt remain visible.
-      seed = await this.compile(job, "baseline", builder, base, ["full"], null, { asSeed: true, force: true }).catch(failed("The comparison baseline could not be compiled."));
-      if (seed.errors?.length) { targets = ["full"]; seed = null; this.revisions.delete(job.id); }
-      builds = await versions();
-      retriedSeed = true;
-    }
-    // A task that fixes a compilation error starts from text that does not
-    // compile. Its side of the comparison is what TeX typesets past the
-    // errors; the revised version must still compile as it is.
-    if (!this.stopping && builds[0].status === "rejected" && builds[0].reason instanceof BuildError && builds[1].status === "fulfilled") {
-      const past = await this.compile(job, "baseline", builder, before, targets, seed, { date, pastErrors: true }).catch(compileFailure);
-      if (past) builds = [{ status: "fulfilled", value: past }, builds[1]];
-    }
-    if (retriedSeed) builds = await Promise.all(builds.map(async built => built.status === "fulfilled"
-      ? { ...built, value: await builder.markSeedRetried(built.value) } : built));
+    const pair = await comparisonBuilds(new Builder(project, app.repo, initial), versions);
+    const { builder, builds } = pair;
     const [baseline, revised] = builds,
       baselineErrors = !this.stopping && baseline.status === "rejected" && baseline.reason instanceof BuildError && revised.status === "fulfilled"
         ? [baseline.reason.message, ...baseline.reason.details] : undefined,
@@ -1043,7 +1053,8 @@ export class Publisher {
       revisedErrors: next.errors,
       sourceOnly: old ? undefined : true,
       markdown: project.format === "markdown" ? project.main : undefined,
-      locals: locals.files,
+      locals: builder.locals!.files,
+      localLookups: pair.lookups,
     };
     try {
       // A successful repair can still be reviewed when there are no Before

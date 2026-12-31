@@ -182,7 +182,7 @@ export class PaperWatch extends EventEmitter {
   private papers = new Map<string, Paper>();
   // Per folder, the files reported although Git ignores them, and the
   // folders above them.
-  private expected = new Map<string, { files: Set<string>; folders: Set<string> }>();
+  private expected = new Map<string, { files: Set<string>; folders: Set<string>; recursive: Set<string> }>();
   private logged = new Set<string>();
   private sequence = 0;
   private readonly debounceMs: number;
@@ -249,16 +249,17 @@ export class PaperWatch extends EventEmitter {
    *  its PDF when they change or appear. They stay expected while the folder
    *  is not watched, for when it is again. */
   expect(root: string, files: Iterable<string>) {
-    const known = this.expected.get(root), names = new Set<string>(), folders = new Set<string>();
+    const known = this.expected.get(root), names = new Set<string>(), folders = new Set<string>(), recursive = new Set<string>();
     for (const file of files) {
-      const name = spelled(file);
+      const [name, suffix] = spelled(file).split('//');
+      if (suffix) recursive.add(name === '.' ? '' : name + '/');
       names.add(name);
       for (let at = name.lastIndexOf('/'); at > 0 && !folders.has(name.slice(0, at)); at = name.lastIndexOf('/', at - 1)) folders.add(name.slice(0, at));
     }
     // A folder none of whose papers reads such files any more is not kept.
-    if (names.size) this.expected.set(root, { files: names, folders });
+    if (names.size) this.expected.set(root, { files: names, folders, recursive });
     else this.expected.delete(root);
-    if (!this.perFolder || (known && [...folders].every(folder => known.folders.has(folder)))) return;
+    if (!this.perFolder || (known && [...folders].every(folder => known.folders.has(folder)) && [...recursive].every(folder => known.recursive.has(folder)))) return;
     // An ignored folder has no watcher of its own until a file in it is expected.
     for (const [id, paper] of this.papers) {
       const rescan = paper.root === root && !paper.poll ? paper.watchers[0]?.rescan : undefined;
@@ -361,7 +362,7 @@ export class PaperWatch extends EventEmitter {
   // the file before its new watcher starts.
   private expects(root: string, relative: string) {
     const expected = this.expected.get(root), name = spelled(relative);
-    return Boolean(expected && (expected.files.has(name) || expected.folders.has(name)));
+    return Boolean(expected && (expected.files.has(name) || expected.folders.has(name) || [...expected.recursive].some(prefix => name.startsWith(prefix))));
   }
 
   private isIgnored(paper: Paper, relative: string) {

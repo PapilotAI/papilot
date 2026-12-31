@@ -6,11 +6,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Builder, BuildError, type PassPreview } from "../../src/core/build.ts";
 import { loadProject } from "../../src/core/config.ts";
 import { realPath } from "../../src/core/files.ts";
-import { buildWithLocalInputs, manuscriptLocalInputs } from "../../src/core/local-build.ts";
+import { buildWithLocalInputs, comparisonBuilds, manuscriptLocalInputs } from "../../src/core/local-build.ts";
 import * as localFiles from "../../src/core/local-inputs.ts";
 import { LocalInputUnreadable, LocalInputsChanged, SearchTrace, eligible, localInputs, parseOpened, parseRules, readLookedFor, resolveLocalInputs, searchTraced, stageLocalInputs, writeLookedFor } from "../../src/core/local-inputs.ts";
 import { previewMixedBlock } from "../../src/core/mixed-preview.ts";
 import { previewNoteOption } from "../../src/core/option-preview.ts";
+import { view } from "../../src/core/view.ts";
 import * as processTools from "../../src/core/process.ts";
 import { PdfDocument } from "../../src/render/pdf.ts";
 import type { BuildInfo } from "../../src/types.ts";
@@ -55,6 +56,30 @@ function figure(f: Fixture, word: string) {
 }
 const lines = (trace: SearchTrace, ...list: string[]) => list.map((line) => trace.take(Buffer.from(line + "\n")));
 
+it("keeps newly ignored contents out of task snapshots before the index deletion is committed", async () => {
+  const f = new Fixture();
+  try {
+    const file = "paper/local.tex";
+    f.write(file, "Original");
+    f.repo.run(["add", file]);
+    f.repo.run(["commit", "-qm", "Track local file"]);
+    f.repo.run(["rm", "--cached", file]);
+    f.write(".gitignore", "local.tex\nforced.tex\n");
+    f.write("paper/forced.tex", "Included");
+    f.repo.run(["add", "-f", "paper/forced.tex"]);
+    const index = f.repo.text(["write-tree"]);
+    for (const async of [false, true]) {
+      f.write(file, async ? "New private version" : "Private version");
+      const id = f.repo.text(["hash-object", file]);
+      const snapshot = async ? await f.repo.snapshotAsync(["paper"]) : f.repo.snapshot(["paper"]);
+      expect(f.repo.blob(snapshot, file)).toBeNull();
+      expect(f.repo.blob(snapshot, "paper/forced.tex")?.toString()).toBe("Included");
+      expect(f.repo.run(["cat-file", "--batch-check"], { input: id + "\n" }).toString().trim()).toBe(id + " missing");
+      expect(f.repo.text(["write-tree"])).toBe(index);
+    }
+  } finally { await f.close(); }
+});
+
 it("reads the files a search could reach from TeX's search trace", () => {
   const root = path.resolve("/work/src"), cwd = path.join(root, "paper"), separator = process.platform === "win32" ? ";" : ":",
     system = process.platform === "win32" ? "C:/texmf/tex//" : "/texmf/tex//", searched = ["build", ".", "./styles//", "!!" + system].join(separator),
@@ -80,9 +105,29 @@ it("reads the files a search could reach from TeX's search trace", () => {
   // path except the build's own output; cmr10.tfm is not sought in the paper.
   expect([...trace.names].sort()).toEqual([
     "paper/gen/my numbers of type tex", "paper/gen/my numbers of type tex.tex",
-    "paper/styles/gen/my numbers of type tex", "paper/styles/gen/my numbers of type tex.tex",
+    "paper/styles//gen/my numbers of type tex", "paper/styles//gen/my numbers of type tex.tex",
     "paper/texfonts.map", "paper/数据/表", "paper/数据/表.tex", "shared/macros.tex",
   ].sort());
+});
+
+it("stops at a hit outside the project while keeping earlier local misses", () => {
+  const root = path.resolve("/work/paper"), trace = new SearchTrace(root, root);
+  const system = path.resolve("/texmf").split(path.sep).join("/");
+  const search = ["./first", system + "//", "./last"].join(path.delimiter);
+  lines(trace,
+    "kdebug:start generic search(files=[plot.pdf], must_exist=1, find_all=0, path=" + search + ")",
+    "kdebug:returning from generic search([plot.pdf]) => " + system + "/nested/plot.pdf");
+  expect([...trace.names]).toEqual(["first/plot.pdf"]);
+  lines(trace,
+    "kdebug:start generic search(files=[./chapter.tex ./chapter], must_exist=0, find_all=0, path=.)",
+    "kdebug:returning from generic search([./chapter.tex ./chapter]) => ./chapter.tex");
+  expect([...trace.names]).toEqual(["first/plot.pdf", "chapter.tex"]);
+});
+
+it.skipIf(process.platform !== "win32")("recognizes a recursive search root with a differently cased drive", () => {
+  const root = "C:/work/Paper", trace = new SearchTrace(root, root);
+  lines(trace, "kdebug:start generic search(files=[missing.tex], must_exist=1, find_all=0, path=c:/work/Paper//)");
+  expect([...trace.names]).toEqual([".//missing.tex"]);
 });
 
 it("does not trust a search trace with a line it cannot read", () => {
@@ -114,7 +159,7 @@ it("knows a file by either name of the build's folder, where the build reached i
     ].join(process.platform === "win32" ? ";" : ":")})`,
   );
   expect(trace.broken).toBe(false);
-  expect([...trace.names].sort()).toEqual(["bare.tex", "paper/gen/rules.tex", "paper/gen/table.tex", "paper/styles/bare.tex", "shared/bare.tex"]);
+  expect([...trace.names].sort()).toEqual(["bare.tex", "paper/gen/rules.tex", "paper/gen/table.tex", "paper/styles//bare.tex", "shared/bare.tex"]);
 
   // The same of latexmk's record of its steps and TeX's of the files it
   // opened, which name files by the folder's name on disk.
@@ -149,7 +194,7 @@ it("reads a search folder named from a network share", () => {
     [share + "/styles//", share + "/paper/build", "//server/other/styles", "!!" + share + "/paper", "//"].join(process.platform === "win32" ? ";" : ":")})`);
   expect(trace.broken).toBe(false);
   // The share's own folders count, not the build's output or another share.
-  expect([...trace.names].sort()).toEqual(["paper/custom.sty", "styles/custom.sty"]);
+  expect([...trace.names].sort()).toEqual(["paper/custom.sty", "styles//custom.sty"]);
 });
 
 it("takes a file only latexmk's record names for read by a TeX run, unless the record may be of the run before", async () => {
@@ -409,6 +454,37 @@ it.skipIf(!tex)("compiles with the ignored figure the author's folder has, also 
   } finally { await f.close(); }
 });
 
+it.skipIf(!tex)("follows TeX's native directory order and case rules for recursive searches", async () => {
+  const f = fixture(paper("Text"), ["figures/"]);
+  try {
+    for (const folder of ["a/first", "b"]) f.write("paper/figures/" + folder + "/Plot.pdf", folder);
+    const name = insensitive ? "plot.pdf" : "Plot.pdf", cwd = path.join(f.root, "paper");
+    const hit = processTools.run("kpsewhich", ["--path=./figures//", name], { cwd }).stdout.toString().trim();
+    expect(hit).toBeTruthy();
+    const actual = fs.realpathSync.native(path.resolve(cwd, hit));
+    expect(await eligible(f.repo, loadProject(f.root), ["figures//" + name])).toEqual([path.relative(cwd, actual).split(path.sep).join("/")]);
+  } finally { await f.close(); }
+});
+
+it.skipIf(!tex)("resolves recursive and explicit figure paths without copying a shadowed figure", async () => {
+  const f = fixture(paper("\\includegraphics{nested.pdf} \\includegraphics{build/plots/direct.pdf} \\includegraphics{chosen.pdf}", "\\usepackage{graphicx}"),
+    ["figures/", "build/", "extra/"], { ".latexmkrc": "ensure_path('TEXINPUTS', './figures//');\n" });
+  try {
+    f.write("paper/chosen.pdf", figure(f, "CHOSEN"));
+    f.write("paper/.latexmkrc", "$ENV{'TEXINPUTS'} = '" + [".", "./figures//", "./extra", ""].join(path.delimiter) + "';\n");
+    f.repo.run(["add", "."]);
+    f.repo.run(["commit", "-qm", "Tracked figure"]);
+    f.write("paper/figures/sub/nested.pdf", figure(f, "NESTED"));
+    f.write("paper/build/plots/direct.pdf", figure(f, "DIRECT"));
+    f.write("paper/extra/chosen.pdf", "Not read");
+    const result = await live(f);
+    expect(result.settled).toBe(true);
+    expect(paths(result)).toEqual(["build/plots/direct.pdf", "figures/sub/nested.pdf"]);
+    expect(text(result.build)).toMatch(/NESTED.*DIRECT.*CHOSEN/);
+    expect(fs.existsSync(path.join(result.build!.root, "extra/chosen.pdf"))).toBe(false);
+  } finally { await f.close(); }
+});
+
 it.skipIf(!tex)("finds generated sources through the files that name them", async () => {
   const f = fixture(paper("\\input{gen/rules}\n\\input gen/more \n\\InputIfFileExists{gen/later.tex}{}{}\nEnd.", "\\input{gen/preamble}"), ["gen/"]);
   try {
@@ -469,6 +545,21 @@ it.skipIf(!bibtex)("drops the bibliography with its ignored database and leaves 
     expect(paths(second)).toEqual([]);
     expect(text(second.build)).not.toMatch(/Donald|STALEENTRY/);
     expect(text(second.build)).toContain("[?]");
+  } finally { await f.close(); }
+});
+
+it.skipIf(!tex)("leaves stale output out even when TeX searches the entire document tree", async () => {
+  const f = fixture(paper("\\tableofcontents\n\\section{Current}\n\\input{numbers}"), ["*.toc", "build/", "figures/"],
+    { ".latexmkrc": "$ENV{'TEXINPUTS'} = './/" + path.delimiter + "';\n" });
+  try {
+    f.write("paper/figures/inner/numbers.tex", "CURRENT");
+    f.write("paper/build/main.toc", "STALE\n");
+    f.write("paper/main.aux", "STALE\n");
+    const result = await live(f);
+    expect(result.settled).toBe(true);
+    expect(paths(result)).toEqual(["figures/inner/numbers.tex"]);
+    expect(text(result.build)).toContain("CURRENT");
+    expect(text(result.build)).not.toContain("STALE");
   } finally { await f.close(); }
 });
 
@@ -872,6 +963,75 @@ it.skipIf(!tex)("compiles without the files it once found when the compiler no l
     expect(fs.existsSync(path.join(second.build!.root, "numbers.tex"))).toBe(false);
   } finally { await f.close(); }
 });
+
+it.skipIf(!tex)("verifies an inherited lookup before adding a newly present file to a comparison", async () => {
+  const f = fixture(paper("Text."), ["removed.tex"]);
+  try {
+    const builder = new Builder(loadProject(f.root), f.repo, localInputs([]));
+    const build = await builder.build("HEAD", ["full"]);
+    f.write("paper/removed.tex", "Not used.");
+    vi.spyOn(builder, "lookups").mockResolvedValueOnce({ names: ["removed.tex"], inherited: ["removed.tex"], undecided: [] });
+    const runs: boolean[] = [];
+    const result = await comparisonBuilds(builder, async (current, force) => {
+      runs.push(force);
+      return Promise.allSettled([force ? current.build("HEAD", ["full"], null, { force }) : build]);
+    });
+    expect(runs).toEqual([false, true]);
+    expect(result.builder.locals?.files).toEqual([]);
+  } finally { await f.close(); }
+});
+
+it.skipIf(!tex)("discovers a baseline-only input first reached during error recovery", async () => {
+  const broken = "Before \\undefinedcommand{} \\InputIfFileExists{old.tex}{}{MISSING}.";
+  const f = fixture(paper(broken), ["old.tex"]);
+  try {
+    f.write(".git/papilot/settings.json", JSON.stringify({ halt_on_error: true }));
+    f.write("paper/old.tex", "RECOVERED");
+    const app = f.app();
+    await app.ready;
+    const task = app.tasks.create("repair", "Repair", [], ["paper"], true);
+    f.edit(task, "paper/main.tex", broken, "After.");
+    const job = app.publisher.submit(task.name);
+    await app.publisher.join();
+    expect(app.publisher.job(job.id).result).toMatchObject({ outcome: "published" });
+    const { summary } = app.review.latestRound(task.name)!;
+    expect(summary.locals?.map(file => file.path)).toEqual(["old.tex"]);
+    expect(text(await new Builder(loadProject(f.root), f.repo).completed(summary.builds[0]))).toContain("RECOVERED");
+  } finally { await f.close(); }
+}, 300000);
+
+it.skipIf(!tex)("discovers an ignored figure first referenced by a task and refreshes it on republish", async () => {
+  const f = fixture(paper("Original.", "\\usepackage{graphicx}"), ["*.pdf"]);
+  try {
+    const project = loadProject(f.root);
+    f.write("paper/figures/plot.pdf", figure(f, "ALPHA"));
+    writeLookedFor(project, (await live(f)).names);
+    const app = f.app();
+    await app.ready;
+    const task = app.tasks.create("figure", "Add a figure", [], ["paper"], true);
+    f.edit(task, "paper/main.tex", "Original.", "Revised \\includegraphics[width=3cm]{figures/plot.pdf}.");
+    expect(await view(app, task.name, { check: true })).toMatchObject({ errors: [], pageCount: 1 });
+    const publish = async () => {
+      const job = app.publisher.submit(task.name);
+      await app.publisher.join();
+      return app.publisher.job(job.id).result;
+    };
+    const check = async (marker: string) => {
+      expect(await publish()).toMatchObject({ outcome: "published", round: 1 });
+      const { summary } = app.review.latestRound(task.name)!;
+      expect(summary.revisedErrors).toBeUndefined();
+      expect(summary.locals?.map(file => file.path)).toEqual(["figures/plot.pdf"]);
+      const builder = new Builder(project, f.repo);
+      const [old, revised] = await Promise.all(summary.builds.map(key => builder.completed(key)));
+      expect(old?.locals).toEqual(revised?.locals);
+      expect(text(revised)).toContain(marker);
+      expect(await publish()).toMatchObject({ outcome: "unchanged", round: 1 });
+    };
+    await check("ALPHA");
+    f.write("paper/figures/plot.pdf", figure(f, "OMEGA"));
+    await check("OMEGA");
+  } finally { await f.close(); }
+}, 300000);
 
 it.skipIf(!tex)("compares a round's versions with the ignored files the manuscript has, and its previews with the round's", async () => {
   const f = fixture(paper("Value \\input{numbers}.\n\\input{sections/method}"), ["numbers.tex"]);

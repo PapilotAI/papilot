@@ -63,6 +63,27 @@ test('working tree snapshots reuse index state and match a fresh snapshot withou
   } finally { f.close(); }
 });
 
+test('restoring an ignore rule keeps subsequent figure contents out of the private index and object store', async () => {
+  const f = fixture();
+  try {
+    const write = (file: string, value: string) => fs.writeFileSync(path.join(f.root, file), value);
+    write('.gitignore', '*.pdf\n');
+    write('kept.pdf', 'Tracked figure');
+    f.repo.run(['add', '-f', '.gitignore', 'kept.pdf']);
+    f.repo.run(['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Fixture']);
+    write('plot.pdf', 'Original');
+    const initial = await workingTree(f.root);
+    write('.gitignore', '# *.pdf\n');
+    assert.ok(f.repo.blob(await workingTree(f.root), 'plot.pdf'));
+    write('.gitignore', '*.pdf\n');
+    write('plot.pdf', 'Private replacement');
+    const blob = f.repo.text(['hash-object', 'plot.pdf']);
+    assert.equal(await workingTree(f.root), initial);
+    assert.throws(() => f.repo.run(['cat-file', '-e', blob]));
+    assert.equal(f.repo.blob(initial, 'kept.pdf')?.toString(), 'Tracked figure');
+  } finally { f.close(); }
+});
+
 test('an unchanged working tree is snapshot without writing its saved index again', async () => {
   const f = fixture();
   try {

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { Builder, BuildError, auxiliaryBuildError, auxiliaryDiagnostics } from "./build.ts";
-import { manuscriptLocalInputs } from "./local-build.ts";
+import { comparisonBuilds, manuscriptLocalInputs } from "./local-build.ts";
 import { cleanPath, within } from "./git.ts";
 import { SynctexIndex } from "../render/synctex.ts";
 import { PdfDocument } from "../render/pdf.ts";
@@ -126,23 +126,32 @@ export async function view(
         ...locations.map((l) => l.file),
       ]),
     ], task.base);
-  let build: BuildInfo;
-  try {
-    let seed = targets[0] !== "full" ? await builder.buildSeed(task.base) : null;
+  const planned = targets;
+  const compileView = async (builder: Builder, force: boolean) => {
+    targets = planned;
+    let seed = targets[0] !== "full" ? await builder.buildSeed(task.base, { force }) : null;
     const compile = () => {
       if (seed?.errors?.length) { targets = ["full"]; seed = null; }
-      return builder.build(request.accepted ? before : after, targets, seed);
+      return builder.build(request.accepted ? before : after, targets, seed, { force });
     };
     try {
-      build = await compile();
+      const build = await compile();
       // A clean chapter retry still needs the omitted chapters' seed files.
       // Refresh those once before accepting persistent recovered diagnostics.
       if (seed && !build.seedRetried && auxiliaryDiagnostics(build.errors)) throw new BuildError("LaTeX auxiliary errors.", build.errors!);
+      return build;
     } catch (error) {
       if (!seed || !auxiliaryBuildError(error)) throw error;
       seed = await builder.buildSeed(task.base, { force: true });
-      build = await builder.markSeedRetried(await compile());
+      return builder.markSeedRetried(await compile());
     }
+  };
+  let build: BuildInfo;
+  try {
+    // A task can introduce a reference that the manuscript has never read.
+    const { builds: [result] } = await comparisonBuilds(builder, (current, force) => Promise.allSettled([compileView(current, force)]));
+    if (result.status === "rejected") throw result.reason;
+    build = result.value;
   } catch (error) {
     if (!(error instanceof BuildError)) throw error;
     return {

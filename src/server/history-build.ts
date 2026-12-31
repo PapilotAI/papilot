@@ -10,14 +10,17 @@ import type { LocalInputs } from '../../engine/src/core/local-inputs.ts';
  * older commit never executes historical Perl rules or project-local helpers. */
 export async function buildHistoryPair(root: string, version: string, tree: string, document?: string, signal?: AbortSignal, locals?: LocalInputs) {
   const module = (name: string) => pathToFileURL(path.join(ENGINE, 'src/core', name)).href;
-  const [{ Builder, BuildError }, { Repo }, config] = await Promise.all([
+  const [{ BuildError }, { Repo }, config, { buildWithLocalInputs }] = await Promise.all([
     import(module('build.ts')) as Promise<typeof import('../../engine/src/core/build.ts')>,
     import(module('git.ts')) as Promise<typeof import('../../engine/src/core/git.ts')>,
     import(module('config.ts')) as Promise<typeof import('../../engine/src/core/config.ts')>,
+    import(module('local-build.ts')) as Promise<typeof import('../../engine/src/core/local-build.ts')>,
   ]);
   const project = config.loadProject(root, undefined, document), repo = new Repo(root);
-  // Both sides compile with `locals`, the ignored files the manuscript is
-  // compiled with: the versions then differ only by what Git holds of them.
+  // Discover each revision's dependencies, sharing hashes for files both
+  // use. An old-only figure must not change the current PDF's annotation key.
+  const names = locals?.files.map(file => file.path) ?? [];
+  const read = new Map(locals?.files.map(file => [file.path, file.hash]));
   const entries = await repo.runAsync(['--literal-pathspecs', 'ls-tree', '-z', '--name-only', version, '--', project.main]);
   const files = new Set(entries.toString().split('\0'));
   if (!files.has(project.main)) throw new Error('The selected version does not contain the current root document.');
@@ -33,7 +36,11 @@ export async function buildHistoryPair(root: string, version: string, tree: stri
     else signal.addEventListener('abort', forwardAbort, { once: true });
   }
   async function build(saved: boolean) {
-    try { return await new Builder(saved ? historical : project, repo, locals).build(saved ? version : tree, ['full'], null, { priority: 'foreground', signal: pair.signal }); }
+    try {
+      const result = await buildWithLocalInputs(saved ? historical : project, repo, saved ? version : tree, names, { priority: 'foreground', signal: pair.signal }, undefined, read);
+      if (result.error) throw result.error;
+      return result.build!;
+    }
     catch (error) {
       if (!(error instanceof BuildError)) throw error;
       const failure = saved ? new Error('Could not compile the saved version. {reason}') : new Error('Could not compile the current draft. {reason}');

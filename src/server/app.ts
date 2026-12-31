@@ -369,7 +369,7 @@ export async function buildApp(options: AppOptions) {
   manuscripts.watching = root => paperWatch.generation(root);
   manuscripts.expecting = (root, files) => paperWatch.expect(root, files);
   // Uncommitted compares the working tree as the preview compiles it.
-  changes.localInputs = (projectId, root, document, fresh) => manuscripts.comparisonInputs(projectId, root, document, fresh);
+  changes.localInputs = (...args) => manuscripts.comparisonInputs(...args);
   // A build started, showed a pass or ended, or notes changed: the event
   // stream says so at once, and the workspace state carries this count for
   // a view that reads the state instead.

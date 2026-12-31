@@ -598,7 +598,7 @@ export class Builder {
     return Boolean(this.locals) && recordsLookups(this.compiled(partial));
   }
   /** What a completed build looked for, if it recorded that. */
-  async lookups(info: BuildInfo): Promise<Lookups | null> {
+  async lookups(info: Pick<BuildInfo, "root">): Promise<Lookups | null> {
     try {
       const found = JSON.parse(await fs.promises.readFile(path.join(path.dirname(info.root), "lookups.json"), "utf8")) as Lookups;
       return Array.isArray(found.names) && Array.isArray(found.undecided) && Array.isArray(found.inherited) ? found : null;
@@ -639,6 +639,7 @@ export class Builder {
     // one file: a file the build's folder has is known by its spelling there.
     const base = await fs.promises.realpath(source), spellings = new Map<string, Promise<string>>(),
       spelled = (file: string) => {
+        if (file.includes("//")) return Promise.resolve(file);
         let known = spellings.get(file);
         if (!known) spellings.set(file, known = fs.promises.realpath(path.join(base, file)).then((real) => inside(base, real) ?? file, () => file));
         return known;

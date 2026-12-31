@@ -125,6 +125,8 @@ export interface Round {
      *  none. Whatever is compared with the round's builds is compiled with
      *  the same ones. */
     locals?: LocalInput[];
+    /** Search paths for both versions, including missing local files. */
+    localLookups?: string[];
   };
   created: number;
   /** Whether its PDF comparison is rendered. A round is inserted first and
