@@ -4,7 +4,7 @@ import { decodeString } from 'micromark-util-decode-string';
 import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
-import { MENTION_FILE, type GitFile, type RepositoryFiles, type SourceCompletionContext, type Task, type TimelineItem } from '../shared.ts';
+import { MENTION_FILE, MENTION_FILE_EXTENSION as fileExtension, type GitFile, type RepositoryFiles, type SourceCompletionContext, type Task, type TimelineItem } from '../shared.ts';
 import type { ConversationApi } from './conversation.tsx';
 import { Icon } from './icons.tsx';
 import { t, useLanguage } from './i18n.ts';
@@ -63,7 +63,6 @@ const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hang
 const proseBreak = /[\s，。！？；：、,;]/u;
 const referenceStart = new RegExp(String.raw`(?<=(?:^|${proseBreak.source})[\p{Ps}\p{Pi}"']?|[（【「『“‘])`, 'u');
 const segmentChar = /[\p{L}\p{M}\p{N}%_.+=~&$^-]/u;
-const fileExtension = /\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|py|csv|txt|ya?ml|json)/i;
 const fileLocation = new RegExp(fileExtension.source + lineLocation.source, 'i');
 const codeLocation = new RegExp(fileLocation.source + '$', 'i');
 const codeSpan = /`+([^`\n]+)`+/g;

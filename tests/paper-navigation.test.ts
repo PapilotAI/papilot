@@ -124,6 +124,14 @@ function linkedPaths(value: string, type: 'text' | 'inlineCode' = 'text', files:
   return root.children.flatMap(node => node.type === 'link' ? [node.url] : []);
 }
 
+test('chat recognizes line references to scripts, data and bibliography styles offered by @', () => {
+  for (const file of ['plot.R', 'data.tsv', 'build.lua', 'style.bst']) {
+    const location = file + ':7';
+    assert.deepEqual(linkedPaths('See ' + location), [location]);
+    assert.deepEqual(linkedPaths(location, 'inlineCode'), [location]);
+  }
+});
+
 test('complete code spans allow known paths with spaces and keep arbitrary snippets inert', () => {
   const files = ['my paper.tex', 'my dir/my paper.tex', 'paper.tex'];
   for (const file of files.slice(0, 2)) {
