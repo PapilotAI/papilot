@@ -152,12 +152,13 @@ try {
   await page.screenshot({ animations: 'disabled', path: path.join(artifacts, 'chat-sync-banner.png') });
   await select({ ...task, status: 'uncertain' });
   await expect(syncButton()).toBeDisabled();
+  second.delivery.mode = 'workspace';
   await select(task);
   await expect(syncButton()).toBeEnabled();
+  await expect(banner).toContainText(second.title);
   // Dismiss hides the banner for the current update across task switches and resurfaces on newer manuscript edits.
   await banner.getByRole('button', { name: 'Dismiss' }).click();
   await expect(banner).toHaveCount(0);
-  second.delivery.mode = 'workspace';
   second.review = { state: 'done', round: 1, counts: { pending: 0 }, files: [] };
   await select({ ...second, worktree: snapshot.projects[0].path });
   await expect(page.getByText('Ready to revise slides/main.tex')).toBeVisible();
