@@ -238,9 +238,12 @@ export async function searchRepositoryFiles(root: string, query: unknown, caseSe
 
 /** The files Git sees in the repository: tracked ones still on disk and
  *  untracked ones it does not ignore. The root documents are those that
- *  begin a document, the current one and those the paper compiled before. */
-export async function repositoryFiles(root: string, current?: string): Promise<RepositoryFile[]> {
-  const listed = await listedFiles(root), stats: (fs.Stats | undefined)[] = [];
+ *  begin a document, the current one and those the paper compiled before.
+ *  `local` are the ignored files the paper is compiled with, such as
+ *  generated figures: they are listed too, marked as such. */
+export async function repositoryFiles(root: string, current?: string, local: Iterable<string> = []): Promise<RepositoryFile[]> {
+  const seen = new Set(await listedFiles(root)), ignored = new Set([...local].filter(file => !seen.has(file)));
+  const listed = [...seen, ...ignored].sort(), stats: (fs.Stats | undefined)[] = [];
   // Off the event loop, in batches: a thesis can have thousands of figures and data files.
   for (let start = 0; start < listed.length; start += 64)
     stats.push(...await Promise.all(listed.slice(start, start + 64).map(file => fs.promises.stat(path.join(root, file)).catch(() => undefined))));
@@ -249,6 +252,7 @@ export async function repositoryFiles(root: string, current?: string): Promise<R
     const stat = stats[index];
     // A tracked file deleted since is gone; a submodule is listed as one entry, a folder.
     if (!stat?.isFile()) continue;
+    if (ignored.has(file)) { files.push({ path: file, local: true }); continue; }
     const validDoc = existingDocument(root, file);
     const isRoot = ((file === current || before.has(file)) && existingSourceDocument(root, file))
       || (validDoc && (/\.tex$/i.test(file) ? rootDocument(root, file) : !included.has(file)));

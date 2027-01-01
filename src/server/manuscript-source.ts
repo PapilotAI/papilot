@@ -207,11 +207,12 @@ export async function placeCompiledSource(reader: { placePassage(request: Passag
   if (!fs.existsSync(input)) return { place: null };
   if (worktree) {
     const { safePath } = await engine();
-    const [saved, compiled] = await Promise.all([fs.promises.readFile(safePath(worktree, name)), fs.promises.readFile(safePath(build.root, relative))]);
+    // A file Git ignores is compiled from the author's folder: the worktree has none.
+    const [saved, compiled] = await Promise.all([fs.promises.readFile(safePath(worktree, name)).catch(() => null), fs.promises.readFile(safePath(build.root, relative))]);
     // The build compiled Git's text, which may differ from the worktree in line endings alone.
     // An editor that kept a draft while an external edit compiled may still
     // be showing an older revision even after the draft was undone.
-    if ((expectedRevision !== undefined && revision(saved) !== expectedRevision) || !sameText(saved, compiled))
+    if (!saved || (expectedRevision !== undefined && revision(saved) !== expectedRevision) || !sameText(saved, compiled))
       return { place: null, stale: true };
   }
   // A long passage asks SyncTeX about a sample of its lines.

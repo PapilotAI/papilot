@@ -7,7 +7,6 @@ import { capture, run, startTracked, which } from "./process.ts";
 import { realPath, same } from "./files.ts";
 import { moveLegacyState } from "./legacy-state.ts";
 import { eolInfo, sameWithoutCrlf, stripCrlf, toCrlf } from "./eol.ts";
-import { filterIgnoredLatexFigures } from "./latex-assets.ts";
 const IDENTITY = {
   GIT_AUTHOR_NAME: "Papilot",
   GIT_AUTHOR_EMAIL: "papilot@localhost",
@@ -126,6 +125,15 @@ function copyIndex(from: string, to: string) {
 // Where each checkout keeps the index its snapshots start from, and its own
 // index. Linked worktrees have their own Git directory for both.
 const indexes = new Map<string, { saved: string; own: string }>();
+const stagedPaths = ["diff", "--cached", "--name-status", "--no-renames", "--diff-filter=AD", "-z"];
+function indexChanges(output: Buffer) {
+  const fields = output.toString().split("\0"), added: string[] = [], removed = new Set<string>();
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    if (fields[i] === "A") added.push(fields[i + 1]);
+    else removed.add(fields[i + 1]);
+  }
+  return { added: added.length ? added.join("\0") + "\0" : null, removed, drop: removed.size ? [...removed].join("\0") + "\0" : null };
+}
 export class Repo {
   constructor(public root: string) {
     this.root = path.resolve(root);
@@ -337,21 +345,23 @@ export class Repo {
   // touching the checkout's index.
   snapshot(include: string[] = [], exclude: readonly string[] = []) {
     const head = this.rev("HEAD");
-    const staged = this.run(["diff", "--cached", "--name-only", "--diff-filter=A", "-z"])
-      .toString().split("\0").filter(Boolean);
+    const staged = indexChanges(this.run(stagedPaths));
     const { saved, own } = this.indexFiles();
     const tree = temporary("papilot-index-", (folder) => {
       const index = path.join(folder, "index"), env = { ...process.env, GIT_INDEX_FILE: index };
       // read-tree -m keeps the stat data of entries that match HEAD.
       const capture = () => {
         this.run(["read-tree", "-m", head], { env });
+        // A path removed from the real index may now be ignored. Drop it
+        // before add -u writes its current contents to the object store.
+        if (staged.drop) this.run(["update-index", "--force-remove", "-z", "--stdin"], { env, input: staged.drop });
+        // Newly tracked files include explicit git add -f choices. Update
+        // only the indexed paths, without expanding a directory pathspec.
+        if (staged.added) this.run(["update-index", "--add", "--remove", "-z", "--stdin"], { env, input: staged.added });
         this.run(["add", "-u"], { env });
         const chosen = this.chosen(this.run(["ls-files", "--others", "--exclude-standard", "-z"], { env }), staged, include, exclude);
-        const forced = filterIgnoredLatexFigures(this.run(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], { env }).toString().split("\0"))
-          .filter((p) => within(p, include) && !exclude.some((suffix) => p.endsWith(suffix)) && fs.existsSync(path.join(this.root, p)));
-        const toAdd = [...new Set([...chosen, ...forced])].sort();
-        if (toAdd.length)
-          this.run(["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: toAdd.join("\0") + "\0" });
+        if (chosen.length)
+          this.run(["add", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: chosen.join("\0") + "\0" });
         return this.text(["write-tree"], { env });
       };
       let first: string;
@@ -374,21 +384,19 @@ export class Repo {
   /** `snapshot` for servers, which keep answering requests meanwhile. */
   async snapshotAsync(include: string[] = [], exclude: readonly string[] = []) {
     const head = await this.textAsync(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-    const staged = (await this.runAsync(["diff", "--cached", "--name-only", "--diff-filter=A", "-z"]))
-      .toString().split("\0").filter(Boolean);
+    const staged = indexChanges(await this.runAsync(stagedPaths));
     const { saved, own } = this.indexFiles();
     const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), "papilot-index-"));
     try {
       const index = path.join(folder, "index"), env = { ...process.env, GIT_INDEX_FILE: index };
       const capture = async () => {
         await this.runAsync(["read-tree", "-m", head], { env });
+        if (staged.drop) await this.runAsync(["update-index", "--force-remove", "-z", "--stdin"], { env, input: staged.drop });
+        if (staged.added) await this.runAsync(["update-index", "--add", "--remove", "-z", "--stdin"], { env, input: staged.added });
         await this.runAsync(["add", "-u"], { env });
         const chosen = this.chosen(await this.runAsync(["ls-files", "--others", "--exclude-standard", "-z"], { env }), staged, include, exclude);
-        const forced = filterIgnoredLatexFigures((await this.runAsync(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], { env })).toString().split("\0"))
-          .filter((p) => within(p, include) && !exclude.some((suffix) => p.endsWith(suffix)) && fs.existsSync(path.join(this.root, p)));
-        const toAdd = [...new Set([...chosen, ...forced])].sort();
-        if (toAdd.length)
-          await this.runAsync(["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: toAdd.join("\0") + "\0" });
+        if (chosen.length)
+          await this.runAsync(["add", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: chosen.join("\0") + "\0" });
         return this.textAsync(["write-tree"], { env });
       };
       let first: string;
@@ -408,13 +416,11 @@ export class Repo {
       await fs.promises.rm(folder, { recursive: true, force: true });
     }
   }
-  // The untracked files a snapshot adds: those within `include` that no
-  // excluded suffix names, and files staged as new.
-  private chosen(untracked: Buffer, staged: string[], include: string[], exclude: readonly string[]) {
-    return [...new Set([
-      ...untracked.toString().split("\0").filter((p) => p && within(p, include) && !exclude.some((suffix) => p.endsWith(suffix))),
-      ...staged.filter((p) => fs.existsSync(path.join(this.root, p))),
-    ])].sort();
+  // Files still on disk after a staged deletion keep their working-tree
+  // contents unless Git now ignores them. Other new files follow include.
+  private chosen(untracked: Buffer, staged: ReturnType<typeof indexChanges>, include: string[], exclude: readonly string[]) {
+    return untracked.toString().split("\0").filter((p) => p &&
+      (staged.removed.has(p) || (within(p, include) && !exclude.some((suffix) => p.endsWith(suffix)))));
   }
   commitWith(
     parent: string,

@@ -24,7 +24,8 @@ export function isIgnoredLatexFigurePath(rel: string): boolean {
   const parts = rel.split("/");
   for (let i = 0; i < parts.length - 1; i++) {
     const part = parts[i].toLowerCase();
-    if (SKIP_DIR.has(part) || part.replace(/[. ]+$/, "") === ".git") return false;
+    if (SKIP_DIR.has(part) || part.replace(/[. ]+$/, "") === ".git")
+      return false;
   }
   return true;
 }
