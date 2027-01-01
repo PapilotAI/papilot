@@ -7,6 +7,7 @@ import { which } from "../../src/core/process.ts";
 import { intersects, PdfDocument, union, type Line } from "../../src/render/pdf.ts";
 import { mergeMarks, normalize, textChanges, wordMarks } from "../../src/render/pdfdiff.ts";
 import type { Mark, Rect } from "../../src/types.ts";
+import { pdfBytes } from "../pdf.ts";
 
 // TeX's extension fonts hang these glyphs below an origin that is raised
 // towards the line above. `glyphs` counts those in each formula.
@@ -101,23 +102,48 @@ $\Bigg\langle A\Bigg\rangle{\scriptscriptstyle i}$
 \end{document}
 `;
 
+// Text in a font whose line height covers its tallest delimiter, slanted by the
+// text matrix as XeTeX's FakeSlant and Word's synthetic italics do, and turned.
+// Wide spaces keep the leaning ink of capitals from closing the gap between words.
+const turned = [0, 0.2, -0.2].flatMap((slant) => [0, 90, 180, 270, 30].map((angle) => ({ slant, angle })))
+  .map((example, number) => ({ ...example, number }));
+const turnedSource = (word: string) => String.raw`\documentclass{article}
+\usepackage{graphicx}
+\pagestyle{empty}
+\parindent=0pt
+\font\script=cmsy10
+\def\slanted#1#2{\pdfsave\pdfsetmatrix{1 0 #1 1}\rlap{\script #2}\pdfrestore\phantom{\script #2}}
+\begin{document}
+${turned.map(({ slant, angle }) => String.raw`\rotatebox{${angle}}{\begin{minipage}{250pt}plain line above\\
+\slanted{${slant}}{SLANTED}\quad\slanted{${slant}}{${word}}\quad\slanted{${slant}}{HERE}\\
+plain line below\end{minipage}}\clearpage`).join("\n")}
+\pdfsave\pdfsetmatrix{1 0.01 0 1}\rlap{\begin{minipage}{250pt}
+Observation 9: the ${word} latency stays flat\\
+the variance $\bigl(x+1\bigr)$ remains bounded
+\end{minipage}}\pdfrestore
+\end{document}
+`;
+
 describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
   let folder: string;
   let before: PdfDocument, after: PdfDocument, newtxBefore: PdfDocument, newtxAfter: PdfDocument;
   let slotsBefore: PdfDocument, slotsAfter: PdfDocument, standing: PdfDocument, layout: PdfDocument;
+  let turnedBefore: PdfDocument, turnedAfter: PdfDocument;
+  function compile(name: string, text: string, engine = "pdflatex") {
+    fs.writeFileSync(path.join(folder, name + ".tex"), text);
+    execFileSync(engine, ["-interaction=nonstopmode", "-halt-on-error", name + ".tex"], { cwd: folder, stdio: "ignore" });
+    return new PdfDocument(path.join(folder, name + ".pdf"));
+  }
   beforeAll(() => {
     folder = fs.mkdtempSync(path.join(os.tmpdir(), "papilot-math-"));
-    const compile = (name: string, text: string) => {
-      fs.writeFileSync(path.join(folder, name + ".tex"), text);
-      execFileSync("pdflatex", ["-interaction=nonstopmode", "-halt-on-error", name + ".tex"], { cwd: folder, stdio: "ignore" });
-      return new PdfDocument(path.join(folder, name + ".pdf"));
-    };
     before = compile("before", source(OLD, "N", "2"));
     after = compile("after", source(NEW, "M", "3"));
     slotsBefore = compile("slots-before", slots(OLD));
     slotsAfter = compile("slots-after", slots(NEW));
     standing = compile("standing", slots(OLD, false));
     layout = compile("layout", layoutSource);
+    turnedBefore = compile("turned-before", turnedSource("WORDS"));
+    turnedAfter = compile("turned-after", turnedSource("TERMS"));
     if (newtx) {
       newtxBefore = compile("newtx-before", newtxSource("N"));
       newtxAfter = compile("newtx-after", newtxSource("M"));
@@ -130,6 +156,8 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
     slotsAfter?.close();
     standing?.close();
     layout?.close();
+    turnedBefore?.close();
+    turnedAfter?.close();
     newtxBefore?.close();
     newtxAfter?.close();
     fs.rmSync(folder, { recursive: true, force: true });
@@ -304,6 +332,96 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
     expect(split).toEqual([]);
   });
 
+  it.each(turned)("marks only the changed word of tall-font text slanted $slant and turned $angle degrees", ({ angle, number }) => {
+    const positions = [{ page: number, clip: turnedBefore.page(number).bounds, label: "" }],
+      changes = textChanges(turnedBefore, turnedAfter, positions, positions);
+    expect(changes.edits).toEqual([{ old: "WORDS", new: "TERMS", truncated: false }]);
+    for (const [document, marks] of [
+      [turnedBefore, changes.old_marks],
+      [turnedAfter, changes.new_marks],
+    ] as const) {
+      const { lines, words } = document.page(number);
+      expect(lines).toHaveLength(3);
+      expect(words).toHaveLength(9);
+      const { rect } = words[4],
+        size = lines[1].chars[0].size!;
+      if (angle % 90) {
+        // Bounds of a turned line-high box; its neighbours' can overlap it.
+        expect(lines[1].chars[0].rect[3] - lines[1].chars[0].rect[1]).toBeLessThan(size * 1.6);
+        continue;
+      }
+      expect(Object.values(marks).flat().map((m) => m.rect)).toEqual([rect]);
+      const across = angle % 180 ? 0 : 1;
+      expect(rect[across + 2] - rect[across]).toBeLessThan(size * 1.15);
+      // The boxes follow the letters' advances, without the slant's lean.
+      for (const other of [words[3], words[5]]) expect(intersects(rect, other.rect)).toBe(false);
+    }
+  });
+
+  it("keeps hanging parentheses out of the edit above a sloping baseline", () => {
+    const page = turned.length,
+      positions = [{ page, clip: turnedBefore.page(page).bounds, label: "" }],
+      changes = textChanges(turnedBefore, turnedAfter, positions, positions);
+    expect(changes.edits).toEqual([{ old: "WORDS", new: "TERMS", truncated: false }]);
+    for (const [document, word, marks] of [
+      [turnedBefore, "WORDS", changes.old_marks],
+      [turnedAfter, "TERMS", changes.new_marks],
+    ] as const) {
+      const { lines, words } = document.page(page);
+      expect(lines[0].text).toBe(`Observation 9: the ${word} latency stays flat`);
+      expect(marks[0].map((m) => m.rect)).toEqual([words.find((w) => w.text === word)!.rect]);
+    }
+  });
+
+  it("distinguishes slanted scripts and math font changes from word spaces", () => {
+    const scripts = [[180, 0], [180, 0.2], [270, 0.3], [90, -0.5], [0, 0.5], [180, -0.5], [0, -0.5]];
+    const document = compile("scripts", String.raw`\documentclass{article}
+\usepackage{graphicx}
+\pagestyle{empty}
+\def\sample{Water H$_2$O and carbon CO$_2$ here. H$^2$O and CO$^2$ here.}
+\def\slanted#1#2{\pdfsave\pdfsetmatrix{1 0 #1 1}\rlap{#2}\pdfrestore\phantom{#2}}
+\begin{document}
+${scripts.map(([angle, slant]) => String.raw`\rotatebox{${angle}}{\begin{minipage}{300pt}
+\slanted{${slant}}{\sample}\\
+\slanted{${slant}}{\tiny\sample}\\
+\slanted{${slant}}{Compute $f(x)$ and $g(x)$ here.}\\
+\slanted{${slant}}{$V(x)$ and $P(Y)$ and $V$-test.}
+\end{minipage}}\clearpage`).join("\n")}
+\end{document}
+`);
+    try {
+      for (const [i, matrix] of scripts.entries()) {
+        const page = document.page(i),
+          sample = "Water H2O and carbon CO2 here. H2O and CO2 here.";
+        expect(page.lines.map((line) => line.text), matrix.join(", ")).toEqual([
+          sample, sample, "Compute f(x) and g(x) here.", "V(x) and P(Y) and V-test.",
+        ]);
+        expect(page.search("H2O")).toHaveLength(4);
+        expect(page.search("f(x)")).toHaveLength(1);
+        expect(page.search("V(x)")).toHaveLength(1);
+      }
+    } finally {
+      document.close();
+    }
+  });
+
+  it.skipIf(!which("xelatex"))("keeps tall narrow bars searchable in rotated text", () => {
+    const document = compile("bars", String.raw`\documentclass{article}
+\usepackage{graphicx,fontspec}
+\pagestyle{empty}
+\begin{document}
+\rotatebox{90}{a||b}
+\end{document}
+`, "xelatex");
+    try {
+      const page = document.page(0);
+      expect(page.lines.map((line) => line.text)).toEqual(["a||b"]);
+      expect(page.search("a||b")).toHaveLength(1);
+    } finally {
+      document.close();
+    }
+  });
+
   it("handles text that runs up the page", () => {
     // The rotated minipage turns the first page's text a quarter. Its first line is
     // whole, and the rest reads as it does upright, whichever character
@@ -328,6 +446,145 @@ describe.skipIf(!tex)("math glyphs that hang below their origin", () => {
     expect(lines[0]).toBe("Theorem I");
     expect(lines[1]).toMatch(/^.+b remains bounded$/s);
   });
+});
+
+it("marks only the raised limit of a standing integral on a sloping baseline", () => {
+  const integral = (limit: number) => new PdfDocument(pdfBytes([
+    `BT /F 10 Tf 1 0.01 0 1 100 150 Tm <F2> Tj 4 Ts (${limit}) Tj ET`,
+  ], [600, 600], "Symbol"));
+  const before = integral(2), after = integral(3);
+  try {
+    const positions = [{ page: 0, clip: before.page(0).bounds, label: "" }],
+      changes = textChanges(before, after, positions, positions);
+    for (const [sheet, marks] of [[before.page(0), changes.old_marks], [after.page(0), changes.new_marks]] as const) {
+      expect(marks[0].map((m) => m.rect)).toEqual([sheet.lines[0].chars[1].rect]);
+    }
+  } finally {
+    before.close();
+    after.close();
+  }
+});
+
+it.each(["1 0 0.5 1", "1 0 -0.5 1", "-1 0 -0.5 -1", "0 1 -1 0.5"])(
+  "keeps word spaces when slanted ink crosses the gap (%s)",
+  (matrix) => {
+    // Quarter-em word spaces and a small gap inside the edited word.
+    const document = (word: string) => new PdfDocument(pdfBytes([
+      `BT /F 10 Tf ${matrix} 300 300 Tm [(BIG) -250 (${word.slice(0, 2)}) -40 (${word.slice(2)}) -250 (HERE)] TJ ET`,
+    ]));
+    const before = document("WORDS"), after = document("TERMS");
+    try {
+      const positions = [{ page: 0, clip: before.page(0).bounds, label: "" }],
+        changes = textChanges(before, after, positions, positions);
+      expect(changes.edits).toEqual([{ old: "WORDS", new: "TERMS", truncated: false }]);
+      expect(before.page(0).lines[0].text).toBe("BIG WORDS HERE");
+      expect(after.page(0).lines[0].text).toBe("BIG TERMS HERE");
+      expect(changes.old_marks[0].map((m) => m.rect)).toEqual([before.page(0).words[1].rect]);
+      expect(changes.new_marks[0].map((m) => m.rect)).toEqual([after.page(0).words[1].rect]);
+    } finally {
+      before.close();
+      after.close();
+    }
+  },
+);
+
+it("keeps an italic word searchable and highlights just its edit across overhanging letters", () => {
+  const document = (word: string) => new PdfDocument(pdfBytes([
+    `BT /F 10 Tf 150 150 Td [(of) -330 (${word})] TJ ET`,
+    `BT /F 10 Tf 150 150 Td (of) Tj ET BT /F 10 Tf 160.28 150 Td (${word}) Tj ET`,
+    `BT /F 10 Tf 150 150 Td (of) Tj /F1 10 Tf [-240 (${word})] TJ ET`,
+  ], [600, 600], "Times-Italic", (ctx) => {
+    const font = (BaseFont: string) => ctx.register(ctx.obj({ Type: "Font", Subtype: "Type1", BaseFont }));
+    return { Font: { F: font("Times-Italic"), F1: font("Times-Roman") } };
+  }));
+  const before = document("failure"), after = document("future");
+  try {
+    for (let page = 0; page < before.length; page++) {
+      const positions = [{ page, clip: before.page(page).bounds, label: "" }],
+        changes = textChanges(before, after, positions, positions);
+      expect(before.page(page).text()).toBe("of failure");
+      expect(before.page(page).search("of failure")).toHaveLength(1);
+      expect(after.page(page).text()).toBe("of future");
+      expect(changes.edits).toEqual([{ old: "failure", new: "future", truncated: false }]);
+      expect(changes.old_marks[0].map((m) => m.rect)).toEqual([before.page(page).words[1].rect]);
+      expect(changes.new_marks[0].map((m) => m.rect)).toEqual([after.page(page).words[1].rect]);
+    }
+  } finally {
+    before.close();
+    after.close();
+  }
+});
+
+it("preserves tight word spaces in horizontally compressed text", () => {
+  const document = new PdfDocument(pdfBytes([
+    "BT /F 10 Tf 50 Tz 100 150 Td [(BIG) -150 (WORD)] TJ ET",
+    "BT /F 10 Tf 60 Tz 100 150 Td (CO) Tj /F 7 Tf -3.5 Ts (2) Tj /F 10 Tf 0 Ts [-180 (here)] TJ ET",
+  ]));
+  try {
+    expect(document.page(0).text()).toBe("BIG WORD");
+    expect(document.page(1).text()).toBe("CO2 here");
+    expect(document.page(1).search("CO2 here")).toHaveLength(1);
+  } finally {
+    document.close();
+  }
+});
+
+it.each([["x", 5], ["f", 3.33]] as const)("keeps an independently slanted superscript attached after %s", (base, advance) => {
+  // The superscript starts at the end of the advance, as with XeTeX
+  // FakeSlant. The ink of f extends beyond this point.
+  const document = (end: string) => new PdfDocument(pdfBytes([
+    `BT /F 10 Tf 1 0 0.2 1 100 150 Tm (${base}) Tj ET
+     BT /F 7 Tf 1 0 0.2 1 ${100 + advance} 153.6 Tm (2) Tj ET
+     BT /F 10 Tf 1 0 0.2 1 ${104 + advance} 150 Tm (${end}) Tj ET`,
+    `BT /F 10 Tf 0 1 -1 0.2 100 150 Tm (${base}) Tj ET
+     BT /F 7 Tf 0 1 -1 0.2 96.4 ${150 + advance} Tm (12) Tj ET
+     BT /F 10 Tf 0 1 -1 0.2 100 ${160 + advance} Tm (${end}) Tj ET`,
+  ], [600, 600], "Times-Roman"));
+  const before = document("y"), after = document("z");
+  try {
+    const positions = [{ page: 0, clip: before.page(0).bounds, label: "" }];
+    expect(before.page(0).text()).toBe(`${base}2y`);
+    expect(before.page(0).search(`${base}2y`)).toHaveLength(1);
+    expect(textChanges(before, after, positions, positions).edits).toEqual([
+      { old: `${base}2y`, new: `${base}2z`, truncated: false },
+    ]);
+    expect(before.page(1).text()).toBe(`${base}12 y`);
+  } finally {
+    before.close();
+    after.close();
+  }
+});
+
+it("preserves a word space after a subscript when only the next font leans", () => {
+  const document = new PdfDocument(pdfBytes([
+    "BT /F 10 Tf 100 150 Td (H) Tj /F 7 Tf 7.22 -3.5 Td (2) Tj ET " +
+    "BT /F 10 Tf 1 0 0.2 1 113.612 150 Tm (O) Tj ET",
+  ]));
+  try {
+    expect(document.page(0).text()).toBe("H2 O");
+  } finally {
+    document.close();
+  }
+});
+
+it("keeps a strongly slanted word's highlight off the line above", () => {
+  const document = (word: string) => new PdfDocument(pdfBytes([
+    `BT /F 10 Tf 150 162 Td (top line here) Tj ET BT /F 10 Tf 1 0 1.2 1 150 150 Tm (${word}) Tj ET`,
+  ]));
+  const before = document("WORD"), after = document("TERM");
+  try {
+    const positions = [{ page: 0, clip: before.page(0).bounds, label: "" }],
+      changes = textChanges(before, after, positions, positions);
+    for (const [sheet, marks] of [[before.page(0), changes.old_marks], [after.page(0), changes.new_marks]] as const) {
+      expect(marks[0]).toHaveLength(1);
+      const { rect } = marks[0][0], above = sheet.lines[0].rect;
+      expect(intersects(rect, above)).toBe(false);
+      expect(rect[3] - rect[1]).toBeCloseTo(above[3] - above[1], 2);
+    }
+  } finally {
+    before.close();
+    after.close();
+  }
 });
 
 // A = ascender, B = tall standing glyph, x = x-height, S = hanging operator, in a

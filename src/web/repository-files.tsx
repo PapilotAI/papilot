@@ -437,6 +437,7 @@ export function RepositoryFilesMenu({ api, projectId, version, shownDocument, ed
             <Icon name={file.root ? 'pdf' : IMAGE.test(file.path) ? 'image' : 'paper'} size={14}/><span className="repo-name">{file.name}</span>
           </button>
           <span className="repo-row-actions">
+            {file.local && <span className="repo-state repo-local" role="img" aria-label={t('Ignored by Git, compiled from your folder')} title={t('Ignored by Git, compiled from your folder')}><Icon name="laptop" size={13}/></span>}
             {(file.root || file.compilable) && (current
               ? <span className="repo-state" role="img" aria-label={t('Compiled document')} title={t('Compiled document')}><Icon name="check" size={13}/></span>
               : switching === file.path ? <span className="repo-state"><span className="spinner" role="status" aria-label={t('Compiling the PDF…')}/></span>
