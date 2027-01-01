@@ -4453,8 +4453,12 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (!isSyncEligibleTask(task, project.path)) return { ahead: false, base: '', files: [], added: 0, removed: 0 };
     if (task.pendingSyncOperation) await this.recoverPendingSync(task);
     const projectTasks = this.store.tasks().filter(other => other.projectId === project.id);
-    const enginePreview = await this.fetchEngineSyncPreview(project.path, task.name, Boolean(options.includeDiff));
-    return inspectManuscriptUpdates(project.path, task, projectTasks, { ...options, enginePreview });
+    // Section names need the bounded patches even for the compact Pull preview.
+    const enginePreview = await this.fetchEngineSyncPreview(project.path, task.name, true);
+    const summary = await inspectManuscriptUpdates(project.path, task, projectTasks, { includeDiff: true, enginePreview });
+    if (options.includeDiff) return summary;
+    const { changes, ...compact } = summary;
+    return compact;
   }
   async syncTargets(taskId: string): Promise<{ targets: TaskSyncTarget[]; sourceFiles: string[] }> {
     const task = this.store.task(taskId);

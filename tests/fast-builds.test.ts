@@ -22,6 +22,7 @@ const isStopped = (stat: string | null) => stat !== null && /T/.test(stat);
 const isRunning = (stat: string | null) => stat !== null && !/[TZ]/.test(stat);
 import { previewTree } from '../engine/src/core/checkout.ts';
 import { Repo } from '../engine/src/core/git.ts';
+import { searchTraced } from '../engine/src/core/local-inputs.ts';
 import { Builder } from '../engine/src/core/build.ts';
 import { loadProject, saveBuildOverrides } from '../engine/src/core/config.ts';
 import { findCommand } from '../engine/src/core/platform.mjs';
@@ -646,7 +647,7 @@ function slowTeX(base: string) {
   return { runs: () => fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8').trim().split('\n').length : 0, restore: () => { process.env.PATH = previous; } };
 }
 
-test('CRLF prediction excludes an ignored staged deletion left on disk', { skip: !tex && 'needs latexmk and pdflatex' }, async () => {
+test('CRLF prediction keeps an ignored staged deletion out of Git but available to TeX Live', { skip: !tex && 'needs latexmk and pdflatex' }, async () => {
   const { Manuscripts, pdfWords } = await import('../src/server/manuscript.ts');
   const disk = new Fixture(), manuscripts = new Manuscripts();
   try {
@@ -667,6 +668,7 @@ test('CRLF prediction excludes an ignored staged deletion left on disk', { skip:
     const parent = await disk.repo.snapshotAsync(['']);
     assert.equal(disk.repo.blob(parent, notes), null);
     const predicted = await previewTree(disk.repo, parent, preview);
+    assert.equal(disk.repo.blob(predicted, notes), null);
     await manuscripts.predict('paper', disk.root, preview);
     await app.delivery.apply(task.name, false, 'workspace');
     assert.equal(disk.read(notes), 'OldNote.\r\n');
@@ -675,7 +677,10 @@ test('CRLF prediction excludes an ignored staged deletion left on disk', { skip:
     const { build } = await manuscripts.state('paper', disk.root);
     assert.ok(build.current && build.key, build.error);
     const words = (await pdfWords(manuscripts.pdf('paper', build.key), 0)).words.map(word => word[0]);
-    assert.ok(words.includes('Missing.') && !words.includes('OldNote.'), JSON.stringify(words));
+    const local = await searchTraced();
+    assert.deepEqual([...manuscripts.localFiles('paper')], local ? [notes] : []);
+    assert.equal(words.includes('OldNote.'), local, JSON.stringify(words));
+    assert.equal(words.includes('Missing.'), !local, JSON.stringify(words));
     assert.equal(predicted, build.tree);
   } finally { await disk.close(); }
 });

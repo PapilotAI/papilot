@@ -355,7 +355,10 @@ test('sync sections preserve escaped punctuation and nested LaTeX formatting in 
   try {
     ws.registerTask('t', 't', 'T', app.tasks.create('t', 'T', [], ['paper'], true));
     disk.write(METHOD, original.replaceAll('Old.', 'New.'));
+    const compact = await ws.workspace.manuscriptUpdates('t');
     const preview = await ws.workspace.manuscriptUpdates('t', { includeDiff: true });
+    assert.deepEqual(compact.places, preview.places);
+    assert.ok(!('changes' in compact));
     assert.deepEqual(preview.places, [
       'Accuracy at 95% confidence', 'Results & Discussion',
       'Results & Discussion at 95% confidence', 'Nested code with {braces} and more',

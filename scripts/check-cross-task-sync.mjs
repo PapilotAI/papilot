@@ -512,8 +512,10 @@ try {
     // Dismiss hides preview error for the current revision and resurfaces on a new revision.
     await banner.getByRole('button', { name: 'Dismiss' }).click();
     await expect(banner).toHaveCount(0);
+    const refreshed = page.waitForResponse(response => response.url().endsWith('/task-b/manuscript-updates'));
     state.manuscriptRevision++;
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    assert.equal((await refreshed).status(), failure.status);
     await expect(banner.getByRole('alert')).toHaveText(failure.json.error);
     state.previewFailure = undefined;
     await banner.getByRole('button', { name: 'Retry' }).click();
@@ -645,7 +647,13 @@ try {
     await clickSync(banner);
     await expect(banner).toHaveCount(0);
     await expect(chip).toBeVisible();
-    await chip.getByRole('button', { name: 'Notify agent', exact: true }).click();
+    const notify = chip.getByRole('button', { name: 'Notify agent', exact: true });
+    const minimum = width === 390 ? 36 : 24;
+    for (const button of [notify, chip.getByRole('button', { name: 'Remove synced context' })]) {
+      const box = await button.boundingBox();
+      assert.ok(box && box.width >= minimum && box.height >= minimum, `Small sync target at ${width}px: ${JSON.stringify(box)}`);
+    }
+    await notify.click();
     const refreshed = preview();
     state.manuscriptRevision++;
     assert.equal((await (await refreshed).json()).ahead, false);
@@ -687,7 +695,7 @@ try {
     assert.ok(chipBox && removeBox, 'Expected chip and remove button bounding boxes');
     assert.ok(chipBox.x >= 0 && chipBox.x + chipBox.width <= 390, `Chip overflowed 390px viewport: ${JSON.stringify(chipBox)}`);
     assert.ok(removeBox.x >= 0 && removeBox.x + removeBox.width <= 390, `Chip remove button overflowed 390px viewport: ${JSON.stringify(removeBox)}`);
-    assert.ok(removeBox.width >= 18, `Chip remove button collapsed: ${JSON.stringify(removeBox)}`);
+    assert.ok(removeBox.width >= 36 && removeBox.height >= 36, `Chip remove button collapsed: ${JSON.stringify(removeBox)}`);
     await page.locator('#conversation-panel').screenshot({
       animations: 'disabled',
       path: 'test-results/cross-task-sync-chip-mobile.png',
