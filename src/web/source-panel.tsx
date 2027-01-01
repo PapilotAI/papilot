@@ -704,11 +704,14 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     if (saving.current || requestedRound.current !== undefined) return;
     const token = ++refreshToken.current, owner = request.current, ownerScope = scope;
     const isFresh = () => refreshToken.current === token && request.current === owner && currentScope.current === ownerScope && requestedRound.current === undefined;
-    // Recover an open added file if a rejected addition is restored by Undo.
-    if (!current && removedFile.current && removedFile.current.scope === scope && latest.current?.state === 'failed') {
-      const target = removedFile.current.file, settle = settler();
-      void read(target).then(file => {
-        if (!isFresh() || latest.current?.file) return;
+    // Undo can arrive after the rejection marked the file as removed but
+    // before React has cleared it from the editor.
+    const removed = removedFile.current;
+    if (removed?.scope === scope && (!current || current.file === removed.file)) {
+      const settle = settler();
+      void read(removed.file).then(file => {
+        const open = latest.current?.file;
+        if (!isFresh() || (open && open.file !== removed.file)) return;
         removedFile.current = null;
         shown.current = null;
         settle(value => ({ ...value, state: 'ready', error: undefined, file }));
