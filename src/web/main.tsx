@@ -22,7 +22,7 @@ import { ShareDialog } from './share-dialog.tsx';
 import { useGroupInstructions, type GroupDraftChange } from './group-instructions.ts';
 import { markText, NoteQuote } from './note-content.tsx';
 import { NoteAttachButton, NoteEditButton, PdfNoteCard, TaskRemoveButton, noteDraft, type NoteDraft, type PdfNoteActions } from './pdf-suggestion.tsx';
-import { StrictMode, Suspense, lazy, useCallback, type ComponentProps, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Component, StrictMode, Suspense, lazy, useCallback, type ComponentProps, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ignorePattern, uncommittedFiles } from '../commit.ts';
@@ -36,7 +36,7 @@ import { useAttachmentDraft } from './attachments.tsx';
 import { getBrowserResourceDraft } from './browser-resource-draft.ts';
 import { BrowserResourceActionsProvider, useBrowserResourceDraft } from './browser-resources.tsx';
 import type { Attachment, BrowserResource, CollaborationSettings as CollaborationSettingsState, NoteResult, NoteReturnReceipt, NoteReturnState, RemovedNoteReturn } from '../shared.ts';
-import { ReadRequest, canStreamUpdates, mergeTimeline, taskSyncRevision } from './refresh.ts';
+import { ReadRequest, canStreamUpdates, taskSyncRevision } from './refresh.ts';
 import { browserStorage, getActiveRemoteScope, setActiveRemoteScope, storageKey } from './storage.ts';
 import { requestId } from './request-id.ts';
 import { readPlace, savePlace } from './places.ts';
@@ -45,7 +45,7 @@ import { PaperFiles, PaperNavigation, type PaperTarget } from './paper-reference
 import type { SourcePlace } from '../shared.ts';
 import { ReviewFrame, type ReviewSources } from './review-frame.tsx';
 import { AiReviewView } from './ai-review.tsx';
-import { keepDialogFocus } from './focus.ts';
+import { keepDialogFocus, lostTaskListFocus, taskMenuKey } from './focus.ts';
 import { DeleteTaskDialog } from './task-dialog.tsx';
 import { BulkTaskDialog, type BulkTaskAction } from './bulk-task-dialog.tsx';
 import { ActionMenu } from './action-menu.tsx';
@@ -128,6 +128,9 @@ import { OverleafLinkDialog, OverleafPanel, OverleafRow } from './overleaf.tsx';
 import { WelcomeHome } from './welcome-home.tsx';
 import { OnboardingWizard } from './onboarding-wizard.tsx';
 import { markOnboardingSeen, readOnboardingSeen, resolveFirstRunOnboarding } from './onboarding.ts';
+import { isPointerActivatedClick, PendingSidebarMutations, switchArchiveView, useSidebarShiftGuard, type SidebarChange } from './sidebar-shift-guard.ts';
+import { afterArchive, canRestoreUndoFocus, sameNavigation, SidebarUndoNotice, type SidebarNavigation, type SidebarUndoItem } from './sidebar-undo-notice.tsx';
+import { NoteResultsCache, TaskPrefetcher, TimelineCacheStore, noteResultsCacheKey, type TimelineApplyResult } from './task-prefetch.ts';
 import { setPresence } from './overleaf-presence.ts';
 import type { OutlineItem, PdfHandle, PdfHistoryActions, Rect } from './pdf-view.tsx';
 import './style.css';
@@ -201,6 +204,25 @@ function ago(timestamp: number) {
 }
 // "5m ago", or "just now".
 const agoText = (timestamp: number) => Date.now() - timestamp < 60000 ? t('just now') : t('{time} ago', { time: ago(timestamp) });
+function sidebarUndoFocused() {
+  return Boolean(document.activeElement?.closest('.sidebar-undo-notice'));
+}
+// Capture the actual focus owner immediately before React mutates the list.
+// A poll can remove it independently of Undo and its timeline refresh.
+type TaskListFocusProps = { shown: boolean; children: React.ReactNode; onLostFocus: () => void };
+class TaskListFocus extends Component<TaskListFocusProps, unknown, Element | null> {
+  getSnapshotBeforeUpdate() {
+    const active = document.activeElement;
+    return this.props.shown && active?.matches('.task-list-tools button, .task-list button') ? active : null;
+  }
+
+  componentDidUpdate(_props: TaskListFocusProps, _state: unknown, previous?: Element | null) {
+    if (previous && lostTaskListFocus(previous, document)) this.props.onLostFocus();
+  }
+
+  render() { return this.props.children; }
+}
+
 function useMedia(query: string) {
   const subscribe = useCallback((onStoreChange: () => void) => {
     const media = window.matchMedia(query);
@@ -1122,24 +1144,36 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   </>;
 }
 
+function taskPrefetchMeta(task?: Task) {
+  return { updatedAt: task?.updatedAt, status: task?.status, reviewRound: task?.review?.round, reviewCounts: task?.review?.counts };
+}
+
+function readTimeline(store: TimelineCacheStore, taskId: string, signal: AbortSignal, protectedTaskId: () => string | undefined, isPromoted?: () => boolean) {
+  return store.read(taskId, signal, (since, requestSignal) => {
+    const url = '/tasks/' + taskId + '/items' + (since ? '?since=' + encodeURIComponent(since) : '');
+    return api(url, undefined, requestSignal, undefined, isPromoted && requestSignal === signal ? 'low' : 'auto');
+  }, protectedTaskId, isPromoted);
+}
+
 interface ChatTimeline { items: TimelineItem[]; loading: boolean; error: string; retry: () => void }
 const NO_REQUESTS: PendingRequest[] = [];
 // A chat in a tab while another task, or the manuscript, is in view reads its
 // own conversation, and keeps it current while its task is at work.
-function ChatItems({ taskId, version, working, cache, revisions, children }: { taskId: string; version: string; working: boolean; cache: Map<string, TimelineItem[]>; revisions: Map<string, string>; children: (history: ChatTimeline) => React.ReactNode }) {
-  const [items, setItems] = useState(() => cache.get(taskId));
+function ChatItems({ taskId, version, working, store, getProtectedTaskId, children }: { taskId: string; version: string; working: boolean; store: TimelineCacheStore; getProtectedTaskId: () => string; children: (history: ChatTimeline) => React.ReactNode }) {
+  const [items, setItems] = useState(() => store.get(taskId));
   const [error, setError] = useState('');
-  const [request] = useState(() => new ReadRequest<{ items: TimelineItem[]; revision?: string; partial?: boolean }>());
+  const [request] = useState(() => new ReadRequest<TimelineApplyResult>());
   const load = useCallback(async () => {
-    const since = cache.has(taskId) ? revisions.get(taskId) : undefined;
     try {
-      await request.run(taskId, signal => api<{ items: TimelineItem[]; revision?: string; partial?: boolean }>('/tasks/' + taskId + '/items' + (since ? '?since=' + encodeURIComponent(since) : ''), undefined, signal), timeline => {
-        const current = cache.get(taskId), next = timeline.partial && current ? mergeTimeline(current, timeline.items) : timeline.items;
-        if (timeline.revision) revisions.set(taskId, timeline.revision); else revisions.delete(taskId);
-        cache.set(taskId, next); setItems(next); setError('');
-      });
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-  }, [taskId, request, cache, revisions]);
+      await request.run(taskId, signal => readTimeline(store, taskId, signal, getProtectedTaskId), () => {});
+    } catch { setError(store.getError(taskId) ?? ''); }
+  }, [taskId, request, store, getProtectedTaskId]);
+  // A newer hover read can win the race with this chat's final refresh.
+  // Keep the last published items mounted even if the LRU later evicts them.
+  useLayoutEffect(() => store.subscribe(taskId, next => {
+    setItems(next);
+    setError(store.getError(taskId) ?? '');
+  }, { onError: setError, retry: load }), [store, taskId, load]);
   // A read already under way may predate the change, such as the task's last
   // reply as it finishes, after which nothing polls: it reads again.
   useEffect(() => { request.cancel(); void load(); }, [load, version]);
@@ -1150,6 +1184,83 @@ function ChatItems({ taskId, version, working, cache, revisions, children }: { t
   }, [load, working]);
   useEffect(() => () => request.cancel(), [request]);
   return <>{children({ items: items ?? [], loading: items === undefined && !error, error, retry: () => void load() })}</>;
+}
+
+function InlineTaskRename({
+  task,
+  onCommit,
+  onCancel,
+  onRefocus,
+}: {
+  task: Task;
+  onCommit: (value: string) => void;
+  onCancel: () => void;
+  onRefocus: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const settledRef = useRef(false);
+  const composingRef = useRef(false);
+  const lastKeyComposingRef = useRef(false);
+
+  const commit = (value: string, shouldRefocus: boolean) => {
+    if (settledRef.current) return;
+    settledRef.current = true;
+    if (shouldRefocus) onRefocus();
+    onCommit(value);
+  };
+
+  const cancel = () => {
+    if (settledRef.current) return;
+    settledRef.current = true;
+    onRefocus();
+    onCancel();
+  };
+
+  return (
+    <form
+      className="task-rename"
+      onSubmit={event => {
+        event.preventDefault();
+        if (composingRef.current || lastKeyComposingRef.current) return;
+        commit(inputRef.current?.value ?? task.title, true);
+      }}
+    >
+      <input
+        ref={inputRef}
+        name="title"
+        aria-label={t('Rename {name}', { name: task.title })}
+        defaultValue={task.title}
+        maxLength={120}
+        autoFocus
+        onFocus={event => event.currentTarget.select()}
+        onCompositionStart={() => { composingRef.current = true; }}
+        onCompositionEnd={() => { composingRef.current = false; }}
+        onBlur={event => {
+          composingRef.current = lastKeyComposingRef.current = false;
+          commit(event.currentTarget.value, false);
+        }}
+        onKeyDown={event => {
+          // A focus interruption can end composition without compositionend.
+          // Trust the current keystroke, including Safari's confirmation key.
+          const composing = event.nativeEvent.isComposing || event.keyCode === 229;
+          if (!composing) composingRef.current = false;
+          lastKeyComposingRef.current = composing;
+          if (composing) {
+            if (event.key === 'Escape') event.stopPropagation();
+            return;
+          }
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            commit(event.currentTarget.value, true);
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            cancel();
+          }
+        }}
+      />
+    </form>
+  );
 }
 
 function App() {
@@ -1170,15 +1281,21 @@ function App() {
   const [itemsLoading, setItemsLoading] = useState(false);
   const [timelineError, setTimelineError] = useState({ taskId: '', message: '' });
   const snapshotRef = useRef<Snapshot | null>(null);
-  const timelineCache = useRef(new Map<string, TimelineItem[]>());
-  const timelineRevisions = useRef(new Map<string, string>());
+  const [sidebarMutations] = useState(() => new PendingSidebarMutations());
+  const [sidebarChanges, setSidebarChanges] = useState<SidebarChange>();
+  const markUserAction = (taskId: string) => setSidebarChanges(new Set([taskId]));
+  const [timelineStore] = useState(() => new TimelineCacheStore());
+  const [noteResultsCache] = useState(() => new NoteResultsCache((id, signal, background) =>
+    api<{ notes: NoteResult[] }>(`/tasks/${id}/note-results`, undefined, signal, undefined, background ? 'low' : 'auto')));
   // A tag (or untagged JSON); empty while the app shows a locally changed snapshot.
   const snapshotText = useRef('');
   const composers = useRef(new Map<string, ComposerDraft>());
   const answerDrafts = useRef(new Map<string, AnswerDraft>());
   const [snapshotRequest] = useState(() => new ReadRequest<{ value: (Snapshot & { csrf: string }) | null; tag: string }>());
-  const [timelineRequest] = useState(() => new ReadRequest<{ items: TimelineItem[]; revision?: string; partial?: boolean }>());
+  const [timelineRequest] = useState(() => new ReadRequest<TimelineApplyResult>());
   const [online, setOnline] = useState(true), [error, setError] = useState('');
+  const onlineRef = useRef(online);
+  onlineRef.current = online;
   const [connectionError, setConnectionError] = useState('');
   const [connectGate, setConnectGate] = useState<ConnectSessionBootstrap | null>(null);
   const connectGateRef = useRef<ConnectSessionBootstrap | null>(null);
@@ -1276,13 +1393,74 @@ function App() {
   const narrow = useMedia('(max-width: 900px)'), mobile = useMedia('(max-width: 680px)');
   const [mobileTab, setMobileTab] = useState<'review' | 'conversation' | 'source'>('review');
   const layoutTransition = useRef<ViewTransition | null>(null);
-  const [renaming, setRenaming] = useState('');
-  const [taskSearch, setTaskSearch] = useState(''), [showArchived, setShowArchived] = useState(false);
-  // Enter and Escape return focus to the renamed task; clicking elsewhere keeps that focus.
+  const [renameSession, setRenameSession] = useState<{ id: string; archived: boolean; order: Map<string, number> } | null>(null);
+  const renaming = renameSession?.id;
+  function beginRename(target: Task) {
+    // Capture the rendered order, including when the palette just cleared a filter.
+    // Moving even a keyed input can interrupt the browser's live IME conversion.
+    const order = new Map<string, number>();
+    sidebarRef.current?.querySelectorAll<HTMLElement>('.task-row[data-task]').forEach((row, index) => order.set(row.dataset.task!, index));
+    setRenameSession({ id: target.id, archived: Boolean(target.archivedAt), order });
+  }
+  const [taskSearch, setTaskSearch] = useState('');
+  const [archiveView, setArchiveView] = useState({ archived: false, navigation: 0 });
+  const archivePress = useRef<{ pointerId: number; destination: boolean } | null>(null);
+  useEffect(() => {
+    const clear = () => { archivePress.current = null; };
+    const finish = (event: PointerEvent) => {
+      const press = archivePress.current;
+      if (!press || event.pointerId !== press.pointerId) return;
+      if (event.type === 'pointercancel') return clear();
+      // The native click follows pointerup, even after leaving and re-entering.
+      requestAnimationFrame(() => { if (archivePress.current === press) clear(); });
+    };
+    window.addEventListener('pointerup', finish, true);
+    window.addEventListener('pointercancel', finish, true);
+    window.addEventListener('blur', clear);
+    return () => {
+      window.removeEventListener('pointerup', finish, true);
+      window.removeEventListener('pointercancel', finish, true);
+      window.removeEventListener('blur', clear);
+    };
+  }, []);
+  function navigateArchiveView(archived: boolean) {
+    // Count explicit choices even if a deferred refresh just reached the
+    // same view. Automatic selection changes must not invalidate their own Undo.
+    const current = navigation.current;
+    navigation.current = { ...current, archiveSeq: current.archiveSeq + 1 };
+    setArchiveView(view => switchArchiveView(view, archived, 'explicit'));
+  }
+  function setShowArchived(archived: boolean) {
+    setArchiveView(view => switchArchiveView(view, archived, 'navigation'));
+  }
+  // Keep following the selection in the background, but don't unmount a
+  // live editor until its own task leaves this view or the edit finishes.
+  const showArchived = renameSession?.archived ?? archiveView.archived;
+  // Only the latest sidebar action owns focus. The frame object also serves
+  // as a generation token if an older callback has already been queued.
+  const sidebarFocus = useRef<{ frame: number } | null>(null);
+  function cancelSidebarFocus() {
+    if (sidebarFocus.current) cancelAnimationFrame(sidebarFocus.current.frame);
+    sidebarFocus.current = null;
+  }
+  function scheduleSidebarFocus(focus: () => void) {
+    cancelSidebarFocus();
+    const pending = {
+      frame: requestAnimationFrame(() => {
+        if (sidebarFocus.current !== pending) return;
+        sidebarFocus.current = null;
+        focus();
+      }),
+    };
+    sidebarFocus.current = pending;
+  }
+  useLayoutEffect(() => cancelSidebarFocus, []);
+  // Enter and Escape return focus to the task. Respect a new focus owner.
   const refocus = useRef('');
   useEffect(() => {
     if (renaming || !refocus.current) return;
-    document.querySelector<HTMLElement>(`.task-row[data-task="${refocus.current}"] .task-link`)?.focus();
+    cancelSidebarFocus();
+    if (document.activeElement === document.body) focusSidebarControl(refocus.current);
     refocus.current = '';
   }, [renaming]);
   const [editingPaper, setEditingPaper] = useState<Project | null>(null);
@@ -1310,6 +1488,7 @@ function App() {
       if (runtime?.supportsReadOnlyTasks === false) throw new Error(errorText('The selected agent does not support read-only tasks. Select another agent.'));
       if (!choice || runtime?.hidden || runtime?.installed === false || (runtime?.connected && !runtime.authenticated)) throw new Error(errorText(noReadOnlyAgent));
       await api('/citation-checks', { id, projectId: target, agent: choice.agent, model: choice.model, effort: choice.effort, title: t('Check citations') });
+      sidebarMutations.register({ taskId: id, created: true }).confirm();
       await refresh(true);
       if (switchContext.current === context) { setSelected(id); setSidebar(false); }
     } catch (error) {
@@ -1318,7 +1497,7 @@ function App() {
   };
   // Without a task, the main area shows the manuscript or a tool from the
   // sidebar's Tools menu, such as the reference check.
-  const [page, setPage] = useState<'manuscript' | 'library' | 'git'>(() => browserStorage.getItem('papilot:page') === 'git' ? 'git' : 'manuscript');
+  const [page, setPage] = useState<SidebarNavigation['page']>(() => browserStorage.getItem('papilot:page') === 'git' ? 'git' : 'manuscript');
   useEffect(() => { browserStorage.setItem('papilot:page', page); }, [page]);
   const [region, setRegion] = useState(false);
   const [activeNote, setActiveNote] = useState('');
@@ -1346,7 +1525,7 @@ function App() {
     if (annotationHistory.current !== history) return;
     history.undo.push(entry); history.redo = []; historyChanged();
   };
-  const noteEditVersion = useRef(0), noteWrites = useRef(new Map<string, { saved: Annotation; tail: Promise<void> }>()), pendingReturns = useRef(new Set<string>());
+  const noteEditVersion = useRef(0), noteWrites = useRef(new Map<string, { saved: Annotation; tail: Promise<void> }>());
   useEffect(() => { setNoteGroup(null); }, [projectId]);
   const [pdfNoteEditing, setNoteEditing] = useState(false);
   const [reviewNoteBusy, setReviewNoteBusy] = useState(false);
@@ -1400,13 +1579,34 @@ function App() {
     return () => { window.removeEventListener('papilot:open-shortcuts', shortcuts); window.removeEventListener('papilot:open-quick-notes', quickNotes); window.removeEventListener(OPEN_MEMORY, memory); };
   }, []);
   const selectedRef = useRef(selected); selectedRef.current = selected;
+  const bulkTargetRef = useRef(bulkTarget); bulkTargetRef.current = bulkTarget;
+  const observeSidebarChanges = useCallback((previous: Snapshot, next: Snapshot) => {
+    const id = selectedRef.current;
+    let selectedArchive: boolean | undefined;
+    const ids = sidebarMutations.consume(previous, next, navigation.current.archiveSeq, (taskId, current) => {
+      if (taskId === id) selectedArchive = current;
+    });
+    if (ids.size) setSidebarChanges(ids);
+    // A poll can reveal a stale save before the POST returns.
+    if (!id || bulkTargetRef.current || selectedArchive === false) return;
+    // Switch with the snapshot. Measuring an intermediate, possibly empty
+    // list would lose the old pointer slots before the new rows appear.
+    const before = previous.tasks.find(item => item.id === id);
+    const after = next.tasks.find(item => item.id === id);
+    if (before && after && Boolean(before.archivedAt) !== Boolean(after.archivedAt)) {
+      setArchiveView(view => switchArchiveView(view, Boolean(after.archivedAt), selectedArchive ? 'navigation' : 'refresh'));
+    }
+  }, [sidebarMutations]);
   const loaded = useRef(false);
   useEffect(() => {
     if (!narrow || !sidebar) return;
     const opener = document.activeElement as HTMLElement | null;
     const panel = sidebarRef.current;
     (panel?.querySelector<HTMLElement>('[aria-current="page"]') || panel?.querySelector<HTMLElement>('button'))?.focus();
-    return () => { if (opener?.isConnected && opener.getClientRects().length) opener.focus(); };
+    return () => {
+      // The notice can keep its focused action outside the closing drawer.
+      if (!sidebarUndoFocused() && opener?.isConnected && opener.getClientRects().length) opener.focus();
+    };
   }, [narrow, sidebar]);
   useEffect(() => { setSidebar(false); }, [narrow]);
   useEffect(() => { browserStorage.setItem('papilot:sidebar', sidebarVisible ? 'visible' : 'hidden'); }, [sidebarVisible]);
@@ -1442,38 +1642,73 @@ function App() {
   const [shareOpen, setShareOpen] = useState(false);
   const reportError = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
   const acceptSavedTask = useCallback((saved: Task) => {
-    // A snapshot requested before the save must not restore the old permissions.
+    // A snapshot requested before the save must not restore the old task.
     snapshotRequest.cancel();
     const previous = snapshotRef.current;
     if (!previous) return;
     const next = { ...previous, tasks: previous.tasks.some(current => current.id === saved.id) ? previous.tasks.map(current => current.id === saved.id && current.updatedAt <= saved.updatedAt ? saved : current) : [...previous.tasks, saved] };
+    observeSidebarChanges(previous, next);
     snapshotRef.current = next; snapshotText.current = ''; setState(next);
-  }, [snapshotRequest]);
-  const refreshTimeline = useCallback(async (selection: string) => {
-    if (selectedRef.current === selection && !timelineCache.current.has(selection)) setItemsLoading(true);
+  }, [snapshotRequest, observeSidebarChanges]);
+  // Protect the selection at cache write time without restarting other chats' reads.
+  const getProtectedTaskId = useCallback(() => selectedRef.current, []);
+  const [taskPrefetcher] = useState(() => new TaskPrefetcher({
+    canPrefetch: taskId => {
+      if (!taskId || selectedRef.current === taskId) return false;
+      if (!onlineRef.current || Boolean(remoteOfflineRef.current)) return false;
+      if (connectGateRef.current && !connectGateRef.current.authenticated) return false;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+      const candidate = snapshotRef.current?.tasks.find(item => item.id === taskId);
+      return Boolean(candidate && candidate.status !== 'deleting');
+    },
+    loadTimeline: async (taskId, signal, isPromoted) => {
+      await readTimeline(timelineStore, taskId, signal, getProtectedTaskId, isPromoted);
+      return timelineStore.get(taskId) ?? null;
+    },
+    loadNoteResults: (taskId, items, meta, signal, promoted) => {
+      const current = promoted ? taskPrefetchMeta(snapshotRef.current?.tasks.find(item => item.id === taskId)) : meta;
+      return noteResultsCache.prefetch(taskId, noteResultsCacheKey(items, current), signal, promoted);
+    },
+  }));
+  // Recovery can finish in a different reader after a secondary chat becomes
+  // selected. Even an obsolete or empty delta must render the cache winner.
+  const syncSelectedTimeline = useCallback((taskId: string) => {
+    if (selectedRef.current !== taskId) return;
+    const items = timelineStore.get(taskId);
+    if (!items) return;
+    setTimeline(current => current.taskId === taskId && current.items === items ? current : { taskId, items });
+    const message = timelineStore.getError(taskId) ?? '';
+    setTimelineError(error => error.taskId === taskId && error.message === message ? error : { taskId, message });
+    setItemsLoading(false);
+  }, [timelineStore]);
+  const refreshTimeline = useCallback(async (selection: string): Promise<void> => {
+    if (selectedRef.current === selection && !timelineStore.has(selection)) setItemsLoading(true);
     try {
-      // A cached timeline asks only for what changed since it was read.
-      const cached = timelineCache.current.get(selection), since = cached && timelineRevisions.current.get(selection);
-      await timelineRequest.run(selection, signal => api<{ items: TimelineItem[]; revision?: string; partial?: boolean }>('/tasks/' + selection + '/items' + (since ? '?since=' + encodeURIComponent(since) : ''), undefined, signal), timeline => {
-        const current = timelineCache.current.get(selection);
-        const items = timeline.partial && current ? mergeTimeline(current, timeline.items) : timeline.items;
-        if (timeline.revision) timelineRevisions.current.set(selection, timeline.revision); else timelineRevisions.current.delete(selection);
-        timelineCache.current.delete(selection);
-        timelineCache.current.set(selection, items);
-        // Bound the in-memory history cache while retaining quick back-and-forth navigation.
-        if (timelineCache.current.size > 8) timelineCache.current.delete(timelineCache.current.keys().next().value!);
-        if (selectedRef.current === selection) { if (items !== current) setTimeline({ taskId: selection, items }); setTimelineError(error => error.taskId === selection && !error.message ? error : { taskId: selection, message: '' }); }
-      });
-    } catch (e) { if (selectedRef.current === selection) setTimelineError({ taskId: selection, message: e instanceof Error ? e.message : String(e) }); }
-    finally { if (selectedRef.current === selection) setItemsLoading(false); }
-  }, [timelineRequest]);
+      const pendingPrefetch = !timelineStore.getError(selection) && taskPrefetcher.getInFlight(selection);
+      if (pendingPrefetch) {
+        const outcome = await pendingPrefetch;
+        if (selectedRef.current !== selection || outcome === 'cancelled') return;
+        if (outcome?.ok === false) throw outcome.error;
+        if (outcome?.ok && timelineStore.has(selection) && !timelineStore.getError(selection)) {
+          syncSelectedTimeline(selection);
+          return;
+        }
+        // The connection may have changed while we joined the hover read.
+        if (!isPlayground && (!navigator.onLine || !onlineRef.current || remoteOfflineRef.current)) return;
+      }
+      await timelineRequest.run(selection, signal => readTimeline(timelineStore, selection, signal, getProtectedTaskId),
+        () => syncSelectedTimeline(selection));
+    } catch {
+      if (selectedRef.current === selection) setTimelineError({ taskId: selection, message: timelineStore.getError(selection) ?? '' });
+    } finally { if (selectedRef.current === selection) setItemsLoading(false); }
+  }, [timelineRequest, taskPrefetcher, timelineStore, getProtectedTaskId, syncSelectedTimeline]);
   const refresh = useCallback(async (fresh = false) => {
     try {
       if (fresh) snapshotRequest.cancel();
       const historyGen = composerHistory.generation;
       const load = (signal: AbortSignal) => import.meta.env.MODE === 'playground' ? api<Snapshot & { csrf: string }>('/state', undefined, signal).then(value => ({ value, tag: '' }))
         : requestState<Snapshot & { csrf: string }>(token, snapshotRef.current && /^(W\/)?"/.test(snapshotText.current) ? snapshotText.current : '', signal, document.hidden && !popoutVisible() ? undefined : currentProjectRef.current);
-      await snapshotRequest.run('state', load, ({ value: next, tag }) => {
+      const stateRead = snapshotRequest.run('state', load, ({ value: next, tag }) => {
         // Most polls find nothing new; an identical snapshot leaves the app as it is.
         if (!next) { setOfflineMutationsBlocked(''); setOnline(true); setConnectionError(''); setRemoteOffline(null); return; }
         const text = tag || JSON.stringify(next);
@@ -1506,6 +1741,7 @@ function App() {
         token = next.csrf;
         setActiveEnvironmentId(next.connect?.activeRemote?.environmentId || next.connect?.environmentId || '');
         setOfflineMutationsBlocked('');
+        if (previous) observeSidebarChanges(previous, next);
         snapshotRef.current = next; if (Array.isArray(next.inputHistory)) composerHistory.sync(next.inputHistory, historyGen); setState(next); setConnectGate(null); setRemoteOffline(null); setOnline(true); setConnectionError('');
         // A text-only follow-up can resume a task whose marks were omitted
         // from the last manuscript read, without moving either revision.
@@ -1517,7 +1753,7 @@ function App() {
         }
         // Tell the author what changed while they were in another tab or app.
         if (previous && notifying() && (document.hidden || !document.hasFocus()) && !popoutFocused()) for (const alert of taskAlerts(previous, next, notificationState().events)) void notify(alert, id => { setSelected(id); setSidebar(false); setSettings(false); });
-        for (const id of composers.current.keys()) if (!next.tasks.some(t => t.id === id)) { composers.current.delete(id); timelineCache.current.delete(id); browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); }
+        for (const id of composers.current.keys()) if (!next.tasks.some(t => t.id === id)) { composers.current.delete(id); timelineStore.delete(id); noteResultsCache.delete(id); taskPrefetcher.forget(id); browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); }
         setDeleteTarget(current => current && !next.tasks.some(t => t.id === current.id) ? null : current);
         setEditingPaper(current => current && !next.projects.some(p => p.id === current.id) ? null : current);
         for (const id of answerDrafts.current.keys()) if (!next.requests.some(r => r.id === id)) answerDrafts.current.delete(id);
@@ -1529,8 +1765,17 @@ function App() {
           if (initial) setSelectedState(initial);
         }
       });
+      await sidebarMutations.trackRefresh(stateRead);
+      // Cancelling a state read resolves its promise. Don't restart the
+      // timeline or failed background reads after the offline handler ran.
+      if (!isPlayground && navigator.onLine === false) return;
       const selection = selectedRef.current;
-      if (!(document.hidden && !popoutVisible()) && selection && snapshotRef.current?.tasks.some(t => t.id === selection)) await refreshTimeline(selection);
+      if (!document.hidden || popoutVisible()) {
+        // A failed recovery can outlive the last change to a finished task.
+        timelineStore.retryFailedResyncs();
+        noteResultsCache.retryFailedRevalidations();
+        if (selection && snapshotRef.current?.tasks.some(t => t.id === selection)) await refreshTimeline(selection);
+      }
     } catch (e) {
       const err = e as { connectAuthRequired?: boolean; remoteEnvironmentOffline?: boolean; csrf?: string; activeRemote?: { environmentId?: string; label?: string } };
       if (err?.remoteEnvironmentOffline) {
@@ -1561,7 +1806,7 @@ function App() {
       }
       setOnline(false); setConnectionError(e instanceof Error ? e.message : String(e));
     }
-  }, [snapshotRequest, refreshTimeline, savedTask]);
+  }, [snapshotRequest, refreshTimeline, savedTask, timelineStore, noteResultsCache, observeSidebarChanges, sidebarMutations]);
   const connectGated = Boolean(connectGate && !connectGate.authenticated);
   useEffect(() => {
     if (isPlayground) {
@@ -1614,12 +1859,23 @@ function App() {
     return () => { generation++; clearTimeout(timer); events?.close(); snapshotRequest.cancel(); timelineRequest.cancel(); unsubscribe(); document.removeEventListener('visibilitychange', start); document.removeEventListener(POPOUT_VISIBILITY, start); window.removeEventListener('online', start); window.removeEventListener('offline', start); window.removeEventListener('papilot:environment-mismatch', onEnvironmentMismatch); };
   }, [refresh, snapshotRequest, timelineRequest, connectGated]);
   useEffect(() => {
+    if (!online || connectGated || remoteOffline) taskPrefetcher.cancelAll();
+  }, [online, connectGated, remoteOffline, taskPrefetcher]);
+  useEffect(() => () => taskPrefetcher.cancelAll(), [taskPrefetcher]);
+  useEffect(() => {
+    taskPrefetcher.onTaskSelected(selected, snapshotRef.current?.tasks.find(item => item.id === selected));
     browserStorage.setItem('papilot:task', selected);
-    setTimeline({ taskId: selected, items: timelineCache.current.get(selected) || [] });
-    setItemsLoading(Boolean(selected && !timelineCache.current.has(selected)));
+    const cached = timelineStore.has(selected);
+    if (!cached) setTimeline({ taskId: selected, items: [] });
+    setItemsLoading(Boolean(selected && !cached));
+    const unsubscribe = selected ? timelineStore.subscribe(selected, () => syncSelectedTimeline(selected), {
+      onError: message => {
+        if (selectedRef.current === selected) setTimelineError({ taskId: selected, message });
+      },
+    }) : undefined;
     if (selected && snapshotRef.current?.tasks.some(t => t.id === selected)) void refreshTimeline(selected);
-    return () => timelineRequest.cancel();
-  }, [selected, refreshTimeline, timelineRequest]);
+    return () => { unsubscribe?.(); timelineRequest.cancel(); };
+  }, [selected, refreshTimeline, timelineRequest, taskPrefetcher, timelineStore, syncSelectedTimeline]);
   const task = state?.tasks.find(t => t.id === selected);
   const demoRunning = isPlayground && state?.tasks.some(task => task.status === 'running' || task.status === 'building');
   useEffect(() => {
@@ -1649,8 +1905,8 @@ function App() {
     setProjectId(id);
     browserStorage.setItem('papilot:project', id);
   }, [project?.id, Boolean(state)]);
-  useEffect(() => { setTaskSearch(''); setShowArchived(false); setCreateError(''); }, [project?.id]);
-  useEffect(() => { if (task && !bulkTarget) setShowArchived(Boolean(task.archivedAt)); }, [task?.id, Boolean(task?.archivedAt)]);
+  useEffect(() => { setTaskSearch(''); setShowArchived(false); setCreateError(''); taskPrefetcher.cancelAll(); }, [project?.id, taskPrefetcher]);
+  useEffect(() => { if (task && !bulkTarget) setShowArchived(Boolean(task.archivedAt)); }, [task?.id]);
   const requirements = useSystemRequirements(!isPlayground && Boolean(state) && !state?.host && online, loadRequirements);
   const [onboardingState, setOnboardingState] = useState<'idle' | 'first-run' | 'manual'>('idle');
   const onboardingEvaluated = useRef(false);
@@ -1705,10 +1961,76 @@ function App() {
   }, [pinnedTaskIds]);
   const pinRank = (id: string) => showArchived ? 0 : pinOrder.get(id) ?? pinOrder.size;
   const searchTerms = taskSearch.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  // Keep filtering live. Append newcomers until the edit ends, then apply recency again.
+  const order = renameSession?.order;
   const visibleTasks = listedTasks.filter(task => {
     const text = `${task.title}\n${task.instructions}`.toLocaleLowerCase();
     return searchTerms.every(term => text.includes(term));
-  }).reverse().sort((a, b) => pinRank(a.id) - pinRank(b.id) || (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt) || b.createdAt - a.createdAt);
+  }).reverse().sort((a, b) => {
+    if (order) return (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size);
+    return pinRank(a.id) - pinRank(b.id) || (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt) || b.createdAt - a.createdAt;
+  });
+  const renameVisible = renaming && visibleTasks.some(row => row.id === renaming && row.status !== 'deleting');
+  useLayoutEffect(() => {
+    if (renaming && !renameVisible) {
+      refocus.current = renaming;
+      setRenameSession(null);
+    }
+  }, [renaming, renameVisible]);
+  const sidebarShown = narrow ? sidebar : sidebarVisible;
+  const menuKey = taskMenuKey(project?.id, showArchived);
+  useLayoutEffect(() => {
+    // Closing the drawer hides its contents but leaves native popovers mounted.
+    if (!sidebarShown && 'popover' in HTMLElement.prototype) {
+      sidebarRef.current?.querySelectorAll<HTMLElement>('.action-menu:popover-open').forEach(menu => menu.hidePopover());
+    }
+  }, [sidebarShown]);
+  // Keep an open drawer visible until React moves Undo. Otherwise the desktop
+  // media query can hide its focused button before the notice ref detaches.
+  const sidebarCollapsed = onboardingOpen || (!sidebarVisible && !sidebarShown);
+  const taskListOrderSignature = visibleTasks.map(row => row.id).join('\n');
+  const taskListResetSignature = `${project?.id || ''}\n${archiveView.navigation}\n${taskSearch}\n${sidebarShown ? '1' : '0'}`;
+  const shiftGuard = useSidebarShiftGuard(taskListOrderSignature, taskListResetSignature, sidebarChanges);
+  const [archiveUndo, updateArchiveUndo] = useState<SidebarUndoItem | null>(null);
+  function setArchiveUndo(next: Parameters<typeof updateArchiveUndo>[0]) {
+    cancelSidebarFocus();
+    updateArchiveUndo(next);
+  }
+  const [archiveUndoBusySeq, setArchiveUndoBusySeq] = useState<number | null>(null);
+  const archiveUndoBusy = archiveUndoBusySeq === archiveUndo?.seq;
+  const archiveUndoSeq = useRef(0);
+  const navigation = useRef<SidebarNavigation>({ navSeq: 0, archiveSeq: 0, projectId: project?.id || '', selected, page });
+  useLayoutEffect(() => {
+    const current = navigation.current;
+    const next = { ...current, projectId: project?.id || '', selected, page };
+    if (!sameNavigation(current, next)) navigation.current = { ...next, navSeq: current.navSeq + 1 };
+  }, [project?.id, selected, page]);
+  // Queue the frame only after React has committed the restored row and selection.
+  const undoFocus = useRef<{ seq: number; taskId: string; expected: SidebarNavigation } | null>(null);
+  useLayoutEffect(() => {
+    const pending = undoFocus.current;
+    undoFocus.current = null;
+    if (!pending || archiveUndo) return;
+    scheduleSidebarFocus(() => {
+      if (archiveUndoSeq.current !== pending.seq || !canRestoreUndoFocus(pending.expected, navigation.current, document)) return;
+      focusSidebarControl(pending.taskId);
+    });
+  }, [archiveUndo]);
+  useEffect(() => {
+    if (!archiveUndo || archiveUndoBusy) return;
+    if (project?.id && archiveUndo.projectId !== project.id) {
+      setArchiveUndo(null);
+      return;
+    }
+    if (!state) return;
+    const archivedRow = state.tasks.find(item => item.id === archiveUndo.taskId);
+    if (!archivedRow?.archivedAt) {
+      if (sidebarUndoFocused()) {
+        undoFocus.current = { seq: archiveUndo.seq, taskId: archiveUndo.taskId, expected: navigation.current };
+      }
+      setArchiveUndo(null);
+    }
+  }, [archiveUndo, archiveUndoBusy, project?.id, state]);
   const running = state?.tasks.filter(t => ['preparing', 'running', 'waiting_input', 'building'].includes(t.status)).length || 0;
   // One import entry offers links, folders and ZIPs. Desktop folder choices
   // open the original folder in place through the system picker.
@@ -2026,7 +2348,7 @@ function App() {
     setCreating(true); setCreateError('');
     try {
       const created = await api<Task>('/playground/tasks', { preset, annotations });
-      timelineCache.current.delete(created.id); timelineRevisions.current.delete(created.id);
+      timelineStore.delete(created.id);
       await refresh(true);
       setTaskSearch(''); setShowArchived(false); setSelected(created.id); setPage('manuscript');
       setMobileTab(created.status === 'reviewing' ? 'review' : 'conversation'); setSidebar(false);
@@ -2072,6 +2394,7 @@ function App() {
       if (sameProject) { setNewSkill(null); setTaskSearch(''); setShowArchived(false); }
       // Add the confirmed task without moving the author away from their draft.
       // Cancel older snapshots before inserting it, so they cannot erase the row.
+      markUserAction(created.id);
       snapshotRequest.cancel();
       if (snapshotRef.current) {
         const next = { ...snapshotRef.current, tasks: [...snapshotRef.current.tasks.filter(task => task.id !== created.id), created] };
@@ -2087,6 +2410,7 @@ function App() {
       }
       setManuscript(current => current.projectId === target && current.data ? { ...current, data: { ...current.data, annotations: (current.data.annotations || []).filter(note => !submittedNotes.has(note.id)), inFlightMarks: [...(current.data.inFlightMarks || []).filter(mark => !submittedNotes.has(mark.note.id)), ...attached.map(note => ({ note: { ...note, taskId: created.id }, taskId: created.id, title: created.title, status: created.status }))] } } : current);
       if (!reviewing) { noteSelection.reset(target); if (sameProject) taskCards.forget(); }
+      invalidateAnnotationResults(target, attached);
       groupDrafts.sent(target, attached, notes);
       if (sameProject) {
         setActiveNote(id => submittedNotes.has(id) ? '' : id);
@@ -2126,14 +2450,22 @@ function App() {
       await refresh(true);
     } catch (e) { if (currentProjectRef.current === target) setCreateError(e instanceof Error ? e.message : String(e)); } finally { setCreating(false); }
   }
-  async function action(route: string, body: Record<string, unknown> = {}, refreshAfter = true) {
+  async function action<T = unknown>(
+    route: string,
+    body: Record<string, unknown> = {},
+    afterSave: (result: T) => void | Promise<void> = () => refresh(true),
+  ) {
     const key = route.startsWith('/tasks/') ? route.split('/').slice(0, 3).join('/') : route;
     if (actionRequests.current.has(key)) return;
     actionRequests.current.add(key); setPendingActions(new Set(actionRequests.current));
     try {
-      const result = await api<{ noteReturns?: Omit<NoteReturnReceipt, 'key'>[] } | null>(route, body);
-      if (result?.noteReturns?.length && route.startsWith('/tasks/')) applyReviewReturns(route.split('/')[2], result.noteReturns);
-      if (refreshAfter) await refresh(true);
+      const result = await api<T & { noteReturns?: Omit<NoteReturnReceipt, 'key'>[] }>(route, body);
+      if (result?.noteReturns?.length && route.startsWith('/tasks/')) {
+        const id = route.split('/')[2];
+        noteResultsCache.invalidateNoteResults(id);
+        applyReviewReturns(id, result.noteReturns);
+      }
+      await afterSave(result);
       return true;
     } catch (e) { reportError(e); }
     finally { actionRequests.current.delete(key); setPendingActions(new Set(actionRequests.current)); }
@@ -2141,7 +2473,7 @@ function App() {
   const taskActionBusy = Boolean(task && pendingActions.has('/tasks/' + task.id));
   // A task whose result is already in the manuscript is deleted without asking.
   async function deleteSavedTask(target: Task) {
-    if (await action('/tasks/' + target.id + '/delete', { confirm: true }, false)) taskDeleted(target.id);
+    await action('/tasks/' + target.id + '/delete', { confirm: true }, () => taskDeleted(target.id));
   }
   async function pinTask(target: Task, button?: HTMLButtonElement) {
     const taskRoute = '/tasks/' + target.id;
@@ -2150,26 +2482,112 @@ function App() {
     const trigger = button ?? sidebarRef.current?.querySelector<HTMLButtonElement>(`[data-task="${CSS.escape(target.id)}"] .more-button`) ?? null;
     const focus = { id: target.id, pinned, trigger };
     pinFocus.current = focus;
-    if (!await action(taskRoute + '/pin', { pinned }) && pinFocus.current === focus) pinFocus.current = null;
+    const mutation = sidebarMutations.register({ taskId: target.id, pinned });
+    const saved = await action(taskRoute + '/pin', { pinned }, () => {
+      mutation.confirm();
+      return refresh(true);
+    });
+    if (!saved) {
+      mutation.cancel();
+      if (pinFocus.current === focus) pinFocus.current = null;
+    }
+  }
+  async function saveArchive(taskId: string, archived: boolean) {
+    const mutation = sidebarMutations.register({ taskId, archived, archiveSeq: navigation.current.archiveSeq });
+    const saved = await action<Task>('/tasks/' + taskId + '/archive', { archived }, task => {
+      // Commit the server's archive flag and recency before revalidating.
+      // An older read or failed refresh must not undo the confirmed change.
+      if (!snapshotRef.current?.tasks.some(task => task.id === taskId)) return;
+      acceptSavedTask(task);
+    });
+    if (saved) mutation.confirm();
+    else mutation.cancel();
+    return saved;
   }
   async function archiveTask(target: Task) {
     const archived = !target.archivedAt;
-    if (!await action('/tasks/' + target.id + '/archive', { archived }, false)) return;
-    if (archived && selectedRef.current === target.id) { setProjectId(target.projectId); setSelected(''); }
-    setShowArchived(false);
+    const origin = navigation.current;
+    if (!await saveArchive(target.id, archived)) return;
+    const stayed = sameNavigation(origin, navigation.current) && origin.projectId === target.projectId;
+    const restore = archived && stayed && origin.selected === target.id ? origin : null;
+    if (restore) {
+      setProjectId(target.projectId);
+      setSelected('');
+    }
+    if (stayed) setShowArchived(false);
+    if (archived) {
+      if (navigation.current.projectId === target.projectId) {
+        setArchiveUndo({
+          seq: ++archiveUndoSeq.current,
+          taskId: target.id,
+          projectId: target.projectId,
+          title: target.title,
+          restore,
+        });
+      }
+    } else {
+      setArchiveUndo(current => current?.taskId === target.id ? null : current);
+    }
+    const expected = restore ? afterArchive(restore) : origin;
+    if (stayed) scheduleSidebarFocus(() => {
+      if (!sameNavigation(expected, navigation.current)) return;
+      // The archived control disappeared. Leave any newly focused editor alone.
+      if (document.activeElement && document.activeElement !== document.body) return;
+      document.querySelector<HTMLInputElement>('.task-search input')?.focus();
+    });
     await refresh(true);
-    requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.task-search input')?.focus());
   }
-  const sidebarShown = narrow ? sidebar : sidebarVisible;
+  async function undoArchiveTask(notice: SidebarUndoItem) {
+    if (archiveUndoBusySeq === notice.seq || actionRequests.current.has('/tasks/' + notice.taskId)) return;
+    setArchiveUndoBusySeq(notice.seq);
+    const start = navigation.current;
+    try {
+      if (!await saveArchive(notice.taskId, false)) return;
+      await refresh(true);
+      if (archiveUndoSeq.current !== notice.seq) return;
+      // Removing the notice can clamp scrollTop in a later commit than the
+      // restored row. Exempt that clamp without hiding a concurrent reorder.
+      const current = navigation.current;
+      if (start.archiveSeq === current.archiveSeq) setSidebarChanges({ inserted: notice.taskId });
+      setArchiveUndo(item => item?.seq === notice.seq ? null : item);
+      const stayed = sameNavigation(start, current);
+      const origin = notice.restore;
+      const restore = stayed && origin && sameNavigation(afterArchive(origin), start);
+      if (restore) {
+        // Restore the chat in the same commit. Otherwise the temporary New task
+        // panel can autofocus its composer before the chat comes forward.
+        const restored = snapshotRef.current?.tasks.find(item => item.id === origin.selected);
+        if (restored && restored.mode !== 'citations') panelsRef.current.reveal(chatTab(restored.id), { show: false, preview: true, visible: tabOpen });
+        setProjectId(origin.projectId);
+        setSelected(origin.selected);
+        setPage(origin.page);
+      }
+      // The list already recovered its own focus when the snapshot committed.
+      if (sidebarUndoFocused()) {
+        const expected = restore ? { ...origin, navSeq: start.navSeq + 1 } : current;
+        undoFocus.current = { seq: notice.seq, taskId: notice.taskId, expected };
+      }
+    } finally {
+      setArchiveUndoBusySeq(current => current === notice.seq ? null : current);
+    }
+  }
+  function dismissArchiveUndo(reason: 'timeout' | 'manual') {
+    const returnFocus = reason === 'manual' && sidebarUndoFocused();
+    // Manual dismissal changes the list height without changing any task.
+    if (reason === 'manual' && sidebarShown) setSidebarChanges(new Set());
+    setArchiveUndo(null);
+    if (returnFocus) scheduleSidebarFocus(() => focusSidebarControl());
+  }
   function openBulkAction(action: BulkTaskAction['action']) {
     if (isPlayground) { requestPlaygroundDownload(); return; }
     if (!project || !listedTasks.length) return;
     setBulkTarget({ action, archived: showArchived, paper: project.name, tasks: [...listedTasks] });
   }
   function bulkTaskSucceeded(target: Task) {
+    markUserAction(target.id);
     if (selectedRef.current === target.id) { setProjectId(target.projectId); setSelected(''); }
     if (bulkTarget?.action === 'delete') {
-      browserStorage.removeItem('papilot:draft:' + target.id); browserStorage.removeItem('papilot:draft-skill:' + target.id); clearTaskStashStorage(target.id); clearTaskPastedStorage(target.id); clearTaskVisitStorage(target.id); composers.current.delete(target.id); timelineCache.current.delete(target.id);
+      browserStorage.removeItem('papilot:draft:' + target.id); browserStorage.removeItem('papilot:draft-skill:' + target.id); clearTaskStashStorage(target.id); clearTaskPastedStorage(target.id); clearTaskVisitStorage(target.id); composers.current.delete(target.id); timelineStore.delete(target.id); noteResultsCache.delete(target.id); taskPrefetcher.forget(target.id);
     }
     snapshotText.current = '';
     setState(previous => previous ? bulkTarget?.action === 'archive'
@@ -2180,32 +2598,60 @@ function App() {
     if (addedTask && sidebarShown) sidebarRef.current?.querySelector('.task-list')?.scrollTo({ top: 0 });
   }, [addedTask, sidebarShown]);
   function taskDeleted(id: string) {
+    markUserAction(id);
     const removed = snapshotRef.current?.tasks.find(t => t.id === id);
-    browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); composers.current.delete(id); timelineCache.current.delete(id);
+    browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); composers.current.delete(id); timelineStore.delete(id); noteResultsCache.delete(id); taskPrefetcher.forget(id);
     setDeleteTarget(null);
+    setArchiveUndo(current => current?.taskId === id ? null : current);
     if (selectedRef.current === id) { if (removed) setProjectId(removed.projectId); setSelected(''); }
     snapshotText.current = '';
     setState(previous => previous ? { ...previous, tasks: previous.tasks.filter(t => t.id !== id), pinnedTaskIds: previous.pinnedTaskIds?.filter(taskId => taskId !== id), requests: previous.requests.filter(r => r.taskId !== id) } : previous);
     void refresh(true);
-    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(sidebarShown ? '.sidebar .manuscript-link' : '.main .sidebar-toggle')?.focus());
+    scheduleSidebarFocus(() => document.querySelector<HTMLButtonElement>(sidebarShown ? '.sidebar .manuscript-link' : '.main .sidebar-toggle')?.focus());
+  }
+  function focusSidebarToggle() {
+    if (sidebarUndoFocused()) return;
+    // A group filling the window carries its own, over the page's.
+    for (const toggle of document.querySelectorAll<HTMLButtonElement>('.main .sidebar-toggle')) {
+      toggle.focus();
+      if (document.activeElement === toggle) return;
+    }
+  }
+  function focusSidebarControl(taskId?: string) {
+    if (!sidebarShown) return focusSidebarToggle();
+    const panel = sidebarRef.current;
+    const link = taskId && panel?.querySelector<HTMLElement>(`.task-row[data-task="${CSS.escape(taskId)}"] .task-link`);
+    if (link) {
+      link.focus();
+      if (document.activeElement === link) return;
+    }
+    panel?.querySelector<HTMLInputElement>('.task-search input')?.focus();
   }
   function hideSidebar() {
     if (narrow) { setSidebar(false); return; }
-    // A group filling the window carries its own, over the page's.
-    setSidebarVisible(false); requestAnimationFrame(() => {
-      const toggles = [...document.querySelectorAll<HTMLButtonElement>('.main .sidebar-toggle')];
-      (toggles.find(toggle => toggle.checkVisibility({ visibilityProperty: true })) ?? toggles[0])?.focus();
-    });
+    setSidebarVisible(false);
+    scheduleSidebarFocus(focusSidebarToggle);
   }
 
   async function rename(target: Task, value: string) {
     const title = value.trim().replace(/\s+/g, ' ').slice(0, 120);
-    setRenaming('');
+    setRenameSession(null);
     if (!title || title === target.title) return;
+    // Only the server response changes recency. Any reorder released by
+    // this title-only update was deferred while the editor held the rows.
+    setSidebarChanges({ removed: target.id });
     snapshotText.current = '';
     setState(previous => previous ? { ...previous, tasks: previous.tasks.map(t => t.id === target.id ? { ...t, title } : t) } : previous);
-    try { await api('/tasks/' + target.id + '/rename', { title }); } catch (e) { reportError(e); }
-    await refresh(true);
+    const mutation = sidebarMutations.register({ taskId: target.id, title });
+    try {
+      await api('/tasks/' + target.id + '/rename', { title });
+      mutation.confirm();
+    } catch (e) {
+      mutation.cancel();
+      reportError(e);
+    } finally {
+      await refresh(true);
+    }
   }
   // Never restore a saved Git page when Git is missing.
   useEffect(() => { if (state?.gitAvailable === false) setPage(current => current === 'git' ? 'manuscript' : current); }, [state?.gitAvailable]);
@@ -2487,6 +2933,16 @@ function App() {
   const groupDrafts = useGroupInstructions(project?.id || '');
   const groupDirections = groupDrafts.forNotes(noteSelection.selected);
   const missingGroupDirections = !newDraft.trim() && !newSkill && groupsWithoutInstructions(noteSelection.selected, groupDirections).length > 0;
+  function invalidateAnnotationResults(paper: string, changed: readonly Pick<Annotation, 'id' | 'taskId' | 'returnAction'>[]) {
+    // Manual returns have a derived copy id and no originating task field.
+    // A manuscript edit/delete to such a copy may change any chat on the paper.
+    const returned = changed.some(note => note.id.startsWith('returned-') && !note.returnAction);
+    const affected = new Set(changed.flatMap(note => note.returnAction?.taskId || note.taskId || []));
+    if (returned) {
+      for (const item of snapshotRef.current?.tasks ?? []) if (item.projectId === paper) affected.add(item.id);
+    }
+    for (const id of affected) noteResultsCache.invalidateNoteResults(id);
+  }
   const withNotes = (update: (list: Annotation[]) => Annotation[], document?: string | null) => {
     // A poll started before this write must not put an old comment or a deleted note back.
     ++manuscriptRequest.current;
@@ -2498,6 +2954,7 @@ function App() {
     const write = queue.tail.then(async () => {
       const before = queue.saved;
       const saved = await api<Annotation>(`/projects/${note.projectId}/annotations/${note.id}`, edit);
+      invalidateAnnotationResults(note.projectId, [note]);
       queue.saved = saved;
       if (annotationHistory.current !== history) return;
       withNotes(list => list.map(item => item.id === note.id ? saved : item));
@@ -2514,6 +2971,7 @@ function App() {
   }
   async function writeGroups(id: string, edits: AnnotationGroupEdit[]) {
     const result = await api<{ annotations: Annotation[] }>(`/projects/${id}/annotations/regroup`, edits);
+    invalidateAnnotationResults(id, result.annotations);
     if (annotationHistory.current === history) {
       const updated = new Map(result.annotations.map(note => [note.id, note]));
       withNotes(list => list.map(note => updated.get(note.id) ?? note));
@@ -2588,6 +3046,7 @@ function App() {
     async remove(note) {
       const selected = noteSelection.has(note.id);
       await api(`/projects/${note.projectId}/annotations/${note.id}/delete`, {});
+      invalidateAnnotationResults(note.projectId, [note]);
       if (annotationHistory.current !== history) return;
       noteSelection.set([note.id], false);
       withNotes(list => list.filter(item => item.id !== note.id));
@@ -2597,6 +3056,7 @@ function App() {
     // The deletion toast shares history with the rail and keyboard shortcuts.
     async restore(note) {
       const restored = await api<{ annotations: Annotation[] }>(`/projects/${note.projectId}/annotations/${note.id}/restore`, {});
+      invalidateAnnotationResults(note.projectId, [note]);
       if (annotationHistory.current !== history) return;
       const deletion = history.undo.filter(entry => entry.kind === 'remove' && entry.note.id === note.id).at(-1);
       history.undo = history.undo.filter(entry => !(entry.kind === 'remove' && entry.note.id === note.id));
@@ -2625,6 +3085,7 @@ function App() {
     const selected = target.ids.filter(noteSelection.has);
     try {
       const result = await api<AnnotationBatchResult>(`/projects/${project.id}/annotations/${undo ? 'undo-clear' : 'clear'}`, target);
+      invalidateAnnotationResults(project.id, result.changed.map(id => ({ id })));
       if (annotationHistory.current !== history) return result;
       if (!undo && history.uncertain.get(target.document)?.batch === target.batch) history.uncertain.delete(target.document);
       const changed = new Set(result.changed);
@@ -2683,7 +3144,7 @@ function App() {
     }
     // The note panel can still be releasing focus after moving its rows.
     // Its group transaction has already unlocked the shared history.
-    if (history.busy || creating || marking || reviewNoteBusy || noteWrites.current.size || pendingReturns.current.size ||
+    if (history.busy || creating || marking || reviewNoteBusy || noteWrites.current.size || noteResultsCache.hasPendingReturns() ||
         (noteEditing && entry.kind !== 'groups' && entry.kind !== 'return')) return 'blocked';
     if (entry.kind === 'clear') {
       if (direction !== 'undo' || entry.target.document !== batchDocument || uncertain) return 'blocked';
@@ -2701,7 +3162,9 @@ function App() {
           if (entry.draft && annotationHistory.current === history) groupDrafts.apply(entry.draft, direction);
         } else if (entry.kind === 'return') {
           const redo = direction === 'redo' ? { replay: entry.replay ??= uuid(), expected: entry.createdAt } : undefined;
-          const result = await changeReturnedNote(entry.taskId, entry.original.note.id!, direction === 'undo' ? entry.createdAt : undefined, undefined, redo);
+          const result = await changeReturnedNote(entry.taskId, {
+            ...entry.original, returned: direction === 'undo', undoReturnAt: direction === 'undo' ? entry.createdAt : undefined,
+          }, { redo });
           if (result.returned !== (direction === 'redo') || (result.returned && result.undoReturnAt === undefined)) {
             // A newer generation or a submitted copy can no longer be undone.
             history[direction] = history[direction].filter(item => item !== entry);
@@ -2716,16 +3179,19 @@ function App() {
             const edit = entry.kind === 'edit' ? direction === 'undo' ? { comment: note.comment, ...(!note.comment && !note.group ? { group: null } : {}) } : { comment: entry.comment }
               : direction === 'undo' ? { group: note.group ?? null, groupInstruction: note.groupInstruction } : { group: entry.group };
             const saved = await api<Annotation>(`/projects/${note.projectId}/annotations/${note.id}`, edit);
+            invalidateAnnotationResults(note.projectId, [note]);
             if (annotationHistory.current !== history) return;
             withNotes(list => list.map(item => item.id === note.id ? saved : item));
           } else if ((entry.kind === 'add') === (direction === 'undo')) {
             const selected = noteSelection.has(note.id);
             await api(`/projects/${note.projectId}/annotations/${note.id}/delete`, {});
+            invalidateAnnotationResults(note.projectId, [note]);
             if (annotationHistory.current !== history) return;
             withNotes(list => list.filter(item => item.id !== note.id));
             entry.selected = selected; noteSelection.set([note.id], false); setActiveNote(id => id === note.id ? '' : id);
           } else {
             const restored = await api<{ annotations: Annotation[] }>(`/projects/${note.projectId}/annotations/${note.id}/restore`, {});
+            invalidateAnnotationResults(note.projectId, [note]);
             if (annotationHistory.current !== history) return;
             withNotes(() => restored.annotations);
             if (entry.selected) noteSelection.set([note.id], true);
@@ -3164,6 +3630,7 @@ function App() {
       const form = new FormData();
       form.append('file', file);
       const result = await api<PdfAnnotationImportResult>(`/projects/${project.id}/manuscript/annotations/import?key=${encodeURIComponent(pdfKey)}`, form);
+      invalidateAnnotationResults(project.id, result.updated);
       await loadManuscript(project.id);
       void refresh(true);
       const importedCount = result.imported.length;
@@ -3305,15 +3772,16 @@ function App() {
     if (affected.size) window.dispatchEvent(new Event('papilot:manuscript'));
     return affected;
   }
-  async function changeReturnedNote(id: string, note: string, undoReturnAt?: number, clicked?: NoteResult, redo?: { replay: string; expected: number }) {
-    const opKey = `${id}:${note}`;
-    if (clicked && (history.busy || pendingReturns.current.has(opKey))) {
-      return { returned: Boolean(clicked.returned), undoReturnAt: clicked.undoReturnAt };
-    }
-    pendingReturns.current.add(opKey);
+  async function changeReturnedNote(id: string, original: NoteResult, replayHistory?: { redo?: { replay: string; expected: number } }) {
+    const clicked = replayHistory ? undefined : original;
+    const finish = clicked && history.busy ? undefined : noteResultsCache.beginReturn(id, original);
+    if (!finish) return { returned: Boolean(original.returned), undoReturnAt: original.undoReturnAt };
+    const note = original.note.id!, undoReturnAt = original.returned ? original.undoReturnAt : undefined;
+    const redo = replayHistory?.redo;
+    let result: NoteReturnState | undefined;
+    let failure: string | undefined;
     try {
       const route = `/tasks/${id}/notes/${encodeURIComponent(note)}`;
-      let result: NoteReturnState | undefined;
       if (undoReturnAt === undefined) {
         const replay = clicked ? returnClicks.current.get(route) ?? uuid() : undefined;
         if (replay) returnClicks.current.set(route, replay);
@@ -3324,7 +3792,10 @@ function App() {
           throw error;
         });
         if (replay) returnClicks.current.delete(route);
-        if (redo && copy.moved === false) return { returned: false };
+        if (redo && copy.moved === false) {
+          result = { returned: false };
+          return result;
+        }
         result = copy.deletedAt === undefined ? { returned: true, undoReturnAt: copy.taskId ? undefined : copy.createdAt } : { returned: false };
         if (result.undoReturnAt !== undefined && rememberReturn(copy) && clicked && copy.moved !== false)
           recordAnnotation({ kind: 'return', taskId: id, original: clicked, copyId: copy.id, createdAt: copy.createdAt, time: Date.now() });
@@ -3347,16 +3818,29 @@ function App() {
       void refresh(true);
       window.dispatchEvent(new Event('papilot:manuscript'));
       return result;
+    } catch (error) {
+      // History replay reports its own errors. Publish button failures to the current chat.
+      if (clicked) failure = error instanceof Error ? error.message : String(error);
+      throw error;
     } finally {
-      pendingReturns.current.delete(opKey);
+      finish(result, failure);
     }
   }
   // A paper's note results load from its tasks, also in a chat of a task
   // that is not the open one.
-  const noteResultRequests: Pick<ComponentProps<typeof NoteResultsProvider>, 'read' | 'returnRequest' | 'optionsRequest' | 'previewRequest'> = {
-    read: id => api<{ notes: NoteResult[] }>(`/tasks/${id}/note-results`),
+  const noteResultRequests: Pick<ComponentProps<typeof NoteResultsProvider>, 'noteResultsCache' | 'read' | 'returnRequest' | 'optionsRequest' | 'previewRequest'> = {
+    noteResultsCache,
+    read: id => {
+      const liveTask = snapshotRef.current?.tasks.find(item => item.id === id);
+      return noteResultsCache.read(id, noteResultsCacheKey(timelineStore.get(id) || [], taskPrefetchMeta(liveTask)));
+    },
     returnRequest: isPlayground ? undefined : changeReturnedNote,
-    optionsRequest: (id, key, body) => body ? api(`/tasks/${id}/note-options`, { key, ...body }) : api(`/tasks/${id}/note-options?key=${encodeURIComponent(key)}`),
+    optionsRequest: async (id, key, body) => {
+      if (!body) return api(`/tasks/${id}/note-options?key=${encodeURIComponent(key)}`);
+      const result = await api(`/tasks/${id}/note-options`, { key, ...body });
+      noteResultsCache.invalidateNoteResults(id);
+      return result;
+    },
     previewRequest: (id, key, round, option, retry, version, background) => api(`/tasks/${id}/note-options/preview?key=${encodeURIComponent(key)}&round=${round}&option=${encodeURIComponent(option)}${retry ? '&retry=1' : ''}${background ? '&background=1' : ''}${version ? '&comparison=' + encodeURIComponent(version) : ''}`, undefined, undefined, undefined, background ? 'low' : 'auto'),
   };
   // A chat's error card offers a retry, a refresh of the agent, or the
@@ -3380,6 +3864,7 @@ function App() {
   };
   const openTask = (id: string) => { setSelected(id); setSidebar(false); };
   const handleForkedTask = (forked: Task, prefill?: { text: string; skillId: string | null }) => {
+    markUserAction(forked.id);
     acceptSavedTask(forked);
     if (prefill) {
       composerFor(forked.id).edit(prefill.text);
@@ -3554,8 +4039,8 @@ function App() {
     </PaperNavigation.Provider>;
   };
   const chatContent = (item: Task) => item.id === task?.id
-    ? chatActivity(item, { items: timeline.taskId === item.id ? timeline.items : timelineCache.current.get(item.id) || [], loading: timeline.taskId === item.id ? itemsLoading : !timelineCache.current.has(item.id), error: timelineError.taskId === item.id ? timelineError.message : '', retry: () => void refreshTimeline(item.id) }, true)
-    : <ChatItems key={item.id} taskId={item.id} version={`${item.updatedAt}:${item.status}`} working={ACTIVE.includes(item.status)} cache={timelineCache.current} revisions={timelineRevisions.current}>
+    ? chatActivity(item, { items: timeline.taskId === item.id ? timeline.items : timelineStore.get(item.id) || [], loading: timeline.taskId === item.id ? itemsLoading : !timelineStore.has(item.id), error: timelineError.taskId === item.id ? timelineError.message : '', retry: () => void refreshTimeline(item.id) }, true)
+    : <ChatItems key={item.id} taskId={item.id} version={`${item.updatedAt}:${item.status}`} working={ACTIVE.includes(item.status)} store={timelineStore} getProtectedTaskId={getProtectedTaskId}>
       {history => <NoteResultsProvider task={item} items={history.items} {...noteResultRequests} openReview={() => openTask(item.id)} openChat={() => panels.reveal(chatTab(item.id), { preview: true, visible: tabOpen })}>{chatActivity(item, history, false)}</NoteResultsProvider>}
     </ChatItems>;
   // The paper's tabs: New task, its source editor, the open task's, and the
@@ -3946,10 +4431,13 @@ function App() {
     onTogglePinTask: row => { void pinTask(row); },
     onRenameTask: row => {
       setTaskSearch('');
-      setShowArchived(Boolean(row.archivedAt));
+      navigateArchiveView(Boolean(row.archivedAt));
       setSidebarVisible(true);
       if (narrow) setSidebar(true);
-      requestAnimationFrame(() => setRenaming(row.id));
+      // Wait for the unfiltered list, but keep this command independent of
+      // focus restoration that an expiring Archive notice can cancel.
+      cancelSidebarFocus();
+      requestAnimationFrame(() => beginRename(row));
     },
     onToggleArchiveTask: row => { void archiveTask(row); },
     onDeleteTask: row => { setDeleteTarget(row); },
@@ -3995,12 +4483,12 @@ function App() {
     const fresh = task ? applyReviewReturns(task.id, receipts) : new Set<string>();
     if (fresh.size) void refresh(true);
     return fresh;
-  }} task={task} items={task ? timeline.taskId === task.id ? timeline.items : timelineCache.current.get(task.id) || [] : []} {...noteResultRequests} openReview={() => { showReview(); }} openChat={() => { showChat(); }}><div className={'app-shell' + (!sidebarVisible || onboardingOpen ? ' sidebar-collapsed' : '') + (onboardingOpen ? ' is-onboarding' : '')}>
+  }} task={task} items={task ? timeline.taskId === task.id ? timeline.items : timelineStore.get(task.id) || [] : []} {...noteResultRequests} openReview={() => { showReview(); }} openChat={() => { showChat(); }}><div className={'app-shell' + (sidebarCollapsed ? ' sidebar-collapsed' : '') + (onboardingOpen ? ' is-onboarding' : '')}>
     <DesktopWindowChrome/>
     {project && !onboardingOpen && <WorkspaceSwitcher key={project.id} active={task?.id ?? (manuscriptOpen ? '' : null)}
       items={[{ id: '', title: t('Manuscript') }, ...[...tasks].reverse().filter(item => item.status !== 'deleting' && (!item.archivedAt || item.id === task?.id)).map(item => ({ id: item.id, title: item.title }))]}
       onSelect={id => void switchWorkspace(id)}/>}
-    {!onboardingOpen && <aside ref={sidebarRef} data-undo-scope="none" role={narrow && sidebar ? 'dialog' : undefined} aria-modal={narrow && sidebar ? true : undefined} onKeyDown={e => { if (!narrow || !sidebar || modal || editingPaper) return; if (e.key === 'Escape') { e.preventDefault(); setSidebar(false); } else keepDialogFocus(e); }} id="task-sidebar" className={'sidebar ' + (sidebar ? 'is-open' : '')} aria-label={t('Documents and tasks')}>
+    {!onboardingOpen && <aside ref={sidebarRef} data-undo-scope="none" role={narrow && sidebar ? 'dialog' : undefined} aria-modal={narrow && sidebar ? true : undefined} onKeyDown={e => { if (!narrow || !sidebar || modal || editingPaper || e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === 'Escape') { e.preventDefault(); setSidebar(false); } else keepDialogFocus(e); }} id="task-sidebar" className={'sidebar ' + (sidebar ? 'is-open' : '')} aria-label={t('Documents and tasks')}>
       {state?.host?.homeUrl ? <>
         <div className="sidebar-header has-host-nav">
           <a href={state.host.homeUrl} className="host-home-link host-brand-link" aria-label={t('All projects')} title={t('All projects')}><Icon name="arrowLeft" size={14}/><PapilotMark size={16} className="brand-mark"/><span>{t('All projects')}</span></a>
@@ -4041,29 +4529,75 @@ function App() {
           </>}
         </>}
       </div>
+      <TaskListFocus shown={sidebarShown} onLostFocus={focusSidebarControl}>
       <div className="task-list-tools" role="group" aria-label={showArchived ? t('Archived tasks') : t('Tasks')}>
-        <div className="task-search"><Icon name="search" size={14}/><input type="search" aria-label={t('Search tasks')} placeholder={showArchived ? t('Search archived tasks…') : t('Search tasks…')} title={t('Search task titles and instructions')} value={taskSearch} onChange={event => setTaskSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape' && taskSearch) { event.preventDefault(); event.stopPropagation(); setTaskSearch(''); } }}/>{taskSearch && <button type="button" className="icon-button" aria-label={t('Clear task search')} onClick={() => { setTaskSearch(''); document.querySelector<HTMLInputElement>('.task-search input')?.focus(); }}><Icon name="close" size={13}/></button>}</div>
-        <button type="button" className="icon-button archive-toggle" aria-pressed={showArchived} aria-label={showArchived ? t('Show current tasks') : t('Show archived tasks')} title={showArchived ? t('Show current tasks') : t('Show archived tasks')} onClick={() => setShowArchived(value => !value)}><Icon name="archive" size={15}/></button>
-        <ActionMenu label={t('Task list actions')} disabled={!listedTasks.length || !online} actions={[
+        <div className="task-search"><Icon name="search" size={14}/><input type="search" aria-label={t('Search tasks')} placeholder={showArchived ? t('Search archived tasks…') : t('Search tasks…')} title={t('Search task titles and instructions')} value={taskSearch} onChange={event => setTaskSearch(event.target.value)} onKeyDown={event => {
+          if (event.key !== 'Escape') return;
+          // Search inputs clear natively on Escape, even during conversion.
+          if (event.nativeEvent.isComposing || event.keyCode === 229) { event.preventDefault(); event.stopPropagation(); return; }
+          if (taskSearch) { event.preventDefault(); event.stopPropagation(); setTaskSearch(''); }
+        }}/>{taskSearch && <button type="button" className="icon-button" aria-label={t('Clear task search')} onClick={() => { setTaskSearch(''); document.querySelector<HTMLInputElement>('.task-search input')?.focus(); }}><Icon name="close" size={13}/></button>}</div>
+        <button type="button" className="icon-button archive-toggle" aria-pressed={showArchived} aria-label={showArchived ? t('Show current tasks') : t('Show archived tasks')} title={showArchived ? t('Show current tasks') : t('Show archived tasks')}
+          // Blurring the rename field can release a deferred switch before click.
+          onPointerDown={event => {
+            if (event.button === 0 && event.isPrimary) archivePress.current = { pointerId: event.pointerId, destination: !showArchived };
+          }}
+          onClick={event => {
+            const destination = isPointerActivatedClick(event.nativeEvent) ? archivePress.current?.destination : null;
+            archivePress.current = null;
+            navigateArchiveView(destination ?? !showArchived);
+          }}><Icon name="archive" size={15}/></button>
+        <ActionMenu key={menuKey} label={t('Task list actions')} disabled={!listedTasks.length || !online} actions={[
           ...(!showArchived ? [{ label: t('Archive all tasks…'), icon: 'archive', select: () => openBulkAction('archive') }] : []),
           { label: showArchived ? t('Delete all archived tasks…') : t('Delete all current tasks…'), icon: 'trash', danger: true, select: () => openBulkAction('delete') },
         ]}/>
       </div>
-      <nav className="task-list" aria-label={t('Task list')}>{visibleTasks.length ? visibleTasks.map(row => {
+      <nav
+        ref={shiftGuard.listRef}
+        className="task-list"
+        aria-label={t('Task list')}
+        data-shift-guarded={shiftGuard.active ? 'true' : undefined}
+        onScroll={shiftGuard.onScroll}
+        onPointerDownCapture={shiftGuard.onPointerDownCapture}
+        onClickCapture={shiftGuard.onClickCapture}
+        onDoubleClickCapture={shiftGuard.onDoubleClickCapture}
+      >{visibleTasks.length ? visibleTasks.map(row => {
         const canPin = !isPlayground && !row.archivedAt && row.status !== 'deleting';
         const pinned = pinOrder.has(row.id);
         const pinDisabled = !online || pendingActions.has('/tasks/' + row.id);
         const pinLabel = pinned ? t('Unpin task') : t('Pin task');
         const taskBrand: AgentId | null = row.agent && isAgentId(row.agent) ? row.agent : (row.mode === 'citations' ? null : 'codex');
-        return <div key={row.id} data-task={row.id} className={'task-row ' + (row.id === selected ? 'active' : '') + (row.id === flyingTask?.id ? ' task-arriving' : '') + (row.id === addedTask?.id ? ' task-added' : '')}>
-          {renaming === row.id ? <form className="task-rename" onSubmit={e => { e.preventDefault(); refocus.current = row.id; e.currentTarget.querySelector('input')?.blur(); }}>
-            <input name="title" aria-label={t('Rename {name}', { name: row.title })} defaultValue={row.title} maxLength={120} autoFocus onFocus={e => e.currentTarget.select()} onBlur={e => void rename(row, e.currentTarget.value)} onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); refocus.current = row.id; e.currentTarget.value = row.title; e.currentTarget.blur(); } }}/>
-          </form>
+        const prefetchMeta = taskPrefetchMeta(row);
+        return <div
+          key={row.id}
+          data-task={row.id}
+          className={'task-row ' + (row.id === selected ? 'active' : '') + (row.id === flyingTask?.id ? ' task-arriving' : '') + (row.id === addedTask?.id ? ' task-added' : '')}
+          onPointerEnter={event => {
+            if (event.pointerType === 'touch' || row.id === selected || row.status === 'deleting') return;
+            taskPrefetcher.onPointerEnter(row.id, prefetchMeta);
+          }}
+          onPointerLeave={() => {
+            if (row.id === selected) return;
+            taskPrefetcher.onPointerLeave(row.id);
+          }}
+          onPointerDown={event => {
+            if ((event.pointerType !== 'touch' && event.button !== 0) || row.id === selected || row.status === 'deleting') return;
+            taskPrefetcher.onPointerDown(row.id, prefetchMeta);
+          }}
+        >
+          {renaming === row.id ? <InlineTaskRename
+            task={row}
+            onRefocus={() => { refocus.current = row.id; }}
+            onCommit={value => void rename(row, value)}
+            onCancel={() => setRenameSession(null)}
+          />
           : <button aria-current={row.id === selected ? 'page' : undefined} className={'task-link ' + (row.id === selected ? 'active' : '')} onClick={() => {
+            // Promote any in-flight prefetch immediately before React flushes effects.
+            taskPrefetcher.onTaskSelected(row.id, prefetchMeta);
             // The open task, chosen again, brings its chat back.
             if (row.id === selected && !mobile && row.mode !== 'citations') showChat();
             setSelected(row.id); setSidebar(false);
-          }} onDoubleClick={() => { if (row.status !== 'deleting') setRenaming(row.id); }}><span className="task-title" id={'task-title-' + row.id} title={row.title}>{row.title}</span><span className="task-meta"><span className="task-time">{ago(row.updatedAt)}</span><Status task={row}/>{taskBrand && <span className="task-agent" title={agentLabel(taskBrand)}><BrandIcon name={taskBrand} size={15}/><span className="sr-only">{agentLabel(taskBrand)}</span></span>}</span></button>}
+          }} onDoubleClick={() => { if (row.status !== 'deleting') beginRename(row); }}><span className="task-title" id={'task-title-' + row.id} title={row.title}>{row.title}</span><span className="task-meta"><span className="task-time">{ago(row.updatedAt)}</span><Status task={row}/>{taskBrand && <span className="task-agent" title={agentLabel(taskBrand)}><BrandIcon name={taskBrand} size={15}/><span className="sr-only">{agentLabel(taskBrand)}</span></span>}</span></button>}
           <div className="task-row-controls">
             {canPin && <button type="button" className="icon-button task-pin"
               aria-label={t('Pin task')} aria-describedby={renaming === row.id ? undefined : 'task-title-' + row.id}
@@ -4072,8 +4606,8 @@ function App() {
               onClick={event => { if (!pinDisabled) void pinTask(row, event.currentTarget); }}><Icon name="pin"/></button>}
             <div className="task-row-actions">
               {row.review?.counts?.pending ? <span className="task-badge" title={tn(row.review.counts.pending, '{n} change to decide', '{n} changes to decide')}>{row.review.counts.pending}</span> : null}
-              <ActionMenu label={t('Task actions for {title}', { title: row.title })} actions={[
-                ...(row.status === 'deleting' ? [] : [{ label: t('Rename…'), icon: 'pencil', select: () => setRenaming(row.id) }]),
+              <ActionMenu key={menuKey} label={t('Task actions for {title}', { title: row.title })} actions={[
+                ...(row.status === 'deleting' ? [] : [{ label: t('Rename…'), icon: 'pencil', select: () => beginRename(row) }]),
                 ...(row.status === 'deleting' ? [] : [{ label: row.titleGeneration === 'pending' ? t('Generating task title…') : row.titleGeneration === 'failed' ? t('Retry title generation') : t('Generate task title'), icon: 'spark', disabled: row.titleGeneration === 'pending' || pendingActions.has('/tasks/' + row.id), select: () => void action('/tasks/' + row.id + '/title') }]),
                 ...(canPin ? [{ label: pinLabel, icon: pinned ? 'unpin' : 'pin', disabled: pinDisabled, select: () => void pinTask(row) }] : []),
                 ...(row.status === 'deleting' ? [] : [{ label: row.archivedAt ? t('Restore task') : t('Archive task'), icon: row.archivedAt ? 'restore' : 'archive', disabled: pendingActions.has('/tasks/' + row.id), select: () => void archiveTask(row) }]),
@@ -4085,6 +4619,9 @@ function App() {
           </div>
         </div>;
       }) : <div className="task-list-empty" role="status">{searchTerms.length ? t('No matching tasks') : showArchived ? t('No archived tasks') : t('No tasks yet')}</div>}</nav>
+      </TaskListFocus>
+      <SidebarUndoNotice floating={!sidebarShown} notice={archiveUndo} busy={archiveUndoBusy}
+        taskLocked={Boolean(archiveUndo && pendingActions.has('/tasks/' + archiveUndo.taskId))} onUndo={item => void undoArchiveTask(item)} onDismiss={dismissArchiveUndo}/>
       <div className="sidebar-status">
         {state && (!online || running > 0) && <div className={'host-status' + (online ? '' : ' reconnecting')} role="status" title={online ? t('Connected') : t('Reconnecting')}>
           <span className={'connection-dot' + (online ? ' connected' : '')} aria-hidden="true"/>
@@ -4150,7 +4687,7 @@ function App() {
           middle={task ? <section id="review-panel" className="review-panel" aria-label={t('PDF review')}>
           {!mobile && !chatOnly && task.status === 'deleting' && <div className="review-placeholder-toolbar">{sidebarToggle}{manuscriptShortcut}<div className="panel-tools">{taskStateActions}{panelControls}</div></div>}
           {(task.review?.state === 'build_failed' || task.status === 'failed' && task.review?.job?.status === 'failed') && <div className="review-build-error" role="status"><Icon name="alert" size={15}/><span>{t('Could not generate the PDF comparison.')}</span><button className="button secondary compact" disabled={taskActionBusy} onClick={() => void action('/tasks/' + task.id + '/publish')}>{t('Retry build')}</button></div>}
-          {task.status === 'deleting' ? <div className="review-placeholder"><div className="placeholder-icon"><Icon name="trash" size={22}/></div><h2>{t('Deletion is in progress')}</h2><p>{t('This task is reserved until cleanup is confirmed. Use Retry deletion if the connection was interrupted.')}</p></div> : !task.preparation && task.mode === 'review' ? <AiReviewView key={task.id} task={task} api={api} onCopied={() => void loadManuscript(task.projectId)} lead={!mobile && !chatOnly && (sidebarToggle || manuscriptShortcut) ? <>{sidebarToggle}{manuscriptShortcut}</> : null} tools={!mobile ? <>{taskStateActions}{panelControls}</> : null}/> : <TaskDocument key={task.id} projectId={task.projectId} manuscript={manuscriptData.data} placeholder={task.preparation ? <PreparingTask task={task}/> : <PendingComparison task={task} busy={taskActionBusy} markdown={isMarkdownDoc} onBuild={() => void action('/tasks/' + task.id + '/publish')}/>} task={task} sources={taskReview} onOpenSource={openTaskSource} onRetryComparison={isPlayground ? undefined : () => void action('/tasks/' + task.id + '/publish')} retryBusy={comparisonRetryBusy} onChanges={next => setTaskChanges(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)} onCurrentChange={change => { if (taskSource.editing && inFront(TASK_SOURCE)) void taskSource.follow(change, () => undefined); }} onDecided={() => void refresh(true)} lead={!mobile && !chatOnly && (sidebarToggle || manuscriptShortcut) ? <>{sidebarToggle}{manuscriptShortcut}</> : null} tools={<>{reviewTools}{!mobile && taskStateActions}{panelControls}</>} completion={chatOnly ? null : completion} onComment={() => { showChat(); }}/>}
+          {task.status === 'deleting' ? <div className="review-placeholder"><div className="placeholder-icon"><Icon name="trash" size={22}/></div><h2>{t('Deletion is in progress')}</h2><p>{t('This task is reserved until cleanup is confirmed. Use Retry deletion if the connection was interrupted.')}</p></div> : !task.preparation && task.mode === 'review' ? <AiReviewView key={task.id} task={task} api={api} onCopied={() => void loadManuscript(task.projectId)} lead={!mobile && !chatOnly && (sidebarToggle || manuscriptShortcut) ? <>{sidebarToggle}{manuscriptShortcut}</> : null} tools={!mobile ? <>{taskStateActions}{panelControls}</> : null}/> : <TaskDocument key={task.id} projectId={task.projectId} manuscript={manuscriptData.data} placeholder={task.preparation ? <PreparingTask task={task}/> : <PendingComparison task={task} busy={taskActionBusy} markdown={isMarkdownDoc} onBuild={() => void action('/tasks/' + task.id + '/publish')}/>} task={task} sources={taskReview} onOpenSource={openTaskSource} onRetryComparison={isPlayground ? undefined : () => void action('/tasks/' + task.id + '/publish')} retryBusy={comparisonRetryBusy} onChanges={next => setTaskChanges(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)} onCurrentChange={change => { if (taskSource.editing && inFront(TASK_SOURCE)) void taskSource.follow(change, () => undefined); }} onDecided={() => { noteResultsCache.invalidateNoteResults(task.id); void refresh(true); }} lead={!mobile && !chatOnly && (sidebarToggle || manuscriptShortcut) ? <>{sidebarToggle}{manuscriptShortcut}</> : null} tools={<>{reviewTools}{!mobile && taskStateActions}{panelControls}</>} completion={chatOnly ? null : completion} onComment={() => { showChat(); }}/>}
         </section> : <ManuscriptView evidenceActions={evidenceActions} evidenceFocus={evidenceFocus} onEvidenceShown={() => setEvidenceFocus(null)} showsChecks={Boolean(state?.tasks.some(item => item.projectId === project.id && item.mode === 'citations' && item.citationCheck?.show))} onOpenTask={id => void switchWorkspace(id, true)} returnedPlace={returnedPlace} onPlaceShown={id => setReturnedPlace(current => id === current ? '' : current)} notesRequest={libraryRequest} key={project.id + project.path} navigationGuard={manuscriptNavigationGuard} navigation={!mobile ? sidebarToggle : null} project={project} data={shownManuscript} error={manuscriptData.error} setView={setManuscriptView} region={region} setRegion={setRegion} active={activeNote} setActive={setActiveNote} actions={noteActions} importNotes={manuscriptImportNotes} tools={!mobile ? manuscriptTools : null} share={!mobile ? manuscriptShare : null} panelControls={panelControls} onFixProblems={fixProblems} diagnoseBuild={isPlayground || !diagnosisAgent ? undefined : failureId => api<BuildRepairResult>(`/projects/${project.id}/manuscript/repair`, { failureId, agent: diagnosisAgent.agent, model: diagnosisAgent.model })} onGit={status => updateGit(project.id, status)} writer={commitWriter} reportError={reportError} pdf={manuscriptPdf} docView={manuscriptDoc} source={manuscriptSource} problems={manuscriptProblems} review={manuscriptReview} modeRef={manuscriptMode} showPanel={showManuscriptPanel}/>}
           show={mobile ? task ? (taskTab === 'source' ? TASK_SOURCE : taskChat) : manuscriptView === 'source' ? SOURCE : NEW_TASK : undefined}
           className={(task ? 'task-view' : 'manuscript') + (mobile ? (task ? taskTab !== 'review' : manuscriptView !== 'pdf') ? ' show-panel' : ' show-middle' : '')}

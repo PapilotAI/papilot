@@ -694,6 +694,8 @@ try {
   await expect(workspace).toBeVisible();
   // The independent resolver follows the active paper's conversation by default.
   git.merging = { conflicts: ['main.tex'], message: 'Merge origin/main' };
+  // Removing the Git install hint shifted the task under the pointer.
+  await expect(page.locator('.task-list')).not.toHaveAttribute('data-shift-guarded', 'true');
   await openTask(); await openGit();
   const merge = workspace.getByRole('group', { name: 'Merge in progress' });
   await expect(merge.getByRole('button', { name: 'Resolve with Claude' })).toBeVisible();

@@ -1,5 +1,5 @@
 import type { RoundDetail } from '../../engine/src/types.ts';
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import type { Annotation, NoteChange, NoteResult, NoteReturnReceipt, NoteReturnState, NoteOption, NoteOptions, Task, TimelineItem } from '../shared.ts';
 import { readNotesInstructions } from '../notes.ts';
 import { animateSubmittedNotes } from './note-flight.ts';
@@ -7,6 +7,7 @@ import { Icon } from './icons.tsx';
 import { errorText, t, tn } from './i18n.ts';
 import { reviewDraft, useReviewDraft } from './review-draft.ts';
 import { browserStorage } from './storage.ts';
+import type { NoteResultsCache } from './task-prefetch.ts';
 import { NotePreviewCache } from './note-preview-cache.ts';
 import { viewOf } from './owner-window.ts';
 import { popoutDocuments } from './popout-window.ts';
@@ -18,7 +19,7 @@ type Preview = { key: string; round: number; option: string; version?: string; d
 type Advance = { key: string; round: number; units: string[] };
 type PreviewRequest = (id: string, key: string, round: number, option: string, retry?: boolean, version?: string, background?: boolean) => Promise<RoundDetail>;
 export const NOTE_RETURN_HISTORY = "papilot:note-return-history";
-type ReturnRequest = (task: string, note: string, undoReturnAt?: number, clicked?: NoteResult) => Promise<NoteReturnState>;
+type ReturnRequest = (task: string, note: NoteResult) => Promise<NoteReturnState>;
 const previewKey = (id: string, key: string, round: number, option: string, version?: string) => JSON.stringify([id, key, round, option, version]);
 const comparisonCache = new NotePreviewCache<RoundDetail>();
 const optionCache = new Map<string, NoteOptions>();
@@ -78,8 +79,8 @@ interface Links {
 const Context = createContext<Links | null>(null);
 export const useNoteResults = () => useContext(Context);
 
-export function NoteResultsProvider({ task, items, read, optionsRequest, previewRequest, returnRequest, onDecisionReturns, openReview, openChat, children }: {
-  task?: Task; items: TimelineItem[]; read: (id: string) => Promise<{ notes: NoteResult[] }>;
+export function NoteResultsProvider({ task, items, noteResultsCache, read, optionsRequest, previewRequest, returnRequest, onDecisionReturns, openReview, openChat, children }: {
+  task?: Task; items: TimelineItem[]; noteResultsCache: NoteResultsCache; read: (id: string) => Promise<{ notes: NoteResult[] }>;
   optionsRequest?: OptionsRequest; previewRequest?: PreviewRequest; returnRequest?: ReturnRequest; onDecisionReturns?: (receipts: NoteReturnReceipt[]) => Set<string>; openReview: () => void; openChat: () => void; children: ReactNode;
 }) {
   const [notes, setNotes] = useState<NoteResult[]>([]), [error, setError] = useState(false), [loading, setLoading] = useState(false);
@@ -91,8 +92,7 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
   const sequence = useRef(0), focusSequence = useRef(0), actions = useRef({ read, openReview, openChat }); actions.current = { read, openReview, openChat };
   const signature = items.filter(item => item.type === 'user' && (item.meta?.notes?.length || readNotesInstructions(item.text))).map(item => item.id).join(',');
   const id = task?.id;
-  const activeTask = useRef(id); activeTask.current = id;
-  const runningReturns = useRef(new Set<string>());
+  const activeTask = useRef(id);
   const [returns, setReturns] = useState<Links['returns']>({});
   const reload = useCallback(() => {
     if (!id || !signature) return;
@@ -100,8 +100,28 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
     void actions.current.read(id).then(result => { if (!Array.isArray(result.notes)) throw new Error('Invalid note results'); if (sequence.current === request) setNotes(result.notes); }).catch(() => { if (sequence.current === request) setError(true); }).finally(() => { if (sequence.current === request) setLoading(false); });
   }, [id, signature]);
   const decisions = JSON.stringify(task?.review?.counts);
-  useEffect(() => { reload(); return () => { ++sequence.current; }; }, [reload, task?.review?.round, task?.status, task?.updatedAt, decisions]);
-  useEffect(() => { setNotes([]); setPreview(null); setFocus(null); setSelected(''); setError(false); setAdvance(null); }, [id]);
+  useLayoutEffect(() => {
+    activeTask.current = id;
+    setNotes([]); setReturns({});
+    setPreview(null); setFocus(null); setSelected(''); setError(false); setAdvance(null);
+    return () => { activeTask.current = undefined; };
+  }, [id]);
+  useLayoutEffect(() => {
+    if (!id) return;
+    return noteResultsCache.subscribe(id, reload, ({ note, pending, error }) => {
+      setReturns(current => ({ ...current, [note.key]: { pending, error: error && optionError(error) } }));
+      setNotes(current => {
+        if (!current.some(item => item.note.id === note.note.id)) return [...current, note];
+        if (pending) return current;
+        return current.map(item => item.note.id === note.note.id
+          ? { ...item, returned: note.returned, undoReturnAt: note.undoReturnAt } : item);
+      });
+    });
+  }, [id, noteResultsCache, reload]);
+  useEffect(() => {
+    reload();
+    return () => { ++sequence.current; };
+  }, [reload, task?.review?.round, task?.status, task?.updatedAt, decisions]);
   const showNote = (key: string) => {
     setSelected(key); setReveal(value => value + 1); actions.current.openChat();
     const find = () => [document, ...popoutDocuments()]
@@ -170,9 +190,7 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
     })();
     return () => { cancelled = true; };
   }, [id, task?.status, task?.review?.round, task?.updatedAt, decisions, noteSignature]);
-  function confirmReturns(receipts: NoteReturnReceipt[], source?: HTMLElement | null) {
-    const fresh = onDecisionReturns?.(receipts);
-    if (activeTask.current !== id) return;
+  function animateReturns(receipts: NoteReturnReceipt[], source?: HTMLElement | null, fresh?: Set<string>) {
     const updates = new Map<string, NoteReturnReceipt>();
     const flights: Parameters<typeof animateSubmittedNotes>[0] = [];
     for (const receipt of receipts) {
@@ -188,6 +206,12 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
       }
     }
     if (flights.length) animateSubmittedNotes(flights);
+    return updates;
+  }
+  function confirmReturns(receipts: NoteReturnReceipt[], source?: HTMLElement | null) {
+    const fresh = onDecisionReturns?.(receipts);
+    if (activeTask.current !== id) return;
+    const updates = animateReturns(receipts, source, fresh);
     if (updates.size) setNotes(current => current.map(note => {
       const update = note.note.id && updates.get(note.note.id);
       return update ? { ...note, returned: update.returned, undoReturnAt: update.undoReturnAt } : note;
@@ -208,22 +232,18 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
       const row = [document, ...popoutDocuments()]
         .map(doc => doc.querySelector<HTMLElement>(`[data-pane="${CSS.escape('chat:' + taskId)}"] [data-note-result="${key}"]`) || doc.querySelector<HTMLElement>(`[data-note-result="${key}"]`))
         .find(Boolean) || null;
-      confirmReturns([receipt], frame || row);
+      animateReturns([receipt], frame || row);
     };
     window.addEventListener(NOTE_RETURN_HISTORY, replayed);
     return () => window.removeEventListener(NOTE_RETURN_HISTORY, replayed);
   });
   function returnNote(key: string, source: HTMLElement | null) {
     const note = notes.find(note => note.key === key);
-    if (!returnRequest || !id || !note?.note.id || note.returned === undefined || (note.returned && note.undoReturnAt === undefined) || runningReturns.current.has(key)) return;
-    runningReturns.current.add(key);
-    setReturns(current => ({ ...current, [key]: { pending: true } }));
-    void returnRequest(id, note.note.id, note.returned ? note.undoReturnAt : undefined, note).then(result => {
-      setReturns(current => { const next = { ...current }; delete next[key]; return next; });
-      confirmReturns([{ ...result, key }], source);
-    }, error => {
-      setReturns(current => ({ ...current, [key]: { pending: false, error: optionError(error instanceof Error ? error.message : String(error)) } }));
-    }).finally(() => runningReturns.current.delete(key));
+    if (!returnRequest || !id || !note?.note.id || note.returned === undefined || (note.returned && note.undoReturnAt === undefined) || returns[key]?.pending) return;
+    void returnRequest(id, note).then(result => {
+      // The cache already published the receipt and started revalidation.
+      if (activeTask.current === id) animateReturns([{ ...result, key }], source);
+    }, () => { /* The cache reports failures to whichever provider now owns the task. */ });
   }
   const value: Links = { task, optionsRequest, previewRequest: previewRequest && ((id, key, round, option, retry, version, background = false) => comparisonCache.read(previewKey(id, key, round, option, version),
     background => previewRequest(id, key, round, option, retry, version, background),

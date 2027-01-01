@@ -169,6 +169,7 @@
   "Archived": "보관됨",
   "Archived task": "보관된 작업",
   "Archived tasks": "보관된 작업",
+  "Archived {title}": "보관됨: {title}",
   "Archiving…": "보관 중…",
   "Article": "논문",
   "As you save a task, suggest writing habits noticed in your notes, comments and rejected edits. Nothing is saved until you choose Remember.": "작업을 저장할 때 주석, 댓글 및 거절된 수정 사항에서 파악된 집필 습관을 제안합니다. 기억하기를 선택하기 전까지는 아무것도 저장되지 않습니다.",

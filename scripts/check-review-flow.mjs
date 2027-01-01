@@ -942,7 +942,12 @@ try {
   await otherLink.evaluate(link => link.click());
   await expect(otherLink).toHaveAttribute('aria-current', 'page');
   await expect(commitDialog).toHaveCount(0);
-  await page.locator(`[data-task="${task.id}"] .task-link`).click();
+  // The fixture inserted a row above the original task. Wait until its
+  // displaced slot accepts pointer clicks before testing the next proposal.
+  await expect(page.locator('.task-list')).not.toHaveAttribute('data-shift-guarded', 'true');
+  const originalLink = page.locator(`[data-task="${task.id}"] .task-link`);
+  await originalLink.click();
+  await expect(originalLink).toHaveAttribute('aria-current', 'page');
   await expect(card.getByRole('button', { name: 'Apply and commit…' })).toBeVisible();
   await expect(commitDialog).toHaveCount(0);
   snapshot.tasks.pop();
@@ -1101,7 +1106,11 @@ try {
   await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-filled'); await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-hidden');
   const question = { ...task, id: 'question-fixture', name: 'question', title: 'What does this equation mean?', status: 'reviewing', review: { state: 'editing', round: null, counts: {}, job: { status: 'done', outcome: 'empty' } } };
   snapshot.tasks.push(question); await sync();
-  await page.locator('[data-task="question-fixture"] .task-link').click();
+  const questionLink = page.locator('[data-task="question-fixture"] .task-link');
+  await expect(questionLink).toBeVisible();
+  await expect(page.locator('.task-list')).not.toHaveAttribute('data-shift-guarded', 'true');
+  await questionLink.click();
+  await expect(questionLink).toHaveAttribute('aria-current', 'page');
   const questionStatus = page.locator('[data-task="question-fixture"] .status');
   await expectStatus(questionStatus, 'Completed', '--green');
   await expect(page.getByText('This equation expresses conservation of mass.', { exact: true })).toBeVisible();

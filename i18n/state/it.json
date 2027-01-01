@@ -2548,7 +2548,7 @@
     "translation": "32540f50d9cc554f2d5af7884c7f21179a57cdcbbe397648e966e5b2af2e6380"
   },
   "Dismiss": {
-    "revision": "193c2da469333a9a45c018b51edd7bc772d6b511f58e0febf076ed89b97bcc61",
+    "revision": "82a009a383a7075950e6dfe1982f78236df551a158a1c1ea22150f0a5d2294c9",
     "textHash": "9d0dbb55001d789336b453a7720d3e233fcd456ba1574a2fe905d533e18044ea",
     "model": "Gemini 4 Carbon (Medium)"
   },
@@ -8602,7 +8602,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Undo": {
-    "revision": "5680a6760f90b22d6176dbba2feec6ef966778003e8dba87e1e463b99521b215",
+    "revision": "526e08fe287dc8e86c4322c1dcdbf8dcfb831a66a57014720c47457092a0b274",
     "textHash": "18c9d912a21072ddff188e816624629685101130d7b2abd498114a8a45236727",
     "model": "gemini-4-neon-medium"
   },

@@ -614,6 +614,10 @@ try {
     // Delay Task A's items refresh slightly so React renders stale warm timelineCache first.
     delayedTaskItemsOnce = { taskId: watermarkTask.id, delayMs: 200 };
 
+    // Wait for React to reorder Task A to the top before waiting for the shift guard to settle.
+    await expect(page.locator('.task-row').first()).toHaveAttribute('data-task', watermarkTask.id);
+    await expect(page.locator('.task-list')).not.toHaveAttribute('data-shift-guarded', 'true');
+
     // Switch back to Task A: warm timelineCache renders immediately, then fresh items arrive.
     await page.locator(`.task-row[data-task="${watermarkTask.id}"] .task-link`).click();
 
