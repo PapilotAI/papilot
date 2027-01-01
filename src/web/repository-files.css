@@ -45,6 +45,7 @@
 .repo-row-actions>.icon-button.repo-compile:hover:not(:disabled){background:var(--green-soft);color:var(--green)}
 .repo-row-actions>.icon-button.repo-compile:disabled{color:var(--text-3)}
 .repo-state{color:var(--accent)}
+.repo-state.repo-local{color:var(--text-3)}
 .repo-state>.spinner{width:12px;height:12px;border-width:1.5px}
 
 .repo-inline-form{display:flex;align-items:center;gap:4px;min-height:28px;padding:2px 4px}

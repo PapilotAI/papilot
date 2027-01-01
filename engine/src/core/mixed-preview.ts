@@ -7,6 +7,7 @@ import { applyUnits } from "./changes.ts";
 import { Builder, buildDate, type BuildPriority } from "./build.ts";
 import { roundFolder } from "./carry.ts";
 import { readJson, writeJson } from "./files.ts";
+import { localInputs } from "./local-inputs.ts";
 import { Cancelled } from "./process.ts";
 import { renderMixed } from "./publish.ts";
 import { optionCandidate } from "./option-preview.ts";
@@ -117,6 +118,10 @@ export async function previewMixedBlock(
   const project = app.projectOf(name),
     date = round.summary.date ?? buildDate(new Date(round.created * 1000), {});
   let targets = round.summary.targets.length ? round.summary.targets : ["full"];
+  // Placed by the round's pages, so compiled with the ignored files the
+  // round's builds were compiled with. When the author's folder no longer
+  // has them as they were, the preview is unavailable.
+  const locals = round.summary.locals && localInputs(round.summary.locals);
   const key = createHash("sha256")
     .update(
       JSON.stringify([
@@ -131,6 +136,7 @@ export async function previewMixedBlock(
         project,
         targets,
         date,
+        ...(locals?.files.length ? [locals.id] : []),
       ]),
     )
     .digest("hex");
@@ -178,7 +184,7 @@ export async function previewMixedBlock(
       );
       assertOpen();
 
-      const builder = new Builder(project, app.repo),
+      const builder = new Builder(project, app.repo, locals),
         keys = round.summary.builds;
       let seed = targets.includes("full")
         ? null

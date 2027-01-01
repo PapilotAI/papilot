@@ -2191,6 +2191,11 @@
     "textHash": "b630d5a94d2106bed23fec87144f41202d31cb6d602743465aec81e8ea81cb31",
     "model": "gemini-4-argon-medium"
   },
+  "This document was removed or moved.": {
+    "revision": "a5b180e758832df5770a29104b215415b356f1e3e03203b21c51a6cd1b490deb",
+    "textHash": "2e82ca7cfd7bf8b8487176557fc58799c392ea8873cf866b6f18426740c64fac",
+    "model": "gemini-4-neon-medium"
+  },
   "This edit ID was already used for another edit.": {
     "revision": "ffc4676c801f50495676dce9019b57e8641a3e816f6e4c814874cf0a209f1e2c",
     "textHash": "07d22d1374b6bf325dd70b28ce7999d4ce78b20416ec5ac61df9e78c94ab8d59",
