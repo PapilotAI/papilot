@@ -1485,6 +1485,75 @@ test('Antigravity model discovery retries its internal catalog timeout once and 
   }
 });
 
+test('a signed-out Antigravity CLI asks for sign-in rather than failing to start, and connects once signed in', async () => {
+  const failure = (message: string, details = {}) => Object.assign(new Error(message), { stdout: '', stderr: message, code: 1, ...details });
+  const cli = { version: '1.6.4', signedIn: false, models: null as string | null, error: failure('Error: Please sign in to view available models.') };
+  let calls: string[] = [];
+  const agent = new AntigravityAgent('agy', path.join(os.tmpdir(), 'papilot-agy-signed-out-unused.json'), undefined, undefined, async (_command, args) => {
+    const command = args.join(' ');
+    calls.push(command);
+    if (command === '--version') return `${cli.version}\n`;
+    if (command === 'login --status') { if (cli.signedIn) return ''; throw failure('Error: not signed in'); }
+    if (command.endsWith('models') && cli.models) return cli.models;
+    throw cli.error;
+  });
+  await agent.start();
+  assert.equal(agent.ready, false);
+  const account = await agent.request('account/read');
+  assert.deepEqual([account.account, account.requiresOpenaiAuth], [null, true], 'Papilot shows Sign-in required');
+  assert.match(account.reason, /not signed in/);
+  assert.deepEqual((await agent.request('model/list')).data, []);
+  await assert.rejects(agent.request('account/rateLimits/read'), /not signed in/);
+  assert.deepEqual(calls, ['--output-format json models', '--version', 'login --status'], 'usage is not queried while signed out');
+
+  calls = [];
+  cli.signedIn = true;
+  cli.models = agyCatalog([{ id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' }]);
+  await agent.start();
+  assert.equal(agent.ready, true);
+  assert.deepEqual(await agent.request('account/read'), { account: { type: 'Google account' }, requiresOpenaiAuth: false });
+  assert.equal((await agent.request('model/list')).data.length, 1);
+  assert.deepEqual(calls, ['--output-format json models'], 'a working CLI is not asked for its login status');
+
+  // Signing out later is found by the next refresh.
+  cli.signedIn = false; cli.models = null;
+  await agent.refresh();
+  assert.equal(agent.ready, false);
+  assert.equal((await agent.request('account/read')).requiresOpenaiAuth, true);
+
+  // Every other failure still fails to start, whatever its wording.
+  cli.signedIn = true;
+  await assert.rejects(agent.start(), /Please sign in/, 'signed in, so the listing failed for another reason');
+  assert.deepEqual(await agent.request('account/read'), { account: null, requiresOpenaiAuth: false });
+  cli.signedIn = false; cli.version = '1.5.27'; calls = [];
+  await assert.rejects(agent.start(), /Please sign in/, 'before 1.5.28 there is no login status to read');
+  assert.equal(calls.includes('login --status'), false);
+  cli.version = '1.6.4'; cli.error = failure('agy timed out', { timedOut: true });
+  await assert.rejects(agent.start(), /timed out/, 'a process deadline is not a sign-in state');
+  cli.error = failure('Error: timed out waiting for available models'); calls = [];
+  await assert.rejects(agent.start(), /timed out waiting/, 'nor is a catalog that timed out twice');
+  cli.error = failure('Error: invalid configuration', { code: 2 });
+  await assert.rejects(agent.start(), /invalid configuration/, 'nor another exit code');
+  cli.models = 'unexpected output';
+  await assert.rejects(agent.start(), /returned no models/, 'nor a listing that could not be read');
+  assert.equal(calls.includes('login --status'), false);
+});
+
+test('a Collaboration worker on a signed-out Antigravity CLI says so instead of launching it', async () => {
+  for (const model of [null, 'gemini-4-argon']) {
+    const fake = fakeAgy([]);
+    const agent = new AntigravityAgent('fake-agy', path.join(os.tmpdir(), 'papilot-agy-signed-out-worker-unused.json'), fake.launch as any, 'read-only', async (_command, args) => {
+      if (args[0] === '--version') return '1.6.4\n';
+      throw Object.assign(new Error('Error: Please sign in.'), { stdout: '', stderr: 'Error: Please sign in.', code: 1 });
+    });
+    agent.detect = () => true;
+    const stop = new AbortController(), deadline = setTimeout(() => stop.abort(), 5_000);
+    try { await assert.rejects(runWorkflowHelper({ agent: 'antigravity', model, effort: null }, 'Check the passage.', stop.signal, undefined, undefined, () => agent), /Antigravity is not signed in on this host/); }
+    finally { clearTimeout(deadline); }
+    assert.equal(fake.launches.length, 0, `no generation with ${model || 'the default model'}`);
+  }
+});
+
 test('Antigravity model probe does not retry a process timeout and stops wrapper descendants', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-agy-timeout-'));
   const callsFile = path.join(dir, 'calls'), childPidFile = path.join(dir, 'child.pid');
