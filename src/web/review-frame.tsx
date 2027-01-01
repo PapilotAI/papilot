@@ -3,7 +3,7 @@ import taskCommitStyles from './task-commit.css?inline';
 import memoryNudgeStyles from './memory-nudge.css?inline';
 import { useEffect, useImperativeHandle, useRef, useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import type { Task } from '../shared.ts';
+import type { SourcePlace, Task } from '../shared.ts';
 import { useReviewDraft } from './review-draft.ts';
 import { ReviewNotes } from './review-notes.tsx';
 import { isFindShortcut, markFindRegion, pdfOwnsFind, trackFindScope } from './find-scope.ts';
@@ -303,7 +303,11 @@ function useDragHoles(host: RefObject<HTMLElement | null>, frame: RefObject<HTML
 // and the viewer's own waiting message shows while they are compared.
 // onCurrentChange follows the viewer's current change; sources asks the
 // viewer for the change at a line of a file.
-export interface ReviewSources { select: (file: string, line: number) => void; saved: (state: unknown, file: string, line: number) => void; decide: (round: number, changes: string[], action: string) => void }
+export interface ReviewSources {
+  phase: 'loading' | 'ready' | 'slow' | 'error';
+  jump: (file: string, lines: [number, number]) => boolean;
+  showPlace: (place: SourcePlace) => boolean;
+  select: (file: string, line: number) => void; saved: (state: unknown, file: string, line: number) => void; decide: (round: number, changes: string[], action: string) => void }
 export function ReviewFrame({ task, changesOf, tools, lead, completion, onComment, onDecided, onReadyChange, keepPdf, onCurrentChange, sources, onOpenSource, onRetryComparison, retryBusy, onChanges }: { task?: Task; changesOf?: string; tools?: ReactNode; lead?: ReactNode; completion?: ReactNode; onComment?: () => void; onDecided?: () => void; onReadyChange?: (ready: boolean, round?: number) => void; keepPdf?: boolean;
   onCurrentChange?: (change: CurrentChange) => void; sources?: Ref<ReviewSources>;
   /** Opens a change's source in the workspace's editor. */
@@ -362,7 +366,7 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
   }, [document, pdfControls]);
   const closeFind = () => { setFindOpen(false); setQuery(''); readerCommand({ type: 'closeFind' }); };
   useEffect(() => { if (!readingPdf) { setFindOpen(false); setQuery(''); setCropping(false); } }, [readingPdf]);
-  const [phase, setPhase] = useState<'loading' | 'ready' | 'slow' | 'error'>('loading');
+  const [phase, setPhase] = useState<ReviewSources['phase']>('loading');
   const [paperError, setPaperError] = useState(false);
   const ready = phase === 'ready';
   const shortcutsRef = useRef(shortcuts); shortcutsRef.current = shortcuts;
@@ -490,10 +494,42 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
     else delete document.documentElement.dataset.papilotSource;
   }, [document, Boolean(onOpenSource)]);
   useImperativeHandle(sources, () => ({
+    phase,
+    jump: (file, [line, end]) => ready && document?.defaultView?.dispatchEvent(new CustomEvent(SELECT_SOURCE_EVENT, {
+      detail: { file, line, end }, cancelable: true,
+    })) === false,
+    showPlace: ({ page, rect }) => {
+      const element = document?.querySelector<HTMLElement>(`[data-reader-page="${page}"]`);
+      if (!document || !element || !ready || !reader || reader.preparing || page >= reader.pages ||
+          Number(document.documentElement.dataset.papilotRound) !== task?.review?.round) return false;
+      const width = Number(element.dataset.pdfWidth), height = Number(element.dataset.pdfHeight);
+      const [left, top, right, bottom] = rect;
+      readerCommand({ type: 'jump', page: page + 1, left: left * width, top: (1 - top) * height });
+      // Review pages splice change cards between PDF slices. Project the
+      // highlight into the slice that contains the original PDF coordinates.
+      const x = (left + right) * width / 2, y = (top + bottom) * height / 2;
+      const slice = Array.from(element.querySelectorAll<HTMLElement>('.paper-slice')).find(({ dataset: d }) =>
+        x >= Number(d.left) && x <= Number(d.right) && y >= Number(d.top) && y <= Number(d.bottom));
+      if (slice) {
+        const d = slice.dataset, w = Number(d.right) - Number(d.left), h = Number(d.bottom) - Number(d.top);
+        const mark = document.createElement('div');
+        mark.className = 'reference-flash';
+        Object.assign(mark.style, { position: 'absolute', pointerEvents: 'none', background: 'var(--accent-soft)', outline: '2px solid var(--accent)',
+          left: (left * width - Number(d.left)) / w * 100 + '%', top: (top * height - Number(d.top)) / h * 100 + '%',
+          width: (right - left) * width / w * 100 + '%', height: (bottom - top) * height / h * 100 + '%' });
+        slice.append(mark);
+        setTimeout(() => mark.remove(), 1700);
+      } else {
+        const previous = element.style.outline;
+        element.style.outline = '2px solid var(--accent)';
+        setTimeout(() => { element.style.outline = previous; }, 1700);
+      }
+      return true;
+    },
     select: (file, line) => document?.defaultView?.dispatchEvent(new CustomEvent(SELECT_SOURCE_EVENT, { detail: { file, line } })),
     saved: (state, file, line) => document?.defaultView?.dispatchEvent(new CustomEvent<SourceSaved>(SOURCE_SAVED_EVENT, { detail: { state: state as SourceSaved['state'], file, line } })),
     decide: (round, changes, action) => document?.defaultView?.dispatchEvent(new CustomEvent<DecideChange>(DECIDE_EVENT, { detail: { round, changes, action } })),
-  }), [document]);
+  }), [document, phase, reader, task?.review?.round]);
   const toolbar = useRef<HTMLDivElement>(null), leading = useRef<HTMLDivElement>(null), hostBar = useRef<HTMLDivElement>(null);
   const [reserve, setReserve] = useState(0), [leadWidth, setLeadWidth] = useState(0);
   const decided = useRef(onDecided); decided.current = onDecided;

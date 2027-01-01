@@ -41,6 +41,8 @@ import { browserStorage, getActiveRemoteScope, setActiveRemoteScope, storageKey 
 import { requestId } from './request-id.ts';
 import { readPlace, savePlace } from './places.ts';
 import { ModeSwitch, type PdfMode } from './mode-switch.tsx';
+import { PaperFiles, PaperNavigation, type PaperTarget } from './paper-reference.tsx';
+import type { SourcePlace } from '../shared.ts';
 import { ReviewFrame, type ReviewSources } from './review-frame.tsx';
 import { AiReviewView } from './ai-review.tsx';
 import { keepDialogFocus } from './focus.ts';
@@ -945,7 +947,7 @@ function PreparingTask({ task }: { task: Task }) {
 type ManuscriptPanel = 'pdf' | 'task' | 'source';
 // What the page asks of the manuscript: saving its notes before leaving, and
 // showing a note or a source location on the PDF.
-type ManuscriptHandle = NotesHandle & { show: (note: Annotation) => void; showSource: (jump: SourceJump) => void };
+type ManuscriptHandle = NotesHandle & { showDocument: () => void; show: (note: Annotation) => void; showSource: (jump: SourceJump) => void };
 // The manuscript's pages: its PDF, or its uncommitted changes. New task and
 // the source editor are panels beside it (panel-groups.tsx), which the page
 // owns so that they stay while a task is open.
@@ -1001,7 +1003,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
     if (docView.current && !await docView.current.save()) return false;
     if (notesPanel.current && !await notesPanel.current.save()) return false;
     return true;
-  }, show: note => void show(note), showSource: jump => {
+  }, showDocument: () => setMode('pdf'), show: note => void show(note), showSource: jump => {
     if (pdf.current) jump(pdf.current);
     else if (build?.key) {
       pendingSource.current = jump;
@@ -2215,6 +2217,7 @@ function App() {
       setSelected(id); setPage('manuscript'); setRegion(false); setSidebar(false); setTaskSearch('');
       if (!id && mobile) setManuscriptView('pdf');
       if (openReview) { setMobileTab('review'); if (panels.filled) panels.setFilled(null); }
+      return true;
     } catch (error) { reportError(error); }
   }
   // Leaving the paper's pages saves its notes, including those being edited
@@ -3228,7 +3231,7 @@ function App() {
     <div className="new-task-compose">
     {missingAgent && <NoAgentNotice hosted={Boolean(state?.host)} message={missingReadOnlyAgent ? errorText(noReadOnlyAgent) : undefined} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')} onAdd={() => setSettings('agents')}/>}
     {suggestWriter && <WriterSuggestion ready={writerReady} onUse={() => { chooseModel('papilot', runtimes.papilot?.models.find(model => model.isDefault)?.id || ''); dismissWriter(); }} onSetUp={() => setSettings('agents')} onDismiss={dismissWriter}/>}
-    <Composer attachments={newSkill?.output === 'annotations' ? undefined : newFiles.draft} browserResources={newSkill?.output === 'annotations' ? undefined : newBrowserResources.draft} upload={(file, signal) => uploadAttachment(project!.id, file, signal)} imageHint={agentChoice === 'antigravity' && (newFiles.files.some(file => file.mime.startsWith('image/')) || newBrowserResources.hasImages)} autoFocus inputRef={newTaskInput} label={t('Describe the revision')} value={newDraft} onChange={setNewDraft} readOnly={creating} onSubmit={() => void createTask()} history={() => composerHistory.entries()} placeholder={noteSelection.selected.length ? t('Add overall instructions (optional)') : t('Describe the revision')}
+    <Composer projectId={project?.id} attachments={newSkill?.output === 'annotations' ? undefined : newFiles.draft} browserResources={newSkill?.output === 'annotations' ? undefined : newBrowserResources.draft} upload={(file, signal) => uploadAttachment(project!.id, file, signal)} imageHint={agentChoice === 'antigravity' && (newFiles.files.some(file => file.mime.startsWith('image/')) || newBrowserResources.hasImages)} autoFocus inputRef={newTaskInput} label={t('Describe the revision')} value={newDraft} onChange={setNewDraft} readOnly={creating} onSubmit={() => void createTask()} history={() => composerHistory.entries()} placeholder={noteSelection.selected.length ? t('Add overall instructions (optional)') : t('Describe the revision')}
       skills={projectSkills} skill={newSkill} onSkill={setNewSkill}
       footer={attach => <div className="composer-options">
         <SkillPicker onAttach={newSkill?.output === 'annotations' ? undefined : attach} skills={projectSkills} selected={newSkill} disabled={creating} onPick={skill => { setNewSkill(skill); newTaskInput.current?.focus(); }}/>
@@ -3401,20 +3404,126 @@ function App() {
       panelsRef.current.reveal(chatTab(target.id), { preview: true, visible: tabOpen });
     }
   }, [pendingMessageLink, state]);
+  // A chat can be pinned beside a different task. Resolve only against the
+  // owning task, and let a newer click or workspace change cancel a slow lookup.
+  type Jump = { item: Task; target: PaperTarget; step: 'review' | 'source' | 'manuscript'; place?: SourcePlace };
+  const jumpOwner = (item: Task, step: Jump['step']) =>
+    step !== 'manuscript' && (item.worktree || (step === 'review' && item.review?.round)) ? item.id : '';
+  const [jump, setJump] = useState<Jump | null>(null);
+  const jumpId = useRef(0);
+  async function openReference(request: Jump) {
+    const id = ++jumpId.current;
+    setJump(null);
+    const { item, step } = request;
+    const taskId = jumpOwner(item, step);
+    if (taskId !== (task?.id ?? '') && !await switchWorkspace(taskId, true)) return;
+    if (jumpId.current !== id) return;
+    showReview();
+    if (!taskId) setManuscriptView('pdf');
+    setJump(request);
+  }
+  useEffect(() => {
+    if (!jump || !project || jump.item.projectId !== project.id) return;
+    const { target, item, step, place: destination } = jump, { file, lines } = target;
+    const owner = jumpOwner(item, step);
+    if (owner !== (task?.id ?? '')) { setJump(null); return; }
+    const controller = new AbortController(), { signal } = controller;
+    const finish = () => setJump(current => current === jump ? null : current);
+    const source = () => {
+      if (signal.aborted) return;
+      if (owner !== jumpOwner(item, 'source')) {
+        void openReference({ item, target, step: 'source' });
+        return;
+      }
+      if (owner) {
+        taskSource.reveal(file, lines, [lines]);
+        if (mobile) setMobileTab('source');
+        else panels.reveal(TASK_SOURCE);
+      } else {
+        manuscriptSource.reveal(file, lines, [lines]);
+        showManuscriptPanel('source');
+      }
+      finish();
+    };
+    // Manuscript refs mount after the tab switch and lazy PDF bundle.
+    async function waitForViewer(ready: () => boolean) {
+      const until = performance.now() + 5000;
+      do {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (signal.aborted) return false;
+        if (ready()) return true;
+      } while (performance.now() < until);
+      return false;
+    }
+    async function resolve() {
+      if (step === 'source') return source();
+      if (step === 'manuscript') {
+        manuscriptNavigationGuard.current?.showDocument();
+        const shown = await waitForViewer(() => {
+          if (!destination) return Boolean(manuscriptDoc.current?.revealLine(lines[0], true));
+          if (!manuscriptPdf.current) return false;
+          manuscriptPdf.current.showPlace(destination.page, destination.rect);
+          return true;
+        });
+        return shown ? finish() : source();
+      }
+      if (!/\.(?:tex|ltx|typ|md|markdown)$/i.test(file)) return source();
+      const query = new URLSearchParams({ file, start: String(lines[0]), end: String(lines[1]) });
+      const lookup = (route: string) => api<{ place: SourcePlace | null; markdown?: boolean }>(route + query, undefined, signal).catch(() => null);
+      if (owner && task?.review?.round) {
+        // The frame owns its loading deadline, including pauses while building.
+        // Never apply a worktree line number to another version of the paper.
+        while (!signal.aborted && taskReview.current?.phase === 'loading') {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+        }
+        if (signal.aborted) return;
+        if (taskReview.current?.phase !== 'ready') return source();
+        if (taskReview.current.jump(file, lines)) return finish();
+        if (!isMarkdown(file)) {
+          const result = await lookup('/tasks/' + item.id + '/source/place?');
+          if (signal.aborted) return;
+          if (result?.place && taskReview.current?.showPlace(result.place)) return finish();
+        }
+        return source();
+      }
+      // Chat can be interactive before the first manuscript poll completes.
+      const build = shownManuscript?.build ?? (await api<Manuscript>('/projects/' + item.projectId + '/manuscript', undefined, signal).catch(() => null))?.build;
+      if (signal.aborted) return;
+      if (!build?.key || (item.document && build.document && item.document !== build.document)) return source();
+      const markdown = isMarkdown(file) && file === build.document;
+      // Before the first round the server verifies the worktree file against
+      // the same snapshot used for the manuscript lookup, including Markdown.
+      if (item.worktree) query.set('taskId', item.id);
+      query.set('key', build.key);
+      const result = markdown && !item.worktree ? { markdown: true, place: null } : await lookup('/projects/' + item.projectId + '/manuscript/source/place?');
+      if (signal.aborted) return;
+      if (markdown && result?.markdown) return openReference({ item, target, step: 'manuscript' });
+      const place = result?.place;
+      if (!place || (build.pages && place.page >= build.pages.length)) return source();
+      await openReference({ item, target, step: 'manuscript', place });
+    }
+    void resolve().catch(error => { if (!signal.aborted) { reportError(error); source(); } });
+    return () => controller.abort();
+  }, [jump, project?.id, task?.id, task?.review?.round, shownManuscript?.build.key]);
   // A task's chat, in a tab: the open task's reads what the page loads for it;
   // another's reads its own conversation (ChatItems).
   const chatActivity = (item: Task, history: ChatTimeline, primary: boolean) => {
     const alone = primary && chatOnly;
     const targetMsgId = pendingMessageLink?.taskId === item.id ? pendingMessageLink.itemId : null;
     const targetMsgSeq = pendingMessageLink?.taskId === item.id ? pendingMessageLink.seq : 0;
-    return <Activity key={item.id} primary={primary} runtimes={runtimes} manualSettingsVersion={manualSettingsVersion} relatedTasks={state?.tasks.filter(other => other.id === item.restart?.taskId || other.restart?.taskId === item.id) || []} onOpenTask={openTask} onForkedTask={handleForkedTask} targetMessageId={targetMsgId} targetMessageSeq={targetMsgSeq} onTargetMessageHandled={() => { clearMessageLinkHash(); setPendingMessageLink(current => current?.seq === targetMsgSeq ? null : current); }} onInteract={() => panels.keep(chatTab(item.id))}
+    return <PaperNavigation.Provider key={item.id} value={{ roots: [project?.path ?? '', item.worktree],
+      jump: (target, source) => void openReference({ item, target, step: source ? 'source' : 'review' }) }}>
+      <PaperFiles api={api} task={item} items={history.items} revision={paperRevision} document={manuscriptData.data?.document} changes={projectGit?.files}>
+      <Activity key={item.id} primary={primary} runtimes={runtimes} manualSettingsVersion={manualSettingsVersion} relatedTasks={state?.tasks.filter(other => other.id === item.restart?.taskId || other.restart?.taskId === item.id) || []} onOpenTask={openTask} onForkedTask={handleForkedTask} targetMessageId={targetMsgId} targetMessageSeq={targetMsgSeq} onTargetMessageHandled={() => { clearMessageLinkHash(); setPendingMessageLink(current => current?.seq === targetMsgSeq ? null : current); }} onInteract={() => panels.keep(chatTab(item.id))}
       onRevealQuote={primary ? showReview : () => openTask(item.id)} task={item} runtime={runtimes[item.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}
       connection={<AgentConnectionNotice name={agentName(item)} runtime={runtimes[item.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}/>}
       composer={composerFor(item.id)} answerDrafts={answerDrafts.current} items={history.items} loading={history.loading} loadError={history.error} retry={history.retry}
       requests={primary ? taskRequests : requestsByTask.get(item.id) ?? NO_REQUESTS} refresh={() => void refresh(true)} errorActions={errorActions(item, alone)} onTaskSaved={acceptSavedTask} reportError={reportError}
       pause={() => void action('/tasks/' + item.id + '/interrupt')} pausing={pendingActions.has('/tasks/' + item.id)} skills={projectSkills}
       feedback={alone ? <>{reviewFeedback(true)}{completion && <div className="review-feedback card commit-card task-delivery">{completion}</div>}</> : null}
-      openReview={primary ? alone ? showReview : undefined : () => openTask(item.id)}/>;
+      openReview={primary ? alone ? showReview : undefined : () => openTask(item.id)}/>
+      </PaperFiles>
+    </PaperNavigation.Provider>;
   };
   const chatContent = (item: Task) => item.id === task?.id
     ? chatActivity(item, { items: timeline.taskId === item.id ? timeline.items : timelineCache.current.get(item.id) || [], loading: timeline.taskId === item.id ? itemsLoading : !timelineCache.current.has(item.id), error: timelineError.taskId === item.id ? timelineError.message : '', retry: () => void refreshTimeline(item.id) }, true)

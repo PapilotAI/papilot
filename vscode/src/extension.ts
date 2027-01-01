@@ -219,6 +219,12 @@ export async function activate(context: vscode.ExtensionContext) {
       // Only this pre-dispatch rejection is safe for a held send to retry.
       const target = write && /^\/api\/tasks\/([^/]+)\/messages$/.exec(pathname);
       if (target && target[1] !== selectedTask) throw new InactiveTaskError(t('This request is not available in this view.'));
+      // Match the composer's entire GET, including the query. Only tasks
+      // without a worktree may request the project manuscript directly.
+      if (task && !write && pathname === `/api/projects/${encode(task.projectId)}/manuscript/completions`) {
+        const query = '?mentions=1' + (task.worktree ? '&taskId=' + encode(task.id) : '');
+        if (route === pathname + query) return;
+      }
       const prefix = task && `/api/tasks/${task.id}/`;
       if (prefix && pathname.startsWith(prefix)) {
         const action = pathname.slice(prefix.length);

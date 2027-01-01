@@ -67,7 +67,7 @@ export interface DocumentHistoryActions {
 
 export interface DocumentViewHandle {
   goToNote: (note: Annotation) => void;
-  revealLine: (line: number) => void;
+  revealLine: (line: number, flash?: boolean) => boolean;
   save: () => Promise<boolean>;
 }
 
@@ -315,15 +315,21 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
     }
   }, [placed, pageSize.height]);
 
-  const revealLine = useCallback((line: number) => {
+  const revealLine = useCallback((line: number, flash = false) => {
     const root = article.current, scroller = scroll.current;
-    if (!root || !scroller) return;
+    if (!root || !scroller) return false;
     const target = revealLineTarget(root, line);
-    if (!target) return;
+    if (!target) return false;
+    if (flash) {
+      target.classList.add('document-reference');
+      setTimeout(() => target.classList.remove('document-reference'), 1700);
+    }
     const view = scroller.getBoundingClientRect(), box = target.getBoundingClientRect();
-    if (box.top >= view.top + 16 && box.bottom <= view.bottom - 16) return;
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    target.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
+    if (box.top < view.top + 16 || box.bottom > view.bottom - 16) {
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({ block: flash ? 'center' : 'nearest', behavior: reduced ? 'auto' : 'smooth' });
+    }
+    return true;
   }, []);
 
   useImperativeHandle(ref, () => ({

@@ -10,24 +10,11 @@ export { resolveSkillIcon as skillIcon } from '../skill-icons.ts';
 export const skillName = (skill: { name: string; source?: Skill['source'] }) => !skill.source || skill.source === 'builtin' ? t(skill.name) : skill.name;
 export const skillDescription = (skill: Skill) => skill.source === 'builtin' ? t(skill.description) : skill.description;
 
-// "/" at the start of an empty composer lists skills, and typing narrows them:
-// names that start with the query first, then any that mention it.
-export const skillQuery = (value: string) => /^\/([\p{L}\p{M}\p{N}_-]*)$/u.exec(value)?.[1].toLowerCase() ?? null;
 export function matchSkills(skills: Skill[], query: string) {
   const keys = (skill: Skill) => [skill.id, skill.name, skillName(skill)].map(name => name.toLowerCase().replace(/\s+/g, '-'));
   const starts = skills.filter(skill => keys(skill).some(key => key.startsWith(query)));
   const mentions = skills.filter(skill => !starts.includes(skill) && (keys(skill).some(key => key.includes(query)) || [skill.description, skillDescription(skill)].some(description => description.toLowerCase().includes(query))));
   return [...starts, ...mentions];
-}
-
-export function SkillMenu({ id, skills, active, onPick, onActive }: { id: string; skills: Skill[]; active: number; onPick: (skill: Skill) => void; onActive: (index: number) => void }) {
-  return <div className="skill-menu" role="listbox" id={id} aria-label={t('Skills')}>
-    {skills.length ? skills.map((skill, index) => <div key={skill.id} role="option" id={`${id}-${index}`} title={skillDescription(skill)} aria-selected={index === active} className={'skill-option' + (index === active ? ' active' : '')}
-      onPointerDown={event => { event.preventDefault(); onPick(skill); }} onPointerEnter={() => onActive(index)}>
-      <span className="skill-name" data-skill-icon={skillIcon(skill)}><Icon name={skillIcon(skill)} size={14}/>{skillName(skill)}</span>
-      {skill.source !== 'builtin' && <span className="skill-source">{skill.source === 'paper' ? t('This document') : t('Yours')}</span>}
-    </div>) : <p className="skill-empty">{t('No matching skills')}</p>}
-  </div>;
 }
 
 export function SkillChip({ skill, onRemove }: { skill: Pick<Skill, 'id' | 'name' | 'icon'> & { source?: Skill['source'] }; onRemove?: () => void }) {
