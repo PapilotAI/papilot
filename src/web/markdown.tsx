@@ -1,5 +1,6 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import type { MathPlugins } from './math-plugins.ts';
 import type { HighlightSpan } from './markdown-highlight.ts';
 import { t, useLanguage } from './i18n.ts';
