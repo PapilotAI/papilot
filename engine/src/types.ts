@@ -43,6 +43,8 @@ export interface Task {
   name: string;
   title: string;
   worktree: string;
+  /** Reconciliation changes the review base without moving the detached checkout. */
+  worktreeBase?: string | null;
   base: string;
   accepted: string;
   scope: Scope;
@@ -57,8 +59,13 @@ export interface Delivery {
   /** What the task's accepted changes are measured from: the base it was
    *  last merged onto, so the edits it delivers can be told from others. */
   from?: string;
+  /** The latest manuscript snapshot synced into this task after delivery,
+   *  advancing future sync/apply baselines without erasing `from`/`accepted` attribution. */
+  syncedBase?: string;
   /** An earlier round applied without committing, before this task commit. */
   workspaceAccepted?: string;
+  /** Earlier uncommitted ranges separated by a sync or another baseline change. */
+  origins?: { from: string; accepted: string }[];
   seq: number;
   branch?: string;
   commit?: string;
@@ -67,7 +74,14 @@ export interface Delivery {
   indexAfter?: string;
   previous?: string;
   done: boolean;
-  writes: { file: string; before: string | null; after: string | null }[];
+  writes: {
+    file: string;
+    before: string | null;
+    beforeMode?: number;
+    after: string | null;
+    /** Canonical Git blob whose checkout produced after. Absent in older journals. */
+    checkoutOid?: string;
+  }[];
 }
 export interface Unit {
   id: string;

@@ -15,6 +15,7 @@ import { previewNoteOption, type OptionInput } from "./core/option-preview.ts";
 import { previewMixedBlock, type MixedPreviewInput } from "./core/mixed-preview.ts";
 import { SourceEdits } from "./core/source-edit.ts";
 import { Reconciliations } from "./core/reconcile.ts";
+import { TaskSync } from "./core/sync.ts";
 import { Deliveries } from "./core/delivery.ts";
 import { more, PublishError, Publisher } from "./core/publish.ts";
 import { view, type ViewRequest } from "./core/view.ts";
@@ -36,6 +37,7 @@ export class App {
   sourceEdits: SourceEdits;
   delivery: Deliveries;
   reconciliation: Reconciliations;
+  sync: TaskSync;
   publisher: Publisher;
   references: ReferenceChecker;
   confirmations: Confirmations;
@@ -56,6 +58,7 @@ export class App {
     this.sourceEdits = new SourceEdits(this);
     this.delivery = new Deliveries(this);
     this.reconciliation = new Reconciliations(this);
+    this.sync = new TaskSync(this);
     this.publisher = new Publisher(this);
     this.references = new ReferenceChecker(
       path.join(this.state, "references.json"),
@@ -140,6 +143,7 @@ export class App {
       url: this.page(name),
       viewing: now() - (this.viewers.get(name) ?? 0) < 15,
       scope: {
+        paths: task.scope.paths,
         sections: scope.sections.map((s) => `${s.number} ${s.title}`.trim()),
         files: scope.ranges
           ? Object.entries(scope.ranges).flatMap(([file, spans]) =>
@@ -517,6 +521,14 @@ export function createServer(app: App) {
       "/api/tasks/:name/apply",
       { schema: { body: { ...objectSchema, additionalProperties: false, properties: { confirmation: { type: "string", maxLength: 100 }, keepCurrent: { type: "boolean" }, mode: { enum: ["workspace", "commit"] }, message: { type: "string", maxLength: 5000 }, retry: { type: "boolean" } } } } },
       request => app.delivery.apply(request.params.name, request.body.keepCurrent === true, request.body.mode, request.body.message, request.body.confirmation, request.body.retry),
+    );
+    server.get<{ Params: { name: string }; Querystring: { diff?: string; baseOnly?: string } }>(
+      "/api/tasks/:name/sync-preview",
+      request => request.query.baseOnly === "1" ? app.sync.baseline(request.params.name) : app.sync.preview(request.params.name, request.query.diff === "1"),
+    );
+    server.post<{ Params: { name: string } }>(
+      "/api/tasks/:name/sync",
+      request => app.sync.sync(request.params.name),
     );
     // A speculative build of the manuscript compiles what applying the task
     // would write, so its PDF is ready when the author applies it.

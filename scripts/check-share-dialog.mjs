@@ -110,7 +110,7 @@ try {
       // Signed out on the desktop: Connect signs in with Clerk's device flow,
       // whose code the dialog shows itself (the Connect settings seam).
       let signedIn = false, polls = 0;
-      await page.route('**/api/state', async route => {
+      await page.route(url => url.pathname === '/api/state', async route => {
         const response = await route.fetch(), text = await response.text();
         // A long poll that found nothing new answers without a body.
         if (!response.ok() || !text) return route.fulfill({ response });

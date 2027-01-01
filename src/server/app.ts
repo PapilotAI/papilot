@@ -5,7 +5,7 @@ import { desktopBrowserConfig, isDesktopBrowserAvailable, readDesktopBrowserDown
 import { buildActivityReport } from './activity.ts';
 import { canonicalGroup, isNoteGroup, regroupAnnotation, sameAnnotationGroup } from '../note-groups.ts';
 import { isCommitMessageLanguage, type CommitMessageLanguage } from '../commit.ts';
-import { AGENT_NAMES, isManualAgent, noteAlternativeRange, NOTE_ALTERNATIVE_RANGES, validLanes, validRacers, validRoute, validRoutes, taskFinished, type CollaborationRoute, type InFlightMark } from '../shared.ts';
+import { AGENT_NAMES, isManualAgent, isSyncEligibleTask, noteAlternativeRange, NOTE_ALTERNATIVE_RANGES, validLanes, validRacers, validRoute, validRoutes, taskFinished, type CollaborationRoute, type InFlightMark } from '../shared.ts';
 import Fastify, { type FastifyRequest } from 'fastify';
 import compress from '@fastify/compress';
 import { changeOrigins } from './change-origins.ts';
@@ -24,6 +24,7 @@ import type { ServerResponse } from 'node:http';
 import { registerFrontend } from './frontend.ts';
 import type { Store } from './store.ts';
 import type { TaskNoteContext, Workspace } from './workspace.ts';
+import { invalidateManuscriptUpdateCache } from './task-sync.ts';
 import { WriterAgent } from './writer/agent.ts';
 import { AGENT_TURN, reviewClient, retryReviewRead, allowedReviewRoute, rewriteReviewHtml, rewriteReviewJson, confirmedReviewResponse, annotateReviewState, taskRoute } from './review.ts';
 import { cancelProjectSpeculations, cancelSpeculativePapers, cancelTaskSpeculations, fullPaperPdf, fullPaperSource, invalidateRoundInfo, nextPaperPass, paperBuildPdf, paperPassPdf, releaseRoundSpeculation, rememberRoundInfo, reserveRoundSpeculation, retainedPaperBuild, retainedPaperPdf, speculateRound, speculateRoundPapers } from './pdf.ts';
@@ -35,7 +36,7 @@ import { evidenceMarks, pdfText, suggestionMarks } from './evidence-marks.ts';
 import type { ReviewSnapshot } from './ai-review.ts';
 import type { Library } from './library.ts';
 import { plain } from '../../engine/src/core/verify.ts';
-import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFinishMerge, gitIgnore, gitRemote, gitStage, gitStatus, gitSync, ignoredPaths } from './manuscript.ts';
+import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFinishMerge, gitIgnore, gitRemote, gitStage, gitStatus, gitSync, ignoredPaths, worktreeSyncStamp } from './manuscript.ts';
 import { PaperWatch } from './paper-watch.ts';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion, versionHash } from './git-history.ts';
 import { ServerInputHistory } from './input-history.ts';
@@ -372,6 +373,7 @@ export async function buildApp(options: AppOptions) {
   });
   app.addHook('onSend', async (request, _reply, payload) => { projectRequests.get(request)?.(); return payload; });
   const refreshManuscript = (projectId: string) => {
+    invalidateManuscriptUpdateCache(projectId);
     try {
       const project = store.project(projectId);
       void manuscripts.refresh(project.id, project.path).catch(() => undefined);
@@ -702,8 +704,23 @@ export async function buildApp(options: AppOptions) {
       ...options.connect.status(),
       remote: isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, options.connect.tunnelHostname()),
     } : undefined;
+    const snapshot = workspace.snapshot();
+    const taskSyncRevisions: Record<string, string> = {};
+    // Preview requests also lease their paper. Include those worktrees
+    // on explicit state refreshes even when the URL omits the paper.
+    for (const project of snapshot.projects) {
+      if (!paperWatch.has(project.id)) continue;
+      const hash = createHash('sha1');
+      for (const task of snapshot.tasks) {
+        if (task.projectId === project.id && isSyncEligibleTask(task, project.path)) {
+          hash.update(task.id).update(worktreeSyncStamp(task.worktree));
+        }
+      }
+      taskSyncRevisions[project.id] = hash.digest('base64url');
+    }
     const body = JSON.stringify({
-      ...workspace.snapshot(),
+      ...snapshot,
+      taskSyncRevisions,
       inputHistory: inputHistory.entries(),
       ...(options.singlePaper ? { singlePaper: true as const } : {}),
       ...(host ? { host } : {}),
@@ -1271,8 +1288,9 @@ export async function buildApp(options: AppOptions) {
       // The author's own choice stands after a merge, too.
       .then(task => task.mergeReturn ? store.updateTask(task.id, { mergeReturn: null }) : task);
   });
-  app.get<{ Params: { id: string }; Querystring: { since?: string } }>('/api/tasks/:id/items', task, request => {
-    store.task(request.params.id);
+  app.get<{ Params: { id: string }; Querystring: { since?: string } }>('/api/tasks/:id/items', task, async request => {
+    const current = store.task(request.params.id);
+    if (current.pendingSyncOperation) await workspace.recoverPendingSync(current);
     const result = store.itemsSince(request.params.id, typeof request.query.since === 'string' ? request.query.since : undefined);
     return { ...result, items: result.items.map(({ rawText: _, ...item }) =>
       item.type === 'assistant' || item.type === 'reviewOutput'
@@ -1709,6 +1727,74 @@ export async function buildApp(options: AppOptions) {
     // Applied without a commit message, the task still offers what Papilot noticed.
     workspace.learnOnSave(task.id);
     return result;
+  });
+  const readSyncBody = (raw: unknown) => {
+    const b = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+    if (b.mode !== 'context' && b.mode !== 'notify') throw new Error('Choose a valid sync mode.');
+    const sourceTaskId = b.sourceTaskId === undefined ? undefined : string(b.sourceTaskId, 'Source task ID', 120);
+    const note = b.mode === 'context' || b.note === undefined ? undefined : (typeof b.note === 'string' && b.note.length <= 20_000 && !b.note.includes('\0') ? b.note : (() => { throw new Error('Invalid sync note.'); })());
+    let dispatch: FollowUpBehavior | undefined;
+    if (b.dispatch !== undefined) {
+      if (b.dispatch !== 'queue' && b.dispatch !== 'steer') throw new Error('Invalid dispatch mode.');
+      dispatch = b.dispatch;
+    }
+    // An omitted recipient means the client saw no pending notification.
+    const expectedNotificationIds: Record<string, string> = Object.create(null);
+    if (b.expectedNotificationIds !== undefined) {
+      const ids = b.expectedNotificationIds;
+      if (!ids || typeof ids !== 'object' || Array.isArray(ids)) throw new Error('Invalid notification revision.');
+      for (const [id, revision] of Object.entries(ids)) {
+        if (typeof revision !== 'string' || !revision.trim()) throw new Error('Invalid notification revision.');
+        expectedNotificationIds[id] = revision;
+      }
+    }
+    return { mode: b.mode as 'context' | 'notify', sourceTaskId, note, dispatch, expectedNotificationIds };
+  };
+  async function observeSyncTask(taskId: string, projectId?: string) {
+    const target = store.task(taskId);
+    if (projectId !== undefined && target.projectId !== projectId) throw Object.assign(new Error('Task not found.'), { statusCode: 404 });
+    const project = store.project(target.projectId);
+    await paperWatch.lease(project.id, project.path);
+    paperWatch.observed(project.id);
+    return target.id;
+  }
+  app.get<{ Params: { id: string }; Querystring: { diff?: string } }>('/api/tasks/:id/manuscript-updates', task, async request =>
+    workspace.manuscriptUpdates(await observeSyncTask(request.params.id), { includeDiff: request.query.diff === '1' }),
+  );
+  app.get<{ Params: { id: string; taskId: string }; Querystring: { diff?: string } }>('/api/projects/:id/tasks/:taskId/manuscript-updates', project(), async request =>
+    workspace.manuscriptUpdates(await observeSyncTask(request.params.taskId, request.params.id), { includeDiff: request.query.diff === '1' }),
+  );
+  app.get<{ Params: { id: string } }>('/api/tasks/:id/sync-targets', task, async request =>
+    workspace.syncTargets(await observeSyncTask(request.params.id)),
+  );
+  app.get<{ Params: { id: string; taskId: string } }>('/api/projects/:id/tasks/:taskId/sync-targets', project(), async request =>
+    workspace.syncTargets(await observeSyncTask(request.params.taskId, request.params.id)),
+  );
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/sync-manuscript', task, async request => {
+    const target = store.task(request.params.id);
+    const opts = readSyncBody(request.body);
+    return serialGit(target.projectId, () => workspace.syncTaskManuscript(target.id, opts));
+  });
+  app.post<{ Params: { id: string; taskId: string } }>('/api/projects/:id/tasks/:taskId/sync-manuscript', project(), async request => {
+    const target = store.task(request.params.taskId);
+    if (target.projectId !== request.params.id) throw Object.assign(new Error('Task not found.'), { statusCode: 404 });
+    const opts = readSyncBody(request.body);
+    return serialGit(target.projectId, () => workspace.syncTaskManuscript(target.id, opts));
+  });
+  app.post<{ Params: { id: string } }>('/api/projects/:id/sync-manuscript', project(), async request => {
+    const b = (request.body && typeof request.body === 'object' && !Array.isArray(request.body) ? request.body : {}) as Record<string, unknown>;
+    const opts = readSyncBody(b);
+    if (!Array.isArray(b.taskIds) || !b.taskIds.every(id => typeof id === 'string' && id.trim() && id.length <= 120)) {
+      throw new Error('Invalid task ID.');
+    }
+    if (!b.taskIds.length) throw new Error('Select at least one task to sync.');
+    const taskIds = b.taskIds.map(id => id.trim());
+    return serialGit(request.params.id, () => workspace.syncTasksFromSource(request.params.id, { ...opts, taskIds }));
+  });
+  app.delete<{ Params: { id: string }; Querystring: { revision?: string; notifyPending?: string } }>('/api/tasks/:id/pending-sync', task, request => {
+    const { revision, notifyPending } = request.query;
+    if (!revision || (notifyPending !== 'true' && notifyPending !== 'false')) return store.task(request.params.id);
+    return workspace.dismissPendingSync(request.params.id, revision, notifyPending === 'true');
   });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/commit-message', task, request => {
     const task = store.task(request.params.id), b = (request.body || {}) as Record<string, unknown>;

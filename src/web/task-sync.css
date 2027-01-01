@@ -1,0 +1,472 @@
+/* Cross-task manuscript sync: Pull banner above Task B's composer, pending
+   context chip, and compact sync timeline disclosure. */
+
+.task-sync-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: 500 11px/1.2 var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.task-sync-delta ins {
+  text-decoration: none;
+  color: var(--green);
+}
+.task-sync-delta del {
+  text-decoration: none;
+  color: var(--red);
+}
+
+/* Shared tactile pill buttons matching Papilot's squircle composer geometry. */
+.task-sync-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 0 11px;
+  border: 1px solid color-mix(in srgb, var(--text) 13%, transparent);
+  border-radius: var(--r-pill, 999px);
+  background: var(--raised);
+  color: var(--text);
+  font: 500 12px/1 var(--sans);
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+  transition: background-color .15s ease-out, border-color .15s ease-out, color .15s ease-out, box-shadow .15s ease-out, transform .1s ease-out;
+}
+.task-sync-btn:where(.compact) {
+  padding: 0 9px;
+  font-size: 11px;
+}
+:root[data-theme="dark"] .task-sync-btn:not(.ghost) {
+  background: rgb(255 255 255 / 7%);
+  border-color: rgb(255 255 255 / 12%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%);
+}
+.task-sync-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--text) 22%, transparent);
+  background: var(--raised);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
+}
+:root[data-theme="dark"] .task-sync-btn:not(.ghost):hover:not(:disabled) {
+  border-color: rgb(255 255 255 / 20%);
+  background: rgb(255 255 255 / 12%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%);
+}
+.task-sync-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.task-sync-btn.ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-2);
+  padding: 0 8px;
+  box-shadow: none;
+}
+.task-sync-btn.ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--text);
+}
+.task-sync-btn:focus-visible,
+.task-sync-dismiss:focus-visible,
+.task-sync-chip-remove:focus-visible,
+.sync-event > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.task-sync-btn:disabled,
+.task-sync-dismiss:disabled,
+.task-sync-chip-remove:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.task-sync-icon-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+  background: var(--raised);
+  color: var(--text-2);
+  box-shadow: 0 1px 1px rgb(0 0 0 / 3%);
+}
+:root[data-theme="dark"] .task-sync-icon-badge {
+  border-color: rgb(255 255 255 / 9%);
+  background: rgb(255 255 255 / 5%);
+  box-shadow: none;
+}
+
+.task-sync-dismiss {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill, 999px);
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: background-color .15s ease-out, color .15s ease-out;
+}
+.task-sync-dismiss:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--text);
+}
+.task-sync-alert {
+  margin: 0;
+  color: var(--red);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* 1. Docked shoulder tray seamlessly tucked behind the top of form.composer
+      (mirrors .composer-stash-menu geometry: 14px top squircle, -12px skirt). */
+.task-sync-banner {
+  container-type: inline-size;
+  box-sizing: border-box;
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 10px -12px;
+  padding: 9px 10px 21px 11px;
+  border: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  background: color-mix(in srgb, var(--bg-muted) 72%, var(--raised));
+  box-shadow: 0 -1px 6px rgb(0 0 0 / 3%);
+  font: 12px/1.4 var(--sans);
+  color: var(--text);
+}
+:root[data-theme="dark"] .task-sync-banner {
+  border-color: color-mix(in srgb, #ffffff 7%, transparent);
+  background: color-mix(in srgb, var(--raised) 82%, var(--bg));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 3%);
+}
+.task-sync-banner-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.task-sync-banner-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "head close"
+    "sub sync";
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.task-sync-banner-head {
+  grid-area: head;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.task-sync-banner-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-sync-banner-sub {
+  grid-area: sub;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-inline-start: 28px;
+}
+.task-sync-banner-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 11px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-sync-banner-meta-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-sync-sep {
+  display: none;
+  flex: none;
+  color: var(--text-3);
+}
+.task-sync-banner-sync {
+  grid-area: sync;
+  justify-self: end;
+}
+.task-sync-banner-close {
+  grid-area: close;
+  justify-self: end;
+}
+.task-sync-banner-actions {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+@container (min-width: 480px) {
+  .task-sync-banner-grid {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-areas: "head sub sync close";
+    gap: 6px;
+  }
+  .task-sync-banner-sub {
+    padding-inline-start: 0;
+  }
+  .task-sync-sep {
+    display: inline;
+  }
+}
+
+/* 2. Integrated top context strip inside form.composer after syncing. */
+.task-sync-chip-row {
+  container-type: inline-size;
+  box-sizing: border-box;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px 8px 12px;
+  border-radius: 15px 15px 0 0;
+  background: color-mix(in srgb, var(--bg-muted) 58%, var(--raised));
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
+  font: 12px/1.35 var(--sans);
+  color: var(--text);
+}
+:root[data-theme="dark"] .task-sync-chip-row {
+  background: rgb(255 255 255 / 3%);
+  border-bottom-color: rgb(255 255 255 / 7%);
+}
+.task-sync-chip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "head remove"
+    "sub action";
+  align-items: center;
+  gap: 5px 8px;
+  min-width: 0;
+  width: 100%;
+}
+.task-sync-chip-head {
+  grid-area: head;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.task-sync-chip-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-sync-chip-sub {
+  grid-area: sub;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-inline-start: 28px;
+}
+.task-sync-chip-sub .task-sync-delta {
+  flex-shrink: 0;
+}
+.task-sync-chip-action {
+  grid-area: action;
+  justify-self: end;
+}
+.task-sync-chip-remove {
+  grid-area: remove;
+  justify-self: end;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill, 999px);
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: background-color .15s ease-out, color .15s ease-out;
+}
+.task-sync-chip-remove:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--text);
+}
+@container (min-width: 480px) {
+  .task-sync-chip {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-areas: "head sub action remove";
+    gap: 6px;
+  }
+  .task-sync-chip-sub {
+    padding-inline-start: 0;
+  }
+  .task-sync-chip-sub .task-sync-sep {
+    display: inline;
+  }
+}
+
+/* 3. Compact 1-line synced event disclosure in Task B's conversation timeline. */
+.sync-event {
+  width: 100%;
+  margin: 4px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  font: 12px/1.45 var(--sans);
+  color: var(--text-2);
+}
+:root[data-theme="dark"] .sync-event {
+  background: var(--raised);
+}
+.sync-event > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 10px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.sync-event > summary::-webkit-details-marker {
+  display: none;
+}
+.sync-event > summary > svg:first-child {
+  flex: none;
+  color: var(--accent);
+}
+.sync-event-label {
+  color: var(--text);
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sync-event-files {
+  color: var(--text-3);
+  font-size: 11px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sync-event-mode {
+  margin-left: auto;
+  flex: none;
+  color: var(--text-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.sync-event-chevron {
+  flex: none;
+  color: var(--text-3);
+  transition: transform .15s;
+}
+.sync-event[open] > summary .sync-event-chevron {
+  transform: rotate(180deg);
+}
+.sync-event-body {
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--line);
+}
+.sync-event-note {
+  margin: 0 0 8px;
+  color: var(--text);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.user-sync-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.user-sync-tag > svg {
+  color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-sync-btn,
+  .task-sync-dismiss,
+  .sync-event-chevron {
+    transition: none;
+  }
+  .task-sync-btn:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+@media (pointer: coarse), (max-width: 680px) {
+  .task-sync-btn {
+    min-height: 36px;
+    padding: 0 12px;
+  }
+  .task-sync-dismiss,
+  .task-sync-chip-remove {
+    min-width: 36px;
+    min-height: 36px;
+  }
+}
+
+@media (max-width: 680px) {
+  .task-sync-btn {
+    font-size: 13px;
+  }
+  .task-sync-banner-title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .task-sync-banner-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

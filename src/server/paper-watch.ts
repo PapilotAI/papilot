@@ -1,7 +1,9 @@
+import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
 type Listener = (event: string, file: string | Buffer | null) => void;
 type Watch = (target: string, options: { recursive: boolean }, listener: Listener) => fs.FSWatcher;
@@ -32,6 +34,9 @@ export interface PaperWatchOptions {
 interface Paper {
   root: string;
   watchers: Watcher[];
+  attributes?: Watcher[];
+  commonDir?: string;
+  gitDir?: string;
   lease: NodeJS.Timeout;
   // Moves with every event that may change a snapshot, drawn from one
   // sequence so that no two leases of a folder share a value. A walk in
@@ -53,11 +58,41 @@ interface Paper {
   unreportedRead: boolean;
 }
 
+const exec = promisify(execFile);
+
 // Git's own files that change what a snapshot or the Git panel shows. The
 // rest of .git, such as objects written by a snapshot or Papilot's build
 // cache in .git/papilot, does not.
-const gitState = (file: string) => !file.endsWith('.lock') && /^(?:HEAD|index|packed-refs|FETCH_HEAD|MERGE_HEAD|info\/exclude|refs\/.+)$/.test(file);
+const gitConfig = (file: string) => file === 'config' || file === 'config.worktree';
+const gitState = (file: string) => !file.endsWith('.lock') && /^(?:HEAD|index|packed-refs|FETCH_HEAD|MERGE_HEAD|info(?:\/(?:exclude|attributes))?|refs\/.+)$/.test(file);
 const vanished = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException | null | undefined)?.code || '');
+
+// realpath alone loses intermediate links. Watch each link's directory
+// entry, including links in parent directories, and the final destination.
+// For a missing path the first absent entry is what can appear next.
+function rulePaths(target: string, paths: Set<string>) {
+  let folder = path.parse(target).root;
+  const parts = target.slice(folder.length).split(path.sep);
+  let hops = 0;
+  while (parts.length) {
+    const entry = path.join(folder, parts.shift()!);
+    const stat = fs.lstatSync(entry, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) {
+      paths.add(entry);
+      // Stop at the Linux lookup limit. Replacing any link in a loop
+      // still triggers another scan.
+      if (++hops > 40) return;
+      const link = fs.readlinkSync(entry);
+      const root = path.parse(link).root;
+      if (root) folder = root;
+      parts.unshift(...link.slice(root.length).split(path.sep));
+    } else if (!parts.length || !stat?.isDirectory()) {
+      paths.add(entry);
+      return;
+    } else folder = entry;
+  }
+}
+
 // statfs(2) magic numbers of network and FUSE file systems, whose changes
 // made elsewhere inotify never hears of.
 const REMOTE_FILESYSTEMS = new Set([0x6969 /* NFS */, 0x517b /* SMB */, 0xff534d42 /* CIFS */, 0xfe534d42 /* SMB2 */, 0x01021997 /* 9P, WSL2's Windows drives */, 0x65735546 /* FUSE */]);
@@ -218,13 +253,11 @@ export class PaperWatch extends EventEmitter {
     if (reason) { this.fallBack(projectId, paper, reason); return; }
     try {
       this.open(projectId, paper);
-      const ready = paper.watchers[0].ready;
-      if (ready) return this.scanning(projectId, paper, ready);
-      paper.generation = ++this.sequence;
+      return this.scanning(projectId, paper, Promise.all([paper.watchers[0].ready, this.watchAttributes(projectId, paper)]));
     } catch (error) { this.fallBack(projectId, paper, describe(error)); }
   }
 
-  private scanning(projectId: string, paper: Paper, scan: Promise<void>) {
+  private scanning(projectId: string, paper: Paper, scan: Promise<unknown>) {
     paper.generation = undefined;
     const ready = scan.then(() => {
       if (paper.ready !== ready) return;
@@ -280,6 +313,8 @@ export class PaperWatch extends EventEmitter {
   /** How many folders are watched or polled now. */
   get size() { return this.papers.size; }
 
+  has(projectId: string) { return this.papers.has(projectId); }
+
   /** Per watched paper, a number that changes whenever the paper did. */
   revisions(): Record<string, number> {
     const revisions: Record<string, number> = {};
@@ -292,6 +327,74 @@ export class PaperWatch extends EventEmitter {
   generation(root: string): number | undefined {
     for (const paper of this.papers.values()) if (paper.root === root) return paper.generation;
     return undefined;
+  }
+
+  // Git resolves includes, worktree overrides and ~ for us. Watch the
+  // containing directory so an atomic save or a newly created file is seen.
+  // Follow replacements of both the rule files and their symlink targets.
+  private async watchAttributes(projectId: string, paper: Paper) {
+    const active = () => this.papers.get(projectId) === paper && !paper.poll;
+    if (!active()) return;
+    const failed = (error: unknown) => {
+      if (active()) this.fallBack(projectId, paper, describe(error));
+    };
+    try {
+      const options = { cwd: paper.root, timeout: 30_000, windowsHide: true };
+      const [attributes, config] = await Promise.all([
+        exec('git', ['config', '-z', '--path', '--default', '', '--get', 'core.attributesFile'], options),
+        exec('git', ['config', '-z', '--includes', '--show-origin', '--list'], options),
+      ]);
+      if (!active()) return;
+      const common = paper.commonDir ?? path.join(paper.root, '.git');
+      const local = new Set([path.join(common, 'config'), path.join(common, 'info/attributes'),
+        path.join(paper.gitDir ?? common, 'config.worktree')]);
+      const targets = new Set(local);
+      const file = attributes.stdout.replace(/\0$/, '');
+      if (file) targets.add(path.resolve(paper.root, file));
+      // Git reports NUL-separated origin and key/value pairs. Origins
+      // include active conditional and nested includes. An empty include
+      // has no origin of its own, so keep its path too.
+      const entries = config.stdout.split('\0');
+      for (let i = 0; i + 1 < entries.length; i += 2) {
+        if (!entries[i].startsWith('file:')) continue;
+        const origin = path.resolve(paper.root, entries[i].slice(5));
+        targets.add(origin);
+        const include = /^include(?:if\..+)?\.path\n(.+)$/s.exec(entries[i + 1])?.[1];
+        if (include) targets.add(include.startsWith('~/')
+          ? path.join(os.homedir(), include.slice(2))
+          : path.resolve(path.dirname(origin), include));
+      }
+      const paths = new Set<string>();
+      for (const target of targets) rulePaths(target, paths);
+      // The normal repository watches already cover the local names.
+      for (const target of local) paths.delete(target);
+      paths.delete(path.join(common, 'info'));
+      for (const watcher of paper.attributes ?? []) this.unwatch(paper, watcher);
+      paper.attributes = [];
+      for (const target of paths) {
+        const watcher = this.watch(path.dirname(target), { recursive: false }, (_event, name) => {
+          if (name === null || String(name) === path.basename(target)) this.gitEvent(projectId, paper, null);
+        });
+        watcher.on('error', failed);
+        paper.watchers.push(watcher);
+        paper.attributes.push(watcher);
+      }
+    } catch (error) { failed(error); }
+  }
+
+  private unwatch(paper: Paper, watcher: Watcher) {
+    const index = paper.watchers.indexOf(watcher);
+    if (index >= 0) paper.watchers.splice(index, 1);
+    try { watcher.close(); } catch { /* Already closed. */ }
+  }
+
+  private gitEvent(projectId: string, paper: Paper, file: string | null) {
+    const config = file === null || gitConfig(file);
+    if (config || gitState(file)) this.changed(projectId, paper, true);
+    if (config || file === 'HEAD' || file === 'info' || file === 'info/attributes') {
+      const scan = Promise.resolve(paper.ready).then(() => this.watchAttributes(projectId, paper));
+      this.scanning(projectId, paper, scan);
+    }
   }
 
   private open(projectId: string, paper: Paper) {
@@ -311,16 +414,16 @@ export class PaperWatch extends EventEmitter {
     let gitDir: string | null = null;
     try { if (fs.statSync(dot).isFile()) gitDir = path.resolve(root, fs.readFileSync(dot, 'utf8').replace(/^gitdir:\s*/, '').trim()); } catch { /* No repository yet. */ }
     if (gitDir) {
-      // A linked worktree shares info/exclude in its common Git directory.
+      // Linked worktrees share config, info/exclude and info/attributes.
       let commonDir = gitDir;
       try { commonDir = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()); } catch { /* Standalone gitdir. */ }
+      paper.commonDir = commonDir;
+      paper.gitDir = gitDir;
       const infoDir = path.join(commonDir, 'info');
       let infoWatcher: Watcher | undefined;
       const closeInfo = () => {
         if (!infoWatcher) return;
-        const index = paper.watchers.indexOf(infoWatcher);
-        if (index >= 0) paper.watchers.splice(index, 1);
-        try { infoWatcher.close(); } catch { /* Already closed. */ }
+        this.unwatch(paper, infoWatcher);
         infoWatcher = undefined;
       };
       const watchInfo = (initial: boolean) => {
@@ -330,7 +433,9 @@ export class PaperWatch extends EventEmitter {
         closeInfo();
         if (!exists) return;
         try {
-          const info = this.watch(infoDir, { recursive: false }, (_event, file) => { if (file === null || String(file) === 'exclude') this.changed(projectId, paper, true); });
+          const info = this.watch(infoDir, { recursive: false }, (_event, file) => {
+            this.gitEvent(projectId, paper, file === null ? null : `info/${file}`);
+          });
           info.on('error', error => { if (vanished(error)) closeInfo(); else failed(error); });
           infoWatcher = info;
           paper.watchers.push(info);
@@ -341,11 +446,13 @@ export class PaperWatch extends EventEmitter {
         }
       };
       const onCommon = (file: string | Buffer | null) => {
-        if (file === null || String(file) === 'info') { watchInfo(false); this.changed(projectId, paper, true); }
+        const name = file === null ? null : String(file);
+        if (name === null || name === 'info') watchInfo(false);
+        if (name === null || name === 'info' || gitConfig(name)) this.gitEvent(projectId, paper, name);
       };
       const own = this.watch(gitDir, { recursive: false }, (_event, file) => {
         if (commonDir === gitDir && (file === null || String(file) === 'info')) onCommon(file);
-        else if (file === null || gitState(String(file))) this.changed(projectId, paper, true);
+        else this.gitEvent(projectId, paper, file === null ? null : String(file));
       });
       own.on('error', failed);
       paper.watchers.push(own);
@@ -371,14 +478,15 @@ export class PaperWatch extends EventEmitter {
 
   private event(projectId: string, paper: Paper, file: string | null) {
     // Some platforms do not say which file changed.
-    if (file === null) { this.changed(projectId, paper, true); return; }
+    if (file === null) { this.gitEvent(projectId, paper, null); return; }
     if (file === '.git') return;
     if (file.startsWith('.git/')) {
-      if (gitState(file.slice(5))) this.changed(projectId, paper, true);
+      this.gitEvent(projectId, paper, file.slice(5));
       return;
     }
     const rules = file === '.gitignore' || file.endsWith('/.gitignore');
-    if (!rules && this.isIgnored(paper, file) && !this.expects(paper.root, file)) return;
+    // Git reads attributes even when the file itself is ignored.
+    if (!rules && path.posix.basename(file) !== '.gitattributes' && this.isIgnored(paper, file) && !this.expects(paper.root, file)) return;
     this.changed(projectId, paper, false, rules);
   }
 

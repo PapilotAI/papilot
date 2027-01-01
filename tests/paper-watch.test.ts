@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -10,9 +10,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
 // Papilot's data stays out of the author's own folder.
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-watch-data-'));
 process.env.PAPILOT_DATA = DATA;
+// Keep the watched configuration files independent of the machine running the tests.
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+process.env.GIT_CONFIG_GLOBAL = path.join(DATA, 'gitconfig');
 test.after(() => fs.rmSync(DATA, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 const { PaperWatch, unwatchable } = await import('../src/server/paper-watch.ts');
-const { Manuscripts, ignoredPaths } = await import('../src/server/manuscript.ts');
+const { Manuscripts, ignoredPaths, pdfWords } = await import('../src/server/manuscript.ts');
 
 function repository() {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-watch-')));
@@ -144,7 +147,7 @@ test('folders containing only ignored files still admit new manuscript sources',
   } finally { repo.close(); }
 });
 
-test('only Git metadata lock files are filtered', () => {
+test('only Git metadata lock files are filtered', async () => {
   const repo = repository();
   let report!: (event: string, file: string) => void;
   const watch = new PaperWatch({ check: async () => '', perFolder: false, watch: (_root, _options, listener) => {
@@ -152,7 +155,7 @@ test('only Git metadata lock files are filtered', () => {
     return Object.assign(new EventEmitter(), { close() {} }) as fs.FSWatcher;
   } });
   try {
-    watch.lease('paper', repo.root);
+    await watch.lease('paper', repo.root);
     const before = watch.generation(repo.root);
     report('rename', '.git/refs/heads/main.lock');
     assert.equal(watch.generation(repo.root), before);
@@ -364,7 +367,7 @@ test('a watcher that fails falls back to polling, and says so once', async () =>
     // fs.watch fails later, as when inotify runs out.
     checks.length = 0; log.length = 0;
     const failing = new PaperWatch({ check: async root => { checks.push(root); return ''; }, perFolder: false, watch: () => watcher as unknown as fs.FSWatcher, fallbackMs: 150, debounceMs: 10, intervalMs: 10, log: message => log.push(message) });
-    failing.lease('paper', repo.root);
+    await failing.lease('paper', repo.root);
     assert.equal(typeof failing.generation(repo.root), 'number');
     watcher.emit('error', Object.assign(new Error('gone'), { code: 'EPERM' }));
     assert.equal(closed, 1);
@@ -470,6 +473,142 @@ test('the views hear of a change even when Papilot snapshotted it first', async 
   } finally { watch.close(); repo.close(); }
 });
 
+for (const rule of ['info/attributes', 'config', 'core.attributesFile', 'symlink', 'intermediate symlink', 'include.path', 'ignored .gitattributes']) {
+  test(`an open PDF follows Git ${rule} changes without manuscript edits`, async t => {
+    try { for (const command of ['latexmk', 'pdflatex']) execFileSync(command, ['--version'], { stdio: 'ignore' }); }
+    catch { return t.skip('needs TeX Live'); }
+    const repo = repository(), manuscripts = new Manuscripts();
+    let ignored: string[] = [];
+    const watch = new PaperWatch({
+      check: (root, git) => manuscripts.observe(root, git), debounceMs: 20, intervalMs: 20,
+      ignored: async root => ignored = await ignoredPaths(root),
+    });
+    manuscripts.watching = root => watch.generation(root);
+    const external = path.join(DATA, rule);
+    const text = async () => {
+      await manuscripts.state('paper', repo.root);
+      await until(() => manuscripts.cachedBuild('paper')?.status !== 'building', 30_000);
+      const { build } = await manuscripts.state('paper', repo.root);
+      assert.ok(build.current && build.key, build.error);
+      return (await pdfWords(manuscripts.pdf('paper', build.key), 0)).words.map(word => word[0]);
+    };
+    try {
+      repo.git('config', 'filter.case.clean', rule === 'config' ? 'cat' : 'sed s/One/UPPER/g');
+      if (rule === 'config') repo.write('.git/info/attributes', '*.tex filter=case\n');
+      if (rule === 'ignored .gitattributes') {
+        repo.write('.gitignore', '*.aux\n.gitattributes\n');
+        repo.write('.gitattributes', '');
+      }
+      if (rule === 'symlink') {
+        if (process.platform === 'win32') return t.skip('requires symlink privileges');
+        fs.writeFileSync(external + '.real', '');
+        fs.symlinkSync(external + '.real', external);
+        repo.git('config', 'core.attributesFile', external);
+      }
+      if (rule === 'intermediate symlink' || rule === 'include.path') {
+        fs.writeFileSync(external + '.a', '');
+        fs.writeFileSync(external + '.b', '*.tex filter=case\n');
+        if (rule === 'intermediate symlink') {
+          if (process.platform === 'win32') return t.skip('requires symlink privileges');
+          fs.symlinkSync(path.basename(external) + '.a', external + '.current');
+          fs.symlinkSync(external + '.current', external);
+          repo.git('config', 'core.attributesFile', external);
+        } else {
+          repo.git('config', '--file', external, 'core.attributesFile', external + '.a');
+          repo.git('config', 'include.path', external);
+        }
+      }
+      if (rule === 'core.attributesFile') {
+        fs.writeFileSync(external, '');
+        repo.git('config', rule, external);
+      }
+      await settle();
+      await watch.lease('paper', repo.root);
+      assert.ok((await text()).includes('One.'));
+      if (rule === 'ignored .gitattributes') {
+        repo.write('main.aux', 'first');
+        await until(() => watch.revisions().paper !== undefined);
+        repo.write('main.aux', 'second');
+        await until(() => ignored.includes('.gitattributes'));
+      }
+      const revision = watch.revisions().paper;
+      if (rule === 'config') repo.git('config', 'filter.case.clean', 'sed s/One/UPPER/g');
+      else if (rule === 'ignored .gitattributes') repo.write('.gitattributes', '*.tex filter=case\n');
+      else if (rule === 'symlink') fs.writeFileSync(external + '.real', '*.tex filter=case\n');
+      else if (rule === 'intermediate symlink') {
+        fs.symlinkSync(external + '.b', external + '.tmp');
+        fs.renameSync(external + '.tmp', external + '.current');
+      } else if (rule === 'include.path') repo.git('config', '--file', external, 'core.attributesFile', external + '.b');
+      else if (rule === 'info/attributes') repo.write('.git/info/attributes', '*.tex filter=case\n');
+      else {
+        fs.writeFileSync(external + '.tmp', '*.tex filter=case\n');
+        fs.renameSync(external + '.tmp', external);
+      }
+      assert.match(repo.git('check-attr', 'filter', 'main.tex'), /filter: case/);
+      await until(() => watch.revisions().paper !== revision);
+      assert.ok((await text()).includes('UPPER.'));
+    } finally { watch.close(); repo.close(); }
+  });
+}
+
+test('conditional includes follow directory symlinks and rewatch the new attributes file', { skip: process.platform === 'win32' && 'requires symlink privileges' }, async () => {
+  const repo = repository();
+  const watch = new PaperWatch({ check: async () => repo.git('check-attr', 'filter', 'main.tex'), debounceMs: 20, intervalMs: 20 });
+  const folder = fs.mkdtempSync(path.join(DATA, 'includes-'));
+  try {
+    for (const name of ['a', 'b']) {
+      const dir = path.join(folder, name);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'attrs'), '*.tex filter=' + name + '\n');
+      repo.git('config', '--file', path.join(dir, 'config'), 'core.attributesFile', path.join(dir, 'attrs'));
+    }
+    fs.symlinkSync('a', path.join(folder, 'current'));
+    repo.git('config', 'includeIf.onbranch:main.path', path.join(folder, 'current', 'config'));
+    await watch.lease('paper', repo.root);
+    assert.match(repo.git('check-attr', 'filter', 'main.tex'), /filter: a/);
+    const change = async (write: () => void, filter: RegExp) => {
+      const before = watch.revisions().paper;
+      write();
+      await until(() => watch.revisions().paper !== before);
+      assert.match(repo.git('check-attr', 'filter', 'main.tex'), filter);
+      assert.ok(watch.generation(repo.root));
+    };
+    fs.symlinkSync('b', path.join(folder, 'next'));
+    await change(() => fs.renameSync(path.join(folder, 'next'), path.join(folder, 'current')), /filter: b/);
+    await change(() => fs.writeFileSync(path.join(folder, 'b', 'attrs'), '*.tex filter=case\n'), /filter: case/);
+    const config = path.join(folder, 'b', 'config');
+    await change(() => fs.writeFileSync(config, ''), /filter: unspecified/);
+    await change(() => repo.git('config', '--file', config, 'core.attributesFile', path.join(folder, 'a', 'attrs')), /filter: a/);
+  } finally { watch.close(); repo.close(); }
+});
+
+for (const rule of ['config', 'info/attributes', 'core.attributesFile']) {
+  test('a symlinked ' + rule + ' follows replacement targets', { skip: process.platform === 'win32' && 'requires symlink privileges' }, async () => {
+    const repo = repository();
+    const watch = new PaperWatch({ check: async () => 'same', debounceMs: 20, intervalMs: 20 });
+    try {
+      const link = rule === 'core.attributesFile' ? path.join(DATA, 'attrs') : path.join(repo.root, '.git', rule);
+      if (rule === 'core.attributesFile') repo.git('config', rule, link);
+      const file = path.join(DATA, 'rules');
+      if (rule === 'config') fs.renameSync(link, file);
+      else fs.writeFileSync(file, '');
+      fs.symlinkSync(file, link);
+      await watch.lease('paper', repo.root);
+      const change = async (write: () => void) => {
+        const before = watch.revisions().paper;
+        write();
+        await until(() => watch.revisions().paper !== before);
+        assert.ok(watch.generation(repo.root));
+      };
+      await change(() => fs.appendFileSync(file, '# edit\n'));
+      fs.copyFileSync(file, file + '.next');
+      fs.symlinkSync(file + '.next', link + '.tmp');
+      await change(() => fs.renameSync(link + '.tmp', link));
+      await change(() => fs.appendFileSync(file + '.next', '# another edit\n'));
+    } finally { watch.close(); repo.close(); }
+  });
+}
+
 test('manual recompile reads disk even when no watcher event arrived', async () => {
   const repo = repository(), manuscripts = new Manuscripts();
   manuscripts.watching = () => 1;
@@ -524,7 +663,11 @@ test('an idle paper runs no Git, and one external edit takes one snapshot', { sk
   const repo = repository(), bin = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-git-shim-')), log = path.join(bin, 'calls.log');
   const real = execFileSync('sh', ['-c', 'command -v git']).toString().trim();
   fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec "${real}" "$@"\n`, { mode: 0o755 });
-  const calls = () => { try { return fs.readFileSync(log, 'utf8').split('\n').filter(Boolean); } catch { return []; } };
+  // Count the command independently of per-invocation Git configuration.
+  const calls = () => {
+    try { return fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(call => call.replace(/^(?:-c \S+ )+/, '')); }
+    catch { return []; }
+  };
   const PATH = process.env.PATH;
   process.env.PATH = bin + path.delimiter + PATH;
   const manuscripts = new Manuscripts(), changes: string[] = [];
@@ -535,7 +678,7 @@ test('an idle paper runs no Git, and one external edit takes one snapshot', { sk
     // The view opened the paper: one snapshot, as before.
     await manuscripts.observe(repo.root, false);
     await settle();
-    watch.lease('paper', repo.root);
+    await watch.lease('paper', repo.root);
     fs.rmSync(log, { force: true });
     await sleep(1500);
     assert.deepEqual(calls(), [], 'an idle paper starts no Git process');
@@ -574,7 +717,7 @@ test('an idle paper runs no Git, and one external edit takes one snapshot', { sk
   }
 });
 
-for (const first of ['state', 'manuscript', 'git']) test(`the first ${first} read leases the paper before the next workspace state`, async () => {
+async function watchedApp() {
   const repo = repository();
   const { Store } = await import('../src/server/store.ts');
   const { Workspace } = await import('../src/server/workspace.ts');
@@ -587,6 +730,358 @@ for (const first of ['state', 'manuscript', 'git']) test(`the first ${first} rea
   const app = await buildApp({ listener: { kind: 'local', port: 7274, publicOrigin: '', owner: '' }, store, workspace, manuscripts, csrf: 'csrf', serialGit: gitQueue(), dist: null, version: 'test', connectReview: async () => review });
   const headers = { host: '127.0.0.1:7274', origin: 'http://127.0.0.1:7274', 'x-papilot-token': 'csrf' };
   const state = async (query = '') => (await app.inject({ method: 'GET', url: '/api/state' + query, headers })).json();
+  const close = async () => { await app.close(); workspace.close(); store.close(); repo.close(); };
+  return { repo, manuscripts, app, headers, state, close, store, review };
+}
+
+function mockMissingIndexCopy(t: TestContext, root: string) {
+  const copy = fs.promises.copyFile;
+  t.mock.method(fs.promises, 'copyFile', async (from: string, to: string) => {
+    if (from === path.join(root, '.git', 'index')) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    return copy(from, to);
+  });
+}
+
+for (const cone of [true, false]) for (const edit of ['delete', 'rename', 'restore', 'untracked']) {
+  test(`observe sparse manuscript ${edit} (${cone ? 'cone' : 'non-cone'})`, async t => {
+    const repo = repository(), manuscripts = new Manuscripts();
+    try {
+      const observe = async () => (await manuscripts.observe(repo.root, false)).split('\0')[0];
+      const file = 'paper/sections/method.tex', added = 'paper/other/new.tex';
+      const write = (name: string, text: string) => {
+        fs.mkdirSync(path.dirname(path.join(repo.root, name)), { recursive: true });
+        repo.write(name, text);
+      };
+      write(file, 'original');
+      repo.git('add', file);
+      repo.git('commit', '-qm', 'Add method');
+      if (cone) repo.git('sparse-checkout', 'set', '--cone', '--sparse-index', 'paper/other');
+      else repo.git('sparse-checkout', 'set', '--no-cone', '/*', '!/paper/sections/');
+      await observe();
+      if (edit === 'delete' || edit === 'rename') repo.git('rm', '--sparse', file);
+      if (edit === 'rename') {
+        write(added, 'original');
+        repo.git('add', added);
+      }
+      if (edit === 'restore') write(file, 'modified');
+      if (edit === 'untracked') {
+        write('paper/sections/new.tex', 'new');
+        write('paper/sections/ignored.aux', 'ignored');
+      }
+      const check = async () => {
+        const tree = await observe();
+        if (edit === 'restore') assert.equal(repo.git('show', tree + ':' + file), 'modified');
+        else if (edit === 'untracked') {
+          assert.equal(repo.git('show', tree + ':' + file), 'original');
+          assert.equal(repo.git('show', tree + ':paper/sections/new.tex'), 'new');
+          assert.equal(repo.git('ls-tree', tree, 'paper/sections/ignored.aux'), '');
+        } else assert.equal(tree, repo.git('write-tree').trim());
+        repo.git('fsck');
+      };
+      await check();
+      mockMissingIndexCopy(t, repo.root);
+      fs.rmSync(path.join(repo.root, '.git/papilot/working-index'));
+      await check();
+    } finally { repo.close(); }
+  });
+}
+
+for (const mode of ['100755', '120000']) test(`observe restores indexed mode ${mode} after a cached deletion`, async () => {
+  const repo = repository(), manuscripts = new Manuscripts();
+  try {
+    const observe = async () => (await manuscripts.observe(repo.root, false)).split('\0')[0];
+    const file = 'main.tex';
+    if (mode === '100755') {
+      repo.git('config', 'core.filemode', 'false');
+      repo.git('add', '--chmod=+x', file);
+    } else {
+      repo.git('config', 'core.symlinks', 'false');
+      repo.write(file, 'target.tex');
+      const oid = repo.git('hash-object', '-w', file).trim();
+      repo.git('update-index', '--cacheinfo', mode, oid, file);
+    }
+    const expected = repo.git('write-tree').trim();
+    assert.equal(await observe(), expected);
+    fs.unlinkSync(path.join(repo.root, file));
+    assert.equal(repo.git('ls-tree', await observe(), file), '');
+    repo.git('checkout-index', '--', file);
+    for (let pass = 0; pass < 2; pass++) assert.equal(await observe(), expected);
+  } finally { repo.close(); }
+});
+
+test('observe drops cached untracked files when ignore rules change', async () => {
+  const repo = repository(), manuscripts = new Manuscripts();
+  try {
+    const entry = async () => repo.git('ls-tree', (await manuscripts.observe(repo.root, false)).split('\0')[0], 'new.tex');
+    repo.write('new.tex', 'draft');
+    assert.match(await entry(), /new\.tex/);
+    repo.write('.gitignore', 'new.tex\n');
+    assert.equal(await entry(), '');
+    assert.equal(await entry(), '');
+    repo.write('.gitignore', '');
+    assert.match(await entry(), /new\.tex/);
+  } finally { repo.close(); }
+});
+
+for (const staged of [false, true]) test(`observe follows repeated edits with core.ignoreStat (staged ${staged})`, async () => {
+  const repo = repository(), manuscripts = new Manuscripts();
+  try {
+    repo.git('config', 'core.ignoreStat', 'true');
+    await manuscripts.observe(repo.root, false);
+    if (staged) {
+      repo.write('main.tex', 'intermediate');
+      repo.git('add', 'main.tex');
+    }
+    const entries = repo.git('ls-files', '-sv');
+    for (const text of ['first edit', 'final edit on disk']) {
+      repo.write('main.tex', text);
+      const tree = (await manuscripts.observe(repo.root, false)).split('\0')[0];
+      assert.equal(repo.git('show', tree + ':main.tex'), text);
+      assert.equal(repo.git('ls-files', '-sv'), entries);
+    }
+  } finally { repo.close(); }
+});
+
+test('observe follows staged executable changes with a cached index and core.filemode=false', async () => {
+  const repo = repository(), manuscripts = new Manuscripts();
+  try {
+    repo.git('config', 'core.filemode', 'false');
+    await manuscripts.observe(repo.root, false);
+    for (const change of ['+x', '-x']) {
+      repo.git('add', '--chmod=' + change, 'main.tex');
+      const tree = (await manuscripts.observe(repo.root, false)).split('\0')[0];
+      assert.equal(tree, repo.git('write-tree').trim());
+    }
+    repo.git('fsck');
+  } finally { repo.close(); }
+});
+
+for (const staged of [false, true]) test(`observe expands a compressed sparse index (staged executable ${staged})`, async t => {
+  const repo = repository(), manuscripts = new Manuscripts();
+  try {
+    const file = 'paper/sections/method.tex';
+    fs.mkdirSync(path.dirname(path.join(repo.root, file)), { recursive: true });
+    repo.write(file, 'original');
+    repo.git('add', file);
+    repo.git('commit', '-qm', 'Add method');
+    if (staged) {
+      repo.git('config', 'core.filemode', 'false');
+      repo.write(file, 'staged');
+      repo.git('add', '--chmod=+x', file);
+    }
+    const expected = repo.git('write-tree').trim();
+    repo.git('sparse-checkout', 'set', '--cone', '--sparse-index', 'paper/other');
+    assert.match(repo.git('ls-files', '--sparse', '-s'), /^040000 .*\tpaper\/sections\/$/m);
+    const check = async () => {
+      const tree = (await manuscripts.observe(repo.root, false)).split('\0')[0];
+      repo.git('fsck');
+      assert.equal(tree, expected);
+      assert.equal(repo.git('ls-tree', tree, file).split(' ')[0], staged ? '100755' : '100644');
+      assert.equal(repo.git('show', tree + ':' + file), staged ? 'staged' : 'original');
+      assert.equal(fs.existsSync(path.join(repo.root, file)), false);
+    };
+    await check();
+    // Rebuild without either index copy.
+    mockMissingIndexCopy(t, repo.root);
+    fs.rmSync(path.join(repo.root, '.git/papilot/working-index'));
+    await check();
+  } finally { repo.close(); }
+});
+
+for (const kind of ['manual', 'assume', 'combined', 'sparse']) test(`observe retains staged skipped entries when rebuilding the snapshot (${kind})`, async t => {
+  const repo = repository(), manuscripts = new Manuscripts();
+  try {
+    const observe = async () => (await manuscripts.observe(repo.root, false)).split('\0')[0];
+    await observe();
+    repo.write('main.tex', 'staged edit');
+    repo.git('add', 'main.tex');
+    const expected = repo.git('write-tree').trim();
+    if (kind === 'sparse') repo.git('sparse-checkout', 'set', '--no-cone', '/.gitignore');
+    else {
+      if (kind === 'combined' || kind === 'assume') repo.git('update-index', '--assume-unchanged', 'main.tex');
+      if (kind !== 'assume') repo.git('update-index', '--skip-worktree', 'main.tex');
+      fs.unlinkSync(path.join(repo.root, 'main.tex'));
+    }
+    const flags = repo.git('ls-files', '-v', 'main.tex');
+    assert.equal(flags.trim(), (kind === 'assume' ? 'h ' : kind === 'combined' ? 's ' : 'S ') + 'main.tex');
+    assert.equal(await observe(), expected);
+    mockMissingIndexCopy(t, repo.root);
+    assert.equal(await observe(), expected);
+    assert.equal(repo.git('ls-files', '-v', 'main.tex'), flags);
+    assert.equal(fs.existsSync(path.join(repo.root, 'main.tex')), false);
+  } finally { repo.close(); }
+});
+
+test('observe retains absent skipped files across flag changes and a cached snapshot', async () => {
+  const repo = repository(), manuscripts = new Manuscripts();
+  try {
+    const observe = async () => (await manuscripts.observe(repo.root, false)).split('\0')[0];
+    const original = await observe();
+    repo.git('update-index', '--skip-worktree', 'main.tex');
+    fs.unlinkSync(path.join(repo.root, 'main.tex'));
+    assert.equal(await observe(), original);
+    repo.write('main.tex', 'present edit');
+    assert.equal(repo.git('show', await observe() + ':main.tex'), 'present edit');
+    fs.unlinkSync(path.join(repo.root, 'main.tex'));
+    assert.equal(await observe(), original);
+    assert.equal(repo.git('ls-files', '-v', 'main.tex').trim(), 'S main.tex');
+    repo.git('update-index', '--no-skip-worktree', 'main.tex');
+    assert.equal(repo.git('ls-tree', await observe(), 'main.tex'), '');
+  } finally { repo.close(); }
+});
+
+for (const flag of ['', '--assume-unchanged', '--skip-worktree']) {
+  for (const trust of [true, false]) test(`observe detects fixed-mtime rewrites (${flag || 'normal'}, trustctime=${trust})`, async () => {
+    const repo = repository(), manuscripts = new Manuscripts();
+    try {
+      const write = (text: string) => {
+        repo.write('main.tex', text);
+        fs.utimesSync(path.join(repo.root, 'main.tex'), 1_600_000_000, 1_600_000_000);
+      };
+      repo.git('config', 'core.trustctime', String(trust));
+      write('first\n');
+      repo.git('add', 'main.tex');
+      if (flag) repo.git('update-index', flag, 'main.tex');
+      const flags = repo.git('ls-files', '-v');
+      const observe = async () => (await manuscripts.observe(repo.root, false)).split('\0')[0];
+      assert.equal(repo.git('show', await observe() + ':main.tex'), 'first\n');
+      write('other\n');
+      assert.equal(repo.git('show', await observe() + ':main.tex'), 'other\n');
+      assert.equal(repo.git('ls-files', '-v'), flags);
+      assert.equal(repo.git('show', ':main.tex'), 'first\n');
+    } finally { repo.close(); }
+  });
+}
+
+test('pending-sync DELETE requires the displayed revision and notification state', async () => {
+  const { repo, app, headers, store, close } = await watchedApp();
+  try {
+    const pending = { id: 'sync:1', notifyPending: true, note: 'Check second edit', files: ['main.tex'],
+      syncedAt: 1, added: 1, removed: 0, base: 'before', target: 'after', diffSummary: '+edit' };
+    store.saveTask({ id: 't', projectId: 'paper', name: 'target', title: 'Target', instructions: '', worktree: repo.root,
+      threadId: null, turnId: null, model: null, status: 'reviewing', createdAt: 1, updatedAt: 1, feedbackCursor: 0,
+      error: null, review: null, pendingManuscriptSync: pending });
+    const dismiss = async (query: string) => {
+      const response = await app.inject({ method: 'DELETE', url: '/api/tasks/t/pending-sync' + query, headers });
+      assert.equal(response.statusCode, 200);
+      return response.json().pendingManuscriptSync;
+    };
+    for (const query of ['', '?revision=sync%3A1', '?revision=old&notifyPending=true', '?revision=sync%3A1&notifyPending=false']) {
+      assert.deepEqual(await dismiss(query), pending);
+      assert.deepEqual(store.task('t').pendingManuscriptSync, pending);
+    }
+    assert.equal(await dismiss('?revision=sync%3A1&notifyPending=true'), null);
+    assert.equal(store.task('t').pendingManuscriptSync, null);
+  } finally { await close(); }
+});
+
+for (const sparse of [false, true]) test(`state invalidates sync discovery after a receiver merge abort (sparse: ${sparse})`, async () => {
+  const { taskSyncRevision } = await import('../src/web/refresh.ts');
+  const { repo, app, headers, store, close } = await watchedApp();
+  try {
+    fs.mkdirSync(path.join(repo.root, 'excluded'));
+    repo.write('excluded/file.tex', 'outside');
+    repo.git('add', '.');
+    repo.git('commit', '-qm', 'add excluded directory');
+    repo.git('switch', '-qc', 'other');
+    repo.write('main.tex', 'other');
+    repo.git('commit', '-qam', 'other');
+    repo.git('switch', '-q', 'main');
+    repo.write('main.tex', 'ours');
+    repo.git('commit', '-qam', 'ours');
+    for (const id of ['a', 'b', 'c']) {
+      const worktree = fs.mkdtempSync(path.join(DATA, id));
+      repo.git('worktree', 'add', '-q', '--detach', worktree, 'HEAD');
+      store.saveTask({ id, projectId: 'paper', name: id, title: id, instructions: '', worktree,
+        threadId: null, turnId: null, model: null, status: 'reviewing', createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null });
+    }
+    const receiver = store.task('b').worktree;
+    const git = (...args: string[]) => repo.git('-C', receiver, ...args);
+    if (sparse) {
+      git('sparse-checkout', 'set', '--cone', '--sparse-index', 'included');
+      assert.match(git('ls-files', '--sparse', '-s'), /^040000 .*\texcluded\/$/m);
+    }
+    assert.throws(() => git('merge', 'other'));
+    assert.match(git('ls-files', '-u'), /main.tex/);
+    const read = (tag = '') => app.inject({ url: '/api/state?paper=paper', headers: { ...headers, 'if-none-match': tag } });
+    const blocked = await read();
+    const revision = (response: typeof blocked) => taskSyncRevision(response.json(), store.task('a'));
+    assert.ok(revision(blocked));
+    assert.equal((await read(String(blocked.headers.etag))).statusCode, 304);
+    git('merge', '--abort');
+    const recovered = await read(String(blocked.headers.etag));
+    assert.equal(recovered.statusCode, 200);
+    assert.notEqual(revision(recovered), revision(blocked));
+    const manual = await app.inject({ url: '/api/state', headers });
+    assert.equal(revision(manual), revision(recovered));
+    assert.notEqual(blocked.json().taskSyncRevisions.paper, recovered.json().taskSyncRevisions.paper);
+  } finally { await close(); }
+});
+
+test('a sync diff read between a manuscript edit and a quick revert invalidates the open preview', async () => {
+  const { repo, app, headers, state, close, manuscripts, store, review } = await watchedApp();
+  try {
+    const { Repo } = await import('../engine/src/core/git.ts');
+    const { TaskSync } = await import('../engine/src/core/sync.ts');
+    const { syncPreview } = await import('../engine/src/core/sync-diff.ts');
+    const git = new Repo(repo.root);
+    review.get = async () => syncPreview(git, git.rev('HEAD'), await TaskSync.manuscriptTreeAsync(git, ['.']), true);
+    const worktree = fs.mkdtempSync(path.join(DATA, 'target-'));
+    repo.git('worktree', 'add', '-q', '--detach', worktree, 'HEAD');
+    store.saveTask({ id: 't', projectId: 'paper', name: 'target', title: 'Target', instructions: '', worktree,
+      threadId: null, turnId: null, model: null, status: 'reviewing', createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null });
+    const revision = async () => (await state('?paper=paper')).paperRevisions.paper;
+    const diff = async () => {
+      const response = await app.inject({ url: '/api/tasks/t/manuscript-updates?diff=1', headers });
+      assert.equal(response.statusCode, 200, response.body);
+      return response.json().changes[0].diff;
+    };
+    await settle();
+    await revision();
+    await until(() => manuscripts.watching?.(repo.root) !== undefined);
+    repo.write('main.tex', 'first\n');
+    let first = await revision();
+    for (let i = 0; !first && i < 50; i++) { await sleep(100); first = await revision(); }
+    assert.ok(first);
+    repo.write('main.tex', 'other\n');
+    assert.match(await diff(), /\+other/);
+    repo.write('main.tex', 'first\n');
+    let next = first;
+    for (let i = 0; next === first && i < 80; i++) { await sleep(100); next = await revision(); }
+    assert.ok(next > first, 'the settled snapshot must invalidate the intermediate preview');
+    assert.match(await diff(), /\+first/);
+  } finally { await close(); }
+});
+
+test('chat-only state polls report same-size, same-mtime edits with core.trustctime disabled', async () => {
+  const { repo, manuscripts, state, close } = await watchedApp();
+  try {
+    repo.git('config', 'core.trustctime', 'false');
+    const write = (text: string) => {
+      repo.write('main.tex', text);
+      fs.utimesSync(path.join(repo.root, 'main.tex'), 1_600_000_000, 1_600_000_000);
+    };
+    const revision = async () => (await state('?paper=paper')).paperRevisions.paper as number | undefined;
+    await settle();
+    await revision();
+    await until(() => manuscripts.watching?.(repo.root) !== undefined);
+    write('first\n');
+    let first = await revision();
+    const deadline = Date.now() + 5000;
+    while (!first && Date.now() < deadline) { await sleep(100); first = await revision(); }
+    assert.ok(first);
+    write('other\n');
+    let next = first;
+    // The watcher coalesces writes for up to five seconds.
+    for (let i = 0; i < 4 && next === first; i++) { await sleep(2000); next = (await revision()) ?? first; }
+    assert.ok(next > first, 'the chat poll must invalidate its manuscript preview');
+    const [tree] = (await manuscripts.observe(repo.root, false)).split('\0');
+    assert.equal(repo.git('show', tree + ':main.tex'), 'other\n');
+  } finally { await close(); }
+});
+
+for (const first of ['state', 'manuscript', 'git']) test(`the first ${first} read leases the paper before the next workspace state`, async () => {
+  const { repo, manuscripts, app, headers, state, close } = await watchedApp();
   try {
     assert.deepEqual((await state()).paperRevisions, {}, 'nothing is watched until a client shows a paper');
     assert.deepEqual((await state('?paper=unknown')).paperRevisions, {});
@@ -611,7 +1106,7 @@ for (const first of ['state', 'manuscript', 'git']) test(`the first ${first} rea
     manuscripts.emit('change', 'paper');
     assert.equal((await state('?paper=paper')).manuscriptRevision, before + 1);
   } finally {
-    await app.close(); workspace.close(); store.close(); repo.close();
+    await close();
   }
 });
 
@@ -658,7 +1153,7 @@ test('lease readiness waits for overlapping event-driven folder additions', asyn
   }
 });
 
-test('linked worktrees invalidate cached ignore rules when shared info/exclude changes', async () => {
+test('linked worktrees track shared Git configuration, attributes and ignore rules', async () => {
   const repo = repository();
   const worktreeTemp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-wt-')));
   fs.rmSync(worktreeTemp, { recursive: true, force: true });
@@ -710,6 +1205,19 @@ test('linked worktrees invalidate cached ignore rules when shared info/exclude c
     await until(() => checks === 3);
     watchers.get(worktree)!.listener('change', 'appendix.tex');
     await until(() => checks === 4);
+    watchers.get(infoDir)!.listener('change', 'attributes');
+    await until(() => checks === 5);
+    const configChanged = () => watchers.get(path.dirname(infoDir))!.listener('rename', 'config');
+    const folder = fs.realpathSync.native(DATA);
+    repo.git('config', 'core.attributesFile', path.join(folder, 'shared-attributes'));
+    configChanged();
+    await until(() => checks === 6);
+    watchers.get(folder)!.listener('rename', 'shared-attributes');
+    await until(() => checks === 7);
+    repo.git('config', '--unset', 'core.attributesFile');
+    configChanged();
+    await until(() => checks === 8);
+    assert.equal(watchers.has(folder), false, 'an obsolete external watch is closed');
   } finally {
     watch.close();
     await pendingList.catch(() => undefined);
