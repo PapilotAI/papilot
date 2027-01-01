@@ -1,26 +1,32 @@
 import { ResourceProvider } from '../../src/web/resources.tsx';
 import { createRoot } from 'react-dom/client';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createConversation } from '../../src/web/conversation.tsx';
+import type { AnswerDraft } from '../../src/web/question-draft.ts';
 import { ComposerDraft } from '../../src/web/composer.ts';
 import { composerHistory } from '../../src/web/input-history.ts';
 import { browserStorage } from '../../src/web/storage.ts';
 import { mergeTimeline } from '../../src/web/refresh.ts';
 import { t } from '../../src/web/i18n.ts';
 import type { Snapshot, Task, TimelineItem, Skill } from '../../src/shared.ts';
-import { api, command, ready, resource, resourceLink, useHost } from './bridge.ts';
+import { api, command, isSelectedTask, ready, resource, resourceLink, useHost } from './bridge.ts';
 import '../../src/web/style.css';
 import '../../src/web/markdown-rich.css';
 import '../../src/web/note-controls.css';
 import './style.css';
-const { Activity } = createConversation(api);
+const { Activity } = createConversation(api, isSelectedTask);
 function Chat() {
   const data = useHost<{ snapshot: Snapshot; task?: Task; skills: Skill[]; error?: string }>();
   const [items, setItems] = useState<TimelineItem[]>([]), [error, setError] = useState(''), [loading, setLoading] = useState(true), [pausing, setPausing] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const task = data?.task, id = task?.id;
-  const answers = useRef(new Map<string, Record<string, string>>());
-  const composer = useMemo(() => new ComposerDraft('papilot:vscode:task:' + id, browserStorage, () => crypto.randomUUID()), [id]);
+  const answers = useRef(new Map<string, AnswerDraft>());
+  const composers = useRef(new Map<string, ComposerDraft>());
+  useEffect(() => {
+    if (!data?.snapshot) return;
+    const tasks = new Set(data.snapshot.tasks.map(task => task.id));
+    for (const key of composers.current.keys()) if (!tasks.has(key)) composers.current.delete(key);
+  }, [data?.snapshot?.tasks]);
   useEffect(() => { if (Array.isArray(data?.snapshot?.inputHistory)) composerHistory.sync(data.snapshot.inputHistory); }, [data?.snapshot?.inputHistory]);
   const report = (error: unknown) => setError(error instanceof Error ? error.message : String(error));
   useEffect(() => {
@@ -37,6 +43,11 @@ function Chat() {
     return () => { alive = false; clearInterval(timer); };
   }, [id]);
   if (!task || !data) return <main className="empty"><p>{t('Select a task in Papers, or start a new conversation.')}</p><button onClick={() => void command('papilot.newTask').catch(report)}>{t('New task')}</button>{(error || data?.error) && <p role="alert">{error || data?.error}</p>}</main>;
+  let composer = composers.current.get(task.id);
+  if (!composer) {
+    composer = new ComposerDraft('papilot:vscode:task:' + task.id, browserStorage, () => crypto.randomUUID());
+    composers.current.set(task.id, composer);
+  }
   const refresh = () => void ready().catch(report);
   const recover = (action: 'prepare' | 'reconcile') => { setRecovering(true); void api(`/tasks/${task.id}/${action}`, {}).then(refresh).catch(report).finally(() => setRecovering(false)); };
   return <div className="chat-host"><header className="host-toolbar"><strong>{task.title}</strong><button onClick={() => void command('papilot.review').catch(report)}>{t('Review')}</button><button onClick={() => void command('papilot.apply').catch(report)}>{t('Apply')}</button></header>

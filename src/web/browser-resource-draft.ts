@@ -71,6 +71,8 @@ export class BrowserResourceDraft {
   private snapshot = {
     entries: this.entries,
     resources: [] as BrowserResource[],
+    uploading: false,
+    failed: false,
     blocked: false,
     hasImages: false,
     error: '',
@@ -102,10 +104,13 @@ export class BrowserResourceDraft {
     const ready = this.entries
       .filter(entry => !entry.uploading && !entry.error)
       .map(entry => entry.resource);
+    const uploading = this.entries.some(entry => entry.uploading), failed = this.entries.some(entry => !entry.uploading && Boolean(entry.error));
     this.snapshot = {
       entries: this.entries,
       resources: ready,
-      blocked: this.entries.some(entry => entry.uploading || Boolean(entry.error)),
+      uploading,
+      failed,
+      blocked: uploading || failed,
       hasImages: this.entries.some(entry => Boolean(entry.resource.image || entry.file)),
       error: this.error,
     };

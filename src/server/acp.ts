@@ -15,6 +15,7 @@ interface Choice { value: string; name: string; source?: string }
 interface ChoiceGroup { group?: string; name?: string; options: Choice[] }
 interface ConfigOption { id: string; category?: string; currentValue: string; options: (Choice | ChoiceGroup)[] }
 interface Session { sessionId: string; configOptions?: ConfigOption[]; modes?: { availableModes: { id: string }[] }; models?: { currentModelId: string; availableModels: { modelId: string; name: string }[] } }
+interface PermissionOption { optionId: string; kind: string; name?: string }
 interface LiveTurn { turn: Turn; cwd: string; text: string; message: string; tools: Map<string, any>; received: boolean; stopped: boolean }
 // Some agents report every tool as kind "other" (DeepSeek Harness), so shell
 // commands and file edits are also recognized by the tool's name.
@@ -186,7 +187,7 @@ export class AcpAgent extends Adapter {
   private starting: Promise<void> | null = null;
   private sequence = 0;
   private pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>();
-  private approvals = new Map<string, { rpcId: string | number; turn: Turn; options: { optionId: string; kind: string; name?: string }[]; question: boolean }>();
+  private approvals = new Map<string, { rpcId: string | number; turn: Turn; options: PermissionOption[]; question: boolean }>();
   private live = new Map<string, LiveTurn>();
   private sessions = new Map<string, Session>();
   private capabilities: any = {};
@@ -573,8 +574,16 @@ export class AcpAgent extends Adapter {
     const tool = { ...live.tools.get(update.toolCallId), ...update };
     const file = tool.locations?.[0]?.path || tool.rawInput?.file_path || tool.rawInput?.path;
     const edit = toolKind(tool) === 'edit';
-    const options = message.params.options || [];
-    const question = options.filter((option: any) => option.kind === 'allow_once').length > 1;
+    const offered: PermissionOption[] = message.params.options || [];
+    const question = offered.filter(option => option.kind === 'allow_once').length > 1;
+    const options = question ? offered.filter(option => option.kind === 'allow_once' || option.kind === 'reject_once')
+      .map(option => ({ ...option, name: option.name?.trim() || option.optionId.trim() })) : offered;
+    // ACP selects a permission ID. Compare labels as the plain-text
+    // buttons display them, including whitespace collapsing.
+    if (question && (options.some(option => !option.name) || new Set(options.map(option => option.name?.replace(/\s+/g, ' '))).size !== options.length)) {
+      this.send({ id: message.id, result: { outcome: { outcome: 'cancelled' } } });
+      return;
+    }
     this.approvals.set(id, { rpcId: message.id, turn: live.turn, options, question });
     if (question) {
       // A question arrives as a permission request with several one-time
@@ -582,8 +591,8 @@ export class AcpAgent extends Adapter {
       // text, and a one-time rejection is its Skip choice. An ACP permission
       // answer can only select an option, never carry free text.
       const asked = (tool.content || []).map((part: any) => part.type === 'content' && part.content?.type === 'text' ? part.content.text : '').filter(Boolean).join('\n');
-      this.emit('request', { id, method: 'item/tool/requestUserInput', params: { threadId: live.turn.threadId, turnId: live.turn.id,
-        questions: [{ id: 'choice', question: asked || tool.title || `${this.name} needs your input.`, isOther: false, options: options.filter((option: any) => option.kind === 'allow_once' || option.kind === 'reject_once').map((option: any) => ({ label: option.name || option.optionId })) }] } });
+      this.emit('request', { id, method: 'item/tool/requestUserInput', params: { threadId: live.turn.threadId, turnId: live.turn.id, itemId: `${live.turn.id}:${tool.toolCallId}`,
+        questions: [{ id: 'choice', question: asked || tool.title || `${this.name} needs your input.`, isOther: false, literalOptions: true, options: options.map(option => ({ label: option.name })) }] } });
       return;
     }
     const paths = [
@@ -600,7 +609,7 @@ export class AcpAgent extends Adapter {
     const kind = result?.decision === 'accept' ? 'allow_once' : result?.decision === 'decline' ? 'reject_once' : null;
     const answer = result?.answers?.choice?.answers?.[0];
     const option = wait.question
-      ? wait.options.find(option => (option.kind === 'allow_once' || option.kind === 'reject_once') && (option.name || option.optionId) === answer)
+      ? wait.options.find(option => option.name === answer)
       : wait.options.find(option => option.kind === kind);
     this.approvals.delete(String(id));
     this.send({ id: wait.rpcId, result: { outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' } } });

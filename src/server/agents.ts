@@ -10,7 +10,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AccountInfo, ModelInfo, Options, PermissionResult, SDKMessage, SDKRateLimitInfo, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { agyEnvironment, isAgySignedOut, listAgyModels, type AgyModel } from '../../bin/agy-cli.mjs';
-import { AGENT_NAMES, type TaskPermissions, type TaskPermissionOption } from '../shared.ts';
+import { AGENT_NAMES, isSecretQuestion, type AgentQuestion, type TaskPermissions, type TaskPermissionOption } from '../shared.ts';
 import { DATA, ROOT } from './paths.ts';
 import { readInlineImage } from './attachments.ts';
 import { ClaudeText } from './claude-text.ts';
@@ -132,6 +132,10 @@ export abstract class Adapter extends EventEmitter implements AgentRuntime {
   }
 }
 
+// Claude and Papilot Writer take one string per question, with several
+// selections separated by commas.
+export const answerText = (answers: unknown) => (Array.isArray(answers) ? answers : []).map(answer => String(answer ?? '').trim()).filter(Boolean).join(', ');
+
 // Tool calls shown in the conversation: commands, file edits, and the rest by name.
 export function toolItem(id: string, name: string, input: Record<string, any>): Item {
   const file = input.file_path || input.notebook_path || input.Path || input.TargetFile || input.AbsolutePath;
@@ -204,6 +208,128 @@ export const CLAUDE_CLI_MODELS = [
   { model: 'sonnet', displayName: 'Sonnet', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
   { model: 'haiku', displayName: 'Haiku', efforts: [] },
 ];
+type ClaudeQuestion = Omit<AgentQuestion, 'id'> & { id?: string };
+
+// Match the entire declaration, including public questions, before deciding
+// which answers are still unaccounted for. A renamed prompt may also move.
+function reconcilePrivacy(declared: ClaudeQuestion[], questions: ClaudeQuestion[], indices: Set<number>) {
+  const remaining = new Set(declared.keys()), available = new Set(questions.keys());
+  for (const field of ['id', 'question', 'header'] as const) {
+    const unique = (list: ClaudeQuestion[], unmatched: Set<number>) => {
+      const identities = new Map<string, number | null>();
+      for (const i of unmatched) {
+        const value = list[i][field];
+        if (value) identities.set(value, identities.has(value) ? null : i);
+      }
+      return identities;
+    };
+    const candidates = unique(questions, available);
+    for (const [value, index] of unique(declared, remaining)) {
+      const match = candidates.get(value);
+      if (index == null || match == null) continue;
+      remaining.delete(index);
+      available.delete(match);
+      if (isSecretQuestion(declared[index])) indices.add(match);
+    }
+  }
+  if ([...remaining].some(i => isSecretQuestion(declared[i]))) {
+    for (const i of available) indices.add(i);
+  }
+  questions.forEach((q, i) => { if (!q.id && !q.question && !q.header) indices.add(i); });
+}
+
+export const PRIVATE_TURN_FAILURE = { error: 'Error details are hidden to protect a private answer.' };
+
+class ClaudeTools {
+  readonly items = new Map<string, { name: string; item: Item }>();
+  readonly questions = new Map<string, { requestId: string; questions: ClaudeQuestion[]; indices: Set<number> }>();
+  private readonly known = new Set<string>();
+  private readonly secret = new Set<string>();
+  private readonly parents = new Map<string, string>();
+  private readonly declarations = new Map<string, ClaudeQuestion[][]>();
+  private readonly diagnostics = new Map<string, string>();
+
+  constructor(private redact: (id: string, text: string) => void) {}
+
+  get privateTurn() { return this.secret.size > 0; }
+
+  // An enclosing Agent can repeat a failed question's diagnostic. Either a
+  // declaration or a result may be the first event to identify its parent.
+  observe(id: string, parent?: string | null) {
+    const fresh = !this.known.has(id);
+    this.known.add(id);
+    if (parent) {
+      this.known.add(parent);
+      this.parents.set(id, parent);
+      if (this.secret.has(id)) this.protect(parent);
+    }
+    return fresh;
+  }
+
+  private protect(id: string | undefined) {
+    while (id && !this.secret.has(id)) {
+      this.secret.add(id);
+      this.diagnostics.delete(id);
+      // The SDK may identify a question or an ancestor after its failure.
+      this.redact(id, this.toolLabel(id));
+      id = this.parents.get(id);
+    }
+    for (const [id, label] of this.diagnostics) this.redact(id, label);
+    this.diagnostics.clear();
+  }
+
+  // Either SDK event can arrive first. Keep callback identities until the
+  // turn ends, even after respond() removes the approval.
+  request(id: string, requestId: string, questions: ClaudeQuestion[]) {
+    const indices = new Set<number>();
+    questions.forEach((q, i) => { if (isSecretQuestion(q)) indices.add(i); });
+    for (const declared of this.declarations.get(id) ?? []) reconcilePrivacy(declared, questions, indices);
+    this.questions.set(id, { requestId, questions, indices });
+    if (indices.size) this.protect(id);
+    return indices;
+  }
+
+  declare(id: string, declared: ClaudeQuestion[]) {
+    if (!declared.some(isSecretQuestion)) return;
+    const known = this.declarations.get(id) ?? [];
+    known.push(declared);
+    this.declarations.set(id, known);
+    this.protect(id);
+    const request = this.questions.get(id);
+    if (!request) return;
+    const before = request.indices.size;
+    reconcilePrivacy(declared, request.questions, request.indices);
+    if (request.indices.size > before) return { requestId: request.requestId, indices: [...request.indices] };
+  }
+
+  diagnostic(error: string) { return this.privateTurn ? PRIVATE_TURN_FAILURE.error : error; }
+
+  trackDiagnostic(id: string, label = PRIVATE_TURN_FAILURE.error) {
+    if (this.privateTurn) this.redact(id, label);
+    else this.diagnostics.set(id, label);
+  }
+
+  private toolLabel(id: string) {
+    return this.questions.has(id) || this.declarations.has(id) ? 'AskUserQuestion' : 'Agent';
+  }
+
+  redactedTool(item: Item, name: string, status: string): Item | undefined {
+    const { id, type } = item;
+    if (this.secret.has(id)) {
+      const text = this.toolLabel(id);
+      return { id, type: 'toolCall', status, text, privateDelegate: text === 'Agent' };
+    }
+    // A sibling tool can repeat an answer in its target or failure. Hide
+    // targets from the start of a private call and remember earlier failures
+    // by their safe tool name in case privacy is declared later.
+    if (!this.privateTurn) {
+      if (status === 'failed') this.trackDiagnostic(id, name);
+      return;
+    }
+    if (status === 'completed') return;
+    return { id, type, status, privateToolName: name };
+  }
+}
 interface ClaudeLogin { loggedIn?: boolean; authMethod?: string; apiProvider?: string; email?: string; subscriptionType?: string }
 type Launch = (command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => ChildProcess;
 
@@ -384,7 +510,7 @@ export class ClaudeAgent extends Adapter {
     if (!wait) throw new Error('This request has ended.');
     this.approvals.delete(String(id));
     if (wait.kind === 'question') {
-      const answers = Object.fromEntries(wait.questions.map((question, index) => [question, String(result?.answers?.[index]?.answers?.[0] || '')]));
+      const answers = Object.fromEntries(wait.questions.map((question, index) => [question, answerText(result?.answers?.[index]?.answers)]));
       wait.resolve({ behavior: 'allow', updatedInput: { ...wait.input, answers } });
     } else wait.resolve(result?.decision === 'accept' ? { behavior: 'allow', updatedInput: wait.input } : { behavior: 'deny', message: 'The user declined this action.', interrupt: result?.decision === 'cancel' });
   }
@@ -393,12 +519,47 @@ export class ClaudeAgent extends Adapter {
     if (wait) { this.approvals.delete(String(id)); wait.resolve({ behavior: 'deny', message }); }
   }
   protected run(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[]) { void (this.cli ? this.print(turn, thread, text, effort, images) : this.execute(turn, thread, text, effort, images)); }
+  private turnTools(turn: Turn) {
+    return new ClaudeTools((itemId, text) => this.notify('item/diagnosticPrivacy', { threadId: turn.threadId, turnId: turn.id, itemId, text }));
+  }
+  private turnText(turn: Turn) {
+    return new ClaudeText(itemId => this.notify('item/agentMessage/discard', { threadId: turn.threadId, turnId: turn.id, itemId }));
+  }
+  private publishReplies(turn: Turn, tools: ClaudeTools, texts: ClaudeText) {
+    for (const { id, text, diagnostic } of texts.takeReplies()) {
+      if (diagnostic && !tools.privateTurn) tools.trackDiagnostic(id);
+      this.item(turn, { id, type: 'agentMessage', text: diagnostic ? tools.diagnostic(text) : text });
+    }
+  }
+  private finishClaude(turn: Turn, tools: ClaudeTools, texts: ClaudeText, stopped: boolean, error?: string) {
+    texts.settleRepeats();
+    if (error !== undefined) {
+      for (const id of texts.terminalReplies([error])) tools.trackDiagnostic(id);
+    }
+    // An interruption gives no assurance that the last private reply was
+    // safe. Leave it unpublished unless a prior step already confirmed it.
+    if (!stopped || !tools.privateTurn) this.publishReplies(turn, tools, texts);
+    if (!stopped && error === undefined) return this.finish(turn, 'completed');
+    // A terminal result or exception can end the stream without an
+    // assistant error envelope. Privacy may only be known at this point.
+    if (tools.privateTurn) {
+      for (const { id } of texts.retirePending()) tools.trackDiagnostic(id);
+      for (const [id, { item, name }] of tools.items) {
+        if (item.status === 'inProgress') tools.trackDiagnostic(id, name);
+      }
+    }
+    if (stopped) this.finish(turn, 'interrupted');
+    else {
+      const reason = error || `${this.name} stopped with an error.`;
+      this.finish(turn, 'failed', tools.diagnostic(this.cli ? reason : this.explain(reason)));
+    }
+  }
   // One `claude -p` process per turn, with only documented options. The
   // thread ID is the Claude session ID, so a later turn resumes it.
   private async print(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[]) {
-    let stopped = false, error = '', stderr = '', denied: string[] = [];
+    let stopped = false, error: string | undefined, stderr = '', denied: string[] = [];
     let promptDirectory: string | undefined;
-    const tools = new Map<string, Item>(), texts = new ClaudeText();
+    const tools = this.turnTools(turn), texts = this.turnText(turn);
     try {
       const content: Record<string, unknown>[] = [{ type: 'text', text }];
       for (const file of images) {
@@ -439,12 +600,10 @@ export class ClaudeAgent extends Adapter {
       });
       const code = await new Promise<number | null>((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
       if (denied.length) this.item(turn, { id: `${turn.id}:denied`, type: 'toolCall', status: 'declined', text: `Claude could not use ${[...new Set(denied)].join(', ')}: with claude -p, Papilot cannot ask for approval, so tools requiring approval are declined; managed restrictions also still apply.` });
-      if (stopped) this.finish(turn, 'interrupted');
-      else if (error) this.finish(turn, 'failed', error);
-      else if (code !== 0) this.finish(turn, 'failed', stderr.trim().split('\n').slice(-3).join(' ') || `claude exited with code ${code}.`);
-      else this.finish(turn, 'completed');
+      if (!error && code !== 0) error = stderr.trim().split('\n').slice(-3).join(' ') || `claude exited with code ${code}.`;
+      this.finishClaude(turn, tools, texts, stopped, error);
     } catch (e) {
-      this.finish(turn, stopped ? 'interrupted' : 'failed', stopped ? undefined : e instanceof Error ? e.message : String(e));
+      this.finishClaude(turn, tools, texts, stopped, e instanceof Error ? e.message : String(e));
     } finally {
       if (promptDirectory) fs.rmSync(promptDirectory, { recursive: true, force: true });
     }
@@ -452,8 +611,8 @@ export class ClaudeAgent extends Adapter {
   private async execute(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[]) {
     const abort = new AbortController();
     turn.stop = () => abort.abort();
-    const tools = new Map<string, Item>(), texts = new ClaudeText();
-    let error = '';
+    const tools = this.turnTools(turn), texts = this.turnText(turn);
+    let error: string | undefined;
     try {
       const query = await this.load();
       const options: Options = {
@@ -466,17 +625,30 @@ export class ClaudeAgent extends Adapter {
         settingSources: thread.readOnly ? [] : ['project'], ...this.nativePermissions(thread), ...(thread.readOnly ? { tools: [] } : {}),
         ...(allowed(thread).length ? { allowedTools: allowed(thread) } : {}),
         ...(thread.mcp ? { mcpServers: { papilot: { type: 'stdio' as const, ...thread.mcp } } } : {}),
-        canUseTool: (name, input, { signal, title, decisionReason }) => new Promise<PermissionResult>(resolve => {
+        canUseTool: (name, input, { signal, title, decisionReason, toolUseID }) => new Promise<PermissionResult>(resolve => {
           // Native permissionMode/allowedTools handle automatic approvals.
           // Calls still reaching this callback require a decision, including
           // explicit ask rules and managed approvals in bypassPermissions mode.
           const id = randomUUID(), question = name === 'AskUserQuestion' && Array.isArray(input.questions);
-          const questions = question ? (input.questions as { question: string; header?: string; options?: { label: string; description?: string }[] }[]) : [];
-          this.approvals.set(id, { resolve, input, kind: question ? 'question' : 'tool', questions: questions.map(q => q.question) });
+          const questions = question ? (input.questions as ClaudeQuestion[]) : [];
+          // Positional UI IDs must not hide ambiguous supplied IDs. Claude
+          // keys its answer object by prompt, independently of the header.
+          const ids = questions.flatMap(q => q.id === undefined ? [] : [q.id]);
+          const prompts = questions.map(q => q.question);
+          if (new Set(ids).size !== ids.length || new Set(prompts.map(String)).size !== prompts.length) {
+            resolve({ behavior: 'deny', message: 'Use unique question IDs and distinct question text.' });
+            return;
+          }
+          // The SDK can ask without a top-level tool_use, including from a
+          // subagent. Its result still belongs to the author's answer.
+          tools.observe(toolUseID);
+          if (question) tools.items.set(toolUseID, { name, item: toolItem(toolUseID, name, {}) });
+          const privateIndices = question ? tools.request(toolUseID, id, questions) : undefined;
+          this.approvals.set(id, { resolve, input, kind: question ? 'question' : 'tool', questions: prompts });
           signal.addEventListener('abort', () => { if (this.approvals.delete(id)) { resolve({ behavior: 'deny', message: 'The turn was stopped.' }); this.notify('serverRequest/resolved', { threadId: turn.threadId, requestId: id }); } }, { once: true });
           const shown = toolItem(id, name, input);
           this.emit('request', question
-            ? { id, method: 'item/tool/requestUserInput', params: { threadId: turn.threadId, turnId: turn.id, questions: questions.map((q, index) => ({ id: String(index), header: q.header, question: q.question, options: q.options })) } }
+            ? { id, method: 'item/tool/requestUserInput', params: { threadId: turn.threadId, turnId: turn.id, itemId: toolUseID, questions: questions.map((q, index) => ({ id: String(index), header: q.header, question: q.question, options: q.options, ...(q.multiSelect ? { multiSelect: true } : {}), ...(privateIndices?.has(index) ? { isSecret: true } : {}) })) } }
             : { id, method: shown.type === 'fileChange' ? 'item/fileChange/requestApproval' : 'item/commandExecution/requestApproval', params: { threadId: turn.threadId, turnId: turn.id, reason: title || decisionReason || `${this.name} wants to use ${name}.`, command: shown.type === 'commandExecution' ? shown.command : shown.type === 'fileChange' ? `Edit ${(shown.changes as { path: string }[])[0].path}` : shown.text, ...(shown.type === 'fileChange' ? { paths: (shown.changes as { path: string }[]).map(c => c.path) } : {}) } });
         }),
       };
@@ -492,39 +664,106 @@ export class ClaudeAgent extends Adapter {
         if (!thread.started && 'session_id' in message && message.session_id) { thread.started = true; this.threads.set(turn.threadId, { ...thread, started: true }); }
         this.translate(turn, thread, message, tools, texts, value => { error = value; });
       }
-      this.finish(turn, abort.signal.aborted ? 'interrupted' : error ? 'failed' : 'completed', error ? this.explain(error) : undefined);
+      this.finishClaude(turn, tools, texts, abort.signal.aborted, error);
     } catch (e) {
-      this.finish(turn, abort.signal.aborted ? 'interrupted' : 'failed', abort.signal.aborted ? undefined : this.explain(e instanceof Error ? e.message : String(e)));
+      this.finishClaude(turn, tools, texts, abort.signal.aborted, e instanceof Error ? e.message : String(e));
     }
   }
   protected explain(error: string) { return explain(error); }
-  private translate(turn: Turn, thread: Thread, message: SDKMessage, tools: Map<string, Item>, texts: ClaudeText, fail: (error: string) => void) {
+  private translate(turn: Turn, thread: Thread, message: SDKMessage, tools: ClaudeTools, texts: ClaudeText, fail: (error: string) => void) {
     if (message.type === 'system' && message.subtype === 'init') {
       if (message.effort && thread.model) this.defaults.set(thread.model, message.effort);
     } else if (message.type === 'stream_event' && !message.parent_tool_use_id) {
       const event = message.event as { type: string; index?: number; message?: { id: string }; delta?: { type: string; text?: string } };
-      if (event.type === 'message_start' && event.message) texts.current = event.message.id;
-      if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) {
-        this.notify('item/agentMessage/delta', { threadId: turn.threadId, turnId: turn.id, itemId: texts.delta(event.index ?? 0, event.delta.text), delta: event.delta.text });
+      if (event.type === 'message_start' && event.message) texts.startMessage(event.message.id);
+      if (event.type === 'message_stop') texts.settleRepeats();
+      if (event.type === 'content_block_start' || event.type === 'content_block_stop') {
+        texts.blockBoundary(event.index ?? 0, event.type === 'content_block_stop');
       }
-    } else if (message.type === 'assistant' && !message.parent_tool_use_id) {
+      if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) {
+        // A private reply can turn out to be a diagnostic even after its
+        // final envelope. Wait for the tool call or the turn outcome.
+        const { id: itemId, delta } = texts.delta(event.index ?? 0, event.delta.text);
+        if (delta && !tools.privateTurn) this.notify('item/agentMessage/delta', { threadId: turn.threadId, turnId: turn.id, itemId, delta });
+      }
+      if (!tools.privateTurn) this.publishReplies(turn, tools, texts);
+    } else if (message.type === 'assistant') {
+      const diagnostic = Boolean(message.error || ('error' in message.message && message.message.error));
+      const processText = !message.parent_tool_use_id && !(diagnostic && message.uuid && texts.isDiagnosticReplay(message.uuid));
+      const group = Symbol();
+      let sawText = false, freshText = false;
       message.message.content.forEach((block, index) => {
-        if (block.type === 'text' && block.text.trim()) this.item(turn, { id: texts.complete(message.message.id, index, block.text, message.uuid), type: 'agentMessage', text: block.text });
-        else if (block.type === 'tool_use') { const item = toolItem(block.id, block.name, block.input as Record<string, any>); tools.set(block.id, item); this.item(turn, item, false); }
+        if (block.type === 'text' && processText) {
+          if (!block.text.trim()) { texts.discardBlank(message.message.id, index); return; }
+          const { replayed } = texts.complete(message.message.id, index, block.text, message.uuid, diagnostic, group);
+          sawText = true;
+          freshText ||= !replayed;
+          if (!tools.privateTurn) this.publishReplies(turn, tools, texts);
+        } else if (block.type === 'tool_use') {
+          const input = block.input as Record<string, any>;
+          const fresh = tools.observe(block.id, message.parent_tool_use_id);
+          if (block.name === 'AskUserQuestion' && Array.isArray(input.questions)) {
+            const update = tools.declare(block.id, input.questions);
+            if (update) this.notify('item/tool/questionPrivacy', { threadId: turn.threadId, turnId: turn.id, itemId: block.id, ...update });
+          }
+          if (message.parent_tool_use_id) return;
+          // A result may have settled the callback before the declaration.
+          const previous = tools.items.get(block.id)?.item;
+          if (previous && previous.status !== 'inProgress') return;
+          // A delayed declaration (including one after a callback) is
+          // metadata for the same step, not evidence that a reply is safe.
+          if (fresh && !diagnostic) this.publishReplies(turn, tools, texts);
+          const raw = toolItem(block.id, block.name, input);
+          const item = tools.redactedTool(raw, block.name, 'inProgress') ?? raw;
+          tools.items.set(block.id, { name: block.name, item });
+          this.item(turn, item, false);
+        }
       });
-    } else if (message.type === 'user' && !message.parent_tool_use_id && Array.isArray(message.message.content)) {
+      // A textless error or any fresh block supersedes unmatched streams.
+      // Only an entirely replayed diagnostic leaves a retry intact.
+      if (diagnostic && processText && (!sawText || freshText)) {
+        for (const { id, text } of texts.retirePending()) {
+          if (!text.trim()) continue;
+          tools.trackDiagnostic(id);
+          if (!tools.privateTurn) this.item(turn, { id, type: 'agentMessage', text });
+        }
+      }
+    } else if (message.type === 'user' && Array.isArray(message.message.content)) {
       for (const block of message.message.content) {
-        if (block.type !== 'tool_result' || !tools.has(block.tool_use_id)) continue;
-        const item = tools.get(block.tool_use_id)!, output = typeof block.content === 'string' ? block.content : (block.content || []).map(part => part.type === 'text' ? part.text : '').join('\n');
-        this.item(turn, { ...item, status: block.is_error ? 'failed' : 'completed', ...(item.type === 'commandExecution' ? { aggregatedOutput: output.slice(-40000) } : {}) });
+        if (block.type !== 'tool_result') continue;
+        tools.observe(block.tool_use_id, message.parent_tool_use_id);
+        if (message.parent_tool_use_id && !tools.questions.has(block.tool_use_id)) continue;
+        const tool = tools.items.get(block.tool_use_id);
+        if (!tool) continue;
+        const { item, name } = tool;
+        const status = block.is_error ? 'failed' : 'completed';
+        tool.item = { ...item, status };
+        const redacted = tools.redactedTool(item, name, status);
+        if (redacted) { this.item(turn, redacted); continue; }
+        const output = typeof block.content === 'string' ? block.content : (block.content || []).map(part => part.type === 'text' ? part.text : '').join('\n');
+        const detail = item.type === 'toolCall' && block.is_error ? output.slice(-40000) : '';
+        this.item(turn, { ...item, status, ...(item.type === 'commandExecution' ? { aggregatedOutput: output.slice(-40000) } : {}), ...(detail ? { detail } : {}) });
       }
     } else if (message.type === 'rate_limit_event') {
       if (message.rate_limit_info.rateLimitType) this.rateLimits.set(message.rate_limit_info.rateLimitType, message.rate_limit_info);
       this.notify('account/rateLimits/updated', {});
     } else if (message.type === 'result') {
       this.reportResultUsage(turn, thread, message);
-      if (message.subtype !== 'success') fail(message.errors?.join(' ') || `${this.name} stopped with an error.`);
-      else if (message.is_error) fail(message.result || `${this.name} stopped with an error.`);
+      texts.settleRepeats();
+      if (message.subtype === 'success' && !message.is_error) {
+        this.publishReplies(turn, tools, texts);
+        return;
+      }
+      // A normal assistant envelope can turn out to be the terminal error.
+      // Match before explain() rewrites it and before a late privacy declaration.
+      const result = 'result' in message && typeof message.result === 'string' ? message.result : '';
+      const errors = message.subtype !== 'success' && message.errors?.length ? message.errors : [result];
+      const error = errors.join(' ');
+      for (const id of texts.terminalReplies([...errors, error])) tools.trackDiagnostic(id);
+      // The SDK can still throw a different terminal error after a result.
+      // Keep private replies buffered until finishClaude classifies it.
+      if (!tools.privateTurn) this.publishReplies(turn, tools, texts);
+      fail(error || `${this.name} stopped with an error.`);
     }
   }
   private reportResultUsage(turn: Turn, thread: Thread, message: any) {

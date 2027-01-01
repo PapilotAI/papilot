@@ -347,6 +347,31 @@ test('Papilot Writer runs a turn on Pi: map first, approvals through Papilot, ch
   } finally { faux.unregister(); }
 });
 
+test('each question of Papilot Writer names the tool call that asked it', { timeout: 60000 }, async () => {
+  const dir = paper(), ai = await import('@mariozechner/pi-ai'), { AuthStorage } = await import('@mariozechner/pi-coding-agent');
+  const faux = ai.registerFauxProvider({ provider: 'faux-ask', models: [{ id: 'writer', reasoning: false }] });
+  const asks = ['Which section?', 'What tone?'].map(question => ai.fauxToolCall('ask_author', { questions: [{ question }] }));
+  faux.setResponses([ai.fauxAssistantMessage(asks, { stopReason: 'toolUse' }), ai.fauxAssistantMessage('Thanks.')]);
+  try {
+    class Writer extends WriterAgent { available() { return [faux.getModel()] as never; } async refreshModels() {} }
+    const agent = new Writer({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'papilot writer data ')), auth: AuthStorage.inMemory({ 'faux-ask': { type: 'api_key', key: 'test' } }) });
+    const asked: any[] = [], items: any[] = [];
+    agent.on('request', request => {
+      if (request.method === 'item/tool/requestUserInput') asked.push(request.params);
+      setImmediate(() => agent.respond(request.id, request.method === 'item/tool/call' ? { success: false, contentItems: [] } : { answers: { 0: { answers: ['Any'] } } }));
+    });
+    const done = new Promise<any>(resolve => agent.on('notification', note => { if (note.method === 'item/started') items.push(note.params.item); if (note.method === 'turn/completed') resolve(note.params.turn); }));
+    await agent.start();
+    const { thread } = await agent.request('thread/start', { cwd: dir, developerInstructions: 'Task instructions.' });
+    await agent.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: 'Ask me.' }], model: 'faux-ask/writer' });
+    const turn = await done;
+    assert.equal(turn.status, 'completed', turn.error?.message);
+    assert.deepEqual(asked.map(params => [params.questions[0].question, params.itemId]), [['Which section?', asks[0].id], ['What tone?', asks[1].id]]);
+    for (const call of asks) assert.ok(items.some(item => item.id === call.id), 'the id is the one its line in the conversation has');
+    agent.close();
+  } finally { faux.unregister(); }
+});
+
 test('models come from each provider\'s own list, with Pi\'s entries only as templates', async () => {
   const ai = await import('@mariozechner/pi-ai');
   const { listModels, fromList } = await import('../src/server/writer/models.ts');

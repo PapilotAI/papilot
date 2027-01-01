@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { AgentSession, AgentSessionEvent, AuthStorage, ExtensionFactory, ModelRegistry, ToolDefinition } from '@mariozechner/pi-coding-agent';
 import type { Api, ImageContent, Model } from '@mariozechner/pi-ai';
 import type { TaskPermissionOption, TaskPermissions } from '../../shared.ts';
-import { Adapter, type Item, type Thread, type Turn } from '../agents.ts';
+import { Adapter, answerText, type Item, type Thread, type Turn } from '../agents.ts';
 import { readInlineImage } from '../attachments.ts';
 import { AUTH_FILE, GATEWAY_PROVIDER, WRITER_DIR, WriterCredentials, isCustomProvider, isGatewayProvider, customModelUnavailable } from './auth.ts';
 import { BROWSER_CHARTER, CHARTER, COMPACTION } from './charter.ts';
@@ -251,7 +251,7 @@ export class WriterAgent extends Adapter {
     if (wait.kind === 'approval') {
       wait.resolve(result?.decision === 'accept');
       if (result?.decision === 'cancel') wait.turn.stop();
-    } else if (wait.kind === 'question') wait.resolve(Array.from({ length: wait.count || 0 }, (_, index) => String(result?.answers?.[index]?.answers?.[0] ?? result?.answers?.[String(index)]?.answers?.[0] ?? '')));
+    } else if (wait.kind === 'question') wait.resolve(Array.from({ length: wait.count || 0 }, (_, index) => answerText(result?.answers?.[index]?.answers)));
     else wait.resolve({ success: Boolean(result?.success), text: (result?.contentItems || []).map((item: { text?: string }) => item.text || '').join('\n') });
   }
   reject(id: string | number, message: string) {
@@ -292,8 +292,8 @@ export class WriterAgent extends Adapter {
       fetch: this.options.fetch,
       approve: (request: Approval, signal) => this.send(turn(), 'approval', request.kind === 'command' ? 'item/commandExecution/requestApproval' : 'item/fileChange/requestApproval',
         { reason: `${request.title}. ${request.reason}`, command: request.kind === 'command' ? request.command : request.title }, false, signal),
-      ask: (questions: Question[], signal) => this.send<string[]>(turn(), 'question', 'item/tool/requestUserInput',
-        { questions: questions.map((q, index) => ({ id: String(index), header: q.header || 'Question', question: q.question, options: q.options, isOther: true })) }, [], signal, questions.length),
+      ask: (questions: Question[], signal, callId) => this.send<string[]>(turn(), 'question', 'item/tool/requestUserInput',
+        { itemId: callId, questions: questions.map((q, index) => ({ id: String(index), header: q.header || 'Question', question: q.question, options: q.options, ...(q.multiSelect ? { multiSelect: true } : {}), isOther: true })) }, [], signal, questions.length),
       papilot: (tool, args, signal, callId) => this.send(turn(), 'tool', 'item/tool/call', { callId: callId || randomUUID(), tool, arguments: args }, { success: false, text: 'The turn stopped before Papilot answered.' }, signal),
       ...(browserConfig && live.projectId
         ? {
