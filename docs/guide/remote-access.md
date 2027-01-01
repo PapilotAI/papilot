@@ -66,11 +66,21 @@ tailscale serve --bg --https=8443 http://127.0.0.1:7274
 - **macOS background sleep**: `papilot service install` runs under `caffeinate -i` after user login so the Mac does not idle-sleep mid-task (`papilot service stop` stops it; logs are in `~/.papilot/service.log` and `service.error.log`).
 - **SSH port forwarding (laptop-to-workstation without Tailscale)**: run `ssh -N -L 7274:127.0.0.1:7274 user@your-host` on your client machine and open `http://localhost:7274`.
 
+## Add Papilot to your home screen
+
+After the workspace opens on your phone or tablet, add it to the home screen. Papilot then opens in its own window without the browser's address bar.
+
+- **iPhone and iPad**: in Safari, tap **Share** (under **⋯** in the compact tab bar), then **Add to Home Screen**, and keep **Open as Web App** on.
+- **Android**: in Chrome, open the **⋮** menu, tap **Add to home screen**, then **Install**.
+- **Computers**: Chrome and Edge show an install icon in the address bar, for example when you open a headless server through Papilot Connect. If it is not there yet, install from the browser menu: **Cast, save, and share** in Chrome, **Apps** in Edge.
+
+The installed app opens Papilot on the computer you installed it from and needs that computer to be online, since your papers and tasks stay there. On Android, Chrome installs Papilot only over HTTPS (Tailscale Serve with `--https`, or Papilot Connect); over the tailnet HTTP fallback it can only add a shortcut that opens in the browser. On iPhone and iPad, the home-screen app stores its sign-in and browser settings separately from Safari, so Papilot Connect may ask you to sign in inside the app.
+
 ## Reading and reviewing on a phone or tablet
 
 ![Reading, annotating and accepting changes from a phone](../assets/readme-showcase/why-phone.png)
 
 - **Focused tabs**: on narrow screens, **Manuscript** switches between **PDF**, **Notes** and **Git** in the top bar, while a task switches between **Review** and **Chat**.
 - **Thumb-friendly review controls**: the current change's **Accept**, **Reject** and **Comment** bar sits at the bottom of the screen, menus open as bottom sheets, and **Crop margins** (or **Fit** in Review options) trims page margins so body text fills the screen width.
-- **Touch keyboards and notifications**: on touch keyboards, **Enter** inserts a newline so you do not submit half-written instructions accidentally—tap the send arrow to send. Enable **Settings → Notifications** over HTTPS to get push alerts when an agent asks a question or finishes a PDF review.
+- **Touch keyboards and notifications**: on touch keyboards, **Enter** inserts a newline so you do not submit half-written instructions accidentally—tap the send arrow to send. Alerts from **Settings → Notifications** appear in the desktop app and in desktop browsers over HTTPS when an agent asks a question or finishes a PDF review; most phone and tablet browsers, including Papilot on the home screen, do not show them yet.
 - **Verification note**: mobile layouts, bottom sheets, touch selection and Tailscale origin checks are covered by automated browser checks (Chromium and WebKit at 320 px and 390 px); some real-device iOS/Android virtual-keyboard and gesture edge cases remain under ongoing hardware validation.
