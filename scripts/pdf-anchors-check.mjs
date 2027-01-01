@@ -435,6 +435,7 @@ export async function checkPdfAnchors(page, { switchDocument, recompile }) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('.manuscript-view-selector').getByRole('button', { name: 'PDF', exact: true }).click();
   await expect(slots).toBeHidden(); await expect(quickAdd).toBeVisible();
+  await scroll(await readingTop('author'));
   await quickAdd.click(); await expect(menu).toBeVisible();
   assert.equal((await stored()).length, saved.length + 1);
   await menu.locator('.pdf-anchor-row').last().locator('.pdf-anchor-remove').click();
