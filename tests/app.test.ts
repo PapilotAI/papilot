@@ -12,6 +12,7 @@ import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { Manuscripts } from '../src/server/manuscript.ts';
 import { buildApp, gitQueue, type AppOptions } from '../src/server/app.ts';
+import type { Changes } from '../src/server/changes.ts';
 import { Updates } from '../src/server/updates.ts';
 import { Diagnostics } from '../src/server/diagnostics.ts';
 import { OverleafService } from '../src/server/overleaf/service.ts';
@@ -2458,6 +2459,19 @@ const latex = (() => {
   try { execFileSync('latexmk', ['--version'], { stdio: 'ignore' }); execFileSync('pdflatex', ['--version'], { stdio: 'ignore' }); return true; }
   catch { return false; }
 })();
+test('the Uncommitted view serves the last commit\'s PDF too, for side by side', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-changes-pdf-')), files = { after: path.join(dir, 'after.pdf'), before: path.join(dir, 'before.pdf') };
+  fs.writeFileSync(files.after, '%PDF-1.7 working tree'); fs.writeFileSync(files.before, '%PDF-1.7 last commit');
+  const asked: boolean[] = [];
+  const f = await fixture(undefined, {}, { changes: { pdf: (_project: string, _number: number, before?: boolean) => { asked.push(Boolean(before)); return before ? files.before : files.after; } } as unknown as Changes });
+  try {
+    assert.match((await f.local.inject({ url: '/review/thesis/changes/pdf/1', headers: LOCAL })).body, /working tree/);
+    assert.match((await f.local.inject({ url: '/review/thesis/changes/pdf/1?version=before', headers: LOCAL })).body, /last commit/);
+    assert.equal((await f.local.inject({ url: '/review/thesis/changes/pdf/1?version=after', headers: LOCAL })).statusCode, 404);
+    assert.deepEqual(asked, [false, true]);
+  } finally { await f.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('the review page shows each TeX pass of a round\'s new version in the full paper, then the complete PDF', { skip: !latex && 'needs latexmk and pdflatex', timeout: 180000 }, async () => {
   const f = await fixture(), base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-paper-')), root = path.join(base, 'paper');
   const engine = http.createServer((request, response) => {

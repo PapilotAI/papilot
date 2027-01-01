@@ -59,16 +59,6 @@
     "textHash": "3577aa72b63b77273acb38233d297fe782088df81ef3441d3e9a302b6197d290",
     "model": "gemini-4-argon-medium"
   },
-  "All changes are staged": {
-    "revision": "b04a3ccd92ccee97d118f3b7394dce3d8e696c853864844d7330b540eadf87f0",
-    "textHash": "841a40dfcff492f2657bb077e13f8f2a44acfcf9c9eed697ef6079595d3e45c2",
-    "model": "gemini-4-argon-medium"
-  },
-  "All changes are staged.": {
-    "revision": "c8c514b516bfbf1337c14efa1989ecaf4802b13f142c788539813a9fa0277481",
-    "textHash": "f02ad8b5a9281fbec0bffc1bba4bba93ef87f5c8dd6060787ffa29ec217a676d",
-    "model": "gemini-4-argon-medium"
-  },
   "All changes reviewed": {
     "revision": "b98df0d40bc82385144c54eb74ef2d0218cf93fe4373e8483f3fb9a73749e040",
     "textHash": "9021edf8d275e06635805ad93fb5af08bd4a9dd22cdee66e8c9aef949438db55",
@@ -224,11 +214,6 @@
     "textHash": "76db0ef951c1aa47c2ba111c487d709945c362f1e0fe3e14c406715966c972d9",
     "model": "gemini-4-argon-medium"
   },
-  "Commit them when you are ready.": {
-    "revision": "adbd0cdad79215380e794ba5f00e696b2643c21e4de97febe48d77d2aa8c406b",
-    "textHash": "1a6a52d742de84863c1978661d1723eaca9263e867d5c137efb4072b77ab4a83",
-    "model": "gemini-4-argon-medium"
-  },
   "Comparing with the last commit…": {
     "revision": "01992274a767298cc3af031339ada8415a8143e90e237afc01885a59cd0b4a41",
     "textHash": "3248076350a7fbeb5234a59fa929d8732f3657e6a56283738c5d5360be944a39",
@@ -329,11 +314,6 @@
     "textHash": "50201f11ac7a0ee4009f6aa024a61c84509ce376d16fe3fbd6ad72dd857c5716",
     "model": "gemini-4-argon-medium"
   },
-  "Finish or abort the merge in the Git panel before staging or reverting changes.": {
-    "revision": "832c1b6462c6efc40765bfdf03eacf99daa72d36931443a94312da04917efb9e",
-    "textHash": "caad360975b2adfbbf8f136f142a75ecc6c9104285177fc8e13b0e87c5777585",
-    "model": "gemini-4-argon-medium"
-  },
   "Finished": {
     "revision": "b630dc200ae8c99d6c52b0ff261e41705f8389a62065e4e505d04ede57cf2d0c",
     "textHash": "948d392455cc69c46a767464e4956c3e4d974679cc78e201a89e6da81b4d6ef2",
@@ -432,11 +412,6 @@
   "Next undecided": {
     "revision": "4e52720afee012307d38b59e461b7ce9923b2d2d0cdfabeafc240d01e8401df3",
     "textHash": "d85f03361f799e710f06306b49473f5725a6cb0d697106c758049df9798960da",
-    "model": "gemini-4-argon-medium"
-  },
-  "Next unstaged": {
-    "revision": "1c0c888a24d36d3afa954f6adb566e4ea956b05cae9e68f003e69743044e0122",
-    "textHash": "ad46db667205e64e9e0e9339420be2988477a7f9146142278df2ee2c9e7432a4",
     "model": "gemini-4-argon-medium"
   },
   "No PDF comparison": {
@@ -547,11 +522,6 @@
   "PDF from {time}": {
     "revision": "f7c2f6086aa964bf332a1ba442c1435fb9846f886067ca6dd94e9ffe06d58d2f",
     "textHash": "0c1ec64772f91246b22cbf7b67f5b2ae771f3a0d605a6b3648c367ef513b897c",
-    "model": "gemini-4-argon-medium"
-  },
-  "Partly staged": {
-    "revision": "3014fc28760eebe80ccb5a77f246a989fc865eb9b46b25673ab24dfdcdfbe94b",
-    "textHash": "ea5ef1e74b561c0b3574147429fa6ce9488db28a80c4a8987bf3df4436eeba11",
     "model": "gemini-4-argon-medium"
   },
   "Pause this task in Papilot before accepting, rejecting, or undoing changes. You can still add comments.": {
@@ -764,51 +734,6 @@
     "textHash": "97e85e1fa883199dcb2ad4cc864f3b8ba95b8b5e8538d7dfce28b4fda5c68220",
     "model": "gemini-4-argon-medium"
   },
-  "Stage": {
-    "revision": "89f04cfa2dcda977b0a04d037abecd5fafba928db3db0d12c7e74a35ccd603d7",
-    "textHash": "f196e156ba24f7c6074594eb6992611ea90dbb63f1acda763a34e117a481c4a9",
-    "model": "gemini-4-argon-medium"
-  },
-  "Stage all": {
-    "revision": "430b3e622921438e9dfe86c7637d5d6c0d164f0dcf63acb3b4c3f12b5ca07e27",
-    "textHash": "8574af80c267f4fed46295fe3d8882938dd74ab55cdea7918235affcff234b32",
-    "model": "gemini-4-argon-medium"
-  },
-  "Stage all ({n})": {
-    "revision": "6343104d92b2d0134499415c379d4d437c2c06c3f84fd4818e371351f6f2f850",
-    "textHash": "7123ca0bb45df047fce9af541d4434b94fd925c48b53f375f8cadfce2390e691",
-    "model": "gemini-4-argon-medium"
-  },
-  "Stage anyway": {
-    "revision": "16f14366897eac29a3ed421236462437fd9693313f91eccaef83080c3cd1da50",
-    "textHash": "9274c88ef61fca1a80cd9acb50366c43a65e1957b2317a135dd1ffdf8525ffd6",
-    "model": "gemini-4-argon-medium"
-  },
-  "Stage bibliography entries that are not verified?": {
-    "revision": "ef4168fd0c3891be9bb76b13c23c03028336791510cbe412a21fa6a3e742d9d9",
-    "textHash": "ee2e7fe27b8f834fca4828cf82380951e0d4d0b588e231c8672ad7bf7f36fccb",
-    "model": "gemini-4-argon-medium"
-  },
-  "Stage or unstage": {
-    "revision": "41184bfebfe235aaaace1c6d63c29527bb7e9b4c381096b2c4af51e21974e970",
-    "textHash": "016ec4a7cdaf02811cb305d03f3412a412892d01afa4964f1c24c202ab359013",
-    "model": "gemini-4-argon-medium"
-  },
-  "Stage the {n} unstaged change.": {
-    "revision": "c24a4e14b6606d94e596f46aa29dc0b88e6a1d2b064c1b2727b7412d44c46e64",
-    "textHash": "2ec36dc7e1145f67cbb1425111780f00464219504517e0b72d3608df00b1a8e3",
-    "model": "gemini-4-argon-medium"
-  },
-  "Stage the {n} unstaged changes.": {
-    "revision": "cf16a397df9ea7a102d6d255078e259f12aed4cc1270b02bd973cb1c8ff17a7a",
-    "textHash": "2445ed09aab4816d065581bff001e7b46f41ae0b693d18b2ac21f012e42ce748",
-    "model": "gemini-4-argon-medium"
-  },
-  "Staged": {
-    "revision": "6c098bf91a103bb2bf27a4f35c1ffdd93c41578dacc48930fbac37a802f6cdc5",
-    "textHash": "eac623db6036c6acd2a1039f102c96f7c6a0830d6278b0077209352f94be501f",
-    "model": "gemini-4-argon-medium"
-  },
   "Starting": {
     "revision": "a2dc6e11320d68701b3a0574ffec2f62207e93fe16d959e5ff504b39da0ed35b",
     "textHash": "68e2157de0fa01aab1bb7232a71f96878f567f3c26ff330b0d742f924de19ec6",
@@ -984,24 +909,9 @@
     "textHash": "2c6dfa0624629a241c6253e46009e55179b97081fa99b65632178229acb2bab6",
     "model": "gemini-4-argon-medium"
   },
-  "Unstage": {
-    "revision": "3ec96a8525fefce2d44af8b50102aabad1ebc0842e4012419930d2882057d7c3",
-    "textHash": "4da819d2b00098923df859fa0bc55e38795ec7f3d3fcf40e4fece20ebb89ff96",
-    "model": "gemini-4-argon-medium"
-  },
-  "Unstaged": {
-    "revision": "0137c8c690d26065eca6098ede8f8ccd5aea5b0d708937c3e21a628c0a51bd6c",
-    "textHash": "e681a8178f1c6ed294c9dda20b0a6625ba6c98bf2fa33e7cc5febb539573d33b",
-    "model": "gemini-4-argon-medium"
-  },
   "Updating changes…": {
     "revision": "8e65d83affff6976e5fca18678c6652bea0685ce5ab8c6493080a9dc47016969",
     "textHash": "fceb405c44c1d8de33bdc6965878a05743a503f9e48fb5041a630ce963488761",
-    "model": "gemini-4-argon-medium"
-  },
-  "Updating the comparison with your latest edits. You can keep staging and reverting meanwhile.": {
-    "revision": "6f8bc847fd8b605ae5c73804733d0c9d9cf2cf47c590bf74877108874ae8df3d",
-    "textHash": "5f1de69e000551db89c8dc8f153ab723ba607d3012afb183cae9bf82bb6e065f",
     "model": "gemini-4-argon-medium"
   },
   "Verified": {
@@ -1217,11 +1127,6 @@
   "{source} has this work with other details. Compare them below.": {
     "revision": "c8ce81ce9e16ea19a819514983ad77580f343bbf25a7df0200f4d743f63f7487",
     "textHash": "9277f4bbd35302767c7ffab8fa1ad64bb9fcf02489c9e9f75190568bbb16b5cd",
-    "model": "gemini-4-argon-medium"
-  },
-  "{staged} of {total} staged": {
-    "revision": "ef51e7cb2f4f41749349744c7578d69857bc93a03dedfc5d19dd7f21ab921487",
-    "textHash": "c1c1e522c573638e71bc733289184576b9e2a940d82d6deb272472f9b8e56539",
     "model": "gemini-4-argon-medium"
   }
 }

@@ -140,6 +140,10 @@ export function runAsync(
     env?: NodeJS.ProcessEnv;
     timeout?: number;
     output?: (chunk: Buffer) => void;
+    /** Reads the error stream a line at a time, each with its line break; a
+     *  last line that was cut off has none. A line this returns true for is
+     *  kept out of `output` and of the result. */
+    take?: (line: Buffer) => boolean;
     /** Receives the process group's leader, e.g. to pause and resume it. */
     started?: (child: ChildProcess) => void;
     /** Kills the command and everything it started, also while stopped,
@@ -177,8 +181,24 @@ export function runAsync(
       chunks.push(data);
       options.output?.(data);
     };
+    // The two streams are separate pipes, so a line of one is never split by
+    // the other: lines are told apart here, before the streams are merged.
+    const take = options.take;
+    let rest: Buffer[] = [];
+    const lines = (data: Buffer) => {
+      const kept: Buffer[] = [];
+      let from = 0;
+      for (let end = data.indexOf(10); end >= 0; end = data.indexOf(10, from)) {
+        const line = rest.length ? Buffer.concat([...rest, data.subarray(from, end + 1)]) : data.subarray(from, end + 1);
+        rest = [];
+        from = end + 1;
+        if (!take!(line)) kept.push(line);
+      }
+      if (from < data.length) rest.push(data.subarray(from));
+      if (kept.length) receive(kept.length === 1 ? kept[0] : Buffer.concat(kept));
+    };
     child.stdout.on("data", receive);
-    child.stderr.on("data", receive);
+    child.stderr.on("data", take ? lines : receive);
     child.on("error", (error) => {
       clearTimeout(timer);
       reject(error);
@@ -186,6 +206,10 @@ export function runAsync(
     child.on("close", (code) => {
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", cancel);
+      if (rest.length) {
+        const line = Buffer.concat(rest);
+        if (!take!(line)) receive(line);
+      }
       const data = Buffer.concat(chunks);
       if (cancelled) reject(new Cancelled());
       else if (code === 0 && !timedOut) resolve(data);

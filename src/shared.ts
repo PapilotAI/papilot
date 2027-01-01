@@ -71,9 +71,10 @@ export interface UpdateStatus {
 }
 // unsent counts review updates the agent has not received; comments are the
 // ones that ask for a revision. files are the manuscript files this task's
-// accepted changes touched since its last commit, relative to the repository root.
+// accepted changes touched since its last delivery, relative to the repository
+// root. accepted identifies the exact revision even if the file list is unchanged.
 export interface ReviewJob { id?: string; phase: string; status: string; error?: string; details?: string[]; createdAt?: number; options?: { completed: number; total: number }; progress?: Partial<Record<'baseline' | 'revised', Omit<BuildProgress, 'startedAt'>>> }
-export interface ReviewSummary { ready?: number; state: string; round: number | null; counts: Record<string, number>; unsent?: number; comments?: number; files?: string[]; next?: string; job?: ReviewJob | null }
+export interface ReviewSummary { ready?: number; state: string; round: number | null; counts: Record<string, number>; unsent?: number; comments?: number; accepted?: string; files?: string[]; next?: string; job?: ReviewJob | null }
 export interface PendingBuild { requestId: string; job?: string; runs: string[]; sendBack: boolean; restarts: number }
 // previousStatus and previousError are where Check status returns the task
 // once the engine confirms the action.
@@ -84,7 +85,7 @@ export interface PendingReview { returnNote?: Annotation; returnNotes?: Annotati
 // this record for Retry. submitted is saved before the engine is asked, so a
 // task it never saw is deleted without it.
 export interface TaskPreparation { submitted?: boolean }
-export interface TaskCommitReview { token: string; files: string[]; diff: string }
+export interface TaskCommitReview { token: string; files: string[]; diff: string; patches?: { path: string; diff: string }[] }
 export interface TaskReconciliation {
   id: string; round: number; files: string[];
   sourceBase: string; sourceAccepted: string; base: string; ready: boolean;
@@ -148,7 +149,8 @@ export interface Task {
    *  conflict-resolution agent prepared is resolved. */
   mergeReturn?: { agent: AgentId; model: string | null; effort?: string | null; serviceTier?: string; permissions?: TaskPermissions } | null;
   deferred?: boolean;
-  delivery?: { mode: 'workspace' | 'commit' | 'branch'; accepted: string; branch?: string; commit?: string; pending?: boolean } | null;
+  /** from: the tree the accepted changes are measured from, so applied edits can be traced back to the task. */
+  delivery?: { mode: 'workspace' | 'commit' | 'branch'; accepted: string; from?: string; workspaceAccepted?: string; branch?: string; commit?: string; pending?: boolean } | null;
   id: string; projectId: string; name: string; title: string; instructions: string;
   titleSource?: 'prompt' | 'generated' | 'manual'; titleRevision?: number; titleGeneration?: 'pending' | 'failed' | null;
   /** How full the agent's context window was after its latest reply. */
@@ -300,10 +302,10 @@ export interface BuildFailure { error: string; details: string[]; log?: string }
 export interface FeedbackSummary { round: number | null; accepted: number; rejected: number; undone: number; comments: { where: string; text: string }[]; buildError?: boolean }
 export interface Skill { output?: 'annotations'; id: string; name: string; description: string; hint: string; icon?: SkillIcon; source: 'builtin' | 'user' | 'paper' }
 export interface PendingRequest { id: string; taskId: string; method: string; params: Record<string, any>; createdAt: number }
-export type AgentId = 'papilot' | 'pi' | 'codex' | 'claude' | 'antigravity' | 'kimi' | 'cursor' | 'copilot' | 'grok' | 'opencode' | 'qwen' | 'glm' | 'zcode' | 'deepseek' | 'qoder' | 'codebuddy' | 'workbuddy' | 'collaboration' | 'chatgpt';
+export type AgentId = 'papilot' | 'pi' | 'codex' | 'claude' | 'antigravity' | 'kimi' | 'cursor' | 'copilot' | 'grok' | 'opencode' | 'qwen' | 'glm' | 'zcode' | 'deepseek' | 'qoder' | 'codebuddy' | 'workbuddy' | 'omp' | 'collaboration' | 'chatgpt';
 // Every agent Papilot can drive, in menu order. Only the ones found on the host are offered.
-export const AGENT_IDS: AgentId[] = ['papilot', 'pi', 'codex', 'claude', 'cursor', 'copilot', 'grok', 'antigravity', 'kimi', 'glm', 'zcode', 'deepseek', 'qwen', 'opencode', 'qoder', 'codebuddy', 'workbuddy', 'collaboration', 'chatgpt'];
-export const AGENT_NAMES: Record<AgentId, string> = { papilot: 'Papilot Writer', pi: 'Pi', codex: 'Codex', claude: 'Claude', cursor: 'Cursor', copilot: 'Copilot', grok: 'Grok', antigravity: 'Antigravity', kimi: 'Kimi', glm: 'GLM', zcode: 'ZCode', deepseek: 'DeepSeek', qwen: 'Qwen', opencode: 'OpenCode', qoder: 'Qoder', codebuddy: 'CodeBuddy', workbuddy: 'WorkBuddy', collaboration: 'Collaboration mode', chatgpt: 'ChatGPT Pro (web)' };
+export const AGENT_IDS: AgentId[] = ['papilot', 'pi', 'codex', 'claude', 'cursor', 'copilot', 'grok', 'antigravity', 'kimi', 'glm', 'zcode', 'deepseek', 'qwen', 'opencode', 'qoder', 'codebuddy', 'workbuddy', 'omp', 'collaboration', 'chatgpt'];
+export const AGENT_NAMES: Record<AgentId, string> = { papilot: 'Papilot Writer', pi: 'Pi', codex: 'Codex', claude: 'Claude', cursor: 'Cursor', copilot: 'Copilot', grok: 'Grok', antigravity: 'Antigravity', kimi: 'Kimi', glm: 'GLM', zcode: 'ZCode', deepseek: 'DeepSeek', qwen: 'Qwen', opencode: 'OpenCode', qoder: 'Qoder', codebuddy: 'CodeBuddy', workbuddy: 'WorkBuddy', omp: 'omp', collaboration: 'Collaboration mode', chatgpt: 'ChatGPT Pro (web)' };
 export const usesCodex = (id: AgentId) => id === 'codex';
 export const isManualAgent = (id: AgentId | undefined) => id === 'chatgpt';
 // Collaboration mode: a fast router assigns annotations to per-task lanes
@@ -318,8 +320,10 @@ export type BuiltinCollaborationLaneId = 'quick' | 'polish' | 'rigorous' | 'layo
 export const BUILTIN_COLLABORATION_LANES: BuiltinCollaborationLaneId[] = ['quick', 'polish', 'rigorous', 'layout'];
 export const MAX_COLLABORATION_LANES = 8;
 export type CollaborationSlot = 'router' | CollaborationRole | 'judge';
-export type CollaborationWorkerAgent = Exclude<AgentId, 'collaboration' | 'chatgpt'>;
-export const COLLABORATION_WORKERS: CollaborationWorkerAgent[] = AGENT_IDS.filter((id): id is CollaborationWorkerAgent => id !== 'collaboration' && id !== 'chatgpt');
+// A helper may change only its delegated files. omp's own approval rules and path
+// syntax can bypass the requests Papilot checks, so it is not offered as one.
+export type CollaborationWorkerAgent = Exclude<AgentId, 'collaboration' | 'chatgpt' | 'omp'>;
+export const COLLABORATION_WORKERS: CollaborationWorkerAgent[] = AGENT_IDS.filter((id): id is CollaborationWorkerAgent => id !== 'collaboration' && id !== 'chatgpt' && id !== 'omp');
 export interface CollaborationRoute { agent: CollaborationWorkerAgent; model: string | null; effort: string | null; serviceTier?: string | null }
 export type CollaborationRoutes = Record<CollaborationRole, CollaborationRoute | null>;
 export interface CollaborationLane {
@@ -724,7 +728,7 @@ export interface OverleafProjectSummary { id: string; name: string; updatedAt: n
 export interface OverleafComparison { name: string; same: number; overleaf: string[]; local: string[]; different: string[] }
 // staged: the index has changes to this file; unstaged: the working tree has more.
 // index is the staged status where it differs from status, which is the working tree's when it has changes.
-export interface GitFile { path: string; status: string; staged: boolean; unstaged: boolean; lines?: [number, number]; from?: string; index?: string; incoming?: string }
+export interface GitFile { path: string; status: string; staged: boolean; unstaged: boolean; matchesHead?: boolean; lines?: [number, number]; from?: string; index?: string; incoming?: string }
 // merging is a merge in progress, with the files whose conflict markers remain.
 export interface GitStatus { branch: string | null; upstream: string | null; ahead: number; behind: number; files: GitFile[]; head: { hash: string; subject: string; date: number } | null; remote?: boolean; merging?: { head?: string; message: string; conflicts: string[] } | null }
 export interface GitDiff { path: string; diff: string; truncated: boolean }
@@ -760,7 +764,12 @@ export interface ManuscriptBuild { status: 'building' | 'ready' | 'failed'; key?
 // What the last finished build reported. Errors can accompany a usable PDF; warnings are
 // mistakes in the PDF (?? and missing citations); minor problems are
 // typesetting (overfull lines) and package remarks, listed but never counted.
-export type BuildProblemKind = 'error' | 'missing-file' | 'reference' | 'citation' | 'label' | 'glyph' | 'overfull' | 'other';
+// A local file is one the paper was compiled with although Git ignores it,
+// such as a generated figure: no revision holds it, so the PDF shows the
+// copy in the author's folder, however old. `unsettled` says that no build
+// agreed with the ignored files it read, as when a document writes a file
+// only while it is absent.
+export type BuildProblemKind = 'error' | 'missing-file' | 'reference' | 'citation' | 'label' | 'glyph' | 'overfull' | 'local-file' | 'unsettled' | 'other';
 export interface BuildProblem {
   kind: BuildProblemKind; severity: 'error' | 'warning' | 'minor'; message: string;
   key?: string; file?: string; line?: number; end?: number; amount?: number; count?: number;
@@ -826,8 +835,12 @@ export interface PageReadingLayout { gutter: number; spanning: [number, number][
 // The repository's files, as Git sees them, with recognized root documents,
 // other compilable TeX/Typst files, and the one the paper compiles (null when
 // none is chosen yet).
-export interface RepositoryFile { path: string; root?: true; compilable?: true }
+/** `local` marks a file Git ignores that the paper is compiled with. */
+export interface RepositoryFile { path: string; root?: true; compilable?: true; local?: true }
 export interface RepositoryFiles { document: string | null; files: RepositoryFile[]; folders?: string[] }
+/** Offsets are zero-based, with columns in UTF-16 units as in the source editor. */
+export interface ProjectSearchHit { file: string; line: number; column: number; before: string; match: string; after: string }
+export interface ProjectSearchResult { hits: ProjectSearchHit[]; truncated: boolean }
 /** A display-only position; the task's original annotation stays unchanged. */
 export interface InFlightMark { note: Annotation; taskId: string; title: string; status: TaskStatus; ready?: true }
 export interface AnnotationGroupState { id: string; createdAt: number; group: NoteGroup | null; groupInstruction?: string }

@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { PdfDocument } from '../engine/src/render/pdf.ts';
 import { chromium, expect } from './playwright.mjs';
 import { selectOption } from './select.mjs';
 
@@ -26,11 +27,29 @@ const git = (...args) => execFileSync('git', args, { cwd: root, stdio: ['ignore'
 const FILLER = Array.from({ length: 10 }, (_, index) => `Filler sentence ${index + 1} keeps the changes apart.`).join('\n');
 const ORIGINAL = `\\section{Introduction}\nAn opening paragraph that sets the scene.\nIt has a second line of prose.\n\nA separate paragraph about pelicans.\nPelicans glide over the water.\n\n${FILLER}\n\nA closing paragraph.\n`;
 fs.mkdirSync(path.join(root, 'sections'), { recursive: true });
-fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\n\\begin{document}\n\\input{sections/intro}\n\\end{document}\n');
+fs.writeFileSync(path.join(root, 'main.tex'), String.raw`\documentclass{article}
+\begin{document}
+\input{sections/intro}
+
+$\Bigg\langle x \Bigg\rangle$\qquad $A\Bigg\rangle{\scriptscriptstyle i}$
+
+Water H$_2$O and carbon CO$_2$ here.\\
+\raisebox{-4pt}{\Huge F}irst 1\textsuperscript{st} $x_i$
+\end{document}
+`);
 fs.writeFileSync(intro, ORIGINAL);
+fs.writeFileSync(path.join(root, 'appendix.tex'), '\\section{Appendix}\nSee this result. \\label{sec:Appendix} \\label{sec:appendix}\n');
+fs.writeFileSync(path.join(root, 'sections/proof.tex'), '\\section{Proof}\\label{sec:Proof}\n');
 fs.writeFileSync(path.join(root, longName), '% stray null byte\0\n');
 git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost');
-git('add', '.'); git('commit', '-qm', 'Paper');
+const addedFile = path.join(root, 'added.tex');
+fs.writeFileSync(addedFile, '');
+git('add', '.');
+const windowsFile = path.join(root, 'windows.tex');
+const windowsText = Array.from({ length: 200 }, (_, i) => `Line ${i}\r\n`).join('');
+fs.writeFileSync(windowsFile, windowsText);
+git('-c', 'core.autocrlf=false', 'add', 'windows.tex');
+git('commit', '-qm', 'Paper');
 
 const engine = new App(root);
 const reviewServer = createServer(engine);
@@ -52,7 +71,8 @@ const updates = new Updates({ root: process.cwd(), data: process.env.PAPILOT_DAT
 const server = await buildApp({ store, workspace, manuscripts, listener, csrf: 'source-edit-test', serialGit: gitQueue(), dist: path.resolve('dist'), version: '0.9.2', connectReview: async () => review, updates });
 await server.listen({ host: '127.0.0.1', port: 0 }); listener.port = server.server.address().port;
 const origin = `http://127.0.0.1:${listener.port}`;
-const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
+// Exercise the reader's native scrollbar in headless Chromium too.
+const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
 const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
 page.setDefaultTimeout(20000);
 const errors = [];
@@ -67,11 +87,84 @@ const settle = async () => {
 };
 
 try {
-  assert.equal((await settle()).status, 'ready');
+  const initial = await settle();
+  assert.equal(initial.status, 'ready');
   await page.addInitScript(() => { localStorage.setItem('papilot:project', 'paper'); localStorage.setItem('papilot:language', 'en'); });
   await page.goto(origin);
   const word = text => page.locator('.pdf-view .textLayer span', { hasText: text }).first();
   await expect(word('pelicans')).toBeVisible({ timeout: 60000 });
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await page.locator('.pdf-container').focus();
+  const layer = page.locator('.pdf-view .textLayer').first();
+  const checkCopy = async expected => {
+    assert.equal(await page.evaluate(() => document.getSelection().toString()), expected);
+    await page.keyboard.press('ControlOrMeta+c');
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
+  };
+  // Hit-test the printed letters independently of their selection spans.
+  // The small i after the closing delimiter must not shrink the span over A.
+  const pdf = new PdfDocument(manuscripts.pdf('paper', initial.key));
+  try {
+    const sheet = pdf.page(0), frame = await layer.boundingBox();
+    const printed = (formula, letter, fraction = 0.5) => {
+      const line = sheet.lines.find(line => formula.test(line.text));
+      const [left, top, right, bottom] = line.chars.find(char => char.text === letter).rect;
+      return { x: frame.x + (left + right) / 2 * frame.width / sheet.width, y: frame.y + (top + (bottom - top) * fraction) * frame.height / sheet.height };
+    };
+    for (const [formula, letter, fraction] of [[/^\S+x\S+/, 'x', 0.5], [/^A\S+i/, 'A', 0.1]]) {
+      const hit = await word(formula).evaluate((span, { x, y }) => document.elementFromPoint(x, y) === span, printed(formula, letter, fraction));
+      assert.ok(hit, `the selection span covers the printed ${letter} beside a large delimiter`);
+    }
+    for (const [line, expected] of [[/^Water/, 'H2O'], [/^First/, 'First']]) {
+      const { x, y } = printed(line, expected[0]);
+      await page.mouse.dblclick(x, y);
+      await checkCopy(expected);
+    }
+  } finally { pdf.close(); }
+
+  const sentence = 'Water H2O and carbon CO2 here.';
+  for (const [first, last, expected] of [['Water', 'here.', sentence], ['First', 'xi', 'First 1st xi']]) {
+    await layer.evaluate((layer, [first, last]) => {
+      const spans = [...layer.querySelectorAll('span')];
+      const node = text => spans.find(span => span.textContent.trim() === text).firstChild;
+      const selection = document.getSelection(), end = node(last);
+      selection.setBaseAndExtent(node(first), 0, end, end.length);
+    }, [first, last]);
+    await checkCopy(expected);
+  }
+  await page.evaluate(() => document.getSelection().removeAllRanges());
+
+  // Touch selection builds the saved quote from the words under the handles.
+  const touch = await page.context().newCDPSession(page);
+  await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  const middle = async text => {
+    const box = await word(text).boundingBox();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [await middle(/^Water\s*$/)] });
+  await expect(page.locator('.select-handle')).toHaveCount(2);
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [await middle(/^here\.$/)] });
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await shot('script-selection');
+  await page.getByRole('button', { name: 'Add note', exact: true }).click();
+  const touchNote = page.getByRole('textbox', { name: 'Edit note 1', exact: true });
+  await touchNote.fill('Check these formulas.');
+  await touchNote.press('Escape');
+  await expect.poll(() => store.annotations('paper')[0]?.quote).toBe(sentence);
+  await touch.detach();
+  await page.getByRole('toolbar', { name: 'Marking tools' }).getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect.poll(() => store.annotations('paper')).toEqual([]);
+
+  await page.getByRole('button', { name: 'Find in PDF', exact: true }).click();
+  const search = page.getByRole('textbox', { name: 'Search the PDF' });
+  const highlights = page.locator('.pdf-view .textLayer .highlight.selected');
+  for (const query of ['CO2', '1st', 'First', 'xi', 'H2O']) {
+    await search.fill(query);
+    await expect.poll(async () => (await highlights.allTextContents()).join('')).toBe(query);
+  }
+  await shot('script-match');
+  await search.press('Escape');
+
   // The zoom chip keeps one width across percentages, so the toolbar holds still.
   // (The toolbar shows the chip only when there is room for it.)
   const viewport = page.viewportSize();
@@ -98,6 +191,78 @@ try {
   });
   const flashed = () => page.evaluate(() => (window.flashedLines || []).join('\n'));
 
+  // The palette searches unopened files, including literal TeX commands.
+  const paletteInput = page.locator('.command-palette-input');
+  const projectSearch = page.locator('.project-search'), query = projectSearch.locator('input[type=search]');
+  const hits = projectSearch.locator('.project-search-hit');
+  await page.keyboard.press('ControlOrMeta+k');
+  await paletteInput.fill('Search project files');
+  await page.locator('.command-palette-item').filter({ hasText: 'Search project files' }).click();
+  await expect(query).toBeFocused();
+  await expect(projectSearch.getByRole('status')).toContainText('Unsaved changes are not searched.');
+  await query.fill('\\label{sec:');
+  await expect(hits).toHaveCount(3);
+  for (const file of ['appendix.tex', 'sections/proof.tex'])
+    await expect(projectSearch.locator('.project-search-file').filter({ hasText: file })).toBeVisible();
+  await shot('project-search');
+
+  // Keep the previous rows visible until the case-sensitive search returns.
+  const searchRoute = '**/api/projects/paper/files/search', heldSearch = Promise.withResolvers();
+  await page.route(searchRoute, async route => { await heldSearch.promise; await route.continue(); }, { times: 1 });
+  const upper = '\\label{sec:Appendix}', lower = '\\label{sec:appendix}';
+  try {
+    await Promise.all([page.waitForRequest(searchRoute), query.fill(upper)]);
+    await expect(hits).toHaveCount(3);
+    await expect(hits.first()).toBeVisible();
+    await query.press('Enter');
+    await expect(query).toBeFocused();
+  } finally { heldSearch.resolve(); }
+  await expect(hits).toHaveCount(1);
+
+  // The same line has two distinct matches for the lowercase query.
+  await query.fill(lower);
+  await expect(hits).toHaveCount(2);
+  const selectedSource = async value => {
+    await expect(projectSearch).toBeHidden();
+    await expect(tabs.getByRole('tab', { name: 'appendix.tex' })).toHaveAttribute('aria-selected', 'true');
+    await expect(field).toBeFocused();
+    await expect.poll(() => page.evaluate(() => document.getSelection()?.toString())).toBe(value);
+  };
+  await hits.first().click();
+  await selectedSource(upper);
+  await field.press('ControlOrMeta+Shift+f');
+  await expect(query).toHaveValue(lower);
+  await expect(hits.first()).toHaveAttribute('aria-selected', 'true');
+  await query.press('ArrowDown');
+  await expect(hits.nth(1)).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Enter');
+  await selectedSource(lower);
+  await field.press('ControlOrMeta+Shift+f');
+  await expect(hits.nth(1)).toHaveAttribute('aria-selected', 'true');
+  await projectSearch.locator('.project-search-close').click();
+  await field.press('ControlOrMeta+f');
+  await expect(panel.locator('.cm-search input[name=search]')).toBeFocused();
+  await expect(query).toBeHidden();
+  await page.keyboard.press('Escape');
+  await close.click();
+
+  await page.keyboard.press('ControlOrMeta+k');
+  await paletteInput.fill('%\\label{sec:Proof}');
+  await expect(query).toHaveValue('\\label{sec:Proof}');
+  await expect(hits).toHaveCount(1);
+  await expect(hits).toContainText('\\label{sec:Proof}');
+  await projectSearch.locator('.project-search-close').click();
+  const fileMenu = page.locator('.sidebar').getByRole('button', { name: /^Files/ });
+  await fileMenu.click();
+  await page.locator('.repo-search-button').click();
+  await expect(query).toBeFocused();
+  await expect(query).toHaveValue('\\label{sec:Proof}');
+  await query.fill('');
+  await query.press('Backspace');
+  await expect(paletteInput).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(paletteInput).toBeHidden();
+
   // A non-UTF-8 comment can compile successfully but prevents opening the source.
   fs.writeFileSync(intro, Buffer.concat([Buffer.from('% café\n', 'latin1'), Buffer.from(ORIGINAL)]));
   const encodingError = 'Could not read “sections/intro.tex” as UTF-8. Check its encoding in a text editor, then save a UTF-8 copy.';
@@ -108,7 +273,6 @@ try {
   await shot('encoding-error');
   await close.click();
 
-  const fileMenu = page.locator('.sidebar').getByRole('button', { name: /^Files/ });
   await fileMenu.click();
   const files = page.getByRole('list', { name: 'Repository files' });
   const sections = files.getByRole('button', { name: 'sections', exact: true });
@@ -164,6 +328,168 @@ try {
   await page.reload(); await expect(word('pelicans')).toBeVisible({ timeout: 60000 });
   await anchorButton.click(); await expect(anchorRow.locator('.pdf-anchor-page')).toHaveText('2');
   await anchors.press('Escape');
+
+  // Reopen in Uncommitted so the first jump has to load the PDF reader.
+  // It must reach the cursor on page 1 without a second click.
+  await page.getByRole('button', { name: 'Uncommitted', exact: true }).click();
+  await expect(page.locator('.review-frame')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('.review-frame')).toBeVisible();
+  const placeRoute = /\/manuscript\/source\/place\?/;
+  const locate = page.getByRole('button', { name: 'Show LaTeX source in PDF', exact: true });
+  const checkJump = async (action, start, end, number) => {
+    const [request] = await Promise.all([page.waitForRequest(placeRoute), action()]);
+    const range = new URL(request.url()).searchParams;
+    assert.ok(range.get('revision'), 'check the file revision against the PDF');
+    assert.deepEqual([range.get('file'), range.get('start'), range.get('end')], ['sections/intro.tex', String(start), String(end)]);
+    await expect(page.locator(`.page[data-page-number="${number}"] .problem-flash`)).toBeInViewport();
+  };
+  await fileMenu.click();
+  await files.getByRole('button', { name: 'intro.tex', exact: true }).click();
+  await panel.locator('.cm-line', { hasText: 'An opening paragraph' }).click();
+  await checkJump(() => locate.click(), 1, 2, 1);
+  await shot('show-in-pdf-from-changes');
+  await panel.locator('.cm-line', { hasText: 'A separate paragraph' }).click({ position: { x: 20, y: 8 } });
+  await page.keyboard.press('Shift+ArrowDown');
+  await checkJump(() => page.keyboard.press('ControlOrMeta+Shift+Enter'), 6, 8, 2);
+  const pageNumber = page.getByRole('textbox', { name: 'Page number', exact: true });
+  await expect(pageNumber).toHaveValue('2');
+  assert.equal(fs.readFileSync(intro, 'utf8'), movedSource);
+  await shot('show-in-pdf');
+
+  // The phone's source toolbar must reopen the page to show the result.
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await panel.locator('.cm-line', { hasText: 'An opening paragraph' }).click();
+  await shot('locate-phone');
+  await checkJump(() => locate.click(), 1, 2, 1);
+  await shot('located-phone');
+  await expect(pageNumber).toHaveValue('1');
+  await page.getByRole('button', { name: 'Back in PDF', exact: true }).click();
+  await expect(pageNumber).toHaveValue('2');
+  await page.getByRole('button', { name: 'Forward in PDF', exact: true }).click();
+  await expect(pageNumber).toHaveValue('1');
+  await page.setViewportSize(viewport);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await close.click();
+
+  // The source can change after the position arrives but before the PDF does.
+  await page.getByRole('button', { name: 'Uncommitted', exact: true }).click();
+  await expect(page.locator('.review-frame')).toBeVisible();
+  await fileMenu.click();
+  await files.getByRole('button', { name: 'intro.tex', exact: true }).click();
+  await panel.locator('.cm-line', { hasText: 'An opening paragraph' }).click();
+  const download = Promise.withResolvers();
+  const pdfRoute = /\/manuscript\.pdf\?/;
+  await page.route(pdfRoute, async route => { await download.promise; await route.continue(); }, { times: 1 });
+  try {
+    await Promise.all([page.waitForRequest(pdfRoute), locate.click()]);
+    await panel.locator('.cm-line', { hasText: 'A separate paragraph' }).click();
+  } finally { download.resolve(); }
+  await expect(word('opening')).toBeInViewport();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.locator('.problem-flash').count(), 0, 'moving the cursor cancels the queued mark');
+
+  // A separate source window keeps its own toolbar when the workspace narrows.
+  const [popup] = await Promise.all([
+    page.waitForEvent('popup'), tabs.getByRole('button', { name: 'Open in a new window', exact: true }).click(),
+  ]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('.sidebar')).toBeHidden();
+  await checkJump(() => popup.getByRole('button', { name: 'Show LaTeX source in PDF', exact: true }).click(), 6, 7, 2);
+  await page.setViewportSize(viewport);
+  await popup.getByRole('button', { name: 'Move back to the main window', exact: true }).click();
+
+  // Hold the manual lookup while the reader or the author does something else.
+  const delayedJump = async action => {
+    const reply = Promise.withResolvers();
+    const manual = /\/manuscript\/source\/place\?.*revision=/;
+    const hold = async route => { await reply.promise; await route.continue(); };
+    await page.route(manual, hold);
+    const response = page.waitForResponse(manual);
+    try {
+      await Promise.all([page.waitForRequest(manual), locate.click()]);
+      await action();
+    } finally { reply.resolve(); }
+    await (await response).finished();
+    await page.unroute(manual, hold);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+
+  // Page navigation after a source request takes priority over its late reply.
+  await panel.locator('.cm-line', { hasText: 'A separate paragraph' }).click();
+  await expect(page.locator('.problem-flash')).toHaveCount(0);
+  await delayedJump(async () => {
+    await pageNumber.fill('1');
+    await pageNumber.press('Enter');
+    await expect(word('opening')).toBeInViewport();
+  });
+  assert.equal(await page.locator('.problem-flash').count(), 0, 'a late reply must not override page navigation');
+  await expect(pageNumber).toHaveValue('1');
+
+  // A queued automatic mark for a save on page 2 must yield to a manual
+  // request for page 1 even if the new PDF arrives before the manual reply.
+  const savedPdf = Promise.withResolvers();
+  const holdPdf = async route => { await savedPdf.promise; await route.continue(); };
+  await page.route(pdfRoute, holdPdf);
+  try {
+    await watchFlashes();
+    await panel.locator('.cm-line', { hasText: 'A closing paragraph' }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.insertText(' Egrets.');
+    await Promise.all([page.waitForRequest(pdfRoute, { timeout: 60000 }), field.press('ControlOrMeta+s')]);
+    await expect.poll(flashed, { timeout: 30000 }).toContain('Egrets.');
+    await panel.locator('.cm-line', { hasText: 'An opening paragraph' }).click();
+    await delayedJump(async () => {
+      savedPdf.resolve();
+      await expect(word('Egrets')).toBeVisible();
+    });
+    await expect(page.locator('.page[data-page-number="1"] .problem-flash')).toBeInViewport();
+  } finally { savedPdf.resolve(); await page.unroute(pdfRoute, holdPdf); }
+  await expect(page.locator('.problem-flash')).toHaveCount(0);
+  const reader = page.locator('.pdf-container');
+  const dragScrollbar = async () => {
+    const { x, top, bottom } = await reader.evaluate(box => {
+      const bounds = box.getBoundingClientRect();
+      return { x: bounds.right - (bounds.width - box.clientWidth) / 2, top: bounds.top, bottom: bounds.bottom };
+    });
+    await page.mouse.move(x, top + 40);
+    await page.mouse.down();
+    await page.mouse.move(x, bottom - 40, { steps: 6 });
+    await page.mouse.up();
+  };
+  for (const scroll of [
+    async () => { await reader.hover(); await page.mouse.wheel(0, 1600); },
+    dragScrollbar,
+    () => reader.press('Control+End'),
+    // Keep the text layer focused as it is after clicking a page. reader.press would refocus the container.
+    async () => { await word('opening').click(); await page.keyboard.press('Control+End'); },
+  ]) {
+    await reader.press('Home');
+    await expect.poll(() => reader.evaluate(el => el.scrollTop)).toBe(0);
+    await delayedJump(async () => { await scroll(); await expect(pageNumber).toHaveValue('2'); });
+    assert.equal(await page.locator('.problem-flash').count(), 0, 'a late reply must not undo scrolling');
+    await expect(pageNumber).toHaveValue('2');
+  }
+  await delayedJump(async () => {
+    const before = await reader.evaluate(el => el.scrollTop);
+    await reader.press('Shift+Space');
+    await expect.poll(() => reader.evaluate(el => el.scrollTop)).toBeLessThan(before);
+  });
+  assert.equal(await page.locator('.problem-flash').count(), 0, 'a late reply must not undo keyboard scrolling');
+
+  // Changing views while a lookup is in flight must leave the new view open.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const newTask = page.locator('.manuscript-view-selector [data-task-home]');
+  await delayedJump(() => newTask.click());
+  await expect(newTask).toHaveAttribute('aria-pressed', 'true');
+  await page.setViewportSize(viewport);
+  await delayedJump(() => page.getByRole('button', { name: 'Uncommitted', exact: true }).click());
+  await expect(page.locator('.review-frame')).toBeVisible();
+  await page.locator('.pdf-modes').getByRole('button', { name: 'PDF', exact: true }).click();
+  await expect(word('pelicans')).toBeVisible();
+  await close.click();
+
   fs.writeFileSync(intro, movedSource.replace('A separate paragraph about pelicans.\nPelicans glide over the water.\n', ''));
   await manuscripts.written('paper', root); await compiled();
   await expect(page.locator('.pdf-anchor-row')).toContainText('Source unavailable', { timeout: 30000 });
@@ -182,7 +508,6 @@ try {
   // at the click without waiting for it, and the passage flashes once found.
   await rail.getByRole('button', { name: 'Edit source' }).click();
   await watchFlashes();
-  const placeRoute = /\/manuscript\/source\/place\?/;
   let releasePlace;
   const placeHeld = new Promise(resolve => { releasePlace = resolve; });
   await page.route(placeRoute, async route => { await placeHeld; await route.continue(); });
@@ -286,6 +611,9 @@ try {
   await expect(page.getByRole('button', { name: 'Save', exact: true }), 'unsaved changes show as a mark, not a Save button').toHaveCount(0);
   await expect(panel.getByRole('button', { name: 'Compare' }), 'comparing belongs to version management').toHaveCount(0);
   await shot('changed');
+  await field.press('ControlOrMeta+Shift+Enter');
+  await expect(page.getByText('Save this file before locating it in the compiled PDF.', { exact: true })).toBeVisible();
+  assert.equal(fs.readFileSync(intro, 'utf8'), ORIGINAL);
 
   // Saving writes the file without an agent; the PDF flashes the saved lines.
   const herons = ORIGINAL.replace('A separate paragraph about pelicans.\nPelicans glide over the water.', 'A separate paragraph about herons.\nHerons wade in the shallows.');
@@ -308,6 +636,7 @@ try {
   await field.press('ControlOrMeta+s');
   await expect(panel.locator('.source-panel-problems')).toBeVisible({ timeout: 60000 });
   await expect(panel.locator('.source-panel-problem').first()).toContainText(/Line \d+/);
+  await expect(panel.locator('.cm-ruler-problem').first()).toHaveCSS('right', '1px');
   await expect(page.locator('.manuscript-note.error.brief')).toBeVisible();
   assert.equal((await settle()).key, before, 'the last PDF stays');
   await panel.locator('.source-panel-problem').first().click();
@@ -319,6 +648,7 @@ try {
   await page.keyboard.press('ControlOrMeta+s');
   await expect.poll(() => fs.readFileSync(intro, 'utf8')).toBe(herons);
   await expect(panel.locator('.source-panel-problems')).toHaveCount(0, { timeout: 60000 });
+  await expect(panel.locator('.cm-ruler-problem')).toHaveCount(0);
   await compiled();
 
   // Another editor changes the file meanwhile: the save is refused and the draft kept.
@@ -360,10 +690,13 @@ try {
   // A selected task with notes must stay readable beside an open file tab.
   await page.getByRole('separator', { name: 'Resize side panels', exact: true }).press('End');
   await rail.getByRole('button', { name: 'Sticky note', exact: true }).click();
-  await page.locator('.point-capture').first().click({ position: { x: 100, y: 100 } });
+  await word('H2O').scrollIntoViewIfNeeded();
+  const water = await word('H2O').boundingBox();
+  await page.mouse.click(water.x + water.width / 4, water.y + water.height / 2);
   const note = page.getByRole('dialog', { name: 'PDF note 1', exact: true });
   await note.getByRole('textbox').fill('Explain the change.');
   await note.getByRole('textbox').press('Enter');
+  await expect.poll(() => store.annotations('paper')[0]?.quote).toBe('Water ‸ H2O and carbon CO2 here.');
   await page.keyboard.press('Escape');
   const removeAll = page.getByRole('button', { name: 'Remove all from task', exact: true });
   await expect(removeAll).toBeVisible();
@@ -400,7 +733,7 @@ try {
   await page.keyboard.press('ControlOrMeta+s');
   await expect.poll(() => fs.readFileSync(intro, 'utf8')).toMatch(/rewritten/);
   await compiled();
-  await page.getByRole('button', { name: 'Changes', exact: true }).click();
+  await page.getByRole('button', { name: 'Uncommitted', exact: true }).click();
   const viewer = page.frameLocator('.review-frame');
   const rewritten = viewer.locator('article.change', { hasText: 'rewritten' }), heronsChange = viewer.locator('article.change', { hasText: 'herons' }).first();
   await expect(rewritten).toBeVisible({ timeout: 90000 });
@@ -448,6 +781,75 @@ try {
   await expect.poll(text).toBe(fs.readFileSync(intro, 'utf8'));
   await close.click();
 
+  // A CRLF base and CodeMirror's normalized document must agree everywhere
+  // except the actual edit.
+  fs.writeFileSync(windowsFile, windowsText.replace('Line 100', 'Edited line'));
+  await fileMenu.click();
+  await files.getByRole('button', { name: 'windows.tex', exact: true }).click();
+  const ruler = panel.locator('.cm-change-ruler');
+  await expect.poll(() => ruler.evaluate(el => {
+    const mark = el.querySelector('.cm-ruler-modified');
+    return el.childElementCount === 1 && mark && Math.abs(mark.offsetTop / el.clientHeight - 0.5) < 0.05
+      && mark.offsetHeight < el.clientHeight * 0.05;
+  }), { message: 'only the edited line near the middle is marked' }).toBe(true);
+  await close.click();
+  fs.writeFileSync(windowsFile, windowsText);
+
+  // A committed empty file has a real base, unlike an untracked file.
+  fs.writeFileSync(addedFile, 'A new line of prose.\n'.repeat(160));
+  await fileMenu.click();
+  await files.getByRole('button', { name: 'added.tex', exact: true }).click();
+  const track = panel.locator('.cm-overview-scrollbar'), slider = track.locator('.cm-overview-slider');
+  const scroller = panel.locator('.cm-scroller');
+  await expect(slider).toBeVisible();
+  await scroller.hover();
+  await expect(slider).toHaveCSS('opacity', '1');
+  await expect.poll(() => track.evaluate(el => {
+    const scroll = el.parentElement.querySelector('.cm-scroller');
+    const content = el.parentElement.querySelector('.cm-content');
+    const thumb = el.querySelector('.cm-overview-slider'), lane = el.querySelector('.cm-change-ruler');
+    const mark = lane.querySelector('.cm-ruler-added'), style = getComputedStyle(thumb);
+    const contentStyle = getComputedStyle(content);
+    return scroll.offsetWidth === scroll.clientWidth && el.offsetWidth === 14
+      && parseFloat(contentStyle.paddingRight) >= 14
+      && thumb.offsetWidth === 14 && lane.offsetWidth === 14 && thumb.offsetHeight >= 28
+      && Number(style.zIndex) > (Number(getComputedStyle(lane).zIndex) || 0)
+      && /(?:\/|rgba\(.*,)\s*0\.\d+\)/.test(style.backgroundColor) && mark?.offsetHeight === el.clientHeight && mark.offsetTop === 0
+      && mark.offsetLeft === 1 && getComputedStyle(mark).width === '3px';
+  }), { message: 'the full-width slider shares the track with a full-height green lane without overlapping content' }).toBe(true);
+  await page.emulateMedia({ forcedColors: 'active' });
+  await expect(track).toBeHidden();
+  await page.emulateMedia({ forcedColors: 'none' });
+  await expect(track).toBeVisible();
+  const box = await track.boundingBox(), thumb = await slider.boundingBox();
+  await page.mouse.move(thumb.x + 7, thumb.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(thumb.x - 25, thumb.y + box.height / 4);
+  await page.mouse.up();
+  const fraction = () => scroller.evaluate(el => el.scrollTop / (el.scrollHeight - el.clientHeight));
+  await expect.poll(fraction).toBeGreaterThan(0.2);
+  await page.mouse.click(box.x + 7, box.y + box.height * 0.75);
+  await expect.poll(fraction).toBeGreaterThan(0.7);
+  const beforeWheel = await scroller.evaluate(el => el.scrollTop);
+  await page.mouse.wheel(0, -300);
+  await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeLessThan(beforeWheel);
+  await page.mouse.move(20, 20);
+  await expect(slider).toHaveCSS('opacity', '0');
+  const revealed = await track.evaluate(el => new Promise(resolve => {
+    const scroll = el.parentElement.querySelector('.cm-scroller');
+    const thumb = el.querySelector('.cm-overview-slider');
+    const check = () => {
+      if (el.hasAttribute('data-scrolling') && parseFloat(getComputedStyle(thumb).opacity) > 0.5) resolve(true);
+      else requestAnimationFrame(check);
+    };
+    scroll.addEventListener('scroll', () => requestAnimationFrame(check), { once: true });
+    scroll.scrollTop = 0;
+    setTimeout(() => resolve(false), 2000);
+  }));
+  assert.ok(revealed, 'scrolling reveals the faded thumb');
+  await close.click();
+  fs.writeFileSync(addedFile, '');
+
   // A >1MB source file keeps its unsaved draft across page switches (e.g. Library)
   // in memory without overflowing localStorage.
   const largeFile = path.join(root, 'large.tex');
@@ -455,6 +857,22 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await fileMenu.click();
   await files.getByRole('button', { name: 'large.tex', exact: true }).click();
+  await expect(panel.locator('.cm-line').first()).toContainText('% large header');
+  await expect(panel.locator('.cm-change-bar, .cm-ruler-added')).toHaveCount(0);
+  await field.press('ControlOrMeta+f');
+  await panel.locator('.cm-search input').first().pressSequentially('large header');
+  await expect(ruler.locator('.cm-ruler-search')).toHaveCSS('left', '5px');
+  await expect.poll(() => track.evaluate(el => Math.abs(el.getBoundingClientRect().top
+    - el.parentElement.querySelector('.cm-panels-top').getBoundingClientRect().bottom))).toBeLessThan(1);
+  const regexpToggle = panel.locator('.cm-search button[name="regexp"]');
+  await regexpToggle.click();
+  await panel.locator('.cm-search input').first().fill('');
+  await panel.locator('.cm-search input').first().pressSequentially('^');
+  await expect(ruler.locator('.cm-ruler-search')).toHaveCount(0);
+  await regexpToggle.click();
+  await page.keyboard.press('Escape');
+  await expect(ruler.locator('.cm-ruler-search')).toHaveCount(0);
+  await field.press('ControlOrMeta+Home');
   await expect(panel.locator('.cm-line').first()).toContainText('% large header');
   await field.click();
   await page.keyboard.press('ControlOrMeta+Home');
@@ -583,7 +1001,7 @@ try {
   }
 
   assert.deepEqual(errors, []);
-  console.log('PASS: the source tool opens the clicked passage in an editor that marks its changes since the last commit, saves without an agent, flashes the saved lines in the new PDF and the editor, reports encoding and compile errors, refuses stale saves, keeps drafts, and follows the Changes view both ways');
+  console.log('PASS: the source tool locates saved lines and selections in the PDF, opens the clicked passage in an editor that marks its changes since the last commit, saves without an agent, flashes the saved lines in the new PDF and the editor, reports encoding and compile errors, refuses stale saves, keeps drafts, and follows the Changes view both ways');
 } catch (error) {
   if (errors.length) console.error('Page errors:', errors);
   await shot('failure').catch(() => {});

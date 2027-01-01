@@ -43,7 +43,7 @@ papilot service status          # 查看后台服务状态（亦支持 restart /
 | `PAPILOT_CONNECT_LABEL` | 主机名 | 在 Papilot Connect 中显示的电脑名称（`--label <名称>`）。 |
 | `PAPILOT_SERVICE_PATH` | 未设置 | 为 `papilot service install`（macOS `launchd` 与 Linux `systemd --user`）后台服务优先注入的工具 `PATH` 目录。 |
 | `PAPILOT_INSTALL_METHOD` | 未设置 | 容器镜像或系统包固定版本时设为 `managed`（Nix 自动设为 `nix`），禁用应用内更新与运行时下载。 |
-| `PAPILOT_*_BIN` | `PATH` 中的同名命令 | 显式指定任意 CLI 智能体的可执行文件路径（`CODEX`、`CLAUDE`、`COPILOT`、`GROK`、`AGY`、`KIMI`、`DSH`、`QWEN`、`OPENCODE`、`PI`、`ZCODE`、`QODER`、`CODEBUDDY`、`WORKBUDDY`）。 |
+| `PAPILOT_*_BIN` | `PATH` 中的同名命令 | 显式指定任意 CLI 智能体的可执行文件路径（`CODEX`、`CLAUDE`、`COPILOT`、`GROK`、`AGY`、`KIMI`、`DSH`、`QWEN`、`OPENCODE`、`PI`、`ZCODE`、`QODER`、`CODEBUDDY`、`WORKBUDDY`、`OMP`）。 |
 | `ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN`、`CURSOR_API_KEY`、`ZHIPU_API_KEY`、`ZAI_API_KEY`、`XAI_API_KEY` | 未设置 | 各模型服务商 API 密钥及自定义 Anthropic 兼容网关配置。 |
 | `PAPILOT_AGY_PROXY` | 未设置 | 仅作用于 `agy` 子进程的 HTTP 代理地址。 |
 | `PAPILOT_REVIEW_ENGINE` | `engine` | PDF 审阅引擎目录路径。 |

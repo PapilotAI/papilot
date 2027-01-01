@@ -457,6 +457,12 @@ kbd {
   font-size: 11px;
   color: var(--text-3);
 }
+.change-origin {
+  min-width: 0;
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .badge {
   font-size: 11px;
   font-weight: 500;
@@ -784,7 +790,6 @@ kbd {
 .edits-row-actions .accept { color: var(--green); }
 .edits-row-actions .reject { color: var(--red); }
 .edits-row-actions .comment { color: var(--accent); }
-.edits-row-actions .unstage { color: var(--text-2); }
 @media (pointer: coarse) {
   .edits-row-actions button {
     min-block-size: 36px;
@@ -1666,9 +1671,6 @@ progress.comparison-progress-bar::-moz-progress-bar {
 }
 .actions .comment:not(:disabled):hover {
   background: var(--accent-soft);
-}
-.actions .unstage {
-  color: var(--text-2);
 }
 .actions .undo {
   margin-left: 4px;
@@ -2648,7 +2650,7 @@ body {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 13%, transparent);
 }
-.unit-focus-group button:is(.accept, .reject, .comment, .unstage) {
+.unit-focus-group button:is(.accept, .reject, .comment) {
   height: 24px;
   min-width: 24px;
   padding: 0 6px;
@@ -2750,11 +2752,16 @@ body {
   box-shadow: none;
   opacity: 0.5;
 }
-/* A change's own comparison crop, with its red or green words, laid over
-   the page where it prints. */
-.compare-mark {
+/* Crops share one outline, but only the individual crops take clicks.
+   Another change may sit in the gap between them. */
+.compare-run {
   position: absolute;
   z-index: 1;
+  pointer-events: none;
+}
+.compare-mark {
+  position: absolute;
+  pointer-events: auto;
   cursor: pointer;
   background: var(--pdf-page, var(--bg));
 }
@@ -2764,8 +2771,8 @@ body {
   height: 100%;
   filter: var(--pdf-filter, none);
 }
-.compare-mark[data-state="accepted"],
-.compare-mark[data-state="rejected"] {
+.compare-run[data-state="accepted"],
+.compare-run[data-state="rejected"] {
   opacity: 0.55;
 }
 /* The change being reviewed, shaded over exactly its lines on both pages;
@@ -2775,10 +2782,10 @@ body {
   border-radius: 2px;
   pointer-events: none;
 }
-.compare-mark:hover > .compare-shade {
+.compare-run:hover > .compare-shade {
   background: color-mix(in srgb, var(--text-3) 10%, transparent);
 }
-.compare-mark.current > .compare-shade {
+.compare-run.current > .compare-shade {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
 }
@@ -2907,8 +2914,7 @@ body {
   -webkit-mask: var(--compare-icon) center / contain no-repeat;
   mask: var(--compare-icon) center / contain no-repeat;
 }
-.compare-actions .accept,
-.compare-actions .stage {
+.compare-actions .accept {
   --compare-icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'><path d='M20 6 9 17l-5-5'/></svg>");
   color: var(--green);
 }
@@ -2931,9 +2937,6 @@ body {
 }
 .compare-actions .source-toggle {
   --compare-icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><path d='m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16'/></svg>");
-}
-.compare-actions .unstage {
-  --compare-icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round'><path d='M5 12h14'/></svg>");
 }
 .ghost.layout-toggle {
   width: 28px;

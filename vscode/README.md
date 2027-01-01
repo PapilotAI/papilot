@@ -39,7 +39,7 @@ npm --prefix vscode run package
 
 Native strings use `src/i18n.ts` and `package.nls.json`. The shared i18n commands extract them alongside the app's messages; the extension build generates VS Code localization bundles from those catalogs.
 
-Set `PAPILOT_TEST_VSIX` to test the packaged extension on older editors such as VS Code 1.96.4. Running the test from the source checkout uses the editor's Node.js, which must be 22.22 or newer. The test opens two papers, edits LaTeX in the native editor, checks diagnostics and PDF navigation, renders the conversation sidebar, and stages a reviewed change in Git. It makes no live agent calls. `PAPILOT_HOST_INSPECT=1` keeps its temporary directory and screenshots.
+Set `PAPILOT_TEST_VSIX` to test the packaged extension on older editors such as VS Code 1.96.4. Running the test from the source checkout uses the editor's Node.js, which must be 22.22 or newer. The test opens two papers, edits LaTeX in the native editor, checks diagnostics and PDF navigation, renders the conversation sidebar, and reverts an uncommitted change from the review. It makes no live agent calls. `PAPILOT_HOST_INSPECT=1` keeps its temporary directory and screenshots.
 
 Package with an official Node.js distribution (22.22 or newer). The platform-specific VSIX includes that Node executable and Papilot's production dependencies. Install it with **Extensions: Install from VSIX…**. For Remote SSH, use a VSIX for the workspace host's OS and architecture.
 

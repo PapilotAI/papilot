@@ -4,8 +4,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Changes, stageLines, stagedLines, unstageLines } from '../src/server/changes.ts';
+import { Changes, unstageLines } from '../src/server/changes.ts';
 import { gitCommit, gitDiscard, gitStage, gitStatus } from '../src/server/manuscript.ts';
+import { uncommittedFiles } from '../src/commit.ts';
 import { opcodes } from '../engine/src/core/diff.ts';
 import { PdfDocument } from '../engine/src/render/pdf.ts';
 
@@ -36,6 +37,10 @@ test('uncommitted comparisons retain both compiler diagnostics and clear repaire
     assert.match(first.revisedErrors!.join('\n'), /Baseline diagnostic/, 'Shared errors remain on both sides');
     const pdf = new PdfDocument(changes.pdf('p', first.round)!);
     try { assert.match(pdf.page(0).text(), /Revised\s+text/); } finally { pdf.close(); }
+    // The last commit, compiled in full as well, for side by side.
+    assert.equal(first.pdfBefore, `/review/p/changes/pdf/${first.round}?version=before`);
+    const old = new PdfDocument(changes.pdf('p', first.round, true)!);
+    try { assert.match(old.page(0).text(), /Original\s+text/); } finally { old.close(); }
 
     fs.writeFileSync(main, paper('Repaired text.'));
     const repaired = await nextRound(first.round);
@@ -62,20 +67,328 @@ function repository() {
   return { root, git, commit: (message: string) => git('commit', '-qm', message) };
 }
 
-test('one change is staged, found staged and unstaged without touching the others', () => {
+// Puts exact text in the index for a tracked file, as a partial `git add -p` would.
+function stageText(root: string, file: string, text: string) {
+  const sha = execFileSync('git', ['hash-object', '-w', '--no-filters', '--stdin'], { cwd: root, input: text }).toString().trim();
+  const mode = execFileSync('git', ['ls-files', '-s', '--', file], { cwd: root }).toString().split(/\s+/)[0] || '100644';
+  execFileSync('git', ['update-index', '--add', '--cacheinfo', `${mode},${sha},${file}`], { cwd: root });
+}
+
+test('unstaging one change puts back its committed lines without touching the others', () => {
   const head = lines('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k');
   const work = lines('a', 'B', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'K', 'l');
-  // The working file replaces b and k and adds l; the first change is lines 1–2, the second 10–12.
-  const first: [number, number] = [1, 2], second: [number, number] = [10, 12];
-  const index = stageLines(head, work, second, opcodes);
-  assert.deepEqual(index, lines('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'K', 'l'));
-  assert.equal(stagedLines(index, work, second, opcodes), true);
-  assert.equal(stagedLines(index, work, first, opcodes), false);
-  assert.deepEqual(unstageLines(head, stageLines(index, work, first, opcodes), [10, 11], opcodes), lines('a', 'B', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'));
-  // A deletion's working range is empty, and still meets its own difference.
+  // The index replaces b and k and adds l; the first change is committed lines 1–2, the second 10–11.
+  assert.deepEqual(unstageLines(head, work, [10, 11], opcodes), lines('a', 'B', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'));
+  assert.deepEqual(unstageLines(head, work, [1, 2], opcodes), lines('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'K', 'l'));
+  // A deletion's change still meets its own difference.
   const removed = lines('a', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k');
-  assert.equal(stagedLines(head, removed, [1, 1], opcodes), false);
-  assert.deepEqual(stageLines(head, removed, [1, 1], opcodes), removed);
+  assert.deepEqual(unstageLines(head, removed, [1, 2], opcodes), head);
+  assert.deepEqual(unstageLines(head, removed, [5, 6], opcodes), removed);
+});
+
+test('Commit all honors an existing Git lock and can create the first index', async () => {
+  const { root, git } = repository();
+  try {
+    const lock = path.join(root, '.git', 'index.lock');
+    fs.writeFileSync(path.join(root, 'main.tex'), 'First paper.\n');
+    fs.writeFileSync(lock, 'Another operation');
+    await assert.rejects(gitCommit(root, 'Initial', ['main.tex']), { code: 'EEXIST' });
+    assert.equal(fs.readFileSync(lock, 'utf8'), 'Another operation');
+    fs.rmSync(lock);
+    await gitCommit(root, 'Initial', ['main.tex']);
+    assert.equal(git('show', 'HEAD:main.tex'), 'First paper.');
+    assert.equal(git('status', '--porcelain'), '');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a rejected Commit all leaves the author’s staging selection intact', async () => {
+  const { root, git, commit } = repository();
+  try {
+    fs.writeFileSync(path.join(root, 'main.tex'), 'Original.\n');
+    git('add', '.'); commit('Initial');
+    fs.writeFileSync(path.join(root, 'main.tex'), 'Staged.\nUnstaged.\n');
+    stageText(root, 'main.tex', 'Staged.\n');
+    fs.writeFileSync(path.join(root, 'new.tex'), 'New.\n');
+    const hooks = path.join(root, '.git', 'hooks');
+    fs.mkdirSync(hooks, { recursive: true });
+    git('config', 'core.hooksPath', hooks);
+    fs.writeFileSync(path.join(hooks, 'pre-commit'), '#!/bin/sh\necho "Rejected by hook" >&2\nexit 1\n', { mode: 0o755 });
+    const index = path.join(root, '.git', 'index'), before = fs.readFileSync(index);
+    await assert.rejects(gitCommit(root, 'Rejected', ['main.tex', 'new.tex']), /Rejected by hook/);
+    assert.deepEqual(fs.readFileSync(index), before);
+    assert.equal(git('log', '-1', '--format=%s'), 'Initial');
+    assert.equal(fs.existsSync(index + '.lock'), false);
+    fs.rmSync(path.join(hooks, 'pre-commit'));
+    await gitCommit(root, 'Retry', ['main.tex', 'new.tex']);
+    assert.equal(git('show', 'HEAD:main.tex'), 'Staged.\nUnstaged.');
+    assert.equal(git('status', '--porcelain'), '');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all includes staged deletions and skips new build output just like Uncommitted', async () => {
+  const { root, git, commit } = repository();
+  try {
+    fs.writeFileSync(path.join(root, 'removed.tex'), 'Remove me.\n');
+    fs.writeFileSync(path.join(root, 'tracked.bbl'), 'Tracked.\n');
+    git('add', '.'); commit('Initial');
+    git('rm', '-q', 'removed.tex');
+    fs.writeFileSync(path.join(root, 'tracked.bbl'), 'Revised.\n');
+    fs.writeFileSync(path.join(root, 'paper.aux'), 'Generated.\n');
+    fs.writeFileSync(path.join(root, 'paper.log'), 'Staged output.\n');
+    git('add', 'paper.log');
+    const all = () => gitCommit(root, 'Commit all', ['removed.tex', 'tracked.bbl', 'paper.aux', 'paper.log']);
+    await all();
+    assert.equal(git('ls-tree', '-r', '--name-only', 'HEAD'), 'tracked.bbl');
+    assert.equal(git('show', 'HEAD:tracked.bbl'), 'Revised.');
+    assert.equal(git('diff', '--cached', '--name-only'), 'paper.log');
+    assert.equal(git('ls-files', '--others'), 'paper.aux');
+    await assert.rejects(all(), /Select at least one/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all preserves staged versions when the working tree matches HEAD', async () => {
+  const { root, git, commit } = repository();
+  try {
+    const write = (file: string, text: string) => fs.writeFileSync(path.join(root, file), text);
+    write('main.tex', 'Original.\n'); write('chapter.tex', 'Chapter.\n');
+    git('add', '.'); commit('Initial');
+    write('main.tex', 'Staged revision.\n'); write('new.tex', 'Staged addition.\n');
+    git('add', '.');
+    write('main.tex', 'Original.\n'); fs.rmSync(path.join(root, 'new.tex'));
+    write('chapter.tex', 'Edited chapter.\n');
+    const staged = git('diff', '--cached');
+    assert.deepEqual(uncommittedFiles(await gitStatus(root)).map(file => file.path), ['chapter.tex']);
+    await gitCommit(root, 'Edit chapter', ['main.tex', 'new.tex', 'chapter.tex']);
+    assert.equal(git('show', '--name-only', '--format=', 'HEAD'), 'chapter.tex');
+    assert.equal(git('diff', '--cached'), staged);
+    assert.equal(git('show', ':main.tex'), 'Staged revision.');
+    assert.equal(git('show', ':new.tex'), 'Staged addition.');
+    assert.deepEqual(uncommittedFiles(await gitStatus(root)), []);
+    await assert.rejects(gitCommit(root, 'Nothing left', ['main.tex', 'new.tex']), /Select at least one/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all preserves unrelated staged edits when a branch names the abbreviated old HEAD', async () => {
+  const { root, git, commit } = repository();
+  try {
+    const aside = path.join(root, 'aside.tex');
+    fs.writeFileSync(aside, 'Original.\n'); git('add', '.'); commit('Initial');
+    fs.writeFileSync(aside, 'Revised.\n'); git('add', '.'); commit('Revise aside');
+    git('branch', git('rev-parse', '--short', 'HEAD'), 'HEAD^');
+    stageText(root, 'aside.tex', 'Staged separately.\n');
+    fs.writeFileSync(path.join(root, 'main.tex'), 'Paper.\n');
+    await gitCommit(root, 'Add paper', ['main.tex']);
+    assert.equal(git('show', 'HEAD:aside.tex'), 'Revised.');
+    assert.equal(git('show', ':aside.tex'), 'Staged separately.');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all includes a binary file edited again after staging', async () => {
+  const { root, git, commit } = repository();
+  try {
+    const file = path.join(root, 'figure.bin');
+    fs.writeFileSync(file, 'original\0'); git('add', '.'); commit('Initial');
+    fs.writeFileSync(file, 'staged\0'); git('add', '.');
+    fs.writeFileSync(file, 'edited\0');
+    assert.deepEqual(uncommittedFiles(await gitStatus(root)).map(file => file.path), ['figure.bin']);
+    await gitCommit(root, 'Update figure', ['figure.bin']);
+    assert.equal(git('show', 'HEAD:figure.bin'), 'edited\0');
+    assert.equal(git('status', '--porcelain'), '');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all completes the index update if installing the copy fails after the commit', async t => {
+  const { root, git, commit } = repository();
+  try {
+    fs.writeFileSync(path.join(root, 'main.tex'), 'Original.\n');
+    git('add', '.'); commit('Initial');
+    fs.writeFileSync(path.join(root, 'main.tex'), 'Edited.\n');
+    fs.writeFileSync(path.join(root, 'aside.tex'), 'Staged separately.\n');
+    git('add', 'aside.tex');
+    const index = path.join(root, '.git', 'index'), rename = fs.promises.rename;
+    let failed = false;
+    t.mock.method(fs.promises, 'rename', async (from: string, to: string) => {
+      if (to !== index) return rename(from, to);
+      failed = true;
+      throw new Error('Cannot install index');
+    });
+    const hash = await gitCommit(root, 'Edit paper', ['main.tex']);
+    assert.ok(failed);
+    assert.equal(hash, git('rev-parse', '--short', 'HEAD'));
+    assert.equal(git('rev-list', '--count', 'HEAD'), '2');
+    assert.equal(git('show', ':main.tex'), 'Edited.');
+    assert.equal(git('diff', '--cached', '--name-only'), 'aside.tex');
+    assert.equal(fs.existsSync(index + '.lock'), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all respects a staged deletion even when an ignored copy remains on disk', async () => {
+  const { root, git, commit } = repository();
+  try {
+    const file = path.join(root, 'local.tex');
+    fs.writeFileSync(file, 'Tracked.\n');
+    git('add', '.'); commit('Initial');
+    git('rm', '--cached', 'local.tex');
+    fs.writeFileSync(path.join(root, '.gitignore'), 'local.tex\n');
+    fs.writeFileSync(file, 'Private.\n');
+    await gitCommit(root, 'Stop tracking local settings', ['local.tex', '.gitignore']);
+    assert.equal(git('ls-tree', '--name-only', 'HEAD'), '.gitignore');
+    assert.equal(git('ls-files'), '.gitignore');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Private.\n');
+    assert.equal(git('status', '--porcelain'), '');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all skips an ignored file recreated at a rename source', async () => {
+  const { root, git, commit } = repository();
+  try {
+    git('config', 'status.renames', 'true');
+    const file = path.join(root, 'local.tex');
+    fs.writeFileSync(file, 'Example.\n');
+    git('add', '.'); commit('Initial');
+    git('mv', 'local.tex', 'example.tex');
+    fs.writeFileSync(path.join(root, '.gitignore'), 'local.tex\n');
+    fs.writeFileSync(file, 'Private.\n');
+    await gitCommit(root, 'Publish example', ['example.tex', '.gitignore']);
+    assert.equal(git('ls-tree', '--name-only', 'HEAD'), '.gitignore\nexample.tex');
+    assert.equal(git('show', 'HEAD:example.tex'), 'Example.');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'Private.\n');
+    assert.equal(git('status', '--porcelain'), '');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all keeps a staged copy’s source and its separate staged edit', async () => {
+  const { root, git, commit } = repository();
+  try {
+    git('config', 'status.renames', 'copies');
+    const source = path.join(root, 'source.tex');
+    fs.writeFileSync(source, 'Original.\n'); git('add', '.'); commit('Initial');
+    fs.copyFileSync(source, path.join(root, 'copy.tex'));
+    fs.writeFileSync(source, 'Staged edit.\n'); git('add', '.');
+    fs.writeFileSync(source, 'Original.\n');
+    assert.deepEqual(uncommittedFiles(await gitStatus(root)).map(file => [file.status, file.from, file.path]), [['C', 'source.tex', 'copy.tex']]);
+    await gitCommit(root, 'Copy source', ['copy.tex']);
+    assert.equal(git('show', 'HEAD:copy.tex'), 'Original.');
+    assert.equal(git('show', 'HEAD:source.tex'), 'Original.');
+    assert.equal(git('show', ':source.tex'), 'Staged edit.');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all skips copied build output but includes edits to the tracked source', async () => {
+  const { root, git, commit } = repository();
+  try {
+    git('config', 'status.renames', 'copies');
+    const source = path.join(root, 'old.bbl');
+    fs.writeFileSync(source, 'Original.\n'); git('add', '.'); commit('Initial');
+    fs.copyFileSync(source, path.join(root, 'paper.bbl'));
+    fs.writeFileSync(source, 'Revised.\n'); git('add', '.');
+    const status = await gitStatus(root);
+    assert.equal(status.files.find(file => file.path === 'paper.bbl')?.status, 'C');
+    assert.deepEqual(uncommittedFiles(status).map(file => file.path), ['old.bbl']);
+    await gitCommit(root, 'Revise bibliography', ['old.bbl', 'paper.bbl']);
+    assert.equal(git('ls-tree', '--name-only', 'HEAD'), 'old.bbl');
+    assert.equal(git('show', 'HEAD:old.bbl'), 'Revised.');
+    assert.equal(git('show', ':paper.bbl'), 'Original.');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all includes a visible replacement for a staged deletion', async () => {
+  const { root, git, commit } = repository();
+  try {
+    const file = path.join(root, 'local.tex');
+    fs.writeFileSync(file, 'Original.\n');
+    git('add', '.'); commit('Initial');
+    git('rm', '--cached', 'local.tex');
+    fs.writeFileSync(file, 'Replacement.\n');
+    await gitCommit(root, 'Replace settings', ['local.tex']);
+    assert.equal(git('show', 'HEAD:local.tex'), 'Replacement.');
+    assert.equal(git('status', '--porcelain'), '');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all replaces a directory with a staged file', async () => {
+  const { root, git, commit } = repository();
+  try {
+    const appendix = path.join(root, 'appendix');
+    fs.mkdirSync(appendix);
+    fs.writeFileSync(path.join(appendix, 'intro.tex'), 'Introduction.\n');
+    git('add', '.'); commit('Initial');
+    git('rm', '-q', 'appendix/intro.tex');
+    fs.writeFileSync(appendix, 'Single file.\n');
+    git('add', 'appendix');
+    await gitCommit(root, 'Flatten appendix', ['appendix', 'appendix/intro.tex']);
+    assert.equal(git('show', 'HEAD:appendix'), 'Single file.');
+    assert.equal(git('status', '--porcelain'), '');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all rejects replacing a directory containing an excluded staged file', async () => {
+  const { root, git, commit } = repository();
+  try {
+    const appendix = path.join(root, 'appendix');
+    fs.mkdirSync(appendix);
+    fs.writeFileSync(path.join(appendix, 'intro.tex'), 'Introduction.\n');
+    git('add', '.'); commit('Initial');
+    fs.writeFileSync(path.join(appendix, 'aside.tex'), 'Staged separately.\n');
+    git('add', 'appendix/aside.tex');
+    fs.rmSync(appendix, { recursive: true });
+    fs.writeFileSync(appendix, 'Single file.\n');
+    const head = git('rev-parse', 'HEAD'), index = path.join(root, '.git', 'index'), before = fs.readFileSync(index);
+    await assert.rejects(gitCommit(root, 'Flatten appendix', ['appendix/intro.tex', 'appendix']), /staged.*appendix\/aside\.tex/);
+    assert.equal(git('rev-parse', 'HEAD'), head);
+    assert.deepEqual(fs.readFileSync(index), before);
+    assert.equal(git('show', ':appendix/aside.tex'), 'Staged separately.');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all preserves excluded staged files when a directory replaces a file', async () => {
+  const { root, git, commit } = repository();
+  try {
+    const appendix = path.join(root, 'appendix');
+    fs.writeFileSync(appendix, 'Single file.\n'); git('add', '.'); commit('Initial');
+    git('rm', '-q', 'appendix');
+    fs.mkdirSync(appendix);
+    fs.writeFileSync(path.join(appendix, 'main.tex'), 'Introduction.\n');
+    fs.writeFileSync(path.join(appendix, 'aside.tex'), 'Staged separately.\n');
+    git('add', 'appendix');
+    fs.rmSync(path.join(appendix, 'aside.tex'));
+    await gitCommit(root, 'Split appendix', ['appendix', 'appendix/main.tex']);
+    assert.equal(git('ls-tree', '-r', '--name-only', 'HEAD'), 'appendix/main.tex');
+    assert.equal(git('diff', '--cached', '--name-only'), 'appendix/aside.tex');
+    assert.equal(git('show', ':appendix/aside.tex'), 'Staged separately.');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all updates the index for files staged by a pre-commit hook', async () => {
+  const { root, git, commit } = repository();
+  try {
+    fs.writeFileSync(path.join(root, 'version.txt'), '1\n');
+    git('add', '.'); commit('Initial');
+    fs.writeFileSync(path.join(root, 'main.tex'), 'Paper.\n');
+    fs.writeFileSync(path.join(root, 'aside.tex'), 'Staged separately.\n');
+    git('add', 'aside.tex');
+    const hooks = path.join(root, '.git', 'hooks');
+    fs.mkdirSync(hooks, { recursive: true });
+    git('config', 'core.hooksPath', hooks);
+    fs.writeFileSync(path.join(hooks, 'pre-commit'), '#!/bin/sh\necho 2 > version.txt\ngit add version.txt\n', { mode: 0o755 });
+    await gitCommit(root, 'Add paper', ['main.tex']);
+    assert.equal(git('show', 'HEAD:version.txt'), '2');
+    assert.equal(git('status', '--porcelain'), 'A  aside.tex');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Commit all leaves a staged rename to new build output intact', async () => {
+  const { root, git, commit } = repository();
+  try {
+    fs.writeFileSync(path.join(root, 'old.bbl'), 'Tracked bibliography.\n');
+    git('add', '.'); commit('Initial');
+    git('mv', 'old.bbl', 'paper.bbl');
+    fs.writeFileSync(path.join(root, 'main.tex'), 'New chapter.\n');
+    assert.deepEqual(uncommittedFiles(await gitStatus(root)).map(file => file.path), ['main.tex']);
+    await gitCommit(root, 'Add chapter', ['main.tex', 'paper.bbl']);
+    assert.equal(git('ls-tree', '--name-only', 'HEAD'), 'main.tex\nold.bbl');
+    assert.equal(git('diff', '--cached', '--name-status', '--find-renames'), 'R100\told.bbl\tpaper.bbl');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('the Git panel stages whole files and commits only what is staged', async () => {
@@ -115,7 +428,7 @@ test('discarding a file keeps its staged part and deletes only untracked files',
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('the PDF comparison stages, reverts and restores single changes', { skip: !hasTeX && 'needs latexmk' }, async () => {
+test('the PDF comparison reverts and restores single changes, and their staged part', { skip: !hasTeX && 'needs latexmk' }, async () => {
   const { root, git, commit } = repository();
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-changes-state-'));
   const changes = new Changes(state);
@@ -135,29 +448,31 @@ test('the PDF comparison stages, reverts and restores single changes', { skip: !
     const [early, neighbor, late] = changes.detail('p', page.latest).units;
     assert.deepEqual(changes.detail('p', page.latest).units.map((unit: any) => unit.file), ['main.tex', 'main.tex', 'main.tex'], 'Untracked build output is left out');
 
-    page = await changes.act('p', root, 'token', 'stage', page.latest, [neighbor.id]);
-    assert.match(git('show', ':main.tex'), /The method is fast and the result is practical/);
-    assert.equal(page.decisions[early.id], 'pending', 'Staging one word leaves its same-line neighbour pending');
-    page = await changes.act('p', root, 'token', 'stage', page.latest, [late.id]);
-    assert.deepEqual(page.decisions, { [early.id]: 'pending', [neighbor.id]: 'accepted', [late.id]: 'accepted' });
-    assert.match(git('diff', '--cached'), /\+Paragraph 20 of the manuscript\./);
-    assert.doesNotMatch(git('diff', '--cached'), /efficient/);
+    // The Git panel staged part of the file: the neighbour and the late change.
+    const staged = paragraphs({ 2: 'The method is fast and the result is practical.', 20: 'Paragraph 20 of the manuscript.' });
+    stageText(root, 'main.tex', staged);
+    page = await changes.state('p', root, 'token', page.latest);
+    assert.deepEqual(page.decisions, { [early.id]: 'pending', [neighbor.id]: 'pending', [late.id]: 'pending' }, 'Changes on disk stay pending whatever is staged');
 
     page = await changes.act('p', root, 'token', 'revert', page.latest, [early.id]);
     assert.equal(page.decisions[early.id], 'rejected');
     assert.doesNotMatch(fs.readFileSync(path.join(root, 'main.tex'), 'utf8'), /efficient/);
     assert.match(fs.readFileSync(path.join(root, 'main.tex'), 'utf8'), /Paragraph 20 of the manuscript\./);
+    assert.equal(git('show', ':main.tex'), staged.trim(), 'Reverting an unstaged change leaves the index alone');
 
     page = await changes.undo('p', root, 'token', page.undo.id);
     assert.deepEqual(page.restored, [early.id]);
     assert.match(fs.readFileSync(path.join(root, 'main.tex'), 'utf8'), /efficient/);
-    assert.equal(page.decisions[late.id], 'accepted', 'Undoing a revert keeps what is staged');
+    assert.equal(git('show', ':main.tex'), staged.trim(), 'Undoing a revert keeps what is staged');
 
-    page = await changes.act('p', root, 'token', 'unstage', page.latest, [neighbor.id]);
-    assert.doesNotMatch(git('show', ':main.tex'), /practical/);
-    assert.equal(page.decisions[late.id], 'accepted');
-    page = await changes.act('p', root, 'token', 'unstage', page.latest, [late.id]);
-    assert.equal(git('diff', '--cached'), '');
+    // Reverting a staged change takes it out of the index too; undo puts it back.
+    page = await changes.act('p', root, 'token', 'revert', page.latest, [late.id]);
+    assert.doesNotMatch(fs.readFileSync(path.join(root, 'main.tex'), 'utf8'), /manuscript/);
+    assert.doesNotMatch(git('show', ':main.tex'), /manuscript/);
+    assert.match(git('show', ':main.tex'), /The method is fast and the result is practical/, 'The rest of the staged part stays');
+    page = await changes.undo('p', root, 'token', page.undo.id);
+    assert.equal(git('show', ':main.tex'), staged.trim());
+    assert.match(fs.readFileSync(path.join(root, 'main.tex'), 'utf8'), /Paragraph 20 of the manuscript\./);
 
     // Turning on indirect changes compares the same trees again, with them.
     const before = page.latest;
@@ -177,7 +492,7 @@ test('the PDF comparison stages, reverts and restores single changes', { skip: !
   }
 });
 
-test('staging, unstaging, reverting and undoing a UTF-8 BOM file preserves the BOM and unshifted text', async () => {
+test('reverting and undoing in a partly staged UTF-8 BOM file preserves the BOM and unshifted text', async () => {
   const { root, git, commit } = repository();
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-changes-bom-state-'));
   const changes = new Changes(state, 'paper.md');
@@ -207,19 +522,10 @@ test('staging, unstaging, reverting and undoing a UTF-8 BOM file preserves the B
     ]);
     const [first, second, third] = units;
 
-    // Stage mid-line edit, then first word right after BOM: Git index keeps BOM and exact text.
-    page = await changes.act('p', root, 'token', 'stage', initialRound, [second.id]);
-    assert.deepEqual(indexBytes(), Buffer.from('\uFEFFHello world is efficient and the result is useful.\n'));
-    assert.deepEqual(page.decisions, { [first.id]: 'pending', [second.id]: 'accepted', [third.id]: 'pending' });
-
-    page = await changes.act('p', root, 'token', 'stage', initialRound, [first.id]);
-    assert.deepEqual(indexBytes(), Buffer.from('\uFEFFGreetings world is efficient and the result is useful.\n'));
-    assert.deepEqual(page.decisions, { [first.id]: 'accepted', [second.id]: 'accepted', [third.id]: 'pending' });
-
-    // Unstage mid-line edit: BOM stays intact in Git index.
-    page = await changes.act('p', root, 'token', 'unstage', initialRound, [second.id]);
-    assert.deepEqual(indexBytes(), Buffer.from('\uFEFFGreetings world is fast and the result is useful.\n'));
-    assert.deepEqual(page.decisions, { [first.id]: 'accepted', [second.id]: 'pending', [third.id]: 'pending' });
+    // The Git panel staged the first word right after the BOM.
+    stageText(root, 'paper.md', '\uFEFFGreetings world is fast and the result is useful.\n');
+    page = await changes.state('p', root, 'token', initialRound);
+    assert.deepEqual(page.decisions, { [first.id]: 'pending', [second.id]: 'pending', [third.id]: 'pending' });
 
     // Revert unstaged edit on disk: BOM and exact unshifted text survive on disk and in index.
     page = await changes.act('p', root, 'token', 'revert', initialRound, [third.id]);
@@ -237,7 +543,7 @@ test('staging, unstaging, reverting and undoing a UTF-8 BOM file preserves the B
     assert.deepEqual(fs.readFileSync(file), Buffer.from('\uFEFFGreetings world is efficient and the result is useful.\n'));
     assert.deepEqual(indexBytes(), Buffer.from('\uFEFFGreetings world is fast and the result is useful.\n'));
 
-    // Unstage remaining staged edit from the updated comparison: index matches HEAD byte-for-byte including BOM.
+    // Revert the restored staged edit from the updated comparison: disk and index match HEAD's first word, BOM included.
     for (let tries = 0; tries < 240; tries++) {
       page = await changes.state('p', root, 'token');
       if (page.state !== 'building' && !changes.busyForUpdate) break;
@@ -245,7 +551,8 @@ test('staging, unstaging, reverting and undoing a UTF-8 BOM file preserves the B
     }
     const restoredFirst = changes.detail('p', page.latest).units.find((u: any) => u.old_text === 'Hello');
     assert.ok(restoredFirst);
-    await changes.act('p', root, 'token', 'unstage', page.latest, [restoredFirst.id]);
+    await changes.act('p', root, 'token', 'revert', page.latest, [restoredFirst.id]);
+    assert.deepEqual(fs.readFileSync(file), Buffer.from('\uFEFFHello world is efficient and the result is useful.\n'));
     assert.deepEqual(indexBytes(), Buffer.from(head));
   } finally {
     for (let tries = 0; changes.busyForUpdate && tries < 240; tries++) await new Promise(resolve => setTimeout(resolve, 50));
@@ -253,7 +560,7 @@ test('staging, unstaging, reverting and undoing a UTF-8 BOM file preserves the B
   }
 });
 
-test('a CRLF file under core.autocrlf is staged, reverted and restored in its own line endings', async () => {
+test('a partly staged CRLF file under core.autocrlf is reverted and restored in its own line endings', async () => {
   // Git stores the file with LF, so the comparison's snapshot has LF while
   // the file on disk keeps CRLF.
   const { root, git, commit } = repository();
@@ -278,14 +585,18 @@ test('a CRLF file under core.autocrlf is staged, reverted and restored in its ow
     assert.deepEqual(units.map((u: any) => [u.old_text, u.new_text]), [['short', 'brief'], ['long', 'lengthy']], 'only the words changed');
     const [first, second] = units;
 
-    page = await changes.act('p', root, 'token', 'stage', page.latest, [first.id]);
-    assert.equal(indexBytes(), '# Title\n\nThe first paragraph is brief.\n\nThe second paragraph is long.\n', 'Git stores the staged text with LF');
-    assert.equal(page.decisions[first.id], 'accepted');
+    // The Git panel staged the first change; Git stores it with LF.
+    const staged = '# Title\n\nThe first paragraph is brief.\n\nThe second paragraph is long.\n';
+    stageText(root, 'paper.md', staged);
+    page = await changes.state('p', root, 'token', page.latest);
+    assert.equal(page.decisions[first.id], 'pending');
 
     page = await changes.act('p', root, 'token', 'revert', page.latest, [second.id]);
     assert.equal(fs.readFileSync(file, 'utf8'), crlf('# Title\n\nThe first paragraph is brief.\n\nThe second paragraph is long.\n'), 'the revert keeps CRLF on disk');
+    assert.equal(indexBytes(), staged, 'the staged text stays in the index with LF');
     page = await changes.undo('p', root, 'token', page.undo.id);
     assert.equal(fs.readFileSync(file, 'utf8'), crlf('# Title\n\nThe first paragraph is brief.\n\nThe second paragraph is lengthy.\n'));
+    assert.equal(indexBytes(), staged);
   } finally {
     for (let tries = 0; changes.busyForUpdate && tries < 240; tries++) await new Promise(resolve => setTimeout(resolve, 50));
     fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(state, { recursive: true, force: true });

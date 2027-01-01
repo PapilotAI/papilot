@@ -65,6 +65,12 @@ export interface Character {
 export interface Word {
   text: string;
   rect: Rect;
+  /** Placement of this word in the selectable text layer. */
+  baseline: number;
+  size: number;
+  line: number;
+  /** Separate highlight boxes when a script changes height within the word. */
+  boxes?: Rect[];
 }
 export interface Line {
   text: string;
@@ -93,12 +99,186 @@ export interface Raster {
 }
 interface Glyph extends Character {
   origin: [number, number];
+  /** The inferred text baseline if this glyph hangs from a raised origin. */
+  hanging: [number, number] | null;
+  /** This glyph needs its own ink height instead of a normal line box. */
+  tall: boolean;
+  /** The advance used for spacing and selection. The wider stroke bounds
+   *  in rect are only used to match overlapping text runs. */
+  cell: Rect;
   ink: Rect;
+  font: number;
   size: number;
+  spacingEm: number;
   space: boolean;
 }
 
-function readGlyphs(text: number, matrix: Matrix, scales: Map<number, number>) {
+const baseline = (c: Glyph) => c.hanging ?? c.origin;
+const LEVEL_TOLERANCE = 0.02; // em, allowing for rounding of PDF positions
+const TIGHT_GAP = 0.1; // em, below PDFium's generated-space threshold
+
+// A negative side bearing puts ink before the advance. Keep it in the
+// selection without taking that part of the preceding space away.
+const cellStart = (c: Glyph, axis: number) =>
+  Math.min(c.cell[axis + 2], Math.max(c.cell[axis], c.origin[axis]));
+
+const cellGap = (a: Glyph, b: Glyph, axis: number, direction: number) =>
+  direction < 0
+    ? a.cell[axis] - cellStart(b, axis)
+    : cellStart(b, axis) - a.cell[axis + 2];
+
+/** TeX's extension fonts hang large operators, delimiters and radicals below
+ *  their origin, which TeX raises towards the previous line. Return the text
+ *  baseline such a glyph is centred around, or null for a glyph that stands on
+ *  its origin. The unit vector points from the baseline to the ascenders. */
+function hangingBaseline(
+  origin: [number, number],
+  ink: Rect,
+  size: number,
+  [ux, uy]: [number, number],
+): [number, number] | null {
+  const a = ux * (ink[0] - origin[0]) + uy * (ink[1] - origin[1]),
+    b = ux * (ink[2] - origin[0]) + uy * (ink[3] - origin[1]),
+    above = Math.max(a, b),
+    below = -Math.min(a, b);
+  // Text descends about 0.3 em at most; hanging glyphs start at 0.6 em and
+  // rise above the origin by no more than a rule's thickness.
+  if (below < size * 0.5 || above > size * 0.1) return null;
+  // TeX centres them on the math axis, a quarter em above the baseline.
+  const shift = (above - below) / 2 - size * 0.25;
+  return [origin[0] + ux * shift, origin[1] + uy * shift];
+}
+
+/** How far apart the baselines of two glyphs that follow one another are,
+ *  across the reading direction `[ux, uy]`. TeX centres only the operators and
+ *  delimiters it builds itself: a hanging glyph set as an ordinary character
+ *  stands on its origin, level with its neighbours, and shares their line.
+ *  A combining mark can share its neighbour's origin within PDF rounding.
+ *  A step back can start a new line with a glyph hanging from the line above. */
+function baselineGap(a: Glyph, b: Glyph, ux: number, uy: number, step: number) {
+  const across = (p: [number, number]) => ux * p[1] - uy * p[0],
+    level = Math.abs(across(a.origin) - across(b.origin));
+  return step >= -1e-3 && level <= Math.max(a.size, b.size) * LEVEL_TOLERANCE
+    ? 0
+    : Math.abs(across(baseline(a)) - across(baseline(b)));
+}
+
+interface TextMetrics {
+  font: number;
+  size: number;
+  /** A gap scales with the advance when the text is condensed. */
+  spacingEm: number;
+  dir: [number, number];
+  /** Across the reading direction, towards the ascenders. */
+  up: [number, number];
+  /** Where upright strokes point: `up`, leaning if the text is slanted. */
+  stroke: [number, number];
+  /** Axis along which the ink bounds can identify hanging glyphs. */
+  inkUp: [number, number] | null;
+  /** Rotated by other than a quarter turn. */
+  oblique: boolean;
+}
+
+const isOblique = ([x, y]: [number, number]) => Math.abs(x) > 1e-3 && Math.abs(y) > 1e-3;
+
+/** One letter's part of its line: its advance along the reading direction, and
+ *  at most a normal line height across it. PDFium's loose box bounds the
+ *  advance by the font's own line height, which in math fonts covers the
+ *  tallest delimiter, after the text matrix has slanted and turned it. The
+ *  centre of that parallelogram is still the centre of its bounds. */
+function letterBox(
+  origin: [number, number],
+  loose: Rect,
+  ink: Rect,
+  { size, dir, up, stroke, oblique }: TextMetrics,
+): Rect {
+  const det = dir[0] * stroke[1] - dir[1] * stroke[0];
+  if (Math.abs(det) <= 1e-3) return loose;
+  const x = (loose[0] + loose[2]) / 2 - origin[0],
+    y = (loose[1] + loose[3]) / 2 - origin[1],
+    centre = (x * stroke[1] - y * stroke[0]) / det, // of the advance
+    middle = (dir[0] * y - dir[1] * x) / det, // of the line height
+    // For a level or vertical baseline only the perpendicular extent is
+    // independent of advance, even when the strokes lean past 45 degrees.
+    normal = oblique ? stroke : up,
+    across = Math.abs(normal[0]) > Math.abs(normal[1]) ? 0 : 1,
+    along = 1 - across,
+    extent = (axis: number) => (loose[axis + 2] - loose[axis]) / 2,
+    // Near 45 degrees the bounds cannot tell advance from height, so take an
+    // obliquely rotated letter to start at its origin, as they normally do.
+    from = oblique ? Math.abs(centre) : 0,
+    reach = (extent(across) - from * Math.abs(dir[across])) / Math.abs(stroke[across]),
+    half = oblique ? from : extent(along) - reach * Math.abs(stroke[along]),
+    rise = stroke[0] * up[0] + stroke[1] * up[1],
+    a = (middle - reach) * rise,
+    b = (middle + reach) * rise,
+    // Size measures the sloping stroke. Only its perpendicular component
+    // contributes to line height.
+    em = size * Math.abs(rise),
+    bottom = Math.max(Math.min(a, b), -em * 0.25),
+    top = Math.min(Math.max(a, b), em * 0.85);
+  const cell = transform(
+    [dir[0], dir[1], up[0], up[1], origin[0], origin[1]],
+    [centre - half, bottom, centre + half, top],
+  );
+  // PDFium can extend the advance up to the ink of an italic glyph.
+  // Undo the shear at that edge using the ink's own height.
+  if (!oblique) {
+    const lean = stroke[along] / stroke[across],
+      start = (ink[across] - origin[across]) * lean,
+      end = (ink[across + 2] - origin[across]) * lean;
+    cell[along] = Math.min(cell[along], ink[along] - Math.min(start, end));
+    cell[along + 2] = Math.max(cell[along + 2], ink[along + 2] - Math.max(start, end));
+  }
+  return cell;
+}
+
+/** Font size and the reading and ascent directions are shared by every
+ *  glyph of a text object, including when we read it again in isolation. */
+function textMetrics(objects: PageObject[]) {
+  const metrics = new Map<number, TextMetrics>(),
+    programs = new Map<number, boolean>();
+  buffer(4, (p) => {
+    for (const { type, id, matrix: m } of objects) {
+      if (type !== TEXT) continue;
+      pdf.FPDFTextObj_GetFontSize(id, p);
+      const fontSize = view(p).getFloat32(0, true),
+        sign = fontSize < 0 ? -1 : 1,
+        length = Math.hypot(m[0], m[1]) || 1,
+        scale = Math.hypot(m[2], m[3]) || 1,
+        dir: [number, number] = [(sign * m[0]) / length, (sign * m[1]) / length],
+        font = pdf.FPDFTextObj_GetFont(id);
+      if (font && !programs.has(font)) {
+        const bytes = pdf.FPDFFont_GetFontData(font, 0, 0, p) && view(p).getUint32(0, true);
+        programs.set(font, Boolean(bytes));
+      }
+      // Slanted letters still stand on a level baseline, so up is always
+      // square to the reading direction. A Type 3 font has no font program and
+      // its glyph matrix can undo a flip (dvips bitmap fonts do): ignore flips.
+      const stroke: [number, number] = [(sign * m[2]) / scale, (sign * m[3]) / scale],
+        type3 = programs.get(font) === false,
+        flipped = !type3 && stroke[0] * dir[1] - stroke[1] * dir[0] < 0,
+        up: [number, number] = flipped ? [-dir[1], dir[0]] : [dir[1], -dir[0]],
+        oblique = isOblique(dir),
+        // A sloping baseline can still have upright strokes. In that case
+        // the ink box still distinguishes a hanging delimiter from a letter.
+        inkUp = oblique ? (type3 || isOblique(stroke) ? null : stroke) : up;
+      metrics.set(id, {
+        font,
+        size: Math.abs(fontSize) * scale,
+        spacingEm: Math.abs(fontSize) * Math.min(length, scale),
+        dir, up, stroke, inkUp, oblique,
+      });
+    }
+  });
+  return metrics;
+}
+
+function readGlyphs(
+  text: number,
+  matrix: Matrix,
+  metrics: Map<number, TextMetrics>,
+) {
   const runs = new Map<number, Glyph[]>();
   let space = false;
   buffer(32, (p) => {
@@ -110,7 +290,8 @@ function readGlyphs(text: number, matrix: Matrix, scales: Map<number, number>) {
         if (code === 32) space = true;
         continue;
       }
-      if (!id) continue;
+      const metric = metrics.get(id);
+      if (!metric) continue;
       pdf.FPDFText_GetCharOrigin(text, i, p, p + 8);
       const xy = view(p);
       const origin = point(matrix, xy.getFloat64(0, true), xy.getFloat64(8, true));
@@ -120,14 +301,6 @@ function readGlyphs(text: number, matrix: Matrix, scales: Map<number, number>) {
         box.getFloat64(0, true), box.getFloat64(8, true),
         box.getFloat64(16, true), box.getFloat64(24, true),
       ]);
-      pdf.FPDFText_GetLooseCharBox(text, i, p);
-      const looseBox = view(p);
-      const loose = transform(matrix, [
-        looseBox.getFloat32(0, true), looseBox.getFloat32(4, true),
-        looseBox.getFloat32(8, true), looseBox.getFloat32(12, true),
-      ]);
-      const size =
-        Math.abs(pdf.FPDFText_GetFontSize(text, i)) * (scales.get(id) ?? 1);
       if (!runs.has(id)) runs.set(id, []);
       const run = runs.get(id)!,
         last = run.at(-1);
@@ -150,26 +323,47 @@ function readGlyphs(text: number, matrix: Matrix, scales: Map<number, number>) {
         last.text += value;
         continue;
       }
-      // Loose boxes include advances, but some TeX fonts use the tallest
-      // delimiter in the font as the line height even for small symbols.
-      const rect: Rect = [
-        loose[0],
-        Math.max(loose[1], origin[1] - size * 0.85),
-        loose[2],
-        Math.min(loose[3], origin[1] + size * 0.25),
-      ];
+      const { size, inkUp } = metric,
+        hanging = inkUp && hangingBaseline(origin, ink, size, inkUp),
+        across = inkUp && Math.abs(inkUp[0]) > 0.5 ? 0 : 1,
+        tall = !!hanging || (!!inkUp && ink[across + 2] - ink[across] > size);
+      let cell = ink, rect = ink;
+      if (!hanging && pdf.FPDFText_GetLooseCharBox(text, i, p)) {
+        const box = view(p);
+        const loose = transform(matrix, [
+          box.getFloat32(0, true), box.getFloat32(4, true),
+          box.getFloat32(8, true), box.getFloat32(12, true),
+        ]);
+        // Without font metrics PDFium returns the ink box here too.
+        if (loose.some((v, j) => Math.abs(v - ink[j]) > 0.01)) {
+          cell = letterBox(origin, loose, ink, metric);
+          // A tall standing glyph still occupies its full advance. Using
+          // just the ink along the line would insert spaces around thin bars.
+          if (tall) {
+            cell[across] = ink[across];
+            cell[across + 2] = ink[across + 2];
+          }
+          // For overprints keep PDFium's full width along the line, even
+          // when a slightly leaning stroke fits inside its advance.
+          if (inkUp) {
+            loose[across] = cell[across];
+            loose[across + 2] = cell[across + 2];
+          }
+          rect = union(loose, ink);
+        }
+      }
       run.push({
         text: value,
         origin,
+        hanging,
+        tall,
+        cell,
         ink,
+        font: metric.font,
         size,
+        spacingEm: metric.spacingEm,
         space,
-        rect:
-          matrix[0] !== 1
-            ? union(loose, ink)
-            : ink[3] - ink[1] > size
-              ? ink
-              : union(rect, ink),
+        rect,
       });
       space = false;
     }
@@ -204,15 +398,12 @@ function extract(
   outlines: GlyphOutlines | undefined,
   renderIsolated: (id: number, clip: Rect) => Raster,
 ) {
-  const scales = new Map<number, number>();
-  for (const object of objects)
-    if (object.type === TEXT)
-      scales.set(object.id, Math.hypot(object.matrix[2], object.matrix[3]) || 1);
+  const metrics = textMetrics(objects);
   const text = pdf.FPDFText_LoadPage(page);
   if (!text) throw new Error("PDFium could not load page text");
   let runs;
   try {
-    runs = readGlyphs(text, matrix, scales);
+    runs = readGlyphs(text, matrix, metrics);
   } finally {
     pdf.FPDFText_ClosePage(text);
   }
@@ -270,7 +461,7 @@ function extract(
           if (isolated) {
             try {
               const existing = runs.get(target.id) ?? [];
-              const extra = readGlyphs(isolated, matrix, scales).get(target.id);
+              const extra = readGlyphs(isolated, matrix, metrics).get(target.id);
               if (
                 extra?.some((c) => c.text.trim()) &&
                 extra.length > existing.length
@@ -445,9 +636,14 @@ function extract(
       run.splice(0, run.length, {
         text: "\ufffd",
         origin: [m[4], m[5]],
+        hanging: null,
+        tall: false,
         rect,
+        cell: rect,
         ink: rect,
+        font: metrics.get(id)!.font,
         size: rect[3] - rect[1],
+        spacingEm: rect[3] - rect[1],
         space: false,
       });
     }
@@ -471,6 +667,11 @@ function extract(
       bounds,
     );
     if (object.clipped && !run.some((c, i) => shapes[i] && c.text.trim())) continue;
+    // A text object has one baseline. An ordinary glyph establishes it for
+    // the whole run, including deep marks and reflected ascenders.
+    if (run.some((c) => c.hanging) && run.some((c, i) => shapes[i] && !c.hanging && c.text.trim())) {
+      for (const c of run) c.hanging = null;
+    }
     const order = paintOrder++;
     const layers: GlyphLayer[][] = shapes.map((s, i) =>
       s
@@ -485,17 +686,12 @@ function extract(
           ]
         : [],
     );
-    const len = Math.hypot(m[0], m[1]) || 1,
-      fontSign = buffer(4, (p) => {
-        pdf.FPDFTextObj_GetFontSize(id, p);
-        return view(p).getFloat32(0, true) < 0 ? -1 : 1;
-      });
     rawPrepared.push({
       object,
       rect: [...rect],
       clipped: object.clipped,
       recovered: recovered.has(id),
-      dir: [(m[0] / len) * fontSign, (m[1] / len) * fontSign],
+      dir: metrics.get(id)!.dir,
       run,
       shapes,
       layers,
@@ -525,17 +721,13 @@ function extract(
   const closesSpace = (a: Glyph, b: Glyph, dir: [number, number]) => {
     const [dux, duy] = dir,
       em = Math.max(a.size, b.size);
-    if (Math.abs(dux) > 1e-3 && Math.abs(duy) > 1e-3) {
+    if (isOblique(dir)) {
       const step =
         dux * (b.origin[0] - a.origin[0]) + duy * (b.origin[1] - a.origin[1]);
       return Math.abs(step) <= em * 0.9;
     }
-    const along = Math.abs(dux) >= Math.abs(duy) ? 0 : 1,
-      gap =
-        dir[along] < 0
-          ? a.rect[along] - b.rect[along + 2]
-          : b.rect[along] - a.rect[along + 2];
-    return gap <= em * 0.1;
+    const along = Math.abs(dux) >= Math.abs(duy) ? 0 : 1;
+    return cellGap(a, b, along, dir[along]) <= Math.max(a.spacingEm, b.spacingEm) * TIGHT_GAP;
   };
   const mergeRuns = (items: PreparedRun[], sameOriginOnly: boolean) => {
     const out: PreparedRun[] = [];
@@ -1133,6 +1325,7 @@ function extract(
             prev.run[k] = {
               ...p,
               rect: union(p.rect, c.rect),
+              cell: union(p.cell, c.cell),
               ink: union(p.ink, c.ink),
             };
             prev.shapes[k] = {
@@ -1392,6 +1585,7 @@ function extract(
           target.run[k] = {
             ...p,
             rect: union(p.rect, c.rect),
+            cell: union(p.cell, c.cell),
             ink: union(p.ink, c.ink),
           };
           target.shapes[k] = {
@@ -1423,6 +1617,7 @@ function extract(
       maxPos: number;
       em: number;
       basePt: [number, number];
+      inferred: boolean;
       stepSign: number;
     }
     const infos: (RunSpanInfo | null)[] = prepared.map((r, idx) => {
@@ -1433,7 +1628,7 @@ function extract(
         em = 0,
         firstPos: number | undefined,
         lastPos: number | undefined,
-        basePt: [number, number] | undefined;
+        anchor: Glyph | undefined;
       for (let i = lo; i <= hi; i++) {
         if (!r.shapes[i] || !r.run[i].text.trim()) continue;
         const c = r.run[i],
@@ -1441,20 +1636,21 @@ function extract(
         if (pos < minPos) minPos = pos;
         if (pos > maxPos) maxPos = pos;
         if (c.size > em) em = c.size;
-        if (firstPos === undefined) {
-          firstPos = pos;
-          basePt = c.origin;
-        }
+        firstPos ??= pos;
+        if (!anchor || (anchor.hanging && !c.hanging)) anchor = c;
         lastPos = pos;
       }
-      if (firstPos === undefined || !basePt) return null;
+      if (firstPos === undefined || !anchor) return null;
       const stepSign =
         lastPos! < firstPos - 0.01
           ? -1
           : lastPos! > firstPos + 0.01
             ? 1
             : 0;
-      return { idx, lo, hi, minPos, maxPos, em, basePt, stepSign };
+      return {
+        idx, lo, hi, minPos, maxPos, em, stepSign,
+        basePt: baseline(anchor), inferred: !!anchor.hanging,
+      };
     });
     const parent = prepared.map((_, i) => i);
     const find = (x: number): number =>
@@ -1478,7 +1674,12 @@ function extract(
         const encloses =
           (a.minPos < b.minPos - 0.01 && b.minPos < a.maxPos - 0.01) ||
           (b.minPos < a.minPos - 0.01 && a.minPos < b.maxPos - 0.01);
-        if (encloses) unite(i, j);
+        if (!encloses) continue;
+        // Mirrored capitals can look like hanging glyphs. An inferred
+        // baseline alone must not interleave disjoint rows of ink.
+        if ((a.inferred || b.inferred) && !intersects(prepared[i].rect, prepared[j].rect))
+          continue;
+        unite(i, j);
       }
     }
     const groups = new Map<number, number[]>();
@@ -1554,7 +1755,7 @@ function extract(
           alongX = Math.abs(dux) >= Math.abs(duy),
           axis = alongX ? 0 : 1,
           axisSign = (alongX ? dux : duy) * sign,
-          oblique = Math.abs(dux) > 1e-3 && Math.abs(duy) > 1e-3;
+          oblique = isOblique(host.dir);
         const slots: ClusterSlot[] = [];
         let em = 0;
         for (const m of list) {
@@ -1608,10 +1809,7 @@ function extract(
             const prevSlot = c.sortedNonSpaces[i - 1],
               gap = c.oblique
                 ? curSlot.pos - prevSlot.pos
-                : c.axisSign > 0
-                  ? curSlot.glyph.rect[c.axis] - prevSlot.glyph.rect[c.axis + 2]
-                  : prevSlot.glyph.rect[c.axis] -
-                    curSlot.glyph.rect[c.axis + 2];
+                : cellGap(prevSlot.glyph, curSlot.glyph, c.axis, c.axisSign);
             if (gap > segMaxGap) flush();
           }
           segRuns.add(curSlot.runIdx);
@@ -1670,34 +1868,36 @@ function extract(
     if (dropIndices.size)
       prepared = prepared.filter((_, i) => !dropIndices.has(i));
   }
-  let previous: Glyph | undefined;
+  let previous: Glyph | undefined,
+    previousLean = 0,
+    script: { base: Glyph; aligned: boolean } | undefined,
+    word: Word | undefined,
+    wordAnchored = false;
   for (const item of prepared) {
     const { object, run, shapes, layers, clipped, dir } = item;
     const { matrix: m } = object;
     const [ux, uy] = dir,
-      oblique = Math.abs(ux) > 1e-3 && Math.abs(uy) > 1e-3,
-      along = Math.abs(m[0]) >= Math.abs(m[1]) ? 0 : 1;
+      oblique = isOblique(dir),
+      along = Math.abs(m[0]) >= Math.abs(m[1]) ? 0 : 1,
+      across = 1 - along,
+      lean = m[2 + across] ? m[2 + along] / m[2 + across] : 0;
     const [firstVisible, lastVisible] = visibleSpan(run, shapes, clipped);
     for (let i = firstVisible; i <= lastVisible; i++) {
       const c = run[i],
         shape = shapes[i],
         appearance = finalizeLayers(layers[i]);
       if (!shape || appearance === null) continue;
-      const charRect = shape.bbox ? union(c.rect, shape.bbox) : c.rect,
-        charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink;
+      const charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink,
+        charRect = union(c.cell, charInk);
       const last = previous,
         dx = last ? c.origin[0] - last.origin[0] : 0,
         dy = last ? c.origin[1] - last.origin[1] : 0,
-        perp = Math.abs(-uy * dx + ux * dy),
         step = ux * dx + uy * dy,
-        gap = !last
-          ? 0
-          : oblique
-            ? step
-            : dir[along] < 0
-              ? last.rect[along] - c.rect[along + 2]
-              : c.rect[along] - last.rect[along + 2],
-        em = Math.max(last?.size ?? 0, c.size);
+        perp = last ? baselineGap(last, c, ux, uy, step) : 0,
+        em = Math.max(last?.size ?? 0, c.size),
+        tolerance = em * LEVEL_TOLERANCE,
+        shifted = perp > tolerance,
+        gap = !last ? 0 : oblique ? step : cellGap(last, c, along, dir[along]);
       let line = lines.at(-1);
       // Keep inline scripts together with their base, but split independent
       // columns even if PDFium emitted only a space across the gutter.
@@ -1711,20 +1911,56 @@ function extract(
       ) {
         line = { text: "", chars: [], rect: charRect };
         lines.push(line);
+        word = undefined;
+        script = undefined;
       } else {
+        // Shearing a whole line moves a script along it. Slanting individual
+        // glyphs can leave the script aligned with the preceding advance.
+        // Remember that alignment until the text returns to its baseline.
+        let wordGap = gap;
+        if (shifted && !oblique) {
+          const projectedGap = gap - dir[along] * lean * (across ? dy : dx);
+          let aligned: boolean;
+          if (script && baselineGap(script.base, c, ux, uy, step) <= tolerance) {
+            aligned = script.aligned;
+            script = undefined;
+          } else {
+            // Ink can extend beyond the advance, so a script can overlap
+            // its base. Only undo the shear if that improves alignment.
+            aligned = Math.abs(gap) <= tolerance ||
+              (gap < 0 && Math.abs(gap) <= Math.abs(projectedGap));
+            script = { base: last, aligned };
+          }
+          if (!aligned && Math.abs(lean - previousLean) < 1e-3)
+            wordGap = projectedGap;
+        }
+        const spacingEm = Math.max(last.spacingEm, c.spacingEm);
+        // PDFium can generate spaces for the small gap TeX leaves after
+        // a script, or for italic correction at a font change. An italic
+        // letter can overhang on both sides, so allow for its protrusion
+        // before the origin when judging the remaining gap after it.
+        let minGap = 0;
+        if (!oblique && shifted) minGap = spacingEm * (TIGHT_GAP + LEVEL_TOLERANCE);
+        else if (!oblique && last.font !== c.font) {
+          const edge = last.cell[dir[along] < 0 ? along + 2 : along],
+            overhang = Math.abs(cellStart(last, along) - edge);
+          minGap = Math.max(0, spacingEm * TIGHT_GAP - overhang);
+        }
         if (
-          (c.space || (!oblique && gap > em * 0.2)) &&
+          (c.space || (!oblique && wordGap > spacingEm * 0.2)) &&
           last.text.trim() &&
           c.text.trim() &&
-          gap > 0
+          wordGap > minGap
         ) {
-          const space: Rect = [...c.rect];
+          const space: Rect = [...c.cell];
           if (!oblique) {
-            space[along] = Math.min(last.rect[along + 2], c.rect[along + 2]);
-            space[along + 2] = space[along] + gap;
+            const start = cellStart(c, along);
+            space[along] = dir[along] < 0 ? start : start - wordGap;
+            space[along + 2] = space[along] + wordGap;
           }
           line.chars.push({ text: " ", rect: space });
           line.text += " ";
+          word = undefined;
         }
         line.rect = union(line.rect, charRect);
       }
@@ -1737,23 +1973,45 @@ function extract(
         appearance,
       });
       line.text += c.text;
+      if (/\s/u.test(c.text)) word = undefined;
+      else if (word) {
+        // Keep one selectable word, but give scripts their own highlight
+        // boxes. A lower limit joined to the operand can cover the upper one.
+        if (
+          last && shifted &&
+          (last.tall || c.tall || Math.abs(last.size - c.size) > tolerance)
+        ) {
+          (word.boxes ??= [word.rect]).push(charRect);
+        } else if (word.boxes) {
+          const box = word.boxes.length - 1;
+          word.boxes[box] = union(word.boxes[box], charRect);
+        }
+        word.text += c.text;
+        word.rect = union(word.rect, charRect);
+        // Only the first ordinary glyph replaces an inferred baseline.
+        if (!wordAnchored && !c.hanging) {
+          word.baseline = c.origin[1];
+          word.size = c.size;
+          wordAnchored = true;
+        }
+      } else {
+        wordAnchored = !c.hanging;
+        word = {
+          text: c.text,
+          rect: charRect,
+          baseline: baseline(c)[1],
+          size: c.size,
+          line: lines.length,
+        };
+        words.push(word);
+      }
       previous = c;
+      previousLean = lean;
     }
   }
   const visible = lines.filter((line) => line.text.trim());
   const blocks: TextBlock[] = [];
   for (const line of visible) {
-    let word: Word | null = null;
-    for (const char of line.chars) {
-      if (/\s/u.test(char.text)) word = null;
-      else if (word) {
-        word.text += char.text;
-        word.rect = union(word.rect, char.rect);
-      } else {
-        word = { text: char.text, rect: [...char.rect] };
-        words.push(word);
-      }
-    }
     const last = blocks.at(-1),
       prev = last?.lines.at(-1);
     if (
@@ -2111,6 +2369,7 @@ export class PdfPage {
     origin = false,
     alpha = false,
     annots = false,
+    raw = false,
   ): Raster {
     const offset = (n: number) =>
       origin ? (n - 0.001) * scale : Math.floor(n * scale);
@@ -2177,6 +2436,9 @@ export class PdfPage {
             );
         }
       });
+      // Pixels that are only compared keep PDFium's own order.
+      if (raw)
+        return { width, height, channels: 4, stride: width * 4, pixels: bitmapBytes(bitmap).slice() };
       const bgra = bitmapBytes(bitmap),
         channels = gray ? 1 : alpha ? 4 : 3,
         stride = width * channels,

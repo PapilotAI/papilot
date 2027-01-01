@@ -2,12 +2,13 @@ import { PaperTools, searchPaper, type LibraryAccess } from './paper-tools.ts';
 import type { ExtractedAnnotation } from './annotated-pdf.ts';
 import { agentToolError } from './agent-tool-bridge.ts';
 import { desktopBrowserConfig, isDesktopBrowserAvailable, readDesktopBrowserDownload } from './writer/browser-client.ts';
-import { buildActivityReport, type ActivityEventRow } from './activity.ts';
+import { buildActivityReport } from './activity.ts';
 import { canonicalGroup, isNoteGroup, regroupAnnotation, sameAnnotationGroup } from '../note-groups.ts';
 import { isCommitMessageLanguage, type CommitMessageLanguage } from '../commit.ts';
 import { AGENT_NAMES, isManualAgent, noteAlternativeRange, NOTE_ALTERNATIVE_RANGES, validLanes, validRacers, validRoute, validRoutes, taskFinished, type CollaborationRoute, type InFlightMark } from '../shared.ts';
 import Fastify from 'fastify';
 import compress from '@fastify/compress';
+import { changeOrigins } from './change-origins.ts';
 import multipart from '@fastify/multipart';
 import staticFiles from '@fastify/static';
 import { registerImportUpload } from './import-upload.ts';
@@ -38,7 +39,7 @@ import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFin
 import { PaperWatch } from './paper-watch.ts';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion, versionHash } from './git-history.ts';
 import { ServerInputHistory } from './input-history.ts';
-import { locateSource, placeCompiledSource, placeSource, readFile, saveSource } from './manuscript-source.ts';
+import { locateSource, placeCompiledSource, readFile, saveSource } from './manuscript-source.ts';
 import { sourceCompletions } from './manuscript-completions.ts';
 import { compileTypstPreview } from './typst-preview.ts';
 import { captureAnchor, resolveAnchors, isSourceAnchor } from './manuscript-anchors.ts';
@@ -62,7 +63,7 @@ import { attachmentIds } from './attachments.ts';
 import { parseBrowserResources } from './browser-resources.ts';
 import { PaperImports, openFolder } from './imports.ts';
 import { DocumentSync, MARKDOWN_FILE, documentAssetPath } from './documents.ts';
-import { checkDocument, chooseDocument, createRepositoryFolder, deleteRepositoryEntry, noteDocumentFilter, readRepositoryRawFile, renameRepositoryEntry, repositoryFiles, repositoryFolders, revealRepositoryPath, uploadRepositoryFiles } from './repository-files.ts';
+import { checkDocument, chooseDocument, createRepositoryFolder, deleteRepositoryEntry, noteDocumentFilter, readRepositoryRawFile, renameRepositoryEntry, repositoryFiles, repositoryFolders, revealRepositoryPath, searchRepositoryFiles, uploadRepositoryFiles } from './repository-files.ts';
 import { PaperCreations } from './create-paper.ts';
 import { Universe } from './universe.ts';
 import { DATA, pageViewDir } from './paths.ts';
@@ -366,6 +367,9 @@ export async function buildApp(options: AppOptions) {
   // once through the event stream where there is one.
   const paperWatch = new PaperWatch({ check: (root, git) => manuscripts.observe(root, git), ignored: ignoredPaths });
   manuscripts.watching = root => paperWatch.generation(root);
+  manuscripts.expecting = (root, files) => paperWatch.expect(root, files);
+  // Uncommitted compares the working tree as the preview compiles it.
+  changes.localInputs = (...args) => manuscripts.comparisonInputs(...args);
   // A build started, showed a pass or ended, or notes changed: the event
   // stream says so at once, and the workspace state carries this count for
   // a view that reads the state instead.
@@ -376,7 +380,7 @@ export async function buildApp(options: AppOptions) {
   manuscripts.on('change', manuscriptChanged);
   app.addHook('onClose', async () => {
     paperWatch.close();
-    manuscripts.watching = undefined;
+    manuscripts.watching = manuscripts.expecting = undefined;
     manuscripts.off('change', manuscriptChanged);
     store.off('annotation', onAnnotation);
   });
@@ -2099,9 +2103,18 @@ export async function buildApp(options: AppOptions) {
   const listProjectFiles = async (id: string) => {
     const project = store.project(id);
     const [document, folders] = await Promise.all([manuscripts.document(project.id, project.path), repositoryFolders(project.path)]);
-    return { document: document ?? null, files: await repositoryFiles(project.path, document), folders };
+    return { document: document ?? null, files: await repositoryFiles(project.path, document, manuscripts.localFiles(project.id)), folders };
   };
   app.get<{ Params: { id: string } }>('/api/projects/:id/files', project(), async request => listProjectFiles(request.params.id));
+  app.post<{ Params: { id: string }; Body: { query?: unknown; caseSensitive?: unknown } }>('/api/projects/:id/files/search', project(), async (request, reply) => {
+    // A new query can cancel the response after the POST body has been read.
+    const controller = new AbortController();
+    const closed = () => controller.abort();
+    reply.raw.once('close', closed);
+    try {
+      return await searchRepositoryFiles(store.project(request.params.id).path, request.body?.query, request.body?.caseSensitive, controller.signal);
+    } finally { reply.raw.off('close', closed); }
+  });
   app.register(async uploads => {
     await uploads.register(multipart, { preservePath: true, limits: { fileSize: Infinity, files: Infinity, parts: Infinity, fields: 0 } });
     uploads.post<{ Params: { id: string }; Querystring: { dir?: string } }>('/api/projects/:id/files/upload', project(), async (request, reply) => {
@@ -2229,9 +2242,10 @@ export async function buildApp(options: AppOptions) {
       return { ...saved, source: authored(project.id, saved.source), tree: await manuscripts.written(project.id, project.path), at };
     })));
   });
-  app.get<{ Params: { id: string }; Querystring: { key?: string; file?: string; start?: string; end?: string; near?: string } }>('/api/projects/:id/manuscript/source/place', project(), request => {
+  app.get<{ Params: { id: string }; Querystring: { key?: string; file?: string; start?: string; end?: string; near?: string; revision?: string } }>('/api/projects/:id/manuscript/source/place', project(), request => {
     const project = store.project(request.params.id), q = request.query;
-    return placeSource(manuscripts, project.id, String(q.key || ''), q.file, q.start, q.end, q.near);
+    const build = manuscripts.compiled(project.id, String(q.key || ''));
+    return placeCompiledSource(manuscripts, build, q.file, q.start, q.end, q.near, undefined, q.revision ? project.path : undefined, q.revision);
   });
   app.get<{ Params: { id: string }; Querystring: { taskId?: string; document?: string } }>('/api/projects/:id/manuscript/completions', project(), async request => {
     const current = store.project(request.params.id);
@@ -2984,13 +2998,13 @@ export async function buildApp(options: AppOptions) {
 
   // The review viewer also shows a paper's uncommitted changes against its
   // last commit. Papilot answers those routes itself, ahead of the engine's
-  // below, and the viewer posts with Papilot's token. Staging writes the
-  // index; reverting writes files, so it waits for review actions and commits.
+  // below, and the viewer posts with Papilot's token. Reverting writes files
+  // and can update the index, so it waits for review actions and commits.
   const changesAccess = { config: { resource: { project: 'projectId' }, csrf: false as const } };
   const changesToken = (request: { headers: Record<string, unknown> }) => {
     if (!equals(String(request.headers['x-review-token'] || ''), options.csrf)) throw Object.assign(new Error('This page has expired. Refresh it and try again.'), { statusCode: 403 });
   };
-  const CHANGE_ACTIONS: Record<string, ChangeAction> = { accept: 'stage', unstage: 'unstage', reject: 'revert' };
+  const CHANGE_ACTIONS: Record<string, ChangeAction> = { reject: 'revert' };
   async function requestedChanges(request: { params: { projectId: string }; query: unknown }) {
     const document = await requestedDocument({ params: { id: request.params.projectId }, query: request.query });
     return document === undefined ? changes : changes.forDocument(request.params.projectId, document);
@@ -2999,7 +3013,12 @@ export async function buildApp(options: AppOptions) {
     const project = store.project(request.params.projectId), round = Number(request.query.round);
     return (await requestedChanges(request)).state(project.id, project.path, options.csrf, Number.isSafeInteger(round) && round > 0 ? round : undefined);
   });
-  app.get<{ Params: { projectId: string; number: string } }>('/review/:projectId/api/changes/rounds/:number', changesAccess, async request => (await requestedChanges(request)).detail(store.project(request.params.projectId).id, Number(request.params.number)));
+  app.get<{ Params: { projectId: string; number: string } }>('/review/:projectId/api/changes/rounds/:number', changesAccess, async request => {
+    const project = store.project(request.params.projectId), detail = (await requestedChanges(request)).detail(project.id, Number(request.params.number));
+    // Which applied task each change came from, so it does not look like the author's own edit.
+    const origins = await changeOrigins(project.path, detail.before, detail.after, detail.units, store.tasks().filter(task => task.projectId === project.id));
+    return Object.keys(origins).length ? { ...detail, origins } : detail;
+  });
   app.get<{ Params: { projectId: string; number: string; unit: string } }>('/review/:projectId/api/changes/rounds/:number/effects/:unit', changesAccess, async request =>
     (await requestedChanges(request)).effects(store.project(request.params.projectId).id, Number(request.params.number), request.params.unit));
   app.get<{ Params: { projectId: string; number: string }; Querystring: { check?: string; retry?: string } }>('/review/:projectId/api/changes/rounds/:number/references', changesAccess, async request => {
@@ -3012,8 +3031,9 @@ export async function buildApp(options: AppOptions) {
     if (typeof b?.id !== 'string' || typeof b?.confirmed !== 'boolean') throw new Error('Choose an entry to confirm.');
     return (await requestedChanges(request)).confirmReference(project.id, project.path, Number(request.params.number), b.id, b.confirmed);
   });
-  app.get<{ Params: { projectId: string; number: string } }>('/review/:projectId/changes/pdf/:number', changesAccess, async (request, reply) => {
-    const pdf = (await requestedChanges(request)).pdf(store.project(request.params.projectId).id, Number(request.params.number));
+  app.get<{ Params: { projectId: string; number: string }; Querystring: { version?: string } }>('/review/:projectId/changes/pdf/:number', changesAccess, async (request, reply) => {
+    if (request.query.version !== undefined && request.query.version !== 'before') return reply.code(404).send({ error: 'Review resource not found.' });
+    const pdf = (await requestedChanges(request)).pdf(store.project(request.params.projectId).id, Number(request.params.number), request.query.version === 'before');
     return reply.type('application/pdf').sendFile(path.basename(pdf), path.dirname(pdf), { cacheControl: false });
   });
   app.get<{ Params: { projectId: string; number: string; file: string } }>('/review/:projectId/changes/files/:number/:file', changesAccess, async (request, reply) => {
@@ -3026,53 +3046,30 @@ export async function buildApp(options: AppOptions) {
   app.post<{ Params: { projectId: string } }>('/review/:projectId/api/changes/decide', changesAccess, async request => {
     changesToken(request);
     const project = store.project(request.params.projectId), b = request.body as any, action = CHANGE_ACTIONS[String(b?.action)];
-    if (!action) throw new Error('Choose stage, unstage or revert.');
+    if (!action) throw new Error('Changes can only be reverted here.');
     const ids = Array.isArray(b.changes) ? b.changes.filter((id: unknown): id is string => typeof id === 'string') : [];
     const round = Number(b.round);
     const act = async () => {
       let applied: { base: string; signatures: string[]; revertId?: string } | undefined;
       const result = await (await requestedChanges(request)).act(project.id, project.path, options.csrf, action, round, ids, info => { applied = info; });
-      if (applied) {
-        if (action === 'stage') {
-          for (const sig of applied.signatures) {
-            store.recordActivity({
-              key: `decision:changes:${project.id}:${applied.base}:${sig}`,
-              at: Date.now(),
-              kind: 'review_decision',
-              projectId: project.id,
-              data: { action: 'accept', count: 1, source: 'changes', projectName: project.name },
-            }, true);
-          }
-        } else if (action === 'unstage') {
-          for (const sig of applied.signatures) store.clearActivity(`decision:changes:${project.id}:${applied.base}:${sig}`);
-        } else if (action === 'revert') {
-          // The revert keeps the acceptances it removes, to restore them if it is undone.
-          const base = applied.base;
-          const restores = applied.signatures.flatMap(sig => store.clearActivity(`decision:changes:${project.id}:${base}:${sig}`) ?? []);
-          store.recordActivity({
-            key: `decision:changes:${project.id}:${String(applied.revertId || result.undo?.id || randomUUID())}`,
-            at: Date.now(),
-            kind: 'review_decision',
-            projectId: project.id,
-            data: { action: 'reject', count: Math.max(1, applied.signatures.length), source: 'changes', projectName: project.name, ...(restores.length ? { restores } : {}) },
-          });
-        }
-      }
+      if (applied) store.recordActivity({
+        key: `decision:changes:${project.id}:${String(applied.revertId || result.undo?.id || randomUUID())}`,
+        at: Date.now(),
+        kind: 'review_decision',
+        projectId: project.id,
+        data: { action: 'reject', count: Math.max(1, applied.signatures.length), source: 'changes', projectName: project.name },
+      });
       return result;
     };
-    return serialGit(project.id, () => action === 'revert' ? workspace.exclusiveCommit(project.id, () => withDocumentSync(project.id, act)) : act());
+    return serialGit(project.id, () => workspace.exclusiveCommit(project.id, () => withDocumentSync(project.id, act)));
   });
   app.post<{ Params: { projectId: string } }>('/review/:projectId/api/changes/undo', changesAccess, async request => {
     changesToken(request);
     const project = store.project(request.params.projectId), id = string((request.body as any)?.id, 'Revert ID', 80);
     return serialGit(project.id, () => workspace.exclusiveCommit(project.id, () => withDocumentSync(project.id, async () => {
       const result = await (await requestedChanges(request)).undo(project.id, project.path, options.csrf, id);
-      const key = `decision:changes:${project.id}:${id}`, revert = store.activityEvent(key);
+      const key = `decision:changes:${project.id}:${id}`;
       store.undoActivity(key);
-      // Undoing a revert stages its changes again, and with them their acceptances.
-      for (const event of Array.isArray(revert?.data.restores) ? revert.data.restores as ActivityEventRow[] : []) {
-        store.recordActivity({ key: event.key, at: event.at, kind: event.kind, projectId: event.projectId, taskId: event.taskId, agent: event.agent, model: event.model, data: event.data }, true);
-      }
       return result;
     })));
   });

@@ -316,6 +316,12 @@ try {
   await expect(side.locator('.source-panel')).toHaveAttribute('data-readonly', 'true');
   await expect(side.locator('.source-panel-note')).toHaveText('Read-only');
   await expect(side.locator('.source-panel-save')).toHaveCount(0);
+  await field.press('ControlOrMeta+f');
+  await expect(editor.locator('.cm-search input[name=search]')).toBeFocused();
+  await expect(editor.locator('.cm-search [aria-expanded]')).toBeHidden();
+  await expect(editor.locator('.cm-search input[name=replace]')).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(field).toBeFocused();
   await expect.poll(text).toContain('Proposed third paragraph.');
   assert.ok(!(await text()).includes('Typed in Papilot.'), 'historical snapshot shows round 1 text rather than round 2');
   assert.ok(!(await text()).includes('LIVE_DRAFT_KEEP '), 'historical snapshot never retains unsaved live draft');
@@ -424,7 +430,9 @@ try {
   await side.locator('[data-tab="task-source"] .panel-tab-close').click();
 
   // Side-by-Side source button dispatches to the workspace editor without leaving Side-by-Side.
-  const sideBySide = viewer.getByRole('button', { name: 'Side by side', exact: true });
+  // The switch sits beside zoom in the PDF toolbar, and the viewer leaves its own out.
+  const sideBySide = page.locator('.review-host-bar').getByRole('button', { name: 'Side by side', exact: true });
+  await expect(viewer.getByRole('button', { name: 'Side by side', exact: true })).toHaveCount(0);
   await expect(sideBySide).toBeVisible();
   await sideBySide.click();
   await expect(sideBySide).toHaveAttribute('aria-pressed', 'true');
@@ -824,7 +832,7 @@ try {
       f.write(METHOD, BEFORE.replace('Original first paragraph.', 'Uncommitted manuscript edit.'));
       await mobilePage.getByRole('button', { name: 'Show task list', exact: true }).click();
       await mobilePage.locator('.manuscript-link').click();
-      await mobilePage.locator('.pdf-modes').getByRole('button', { name: 'Changes', exact: true }).click();
+      await mobilePage.locator('.pdf-modes').getByRole('button', { name: 'Uncommitted', exact: true }).click();
       await expect(mobileViewer.locator('.change.current')).toBeVisible({ timeout: 60000 });
       await mobileViewer.locator('.change.current .source-toggle').click();
       await expect(mobilePage.locator('.source-panel .cm-editor')).toBeVisible();

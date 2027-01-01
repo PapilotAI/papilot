@@ -811,7 +811,14 @@ const optionDomId = (prefix: string, key: string) =>
       aria-expanded={open}
       aria-controls={id}
       disabled={disabled || noAgent}
-      onClick={() => panel.current?.matches(':popover-open') ? panel.current.hidePopover() : show()}
+      popoverTarget={id}
+      onClick={event => {
+        // Keep the trigger inside the native light-dismiss boundary. Only
+        // toggle once, using show() to initialize the picker and its focus.
+        event.preventDefault();
+        if (panel.current?.matches(':popover-open')) panel.current.hidePopover();
+        else show();
+      }}
       onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); show(); } }}
     >
       {noAgent ? <span className="agent-picker-selection">{t('No agent')}</span> : <>

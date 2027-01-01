@@ -50,8 +50,8 @@ async function checks() {
   const git = vscode.extensions.getExtension('vscode.git')!.exports.getAPI(1);
   const repository = git.getRepository(document.uri);
   await repository.status();
-  assert.ok(repository.state.indexChanges.some((change: any) => change.uri.fsPath === document.uri.fsPath), 'Review staging must appear in VS Code Source Control');
-  assert.ok(!repository.state.indexChanges.some((change: any) => change.uri.fsPath.endsWith(slides.document)), 'Staging this paper must not stage another document');
+  assert.ok(!repository.state.workingTreeChanges.some((change: any) => change.uri.fsPath === document.uri.fsPath), 'A revert from review must appear in VS Code Source Control');
+  await waitFor(async () => await fs.readFile(document.uri.fsPath, 'utf8') === document.getText(), Boolean);
 }
 
 export async function run() {

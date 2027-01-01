@@ -1,6 +1,6 @@
 ## 多智能体协作模式（Collaboration mode）
 
-在 **Settings → Experiments** 中开启 **Enable collaboration mode**，即可在单个任务中把多条 PDF 批注自动分流给多个已连接的智能体与模型协同处理（无需限定 Codex，适配任意已连接智能体）。
+在 **Settings → Experiments** 中开启 **Enable collaboration mode**，即可在单个任务中把多条 PDF 批注自动分流给多个已连接的智能体与模型协同处理（无需限定 Codex，适配除 omp 外的任意已连接智能体）。
 
 - **三阶段流水线（`Router → Task lanes → Judge`）**：轻量只读路由器会先按空间位置把同段批注聚簇，再分派到对应任务通道（内置 **Simple edits**、**Prose & polish**、**Math & rigorous**、**Layout & LaTeX**，并支持自定义最多 8 条通道）。
 - **单模型直出或并行赛马**：配置 1 个模型的通道直接执行；配置 2～4 个模型的通道会在隔离快照上并行赛马，经过 LaTeX 语法与引用保真校验后，由严谨的 **Judge** 匿名盲评出默认方案，同时把其他候选方案内嵌到 PDF 改动卡片上供对比切换。

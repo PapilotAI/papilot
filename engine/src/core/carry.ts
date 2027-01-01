@@ -5,6 +5,8 @@ import { opcodes } from "./diff.ts";
 import { splitLines, textOf, withHashesAsync } from "./changes.ts";
 import { isFigure, type Project } from "./config.ts";
 import { atomicWriteAsync, readJson } from "./files.ts";
+import { recordsLookups } from "./build.ts";
+import { localInputsId } from "./local-inputs.ts";
 import { bodyFiles, IMPORT_COMMAND, readingOrder, structuralSource, type ReadingOrder } from "./tex-source.ts";
 import { revisionReaderAsync } from "./tasks.ts";
 import type { App } from "../server.ts";
@@ -170,18 +172,26 @@ export interface Provisional {
 
 /** The comparisons a new round shows until its own render arrives: those it
  *  carries from the previous round, and a waiting placeholder for each other
- *  change. `relaxed` carries every exactly matching change regardless of what
+ *  change. `locals` is the id of the local inputs the new round compiles
+ *  with. `relaxed` carries every exactly matching change regardless of what
  *  else changed, for a round whose own render failed. */
 export async function provisional(
   app: App,
   name: string,
   previous: Round | null,
   next: { before: string; after: string; units: Unit[] },
+  locals: string,
   relaxed = false,
 ): Promise<Provisional> {
+  const project = app.projectOf(name);
+  // A round compiled with other ignored files, such as a figure made again
+  // since, shows pages the new round's own render will not: nothing is
+  // carried from it. Nor from a round made before builds took ignored files
+  // from the author's folder, where they record what they look for: its
+  // builds could start from the author's own output, which theirs leave out.
+  if (previous && (localInputsId(previous.summary.locals) !== locals || (!previous.summary.locals && await recordsLookups(project)))) previous = null;
   const result: RenderedRound = { units: {}, sections: [], loose: [], carried: {} },
     prior = previous ? rendered(app, name, previous.number) : null,
-    project = app.projectOf(name),
     order = new Map(next.units.map((unit, index) => [unit.id, index])),
     // Earlier change → the new change showing its comparison.
     back = new Map<string, string>(),

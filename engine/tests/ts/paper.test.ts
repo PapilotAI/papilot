@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { alignPages, BAR_HEIGHT, BAR_SPACING, blockReadableInCrop, carveContext, freeSlot, inferSpanning, inferTwoColumns, locator, pageReferences, paperPlan, resolvePageColumns, scope, stripMatchesPhysicalPage, stripReadableInCrop, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
+import { alignPages, BAR_HEIGHT, BAR_SPACING, blockReadableInCrop, carveContext, cropRuns, freeSlot, inferSpanning, inferTwoColumns, locator, pageReferences, paperPlan, resolvePageColumns, scope, stripMatchesPhysicalPage, stripReadableInCrop, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
 import { DEFAULT_COMPARE_ZOOM, DEFAULT_PDF_ZOOM, PDF_COMPARE_ZOOM_STORAGE, PDF_ZOOM_STORAGE, pdfZoom } from "../../src/web/pdf-reader.ts";
 import type { PageColumnLayout, Rect, Strip } from "../../src/types.ts";
 
@@ -669,13 +669,53 @@ it("pairs old and new pages by what they say, with blank pages where one version
   expect(rows.every(([b, a], i) => b === null || a === (i < 120 ? b : b + 1))).toBe(true);
 });
 
-it("shades exactly a crop's lines, or the whole crop when it has no words", () => {
+it("pads a crop's lines or ink and falls back to the whole crop for older rounds", () => {
   const crop: Strip = { ...strip([0, 100, 600, 160]), text: [
     { text: "ab", chars: [{ text: "a", rect: [72, 10, 80, 20] }, { text: "b", rect: [80, 10, 88, 20] }] },
     { text: "c", chars: [{ text: "c", rect: [72, 30, 300, 42] }] },
   ] };
   expect(scope(crop)).toEqual([69, 8, 303, 44]);
+  expect(scope({ ...crop, text: [], ink: [1, 10, 598, 42] })).toEqual([0, 8, 600, 44]);
   expect(scope(strip([0, 100, 600, 160]))).toEqual([0, 0, 600, 60]);
+});
+
+it("outlines crops of one change that touch as one box", () => {
+  const words = (rect: Rect, line: Rect): Strip => ({ ...strip(rect), text: [{ text: "wording", rect: line }] }),
+    first = words([0, 100, 600, 148], [72, 10, 300, 48]),
+    descender: Strip = { ...strip([0, 148, 600, 149]), text: [], ink: [294, 0, 300, 1] },
+    second = words([0, 149, 600, 185], [80, 4, 320, 30]);
+  // The tail of the “g” between the lines neither widens nor splits the box.
+  for (const crops of [[first, descender, second], [first, second]]) {
+    const runs = cropRuns(crops);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ left: 0, top: 100, width: 600, height: 85, shade: [69, 8, 323, 81] });
+    expect(runs[0].strips).toEqual(crops);
+  }
+  // Lines left out between two crops, or another column, keep them apart.
+  expect(cropRuns([first, words([0, 170, 600, 200], [72, 4, 300, 20])])).toHaveLength(2);
+  expect(cropRuns([strip([0, 100, 300, 148]), strip([300, 148, 600, 180])])).toHaveLength(2);
+  // A rule saved without ink bounds keeps its full width, with or without marks.
+  const rule = strip([0.5, 148, 600, 149]), mark = { kind: "added" as const, rect: [450, 0, 550, 1] as Rect };
+  for (const graphic of [rule, { ...rule, overlay: [mark] }, { ...rule, marks: [{ ...mark, unit: "a" }] }])
+    expect(cropRuns([first, graphic, second])[0].shade).toEqual([0.5, 8, 600, 81]);
+});
+
+it("includes unmarked rules and figures in the outline of their heading", () => {
+  const heading: Strip = { ...strip([0, 100, 600, 120]), text: [{ text: "Heading", rect: [50, 5, 104, 18] }] },
+    rule: Strip = { ...strip([0, 120, 600, 126]), text: [], ink: [420, 1, 550, 5] },
+    legacyFigure = { ...strip([0, 120, 600, 220]), text: [] },
+    figure: Strip = { ...legacyFigure, ink: [420, 10, 550, 90] };
+  expect(cropRuns([heading, rule])[0].shade).toEqual([47, 3, 553, 26]);
+  expect(cropRuns([figure])[0].shade).toEqual([417, 8, 553, 92]);
+  expect(cropRuns([heading, figure])[0].shade).toEqual([47, 3, 553, 112]);
+  expect(cropRuns([heading, legacyFigure])[0].shade).toEqual([0, 3, 600, 120]);
+});
+
+it("joins crops only below an 8pt gap at the renderer's hundredth-point precision", () => {
+  // 110.71 - (90 + 12.71) is just below 8 in floating point.
+  const above = { ...strip([0, 0, 600, 12.71]), top: 90 };
+  for (const [top, count] of [[110.70, 1], [110.71, 2], [110.72, 2]])
+    expect(cropRuns([above, strip([0, top, 600, 140])])).toHaveLength(count);
 });
 
 it("puts the bars of changes with nothing to mark in free places, never on another bar", () => {

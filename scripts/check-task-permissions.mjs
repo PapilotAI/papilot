@@ -8,6 +8,7 @@ import { Codex } from '../src/server/codex.ts';
 import { ClaudeAgent, GlmAgent } from '../src/server/agents.ts';
 import { CursorAgent } from '../src/server/cursor.ts';
 import { ACP_PROFILES } from '../src/server/acp.ts';
+import { OMP_PROFILE } from '../src/server/omp.ts';
 import { WORKBUDDY_PROFILE } from '../src/server/workbuddy.ts';
 import { chromium, expect } from './playwright.mjs';
 
@@ -343,9 +344,10 @@ try {
   await page.screenshot({ animations: 'disabled', path: 'test-results/task-permissions-dark.png' });
   // Use the adapters' actual descriptions: unknown runtime copy must not turn
   // into an empty tooltip, accessible description, or selected-mode hint.
-  const profiles = [ACP_PROFILES.qoder, ACP_PROFILES.codebuddy, WORKBUDDY_PROFILE];
-  for (const profile of profiles) snapshot.runtimes[profile.id] = { ...runtime, permissionOptions:
-    Object.entries(profile.permissionModes).map(([mode, option]) => ({ ...option,
+  const profiles = [ACP_PROFILES.qoder, ACP_PROFILES.codebuddy, WORKBUDDY_PROFILE, OMP_PROFILE];
+  for (const profile of profiles) snapshot.runtimes[profile.id] = { ...runtime, permissionOptions: profile.launchPermissions
+    ? Object.entries(profile.launchPermissions).map(([value, option]) => ({ value, label: option.label, detail: option.detail }))
+    : Object.entries(profile.permissionModes).map(([mode, option]) => ({ ...option,
       value: mode === 'default' ? 'workspace' : option.value || (mode === 'yolo' ? 'full' : mode) })) };
   snapshot.tasks = [task];
   for (const [language, width, dark] of [['en', 1440, false], ['zh-CN', 390, true]]) {
@@ -361,9 +363,16 @@ try {
       const panel = page.locator('.activity-panel .agent-picker-panel');
       const pTrigger = panel.locator('.task-permissions-trigger');
       const pMenu = panel.locator('.task-permissions-menu');
-      for (const option of snapshot.runtimes[profile.id].permissionOptions) {
+      const openModes = async () => {
         if (!await panel.isVisible()) await settings.click();
-        if (!await pMenu.isVisible()) await pTrigger.click();
+        if (await pMenu.isVisible()) return;
+        await pTrigger.click();
+        // The menu focuses the current mode from an asynchronous toggle event.
+        // Wait for it, or it can take focus back from the mode focused below.
+        await expect(pMenu.locator('[role="menuitemradio"]:focus')).toHaveCount(1);
+      };
+      for (const option of snapshot.runtimes[profile.id].permissionOptions) {
+        await openModes();
         const item = pMenu.locator(`[role="menuitemradio"][data-mode="${option.value}"]`);
         const description = await item.getAttribute('aria-description');
         assert.ok(description?.trim(), `${profile.name} ${option.label} needs an accessible description`);
@@ -375,8 +384,7 @@ try {
         if (await item.getAttribute('aria-checked') !== 'true') {
           await Promise.all([page.waitForResponse(response => response.url().endsWith('/permissions')), item.click()]);
           await expect(settings).toBeEnabled();
-          if (!await panel.isVisible()) await settings.click();
-          if (!await pMenu.isVisible()) await pTrigger.click();
+          await openModes();
         }
         await expect(item).toHaveAttribute('aria-checked', 'true');
         if (profile.id === 'codebuddy' && option.value === 'full') assert.match(description, language === 'en' ? /native rules still apply/ : /仍遵循原生规则/);
