@@ -1,0 +1,4 @@
+{
+  "error": "The uploaded bytes do not match their SHA-256 or length.",
+  "code": "hash_mismatch"
+}

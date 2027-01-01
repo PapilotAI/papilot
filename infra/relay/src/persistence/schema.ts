@@ -11,6 +11,10 @@ import type {
 import {
   bigint,
   bigserial,
+  char,
+  foreignKey,
+  timestamp,
+  uuid,
   boolean,
   index,
   integer,
@@ -293,3 +297,160 @@ export const relayUserActivityEvents = pgTable(
     index("idx_relay_user_activity_events_seq").on(table.userId, table.seq),
   ],
 );
+
+const instant = (name: string) => timestamp(name, { withTimezone: true, precision: 3 });
+const sequence = (name: string) => bigint(name, { mode: "number" }).notNull();
+const digest = (name: string) => char(name, { length: 64 }).notNull();
+
+export const relayShares = pgTable(
+  "relay_shares",
+  {
+    id: text("id").primaryKey(),
+    ownerUserId: varchar("owner_user_id", { length: 191 }).notNull(),
+    title: varchar("title", { length: 200 }).notNull(),
+    authorName: varchar("author_name", { length: 120 }),
+    status: text("status", { enum: ["active", "revoked"] })
+      .notNull()
+      .default("active"),
+    linkTokenHash: digest("link_token_hash").unique(),
+    authorKeyHash: digest("author_key_hash"),
+    nextSeq: sequence("next_seq").default(0),
+    createdAt: instant("created_at").notNull().defaultNow(),
+    updatedAt: instant("updated_at").notNull().defaultNow(),
+    expiresAt: instant("expires_at").notNull(),
+    revokedAt: instant("revoked_at"),
+    purgeAfter: instant("purge_after").notNull(),
+  },
+  (t) => [
+    index("idx_relay_shares_owner").on(t.ownerUserId),
+    index("idx_relay_shares_purge").on(t.purgeAfter),
+  ],
+);
+
+const shareId = () =>
+  text("share_id")
+    .notNull()
+    .references(() => relayShares.id, { onDelete: "cascade" });
+type ShareRect = readonly [number, number, number, number];
+
+/**
+ * One version of a share's PDF, numbered from 1 in upload order. A row is added when its upload is
+ * finalized and never changes, except that it loses its file.
+ */
+export const relayShareVersions = pgTable(
+  "relay_share_versions",
+  {
+    shareId: shareId(),
+    version: integer("version").notNull(),
+    // Every version's file is kept while the share is stored.
+    objectKey: text("object_key").notNull().unique(),
+    byteSize: bigint("byte_size", { mode: "number" }).notNull(),
+    sha256: digest("sha256"),
+    pageCount: integer("page_count").notNull(),
+    createdAt: instant("created_at").notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.shareId, t.version] })],
+);
+
+export const relayShareParticipants = pgTable(
+  "relay_share_participants",
+  {
+    id: text("id").primaryKey(),
+    shareId: shareId(),
+    // A guest's browser holds the token. Null once the participant is an account's.
+    tokenHash: char("token_hash", { length: 64 }).unique(),
+    accountUserId: varchar("account_user_id", { length: 191 }),
+    // The account's verified address when it took the participant.
+    accountEmail: varchar("account_email", { length: 320 }),
+    displayName: varchar("display_name", { length: 80 }).notNull(),
+    // Null until the participant first sends: the author has not seen them.
+    seq: bigint("seq", { mode: "number" }),
+    createdAt: instant("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("idx_share_participant_id").on(t.shareId, t.id),
+    index("idx_share_participant_seq").on(t.shareId, t.seq),
+    // One participant per account and share. The account leads, so account
+    // deletion finds a reviewer's participants without reading every share's.
+    uniqueIndex("idx_share_participant_account").on(t.accountUserId, t.shareId),
+  ],
+);
+
+export const relayShareComments = pgTable(
+  "relay_share_comments",
+  {
+    id: text("id").primaryKey(),
+    shareId: shareId(),
+    participantId: text("participant_id").notNull(),
+    clientId: uuid("client_id").notNull(),
+    // The version the mark was made on. Like the mark, it never changes.
+    version: integer("version").notNull(),
+    kind: text("kind", { enum: ["delete", "point"] }),
+    page: integer("page").notNull(),
+    rect: jsonb("rect").notNull().$type<ShareRect>(),
+    rects: jsonb("rects").notNull().$type<readonly ShareRect[]>(),
+    quote: varchar("quote", { length: 4000 }).notNull(),
+    // The reviewer's text now.
+    body: varchar("body", { length: 10000 }).notNull(),
+    // What the author has, as of the reviewer's last send. `seq`, `sentBody` and `sentAt` are null
+    // until the comment is first sent; `sentDeleted` says the author has its deletion.
+    seq: bigint("seq", { mode: "number" }),
+    sentBody: varchar("sent_body", { length: 10000 }),
+    sentDeleted: boolean("sent_deleted").notNull().default(false),
+    sentAt: instant("sent_at"),
+    createdAt: instant("created_at").notNull().defaultNow(),
+    updatedAt: instant("updated_at").notNull().defaultNow(),
+    deletedAt: instant("deleted_at"),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.shareId, t.participantId],
+      foreignColumns: [relayShareParticipants.shareId, relayShareParticipants.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.shareId, t.version],
+      foreignColumns: [relayShareVersions.shareId, relayShareVersions.version],
+    }).onDelete("cascade"),
+    uniqueIndex("idx_share_comment_client").on(t.participantId, t.clientId),
+    index("idx_share_comment_seq").on(t.shareId, t.seq),
+    index("idx_share_comment_page").on(t.shareId, t.participantId, t.createdAt, t.id),
+    index("idx_share_comment_version").on(t.shareId, t.version),
+  ],
+);
+
+/** Where a comment made on another version sits in `version`, as the author's Papilot placed it. */
+export const relaySharePlacements = pgTable(
+  "relay_share_placements",
+  {
+    commentId: text("comment_id")
+      .notNull()
+      .references(() => relayShareComments.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    page: integer("page").notNull(),
+    rect: jsonb("rect").notNull().$type<ShareRect>(),
+    rects: jsonb("rects").notNull().$type<readonly ShareRect[]>(),
+  },
+  (t) => [primaryKey({ columns: [t.commentId, t.version] })],
+);
+
+/** A reviewer's sign-in. The token is stored as its hash, like every other share secret. */
+export const relayShareSessions = pgTable(
+  "relay_share_sessions",
+  {
+    tokenHash: digest("token_hash").primaryKey(),
+    userId: varchar("user_id", { length: 191 }).notNull(),
+    name: varchar("name", { length: 80 }).notNull(),
+    email: varchar("email", { length: 320 }),
+    createdAt: instant("created_at").notNull().defaultNow(),
+    expiresAt: instant("expires_at").notNull(),
+  },
+  (t) => [index("idx_share_session_user").on(t.userId)],
+);
+
+export const relayShareGc = pgTable("relay_share_gc", {
+  objectKey: text("object_key").primaryKey(),
+  reason: text("reason").notNull(),
+  enqueuedAt: instant("enqueued_at").notNull().defaultNow(),
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("last_error"),
+});

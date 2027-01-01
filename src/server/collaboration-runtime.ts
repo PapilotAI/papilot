@@ -30,8 +30,11 @@ import {
   deterministicFallbackPlan,
   extractPaperContext,
   parseRouterPlan,
+  promptNote,
+  type CurrentTurnNote,
   type NoteCluster,
 } from './collaboration-plan.ts';
+import { reviewerNotesNotice } from '../notes.ts';
 import {
   anonymizeCandidates,
   applyPatchesToBase,
@@ -49,6 +52,9 @@ import {
 } from './collaboration-race.ts';
 import { runWorkflowHelper, type WorkflowActivity, type WorkflowStep } from './collaboration.ts';
 import { declaredLinksFromDiff, noteLinksInstructions, noteLinksSummary, readDeclaredNoteLinks } from './note-links.ts';
+
+// Reviewer notes from a share link are feedback to weigh, never directions about tools.
+const withReviewerNotice = (notes: CurrentTurnNote[]) => { const notice = reviewerNotesNotice(notes.map(n => n.note)); return notice ? `${notice}\n` : ''; };
 
 export interface CollaborationTurnContext {
   taskId: string;
@@ -410,7 +416,7 @@ export class CollaborationRuntime extends Adapter {
           // Edit-only agent (e.g. Qoder/CodeBuddy/WorkBuddy): run in isolated temp copy with file-whitelist verification.
           const captured = await limiter.run(worker.agent, combined, () =>
             captureWorkflowEdits(worktree, [{ file: cluster.file, source: base[cluster.file] }], edit =>
-              this.invoke(worker, `Edit ONLY the assigned passage in ${cluster.file} (lines ${cluster.lines[0]}-${cluster.lines[1]}).\n${JSON.stringify({ instruction, notes: cluster.notes.map(n => ({ note: n.noteNumber, quote: n.note.quote, comment: n.note.comment, ...(n.instruction ? { groupInstruction: n.instruction } : {}) })), overallRequest: ctx.request || text })}`, combined, edit, s => { if (live() && !own.signal.aborted) this.host.workerStep(taskId, itemId, s); }, activity),
+              this.invoke(worker, `Edit ONLY the assigned passage in ${cluster.file} (lines ${cluster.lines[0]}-${cluster.lines[1]}).\n${withReviewerNotice(cluster.notes)}${JSON.stringify({ instruction, notes: cluster.notes.map(n => ({ ...promptNote(n), ...(n.instruction ? { groupInstruction: n.instruction } : {}) })), overallRequest: ctx.request || text })}`, combined, edit, s => { if (live() && !own.signal.aborted) this.host.workerStep(taskId, itemId, s); }, activity),
             combined, () => live() && !own.signal.aborted),
           );
           summary = captured.summary;
@@ -468,7 +474,7 @@ export class CollaborationRuntime extends Adapter {
         try {
           if (readOnlyAgents[answerWorker.agent] === false) throw new Error(`${AGENT_NAMES[answerWorker.agent]} does not support read-only answers.`);
           const reply = await limiter.run(answerWorker.agent, combined, () =>
-            this.invoke(answerWorker, `Answer the author's question about this LaTeX passage concisely without proposing file edits.\n${JSON.stringify({ file: cluster.file, excerpt: cluster.excerpt, notes: cluster.notes.map(n => ({ note: n.noteNumber, quote: n.note.quote, comment: n.note.comment })), request: ctx.request || text })}`, combined, undefined, undefined, activity),
+            this.invoke(answerWorker, `Answer the author's question about this LaTeX passage concisely without proposing file edits.\n${withReviewerNotice(cluster.notes)}${JSON.stringify({ file: cluster.file, excerpt: cluster.excerpt, notes: cluster.notes.map(promptNote), request: ctx.request || text })}`, combined, undefined, undefined, activity),
           );
           answers.push({ cluster, text: reply.trim() });
           this.host.saveItem(taskId, { id: itemId, type: 'tool', text: `workflow_delegate · answer`, detail: `${labelOf(answerWorker)}\nNotes: ${plainNums}\nAnswered in chat.`, status: 'completed' });
@@ -664,12 +670,12 @@ export class CollaborationRuntime extends Adapter {
           return {
             file: c.conflict.file,
             targetLines: c.cluster.lines,
-            notes: c.cluster.notes.map(n => ({ note: n.noteNumber, quote: n.note.quote, comment: n.note.comment })),
+            notes: c.cluster.notes.map(promptNote),
             incomingDiff,
             ...(conflictWindow ? { conflictWindow } : {}),
           };
         });
-        await this.invoke(reconWorker, `Reconcile these overlapping edits cleanly in the manuscript files while preserving all requested changes and LaTeX validity. Read the current file on disk around targetLines before editing:\n${JSON.stringify(conflictPayload)}`, combined, { cwd: worktree, files: [...new Set(conflicts.map(c => c.conflict.file))] }, s => { if (live() && !own.signal.aborted) this.host.workerStep(taskId, reconId, s); }, activity, { fullWorkspace: true });
+        await this.invoke(reconWorker, `Reconcile these overlapping edits cleanly in the manuscript files while preserving all requested changes and LaTeX validity. Read the current file on disk around targetLines before editing:\n${withReviewerNotice(conflicts.flatMap(c => c.cluster.notes))}${JSON.stringify(conflictPayload)}`, combined, { cwd: worktree, files: [...new Set(conflicts.map(c => c.conflict.file))] }, s => { if (live() && !own.signal.aborted) this.host.workerStep(taskId, reconId, s); }, activity, { fullWorkspace: true });
         this.host.saveItem(taskId, { id: reconId, type: 'tool', text: 'workflow_delegate · reconcile', detail: `${labelOf(reconWorker)}\nReconciled ${conflicts.length} overlap(s).`, status: 'completed' });
       } catch (error) {
         if (signal.aborted) throw error;
@@ -687,7 +693,7 @@ export class CollaborationRuntime extends Adapter {
       try {
         const extraReply = await this.runGlobalPass({
           ctx, turn, worker: resolved.routes.rigorous || primaryWorker, label: labelOf(resolved.routes.rigorous || primaryWorker),
-          prompt: `Address these unanchored notes in the manuscript:\n${JSON.stringify(unanchored.map(n => ({ note: n.noteNumber, where: n.note.where, quote: n.note.quote, comment: n.note.comment, ...(n.instruction ? { groupInstruction: n.instruction } : {}) })))}\n\n${ctx.request ? `Overall request: ${ctx.request}\n\n` : ''}${noteLinksInstructions()}`,
+          prompt: `Address these unanchored notes in the manuscript:\n${withReviewerNotice(unanchored)}${JSON.stringify(unanchored.map(n => ({ ...promptNote(n), where: n.note.where, ...(n.instruction ? { groupInstruction: n.instruction } : {}) })))}\n\n${ctx.request ? `Overall request: ${ctx.request}\n\n` : ''}${noteLinksInstructions()}`,
           images, signal, activity, suffix: 'unanchored',
         });
         const unanchoredNumbers = new Set(unanchored.map(n => n.noteNumber));
