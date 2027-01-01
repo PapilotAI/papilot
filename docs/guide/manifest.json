@@ -229,6 +229,24 @@
       }
     },
     {
+      "slug": "library",
+      "group": "writing-review",
+      "locales": {
+        "en": {
+          "title": "Library and Reading Notes",
+          "shortTitle": "Library & notes",
+          "summary": "Collect works across documents, add them to a .bib file, and annotate their PDFs with reading notes.",
+          "description": "Keep one literature library for all your documents in Papilot: add works by DOI, arXiv ID, BibTeX or PDF, add them to a bibliography and take notes on their PDFs."
+        },
+        "zh-CN": {
+          "title": "文献库与阅读笔记",
+          "shortTitle": "文献库与笔记",
+          "summary": "跨文档收集文献，把条目加入 .bib，并在文献 PDF 上标注和做笔记。",
+          "description": "在 Papilot 中用一个文献库管理所有文档的文献：通过 DOI、arXiv 编号、BibTeX 或 PDF 添加，加入参考文献，并在 PDF 上做阅读笔记。"
+        }
+      }
+    },
+    {
       "slug": "review-and-save",
       "group": "writing-review",
       "locales": {

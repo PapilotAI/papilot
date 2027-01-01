@@ -34,6 +34,7 @@ declare global {
       chooseDirectory?(): Promise<string | null>;
       overleafSignIn?(origin: string): Promise<string | null>;
       openEnvironment?(): Promise<void>;
+      openZoteroItem?(url: string): Promise<boolean>;
       environment?(): Promise<string>;
       onOpenSettings?(listener: (page?: string) => void): () => void;
       onOpenFolder?(listener: (folder: string) => void): () => void;

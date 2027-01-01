@@ -106,6 +106,9 @@ const handleApi = async route => {
     git.files = git.files.map(file => body.paths.includes(file.path) ? { ...file, staged: body.stage, unstaged: !body.stage } : file);
     return json({ git });
   }
+  if (url.pathname === '/api/library/works') return json({ works: [], total: 0, nextCursor: null, unavailable: [] });
+  if (url.pathname === '/api/library/collections') return json({ collections: [] });
+  if (url.pathname === '/api/library/tags') return json({ tags: [] });
   if (url.pathname.endsWith('/library')) return json({ bibs: [], absent: [], missing: [], duplicates: [], similar: [], all_cited: true, checks: {}, pending: 0, confirmed: {}, uncited: 0, suggestions: [], entries: [], library: { pending: 0, entries: {} }, citations: [] });
   if (url.pathname.endsWith('/git/commit')) {
     const body = route.request().postDataJSON(); actions.push(['commit', body]);
@@ -122,6 +125,7 @@ const handleApi = async route => {
   }
   if (url.pathname.endsWith('/manuscript')) return json({ git, build: { status: 'ready', key: 'fixture', pages: [[612, 792], [612, 792]] }, annotations: [note] });
   if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
+  if (url.pathname.endsWith('/manuscript/evidence')) return json({ key: 'fixture', marks: [], running: false });
   if (url.pathname.endsWith('/manuscript/words')) return json(words[Number(url.searchParams.get('page'))]);
   if (url.pathname === '/api/quick-model') return route.fulfill({ json: { choice: null } });
   throw new Error(`Unexpected request: ${route.request().method()} ${url.pathname}`);
@@ -835,13 +839,16 @@ try {
   const noteRes = page.waitForResponse(res => res.url().endsWith('/annotations/note-1'));
   await openGit();
   await noteReq;
-  await page.locator('.sidebar .library-link').click();
-  await expect(page.locator('.library-page')).toBeVisible();
+  await page.locator('.sidebar .references-link').click();
+  // References waits for the note as well, then opens in place of Git.
+  await afterRender(page);
+  await expect(page.locator('.library-page')).toHaveCount(0);
   noteSaveGate = null;
   releaseNoteSave();
   await (await noteRes).finished();
   await afterRender(page);
   await expect(page.locator('.library-page')).toBeVisible();
+  await expect(page.locator('.library-browser').getByText('No works yet')).toBeVisible();
   await expect(workspace).toHaveCount(0);
 
   assert.deepEqual(errors, []);

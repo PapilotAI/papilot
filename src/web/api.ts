@@ -83,6 +83,9 @@ async function sendApiRequest<T = any>(
     signal,
     ...(priority ? { priority } : {}),
   });
+  if (route === '/library/export' && response.ok && response.headers.get('Content-Type')?.startsWith('text/plain')) {
+    return await response.text() as T;
+  }
   const value = await parseResponseJson(response);
   // An Overleaf request that needs a sign-in names the server to sign in to.
   if (!response.ok) {
@@ -93,6 +96,7 @@ async function sendApiRequest<T = any>(
       new Error(value.error ? errorText(value.error, value.errorValues) : t('Request failed. Please try again.')),
       { status: response.status },
       typeof value.code === 'string' ? { code: value.code } : {},
+      response.status === 409 && value.candidate ? { candidate: value.candidate } : {},
       typeof value.signIn === 'string' ? { signIn: value.signIn } : {},
       value.environmentMismatch ? { environmentMismatch: true } : {},
     );

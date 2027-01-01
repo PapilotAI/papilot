@@ -115,12 +115,55 @@ export async function placeAnnotation(note: Annotation, previous: AnnotationPage
     if (contextual.length === 1) match = contextual[0];
   }
   if (!match) return null;
-  const next = current.text(match.page), lines = new Map<number, Rect[]>();
-  for (const glyph of next.glyphs.slice(match.start, match.start + needle.length)) lines.set(glyph.line, [...(lines.get(glyph.line) || []), glyph.rect]);
+  return placement(current.text(match.page), match.page, match.start, needle.length);
+}
+
+function placement(next: ReturnType<typeof readText>, page: number, start: number, length: number): AnnotationPlacement {
+  const lines = new Map<number, Rect[]>();
+  for (const glyph of next.glyphs.slice(start, start + length)) {
+    if (!lines.has(glyph.line)) lines.set(glyph.line, []);
+    lines.get(glyph.line)!.push(glyph.rect);
+  }
   const [left, top, r, b] = next.bounds;
   const rects = [...lines.values()].map(rectangles => {
     const [x0, y0, x1, y1] = union(rectangles);
     return [(x0 - left) / (r - left), (y0 - top) / (b - top), (x1 - left) / (r - left), (y1 - top) / (b - top)] as Rect;
   });
-  return { page: match.page, rect: union(rects), rects };
+  return { page, rect: union(rects), rects };
+}
+
+// Whether a page break divides the needle. A page number and a running head
+// can stand between its parts, so look for them near the break. Parts of a
+// whole occurrence are not a divided one: normalized text has no line breaks.
+const edge = 300, part = 8;
+function split(foot: string, head: string, needle: string) {
+  if (!foot.includes(needle.slice(0, part)) || !head.includes(needle.slice(-part))) return false;
+  const before = foot.replaceAll(needle, '\n'), after = head.replaceAll(needle, '\n');
+  for (let at = part; at <= needle.length - part && before.includes(needle.slice(0, at)); at++) {
+    if (after.includes(needle.slice(at))) return true;
+  }
+  return false;
+}
+
+// A replaced library PDF may already be gone. With no original page to
+// disambiguate a passage, accept only a unique occurrence in the whole book.
+export function placeQuotes(document: Document, quotes: string[]) {
+  const needles = quotes.map(normalize);
+  const hits = new Map<string, AnnotationPlacement | null>();
+  const pending = new Set(needles.filter(Boolean));
+  let foot = '';
+  for (let page = 0; page < document.length && pending.size; page++) {
+    const next = readText(document.page(page));
+    const head = next.text.slice(0, edge);
+    for (const needle of pending) {
+      const at = next.text.indexOf(needle), divided = split(foot, head, needle);
+      if (at < 0 && !divided) continue;
+      if (divided || hits.has(needle) || next.text.indexOf(needle, at + 1) !== -1) {
+        hits.set(needle, null);
+        pending.delete(needle);
+      } else hits.set(needle, placement(next, page, at, needle.length));
+    }
+    foot = next.text.slice(-edge);
+  }
+  return needles.map(needle => hits.get(needle) ?? null);
 }

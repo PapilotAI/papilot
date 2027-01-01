@@ -574,6 +574,9 @@
 .library-subrow-body{flex:1 1 220px;min-width:0;display:grid;gap:6px}
 .library-subrow-title{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0}
 .library-subrow-title h4{margin:0;font-size:var(--text-sm);font-weight:600;line-height:1.35;color:var(--text)}
+.zotero-import-choice{display:flex;gap:10px;align-items:center;justify-content:space-between;min-height:40px;cursor:pointer;font-size:var(--text-base);overflow-wrap:anywhere}
+.zotero-import-choice small{display:block;color:var(--text-3);font-variant-numeric:tabular-nums;font-size:var(--text-sm)}
+.zotero-import-choice .switch{flex:none}
 .library-subrow-note{margin:0;font-size:var(--text-sm);line-height:1.45;color:var(--text-2);overflow-wrap:anywhere}
 .library-path-line{margin:0;min-width:0}
 .library-path-line>code{display:inline-block;max-width:100%;padding:2px 7px;border-radius:var(--r-sm);background:var(--bg-subtle);font-size:var(--text-xs);line-height:1.45;color:var(--text-2);overflow-wrap:anywhere}

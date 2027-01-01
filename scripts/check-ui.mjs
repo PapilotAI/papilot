@@ -277,6 +277,7 @@ await page.route('**/api/**', async route => {
   }
   if (url.pathname === '/api/quick-model') return route.fulfill({ json: { choice: null } });
   if (url.pathname === '/api/writer/auth') return json({ providers: [], logins: [] });
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw new Error(`Unexpected fixture request: ${url.pathname}`);
 });
 await page.route('**/review/**', route => reviewFailure ? route.fulfill({ status: 503, json: { error: 'Review server unavailable.' } }) : reviewStarting ? route.fulfill({ contentType: 'text/html', body: '<html><head></head><body><div id="root"></div></body></html>' }) : route.fulfill({ contentType: 'text/html', body: '<html lang="en"><head></head><body><div class="bar">Review round 1</div><main id="paper"><h2>Introduction</h2><p>PDF review fixture</p></main></body></html>' }));

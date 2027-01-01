@@ -48,7 +48,7 @@ export type { OutlineItem } from '../../engine/src/web/pdf-reader.ts';
 // `showPlace` scrolls a place into view and marks it briefly; with `keep`,
 // a place already in view is marked without moving the pages.
 interface PlaceOptions { keep?: boolean; isCurrent?: () => boolean; recordOnLoad?: boolean }
-export interface PdfHandle { goTo: (item: OutlineItem) => void; goToNote: (note: Annotation) => void; showPlace: (page: number, rect: Rect, options?: PlaceOptions) => void; focus: () => void; fitWidth: () => void; save: () => Promise<boolean>; takeNewNoteDraft: () => string | null }
+export interface PdfHandle { goToPage: (page: number) => void; goTo: (item: OutlineItem) => void; goToNote: (note: Annotation) => void; showPlace: (page: number, rect: Rect, options?: PlaceOptions) => void; focus: () => void; fitWidth: () => void; save: () => Promise<boolean>; takeNewNoteDraft: () => string | null }
 // A touch selection also has its ends: the edge of its first and last word, with that line's top and bottom.
 // A passage quoted in an unsent chat message, numbered as in the message.
 export interface PdfComment { id: string; page: number; rects: Rect[]; number: number }
@@ -222,11 +222,9 @@ export interface PdfHistoryActions {
   undo: () => void; redo: () => void;
 }
 
-/** The first page of a PDF, drawn small, as a reference manager shows a
- * work on its shelf. Decorative: the work's title says what it is. */
 /** A page of a PDF drawn small: the first by default, with the given marks
  * on it. Lazy thumbnails wait until they scroll into view. */
-export function PdfThumbnail({ url, width, page: number = 1, marks, lazy }: { url: string; width: number; page?: number; marks?: Rect[]; lazy?: boolean }) {
+export function PdfThumbnail({ url, width, page: number = 1, marks, lazy, document }: { url: string; document?: PDFDocumentProxy; width: number; page?: number; marks?: Rect[]; lazy?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null), [failed, setFailed] = useState(false), [visible, setVisible] = useState(!lazy);
   useEffect(() => {
     if (visible || !canvas.current) return;
@@ -237,9 +235,9 @@ export function PdfThumbnail({ url, width, page: number = 1, marks, lazy }: { ur
   useEffect(() => {
     if (!visible) return;
     let cancelled = false, render: { cancel(): void } | undefined;
-    const task = pdfjs.getDocument({ url, enableXfa: false, BinaryDataFactory: CMapData });
+    const task = document ? undefined : pdfjs.getDocument({ url, enableXfa: false, BinaryDataFactory: CMapData });
     void (async () => {
-      const page = await (await task.promise).getPage(number), element = canvas.current;
+      const page = await (document ?? await task!.promise).getPage(number), element = canvas.current;
       if (cancelled || !element) return;
       const ratio = window.devicePixelRatio || 1, base = page.getViewport({ scale: 1 }), viewport = page.getViewport({ scale: width / base.width * ratio });
       element.width = Math.round(viewport.width); element.height = Math.round(viewport.height);
@@ -248,15 +246,41 @@ export function PdfThumbnail({ url, width, page: number = 1, marks, lazy }: { ur
       render = drawing;
       await drawing.promise;
     })().catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; render?.cancel(); void task.destroy(); };
-  }, [url, width, number, visible]);
+    return () => { cancelled = true; render?.cancel(); void task?.destroy(); };
+  }, [url, width, number, visible, document]);
   if (failed) return null;
   const drawn = <canvas ref={canvas} className="pdf-thumbnail" style={{ width, aspectRatio: '612 / 792' }} aria-hidden="true"/>;
   return marks?.length ? <span className="pdf-thumbnail-marked" style={{ width }}>{drawn}{marks.map((rect, index) => <span key={index} className="pdf-thumbnail-mark" style={percent(rect)}/>)}</span> : drawn;
 }
 
+function DraftMark({ target }: { target: Target }) {
+  return target.point ? <div className="note-point draft" style={center(target.rect)}/>
+    : (target.rects.length ? target.rects : [target.rect]).map((rect, index) => <div key={index} className={(target.rects.length ? 'note-mark' : 'note-box') + ' draft'} style={percent(rect)}/>);
+}
+
+const readingTools: readonly PdfTool[] = ['note', 'region', 'point', 'select', 'hand'];
+
+// The reader owns its editor and persistence. It receives only the geometry
+// and brush, so a reading note cannot become a task draft or a quick note.
+interface ReadingMode {
+  startSticky?: boolean;
+  onPage: (document: PDFDocumentProxy, page: number) => void;
+  mark: (target: Target, group: NoteGroup | null) => void;
+  draft?: Target;
+  editor?: (layers: ReadonlyMap<number, HTMLElement>) => ReactNode;
+  retry: () => void;
+}
+
+/** Open at a one-based page, optionally refining the position once the build is known. */
+export interface PdfTarget {
+  page: number;
+  locate: (key: string, signal: AbortSignal) => Promise<SourcePlace | null>;
+}
+
 export const PdfView = forwardRef<PdfHandle, {
+  initialTarget?: PdfTarget;
   readOnly?: boolean;
+  reading?: ReadingMode;
   inFlightMarks?: InFlightMark[]; onOpenTask?: (id: string) => void;
   group?: NoteGroup | null; onGroupChange?: (group: NoteGroup | null) => void; markingDisabled?: boolean;
   url: string; words?: string; notes: { note: Annotation; number: number }[]; active: string; region: boolean; setRegion: (on: boolean) => void;
@@ -296,11 +320,14 @@ export const PdfView = forwardRef<PdfHandle, {
   /** What a page shows in its margin, such as checked citations, drawn in
    *  the page's layer; with `pdfKey`, only on that build's pages. */
   margin?: (page: number) => ReactNode;
-}>(function PdfView(props, ref) {
+}>(function PdfView(input, ref) {
+  // Exclude manuscript callbacks even if a caller spreads shared props.
+  const props = input.reading ? { ...input, onComment: undefined, onSource: undefined, recoveredDraft: undefined,
+    noteActions: undefined, history: undefined, inFlightMarks: undefined, onOpenTask: undefined, comments: undefined } : input;
   const latest = useRef(props); latest.current = props;
   const root = useRef<HTMLDivElement>(null), container = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), findInput = useRef<HTMLInputElement>(null);
   const anchorControls = useRef<PdfAnchorsHandle>(null), railControls = useRef<PdfToolRailHandle>(null);
-  const tools = useRef<{ bus: EventBus; links: PDFLinkService; find: PDFFindController; viewer: PDFViewer; cropTo: (crop: PdfCrop) => void } | null>(null);
+  const tools = useRef<{ bus: EventBus; links: PDFLinkService; find: PDFFindController; viewer: PDFViewer; goBack: () => void; cropTo: (crop: PdfCrop) => void } | null>(null);
   const [crop, setCrop] = useState(() => readPdfCrop(props.place)), cropRef = useRef(crop);
   const [cropping, setCropping] = useState(false);
   const loaded = useRef<PDFDocumentProxy | null>(null), restore = useRef<{ scale: string; top: number; left: number } | null>(null);
@@ -375,8 +402,9 @@ export const PdfView = forwardRef<PdfHandle, {
   const noteCard = useRef<PdfNoteHandle>(null);
   const [dismissedNote, setDismissedNote] = useState<Annotation | null>(null);
   // The chosen tool; holding Space borrows the hand without changing it.
-  const [tool, setTool] = useState<PdfTool>(props.region ? 'region' : 'select'), [spaceHand, setSpaceHand] = useState(false);
-  const active: PdfTool = spaceHand ? 'hand' : tool, toolRef = useRef(active); toolRef.current = active;
+  const [tool, setTool] = useState<PdfTool>(props.region ? 'region' : props.reading?.startSticky ? 'point' : 'select'), [spaceHand, setSpaceHand] = useState(false);
+  const allowed = (next: PdfTool) => !latest.current.reading || readingTools.includes(next);
+  const active: PdfTool = spaceHand ? 'hand' : allowed(tool) ? tool : 'select', toolRef = useRef(active); toolRef.current = active;
   const spaceRef = useRef({ held: false, used: false }); spaceRef.current.held = spaceHand;
   // A number key keeps one quick note on the magic pen until 0 or Escape.
   const [locked, setLocked] = useState<number | null>(null), lockedRef = useRef(locked); lockedRef.current = locked;
@@ -385,13 +413,13 @@ export const PdfView = forwardRef<PdfHandle, {
   const stamps = useStamps(), markable = !props.readOnly;
   // The magic pen fetches this person's quick notes the first time it is
   // picked; a lock on a slot that no longer exists ends.
-  useEffect(() => { if (tool === 'magic') loadStamps(); }, [tool]);
+  useEffect(() => { if (tool === 'magic' && allowed(tool)) loadStamps(); }, [tool]);
   useEffect(() => { if (locked !== null && !stamps[locked]) setLocked(null); }, [stamps, locked]);
   // Color groups belong to the note and region tools, like a brush's color.
   const groupFor = (tool: PdfTool) => tool === 'note' || tool === 'region' ? latest.current.group || null : null;
   useEffect(() => { setTool(current => props.region ? 'region' : current === 'region' ? 'select' : current); }, [props.region]);
   useEffect(() => { if (!markError) return; const timer = setTimeout(() => setMarkError(''), 6000); return () => clearTimeout(timer); }, [markError]);
-  const suggestions = notes.filter(({ note }) => note.aiReview).sort((a, b) => a.note.page - b.note.page || a.note.rect[1] - b.note.rect[1] || a.note.rect[0] - b.note.rect[0]);
+  const suggestions = props.reading ? [] : notes.filter(({ note }) => note.aiReview).sort((a, b) => a.note.page - b.note.page || a.note.rect[1] - b.note.rect[1] || a.note.rect[0] - b.note.rect[0]);
   const suggestionIndex = suggestions.findIndex(({ note }) => note.id === props.active);
   const activeSuggestion = suggestions[suggestionIndex];
   const personal = notes.filter(({ note }) => !note.aiReview).sort((a, b) => a.note.page - b.note.page || a.note.rect[1] - b.note.rect[1]);
@@ -635,6 +663,7 @@ export const PdfView = forwardRef<PdfHandle, {
     // Scroll to the section without pdf.js's link service, which focuses the
     // page's text layer the next time that page renders, possibly long after,
     // taking focus from wherever the author is by then.
+    goToPage(page) { historyApiRef.current.navigate(() => { if (tools.current) tools.current.viewer.currentPageNumber = page; }); },
     goTo(item) {
       latest.current.onSection(latest.current.outline.indexOf(item));
       void (async () => {
@@ -666,6 +695,9 @@ export const PdfView = forwardRef<PdfHandle, {
       const { url } = latest.current;
       if (!pagesReady.current || !container.current?.clientHeight || shownRef.current.url !== url) { pendingPlace.current = { url, page, rect, options }; return; }
       pendingPlace.current = null;
+      // A tab can be shown and asked to reveal a note in the same frame.
+      // Restore its position before the jump, ahead of the resize observer.
+      tools.current?.goBack();
       historyApiRef.current.revealPlace(page, rect, options, true);
     },
   }), []);
@@ -674,6 +706,22 @@ export const PdfView = forwardRef<PdfHandle, {
     const note = notes.find(entry => entry.note.id === props.revealNote && entry.note.key === props.pdfKey)?.note;
     if (note && handle.current) { handle.current.showPlace(note.page, note.rect); props.onNoteShown?.(note.id); }
   }, [props.revealNote, props.onNoteShown, props.active, props.pdfKey, props.url, shown.url, notes, anchorsReady, loading]);
+  // pagesinit restores the saved position first. Go straight to the requested
+  // page even if the source map is slow or cannot give us a precise rectangle.
+  useEffect(() => {
+    const target = latest.current.initialTarget, box = container.current;
+    if (!target || !box || !handle.current || !anchorsReady || loading || shown.url !== props.url || !props.pdfKey) return;
+    handle.current.goToPage(target.page);
+    handle.current.focus();
+    const generation = navGeneration.current, controller = new AbortController();
+    const { scrollTop, scrollLeft } = box;
+    void target.locate(props.pdfKey, controller.signal).then(place => {
+      // A later link, manual scroll or change of document takes priority.
+      if (controller.signal.aborted || generation !== navGeneration.current || box.scrollTop !== scrollTop || box.scrollLeft !== scrollLeft) return;
+      if (place?.page === target.page - 1) handle.current?.showPlace(place.page, place.rect, { keep: true });
+    }).catch(() => { /* The page is already open. */ });
+    return () => controller.abort();
+  }, [anchorsReady, loading, shown.url, props.url, props.pdfKey]);
   useEffect(() => {
     if (!flash) return;
     const timer = setTimeout(() => setFlash(current => current?.id === flash.id ? null : current), 2400);
@@ -778,7 +826,7 @@ export const PdfView = forwardRef<PdfHandle, {
       }
     };
     let location: { page: number; left: number; top: number } | undefined;
-    tools.current = { bus, links, find, viewer, cropTo(next) {
+    tools.current = { bus, links, find, viewer, goBack, cropTo(next) {
       const document = loaded.current;
       if (!document || !pagesReady.current) return;
       historyApiRef.current.startNavigation();
@@ -812,11 +860,11 @@ export const PdfView = forwardRef<PdfHandle, {
     // its pages have a size (a hidden panel has none yet).
     const place = latest.current.place;
     let returning = place ? readPlace<{ page: number; left: number; top: number; scale?: string }>(place) : undefined;
-    const goBack = () => {
+    function goBack() {
       if (!returning || !box.clientHeight || !viewer.pagesCount) return;
       const { page, left, top } = returning; returning = undefined;
       if (page >= 1 && page <= viewer.pagesCount) viewer.scrollPageIntoView({ pageNumber: page, destArray: [null, { name: 'XYZ' }, left, top, null], allowNegativeOffset: !isCropped(cropRef.current) });
-    };
+    }
     const showPendingPlace = () => {
       if (!pagesReady.current || !box.clientHeight) return;
       const pending = pendingPlace.current;
@@ -956,14 +1004,14 @@ export const PdfView = forwardRef<PdfHandle, {
     // the same press, so whether one was open is read before anything else.
     let down: { x: number; y: number; time: number } | null = null, pointTimer: ReturnType<typeof setTimeout> | undefined, pressSeq = 0;
     const pressStart = (event: PointerEvent) => {
-      pressed.current.card = Boolean(latest.current.active || editingRef.current);
+      pressed.current.card = latest.current.reading ? Boolean(latest.current.reading.editor) : Boolean(latest.current.active || editingRef.current);
       pressSeq++; clearTimeout(pointTimer); down = event.button === 0 && box.contains(event.target as Node) ? { x: event.clientX, y: event.clientY, time: performance.now() } : null;
     };
     const clearDown = () => { down = null; };
     const finishMark = (event: PointerEvent) => {
       const tool = toolRef.current, start = down, seq = pressSeq; down = null;
       const touchMagic = event.pointerType === 'touch' && tool === 'magic' && !picking.current?.active() && Boolean(start && performance.now() - start.time < 450);
-      if ((tool !== 'note' && tool !== 'delete' && tool !== 'magic' && tool !== 'source') || latest.current.readOnly || (tool !== 'source' && latest.current.markingDisabled) || editingRef.current || (event.pointerType === 'touch' && !touchMagic) || event.button !== 0
+      if (!allowed(tool) || (tool !== 'note' && tool !== 'delete' && tool !== 'magic' && tool !== 'source') || latest.current.readOnly || (tool !== 'source' && latest.current.markingDisabled) || editingRef.current || (event.pointerType === 'touch' && !touchMagic) || event.button !== 0
         || !box.contains(event.target as Node) || (event.target as Element).closest('button,a,input,textarea,select,.pdf-note-card')) return;
       const at = { x: event.clientX, y: event.clientY }, page = (event.target as Element).closest<HTMLElement>('.page');
       const click = Boolean(start && !pressed.current.card && Math.hypot(at.x - start.x, at.y - start.y) < (event.pointerType === 'touch' ? 10 : 5)), onNote = Boolean(noteAt(event));
@@ -1204,8 +1252,8 @@ export const PdfView = forwardRef<PdfHandle, {
       }
       if (event.shiftKey) return;
       const tool = TOOL_KEYS[event.key.toLowerCase()];
-      if (tool) { event.preventDefault(); keys.current.pickTool(tool); }
-      else if (/^[0-9]$/.test(event.key)) { event.preventDefault(); const slot = (Number(event.key) + 9) % 10; keys.current.lock(lockedRef.current === slot ? null : slot); }
+      if (tool && allowed(tool)) { event.preventDefault(); keys.current.pickTool(tool); }
+      else if (allowed('magic') && /^[0-9]$/.test(event.key)) { event.preventDefault(); const slot = (Number(event.key) + 9) % 10; keys.current.lock(lockedRef.current === slot ? null : slot); }
     };
     const keyUp = (event: KeyboardEvent) => {
       if (event.key !== ' ' || !spaceRef.current.held) return;
@@ -1330,14 +1378,14 @@ export const PdfView = forwardRef<PdfHandle, {
   const selected = (value: Selection): Target => ({ page: value.page, rect: bounds(value.rects), rects: value.rects, quote: value.quote });
   // Saved at once, without a card: a color group's mark, a deletion, a quick note.
   function createMark(target: Target, comment: string, options: { group?: NoteGroup; kind?: MarkKind; stamp?: string; key?: string } = {}) {
-    if (latest.current.markingDisabled) return;
+    if (latest.current.markingDisabled || latest.current.reading) return;
     clearSelection();
     const kind = options.kind || (target.point ? 'point' : undefined);
     void latest.current.onCreate(target.page, target.rect, target.rects, target.quote, comment, options.group, { reveal: false, ...(kind ? { kind } : {}), ...(options.stamp ? { stamp: options.stamp } : {}), key: options.key ?? shownRef.current.key })
       .catch(error => setMarkError(error instanceof Error ? error.message : String(error)));
   }
   function openCard(target: Target, at?: { x: number; y: number }, key = shownRef.current.key) {
-    if (latest.current.markingDisabled || (latest.current.readOnly && !latest.current.onComment)) return;
+    if (latest.current.reading || latest.current.markingDisabled || (latest.current.readOnly && !latest.current.onComment)) return;
     const page = tools.current?.viewer.getPageView(target.page)?.div;
     const box = page && at && window.matchMedia('(pointer: fine)').matches ? originalPageRect(page, cropRef.current) : null;
     const actionPoint = box && box.width > 0 && box.height > 0 && at ? { x: (at.x - box.left) / box.width, y: (at.y - box.top) / box.height } : undefined;
@@ -1351,7 +1399,14 @@ export const PdfView = forwardRef<PdfHandle, {
   // Each tool's response to what was marked with it.
   function mark(target: Target, at?: { x: number; y: number }, key = shownRef.current.key) {
     const tool = toolRef.current;
-    if (tool === 'hand') return;
+    if (tool === 'hand' || !allowed(tool)) return;
+    const { reading, markingDisabled, readOnly, suspended } = latest.current;
+    if (reading) {
+      if (markingDisabled || readOnly || suspended) return;
+      clearSelection();
+      reading.mark(target, target.point ? null : groupFor(tool));
+      return;
+    }
     if (tool === 'delete') { if (!target.point) createMark(target, '', { kind: 'delete', key }); return; }
     if (tool === 'source') { clearSelection(); latest.current.onSource?.(target, key); return; }
     if (tool === 'magic') {
@@ -1371,17 +1426,21 @@ export const PdfView = forwardRef<PdfHandle, {
   }
   // A selection made first is marked by the tool picked next.
   function pickTool(next: PdfTool) {
-    if (next === 'source' && !latest.current.onSource) return;
+    if (!allowed(next) || (next === 'source' && !latest.current.onSource)) return;
     const pending = selection && !selection.handles && !editing ? selection : null;
     choose(next);
     if (pending && (next === 'note' || next === 'delete' || next === 'magic' || next === 'source')) { toolRef.current = next; mark(selected(pending)); }
   }
   function lock(slot: number | null) {
-    if (slot === null || !stamps[slot]) { setLocked(null); return; }
+    if (!allowed('magic') || slot === null || !stamps[slot]) { setLocked(null); return; }
     const pending = selection && !selection.handles && !editing ? selection : null;
     choose('magic'); setLocked(slot);
     if (pending) createMark(selected(pending), stamps[slot].instruction, { stamp: stamps[slot].label });
   }
+  useEffect(() => {
+    if (loaded.current && pages) latest.current.reading?.onPage(loaded.current, page);
+  }, [pages, page]);
+  useEffect(() => { if (props.reading?.startSticky) choose('point'); }, [props.reading?.startSticky]);
   const keys = useRef({ pickTool, lock }); keys.current = { pickTool, lock };
   function pickStamp(stamp: Stamp) {
     const picked = wheel; setWheel(null); container.current?.focus({ preventScroll: true });
@@ -1389,6 +1448,7 @@ export const PdfView = forwardRef<PdfHandle, {
   }
   function startNote(at?: { x: number; y: number }) {
     if (!selection) return;
+    if (latest.current.reading) { mark(selected(selection)); return; }
     // The button beside a selection: on touch screens it also carries the note tool's color.
     const group = groupFor(toolRef.current), target = selected(selection);
     if (group) createMark(target, '', { group }); else openCard(target, at);
@@ -1398,7 +1458,7 @@ export const PdfView = forwardRef<PdfHandle, {
     if (restoreFocus) container.current?.focus({ preventScroll: true });
   }
   async function saveNewNote(comment: string, action: 'keep' | 'close' | 'quote') {
-    if (!editing) return false;
+    if (!editing || latest.current.reading) return false;
     const key = editing.key ?? shownRef.current.key;
     if (!markable && latest.current.onComment) { latest.current.onComment(editing, comment, key); setEditing(null); return true; }
     setNoteBusy(true); setNoteError('');
@@ -1411,7 +1471,7 @@ export const PdfView = forwardRef<PdfHandle, {
   const pillGroup = active === 'note' || active === 'region' ? props.group || null : null;
   // On touch screens the button beside a selection does what the chosen tool does.
   const pillTool = active === 'delete' || active === 'magic' ? active : null;
-  const lockedStamp = locked === null ? undefined : stamps[locked];
+  const lockedStamp = !allowed('magic') || locked === null ? undefined : stamps[locked];
 
   const cropTool = (className: string) => <button type="button" className={className + ' pdf-crop-toggle' + (isCropped(crop) ? ' active' : '')} aria-label={t('Crop margins')} title={t('Crop margins')} aria-haspopup="dialog" disabled={loading || Boolean(error) || Boolean(editing) || noteLocked} onClick={() => { clearSelection(); setCropping(true); }}><Icon name="crop" size={16}/></button>;
   const findTool = (className: string) => <PdfFindButton className={className} open={findOpen} onClick={() => { if (findOpen) closeFind(); else setFindOpen(true); }}/>;
@@ -1454,7 +1514,7 @@ export const PdfView = forwardRef<PdfHandle, {
       <pre tabIndex={0} role="region" aria-label={t('Compilation problems')}>{shown.errors.join('\n\n')}</pre>
     </details>}
     <div className="pdf-body">
-    {markable && <PdfToolRail controller={railControls} tool={tool} onTool={pickTool} group={props.group || null} onGroup={props.onGroupChange} disabled={props.markingDisabled} suspended={props.suspended} editing={Boolean(editing)} stamps={stamps} locked={locked} onLock={slot => slot === null ? setLocked(null) : lock(slot)} history={props.history} sourceTool={Boolean(props.onSource)} anchors={anchorTools} readingTools={findTool('rail-tool')} endTools={cropTool('rail-tool')}/>}
+    {markable && <PdfToolRail controller={railControls} tools={props.reading ? readingTools : undefined} tool={allowed(tool) ? tool : 'select'} onTool={pickTool} group={props.group || null} onGroup={props.onGroupChange} disabled={props.markingDisabled} suspended={props.suspended} editing={Boolean(editing || props.reading?.editor)} stamps={stamps} locked={locked} onLock={slot => slot === null ? setLocked(null) : lock(slot)} history={props.history} sourceTool={Boolean(props.onSource)} anchors={anchorTools} readingTools={findTool('rail-tool')} endTools={cropTool('rail-tool')}/>}
     {!markable && anchorTools && <div className="pdf-rail" data-anchors role="group" aria-label={t('PDF controls')}><div className="rail-items"><div className="rail-anchors">{anchorTools}</div></div></div>}
     <div className="pdf-scroll-host">
       <div ref={container} className="pdf-container" tabIndex={0} aria-label={t('PDF pages')}>
@@ -1462,12 +1522,13 @@ export const PdfView = forwardRef<PdfHandle, {
       </div>
       {lockedStamp && <div className="stamp-lock" role="status"><Icon name="toolMagic" size={14}/><span>{t('Magic pen: {name}', { name: lockedStamp.label })}</span><button type="button" onClick={() => setLocked(null)} title={t('Unlock (Esc)')} aria-label={t('Unlock quick note')}><Icon name="close" size={12}/></button></div>}
       {markError && <div className="pdf-suggestion-undo" role="alert">{markError}<button type="button" onClick={() => setMarkError('')}>{t('Close')}</button></div>}
-      {(loading || error) && <div className="review-loading"><p role={error ? 'alert' : 'status'}>{error ? t('The PDF could not be opened: {error}', { error }) : t('Opening the PDF…')}</p></div>}
+      {(loading || error) && <div className="review-loading"><p role={error ? 'alert' : 'status'}>{error ? props.reading ? t('Couldn’t open the PDF.') : t('The PDF could not be opened: {error}', { error }) : t('Opening the PDF…')}</p>{error && props.reading && <button type="button" onClick={props.reading.retry}>{t('Retry')}</button>}</div>}
+      {props.reading?.editor?.(layers)}
       {dismissedNote && <div className="pdf-suggestion-undo" role="status">{dismissedNote.aiReview ? t('Suggestion ignored.') : t('Note deleted.')}<button type="button" disabled={noteLocked} onClick={() => void restoreNote()}>{t('Undo')}</button>{noteError && <p role="alert">{noteError}</p>}</div>}
     </div>
     </div>
     {loaded.current && <PdfPeek container={container} document={loaded.current} disabled={Boolean(props.suspended || editing || cropping || props.region || wheel)}/>}
-    {wheel && markable && !props.markingDisabled && <StampWheel host={root.current?.closest('dialog[open]')} x={wheel.x} y={wheel.y} stamps={stamps} onPick={pickStamp} onClose={() => { setWheel(null); container.current?.focus({ preventScroll: true }); }}
+    {wheel && allowed('magic') && markable && !props.markingDisabled && <StampWheel host={root.current?.closest('dialog[open]')} x={wheel.x} y={wheel.y} stamps={stamps} onPick={pickStamp} onClose={() => { setWheel(null); container.current?.focus({ preventScroll: true }); }}
       onFree={() => { const picked = wheel; setWheel(null); openCard(picked.target, undefined, picked.key); }}/>}
     {cropping && loaded.current && <PdfCropDialog document={loaded.current} page={page} crop={crop} onApply={next => tools.current?.cropTo(next)} onClose={() => {
       setCropping(false);
@@ -1498,7 +1559,7 @@ export const PdfView = forwardRef<PdfHandle, {
         </Fragment> : <Fragment key={note.id}>
           {note.kind === 'point' ? <div className={'note-point' + (props.active === note.id ? ' active' : '')} data-note={note.id} data-group={note.group} data-stamp={note.stamp ? true : undefined} style={{ ...center(note.rect), ...groupStyle(note.group) }}/>
             : (note.rects?.length ? note.rects : [note.rect]).map((rect, part) => <div key={part} className={(note.rects?.length ? 'note-mark' : 'note-box') + (props.active === note.id ? ' active' : '')} data-note={note.id} data-group={note.group} data-kind={note.kind} data-stamp={note.stamp ? true : undefined} data-review={note.aiReview ? true : undefined} style={{ ...percent(rect), ...groupStyle(note.group) }}/>) }
-          <button type="button" className={'note-tag' + (props.active === note.id ? ' active' : '')} data-note={note.id} data-group={note.group} data-kind={note.kind} data-stamp={note.stamp ? true : undefined} data-review={note.aiReview ? true : undefined} style={{ ...spots[index], ...groupStyle(note.group) }} aria-label={tagLabel(note, label)} aria-expanded={props.noteActions ? props.active === note.id : undefined} title={note.group ? t('Annotation groups') : note.comment} onClick={() => props.onSelect(note)}>{label}{note.stamp && <span className="note-tag-stamp" hidden={compact}>{note.stamp}</span>}</button>
+          <button type="button" className={'note-tag' + (props.active === note.id ? ' active' : '')} data-note={note.id} data-group={note.group} data-kind={note.kind} data-stamp={note.stamp ? true : undefined} data-review={note.aiReview ? true : undefined} style={{ ...spots[index], ...groupStyle(note.group) }} aria-label={tagLabel(note, label)} aria-expanded={props.noteActions || props.reading ? props.active === note.id : undefined} title={note.group ? t('Annotation groups') : note.comment} onClick={() => props.onSelect(note)}>{label}{note.stamp && <span className="note-tag-stamp" hidden={compact}>{note.stamp}</span>}</button>
         </Fragment>);
       })()}
       {activeNote?.note.page === number - 1 && props.noteActions && !editing && !wheel && !props.region && <PdfNoteCard anchorLayer={isCropped(crop) ? layer : undefined} controller={noteCard} key={activeNote.note.id} note={activeNote.note} number={activeNote.number} index={noteIndex} total={peers.length} selected={props.noteActions.has(activeNote.note.id)} busy={noteLocked} error={noteError}
@@ -1543,7 +1604,7 @@ export const PdfView = forwardRef<PdfHandle, {
         const point = page && !props.markingDisabled && !pressed.current.card ? pointAt(page, event.clientX, event.clientY) : null;
         if (point) mark(point, event.detail ? { x: event.clientX, y: event.clientY } : undefined);
       }}/>}
-      {wheel?.target.page === number - 1 && (wheel.target.point ? <div className="note-point draft" style={center(wheel.target.rect)}/>
+      {allowed('magic') && wheel?.target.page === number - 1 && (wheel.target.point ? <div className="note-point draft" style={center(wheel.target.rect)}/>
         : (wheel.target.rects.length ? wheel.target.rects : [wheel.target.rect]).map((rect, index) => <div key={index} className={(wheel.target.rects.length ? 'note-mark' : 'note-box') + ' draft'} style={percent(rect)}/>))}
       {draft?.page === number - 1 && <div className="note-box draft" style={percent(draft.rect)}/>}
       {props.comments?.filter(comment => comment.page === number - 1).map(comment => <Fragment key={comment.id}>
@@ -1565,8 +1626,9 @@ export const PdfView = forwardRef<PdfHandle, {
       {/* Beside "Add note", the Select tool also offers the passage's LaTeX. */}
       {markable && props.onSource && selection?.page === number - 1 && !selection.handles && !editing && active === 'select' && <button type="button" className="add-source" aria-label={t('Edit source')} title={t('Edit source')} style={{ left: `${selection.rects[selection.rects.length - 1][2] * 100}%`, top: `${selection.rects[selection.rects.length - 1][3] * 100}%` }} onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={() => { const target = selected(selection); clearSelection(); props.onSource!(target, shownRef.current.key); }}><Icon name="toolSource" size={15}/></button>}
       </PdfSelectionActions>}
-      {editing?.page === number - 1 && <>
-        {editing.point ? <div className="note-point draft" style={center(editing.rect)}/> : (editing.rects.length ? editing.rects : [editing.rect]).map((rect, index) => <div key={index} className={(editing.rects.length ? 'note-mark' : 'note-box') + ' draft'} style={percent(rect)}/>)}
+      {props.reading?.draft?.page === number - 1 && <DraftMark target={props.reading.draft}/>}
+      {!props.reading && editing?.page === number - 1 && <>
+        <DraftMark target={editing}/>
         <PdfNoteCard anchorLayer={isCropped(crop) ? layer : undefined} actionPoint={editing.actionPoint} controller={noteCard} note={{ rect: editing.rect, comment: '', ...(editing.point ? { kind: 'point' as const } : {}) }} number={notes.length + 1} index={0} total={1} selected={false} busy={noteLocked} error={noteError}
           draft={newNoteDraft} onDraftChange={value => setNewNoteDraft(value ?? '')} onDismiss={closeNewNote} onClose={closeNewNote}
           onEditing={props.noteActions?.onEditing} onSave={saveNewNote}/>

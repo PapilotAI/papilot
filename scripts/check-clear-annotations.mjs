@@ -83,6 +83,7 @@ try {
         if ((mobile && calls.length === 1) || (!mobile && undo && calls.filter(call => call.undo).length === 1)) return route.abort();
         return json({ changed, ...(undo ? { restoredIds: changed.filter(id => batchRestorations.has(id)) } : {}), failed, annotations: visible() });
       }
+      if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
       throw Error(`Unexpected fixture request ${url.pathname}`);
     });
 

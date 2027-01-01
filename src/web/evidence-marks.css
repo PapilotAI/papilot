@@ -46,6 +46,8 @@
 .evidence-quote{display:flex;align-items:flex-start;gap:8px;width:100%;padding:2px 0 2px 10px;border:0;background:none;box-shadow:inset 2px 0 0 var(--line-strong);font:inherit;color:var(--text-2);text-align:left;cursor:pointer}
 .evidence-quote:hover{color:var(--text);box-shadow:inset 2px 0 0 var(--accent)}
 .evidence-quote q{flex:1;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font-style:italic}
-.evidence-quote span{flex-shrink:0;font-size:11px;color:var(--accent)}
+.evidence-quote .library-evidence-page{flex-shrink:0;font-size:11px;color:var(--accent)}
+.evidence-location>span{margin-inline-start:6px;color:var(--text)}
+.evidence-location{grid-column:1/-1;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .evidence-actions{display:flex;flex-wrap:wrap;gap:6px}
 .evidence-by{margin:0;font-size:11px;color:var(--text-3)}

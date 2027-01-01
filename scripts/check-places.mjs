@@ -72,6 +72,7 @@ await page.route('**/api/**', async route => {
     const file = url.searchParams.get('file') || 'paper/sections/method.tex';
     return json({ file, round: 1, revision: 'a'.repeat(64), text: 'Before\nAfter\n', base: 'Before\n', before: 'Before\n', reviewed: false, reverted: [] });
   }
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw Error(`Unexpected request ${url.pathname}`);
 });
 await page.route('**/review/**', async route => {

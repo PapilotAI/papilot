@@ -80,6 +80,7 @@ await page.route('**/api/**', async route => {
     items.push({ id: `u-sent-${messages.length}`, taskId: task.id, type: 'user', text: body.text, createdAt: Date.now() });
     return json({ ok: true });
   }
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw new Error(`Unexpected app request ${url.pathname}`);
 });
 

@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
 import type { Annotation } from '../shared.ts';
 import { SynctexIndex } from '../../engine/src/render/synctex.ts';
-import { AnnotationPages, placeAnnotation, type AnnotationPlacement } from './annotation-placement.ts';
+import { AnnotationPages, placeAnnotation, placeQuotes, type AnnotationPlacement } from './annotation-placement.ts';
 import { locateMark, type LineOp, type MarkRequest } from './note-location.ts';
 import { placePassage, type PassageRequest } from './build-problems.ts';
 import { historyPdfDifferences, type HistoryPdfRequest } from './history-pdf-differences.ts';
@@ -84,6 +84,10 @@ function opened({ pdf, root, cwd }: { pdf: string; root?: string; cwd?: string }
 }
 
 const operations = {
+  readingNotes: ({ pdf, quotes }: { pdf: string; quotes: string[] }) => reading(async open => {
+    const document = open(pdf);
+    return { pages: document.length, placements: placeQuotes(document, quotes) };
+  }),
   svgPage: ({ pdf, page }: { pdf: string; page: number }) => {
     const document = openedSvg(pdf);
     if (!Number.isInteger(page) || page < 0 || page >= document.length) return null;

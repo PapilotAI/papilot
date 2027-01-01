@@ -537,7 +537,7 @@ function bibDetail(entry: SourceCompletionBibEntry): string | undefined {
   if (entry.year) parts.push(entry.year);
   if (entry.title) parts.push(truncate(entry.title, 44));
   else if (entry.author) parts.push(truncate(entry.author, 44));
-  return parts.length ? parts.join(' · ') : undefined;
+  return parts.length ? parts.join(' ') : undefined;
 }
 
 function tokenEnd(lineSuffix: string, pos: number, pattern: RegExp, trim?: (raw: string) => string): number {
@@ -687,7 +687,7 @@ const GRAPHICS_RE = /\\includegraphics\*?(?:\s*\[[^\]]*\])?\s*\{([^{}]*)$/;
 const INPUT_RE = /\\(input|include|subfile)\s*\{([^{}]*)$/;
 const ENV_RE = /\\(begin|end)\s*\{([A-Za-z0-9*_-]*)$/;
 const COMMAND_RE = /(\\[A-Za-z]*)$/;
-const TYPST_CITE_RE = /(?:^|[\s(\[{,;—–-])(@[A-Za-z0-9_.:-]*)$/;
+const TYPST_CITE_RE = /(?:^|[\s(\[{,;—–-])(@[\p{L}\p{M}\p{N}_.:-]*)$/u;
 const TYPST_FUNC_RE = /(?:^|[\s(\[{,;])(#[A-Za-z0-9_-]*)$/;
 
 const KEY_SUFFIX_RE = /^[^\s,{}\]]*/;
@@ -695,7 +695,7 @@ const PATH_UNCLOSED_SUFFIX_RE = /^[^\s%{}\]\r\n]*/;
 const PATH_CLOSED_SUFFIX_RE = /^[^\\%{}\]\r\n]*(?=\})/;
 const ENV_SUFFIX_RE = /^[A-Za-z0-9*_-]*/;
 const CMD_SUFFIX_RE = /^[A-Za-z]*/;
-const TYPST_CITE_SUFFIX_RE = /^[A-Za-z0-9_.:-]*/;
+const TYPST_CITE_SUFFIX_RE = /^[\p{L}\p{M}\p{N}_.:-]*/u;
 const TYPST_FUNC_SUFFIX_RE = /^[A-Za-z0-9_-]*/;
 const BRACE_BALANCE_WINDOW = 4096;
 
@@ -778,6 +778,32 @@ function matchLatexPrefix(
   return isUnescapedBackslash(lineText, prefixOffset + match.index) ? match : null;
 }
 
+/** Both completion sources must replace the same token, including any
+ * suffix after the caret, without consuming punctuation or adjacent keys. */
+export function citationToken(doc: Text, pos: number, file?: string, explicit = false) {
+  const line = doc.lineAt(pos), start = Math.max(line.from, pos - MAX_LINE_SCAN);
+  const before = doc.sliceString(start, pos), after = doc.sliceString(pos, Math.min(line.to, pos + MAX_LINE_SCAN));
+  const mode = completionModeFor(file);
+  if (mode === 'latex') {
+    if (!explicit && insideTexComment(before)) return;
+    const match = matchLatexPrefix(line.text, start - line.from, before, CITE_RE);
+    if (!match) return;
+    const end = tokenEnd(after, pos, KEY_SUFFIX_RE);
+    const { from, used } = commaSlice(match[1], after, pos, end);
+    return { from, end, used, prefix: '', suffix: KEY_SUFFIX_RE, validFor: /^[^\s,{}\]]*$/ };
+  }
+  if (mode === 'typst') {
+    if (!explicit && insideTypstLineComment(before)) return;
+    const cite = /#cite\(\s*<([\p{L}\p{M}\p{N}_.:-]*)$/u.exec(before);
+    if (cite) return { from: pos - cite[1].length, end: tokenEnd(after, pos, TYPST_CITE_SUFFIX_RE),
+      prefix: '', suffix: TYPST_CITE_SUFFIX_RE, validFor: /^[\p{L}\p{M}\p{N}_.:-]*$/u };
+  } else if (!/\.(?:md|markdown)$/i.test(file ?? '')) return;
+  const match = TYPST_CITE_RE.exec(before);
+  if (!match) return;
+  return { from: pos - match[1].length, end: tokenEnd(after, pos, TYPST_CITE_SUFFIX_RE, trimTypstCiteSuffix),
+    prefix: '@', suffix: TYPST_CITE_SUFFIX_RE, trim: trimTypstCiteSuffix, validFor: /^@[\p{L}\p{M}\p{N}_.:-]*$/u };
+}
+
 function latexComplete(
   context: CompletionContext,
   project: SourceCompletionContext | null,
@@ -789,25 +815,6 @@ function latexComplete(
   const linePrefix = context.state.doc.sliceString(prefixStart, context.pos);
   const lineSuffix = context.state.doc.sliceString(context.pos, Math.min(line.to, context.pos + MAX_LINE_SCAN));
   if (!context.explicit && insideTexComment(linePrefix)) return null;
-
-  // 1. \cite{...} / \citep{...} / \citet{...} / \autocite{...} / \textcite{...} / \parencite{...}
-  const citeMatch = matchLatexPrefix(line.text, prefixOffset, linePrefix, CITE_RE);
-  if (citeMatch) {
-    const entries = project?.bibliography ?? [];
-    if (!entries.length) return null;
-    const fullTo = tokenEnd(lineSuffix, context.pos, KEY_SUFFIX_RE);
-    const { from, used } = commaSlice(citeMatch[1], lineSuffix, context.pos, fullTo);
-    const apply = fullTo > context.pos ? applyReplaceSuffix(KEY_SUFFIX_RE) : undefined;
-    const options: Completion[] = entries
-      .filter(entry => !used.has(entry.key))
-      .map(entry => ({
-        label: entry.key,
-        type: 'constant',
-        detail: bibDetail(entry),
-        ...(apply ? { apply } : {}),
-      }));
-    return options.length ? { from, to: context.pos, options, validFor: /^[^\s,{}\]]*$/ } : null;
-  }
 
   // 2. \ref{...} / \eqref{...} / \cref{...} / \Cref{...} / \autoref{...} / \pageref{...} / \nameref{...}
   const refMatch = matchLatexPrefix(line.text, prefixOffset, linePrefix, REF_RE);
@@ -975,25 +982,6 @@ function typstComplete(
   const lineSuffix = context.state.doc.sliceString(context.pos, Math.min(line.to, context.pos + MAX_LINE_SCAN));
   if (!context.explicit && insideTypstLineComment(linePrefix)) return null;
 
-  const citeMatch = TYPST_CITE_RE.exec(linePrefix);
-  if (citeMatch) {
-    const entries = project?.bibliography ?? [];
-    if (!entries.length) return null;
-    const token = citeMatch[1];
-    const from = context.pos - token.length;
-    const fullTo = tokenEnd(lineSuffix, context.pos, TYPST_CITE_SUFFIX_RE, trimTypstCiteSuffix);
-    const apply = fullTo > context.pos
-      ? applyReplaceSuffix(TYPST_CITE_SUFFIX_RE, undefined, trimTypstCiteSuffix)
-      : undefined;
-    const options: Completion[] = entries.map(entry => ({
-      label: `@${entry.key}`,
-      type: 'constant',
-      detail: bibDetail(entry),
-      ...(apply ? { apply } : {}),
-    }));
-    return { from, to: context.pos, options, validFor: /^@[A-Za-z0-9_.:-]*$/ };
-  }
-
   const funcMatch = TYPST_FUNC_RE.exec(linePrefix);
   if (funcMatch) {
     const token = funcMatch[1];
@@ -1021,8 +1009,17 @@ export function latexCompletionSource(
   return (context: CompletionContext): CompletionResult | null => {
     const file = getFile();
     const mode = completionModeFor(file);
-    if (mode === 'none') return null;
     const project = getContext();
+    const token = citationToken(context.state.doc, context.pos, file, context.explicit);
+    if (token) {
+      const { from, end, used, prefix, suffix, trim, validFor } = token;
+      const apply = end > context.pos ? applyReplaceSuffix(suffix, undefined, trim) : undefined;
+      const options = (project?.bibliography ?? []).filter(entry => !used?.has(entry.key)).map(entry => ({
+        label: prefix + entry.key, type: 'constant', detail: bibDetail(entry), ...(apply ? { apply } : {}),
+      }));
+      return options.length ? { from, to: context.pos, options, validFor } : null;
+    }
+    if (mode === 'none') return null;
     if (mode === 'typst') return typstComplete(context, project);
     return latexComplete(context, project, file ?? '');
   };

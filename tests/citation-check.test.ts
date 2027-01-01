@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { QuickCitationChecks, parseResults, passagesFor, terms, type QuickReply } from '../src/server/citation-check.ts';
-import { CitationChecks, citingReport } from '../src/server/citations.ts';
+import { CitationChecks, citingReport, recordCitation } from '../src/server/citations.ts';
 import { evidenceMarks, locateSentence } from '../src/server/evidence-marks.ts';
 import { quote } from '../src/server/citation-support.ts';
 import type { Library, LibraryInput } from '../src/server/library.ts';
@@ -27,6 +27,18 @@ const sentences = (findings: Record<string, any> = {}) => citingReport([
   { keys: ['loom'], file: 'main.tex', line: 10, section: 'Related work', sentence: 'Incremental checking reduces recompilation time by 73% on mathlib [loom].' },
   { keys: ['loom', 'nopdf'], file: 'main.tex', line: 12, section: 'Related work', sentence: 'Loom needs constant memory [loom, nopdf].' },
 ], findings, key => key === 'loom' ? 'h-loom' : null);
+
+test('an author choosing evidence while an agent reads the PDF keeps the finding', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'citation-race-')), checks = new CitationChecks(path.join(dir, 'checks.json'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { id, sentence } = sentences()[0];
+  const concurrent = { ...library, text: async () => {
+    checks.set(sentence, 'loom', { author: true, verdict: 'supported', note: 'Mine', evidence: [], pdf: 'h-loom', checkedAt: 1 });
+    return paper;
+  } } as unknown as Library;
+  await assert.rejects(recordCitation(sentences(), entries, concurrent, checks, { id, key: 'loom', verdict: 'unclear', note: 'Agent', evidence: [] }), { code: 'AUTHOR_EVIDENCE' });
+  assert.equal(checks.get(sentence, 'loom')?.note, 'Mine');
+});
 
 test('passages for a sentence are the windows sharing its rarer terms, with the opening lines', () => {
   assert.deepEqual(terms('Incremental checking reduces time by 73% [loom].'), ['incremental', 'checking', 'reduces', 'time']);
@@ -111,6 +123,15 @@ test('replies without evidence or with invented anchors are not recorded, and a 
     while (failing.state(dir)!.running) await new Promise(resolve => setTimeout(resolve, 5));
     assert.match(failing.state(dir)!.error!, /Sign in to an agent/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('PDF line breaks join hyphenated letters only', () => {
+  for (const hyphen of ['-', '\u2010', '\u00ad']) {
+    const lines = [line(0, 1, 'An extraor' + hyphen), line(0, 2, 'dinary migration.')];
+    assert.deepEqual(locateSentence({ key: 'paper', lines }, 'An extraordinary migration.')?.rects, [rect, rect]);
+    lines[1] = line(0, 2, '2dinary migration.');
+    assert.equal(locateSentence({ key: 'paper', lines }, 'An extraor2dinary migration.'), null);
+  }
 });
 
 test('a checked sentence is found in the paper\'s PDF by a run of its words, despite citations, math and broken words', () => {

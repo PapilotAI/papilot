@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import type { OpenAlexStatus, ZoteroStatus } from '../shared.ts';
+import type { OpenAlexStatus, ZoteroImportStatus, ZoteroStatus } from '../shared.ts';
 import { Icon } from './icons.tsx';
 import { BrandIcon } from './brand-icon.tsx';
-import { locale, t } from './i18n.ts';
+import { locale, t, tn } from './i18n.ts';
 import { FolderField } from './folder-browser.tsx';
 
 export interface ZoteroApi {
@@ -10,6 +10,7 @@ export interface ZoteroApi {
   connect: (key: string) => Promise<ZoteroStatus>;
   disconnect: () => Promise<ZoteroStatus>;
   use: (use: boolean) => Promise<ZoteroStatus>;
+  import: (libraries: string[]) => Promise<ZoteroStatus>;
   /** Choose Zotero's data directory on this host, or null for the one Zotero's settings name. */
   locate: (dataDir: string | null) => Promise<ZoteroStatus>;
   /** OpenAlex API key and daily usage budget on this host. */
@@ -28,6 +29,7 @@ const usd = (value: number) => `$${value.toFixed(2)}`;
 export function ZoteroSettings({ api, hosted = false }: { api: ZoteroApi; hosted?: boolean }) {
   const [status, setStatus] = useState<ZoteroStatus | null>(null), [failed, setFailed] = useState(false), [attempt, setAttempt] = useState(0);
   const [switching, setSwitching] = useState(false), [useError, setUseError] = useState('');
+  const [importing, setImporting] = useState(false), [importError, setImportError] = useState('');
   const [zoteroDrawer, setZoteroDrawer] = useState(false);
   const [key, setKey] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const keyInput = useRef<HTMLInputElement>(null), openalexInput = useRef<HTMLInputElement>(null);
@@ -57,15 +59,23 @@ export function ZoteroSettings({ api, hosted = false }: { api: ZoteroApi; hosted
     return () => controller.abort();
   }, [api, attempt]);
 
-  // A sync in progress is followed until it ends, through a missed answer too.
+  // Stop any in-flight poll before a change so it cannot undo a switch.
+  const changing = busy || placing || switching || importing;
   useEffect(() => {
-    if (!status?.account?.syncing) return;
+    if (changing || (!status?.account?.syncing && !status?.import?.running)) return;
     const controller = new AbortController();
     const timer = setTimeout(() => void api.load(false, controller.signal).then(value => { if (!controller.signal.aborted) setStatus(value); }, () => {
       if (!controller.signal.aborted) setStatus(current => current && { ...current });
     }), 1500);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [api, status]);
+  }, [api, status, changing]);
+
+  async function chooseLibraries(libraries: string[]) {
+    setImporting(true); setImportError('');
+    try { setStatus(await api.import(libraries)); }
+    catch (failure) { setImportError((failure as Error).message); }
+    finally { setImporting(false); }
+  }
 
   async function change(action: () => Promise<ZoteroStatus>) {
     setBusy(true); setError('');
@@ -179,7 +189,7 @@ export function ZoteroSettings({ api, hosted = false }: { api: ZoteroApi; hosted
       </div>}
     </section>
 
-    <section className={'library-source-card' + (!zoteroOn ? ' is-paused' : '')} aria-labelledby={zoteroTitle}>
+    <section className={'library-source-card' + (!zoteroOn && !status?.import?.libraries.some(item => item.on) ? ' is-paused' : '')} aria-labelledby={zoteroTitle}>
       <header className="library-source-head">
         <span className="library-source-badge is-zotero" aria-hidden="true"><BrandIcon name="zotero" size={18}/></span>
         <div className="library-source-title-block">
@@ -189,12 +199,12 @@ export function ZoteroSettings({ api, hosted = false }: { api: ZoteroApi; hosted
           <p id="settings-zotero-detail">{t('Match bibliography entries by citation key, DOI, or title to use their PDFs.')}</p>
         </div>
         <div className="library-source-actions">
-          <input id="settings-zotero" type="checkbox" role="switch" className="switch" aria-label={t('Use PDFs from Zotero')} aria-describedby="settings-zotero-detail" checked={zoteroOn} disabled={!status || switching} onChange={event => void switchUse(event.target.checked)}/>
+          <input id="settings-zotero" type="checkbox" role="switch" className="switch" aria-label={t('Use PDFs from Zotero')} aria-describedby="settings-zotero-detail" checked={zoteroOn} disabled={!status || changing} onChange={event => void switchUse(event.target.checked)}/>
         </div>
       </header>
       {useError && <p role="alert" className="library-source-banner is-warn"><Icon name="alert" size={14}/><span>{useError}</span></p>}
 
-      <div className="library-source-rows">
+      <div className="library-source-rows" inert={importing || switching || undefined}>
         {!hosted && <section className="library-subrow-wrap" aria-label={t('Zotero on this computer')}>
           <div className="library-subrow">
             <span className="library-subrow-icon" aria-hidden="true"><Icon name="laptop" size={15}/></span>
@@ -287,6 +297,43 @@ export function ZoteroSettings({ api, hosted = false }: { api: ZoteroApi; hosted
           </div>}
         </section>}
       </div>
+      {status?.import && <ZoteroImport status={status.import} busy={changing} error={importError} choose={chooseLibraries}/>}
     </section>
   </div>;
+}
+
+function ZoteroImport({ status, choose, busy, error }: {
+  status: ZoteroImportStatus; choose: (ids: string[]) => void; busy: boolean; error: string;
+}) {
+  const id = useId(), { libraries, running, last, problem, hiddenGroups } = status;
+  if (!libraries.length && !running && !last && !problem && !hiddenGroups) return null;
+  const advice = problem && {
+    busy: t('Zotero is saving changes. Leave your selection on and Papilot will try again.'),
+    unreadable: t('Papilot can’t read this Zotero database. Check the data directory, and update Zotero and Papilot.'),
+    unreachable: t('Check your internet connection and refresh Zotero.'),
+    revoked: t('Zotero no longer accepts this key. Disconnect, then connect with a new key.'),
+    failed: t('Import failed. Refresh Zotero to try again.'),
+  }[problem];
+  const list = (parts: string[]) => new Intl.ListFormat(locale(), { type: 'unit' }).format(parts);
+  return <section className="library-subrow-wrap library-subrow" aria-labelledby={id}>
+    <span className="library-subrow-icon" aria-hidden="true"><Icon name="library" size={15}/></span>
+    <div className="library-subrow-body">
+      <div className="library-subrow-title"><h4 id={id}>{t('Import from Zotero')}</h4></div>
+      <p className="library-subrow-note">{t('Papilot keeps works, tags, collections and PDF annotations up to date without changing Zotero.')}</p>
+      {libraries.map((item, index) => <label key={item.id} className="zotero-import-choice">
+        <span>{item.name ?? t('My Library')}
+          <small id={id + index}>{list([tn(item.items, '{n} item', '{n} items'), tn(item.annotations, '{n} annotation', '{n} annotations')])}</small>
+        </span>
+        <input type="checkbox" role="switch" className="switch" aria-label={item.name ?? t('My Library')} aria-describedby={id + index} disabled={busy} checked={item.on}
+          onChange={event => choose(libraries.filter(other => other.id === item.id ? event.target.checked : other.on).map(other => other.id))}/>
+      </label>)}
+      <div role="status" className="library-subrow-note">
+        {running ? t('Importing {done} of {total}…', running) : last && t('Last import: {results}', { results: list([tn(last.works, '{n} work', '{n} works'), tn(last.notes, '{n} note', '{n} notes'),
+          ...(last.waiting ? [tn(last.waiting, '{n} annotation waiting for a PDF', '{n} annotations waiting for PDFs')] : []),
+          ...(last.unsupported ? [tn(last.unsupported, '{n} annotation couldn’t be placed', '{n} annotations couldn’t be placed')] : [])]) })}
+      </div>
+      {hiddenGroups && <p className="library-subrow-note">{t('This key can’t read some of your groups. To import them, connect with a key that can.')}</p>}
+      {(error || advice) && <p className="settings-warning" role="alert">{error || advice}</p>}
+    </div>
+  </section>;
 }

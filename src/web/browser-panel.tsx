@@ -651,7 +651,7 @@ export function BrowserTabView({
             )}
             {importStatus.status === 'unmatched' && onOpenLibrary && (
               <button type="button" className="button ghost compact browser-banner-btn" onClick={onOpenLibrary}>
-                {t('Open Library')}
+                {t('Open References')}
               </button>
             )}
             {onShowDownload && (

@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('papilotDesktop', {
   typelessStatus: () => ipcRenderer.invoke('papilot:typeless-status'),
   typelessShortcut: (inputId: string) => ipcRenderer.invoke('papilot:typeless-shortcut', inputId),
   minimize: () => ipcRenderer.send('papilot:window', 'minimize'),
+  openZoteroItem: (url: string): Promise<boolean> => ipcRenderer.invoke('papilot:zotero-item', url),
   maximize: () => ipcRenderer.send('papilot:window', 'maximize'),
   close: () => ipcRenderer.send('papilot:window', 'close'),
   chooseDirectory: (): Promise<string | null> => ipcRenderer.invoke('papilot:choose-directory'),

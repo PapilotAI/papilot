@@ -878,7 +878,7 @@ try {
   await page.keyboard.press('ControlOrMeta+Home');
   await page.keyboard.insertText('LARGE_SESSION_DRAFT ');
   await expect(panel.locator('.cm-line').first()).toContainText('LARGE_SESSION_DRAFT % large header');
-  await page.locator('.sidebar .library-link').click();
+  await page.locator('.sidebar .references-link').click();
   await expect(page.locator('.library-page')).toBeVisible();
   await page.locator('.sidebar .manuscript-link').click();
   await expect(panel.locator('.cm-line').first()).toContainText('LARGE_SESSION_DRAFT % large header');

@@ -73,6 +73,7 @@ Second page fixture with a different passage for search and links.
         const note = { ...route.request().postDataJSON(), id: `note-${manuscript.annotations.length + 1}`, projectId: 'paper', source: null, createdAt: 1 };
         manuscript.annotations.push(note); return json(note);
       }
+      if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
       throw Error(`Unexpected request ${url.pathname}`);
     });
     await page.goto(origin);

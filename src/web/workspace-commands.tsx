@@ -38,7 +38,7 @@ export interface WorkspaceCommandsInput {
   readonly activeTaskRunning: boolean;
   readonly activeTaskHasSource: boolean;
   readonly canRegenerateComparison: boolean;
-  readonly page: 'manuscript' | 'library' | 'git';
+  readonly page: 'manuscript' | 'library' | 'references' | 'git';
   readonly manuscriptOpen: boolean;
   readonly isMarkdownDoc: boolean;
   readonly isPlayground: boolean;
@@ -78,6 +78,7 @@ export interface WorkspaceCommandsInput {
   readonly onCheckCitations: () => void;
   readonly onRegenerateReview: () => void;
   readonly onOpenLibrary: () => void;
+  readonly onOpenReferences: () => void;
   readonly onOpenGit: () => void;
   readonly onOpenOverleaf: () => void;
   readonly onOpenPdfTab: () => void;
@@ -398,17 +399,17 @@ export function useWorkspaceCommands(input: WorkspaceCommandsInput): {
       }
 
       if (!project.origin) {
-        if (page !== 'library' || activeTask) {
+        if (!isMarkdownDoc && (page !== 'references' || activeTask)) {
           actions.push({
             kind: 'action',
-            value: 'action:library',
-            title: t('Open Library'),
-            searchTerms: ['library', 'references', 'bibliography', 'citations', 'bib', 'cited works', t('Library'), t('Open Library')],
-            icon: <Icon name="library" size={16} />,
+            value: 'action:references',
+            title: t('Open References'),
+            searchTerms: ['references', 'bibliography', 'citations', 'bib', 'cited works', t('References')],
+            icon: <Icon name="quote" size={16} />,
             titleTrailingContent: libraryProblemCount > 0 ? (
               <span className="command-palette-badge">{libraryProblemCount}</span>
             ) : undefined,
-            run: () => latestRef.current.onOpenLibrary(),
+            run: () => latestRef.current.onOpenReferences(),
           });
         }
 
@@ -437,6 +438,17 @@ export function useWorkspaceCommands(input: WorkspaceCommandsInput): {
           });
         }
       }
+    }
+
+    if (page !== 'library' || activeTask) {
+      actions.push({
+        kind: 'action',
+        value: 'action:library',
+        title: t('Open Library'),
+        searchTerms: ['library', 'works', 'literature', t('Library')],
+        icon: <Icon name="library" size={16} />,
+        run: () => latestRef.current.onOpenLibrary(),
+      });
     }
 
     // 2. Compact submenus for PDF/export/sync, Documents, and View & layout

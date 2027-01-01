@@ -16,6 +16,12 @@ papilot service status          # 查看后台服务状态（亦支持 restart /
 - **数据目录位置**：CLI 将 SQLite 数据库、上传附件与导入副本保存在 `~/.papilot`（Windows 为 `%USERPROFILE%\.papilot`），与桌面端数据目录（macOS 为 `~/Library/Application Support/Papilot`，Linux 为 `~/.config/Papilot`，Windows 为 `%APPDATA%\Papilot`，WSL 内为 `~/.local/share/papilot-desktop/data`）相互独立。
 - **自定义端口或数据目录**：通过 `--port <端口>`（`PAPILOT_PORT`）或 `--data <目录>`（`PAPILOT_DATA`）覆盖默认设置；运行 `papilot --help` 可查看全部参数。
 
+数据目录中的 `library` 文件夹保存文献记录、标签、为各篇论文收集的文献关系和本地 PDF 副本。移除论文后，文献记录仍会保留。备份时请先退出 Papilot，再复制整个 `library` 文件夹。论文和由 Zotero 保管的 PDF 需要另行备份。`search.sqlite` 可以不备份，Papilot 会重新建立这个搜索索引。
+
+## 本地 Zotero 文献库
+
+在 **Settings → Library** 中开启 **Use PDFs from Zotero**，即可为参考文献匹配本地 PDF。无需关闭 Zotero，Papilot 会在下次查找时读取已保存的条目、附件和 Better BibTeX 引用键。如果 Zotero 仍在保存，Papilot 会保留上次的结果，并在下次打开文献库时重试。要同时导入条目、标签、分类和批注，见[从 Zotero 导入](library.md#从-zotero-导入)。
+
 ## 活动统计面板
 
 打开 **Settings → Statistics** 可按全部文档或单个文档查看最近 **7 天**、**30 天**、**90 天** 或 **全部时间** 的本地修订统计：

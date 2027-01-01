@@ -64,10 +64,15 @@
     "textHash": "e36b627d2a2fc70200919fa4b9f9880f1511946af94a214f51892f58ba3c97c9",
     "model": "gemini-4-argon-high"
   },
-  "Add a DOI, arXiv identifier, author or year to this entry to keep a PDF for it.": {
-    "revision": "f5f5862b433f1832d2e9746fddcafbc59f052a555e0f1ce2acf4b9b37bdb14a0",
-    "textHash": "1679d31ff9217ed16013f589f44112e13036881dbfb64b7a54d516d1dad879cc",
-    "model": "gemini-4-argon-medium"
+  "Add a title or identifier before attaching a PDF.": {
+    "revision": "b3accc00a44471d57e6627876abcf30b3a81952133827cfafb1b5806ca42367d",
+    "textHash": "a847a580b6e33ddb216b3fd4932eed7bba9fdb4e09892ed5bfee4a7d8d81c26a",
+    "model": "gemini-4-neon-medium"
+  },
+  "Add a title or identifier to this entry to keep a PDF for it.": {
+    "revision": "c8910f782bb098d35484bac853210ea18a143b7ee74d833c59eea84a19ad4fbb",
+    "textHash": "28f28189200986a66442fdfea59f3c7b812dd712e0949e329c3cbac88e3bf7f0",
+    "model": "codex-reviewed"
   },
   "An AI review comment is invalid. Ask the reviewer to retry.": {
     "revision": "985953152de0d79199f0e3ac6a137a1164a57fb6ebc8048053d5e711aca8d2cb",
@@ -169,6 +174,11 @@
     "textHash": "43b9141eb29522e6f5be56cefdccc1aaf461e559f5bc81f0badeef1a84225902",
     "model": "gemini-4-argon-medium"
   },
+  "Choose Zotero libraries to import.": {
+    "revision": "a1c37a1250955c51a08d90f80de8bf6e6aa541098b2eb898fb1d0a6dff3af6c5",
+    "textHash": "2c76ea5a58a92d72734f2820a1e8a52b9ed235545959837c98c6ecd31f272043",
+    "model": "gemini-4-neon-medium"
+  },
   "Choose Zotero's data directory, the folder with zotero.sqlite and storage.": {
     "revision": "327907b41363a6f79e019c9e2695c6750a170d0868402583a34f4c6e79021e0b",
     "textHash": "56cd0eedc7ba3ef0b8defa807a675b866203367a093102d718be9b82d0dc2a26",
@@ -213,6 +223,11 @@
     "revision": "7c458be0765d74279e9f6725ec3cb01529ddfbda13172570f061f730ce1d2d60",
     "textHash": "95a4a67444ec6d3fb177ca6ca14ceb4b918337151d8a0ffa9b2394d9d8fbf3a3",
     "model": "gemini-4-argon-medium"
+  },
+  "Choose a reading note.": {
+    "revision": "ea86ce181a2a4198641b6671427e0676ec589cfe239452859d8b998a6c7fffff",
+    "textHash": "e91a67bc2880fa736e65748ff905236baebfdb07b0cd1965924dd0eaf4f958c8",
+    "model": "codex-reviewed"
   },
   "Choose a source file.": {
     "revision": "cd9a4e523392abdc56d549d94639f76c039c8e7b507059dba4230a5c451bcc23",
@@ -474,6 +489,11 @@
     "textHash": "b80e03bc7b273b0f5c2983ce4f743ae00df082f25ae7f5f3e0e2e9dc11c8c86f",
     "model": "gemini-4-argon-medium"
   },
+  "Convert this bibliography to UTF-8 before adding this entry.": {
+    "revision": "6d809468459dc36157528abb68efa2151a500f31b0109bf81f1e70755c646292",
+    "textHash": "b73bb23ad77632a107a300d6e720cef58f3285087906f5fb09e495fdbd27c669",
+    "model": "codex-reviewed"
+  },
   "Could not check for updates.": {
     "revision": "d7bf7cd2d61f2a975955e1cdd05f87889e7ed031a19ba43daf43285ce5c129b4",
     "textHash": "003bb40a125f727c27d3dd226e6f5c638914b2ad7702232e0de26519f8fb2e75",
@@ -588,6 +608,11 @@
     "revision": "bafaa758cff75387e09a59cd5b7c06a1901ae6a52a8e02c1f66f0ad10e0b31a8",
     "textHash": "e1397c2142773691ba8529c54fdb597c701aee3cbcc5b7b9adca04ec6c7b0cb7",
     "model": "gpt-6.2-astra"
+  },
+  "Damaged library index.": {
+    "revision": "53637e807ae70d0aaea60f39818794130aa6436d7c4698f2edfbdf93aa3f46c4",
+    "textHash": "9acf9717fc3c2c6d87c573effeef3c9277fcc282225d2a413f522dc8975be8f9",
+    "model": "codex-reviewed"
   },
   "Delegated edits must stay within the selected source files.": {
     "revision": "0a6c682b7a7fba06256849f5c732ef0e1e69d60485de4a9d00e3f8635d03bed1",
@@ -744,6 +769,36 @@
     "textHash": "92b4c6f77924e9916d149db5a4dcc1f06c9b2f9dad51929477917e0148ac1f3d",
     "model": "gemini-4-argon-medium"
   },
+  "Incomplete Zotero WAL": {
+    "revision": "e3088a9f95772c9eaf1c5a725da9e14282cb1740802f824e14b0267e2865c7fb",
+    "textHash": "c892e017329a90e47af0f5b61ae0b9115b26e89864dcfc819388f7f844684f28",
+    "model": "codex-reviewed"
+  },
+  "Incomplete Zotero collection": {
+    "revision": "132b92f434d269b985188b89a5956bd599de0fbfecb8dec6da8e67d8583b84a5",
+    "textHash": "c8a337fd24273bf060b0d21f92ec32955cfcb15139d7068404aaf0e7c2e7159f",
+    "model": "codex-reviewed"
+  },
+  "Incomplete Zotero item": {
+    "revision": "afd9d53ce9772797fc896244bca3034a6fa4d23a734c8497cccef0412d14c1ed",
+    "textHash": "73540268b4e8bc9a897bc8513ea43df74a8d3168c23b54d62916bf2909ed0772",
+    "model": "codex-reviewed"
+  },
+  "Incomplete Zotero page": {
+    "revision": "1802124d22d769befc515f21209d2cabca25bb795f9ab534a3331fb49ca29bf7",
+    "textHash": "b71d19ea76804b3623bf764c164f6dc47e1d50d1d5aa59d1cd23b34994ad1443",
+    "model": "codex-reviewed"
+  },
+  "Inconsistent Zotero count": {
+    "revision": "eced04004e2caf4f731611511d09ae58f5cc190605b098b0bce2fb238fab9320",
+    "textHash": "92cb02fb088ea8ceb1bbb8c91069c46d32ad4c55d402aef5a7fa5968ef67ee98",
+    "model": "codex-reviewed"
+  },
+  "Inconsistent Zotero version": {
+    "revision": "8685843a06e4a94ec3742415bb44bcd6343d0f00148b603df24882a59c44eec2",
+    "textHash": "9779491ef0cc728ddf213d1c71f9080712265cc4afb4c68cef35ef7311fcf9d8",
+    "model": "codex-reviewed"
+  },
   "Insert beyond the end of the document.": {
     "revision": "55dfbb422bdaeef422d7e3b10d44290473da389d0072811d93cedbd59f74efda",
     "textHash": "3d1199307b9dbc287fb12e7f658db1f968624e3e631ac9436190275586c5ea43",
@@ -753,6 +808,16 @@
     "revision": "1ac45aab711503ca569c43c68dde38d89a2ace80f00431bee1055e69abfb6d4b",
     "textHash": "9aa17c5075d69944a7942fe8d05793641880074871de8310da66b815720330b4",
     "model": "manual"
+  },
+  "Invalid Zotero deletions": {
+    "revision": "61429184878443f584d4fcf8c80da994c6a96769e8290d499ecbda464c665fe5",
+    "textHash": "6687b228ac02542ae4afc66603f0e047bd817b6ea246c8c5f0b42c66cc92242a",
+    "model": "codex-reviewed"
+  },
+  "Invalid Zotero page": {
+    "revision": "e42618fb3338fb8f4ceefe082b53a3e7b75df806390eb58b10325abd9d72bf1c",
+    "textHash": "c91abefd997bbbacda9eb79e02f0f8221496ef52b17e692bf40fe8df078728a8",
+    "model": "codex-reviewed"
   },
   "Invalid agent.": {
     "revision": "7500209d2ba3a322a0bdad6539a988eda8c1f48a66057f5bf54e4d3b6320b770",
@@ -813,6 +878,11 @@
     "revision": "3b19d730792234327fbc7f7d2fbaa9f432d778b31f37b05a413364c8d1d9d45c",
     "textHash": "eaa737438732fadd093db047380756e9e7e65be8a002fb25af0db721c691cf63",
     "model": "gemini-4-argon-medium"
+  },
+  "Invalid library query.": {
+    "revision": "20fb3f520331029576b3b08df7812b3a7d36839eda450a6d1cf82724abc3c2c3",
+    "textHash": "6f799c185365d4030115b881eb5594ee163fcc1e09c3f51e45fd55c0d37b3728",
+    "model": "codex-reviewed"
   },
   "Invalid line range.": {
     "revision": "d957b207ed90f18308b191ae3c069b2fac12ada8f64c488045d75966387e053a",
@@ -914,6 +984,16 @@
     "textHash": "88fd1d85f2f609680de17c80d8d9ff6e01f18357ddbd8c98fe48fd9f36f7d14d",
     "model": "gemini-4-argon-medium"
   },
+  "Missing Zotero item key": {
+    "revision": "9cf3e27ae1c0d49a821349e1e35cdd9eff48a899ee7049317312eca1036587cc",
+    "textHash": "9d0a8f050edbb81a10cda4758133b539e426c39346f42d90ead5467ab698f5e4",
+    "model": "codex-reviewed"
+  },
+  "Missing Zotero library version": {
+    "revision": "6b66599f94eb967a6f4ca04a733ea00375ee934b841a995d0140bebac5c97016",
+    "textHash": "7d080e08610f86bbda3446198641cca6d19fba1d4692861867ec51b2e8f77ab3",
+    "model": "codex-reviewed"
+  },
   "Missing file or text.": {
     "revision": "347890085e41442e07d0d5b7a31f531770b418b586d9fad01115b35d3d77bc7f",
     "textHash": "4523cf86b3011ad0f43baced4268882c472b8994de7eba0d373f3441c5f2c657",
@@ -923,6 +1003,11 @@
     "revision": "1dbe0c10a9094aeba9ff632990f9684a7529e54b4e484029e19fdce8b65ab1ce",
     "textHash": "1cd3c3a445220dcdd7c8edf5d65f5294915b9270b6814da4c3b8c0b8ffd4459a",
     "model": "gemini-4-argon-medium"
+  },
+  "No Zotero library identity": {
+    "revision": "693a9ce845c56d0ce665b14717e4fe8daa19a3e84e345b96b7404967c254a936",
+    "textHash": "da1f451d4a2a28f665d6a57464d67e71c4031322999c98d7a57b2608d92679d8",
+    "model": "codex-reviewed"
   },
   "No file has conflict markers left. Commit the merge.": {
     "revision": "2454a7013643599d1a87ab7996f09456e23d065c8686f886bcd22bfb7d16ba68",
@@ -1244,6 +1329,11 @@
     "textHash": "3980e620a452dba6287e17214b60b945d7ed40038859ea33202f7b08244f0be4",
     "model": "codex"
   },
+  "Provide the work’s last updatedAt value.": {
+    "revision": "ff95783e2d9e25cb184b2f6ee0047739036bf9e5cb4db5645991f24057fcb0f3",
+    "textHash": "0d6b5abf5775b833f45f8fab3b827b9e2ce837aadaffae484e889d25cc97c77b",
+    "model": "codex-reviewed"
+  },
   "Provide unique annotation IDs.": {
     "revision": "7d377aa83387a09b366b69ceabd3eb5ae148ca92e09c98a6ca32c590c31c99f4",
     "textHash": "2d5a41f8a57d48b5a81f851fa232fed6888f7fe604041c1cfaf49f63daa90e7f",
@@ -1353,6 +1443,11 @@
     "textHash": "67a7a3c2b61448099ed02e8a817eb48b81e9bb2cec92fd3c25802c90f80b3031",
     "model": "gemini-4-argon-medium"
   },
+  "Search for up to 1,000 characters at a time.": {
+    "revision": "2131932ed6c9d05d7641181832ffd96d55ba5e4dd4342e1d171877ebf699bb69",
+    "textHash": "e77c4eed0168b7a505b1b6c8a158fc9aefff67ded8831f1742559d962e7617e4",
+    "model": "gemini-4-neon-medium"
+  },
   "Select a folder containing the paper, or a Markdown file.": {
     "revision": "3c30f2696b4bee877f026cdb7c78e062827430deeb6fe6c0d4afd58ad3f9b677",
     "textHash": "fcbb99003352c7960ebf1588f732c5fd9890d764c1d352829a776ad883641e5d",
@@ -1458,6 +1553,11 @@
     "textHash": "aa35ff75610d19157484cf4c0c6212d6562bd709d76ad78ee7dbc822c2302548",
     "model": "curated"
   },
+  "Short Zotero read": {
+    "revision": "922fc3a6340ba3b3819dec42628665f92262fecb976f595c2dd5d38d3452e81d",
+    "textHash": "fde23082dd2d2609276cb10b36c188229a10a201fe9b530d3ef9e3016c7ab87a",
+    "model": "codex-reviewed"
+  },
   "Sign in from a browser on the computer Papilot runs on.": {
     "revision": "bca520215638be5d7d7ef7742499e574e4ef58ef66b1a3f8490b5322315ddbd0",
     "textHash": "49983e569827ddd4c84c5ce36fec77a5a1f7040841f60e1ab4028cd713f36170",
@@ -1557,6 +1657,11 @@
     "textHash": "fd64f74f628dc82a7b676603c29021c8b1d900c3cabc034b6188b0a96088bdc8",
     "model": "curated"
   },
+  "Take back the author’s evidence first.": {
+    "revision": "e765efa743b349f437e097f387882955a13207201d2c1300d45271f73a7c123d",
+    "textHash": "6fc5914cc563ee0fc47327c12e02074832223411fd76c91ea8356141aa8cb385",
+    "model": "codex-reviewed"
+  },
   "Target message was not found.": {
     "revision": "9148a304f7e814b16632c13d261f0755d5dace952920f1baca9f8b196db9d6ca",
     "textHash": "b47e12d71d967d8e18aaf356662992505259d4c0aec24f1a6a7ac7a1cb3ebd11",
@@ -1602,6 +1707,11 @@
     "textHash": "47b10b8aa56dbd03b9bb61336fe2de66ff7f1439fc416e9838a9d5f3cfe97928",
     "model": "gemini-4-argon-medium"
   },
+  "The PDF changed while reading it.": {
+    "revision": "1cc706690347be191a07d105e88876b20d24bb6673f6e3833b471cdfda0a5d47",
+    "textHash": "15176d03398afa3c11cb1a4c9812ff8b9f7528a040f401840a97c02910d40df9",
+    "model": "gemini-4-neon-medium"
+  },
   "The PDF copy for this review is unavailable. Start a new AI review.": {
     "revision": "3e6b5b1e77076153fa5ecab77a8526f4b466a65ce01e9a8ee351024455d654e6",
     "textHash": "de7d646cd929eebdd30319b38f6cb75ffca61e267388001fda85f25511ac1cc2",
@@ -1631,6 +1741,21 @@
     "revision": "a6644594bd3d20af181e98a8a201a95521e5d2c01df92c058a5d723cb0968604",
     "textHash": "37007e3291764ef2f9b6187e427db47cb2d273398c6f05658671d38e9c2fb810",
     "model": "gemini-4-argon-medium"
+  },
+  "The author chose this evidence. Only the author can take it back.": {
+    "revision": "111b83c196b0a152204731d0a919b4f09cdf214f6a307ba14335de562a878fc1",
+    "textHash": "77f9b3959a04a17655c9a829a5c594956a1db80cdc5b339c77cd25934e4f6e58",
+    "model": "codex-reviewed"
+  },
+  "The bibliography reader stopped.": {
+    "revision": "cf41435ec1afac2d1a87cf1c8e6ff345428524f7809134217bc7dfdbfafa94a0",
+    "textHash": "656b4139719cfac426c9142a74f8a071e1546f509bd57b7f14b1d79b0ee0beff",
+    "model": "codex-reviewed"
+  },
+  "The citation key is too long to return this note.": {
+    "revision": "49c90edcfac9c0fb39f25ddffe6f660ead0d4c10a2c7356c846a9185fe7750c1",
+    "textHash": "ab5d14e33111c13983ccbfcff93757e25ab8c98ea582a46e8d23502f2bae4130",
+    "model": "gemini-4-neon-medium"
   },
   "The connection to Overleaf closed.": {
     "revision": "8938dfb91c3b3d62154721a5b1afb62559e8335e4ba696c072fb7a1587b874e2",
@@ -1702,6 +1827,21 @@
     "textHash": "ca5e3f231e2b4fa217ae104a2a835ac350520bd221574e555367351ac280f101",
     "model": "codex"
   },
+  "The library changed. Search again.": {
+    "revision": "78a8d05473834b40a19c1a8a3b4378e5b19a23ab39385e5920a489474591b855",
+    "textHash": "2b6a926f67a462e6644443558deb37900193d182483c0475e852a82711f0e382",
+    "model": "gemini-4-neon-medium"
+  },
+  "The library changed. Start again without the cursor.": {
+    "revision": "f1393f7f3ff61ac1cacb81e5b9d5e13de51d6be80b50b25d633c3e10f6d658df",
+    "textHash": "9cba9893092aeae07180dd5c711c5f42c1dbe9b1c6065e68f8b78606c2a02049",
+    "model": "gemini-4-neon-medium"
+  },
+  "The library search stopped.": {
+    "revision": "78f8444c7cb9eb3d2a1eb25af4f91ca1eabc4784b7b92666f81eadb3e9eef07a",
+    "textHash": "1ed0cf216a2cc35c9153bf72ea21bae8488060a9225f8e1343e1855f2cf48713",
+    "model": "codex-reviewed"
+  },
   "The manuscript changed during the audit. Audit again.": {
     "revision": "29d778631084fd9088af321a9d9eea7b21dde2c4c05151f039885b5ed7c18bc7",
     "textHash": "aa032720b5b859cc3bda9305cccc69ed8d968ab24ec30c3f1374a04bddac1c0b",
@@ -1716,6 +1856,11 @@
     "revision": "1a5950e64cf5ea2a59742e226369f2ada94204d4a6717fa06693ef69f48b6d3f",
     "textHash": "29329b07817c8a7933d8bdff8b40127164b3751959d2bf15fc7ec139fc062f97",
     "model": "gemini-4-argon-medium"
+  },
+  "The match changed. Review this work before saving.": {
+    "revision": "afe46c0c87107857487f1ee723d5bdbefa7251ab254fec87ab813d6196389356",
+    "textHash": "599377ba8d28bbb28bd2d55d462a90c087a4d2bfba7425700dc3e4d147f17ada",
+    "model": "manual"
   },
   "The new version could not be installed. Check the connection and available disk space, then retry.": {
     "revision": "5a504e7377dcd7690d882ac2a4d99fca87cd68c93c67424f7183fd6a9eb56d31",
@@ -2017,6 +2162,11 @@
     "textHash": "9f0074c8b8bcf9f9ab3a484c71888eb91720124ff2998adbf7f24a02b9a17c29",
     "model": "gemini-4-argon-medium"
   },
+  "This PDF is not linked to the work.": {
+    "revision": "b648f645ae508f74c79969daa2e2343faa4e00c55ccea906d13327f4de0a27a1",
+    "textHash": "cea11e94f157640fe108f41ea3a542a1f32dadc0edbb27460d96348da94b9ef6",
+    "model": "codex-reviewed"
+  },
   "This PDF is out of date. Refresh it and try again.": {
     "revision": "a5d2e9c98102fb5d0e4e7367bd9ebf16c64b6ab2b9e9ca603a31e3067a3b6f90",
     "textHash": "0549c1a89672e29921d02cf8d9548e89e48fbe4dccaa523250416c38664c82a4",
@@ -2056,6 +2206,11 @@
     "textHash": "ae3be73b2f05513d3a1f9f4f07347016451df369f02da60f7084a07d8db668ea",
     "model": "gemini-4-argon-medium"
   },
+  "This citation key is already in use.": {
+    "revision": "537eca86f17b19a034647f04d962c3c961fcf6d086f837fd504739e57de18b8e",
+    "textHash": "24cc1b0a3a002730aeb116fc8f280ce191379ecfbde099fd391e9ce593e8b4d9",
+    "model": "codex-reviewed"
+  },
   "This comparison is out of date. Refresh the page.": {
     "revision": "4dd1c7acfab368073a710d763de9ea576a17f8c2e09348d44110c6dbb8a18d6d",
     "textHash": "26dd3b81f4eb60262e6f501ae672ead267005972e119c9b0c704b12262a8b125",
@@ -2083,13 +2238,13 @@
   },
   "This entry is no longer in the bibliography. Refresh the library.": {
     "revision": "b1105e0d01f76f126e2812885bfd8d4818f6d9424288c0940dfe083de4824872",
-    "textHash": "4b33e99cc6a302aee0925955f660c86de765d2816048d254af3f0ba396de0494",
-    "model": "gemini-4-argon-medium"
+    "textHash": "25e278f81ce1717425bc9c6c517f5709464a908008d960c45c345aad61aab248",
+    "model": "codex-reviewed"
   },
   "This entry is no longer in the bibliography. Refresh the panel.": {
     "revision": "ed3249ea05611cf6c478a915e045ec5eaf31bf9c130bc69da9fbbbb4c1d18b01",
-    "textHash": "823ba0d438dd0d7cd829dde5fb6523f2af9c6265690027121b3cb41936302f3d",
-    "model": "gemini-4-argon-medium"
+    "textHash": "f1de8db3f82692e9e586d4b191025c8aab3ea04436647d838c8ba8731686d001",
+    "model": "codex-reviewed"
   },
   "This file cannot be edited here.": {
     "revision": "f7c67824da759b38b634eef52f9442ebb1d8bdb88c753d4352fffb3821b86f15",
@@ -2166,6 +2321,11 @@
     "textHash": "d16c7b1ca14bb7035b6a8b39c1404e5ad69310735ed8c322510074a7b5e159f4",
     "model": "gemini-4-argon-high"
   },
+  "This note changed. Check it again before using it as evidence.": {
+    "revision": "f0a8e7a053f68acd4ba922b1f125a4990e80539fcaf45e68531b415daac31184",
+    "textHash": "f518317ff46f97df79034d9d21b0cbd74f02c68c92b17e78e7baeaee7a0e126d",
+    "model": "codex-reviewed"
+  },
   "This note has already been sent.": {
     "revision": "6c09f65f7c98a0a52d2719421c958dd07d8e94fd29b8b731301cfd78cde4f580",
     "textHash": "879a46d4bd75ee3d3594861b168e9e46103bca847827e4a6828200eb67511f0b",
@@ -2180,6 +2340,11 @@
     "revision": "f22b6dc23bbc7e4c30fcdb198589a61a456932ea910def59972183364026ec77",
     "textHash": "301caa74c6b9e4ec4a50fe9b724e359bae0412b280b67fb1dee8884fb2915e77",
     "model": "gemini-4-argon-medium"
+  },
+  "This note is on a different PDF. Choose a note on the current PDF.": {
+    "revision": "7cc2c8f1d9fb1931ccd5a2397d105d96566f88761bf015c228b80e1661b292f7",
+    "textHash": "3f2a2f62f5340d23a73bd56dd17cfc109c9e4b935ddd117104930b97332b79b3",
+    "model": "gemini-4-neon-medium"
   },
   "This page has expired. Refresh it and try again.": {
     "revision": "b8249d78358c6dc2174700604b825b3819e06c8e43c9b44fe9be49a3b235df88",
@@ -2321,6 +2486,11 @@
     "textHash": "0df85f32e27266ba7f6873b1224b001c06ce633f59605a281151a74ad6b78b47",
     "model": "gemini-4-argon-medium"
   },
+  "This suggestion no longer applies. Refresh the paper’s references.": {
+    "revision": "72ad147120199a82e927edfd9efba4317ef16eba5790ad8dec662adb13c25d52",
+    "textHash": "684e47e680f9bed233544e8a3092f2cfb585d81d339850506c1da480be321d0e",
+    "model": "codex-reviewed"
+  },
   "This suggestion was ignored while copying. Restore it first.": {
     "revision": "0ed4f09c1e99c05e3bd55f3504ac2abc498c53dc382391db97030099090ed167",
     "textHash": "879e7d57bd193703d71a4844700253deb45473414e322b135356dd8370dd2a53",
@@ -2401,6 +2571,16 @@
     "textHash": "da3273e33324ad2edef9b92bda5d799c543cabbb5ca97a34a19f3e1d3863660d",
     "model": "gemini-4-argon-medium"
   },
+  "This work is no longer in the library.": {
+    "revision": "e72f0ed431cb30e4152d3a4089f08ba77ff790a59bbf8fe9e8c12faaf08f9bed",
+    "textHash": "7629fde3d6f43ae876e4fe0ad728223e50d168613a9ca03edb628d382b39b7d2",
+    "model": "codex-reviewed"
+  },
+  "This work was merged. Reopen it before replacing its PDF.": {
+    "revision": "ae8e96ab80cd856050799339a3ad5f1cbbd80c6ae90654becddd5d9127e22d50",
+    "textHash": "5676427c19a6a9143a02190819bff12b894723871580f28bf5d7d19c02b04ded",
+    "model": "codex-reviewed"
+  },
   "This worker has already finished.": {
     "revision": "71331b017ab55c5d463cb0332a1d8ef29b97895c65b600af361b19ebf139d86f",
     "textHash": "40a391f816d4e6be1a518fedeccbefd30d1689975f6fdb172587b4d99623145b",
@@ -2440,6 +2620,16 @@
     "revision": "72b9f5952df28484d9865a1e8b56cca494a0f686c9ed2abe6d1a15745719db09",
     "textHash": "ecdc41d10c2e96bf4de8cf7b31fbc271de9b4da655680ed40c1488dcf2135d34",
     "model": "codex"
+  },
+  "Unknown work in this scope. Use library_list.": {
+    "revision": "6d503f1c58e699263db38e66824ec665df664d6def09c930898b1de7d9032d82",
+    "textHash": "1ed304e182ba0427a59decdcff9dd4b5502ce8aef0fef53d6a783f6f014278af",
+    "model": "codex-reviewed"
+  },
+  "Unsupported Zotero schema": {
+    "revision": "c0c24b1c1eb065e0badf7970898c5a6d48b2d4cbbcc04553bd479b581547b3d5",
+    "textHash": "a37002ab7f363076027b253011600fa02f6762de93de51cc5d8967c7fe4c3151",
+    "model": "codex-reviewed"
   },
   "Updates are managed outside Papilot.": {
     "revision": "a24abc0f64f0f93e2a1913f855e19f559a3011953bf84659970c44a5bad92db6",
@@ -2591,20 +2781,50 @@
     "textHash": "cdfe1f244608fad0558ddf4a798eb147dc946d8f01797ffa1d572ef7d82fc785",
     "model": "gemini-4-argon-medium"
   },
+  "Zotero changed during read": {
+    "revision": "15c6d5d7d2ea5465ab6d8303732478d2aabc9a2ccf8829f19f7cdf757dc5b6cf",
+    "textHash": "234b10c546ff9a5c8a8756161155a018689bcb765412c582766d483fb0a7b6bb",
+    "model": "codex-reviewed"
+  },
+  "Zotero database truncated during read": {
+    "revision": "7a2c1698aa1699db9293be13fbb64f487786e85503074c7b948c62eb0fa33392",
+    "textHash": "717b727492a36b6553ad00de8f0dcd64298ef094ab46f088445c1ef4647f7118",
+    "model": "codex-reviewed"
+  },
   "Zotero does not accept this key. Check it and try again.": {
     "revision": "46c99c7193bfefb78bcd7f615b5df28b67d00dd1d17b1e7c6dbd4cf989be3980",
     "textHash": "b6603857dd5827cfe1378be4c8d4b8d0c92c3478a3bd34f417daba52a02a7340",
     "model": "gemini-4-argon-medium"
+  },
+  "Zotero journal is active": {
+    "revision": "b535fbc60418b1b14d046d8c67f49dfdb3c2bb85c01ec761901b2e8ec7f90f3a",
+    "textHash": "32fcdcd354bc0c4630aa142ae0fb87ea169118190aa3e17d3af7ca18be4a1f16",
+    "model": "codex-reviewed"
+  },
+  "Zotero reader stopped": {
+    "revision": "2cd84ab59d2eefa13d0cc9f9f0a92612ed4fb595c2c0eee5955545b62685a252",
+    "textHash": "3ff30395b13c2228e3a6181bd2508a1d9f55646aada145353d9c520bc755f384",
+    "model": "codex-reviewed"
   },
   "npm is unavailable to Papilot.": {
     "revision": "09ec27b4945d2049bb2bc78321e6988fa4235e005c484f774dcb95a4e2f38610",
     "textHash": "28e354c9874ce50fe248b58e0fa98278a640a76ea2452c66ab506befee9218a7",
     "model": "gemini-4-argon-medium"
   },
+  "revoked": {
+    "revision": "31198c189b9ef39f36ecc0e7147bc56fa4575e7ba9b78b753c4e46a9a89915f0",
+    "textHash": "0ee63020d0433805491f642312557a7b98d3af04b0da30c03c185981b7e46683",
+    "model": "gemini-4-neon-medium"
+  },
   "too large": {
     "revision": "b6ecc138fb5b37146006ac3b1fcb51e0847bb6de9812e2941e35c89feb6ce17d",
     "textHash": "bc095f0d3b3b9122eeda5d84d9c862a6e893b3cd68e30e888ad166fbd8fce006",
     "model": "gemini-4-argon-medium"
+  },
+  "unreachable": {
+    "revision": "5d55584f7c8c4ebeb8efa85643cf16b6ddcc6dbeb20d9e9ece8ff063e787ea2a",
+    "textHash": "ed6e0a4cfc12d4d7f55190b26ad5184c04649bb500fa68334fb2d02b2fbd684e",
+    "model": "codex-reviewed"
   },
   "unsupported index": {
     "revision": "7ef7b4f074c14ef0c98c2615d02c5d4a7e8e45037284a6d904076249771d83b5",

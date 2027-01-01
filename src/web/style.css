@@ -93,11 +93,11 @@ button.icon-button.compile-button-pill>svg.compile-ring{width:14px;height:14px;t
 .sidebar{width:240px;flex-shrink:0;background-color:var(--sidebar);background-image:var(--surface-grain);background-repeat:repeat;background-size:var(--surface-grain-size);border-right:1px solid var(--line);padding:0 10px 8px;display:flex;flex-direction:column;height:100dvh;overflow-y:auto;overflow-x:hidden}
 .sidebar-collapsed>.sidebar{display:none}
 .sidebar-header{display:flex;align-items:center;gap:2px;min-height:var(--toolbar-height);flex-shrink:0;padding:6px 10px 4px;margin:0 -10px}
-.sidebar-header>.menu-anchor:not(.repo-files-anchor){display:flex;flex:0 1 auto;min-width:0;max-width:100%}
-.sidebar-header>.repo-files-anchor{margin-left:auto}
-.sidebar-header>.add-project{flex:1;min-width:0;margin-bottom:0}
+.view-selector.sidebar-switch{display:flex;margin-bottom:8px;background:var(--sidebar-hover)}
+.view-selector.sidebar-switch>button{flex:1;min-width:0;padding:0 6px}
+.view-selector.sidebar-switch>button>span{display:inline;overflow:hidden;text-overflow:ellipsis}
+
 .sidebar-header>.icon-button{margin-left:auto}
-.sidebar-header>.repo-files-anchor+.icon-button{margin-left:0}
 .sidebar .icon-button{color:var(--text-2)}
 .sidebar .icon-button:hover:not(:disabled),.sidebar .icon-button[aria-expanded=true]{background:var(--sidebar-hover);color:var(--text)}
 .brand{display:flex;align-items:center;gap:7px;min-width:0;min-height:36px;color:var(--text-2);text-decoration:none;font:500 12px/1 var(--sans)}
@@ -167,7 +167,7 @@ button.icon-button.compile-button-pill>svg.compile-ring{width:14px;height:14px;t
 /* A note that just joined the task lights up where it landed. */
 .task-note-reference.note-arrived,.task-note-cards>.note-arrived>.pdf-note-card{animation:note-arrived 1.3s ease-out}
 [data-task-home].task-received{animation:task-received .45s cubic-bezier(.3,1.5,.5,1)}
-[data-notes-home] .notes-count{position:absolute;top:-4px;right:-5px;min-width:16px;height:16px;padding:0 4px;box-sizing:border-box;border-radius:999px;background:var(--accent);color:var(--accent-fg,#fff);box-shadow:0 0 0 2px var(--bg);font:600 10px/16px var(--sans);font-variant-numeric:tabular-nums;text-align:center;pointer-events:none}
+:is([data-notes-home],.reading-toggle) .notes-count{position:absolute;top:-4px;right:-5px;min-width:16px;height:16px;padding:0 4px;box-sizing:border-box;border-radius:999px;background:var(--accent);color:var(--accent-fg,#fff);box-shadow:0 0 0 2px var(--bg);font:600 10px/16px var(--sans);font-variant-numeric:tabular-nums;text-align:center;pointer-events:none}
 [data-notes-home].notes-received .notes-count{animation:notes-received .45s cubic-bezier(.3,1.5,.5,1)}
 [data-notes-home]:has(.notes-count).notes-received::after{content:none}
 [data-notes-home].notes-received{z-index:1;color:var(--accent);background:var(--accent-soft);animation:notes-received .45s cubic-bezier(.3,1.5,.5,1)}
@@ -249,6 +249,7 @@ button.icon-button.compile-button-pill>svg.compile-ring{width:14px;height:14px;t
 .sidebar-paper-bar{display:flex;align-items:center;gap:2px;flex-shrink:0;padding:2px 10px 4px;margin:0 -10px}
 .sidebar-paper-bar>.menu-anchor:not(.repo-files-anchor){display:flex;flex:0 1 auto;min-width:0;max-width:100%}
 .sidebar-paper-bar>.repo-files-anchor{margin-left:auto}
+.sidebar-paper-bar:empty{display:none}
 .single-paper-title{flex:0 1 auto;min-width:0;max-width:100%}
 .single-paper-title>svg{flex-shrink:0;opacity:0;color:var(--text-3);transition:opacity .12s}
 .single-paper-title:hover>svg,.single-paper-title:focus-visible>svg{opacity:1}
@@ -462,7 +463,7 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
    horizontally with a fade at each edge that has more tabs beyond it. */
 .panel-tabs-scroll{display:flex;align-items:center;align-self:stretch;flex:1;min-width:0;gap:2px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-padding-inline:24px}
 .panel-tabs-scroll::-webkit-scrollbar{display:none}
-.panel-tab[data-pinned]+.panel-tabs-scroll:has(>*){margin-inline-start:3px;padding-inline-start:5px;background:linear-gradient(var(--line),var(--line)) 0 50%/1px 16px no-repeat}
+.panel-tab:is([data-pinned],.library-home)+.panel-tabs-scroll:has(>*){margin-inline-start:3px;padding-inline-start:5px;background:linear-gradient(var(--line),var(--line)) 0 50%/1px 16px no-repeat}
 @property --tab-fade-start{syntax:"<length>";inherits:false;initial-value:0px}
 @property --tab-fade-end{syntax:"<length>";inherits:false;initial-value:0px}
 @supports (animation-timeline:scroll()) and (mask-clip:no-clip){
@@ -1741,7 +1742,7 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .pdf-modes>button>span{display:none}
   .pdf-toolbar .icon-button{width:36px;height:36px;border-radius:var(--r-md)}
   .pdf-toolbar .pdf-history .icon-button{width:auto;height:auto;min-inline-size:34px;min-block-size:34px;border-radius:var(--r-md)}
-  .pdf-toolbar [data-notes-home] .notes-count,.pdf-toolbar .notes-received::after{top:2px;right:1px;min-width:15px;height:15px;padding:0 3.5px;font-size:9.5px;line-height:15px}
+  .pdf-toolbar :is([data-notes-home],.reading-toggle) .notes-count,.pdf-toolbar .notes-received::after{top:2px;right:1px;min-width:15px;height:15px;padding:0 3.5px;font-size:9.5px;line-height:15px}
   .pdf-pager{height:30px;padding:0 7px 0 3px;border-radius:8px;background:var(--bg-muted);gap:1px}
   .pdf-pager input{width:30px;height:26px;padding:0 2px;border:0;border-radius:6px;background:transparent;font-size:14px;font-weight:500;color:var(--text)}
   .pdf-pager input:focus{background:var(--bg);box-shadow:var(--ring)}
@@ -1767,6 +1768,7 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .project-switcher{min-height:40px;padding:6px 12px;border-radius:10px;font-size:16px}
   .nav-link,.add-project{min-height:44px;padding:0 12px;border-radius:10px;font-size:15px}
   .nav-link>svg,.add-project>svg{width:18px;height:18px}
+
   .task-row{border-radius:10px;margin-bottom:3px}
   .task-link{min-height:54px}
   .task-title{font-size:14.5px}

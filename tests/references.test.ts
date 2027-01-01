@@ -47,7 +47,10 @@ test('the library reports the bibliography on disk and keeps confirmations in th
     assert.equal(report.pending, 0);
     assert.deepEqual(report.confirmed, {});
 
-    assert.deepEqual(report.library.entries['refs.bib#knuth'], { pdf: null, find: 'off', landing: null });
+    const { workId, ...status } = report.library.entries['refs.bib#knuth'];
+    assert.ok(workId);
+    assert.deepEqual(status, { pdf: null, find: 'off', landing: null });
+    assert.equal((await bibliography()).library.entries['refs.bib#knuth'].workId, workId);
     await confirmEntry(root, 'refs.bib#knuth', true);
     assert.ok((await bibliography()).confirmed['refs.bib#knuth'] > 0);
     const file = path.join(root, '.git/papilot/references-confirmed.json');

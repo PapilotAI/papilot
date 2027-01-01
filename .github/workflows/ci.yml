@@ -318,6 +318,18 @@ jobs:
       - name: task-source
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
         run: node --import tsx scripts/check-task-source.mjs
+      - name: library
+        if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
+        run: node scripts/check-library.mjs
+      - name: library-notes
+        if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
+        run: node --import tsx scripts/check-library-notes.mjs
+      - name: library-page
+        if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
+        run: node scripts/check-library-page.mjs
+      - name: library-flow
+        if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
+        run: node --import tsx scripts/check-library-flow.mjs
       - name: note-groups
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
         run: node --import tsx scripts/check-note-groups.mjs

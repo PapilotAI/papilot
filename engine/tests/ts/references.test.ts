@@ -19,6 +19,52 @@ import { checkInputs } from "../../src/core/verify.ts";
 import { risks } from "../../src/web/references.tsx";
 import type { Unit } from "../../src/types.ts";
 
+it("reads Markdown bibliography entries without interpreting its prose or code as citations or claims", () => {
+  const files: Record<string, string> = {
+    "doc/main.md": "---\ntitle: A title with @notacite\nbibliography:\n  - 'refs.bib' # primary\n  - ../more.bib\n---\nText based on measurements [@a; -@b].\n\n" +
+      "Another claim that ought to cite a source.\n\nhttps://example.org/@user\n\n    [@indented]\n\n~~~\n[@ignore]\n~~~~\n" +
+      "A \x60multiline code\nspan [@example]\x60 and \\cite{latex}.\n",
+    "doc/refs.bib": "@article{a,title={One}}",
+    "more.bib": "@article{b,title={Two}}",
+  };
+  const doc: Document = { main: "doc/main.md", read: file => files[file] ?? null, outline: [] };
+  const report = bibliographyReport(doc);
+  expect(report.bibs).toEqual(["doc/refs.bib", "more.bib"]);
+  expect(report.entries.map(e => [e.key, e.cited])).toEqual([["a", []], ["b", []]]);
+  expect(report.missing).toEqual([]);
+  expect(report.all_cited).toBe(true);
+  expect(citations(files[doc.main], doc.main)).toEqual([]);
+  expect(citingSentences(doc)).toEqual([]);
+  expect(uncitedSentences(doc)).toEqual([]);
+});
+
+it("leaves an auxiliary Markdown file included from LaTeX to the LaTeX scanner", () => {
+  const files: Record<string, string> = {
+    "main.tex": "\\input{appendix.md}\\bibliography{refs}",
+    "appendix.md": "The experiment supports this conclusion \\cite{a}. A link to https://example.org/@user.",
+    "refs.bib": "@article{a,title={One}}",
+  };
+  const doc: Document = { main: "main.tex", read: file => files[file] ?? null, outline: [] };
+  expect(bibliographyReport(doc).entries[0].cited[0].file).toBe("appendix.md");
+  expect(citingSentences(doc).map(s => s.keys)).toEqual([["a"]]);
+});
+
+it("keeps Markdown bibliography declarations inside the paper", () => {
+  const bibs = (header: string) => documentFiles(() => header, "paper/main.markdown").bibs;
+  expect(bibs("\uFEFF---\r\nbibliography: refs.bib\r\n...\r\n")).toEqual(["paper/refs.bib"]);
+  expect(bibs("---\nbibliography: [ # ignore ], fake.bib\n 'one, two.bib', # ignored.bib\n \"[] three.bib\",\n ../refs.bib\n] # comment\nother: four.bib\n---"))
+    .toEqual(["paper/one, two.bib", "paper/[] three.bib", "refs.bib"]);
+  expect(bibs("---\nbibliography: # files\n  - 'it''s.bib' # note\n  - \"two.bib\"\n---")).toEqual(["paper/it's.bib", "paper/two.bib"]);
+  expect(bibs("---\nbibliography: [broken.bib,\n  other.bib\n---")).toEqual([]);
+  expect(bibs("---\nbibliography:\n  # files\n  [foo.bib,\n   bar.bib]\n---")).toEqual(["paper/foo.bib", "paper/bar.bib"]);
+  expect(bibs("---\nbibliography:\n  refs.bib # main\ntitle: Paper\n---")).toEqual(["paper/refs.bib"]);
+  expect(bibs("---\nbibliography:\n  main: refs.bib\n---")).toEqual([]);
+  expect(bibs('---\nbibliography: ["first, one.bib", other.bib, ../../escape.bib, /abs.bib, C:/root.bib, notes.md, bad\\path.bib]\n---')).toEqual(["paper/first, one.bib", "paper/other.bib"]);
+  expect(bibs("---\nother:\n  bibliography: nested.bib\n---\nbibliography: in-prose.bib")).toEqual([]);
+  expect(bibs("Text\n---\nbibliography: hidden.bib\n---")).toEqual([]);
+  expect(bibs("---\nbibliography: unclosed.bib\n")).toEqual([]);
+});
+
 const BIB = String.raw`% A comment line, ignored like any text outside entries.
 @string{ acm = "ACM" }
 
@@ -178,6 +224,24 @@ MLsub \cite{dolan2017} and SuperF \cite{parreaux2024} infer types with subtyping
       { keys: ["wadler1990"], line: 12, sentence: "Linear types can change the world [wadler1990]" },
     ]);
     expect(sentences[0]).toMatchObject({ file: "paper/main.tex", section: "1 Introduction" });
+  });
+  it("locates each key in a sentence with several commands and a multiline citation", () => {
+    const main = String.raw`\documentclass{article}
+\begin{document}
+MLsub \cite{dolan2017} and SuperF
+\cite{parreaux2024,
+  other} infer types with subtyping \cite{dolan2017}.
+\bibliography{refs}
+\end{document}`;
+    const paper = doc({ "paper/main.tex": main, "paper/refs.bib": BIB });
+    const sentences = citingSentences(paper);
+    expect(sentences).toHaveLength(1);
+    expect(sentences[0].keys).toEqual(["dolan2017", "parreaux2024", "other"]);
+    expect(sentences[0].locations).toEqual([
+      { key: "dolan2017", line: 3 }, { key: "parreaux2024", line: 4 },
+      { key: "other", line: 5 }, { key: "dolan2017", line: 5 },
+    ]);
+    expect(bibliographyReport(paper).missing).toContainEqual(expect.objectContaining({ key: "other", line: 5 }));
   });
   it("keeps a citation that opens a sentence with it, and does not end sentences inside math, footnotes or initials", () => {
     const main = String.raw`\documentclass{article}

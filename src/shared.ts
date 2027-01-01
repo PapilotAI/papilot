@@ -1033,15 +1033,221 @@ export interface ActivityReport {
 // lookups are off.
 export type LibrarySource = 'zotero' | 'arxiv' | 'open-access' | 'author' | 'agent';
 export interface LibraryPdf { hash: string; source: LibrarySource; pages: number | null; text: 'pending' | 'ready' | 'none'; url?: string }
-export interface LibraryEntry { pdf: LibraryPdf | null; find: 'waiting' | 'searching' | 'paywalled' | 'unidentified' | 'unreachable' | 'removed' | 'off' | null; landing: string | null }
+export interface LibraryEntry { workId: string; pdf: LibraryPdf | null; find: 'waiting' | 'searching' | 'paywalled' | 'unidentified' | 'unreachable' | 'removed' | 'off' | null; landing: string | null }
+
+// A work can outlive all the papers citing it. Only those papers own keys.
+export interface LibraryWorkMetadata {
+  type: string; title: string; authors: string[]; year: number | null;
+  venue: string | null; doi: string | null; arxiv: string | null; url: string | null;
+  /** Resolved BibTeX fields, including TeX spelling, without a citation key. */
+  fields: Record<string, string>;
+}
+export type LibraryWorkSource = { kind: 'bibliography'; projectId?: string } | { kind: 'doi' | 'arxiv' | 'bibtex' | 'pdf' | 'browser' | 'zotero' };
+export type LibraryPaper = Pick<Project, 'id' | 'name'>;
+/** Printed page numbers are 1-based, like the line numbers in a bibliography report. */
+export interface LibraryCitationLocation extends ReferenceCitation { page?: number }
+export interface LibraryCitation extends LibraryPaper { keys: string[]; locations?: LibraryCitationLocation[] }
+export interface LibraryWork extends LibraryWorkMetadata {
+  id: string; source: LibraryWorkSource; tags: string[]; createdAt: number; updatedAt: number;
+  pdf: LibraryPdf | null; citedBy: LibraryCitation[]; collectedFor: LibraryPaper[];
+  /** Ids of the collections it is filed in directly. */
+  collections: string[];
+  /** Reading notes on it. */
+  notes: number;
+  /** When its PDF was last opened in the reader, and when it was moved to the trash. */
+  lastRead: number | null; trashedAt: number | null;
+  /** With place=duplicates: works sharing a group look like the same work, and stand together. */
+  duplicates?: string;
+  /** The Zotero items imported into this work, each with its zotero://select link. */
+  zotero?: { library: string | null; url: string }[];
+}
+/** PATCH and DELETE /api/library/works/:workId require ?updatedAt=<last seen>.
+ * PATCH a subset. Tags replace the set. Extra BibTeX fields patch individually, null removes one. */
+export type LibraryWorkEdit = Partial<Omit<LibraryWorkMetadata, 'fields'>> & { tags?: string[]; fields?: Record<string, string | null> };
+/** GET /api/library/works. Keep filters and sort with nextCursor. Pages default to 50 and carry up to 200 works.
+ * projectId includes both cited and collected works, or one of them with relation: collected works leave out
+ * the ones the paper cites now. Sort defaults to newest first, title defaults to ascending. */
+export interface LibraryWorksQuery {
+  q?: string;
+  /** What q looks in: title, authors and year, or every field and tag (the default). */
+  in?: 'title' | 'fields';
+  /** Works with this tag, or with all of these. Repeat ?tag= for several. */
+  tag?: string | string[];
+  projectId?: string; relation?: 'cited' | 'collected'; hasPdf?: boolean;
+  /** One collection's own works; nested=1 adds those of the collections inside it. */
+  collectionId?: string; nested?: boolean;
+  /** recent: opened in the reader, latest first. unfiled: in no collection. Every other list leaves the trash out. */
+  place?: LibraryPlace;
+  sort?: 'createdAt' | 'updatedAt' | 'title' | 'year' | 'creator' | 'venue' | 'type' | 'lastRead'; order?: 'asc' | 'desc';
+  limit?: number; cursor?: string;
+}
+export interface LibraryWorksPage {
+  works: LibraryWork[]; nextCursor: string | null;
+  /** Works matching the query across all pages. */
+  total: number;
+  /** Papers whose bibliography could not be read completely. */
+  unavailable: LibraryPaper[];
+}
+/** DELETE /api/library/works/:workId. A citing paper always refuses it. A paper whose bibliography
+ * cannot be read refuses it with WORK_REFERENCES_UNAVAILABLE until the author confirms with ?force=1. */
+export interface LibraryWorkDeleted { id: string }
+/** GET /api/library/tags, by name. It takes the filters of GET /api/library/works and counts the works they leave. */
+export interface LibraryTags {
+  /** Up to nine tags have a color and a position from 1 to 9. They mark their works in lists. */
+  tags: { name: string; works: number; color?: string; position?: number }[];
+}
+/** PATCH /api/library/tags changes one tag everywhere. Renaming to a tag that exists merges them. color null clears it.
+ * DELETE /api/library/tags with { name } takes the tag off every work. */
+export interface LibraryTagEdit { name: string; rename?: string; color?: string | null; position?: number }
+
+export type LibraryPlace = 'recent' | 'unfiled' | 'duplicates' | 'trash';
+/** A folder of works the author makes. A work can be in several. GET /api/library/collections lists all, by name.
+ * POST { name, parentId?, workIds? } makes one. PATCH …/:id { name?, was?, parentId? } renames or moves it, never into itself.
+ * With was, the name the author saw, a rename answers 409 COLLECTION_CHANGED when it has another by now.
+ * DELETE …/:id removes it and those inside; its works stay unless ?works=1 moves them to the trash. */
+export interface LibraryCollection {
+  id: string; name: string; parentId: string | null;
+  /** Follows a collection in Zotero until the author changes it here. */
+  zotero?: boolean;
+}
+export interface LibraryCollections { collections: LibraryCollection[] }
+/** POST /api/library/works/collections files works in collections and takes them out. */
+export interface LibraryFiling { workIds: string[]; add?: string[]; remove?: string[] }
+/** POST /api/library/works/trash moves works to the trash or, with restore, back. A cited work is refused.
+ * DELETE /api/library/trash { workIds? } deletes those for good, or everything in the trash. */
+export interface LibraryTrashing { workIds: string[]; restore?: boolean }
+/** POST /api/library/works/merge puts everything the other works have onto keep, and answers with it. */
+export interface LibraryMerge {
+  keep: string; workIds: string[];
+  /** Revisions shown when choosing the works, keyed by id (including keep). */
+  updatedAt?: Record<string, number>;
+}
+// Filing, trashing and tagging answer with LibraryTagAdded: what changed, and what could not, with the reason.
+// POST /api/library/works/:workId/read records that its PDF was opened in the reader.
+// POST /api/library/export { workIds } or { collectionId, nested? } answers with BibTeX as text/plain.
+/** POST /api/library/works/tags adds and/or removes tags atomically. Removal wins on overlap. */
+export interface LibraryTagAdd { workIds: string[]; tags?: string[]; remove?: string[] }
+export interface LibraryTagAdded { updated: string[]; failed: { id: string; error: string }[] }
+
+// What the author pastes joins the library only once they have seen what was
+// found: a lookup stages one candidate per work, POST /api/library/works
+// saves it, and staged candidates expire. A PDF is saved as it arrives.
+/** POST /api/library/additions: DOIs, arXiv ids or their links, or BibTeX entries, as pasted. */
+export interface LibraryLookup { text: string }
+export interface LibraryCandidate {
+  id: string; source: LibraryWorkSource['kind'];
+  /** existing: the library has the work. unidentified: an identifier that was not looked up. failed: the lookup did not finish. */
+  status: 'new' | 'existing' | 'unidentified' | 'failed';
+  metadata: LibraryWorkMetadata | null;
+  existing?: { workId: string; title: string; hasPdf: boolean };
+  /** invalid: not an identifier or entry. missing: the source has no such work. unreachable: worth a retry. */
+  problem?: { kind: 'invalid' | 'missing' | 'unreachable'; message: string };
+}
+export interface LibraryCandidates { candidates: LibraryCandidate[] }
+/** POST /api/library/works. projectId also collects the work for that paper. */
+export interface LibraryWorkAdd { candidateId: string; projectId?: string; tags?: string[] }
+export interface LibraryWorkAdded { work: LibraryWork; created: boolean }
+/** POST /api/library/works/pdf saves the PDF in its body and finds what it is. ?online=1 allows lookups. The work also goes
+ * into collectionId, gets tag, and is collected for projectId. One the library knows takes the file unless it has a PDF. */
+export interface LibraryPdfAdded extends LibraryWorkAdded {
+  /** False when the work keeps the different PDF it has. */
+  attached: boolean;
+  /** False when nothing is known but the title printed in the PDF, or the name of the file. */
+  identified: boolean;
+  problem?: LibraryCandidate['problem'];
+}
+/** POST /api/library/works/:workId/identify?online=1 looks for the details of a saved work by its identifier, PDF or title. */
+export interface LibraryWorkIdentified {
+  work: LibraryWork; identified: boolean;
+  /** The work found is this other one, already in the library. Nothing changed. */
+  same?: string;
+  problem?: LibraryCandidate['problem'];
+}
+
+/** GET /api/library/works/:workId/bibliography?projectId=…: where this paper can take the entry. */
+export interface LibraryWorkTarget {
+  projectId: string;
+  /** Declared .bib files, relative to the paper. Empty when the paper has none to write to. */
+  files: string[];
+  /** Set when the paper already has the work, which leaves nothing to add. */
+  existing: { key: string; file: string }[];
+  /** An unused key across every bibliography file the paper declares. */
+  key: string;
+  bibtex: string;
+}
+/** POST /api/library/works/:workId/bibliography appends one entry. It never changes the manuscript text.
+ * suggestion names the CitationSuggestion being accepted, by its id and the PDF its quotes come from. Nothing is
+ * written and 409 STALE_SUGGESTION answers when the paper's current suggestions no longer hold it for this work. */
+export interface LibraryWorkCite { projectId: string; key: string; file: string; suggestion?: Pick<CitationSuggestion, 'id' | 'pdf'> }
+export interface LibraryWorkCited { workId: string; projectId: string; key: string; file: string; added: boolean }
+
+// Reading notes belong to the work and show in every paper that has it.
+// GET and POST /api/library/works/:workId/notes, PATCH and DELETE …/notes/:noteId,
+// POST …/notes/:noteId/restore.
+// Pass ?requestId=<uuid> on creation and ?updatedAt=<last seen revision>
+// for edits, deletion and restore.
+export interface LibraryNoteUndo { id: string; updatedAt: number; expiresAt: number }
+export interface LibraryNotes { notes: LibraryNote[]; undo?: LibraryNoteUndo }
+/** Page and rect coordinates follow Annotation. The hash pins the position to its PDF. */
+export interface LibraryNote extends Pick<Annotation, 'id' | 'page' | 'rect' | 'rects' | 'quote' | 'comment' | 'group' | 'createdAt'> {
+  workId: string; pdfHash: string; kind: 'note' | 'region' | 'sticky'; updatedAt: number;
+  /** Only for a replacement PDF. Null if unavailable. Original coordinates never change. */
+  placement?: Pick<LibraryNote, 'pdfHash' | 'page' | 'rect' | 'rects'> | null;
+  /** Imported from Zotero. synced: follows its annotation there. edited: the author changed it here,
+   * and later changes in Zotero no longer reach it. */
+  zotero?: { state: 'synced' | 'edited'; type: 'highlight' | 'underline' | 'note' | 'image' | 'ink' | 'text'; author?: string };
+}
+export type LibraryNoteAdd = Omit<LibraryNote, 'id' | 'workId' | 'createdAt' | 'updatedAt' | 'placement' | 'zotero'>;
+export interface LibraryNoteEdit { comment?: string; group?: NoteGroup | null }
+
+/** GET /api/library/search?q=…&projectId=…&cursor=…: words or a phrase in the text of the library's PDFs and in
+ * its reading notes, best matches first. projectId keeps it to the works that paper cites or has collected. */
+export interface LibrarySearchMatch extends Pick<LibraryWorkMetadata, 'title' | 'authors' | 'year'> {
+  /** The PDF to open: the work's own now. Null when a stale note's work has none. */
+  workId: string; pdfHash: string | null;
+  /** Where to open the reader. page is 1-based, as in CitationEvidence. */
+  page: number; marks: CitationEvidence['marks'];
+  /** The passage around the match, or the note's quote and comment. Line breaks stay as the PDF prints them, so
+   * a word divided between two lines can still be found in it. */
+  text: string;
+  /** Set for a match in a reading note. */
+  noteId?: string;
+  /** The note was made on a PDF that has been replaced, and its place in the new one is unknown. Its page and
+   * marks do not apply: open the work at the note instead. */
+  stale?: boolean;
+}
+export interface LibrarySearchPage {
+  matches: LibrarySearchMatch[]; nextCursor: string | null;
+  /** PDFs whose text is not searchable yet, while Papilot reads them. */
+  indexing: { done: number; total: number } | null;
+}
+
+/** GET /api/projects/:id/library/citable?q=…&limit=…: works in the library that this paper does not cite yet, for
+ * completing a citation. Choosing one first posts to /api/library/works/:workId/bibliography, then inserts the key. */
+export interface LibraryCitable extends Pick<LibraryWorkMetadata, 'title' | 'authors' | 'year' | 'venue'> {
+  workId: string; hasPdf: boolean;
+  /** The key the entry would get. The answer to the post names the key it got. */
+  key: string;
+}
+export interface LibraryCitables { works: LibraryCitable[]; /** The .bib files that can take an entry, the default first. */ files: string[] }
+
+/** POST /api/projects/:id/citations/evidence → CitationFinding: the author marks a reading note of a cited work as
+ * the evidence for a sentence that cites it. Another note for the same sentence joins the evidence; the verdict and
+ * note sent last apply to all of it. pdfHash and noteUpdatedAt name what the author saw. 409 STALE_PDF
+ * when the work opens another PDF now or the note has no place on it, STALE_NOTE when the note changed.
+ * DELETE the same path with ?id=…&key=… takes the author's evidence back, and the citation is unchecked again. */
+export interface CitationEvidenceAdd { id: string; key: string; noteId: string; noteUpdatedAt: number; pdfHash: string; verdict: 'supported' | 'partial'; note?: string }
 // What a cited work says about a sentence that cites it, as an agent found
 // it in the work's PDF: a verdict, a note, and the PDF's own lines as
 // evidence, cut out by Papilot from the anchors the agent gave. A finding
 // made on another PDF of the work than the library now has is stale.
 export type CitationVerdict = 'supported' | 'partial' | 'unsupported' | 'unclear';
-export interface CitationEvidence { quote: string; page: number; marks: { page: number; rect: [number, number, number, number] }[] }
-// by: the quick model that checked it; an agent's finding has none.
-export interface CitationFinding { verdict: CitationVerdict; note: string; evidence: CitationEvidence[]; pdf: string; checkedAt: number; by?: string; task?: string; stale?: boolean }
+export interface CitationEvidence { quote: string; page: number; marks: { page: number; rect: [number, number, number, number] }[];
+  /** Evidence the author chose from a note without words of the PDF, with what the note said then. */
+  kind?: 'region' | 'sticky'; comment?: string }
+// by: the quick model that checked it; an agent's finding has none. author: the author chose the evidence
+// themselves, and neither an agent nor the quick check replaces it.
+export interface CitationFinding { verdict: CitationVerdict; note: string; evidence: CitationEvidence[]; pdf: string; checkedAt: number; by?: string; task?: string; stale?: boolean; author?: boolean }
 // A checked citing sentence where it prints in the paper's PDF: its lines,
 // and the findings for the works it cites, with each work's library PDF.
 export interface EvidenceMark { id: string; page: number; rects: [number, number, number, number][]; sentence: string; file: string; line: number;
@@ -1050,15 +1256,22 @@ export interface EvidenceMark { id: string; page: number; rects: [number, number
   suggestion?: CitationSuggestion & { entry: string; title: string } }
 // A sentence that cites nothing and a library work the quick model found to
 // say what it claims, with that work's lines.
-export interface CitationSuggestion { id: string; file: string; line: number; section: string | null; sentence: string; key: string; verdict: 'supported' | 'partial'; note: string; evidence: CitationEvidence[]; pdf: string; checkedAt: number; by?: string; task?: string }
+export interface CitationSuggestion { id: string; file: string; line: number; section: string | null; sentence: string; key: string; verdict: 'supported' | 'partial'; note: string; evidence: CitationEvidence[]; pdf: string; checkedAt: number; by?: string; task?: string;
+  /** Set when the paper does not cite the work yet: key is then the one its entry would get. */
+  workId?: string }
 // A paper's quick citation check: how far it got, the model doing it, and why it stopped early.
 export interface CitationCheckState { phase?: 'citations' | 'sources'; output?: string; running: boolean; stopping?: boolean; done: number; total: number; failed: number; model: string | null; error: string | null; finishedAt: number | null }
 /** A sentence of the paper that cites works, with what was found for each. */
-export interface CitingSentence { id: string; keys: string[]; file: string; line: number; section: string | null; sentence: string; findings: Record<string, CitationFinding> }
+export interface CitingSentence extends ReferenceCitation {
+  id: string; keys: string[]; sentence: string; findings: Record<string, CitationFinding>;
+  /** Source line of each key, including multiple citations in one sentence. */
+  locations?: { key: string; line: number }[];
+}
 export interface LibraryReport extends BibliographyReport {
   library: { entries: Record<string, LibraryEntry>; pending: number; zoteroCloud?: boolean };
   citations: CitingSentence[];
-  // Sentences citing nothing that a library work supports, and how many cite nothing.
+  // Sentences citing nothing that a library work supports, and how many cite nothing and could be checked:
+  // none while no work in the library has a PDF.
   suggestions: CitationSuggestion[]; uncited: number;
 }
 // The Zotero libraries the Library takes PDFs from. On this host: none, one
@@ -1069,7 +1282,23 @@ export interface LibraryReport extends BibliographyReport {
 // chosen: the data directory the author chose, or null when Papilot finds it.
 export type ZoteroLocal = ({ state: 'missing' } | { state: 'unreadable'; dataDir: string } | { state: 'ready'; dataDir: string; items: number; withPdf: number; citationKeys: number }) & { chosen: string | null };
 export interface ZoteroAccountStatus { username: string; libraries: { name: string | null; items: number; withPdf: number; citationKeys: number }[]; syncing: boolean; synced: number | null; problem: 'revoked' | 'unreachable' | null }
-export interface ZoteroStatus { local: ZoteroLocal; account: ZoteroAccountStatus | null; use: boolean }
+/** A Zotero library whose items and annotations the Library can import: the author's own (no name) or a group,
+ * once, whether it is on this computer, in the account or both. */
+export interface ZoteroImportLibrary { id: string; name: string | null; items: number; annotations: number; on: boolean }
+/** PUT /api/library/zotero/import with the ids of the libraries to import → ZoteroStatus. While one is on, its
+ * later changes in Zotero follow. Turning it off keeps what was imported. Nothing is ever written to Zotero. */
+export interface ZoteroImportChoice { libraries: string[] }
+export interface ZoteroImportStatus {
+  libraries: ZoteroImportLibrary[];
+  /** The account has groups its API key cannot read, so they are not listed. */
+  hiddenGroups?: boolean;
+  running: { done: number; total: number } | null;
+  /** The last finished import. waiting: annotations whose PDF Papilot does not have yet. unsupported: annotations it cannot place. */
+  last: { at: number; works: number; notes: number; waiting: number; unsupported: number } | null;
+  /** busy: Zotero is saving. The previous import stays and the next one tries again. */
+  problem: 'busy' | 'unreadable' | 'unreachable' | 'revoked' | 'failed' | null;
+}
+export interface ZoteroStatus { local: ZoteroLocal; account: ZoteroAccountStatus | null; use: boolean; import?: ZoteroImportStatus }
 // OpenAlex API key and daily usage budget, kept on the server for higher
 // search limits and OpenAlex Content API cached PDFs.
 export interface OpenAlexBudget { dailyBudgetUsd: number; dailyUsedUsd: number; dailyRemainingUsd: number; prepaidRemainingUsd: number; resetsAt: string | null }

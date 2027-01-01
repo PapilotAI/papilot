@@ -79,6 +79,7 @@ await page.route('**/api/**', async route => {
     notes = notes.filter(note => !(body.annotations || []).includes(note.id));
     return json(task);
   }
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw Error(`Unexpected request ${url.pathname}`);
 });
 const all = () => page.getByRole('button', { name: 'Select all notes for this task', exact: true });

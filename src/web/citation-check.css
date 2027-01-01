@@ -29,7 +29,7 @@ details[open]>summary>.citation-check-sentence{display:block}
 .citation-check-detail{display:grid;gap:8px;padding:0 8px 12px calc(10em + 20px)}
 .citation-check-work{margin:0;font-size:12px;font-weight:500;color:var(--text)}
 .citation-check-note{margin:0;font-size:12px;color:var(--text-2)}
-.citation-check-row-actions{display:flex;justify-content:flex-end;gap:6px}
+.citation-check-row-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap}
 @media(max-width:680px){
   .citation-check-head{grid-template-columns:auto minmax(0,1fr)}
   .citation-check-actions{grid-column:1/-1;justify-content:space-between}

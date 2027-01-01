@@ -40,6 +40,9 @@ import {
   parseBib,
   parseBibliography,
   parseHayagriva,
+  splitYamlList,
+  stripYamlLineComment,
+  unquoteYaml,
   uniqueSources,
   type BibEntry,
   type BibField,
@@ -209,7 +212,7 @@ function texSource(text: string) {
 const CITE = /\\([A-Za-z]*[cC]ite[A-Za-z]*|nocite)\*?(?![A-Za-z])/g;
 const NOT_CITES = new Set(["citestyle", "citesetup", "citeindextrue", "citeindexfalse", "citename"]);
 // Each citation command in comment-free source: its name, where it starts
-// and ends, each key with where its braces open, and its notes, such as
+// and ends, each key with its source offset, and its notes, such as
 // "see" and "p. 3" in \citep[see][p.~3]{key}.
 function citeCommands(source: string) {
   const found: { name: string; start: number; end: number; keys: { key: string; at: number }[]; notes: string[] }[] = [],
@@ -228,8 +231,10 @@ function citeCommands(source: string) {
       const group = body.exec(source);
       if (!group) break;
       for (const note of option[1].matchAll(/\[([^\]]*)\]/g)) notes.push(note[1]);
-      for (const key of group[1].split(",").map((k) => k.trim()).filter((k) => k && !/[\\#\s]/.test(k)))
-        keys.push({ key, at: at + option[0].length });
+      for (const part of group[1].matchAll(/[^,]+/g)) {
+        const key = part[0].trim();
+        if (key && !/[\\#\s]/.test(key)) keys.push({ key, at: group.index + 1 + part.index + part[0].indexOf(key) });
+      }
       at = body.lastIndex;
       taken++;
     }
@@ -319,18 +324,52 @@ function typstCiteCommands(
   return found.sort((a, b) => a.start - b.start);
 }
 
-export function citations(text: string, file: string, excludeLabels?: ReadonlySet<string>) {
+// Read only the top-level bibliography in the opening YAML block.
+function markdownBibliographies(text: string, main: string) {
+  const header = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)^(?:---|\.\.\.)[ \t]*\r?$/m.exec(text);
+  if (header?.index !== 0) return [];
+  const rows = header[1].split(/\r?\n/).map(row => stripYamlLineComment(row).text).filter(row => row.trim());
+  let at = rows.findIndex(row => /^bibliography[ \t]*:/.test(row));
+  if (at < 0) return [];
+  let value = rows[at].slice(rows[at].indexOf(":") + 1).trim();
+  if (!value && /^\s+(?!-\s)\S/.test(rows[at + 1])) value = rows[++at].trim();
+  const names: string[] = [];
+  if (value.startsWith("[")) {
+    for (let i = at + 1; !value.endsWith("]") && i < rows.length; i++) value += " " + rows[i].trim();
+    if (value.endsWith("]")) names.push(...splitYamlList(value.slice(1, -1)));
+  } else if (value) names.push(value);
+  else {
+    for (const row of rows.slice(at + 1)) {
+      const item = /^\s*-\s+(.+)$/.exec(row);
+      if (!item) break;
+      names.push(item[1]);
+    }
+  }
+  const bibs = new Set<string>();
+  for (const raw of names) {
+    if (raw.includes("\\")) continue;
+    const name = unquoteYaml(raw);
+    if (!/\.bib$/i.test(name) || /[:#\0]/.test(name) || path.posix.isAbsolute(name)) continue;
+    const file = path.posix.join(path.posix.dirname(main), name);
+    if (!file.startsWith("../")) bibs.add(file);
+  }
+  return [...bibs];
+}
+
+function proseScan(text: string, file: string, excludeLabels?: ReadonlySet<string>) {
   if (formatOf(file) === "typst") {
     const { source, codeStrings } = typstScan(text),
-      lineAt = lines(source),
       labels = excludeLabels ?? new Set(typstLabels(source, codeStrings).map((l) => l.name));
-    return typstCiteCommands(source, labels, codeStrings).flatMap((command) =>
-      command.keys.map(({ key, at }) => ({ key, file, line: lineAt(at) })),
-    );
+    return { source, commands: typstCiteCommands(source, labels, codeStrings), codeStrings };
   }
-  const source = texSource(text),
-    lineAt = lines(source);
-  return citeCommands(source).flatMap((command) => command.keys.map(({ key, at }) => ({ key, file, line: lineAt(at) })));
+  const source = texSource(text);
+  return { source, commands: citeCommands(source) };
+}
+
+export function citations(text: string, file: string, excludeLabels?: ReadonlySet<string>, main = file) {
+  if (formatOf(main) === "markdown") return [];
+  const { source, commands } = proseScan(text, file, excludeLabels), lineAt = lines(source);
+  return commands.flatMap((command) => command.keys.map(({ key, at }) => ({ key, file, line: lineAt(at) })));
 }
 
 type Command = ReturnType<typeof citeCommands>[number];
@@ -633,11 +672,16 @@ function typstExcludedLabels(
 }
 
 /** A place the document cites works, with the sentence that makes the claim. */
-export interface CitingSentence { keys: string[]; file: string; line: number; section: string | null; sentence: string }
+export interface CitingSentence {
+  keys: string[]; file: string; line: number; section: string | null; sentence: string;
+  /** One sentence can cite several works on different source lines. */
+  locations: { key: string; line: number }[];
+}
 /** Every sentence that cites works, in reading order, with all the works it
  * cites, for checking what they say against it. \nocite adds to the
  * bibliography without a claim, so it is left out. */
 export function citingSentences(doc: Document): CitingSentence[] {
+  if (formatOf(doc.main) === "markdown") return [];
   const isTypst = formatOf(doc.main) === "typst";
   const meta = isTypst ? typstDocumentMeta((f) => doc.read(f), doc.main, doc.sourceDir) : null;
   const { files } = meta ?? documentFiles((f) => doc.read(f), doc.main, doc.sourceDir);
@@ -649,24 +693,26 @@ export function citingSentences(doc: Document): CitingSentence[] {
     const text = doc.read(file);
     if (text == null) continue;
     const typst = formatOf(file) === "typst";
-    const scanned = typst ? typstScan(text) : null;
-    const source = scanned ? scanned.source : texSource(text),
+    const { source, commands, codeStrings } = proseScan(text, file, excludeLabels),
       lineAt = lines(source),
-      commands = scanned ? typstCiteCommands(source, excludeLabels, scanned.codeStrings) : citeCommands(source),
-      map = scanned ? typstLayout(source, scanned.codeStrings) : layout(text, source),
+      map = codeStrings ? typstLayout(source, codeStrings) : layout(text, source),
       sentences = new Map<string, CitingSentence>();
     for (const command of commands) {
-      const keys = [...new Set(command.keys.map((k) => k.key))].filter((key) => key !== "*");
-      if (command.name === "nocite" || !keys.length) continue;
+      if (command.name === "nocite") continue;
+      const locations = command.keys.filter(k => k.key !== "*").map(({ key, at }) => ({ key, line: lineAt(at) }));
+      if (!locations.length) continue;
+      const keys = [...new Set(locations.map(k => k.key))];
       const [from, to] = sentenceAround(source, map, command, commands),
         known = sentences.get(`${from}:${to}`);
       if (known) {
         known.keys = [...new Set([...known.keys, ...keys])];
+        known.locations.push(...locations);
         continue;
       }
-      const line = lineAt(command.keys[0].at),
+      const line = locations[0].line,
         sentence: CitingSentence = {
           keys,
+          locations,
           file,
           line,
           section: sectionOf(doc, file, line),
@@ -688,6 +734,7 @@ export interface ProseSentence { file: string; line: number; section: string | n
  * Footnotes are sentences of their own; the preamble and sentences of only a
  * few words are left out. */
 export function uncitedSentences(doc: Document): ProseSentence[] {
+  if (formatOf(doc.main) === "markdown") return [];
   const isTypst = formatOf(doc.main) === "typst";
   const meta = isTypst ? typstDocumentMeta((f) => doc.read(f), doc.main, doc.sourceDir) : null;
   const { files } = meta ?? documentFiles((f) => doc.read(f), doc.main, doc.sourceDir);
@@ -699,11 +746,9 @@ export function uncitedSentences(doc: Document): ProseSentence[] {
     const text = doc.read(file);
     if (text == null) continue;
     const typst = formatOf(file) === "typst";
-    const scanned = typst ? typstScan(text) : null;
-    const source = scanned ? scanned.source : texSource(text),
+    const { source, commands, codeStrings } = proseScan(text, file, excludeLabels),
       lineAt = lines(source),
-      commands = scanned ? typstCiteCommands(source, excludeLabels, scanned.codeStrings) : citeCommands(source),
-      map = scanned ? typstLayout(source, scanned.codeStrings) : layout(text, source),
+      map = codeStrings ? typstLayout(source, codeStrings) : layout(text, source),
       body = typst ? 0 : file === doc.main ? Math.max(0, source.search(/\\begin\s*\{document\}/)) : 0,
       // Tables, displayed mathematics and drawings are not sentences of prose.
       skipped: [number, number][] = typst
@@ -759,7 +804,8 @@ export function documentFiles(read: (file: string) => string | null, main: strin
     return { files, bibs };
   }
   if (format === "markdown") {
-    return { files: read(main) == null ? [] : [main], bibs: [] };
+    const text = read(main);
+    return text == null ? { files: [], bibs: [] } : { files: [main], bibs: markdownBibliographies(text, main) };
   }
   const base = path.posix.dirname(main),
     files: string[] = [],
@@ -811,7 +857,7 @@ function citationsOf(doc: Document) {
   const { files, bibs } = meta ?? documentFiles((f) => doc.read(f), doc.main, doc.sourceDir),
     entries = bibliographyEntries(doc.read.bind(doc), bibs),
     excludeLabels = meta ? typstExcludedLabels(meta.labels, entries) : undefined,
-    cites = files.flatMap((file) => citations(doc.read(file) ?? "", file, excludeLabels)),
+    cites = files.flatMap((file) => citations(doc.read(file) ?? "", file, excludeLabels, doc.main)),
     keys = new Map<string, number>();
   for (const values of entries.values())
     for (const entry of values)
@@ -947,7 +993,7 @@ export function bibliographyReport(doc: Document): Bibliography {
     { files, bibs } = meta ?? documentFiles(read, doc.main, doc.sourceDir),
     parsed = bibliographyEntries(read, bibs),
     excludeLabels = meta ? typstExcludedLabels(meta.labels, parsed) : undefined,
-    cites = files.flatMap((file) => citations(read(file) ?? "", file, excludeLabels)),
+    cites = files.flatMap((file) => citations(read(file) ?? "", file, excludeLabels, doc.main)),
     place = (c: { file: string; line: number }): ReferenceCitation => ({
       file: c.file,
       line: c.line,
@@ -1015,6 +1061,7 @@ export function bibliographyReport(doc: Document): Bibliography {
         .filter(distinct)
         .map((list) => ({ ids: list.map((e) => e.id), by: "title" as const })),
     ],
-    all_cited: Boolean(meta?.full) || cites.some((c) => c.key === "*"),
+    // Markdown exposes the whole bibliography without checking for unused entries.
+    all_cited: formatOf(doc.main) === "markdown" || Boolean(meta?.full) || cites.some((c) => c.key === "*"),
   };
 }

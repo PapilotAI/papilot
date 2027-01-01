@@ -60,7 +60,7 @@ const report = {
   library: {
     pending: 0,
     entries: {
-      'refs.bib#wadler': { pdf: null, find: 'paywalled', landing: null },
+      'refs.bib#wadler': { workId: 'wadler', pdf: null, find: 'paywalled', landing: null },
     },
   },
   citations: [],
@@ -269,6 +269,13 @@ try {
     const url = new URL(request.url());
     if (url.pathname === '/api/runtime/requirements') return route.fulfill({ json: readyRequirements });
     if (url.pathname === '/api/state') return route.fulfill({ json: state() });
+    if (url.pathname === '/api/library/works/wadler/notes') return route.fulfill({ json: { notes: [] } });
+    if (url.pathname === '/api/library/tags') return route.fulfill({ json: { tags: [] } });
+    if (url.pathname === '/api/library/collections') return route.fulfill({ json: { collections: [] } });
+    if (url.pathname === '/api/library/works') return route.fulfill({ json: { total: 1, nextCursor: null, unavailable: [], works: [{
+      id: 'wadler', title: 'Linear types can change the world!', authors: ['Philip Wadler'], fields: {}, tags: [], pdf: null, type: 'article', year: 1990, collections: [], source: { kind: 'bibtex' },
+      citedBy: [{ id: 'paper', name: 'Fixture', keys: ['wadler'] }], collectedFor: [], createdAt: 1,
+    }] } });
     if (url.pathname === '/api/projects/paper/library') return route.fulfill({ json: report });
     if (url.pathname === '/api/projects/paper/attachments' && request.method() === 'POST') {
       const name = decodeURIComponent(request.headers()['x-papilot-filename'] || 'capture.png');
@@ -408,8 +415,9 @@ try {
   await composer.fill('');
 
   // 7. Library native Desktop (browserBridge: true) shows "Find 1 PDF via Built-in Browser…"
-  await page.locator('.sidebar .library-link').click();
-  await page.locator('.library-panel').getByRole('button', { name: 'More library actions', exact: true }).click();
+  await page.locator('.sidebar .references-link').click();
+  await page.getByRole('row', { name: /Linear types/ }).click();
+  await page.locator('.library-tools').getByRole('button', { name: 'More library actions', exact: true }).click();
   const findInBrowserItem = page.getByRole('menuitem', { name: 'Find 1 PDF via Built-in Browser…' });
   await findInBrowserItem.waitFor();
   await page.screenshot({ path: 'test-results/browser-workflows-library-menu.png', animations: 'disabled' });
@@ -422,9 +430,10 @@ try {
   // 6. WSL mode (browserBridge: false) hides automated "Find via Built-in Browser…" while keeping manual "Open in Browser"
   browserBridge = false;
   await page.reload();
-  await page.locator('.sidebar .library-link').click();
+  await page.locator('.sidebar .references-link').click();
+  await page.getByRole('row', { name: /Linear types/ }).click();
   await page.locator('.library-panel').getByRole('button', { name: 'Open in Browser', exact: true }).waitFor();
-  await page.locator('.library-panel').getByRole('button', { name: 'More library actions', exact: true }).click();
+  await page.locator('.library-tools').getByRole('button', { name: 'More library actions', exact: true }).click();
   assert.equal(await page.getByRole('menuitem', { name: /Built-in Browser/ }).count(), 0);
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);

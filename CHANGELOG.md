@@ -6,6 +6,19 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Keep the works you read and cite in one **Library** for all your documents. Switch between **Papers** and **Library** at the top of the sidebar. ([Guide](docs/guide/library.md))
+  - The library works like Zotero: collections and tags on the left, a sortable list of works with an icon for each type, and the details on the right, where you click a value to change it. Drag works into collections, give tags a color and a number key, and right-click for everything else.
+  - PDFs open in tabs, with your notes to the right as in your manuscript. Page thumbnails and the work's details are one click away.
+  - Deleted works go to **Trash** until you empty it. **Duplicate Items** lists likely duplicates, and you decide which to merge.
+  - Drop PDFs on the library to add them without a confirmation step. Papilot automatically looks up the title, authors, venue, year and abstract. It can fill a missing abstract from the PDF itself, even for a work already in the library.
+  - You can also add works by DOI, arXiv ID or BibTeX, or by hand. Works stay when you remove a document or a PDF. Export a collection or selected works as BibTeX.
+  - Open **References** or select a document in **Library** to manage its works with the same search, sorting, tags, PDF import and editable details. The list shows the citation key or **Collected** for each work. Click a page tag beside the author and year to jump to the citation in the citing document’s PDF. Click the work count beside the sort menu to filter the list. In **References**, **Check citations** starts a check directly. Select a work to see its citations and verdicts. Click a file name and line number to jump to the citation in your source, or a quote to open the evidence in the cited PDF.
+  - **Add to bibliography…** adds one entry to the `.bib` file you choose and leaves the document text unchanged.
+  - Highlight text, box a figure or place a sticky note on a library PDF. The notes belong to the work, so every document that uses it shows them. **Export PDF with notes** downloads an annotated copy, and the original PDF is never changed.
+  - Import your Zotero libraries and groups in **Settings → Library**, with tags, collections and PDF annotations. Papilot follows later changes in Zotero, keeps what you change or delete in Papilot, and never changes Zotero.
+  - Search the text of all PDFs and your reading notes with **Everything**. Agents can search and read the whole library too, when a task needs it, but not change it.
+  - Citation completion in the source editor also suggests works from the library. Choosing one adds its entry to the `.bib` file and inserts the key.
+  - **Use as evidence…** on a reading note links it to a sentence that cites the work. Agents and citation checks do not replace your evidence. Citation checks can also suggest works from the library that the document does not cite yet.
 - Find and replace in LaTeX, Typst and Markdown source with a compact toolbar above the editor, a live match count and optional case, whole-word and regular expression matching.
 - Run tasks on **omp** ([oh-my-pi](https://omp.sh)) with your own omp providers, models, skills and settings: install omp, sign in with `/login`, then reconnect in **Settings → Agents** (`PAPILOT_OMP_BIN` overrides the executable). Permissions offer **Supervised** (ask before file changes and commands), **Default** (ask before commands) and **YOLO** (the default for new tasks). omp runs editing tasks only; `/ai-review`, other read-only helpers and Collaboration mode use other connected agents. ([#541](https://github.com/PapilotAI/papilot/issues/541))
 - Search saved source files across a project from the command palette, **Files** or `⌘⇧F` / `Ctrl+Shift+F`. Reopen the search to resume at the last match.
@@ -14,6 +27,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- Papilot now finds newly saved Zotero items, PDFs and Better BibTeX citation keys while Zotero is open. If a save interrupts a read, Papilot keeps the last complete result and retries on the next lookup.
 - With `latexmk` on TeX Live, LaTeX papers now compile with matching local files that Git ignores, including PDF figures, generated source files and private bibliographies. **Files** marks these inputs with a laptop icon and **Compilation Problems** lists them. The preview recompiles when an input changes. Task reviews, **Uncommitted** and version comparisons use today’s copies, including figures referenced by only one version. Publishing a task again refreshes its review after a local file changes. MiKTeX and the experimental PhiTeX compiler do not report their file searches. ([#518](https://github.com/PapilotAI/papilot/issues/518))
 - The desktop source editor now shows Git changes, search matches and compile errors in a single scrollbar. The thumb appears on hover or scroll, and untracked files no longer show a full column of green marks. Windows line endings no longer cause unchanged lines to appear modified. ([#557](https://github.com/PapilotAI/papilot/issues/557))
 - Click the model button again or click inside the review pane to dismiss the model picker. The same click can still interact with the review. ([#550](https://github.com/PapilotAI/papilot/issues/550))

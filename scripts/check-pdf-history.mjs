@@ -179,6 +179,7 @@ Final page after recompilation.
       if (url.pathname === '/api/quick-notes') return json({ quickNotes: null });
       if (url.pathname === '/api/note-alternatives') return json({ noteAlternatives: true, noteAlternativeRange: 'few' });
       if (url.pathname === '/api/indirect-changes') return json({ indirectChanges: false });
+      if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
       throw Error(`Unexpected fixture request ${url.pathname}`);
     });
 

@@ -15,6 +15,7 @@ Read on the web with search and sidebar navigation: **[papilot.ai/guide/](https:
 ### Writing & review
 
 - **[Annotate & Read](guide/annotate-and-read.md)** — PDF marking tools (`Q`/`T`/`M`/`P`/`D`/`E`/`V`), `My notes`, reference peek, reading anchors, margin crop and read-only `/ai-review`.
+- **[Library & Reading Notes](guide/library.md)** — one literature library for all documents with collections, tags and Zotero import, **Cited** and **Collected** references, adding works to a `.bib` file and notes on library PDFs.
 - **[Review & Save](guide/review-and-save.md)** — typeset diffs, bibliography verification, Accept vs Apply vs Commit, the **Uncommitted** view, rejected-note recovery and side-by-side LaTeX source editing.
 
 ### Agents & customization
