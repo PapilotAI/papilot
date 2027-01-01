@@ -47,7 +47,8 @@ export type Rect = [number, number, number, number];
 export type { OutlineItem } from '../../engine/src/web/pdf-reader.ts';
 // `showPlace` scrolls a place into view and marks it briefly; with `keep`,
 // a place already in view is marked without moving the pages.
-export interface PdfHandle { goTo: (item: OutlineItem) => void; goToNote: (note: Annotation) => void; showPlace: (page: number, rect: Rect, options?: { keep?: boolean }) => void; focus: () => void; fitWidth: () => void; save: () => Promise<boolean>; takeNewNoteDraft: () => string | null }
+interface PlaceOptions { keep?: boolean; isCurrent?: () => boolean; recordOnLoad?: boolean }
+export interface PdfHandle { goTo: (item: OutlineItem) => void; goToNote: (note: Annotation) => void; showPlace: (page: number, rect: Rect, options?: PlaceOptions) => void; focus: () => void; fitWidth: () => void; save: () => Promise<boolean>; takeNewNoteDraft: () => string | null }
 // A touch selection also has its ends: the edge of its first and last word, with that line's top and bottom.
 // A passage quoted in an unsent chat message, numbered as in the message.
 export interface PdfComment { id: string; page: number; rects: Rect[]; number: number }
@@ -274,6 +275,8 @@ export const PdfView = forwardRef<PdfHandle, {
   onSelect: (note: Annotation) => void; outline: OutlineItem[]; section: number;
   noteActions?: PdfNoteActions; onDeselect?: () => void;
   history?: PdfHistoryActions;
+  /** A new navigation supersedes pending requests from outside the reader. */
+  onNavigate?: () => void;
   onOutline: (items: OutlineItem[]) => void; onSection: (index: number) => void;
   lead?: ReactNode;
   tools?: ReactNode;
@@ -319,7 +322,7 @@ export const PdfView = forwardRef<PdfHandle, {
   // A place shown from elsewhere, such as a compilation problem, marked briefly.
   const [flash, setFlash] = useState<{ url: string; page: number; rect: Rect; id: number } | null>(null);
   // A place asked for while a new PDF opens is shown once its pages have a size.
-  const pagesReady = useRef(false), pendingPlace = useRef<{ url: string; page: number; rect: Rect; keep?: boolean } | null>(null);
+  const pagesReady = useRef(false), pendingPlace = useRef<{ url: string; page: number; rect: Rect; options?: PlaceOptions } | null>(null);
   const position = useRef<PdfPosition | null>(null);
   const jumpHistory = useRef<PdfJumpHistory>(emptyPdfHistory());
   const [jumpNav, setJumpNav] = useState({ canBack: false, canForward: false });
@@ -445,7 +448,8 @@ export const PdfView = forwardRef<PdfHandle, {
     pendingSmoothTarget.current = target;
     smoothTargetTimer.current = window.setTimeout(() => { smoothTargetTimer.current = undefined; pendingSmoothTarget.current = null; }, 1200);
   }
-  function startNavigation(): number {
+  function startNavigation(explicit = true): number {
+    if (explicit) latest.current.onNavigate?.();
     pendingFindOrigin.current = null;
     clearSmoothTarget();
     return ++navGeneration.current;
@@ -592,7 +596,8 @@ export const PdfView = forwardRef<PdfHandle, {
     container.current?.focus({ preventScroll: true });
     return true;
   }
-  function revealPlace(page: number, rect: Rect, options?: { keep?: boolean }, recordHistory = true) {
+  function revealPlace(page: number, rect: Rect, options?: PlaceOptions, recordHistory = true) {
+    if (options?.isCurrent && !options.isCurrent()) return;
     const div = tools.current?.viewer.getPageView(page)?.div, box = container.current;
     if (!div || !box) return;
     const pageBox = originalPageRect(div, cropRef.current), view = box.getBoundingClientRect();
@@ -658,7 +663,8 @@ export const PdfView = forwardRef<PdfHandle, {
     },
     showPlace(page, rect, options) {
       const { url } = latest.current;
-      if (!pagesReady.current || shownRef.current.url !== url) { pendingPlace.current = { url, page, rect, ...options }; return; }
+      if (!pagesReady.current || !container.current?.clientHeight || shownRef.current.url !== url) { pendingPlace.current = { url, page, rect, options }; return; }
+      pendingPlace.current = null;
       historyApiRef.current.revealPlace(page, rect, options, true);
     },
   }), []);
@@ -810,6 +816,22 @@ export const PdfView = forwardRef<PdfHandle, {
       const { page, left, top } = returning; returning = undefined;
       if (page >= 1 && page <= viewer.pagesCount) viewer.scrollPageIntoView({ pageNumber: page, destArray: [null, { name: 'XYZ' }, left, top, null], allowNegativeOffset: !isCropped(cropRef.current) });
     };
+    const showPendingPlace = () => {
+      if (!pagesReady.current || !box.clientHeight) return;
+      const pending = pendingPlace.current;
+      if (pending?.url !== latest.current.url) pendingPlace.current = null;
+      else if (pending.url === shownRef.current.url) {
+        const generation = navGeneration.current;
+        requestAnimationFrame(() => {
+          if (pendingPlace.current !== pending || !box.clientHeight || !pagesReady.current) return;
+          pendingPlace.current = null;
+          if (pending.url !== latest.current.url || generation !== navGeneration.current) return;
+          // Passive marks skip history on load. Explicit source jumps start at
+          // the restored reading position, just as they do in a visible reader.
+          historyApiRef.current.revealPlace(pending.page, pending.rect, pending.options, !!pending.options?.recordOnLoad);
+        });
+      }
+    };
     bus.on('pagesinit', () => {
       const keep = restore.current; restore.current = null;
       if (!keep && !returning && !box.clientHeight && place) returning = readPlace(place);
@@ -818,14 +840,7 @@ export const PdfView = forwardRef<PdfHandle, {
       else goBack();
       pagesReady.current = true;
       setAnchorsReady(true);
-      const pending = pendingPlace.current;
-      if (pending?.url !== latest.current.url) pendingPlace.current = null;
-      else if (pending.url === shownRef.current.url) {
-        pendingPlace.current = null;
-        requestAnimationFrame(() => {
-          if (pending.url === latest.current.url && !pendingPlace.current) historyApiRef.current.revealPlace(pending.page, pending.rect, { keep: pending.keep }, false);
-        });
-      }
+      showPendingPlace();
     });
     bus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => { setPage(pageNumber); });
     // setDocument resets PDF.js's find controller on a crop or recompilation.
@@ -849,6 +864,9 @@ export const PdfView = forwardRef<PdfHandle, {
         const scale = viewer.currentScaleValue;
         if (scale === 'page-width' || scale === 'page-fit' || scale === 'page-height' || scale === 'auto') viewer.currentScaleValue = scale;
         goBack();
+        // A jump requested while the reader was hidden takes precedence
+        // over its restored scroll position, at the new scale.
+        showPendingPlace();
       });
     });
     resize.observe(box);
@@ -873,17 +891,28 @@ export const PdfView = forwardRef<PdfHandle, {
     });
     // Trackpad pinches arrive as ctrl+wheel; touch pinches are handled here so
     // the page zooms instead of the whole workspace.
+    // Cancel outstanding lookups on user input. A scroll event alone could be
+    // the reader restoring its position as the new pages acquire a size.
     const wheel = (e: WheelEvent) => {
       clearSmoothTarget();
-      if (!e.ctrlKey && !e.metaKey) return;
+      if (!e.ctrlKey && !e.metaKey) {
+        if (e.deltaX || e.deltaY) latest.current.onNavigate?.();
+        return;
+      }
       e.preventDefault(); viewer.updateScale({ drawingDelay: 250, scaleFactor: Math.exp(-e.deltaY / 100), origin: [e.clientX, e.clientY] });
     };
     const clearSmooth = () => clearSmoothTarget();
-    const clearSmoothPointer = (e: PointerEvent) => { if (!pdfHistoryMouseButtonDirection(e.button)) clearSmoothTarget(); };
+    const clearSmoothPointer = (e: PointerEvent) => {
+      if (pdfHistoryMouseButtonDirection(e.button)) return;
+      clearSmoothTarget();
+      // The native scrollbar targets the scroller itself, outside the pages.
+      if (e.button === 0 && e.target === box) latest.current.onNavigate?.();
+    };
     let pinch: number | null = null;
     const spread = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
     const touchStart = (e: TouchEvent) => { clearSmoothTarget(); if (e.touches.length === 2) pinch = spread(e.touches); };
     const touchMove = (e: TouchEvent) => {
+      if (e.touches.length === 1) latest.current.onNavigate?.();
       if (pinch === null || e.touches.length !== 2) return;
       e.preventDefault();
       const distance = spread(e.touches);
@@ -959,6 +988,7 @@ export const PdfView = forwardRef<PdfHandle, {
     let pan: { id: number; x: number; y: number; left: number; top: number } | null = null;
     const panStart = (event: PointerEvent) => {
       if (toolRef.current !== 'hand' || event.button !== 0 || event.pointerType === 'touch' || (event.target as Element).closest('button,a,input,textarea,select,.pdf-note-card')) return;
+      latest.current.onNavigate?.();
       event.preventDefault(); spaceRef.current.used = true;
       pan = { id: event.pointerId, x: event.clientX, y: event.clientY, left: box.scrollLeft, top: box.scrollTop };
       box.setPointerCapture(event.pointerId); box.classList.add('panning');
@@ -1082,7 +1112,8 @@ export const PdfView = forwardRef<PdfHandle, {
       if (cancelled || editingRef.current) { restore.current = null; closeDocument(task); return; }
       const previous = loaded.current;
       position.current = null; setAnchorsReady(false);
-      startNavigation();
+      // Attaching the document must not cancel a source jump waiting for it.
+      startNavigation(false);
       const nextIdentity = pdfDocumentIdentity(latest.current.place, next.url);
       if (nextIdentity !== documentIdentity.current) {
         documentIdentity.current = nextIdentity;
@@ -1151,11 +1182,16 @@ export const PdfView = forwardRef<PdfHandle, {
   // still turns the page), and Escape steps back: unlock, then Select.
   useEffect(() => {
     const keyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey || latest.current.readOnly || latest.current.suspended || !container.current?.clientHeight) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || latest.current.readOnly || latest.current.suspended || !container.current?.clientHeight) return;
       const focus = document.activeElement;
       if (typing(event.target) || focus?.closest('.pdf-peek') || (focus && focus !== document.body && !root.current?.contains(focus)) || dialogOwnsKeys(root.current)) return;
+      if (container.current.contains(focus) && ['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key))
+        latest.current.onNavigate?.();
+      if (event.metaKey || event.ctrlKey) return;
       if (event.key === ' ') {
-        if (focus?.closest('button,a,[role="button"]') || toolRef.current === 'hand' && !spaceRef.current.held) return;
+        if (focus?.closest('button,a,[role="button"]')) return;
+        latest.current.onNavigate?.();
+        if (toolRef.current === 'hand' && !spaceRef.current.held) return;
         event.preventDefault();
         if (!event.repeat && !spaceRef.current.held) { spaceRef.current.used = false; setSpaceHand(true); }
         return;
@@ -1275,14 +1311,10 @@ export const PdfView = forwardRef<PdfHandle, {
 
   function search(again: boolean, previous = false, text = query, recordHistory = true) {
     if (recordHistory) {
-      if (again) {
-        clearSmoothTarget();
-        findGeneration.current = ++navGeneration.current;
-        pendingFindOrigin.current = capturePosition();
-      } else if (text.trim()) {
-        clearSmoothTarget();
-        findGeneration.current = ++navGeneration.current;
-        pendingFindOrigin.current = pendingFindOrigin.current ?? capturePosition();
+      if (again || text.trim()) {
+        const origin = again ? null : pendingFindOrigin.current;
+        findGeneration.current = startNavigation();
+        pendingFindOrigin.current = origin ?? capturePosition();
       } else {
         pendingFindOrigin.current = null;
         findGeneration.current = -1;

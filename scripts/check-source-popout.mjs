@@ -54,6 +54,7 @@ const settle = async () => {
   await expect.poll(async () => { result = await manuscripts.state('paper', root); return result.build.status; }, { timeout: 90000 }).not.toBe('building');
   return result.build;
 };
+const redo = process.platform === 'win32' ? 'Control+y' : 'ControlOrMeta+Shift+z';
 const lines = editor => editor.evaluate(content => [...content.querySelectorAll('.cm-line')].map(line => line.textContent).join('\n'));
 let popup, releasePoll, releaseFailPoll, releaseSave;
 
@@ -69,6 +70,7 @@ try {
   const tabs = page.getByRole('tablist', { name: 'Side panels' });
   const field = page.locator('.source-panel').getByRole('textbox', { name: 'Edit source' });
   await expect(field).toContainText('Pelicans glide');
+  await checkSourceSearch(page, field);
   // A draft with an undo step, made in this window.
   await field.locator('.cm-line', { hasText: 'Pelicans glide' }).click();
   await page.keyboard.press('End');
@@ -99,10 +101,26 @@ try {
   await popup.screenshot({ path: 'test-results/source-popout-window.png' });
   await page.screenshot({ path: 'test-results/source-popout-away.png' });
 
+  const popupFind = popup.locator('.cm-search input[name=search]');
+  await outField.press('ControlOrMeta+f');
+  await expect(popupFind).toBeFocused();
+  await popupFind.fill('pelicans');
+  await popupFind.press('Enter');
+  await expect(popup.locator('.cm-search [aria-live]')).toHaveText('1/2');
+  await expect(popup.locator('.cm-search input[name=replace]'), 'expanded state survives moving the editor').toBeVisible();
+  for (const theme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: theme });
+    await expect(popup.locator('html')).toHaveAttribute('data-theme', theme);
+    await popup.locator('.cm-search').screenshot({ path: `test-results/source-find-popout-${theme}.png` });
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+  await popupFind.press('Escape');
+  await expect(outField).toBeFocused();
+
   // Its undo history came along.
   await popup.keyboard.press('ControlOrMeta+z');
   await expect(outField).not.toContainText('Herons wade.');
-  await popup.keyboard.press('ControlOrMeta+Shift+z');
+  await popup.keyboard.press(redo);
   await expect(outField).toContainText('Herons wade.');
 
   // It saves and compiles from the window; the main tab follows.
@@ -120,14 +138,15 @@ try {
   await expect(away).toBeVisible();
 
   // The window follows the workspace's theme.
+  const lightBackground = await page.locator('.panel-group').first().evaluate(element => getComputedStyle(element).backgroundColor);
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect.poll(() => popup.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
   const background = () => popup.locator('.popout-root').evaluate(element => getComputedStyle(element).backgroundColor);
   assert.equal(await background(), await page.locator('.panel-group').first().evaluate(element => getComputedStyle(element).backgroundColor));
-  assert.notEqual(await background(), 'rgb(255, 255, 255)');
+  assert.notEqual(await background(), lightBackground);
   await popup.screenshot({ path: 'test-results/source-popout-dark.png' });
   await page.emulateMedia({ colorScheme: 'light' });
-  await expect.poll(background).toBe('rgb(255, 255, 255)');
+  await expect.poll(background).toBe(lightBackground);
 
   // Moving the main window to Library or Version Management keeps the popped-out
   // editor alive with its live CodeMirror instance and undo history.
@@ -144,7 +163,7 @@ try {
   await expect(outField).toContainText('Terns wheel.');
   await popup.keyboard.press('ControlOrMeta+z');
   await expect(outField).not.toContainText('Terns wheel.');
-  await popup.keyboard.press('ControlOrMeta+Shift+z');
+  await popup.keyboard.press(redo);
   await expect(outField).toContainText('Terns wheel.');
   await popup.screenshot({ path: 'test-results/source-popout-window-on-git.png' });
   await page.screenshot({ path: 'test-results/source-popout-main-on-git.png' });
@@ -440,9 +459,18 @@ try {
   await field.click();
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.insertText(treeGoodB);
-  await page.keyboard.press('ControlOrMeta+s');
+  await field.press(process.platform === 'darwin' ? 'Meta+Alt+f' : 'Control+h');
+  const replaceRow = page.locator('.cm-search input[name=replace]');
+  await expect(replaceRow).toBeVisible();
+  await replaceRow.focus();
+  // Trigger save without moving focus off the field that is about to hide.
+  await field.dispatchEvent('keydown', { key: 's', code: 'KeyS', keyCode: 83,
+    ctrlKey: process.platform !== 'darwin', metaKey: process.platform === 'darwin' });
   await expect.poll(() => heldSave).toBe(true);
 
+  await expect(page.locator('.cm-search [aria-expanded]')).toBeHidden();
+  await expect(replaceRow).toBeHidden();
+  await expect(page.locator('.cm-search input[name=search]')).toBeFocused();
   blockFailPoll = false;
   releaseFailPoll();
   await Promise.all([...pendingFailPolls]);
@@ -455,6 +483,9 @@ try {
   releaseSave();
   await saveResponse;
   await page.unroute(saveRoute);
+  await expect(page.locator('.cm-search [aria-expanded]')).toBeVisible();
+  await expect(replaceRow).toBeVisible();
+  await field.press('Escape');
   await expect.poll(() => fs.readFileSync(intro, 'utf8')).toContain('Ospreys dive cleanly.');
   await expect(page.locator('.pdf-view .textLayer span', { hasText: 'Ospreys' }).first()).toBeVisible({ timeout: 60000 });
   await expect(page.locator('.manuscript-note.error.brief')).toHaveCount(0, { timeout: 30000 });
@@ -477,4 +508,131 @@ try {
   workspace?.close();
   store?.close();
   fs.rmSync(temp, { recursive: true, force: true });
+}
+
+async function checkSourceSearch(page, field) {
+  const editor = page.locator('.source-panel .cm-editor');
+  await editor.evaluate(el => el.style.width = '320px');
+  await field.press('ControlOrMeta+Home');
+  await page.keyboard.press('ControlOrMeta+f');
+  const panel = editor.locator('.cm-panels-top .cm-search');
+  const find = panel.locator('input[name=search][main-field]');
+  const replace = panel.locator('input[name=replace]');
+  const status = panel.locator('[aria-live]');
+  const button = name => panel.getByRole('button', { name, exact: true });
+  const shot = async name => {
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientWidth === 320 &&
+      [...el.querySelectorAll('div')].every(row => row.hidden || row.offsetHeight <= 36)));
+    await expect.poll(() => editor.evaluate(el => {
+      const ruler = el.querySelector('.cm-change-ruler');
+      const box = ruler?.getBoundingClientRect();
+      if (!box || (!box.width && !box.height)) return 0;
+      return Math.abs(el.querySelector('.cm-scroller').getBoundingClientRect().top - box.top);
+    })).toBeLessThan(1);
+    await panel.screenshot({ path: `test-results/source-find-${name}.png` });
+  };
+  await expect(find).toBeFocused();
+  await expect(replace).toBeHidden();
+  await find.press('Escape');
+  await field.press('ControlOrMeta+a');
+  await field.press('ControlOrMeta+f');
+  await expect(find).toHaveValue('A paragraph about pelicans.');
+  await expect(status).toHaveText('1');
+  await find.press('Escape');
+  await field.press('ControlOrMeta+Home');
+  await field.press('ControlOrMeta+f');
+  await find.fill('pelicans');
+  await find.press('Enter');
+  await expect(status).toHaveText('1/2');
+  for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+    await find.dispatchEvent('keydown', { key: 'Enter', ...ime });
+    await expect(status).toHaveText('1/2');
+  }
+  await find.press('Enter');
+  await expect(status).toHaveText('2/2');
+  await find.press('Shift+Enter');
+  await expect(status).toHaveText('1/2');
+  await find.press('F3');
+  await expect(status).toHaveText('2/2');
+  await find.press('Shift+F3');
+  await expect(status).toHaveText('1/2');
+  await find.press('Escape');
+  await expect(field).toBeFocused();
+  await field.press('ControlOrMeta+f');
+  await expect(find).toHaveValue('pelicans');
+  await button('Match case').click();
+  await expect(status).toHaveText('1/1');
+  await page.emulateMedia({ forcedColors: 'active' });
+  await expect(button('Match case')).toHaveCSS('forced-color-adjust', 'none');
+  await expect(button('Match case')).toHaveCSS('outline-style', 'solid');
+  await shot('forced');
+  await page.emulateMedia({ forcedColors: 'none' });
+  await button('Match case').click();
+  await find.fill('pelican');
+  await button('Whole word').click();
+  await expect(status).toHaveText('No matches');
+  await button('Whole word').click();
+  await expect(status).toHaveText('2');
+  for (const theme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: theme });
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await find.fill('pelicans');
+    await shot('collapsed-' + theme);
+    await button('Toggle replace').click();
+    await expect(replace).toBeVisible();
+    await replace.fill('herons');
+    await shot('expanded-' + theme);
+    await button('Regular expression').click();
+    await find.fill('[');
+    await expect(find).toHaveAttribute('aria-invalid', 'true');
+    await expect(button('Replace all')).toBeDisabled();
+    await shot('invalid-' + theme);
+    await find.fill('cranes');
+    await expect(status).toHaveText('No matches');
+    await shot('empty-' + theme);
+    await button('Regular expression').click();
+    await button('Toggle replace').click();
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+  await find.fill('pelicans');
+  await find.press(process.platform === 'darwin' ? 'Meta+Alt+f' : 'Control+h');
+  await expect(replace).toBeVisible();
+  await replace.fill('herons');
+  const device = await page.context().newCDPSession(page);
+  await device.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await expect.poll(() => page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+  await shot('touch');
+  assert.ok(await panel.locator('button').evaluateAll(buttons => buttons.every(b => b.offsetWidth >= 36 && b.offsetHeight >= 36)));
+  await device.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await device.detach();
+  await replace.press('Enter');
+  await expect(field).toContainText('about herons.');
+  await expect(status).toHaveText('1/1');
+  await replace.press('Control+Alt+Enter');
+  await expect(field).toContainText('herons glide');
+  await expect(status).toHaveText('No matches');
+  await replace.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await field.press('ControlOrMeta+z');
+  await field.press('ControlOrMeta+z');
+  await expect(field).toContainText('about pelicans.');
+  await expect(field).toContainText('Pelicans glide');
+  await field.press('ControlOrMeta+a');
+  // Paste through CodeMirror, avoiding thousands of native contenteditable
+  // line insertions before the editor can virtualize the document.
+  await field.evaluate(el => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', 'pelican bird\n'.repeat(9000));
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await field.press('ControlOrMeta+f');
+  await find.fill('missing');
+  await find.fill('bird');
+  await expect(status).toHaveText('999+');
+  await find.fill('missing');
+  await expect(status).toHaveText('No matches');
+  await find.press('Escape');
+  await field.press('ControlOrMeta+z');
+  await expect(field).toContainText('Pelicans glide');
+  await editor.evaluate(el => el.style.removeProperty('width'));
 }

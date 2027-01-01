@@ -3,6 +3,9 @@ import { crc32, deflateSync } from "node:zlib";
 import { init } from "@embedpdf/pdfium";
 
 export const pdf = await init({
+  // Emscripten copies the executable name into its ASCII environment. The
+  // Node entry point can be under a non-ASCII path (e.g. a Chinese desktop).
+  thisProgram: "papilot",
   wasmBinary: fs.readFileSync(
     new URL(import.meta.resolve("@embedpdf/pdfium/pdfium.wasm")),
   ),

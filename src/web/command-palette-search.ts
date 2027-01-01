@@ -455,6 +455,12 @@ export function isCommandPaletteToggleKey(
   return event.key.toLowerCase() === 'k' || event.code === 'KeyK';
 }
 
+export function isProjectSearchKey(event: CommandPaletteShortcutEvent, apple = isApplePlatform()): boolean {
+  if (event.isComposing || event.keyCode === 229 || event.altKey || !event.shiftKey) return false;
+  const mod = apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  return mod && (event.key.toLowerCase() === 'f' || event.code === 'KeyF');
+}
+
 export function flattenSelectableItems(groups: readonly CommandPaletteGroup[]): CommandPaletteEntry[] {
   const result: CommandPaletteEntry[] = [];
   for (const group of groups) {

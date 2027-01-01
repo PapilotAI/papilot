@@ -791,7 +791,12 @@ export interface ManuscriptBuild { status: 'building' | 'ready' | 'failed'; key?
 // What the last finished build reported. Errors can accompany a usable PDF; warnings are
 // mistakes in the PDF (?? and missing citations); minor problems are
 // typesetting (overfull lines) and package remarks, listed but never counted.
-export type BuildProblemKind = 'error' | 'missing-file' | 'reference' | 'citation' | 'label' | 'glyph' | 'overfull' | 'other';
+// A local file is one the paper was compiled with although Git ignores it,
+// such as a generated figure: no revision holds it, so the PDF shows the
+// copy in the author's folder, however old. `unsettled` says that no build
+// agreed with the ignored files it read, as when a document writes a file
+// only while it is absent.
+export type BuildProblemKind = 'error' | 'missing-file' | 'reference' | 'citation' | 'label' | 'glyph' | 'overfull' | 'local-file' | 'unsettled' | 'other';
 export interface BuildProblem {
   kind: BuildProblemKind; severity: 'error' | 'warning' | 'minor'; message: string;
   key?: string; file?: string; line?: number; end?: number; amount?: number; count?: number;
@@ -857,8 +862,12 @@ export interface PageReadingLayout { gutter: number; spanning: [number, number][
 // The repository's files, as Git sees them, with recognized root documents,
 // other compilable TeX/Typst files, and the one the paper compiles (null when
 // none is chosen yet).
-export interface RepositoryFile { path: string; root?: true; compilable?: true }
+/** `local` marks a file Git ignores that the paper is compiled with. */
+export interface RepositoryFile { path: string; root?: true; compilable?: true; local?: true }
 export interface RepositoryFiles { document: string | null; files: RepositoryFile[]; folders?: string[] }
+/** Offsets are zero-based, with columns in UTF-16 units as in the source editor. */
+export interface ProjectSearchHit { file: string; line: number; column: number; before: string; match: string; after: string }
+export interface ProjectSearchResult { hits: ProjectSearchHit[]; truncated: boolean }
 /** A display-only position; the task's original annotation stays unchanged. */
 export interface InFlightMark { note: Annotation; taskId: string; title: string; status: TaskStatus; ready?: true }
 export interface AnnotationGroupState { id: string; createdAt: number; group: NoteGroup | null; groupInstruction?: string }

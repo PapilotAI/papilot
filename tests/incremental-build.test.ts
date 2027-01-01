@@ -8,6 +8,7 @@ import zlib from 'node:zlib';
 import { Repo } from '../engine/src/core/git.ts';
 import { Builder, auxiliaryBuildError, pinBuilds, pruneBuildCache } from '../engine/src/core/build.ts';
 import { loadProject } from '../engine/src/core/config.ts';
+import { manuscriptLocalInputs } from '../engine/src/core/local-build.ts';
 import { App } from '../engine/src/server.ts';
 import { view } from '../engine/src/core/view.ts';
 import type { BuildInfo } from '../engine/src/types.ts';
@@ -59,6 +60,27 @@ test('working tree snapshots reuse index state and match a fresh snapshot withou
     fs.writeFileSync(path.join(f.root, '.git/papilot/working-index'), 'corrupt');
     assert.equal(await workingTree(f.root), second, 'An unreadable saved index falls back to a fresh snapshot');
     assert.deepEqual(fs.readFileSync(path.join(f.root, '.git/index')), index);
+  } finally { f.close(); }
+});
+
+test('restoring an ignore rule keeps subsequent figure contents out of the private index and object store', async () => {
+  const f = fixture();
+  try {
+    const write = (file: string, value: string) => fs.writeFileSync(path.join(f.root, file), value);
+    write('.gitignore', '*.pdf\n');
+    write('kept.pdf', 'Tracked figure');
+    f.repo.run(['add', '-f', '.gitignore', 'kept.pdf']);
+    f.repo.run(['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Fixture']);
+    write('plot.pdf', 'Original');
+    const initial = await workingTree(f.root);
+    write('.gitignore', '# *.pdf\n');
+    assert.ok(f.repo.blob(await workingTree(f.root), 'plot.pdf'));
+    write('.gitignore', '*.pdf\n');
+    write('plot.pdf', 'Private replacement');
+    const blob = f.repo.text(['hash-object', 'plot.pdf']);
+    assert.equal(await workingTree(f.root), initial);
+    assert.throws(() => f.repo.run(['cat-file', '-e', blob]));
+    assert.equal(f.repo.blob(initial, 'kept.pdf')?.toString(), 'Tracked figure');
   } finally { f.close(); }
 });
 
@@ -536,7 +558,8 @@ for (const entry of ['comparison', 'agent preview']) test(`${entry} recovers an 
     f.repo.run(['add', '-A']);
     f.repo.run(['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Fixture']);
     app = new App(f.root);
-    const task = app.tasks.create('recovery'), builder = new Builder(app.project, app.repo);
+    // Yesterday's seed, built as reviews build theirs.
+    const task = app.tasks.create('recovery'), builder = new Builder(app.project, app.repo, await manuscriptLocalInputs(app.repo, app.project));
     const old = await builder.build(task.base);
     t.mock.timers.setTime(yesterday + 86400000);
     // Installed packages can change while the source tree and compiler's

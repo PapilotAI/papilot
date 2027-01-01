@@ -21,7 +21,10 @@ const warnings = [
 const error = { kind: 'missing-file', severity: 'error', message: "LaTeX Error: File `figures/plot' not found.", key: 'figures/plot', file: 'sections/geometry.tex', line: 4 };
 // What BibTeX said when it failed outside the TeX log, kept line by line.
 const bibtex = { kind: 'error', severity: 'error', message: 'LaTeX failed to compile.\nDatabase file #1: refs.bib\nIllegal end of database file---line 2 of file refs.bib' };
-const state = { build: { status: 'ready', key: 'pdf', pages: [[612, 792], [612, 792]], current: true, problems: { errors: 0, warnings: 2, minor: 2 } }, problems: { status: 'ready', key: 'pdf', problems: warnings, log: true } };
+// What a build says of the files Git ignores that it read from the author's folder.
+const localFile = { kind: 'local-file', severity: 'minor', message: 'Compiled with a file that Git ignores', key: 'figures/plot.pdf' };
+const unsettled = { kind: 'unsettled', severity: 'warning', message: 'Papilot could not tell which files that Git ignores this paper reads, so this PDF may not be what your folder compiles to.' };
+const state = { build: { status: 'ready', key: 'pdf', pages: [[612, 792], [612, 792]], current: true, problems: { errors: 0, warnings: 2, minor: 2 } }, problems: { status: 'ready', key: 'pdf', problems: warnings, log: true }, files: { document: null, files: [] } };
 let problemReads = 0;
 const diagnoses = [];
 
@@ -42,7 +45,7 @@ async function open(options, { desktop = false, zcode = false, codexHidden = fal
     if (url.pathname === '/api/indirect-changes') return json({ indirectChanges: false });
     if (url.pathname === '/api/updates') return json({ phase: 'idle', currentVersion: 'test', latestVersion: 'test', canUpdate: false });
     if (url.pathname.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
-    if (url.pathname.endsWith('/files')) return json({ document: null, files: [] });
+    if (url.pathname.endsWith('/files')) return json(state.files);
     if (url.pathname.endsWith('/skills')) return json({ skills: [skill] });
     if (url.pathname.endsWith('/items')) return json({ items: [] });
     if (url.pathname.endsWith('/note-results')) return json({ notes: [] });
@@ -170,9 +173,36 @@ try {
   assert.deepEqual(editingOnly.errors, []);
   await editingOnly.page.close();
 
+  // A build names the files Git ignores that it was compiled with, the file
+  // list marks them, and neither they nor a build that kept reading other
+  // ones is something an agent fixes in the sources.
+  state.build = { ...state.build, status: 'ready', current: true, error: undefined, failureId: undefined, problems: { errors: 0, warnings: 1, minor: 2 } };
+  state.problems = { status: 'ready', key: 'pdf', problems: [unsettled, warnings[2], localFile], log: true };
+  state.files = { document: 'main.tex', files: [{ path: 'main.tex', root: true }, { path: 'figures/plot.pdf', local: true }, { path: 'figures/tracked.pdf' }] };
+  const local = await open();
+  await local.page.locator('.pdf-toolbar .problems-button').click();
+  const localPanel = local.page.locator('.problems-panel');
+  await expect(localPanel.locator('section li')).toHaveText([unsettled.message]);
+  await localPanel.locator('.problems-minor summary').click();
+  await expect(localPanel.locator('.problems-minor li').nth(1)).toHaveText('Compiled with a file that Git ignoresfigures/plot.pdf');
+  await expect(localPanel.locator('.problems-minor li').nth(1).locator('code')).toHaveText('figures/plot.pdf');
+  await localPanel.screenshot({ path: 'test-results/build-problems-local-files.png' });
+  await localPanel.getByRole('button', { name: 'Fix with an agent…' }).click();
+  assert.equal(await local.page.getByRole('textbox', { name: 'Describe the revision' }).inputValue(), 'Fix these problems from the last compilation:\n- sections/intro.tex:6–7 — Overfull line, 48.1pt too wide');
+  await local.page.locator('.sidebar').getByRole('button', { name: /^Files/ }).click();
+  const fileList = local.page.getByRole('list', { name: 'Repository files' });
+  await fileList.getByRole('button', { name: 'figures', exact: true }).click();
+  const fileRow = name => fileList.locator('.repo-row.file', { has: local.page.getByRole('button', { name, exact: true }) });
+  await expect(fileRow('plot.pdf').getByRole('img', { name: 'Ignored by Git, compiled from your folder' })).toBeVisible();
+  await expect(fileRow('tracked.pdf').getByRole('img')).toHaveCount(0);
+  await local.page.locator('.repo-files-panel').screenshot({ path: 'test-results/build-problems-local-file-list.png' });
+  assert.deepEqual(local.errors, []);
+  await local.page.close();
+
   // On a phone the list is a sheet along the bottom, inside the screen.
   state.build = { ...state.build, status: 'ready', current: true, error: undefined, problems: { errors: 0, warnings: 2, minor: 2 } };
   state.problems = { status: 'ready', key: 'pdf', problems: warnings, log: true };
+  state.files = { document: null, files: [] };
   const phone = await open({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const phoneButton = phone.page.locator('.pdf-toolbar .problems-button');
   await phoneButton.tap();
@@ -183,5 +213,5 @@ try {
   assert.equal(await phone.page.evaluate(() => document.documentElement.scrollWidth), 390, 'No horizontal scrolling');
   await sheet.screenshot({ path: 'test-results/build-problems-mobile.png' });
   assert.deepEqual(phone.errors, []);
-  console.log('PASS: Compilation problems stay behind a quiet counted icon, list on demand, jump to their place, fill a fix request, report failures in one line, close in the desktop app, and fit a phone');
+  console.log('PASS: Compilation problems stay behind a quiet counted icon, list on demand, jump to their place, fill a fix request, report failures in one line, close in the desktop app, name the ignored files a build read, and fit a phone');
 } finally { await browser.close(); await server.close(); }

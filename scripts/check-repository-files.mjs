@@ -203,12 +203,14 @@ try {
   // Compile the wrapper entry file and verify the built PDF reflects its macro definition.
   await printPlay.click();
   await expect(word('Print')).toBeVisible({ timeout: 60000 });
+  await expect(files).toBeHidden();
   await expect(menu).toHaveAttribute('aria-label', 'Files · print.tex');
   await menu.click();
   await expect(row('print.tex').getByRole('img', { name: 'Compiled document' })).toBeVisible();
   await files.getByRole('button', { name: 'Compile main.tex', exact: true }).click();
   await expect(word('Pelicans')).toBeVisible({ timeout: 60000 });
   await expect(word('Print')).toHaveCount(0);
+  await expect(files).toBeHidden();
   await expect(menu).toHaveAttribute('aria-label', 'Files · main.tex');
   await menu.click();
 

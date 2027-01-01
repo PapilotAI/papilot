@@ -167,7 +167,12 @@ test('rejecting a note restores its source even when previewing an alternative; 
   }), sections: [], loose: round.units.map(unit => ({ kind: 'change', units: [unit.id] })) };
   const previews: unknown[] = [];
   let previewFailure: Error | null = null, failOnce = false, connections = 0;
-  const client = { url: transport.url, token: transport.token, get: async <T>(route: string) => route.includes('/rounds/') ? { ...detail, round: 1 } as T : transport.get<T>(route), post: async <T>(route: string, body?: unknown) => {
+  let renderJob = 'initial', rendering: 'pending' | undefined;
+  const client = { url: transport.url, token: transport.token, get: async <T>(route: string) => {
+    if (route.includes('/rounds/')) return { ...detail, round: 1, renderJob, rendering, loose: detail.loose.map(block => ({ ...block, after: [{ file: (rendering ? 'initial' : renderJob) + '.png' }] })) } as T;
+    if (route.includes('/state?')) return { ...await transport.get<object>(route), renderJob } as T;
+    return transport.get<T>(route);
+  }, post: async <T>(route: string, body?: unknown) => {
     if (route.endsWith('/source/options/preview')) {
       previews.push(body);
       if (previewFailure) { const error = previewFailure; if (failOnce) previewFailure = null; throw error; }
@@ -189,11 +194,21 @@ test('rejecting a note restores its source even when previewing an alternative; 
   const headers = { host: '127.0.0.1:7274', origin: 'http://127.0.0.1:7274', 'x-papilot-token': 'test-csrf' };
   try {
     const options = async () => (await local.inject({ method: 'GET', url: '/api/tasks/task/note-options?key=run:0', headers })).json();
+    const earlier = (await options()).comparisonKey;
+    renderJob = 'regenerated-figure';
+    rendering = 'pending';
+    const pendingKey = (await options()).comparisonKey;
+    rendering = undefined;
     const initialKey = (await options()).comparisonKey;
+    assert.notEqual(initialKey, pendingKey, 'pending strips do not survive completion of the same render job');
+    assert.notEqual(initialKey, earlier, 'republishing the same round invalidates cached previews');
+    const url = '/api/tasks/task/note-options/preview?key=run:0&round=1&option=current&comparison=';
+    const refreshed = await local.inject({ method: 'GET', url: url + initialKey, headers });
+    assert.equal(refreshed.statusCode, 200, refreshed.body);
+    assert.equal(refreshed.json().loose[0].after[0].file, 'regenerated-figure.png');
     await engine.review.decide(task.name, { id: 'reject-other', round: 1, changes: [neighbor.id], action: 'reject' });
     const rejectedKey = (await options()).comparisonKey;
     assert.notEqual(rejectedKey, initialKey, 'Another note’s rejection invalidates this note’s previews');
-    const url = '/api/tasks/task/note-options/preview?key=run:0&round=1&option=current&comparison=';
     assert.equal((await local.inject({ method: 'GET', url: url + initialKey, headers })).statusCode, 400, 'Stale background requests cannot poison a previous cache entry');
     const currentPreview = await local.inject({ method: 'GET', url: url + rejectedKey, headers });
     assert.equal(currentPreview.statusCode, 200, currentPreview.body);

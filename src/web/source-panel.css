@@ -10,6 +10,19 @@
 .source-panel-file{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 12.5px/1.35 var(--mono);color:var(--text)}
 .source-panel-save{flex:none;min-block-size:32px;padding-inline:12px}
 .source-panel-close{flex:none}
+/* Leave room for the editor's window button when the window controls
+   share the strip with the tabs, as on Windows at a larger zoom. */
+@container panel-strip (max-width:200px){
+  .panel-tabs:has(+.source-forward){padding-inline:0;gap:0}
+  .panel-tabs:has(+.source-forward) .panel-tab[data-pinned]>[role=tab]{padding-inline:4px}
+  .panel-strip>.source-forward{width:24px}
+}
+/* At the minimum panel width the label is already hidden. Its icon
+   and the two tab buttons still fit side by side. */
+@container panel-tab (60px <= width <= 80px){
+  .panel-tabs:has(+.source-forward) .panel-tab-action{display:grid}
+  .panel-tabs:has(+.source-forward) .panel-tab>[role=tab]{padding-inline:2px;justify-content:center}
+}
 .source-panel-message{display:flex;align-items:center;justify-content:center;gap:8px;margin:0;padding:24px 16px;color:var(--text-3);font-size:12px;line-height:1.45;text-align:center}
 .source-panel-note{margin:0;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--bg);color:var(--amber-text);font-size:12px;line-height:1.45}
 .source-panel-error{margin:0;padding:8px 16px;border-top:1px solid var(--line);color:var(--danger);font-size:12px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -45,7 +58,7 @@
 .tool-source .pdf-container .page{cursor:text}
 @media(prefers-reduced-motion:reduce){.add-source,.source-panel .cm-source-flash::after{animation:none}}
 /* One panel at a time on a phone, like New task. */
-@media(max-width:680px),(pointer:coarse){.source-panel-bar{display:flex}.source-panel-save,.source-panel-close{min-block-size:36px;min-inline-size:36px}}
+@media(max-width:680px),(pointer:coarse){.source-panel-bar{display:flex}.source-panel-save,.source-panel-close,.source-forward{min-block-size:36px;min-inline-size:36px}}
 @media(max-width:680px){.add-source{width:40px;height:40px}.source-panel-message,.source-panel-note,.source-panel-error,.source-panel-problems{font-size:13px}.source-panel-problem{min-height:36px}}
 
 /* The editor in a window of its own, to put on another display; its tab
@@ -59,3 +72,34 @@
 .popout-source-header{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 8px 4px 14px;border-bottom:1px solid var(--line);color:var(--text-2);font-size:12px}
 .popout-source-file{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font-weight:500}
 .popout-source-dirty{flex:none;width:7px;height:7px;border-radius:50%;background:currentColor}
+
+/* Override CodeMirror's default search panel spacing, including button margins. */
+.cm-editor .cm-panel.source-find{--target:24px;padding:5px 4px;background:var(--bg);font:12px/1.3 var(--sans)}
+.cm-editor .source-find>div:not([hidden]){display:flex;align-items:center;gap:1px}
+.cm-editor .source-find>div+div{margin-top:4px;padding-inline-start:calc(var(--target) + 1px)}
+.cm-editor .cm-panel.source-find input{flex:1;min-width:0;height:28px;margin:0;padding:0 6px;border:1px solid transparent;border-radius:var(--r);outline:none;color:var(--text);background:var(--bg-muted);font:inherit}
+.cm-editor .source-find input:focus{border-color:var(--accent);background:var(--bg);box-shadow:none}
+.cm-editor .source-find input[aria-invalid=true]{border-color:var(--danger)}
+.source-find span{max-width:27%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;font-size:11px;font-variant-numeric:tabular-nums;color:var(--text-2)}
+.source-find span:not(:empty){padding-inline:3px}
+.source-find input[aria-invalid=true]~span{color:var(--danger)}
+.cm-editor .cm-panel.source-find button{flex:none;min-width:var(--target);height:var(--target);margin:0;padding:0 6px;border:0;border-radius:var(--r);background:transparent;color:var(--text-2);font:500 12px/1 var(--sans);white-space:nowrap}
+.cm-editor .cm-panel.source-find>div:first-child button{width:var(--target);padding:0}
+.cm-editor .source-find button:hover:not(:disabled){background:var(--bg-hover);color:var(--text)}
+.cm-editor .cm-panel.source-find button[aria-pressed=true]{background:var(--accent-soft);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent)}
+.cm-editor .source-find button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.source-find button:disabled{opacity:.4}
+.source-find button[name=wholeWord]{text-decoration:underline;text-underline-offset:2px}
+.source-find svg{display:block;margin:auto;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.source-find [aria-expanded=true] svg{transform:rotate(90deg)}
+@media(pointer:coarse){
+  .cm-editor .cm-panel.source-find{--target:36px;padding-inline:2px}
+  .cm-editor .source-find>div:not([hidden]){gap:0}
+  .cm-editor .source-find>div+div{padding-inline-start:var(--target)}
+  .cm-editor .cm-panel.source-find input{height:34px;font-size:16px}
+  .cm-editor .cm-panel.source-find button{height:36px}
+  .source-find span{max-width:14%;white-space:normal;line-height:1.2;max-height:2.4em;overflow-wrap:anywhere}
+}
+@media(forced-colors:active){
+  .cm-editor .cm-panel.source-find button[aria-pressed=true]{forced-color-adjust:none;background:Highlight;color:HighlightText;outline:1px solid Highlight;outline-offset:-1px}
+}
