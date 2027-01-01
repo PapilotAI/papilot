@@ -21,7 +21,7 @@ import { StrictMode, Suspense, lazy, useCallback, type ComponentProps, useEffect
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ignorePattern, uncommittedFiles } from '../commit.ts';
-import { effectiveServiceTier, modelServiceTier, normalizeFavoriteModels, AGENT_IDS, isAgentId, isManualAgent, isTaskReviewNote, taskFinished } from '../shared.ts';
+import { effectiveServiceTier, modelServiceTier, normalizeFavoriteModels, AGENT_IDS, isAgentId, isManualAgent, isTaskReviewNote, taskFinished, taskHasPendingReview } from '../shared.ts';
 import type { ChatgptProSettings as ChatgptProSettingsState, FavoriteModel, PendingRequest, CompilerChoice, LatexInstallation, TypstInstallation, OpenAlexStatus, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TaskCommitReview, TimelineItem } from '../shared.ts';
 import { SkillPicker, skillName } from './skills.tsx';
 import { reviewDraft, useReviewDraft, reviewSubmission } from './review-draft.ts';
@@ -2195,7 +2195,10 @@ function App() {
       } else setReturnedPlace('');
       setSelected(id); setPage('manuscript'); setRegion(false); setSidebar(false); setTaskSearch('');
       if (!id && mobile) setManuscriptView('pdf');
-      if (openReview) { setMobileTab('review'); if (panels.filled) panels.setFilled(null); }
+      if (openReview) {
+        const target = id ? snapshotRef.current?.tasks.find(item => item.id === id) : undefined;
+        if (target && taskHasPendingReview(target)) { setMobileTab('review'); if (panels.filled) panels.setFilled(null); }
+      }
     } catch (error) { reportError(error); }
   }
   // Leaving the paper's pages saves its notes, including those being edited

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import type { Annotation, Manuscript, MarkKind, Task } from '../shared.ts';
+import { taskHasPendingReview, taskShowsReviewComparison, type Annotation, type Manuscript, type MarkKind, type Task } from '../shared.ts';
 import type { NoteGroup } from '../note-groups.ts';
 import type { Rect } from './note-geometry.ts';
 import type { OutlineItem, PdfComment, PdfHandle, Target } from './pdf-view.tsx';
@@ -22,7 +22,7 @@ export function TaskDocument({ task, projectId, manuscript, placeholder, ...revi
   const hasReview = Boolean(!task.preparation && task.review?.round);
   const failed = task.review?.state === 'build_failed' || task.review?.job?.status === 'failed';
   const completedRound = !failed && task.status !== 'building' && !task.pendingBuild && task.review?.state !== 'building' ? task.review?.round : null;
-  const visibleReview = hasReview && ready;
+  const visibleReview = hasReview && ready && taskShowsReviewComparison(task);
   useEffect(() => { if (!task.review?.round && task.status !== 'reviewing') setLastRound(undefined); }, [task.review?.round, task.status]);
   const onReadyChange = useCallback((value: boolean, round?: number) => {
     setReady(value);
@@ -40,7 +40,7 @@ export function TaskDocument({ task, projectId, manuscript, placeholder, ...revi
   // join the same unsent message as comments: each is drawn on the PDF it was
   // made on (PdfView picks those of the build on screen) and goes to the agent
   // with the next follow-up. A task with a review marks the review instead.
-  const markable = Boolean(review.onComment) && !hasReview;
+  const markable = Boolean(review.onComment) && (!hasReview || !taskHasPendingReview(task));
   const busy = draft.busy || task.status === 'deleting';
   const [region, setRegion] = useState(false), [group, setGroup] = useState<NoteGroup | null>(null);
   const marks = useMemo(() => draft.notes.flatMap((note, index) => {

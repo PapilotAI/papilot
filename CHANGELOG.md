@@ -14,6 +14,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- Reopening a task whose review round is fully decided now shows the task PDF and PDF annotation tools instead of the comparison view, so follow-up marks and notes are not blocked after every change is accepted or rejected. ([#412](https://github.com/PapilotAI/papilot/issues/412))
 - With `latexmk` on TeX Live, LaTeX papers now compile with matching local files that Git ignores, including PDF figures, generated source files and private bibliographies. **Files** marks these inputs with a laptop icon and **Compilation Problems** lists them. The preview recompiles when an input changes. Task reviews, **Uncommitted** and version comparisons use today’s copies, including figures referenced by only one version. Publishing a task again refreshes its review after a local file changes. MiKTeX and the experimental PhiTeX compiler do not report their file searches. ([#518](https://github.com/PapilotAI/papilot/issues/518))
 - The desktop source editor now shows Git changes, search matches and compile errors in a single scrollbar. The thumb appears on hover or scroll, and untracked files no longer show a full column of green marks. Windows line endings no longer cause unchanged lines to appear modified. ([#557](https://github.com/PapilotAI/papilot/issues/557))
 - Click the model button again or click inside the review pane to dismiss the model picker. The same click can still interact with the review. ([#550](https://github.com/PapilotAI/papilot/issues/550))
