@@ -433,3 +433,5 @@ try {
   await browser.close();
   await server.close();
 }
+
+await import('./check-browser-find-zoom.mjs');

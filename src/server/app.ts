@@ -119,14 +119,19 @@ async function settled(workspace: Workspace, taskId: string) {
 
 // Git writes to one repository run one at a time; each returns the new status.
 // Concurrent requests from browser tabs share the same queue.
-export function gitQueue() {
+export function gitQueue(onChange?: () => void) {
   const queue = new Map<string, Promise<unknown>>();
   const serialGit = function serialGit<T>(projectId: string, work: () => Promise<T>) {
     const run = (queue.get(projectId) || Promise.resolve()).catch(() => {}).then(work);
     queue.set(projectId, run);
-    return run.finally(() => { if (queue.get(projectId) === run) queue.delete(projectId); });
+    onChange?.();
+    return run.finally(() => {
+      if (queue.get(projectId) !== run) return;
+      queue.delete(projectId);
+      onChange?.();
+    });
   };
-  return Object.assign(serialGit, { get busy() { return queue.size > 0; }, busyFor: (projectId: string) => queue.has(projectId) });
+  return Object.assign(serialGit, { isBusy: () => queue.size > 0, busyFor: (projectId: string) => queue.has(projectId) });
 }
 
 // Quick notes as one person saved them: up to eight, each with a unique id.
@@ -562,7 +567,7 @@ export async function buildApp(options: AppOptions) {
       version: options.version,
       ...(options.desktopInstance ? { desktopInstance: options.desktopInstance } : {}),
       ...(options.updateInstance ? { updateInstance: options.updateInstance } : {}),
-      ...(status ? { busy: { computing: status.computing || manuscripts.busyForUpdate || changes.busyForUpdate || serialGit.busy || updating, waitingForUser: status.waitingForUser } } : {}),
+      ...(status ? { busy: { computing: status.computing || manuscripts.busyForUpdate || changes.busyForUpdate || serialGit.isBusy() || updating, waitingForUser: status.waitingForUser } } : {}),
     };
   });
   const gitInstaller = options.gitInstaller ?? new ManagedGitInstaller(DATA);

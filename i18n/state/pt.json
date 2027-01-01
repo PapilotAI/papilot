@@ -4408,7 +4408,7 @@
     "model": "gemini-4-neon"
   },
   "Next match": {
-    "revision": "f15ca59f1cb1de1b56aff1af32233d6640ab6fa6140c7c8c96767eafc46dbfdd",
+    "revision": "14df893b1b404fce5fdbdc9999d14ed990ac5dc21bfd1d1c3f5a0a3007ef83f0",
     "textHash": "e458753ee7feb88969f953e564f56ed4dd498b55323be0e8fda99d788cb153a3",
     "model": "gemini-4-argon-medium"
   },
@@ -5563,7 +5563,7 @@
     "model": "gemini-4-neon"
   },
   "Previous match": {
-    "revision": "fd2dfb0f7279bc035516e82dc08eede98b0ed72d0d38deb6ea5dd8359fd6dbd5",
+    "revision": "2c55e559e1c0feaf1380f9f6544cab67745f0a883cddda61eb80d30d9d46d8a0",
     "textHash": "20207fa08f64b71f6ce3e3c794882a84ffc029b6fe917be3e65790a5a29a6c57",
     "model": "gemini-4-argon-medium"
   },

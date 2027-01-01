@@ -45,7 +45,11 @@ export function useTheme() {
   useLayoutEffect(() => { window.papilotDesktop?.setZoom?.(appearance.size); }, [appearance.size]);
   // View › Zoom In/Out/Actual Size step the saved size rather than a separate
   // zoom. Repeated steps build on each other even before a render.
+  // If focus is inside the built-in browser panel, give it first refusal so
+  // Cmd/Ctrl+=/-/0 zooms the webpage instead of the entire window.
   useEffect(() => window.papilotDesktop?.onZoom?.(direction => {
+    const handled = !window.dispatchEvent(new CustomEvent('papilot:browser-zoom', { detail: direction, cancelable: true }));
+    if (handled) return;
     const current = parseAppearance(browserStorage.getItem(APPEARANCE_KEY), loadCustomThemes());
     saveAppearance({ ...current, size: stepInterfaceSize(current.size, direction) });
   }), [saveAppearance]);

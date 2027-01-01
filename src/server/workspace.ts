@@ -1,3 +1,4 @@
+import { KeepAwakeController } from './keep-awake.ts';
 import { documentFormat, formatInstructions } from './paper-format.ts';
 import { documentOrigin } from './documents.ts';
 import { AgentToolBridge, agentToolError } from './agent-tool-bridge.ts';
@@ -730,6 +731,9 @@ export class Workspace extends EventEmitter {
   private noViewPdf = false;
   private projectChanges = new Set<string>();
   private projectRequests = new Map<string, number>();
+  private keepAwake: KeepAwakeController | null = null;
+  private keepAwakeExtra: (() => boolean) | null = null;
+  private keepAwakePoll: NodeJS.Timeout | null = null;
   importsBusy = () => false;
   /** Splits active computation from tasks paused on user input so external
    *  supervisors know when a restart or pause will not interrupt work. */
@@ -738,11 +742,42 @@ export class Workspace extends EventEmitter {
     const tasksById = new Map(tasks.map(task => [task.id, task]));
     const waitingForUser = tasks.some(task => task.status === 'waiting_input' || task.status === 'uncertain');
     const activeComputing = [...this.active.keys()].some(id => tasksById.get(id)?.status !== 'waiting_input');
-    const computing = Boolean(this.importsBusy() || this.projectChanges.size || this.switching.size || activeComputing
-      || this.workflowWorkers.size || this.manualSyncing.size || this.learning.size
-      || this.preparing.size || this.publishing.size || this.reviewWrites.size || this.commentWrites.size || this.committing.size || this.deletions.size || this.helperStops.size || this.titles.size
-      || tasks.some(task => ['preparing', 'queued', 'running', 'building', 'deleting'].includes(task.status) || task.pendingReview));
+    const computing = activeComputing || this.hasActiveOperations()
+      || tasks.some(task => ['preparing', 'queued', 'running', 'building', 'deleting'].includes(task.status) || task.pendingReview);
     return { computing, waitingForUser };
+  }
+  private hasActiveOperations(): boolean {
+    return Boolean(this.importsBusy() || this.projectChanges.size || this.switching.size
+      || this.workflowWorkers.size || this.manualSyncing.size || this.learning.size
+      || this.preparing.size || this.publishing.size || this.reviewWrites.size || this.commentWrites.size
+      || this.committing.size || this.deletions.size || this.helperStops.size || this.titles.size);
+  }
+  // Saved reservations (including failed deletions and unconfirmed writes)
+  // block updates until resolved. Only live work should keep the machine awake.
+  private isKeepAwakeBusy(): boolean {
+    if (this.hasActiveOperations() || this.activeHelpers.size || this.keepAwakeExtra?.()) return true;
+    if (!this.active.size) return false;
+    const waiting = new Set([...this.requests.values()].map(request => request.taskId));
+    for (const [taskId, run] of this.active) {
+      if (run.status === 'running' && !waiting.has(taskId)) return true;
+    }
+    return false;
+  }
+  attachKeepAwake(controller: KeepAwakeController, extraComputing?: () => boolean): void {
+    this.keepAwake?.close();
+    if (this.keepAwakePoll) {
+      clearInterval(this.keepAwakePoll);
+      this.keepAwakePoll = null;
+    }
+    this.keepAwake = controller;
+    this.keepAwakeExtra = extraComputing ?? null;
+    this.syncKeepAwake();
+    this.keepAwakePoll = setInterval(() => this.syncKeepAwake(), 5_000);
+    this.keepAwakePoll.unref?.();
+  }
+  syncKeepAwake(): void {
+    if (!this.keepAwake || this.closing) return;
+    this.keepAwake.update(this.isKeepAwakeBusy());
   }
   get busyForUpdate() {
     const { computing, waitingForUser } = this.busyStatus();
@@ -770,6 +805,7 @@ export class Workspace extends EventEmitter {
     this.runtimes.collaboration.hidden = !this.collaborationEnabled;
     this.runtimes.chatgpt.hidden = !this.chatgptProEnabled;
     store.on('change', () => this.emit('change'));
+    this.on('change', () => this.syncKeepAwake());
     for (const id of AGENTS) {
       const agent = this.agents[id];
       agent.on('notification', message => void this.notification(message, id).catch(e => console.error(`${AGENT_NAMES[id]} event:`, errorText(e))));
@@ -1748,8 +1784,9 @@ export class Workspace extends EventEmitter {
     if (!task.preparation) return Promise.resolve(task);
     if (task.status === 'deleting') return Promise.reject(new Error('This task is being deleted.'));
     if (task.status !== 'preparing') this.store.updateTask(taskId, { status: 'preparing', error: null });
-    const job = this.prepare(taskId).finally(() => this.preparing.delete(taskId));
+    const job = this.prepare(taskId).finally(() => { this.preparing.delete(taskId); this.syncKeepAwake(); });
     this.preparing.set(taskId, job);
+    this.syncKeepAwake();
     job.catch(error => {
       // A server shutting down resumes the preparation when it starts again.
       if (this.closing || !this.store.tasks().some(current => current.id === taskId && current.status === 'preparing')) return;
@@ -2610,7 +2647,9 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     catch (error) {
       if (runAttempt(this.active.get(task.id)) !== runAttempt(run)) return;
       if (error instanceof RpcResponseError) throw error;
-      this.store.saveRun({ ...run, status: 'uncertain' });
+      const uncertain = { ...run, status: 'uncertain' as const };
+      this.active.set(task.id, uncertain);
+      this.store.saveRun(uncertain);
       this.store.updateTask(task.id, { status: 'uncertain', error: `${name} did not confirm whether this turn started. Select Check status before continuing. ` + turnDiagnostic(run, errorText(error)) });
       return;
     }
@@ -3574,7 +3613,9 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (completion) {
       await this.notification(completion, runAgent);
     } else if (turn.status === 'inProgress' && thread.status?.type !== 'notLoaded') {
-      this.store.saveRun({ ...reconciledRun, status: 'running' });
+      const running = { ...reconciledRun, status: 'running' as const };
+      this.active.set(taskId, running);
+      this.store.saveRun(running);
       this.store.updateTask(taskId, { status: 'running' });
       const requests = this.earlyRequests.get(taskId) || [];
       this.earlyRequests.delete(taskId);
@@ -3627,6 +3668,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
   private async reconcileReview(task: Task) {
     if (this.reviewWrites.has(task.id)) throw new Error('The review action is still being checked. Wait for it to finish.');
     this.reviewWrites.add(task.id);
+    this.syncKeepAwake();
     try {
       const pending = task.pendingReview!;
       const client = await this.connectReview(this.store.project(task.projectId).path);
@@ -3682,7 +3724,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         }
       }
       return this.store.task(task.id);
-    } finally { this.reviewWrites.delete(task.id); this.schedule(); }
+    } finally { this.reviewWrites.delete(task.id); this.syncKeepAwake(); this.schedule(); }
   }
   // `besideAgent`: the write leaves the task's worktree alone, as accepting does.
   async reviewWrite<T>(taskId: string, writesFiles: boolean, operation: () => Promise<T>, pending?: Omit<PendingReview, 'previousStatus'>, besideAgent = false): Promise<T> {
@@ -3691,10 +3733,12 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (task.mode === 'review') throw new Error('AI review uses manuscript PDF notes, not change decisions.');
     if (!writesFiles) {
       this.commentWrites.set(taskId, (this.commentWrites.get(taskId) || 0) + 1);
+      this.syncKeepAwake();
       try { return await operation(); }
       finally {
         const remaining = (this.commentWrites.get(taskId) || 1) - 1;
         if (remaining) this.commentWrites.set(taskId, remaining); else this.commentWrites.delete(taskId);
+        this.syncKeepAwake();
       }
     }
     // During the agent's turn, accepting a deferred task writes only Git
@@ -3710,6 +3754,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (mergeInProgress(this.store.project(task.projectId).path)) throw new Error('Finish or abort the merge in the Git panel before accepting, rejecting, or undoing changes.');
     if (this.reviewWrites.has(taskId)) throw new Error('A review action is already in progress. Wait for it to finish.');
     this.reviewWrites.add(taskId);
+    this.syncKeepAwake();
     let written!: () => void;
     this.reviewWriting.set(taskId, new Promise<void>(resolve => { written = resolve; }));
     // A turn ends before anyone checks an unconfirmed write: the turn's end
@@ -3733,7 +3778,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       if (pending) this.store.updateTask(taskId, { ...(going ? {} : { status: 'uncertain' as const }), error: 'The review action could not be confirmed. Select Check status before continuing. ' + errorText(error) });
       throw error;
     }
-    finally { this.reviewWrites.delete(taskId); this.reviewWriting.delete(taskId); written(); this.schedule(); }
+    finally { this.reviewWrites.delete(taskId); this.reviewWriting.delete(taskId); written(); this.syncKeepAwake(); this.schedule(); }
   }
   // Waits until no review write of the task is in flight.
   private async reviewIdle(taskId: string) {
@@ -3788,7 +3833,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     return (async () => {
       await this.reviewIdle(taskId);
       if (!this.holdForReview(taskId, { status: 'building' })) await this.buildReview(task);
-    })().finally(() => { this.publishing.delete(taskId); this.schedule(); });
+    })().finally(() => { this.publishing.delete(taskId); this.syncKeepAwake(); this.schedule(); });
   }
   // Resume a persisted job, including jobs saved by versions before pendingBuild.
   async resumeBuild(taskId: string) {
@@ -3805,7 +3850,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     this.publishing.add(taskId);
     this.store.updateTask(taskId, { status: 'building', error: null, pendingBuild: pending });
     try { await this.buildReview(task, true); }
-    finally { this.publishing.delete(taskId); this.schedule(); }
+    finally { this.publishing.delete(taskId); this.syncKeepAwake(); this.schedule(); }
     return true;
   }
   private async buildReview(task: Task, resume = false) {
@@ -4256,6 +4301,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
   private async helperTurn(id: AgentId, options: { cwd: string; sandbox: 'read-only' | 'workspace-write'; instructions: string; prompt: string; model?: AgentModel; effort?: string | null; serviceTier?: string; timeout?: number; signal?: AbortSignal; onText?: (text: string) => void; what: string; projectId?: string; taskId?: string }) {
     const agent = this.agents[id], name = AGENT_NAMES[id], codex = usesCodex(id);
     this.activeHelpers.set(id, (this.activeHelpers.get(id) || 0) + 1);
+    this.syncKeepAwake();
     let threadId = '';
     try {
       // Codex unloads the thread as soon as it is released, not a minute later.
@@ -4274,6 +4320,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       } finally {
         const remaining = (this.activeHelpers.get(id) || 1) - 1;
         if (remaining > 0) this.activeHelpers.set(id, remaining); else this.activeHelpers.delete(id);
+        this.syncKeepAwake();
       }
     }
   }
@@ -4467,7 +4514,10 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         if (result.delivery) this.store.updateTask(taskId, { delivery: result.delivery, reconciliation: null });
         if (result.reconciliation) this.store.updateTask(taskId, { reconciliation: result.reconciliation });
         return { ...result, git: await gitStatus(project.path) };
-      } finally { await this.refresh(taskId); this.reviewWrites.delete(taskId); sync?.(); }
+      } finally {
+        try { await this.refresh(taskId); }
+        finally { this.reviewWrites.delete(taskId); sync?.(); }
+      }
     }).catch(async error => {
       // A lost response is not a failed application. refresh above checks the
       // engine's persisted result before we retry or start the suggestion.
@@ -4559,7 +4609,8 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (this.committing.has(projectId)) throw new Error('A commit is already in progress. Wait for it to finish.');
     if ([...this.reviewWrites].some(id => this.store.task(id).projectId === projectId)) throw new Error('Wait for the current review action before committing.');
     this.committing.add(projectId);
-    try { return await work(); } finally { this.committing.delete(projectId); }
+    this.syncKeepAwake();
+    try { return await work(); } finally { this.committing.delete(projectId); this.syncKeepAwake(); }
   }
   private requireReviewAgent(agent: AgentId) {
     if (this.agents[agent].supportsReadOnlyTasks === false) throw new Error('The selected agent does not support read-only AI review. Select another agent.');
@@ -4685,10 +4736,17 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     } catch (error) {
       this.store.updateTask(taskId, { status: 'deleting', error: 'Deletion has not been confirmed. Retry deletion to finish cleanup. ' + errorText(error) });
       throw error;
-    } finally { this.deletions.delete(taskId); this.schedule(); }
+    } finally { this.deletions.delete(taskId); this.syncKeepAwake(); this.schedule(); }
   }
   close() {
     this.closing = true;
+    if (this.keepAwakePoll) {
+      clearInterval(this.keepAwakePoll);
+      this.keepAwakePoll = null;
+    }
+    this.keepAwake?.close();
+    this.keepAwake = null;
+    this.keepAwakeExtra = null;
     this.toolBridge.close();
     for (const key of [...this.requests.keys()]) this.dropRequest(key);
     for (const taskId of this.workflowStops.keys()) this.stopWorkflow(taskId);

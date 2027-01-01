@@ -7,6 +7,47 @@ export const BROWSER_DOWNLOADS_MAX = 100;
 export const BROWSER_DEFAULT_WIDTH = 1280;
 export const BROWSER_DEFAULT_HEIGHT = 720;
 
+export const BROWSER_ZOOM_MIN = 0.5;
+export const BROWSER_ZOOM_MAX = 3.0;
+export const BROWSER_ZOOM_DEFAULT = 1;
+export const BROWSER_ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3] as const;
+
+export type BrowserZoomDirection = 'in' | 'out' | 'reset';
+
+export interface BrowserFindOptions {
+  forward?: boolean;
+  findNext?: boolean;
+  matchCase?: boolean;
+}
+
+export function findBrowserText(
+  contents: { findInPage(text: string, options: BrowserFindOptions): number },
+  text: string,
+  options: BrowserFindOptions,
+): number {
+  return contents.findInPage(text, {
+    forward: options.forward ?? true,
+    findNext: options.findNext ?? false,
+    matchCase: options.matchCase ?? false,
+  });
+}
+
+export interface BrowserFindState {
+  requestId: number;
+  activeMatchOrdinal: number;
+  matches: number;
+  finalUpdate: boolean;
+}
+
+export interface BrowserFindResult extends BrowserFindState {
+  projectId: string;
+  tabId: string;
+}
+
+export type BrowserShortcutEvent =
+  | { projectId: string; tabId: string; action: 'find' }
+  | { projectId: string; tabId: string; action: 'zoom'; direction: BrowserZoomDirection; zoomFactor: number };
+
 export interface BrowserBounds {
   x: number;
   y: number;
@@ -21,6 +62,7 @@ export interface BrowserTabState {
   title: string;
   favicon?: string;
   loading: boolean;
+  documentGeneration?: number;
   canGoBack: boolean;
   canGoForward: boolean;
   error?: string;
@@ -75,6 +117,68 @@ export function isValidBrowserKey(value: unknown): value is string {
 
 export function isBrowserZoomFactor(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0.25 && value <= 5;
+}
+
+export function clampBrowserZoom(factor: number): number {
+  if (!Number.isFinite(factor)) return BROWSER_ZOOM_DEFAULT;
+  const clamped = Math.min(BROWSER_ZOOM_MAX, Math.max(BROWSER_ZOOM_MIN, factor));
+  return Math.round(clamped * 100) / 100;
+}
+
+export function stepBrowserZoom(current: number, direction: BrowserZoomDirection): number {
+  if (direction === 'reset') return BROWSER_ZOOM_DEFAULT;
+  const value = clampBrowserZoom(current);
+  if (direction === 'in') {
+    return BROWSER_ZOOM_STEPS.find(step => step > value + 0.005) ?? BROWSER_ZOOM_MAX;
+  }
+  for (let i = BROWSER_ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
+    if (BROWSER_ZOOM_STEPS[i]! < value - 0.005) return BROWSER_ZOOM_STEPS[i]!;
+  }
+  return BROWSER_ZOOM_MIN;
+}
+
+export interface ZoomableWebContents {
+  setZoomMode?(mode: 'default' | 'isolated' | 'manual' | 'disabled'): void;
+  getZoomMode?(): 'default' | 'isolated' | 'manual' | 'disabled';
+  setZoomFactor(factor: number): void;
+  getZoomFactor(): number;
+}
+
+/**
+ * Enforces per-WebContents isolated zoom mode before setting the zoom factor so
+ * zooming one tab never leaks to same-origin tabs or drifts across navigations.
+ */
+export function applyIsolatedTabZoom(contents: ZoomableWebContents, zoomFactor: number): number {
+  const target = clampBrowserZoom(zoomFactor);
+  if (contents.setZoomMode && contents.getZoomMode?.() !== 'isolated') {
+    contents.setZoomMode('isolated');
+  }
+  contents.setZoomFactor(target);
+  return target;
+}
+
+/**
+ * Merges a Chromium `found-in-page` event into the active find state.
+ * Chromium reports `-1` for unchanged fields (`activeMatchOrdinal` / `matches`)
+ * and may deliver updates from superseded `requestId`s.
+ */
+export function mergeBrowserFindResult(
+  previous: BrowserFindState | null,
+  incoming: { requestId: number; activeMatchOrdinal: number; matches: number; finalUpdate: boolean },
+  expectedRequestId?: number | null,
+): BrowserFindState | null {
+  if (typeof expectedRequestId === 'number' && expectedRequestId > 0 && incoming.requestId !== expectedRequestId) {
+    return previous;
+  }
+  const matches = incoming.matches >= 0 ? incoming.matches : (previous?.matches ?? 0);
+  let activeMatchOrdinal = incoming.activeMatchOrdinal >= 0 ? incoming.activeMatchOrdinal : (previous?.activeMatchOrdinal ?? 0);
+  if (matches === 0) activeMatchOrdinal = 0;
+  return {
+    requestId: incoming.requestId,
+    activeMatchOrdinal,
+    matches,
+    finalUpdate: Boolean(incoming.finalUpdate),
+  };
 }
 
 export function asBrowserFavicon(value: unknown): string | undefined {
