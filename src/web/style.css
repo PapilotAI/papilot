@@ -682,8 +682,10 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 .markdown blockquote{margin:0 0 10px;padding:2px 0 2px 13px;border-inline-start:2.5px solid var(--line-strong);color:var(--text-2)}
 .markdown hr{border:0;border-top:1px solid var(--line);margin:14px 0}
 .markdown a{color:var(--accent);text-underline-offset:.2em}
-.markdown .file-reference{display:inline;padding:1px 6px;border:1px solid color-mix(in srgb,var(--line) 80%,transparent);border-radius:5px;background:var(--bg-muted);color:var(--accent);font:inherit;font-size:.88em;text-align:left;overflow-wrap:anywhere;cursor:pointer;transition:background-color .14s ease-out,border-color .14s ease-out}
-.markdown .file-reference:hover{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 32%,transparent)}
+.markdown :is(.file-reference,.reference-copy-only){display:inline;padding:0;border:0;border-radius:3px;background:transparent;color:var(--accent);font:inherit;text-align:start;overflow-wrap:anywhere;cursor:pointer;text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent) 35%,transparent);text-underline-offset:.2em;text-decoration-thickness:1px;transition:background-color .14s ease-out,text-decoration-color .14s ease-out}
+.markdown .reference-copy-only{text-decoration-style:dotted;text-decoration-color:color-mix(in srgb,var(--accent) 42%,transparent)}
+.markdown :is(.file-reference,.reference-copy-only):is(:hover,:focus-visible){background:var(--accent-soft);text-decoration-color:var(--accent)}
+.markdown :is(.file-reference,.reference-copy-only) code{background:transparent;padding:0;border-radius:0;font-size:.92em;color:inherit}
 .markdown .markdown-table{max-width:100%;overflow:auto;margin:0 0 12px}
 .markdown table{border-collapse:collapse;font-size:12px;min-width:100%}
 .markdown th,.markdown td{border:1px solid var(--line);padding:6px 10px;text-align:left;min-width:90px}
@@ -889,8 +891,14 @@ button.collab-note-pill.is-linked:focus-visible{outline:2px solid var(--accent);
 .skill-menu{position:absolute;z-index:30;left:0;right:0;bottom:calc(100% + 6px);max-height:min(320px,50dvh);overflow-y:auto;padding:6px;border:1px solid color-mix(in srgb,var(--text) 10%,transparent);border-radius:var(--r-lg);background:color-mix(in srgb,var(--menu-bg) var(--glass-opacity),transparent);-webkit-backdrop-filter:blur(var(--glass-blur)) saturate(var(--glass-saturation));backdrop-filter:blur(var(--glass-blur)) saturate(var(--glass-saturation));box-shadow:var(--menu-shadow);color:var(--menu-text)}
 @supports not ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){.skill-menu{background:var(--menu-bg)}}
 .composer.large .skill-menu{top:calc(100% + 6px);bottom:auto}
-.skill-option{display:grid;grid-template-columns:1fr auto;align-items:baseline;gap:10px;padding:5px 8px;border-radius:var(--r);cursor:pointer}
-.skill-option.active{background:var(--menu-hover);color:var(--menu-text)}
+.skill-option{display:grid;min-block-size:24px;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;padding:5px 8px;border-radius:var(--r);cursor:pointer}
+.skill-option.active{background:var(--menu-selection);color:var(--menu-selection-fg)}
+.skill-option.active .skill-source{color:inherit}
+.paper-option{display:grid;gap:2px;font-size:var(--text-sm)}
+.paper-option strong,.paper-option small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.paper-option strong{font:500 var(--text-sm) var(--mono)}
+.paper-option small{font-size:var(--text-xs);opacity:.85}
+@media(max-width:680px){.skill-option{min-block-size:36px}.paper-option strong{font-size:var(--text-base)}.paper-option small{font-size:var(--text-sm)}}
 .skill-name{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:500;color:inherit;white-space:nowrap}
 .skill-name>svg{color:inherit;align-self:center}
 .skill-source{font-size:11px;color:var(--menu-text-3);white-space:nowrap}

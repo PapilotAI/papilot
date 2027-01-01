@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AccountInfo, ModelInfo, Options, PermissionResult, SDKMessage, SDKRateLimitInfo, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
-import { agyEnvironment, listAgyModels, type AgyModel } from '../../bin/agy-cli.mjs';
+import { agyEnvironment, isAgySignedOut, listAgyModels, type AgyModel } from '../../bin/agy-cli.mjs';
 import { AGENT_NAMES, type TaskPermissions, type TaskPermissionOption } from '../shared.ts';
 import { DATA, ROOT } from './paths.ts';
 import { readInlineImage } from './attachments.ts';
@@ -677,6 +677,7 @@ export class AntigravityAgent extends Adapter {
   private catalog: { model: string; displayName: string; efforts: string[]; ids: Record<string, string>; isDefault: boolean; defaultEffort: string | null }[] = [];
   private conversations: Record<string, string> = {};
   private modelsRead: Promise<void> | null = null;
+  private signedOut: Error | null = null;
   private quota: { at: number; result: ReturnType<typeof antigravityLimits> } | null = null;
   private quotaRead: Promise<ReturnType<typeof antigravityLimits>> | null = null;
   private quotaRevision = 0;
@@ -692,7 +693,19 @@ export class AntigravityAgent extends Adapter {
     this.modelsRead = (async () => {
       const executable = findExecutable(this.binary) || this.binary;
       const env = agyEnvironment();
-      const models = await listAgyModels(args => this.execute(executable, args, { env, timeout: 60000 }));
+      const run = (timeout: number) => (args: string[]) => this.execute(executable, args, { env, timeout });
+      let models: AgyModel[];
+      try { models = await listAgyModels(run(60_000)); }
+      catch (error) {
+        // Signed out is an account state, not a failed start: account() reports
+        // it, so Papilot asks for a sign-in instead of showing agy unavailable.
+        this.signedOut = await isAgySignedOut(error, run(10_000)) ? new Error('Antigravity is not signed in on this host. Run agy to sign in, then select Refresh.') : null;
+        if (!this.signedOut) throw error;
+        this.ready = false;
+        this.catalog = [];
+        return;
+      }
+      this.signedOut = null;
       let preferred = '';
       try { preferred = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.gemini/antigravity-cli/settings.json'), 'utf8')).model || ''; } catch { /* No saved choice. */ }
       this.catalog = groupModels(models, preferred);
@@ -710,8 +723,12 @@ export class AntigravityAgent extends Adapter {
     this.quota = null;
     await this.loadModels();
   }
-  protected account() { return { account: this.ready ? { type: 'Google account' } : null, requiresOpenaiAuth: false }; }
+  protected account() {
+    if (this.signedOut) return { account: null, requiresOpenaiAuth: true, reason: this.signedOut.message };
+    return { account: this.ready ? { type: 'Google account' } : null, requiresOpenaiAuth: false };
+  }
   protected async limits() {
+    if (this.signedOut) throw this.signedOut;
     if (this.quotaRead) return this.quotaRead;
     if (this.quota && Date.now() - this.quota.at < 30_000) return this.quota.result;
     const revision = this.quotaRevision;

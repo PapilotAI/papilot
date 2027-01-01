@@ -40,6 +40,25 @@ export function isAgyCatalogTimeout(error) {
   return CATALOG_TIMEOUT.test(error.stderr || error.message || '');
 }
 
+/**
+ * `agy models` reports a missing sign-in only as prose, so a failed listing asks
+ * `agy login --status`, which exits with 0 when signed in and 1 otherwise. That
+ * command came with 1.5.28; an older CLI's exit code says nothing about sign-in.
+ * A signed-out listing exits with 1, so a timeout, another exit code or output
+ * that could not be read keeps its own error.
+ * @param {any} error
+ * @param {(args: string[]) => Promise<string>} run
+ */
+export async function isAgySignedOut(error, run) {
+  if (error?.code !== 1 || error.timedOut || isAgyCatalogTimeout(error)) return false;
+  try {
+    const version = (await run(['--version'])).match(/(\d+)\.(\d+)\.(\d+)/)?.slice(1).map(Number);
+    if (!version || (version[0] - 1 || version[1] - 5 || version[2] - 28) < 0) return false;
+  } catch { return false; }
+  try { await run(['login', '--status']); return false; }
+  catch (status) { return status?.code === 1 && !status.timedOut && !status.signal; }
+}
+
 /** @param {(args: string[]) => Promise<string>} run */
 export async function listAgyModels(run) {
   let args = ['--output-format', 'json', 'models'];

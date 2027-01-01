@@ -1,3 +1,4 @@
+import { extractTexLabels } from '../../latex-completions.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { parseLatexLog, sortProblems } from '../../latex-log.ts';
@@ -482,6 +483,11 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
       if (body !== undefined) void compile();
       const workingTree = tree(local.repository);
       return { git, build: { ...build, current: current(workingTree), workingTree }, annotations: annotations() } satisfies Manuscript;
+    }
+    if (path === manuscript + '/completions' && body === undefined) {
+      const labels = Object.entries(local.repository.working).flatMap(([file, text]) =>
+        file.endsWith('.tex') ? extractTexLabels(text, file) : []);
+      return { files, labels, bibliography: [], macros: [], figures: [], texFiles: [] };
     }
     if (path === manuscript + '/source') {
       if (body === undefined) return openSource(query.get('file') || 'main.tex');

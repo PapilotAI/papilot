@@ -36,7 +36,7 @@
 | **Cursor** | 从 Cursor 控制台获取密钥，在启动前设置 `CURSOR_API_KEY`（不读取 Cursor 桌面登录）。 | `CURSOR_API_KEY` | 默认限制在工作树沙盒且禁网（可在权限菜单切换 `Unrestricted`）。 |
 | **GitHub Copilot** | 安装独立 CLI（`npm install -g @github/copilot`），运行 `copilot login` 后点击 **Reconnect**。 | `PAPILOT_COPILOT_BIN` | 通过 `copilot --acp --stdio` 运行（支持 `Default` 与 `Allow all`）。 |
 | **Grok** | 安装 [Grok CLI](https://x.ai/cli)，运行 `grok login` 或设置 `XAI_API_KEY`，再点击 **Reconnect**。 | `PAPILOT_GROK_BIN`、`XAI_API_KEY` | 通过 ACP 运行（支持 `Default` 与 `YOLO`）。 |
-| **Antigravity** | 安装独立的 [Antigravity CLI](https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli)（`agy`）。运行 `agy login` 登录（1.5.28 之前的版本直接运行 `agy`），再点击 **Reconnect**。 | `PAPILOT_AGY_BIN`、`PAPILOT_AGY_PROXY` | 模型菜单可直接显示 5 小时与每周配额进度（[说明](../../antigravity-usage.md)）。 |
+| **Antigravity** | 安装独立的 [Antigravity CLI](https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli)。运行 `agy login` 登录（1.5.28 之前的版本直接运行 `agy`）。如果 Papilot 显示 **需要登录**（1.5.28 及以上版本），请点击 **刷新**。若尚未检测到新安装的 CLI 或使用的是旧版，请点击 **重新连接**。 | `PAPILOT_AGY_BIN`、`PAPILOT_AGY_PROXY` | 模型菜单可直接显示 5 小时与每周配额进度（[说明](../../antigravity-usage.md)）。 |
 | **Kimi** | 安装 Kimi Code CLI（建议 `2.4.1+`），运行 `kimi login` 后点击 **Reconnect**。 | `PAPILOT_KIMI_BIN` | 通过 `kimi acp` 运行，支持思考等级与原生图片输入。 |
 | **GLM** | 安装 Claude Code（或使用自动下载的 SDK），并设置 `ZHIPU_API_KEY`（`open.bigmodel.cn`）或 `ZAI_API_KEY`（`api.z.ai`）。 | `ZHIPU_API_KEY`、`ZAI_API_KEY` | 接入 GLM 系列模型，并与 Anthropic 环境变量隔离。 |
 | **ZCode** | 安装 [ZCode CLI](https://github.com/zai-org/ZCode/blob/v4.0.0/apps/zcode-cli/docs/usage/01-quickstart.md)（`0.18.0+`，macOS 也可识别 `ZCode.app`），运行 `zcode login` 或配置模型后点击 **Reconnect**。 | `PAPILOT_ZCODE_BIN` | 适用于编辑任务（`Accept edits` / `YOLO`）；只读辅助任务会交由其他兼容智能体。 |

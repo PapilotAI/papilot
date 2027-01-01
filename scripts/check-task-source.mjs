@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { EventEmitter } from 'node:events';
 import { afterRender, chromium, expect } from './playwright.mjs';
 import { Fixture, METHOD } from '../engine/tests/ts/helpers.ts';
@@ -47,6 +48,10 @@ const workspace = new Workspace(store, new Agent(), connectReview, Object.fromEn
 store.saveProject({ id: 'paper', path: f.root, name: 'Paper', createdAt: 1 });
 store.saveTask({ id: 'sources', projectId: 'paper', name: task.name, title: task.title, instructions: '', worktree: task.worktree, threadId: null, turnId: null, model: null, status: 'reviewing', deferred: true, createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null });
 await workspace.refresh('sources');
+store.saveItem({ id: 'sources:one:files', taskId: 'sources', type: 'files', text: METHOD, createdAt: 2,
+  changes: [{ path: METHOD, added: 1, removed: 1, places: [{ sections: [{ number: '2', title: 'Second' }], lines: '4–5', page: '2', added: 1, removed: 1 }] }] });
+store.saveItem({ id: 'sources:one:answer', taskId: 'sources', type: 'assistant', createdAt: 3,
+  text: '[Third](' + pathToFileURL(path.join(task.worktree, METHOD)).href + '#L8) · [First](' + METHOD + ':2) · paper/refs.bib:2 · paper/figures/table.tex:2' });
 const manuscripts = new Manuscripts();
 manuscripts.predict = async () => {};
 const listener = { kind: 'local', port: 0, publicOrigin: '', owner: '' };
@@ -71,6 +76,83 @@ try {
   const viewer = page.frameLocator('.review-frame'), side = page.locator('.panel-group[data-group="g1"]');
   await expect(viewer.locator('.change.current')).toBeVisible({ timeout: 60000 });
 
+  const prompt = side.locator('#conversation-panel .composer textarea');
+  const completions = [];
+  page.on('request', request => {
+    if (request.url().includes('/manuscript/completions?mentions=1')) completions.push(new URL(request.url()).searchParams.get('taskId'));
+  });
+  await prompt.fill('Cite @demo');
+  await expect(side.getByRole('option').first()).toContainText('Demo Reference');
+  assert.deepEqual(completions, ['sources']);
+  await prompt.fill('');
+
+  // A pinned conversation can be read while the manuscript is in front.
+  // Its links still belong to the task, including while the frame remounts.
+  await page.locator('.manuscript-link').click();
+  await expect(page.locator('.manuscript')).toBeVisible();
+  await side.getByRole('tab', { name: 'Edit three pages' }).click();
+  // A range beginning beside a change selects the overlapping edit.
+  const reference = text => side.locator('.file-reference', { hasText: text });
+  const reviewURL = url => url.pathname === '/review/paper/' && url.searchParams.get('task') === task.name;
+  let releaseFrame;
+  const frameGate = new Promise(resolve => { releaseFrame = resolve; });
+  await page.route(reviewURL, async route => { await frameGate; await route.continue(); }, { times: 1 });
+  const frameRequest = page.waitForRequest(request => reviewURL(new URL(request.url())));
+  await reference('First').click();
+  await frameRequest;
+  await reference('Third').click();
+  // Hold the remounted review beyond the former five-second fallback.
+  await page.waitForTimeout(5200);
+  await expect(page.locator('.review-viewport')).toHaveAttribute('aria-busy', 'true');
+  await expect(side.locator('.source-panel')).toHaveCount(0);
+  releaseFrame();
+  await expect(viewer.locator('.change.current')).toHaveAttribute('data-stop', '2', { timeout: 30000 });
+  await expect(viewer.locator('.change.current')).toBeInViewport();
+  await side.locator('.change-jump').click();
+  await expect(viewer.locator('.change.current')).toHaveAttribute('data-stop', '1');
+  await expect(viewer.locator('.change.current')).toBeInViewport();
+  await page.screenshot({ path: 'test-results/chat-review-jump.png' });
+  await reference('First').click();
+  await expect(viewer.locator('.change.current')).toHaveAttribute('data-stop', '0');
+  // Unchanged typeset lines use the task build's SyncTeX map.
+  const mapping = page.waitForResponse(response => response.url().includes('/tasks/sources/source/place?'));
+  await reference('table.tex').click();
+  assert.equal((await (await mapping).json()).place.page, 2);
+  await expect(viewer.locator('[data-reader-page="2"]')).toBeInViewport();
+  // A changed worktree file cannot be located in the manuscript's PDF.
+  const manuscriptLookups = [];
+  page.on('request', request => {
+    if (request.url().includes('/manuscript/source/place?')) manuscriptLookups.push(request.url());
+  });
+  await page.route('**/tasks/sources/source/place?*', route => route.fulfill({ json: { place: null, stale: true } }), { times: 1 });
+  await reference('table.tex').click();
+  await expect(side.locator('.cm-line.cm-activeLine')).toContainText('Figure table text');
+  assert.deepEqual(manuscriptLookups, []);
+  await expect(page.locator('#review-panel')).toBeVisible();
+  const backToChat = () => side.getByRole('tab', { name: 'Edit three pages' }).click();
+  await backToChat();
+  // A failed frame also stays in its own task and opens the referenced line.
+  await page.locator('.manuscript-link').click();
+  await expect(page.locator('.manuscript')).toBeVisible();
+  await backToChat();
+  await page.route(reviewURL, route => route.fulfill({ contentType: 'text/html', body: '<p>Unavailable</p>' }), { times: 1 });
+  await reference('Third').click();
+  await expect(side.locator('.cm-line.cm-activeLine')).toContainText('Proposed third');
+  await page.getByRole('button', { name: 'Reload review' }).click();
+  await expect(viewer.locator('.change.current')).toBeVisible({ timeout: 30000 });
+  await backToChat();
+  await reference('refs.bib').click();
+  await expect(side.locator('.cm-line.cm-activeLine')).toContainText('Demo Reference');
+  await side.getByRole('tab', { name: 'Edit three pages' }).click();
+  await reference('Third').click({ modifiers: ['Alt'] });
+  await expect(side.locator('.cm-line.cm-activeLine')).toContainText('Proposed third');
+  await side.getByRole('tab', { name: 'Edit three pages' }).click();
+  await reference('First').click();
+  await expect(viewer.locator('.change.current')).toHaveAttribute('data-stop', '0');
+
+  await side.getByRole('tab', { name: 'method.tex' }).click();
+  await side.locator('[data-tab="task-source"] .panel-tab-close').click();
+  await expect(side.locator('.source-panel')).toHaveCount(0);
   // The chat's group docks on the left beside the review, or floats over it
   // with the review still usable around it.
   const layout = page.locator('.panel-layout'), review = page.locator('#review-panel');
@@ -446,6 +528,39 @@ try {
   await sideBySide.click();
   await expect(sideBySide).toHaveAttribute('aria-pressed', 'false');
 
+  // A pre-review buffer is live even while read-only. Keep the new review
+  // from following its first change so only publication refreshes the editor.
+  const removal = app.tasks.create('removal', 'Remove bibliography', [], ['paper'], true);
+  store.saveTask({ ...store.task('sources'), id: removal.name, name: removal.name, title: removal.title, worktree: removal.worktree, review: null });
+  store.saveItem({ id: 'removal:answer', taskId: removal.name, type: 'assistant', text: 'See paper/refs.bib:2', createdAt: 3 });
+  await page.evaluate(name => localStorage.setItem('papilot:task', name), removal.name);
+  await page.reload();
+  await side.getByRole('tab', { name: removal.title }).click();
+  const bibliography = response => response.url().includes('/tasks/removal/source?file=paper%2Frefs.bib');
+  const initial = page.waitForResponse(bibliography).then(response => response.json());
+  await reference('refs.bib').click();
+  assert.equal((await initial).round, 0);
+  await expect(side.locator('.source-panel')).toHaveAttribute('data-readonly', 'true');
+  await expect(side.locator('.cm-activeLine')).toContainText('Demo Reference');
+  await page.route(url => url.pathname === '/review/paper/' && url.searchParams.get('task') === removal.name,
+    route => route.fulfill({ contentType: 'text/html', body: '<html></html>' }));
+  fs.unlinkSync(path.join(removal.worktree, 'paper/refs.bib'));
+  app.publisher.submit(removal.name); await app.publisher.join();
+  assert.equal(app.review.latestRound(removal.name)?.number, 1);
+  const missing = page.waitForResponse(bibliography);
+  await workspace.refresh(removal.name);
+  const response = await missing;
+  assert.equal(response.status(), 404);
+  assert.equal((await response.json()).code, 'SOURCE_NOT_FOUND');
+  await expect(side.locator('.source-panel-error')).toBeVisible();
+  await expect(side.locator('.source-panel-editor')).toBeHidden();
+  await side.getByRole('tab', { name: removal.title }).click();
+  const retry = page.waitForResponse(bibliography);
+  await reference('refs.bib').click();
+  assert.equal((await retry).status(), 404);
+  await expect(side.locator('.source-panel-error')).toBeVisible();
+  await expect(side.locator('.source-panel-editor')).toBeHidden();
+
   // Identical rendered output, figure .tex files (kind: "figure", whole_file,
   // no text_ops), bibliography (.bib), CRLF files, and strip-free unmapped
   // changes never open inline source; explicit inspection always routes to
@@ -457,14 +572,43 @@ try {
   f.edit(quiet, 'paper/refs.bib', 'year={2026}', 'year={2027}');
   fs.writeFileSync(path.join(quiet.worktree, 'paper/crlf.tex'), 'Windows line one.\r\nWindows line two edited.\r\n');
   fs.writeFileSync(path.join(quiet.worktree, 'paper/added-note.tex'), 'Newly added auxiliary note.\n');
+  store.saveTask({ id: 'quiet', projectId: 'paper', name: quiet.name, title: quiet.title, instructions: '', worktree: quiet.worktree, threadId: null, turnId: null, model: null, status: 'reviewing', deferred: true, createdAt: 2, updatedAt: 2, feedbackCursor: 0, error: null, review: null });
+  store.saveItem({ id: 'quiet:answer', taskId: 'quiet', type: 'assistant', text: 'See paper/refs.bib:2', createdAt: 3 });
+  await page.evaluate(() => localStorage.setItem('papilot:task', 'quiet'));
+  await page.reload();
+  await side.getByRole('tab', { name: quiet.title }).click();
+  await reference('refs.bib').click();
+  await expect(side.locator('.source-panel')).toHaveAttribute('data-readonly', 'true');
+  await expect(side.locator('.cm-activeLine')).toContainText('Demo Reference');
+  // Keep the review frame from moving the editor to the first card. The
+  // open live file must refresh on publication without another navigation.
+  let releaseQuiet;
+  const quietGate = new Promise(resolve => { releaseQuiet = resolve; });
+  await page.route(url => url.pathname === '/review/paper/' && url.searchParams.get('task') === quiet.name,
+    async route => { await quietGate; await route.continue(); }, { times: 1 });
+  f.edit(quiet, 'paper/refs.bib', 'Demo Reference', 'Published Reference');
   app.publisher.submit(quiet.name); await app.publisher.join();
   const quietDetail = app.review.roundDetail(quiet.name, 1);
   assert.equal(app.review.latestRound(quiet.name)?.visuals, 'ready');
   assert.ok(quietDetail.units.some(unit => unit.visual === 'identical'), 'real compile produces an identical unit');
   assert.ok(quietDetail.units.some(unit => unit.visual === 'unmapped'), 'real compile produces an unmapped unit');
   assert.ok(quietDetail.units.some(unit => unit.file === 'paper/figures/table.tex' && unit.kind === 'figure' && unit.whole_file), 'figure .tex produces a whole-file figure unit');
-  store.saveTask({ id: 'quiet', projectId: 'paper', name: quiet.name, title: quiet.title, instructions: '', worktree: quiet.worktree, threadId: null, turnId: null, model: null, status: 'reviewing', deferred: true, createdAt: 2, updatedAt: 2, feedbackCursor: 0, error: null, review: null });
   await workspace.refresh('quiet');
+  await expect(side.locator('.cm-content')).toContainText('Published Reference', { timeout: 30000 });
+  await expect(side.locator('.source-panel')).not.toHaveAttribute('data-readonly', 'true');
+  await expect(side.locator('.cm-content')).not.toHaveAttribute('aria-readonly', 'true');
+  await side.locator('.cm-line', { hasText: 'Published Reference' }).click();
+  await page.keyboard.insertText('Editable');
+  await expect(side.locator('.cm-content')).toContainText('Editable');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(side.locator('.cm-content')).not.toContainText('Editable');
+  releaseQuiet();
+  await expect(viewer.locator('.change').first()).toBeVisible({ timeout: 60000 });
+  await side.locator('[data-tab="task-source"] .panel-tab-close').click();
+  await side.getByRole('tab', { name: quiet.title }).click();
+  await reference('refs.bib').click();
+  await expect(side.locator('.cm-activeLine')).toContainText('Published Reference');
+  await side.locator('[data-tab="task-source"] .panel-tab-close').click();
 
   // Broken-baseline sourceOnly recovery task: baseline cannot compile while
   // the task's fix compiles cleanly.
@@ -867,6 +1011,10 @@ try {
   console.log('PASS: LaTeX on a change opens its whole file in the editor beside the chat, which shows the round\'s changes as the review\'s cards (title, Accept, Reject and Comment over the lines before and after) acting through the review; rejected text comes back and the rest stay placed; the caret and the review follow each other; ⌘S saves into the task and reviews it in a new round; identical, unmapped and baseline-failed changes never auto-open inline source cards; the chat stays as it was');
 } finally {
   await browser.close();
-  await server.close(); await engine.close(); workspace.close(); store.close();
+  await server.close();
+  // Stop new requests before draining the last mobile save and its cache
+  // cleanup, which still needs the fixture's annotation store.
+  await manuscripts.waitForBuilds();
+  await manuscripts.stop(); await engine.close(); workspace.close(); store.close();
   await f.close();
 }
