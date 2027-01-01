@@ -14,9 +14,7 @@ Filenames and folders can include Chinese, Japanese or Korean characters, as in 
 
 On Windows, plain paths, inline code, Markdown links (including reference-style links) and file URLs use the capitalization from the workspace, even when the file list is incomplete. A backslash in `chapters\_main.tex#L7C3` separates the folder from the filename. This reference opens line 7 and copies as `chapters/_main.tex:7:3`. The folder is preserved even when Markdown escapes the line, column or range markers, as in `chapters\_main.tex\:7\:3` or `chapters\_main.tex\#L7\-L10`. A Markdown link without a line number, such as `[chapter](chapters\_main.tex)`, opens the same file at line 1. In a link such as `[chapter](D&amp;E\_main.tex)`, Papilot reads `&amp;` as `&` and opens `D&E/_main.tex`.
 
-When a reply uses Markdown image syntax for a project file and line, the image label opens that location. For example, `![Figure][a]` with the definition `[a]: chapters/_main.tex:7` gives **Figure** the same navigation and copy actions as a regular source reference.
-
-If a reply uses Markdown image syntax for a source location, such as `![chapter](chapters/main.tex:7)`, click the image label to open the reference. Chat does not load the image.
+For Markdown images that point to a source location, click the image label to open the file. Both `![Figure](chapters/main.tex:7)` and `![Figure][a]` with the definition `[a]: chapters/main.tex:7` open line 7 without loading an image.
 
 ### Built-in skills
 
