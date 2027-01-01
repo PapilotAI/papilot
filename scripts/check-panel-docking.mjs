@@ -592,7 +592,7 @@ try {
   [popup] = await Promise.all([page.waitForEvent('popup'), choose(home, 'Open in a new window')]);
   await page.getByRole('button', { name: /^Library/ }).first().click();
   await expect.poll(() => popup.isClosed()).toBe(true);
-  await page.getByRole('button', { name: /^Manuscript/ }).first().click();
+  await page.getByRole('group', { name: 'Papers and library' }).getByRole('button', { name: 'Papers', exact: true }).click();
   await expect(home).toHaveAttribute('data-dock', 'left');
 
   // Narrowed to one panel, the page closes the group's window and shows its
