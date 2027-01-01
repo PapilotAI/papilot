@@ -218,6 +218,12 @@ test('a task build is placed in a worktree file whose line endings alone differ 
     const compiled = { pdf: path.join(build, 'paper.pdf'), root: build, sourceDir: '' };
     fs.writeFileSync(path.join(worktree, 'main.tex'), 'First line.\r\nSecond line.\r\n');
     assert.deepEqual(await placeCompiledSource(reader, compiled, 'main.tex', 1, 2, 0, undefined, worktree), { place });
+    const markdown = { ...compiled, pdf: path.join(build, 'main.md') };
+    fs.writeFileSync(markdown.pdf, '# Intro');
+    fs.writeFileSync(path.join(worktree, 'main.md'), '# Intro');
+    assert.deepEqual(await placeCompiledSource(reader, markdown, 'main.md', 0, 1, undefined, undefined, worktree), { place: null, markdown: true });
+    fs.writeFileSync(path.join(worktree, 'main.md'), '# Changed');
+    assert.deepEqual(await placeCompiledSource(reader, markdown, 'main.md', 0, 1, undefined, undefined, worktree), { place: null, stale: true });
     const locate = (text: string) => placeCompiledSource(reader, compiled, 'main.tex', 1, 2, 0, undefined, worktree, revision(Buffer.from(text)));
     assert.deepEqual(await locate('First line.\r\nSecond line.\r\n'), { place });
     assert.deepEqual(await locate('Earlier version.\r\n'), { place: null, stale: true });
@@ -269,12 +275,9 @@ test('non-ASCII project paths round-trip through PDF click, save, and forward so
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root }).toString().trim();
   const manuscripts = new Manuscripts(), chapter = path.join(root, '章节', '小.tex');
   async function settled() {
-    for (let attempt = 0; attempt < 1200; attempt++) {
-      const { build } = await manuscripts.state('paper-unicode', root);
-      if (build.status !== 'building') return build;
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    throw new Error('Compilation did not finish');
+    await manuscripts.state('paper-unicode', root);
+    await manuscripts.waitForBuilds();
+    return (await manuscripts.state('paper-unicode', root)).build;
   }
   try {
     fs.mkdirSync(path.join(root, '章节'), { recursive: true });

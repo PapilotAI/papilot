@@ -12,6 +12,7 @@ await server.listen({ host: '127.0.0.1', port: 0 });
 const origin = `http://127.0.0.1:${server.server.address().port}`;
 const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
 const missing = { installed: false, connected: false, authenticated: false, account: null, error: null, models: [] };
+const agySignedOut = 'Antigravity is not signed in on this host. Run agy to sign in, then select Refresh.';
 const errors = [];
 fs.mkdirSync('test-results', { recursive: true });
 async function checkIcon(icon) {
@@ -46,7 +47,7 @@ try {
   for (const [width, dark, language] of [[1280, false, 'en'], [390, true, 'en'], [390, false, 'zh-CN']]) {
     const context = await browser.newContext({ locale: 'en-US', viewport: { width, height: 900 }, colorScheme: dark ? 'dark' : 'light', hasTouch: width < 600 });
     const state = { version: 'test', csrf: 'fixture', projects: [], tasks: [], requests: [], runtime: missing,
-      runtimes: { codex: missing, papilot: { ...missing, installed: true, connected: true }, qoder: missing, codebuddy: missing, workbuddy: missing, zcode: missing, omp: missing } };
+      runtimes: { codex: missing, papilot: { ...missing, installed: true, connected: true }, antigravity: { ...missing, installed: true, connected: true, error: agySignedOut }, qoder: missing, codebuddy: missing, workbuddy: missing, zcode: missing, omp: missing } };
     await context.addInitScript(language => { localStorage.setItem('papilot:language', language); localStorage.setItem('papilot:setup-seen', '1'); }, language);
     await context.route('**/api/**', route => {
       const pathname = new URL(route.request().url()).pathname;
@@ -88,6 +89,17 @@ try {
       await page.screenshot({ path: `test-results/${id}-setup-${width}-${language}.png`, animations: 'disabled' });
       await expect(card.locator('button')).toHaveAttribute('aria-current', 'true');
     }
+    // A signed-out agent asks for a sign-in, and explains it once.
+    const antigravity = page.locator('[data-agent="antigravity"]'), signedOut = page.locator('.runtime-agent-detail');
+    await expect(antigravity).toHaveAttribute('data-availability', 'signin');
+    await expect(antigravity.locator('.diagnostic-availability')).toHaveText(language === 'en' ? 'Sign-in required' : '需要登录');
+    await antigravity.locator('button').click();
+    await expect(signedOut.locator('.runtime-agent-command')).toHaveText('agy');
+    await signedOut.locator('.runtime-agent-detection summary').click();
+    await expect(signedOut.getByText(language === 'en' ? agySignedOut : 'Antigravity 尚未在此主机上登录。请运行 agy 登录，然后选择“刷新”。', { exact: true })).toHaveCount(1);
+    await expect(signedOut).toContainText(language === 'en' ? 'Sign in as the user running Papilot, then select Refresh.' : '请使用运行 Papilot 的用户登录，然后选择“刷新”。');
+    await signedOut.locator('.runtime-agent-header').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `test-results/antigravity-signed-out-${width}-${language}.png`, animations: 'disabled' });
     await page.locator('[data-agent="codebuddy"] button').click();
     await page.locator('.runtime-agent-help .runtime-setup-actions button').click();
     await expect(page.locator('[data-agent="codebuddy"]')).toHaveAttribute('data-availability', 'ready');

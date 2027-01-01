@@ -143,7 +143,9 @@ function collectCellParts(node: Node, plain: string[], markdown: string[], latex
     if (child.nodeType !== 1) continue;
     const element = child as Element;
     const tag = element.tagName.toUpperCase();
-    if (tag === 'SCRIPT' || tag === 'STYLE' || (tag === 'BUTTON' && !element.classList?.contains('file-reference'))) continue;
+    if (tag === 'SCRIPT' || tag === 'STYLE' || element.getAttribute('role') === 'status') continue;
+    // Both kinds of file reference render their Markdown label inside a button.
+    if (tag === 'BUTTON' && !element.classList.contains('file-reference') && !element.classList.contains('reference-copy-only')) continue;
     if (element.classList?.contains('katex')) {
       const tex = element.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim();
       if (tex) {
@@ -456,18 +458,25 @@ export function serializeTableToLatex(input: TableData | Element): string {
   return lines.join('\n');
 }
 
-function csvField(value: string): string {
+function delimitedField(value: string, delimiter: string): string {
   const singleLine = value.replace(/\r\n/g, '\n');
-  return /[",\n\r\u2028\u2029]/.test(singleLine) || singleLine !== singleLine.trim()
+  return singleLine.includes(delimiter) || /["\n\r\u2028\u2029]/.test(singleLine) || singleLine !== singleLine.trim()
     ? `"${singleLine.replaceAll('"', '""')}"`
     : singleLine;
 }
 
-export function serializeTableToCsv(input: TableData | Element): string {
+function serializeDelimitedTable(input: TableData | Element, delimiter: ',' | '\t'): string {
   const { headerRows, bodyRows } = expandTableGrid(resolveTableData(input));
   const rows = [...headerRows, ...bodyRows];
-  if (rows.length === 0) return '';
-  return rows.map(row => row.map(slot => csvField(slot.text)).join(',')).join('\n');
+  return rows.map(row => row.map(slot => delimitedField(slot.text, delimiter)).join(delimiter)).join('\n');
+}
+
+export function serializeTableToCsv(input: TableData | Element): string {
+  return serializeDelimitedTable(input, ',');
+}
+
+export function serializeTableToTsv(input: TableData | Element): string {
+  return serializeDelimitedTable(input, '\t');
 }
 
 // Inline and theme-independent styles so pasted HTML reads cleanly in docs/email
@@ -643,7 +652,7 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
   for (let current = walker.nextNode(); current; current = walker.nextNode()) {
     const textNode = current as Text;
     const parent = textNode.parentElement;
-    if (!parent || parent.closest('.katex-mathml, script, style, [hidden]')) continue;
+    if (!parent || parent.closest('.katex-mathml, script, style, [hidden], [role="status"]')) continue;
     const style = view.getComputedStyle(parent);
     if (style.display === 'none' || style.visibility !== 'visible') continue;
     const data = textNode.data;
