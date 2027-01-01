@@ -1,0 +1,4 @@
+{
+  "error": "This version of the share already has a different PDF.",
+  "code": "upload_conflict"
+}

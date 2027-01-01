@@ -1,0 +1,31 @@
+{
+  "kind": "delete",
+  "page": 0,
+  "rect": [
+    0.1,
+    0.2,
+    0.9,
+    0.25
+  ],
+  "rects": [
+    [
+      0.1,
+      0.2,
+      0.9,
+      0.25
+    ],
+    [
+      0.1,
+      0.25,
+      0.4,
+      0.3
+    ]
+  ],
+  "quote": "",
+  "body": "",
+  "commentId": "cmt_dddddddddddddddddddd",
+  "participantId": "prt_cccccccccccccccccccc",
+  "version": 1,
+  "sentAt": "2026-12-04T17:05:00.000Z",
+  "deleted": true
+}

@@ -190,6 +190,14 @@ export function previewKey(buildKey: string, pdfPath: string, buildRoot?: string
   const target = (buildRoot && relativeBuildPath(buildRoot, pdfPath)) || pdfPath;
   return createHash('sha256').update(`${buildKey}:${target}`).digest('hex').slice(0, 16);
 }
+/** A compiled PDF and what locating a mark on it reads; `cache` and `folder` name its build in a build cache. */
+export interface KeptBuild { pdf: string; root?: string; cwd?: string; sourceDir?: string; document?: string; cache?: string; folder?: string }
+// A build is named by its folder below cache/builds, however the path is
+// spelled (a link such as /var, or a short Windows name).
+function cacheFolder(file: string): { cache: string; folder: string } | undefined {
+  const parts = path.resolve(file).split(path.sep), at = parts.lastIndexOf('builds');
+  return at > 0 && parts[at - 1] === 'cache' && parts[at + 1] ? { cache: parts.slice(0, at + 1).join(path.sep), folder: parts[at + 1] } : undefined;
+}
 const legacyPreviewKey = (buildKey: string, pdfPath: string) => createHash('sha256').update(buildKey + pdfPath).digest('hex').slice(0, 16);
 
 const exec = promisify(execFile);
@@ -1075,6 +1083,40 @@ export class Manuscripts extends EventEmitter {
     return shown && fs.existsSync(shown.pdf) ? shown : null;
   }
 
+  /**
+   * Where the PDF named `key` is kept: what locating a mark on it reads and,
+   * for a build in the paper's build cache, that cache and the build's folder
+   * in it. A share link records this for the PDF it shares.
+   */
+  keptBuild(projectId: string, key: string): KeptBuild | null {
+    const shown = this.shownBuild(projectId, key);
+    if (!shown) return null;
+    const cached = cacheFolder(shown.root ?? shown.pdf);
+    return { pdf: shown.pdf, ...(shown.root ? { root: shown.root } : {}), ...(shown.cwd ? { cwd: shown.cwd } : {}), ...(shown.sourceDir ? { sourceDir: shown.sourceDir } : {}),
+      ...(shown.document ? { document: shown.document } : {}), ...cached };
+  }
+  /** The build cache of the paper in this folder. */
+  async buildCache(root: string) {
+    return path.join((await engine()).stateOf(root), 'cache/builds');
+  }
+  /** Makes a kept build known again, as after a restart, while its PDF is still there. */
+  recall(projectId: string, key: string, build: KeptBuild) {
+    if (!this.shownBuild(projectId, key) && fs.existsSync(build.pdf)) this.remember(projectId, key, build.pdf, build.root, build.sourceDir, build.document, build.cwd);
+  }
+  /** Records the build folders that share links still need, which every cleanup of the cache keeps. */
+  async keepShared(cache: string, folders: Iterable<string>) {
+    await (await engine()).pinBuilds(cache, folders, 'share');
+  }
+  /**
+   * Where marks made on earlier PDFs sit in `pdf`, in order, by the rule that
+   * shows a note on a newer build (`reanchor`); null for a mark whose place is
+   * not proven. `quote` is the text its own PDF has under the mark. A share
+   * link places its reviewers' comments on its latest version with this.
+   */
+  placeMarks(pdf: string, marks: { previous: string; page: number; rect: Rect; rects?: Rect[]; quote: string }[]) {
+    return this.pdfReader.place(pdf, marks.map(({ previous, ...mark }) => ({ note: mark as Annotation, previous })));
+  }
+
   // Demo previews live outside the compiler cache. Register their persisted
   // identities on every startup so notes from before Git installation can
   // still be placed, even after the app has restarted or the paper was edited.
@@ -1563,11 +1605,9 @@ export class Manuscripts extends EventEmitter {
         && this.hasTasks?.(projectId) !== false) return;
       const keep = new Set<string>(), notes = new Set(this.noteKeys?.(projectId) ?? []);
       // A version shown only for comparison is remembered by its PDF alone.
-      // The build is named by its folder below cache/builds, however the
-      // path is spelled (a link such as /var, or a short Windows name).
       for (const { root, pdf } of this.shown.values()) {
-        const parts = path.resolve(root ?? pdf).split(path.sep), at = parts.lastIndexOf('builds');
-        if (at > 0 && parts[at - 1] === 'cache' && parts[at + 1]) keep.add(parts[at + 1]);
+        const folder = cacheFolder(root ?? pdf)?.folder;
+        if (folder) keep.add(folder);
       }
       if (notes.size)
         for (const entry of await fs.promises.readdir(cache, { withFileTypes: true }).catch(() => [])) {

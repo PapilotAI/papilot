@@ -3,7 +3,7 @@ import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayou
 import '../../engine/src/web/legacy-storage.ts';
 import { aiReviewSummary, isFeedbackPrompt } from '../conversation.ts';
 import { noteGroups } from '../note-groups.ts';
-import { readNotesInstructions, type NoteSummary } from '../notes.ts';
+import { authorText, messageNotes, type NoteSummary } from '../notes.ts';
 import { AGENT_IDS, isManualAgent } from '../shared.ts';
 import type { AgentId, Attachment, Author, FeedbackSummary, FollowUpBehavior, PendingRequest, QueuedRunSummary, RuntimeStatus, Skill, Task, TimelineItem } from '../shared.ts';
 import type { ApiMethod } from './api.ts';
@@ -462,8 +462,8 @@ export function createConversation(api: ConversationApi) {
   function UserMessage({ item, agent, onRevealChat, groupedWithPrevious, groupedWithNext, continuesSteer, editDisabled = false, onEditMessage }: { item: TimelineItem; agent: string; onRevealChat?: (note: NoteSummary) => void } & UserMessageRowOptions) {
     const sender = senderOf(item.meta?.author);
     const speaker = sender.mine ? 'You' : sender.name;
-    const notes = item.meta?.notes || readNotesInstructions(item.text);
-    if (notes) return <NotesMessage item={item} notes={notes} onRevealChat={onRevealChat} groupedWithPrevious={groupedWithPrevious} groupedWithNext={groupedWithNext} continuesSteer={continuesSteer} editDisabled={editDisabled} onEditMessage={onEditMessage}/>;
+    const notes = messageNotes(item);
+    if (notes.length) return <NotesMessage item={item} notes={notes} onRevealChat={onRevealChat} groupedWithPrevious={groupedWithPrevious} groupedWithNext={groupedWithNext} continuesSteer={continuesSteer} editDisabled={editDisabled} onEditMessage={onEditMessage}/>;
     const { skill, feedback, sendsFeedback, build, attachments, browserResources } = item.meta || {};
     const intent = resolveUserMessageIntent(item);
     const copyableText = extractUserCopyText(item);
@@ -493,7 +493,7 @@ export function createConversation(api: ConversationApi) {
     const hasBubbleContent = Boolean(item.text?.trim() || skill || feedback || browserResources?.length || others.length);
     const mediaOnly = images.length > 0 && !hasBubbleContent;
     const mediaAboveText = images.length > 0 && hasBubbleContent;
-    const canEdit = Boolean(onEditMessage && (item.text.trim() || skill));
+    const canEdit = Boolean(onEditMessage && (authorText(item) || skill));
     if (mediaOnly) {
       return <article className="message user message-media-only" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} data-grouped-prev={groupedWithPrevious ? 'true' : undefined} data-grouped-next={groupedWithNext ? 'true' : undefined} aria-label={senderLabel(sender, item.createdAt)}>
         <SenderName sender={sender}/>

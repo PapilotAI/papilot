@@ -1,4 +1,5 @@
-import type { BrowserResourceInput, FollowUpBehavior, NoteSummary, ReviewSummary } from '../shared.ts';
+import type { Annotation, BrowserResourceInput, FollowUpBehavior, NoteSummary, ReviewSummary } from '../shared.ts';
+import { canonicalGroup, type GroupInstructions } from '../note-groups.ts';
 import { requestId } from './request-id.ts';
 import { sendsMessage as baseSendsMessage } from '../../engine/src/web/send-key.ts';
 import { loadSendKeyPreference, type SendKeyPreference } from './send-key-preferences.ts';
@@ -235,4 +236,14 @@ export function taskTitle(text: string) {
   if (line.length <= 80) return line;
   const cut = line.slice(0, 80), space = cut.lastIndexOf(' ');
   return (space > 40 ? cut.slice(0, space) : cut).replace(/[\s,.;:]+$/, '') + '…';
+}
+
+// A task made from one note is titled by the author's words on it: its comment
+// or its color group's instruction. A reviewer's comment never names the task,
+// since the title reaches later prompts such as commit messages; '' leaves the
+// caller's neutral title.
+export function noteTitle(note: Pick<Annotation, 'author' | 'comment' | 'group'>, groupInstructions: GroupInstructions) {
+  const instruction = (note.group && groupInstructions[canonicalGroup(note.group)]) || '';
+  if (note.author?.kind === 'guest') return instruction && taskTitle(instruction);
+  return taskTitle(note.comment || instruction);
 }
