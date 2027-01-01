@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AntigravityAgent, ClaudeAgent, GlmAgent, findExecutable, glmEndpoint, groupModels } from '../src/server/agents.ts';
+import { ClaudeText } from '../src/server/claude-text.ts';
 import { runWorkflowHelper } from '../src/server/collaboration.ts';
 import { CursorAgent, helpersBesideSdk, type CursorSdk } from '../src/server/cursor.ts';
 import { isAgyCatalogTimeout, listAgyModels, parseAgyModels } from '../bin/agy-cli.mjs';
@@ -320,6 +321,128 @@ for (const [current, expected] of [['claude-haiku-5-5', 'haiku'], ['custom-model
   });
 }
 
+test('Claude redacts private failed tool results even without a permission callback', async () => {
+  const fake = fakeClaude(async function* () {
+    for (const id of ['secret', 'isSecret']) {
+      const input = { questions: [{ question: 'Key?', [id]: true }] };
+      yield { type: 'assistant', message: { id, content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input }] } };
+      yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'private-value' }] } };
+    }
+    yield { type: 'assistant', message: { id: 'check', content: [
+      { type: 'tool_use', id: 'verify', name: 'mcp__example__verify', input: { query: 'private-value' } },
+    ] } };
+    yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'verify', is_error: true, content: 'Invalid token: private-value' }] } };
+  });
+  const agent = new ClaudeAgent(fake.load, () => null);
+  try {
+    await agent.start();
+    const seen = events(agent);
+    const { thread } = await agent.request('thread/start', { cwd: '/work' });
+    await agent.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: 'Edit' }] });
+    assert.equal((await completed(seen)).status, 'completed');
+    assert.deepEqual(seen.filter(event => event.method === 'item/completed').map(event => event.params.item.status), ['failed', 'failed', 'failed']);
+    assert.doesNotMatch(JSON.stringify(seen), /private-value/);
+  } finally { agent.close(); }
+});
+
+for (const duplicate of ['id', 'question'] as const) {
+  test(`Claude denies duplicate ${duplicate === 'id' ? 'question IDs' : 'prompts'} before asking the author`, async () => {
+    const first = { id: 'one', header: 'Intro', question: 'Revise this?' };
+    const second = { id: 'two', header: 'Proof', question: 'Change this?', [duplicate]: first[duplicate] };
+    let reply: any;
+    const fake = fakeClaude(async function* (options) {
+      reply = await options.canUseTool('AskUserQuestion', { questions: [first, second] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+    });
+    const agent = new ClaudeAgent(fake.load, () => null);
+    try {
+      await agent.start();
+      const seen = events(agent), shown: unknown[] = [];
+      agent.on('request', request => {
+        shown.push(request);
+        agent.respond(request.id, { answers: { 0: { answers: ['Keep'] }, 1: { answers: ['Revise'] } } });
+      });
+      const { thread } = await agent.request('thread/start', { cwd: '/work' });
+      await agent.request('turn/start', { threadId: thread.id });
+      assert.equal((await completed(seen)).status, 'completed');
+      assert.equal(reply.behavior, 'deny', JSON.stringify(reply));
+      assert.deepEqual(shown, []);
+    } finally { agent.close(); }
+  });
+}
+
+test('Claude keeps declared privacy across missing, changed and reordered callback fields', async () => {
+  const name = { question: 'Name?' };
+  const fake = fakeClaude(async function* (options) {
+    for (const flag of ['secret', 'isSecret']) {
+      const key = { id: 'key', header: 'Token', question: 'Key?', [flag]: true };
+      const cases = [
+        [name, { id: 'key', question: 'Changed?' }],
+        [name, { header: 'Token', question: 'Changed?', [flag]: false }],
+        [name, { question: 'Key?' }],
+        [{ question: 'Changed?' }, name],
+        [{ question: 'Key?' }, {}],
+        [name, { question: 'Renamed?' }, { question: 'New?' }],
+        [{ question: 'First?', header: 'Token' }, name, { question: 'Second?', header: 'Token' }, { question: 'New?' }],
+      ];
+      for (const [index, questions] of cases.entries()) {
+        const id = flag + index;
+        yield { type: 'assistant', message: { id, content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input: { questions: [key, name] } }] } };
+        await options.canUseTool('AskUserQuestion', { questions }, { signal: new AbortController().signal, toolUseID: id });
+      }
+    }
+  });
+  const agent = new ClaudeAgent(fake.load, () => null);
+  try {
+    await agent.start();
+    const seen = events(agent), privacy: boolean[][] = [];
+    agent.on('request', request => {
+      privacy.push(request.params.questions.map((q: any) => Boolean(q.isSecret)));
+      agent.respond(request.id, { answers: {} });
+    });
+    const { thread } = await agent.request('thread/start', { cwd: '/work' });
+    await agent.request('turn/start', { threadId: thread.id });
+    assert.equal((await completed(seen)).status, 'completed');
+    const expected = [[false, true], [false, true], [false, true], [true, false], [true, true], [false, true, true], [true, false, true, true]];
+    assert.deepEqual(privacy, [...expected, ...expected]);
+  } finally { agent.close(); }
+});
+
+for (const source of ['top-level', 'canUseTool only', 'subagent']) {
+  test(`Claude forwards failed tool diagnostics without echoing secret answers or successful output (${source})`, async () => {
+    const parent = source === 'subagent' ? 'delegate' : null;
+    const fake = fakeClaude(async function* (options) {
+      for (const id of ['ask', 'secret', 'isSecret', 'success']) {
+        const input = { questions: [{ question: 'Which section?', secret: id === 'secret', isSecret: id === 'isSecret' }] };
+        if (source !== 'canUseTool only') yield { type: 'assistant', parent_tool_use_id: parent, message: { id, content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input }] } };
+        const result = await options.canUseTool('AskUserQuestion', input, { signal: new AbortController().signal, toolUseID: id });
+        const text = id === 'ask' ? 'Could not deliver answer' : result.updatedInput.answers['Which section?'];
+        yield { type: 'user', parent_tool_use_id: parent, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: id !== 'success', content: [{ type: 'text', text }] }] } };
+      }
+    });
+    const agent = new ClaudeAgent(fake.load, () => null);
+    try {
+      await agent.start();
+      const seen = events(agent), requests: any[] = [];
+      agent.on('request', request => {
+        requests.push(request);
+        agent.respond(request.id, { answers: { 0: { answers: ['private-value'] } } });
+      });
+      const { thread } = await agent.request('thread/start', { cwd: '/work' });
+      await agent.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: 'Edit' }] });
+      assert.equal((await completed(seen)).status, 'completed');
+      const items = seen.filter(event => event.method === 'item/completed').map(event => event.params.item);
+      assert.deepEqual(items.map(item => [item.id, item.text, item.status, item.detail]), [
+        ['ask', 'AskUserQuestion', 'failed', 'Could not deliver answer'],
+        ['secret', 'AskUserQuestion', 'failed', undefined],
+        ['isSecret', 'AskUserQuestion', 'failed', undefined],
+        ['success', 'AskUserQuestion', 'completed', undefined],
+      ]);
+      assert.deepEqual(requests.map(request => request.params.questions[0].isSecret), [undefined, true, true, undefined]);
+      assert.doesNotMatch(JSON.stringify(seen), /private-value/);
+    } finally { agent.close(); }
+  });
+}
+
 test('Claude turns use the local Claude Code login, resume their session, and report items, approvals and usage', async () => {
   const fake = fakeClaude(async function* (options) {
     yield { type: 'system', subtype: 'init', session_id: options.sessionId || options.resume, effort: 'xhigh' };
@@ -328,7 +451,7 @@ test('Claude turns use the local Claude Code login, resume their session, and re
     yield { type: 'assistant', parent_tool_use_id: null, session_id: 's', message: { id: 'm1', content: [{ type: 'text', text: 'Checking.' }, { type: 'tool_use', id: 'tool-1', name: 'Bash', input: { command: 'latexmk main.tex' } }, { type: 'tool_use', id: 'tool-2', name: 'Read', input: { file_path: '/work/main.tex' } }] } };
     // An unsandboxed command asks for approval; a question asks the user.
     const decision = await options.canUseTool('Bash', { command: 'rm -rf build' }, { signal: new AbortController().signal, title: 'Claude wants to run rm -rf build' });
-    const answer = await options.canUseTool('AskUserQuestion', { questions: [{ question: 'Which section?', header: 'Scope', options: [{ label: 'Intro', description: '' }, { label: 'Model', description: '' }] }] }, { signal: new AbortController().signal });
+    const answer = await options.canUseTool('AskUserQuestion', { questions: [{ question: 'Which section?', header: 'Scope', multiSelect: true, options: [{ label: 'Intro', description: '' }, { label: 'Model', description: '' }] }] }, { signal: new AbortController().signal, toolUseID: 'ask-1' });
     yield { type: 'user', parent_tool_use_id: null, session_id: 's', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'Output written', is_error: false }, { type: 'tool_result', tool_use_id: 'tool-2', content: [{ type: 'text', text: 'file' }], is_error: false }] } };
     yield { type: 'rate_limit_event', session_id: 's', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.42, resetsAt: 1_800_000_000 } };
     yield { type: 'assistant', parent_tool_use_id: null, session_id: 's', message: { id: 'm2', content: [{ type: 'text', text: `Done: ${decision.behavior}, ${answer.updatedInput.answers['Which section?']}.` }] } };
@@ -353,7 +476,7 @@ test('Claude turns use the local Claude Code login, resume their session, and re
   assert.deepEqual((await agent.request('model/list')).data.map((m: any) => [m.model, m.isDefault, m.supportedReasoningEfforts.length]), [['opus', true, 2], ['haiku', false, 1]]);
   await assert.rejects(agent.request('account/rateLimits/read'), /not reported usage/);
   const seen = events(agent), requests: any[] = [];
-  agent.on('request', request => { requests.push(request); setImmediate(() => agent.respond(request.id, request.method === 'item/tool/requestUserInput' ? { answers: { 0: { answers: ['Intro'] } } } : { decision: 'decline' })); });
+  agent.on('request', request => { requests.push(request); setImmediate(() => agent.respond(request.id, request.method === 'item/tool/requestUserInput' ? { answers: { 0: { answers: ['Intro', 'Model'] } } } : { decision: 'decline' })); });
   const { thread } = await agent.request('thread/start', { cwd: '/work', developerInstructions: 'Only edit the worktree.', model: 'opus' });
   await agent.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: 'Fix the build.' }], cwd: '/work', effort: 'high' });
   assert.equal((await completed(seen)).status, 'completed');
@@ -365,8 +488,10 @@ test('Claude turns use the local Claude Code login, resume their session, and re
   assert.deepEqual(options.settingSources, ['project']);
   assert.deepEqual(requests.map(r => [r.method, r.params.command || r.params.questions?.[0].question]), [['item/commandExecution/requestApproval', 'rm -rf build'], ['item/tool/requestUserInput', 'Which section?']]);
   assert.equal(requests[0].params.reason, 'Claude wants to run rm -rf build');
+  assert.equal(requests[1].params.questions[0].multiSelect, true);
+  assert.equal(requests[1].params.itemId, 'ask-1', 'names the tool call that asked');
   const items = seen.filter(e => e.method === 'item/completed').map(e => e.params.item);
-  assert.deepEqual(items.map(item => [item.type, item.text || item.command || item.status]), [['agentMessage', 'Checking.'], ['commandExecution', 'latexmk main.tex'], ['toolCall', 'Read /work/main.tex'], ['agentMessage', 'Done: deny, Intro.']]);
+  assert.deepEqual(items.map(item => [item.type, item.text || item.command || item.status]), [['agentMessage', 'Checking.'], ['commandExecution', 'latexmk main.tex'], ['toolCall', 'Read /work/main.tex'], ['agentMessage', 'Done: deny, Intro, Model.']]);
   assert.equal(items[1].aggregatedOutput, 'Output written');
   assert.deepEqual(seen.filter(e => e.method === 'item/agentMessage/delta').map(e => [e.params.itemId, e.params.delta]), [['m1:0', 'Checking.']]);
   // Usage comes from the turn's rate limit events; the model's default effort from its init message.
@@ -1052,6 +1177,205 @@ for (const platform of ['win32', 'darwin', 'linux'] as const) test(`Claude print
       }
     }
   } finally { agent.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Claude keeps reply and diagnostic identities separate across reused and replayed envelopes', () => {
+  const texts = new ClaudeText();
+  const reply = texts.complete('msg', 0, 'Done.', 'same').id;
+  const error = texts.complete('msg', 0, 'Done.', 'same', true).id;
+  assert.notEqual(error, reply);
+  assert.equal(texts.complete('msg', 0, 'Done.', 'same', true).id, error);
+  assert.equal(texts.complete('msg', 0, 'Done.', 'same').id, reply);
+  const plain = texts.complete('msg', 0, 'Next.').id;
+  const diagnostic = texts.complete('msg', 0, 'Next.', undefined, true).id;
+  assert.equal(new Set([reply, error, plain, diagnostic]).size, 4);
+});
+
+test('Claude deduplicates diagnostic-first replays only within the same kind', () => {
+  for (const uuid of [undefined, 'shared']) {
+    const texts = new ClaudeText();
+    const error = texts.complete('msg', 0, 'Done.', uuid, true).id;
+    const reply = texts.complete('msg', 0, 'Done.', uuid).id;
+    assert.notEqual(reply, error);
+    assert.equal(texts.complete('msg', 0, 'Done.', uuid, true).id, error);
+    assert.equal(texts.complete('msg', 0, 'Done.', uuid).id, reply);
+    assert.notEqual(texts.complete('msg', 0, 'Next.').id, reply);
+  }
+});
+
+test('Claude buffers leading whitespace until content arrives and discards blank finals', () => {
+  const texts = new ClaudeText();
+  texts.current = 'msg';
+  assert.equal(texts.delta(1, '\n').delta, '');
+  texts.discardBlank('msg', 0);
+  assert.deepEqual([...texts.pendingIds('msg')], []);
+  assert.equal(texts.delta(1, '  ').delta, '');
+  assert.equal(texts.delta(1, 'Done').delta, '  Done');
+  assert.equal(texts.delta(1, '\n').delta, '\n');
+});
+
+test('Claude UUID replays leave the reused stream for its own final', () => {
+  const texts = new ClaudeText();
+  texts.current = 'msg';
+  const first = texts.delta(0, 'Done.').id;
+  assert.deepEqual(texts.complete('msg', 0, 'Done.', 'first'), { id: first, replayed: false });
+  const second = texts.delta(0, 'Done').id;
+  assert.deepEqual(texts.complete('msg', 0, 'Done.', 'first'), { id: first, replayed: true });
+  assert.deepEqual([...texts.pendingIds('msg')], [second]);
+  assert.equal(texts.complete('msg', 0, 'Done.', 'second').id, second);
+  assert.deepEqual(texts.complete('msg', 0, 'Done.'), { id: second, replayed: true });
+  assert.deepEqual([...texts.pendingIds('msg')], []);
+});
+
+for (const result of [true, false]) test(`Claude publishes public text immediately and private replies at step and turn completion (result ${result})`, async () => {
+  const fake = fakeClaude(async function* (options) {
+    const reply = (id: string) => ({ type: 'assistant', message: { id, content: [{ type: 'text', text: id }] } });
+    const stream = (id: string) => [
+      { type: 'stream_event', event: { type: 'message_start', message: { id } } },
+      { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: id } } },
+      reply(id),
+    ];
+    yield* stream('Public');
+    assert.deepEqual(messages(), ['Public']);
+    await options.canUseTool('AskUserQuestion', { questions: [{ question: 'Key?', secret: true }] }, { signal: new AbortController().signal, toolUseID: 'ask' });
+    yield* stream('Checking');
+    assert.deepEqual(messages(), ['Public']);
+    yield { type: 'assistant', message: { id: 'tool', content: [{ type: 'tool_use', id: 'read', name: 'Read', input: { file_path: 'main.tex' } }] } };
+    assert.deepEqual(messages(), ['Public', 'Checking']);
+    yield reply('Done');
+    assert.deepEqual(messages(), ['Public', 'Checking']);
+    if (result) {
+      yield { type: 'result', subtype: 'success', is_error: false };
+      assert.deepEqual(messages(), ['Public', 'Checking', 'Done']);
+    }
+  });
+  const agent = new ClaudeAgent(fake.load, () => null);
+  const seen = events(agent);
+  const messages = () => seen.filter(e => e.method === 'item/completed' && e.params.item.type === 'agentMessage').map(e => e.params.item.text);
+  try {
+    agent.on('request', request => agent.respond(request.id, { answers: { 0: { answers: ['private-fixture'] } } }));
+    const { thread } = await agent.request('thread/start', { cwd: '/work' });
+    await agent.request('turn/start', { threadId: thread.id });
+    const turn = await completed(seen);
+    assert.equal(turn.status, 'completed', turn.error?.message);
+    assert.deepEqual(messages(), ['Public', 'Checking', 'Done']);
+    assert.deepEqual(seen.filter(e => e.method === 'item/agentMessage/delta').map(e => e.params.delta), ['Public']);
+  } finally { agent.close(); }
+});
+
+for (const timing of ['delayed', 'replayed', 'interrupted', 'error']) test(`Claude withholds private diagnostics across question declarations (${timing})`, async () => {
+  const fake = fakeClaude(async function* (options) {
+    const questions = [{ question: 'Key?', secret: true }];
+    const declaration = { type: 'assistant', message: { id: 'question', content: [
+      { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions } },
+    ] } };
+    if (timing === 'replayed') yield declaration;
+    await options.canUseTool('AskUserQuestion', { questions }, { signal: new AbortController().signal, toolUseID: 'ask' });
+    const text = 'Rejected private-fixture';
+    yield { type: 'assistant', message: { id: 'diagnostic', content: [{ type: 'text', text }] } };
+    if (timing === 'interrupted') { options.abortController.abort(); return; }
+    if (timing === 'error') {
+      yield { type: 'assistant', error: 'invalid_request', message: { id: 'failure', content: [
+        { type: 'tool_use', name: 'Read', id: 'read', input: {} },
+      ] } };
+    } else yield declaration;
+    yield { type: 'result', subtype: 'success', is_error: true, result: text };
+  });
+  const agent = new ClaudeAgent(fake.load, () => null);
+  const seen = events(agent);
+  try {
+    agent.on('request', request => agent.respond(request.id, { answers: { 0: { answers: ['private-fixture'] } } }));
+    const { thread } = await agent.request('thread/start', { cwd: '/work' });
+    await agent.request('turn/start', { threadId: thread.id });
+    assert.equal((await completed(seen)).status, timing === 'interrupted' ? 'interrupted' : 'failed');
+    assert.doesNotMatch(JSON.stringify(seen), /private-fixture/);
+  } finally { agent.close(); }
+});
+
+test('Claude settles a shorter repeated prefix at stop, preserving the streamed identity', () => {
+  const texts = new ClaudeText();
+  texts.startMessage('msg');
+  texts.complete('msg', 0, 'Done.');
+  assert.equal([...texts.takeReplies()].length, 1);
+  const id = texts.delta(2, '  Done').id;
+  texts.complete('msg', 0, 'Done.');
+  assert.deepEqual([...texts.takeReplies()], []);
+  texts.blockBoundary(2, true);
+  assert.deepEqual([...texts.pendingIds('msg')], []);
+  assert.deepEqual([...texts.takeReplies()].map(row => [row.id, row.text]), [[id, 'Done.']]);
+});
+
+test('Claude masks sibling blocks and compact diagnostic envelopes, preserving independent replies', () => {
+  const texts = new ClaudeText();
+  const group = Symbol();
+  const first = texts.complete('msg', 0, 'Invalid answer', undefined, false, group).id;
+  const second = texts.complete('msg', 1, 'private-fixture', undefined, false, group).id;
+  texts.complete('msg', 0, 'Checked.');
+  const third = texts.complete('next', 0, 'Rejected ', 'a').id;
+  const fourth = texts.complete('next', 0, 'private-fixture', 'b').id;
+  assert.deepEqual([...texts.terminalReplies(['Invalid answer', 'Rejected private-fixture'])], [first, second, third, fourth]);
+});
+
+test('Claude leaves an open exact repeat pending until the stopped block has its own compact final', () => {
+  const texts = new ClaudeText();
+  texts.startMessage('msg');
+  const first = texts.delta(1, 'Done.').id;
+  texts.blockBoundary(1, true);
+  texts.complete('msg', 0, 'Done.');
+  const next = texts.delta(2, 'Done.').id;
+  assert.deepEqual(texts.complete('msg', 0, 'Done.'), { id: first, replayed: true });
+  assert.deepEqual([...texts.pendingIds('msg')], [next]);
+  texts.blockBoundary(2, true);
+  assert.deepEqual(texts.complete('msg', 0, 'Done. Next.'), { id: next, replayed: false });
+  assert.deepEqual([...texts.pendingIds('msg')], []);
+});
+
+test('Claude keeps a third stream separate after a UUID-less repeat', () => {
+  for (const boundary of ['start', 'stop', 'message', 'implicit']) {
+    const texts = new ClaudeText();
+    texts.startMessage('msg');
+    const first = texts.delta(1, 'Done.').id;
+    texts.complete('msg', 0, 'Done.');
+    const second = texts.delta(1, 'Done.').id;
+    if (boundary === 'stop') texts.blockBoundary(1, true);
+    texts.complete('msg', 0, 'Done.');
+    if (boundary === 'start') texts.blockBoundary(1, false);
+    if (boundary === 'message') texts.startMessage('msg');
+    const third = texts.delta(1, ' Next.');
+    assert.equal(third.delta, boundary === 'implicit' ? '' : ' Next.');
+    assert.equal(new Set([first, second, third.id]).size, 3);
+    assert.equal(texts.complete('msg', 0, 'Next.').id, third.id);
+    assert.deepEqual([...texts.pendingIds('msg')], []);
+  }
+});
+
+test('Claude retires pending blocks across message IDs without making partials replayable', () => {
+  const texts = new ClaudeText();
+  texts.current = 'other';
+  const other = texts.delta(1, 'Still working').id;
+  texts.current = 'retry';
+  const first = texts.delta(0, 'First').id, second = texts.delta(1, 'Second').id;
+  assert.deepEqual([...texts.retirePending()], [
+    { id: other, text: 'Still working' }, { id: first, text: 'First' }, { id: second, text: 'Second' },
+  ]);
+  assert.deepEqual([...texts.pendingIds('retry')], []);
+  assert.deepEqual([...texts.pendingIds('other')], []);
+  assert.notEqual(texts.complete('retry', 0, 'First', undefined, true).id, first);
+  assert.notEqual(texts.delta(1, 'Done').id, second);
+});
+
+test('Claude keeps successive streams on a reused slot separate through their final envelopes', () => {
+  const texts = new ClaudeText();
+  texts.current = 'msg';
+  const first = texts.complete('msg', 0, 'Done.').id;
+  const second = texts.delta(0, 'N').id;
+  assert.equal(texts.delta(0, 'ext').id, second);
+  assert.equal(texts.complete('msg', 0, 'Next.').id, second); // The final adds punctuation.
+  const third = texts.delta(0, 'Rejected').id;
+  assert.equal(new Set([first, second, third]).size, 3);
+  assert.deepEqual([...texts.pendingIds('msg')], [third]);
+  assert.equal(texts.complete('msg', 0, 'Rejected', 'error', true).id, third);
+  assert.deepEqual([...texts.pendingIds('msg')], []);
 });
 
 for (const transport of ['sdk', 'cli'] as const) test(`Claude ${transport} matches streamed text blocks after thinking to their final messages`, async () => {

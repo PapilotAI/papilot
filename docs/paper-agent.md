@@ -48,7 +48,7 @@ so queueing, approvals, review rounds and pausing stay in `workspace.ts`.
 | `effort` | `setThinkingLevel` (the model's supported levels) |
 | `item/*` notifications | text deltas, tool start/end → `fileChange`, `commandExecution`, `dynamicToolCall` items |
 | approvals | tools await `item/fileChange/requestApproval` or `item/commandExecution/requestApproval` |
-| questions | `ask_author` → `item/tool/requestUserInput` |
+| questions | `ask_author` → `item/tool/requestUserInput`; the answers stay on that line of the conversation |
 | typeset pages, build | `view_pages`/`check_build` → `item/tool/call`, answered by Papilot's view route |
 
 ### Credentials

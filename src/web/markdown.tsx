@@ -1,5 +1,6 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import type { MathPlugins } from './math-plugins.ts';
 import type { HighlightSpan } from './markdown-highlight.ts';
 import { t, useLanguage } from './i18n.ts';
@@ -223,6 +224,19 @@ export function urlTransform(url: string, key = 'href') {
   return /^[a-z][a-z\d+.-]*:/i.test(url) || url.startsWith('//') ? '' : url;
 }
 
+// A label is one run of text: "1. Introduction" is not a list, and a link or
+// a file button cannot sit inside the button or checkbox the label belongs to.
+const BLOCKS = ['blockQuote', 'codeFenced', 'codeIndented', 'definition', 'headingAtx', 'htmlFlow', 'list', 'setextUnderline', 'thematicBreak'];
+function inlineOnly(this: { data: () => object }) {
+  const data = this.data() as { micromarkExtensions?: object[] };
+  (data.micromarkExtensions ??= []).push({ disable: { null: BLOCKS } });
+}
+const inlineComponents: Components = {
+  p: ({ children }) => <>{children}</>,
+  a: ({ children }) => <>{children}</>,
+  img: ({ alt }) => <>{alt}</>,
+};
+
 // Renders agent replies. Raw HTML stays text, only web and mail links open,
 // and mathematics is typeset once KaTeX has loaded (until then it shows as written).
 export const MarkdownView = memo(function MarkdownView({ text, math, streaming = false }: { text: string; math?: MathPlugins | null; streaming?: boolean }) {
@@ -237,4 +251,11 @@ export const MarkdownView = memo(function MarkdownView({ text, math, streaming =
 // Parsing is the costly part, so a reply renders again only when its text changes.
 export const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
   return <MarkdownView text={text} math={useMath(hasMath(text))} streaming={streaming}/>;
+});
+
+/** Text inside a control, such as an answer to choose: emphasis, code and mathematics only. */
+export const MarkdownInline = memo(function MarkdownInline({ text }: { text: string }) {
+  const math = useMath(hasMath(text));
+  const remarkPlugins = useMemo(() => [remarkGfm, inlineOnly, ...(math?.remark ?? [])], [math]);
+  return <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={math?.rehype} urlTransform={urlTransform} components={inlineComponents}>{math ? normalizeMath(text) : text}</ReactMarkdown>;
 });

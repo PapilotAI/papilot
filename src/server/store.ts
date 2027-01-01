@@ -307,6 +307,13 @@ export class Store extends EventEmitter {
     this.itemResyncAt.delete(id);
     this.emit('change');
   }
+  // Some agents omit the tool result after accepting an answer. Only a
+  // successful turn can supply that missing completion.
+  settleAnsweredQuestions(taskId: string, turnId: string) {
+    const rows = this.db.prepare(`SELECT data FROM items WHERE task_id=? AND instr(id,?)=1
+      AND json_extract(data,'$.status')='inProgress' AND json_extract(data,'$.meta.answered') IS NOT NULL`).all(taskId, `${taskId}:${turnId}:`);
+    for (const row of rows) this.saveItem({ ...JSON.parse(row.data as string), status: 'completed' });
+  }
   // A turn that ended without finishing its steps leaves none of them running.
   settleSteps(taskId: string) {
     for (const item of this.items(taskId)) if (item.status === 'inProgress') this.saveItem({ ...item, status: 'interrupted' });

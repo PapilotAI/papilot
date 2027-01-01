@@ -1,5 +1,6 @@
 import type { Annotation, BrowserResourceInput, FollowUpBehavior, NoteSummary, ReviewSummary } from '../shared.ts';
 import { canonicalGroup, type GroupInstructions } from '../note-groups.ts';
+import type { ComposerDispatchMode } from './composer-dispatch.ts';
 import { requestId } from './request-id.ts';
 import { sendsMessage as baseSendsMessage } from '../../engine/src/web/send-key.ts';
 import { loadSendKeyPreference, type SendKeyPreference } from './send-key-preferences.ts';
@@ -167,27 +168,46 @@ export const pendingReviewFeedback = (review: ReviewSummary | null) => {
   return unsent && ((review?.comments ?? review?.counts?.commented ?? 0) > 0 || (review?.counts?.rejected || 0) > 0) ? unsent : 0;
 };
 
+/** A message sent while a file was still uploading, and the draft it stands for. */
+export interface HeldSend { dispatch: ComposerDispatchMode; draft: string }
+
+/** A host rejected the message before dispatch because another task is active. */
+export class InactiveTaskError extends Error {}
+
 // Keep the submission identity separate from text being edited while a request
 // is in flight. Feedback is its own submission and never consumes the draft.
 export class ComposerDraft {
   text: string;
   sending = false;
   sendingSource: 'draft' | 'feedback' | null = null;
+  /** Waiting for an upload. It belongs to the task: its chat can close in the meantime. */
+  held: HeldSend | null = null;
+  /** Ends the watch a closed chat keeps on its held message. */
+  unwatch: (() => void) | null = null;
   private revision = 0;
   private requestKeys: Record<'draft' | 'feedback', string>;
   private listeners = new Set<() => void>();
-  private snapshot: { text: string; sending: boolean; sendingSource: 'draft' | 'feedback' | null };
+  private snapshot: { text: string; sending: boolean; sendingSource: 'draft' | 'feedback' | null; held: HeldSend | null };
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.snapshot;
-  private changed() { this.snapshot = { text: this.text, sending: this.sending, sendingSource: this.sendingSource }; for (const listener of this.listeners) listener(); }
+  private changed() { this.snapshot = { text: this.text, sending: this.sending, sendingSource: this.sendingSource, held: this.held }; for (const listener of this.listeners) listener(); }
 
   constructor(private key: string, private storage: DraftStorage, private newId: () => string) {
     this.text = storage.getItem(key) || '';
     this.requestKeys = { draft: newId(), feedback: newId() };
-    this.snapshot = { text: this.text, sending: this.sending, sendingSource: this.sendingSource };
+    this.snapshot = { text: this.text, sending: this.sending, sendingSource: this.sendingSource, held: this.held };
+  }
+
+  hold(send: HeldSend) { this.held = send; this.changed(); }
+  /** Takes the held message, to send it or to call it back. Only the first caller gets it. */
+  release(): HeldSend | null {
+    const held = this.held;
+    if (held) { this.held = null; this.changed(); }
+    return held;
   }
 
   edit(text: string) {
+    this.held = null;
     this.text = text;
     this.revision++;
     this.requestKeys.draft = this.newId();
@@ -203,6 +223,8 @@ export class ComposerDraft {
     const requestStorage = this.key + (source === 'draft' ? ':request' : ':feedback-request');
     const requestKeyParts = [text, skill || '', attachments, notes, ...(browserResources.length ? [browserResources.map(r => r.id)] : []), ...(dispatch ? [dispatch] : [])];
     this.requestKeys[source] = requestId(this.storage, requestStorage, JSON.stringify(requestKeyParts), this.newId);
+    const held = this.held;
+    this.held = null;
     this.sending = true; this.sendingSource = source;
     this.changed();
     const revision = this.revision;
@@ -221,6 +243,10 @@ export class ComposerDraft {
       }
       if (source === 'feedback' || this.revision === revision) this.requestKeys[source] = this.newId();
       return true;
+    } catch (error) {
+      if (!held || !(error instanceof InactiveTaskError)) throw error;
+      if (this.revision === revision) this.held = held;
+      return false;
     } finally {
       this.sending = false; this.sendingSource = null;
       this.changed();
