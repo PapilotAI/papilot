@@ -19,6 +19,10 @@ In a browser, use HTTPS or localhost. If your microphone is disconnected, choose
 - Press **Esc** to discard the recording. If you switch tabs within a project, a floating control keeps the recording tied to the original task draft. Stop there to insert the transcript without submitting it. Closing a PDF note or queued edit cancels its recording. Hiding the browser page also stops capture. If transcription fails, choose **Retry** to reuse the recording. Cancel to discard it.
 - Recording stops automatically after five minutes. Papilot buffers 16 kHz mono audio in memory for retries. Longer instructions can be dictated in parts.
 
+| Task follow-up | PDF note | New task on mobile |
+| --- | --- | --- |
+| ![A partial transcript beside the waveform in a task draft](assets/voice-input/task.png) | ![Stop and send controls while dictating a PDF note](assets/voice-input/note.png) | ![Recording in a narrow, dark-mode task editor](assets/voice-input/mobile.png) |
+
 ## Recognition and privacy
 
 **Workspace computer** runs the model on the computer hosting Papilot. When you connect remotely, audio travels to that computer. The **Workspace computer** section lets you choose the hardware, filter silence and set when to unload the model. Leave **Hardware** on **Auto** or select a specific GPU or CPU. Streaming can show partial text before you stop, depending on the model. Hovering over or focusing a configured microphone preloads the model unless you choose **Immediately**. **Unload now** frees idle model memory. Some models can translate speech into English.
