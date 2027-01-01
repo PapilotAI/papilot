@@ -39,7 +39,7 @@ import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFin
 import { PaperWatch } from './paper-watch.ts';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion, versionHash } from './git-history.ts';
 import { ServerInputHistory } from './input-history.ts';
-import { locateSource, placeCompiledSource, placeSource, readFile, saveSource } from './manuscript-source.ts';
+import { locateSource, placeCompiledSource, readFile, saveSource } from './manuscript-source.ts';
 import { sourceCompletions } from './manuscript-completions.ts';
 import { compileTypstPreview } from './typst-preview.ts';
 import { captureAnchor, resolveAnchors, isSourceAnchor } from './manuscript-anchors.ts';
@@ -63,7 +63,7 @@ import { attachmentIds } from './attachments.ts';
 import { parseBrowserResources } from './browser-resources.ts';
 import { PaperImports, openFolder } from './imports.ts';
 import { DocumentSync, MARKDOWN_FILE, documentAssetPath } from './documents.ts';
-import { checkDocument, chooseDocument, createRepositoryFolder, deleteRepositoryEntry, noteDocumentFilter, readRepositoryRawFile, renameRepositoryEntry, repositoryFiles, repositoryFolders, revealRepositoryPath, uploadRepositoryFiles } from './repository-files.ts';
+import { checkDocument, chooseDocument, createRepositoryFolder, deleteRepositoryEntry, noteDocumentFilter, readRepositoryRawFile, renameRepositoryEntry, repositoryFiles, repositoryFolders, revealRepositoryPath, searchRepositoryFiles, uploadRepositoryFiles } from './repository-files.ts';
 import { PaperCreations } from './create-paper.ts';
 import { Universe } from './universe.ts';
 import { DATA, pageViewDir } from './paths.ts';
@@ -367,6 +367,9 @@ export async function buildApp(options: AppOptions) {
   // once through the event stream where there is one.
   const paperWatch = new PaperWatch({ check: (root, git) => manuscripts.observe(root, git), ignored: ignoredPaths });
   manuscripts.watching = root => paperWatch.generation(root);
+  manuscripts.expecting = (root, files) => paperWatch.expect(root, files);
+  // Uncommitted compares the working tree as the preview compiles it.
+  changes.localInputs = (...args) => manuscripts.comparisonInputs(...args);
   // A build started, showed a pass or ended, or notes changed: the event
   // stream says so at once, and the workspace state carries this count for
   // a view that reads the state instead.
@@ -377,7 +380,7 @@ export async function buildApp(options: AppOptions) {
   manuscripts.on('change', manuscriptChanged);
   app.addHook('onClose', async () => {
     paperWatch.close();
-    manuscripts.watching = undefined;
+    manuscripts.watching = manuscripts.expecting = undefined;
     manuscripts.off('change', manuscriptChanged);
     store.off('annotation', onAnnotation);
   });
@@ -2100,9 +2103,18 @@ export async function buildApp(options: AppOptions) {
   const listProjectFiles = async (id: string) => {
     const project = store.project(id);
     const [document, folders] = await Promise.all([manuscripts.document(project.id, project.path), repositoryFolders(project.path)]);
-    return { document: document ?? null, files: await repositoryFiles(project.path, document), folders };
+    return { document: document ?? null, files: await repositoryFiles(project.path, document, manuscripts.localFiles(project.id)), folders };
   };
   app.get<{ Params: { id: string } }>('/api/projects/:id/files', project(), async request => listProjectFiles(request.params.id));
+  app.post<{ Params: { id: string }; Body: { query?: unknown; caseSensitive?: unknown } }>('/api/projects/:id/files/search', project(), async (request, reply) => {
+    // A new query can cancel the response after the POST body has been read.
+    const controller = new AbortController();
+    const closed = () => controller.abort();
+    reply.raw.once('close', closed);
+    try {
+      return await searchRepositoryFiles(store.project(request.params.id).path, request.body?.query, request.body?.caseSensitive, controller.signal);
+    } finally { reply.raw.off('close', closed); }
+  });
   app.register(async uploads => {
     await uploads.register(multipart, { preservePath: true, limits: { fileSize: Infinity, files: Infinity, parts: Infinity, fields: 0 } });
     uploads.post<{ Params: { id: string }; Querystring: { dir?: string } }>('/api/projects/:id/files/upload', project(), async (request, reply) => {
@@ -2230,9 +2242,10 @@ export async function buildApp(options: AppOptions) {
       return { ...saved, source: authored(project.id, saved.source), tree: await manuscripts.written(project.id, project.path), at };
     })));
   });
-  app.get<{ Params: { id: string }; Querystring: { key?: string; file?: string; start?: string; end?: string; near?: string } }>('/api/projects/:id/manuscript/source/place', project(), request => {
+  app.get<{ Params: { id: string }; Querystring: { key?: string; file?: string; start?: string; end?: string; near?: string; revision?: string } }>('/api/projects/:id/manuscript/source/place', project(), request => {
     const project = store.project(request.params.id), q = request.query;
-    return placeSource(manuscripts, project.id, String(q.key || ''), q.file, q.start, q.end, q.near);
+    const build = manuscripts.compiled(project.id, String(q.key || ''));
+    return placeCompiledSource(manuscripts, build, q.file, q.start, q.end, q.near, undefined, q.revision ? project.path : undefined, q.revision);
   });
   app.get<{ Params: { id: string }; Querystring: { taskId?: string; document?: string } }>('/api/projects/:id/manuscript/completions', project(), async request => {
     const current = store.project(request.params.id);

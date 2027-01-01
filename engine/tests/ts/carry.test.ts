@@ -5,9 +5,11 @@ import { Builder } from "../../src/core/build.ts";
 import { which } from "../../src/core/process.ts";
 import { diffUnitsAsync, withHashesAsync } from "../../src/core/changes.ts";
 import { fingerprint, provisional, rendered, roundFolder } from "../../src/core/carry.ts";
+import * as localFiles from "../../src/core/local-inputs.ts";
+import { localInputsId } from "../../src/core/local-inputs.ts";
 import { Fixture, fakeRound } from "./helpers.ts";
 import type { App } from "../../src/server.ts";
-import type { ChangeBlock, RenderedRound, Round, Task, Unit } from "../../src/types.ts";
+import type { ChangeBlock, LocalInput, RenderedRound, Round, Task, Unit } from "../../src/types.ts";
 
 // An inline edit of one change inserts a new round. The other changes keep
 // their earlier comparison only when nothing the edit can move: they come
@@ -20,12 +22,17 @@ const strip = (page: number) => ({ src: `s-${page}.png`, clean: `c-${page}.png`,
 
 /** Proposes each label's word, renders the earlier round on the given
  *  [before, after] pages, applies the follow-up edit and returns the labels
- *  whose comparison the new round carries. */
+ *  whose comparison the new round carries. `locals` are the ignored files
+ *  the new round compiles with; the earlier one compiled with none, or is
+ *  one from before rounds recorded them (`legacy`). */
 async function carried(
   paper: Record<string, string>,
   proposals: [file: string, old: string, next: string][],
   pages: Record<string, [number[], number[]]>,
   followUp: [file: string, old: string, next: string][],
+  locals?: LocalInput[],
+  legacy = false,
+  relaxed = false,
 ) {
   const f = new Fixture();
   try {
@@ -38,6 +45,7 @@ async function carried(
     for (const [file, old, next] of proposals) f.edit(task, file, old, next);
     const round = fakeRound(app, task.name),
       image: RenderedRound = { units: {}, sections: [], loose: [] };
+    if (!legacy) round.summary.locals = [];
     for (const unit of round.units) {
       const name = label(words(unit, app, round)),
         [before, after] = pages[name] ?? [[], []];
@@ -51,7 +59,7 @@ async function carried(
     const before = app.tasks.get(task.name).accepted,
       after = await app.tasks.snapshotAsync(task),
       units = await withHashesAsync(app.repo, before, after, await diffUnitsAsync(app.repo, before, after)),
-      shown = await provisional(app, task.name, round, { before, after, units });
+      shown = await provisional(app, task.name, round, { before, after, units }, localInputsId(locals), relaxed);
     return Object.keys(shown.rendered.carried ?? {}).map((id) => label(words(units.find((unit) => unit.id === id)!, app, { after }))).sort();
   } finally {
     await f.close();
@@ -77,6 +85,33 @@ describe("carried comparisons after an inline edit", () => {
     expect(await carried(paper, propose("paper/body.tex", "Alpha", "Bravo", "Charlie", "Delta"),
       { ALPHA: [[1], [1]], BRAVO: [[2], [3]], CHARLIE: [[2], [3]], DELTA: [[3], [4]] },
       [inline("paper/body.tex", "Charlie")])).toEqual(["ALPHA"]);
+  });
+
+  it("holds every change once the paper is compiled with another ignored file", async () => {
+    const paper = { ".gitignore": "numbers.tex\n", "paper/main.tex": ARTICLE, "paper/body.tex": paragraphs("Alpha", "Bravo", "Charlie", "Delta") },
+      pages: Record<string, [number[], number[]]> = { ALPHA: [[1], [1]], BRAVO: [[2], [2]], CHARLIE: [[2], [3]], DELTA: [[3], [4]] };
+    expect(await carried(paper, propose("paper/body.tex", "Alpha", "Bravo", "Charlie", "Delta"), pages, [inline("paper/body.tex", "Charlie")])).toEqual(["ALPHA", "BRAVO"]);
+    // The earlier round's pages were compiled without the file.
+    expect(await carried(paper, propose("paper/body.tex", "Alpha", "Bravo", "Charlie", "Delta"), pages, [inline("paper/body.tex", "Charlie")], [{ path: "numbers.tex", hash: "1" }])).toEqual([]);
+  });
+
+  it("holds every change after a round from before ignored files were compiled with, where builds leave the author's own output out", async () => {
+    const paper = { "paper/main.tex": ARTICLE, "paper/body.tex": paragraphs("Alpha", "Bravo", "Charlie", "Delta") },
+      pages: Record<string, [number[], number[]]> = { ALPHA: [[1], [1]], BRAVO: [[2], [2]], CHARLIE: [[2], [3]], DELTA: [[3], [4]] },
+      proposals = propose("paper/body.tex", "Alpha", "Bravo", "Charlie", "Delta"), edit = [inline("paper/body.tex", "Charlie")];
+    const traced = vi.spyOn(localFiles, "searchTraced");
+    try {
+      // Where TeX reports its searches, a build no longer starts from what
+      // the author's own compilation left behind: the earlier round's pages
+      // may show that, also for a round whose own render failed.
+      traced.mockResolvedValue(true);
+      expect(await carried(paper, proposals, pages, edit, undefined, true)).toEqual([]);
+      expect(await carried(paper, proposals, pages, edit, undefined, true, true)).toEqual([]);
+      expect(await carried(paper, proposals, pages, edit)).toEqual(["ALPHA", "BRAVO"]);
+      // Elsewhere a build with no ignored files is the build there was before.
+      traced.mockResolvedValue(false);
+      expect(await carried(paper, proposals, pages, edit, undefined, true)).toEqual(["ALPHA", "BRAVO"]);
+    } finally { traced.mockRestore(); }
   });
 
   it("holds the rest of the edited paragraph on earlier pages", async () => {

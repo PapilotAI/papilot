@@ -1,12 +1,12 @@
-import { Compartment, EditorState, Prec, RangeSet, StateEffect, StateField, Text, type Extension } from '@codemirror/state';
+import { ChangeSet, Compartment, EditorState, Prec, RangeSet, StateEffect, StateField, Text, type ChangeDesc, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, GutterMarker, ViewPlugin, WidgetType, drawSelection, gutter, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { acceptCompletion, autocompletion, closeCompletion, completionKeymap, startCompletion } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, bracketMatching, syntaxHighlighting } from '@codemirror/language';
-import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
+import { getSearchQuery, highlightSelectionMatches, searchPanelOpen } from '@codemirror/search';
 import { Chunk } from '@codemirror/merge';
 import { tags } from '@lezer/highlight';
-import type { SourceCompletionContext } from '../shared.ts';
+import type { ProjectSearchHit, SourceCompletionContext } from '../shared.ts';
 import { personHue } from './overleaf-presence.ts';
 import { editorFontSize, onEditorFontSize } from './editor-font.ts';
 import {
@@ -18,7 +18,10 @@ import {
   latexCompletionSource,
   shouldActivateAfterCompletion,
 } from './source-completions.ts';
+import { sourceSearch, sourceSearchKeys } from './source-search.ts';
 import { languageFor } from './source-languages.ts';
+import { collectSearchMarkOffsets, type SearchScanSpec } from './source-search-scan.ts';
+import type { SearchWorkerRequest, SearchWorkerResponse } from './source-search-worker.ts';
 
 // The source editor of the manuscript's source tab (LaTeX, Typst or Markdown), loaded when a source is
 // first opened. It shows the whole file, with bars beside the lines that
@@ -32,6 +35,7 @@ export type ChangeKind = 'added' | 'modified' | 'deleted';
 export interface SourceEditorOptions {
   parent: HTMLElement; label: string;
   onChange: () => void; onSave: () => void;
+  onShowInPdf?: () => boolean;
   /** Escape outside the search panel; returns whether it was used. */
   onEscape: () => boolean;
   /** The main cursor moved to another line (0-based) by the author. */
@@ -59,6 +63,7 @@ const fontTheme = (size: number) => EditorView.theme({
   '.cm-scroller': { lineHeight: `${Math.round(size * 5 / 3)}px` },
   '.cm-lineNumbers .cm-gutterElement': { fontSize: `${size - 1}px` },
 });
+const visibleSlider = '&:hover .cm-overview-slider, .cm-overview-scrollbar[data-scrolling] .cm-overview-slider, .cm-overview-scrollbar[data-dragging] .cm-overview-slider';
 const theme = EditorView.theme({
   '&': { height: '100%', color: 'var(--text)', backgroundColor: 'var(--bg)' },
   '&.cm-focused': { outline: 'none' },
@@ -74,10 +79,11 @@ const theme = EditorView.theme({
   '.cm-matchingBracket, &.cm-focused .cm-matchingBracket': { backgroundColor: 'color-mix(in srgb, var(--accent) 18%, transparent)', outline: 'none' },
   '.cm-searchMatch': { backgroundColor: 'color-mix(in srgb, var(--amber, #d79b00) 28%, transparent)' },
   '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'color-mix(in srgb, var(--amber, #d79b00) 55%, transparent)' },
+  '&.cm-source-regex-search .cm-searchMatch, &.cm-source-regex-search .cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'transparent' },
+  '&.cm-source-regex-search .cm-source-searchMatch, &.cm-source-regex-search .cm-searchMatch.cm-source-searchMatch, &.cm-source-regex-search .cm-searchMatch.cm-searchMatch-selected.cm-source-searchMatch': { backgroundColor: 'color-mix(in srgb, var(--amber, #d79b00) 28%, transparent)' },
+  '&.cm-source-regex-search .cm-source-searchMatch.cm-source-searchMatch-selected, &.cm-source-regex-search .cm-searchMatch.cm-searchMatch-selected.cm-source-searchMatch.cm-source-searchMatch-selected': { backgroundColor: 'color-mix(in srgb, var(--amber, #d79b00) 55%, transparent)' },
   '.cm-panels': { backgroundColor: 'var(--bg-subtle)', color: 'var(--text)', borderColor: 'var(--line)' },
-  '.cm-panels.cm-panels-bottom': { borderTop: '1px solid var(--line)' },
-  '.cm-panel.cm-search': { padding: '6px 10px', fontFamily: 'var(--sans)', fontSize: '12px' },
-  '.cm-panel.cm-search input, .cm-panel.cm-search button': { fontFamily: 'var(--sans)', fontSize: '12px' },
+  '.cm-panels.cm-panels-top': { borderBottom: '1px solid var(--line)' },
   '.cm-textfield': { border: '1px solid var(--line)', borderRadius: '6px', backgroundColor: 'var(--bg)', color: 'var(--text)', padding: '3px 6px' },
   '.cm-button': { backgroundImage: 'none', backgroundColor: 'var(--bg)', border: '1px solid var(--line)', borderRadius: '6px', color: 'var(--text)', padding: '3px 8px' },
   // Context-aware LaTeX / Typst completion menu, using Papilot's floating surface tokens.
@@ -174,14 +180,37 @@ const theme = EditorView.theme({
   '.cm-review-after::before': { color: 'var(--green)' },
   '.cm-review-removed': { backgroundColor: 'color-mix(in srgb, var(--danger) 16%, transparent)', color: 'var(--danger)', textDecoration: 'line-through', textDecorationColor: 'color-mix(in srgb, var(--danger) 60%, transparent)', borderRadius: '2px' },
   '.cm-review-added': { backgroundColor: 'color-mix(in srgb, var(--green) 20%, transparent)', borderRadius: '2px' },
-  '.cm-change-ruler': { position: 'absolute', top: '0', right: '0', bottom: '0', zIndex: '3', pointerEvents: 'none' },
-  '.cm-ruler-mark': { position: 'absolute', left: '1px', right: '1px', borderRadius: '1px' },
-  '.cm-ruler-added': { backgroundColor: 'var(--green, #2f9e44)' },
-  '.cm-ruler-modified': { backgroundColor: 'var(--accent)' },
-  '.cm-ruler-deleted': { backgroundColor: 'var(--danger)' },
+  '.cm-overview-scrollbar': { display: 'none' },
+  '@media (pointer: fine) and (forced-colors: none)': {
+    '.cm-scroller': { scrollbarWidth: 'none' },
+    '.cm-scroller::-webkit-scrollbar': { width: '0' },
+    '.cm-content': { paddingRight: '14px' },
+    '.cm-line': { paddingRight: '6px' },
+    '.cm-overview-scrollbar': {
+      display: 'block', position: 'absolute', right: '0', width: '14px', zIndex: '3', overflow: 'hidden',
+      touchAction: 'none', userSelect: 'none',
+    },
+  },
+  '.cm-change-ruler, .cm-overview-slider': { position: 'absolute', inset: '0', pointerEvents: 'none' },
+  '.cm-change-ruler': { zIndex: '0' },
+  '.cm-overview-slider': {
+    left: '0', right: '0', borderRadius: '0', zIndex: '1', backgroundColor: 'var(--scroll-hover)', opacity: '0',
+  },
+  [visibleSlider]: { opacity: '1' },
+  '.cm-overview-scrollbar:hover .cm-overview-slider, .cm-overview-scrollbar[data-dragging] .cm-overview-slider': { backgroundColor: 'var(--scroll-active)' },
+  '@media (prefers-reduced-motion: no-preference)': {
+    '.cm-overview-slider': { transition: 'opacity 0.5s ease-out 0.3s' },
+    [visibleSlider]: { transition: 'opacity 0.12s ease-out' },
+  },
+  '.cm-ruler-mark': { position: 'absolute', left: '1px', width: '3px', borderRadius: '0' },
+  '.cm-ruler-search': { left: '5px', width: '4px', backgroundColor: 'color-mix(in srgb, var(--amber, #d79b00) 68%, transparent)' },
+  '.cm-ruler-problem': { left: 'auto', right: '1px', backgroundColor: 'color-mix(in srgb, var(--danger) 72%, transparent)' },
+  '.cm-ruler-added': { backgroundColor: 'color-mix(in srgb, var(--green) 52%, transparent)' },
+  '.cm-ruler-modified': { backgroundColor: 'color-mix(in srgb, var(--accent) 55%, transparent)' },
+  '.cm-ruler-deleted': { backgroundColor: 'color-mix(in srgb, var(--danger) 58%, transparent)' },
   '.cm-change-bars': { width: '6px', marginRight: '2px' },
   '.cm-change-bars .cm-gutterElement': { position: 'relative', padding: '0', cursor: 'pointer' },
-  '.cm-change-bar': { position: 'absolute', top: '0', bottom: '0', left: '1px', right: '1px' },
+  '.cm-change-bar': { position: 'absolute', top: '0', bottom: '0', left: '1px', width: '3px', opacity: '0.75' },
   '.cm-change-first': { top: '1px', borderTopLeftRadius: '1px', borderTopRightRadius: '1px' },
   '.cm-change-last': { bottom: '1px', borderBottomLeftRadius: '1px', borderBottomRightRadius: '1px' },
   '.cm-change-added': { backgroundColor: 'var(--green, #2f9e44)' },
@@ -301,56 +330,578 @@ const bar = (kind: ChangeKind, first: boolean, last: boolean) => {
  *  is an empty range at the line after it. */
 export function changedLines(base: Text, doc: Text, chunks = Chunk.build(base, doc)) {
   return chunks.map(chunk => {
-    const kind: ChangeKind = chunk.fromA === chunk.toA ? 'added' : chunk.fromB === chunk.toB ? 'deleted' : 'modified';
+    const kind: ChangeKind = !base.length || chunk.fromA === chunk.toA ? 'added' : chunk.fromB === chunk.toB ? 'deleted' : 'modified';
     const from = doc.lineAt(Math.min(chunk.fromB, doc.length)).number - 1;
     const to = kind === 'deleted' ? from : doc.lineAt(Math.max(chunk.fromB, Math.min(chunk.toB, doc.length + 1) - 1)).number;
     return { kind, from, to };
   });
 }
 
-// Where changes are in the whole file, along the scrollbar: one mark per
-// change at its height in the document, like an editor's overview ruler.
-// It only shows; the scrollbar beneath it keeps working.
-function changeRuler(changes: (view: EditorView) => ReturnType<typeof changedLines>) {
+interface LineBlock { fromA: number; toA: number; fromB: number; toB: number }
+
+function docLines(doc: Text): string[] {
+  const lines: string[] = [];
+  for (let i = 1; i <= doc.lines; i++) lines.push(doc.line(i).text);
+  return lines;
+}
+
+const MYERS_HALF_LIMIT = 512;
+
+// Linear-space Myers (1986 §4b) middle-snake search: O(N + M) memory and exact
+// shortest-edit-script alignment for large insertions, blank lines and repeated lines.
+function findMiddleSnake(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number) {
+  const n = a1 - a0, m = b1 - b0, delta = n - m, odd = (delta & 1) !== 0;
+  if (Math.ceil(Math.abs(delta) / 2) > MYERS_HALF_LIMIT) return null;
+  const max = Math.min(Math.ceil((n + m) / 2), MYERS_HALF_LIMIT);
+  const off = max + 1;
+  const vf = new Int32Array(2 * max + 3);
+  const vb = new Int32Array(2 * max + 3);
+  vf[off + 1] = 0;
+  vb[off - 1] = n;
+  for (let d = 0; d <= max; d++) {
+    for (let k = -d; k <= d; k += 2) {
+      let x = (k === -d || (k !== d && vf[off + k - 1] < vf[off + k + 1]))
+        ? vf[off + k + 1]
+        : vf[off + k - 1] + 1;
+      let y = x - k;
+      const startX = x, startY = y;
+      while (x < n && y < m && a[a0 + x] === b[b0 + y]) { x++; y++; }
+      vf[off + k] = x;
+      if (odd && k >= delta - (d - 1) && k <= delta + (d - 1) && vf[off + k] >= vb[off + k - delta]) {
+        return { x: startX, y: startY, u: x, v: y };
+      }
+    }
+    for (let c = -d; c <= d; c += 2) {
+      let x = (c === d || (c !== -d && vb[off + c - 1] < vb[off + c + 1]))
+        ? vb[off + c - 1]
+        : vb[off + c + 1] - 1;
+      let y = x - (c + delta);
+      const endX = x, endY = y;
+      while (x > 0 && y > 0 && a[a0 + x - 1] === b[b0 + y - 1]) { x--; y--; }
+      vb[off + c] = x;
+      const k = c + delta;
+      if (!odd && k >= -d && k <= d && vf[off + k] >= vb[off + c]) {
+        return { x, y, u: endX, v: endY };
+      }
+    }
+  }
+  return null;
+}
+
+// Exact longest common contiguous line run via a Suffix Automaton built on the
+// shorter range — zero hashing, zero collisions, expected O(N + M) time.
+function longestCommonRun(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number): { a: number; b: number; len: number } | null {
+  const n = a1 - a0, m = b1 - b0;
+  if (!n || !m) return null;
+  if (n > m) {
+    const swapped = longestCommonRun(b, a, b0, b1, a0, a1);
+    return swapped ? { a: swapped.b, b: swapped.a, len: swapped.len } : null;
+  }
+  const ids = new Map<string, number>();
+  let nextId = 1;
+  const idOf = (line: string) => {
+    let id = ids.get(line);
+    if (id === undefined) { id = nextId++; ids.set(line, id); }
+    return id;
+  };
+  interface SamState { len: number; link: number; endPos: number; next: Map<number, number> }
+  const states: SamState[] = [{ len: 0, link: -1, endPos: -1, next: new Map() }];
+  let last = 0;
+  for (let i = 0; i < n; i++) {
+    const c = idOf(a[a0 + i]);
+    const cur = states.length;
+    states.push({ len: states[last].len + 1, link: 0, endPos: i, next: new Map() });
+    let p = last;
+    while (p !== -1 && !states[p].next.has(c)) {
+      states[p].next.set(c, cur);
+      p = states[p].link;
+    }
+    if (p !== -1) {
+      const q = states[p].next.get(c)!;
+      if (states[p].len + 1 === states[q].len) {
+        states[cur].link = q;
+      } else {
+        const clone = states.length;
+        states.push({ len: states[p].len + 1, link: states[q].link, endPos: states[q].endPos, next: new Map(states[q].next) });
+        while (p !== -1 && states[p].next.get(c) === q) {
+          states[p].next.set(c, clone);
+          p = states[p].link;
+        }
+        states[q].link = states[cur].link = clone;
+      }
+    }
+    last = cur;
+  }
+
+  let v = 0, len = 0, bestLen = 0, bestEndA = -1, bestEndB = -1;
+  for (let j = 0; j < m; j++) {
+    const c = ids.get(b[b0 + j]);
+    if (c === undefined) { v = 0; len = 0; continue; }
+    while (v !== 0 && !states[v].next.has(c)) {
+      v = states[v].link;
+      len = states[v].len;
+    }
+    const to = states[v].next.get(c);
+    if (to !== undefined) {
+      v = to;
+      len++;
+      if (len > bestLen) {
+        bestLen = len;
+        bestEndA = states[v].endPos;
+        bestEndB = j;
+      }
+    } else {
+      v = 0;
+      len = 0;
+    }
+  }
+  if (!bestLen) return null;
+  return { a: a0 + bestEndA - bestLen + 1, b: b0 + bestEndB - bestLen + 1, len: bestLen };
+}
+
+function alignedLines(a0: number, a1: number, blocks: LineBlock[]) {
+  let deleted = 0;
+  for (const b of blocks) deleted += b.toA - b.fromA;
+  return (a1 - a0) - deleted;
+}
+
+// Anchor split used when edit distance exceeds 2 * MYERS_HALF_LIMIT (1,024):
+// aligns unique-line LIS anchors and/or the Suffix Automaton's longest common
+// contiguous run, comparing full aligned line counts when both compete so
+// neither a relocated unique line nor an earlier duplicate block wins wrongly.
+function diffLargeAnchors(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[], depth: number, budget: { branches: number }) {
+  if (depth >= 32) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
+  const posA = new Map<string, number>(), posB = new Map<string, number>();
+  for (let i = a0; i < a1; i++) posA.set(a[i], posA.has(a[i]) ? -1 : i);
+  for (let j = b0; j < b1; j++) posB.set(b[j], posB.has(b[j]) ? -1 : j);
+  const pairs: { a: number; b: number }[] = [];
+  for (let i = a0; i < a1; i++) {
+    if (posA.get(a[i]) !== i) continue;
+    const j = posB.get(a[i]);
+    if (j !== undefined && j >= 0) pairs.push({ a: i, b: j });
+  }
+  const anchors: { a: number; b: number }[] = [];
+  if (pairs.length) {
+    const tails: number[] = [];
+    const prev = new Int32Array(pairs.length).fill(-1);
+    for (let i = 0; i < pairs.length; i++) {
+      let lo = 0, hi = tails.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (pairs[tails[mid]].b < pairs[i].b) lo = mid + 1; else hi = mid;
+      }
+      if (lo > 0) prev[i] = tails[lo - 1];
+      tails[lo] = i;
+    }
+    for (let idx = tails[tails.length - 1]; idx >= 0; idx = prev[idx]) anchors.push(pairs[idx]);
+    anchors.reverse();
+  }
+  const splitAnchors = (target: LineBlock[]) => {
+    let curA = a0, curB = b0;
+    for (const anchor of anchors) {
+      diffRange(a, b, curA, anchor.a, curB, anchor.b, target, depth + 1, budget);
+      curA = anchor.a + 1;
+      curB = anchor.b + 1;
+    }
+    diffRange(a, b, curA, a1, curB, b1, target, depth + 1, budget);
+  };
+  const splitRun = (run: { a: number; b: number; len: number }, target: LineBlock[]) => {
+    diffRange(a, b, a0, run.a, b0, run.b, target, depth + 1, budget);
+    diffRange(a, b, run.a + run.len, a1, run.b + run.len, b1, target, depth + 1, budget);
+  };
+
+  const run = longestCommonRun(a, b, a0, a1, b0, b1);
+  if (anchors.length && anchors.length < a1 - a0 && run && budget.branches > 0) {
+    budget.branches--;
+    const byAnchors: LineBlock[] = [], byRun: LineBlock[] = [];
+    splitAnchors(byAnchors);
+    splitRun(run, byRun);
+    const chosen = alignedLines(a0, a1, byRun) > alignedLines(a0, a1, byAnchors) ? byRun : byAnchors;
+    for (const block of chosen) out.push(block);
+    return;
+  }
+  if (run && (!anchors.length || run.len > anchors.length)) { splitRun(run, out); return; }
+  if (anchors.length) { splitAnchors(out); return; }
+  out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 });
+}
+
+function diffRange(a: string[], b: string[], a0: number, a1: number, b0: number, b1: number, out: LineBlock[], depth = 0, budget = { branches: 4 }) {
+  while (a0 < a1 && b0 < b1 && a[a0] === b[b0]) { a0++; b0++; }
+  while (a0 < a1 && b0 < b1 && a[a1 - 1] === b[b1 - 1]) { a1--; b1--; }
+  if (a0 === a1 && b0 === b1) return;
+  if (a0 === a1 || b0 === b1) { out.push({ fromA: a0, toA: a1, fromB: b0, toB: b1 }); return; }
+  const snake = findMiddleSnake(a, b, a0, a1, b0, b1);
+  if (!snake) { diffLargeAnchors(a, b, a0, a1, b0, b1, out, depth, budget); return; }
+  diffRange(a, b, a0, a0 + snake.x, b0, b0 + snake.y, out, depth, budget);
+  diffRange(a, b, a0 + snake.u, a1, b0 + snake.v, b1, out, depth, budget);
+}
+
+function diffLines(a: string[], b: string[]): LineBlock[] {
+  const raw: LineBlock[] = [];
+  diffRange(a, b, 0, a.length, 0, b.length, raw);
+  const blocks: LineBlock[] = [];
+  for (const edit of raw) {
+    const last = blocks[blocks.length - 1];
+    if (last && last.toA === edit.fromA && last.toB === edit.fromB) {
+      last.toA = edit.toA;
+      last.toB = edit.toB;
+    } else {
+      blocks.push(edit);
+    }
+  }
+  return blocks;
+}
+
+function mapPositions(fromDoc: Text, toDoc: Text, positions: number[]) {
+  if (!positions.length) return positions;
+  const blocks = diffLines(docLines(fromDoc), docLines(toDoc));
+  return positions.map(pos => {
+    const lineIdx = fromDoc.lineAt(Math.max(0, Math.min(fromDoc.length, pos))).number - 1;
+    let delta = 0;
+    let targetIdx = lineIdx;
+    let mapped = false;
+    for (const block of blocks) {
+      if (lineIdx < block.fromA) break;
+      if (lineIdx < block.toA) {
+        targetIdx = block.fromB + Math.min(lineIdx - block.fromA, Math.max(0, block.toB - block.fromB - 1));
+        mapped = true;
+        break;
+      }
+      delta = block.toB - block.toA;
+    }
+    if (!mapped) targetIdx = lineIdx + delta;
+    const clampedLine = Math.max(0, Math.min(toDoc.lines - 1, targetIdx));
+    return toDoc.line(clampedLine + 1).from;
+  });
+}
+
+export const markCompileBase = StateEffect.define<void>();
+export const setProblemLines = StateEffect.define<number[]>();
+export const problemPositions = StateField.define<{ source: number[]; positions: number[]; compileDoc: Text; compileMap: ChangeDesc | null }>({
+  create: state => ({ source: [], positions: [], compileDoc: state.doc, compileMap: ChangeSet.empty(state.doc.length) }),
+  update(value, tr) {
+    let { source, positions, compileDoc, compileMap } = value;
+    if (tr.docChanged) {
+      if (tr.isUserEvent('input.replace')) {
+        positions = mapPositions(tr.startState.doc, tr.newDoc, positions);
+        compileMap = null;
+      } else {
+        positions = positions.map(pos => tr.changes.mapPos(pos, 1));
+        compileMap = compileMap ? compileMap.composeDesc(tr.changes) : null;
+      }
+    }
+    for (const effect of tr.effects) {
+      if (effect.is(markCompileBase)) {
+        compileDoc = tr.newDoc;
+        compileMap = ChangeSet.empty(tr.newDoc.length);
+      } else if (effect.is(setProblemLines)) {
+        source = effect.value;
+        const offsets = source
+          .filter(n => n >= 1 && n <= compileDoc.lines)
+          .map(n => compileDoc.line(n).from);
+        positions = compileMap
+          ? offsets.map(offset => compileMap!.mapPos(offset, 1))
+          : mapPositions(compileDoc, tr.newDoc, offsets);
+      }
+    }
+    if (source === value.source && positions === value.positions && compileDoc === value.compileDoc && compileMap === value.compileMap) return value;
+    return { source, positions, compileDoc, compileMap };
+  },
+});
+
+// Synchronous helper for unit tests and environments without Web Workers.
+export function searchMarkOffsets(state: EditorState, query = getSearchQuery(state)): number[] {
+  if (!query.valid) return [];
+  return collectSearchMarkOffsets(state.doc, {
+    search: query.search,
+    caseSensitive: query.caseSensitive,
+    literal: query.literal,
+    regexp: query.regexp,
+    wholeWord: query.wholeWord,
+  }, state, query.test);
+}
+
+export interface SearchWorkerLike {
+  onmessage: ((event: { data: SearchWorkerResponse }) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+  postMessage(message: SearchWorkerRequest): void;
+  terminate(): void;
+}
+
+const defaultSearchWorker = (): SearchWorkerLike | null => {
+  if (typeof Worker === 'undefined') return null;
+  return new Worker(new URL('./source-search-worker.ts', import.meta.url), { type: 'module' }) as unknown as SearchWorkerLike;
+};
+
+// Manages the off-main-thread overview search worker: lazily spawns on demand,
+// hard-cancels busy searches via terminate(), ignores stale worker errors, and
+// degrades cleanly to empty marks (never blocking synchronously) on failure.
+export class OverviewSearchRunner {
+  private worker: SearchWorkerLike | null = null;
+  private busy = false;
+  private broken = false;
+  private token = 0;
+
+  constructor(private readonly createWorker: () => SearchWorkerLike | null = defaultSearchWorker) {}
+
+  get currentToken() { return this.token; }
+  get isBroken() { return this.broken; }
+
+  private terminate() {
+    this.worker?.terminate();
+    this.worker = null;
+    this.busy = false;
+  }
+
+  cancel(terminateIdle = false) {
+    this.token++;
+    if (this.worker && (this.busy || terminateIdle)) this.terminate();
+  }
+
+  start(text: string, spec: SearchScanSpec, onResult: (offsets: number[]) => void): boolean {
+    const token = this.token;
+    if (!this.worker) {
+      if (this.broken) return false;
+      try {
+        const worker = this.createWorker();
+        if (!worker) { this.broken = true; return false; }
+        let replied = false;
+        worker.onmessage = ({ data }) => {
+          replied = true;
+          if (this.worker !== worker) return;
+          this.busy = false;
+          if (data.token !== this.token) return;
+          onResult(data.offsets);
+        };
+        worker.onerror = () => {
+          if (this.worker !== worker) return;
+          if (!replied) this.broken = true;
+          this.terminate();
+        };
+        this.worker = worker;
+      } catch {
+        this.broken = true;
+        return false;
+      }
+    }
+    this.busy = true;
+    this.worker.postMessage({ token, text, spec });
+    return true;
+  }
+}
+
+// The scroller remains the source of truth for wheel, keyboard and pointer scrolling.
+// Only the slider moves on scroll. Rebuild the three lanes when their inputs change.
+function changeRuler() {
   return ViewPlugin.fromClass(class {
-    dom: HTMLDivElement;
+    readonly track: HTMLDivElement;
+    readonly ruler: HTMLDivElement;
+    readonly slider: HTMLDivElement;
+    private travel = 0;
+    private range = 0;
+    private grab = 0;
+    private fadeTimer?: number;
+    private searchTimer?: number;
+    private searchOffsets: number[] = [];
+    private searchReady = false;
+    private readonly searchRunner = new OverviewSearchRunner();
+
     constructor(readonly view: EditorView) {
-      this.dom = view.dom.ownerDocument.createElement('div');
-      this.dom.className = 'cm-change-ruler';
-      this.dom.setAttribute('aria-hidden', 'true');
-      view.dom.appendChild(this.dom);
+      const doc = view.dom.ownerDocument;
+      this.track = doc.createElement('div');
+      this.track.className = 'cm-overview-scrollbar';
+      this.track.setAttribute('aria-hidden', 'true');
+      this.ruler = doc.createElement('div');
+      this.ruler.className = 'cm-change-ruler';
+      this.slider = doc.createElement('div');
+      this.slider.className = 'cm-overview-slider';
+      this.track.append(this.ruler, this.slider);
+      view.dom.appendChild(this.track);
+      view.scrollDOM.addEventListener('scroll', this.onScroll);
+      this.track.onpointerdown = event => {
+        if (!event.isPrimary || event.button !== 0 || !this.travel) return;
+        event.preventDefault();
+        const slider = this.slider.getBoundingClientRect();
+        this.grab = event.clientY >= slider.top && event.clientY <= slider.bottom ? event.clientY - slider.top : slider.height / 2;
+        this.track.setPointerCapture(event.pointerId);
+        this.track.toggleAttribute('data-dragging', true);
+        this.move(event);
+      };
+      this.track.onpointermove = event => { if (this.track.hasPointerCapture(event.pointerId)) this.move(event); };
+      this.track.onlostpointercapture = () => this.track.removeAttribute('data-dragging');
+      this.track.onwheel = event => {
+        if (event.ctrlKey || !this.range) return;
+        const unit = event.deltaMode === 1 ? view.defaultLineHeight : event.deltaMode === 2 ? view.scrollDOM.clientHeight : 1;
+        event.preventDefault();
+        view.scrollDOM.scrollBy(event.deltaX * unit, event.deltaY * unit);
+      };
+      this.syncSearch();
       this.draw();
     }
-    update(update: ViewUpdate) { if (update.docChanged || update.geometryChanged || update.heightChanged || baseMoved(update)) this.draw(); }
+
+    private cancelSearch(terminateIdle = false) {
+      this.searchRunner.cancel(terminateIdle);
+      this.track.ownerDocument.defaultView?.clearTimeout(this.searchTimer);
+      this.searchTimer = undefined;
+    }
+
+    private syncSearch(clearExisting = false) {
+      const { state } = this.view;
+      if (!searchPanelOpen(state) || !this.track.offsetWidth) {
+        this.cancelSearch(true);
+        this.searchOffsets = [];
+        this.searchReady = false;
+        return;
+      }
+      this.cancelSearch(false);
+      if (clearExisting) this.searchOffsets = [];
+      const query = getSearchQuery(state);
+      if (!query.valid) {
+        this.searchOffsets = [];
+        this.searchReady = true;
+        return;
+      }
+      this.searchReady = true;
+      const token = this.searchRunner.currentToken;
+      const dispatchSearch = () => {
+        if (token !== this.searchRunner.currentToken || !this.track.isConnected || !this.track.offsetWidth) return;
+        const current = this.view.state;
+        const spec = {
+          search: query.search,
+          caseSensitive: query.caseSensitive,
+          literal: query.literal,
+          regexp: query.regexp,
+          wholeWord: query.wholeWord,
+        };
+        const started = !query.test && this.searchRunner.start(current.doc.toString(), spec, offsets => {
+          if (!this.track.isConnected || !this.track.offsetWidth) return;
+          this.searchOffsets = offsets;
+          this.draw();
+        });
+        if (!started && this.searchOffsets.length) {
+          this.searchOffsets = [];
+          this.draw();
+        }
+      };
+      const win = this.track.ownerDocument.defaultView;
+      if (state.doc.length > 100_000 && win) {
+        this.searchOffsets = [];
+        this.searchTimer = win.setTimeout(() => {
+          this.searchTimer = undefined;
+          dispatchSearch();
+        }, 120);
+        return;
+      }
+      dispatchSearch();
+    }
+
+    private move(event: PointerEvent) {
+      if (!this.travel) return;
+      const y = event.clientY - this.track.getBoundingClientRect().top - this.grab;
+      this.view.scrollDOM.scrollTop = y * this.range / this.travel;
+    }
+
+    private onScroll = () => {
+      this.position();
+      const win = this.track.ownerDocument.defaultView!;
+      this.track.toggleAttribute('data-scrolling', true);
+      win.clearTimeout(this.fadeTimer);
+      this.fadeTimer = win.setTimeout(() => this.track.removeAttribute('data-scrolling'), 800);
+    };
+
+    private position = () => {
+      const fraction = this.range ? Math.max(0, Math.min(1, this.view.scrollDOM.scrollTop / this.range)) : 0;
+      this.slider.style.transform = `translateY(${fraction * this.travel}px)`;
+    };
+
+    update(update: ViewUpdate) {
+      const { state, startState } = update;
+      const visible = Boolean(this.track.offsetWidth);
+      const prevQuery = getSearchQuery(startState), nextQuery = getSearchQuery(state);
+      const queryChanged = prevQuery.search !== nextQuery.search
+        || prevQuery.caseSensitive !== nextQuery.caseSensitive
+        || prevQuery.literal !== nextQuery.literal
+        || prevQuery.regexp !== nextQuery.regexp
+        || prevQuery.wholeWord !== nextQuery.wholeWord
+        || prevQuery.test !== nextQuery.test;
+      const searchChanged = searchPanelOpen(state) !== searchPanelOpen(startState)
+        || (searchPanelOpen(state) && (update.docChanged || queryChanged))
+        || (update.geometryChanged && searchPanelOpen(state) && visible !== this.searchReady);
+      if (searchChanged) this.syncSearch(queryChanged);
+      if (update.docChanged || update.geometryChanged || update.heightChanged || baseMoved(update)
+        || state.field(problemPositions) !== startState.field(problemPositions)
+        || searchChanged) this.draw();
+    }
+
     draw() {
       const view = this.view;
       view.requestMeasure({
         key: this,
         read: () => {
-          const doc = view.state.doc, scroller = view.scrollDOM, height = Math.max(scroller.scrollHeight, 1), top = view.documentTop - scroller.getBoundingClientRect().top + scroller.scrollTop;
-          return {
-            width: Math.max(6, scroller.offsetWidth - scroller.clientWidth),
-            marks: changes(view).map(change => {
-              const start = view.lineBlockAt(doc.line(Math.min(change.from + 1, doc.lines)).from);
-              const end = change.kind === 'deleted' ? start : view.lineBlockAt(doc.line(Math.min(Math.max(change.to, change.from + 1), doc.lines)).from);
-              return { kind: change.kind, top: (start.top + top) / height, bottom: (change.kind === 'deleted' ? start.top + top : end.bottom + top) / height };
-            }),
+          if (!this.track.offsetWidth) return null;
+          const { state, scrollDOM } = view, { doc } = state;
+          const rect = scrollDOM.getBoundingClientRect(), viewport = scrollDOM.clientHeight;
+          if (!viewport) return null;
+          // Only the thumb includes the blank space for scrolling past the last line.
+          const height = Math.max(scrollDOM.scrollHeight, 1);
+          const docHeight = Math.max(view.lineBlockAt(doc.length).bottom, 1);
+          const scale = Math.min(1, viewport / docHeight);
+          const topOffset = docHeight < viewport ? view.documentTop - rect.top + scrollDOM.scrollTop : 0;
+          const line = (number: number) => view.lineBlockAt(doc.line(Math.min(number, doc.lines)).from);
+          const marks: { kind: string; top: number; height: number }[] = [];
+          const mark = (kind: string, top: number, bottom = top) => {
+            const size = Math.max(2, (bottom - top) * scale);
+            marks.push({ kind, top: Math.max(0, Math.min(viewport - size, (top + topOffset) * scale)), height: size });
           };
+          for (const change of barChanges(state)) {
+            const start = line(change.from + 1).top;
+            const end = change.to === doc.lines - 1 && !doc.line(doc.lines).length ? docHeight : line(Math.max(change.to, change.from + 1)).bottom;
+            mark(change.kind, start, change.kind === 'deleted' ? start : end);
+          }
+          for (const pos of state.field(problemPositions).positions) {
+            mark('problem', view.lineBlockAt(Math.min(pos, doc.length)).top);
+          }
+          if (searchPanelOpen(state) && this.searchOffsets.length) {
+            let lastTop = -Infinity;
+            for (const offset of this.searchOffsets) {
+              const top = view.lineBlockAt(Math.min(offset, doc.length)).top;
+              if (top * scale - lastTop >= 2) {
+                mark('search', top);
+                lastTop = top * scale;
+              }
+            }
+          }
+          return { top: rect.top - view.dom.getBoundingClientRect().top, viewport, height, marks };
         },
-        write: ({ width, marks }) => {
-          const doc = view.dom.ownerDocument;
-          this.dom.style.width = `${width}px`;
-          this.dom.replaceChildren(...marks.map(mark => {
-            const element = doc.createElement('div');
+        write: layout => {
+          if (!layout) return;
+          const { top, viewport, height, marks } = layout;
+          this.track.style.top = `${top}px`;
+          this.track.style.height = `${viewport}px`;
+          const size = Math.min(viewport, Math.max(28, viewport * viewport / height));
+          this.range = Math.max(0, height - viewport);
+          this.travel = viewport - size;
+          this.slider.hidden = !this.range;
+          this.slider.style.height = `${size}px`;
+          this.position();
+          const fragment = view.dom.ownerDocument.createDocumentFragment();
+          for (const mark of marks) {
+            const element = view.dom.ownerDocument.createElement('div');
             element.className = `cm-ruler-mark cm-ruler-${mark.kind}`;
-            element.style.top = `${(mark.top * 100).toFixed(3)}%`;
-            element.style.height = `max(3px, ${((mark.bottom - mark.top) * 100).toFixed(3)}%)`;
-            return element;
-          }));
+            element.style.top = `${mark.top}px`;
+            element.style.height = `${mark.height}px`;
+            fragment.appendChild(element);
+          }
+          this.ruler.replaceChildren(fragment);
         },
       });
     }
-    destroy() { this.dom.remove(); }
+    destroy() {
+      this.view.scrollDOM.removeEventListener('scroll', this.onScroll);
+      this.track.ownerDocument.defaultView?.clearTimeout(this.fadeTimer);
+      this.cancelSearch(true);
+      this.track.remove();
+    }
   });
 }
 
@@ -358,23 +909,24 @@ function changeRuler(changes: (view: EditorView) => ReturnType<typeof changedLin
 // along the scrollbar, kept up to date as the author types. A save moves the
 // base the bars compare with (setBase); the field stays, so every reader,
 // including a measure asked for before the save, finds it.
-export const setBase = StateEffect.define<Text>();
-const lines = (text: string | null) => text === null ? Text.empty : Text.of(text.split('\n'));
-const barsField = StateField.define<{ base: Text; chunks: readonly Chunk[] }>({
-  create: state => ({ base: Text.empty, chunks: Chunk.build(Text.empty, state.doc) }),
+// null means untracked. A committed empty file still has a real comparison base.
+export const setBase = StateEffect.define<Text | null>();
+const buildBars = (base: Text | null, doc: Text) => ({ base, chunks: base ? Chunk.build(base, doc) : [] });
+const barsField = StateField.define<{ base: Text | null; chunks: readonly Chunk[] }>({
+  create: state => buildBars(null, state.doc),
   update: (value, tr) => {
     // Effects apply in order: the last base wins.
-    const base = tr.effects.reduce<Text | null>((last, effect) => effect.is(setBase) ? effect.value : last, null);
-    if (base) return { base, chunks: Chunk.build(base, tr.newDoc) };
-    return tr.docChanged ? { base: value.base, chunks: Chunk.updateB(value.chunks, value.base, tr.newDoc, tr.changes) } : value;
+    const base = tr.effects.reduce<Text | null | undefined>((last, effect) => effect.is(setBase) ? effect.value : last, undefined);
+    if (base !== undefined) return buildBars(base, tr.newDoc);
+    return tr.docChanged && value.base ? { base: value.base, chunks: Chunk.updateB(value.chunks, value.base, tr.newDoc, tr.changes) } : value;
   },
 });
 /** The lines that changed since the bars' base. */
-export const barChanges = (state: EditorState) => { const { base, chunks } = state.field(barsField); return changedLines(base, state.doc, chunks); };
+export const barChanges = (state: EditorState) => { const { base, chunks } = state.field(barsField); return base ? changedLines(base, state.doc, chunks) : []; };
 // The ruler redraws on edits; a base moved without one needs its own redraw.
 const baseMoved = (update: ViewUpdate) => update.startState.field(barsField).base !== update.state.field(barsField).base;
-export function changeBars(base: Text, onClick?: (line: number) => void): Extension {
-  return [barsField.init(state => ({ base, chunks: Chunk.build(base, state.doc) })), changeRuler(view => barChanges(view.state)), gutter({
+export function changeBars(base: Text | null, onClick?: (line: number) => void): Extension {
+  return [barsField.init(state => buildBars(base, state.doc)), problemPositions, changeRuler(), gutter({
     class: 'cm-change-bars',
     markers: view => {
       const doc = view.state.doc, marks: { from: number; marker: GutterMarker }[] = [];
@@ -513,11 +1065,11 @@ export class SourceCodeEditor {
   constructor(private options: SourceEditorOptions) {
     this.review = [reviewField, reviewView(options)];
     // The editor may open inside a panel that is already in a pop-out window.
-    this.view = new EditorView({ parent: options.parent, state: this.state('', Text.empty), root: options.parent.getRootNode() as Document | ShadowRoot });
+    this.view = new EditorView({ parent: options.parent, state: this.state('', null), root: options.parent.getRootNode() as Document | ShadowRoot });
     this.unsubscribeFont = onEditorFontSize(size => this.view.dispatch({ effects: this.font.reconfigure(fontTheme(size)) }));
   }
 
-  private state(text: string, base: Text, file?: string) {
+  private state(text: string, base: Text | null, file?: string) {
     const options = this.options;
     return EditorState.create({ doc: text, extensions: [
       lineNumbers(), highlightActiveLineGutter(), highlightActiveLine(), drawSelection(), history(), bracketMatching(),
@@ -533,13 +1085,14 @@ export class SourceCodeEditor {
         { key: 'Mod-i', run: startCompletion },
         { key: 'Tab', run: acceptCompletion },
       ])),
-      search({ top: false }), highlightSelectionMatches(), languageFor(file), syntaxHighlighting(highlight), EditorView.lineWrapping, theme, this.font.of(fontTheme(editorFontSize())),
+      sourceSearch, highlightSelectionMatches(), languageFor(file), syntaxHighlighting(highlight), EditorView.lineWrapping, theme, this.font.of(fontTheme(editorFontSize())),
       this.editable.of(EditorState.readOnly.of(false)), changeBars(base, options.onChangeBar), completionOriginField, focusField, flashField, this.review, authorsField, cursorsField, cursorsView,
       EditorView.contentAttributes.of({ 'aria-label': options.label, spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off' }),
       keymap.of([
+        { key: 'Mod-Shift-Enter', run: () => options.onShowInPdf?.() ?? false },
         { key: 'Mod-s', preventDefault: true, run: () => { options.onSave(); return true; } },
         { key: 'Mod-Enter', preventDefault: true, run: () => { options.onSave(); return true; } },
-        ...searchKeymap, ...historyKeymap, indentWithTab, ...defaultKeymap,
+        ...sourceSearchKeys, ...historyKeymap, indentWithTab, ...defaultKeymap,
         { key: 'Escape', run: view => closeCompletion(view) || options.onEscape() },
       ]),
       EditorView.updateListener.of(update => {
@@ -573,7 +1126,7 @@ export class SourceCodeEditor {
   load(text: string, base: string | null, file?: string) {
     this.fileName = file;
     this.silent = true;
-    try { this.view.setState(this.state(text, lines(base), file)); } finally { this.silent = false; }
+    try { this.view.setState(this.state(text, base === null ? null : this.view.state.toText(base), file)); } finally { this.silent = false; }
     this.reviewKey = null;
   }
 
@@ -600,8 +1153,9 @@ export class SourceCodeEditor {
    *  its last commit; `text` is the file they were found in. */
   showAuthors(spans: AuthorSpan[], text: string) {
     if (this.view.state.doc.toString() !== text) return;
-    // Marks are clipped to the ranges the bars show.
-    const changed = this.view.state.field(barsField).chunks.map(chunk => [chunk.fromB, chunk.toB]);
+    // Untracked files have no Git bars, but all their authors are relevant.
+    const { base, chunks } = this.view.state.field(barsField);
+    const changed = base ? chunks.map(chunk => [chunk.fromB, chunk.toB]) : [[0, this.view.state.doc.length]];
     const shown = spans.flatMap(span => changed.flatMap(([from, to]) => { const start = Math.max(from, span.from), end = Math.min(to, span.to); return end > start ? [{ ...span, from: start, to: end }] : []; }));
     this.view.dispatch({ effects: setAuthors.of(shown) });
   }
@@ -615,7 +1169,18 @@ export class SourceCodeEditor {
   /** The text the bars compare with changed: after a commit, or when a
    *  task's save starts a new round. */
   setBase(base: string | null) {
-    this.view.dispatch({ effects: setBase.of(lines(base)) });
+    this.view.dispatch({ effects: setBase.of(base === null ? null : this.view.state.toText(base)) });
+  }
+
+  /** Snapshots the compiled document so late diagnostics map across edits made during the build. */
+  markCompileBase() {
+    this.view.dispatch({ effects: markCompileBase.of() });
+  }
+
+  setProblems(lines: number[]) {
+    const previous = this.view.state.field(problemPositions).source;
+    if (previous.length !== lines.length || previous.some((line, i) => line !== lines[i]))
+      this.view.dispatch({ effects: setProblemLines.of(lines) });
   }
 
   /** Replaces the whole text as one edit, which the author can undo. */
@@ -627,14 +1192,17 @@ export class SourceCodeEditor {
    *  their start (or at `word`, characters picked within them) and, with
    *  `mark`, highlights them (or the `marks` within them) and the word until
    *  the text changes. */
-  reveal([from, to]: [number, number], { mark = false, caret = true, marks, word, smooth = false }: { mark?: boolean; caret?: boolean; marks?: [number, number][]; word?: [number, number]; smooth?: boolean } = {}) {
+  reveal([from, to]: [number, number], { mark = false, caret = true, marks, word, hit, smooth = false }: { mark?: boolean; caret?: boolean; marks?: [number, number][]; word?: [number, number]; hit?: ProjectSearchHit; smooth?: boolean } = {}) {
     const view = this.view, doc = view.state.doc, first = doc.line(Math.min(Math.max(from, 0), doc.lines - 1) + 1);
-    const picked = word && word[1] <= doc.length ? word : undefined, at = picked ? picked[0] : first.from;
+    const picked = word && word[1] <= doc.length ? word : undefined;
+    // A restored draft or a newer file may no longer match the search result.
+    const found = hit && hit.file === this.fileName && hit.line === first.number - 1 && hit.column >= 0 && first.text.startsWith(hit.match, hit.column);
+    const at = found ? first.from + hit.column : picked?.[0] ?? first.from;
     const margin = Math.round(view.scrollDOM.clientHeight / 3);
     this.silent = true;
     try {
       view.dispatch({
-        ...(caret ? { selection: { anchor: at } } : {}),
+        ...(caret ? { selection: { anchor: at, head: found ? at + hit.match.length : at } } : {}),
         effects: [setFocus.of({ lines: mark ? marks ?? [[from, Math.max(to, from + 1)]] : [], word: mark ? picked : undefined }),
           ...(smooth ? [] : [EditorView.scrollIntoView(at, { y: 'start', yMargin: margin })])],
       });

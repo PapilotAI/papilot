@@ -71,6 +71,7 @@ export interface WorkspaceCommandsInput {
   readonly onSelectSkill: (skill: Skill) => void;
   readonly onSwitchWorkspace: (taskId: string, openReview?: boolean, allowArchived?: boolean) => void;
   readonly onOpenSource: () => void;
+  readonly onSearchProject?: () => void;
   readonly onCompileManuscript: () => void;
   readonly onShowBuildProblems: () => void;
   readonly onOpenMyNotes: () => void;
@@ -331,6 +332,16 @@ export function useWorkspaceCommands(input: WorkspaceCommandsInput): {
         searchTerms: ['source', 'editor', 'tex', 'latex', 'typst', 'markdown', 'code', t('Open source editor')],
         icon: <Icon name="toolSource" size={16} />,
         run: () => latestRef.current.onOpenSource(),
+      });
+      if (input.onSearchProject) actions.push({
+        kind: 'action',
+        value: 'action:search-project',
+        title: t('Search project files'),
+        searchTerms: ['search', 'find', 'files', 'source', 'latex', 'typst', t('Search project files')],
+        icon: <Icon name="search" size={16} />,
+        shortcut: isApplePlatform() ? '⌘⇧F' : 'Ctrl+Shift+F',
+        keepOpen: true,
+        run: () => latestRef.current.onSearchProject?.(),
       });
 
       if (skills.length > 0) {
@@ -1053,5 +1064,6 @@ export function useWorkspaceCommands(input: WorkspaceCommandsInput): {
     input.appearance,
     input.customThemes,
     Boolean(input.onOpenSetupGuide),
+    Boolean(input.onSearchProject),
   ]);
 }

@@ -1,5 +1,8 @@
 export const DESKTOP_RELEASES: string;
+export const DESKTOP_CDN_RELEASES: string;
 export const MAX_INSTALLER_BYTES: number;
+export const DEFAULT_CONNECT_TIMEOUT_MS: number;
+export const DEFAULT_STALL_TIMEOUT_MS: number;
 export const INSTALL_FAILED: string;
 
 export type DesktopAssetKey =
@@ -26,21 +29,27 @@ export interface ReleaseAssetOptions {
   allowTestSource?: boolean;
   signal?: AbortSignal;
   rangeStart?: number;
+  expectedSize?: number;
   timeoutMs?: number;
+  connectTimeoutMs?: number;
+  stallTimeoutMs?: number;
 }
 
-export function releaseAsset(url: string, fetcher: typeof fetch, limit: number, options?: ReleaseAssetOptions): Promise<{ response: Response | null; resumed: boolean; rangeUnsatisfiable: boolean } | null>;
+export function releaseAsset(url: string, fetcher: typeof fetch, limit: number, options?: ReleaseAssetOptions): Promise<{ response: Response | null; resumed: boolean; rangeUnsatisfiable: boolean; cleanup?: () => void } | null>;
 export function downloadBuffer(url: string, fetcher: typeof fetch, limit: number, options?: ReleaseAssetOptions & { onProgress?: (downloaded: number, total: number) => void }): Promise<Buffer | null>;
 
 export interface DownloadVerifiedFileOptions {
   size: number;
   sha256: string;
+  fallbackUrls?: readonly string[];
   fetcher?: typeof fetch;
   signal?: AbortSignal;
   onProgress?: (downloaded: number, total: number) => void;
   allowTestSource?: boolean;
   resume?: boolean;
   timeoutMs?: number;
+  connectTimeoutMs?: number;
+  stallTimeoutMs?: number;
   errorMessage?: string;
 }
 
