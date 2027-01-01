@@ -436,6 +436,7 @@ export function buildOutline(
   read: (file: string) => string | null | undefined,
   main: string,
   sourceDir?: string,
+  options?: { allowFragment?: boolean },
 ) {
   if (formatOf(main) === "typst") return buildTypstOutline(read, main, sourceDir);
   type Draft = Omit<Heading, "number" | "ranges" | "files"> & {
@@ -493,10 +494,11 @@ export function buildOutline(
       }
       if (ended) return;
       if (documentDepth === 0) {
-        if (!beginDoc) return;
+        // An editor can select a standalone section before a document exists.
+        if (!beginDoc && !(options?.allowFragment && file === main)) return;
         documentDepth = 1;
         documentFile = file;
-        i = structural.slice(0, beginDoc.index).split("\n").length;
+        i = beginDoc ? structural.slice(0, beginDoc.index).split("\n").length : 0;
       }
     }
     while (i < lines.length && !ended) {

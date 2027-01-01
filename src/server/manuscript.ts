@@ -1007,9 +1007,18 @@ export class Manuscripts extends EventEmitter {
   existingSession(projectId: string, document?: string) {
     return this.projectSessions(projectId).find(id => this.sessions.get(id)?.document === document) || projectId;
   }
+  private stopping = false;
+  private pendingBuilds = new Set<Promise<void>>();
+  /** Drain builds, including any follow-up compilation and cache cleanup. */
+  async waitForBuilds() {
+    while (this.pendingBuilds.size || this.snapshots.size) {
+      await Promise.allSettled([...this.pendingBuilds, ...Array.from(this.snapshots.values(), entry => entry.next ?? entry.current)]);
+    }
+  }
   /** Stops every compiler this process started, also paused ones, so that
    *  nothing keeps running after Papilot quits. */
   async stop() {
+    this.stopping = true;
     const stopping = Promise.all([this.reviewSnapshots.stop(), this.pdfReader.stop()]);
     const { stopAll } = await import(pathToFileURL(path.join(ENGINE, 'src/core/process.ts')).href);
     stopAll();
@@ -1473,7 +1482,7 @@ export class Manuscripts extends EventEmitter {
     this.roots.set(this.sessions.get(projectId)?.projectId || projectId, root);
     this.stale.delete(projectId);
     this.emit('change', projectId);
-    void (async () => {
+    const pending = (async () => {
       let project: BuildProject | undefined;
       try {
         const { buildWithLocalInputs, LocalInputUnreadable, LocalInputsChanged, readLookedFor, writeLookedFor, Repo, loadProject, PdfDocument } = await engine();
@@ -1579,9 +1588,11 @@ export class Manuscripts extends EventEmitter {
       }
       this.emit('change', projectId);
       // Edits made while this build ran are compiled next, right away.
-      if (this.stale.delete(projectId)) void this.refresh(projectId, root).catch(() => undefined);
-      if (project?.state) this.pruneBuilds(path.join(project.state, 'cache/builds'), this.sessions.get(projectId)?.projectId || projectId);
+      if (this.stale.delete(projectId) && !this.stopping) await this.refresh(projectId, root).catch(() => undefined);
+      if (project?.state) await this.pruneBuilds(path.join(project.state, 'cache/builds'), this.sessions.get(projectId)?.projectId || projectId);
     })();
+    this.pendingBuilds.add(pending);
+    void pending.finally(() => this.pendingBuilds.delete(pending));
     return build;
   }
 
@@ -1596,9 +1607,10 @@ export class Manuscripts extends EventEmitter {
   /** The PDFs (preview keys) the paper's notes are on. */
   noteKeys?: (projectId: string) => Iterable<string>;
   private pruneBuilds(cache: string, projectId: string) {
-    if (this.pruning.has(cache)) return;
+    // A compiler can finish after shutdown has closed the annotation store.
+    if (this.stopping || this.pruning.has(cache)) return;
     this.pruning.add(cache);
-    void (async () => {
+    return (async () => {
       // The review engine records the builds its open rounds compare when it
       // starts and after each round. Until then, only it prunes them.
       if (!fs.existsSync(path.join(cache, 'pinned.json')) && fs.existsSync(path.join(path.dirname(path.dirname(cache)), 'state.sqlite3'))

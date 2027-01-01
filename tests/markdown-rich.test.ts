@@ -8,6 +8,7 @@ import {
   serializeTableToHtml,
   serializeTableToLatex,
   serializeTableToMarkdown,
+  serializeTableToTsv,
   type TableData,
 } from '../src/web/markdown-table-export.ts';
 import { highlightCode, isHighlightableLanguage } from '../src/web/markdown-highlight.ts';
@@ -153,6 +154,37 @@ function mockKatex(tex: string): MockElement {
     mockEl('span', { class: 'katex-html', 'aria-hidden': 'true' }, tex),
   );
 }
+
+test('table exports keep copy-only and navigable reference labels without controls or live feedback', () => {
+  const appendix = mockEl('span', { class: 'reference-actions' },
+    mockEl('button', { class: 'reference-copy-only' }, 'Appendix'),
+    mockEl('span', { role: 'status' }, 'Copied'));
+  const reference = (label: MockNode | string) => mockEl('span', { class: 'reference-actions' },
+    mockEl('button', { class: 'file-reference' }, label),
+    mockEl('button', { class: 'reference-more' }, 'Actions'),
+    mockEl('span', { class: 'reference-buttons' }, mockEl('button', {}, 'Open source'), mockEl('button', {}, 'Copy')),
+    mockEl('span', { role: 'status' }, 'Copied'));
+  const headerOnly = mockEl('table', {},
+    mockEl('tr', {}, mockEl('th', {}, reference('main.tex:7')), mockEl('th', {}, appendix)),
+  ) as unknown as Element;
+  assert.equal(serializeTableToMarkdown(headerOnly), '| main.tex:7 | Appendix |\n| --- | --- |');
+  assert.equal(serializeTableToCsv(headerOnly), 'main.tex:7,Appendix');
+  assert.equal(serializeTableToTsv(headerOnly), 'main.tex:7\tAppendix');
+  assert.match(serializeTableToLatex(headerOnly), /main\.tex:7 & Appendix/);
+  assert.doesNotMatch(serializeTableToLatex(headerOnly), /Copied/);
+  const table = mockEl('table', {},
+    mockEl('tr', {}, mockEl('th', {}, reference('main.tex:7')), mockEl('th', {}, 'Copied')),
+    mockEl('tr', {}, mockEl('td', {}, appendix), mockEl('td', {}, reference('refs.bib:2'))),
+    mockEl('tr', {}, mockEl('td', {}, 'Code'), mockEl('td', {}, reference(mockEl('code', {}, 'refs.bib:2')))),
+  ) as unknown as Element;
+
+  assert.equal(serializeTableToMarkdown(table),
+    '| main.tex:7 | Copied |\n| --- | --- |\n| Appendix | refs.bib:2 |\n| Code | `refs.bib:2` |');
+  assert.equal(serializeTableToCsv(table), 'main.tex:7,Copied\nAppendix,refs.bib:2\nCode,refs.bib:2');
+  assert.equal(serializeTableToTsv(table), 'main.tex:7\tCopied\nAppendix\trefs.bib:2\nCode\trefs.bib:2');
+  assert.deepEqual(serializeTableToLatex(table).split('\n').slice(4, 6),
+    ['Appendix & refs.bib:2 \\\\', 'Code & \\texttt{refs.bib:2} \\\\']);
+});
 
 test('DOM table export preserves math pipes, links, inline code, emphasis, <br>, and rowSpan in Markdown and LaTeX', () => {
   const domTable = mockEl(

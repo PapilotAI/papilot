@@ -376,6 +376,9 @@ jobs:
       - name: task-source
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
         run: node --import tsx scripts/check-task-source.mjs
+      - name: paper-navigation
+        if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
+        run: node --import tsx scripts/check-paper-navigation.mjs
       - name: note-groups
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
         run: node --import tsx scripts/check-note-groups.mjs
