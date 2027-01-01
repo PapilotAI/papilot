@@ -7,7 +7,7 @@ body, #root { width: 100%; height: 100vh; margin: 0; overflow: hidden; }
   --raised: var(--vscode-editorWidget-background); --canvas: var(--vscode-editor-background);
   --text: var(--vscode-foreground); --text-2: var(--vscode-descriptionForeground); --text-3: var(--vscode-descriptionForeground);
   --line: var(--vscode-panel-border); --line-strong: var(--vscode-input-border, var(--vscode-panel-border));
-  --accent: var(--vscode-focusBorder); --primary: var(--vscode-button-background); --danger: var(--vscode-errorForeground);
+  --accent: var(--vscode-focusBorder); --primary: var(--vscode-button-background); --primary-fg: var(--vscode-button-foreground, #ffffff); --primary-hover: var(--vscode-button-hoverBackground, color-mix(in srgb, var(--primary) 88%, var(--primary-fg))); --danger: var(--vscode-errorForeground);
   --accent-soft: color-mix(in srgb, var(--accent) 15%, var(--bg)); --accent-line: var(--vscode-focusBorder);
   color: var(--text); background: var(--bg); font-family: var(--sans); font-size: var(--vscode-font-size);
 }

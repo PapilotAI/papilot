@@ -25,6 +25,8 @@ import { ComposerStashBadge, ComposerStashMenu, useComposerStash } from './compo
 import { type ComposerDispatchMode, isAlternateDispatchModifier, isAlternateSubmitKey, isMacPlatform, resolveComposerDispatchMode, useAlternateModifier, useFollowUpBehavior } from './composer-dispatch.ts';
 import { loadSendKeyPreference, useSendKeyPreference } from './send-key-preferences.ts';
 import { QueuedRunsControl } from './queued-runs.tsx';
+import type { TaskSyncResult } from '../shared.ts';
+import { PendingSyncChip, SyncTimelineItem, TaskSyncBanner } from './task-sync-pull.tsx';
 import { composerHistory, isOnFirstVisualLine, isOnLastVisualLine, isSingleVisualLine, taskPromptHistory } from './input-history.ts';
 import { ContextMeter } from './context-meter.tsx';
 import { ChangeSummary, FileDiffs } from './file-changes.tsx';
@@ -39,7 +41,7 @@ import { noteLocation } from './note-location.ts';
 import { NoteReturnAction, NoteReturnError, useNoteResults } from './note-results.tsx';
 import { readPlace, savePlace } from './places.ts';
 import { isPlayground, requestPlaygroundDownload } from './playground-mode.ts';
-import { visibleTimeline } from './refresh.ts';
+import { notificationPrecondition, pendingSyncNotification, visibleTimeline } from './refresh.ts';
 import { ReviewDraftCards } from './review-draft-cards.tsx';
 import { reviewDraft, reviewNoteSummary, reviewSubmission, useReviewDraft } from './review-draft.ts';
 import { CompletionMenu, composerTrigger, rankMentions, replaceTrigger, usePaperObjects, type DismissedTrigger, type Mention } from './composer-mentions.tsx';
@@ -121,7 +123,7 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
   // Enter (see sendsMessage), and keeps its actions inside the same surface.
   // With skills, "/" opens the skill menu; the chosen skill sits above the text
   // as a chip, the text becomes optional, and Backspace in an empty box removes it.
-  function Composer({ projectId, taskId, label, value, placeholder, onChange, onSubmit, readOnly, autoFocus, inputRef, formRef: externalFormRef, footer, action, large, skills, skill, onSkill, attachments, browserResources, upload, filesDisabled, imageHint, reviewContent, history, editingQueued, onCancelEdit, onEditLatestQueued, onSteerHeadQueued, pasted, collapsed, collapsedContent, onTextareaHeight, onFocusChange, onSkillMenuOpenChange }: { projectId?: string; taskId?: string; reviewContent?: React.ReactNode; editingQueued?: boolean; onCancelEdit?: () => void; onEditLatestQueued?: () => boolean; onSteerHeadQueued?: () => boolean; label: string; value: string; placeholder: string; onChange: (value: string, fromHistory?: boolean) => void; onSubmit: (options?: { alternate?: boolean }) => void; readOnly?: boolean; autoFocus?: boolean; inputRef?: React.RefObject<HTMLTextAreaElement | null>; formRef?: React.RefObject<HTMLFormElement | null>; footer: React.ReactNode | ((attach: () => void) => React.ReactNode); action: React.ReactNode; attachments?: AttachmentDraft; browserResources?: BrowserResourceDraft; upload?: UploadAttachment; filesDisabled?: boolean; imageHint?: boolean; large?: boolean; skills?: Skill[]; skill?: Skill | null; onSkill?: (skill: Skill | null) => void; history?: () => readonly string[]; pasted?: PastedTextDraft; collapsed?: boolean; collapsedContent?: React.ReactNode; onTextareaHeight?: (height: number) => void; onFocusChange?: (focused: boolean) => void; onSkillMenuOpenChange?: (open: boolean) => void }) {
+  function Composer({ projectId, taskId, label, value, placeholder, onChange, onSubmit, readOnly, autoFocus, inputRef, formRef: externalFormRef, footer, action, large, skills, skill, onSkill, attachments, browserResources, upload, filesDisabled, imageHint, reviewContent, syncContent, history, editingQueued, onCancelEdit, onEditLatestQueued, onSteerHeadQueued, pasted, collapsed, collapsedContent, onTextareaHeight, onFocusChange, onSkillMenuOpenChange }: { projectId?: string; taskId?: string; reviewContent?: React.ReactNode; syncContent?: React.ReactNode; editingQueued?: boolean; onCancelEdit?: () => void; onEditLatestQueued?: () => boolean; onSteerHeadQueued?: () => boolean; label: string; value: string; placeholder: string; onChange: (value: string, fromHistory?: boolean) => void; onSubmit: (options?: { alternate?: boolean }) => void; readOnly?: boolean; autoFocus?: boolean; inputRef?: React.RefObject<HTMLTextAreaElement | null>; formRef?: React.RefObject<HTMLFormElement | null>; footer: React.ReactNode | ((attach: () => void) => React.ReactNode); action: React.ReactNode; attachments?: AttachmentDraft; browserResources?: BrowserResourceDraft; upload?: UploadAttachment; filesDisabled?: boolean; imageHint?: boolean; large?: boolean; skills?: Skill[]; skill?: Skill | null; onSkill?: (skill: Skill | null) => void; history?: () => readonly string[]; pasted?: PastedTextDraft; collapsed?: boolean; collapsedContent?: React.ReactNode; onTextareaHeight?: (height: number) => void; onFocusChange?: (focused: boolean) => void; onSkillMenuOpenChange?: (open: boolean) => void }) {
     const internalFormRef = useRef<HTMLFormElement>(null), formRef = externalFormRef || internalFormRef;
     const fallback = useRef<HTMLTextAreaElement>(null), input = inputRef || fallback;
     const fileInput = useRef<HTMLInputElement>(null), dragDepth = useRef(0), pasteAsPlainTextUntil = useRef(0);
@@ -417,6 +419,7 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
       }}
       onSubmit={e => { e.preventDefault(); onSubmit(); }} onPointerDown={surfacePointerDown} onClick={surfaceClick}>
       {effectiveCollapsed && collapsedContent}
+      {syncContent}
       {reviewContent}
       {browserResources && <DraftBrowserResources draft={browserResources} upload={upload} discard={file => { void api(`/projects/${file.projectId}/attachments/${file.id}/discard`, {}).catch(() => {}); }} disabled={readOnly || filesDisabled}/>}
       {attachments && upload && <><input ref={fileInput} type="file" multiple hidden aria-label={t('Choose attachments')} disabled={!canAttach} onChange={event => { addFiles(Array.from(event.target.files || [])); event.target.value = ''; }}/><DraftAttachments draft={attachments} upload={upload} discard={file => { void api(`/projects/${file.projectId}/attachments/${file.id}/discard`, {}).catch(() => {}); }} disabled={readOnly || filesDisabled}/></>}
@@ -530,7 +533,7 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
     const speaker = sender.mine ? 'You' : sender.name;
     const notes = messageNotes(item);
     if (notes.length) return <NotesMessage item={item} notes={notes} onRevealChat={onRevealChat} groupedWithPrevious={groupedWithPrevious} groupedWithNext={groupedWithNext} continuesSteer={continuesSteer} editDisabled={editDisabled} onEditMessage={onEditMessage}/>;
-    const { skill, feedback, sendsFeedback, build, attachments, browserResources } = item.meta || {};
+    const { skill, feedback, sendsFeedback, build, attachments, browserResources, manuscriptSync } = item.meta || {};
     const intent = resolveUserMessageIntent(item);
     const copyableText = extractUserCopyText(item);
     // Papilot sent the agent a build its own edits broke.
@@ -580,7 +583,8 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
       <div className="user-message-bubble-wrap">
         <div className="message-body" title={time(item.createdAt)}>
           <CollapsibleUserMessageBody>
-            {skill && <SkillChip skill={skill}/>}{skill && item.text ? '\n' : ''}{item.text}
+            {manuscriptSync && <div className="user-sync-tag"><Icon name="pull" size={12}/><span>{manuscriptSync.sourceTitle ? t('Synced from “{title}”', { title: manuscriptSync.sourceTitle }) : t('Synced manuscript updates')}</span></div>}
+            {skill && <SkillChip skill={skill}/>}{skill && item.text ? '\n' : ''}{item.text || (manuscriptSync ? t('Adapt to synced manuscript changes.') : '')}
             <MessageBrowserResources resources={browserResources}/>
             <MessageAttachments files={others}/>
             {feedback && <details className="feedback-attachment"><summary><Icon name="paper" size={13}/>{t('With review feedback')}</summary><FeedbackDetails feedback={feedback}/></details>}
@@ -619,6 +623,7 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
     // Memoized, so it follows a language change itself rather than through App.
     useLanguage();
     if (PlaygroundProgress && item.type === 'demo-progress') return <Suspense fallback={null}><PlaygroundProgress item={item}/></Suspense>;
+    if (item.type === 'sync') return <SyncTimelineItem item={item}/>;
     if (item.type === 'user') return <UserMessage item={item} agent={agent} onRevealChat={onRevealChat} groupedWithPrevious={groupedWithPrevious} groupedWithNext={groupedWithNext} continuesSteer={continuesSteer} editDisabled={editDisabled} onEditMessage={onEditMessage}/>;
     if (item.type === 'assistant') {
       const speaker = item.meta?.advisor || agent;
@@ -679,7 +684,7 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
 
   function timelineEntries(items: TimelineItem[]) {
     const entries: TimelineItem[][] = [];
-    const message = (item: TimelineItem) => item.type === 'user' || item.type === 'assistant' || Boolean(item.meta?.answered) || (isPlayground && item.type === 'demo-progress');
+    const message = (item: TimelineItem) => item.type === 'user' || item.type === 'assistant' || item.type === 'sync' || Boolean(item.meta?.answered) || (isPlayground && item.type === 'demo-progress');
     for (const item of items) {
       const last = entries[entries.length - 1];
       if (!message(item) && last && !message(last[0])) last.push(item); else entries.push([item]);
@@ -687,7 +692,7 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
     return entries;
   }
 
-  function Activity({ runtimes, manualSettingsVersion = 0, relatedTasks, onOpenTask, onForkedTask, targetMessageId, targetMessageSeq = 0, onTargetMessageHandled, onInteract, primary = true, onRevealQuote, task, runtime, reconnecting, onReconnect, skills, composer, answerDrafts, items, loading, loadError, retry, requests, refresh, onTaskSaved, reportError, pause, pausing, openReview, feedback, connection, errorActions }: { runtimes: Partial<Record<AgentId, RuntimeStatus>>; manualSettingsVersion?: number; relatedTasks: Task[]; onOpenTask: (id: string) => void; onForkedTask?: (task: Task, prefill?: { text: string; skillId: string | null }) => void; targetMessageId?: string | null; targetMessageSeq?: number; onTargetMessageHandled?: () => void; onInteract?: () => void;
+  function Activity({ runtimes, manualSettingsVersion = 0, syncRevisionKey, relatedTasks, onOpenTask, onForkedTask, targetMessageId, targetMessageSeq = 0, onTargetMessageHandled, onInteract, primary = true, onRevealQuote, task, runtime, reconnecting, onReconnect, skills, composer, answerDrafts, items, loading, loadError, retry, requests, refresh, onTaskSaved, reportError, pause, pausing, openReview, feedback, connection, errorActions }: { runtimes: Partial<Record<AgentId, RuntimeStatus>>; manualSettingsVersion?: number; syncRevisionKey?: string; relatedTasks: Task[]; onOpenTask: (id: string) => void; onForkedTask?: (task: Task, prefill?: { text: string; skillId: string | null }) => void; targetMessageId?: string | null; targetMessageSeq?: number; onTargetMessageHandled?: () => void; onInteract?: () => void;
     /** The open task's chat, which the page's controls name; others are chats in tabs beside it. */
     primary?: boolean; errorActions?: React.ReactNode; onRevealQuote: () => void; task: Task; runtime?: RuntimeStatus; reconnecting: boolean; onReconnect: () => void; skills: Skill[]; composer: ComposerDraft; answerDrafts: Map<string, AnswerDraft>; items: TimelineItem[]; loading: boolean; loadError: string; retry: () => void; requests: PendingRequest[]; refresh: () => void; onTaskSaved: (task: Task) => void; reportError: (e: unknown) => void; pause: () => void; pausing: boolean; openReview?: () => void; feedback?: React.ReactNode; connection?: React.ReactNode }) {
     const input = useRef<HTMLTextAreaElement>(null);
@@ -696,6 +701,11 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
     const stashMenuId = useId();
     const lang = useLanguage();
     const reviewNotes = reviewDraft(task.id), notes = useReviewDraft(task.id);
+    const pendingNotification = pendingSyncNotification(task.pendingManuscriptSync);
+    const [notificationError, setNotificationError] = useState('');
+    useEffect(() => {
+      if (!pendingNotification) setNotificationError('');
+    }, [pendingNotification?.id]);
     const [savingModel, setSavingModel] = useState(false);
     const [savingPermissions, setSavingPermissions] = useState(false);
     const { text: draft, sending, held } = useSyncExternalStore(composer.subscribe, composer.getSnapshot);
@@ -1811,7 +1821,7 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
           }
         }
         const nextItem = entries[index + 1]?.[0];
-        const isSingleMessage = entry.length === 1 && (entry[0].type === 'user' || entry[0].type === 'assistant' || (isPlayground && entry[0].type === 'demo-progress'));
+        const isSingleMessage = entry.length === 1 && (entry[0].type === 'user' || entry[0].type === 'assistant' || entry[0].type === 'sync' || (isPlayground && entry[0].type === 'demo-progress'));
         const entryTurn = turnOf(entry[entry.length - 1]);
         const nextAssistantCreatedAt =
           !isSingleMessage &&
@@ -2017,6 +2027,19 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
             />
           )
         )}
+        {!isPlayground && syncRevisionKey && !awaitingManual && !editingQueued && (
+          <TaskSyncBanner
+            task={task}
+            revisionKey={syncRevisionKey}
+            notificationError={pendingNotification ? '' : notificationError}
+            onNotificationError={setNotificationError}
+            api={api}
+            disabled={blocked || sending || savingModel}
+            onSynced={() => {
+              refresh();
+            }}
+          />
+        )}
         <Composer projectId={task.projectId} taskId={task.worktree ? task.id : undefined}
           formRef={composerFormRef}
           editingQueued={Boolean(editingQueued)}
@@ -2038,6 +2061,30 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
           onTextareaHeight={setTextareaHeight}
           onFocusChange={setComposerFocused}
           onSkillMenuOpenChange={setSkillMenuOpen}
+          syncContent={!editingQueued && !awaitingManual && task.pendingManuscriptSync ? (
+            <PendingSyncChip
+              key={task.pendingManuscriptSync.id}
+              pending={task.pendingManuscriptSync}
+              notificationError={notificationError}
+              onNotify={async () => {
+                setNotificationError('');
+                try {
+                  return await api<TaskSyncResult>(`/tasks/${encodeURIComponent(task.id)}/sync-manuscript`, { mode: 'notify', ...notificationPrecondition(task) });
+                } catch (e) {
+                  setNotificationError(errorText(e instanceof Error ? e.message : String(e)));
+                  throw e;
+                } finally { refresh(); }
+              }}
+              disabled={sending || blocked}
+              onDismiss={() => {
+                const pending = task.pendingManuscriptSync!;
+                const query = new URLSearchParams({ revision: pending.revision ?? pending.id, notifyPending: String(Boolean(pending.notifyPending)) });
+                void api<Task>(`/tasks/${encodeURIComponent(task.id)}/pending-sync?${query}`, undefined, undefined, undefined, undefined, 'DELETE')
+                  .then(updated => { onTaskSaved(updated); refresh(); })
+                  .catch(reportError);
+              }}
+            />
+          ) : undefined}
           reviewContent={editingQueued ? (editingQueued.attachments?.length ? <MessageAttachments files={editingQueued.attachments}/> : undefined) : awaitingManual ? undefined : <ReviewDraftCards task={task} feedbackCount={feedbackCount} onReveal={onRevealQuote} onRevealChat={revealChatTarget} onInteract={onInteract}/>}
           attachments={task.mode === 'review' || awaitingManual || editingQueued ? undefined : files.draft}
           browserResources={task.mode === 'review' || awaitingManual || editingQueued ? undefined : browserResources.draft}

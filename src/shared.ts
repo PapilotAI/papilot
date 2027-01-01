@@ -124,6 +124,88 @@ export interface QueuedRunSummary {
   sendsFeedback?: boolean;
   editable: boolean;
 }
+export interface ManuscriptUpdateSource {
+  taskId: string;
+  title: string;
+}
+export interface ManuscriptUpdateSummary {
+  ahead: boolean;
+  base: string;
+  tree?: string;
+  files: string[];
+  added: number;
+  removed: number;
+  places?: string[];
+  sources?: ManuscriptUpdateSource[];
+  changes?: FileEdit[];
+}
+// A silent sync can carry an earlier notification that still needs retry.
+export function pendingSyncNotification(pending: Task['pendingManuscriptSync']) {
+  return pending?.notifyPending ? pending : pending?.retryNotification;
+}
+
+export function pendingNotificationId(pending: Task['pendingManuscriptSync']) {
+  const notification = pendingSyncNotification(pending);
+  return notification?.revision ?? notification?.id ?? null;
+}
+
+export interface TaskSyncTarget {
+  pendingNotificationId?: string | null;
+  taskId: string;
+  title: string;
+  status: TaskStatus;
+  overlapping: boolean;
+  overlappingFiles: string[];
+  ahead: boolean;
+}
+export interface ManuscriptSyncMeta {
+  mode: 'context' | 'notify';
+  sourceTaskId?: string;
+  sourceTitle?: string;
+  sources?: ManuscriptUpdateSource[];
+  files: string[];
+  added: number;
+  removed: number;
+  places?: string[];
+  note?: string;
+  pendingContext?: boolean;
+}
+export interface PendingManuscriptSync {
+  id: string;
+  /** Overrides the timeline ID when the same sync is revised in place. */
+  revision?: string;
+  previousItemIds?: string[];
+  notifyPending?: boolean;
+  note?: string;
+  syncedAt: number;
+  base: string;
+  target: string;
+  sourceTaskId?: string;
+  sourceTitle?: string;
+  sources?: ManuscriptUpdateSource[];
+  files: string[];
+  added: number;
+  removed: number;
+  places?: string[];
+  diffSummary: string;
+}
+export interface TaskSyncResult {
+  pendingNotificationId?: string | null;
+  taskId: string;
+  status: 'synced' | 'up_to_date' | 'conflict' | 'stale' | 'error';
+  error?: string;
+  mode: 'context' | 'notify';
+  files: string[];
+  conflicts?: string[];
+  added?: number;
+  removed?: number;
+  places?: string[];
+  sources?: ManuscriptUpdateSource[];
+  worktreeUpdated?: boolean;
+  notified?: boolean;
+  runId?: string;
+  itemId?: string;
+}
 export interface Task {
   /** Active manual relay turn for ChatGPT Pro (web). */
   manualTurn?: ManualTurn | null;
@@ -151,7 +233,7 @@ export interface Task {
   mergeReturn?: { agent: AgentId; model: string | null; effort?: string | null; serviceTier?: string; permissions?: TaskPermissions } | null;
   deferred?: boolean;
   /** from: the tree the accepted changes are measured from, so applied edits can be traced back to the task. */
-  delivery?: { mode: 'workspace' | 'commit' | 'branch'; accepted: string; from?: string; workspaceAccepted?: string; branch?: string; commit?: string; pending?: boolean } | null;
+  delivery?: { mode: 'workspace' | 'commit' | 'branch'; accepted: string; from?: string; syncedBase?: string; workspaceAccepted?: string; origins?: { from: string; accepted: string }[]; branch?: string; commit?: string; pending?: boolean } | null;
   id: string; projectId: string; name: string; title: string; instructions: string;
   titleSource?: 'prompt' | 'generated' | 'manual'; titleRevision?: number; titleGeneration?: 'pending' | 'failed' | null;
   /** How full the agent's context window was after its latest reply. */
@@ -181,7 +263,32 @@ export interface Task {
   failedRunId?: string | null;
   /** Follow-up runs queued behind an active turn, in execution order. */
   queuedRuns?: QueuedRunSummary[];
+  /** Additional paths included by the review engine in manuscript snapshots. */
+  syncPaths?: string[];
+  /** Kept until the engine outcome and the corresponding timeline entry are durable. */
+  pendingSyncOperation?: {
+    id: string; fromBase: string; mode: 'context' | 'notify'; startedAt: number;
+    note?: string; sourceTaskId?: string;
+  } | null;
+  /** The current sync chip. A newer silent delta can coexist with an earlier notification awaiting retry. */
+  pendingManuscriptSync?: (PendingManuscriptSync & {
+    /** Unmerged generations when the summary covers more than one silent sync. */
+    contextEntries?: PendingManuscriptSync[];
+    retryNotification?: PendingManuscriptSync;
+  }) | null;
+  /** Timestamp of the last manuscript sync into this task's worktree. */
+  lastSyncedAt?: number;
 }
+export function isSyncEligibleTask(task: Task, projectPath: string): boolean {
+  return !task.archivedAt
+    && task.mode !== 'review'
+    && task.mode !== 'citations'
+    && !task.preparation
+    && task.status !== 'deleting'
+    && Boolean(task.worktree)
+    && task.worktree !== projectPath;
+}
+
 // A task the author is through with, so the saved result can offer archiving:
 // every change of its last result is decided, no comment or rejection
 // waits to go back to the agent, and what was accepted has left the task
@@ -198,7 +305,7 @@ export function taskFinished(task: Task) {
 // or the published round. Older runs omit it. model is the one the turn started
 // with; usage records keep it when the task's model changes during the turn.
 // startedAt: when Papilot sent the run to its agent; a run cancelled while queued has none.
-export interface Run { workflowAudit?: { fingerprint: string; report: string; files: string[] }; id: string; attemptId?: string; privateInputAttempt?: string; turnId?: string; taskId: string; requestKey: string; prompt: string; displayText?: string; meta?: MessageMeta; queueOrder?: number; queuedOnly?: boolean; manualPreparing?: boolean; reviewRequestOnly?: true; model?: string | null; attachments?: Attachment[]; feedbackCursor?: number; feedbackAfter?: number; feedbackBasePrompt?: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted' | 'uncertain'; createdAt: number; startedAt?: number; finishedAt: number | null; reviewRound?: number | null; noteRounds?: Record<number, number>; noteOptionsRequested?: boolean; noteOptions?: PreparedNoteOptions[]; noteLinksRequested?: boolean; noteLinks?: DeclaredNoteLink[] }
+export interface Run { workflowAudit?: { fingerprint: string; report: string; files: string[] }; id: string; attemptId?: string; privateInputAttempt?: string; turnId?: string; taskId: string; requestKey: string; prompt: string; displayText?: string; meta?: MessageMeta; queueOrder?: number; queuedOnly?: boolean; manualPreparing?: boolean; reviewRequestOnly?: true; model?: string | null; attachments?: Attachment[]; feedbackCursor?: number; feedbackAfter?: number; feedbackBasePrompt?: string; deliveredSyncId?: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted' | 'uncertain'; createdAt: number; startedAt?: number; finishedAt: number | null; reviewRound?: number | null; noteRounds?: Record<number, number>; noteOptionsRequested?: boolean; noteOptions?: PreparedNoteOptions[]; noteLinksRequested?: boolean; noteLinks?: DeclaredNoteLink[] }
 /** One part of what fills the context window; ids are named in the web app. */
 export interface ContextPart { id: string; tokens: number }
 /** breakdown: the parts, when the agent can tell them apart, adding up to the window. */
@@ -296,7 +403,7 @@ export interface CollaborationRaceResultMeta {
 }
 export type UserMessageIntent = 'steer' | 'promoted_queued_to_steer';
 // request: the author's own overall request sent with notes, which the prompt otherwise only embeds.
-export interface MessageMeta { attachments?: Attachment[]; browserResources?: BrowserResource[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta; intent?: UserMessageIntent; answered?: AnsweredQuestion[] }
+export interface MessageMeta { attachments?: Attachment[]; browserResources?: BrowserResource[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta; intent?: UserMessageIntent; answered?: AnsweredQuestion[]; manuscriptSync?: ManuscriptSyncMeta }
 // Who wrote a message or note. Notes the local owner writes carry no author;
 // a reviewer's note from a share link is a 'guest', a note read from a PDF's
 // annotations is a 'pdf-import' (older imports have only the id 'pdf-import').
@@ -751,8 +858,12 @@ export interface ConnectState {
 }
 
 export interface Snapshot { projects: Project[]; manuscriptNoteCounts?: Record<string, number>; tasks: Task[]; pinnedTaskIds?: string[]; requests: PendingRequest[]; runtime: RuntimeStatus; runtimes?: Partial<Record<AgentId, RuntimeStatus>>; favoriteModels?: FavoriteModel[]; allowedAgents?: AgentId[]; singlePaper?: true; host?: HostChrome; connect?: ConnectState; version: string; gitAvailable?: boolean; browserBridge?: boolean; overleaf?: OverleafState; inputHistory?: string[];
+  /** The server supports manuscript previews and cross-task sync. */
+  supportsTaskSync?: boolean;
   /** Per paper a client has open, a number that changes when its folder did. */
   paperRevisions?: Record<string, number>;
+  /** Git metadata for the receiving worktrees of an open paper. */
+  taskSyncRevisions?: Record<string, string>;
   /** Moves when a manuscript build starts, shows a pass or ends, or notes change. */
   manuscriptRevision?: number }
 // Live synchronization of a paper folder with an Overleaf project. A conflict

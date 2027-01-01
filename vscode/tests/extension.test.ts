@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { once } from 'node:events';
+import { PaperWatch } from '../../src/server/paper-watch.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -13,6 +15,7 @@ test('review actions use the current task and protect aliased unsaved buffers', 
   const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'papilot-host-bridge-'));
   const subscriptions: { dispose(): void }[] = [], commands = new Map<string, (...args: any[]) => any>();
   const responses: any[] = [], errors: string[] = [], opened: string[] = [], requests: string[] = [], apiCalls: string[] = [];
+  const methods: string[] = [];
   const openedResources: string[] = [];
   const disposable = () => ({ dispose() {} });
   const uri = (file: string) => ({ fsPath: file, scheme: 'file', toString: () => pathToFileURL(file).href });
@@ -37,11 +40,17 @@ test('review actions use the current task and protect aliased unsaved buffers', 
   let manuscriptReads = 0, staleTaskPdf = false;
   const position = { page: 0, rect: [0.1, 0.2, 0.3, 0.4] };
   const taskPdf = '/api/tasks/task/pdf?round=1&build=task-build';
+  const watch = new PaperWatch({ check: root => fs.readFile(path.join(root, 'main.tex'), 'utf8') });
+  let chatVisible = true;
   const backend = {
     dispose() {},
     async api(route: string, body?: { path: string }) {
       apiCalls.push(route);
-      if (route === '/api/state') return snapshot;
+      if (route.startsWith('/api/state')) {
+        const paper = new URL(route, 'http://test').searchParams.get('paper');
+        if (paper === project.id) await watch.lease(paper, manuscript);
+        return { ...snapshot, paperRevisions: watch.revisions() };
+      }
       if (route === '/api/projects/register') return { project: discovered.find(paper => paper.project.path === body?.path)!.project };
       const files = /^\/api\/projects\/([^/]+)\/files$/.exec(route);
       if (files) return { files: discovered.filter(paper => paper.project.id === files[1]).map(paper => ({ path: paper.document, root: true })) };
@@ -54,7 +63,8 @@ test('review actions use the current task and protect aliased unsaved buffers', 
       }
       return {};
     },
-    async request(route: string) {
+    async request(route: string, _body: unknown, _file: unknown, method: string) {
+      methods.push(method);
       requests.push(route);
       return { status: requestReply.status, headers: requestReply.headers ?? {}, body: Buffer.from(requestReply.text).toString('base64') };
     },
@@ -91,7 +101,7 @@ test('review actions use the current task and protect aliased unsaved buffers', 
       registerTreeDataProvider: disposable,
       registerWebviewViewProvider: (_: string, provider: { resolveWebviewView: (view: unknown) => Promise<void> }) => {
         resolveChat = async () => provider.resolveWebviewView({
-          visible: false, onDidDispose: disposable,
+          get visible() { return chatVisible; }, onDidDispose: disposable,
           webview: {
             set options(value: typeof chatOptions) { chatOptions = value; },
             asWebviewUri: (resource: ReturnType<typeof uri>) => ({ toString: () => 'webview:' + resource.toString() }),
@@ -128,6 +138,18 @@ test('review actions use the current task and protect aliased unsaved buffers', 
     const { activate } = await import(pathToFileURL(outfile).href);
     const extension = await activate({ subscriptions, storageUri: uri(directory), extensionPath: directory, extensionUri: uri(directory) });
     await commands.get('papilot.openTask')!(preparing);
+    // Only the chat is open. Simulate expiry of any lease from opening the task.
+    await resolveChat();
+    watch.forget(project.id);
+    await extension.refresh();
+    assert.equal(watch.size, 1, 'chat polling must renew the selected paper watch');
+    const changed = once(watch, 'change', { signal: AbortSignal.timeout(5000) });
+    await fs.writeFile(path.join(manuscript, 'main.tex'), 'external edit');
+    assert.deepEqual(await changed, [project.id]);
+    await extension.refresh();
+    assert.equal(responses.at(-1)?.view.kind, 'chat');
+    assert.ok(responses.at(-1)?.snapshot.paperRevisions[project.id] > 0);
+    chatVisible = false;
     await commands.get('papilot.review')!();
     const send = async (message: any) => { await receive({ id: responses.length + 1, ...message }); return responses.at(-1); };
     assert.match((await send({ type: 'source', file: 'main.tex' })).error, /not available yet/);
@@ -321,6 +343,27 @@ test('review actions use the current task and protect aliased unsaved buffers', 
     assert.match((await send(manualActions[0])).error, /not available in this view/);
     assert.match((await send({ ...manualActions[0], route: '/api/tasks/local-task/manual-prompt' })).error, /not available in this view/);
     assert.equal(requests.length, manualActions.length);
+    const prefix = '/api/tasks/local-task';
+    const batch = '/api/projects/project/sync-manuscript';
+    const sync = { mode: 'notify', sourceTaskId: local.id, taskIds: [manual.id] };
+    methods.length = 0;
+    textDocuments.length = 0;
+    for (const action of [
+      { route: prefix + '/manuscript-updates' },
+      { route: prefix + '/sync-manuscript', body: { mode: 'context' } },
+      { route: prefix + '/pending-sync?revision=sync%3A1&notifyPending=false', method: 'DELETE' },
+    ]) assert.equal((await send({ type: 'api', ...action })).error, undefined);
+    for (const action of [
+      { route: prefix + '/sync-targets' },
+      { route: '/api/projects/project/tasks/local-task/sync-targets' },
+      { route: batch, body: sync },
+      { route: prefix + '/pending-sync' },
+      { route: '/api/tasks/task/pending-sync', method: 'DELETE' },
+      { route: prefix + '/items', method: 'DELETE' },
+      { route: prefix + '/sync-manuscript', body: { sourceTaskId: 'foreign' } },
+      { route: '/api/projects/other/sync-manuscript', body: sync },
+    ]) assert.match((await send({ type: 'api', ...action })).error, /not available in this view/);
+    assert.deepEqual(methods, ['GET', 'POST', 'DELETE']);
     snapshot = { ...snapshot, tasks: [preparing] };
     await extension.refresh();
     await commands.get('papilot.openTask')!(preparing);
@@ -328,6 +371,7 @@ test('review actions use the current task and protect aliased unsaved buffers', 
     assert.match((await send({ type: 'api', route: mentions })).error, /not available in this view/);
     assert.equal(requests.at(-1), projectMentions);
   } finally {
+    watch.close();
     for (const item of subscriptions.toReversed()) item.dispose();
     delete fixture.papilotTest;
     await fs.rm(directory, { recursive: true, force: true });
@@ -374,7 +418,7 @@ test('review round loads leave pdfBefore lazy and resource requests preserve que
   const backend = {
     dispose() {},
     async api(route: string) {
-      if (route === '/api/state') return snapshot;
+      if (route.startsWith('/api/state')) return snapshot;
       if (route === '/api/projects/register') return { project };
       if (route === `/api/projects/${project.id}/files`) return { files: discovered.map(paper => ({ path: paper.document, root: true })) };
       return {};

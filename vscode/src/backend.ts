@@ -46,13 +46,13 @@ export class Backend {
       child.on('exit', (code, signal) => fail(new Error(`Papilot stopped (${signal || code}). Reload the window to restart it.`)));
     });
   }
-  async request(route: string, body?: unknown, file?: { name: string; data: string }): Promise<Response> {
+  async request(route: string, body?: unknown, file?: { name: string; data: string }, method = body === undefined && !file ? 'GET' : 'POST'): Promise<Response> {
     await this.start();
     const id = ++this.sequence;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      this.child!.send({ type: 'request', id, route, method: body === undefined && !file ? 'GET' : 'POST',
-        headers: { 'content-type': file ? 'application/octet-stream' : 'application/json', ...(file ? { 'x-papilot-filename': encodeURIComponent(file.name) } : {}) },
+      this.child!.send({ type: 'request', id, route, method,
+        headers: { ...(body !== undefined || file ? { 'content-type': file ? 'application/octet-stream' : 'application/json' } : {}), ...(file ? { 'x-papilot-filename': encodeURIComponent(file.name) } : {}) },
         body: file?.data ?? (body === undefined ? undefined : Buffer.from(JSON.stringify(body)).toString('base64')) }, error => {
         if (error) { this.pending.delete(id); reject(error); }
       });

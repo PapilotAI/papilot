@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { App } from "../../src/server.ts";
 import { Repo } from "../../src/core/git.ts";
 import { diffUnits } from "../../src/core/changes.ts";
-import { now } from "../../src/core/files.ts";
+import { now, realPath } from "../../src/core/files.ts";
 import type { Task } from "../../src/types.ts";
 export const METHOD = "paper/sections/method.tex";
 /** Put a Node-backed test command on a fixture's PATH, including on Windows. */
@@ -39,7 +39,7 @@ ${lines("Method")}
 ${lines("Detail")}
 `;
 export class Fixture {
-  base = fs.mkdtempSync(path.join(os.tmpdir(), "papilot-ts-"));
+  base = realPath(fs.mkdtempSync(path.join(os.tmpdir(), "papilot-ts-")));
   root = path.join(this.base, "repo");
   repo: Repo;
   apps: App[] = [];
@@ -49,6 +49,7 @@ export class Fixture {
     this.repo.run(["init", "-q"]);
     this.repo.run(["config", "user.name", "Test"]);
     this.repo.run(["config", "user.email", "test@localhost"]);
+    this.repo.run(["config", "core.autocrlf", "false"]);
     this.write("paper/main.tex", MAIN);
     this.write(METHOD, BODY);
     this.write(".gitignore", "*.aux\n");
@@ -62,6 +63,12 @@ export class Fixture {
   }
   read(file: string, root = this.root) {
     return fs.readFileSync(path.join(root, file), "utf8");
+  }
+  divergeMethod() {
+    const other = this.repo.commitWith("HEAD", { [METHOD]: Buffer.from("other\n") }, "Other method");
+    this.repo.updateRef("refs/heads/other", other);
+    this.write(METHOD, "ours\n");
+    this.repo.run(["commit", "-qm", "Our method", "--", METHOD]);
   }
   edit(task: Task, file: string, old: string, next: string) {
     const text = this.read(file, task.worktree);

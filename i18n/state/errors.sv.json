@@ -39,6 +39,11 @@
     "textHash": "09db6ed8cd5a6e542647c4162001c39d4f1c7f25d0309bdd4c1650c0fec6ce02",
     "model": "gemini-4-argon-medium"
   },
+  "A task ref is symbolic. Restore the original Git ref before syncing.": {
+    "revision": "7da22f8293181c013a6cee871ba5a20efe9f0d996069f76ee3b1fbcd4639447e",
+    "textHash": "b3269d464ee3f450103001cb3e2f4025fa7d019a18ca595b4739a1cdb4710054",
+    "model": "manual"
+  },
   "AI review creates PDF notes only. It cannot publish manuscript changes.": {
     "revision": "4eb2662400649f10be3dd1aa5a70a5cb0f27d0efd71ae69616d4bbeaa4234eb7",
     "textHash": "2683c3ab6800152a9051165e289b04b860d027c193e76705f801f213c5016056",
@@ -288,6 +293,11 @@
     "revision": "ab284250428df31ce134fee54883f6918646aaf4d782462989417699c3d7c311",
     "textHash": "112a1636568c03f9f8b59619ab61fad45de1f52fadd8702b2bc4dd15552b070f",
     "model": "gemini-4-argon-medium"
+  },
+  "Choose a valid sync mode.": {
+    "revision": "6964f3de6ee9d2f3ccab059399446229d3dd41109dfadd266a214adc10520f47",
+    "textHash": "22a99c9240b82521e117cf11541d5b1ff7dd4d42162d07f19721b446e41d7fb9",
+    "model": "gemini-4-neon"
   },
   "Choose a valid target queued message.": {
     "revision": "574649593db2c8db2b1be81500c54a5a166b059e3612bbd7677965a5b66280a1",
@@ -759,6 +769,16 @@
     "textHash": "3fee8269f7423d268af735112621353f38cb3ec3c014462617546ed578c5d37c",
     "model": "gemini-4-argon-medium"
   },
+  "Finish reviewing pending changes before syncing manuscript updates.": {
+    "revision": "504cd35f0846692941fc77899a97c616c6d6a7d0e876c794524b4d2b51c3797d",
+    "textHash": "bb8cf00b1c02f11b8de7e6882ad16abe09060689e263ab685d39a3798e67f162",
+    "model": "gemini-4-neon"
+  },
+  "Finish the active merge review before syncing manuscript updates.": {
+    "revision": "9e1fc6fa5599a90d8db2d156ae266b650e388976e2bd7758c71ec49628a75fcd",
+    "textHash": "56ea5944270db60e8d6977013db436e5a0847afab21daf8c9ecf2df68e53a197",
+    "model": "gemini-4-neon"
+  },
   "GLM does not report usage to Papilot.": {
     "revision": "d1303747bae5a9673a9a52e9c4682477b71736fc377c3b2318d7ea5a659ce927",
     "textHash": "94312eae8050763d57d5ef5a910a251325f0cd94151e39e2ad8ccc92cdf59d04",
@@ -929,6 +949,11 @@
     "textHash": "905a1e096e2841b64ec6be59384a6d1a99ca9c7b06c36872a4e41b0406fca871",
     "model": "gemini-4-argon-medium"
   },
+  "Invalid notification revision.": {
+    "revision": "d97d74531f8677cceb5ff226bc1ce2f3864666b99e77f267f830c17ed07ccf84",
+    "textHash": "d86cfde3662e4ac18e2cc4b14839506f632028116fcd66a145d93f7a432e72fb",
+    "model": "manual"
+  },
   "Invalid quick notes.": {
     "revision": "e9f1d81a0dd2f6cc6d85aed493813921d9b9cfeaef4928386dd77055c1308855",
     "textHash": "6d9486c9a0ad6af14ab7f1efecbfdca453368434dea328b18a20f3044d55ff7e",
@@ -968,6 +993,11 @@
     "revision": "c744d5d01ba56f467aa8b5fd455752b4495a0bc62b5409c1cb2a330611e14dd4",
     "textHash": "6be63f478eefee155067eb7fdc290871dfd24aca8c1c2b5567e71249a285f016",
     "model": "gemini-4-argon-medium"
+  },
+  "Invalid sync note.": {
+    "revision": "4129fdb92c72b26ddef1091cb0495c16d4ac8a55675f403fb5cf0f2358a11905",
+    "textHash": "99c96461ebc14a10dd1a11e6e1b3d67408292648b1375169a69b2791aa83e665",
+    "model": "gemini-4-neon"
   },
   "Invalid task ID.": {
     "revision": "0b23effd93f1cbdc02edcf37ff1b716a88f9b6349b2079744ea99ecf7da37461",
@@ -1468,6 +1498,11 @@
     "textHash": "2000248a985a4ac4de6163d2abf88b008e3f2ed850218fed076a68f3dd67fb88",
     "model": "gemini-4-argon-medium"
   },
+  "Retry the pending delivery before syncing manuscript updates.": {
+    "revision": "cd584a2d4d980a087373ae77f56b4236c1d2b16ec8dd5f6032218fe40ccb6c58",
+    "textHash": "034113b1a735d92a4ab4ec093794cff4cfedd5660efb8519f0ecbfa00ea98bc7",
+    "model": "gemini-4-neon"
+  },
   "Review resource not found.": {
     "revision": "694362fa09796cb476a78926df3de06580220655b60e15943c3cd2f0702b13b9",
     "textHash": "42818a8ecc65b0dc267ce97a6d78f2c1e6c700ddc87c532fab53013d6229e1ef",
@@ -1522,6 +1557,11 @@
     "revision": "b7b5b7a34946ff4c5c09be3e7039019fc367c8b7a781c8119e3003cb30339f7d",
     "textHash": "1694d7ab5f8718183db2891f9200be37d1e28888f773b56f81c68ac9302e1c26",
     "model": "gemini-4-argon-medium"
+  },
+  "Select at least one task to sync.": {
+    "revision": "7e22c5fa36682f8d56834318de6ef7a4327e7043e619b59831f2e04fbdd0e417",
+    "textHash": "5661533fa329987b1dc7fd3822b7ec8482446369b18599fdc9e26cb55975cfc9",
+    "model": "gemini-4-neon"
   },
   "Select text or mark a region on the page first.": {
     "revision": "37e28cd21551c59472c336eb2ba0aef077d95a3d965fcc3f0ae9f4f4de043aa2",
@@ -2187,10 +2227,25 @@
     "textHash": "d0e0b525cd4e99d27120eb7ba2019c271093216ed7d67b98b7b94c40ba803550",
     "model": "Gemini 4 Carbon (Medium)"
   },
+  "The task changed while syncing manuscript updates. Retry once edits pause.": {
+    "revision": "dc8aa41025b781716c0a6089ddd20c259daa3ada782c897b236d42716f596c64",
+    "textHash": "da522368e24a61e3bd4b4df5b44ba57ea203a21391da6bc2040d467f0f369268",
+    "model": "gemini-4-neon"
+  },
   "The task was paused before these instructions were queued. Your draft has been kept.": {
     "revision": "c904de8f1bcac9f0adb0ee4c3d71188dafbec38379fd6bfa1507e85293bc6066",
     "textHash": "29ac76eaed5d2bd50fbb42486a3779ef96635a45e56a8326ee009f7225dd24a1",
     "model": "gemini-4-argon-medium"
+  },
+  "The task worktree HEAD has moved from its base. Preserve local commits before syncing.": {
+    "revision": "d40284be4759493b3f6ab434e1c2c14c30cd47de8d23292ed3a4c1774e7e1dc2",
+    "textHash": "a40c6215703952c317a167e52d35f7ebedb25b3e8796bbfe666488c4ca14704c",
+    "model": "gpt-6.3-astra"
+  },
+  "The task worktree index is locked. Wait for the other Git operation to finish and retry.": {
+    "revision": "e0ac0f6ee2a3ee35280e7d85417c7879ade9d6ca66bec15d6e94cc0b5aa8bed4",
+    "textHash": "cf717cb3b0bb79184faad59ed828d4d967d39dfcd358e96f1551d5bb05f9a5e7",
+    "model": "gemini-4-neon"
   },
   "The template archive could not be read. Choose another template.": {
     "revision": "66908947447da372f5c24e092fd2fe8c773ca38367969e154afb73efb569e7d5",
@@ -2671,6 +2726,11 @@
     "textHash": "11e5ee0b44c4ae7f57a19edd2038e899beb150a3f4494b4af29dc68b0d612de1",
     "model": "gemini-4-argon-medium"
   },
+  "This task cannot sync manuscript updates.": {
+    "revision": "6325e4a632ff1fcf18360c06c77cb4740d01c4725b46b746a7b9d4665d61f389",
+    "textHash": "2ea9f1d5b2281587762469602c41a74aa96337f7c26de11c94997a8fe0746a31",
+    "model": "gemini-4-neon"
+  },
   "This task does not check citations.": {
     "revision": "d9a2982ce0945b92f926fc9b0708dceb45674b69a40f8e21937ee32c840b440b",
     "textHash": "7d502abe01fae084dca3f06b2bee561995a2822ca8e0e4b531f903eed1dc7479",
@@ -2880,6 +2940,11 @@
     "revision": "1cf46afdb3fae18560275e084298a2d4a7ac48f9d906ba196711afdb9c269234",
     "textHash": "a41905736e59f965c2e1f42a277695d3fec5c08c97c83fe34c5324a76627500f",
     "model": "gemini-4-argon-medium"
+  },
+  "Wait for the current review build to finish before syncing.": {
+    "revision": "06061b5dd3261550f147526d40e643cfb28673ffa3de5ed74b2a37619fc1a75b",
+    "textHash": "2ce57e93571fd63d5b4e644b0796e553f89b44a859fe9711bed759d85bd9cec4",
+    "model": "gemini-4-neon"
   },
   "Wait for the current update to finish before changing channels.": {
     "revision": "c1eb64068e671c39311893c57031a78a1087028bf4716ffcc3c579a3fb95fb91",

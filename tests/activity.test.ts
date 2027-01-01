@@ -579,7 +579,9 @@ test('a revert in Uncommitted counts as one rejection until it is undone, and no
     undo: async () => ({}),
   } as unknown as Changes;
   store.saveProject({ id: 'paper', name: 'Paper', path: dir, createdAt: 1 });
-  const app = await buildApp({ listener: { kind: 'local', port: 7274, publicOrigin: '', owner: '' }, store, workspace, manuscripts: new Manuscripts(), changes, csrf: 'csrf', serialGit: gitQueue(), dist: null, version: 'test', connectReview: async () => ({}) as any });
+  const manuscripts = new Manuscripts();
+  manuscripts.refresh = async () => {};
+  const app = await buildApp({ listener: { kind: 'local', port: 7274, publicOrigin: '', owner: '' }, store, workspace, manuscripts, changes, csrf: 'csrf', serialGit: gitQueue(), dist: null, version: 'test', connectReview: async () => ({}) as any });
   const post = async (route: string, payload: unknown) => {
     const response = await app.inject({ method: 'POST', url: `/review/paper/api/changes/${route}`, headers: { host: '127.0.0.1:7274', origin: 'http://127.0.0.1:7274', 'x-review-token': 'csrf' }, payload: payload as any });
     assert.equal(response.statusCode, 200, response.body);

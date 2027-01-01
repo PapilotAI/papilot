@@ -1892,6 +1892,7 @@ test('real engine deletion removes one temporary worktree while preserving accep
     const closedState = await fetch(app.url + '/api/tasks/p-task/state').then(response => response.json());
     assert.equal(closedState.task, target.name);
     assert.equal(closedState.closed, true);
+    assert.equal(closedState.undo, null);
     assert.equal(f.store.tasks().length, 0);
   } finally { f?.close(); await engine.close(); await disk.close(); }
 });

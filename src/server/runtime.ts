@@ -44,6 +44,6 @@ export function resumeTasks(store: Store, workspace: Workspace) {
     } else if (task.status === 'building') {
       store.updateTask(task.id, { status: 'interrupted', error: 'The server restarted during the PDF build. Check the review and rebuild it if needed.' });
       void workspace.refresh(task.id);
-    } else if (task.review?.round && task.status !== 'deleting') void workspace.refresh(task.id);
+    } else if ((task.review?.round || task.pendingSyncOperation) && task.status !== 'deleting') void workspace.refresh(task.id);
   }
 }
