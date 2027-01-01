@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('papilotDesktop', {
   openEnvironment: () => ipcRenderer.invoke('papilot:open-environment'),
   environment: (): Promise<string> => ipcRenderer.invoke('papilot:current-environment'),
   notify: (alert: { taskId: string | null; title: string; body: string; sound: boolean }): Promise<boolean> => ipcRenderer.invoke('papilot:notify', alert),
+  takeOpenTask: (): Promise<string | null> => ipcRenderer.invoke('papilot:take-open-task'),
   onOpenTask: (listener: (taskId: string) => void) => {
     const receive = (_event: IpcRendererEvent, taskId: unknown) => { if (typeof taskId === 'string') listener(taskId); };
     ipcRenderer.on('papilot:open-task', receive);
@@ -86,6 +87,12 @@ contextBridge.exposeInMainWorld('papilotDesktop', {
       ipcRenderer.invoke('papilot:browser:navigate', projectId, tabId, address),
     action: (projectId: string, tabId: string, action: 'back' | 'forward' | 'reload' | 'stop') =>
       ipcRenderer.invoke('papilot:browser:action', projectId, tabId, action),
+    find: (projectId: string, tabId: string, text: string, options?: { forward?: boolean; findNext?: boolean; matchCase?: boolean }): Promise<number> =>
+      ipcRenderer.invoke('papilot:browser:find', projectId, tabId, text, options),
+    stopFind: (projectId: string, tabId: string): Promise<void> =>
+      ipcRenderer.invoke('papilot:browser:stop-find', projectId, tabId),
+    setZoom: (projectId: string, tabId: string, zoom: number | 'in' | 'out' | 'reset') =>
+      ipcRenderer.invoke('papilot:browser:set-zoom', projectId, tabId, zoom),
     setLayout: (layout: { projectId: string | null; tabId: string | null; visible: boolean; occluded?: boolean; bounds: { x: number; y: number; width: number; height: number } }) =>
       ipcRenderer.invoke('papilot:browser:set-layout', layout),
     downloads: (projectId?: string) => ipcRenderer.invoke('papilot:browser:downloads', projectId),
@@ -138,6 +145,16 @@ contextBridge.exposeInMainWorld('papilotDesktop', {
       const receive = (_event: IpcRendererEvent, payload: unknown) => listener(payload);
       ipcRenderer.on('papilot:browser:start-picker', receive);
       return () => { ipcRenderer.off('papilot:browser:start-picker', receive); };
+    },
+    onFindResult: (listener: (result: unknown) => void) => {
+      const receive = (_event: IpcRendererEvent, result: unknown) => listener(result);
+      ipcRenderer.on('papilot:browser:find-result', receive);
+      return () => { ipcRenderer.off('papilot:browser:find-result', receive); };
+    },
+    onShortcut: (listener: (event: unknown) => void) => {
+      const receive = (_event: IpcRendererEvent, shortcut: unknown) => listener(shortcut);
+      ipcRenderer.on('papilot:browser:shortcut', receive);
+      return () => { ipcRenderer.off('papilot:browser:shortcut', receive); };
     },
   },
 });

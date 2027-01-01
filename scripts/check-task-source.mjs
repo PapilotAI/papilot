@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { EventEmitter } from 'node:events';
-import { chromium, expect } from '../engine/node_modules/@playwright/test/index.mjs';
+import { afterRender, chromium, expect } from './playwright.mjs';
 import { Fixture, METHOD } from '../engine/tests/ts/helpers.ts';
 import { createServer } from '../engine/src/server.ts';
 
@@ -736,18 +736,24 @@ try {
       const response = await route.fetch();
       if (response.status() === 404 && !captured404) {
         captured404 = true;
-        late404Held();
+        late404Held(route.request());
         await gate404;
       }
       await route.fulfill({ response });
     };
     await page.route('**/api/tasks/quiet/source*added-note.tex*', raceRoute);
     await zhAddedCard.locator('.actions button.reject').click();
-    await held404;
-    await page.keyboard.press('ControlOrMeta+z');
+    const rejectedRead = await held404;
+    const [restoredRead] = await Promise.all([
+      page.waitForResponse(response => response.url() === rejectedRead.url() && response.status() === 200),
+      page.keyboard.press('ControlOrMeta+z'),
+    ]);
     await expect.poll(() => app.review.pageState(quiet.name).decisions[quietDetail.units.find(u => u.file === 'paper/added-note.tex').id], { timeout: 15000 }).toBe('pending');
+    await restoredRead.finished();
     releaseLate404();
-    await page.waitForTimeout(250);
+    const staleResponse = await rejectedRead.response();
+    await staleResponse.finished();
+    await afterRender(page);
     await expect(side.locator('.source-panel-error')).toHaveCount(0);
     await expect(side.locator('.source-panel-editor')).toBeVisible();
     await expect.poll(text).toContain('Newly added auxiliary note.');

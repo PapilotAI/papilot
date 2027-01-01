@@ -1,4 +1,25 @@
 export interface DesktopAlert { taskId: string | null; title: string; body: string; sound: boolean }
+
+/**
+ * Holds the latest notification-clicked task ID in the main process until the
+ * renderer consumes it via `takeOpenTask`, preventing cold-window startup races.
+ */
+export function createPendingTaskSlot() {
+  let pending: string | null = null;
+  return {
+    set(taskId: string | null) {
+      if (typeof taskId === 'string' && taskId.length > 0 && taskId.length <= 200) pending = taskId;
+    },
+    take(): string | null {
+      const id = pending;
+      pending = null;
+      return id;
+    },
+    peek(): string | null {
+      return pending;
+    },
+  };
+}
 interface NativeNotification {
   on(event: 'show' | 'failed' | 'click' | 'close', listener: () => void): unknown;
   show(): void;

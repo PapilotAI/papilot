@@ -128,18 +128,36 @@ if (action === 'install') {
     if (options.installerError) { env.PAPILOT_DESKTOP_INSTALLER_ERROR = options.installerError; options.installerError = undefined; }
     if (options.port) env.PAPILOT_PORT = String(options.port);
     if (options.probe) env.PAPILOT_UPDATE_PROBE = '1';
+    env.PAPILOT_DESKTOP_KEEP_AWAKE = '1';
     const next = startBackend({ node: process.execPath, root: folder, data, log: backendLog, env });
     backend = next;
+    let latestKeepAwake = false, explicit = false;
+    const onKeepAwake = message => {
+      if (backend !== next || stopping) return;
+      if (message?.type === 'papilot:keep-awake' && typeof message.active === 'boolean') {
+        explicit = true;
+        latestKeepAwake = message.active;
+        send(message);
+      } else if (!explicit && message?.type === 'papilot:ready' && typeof message.keepAwake === 'boolean') {
+        latestKeepAwake = message.keepAwake;
+      }
+    };
+    next.child.on('message', onKeepAwake);
+    const detachKeepAwake = () => {
+      next.child.off('message', onKeepAwake);
+      if (backend === next && (explicit || latestKeepAwake)) send({ type: 'papilot:keep-awake-reset' });
+    };
     let url;
-    try { url = await next.ready; } catch (error) { await next.stop(); reportLog(); throw error; }
+    try { url = await next.ready; } catch (error) { detachKeepAwake(); await next.stop(); reportLog(); throw error; }
     // Reject an incompatible update here so startServer can fall back to the
     // bundled version before Windows checks localhost forwarding.
     const health = await fetch(url + '/api/health', { signal: AbortSignal.timeout(3000) }).then(response => response.json()).catch(() => null);
-    if (health?.desktopInstance !== instance) { await next.stop(); throw new Error('The WSL backend did not identify this launch.'); }
+    if (health?.desktopInstance !== instance) { detachKeepAwake(); await next.stop(); throw new Error('The WSL backend did not identify this launch.'); }
     options.port = Number(new URL(url).port);
-    next.child.once('exit', code => { if (!stopping && !switching && backend === next) { reportLog(); process.exit(code || 1); } });
+    next.child.once('exit', code => { detachKeepAwake(); if (!stopping && !switching && backend === next) { reportLog(); process.exit(code || 1); } });
     next.child.once('disconnect', () => { for (const id of [...unanswered]) busy(id); });
     next.child.on('message', message => {
+      if (message?.type === 'papilot:keep-awake') return;
       if (message?.type === 'papilot:can-switch') { unanswered.delete(message.id); send(message); return; }
       if (typeof message?.type === 'string' && message.type.startsWith('papilot:installer-')) { send(message); return; }
       if (message?.type !== 'papilot:activate' || switching || stopping) return;
@@ -147,7 +165,7 @@ if (action === 'install') {
       transition = switchServer(data, bundle, message, running, () => next.stop(), launch).then(root => { running = root; })
         .catch(error => { console.error(error); void stop(); }).finally(() => { switching = false; });
     });
-    send({ type: 'papilot:ready', url, instance });
+    send({ type: 'papilot:ready', url, instance, keepAwake: latestKeepAwake });
   };
   // Closing during initial startup is cancellation, not evidence that an
   // already active update is broken. Update transactions still use launch

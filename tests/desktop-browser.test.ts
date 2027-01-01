@@ -5,11 +5,19 @@ import path from 'node:path';
 import test from 'node:test';
 import { linkFile } from './fixtures/links.ts';
 import {
+  applyIsolatedTabZoom,
   asBrowserBounds,
   asBrowserFavicon,
   BROWSER_DOWNLOADS_MAX,
+  BROWSER_ZOOM_MAX,
+  BROWSER_ZOOM_MIN,
+  clampBrowserZoom,
+  findBrowserText,
   isValidBrowserKey,
+  mergeBrowserFindResult,
   scaleBrowserBounds,
+  stepBrowserZoom,
+  type ZoomableWebContents,
 } from '../desktop/browser/types.ts';
 import { isAllowedBrowserUrl, isRestorableBrowserUrl, normalizeBrowserAddress } from '../desktop/browser/url.ts';
 import { chromeVersionFromUserAgent, rewriteBrowserHeaders, stripElectronUserAgent } from '../desktop/browser/user-agent.ts';
@@ -465,4 +473,115 @@ test('browser element & region picker isolated-world scripts compile cleanly wit
   assert.match(interactive, /current-password/);
   assert.match(point, /elementFromPoint/);
   assert.match(point, /containsVisibleSensitive/);
+});
+
+test('browser zoom clamping and stepping stay within [0.5, 3.0] and reset cleanly to 100%', () => {
+  assert.equal(clampBrowserZoom(0.1), BROWSER_ZOOM_MIN);
+  assert.equal(clampBrowserZoom(10), BROWSER_ZOOM_MAX);
+  assert.equal(clampBrowserZoom(Number.NaN), 1);
+  assert.equal(clampBrowserZoom(1.25), 1.25);
+
+  assert.equal(stepBrowserZoom(1, 'in'), 1.1);
+  assert.equal(stepBrowserZoom(1.1, 'in'), 1.25);
+  assert.equal(stepBrowserZoom(3, 'in'), 3);
+  assert.equal(stepBrowserZoom(1, 'out'), 0.9);
+  assert.equal(stepBrowserZoom(0.5, 'out'), 0.5);
+  assert.equal(stepBrowserZoom(1.75, 'reset'), 1);
+});
+
+test('applyIsolatedTabZoom sets isolated zoom mode before applying zoom factor so same-origin tabs stay independent', () => {
+  const sharedOriginZoom = new Map<string, number>();
+  const makeFakeContents = (origin: string) => {
+    const calls: string[] = [];
+    let mode: 'default' | 'isolated' | 'manual' | 'disabled' = 'default';
+    let factor = 1;
+    const contents: ZoomableWebContents = {
+      getZoomMode: () => mode,
+      setZoomMode(next) {
+        calls.push(`mode:${next}`);
+        mode = next;
+      },
+      getZoomFactor: () => (mode === 'default' ? (sharedOriginZoom.get(origin) ?? factor) : factor),
+      setZoomFactor(next) {
+        calls.push(`factor:${next}`);
+        factor = next;
+        if (mode === 'default') sharedOriginZoom.set(origin, next);
+      },
+    };
+    return { contents, calls };
+  };
+
+  const tabA = makeFakeContents('https://arxiv.org');
+  const tabB = makeFakeContents('https://arxiv.org');
+
+  // Applying zoom to tab A isolates it BEFORE setting factor, so tab B stays at 1.0!
+  assert.equal(applyIsolatedTabZoom(tabA.contents, 1.5), 1.5);
+  assert.deepEqual(tabA.calls, ['mode:isolated', 'factor:1.5']);
+  assert.equal(tabA.contents.getZoomFactor(), 1.5);
+  assert.equal(tabB.contents.getZoomFactor(), 1);
+
+  // Subsequent zoom on tab A does not redundantly toggle mode and still never leaks to tab B.
+  assert.equal(applyIsolatedTabZoom(tabA.contents, 1.75), 1.75);
+  assert.deepEqual(tabA.calls, ['mode:isolated', 'factor:1.5', 'factor:1.75']);
+  assert.equal(tabB.contents.getZoomFactor(), 1);
+
+  // Tab B can independently set its own zoom without affecting tab A.
+  assert.equal(applyIsolatedTabZoom(tabB.contents, 0.9), 0.9);
+  assert.equal(tabA.contents.getZoomFactor(), 1.75);
+  assert.equal(tabB.contents.getZoomFactor(), 0.9);
+});
+
+test('mergeBrowserFindResult handles Chromium -1 unchanged fields, stale requestIds, and zero matches', () => {
+  // Initial match update.
+  const first = mergeBrowserFindResult(null, {
+    requestId: 1,
+    activeMatchOrdinal: 1,
+    matches: 5,
+    finalUpdate: true,
+  }, 1);
+  assert.deepEqual(first, { requestId: 1, activeMatchOrdinal: 1, matches: 5, finalUpdate: true });
+
+  // Follow-up Next Match sends new requestId with matches: -1 (unchanged).
+  const second = mergeBrowserFindResult(first, {
+    requestId: 2,
+    activeMatchOrdinal: 2,
+    matches: -1,
+    finalUpdate: true,
+  }, 2);
+  assert.deepEqual(second, { requestId: 2, activeMatchOrdinal: 2, matches: 5, finalUpdate: true });
+
+  // Intermediate update with activeMatchOrdinal: -1 preserves active ordinal.
+  const third = mergeBrowserFindResult(second, {
+    requestId: 2,
+    activeMatchOrdinal: -1,
+    matches: 6,
+    finalUpdate: false,
+  }, 2);
+  assert.deepEqual(third, { requestId: 2, activeMatchOrdinal: 2, matches: 6, finalUpdate: false });
+
+  // Stale result from an older requestId is ignored.
+  const stale = mergeBrowserFindResult(third, {
+    requestId: 1,
+    activeMatchOrdinal: 1,
+    matches: 1,
+    finalUpdate: true,
+  }, 2);
+  assert.equal(stale, third);
+
+  // Zero matches always clamps activeMatchOrdinal to 0 even if -1 is sent.
+  const empty = mergeBrowserFindResult(third, {
+    requestId: 3,
+    activeMatchOrdinal: -1,
+    matches: 0,
+    finalUpdate: true,
+  }, 3);
+  assert.deepEqual(empty, { requestId: 3, activeMatchOrdinal: 0, matches: 0, finalUpdate: true });
+});
+
+test('Find sends the whole query even when the first 500 characters match', () => {
+  const prefix = 'a'.repeat(500);
+  const page = prefix + 'X';
+  const contents = { findInPage: (query: string) => page.includes(query) ? 1 : 0 };
+  assert.equal(findBrowserText(contents, prefix + 'X', {}), 1);
+  assert.equal(findBrowserText(contents, prefix + 'Y', {}), 0);
 });
