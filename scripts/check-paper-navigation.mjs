@@ -117,6 +117,11 @@ async function open(id, mobile = false, taskId = id, { filesReady, forcedListing
   if (mobile) await page.locator('.workspace-view-selector').getByRole('button', { name: /^Chat/ }).click();
   return page;
 }
+async function closeRoutedPage(page) {
+  // Let in-flight state polls finish before closing the page disposes their responses.
+  await page.unrouteAll({ behavior: 'wait' });
+  await page.close();
+}
 try {
   // Keep the formatted reference isolated so no plain text can trigger the listing for it.
   store.saveTask({ ...store.task('paper'), id: 'formatted', name: 'formatted', title: 'Formatted references' });
@@ -156,7 +161,7 @@ try {
       await expect(paragraph.locator('strong .file-reference')).toHaveText(local);
     }
   }
-  await punctuation.close();
+  await closeRoutedPage(punctuation);
 
   for (const projectRoot of ['/paper', 'C:\\paper']) {
     const windows = projectRoot !== '/paper', id = windows ? 'windows' : 'posix';
@@ -220,7 +225,7 @@ try {
         await page.getByRole('tab', { name: id }).click();
       }
     }
-    await page.close();
+    await closeRoutedPage(page);
   }
 
   // Only the flattened names are listed. Each missing directory must be
@@ -238,7 +243,7 @@ try {
     await expect.poll(() => omittedDirs.locator('.message.assistant .file-reference').evaluateAll(nodes => nodes.map(node => node.title)))
       .toEqual(windowsReferences.map(({ file, location = ':7' }) => 'Show in document · ' + file + location));
   }
-  await omittedDirs.close();
+  await closeRoutedPage(omittedDirs);
 
   // Isolate each spelling so a lookup triggered by another form cannot
   // supply the answer. Keep the confirmation endpoint and filesystem real.
@@ -262,7 +267,7 @@ try {
     const requests = (await page.requests()).filter(request => request.url().endsWith('/tasks/' + id + '/reference-files'));
     assert.deepEqual(requests.flatMap(request => request.postDataJSON().files), nativeWindows ? ['part.tex'] : []);
     if (nativeWindows) assert.deepEqual(await (await requests[0].response()).json(), ['Part.tex']);
-    await page.close();
+    await closeRoutedPage(page);
   }
 
   const mainUrl = pathToFileURL(path.join(temp, 'paper', 'main.tex')).href + ':7';
@@ -875,7 +880,7 @@ try {
     }));
     await link.click({ modifiers: ['Alt'] });
     await expect(taskPage.locator('.source-panel .cm-activeLine')).toContainText(line);
-    await taskPage.close();
+    await closeRoutedPage(taskPage);
   }
   store.saveTask({ ...store.task('paper'), id: 'prose', name: 'prose', worktree: omitted });
   store.saveItem({ id: 'prose:answer', taskId: 'prose', type: 'assistant', createdAt: now,
