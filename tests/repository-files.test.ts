@@ -6,7 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { linkFile } from './fixtures/links.ts';
+import { directoryLink, linkFile } from './fixtures/links.ts';
+import { searchSource } from '../src/project-search.ts';
+import type { ProjectSearchResult } from '../src/shared.ts';
 import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { Manuscripts } from '../src/server/manuscript.ts';
@@ -25,6 +27,7 @@ import {
   repositoryFiles,
   rootDocument,
   safeProjectPath,
+  searchRepositoryFiles,
   uploadRepositoryFiles,
 } from '../src/server/repository-files.ts';
 import type { Codex } from '../src/server/codex.ts';
@@ -96,6 +99,115 @@ async function setup() {
     },
   };
 }
+
+test('the npm package used by desktop and VS Code includes the project search module', () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.ok(pkg.files.includes('src/project-search.ts'));
+});
+
+test('project source search finds literal LaTeX across saved files, excluding ignored, binary and linked content', async () => {
+  const f = await setup();
+  try {
+    const endpoint = f.url + '/api/projects/paper/files/search';
+    const headers = { ...f.headers, 'content-type': 'application/json' };
+    const post = (body: unknown) => fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body) });
+    const search = async (query: string, caseSensitive?: boolean) => {
+      const response = await post({ query, caseSensitive });
+      assert.equal(response.status, 200);
+      return await response.json() as ProjectSearchResult;
+    };
+    const label = '\\label{eq:a+b}', formula = '\\sum_{i=1}^n x_i^2';
+    fs.appendFileSync(path.join(f.repo, 'main.tex'), label);
+    fs.mkdirSync(path.join(f.repo, 'sections'));
+    fs.writeFileSync(path.join(f.repo, 'sections/proof.tex'), '\uFEFF😀' + label.toUpperCase() + '\r\n' + formula + ' ' + formula);
+    fs.writeFileSync(path.join(f.repo, 'refs.bib'), label);
+    fs.writeFileSync(path.join(f.repo, 'build.aux'), label);
+    fs.writeFileSync(path.join(f.repo, 'binary.tex'), label + '\0');
+    fs.writeFileSync(path.join(f.repo, 'invalid.tex'), Buffer.concat([Buffer.from(label), Buffer.from([255])]));
+    fs.mkdirSync(path.join(f.repo, 'ignored-dir'));
+    fs.writeFileSync(path.join(f.repo, 'ignored-dir/copy.tex'), label);
+    linkFile(f.repo, 'link.tex', 'main.tex');
+    // A directory replaced by a symlink after its contents entered the index.
+    fs.mkdirSync(path.join(f.repo, 'linked'));
+    fs.writeFileSync(path.join(f.repo, 'linked/private.tex'), label);
+    execFileSync('git', ['add', 'linked/private.tex'], { cwd: f.repo });
+    fs.renameSync(path.join(f.repo, 'linked'), path.join(f.dir, 'outside'));
+    fs.symlinkSync(path.join(f.dir, 'outside'), path.join(f.repo, 'linked'), directoryLink);
+
+    assert.deepEqual(await search(label), { truncated: false, hits: [
+      { file: 'main.tex', line: 4, column: 0, before: '', match: label, after: '' },
+      { file: 'refs.bib', line: 0, column: 0, before: '', match: label, after: '' },
+      { file: 'sections/proof.tex', line: 0, column: 2, before: '😀', match: label.toUpperCase(), after: '' },
+    ] });
+    assert.deepEqual((await search(label, true)).hits.map(hit => hit.file), ['main.tex', 'refs.bib']);
+    assert.deepEqual((await search(formula)).hits, [
+      { file: 'sections/proof.tex', line: 1, column: 0, before: '', match: formula, after: ' ' + formula },
+      { file: 'sections/proof.tex', line: 1, column: formula.length + 1, before: formula + ' ', match: formula, after: '' },
+    ]);
+    for (const body of [{}, { query: '' }, { query: 1 }, { query: 'x\ny' }, { query: 'x'.repeat(4097) }, { query: 'x', caseSensitive: 'false' }])
+      assert.equal((await post(body)).status, 400);
+    const noToken = await fetch(endpoint, { method: 'POST', headers: { origin: f.url, 'content-type': 'application/json' }, body: JSON.stringify({ query: label }) });
+    assert.equal(noToken.status, 403);
+
+    fs.writeFileSync(path.join(f.repo, 'a.sty'), label.repeat(499));
+    const many = await search(label);
+    assert.equal(many.hits.length, 500);
+    assert.equal(many.hits.at(-1)?.file, 'main.tex');
+    assert.equal(many.truncated, true);
+    fs.truncateSync(path.join(f.repo, 'a.sty'), 8 * 1024 * 1024 + 1);
+    assert.deepEqual(await search('no such label'), { hits: [], truncated: true });
+    assert.deepEqual(f.refreshes, []);
+  } finally { await f.close(); }
+});
+
+test('Typst, Markdown and plain-text search hits open in the source editor', async () => {
+  const f = await setup();
+  try {
+    const files = ['README.md', 'appendix.markdown', 'notes.TXT', 'paper.typ'];
+    for (const file of files) fs.writeFileSync(path.join(f.repo, file), 'Study <sec:intro>\n');
+    const { hits } = await searchRepositoryFiles(f.repo, '<sec:intro>');
+    assert.deepEqual(hits.map(hit => hit.file), files);
+    for (const hit of hits) {
+      const response = await fetch(f.url + '/api/projects/paper/manuscript/source?file=' + encodeURIComponent(hit.file));
+      assert.equal(response.status, 200);
+      assert.equal((await response.json() as { text: string }).text, 'Study <sec:intro>\n');
+    }
+  } finally { await f.close(); }
+});
+
+test('search can open a case-only rename when Git still lists the old spelling, without following directory links', async () => {
+  const f = await setup();
+  try {
+    const original = path.join(f.repo, 'Sections/Intro.tex');
+    fs.mkdirSync(path.dirname(original));
+    fs.writeFileSync(original, 'Introduction\n');
+    fs.mkdirSync(path.join(f.repo, 'alias'));
+    fs.writeFileSync(path.join(f.repo, 'alias/hidden.tex'), 'Introduction\n');
+    execFileSync('git', ['add', 'Sections/Intro.tex', 'alias/hidden.tex'], { cwd: f.repo });
+    await renameRepositoryEntry(f.repo, 'Sections/Intro.tex', 'Sections/intro.tex');
+    await renameRepositoryEntry(f.repo, 'Sections', 'sections');
+    fs.renameSync(path.join(f.repo, 'alias'), path.join(f.repo, 'ignored-dir'));
+    fs.symlinkSync(path.join(f.repo, 'ignored-dir'), path.join(f.repo, 'alias'), directoryLink);
+
+    const { hits } = await searchRepositoryFiles(f.repo, 'Introduction');
+    // Git retains the indexed spelling on case-insensitive disks. On a
+    // case-sensitive one the new name is visible as an untracked file.
+    assert.deepEqual(hits.map(hit => hit.file), [fs.existsSync(original) ? 'Sections/Intro.tex' : 'sections/intro.tex']);
+    const response = await fetch(f.url + '/api/projects/paper/manuscript/source?file=' + encodeURIComponent(hits[0].file));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json() as { text: string }).text, 'Introduction\n');
+  } finally { await f.close(); }
+});
+
+test('search preserves spaces, bounds long-line previews and truncates only when more matches exist', () => {
+  const prefix = 'a'.repeat(20000), suffix = 'b'.repeat(20000);
+  const found = searchSource('proof.tex', prefix + ' $x$ ' + suffix + '$x$', ' $x$ ');
+  assert.deepEqual(found.hits, [{ file: 'proof.tex', line: 0, column: prefix.length, before: 'a'.repeat(70), match: ' $x$ ', after: 'b'.repeat(110) }]);
+  assert.equal(searchSource('a.tex', 'x'.repeat(500), 'x').truncated, false);
+  const many = searchSource('a.tex', 'x'.repeat(501), 'x');
+  assert.equal(many.hits.length, 500);
+  assert.equal(many.truncated, true);
+});
 
 test('project files support streaming multipart uploads (single, folder, large, overwrite) and guard .git/traversal', async () => {
   const f = await setup();

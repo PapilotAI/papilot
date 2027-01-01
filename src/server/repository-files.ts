@@ -9,7 +9,8 @@ import { ENGINE } from './paths.ts';
 import { existingDocument, existingSourceDocument, inspectRootDocument } from './imports.ts';
 import { imageType } from './attachments.ts';
 import { realPath } from './real-path.ts';
-import type { RepositoryFile } from '../shared.ts';
+import { isProjectSource, PROJECT_QUERY_LIMIT, PROJECT_SEARCH_LIMIT, searchSource, validProjectQuery } from '../project-search.ts';
+import type { ProjectSearchResult, RepositoryFile } from '../shared.ts';
 
 // The paper's file browser: every file and folder of its repository, of which
 // the root documents can be compiled instead of the current one, plus direct
@@ -168,14 +169,72 @@ export async function repositoryFolders(root: string): Promise<string[]> {
   return candidates.filter(folder => !ignored.has(folder)).sort();
 }
 
+/** Tracked paths and non-ignored untracked paths, relative to the paper. */
+async function listedFiles(root: string, signal?: AbortSignal) {
+  let stdout: string;
+  try { ({ stdout } = await execute('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], { signal, timeout: 30000, maxBuffer: 64 * 1024 * 1024 })); }
+  catch { throw new Error('Could not list the files of this repository.'); }
+  return [...new Set(stdout.split('\0').filter(Boolean))].sort();
+}
+
+async function searchFileSize(base: string, target: string) {
+  const resolved = await fs.promises.realpath(target);
+  if (resolved !== target) {
+    // Git may retain the old spelling after a case-only rename. Check the
+    // actual entries for directory links instead of folding path casing.
+    const rel = path.relative(base, resolved);
+    if (!rel || isOutside(rel) || rel.split(path.sep).some(isGitSegment)) return;
+    let dir = base;
+    for (const part of path.relative(base, target).split(path.sep).slice(0, -1)) {
+      dir = path.join(dir, part);
+      if (!(await fs.promises.lstat(dir)).isDirectory()) return;
+    }
+  }
+  const stat = await fs.promises.lstat(target);
+  return stat.isFile() ? stat.size : undefined;
+}
+
+/** Search saved sources only. Avoid root-document inspection, and bound the
+ *  work even when a very large project has no matches. */
+export async function searchRepositoryFiles(root: string, query: unknown, caseSensitive: unknown = false, signal?: AbortSignal): Promise<ProjectSearchResult> {
+  if (!validProjectQuery(query)) throw new Error('Enter a single line of search text (up to ' + PROJECT_QUERY_LIMIT + ' characters).');
+  if (typeof caseSensitive !== 'boolean') throw new Error('Invalid case sensitivity.');
+  const result: ProjectSearchResult = { hits: [], truncated: false };
+  const base = await fs.promises.realpath(root), decoder = new TextDecoder('utf-8', { fatal: true });
+  let remaining = 64 * 1024 * 1024, files = 0;
+  for (const file of await listedFiles(base, signal)) {
+    signal?.throwIfAborted();
+    if (!isProjectSource(file) || /[\\\x00-\x1f:]/.test(file) || file.split('/').some(part => !part || part === '.' || part === '..' || isGitSegment(part))) continue;
+    if (++files > 5000) { result.truncated = true; break; }
+    const target = path.resolve(base, file);
+    let text: string;
+    try {
+      const size = await searchFileSize(base, target);
+      if (size === undefined) continue;
+      if (size > Math.min(8 * 1024 * 1024, remaining)) { result.truncated = true; continue; }
+      remaining -= size;
+      const data = await fs.promises.readFile(target, { signal, flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW });
+      if (data.includes(0)) continue;
+      text = decoder.decode(data);
+    } catch {
+      signal?.throwIfAborted();
+      continue; // Deleted since listing, unreadable, or not UTF-8.
+    }
+    const found = searchSource(file, text, query, caseSensitive, PROJECT_SEARCH_LIMIT - result.hits.length);
+    result.hits.push(...found.hits);
+    if (found.truncated) { result.truncated = true; break; }
+  }
+  return result;
+}
+
 /** The files Git sees in the repository: tracked ones still on disk and
  *  untracked ones it does not ignore. The root documents are those that
- *  begin a document, the current one and those the paper compiled before. */
-export async function repositoryFiles(root: string, current?: string): Promise<RepositoryFile[]> {
-  let stdout: string;
-  try { ({ stdout } = await execute('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], { timeout: 30000, maxBuffer: 64 * 1024 * 1024 })); }
-  catch { throw new Error('Could not list the files of this repository.'); }
-  const listed = [...new Set(stdout.split('\0').filter(Boolean))].sort(), stats: (fs.Stats | undefined)[] = [];
+ *  begin a document, the current one and those the paper compiled before.
+ *  `local` are the ignored files the paper is compiled with, such as
+ *  generated figures: they are listed too, marked as such. */
+export async function repositoryFiles(root: string, current?: string, local: Iterable<string> = []): Promise<RepositoryFile[]> {
+  const seen = new Set(await listedFiles(root)), ignored = new Set([...local].filter(file => !seen.has(file)));
+  const listed = [...seen, ...ignored].sort(), stats: (fs.Stats | undefined)[] = [];
   // Off the event loop, in batches: a thesis can have thousands of figures and data files.
   for (let start = 0; start < listed.length; start += 64)
     stats.push(...await Promise.all(listed.slice(start, start + 64).map(file => fs.promises.stat(path.join(root, file)).catch(() => undefined))));
@@ -184,6 +243,7 @@ export async function repositoryFiles(root: string, current?: string): Promise<R
     const stat = stats[index];
     // A tracked file deleted since is gone; a submodule is listed as one entry, a folder.
     if (!stat?.isFile()) continue;
+    if (ignored.has(file)) { files.push({ path: file, local: true }); continue; }
     const validDoc = existingDocument(root, file);
     const isRoot = ((file === current || before.has(file)) && existingSourceDocument(root, file))
       || (validDoc && (/\.tex$/i.test(file) ? rootDocument(root, file) : !included.has(file)));

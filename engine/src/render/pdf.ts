@@ -103,13 +103,29 @@ interface Glyph extends Character {
   hanging: [number, number] | null;
   /** This glyph needs its own ink height instead of a normal line box. */
   tall: boolean;
+  /** The advance used for spacing and selection. The wider stroke bounds
+   *  in rect are only used to match overlapping text runs. */
+  cell: Rect;
   ink: Rect;
+  font: number;
   size: number;
+  spacingEm: number;
   space: boolean;
 }
 
 const baseline = (c: Glyph) => c.hanging ?? c.origin;
 const LEVEL_TOLERANCE = 0.02; // em, allowing for rounding of PDF positions
+const TIGHT_GAP = 0.1; // em, below PDFium's generated-space threshold
+
+// A negative side bearing puts ink before the advance. Keep it in the
+// selection without taking that part of the preceding space away.
+const cellStart = (c: Glyph, axis: number) =>
+  Math.min(c.cell[axis + 2], Math.max(c.cell[axis], c.origin[axis]));
+
+const cellGap = (a: Glyph, b: Glyph, axis: number, direction: number) =>
+  direction < 0
+    ? a.cell[axis] - cellStart(b, axis)
+    : cellStart(b, axis) - a.cell[axis + 2];
 
 /** TeX's extension fonts hang large operators, delimiters and radicals below
  *  their origin, which TeX raises towards the previous line. Return the text
@@ -148,9 +164,73 @@ function baselineGap(a: Glyph, b: Glyph, ux: number, uy: number, step: number) {
 }
 
 interface TextMetrics {
+  font: number;
   size: number;
+  /** A gap scales with the advance when the text is condensed. */
+  spacingEm: number;
   dir: [number, number];
-  up: [number, number] | null;
+  /** Across the reading direction, towards the ascenders. */
+  up: [number, number];
+  /** Where upright strokes point: `up`, leaning if the text is slanted. */
+  stroke: [number, number];
+  /** Axis along which the ink bounds can identify hanging glyphs. */
+  inkUp: [number, number] | null;
+  /** Rotated by other than a quarter turn. */
+  oblique: boolean;
+}
+
+const isOblique = ([x, y]: [number, number]) => Math.abs(x) > 1e-3 && Math.abs(y) > 1e-3;
+
+/** One letter's part of its line: its advance along the reading direction, and
+ *  at most a normal line height across it. PDFium's loose box bounds the
+ *  advance by the font's own line height, which in math fonts covers the
+ *  tallest delimiter, after the text matrix has slanted and turned it. The
+ *  centre of that parallelogram is still the centre of its bounds. */
+function letterBox(
+  origin: [number, number],
+  loose: Rect,
+  ink: Rect,
+  { size, dir, up, stroke, oblique }: TextMetrics,
+): Rect {
+  const det = dir[0] * stroke[1] - dir[1] * stroke[0];
+  if (Math.abs(det) <= 1e-3) return loose;
+  const x = (loose[0] + loose[2]) / 2 - origin[0],
+    y = (loose[1] + loose[3]) / 2 - origin[1],
+    centre = (x * stroke[1] - y * stroke[0]) / det, // of the advance
+    middle = (dir[0] * y - dir[1] * x) / det, // of the line height
+    // For a level or vertical baseline only the perpendicular extent is
+    // independent of advance, even when the strokes lean past 45 degrees.
+    normal = oblique ? stroke : up,
+    across = Math.abs(normal[0]) > Math.abs(normal[1]) ? 0 : 1,
+    along = 1 - across,
+    extent = (axis: number) => (loose[axis + 2] - loose[axis]) / 2,
+    // Near 45 degrees the bounds cannot tell advance from height, so take an
+    // obliquely rotated letter to start at its origin, as they normally do.
+    from = oblique ? Math.abs(centre) : 0,
+    reach = (extent(across) - from * Math.abs(dir[across])) / Math.abs(stroke[across]),
+    half = oblique ? from : extent(along) - reach * Math.abs(stroke[along]),
+    rise = stroke[0] * up[0] + stroke[1] * up[1],
+    a = (middle - reach) * rise,
+    b = (middle + reach) * rise,
+    // Size measures the sloping stroke. Only its perpendicular component
+    // contributes to line height.
+    em = size * Math.abs(rise),
+    bottom = Math.max(Math.min(a, b), -em * 0.25),
+    top = Math.min(Math.max(a, b), em * 0.85);
+  const cell = transform(
+    [dir[0], dir[1], up[0], up[1], origin[0], origin[1]],
+    [centre - half, bottom, centre + half, top],
+  );
+  // PDFium can extend the advance up to the ink of an italic glyph.
+  // Undo the shear at that edge using the ink's own height.
+  if (!oblique) {
+    const lean = stroke[along] / stroke[across],
+      start = (ink[across] - origin[across]) * lean,
+      end = (ink[across + 2] - origin[across]) * lean;
+    cell[along] = Math.min(cell[along], ink[along] - Math.min(start, end));
+    cell[along + 2] = Math.max(cell[along + 2], ink[along + 2] - Math.max(start, end));
+  }
+  return cell;
 }
 
 /** Font size and the reading and ascent directions are shared by every
@@ -172,15 +252,23 @@ function textMetrics(objects: PageObject[]) {
         const bytes = pdf.FPDFFont_GetFontData(font, 0, 0, p) && view(p).getUint32(0, true);
         programs.set(font, Boolean(bytes));
       }
-      // A Type 3 font has no font program. Its glyph matrix can undo a flip
-      // (dvips bitmap fonts do), so infer up from the reading direction.
-      const up: [number, number] =
-        font && !programs.get(font)
-          ? [dir[1], -dir[0]]
-          : [(sign * m[2]) / scale, (sign * m[3]) / scale];
-      // An oblique glyph's box says little about its own extent.
-      const oblique = Math.abs(up[0]) > 1e-3 && Math.abs(up[1]) > 1e-3;
-      metrics.set(id, { size: Math.abs(fontSize) * scale, dir, up: oblique ? null : up });
+      // Slanted letters still stand on a level baseline, so up is always
+      // square to the reading direction. A Type 3 font has no font program and
+      // its glyph matrix can undo a flip (dvips bitmap fonts do): ignore flips.
+      const stroke: [number, number] = [(sign * m[2]) / scale, (sign * m[3]) / scale],
+        type3 = programs.get(font) === false,
+        flipped = !type3 && stroke[0] * dir[1] - stroke[1] * dir[0] < 0,
+        up: [number, number] = flipped ? [-dir[1], dir[0]] : [dir[1], -dir[0]],
+        oblique = isOblique(dir),
+        // A sloping baseline can still have upright strokes. In that case
+        // the ink box still distinguishes a hanging delimiter from a letter.
+        inkUp = oblique ? (type3 || isOblique(stroke) ? null : stroke) : up;
+      metrics.set(id, {
+        font,
+        size: Math.abs(fontSize) * scale,
+        spacingEm: Math.abs(fontSize) * Math.min(length, scale),
+        dir, up, stroke, inkUp, oblique,
+      });
     }
   });
   return metrics;
@@ -235,34 +323,45 @@ function readGlyphs(
         last.text += value;
         continue;
       }
-      // Loose boxes include advances, but some TeX fonts use the tallest
-      // delimiter in the font as the line height even for small symbols.
-      // A landscape page can still have upright text in page coordinates.
-      const { size, up } = metric,
-        upright = Boolean(up && Math.abs(up[1] + 1) < 1e-3),
-        hanging = up && hangingBaseline(origin, ink, size, up),
-        tall = !!hanging || (upright && ink[3] - ink[1] > size);
-      let rect = ink;
-      if (!tall) {
-        pdf.FPDFText_GetLooseCharBox(text, i, p);
+      const { size, inkUp } = metric,
+        hanging = inkUp && hangingBaseline(origin, ink, size, inkUp),
+        across = inkUp && Math.abs(inkUp[0]) > 0.5 ? 0 : 1,
+        tall = !!hanging || (!!inkUp && ink[across + 2] - ink[across] > size);
+      let cell = ink, rect = ink;
+      if (!hanging && pdf.FPDFText_GetLooseCharBox(text, i, p)) {
         const box = view(p);
         const loose = transform(matrix, [
           box.getFloat32(0, true), box.getFloat32(4, true),
           box.getFloat32(8, true), box.getFloat32(12, true),
         ]);
-        if (upright) {
-          loose[1] = Math.max(loose[1], origin[1] - size * 0.85);
-          loose[3] = Math.min(loose[3], origin[1] + size * 0.25);
+        // Without font metrics PDFium returns the ink box here too.
+        if (loose.some((v, j) => Math.abs(v - ink[j]) > 0.01)) {
+          cell = letterBox(origin, loose, ink, metric);
+          // A tall standing glyph still occupies its full advance. Using
+          // just the ink along the line would insert spaces around thin bars.
+          if (tall) {
+            cell[across] = ink[across];
+            cell[across + 2] = ink[across + 2];
+          }
+          // For overprints keep PDFium's full width along the line, even
+          // when a slightly leaning stroke fits inside its advance.
+          if (inkUp) {
+            loose[across] = cell[across];
+            loose[across + 2] = cell[across + 2];
+          }
+          rect = union(loose, ink);
         }
-        rect = union(loose, ink);
       }
       run.push({
         text: value,
         origin,
         hanging,
         tall,
+        cell,
         ink,
+        font: metric.font,
         size,
+        spacingEm: metric.spacingEm,
         space,
         rect,
       });
@@ -540,8 +639,11 @@ function extract(
         hanging: null,
         tall: false,
         rect,
+        cell: rect,
         ink: rect,
+        font: metrics.get(id)!.font,
         size: rect[3] - rect[1],
+        spacingEm: rect[3] - rect[1],
         space: false,
       });
     }
@@ -619,17 +721,13 @@ function extract(
   const closesSpace = (a: Glyph, b: Glyph, dir: [number, number]) => {
     const [dux, duy] = dir,
       em = Math.max(a.size, b.size);
-    if (Math.abs(dux) > 1e-3 && Math.abs(duy) > 1e-3) {
+    if (isOblique(dir)) {
       const step =
         dux * (b.origin[0] - a.origin[0]) + duy * (b.origin[1] - a.origin[1]);
       return Math.abs(step) <= em * 0.9;
     }
-    const along = Math.abs(dux) >= Math.abs(duy) ? 0 : 1,
-      gap =
-        dir[along] < 0
-          ? a.rect[along] - b.rect[along + 2]
-          : b.rect[along] - a.rect[along + 2];
-    return gap <= em * 0.1;
+    const along = Math.abs(dux) >= Math.abs(duy) ? 0 : 1;
+    return cellGap(a, b, along, dir[along]) <= Math.max(a.spacingEm, b.spacingEm) * TIGHT_GAP;
   };
   const mergeRuns = (items: PreparedRun[], sameOriginOnly: boolean) => {
     const out: PreparedRun[] = [];
@@ -1227,6 +1325,7 @@ function extract(
             prev.run[k] = {
               ...p,
               rect: union(p.rect, c.rect),
+              cell: union(p.cell, c.cell),
               ink: union(p.ink, c.ink),
             };
             prev.shapes[k] = {
@@ -1486,6 +1585,7 @@ function extract(
           target.run[k] = {
             ...p,
             rect: union(p.rect, c.rect),
+            cell: union(p.cell, c.cell),
             ink: union(p.ink, c.ink),
           };
           target.shapes[k] = {
@@ -1655,7 +1755,7 @@ function extract(
           alongX = Math.abs(dux) >= Math.abs(duy),
           axis = alongX ? 0 : 1,
           axisSign = (alongX ? dux : duy) * sign,
-          oblique = Math.abs(dux) > 1e-3 && Math.abs(duy) > 1e-3;
+          oblique = isOblique(host.dir);
         const slots: ClusterSlot[] = [];
         let em = 0;
         for (const m of list) {
@@ -1709,10 +1809,7 @@ function extract(
             const prevSlot = c.sortedNonSpaces[i - 1],
               gap = c.oblique
                 ? curSlot.pos - prevSlot.pos
-                : c.axisSign > 0
-                  ? curSlot.glyph.rect[c.axis] - prevSlot.glyph.rect[c.axis + 2]
-                  : prevSlot.glyph.rect[c.axis] -
-                    curSlot.glyph.rect[c.axis + 2];
+                : cellGap(prevSlot.glyph, curSlot.glyph, c.axis, c.axisSign);
             if (gap > segMaxGap) flush();
           }
           segRuns.add(curSlot.runIdx);
@@ -1772,35 +1869,35 @@ function extract(
       prepared = prepared.filter((_, i) => !dropIndices.has(i));
   }
   let previous: Glyph | undefined,
+    previousLean = 0,
+    script: { base: Glyph; aligned: boolean } | undefined,
     word: Word | undefined,
     wordAnchored = false;
   for (const item of prepared) {
     const { object, run, shapes, layers, clipped, dir } = item;
     const { matrix: m } = object;
     const [ux, uy] = dir,
-      oblique = Math.abs(ux) > 1e-3 && Math.abs(uy) > 1e-3,
-      along = Math.abs(m[0]) >= Math.abs(m[1]) ? 0 : 1;
+      oblique = isOblique(dir),
+      along = Math.abs(m[0]) >= Math.abs(m[1]) ? 0 : 1,
+      across = 1 - along,
+      lean = m[2 + across] ? m[2 + along] / m[2 + across] : 0;
     const [firstVisible, lastVisible] = visibleSpan(run, shapes, clipped);
     for (let i = firstVisible; i <= lastVisible; i++) {
       const c = run[i],
         shape = shapes[i],
         appearance = finalizeLayers(layers[i]);
       if (!shape || appearance === null) continue;
-      const charRect = shape.bbox ? union(c.rect, shape.bbox) : c.rect,
-        charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink;
+      const charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink,
+        charRect = union(c.cell, charInk);
       const last = previous,
         dx = last ? c.origin[0] - last.origin[0] : 0,
         dy = last ? c.origin[1] - last.origin[1] : 0,
         step = ux * dx + uy * dy,
         perp = last ? baselineGap(last, c, ux, uy, step) : 0,
-        gap = !last
-          ? 0
-          : oblique
-            ? step
-            : dir[along] < 0
-              ? last.rect[along] - c.rect[along + 2]
-              : c.rect[along] - last.rect[along + 2],
-        em = Math.max(last?.size ?? 0, c.size);
+        em = Math.max(last?.size ?? 0, c.size),
+        tolerance = em * LEVEL_TOLERANCE,
+        shifted = perp > tolerance,
+        gap = !last ? 0 : oblique ? step : cellGap(last, c, along, dir[along]);
       let line = lines.at(-1);
       // Keep inline scripts together with their base, but split independent
       // columns even if PDFium emitted only a space across the gutter.
@@ -1815,17 +1912,51 @@ function extract(
         line = { text: "", chars: [], rect: charRect };
         lines.push(line);
         word = undefined;
+        script = undefined;
       } else {
+        // Shearing a whole line moves a script along it. Slanting individual
+        // glyphs can leave the script aligned with the preceding advance.
+        // Remember that alignment until the text returns to its baseline.
+        let wordGap = gap;
+        if (shifted && !oblique) {
+          const projectedGap = gap - dir[along] * lean * (across ? dy : dx);
+          let aligned: boolean;
+          if (script && baselineGap(script.base, c, ux, uy, step) <= tolerance) {
+            aligned = script.aligned;
+            script = undefined;
+          } else {
+            // Ink can extend beyond the advance, so a script can overlap
+            // its base. Only undo the shear if that improves alignment.
+            aligned = Math.abs(gap) <= tolerance ||
+              (gap < 0 && Math.abs(gap) <= Math.abs(projectedGap));
+            script = { base: last, aligned };
+          }
+          if (!aligned && Math.abs(lean - previousLean) < 1e-3)
+            wordGap = projectedGap;
+        }
+        const spacingEm = Math.max(last.spacingEm, c.spacingEm);
+        // PDFium can generate spaces for the small gap TeX leaves after
+        // a script, or for italic correction at a font change. An italic
+        // letter can overhang on both sides, so allow for its protrusion
+        // before the origin when judging the remaining gap after it.
+        let minGap = 0;
+        if (!oblique && shifted) minGap = spacingEm * (TIGHT_GAP + LEVEL_TOLERANCE);
+        else if (!oblique && last.font !== c.font) {
+          const edge = last.cell[dir[along] < 0 ? along + 2 : along],
+            overhang = Math.abs(cellStart(last, along) - edge);
+          minGap = Math.max(0, spacingEm * TIGHT_GAP - overhang);
+        }
         if (
-          (c.space || (!oblique && gap > em * 0.2)) &&
+          (c.space || (!oblique && wordGap > spacingEm * 0.2)) &&
           last.text.trim() &&
           c.text.trim() &&
-          gap > 0
+          wordGap > minGap
         ) {
-          const space: Rect = [...c.rect];
+          const space: Rect = [...c.cell];
           if (!oblique) {
-            space[along] = Math.min(last.rect[along + 2], c.rect[along + 2]);
-            space[along + 2] = space[along] + gap;
+            const start = cellStart(c, along);
+            space[along] = dir[along] < 0 ? start : start - wordGap;
+            space[along + 2] = space[along] + wordGap;
           }
           line.chars.push({ text: " ", rect: space });
           line.text += " ";
@@ -1846,10 +1977,8 @@ function extract(
       else if (word) {
         // Keep one selectable word, but give scripts their own highlight
         // boxes. A lower limit joined to the operand can cover the upper one.
-        const tolerance = em * LEVEL_TOLERANCE;
         if (
-          last &&
-          perp > tolerance &&
+          last && shifted &&
           (last.tall || c.tall || Math.abs(last.size - c.size) > tolerance)
         ) {
           (word.boxes ??= [word.rect]).push(charRect);
@@ -1877,6 +2006,7 @@ function extract(
         words.push(word);
       }
       previous = c;
+      previousLean = lean;
     }
   }
   const visible = lines.filter((line) => line.text.trim());

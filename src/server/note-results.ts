@@ -327,6 +327,8 @@ function unitSpansInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', 
 // Only the fields needed to trace notes; the review engine owns the full format.
 export interface NoteRound {
   round: number;
+  renderJob?: string;
+  rendering?: 'pending' | 'failed';
   before?: string;
   after?: string;
   units: NoteUnit[];
@@ -1975,20 +1977,26 @@ export function sameFragment(previous: NoteRound['units'][number], next: NoteRou
 
 // A round's detail is the largest read here (about 0.6 MB for a thesis
 // chapter), and opening a review asks for every note's options and previews
-// at once, each of which read it, often twice. A rendered round no longer
-// changes, so its detail is shared for a short while; one still rendering is
-// always read afresh.
+// at once, often twice. Share a finished render for a short while, until
+// the review reports that the same round has been rendered again.
 const ROUND_REUSE = 30000;
 const rounds = new Map<string, { at: number; detail: Promise<NoteRound> }>();
-export function readRound(client: ReviewClient, task: Pick<Task, 'name'>, round: number, proposedFor?: number): Promise<NoteRound> {
+export async function readRound(client: ReviewClient, task: Pick<Task, 'name'>, round: number, proposedFor?: number, renderJob?: string): Promise<NoteRound> {
   const route = `${taskRoute(task.name)}/rounds/${round}${proposedFor ? '?proposedFor=' + proposedFor : ''}`;
   const key = client.url + route, now = Date.now(), kept = rounds.get(key);
-  if (kept && now - kept.at < ROUND_REUSE) return kept.detail;
+  if (kept && now - kept.at < ROUND_REUSE) {
+    if (!renderJob) return kept.detail;
+    const detail = await kept.detail;
+    if (detail.renderJob === renderJob) return detail;
+    // Concurrent note requests share the first refresh as well.
+    if (rounds.get(key) !== kept) return readRound(client, task, round, proposedFor, renderJob);
+  }
   for (const [old, entry] of rounds) if (now - entry.at >= ROUND_REUSE) rounds.delete(old);
   const detail = client.get<NoteRound>(route);
   rounds.set(key, { at: now, detail });
   // Only a finished rendering is shared; a failed read is never kept.
-  detail.then(value => { if (!value || (value as { rendering?: string }).rendering) rounds.delete(key); }, () => rounds.delete(key));
+  const discard = () => { if (rounds.get(key)?.detail === detail) rounds.delete(key); };
+  detail.then(value => { if (!value || value.rendering) discard(); }, discard);
   return detail;
 }
 

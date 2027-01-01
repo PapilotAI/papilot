@@ -475,6 +475,7 @@ export class Review {
       ...(round.summary.baselineErrors?.length ? { baselineErrors: round.summary.baselineErrors } : {}),
       ...(round.summary.revisedErrors?.length ? { revisedErrors: round.summary.revisedErrors } : {}),
       ...(round.summary.sourceOnly ? { sourceOnly: true } : {}),
+      ...(round.summary.locals ? { locals: round.summary.locals } : {}),
       ...(round.summary.markdown ? { markdown: this.markdownSides(round.summary.markdown, round.before, round.after) } : {}),
       builds: round.summary.builds ?? [],
       files: `/files/${name}/${number}/`,

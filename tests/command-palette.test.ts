@@ -7,6 +7,7 @@ import {
   flattenSelectableItems,
   foldPaletteQuery,
   isCommandPaletteToggleKey,
+  isProjectSearchKey,
   scoreSearchTerm,
   splitShortcutKeys,
   type CommandPaletteActionItem,
@@ -79,6 +80,19 @@ test('splitShortcutKeys splits both macOS glyph chords and Ctrl+ chords', () => 
   assert.deepEqual(splitShortcutKeys('Ctrl+Shift+M'), ['Ctrl', 'Shift', 'M']);
   assert.deepEqual(splitShortcutKeys('Ctrl+`'), ['Ctrl', '`']);
   assert.deepEqual(splitShortcutKeys('⌘+'), ['⌘', '+']);
+});
+
+test('project search requires the platform modifier and Shift and leaves Find and IME alone', () => {
+  const mac = { key: 'F', code: 'KeyF', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true };
+  const other = { ...mac, metaKey: false, ctrlKey: true };
+  assert.ok(isProjectSearchKey(mac, true));
+  assert.ok(isProjectSearchKey(other, false));
+  assert.ok(isProjectSearchKey({ ...other, key: 'А' }, false));
+  assert.ok(!isProjectSearchKey(mac, false));
+  assert.ok(!isProjectSearchKey(other, true));
+  for (const extra of [{ shiftKey: false }, { ctrlKey: true }, { altKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+    assert.ok(!isProjectSearchKey({ ...mac, ...extra }, true));
+  }
 });
 
 test('isCommandPaletteToggleKey matches Cmd+K on Apple and Ctrl+K elsewhere while ignoring IME', () => {

@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { BackendStopError } from './runtime.js';
 import {
   MAX_INSTALLER_BYTES,
+  desktopAssetFilename,
   desktopAssetKeyFor,
   downloadVerifiedFile,
   validDesktopAssetName,
@@ -16,9 +17,12 @@ const execFileAsync = promisify(execFile);
 const APP_ID = 'ai.papilot.desktop';
 const RELEASES_ORIGIN = 'https://github.com';
 const RELEASES_DOWNLOAD_PREFIX = '/PapilotAI/papilot/releases/download/';
+const CDN_RELEASES_ORIGIN = 'https://cdn.papilot.ai';
+const CDN_RELEASES_PREFIX = '/releases/';
 const WINDOWS_UNINSTALL_KEY = 'HKCU\\Software\\033e3166-a620-51ab-9617-2d7fd9838c85';
 const WINDOWS_UNINSTALL_PS_PATH = 'Registry::HKEY_CURRENT_USER\\Software\\033e3166-a620-51ab-9617-2d7fd9838c85';
 const stableVersionPattern = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
+const stableTagPattern = /^v(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
 const releaseVersionPattern = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})(?:-dev\.[a-f0-9]{40})?$/;
 
 export interface ElectronClientResponse {
@@ -209,6 +213,7 @@ export interface InstallerTarget {
   version: string;
   name: string;
   url: string;
+  fallbackUrls?: string[];
   size: number;
   sha256: string;
 }
@@ -418,7 +423,8 @@ export async function detectDesktopInstall(data: string, deps: DetectDependencie
   return { platform, arch, mode: 'manual', kind: 'manual', assetKey: null, directAssetKey };
 }
 
-function isAllowedInstallerUrl(parsed: URL, name: string): boolean {
+function isAllowedInstallerUrl(parsed: URL, name: string, expectedTag: string): boolean {
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
   const testSource = process.env.PAPILOT_DESKTOP_UPDATE_SOURCE?.trim();
   if (testSource && /^https?:\/\//i.test(testSource)) {
     try {
@@ -429,29 +435,59 @@ function isAllowedInstallerUrl(parsed: URL, name: string): boolean {
       }
     } catch {}
   }
-  if (parsed.origin !== RELEASES_ORIGIN) return false;
-  if (!parsed.pathname.startsWith(RELEASES_DOWNLOAD_PREFIX)) return false;
-  const remainder = parsed.pathname.slice(RELEASES_DOWNLOAD_PREFIX.length);
-  const slash = remainder.indexOf('/');
-  if (slash <= 0 || remainder.includes('/', slash + 1)) return false;
-  return remainder.slice(slash + 1) === name;
+  if (parsed.origin === RELEASES_ORIGIN && parsed.pathname.startsWith(RELEASES_DOWNLOAD_PREFIX)) {
+    return parsed.pathname.slice(RELEASES_DOWNLOAD_PREFIX.length) === `${expectedTag}/${name}`;
+  }
+  if (parsed.origin === CDN_RELEASES_ORIGIN && parsed.pathname.startsWith(CDN_RELEASES_PREFIX)) {
+    return stableTagPattern.test(expectedTag)
+      && parsed.pathname.slice(CDN_RELEASES_PREFIX.length) === `${expectedTag}/${name}`;
+  }
+  return false;
 }
 
 export function validateInstallerTarget(input: unknown, capability: DesktopInstallCapability): InstallerTarget {
   if (!input || typeof input !== 'object') throw new Error('Invalid desktop installer update.');
-  const { assetKey, version, name, url, size, sha256 } = input as Record<string, unknown>;
+  const { assetKey, version, name, url, fallbackUrls, size, sha256 } = input as Record<string, unknown>;
   if (!capability.assetKey || assetKey !== capability.assetKey) throw new Error('The installer does not match this system.');
   if (typeof version !== 'string' || !releaseVersionPattern.test(version)) throw new Error('Invalid release version.');
-  if (!validDesktopAssetName(name, capability.assetKey)) throw new Error('Invalid desktop installer name.');
+  const isStable = stableVersionPattern.test(version);
+  const expectedStableName = isStable ? desktopAssetFilename(version, capability.assetKey) : null;
+  if (isStable ? name !== expectedStableName : !validDesktopAssetName(name, capability.assetKey)) {
+    throw new Error('Invalid desktop installer name.');
+  }
+  const installerName = name as string;
+  const expectedTag = isStable ? `v${version}` : 'desktop-dev';
   if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 || size > MAX_INSTALLER_BYTES) throw new Error('Invalid desktop installer size.');
   if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid desktop installer checksum.');
   if (typeof url !== 'string') throw new Error('Invalid desktop installer URL.');
   let parsed: URL;
   try { parsed = new URL(url); } catch { throw new Error('Invalid desktop installer URL.'); }
-  if (!isAllowedInstallerUrl(parsed, name)) {
+  if (!isAllowedInstallerUrl(parsed, installerName, expectedTag)) {
     throw new Error('Untrusted desktop installer URL.');
   }
-  return { assetKey: capability.assetKey, version, name, url, size, sha256 };
+  const normalizedUrl = parsed.href;
+  const validatedFallbacks: string[] = [];
+  if (fallbackUrls !== undefined) {
+    if (!Array.isArray(fallbackUrls) || fallbackUrls.length > 4) throw new Error('Invalid desktop installer URL.');
+    for (const candidate of fallbackUrls) {
+      if (typeof candidate !== 'string') throw new Error('Invalid desktop installer URL.');
+      let fallbackParsed: URL;
+      try { fallbackParsed = new URL(candidate); } catch { throw new Error('Invalid desktop installer URL.'); }
+      if (!isAllowedInstallerUrl(fallbackParsed, installerName, expectedTag)) throw new Error('Untrusted desktop installer URL.');
+      if (fallbackParsed.href !== normalizedUrl && !validatedFallbacks.includes(fallbackParsed.href)) {
+        validatedFallbacks.push(fallbackParsed.href);
+      }
+    }
+  }
+  return {
+    assetKey: capability.assetKey,
+    version,
+    name: installerName,
+    url: normalizedUrl,
+    ...(validatedFallbacks.length ? { fallbackUrls: validatedFallbacks } : {}),
+    size,
+    sha256,
+  };
 }
 
 export function isNewerOrDifferentTarget(targetVersion: string, currentVersion: string) {
@@ -525,6 +561,7 @@ export async function stageDesktopInstaller(
   await downloadVerifiedFile(target.url, destination, {
     size: target.size,
     sha256: target.sha256,
+    fallbackUrls: target.fallbackUrls,
     fetcher: options.fetcher,
     signal: options.signal,
     onProgress: options.onProgress,

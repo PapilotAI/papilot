@@ -7,7 +7,7 @@ import net from 'node:net';
 import { spawn, execFileSync } from 'node:child_process';
 import { activeInstallation, agentSdkFolder, devRevision, newerVersion, readJson, releaseVersion, stableVersion, writeJson } from '../bin/installation.mjs';
 import { importLoader, killTree, tarCommand } from '../bin/agent-paths.mjs';
-import { DESKTOP_DEV_TAG, DESKTOP_RELEASES, latestDesktopRelease, latestRelease, Updates, type DesktopInstallerAsset } from '../src/server/updates.ts';
+import { DESKTOP_CDN_RELEASES, DESKTOP_DEV_TAG, DESKTOP_RELEASES, latestDesktopRelease, latestRelease, Updates, type DesktopInstallerAsset } from '../src/server/updates.ts';
 import { buildApp, gitQueue } from '../src/server/app.ts';
 import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
@@ -97,8 +97,16 @@ function githubFixture(files: Record<string, Buffer | string>) {
 function desktopRelease(tag: string, version: string, manifest: Record<string, any> = {}) {
   const layer = Buffer.from(`layer ${version}`), name = `papilot-app-${version}.tgz`;
   const written = { format: 1, version, fingerprint, layer: { name, size: layer.length, sha256: sha256(layer) }, ...manifest };
-  return { files: { [`${tag}/desktop.json`]: JSON.stringify(written), [`${tag}/${name}`]: layer },
-    layer: { url: `https://github.com/PapilotAI/papilot/releases/download/${tag}/${name}`, size: layer.length, sha256: sha256(layer) } };
+  const isStable = tag !== DESKTOP_DEV_TAG;
+  return {
+    files: { [`${tag}/desktop.json`]: JSON.stringify(written), [`${tag}/${name}`]: layer },
+    layer: {
+      url: `https://github.com/PapilotAI/papilot/releases/download/${tag}/${name}`,
+      ...(isStable ? { fallbackUrls: [`${DESKTOP_CDN_RELEASES}/${tag}/${name}`] } : {}),
+      size: layer.length,
+      sha256: sha256(layer),
+    },
+  };
 }
 test('desktop discovery reads release downloads and offers the update layer only to the shell it was built for', async () => {
   const stable = desktopRelease('v1.1.0', '1.1.0'), dev = desktopRelease(DESKTOP_DEV_TAG, devVersion);
@@ -207,6 +215,24 @@ test('installing a layer verifies the download, links the installer dependencies
   try {
     const installed = await installLayer(data, version, layer, bundle, fetcher(bytes));
     assert.ok(installed.startsWith(path.join(data, 'updates/desktop/layers') + path.sep));
+    // Layer installation tries CDN first and falls back to GitHub when CDN fails.
+    const cdnLayerUrl = `${DESKTOP_CDN_RELEASES}/v${version}/papilot-app-${version}.tgz`;
+    const layerRequests: string[] = [];
+    const installedFromFallback = await installLayer(
+      data,
+      version,
+      { ...layer, url: cdnLayerUrl, fallbackUrls: [layer.url] },
+      bundle,
+      async input => {
+        const href = String(input);
+        layerRequests.push(href);
+        if (href === cdnLayerUrl) throw new TypeError('fetch failed');
+        return new Response(new Uint8Array(bytes));
+      },
+    );
+    assert.deepEqual(layerRequests, [cdnLayerUrl, layer.url]);
+    assert.equal(readJson(path.join(installedFromFallback, 'package.json')).version, version);
+    fs.rmSync(path.dirname(installedFromFallback), { recursive: true, force: true });
     assert.equal(readJson(path.join(installed, 'package.json')).version, version);
     assert.equal(fs.readlinkSync(path.join(installed, 'node_modules')), path.join(process.cwd(), 'node_modules'));
     assert.equal(fs.readlinkSync(path.join(installed, 'engine/node_modules')), path.join(process.cwd(), 'engine/node_modules'));
@@ -574,9 +600,177 @@ test('desktop discovery reads per-platform installer assets and builds direct do
     version: '1.2.0',
     name: winArm64Name,
     url: `${DESKTOP_RELEASES}/download/v1.2.0/${winArm64Name}`,
+    fallbackUrls: [`${DESKTOP_CDN_RELEASES}/v1.2.0/${winArm64Name}`],
     size: installerBytes.length,
     sha256: sha256(installerBytes),
   });
+
+  // Stable discovery checks cdn.papilot.ai first and prefers CDN URLs with GitHub fallback, without hitting GitHub when CDN succeeds.
+  const cdnRequests: string[] = [];
+  const cdnPrimaryFetcher: typeof fetch = async input => {
+    const href = String(input);
+    cdnRequests.push(href);
+    if (href === `${DESKTOP_CDN_RELEASES}/latest/desktop.json`) return new Response(release.files['v1.2.0/desktop.json']);
+    throw new Error(`Unexpected request: ${href}`);
+  };
+  const foundFromCdn = await latestDesktopRelease(cdnPrimaryFetcher, 'stable', fingerprint, { assetKey: 'win-arm64-nsis', directAssetKey: 'win-arm64-nsis' });
+  assert.deepEqual(cdnRequests, [`${DESKTOP_CDN_RELEASES}/latest/desktop.json`]);
+  assert.equal(foundFromCdn?.version, '1.2.0');
+  assert.equal(foundFromCdn?.downloadUrl, `${DESKTOP_CDN_RELEASES}/v1.2.0/${winArm64Name}`);
+  assert.equal(foundFromCdn?.releaseNotesUrl, `${DESKTOP_RELEASES}/tag/v1.2.0`);
+  assert.deepEqual(foundFromCdn?.layer, {
+    url: `${DESKTOP_CDN_RELEASES}/v1.2.0/papilot-app-1.2.0.tgz`,
+    fallbackUrls: [`${DESKTOP_RELEASES}/download/v1.2.0/papilot-app-1.2.0.tgz`],
+    size: release.layer.size,
+    sha256: release.layer.sha256,
+  });
+  assert.deepEqual(foundFromCdn?.installer, {
+    assetKey: 'win-arm64-nsis',
+    version: '1.2.0',
+    name: winArm64Name,
+    url: `${DESKTOP_CDN_RELEASES}/v1.2.0/${winArm64Name}`,
+    fallbackUrls: [`${DESKTOP_RELEASES}/download/v1.2.0/${winArm64Name}`],
+    size: installerBytes.length,
+    sha256: sha256(installerBytes),
+  });
+
+  // When CDN returns non-JSON HTML (e.g. a captive portal or challenge page) or errors mid-body, discovery falls back to GitHub.
+  const htmlRequests: string[] = [];
+  const htmlFound = await latestDesktopRelease(async input => {
+    const href = String(input);
+    htmlRequests.push(href);
+    if (href.startsWith(DESKTOP_CDN_RELEASES)) return new Response('<html>blocked</html>', { status: 200 });
+    return new Response(release.files['v1.2.0/desktop.json']);
+  }, 'stable', fingerprint);
+  assert.deepEqual(htmlRequests, [
+    `${DESKTOP_CDN_RELEASES}/latest/desktop.json`,
+    `${DESKTOP_RELEASES}/latest/download/desktop.json`,
+  ]);
+  assert.equal(htmlFound?.version, '1.2.0');
+  assert.equal(htmlFound?.layer?.url, `${DESKTOP_RELEASES}/download/v1.2.0/papilot-app-1.2.0.tgz`);
+  assert.deepEqual(htmlFound?.layer?.fallbackUrls, [`${DESKTOP_CDN_RELEASES}/v1.2.0/papilot-app-1.2.0.tgz`]);
+
+  const streamErrorFound = await latestDesktopRelease(async input => {
+    const href = String(input);
+    if (href.startsWith(DESKTOP_CDN_RELEASES)) {
+      let step = 0;
+      const brokenBody = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (step === 0) {
+            step = 1;
+            controller.enqueue(Buffer.from('{"format":1,'));
+          } else {
+            controller.error(new Error('connection reset mid-body'));
+          }
+        },
+      }, { highWaterMark: 0 });
+      return new Response(brokenBody, { status: 200 });
+    }
+    return new Response(release.files['v1.2.0/desktop.json']);
+  }, 'stable', fingerprint);
+  assert.equal(streamErrorFound?.version, '1.2.0');
+  assert.equal(streamErrorFound?.layer?.url, `${DESKTOP_RELEASES}/download/v1.2.0/papilot-app-1.2.0.tgz`);
+
+  // Stable manifests with a mismatched installer version filename (in assets or legacy installers) are rejected.
+  const mismatchedAsset = desktopRelease('v1.2.0', '1.2.0', {
+    assets: {
+      'win-arm64-nsis': { name: 'Papilot-1.1.0-win-arm64.exe', size: installerBytes.length, sha256: sha256(installerBytes) },
+    },
+    installers: ['Papilot-1.1.0-win-arm64.exe'],
+  });
+  const foundMismatched = await latestDesktopRelease(githubFixture(mismatchedAsset.files).fetcher, 'stable', 'e'.repeat(64), {
+    assetKey: 'win-arm64-nsis',
+    directAssetKey: 'win-arm64-nsis',
+  });
+  assert.equal(foundMismatched?.installer, undefined);
+  assert.equal(foundMismatched?.downloadUrl, `${DESKTOP_RELEASES}/download/v1.2.0/Papilot-1.2.0-win-arm64.exe`);
+
+  // Canceling a retry during rediscovery aborts CDN discovery without falling back to GitHub.
+  const retryData = temporary();
+  writeJson(path.join(retryData, 'updates/desktop/status.json'), {
+    currentVersion: '1.1.0',
+    latestVersion: '1.2.0',
+    phase: 'failed',
+    error: 'interrupted',
+    pid: 1,
+  });
+  const retryRequests: string[] = [];
+  let releaseCdn!: () => void;
+  const cdnPending = new Promise<void>(resolve => { releaseCdn = resolve; });
+  const retryFixture = fixture({
+    data: retryData,
+    version: '1.1.0',
+    desktop: true,
+    bundle: { root: '/app/server', version: '1.1.0', fingerprint },
+    latestDesktop: (channel: 'stable' | 'dev', signal?: AbortSignal) => latestDesktopRelease(async input => {
+      const href = String(input);
+      retryRequests.push(href);
+      await cdnPending;
+      return new Response('', { status: 503 });
+    }, channel, fingerprint, undefined, signal),
+  });
+  try {
+    retryFixture.updates.install('1.2.0');
+    await tick();
+    retryFixture.updates.cancel();
+    releaseCdn();
+    await tick();
+    await tick();
+    assert.deepEqual(retryRequests, [`${DESKTOP_CDN_RELEASES}/latest/desktop.json`]);
+    assert.equal(retryFixture.updates.snapshot().phase, 'available');
+  } finally {
+    retryFixture.close();
+  }
+
+  // A newer manifest format on CDN must reject without falling back to an older GitHub manifest.
+  const formatRequests: string[] = [];
+  await assert.rejects(
+    latestDesktopRelease(async input => {
+      const href = String(input);
+      formatRequests.push(href);
+      if (href.startsWith(DESKTOP_CDN_RELEASES)) {
+        return new Response(JSON.stringify({ format: 2, version: '2.0.0' }));
+      }
+      return new Response(release.files['v1.2.0/desktop.json']);
+    }, 'stable', fingerprint),
+    /Invalid release/,
+  );
+  assert.deepEqual(formatRequests, [`${DESKTOP_CDN_RELEASES}/latest/desktop.json`]);
+
+  // Dev channel never falls back to the stable CDN mirror.
+  const devRequests: string[] = [];
+  await assert.rejects(
+    latestDesktopRelease(async input => { devRequests.push(String(input)); throw new TypeError('fetch failed'); }, 'dev', fingerprint),
+    /Could not check/,
+  );
+  assert.deepEqual(devRequests, [`${DESKTOP_RELEASES}/download/${DESKTOP_DEV_TAG}/desktop.json`]);
+
+  // Custom local smoke-test update sources never fall back to the public CDN (on success or failure).
+  const previousSource = process.env.PAPILOT_DESKTOP_UPDATE_SOURCE;
+  process.env.PAPILOT_DESKTOP_UPDATE_SOURCE = 'http://127.0.0.1:18080';
+  try {
+    const localRequests: string[] = [];
+    const localFound = await latestDesktopRelease(async input => {
+      localRequests.push(String(input));
+      return new Response(release.files['v1.2.0/desktop.json']);
+    }, 'stable', fingerprint, { assetKey: 'win-arm64-nsis', directAssetKey: 'win-arm64-nsis' });
+    assert.deepEqual(localRequests, ['http://127.0.0.1:18080/PapilotAI/papilot/releases/latest/download/desktop.json']);
+    assert.equal(localFound?.layer?.fallbackUrls, undefined);
+    assert.equal(localFound?.installer?.fallbackUrls, undefined);
+
+    const localFailRequests: string[] = [];
+    await assert.rejects(
+      latestDesktopRelease(async input => {
+        localFailRequests.push(String(input));
+        throw new TypeError('fetch failed');
+      }, 'stable', fingerprint),
+      /Could not check/,
+    );
+    assert.deepEqual(localFailRequests, ['http://127.0.0.1:18080/PapilotAI/papilot/releases/latest/download/desktop.json']);
+  } finally {
+    if (previousSource === undefined) delete process.env.PAPILOT_DESKTOP_UPDATE_SOURCE;
+    else process.env.PAPILOT_DESKTOP_UPDATE_SOURCE = previousSource;
+  }
 
   // Older manifests without an assets map still produce a direct stable download URL.
   const older = desktopRelease('v1.2.0', '1.2.0');

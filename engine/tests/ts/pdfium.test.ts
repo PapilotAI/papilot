@@ -455,6 +455,19 @@ it("detects blend-mode changes for text over a full-page uniform backdrop", () =
     expect(effect.before[0].clip).toEqual([0, 0, 300, 300]);
 });
 
+it.each([[0.2, 100], [0.05, 100], [0.0005, 100], [0.1, 90]])(
+  "reads displaced overprints once at slant %s and horizontal scale %s in either paint order",
+  (slant, scale) => {
+    const print = (x: number) =>
+      `BT /F 10 Tf ${scale} Tz 1 0 ${slant} 1 ${x} 150 Tm (bill) Tj ET`;
+    for (const order of [[150, 152], [152, 150]]) {
+      const sheet = pdf(order.map(print).join("\n")).page(0);
+      expect(sheet.text()).toBe("bill");
+      expect(sheet.search("bill")).toHaveLength(1);
+    }
+  },
+);
+
 it("does not synthesize replacement glyphs for simulated-bold overprints and detects bold changes", () => {
   const plain = pdf("BT /F 12 Tf 40 200 Td (Bold text) Tj ET");
   const bold = pdf(
